@@ -362,7 +362,8 @@ class Token2Wav(Stepper):
         voice = torch.cat([voice, torch.zeros_like(voice)])
         enc = spk["enc"].unsqueeze(1).expand(2, T, -1)
         h = dit.input_embed.proj(torch.cat((torch.cat([x, x]), enc, code_emb, voice), dim=-1))
-        cos, sin = dit.rotary_embed(h, torch.arange(T, device=x.device)[None].repeat(2, 1))
+        padded = -(-T // dit.block_size) * dit.block_size  # attention pads the last block
+        cos, sin = dit.rotary_embed(h, torch.arange(padded, device=x.device)[None].repeat(2, 1))
         for layer in dit.transformer_blocks:
             norm, gate_msa, shift_mlp, scale_mlp, gate_mlp = layer.attn_norm(h, emb=temb)
             h = h + gate_msa.unsqueeze(1) * self._attention(layer, norm, cos, sin)
@@ -380,21 +381,27 @@ class Token2Wav(Stepper):
         B, T, _ = x.shape
         H = attn.heads
         D = attn.inner_dim // H
-        q = attn.to_q(x).view(B, T, H, D).transpose(1, 2)
-        k = attn.to_k(x).view(B, T, H, D).transpose(1, 2)
-        v = attn.to_v(x).view(B, T, H, D).transpose(1, 2)
-        # As transformers has it: rotary on the first head only, in the half-split layout.
-        q[:, :1], k[:, :1] = apply_rotary_pos_emb(deinterleave_head_dim(q[:, :1]), deinterleave_head_dim(k[:, :1]), cos, sin)
         nb = -(-T // bs)
         pad = nb * bs - T
-        q, k, v = (F.pad(z, (0, 0, 0, pad)).view(B, H, nb, bs, D) for z in (q, k, v))
+        if pad:
+            x = F.pad(x, (0, 0, 0, pad))
+        q = attn.to_q(x).view(B, nb, bs, H, D).transpose(1, 3)  # [B, H, bs, nb, D]: heads first, blocks inside
+        k = attn.to_k(x).view(B, nb, bs, H, D).transpose(1, 3)
+        v = attn.to_v(x).view(B, nb, bs, H, D).transpose(1, 3)
+        q, k, v = (z.transpose(2, 3) for z in (q, k, v))  # [B, H, nb, bs, D]
+        # As transformers has it: rotary on the first head only, in the half-split layout.
+        q0, k0 = (z[:, :1].reshape(B, 1, nb * bs, D) for z in (q, k))
+        q0, k0 = apply_rotary_pos_emb(deinterleave_head_dim(q0), deinterleave_head_dim(k0), cos, sin)
+        q = torch.cat([q0.view(B, 1, nb, bs, D), q[:, 1:]], dim=1)
+        k = torch.cat([k0.view(B, 1, nb, bs, D), k[:, 1:]], dim=1)
         # Keys of block i: blocks i - back .. i + ahead, missing ones masked.
-        keys = torch.cat([self._shift(k, o) for o in range(-back, ahead + 1)], dim=3)
-        values = torch.cat([self._shift(v, o) for o in range(-back, ahead + 1)], dim=3)
-        scores = (q @ keys.transpose(-1, -2)) * D**-0.5
+        if back or ahead:
+            k = torch.cat([self._shift(k, o) for o in range(-back, ahead + 1)], dim=3)
+            v = torch.cat([self._shift(v, o) for o in range(-back, ahead + 1)], dim=3)
+        scores = (q @ k.transpose(-1, -2)) * D**-0.5
         scores = scores.masked_fill(~self._valid(T, back, ahead), float("-inf"))
-        out = (scores.softmax(-1) @ values).view(B, H, nb * bs, D)[:, :, :T]
-        return attn.to_out[0](out.transpose(1, 2).reshape(B, T, H * D))
+        out = (scores.softmax(-1) @ v).transpose(2, 3).transpose(1, 3).reshape(B, nb * bs, H * D)[:, :T]
+        return attn.to_out[0](out)
 
     @staticmethod
     def _shift(z: torch.Tensor, o: int) -> torch.Tensor:
