@@ -1,0 +1,233 @@
+"""Llama-family decoders: Llama 1/2/3, Mistral, Qwen2/2.5, Qwen3.
+
+One stepper covers them; the differences are three config bits (qkv bias,
+per-head qk norm, rope scaling).  Weights live in one pinned run of the
+arena; KV lives in pages of it.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import torch
+import torch.nn.functional as F
+
+from ..arena import weight_bytes
+from ..batch import ArBatch
+from ..kernels import select
+from ..kernels.sample import sample
+from ..stepper import Binding, Manifest, Stepper
+from . import loader
+
+
+@dataclass(frozen=True)
+class LlamaConfig:
+    hidden: int
+    layers: int
+    heads: int
+    kv_heads: int
+    head_dim: int
+    intermediate: int
+    vocab: int
+    eps: float
+    rope_theta: float
+    rope_scaling: dict | None
+    tie_embeddings: bool
+    qkv_bias: bool
+    qk_norm: bool
+    max_position: int
+    eos: tuple[int, ...]
+
+    @classmethod
+    def from_hf(cls, c: dict) -> LlamaConfig:
+        kind = c["model_type"]
+        if kind not in ("llama", "mistral", "qwen2", "qwen3"):
+            raise ValueError(f"not a llama-family model: {kind}")
+        heads = c["num_attention_heads"]
+        eos = c.get("eos_token_id")
+        eos = () if eos is None else (eos,) if isinstance(eos, int) else tuple(eos)
+        return cls(
+            hidden=c["hidden_size"],
+            layers=c["num_hidden_layers"],
+            heads=heads,
+            kv_heads=c.get("num_key_value_heads", heads),
+            head_dim=c.get("head_dim") or c["hidden_size"] // heads,
+            intermediate=c["intermediate_size"],
+            vocab=c["vocab_size"],
+            eps=c.get("rms_norm_eps", 1e-6),
+            rope_theta=c.get("rope_theta", 10000.0),
+            rope_scaling=c.get("rope_scaling"),
+            tie_embeddings=c.get("tie_word_embeddings", False),
+            qkv_bias=kind == "qwen2" or bool(c.get("attention_bias", False)),
+            qk_norm=kind == "qwen3",
+            max_position=c.get("max_position_embeddings", 8192),
+            eos=eos,
+        )
+
+
+def inv_freq(cfg: LlamaConfig) -> torch.Tensor:
+    d = cfg.head_dim
+    f = 1.0 / cfg.rope_theta ** (torch.arange(0, d, 2, dtype=torch.float32) / d)
+    rs = cfg.rope_scaling or {}
+    kind = rs.get("rope_type", rs.get("type", "default"))
+    if kind == "llama3":
+        factor, low, high, old = rs["factor"], rs["low_freq_factor"], rs["high_freq_factor"], rs["original_max_position_embeddings"]
+        wavelen = 2 * math.pi / f
+        smooth = (old / wavelen - low) / (high - low)
+        f = torch.where(wavelen > old / low, f / factor, torch.where(wavelen < old / high, f, (1 - smooth) * f / factor + smooth * f))
+    elif kind != "default":
+        raise NotImplementedError(f"rope scaling {kind}")
+    return f
+
+
+class Llama(Stepper):
+    def __init__(
+        self,
+        model: str,
+        name: str = "lm",
+        dtype: torch.dtype | None = None,
+        tokens_per_page: int = 16,
+        max_tokens: int = 8192,
+        max_rows: int = 256,
+    ):
+        self.path = loader.resolve(model)
+        self.cfg = LlamaConfig.from_hf(loader.config(self.path))
+        self.dtype = dtype
+        self.tpp = tokens_per_page
+        c = self.cfg
+        self.kv_token_bytes = c.layers * 2 * c.kv_heads * c.head_dim * (2 if dtype != torch.float32 else 4)
+        self.manifest = Manifest(
+            name=name,
+            kind="ar",
+            max_tokens=max_tokens,
+            max_rows=max_rows,
+            kv=(self.kv_token_bytes * tokens_per_page, tokens_per_page),
+            state_bytes_per_token=self.kv_token_bytes,
+        )
+
+    # ----- weights -----
+
+    def _shapes(self) -> list[tuple[str, tuple[int, ...]]]:
+        c = self.cfg
+        qkv = (c.heads + 2 * c.kv_heads) * c.head_dim
+        shapes = [("embed", (c.vocab, c.hidden)), ("norm", (c.hidden,))]
+        if not c.tie_embeddings:
+            shapes.append(("lm_head", (c.vocab, c.hidden)))
+        for i in range(c.layers):
+            shapes += [
+                (f"{i}.ln1", (c.hidden,)),
+                (f"{i}.qkv", (qkv, c.hidden)),
+                (f"{i}.o", (c.hidden, c.heads * c.head_dim)),
+                (f"{i}.ln2", (c.hidden,)),
+                (f"{i}.gate_up", (2 * c.intermediate, c.hidden)),
+                (f"{i}.down", (c.hidden, c.intermediate)),
+            ]
+            if c.qkv_bias:
+                shapes.append((f"{i}.qkv_bias", (qkv,)))
+            if c.qk_norm:
+                shapes += [(f"{i}.q_norm", (c.head_dim,)), (f"{i}.k_norm", (c.head_dim,))]
+        return shapes
+
+    def _targets(self) -> dict[str, torch.Tensor]:
+        """Checkpoint tensor name -> slice of our fused weights."""
+        c = self.cfg
+        q, k = c.heads * c.head_dim, c.kv_heads * c.head_dim
+        t = {"model.embed_tokens.weight": self.w["embed"], "model.norm.weight": self.w["norm"]}
+        if not c.tie_embeddings:
+            t["lm_head.weight"] = self.w["lm_head"]
+        for i in range(c.layers):
+            p = f"model.layers.{i}."
+            t[p + "input_layernorm.weight"] = self.w[f"{i}.ln1"]
+            t[p + "post_attention_layernorm.weight"] = self.w[f"{i}.ln2"]
+            t[p + "self_attn.q_proj.weight"] = self.w[f"{i}.qkv"][:q]
+            t[p + "self_attn.k_proj.weight"] = self.w[f"{i}.qkv"][q : q + k]
+            t[p + "self_attn.v_proj.weight"] = self.w[f"{i}.qkv"][q + k :]
+            t[p + "self_attn.o_proj.weight"] = self.w[f"{i}.o"]
+            t[p + "mlp.gate_proj.weight"] = self.w[f"{i}.gate_up"][: c.intermediate]
+            t[p + "mlp.up_proj.weight"] = self.w[f"{i}.gate_up"][c.intermediate :]
+            t[p + "mlp.down_proj.weight"] = self.w[f"{i}.down"]
+            if c.qkv_bias:
+                t[p + "self_attn.q_proj.bias"] = self.w[f"{i}.qkv_bias"][:q]
+                t[p + "self_attn.k_proj.bias"] = self.w[f"{i}.qkv_bias"][q : q + k]
+                t[p + "self_attn.v_proj.bias"] = self.w[f"{i}.qkv_bias"][q + k :]
+            if c.qk_norm:
+                t[p + "self_attn.q_norm.weight"] = self.w[f"{i}.q_norm"]
+                t[p + "self_attn.k_norm.weight"] = self.w[f"{i}.k_norm"]
+        return t
+
+    def bind(self, b: Binding) -> None:
+        c = self.cfg
+        self.device = b.device
+        if self.dtype is None:
+            self.dtype = torch.float32 if b.device.type == "cpu" else torch.bfloat16
+        shapes = self._shapes()
+        self.run = b.arena.reserve(weight_bytes([(s, self.dtype) for _, s in shapes]))
+        self.w = {name: self.run.tensor(shape, self.dtype) for name, shape in shapes}
+        targets = self._targets()
+        seen = set()
+        for name, tensor in loader.tensors(self.path):
+            if name in targets:
+                targets[name].copy_(tensor.to(self.dtype))
+                seen.add(name)
+        missing = set(targets) - seen
+        if missing:
+            raise ValueError(f"checkpoint lacks {sorted(missing)[:5]}")
+        if c.tie_embeddings:
+            self.w["lm_head"] = self.w["embed"]
+
+        kv = b.arena.pages(b.kv_page_bytes, (c.layers, 2, self.tpp, c.kv_heads, c.head_dim), self.dtype)
+        self.ppc = kv.shape[1]
+        self.k_cache = [kv[:, :, i, 0] for i in range(c.layers)]
+        self.v_cache = [kv[:, :, i, 1] for i in range(c.layers)]
+
+        t = torch.arange(c.max_position, dtype=torch.float32)[:, None] * inv_freq(c)[None, :]
+        self.cos = t.cos().to(b.device)
+        self.sin = t.sin().to(b.device)
+        self.scale = c.head_dim**-0.5
+        self.generator = torch.Generator(device=b.device)
+
+        self.rms_norm = select("rms_norm", b.device)
+        self.rope = select("rope", b.device)
+        self.write_kv = select("write_kv", b.device)
+        self.attention = select("attention", b.device)
+        self.silu_mul = select("silu_mul", b.device)
+
+    # ----- the step -----
+
+    def forward(self, batch: ArBatch) -> torch.Tensor:
+        """Logits [S, vocab] for the sampling rows of the batch."""
+        c, w = self.cfg, self.w
+        T = batch.input_ids.shape[0]
+        x = w["embed"][batch.input_ids]
+        cos, sin = self.cos[batch.positions], self.sin[batch.positions]
+        q_dim, kv_dim = c.heads * c.head_dim, c.kv_heads * c.head_dim
+        for i in range(c.layers):
+            h = self.rms_norm(x, w[f"{i}.ln1"], c.eps)
+            qkv = F.linear(h, w[f"{i}.qkv"], w.get(f"{i}.qkv_bias"))
+            q, k, v = qkv.split([q_dim, kv_dim, kv_dim], dim=-1)
+            q = q.view(T, c.heads, c.head_dim)
+            k = k.view(T, c.kv_heads, c.head_dim)
+            v = v.view(T, c.kv_heads, c.head_dim)
+            if c.qk_norm:
+                q = self.rms_norm(q, w[f"{i}.q_norm"], c.eps)
+                k = self.rms_norm(k, w[f"{i}.k_norm"], c.eps)
+            q, k = self.rope(q, k, cos, sin)
+            self.write_kv(self.k_cache[i], self.v_cache[i], k, v, batch.slots)
+            o = self.attention(q, self.k_cache[i], self.v_cache[i], batch.cu_seqlens_q, batch.seq_lens, batch.block_tables, self.tpp, self.scale)
+            x = x + F.linear(o.reshape(T, q_dim), w[f"{i}.o"])
+            h = self.rms_norm(x, w[f"{i}.ln2"], c.eps)
+            gate, up = F.linear(h, w[f"{i}.gate_up"]).chunk(2, dim=-1)
+            x = x + F.linear(self.silu_mul(gate, up), w[f"{i}.down"])
+        h = self.rms_norm(x[batch.logits_idx], w["norm"], c.eps)
+        return F.linear(h, w["lm_head"]).float()
+
+    def step(self, rows: list) -> list:
+        batch = ArBatch.build(rows, self.tpp, self.ppc, self.device)
+        logits = self.forward(batch)
+        outs: list = [None] * len(rows)
+        if batch.sample_rows:
+            tokens = sample(logits, batch.temperature, batch.top_k, batch.top_p, self.generator).tolist()
+            for row, tok in zip(batch.sample_rows, tokens):
+                outs[row] = tok
+        return outs
