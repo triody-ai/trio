@@ -1,0 +1,460 @@
+//! Page allocator: one arena per device, carved into fixed-size chunks.
+//!
+//! Every byte a model touches comes from here: weights are pinned runs of
+//! chunks, KV cache and other per-request state are pages of a slab class
+//! carved from chunks.  Memory therefore flows between models on the same
+//! device instead of being partitioned up front.
+//!
+//! This is bookkeeping only.  The engine owns the actual buffer; the arena
+//! decides which byte ranges belong to whom and never touches the bytes.
+//! When a decision needs a copy (copy-on-write), it is returned to the caller.
+
+use std::collections::{BTreeSet, HashMap};
+
+pub type ChunkId = u32;
+/// Index of a page in units of its class' page size, over the whole arena.
+/// Byte offset = `page * class.page_bytes`.
+pub type PageId = u32;
+pub type ClassId = usize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutOfMemory;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Chunk {
+    Free,
+    /// First chunk of a pinned run of `len` chunks.
+    Run {
+        len: u32,
+    },
+    RunTail,
+    /// Slab of one class; `used` counts live pages in it.
+    Slab {
+        class: ClassId,
+        used: u32,
+    },
+}
+
+pub struct Class {
+    pub name: String,
+    pub page_bytes: usize,
+    pub pages_per_chunk: u32,
+    free: Vec<PageId>,
+    /// Reference count per page over the whole arena; 0 means not allocated.
+    refs: Vec<u32>,
+}
+
+struct Entry {
+    class: ClassId,
+    pages: Vec<PageId>,
+    last_use: u64,
+}
+
+pub struct Arena {
+    chunk_bytes: usize,
+    chunks: Vec<Chunk>,
+    free_chunks: Vec<ChunkId>,
+    classes: Vec<Class>,
+    /// Content hash -> pages.  The index holds one reference on each page.
+    index: HashMap<u64, Entry>,
+    /// (last_use, hash), oldest first.
+    lru: BTreeSet<(u64, u64)>,
+    tick: u64,
+}
+
+impl Arena {
+    pub fn new(bytes: usize, chunk_bytes: usize) -> Arena {
+        assert!(chunk_bytes > 0 && bytes >= chunk_bytes);
+        let n = (bytes / chunk_bytes) as u32;
+        Arena {
+            chunk_bytes,
+            chunks: vec![Chunk::Free; n as usize],
+            free_chunks: (0..n).rev().collect(),
+            classes: Vec::new(),
+            index: HashMap::new(),
+            lru: BTreeSet::new(),
+            tick: 0,
+        }
+    }
+
+    pub fn chunk_bytes(&self) -> usize {
+        self.chunk_bytes
+    }
+
+    pub fn n_chunks(&self) -> usize {
+        self.chunks.len()
+    }
+
+    pub fn free_chunks(&self) -> usize {
+        self.free_chunks.len()
+    }
+
+    /// Register a page class.  `page_bytes` must divide the chunk size.
+    pub fn class(&mut self, name: &str, page_bytes: usize) -> ClassId {
+        assert!(page_bytes > 0 && self.chunk_bytes.is_multiple_of(page_bytes));
+        let ppc = (self.chunk_bytes / page_bytes) as u32;
+        self.classes.push(Class {
+            name: name.to_string(),
+            page_bytes,
+            pages_per_chunk: ppc,
+            free: Vec::new(),
+            refs: vec![0; self.chunks.len() * ppc as usize],
+        });
+        self.classes.len() - 1
+    }
+
+    pub fn classes(&self) -> &[Class] {
+        &self.classes
+    }
+
+    /// Pin a contiguous run of `n` chunks (weights).  Returns the first chunk.
+    pub fn reserve(&mut self, n: u32) -> Result<ChunkId, OutOfMemory> {
+        if n == 0 {
+            return Err(OutOfMemory);
+        }
+        let start = self.find_run(n).ok_or(OutOfMemory)?;
+        self.chunks[start as usize] = Chunk::Run { len: n };
+        for c in start + 1..start + n {
+            self.chunks[c as usize] = Chunk::RunTail;
+        }
+        self.free_chunks.retain(|&c| c < start || c >= start + n);
+        Ok(start)
+    }
+
+    fn find_run(&self, n: u32) -> Option<ChunkId> {
+        let mut run = 0u32;
+        for (i, c) in self.chunks.iter().enumerate() {
+            run = if *c == Chunk::Free { run + 1 } else { 0 };
+            if run == n {
+                return Some(i as u32 + 1 - n);
+            }
+        }
+        None
+    }
+
+    pub fn release(&mut self, start: ChunkId) {
+        let Chunk::Run { len } = self.chunks[start as usize] else {
+            panic!("release of chunk {start} which is not the start of a run");
+        };
+        for c in start..start + len {
+            self.chunks[c as usize] = Chunk::Free;
+            self.free_chunks.push(c);
+        }
+    }
+
+    /// Pages the class can still hand out without evicting anything.
+    pub fn available(&self, class: ClassId) -> usize {
+        let c = &self.classes[class];
+        c.free.len() + self.free_chunks.len() * c.pages_per_chunk as usize
+    }
+
+    /// Allocate `n` pages with refcount 1.  Fails without side effects.
+    pub fn alloc(&mut self, class: ClassId, n: usize) -> Result<Vec<PageId>, OutOfMemory> {
+        if self.available(class) < n {
+            self.reclaim();
+            if self.available(class) < n {
+                return Err(OutOfMemory);
+            }
+        }
+        while self.classes[class].free.len() < n {
+            let chunk = self.free_chunks.pop().expect("available() lied");
+            self.chunks[chunk as usize] = Chunk::Slab { class, used: 0 };
+            let c = &mut self.classes[class];
+            let first = chunk * c.pages_per_chunk;
+            c.free.extend((first..first + c.pages_per_chunk).rev());
+        }
+        let c = &mut self.classes[class];
+        let pages: Vec<PageId> = c.free.drain(c.free.len() - n..).collect();
+        for &p in &pages {
+            c.refs[p as usize] = 1;
+            let Chunk::Slab { used, .. } = &mut self.chunks[(p / c.pages_per_chunk) as usize]
+            else {
+                unreachable!()
+            };
+            *used += 1;
+        }
+        Ok(pages)
+    }
+
+    /// Like `alloc`, but evicts index entries (least recently used first)
+    /// until the request fits or nothing evictable is left.
+    pub fn alloc_or_evict(&mut self, class: ClassId, n: usize) -> Result<Vec<PageId>, OutOfMemory> {
+        loop {
+            match self.alloc(class, n) {
+                Ok(pages) => return Ok(pages),
+                Err(OutOfMemory) if self.evict_one() => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// Take one more reference on a page (sharing between requests).
+    pub fn share(&mut self, class: ClassId, page: PageId) {
+        let r = &mut self.classes[class].refs[page as usize];
+        assert!(*r > 0, "share of unallocated page {page}");
+        *r += 1;
+    }
+
+    pub fn refcount(&self, class: ClassId, page: PageId) -> u32 {
+        self.classes[class].refs[page as usize]
+    }
+
+    /// Drop one reference; the page returns to the free list at zero.
+    pub fn free(&mut self, class: ClassId, page: PageId) {
+        let c = &mut self.classes[class];
+        let r = &mut c.refs[page as usize];
+        assert!(*r > 0, "free of unallocated page {page}");
+        *r -= 1;
+        if *r == 0 {
+            c.free.push(page);
+            let Chunk::Slab { used, .. } = &mut self.chunks[(page / c.pages_per_chunk) as usize]
+            else {
+                unreachable!()
+            };
+            *used -= 1;
+        }
+    }
+
+    pub fn free_all(&mut self, class: ClassId, pages: &[PageId]) {
+        for &p in pages {
+            self.free(class, p);
+        }
+    }
+
+    /// Make `page` private to the caller before a write.  Returns the page to
+    /// write to and whether the caller must copy the old contents into it.
+    pub fn cow(&mut self, class: ClassId, page: PageId) -> Result<(PageId, bool), OutOfMemory> {
+        if self.refcount(class, page) == 1 {
+            return Ok((page, false));
+        }
+        let fresh = self.alloc_or_evict(class, 1)?[0];
+        self.free(class, page);
+        Ok((fresh, true))
+    }
+
+    /// Return fully free slabs to the chunk pool so other classes can use them.
+    fn reclaim(&mut self) {
+        for (i, chunk) in self.chunks.iter_mut().enumerate() {
+            if let Chunk::Slab { class, used: 0 } = *chunk {
+                *chunk = Chunk::Free;
+                self.free_chunks.push(i as u32);
+                let c = &mut self.classes[class];
+                let ppc = c.pages_per_chunk;
+                c.free.retain(|&p| p / ppc != i as u32);
+            }
+        }
+    }
+
+    // ----- content index ---------------------------------------------------
+
+    /// Remember `pages` under `hash`.  The index takes its own reference.
+    pub fn insert(&mut self, hash: u64, class: ClassId, pages: &[PageId]) {
+        if self.index.contains_key(&hash) {
+            return;
+        }
+        for &p in pages {
+            self.share(class, p);
+        }
+        self.tick += 1;
+        self.lru.insert((self.tick, hash));
+        self.index.insert(
+            hash,
+            Entry {
+                class,
+                pages: pages.to_vec(),
+                last_use: self.tick,
+            },
+        );
+    }
+
+    /// Look up `hash`, marking it recently used.  The caller must `share`
+    /// the pages it keeps.
+    pub fn lookup(&mut self, hash: u64) -> Option<(ClassId, &[PageId])> {
+        let e = self.index.get_mut(&hash)?;
+        self.lru.remove(&(e.last_use, hash));
+        self.tick += 1;
+        e.last_use = self.tick;
+        self.lru.insert((self.tick, hash));
+        Some((e.class, &e.pages))
+    }
+
+    pub fn index_len(&self) -> usize {
+        self.index.len()
+    }
+
+    /// Drop the least recently used entry whose pages nobody else holds.
+    pub fn evict_one(&mut self) -> bool {
+        let victim = self.lru.iter().copied().find(|&(_, h)| {
+            let e = &self.index[&h];
+            e.pages
+                .iter()
+                .all(|&p| self.classes[e.class].refs[p as usize] == 1)
+        });
+        let Some(key) = victim else { return false };
+        self.lru.remove(&key);
+        let e = self.index.remove(&key.1).unwrap();
+        self.free_all(e.class, &e.pages);
+        true
+    }
+
+    pub fn evict(&mut self, hash: u64) {
+        if let Some(e) = self.index.remove(&hash) {
+            self.lru.remove(&(e.last_use, hash));
+            self.free_all(e.class, &e.pages);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MB: usize = 1 << 20;
+
+    fn arena() -> Arena {
+        Arena::new(8 * MB, 2 * MB)
+    }
+
+    #[test]
+    fn alloc_free_roundtrip() {
+        let mut a = arena();
+        let kv = a.class("kv", 512 * 1024);
+        assert_eq!(a.available(kv), 16);
+        let pages = a.alloc(kv, 5).unwrap();
+        assert_eq!(pages.len(), 5);
+        assert_eq!(a.available(kv), 11);
+        assert_eq!(a.free_chunks(), 2);
+        for &p in &pages {
+            assert_eq!(a.refcount(kv, p), 1);
+        }
+        a.free_all(kv, &pages);
+        assert_eq!(a.available(kv), 16);
+        assert!(pages.iter().all(|&p| a.refcount(kv, p) == 0));
+    }
+
+    #[test]
+    fn page_ids_map_to_distinct_byte_ranges() {
+        let mut a = arena();
+        let kv = a.class("kv", 512 * 1024);
+        let pages = a.alloc(kv, 16).unwrap();
+        let mut offsets: Vec<usize> = pages.iter().map(|&p| p as usize * 512 * 1024).collect();
+        offsets.sort();
+        offsets.dedup();
+        assert_eq!(offsets.len(), 16);
+        assert!(offsets.iter().all(|&o| o + 512 * 1024 <= 8 * MB));
+    }
+
+    #[test]
+    fn out_of_memory_has_no_side_effects() {
+        let mut a = arena();
+        let kv = a.class("kv", MB);
+        assert_eq!(a.alloc(kv, 9), Err(OutOfMemory));
+        assert_eq!(a.available(kv), 8);
+        let p = a.alloc(kv, 8).unwrap();
+        assert_eq!(a.alloc(kv, 1), Err(OutOfMemory));
+        a.free_all(kv, &p);
+    }
+
+    #[test]
+    fn chunks_flow_between_classes() {
+        let mut a = arena();
+        let big = a.class("latent", 2 * MB);
+        let small = a.class("kv", 256 * 1024);
+        let s = a.alloc(small, 32).unwrap();
+        assert_eq!(a.alloc(big, 1), Err(OutOfMemory));
+        a.free_all(small, &s);
+        // Slabs are empty but still owned by `small` until reclaimed.
+        assert_eq!(a.free_chunks(), 0);
+        let b = a.alloc(big, 4).unwrap();
+        assert_eq!(b.len(), 4);
+        assert_eq!(a.available(small), 0);
+        a.free_all(big, &b);
+        assert_eq!(a.alloc(small, 32).unwrap().len(), 32);
+    }
+
+    #[test]
+    fn reclaim_keeps_partially_used_slabs() {
+        let mut a = arena();
+        let big = a.class("latent", 2 * MB);
+        let small = a.class("kv", MB);
+        let s = a.alloc(small, 8).unwrap();
+        // Free everything except one page in the first slab.
+        a.free_all(small, &s[1..]);
+        assert_eq!(a.alloc(big, 3).unwrap().len(), 3);
+        assert_eq!(a.alloc(big, 1), Err(OutOfMemory));
+        assert_eq!(a.refcount(small, s[0]), 1);
+        assert_eq!(a.available(small), 1);
+    }
+
+    #[test]
+    fn runs_are_contiguous_and_pinned() {
+        let mut a = arena();
+        let kv = a.class("kv", MB);
+        let w = a.reserve(3).unwrap();
+        assert_eq!(w, 0);
+        assert_eq!(a.free_chunks(), 1);
+        assert_eq!(a.alloc(kv, 2).unwrap().len(), 2);
+        assert_eq!(a.reserve(1), Err(OutOfMemory));
+        a.release(w);
+        assert_eq!(a.reserve(2).unwrap(), 0);
+        assert_eq!(a.reserve(2), Err(OutOfMemory));
+        assert_eq!(a.reserve(1).unwrap(), 2);
+    }
+
+    #[test]
+    fn share_and_cow() {
+        let mut a = arena();
+        let kv = a.class("kv", MB);
+        let p = a.alloc(kv, 1).unwrap()[0];
+        assert_eq!(a.cow(kv, p).unwrap(), (p, false));
+        a.share(kv, p);
+        assert_eq!(a.refcount(kv, p), 2);
+        let (q, copy) = a.cow(kv, p).unwrap();
+        assert!(copy);
+        assert_ne!(q, p);
+        assert_eq!(a.refcount(kv, p), 1);
+        assert_eq!(a.refcount(kv, q), 1);
+    }
+
+    #[test]
+    fn index_holds_pages_and_evicts_lru() {
+        let mut a = arena();
+        let kv = a.class("kv", MB);
+        let p1 = a.alloc(kv, 4).unwrap();
+        let p2 = a.alloc(kv, 4).unwrap();
+        a.insert(1, kv, &p1);
+        a.insert(2, kv, &p2);
+        a.free_all(kv, &p1);
+        a.free_all(kv, &p2);
+        // Both entries alive, arena full.
+        assert_eq!(a.alloc(kv, 1), Err(OutOfMemory));
+        // Touch 1 so 2 becomes the eviction victim.
+        assert!(a.lookup(1).is_some());
+        let q = a.alloc_or_evict(kv, 4).unwrap();
+        assert_eq!(q.len(), 4);
+        assert!(a.lookup(2).is_none());
+        assert!(a.lookup(1).is_some());
+        // 1 is still referenced by the index only; a live holder blocks eviction.
+        let (_, pages) = a.lookup(1).unwrap();
+        let held = pages[0];
+        a.share(kv, held);
+        assert!(!a.evict_one());
+        a.free(kv, held);
+        assert!(a.evict_one());
+        assert_eq!(a.index_len(), 0);
+        a.free_all(kv, &q);
+        assert_eq!(a.available(kv), 8);
+    }
+
+    #[test]
+    fn insert_is_idempotent() {
+        let mut a = arena();
+        let kv = a.class("kv", MB);
+        let p = a.alloc(kv, 1).unwrap();
+        a.insert(7, kv, &p);
+        a.insert(7, kv, &p);
+        assert_eq!(a.refcount(kv, p[0]), 2);
+        a.evict(7);
+        assert_eq!(a.refcount(kv, p[0]), 1);
+    }
+}

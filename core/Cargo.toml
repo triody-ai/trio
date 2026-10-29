@@ -1,0 +1,17 @@
+[package]
+name = "omni-core"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Data structures of the omni inference engine: pages, streams, plans, scheduler"
+
+[lib]
+name = "omni_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pyo3 = { version = "0.26", features = ["extension-module", "abi3-py310"], optional = true }
+
+[features]
+default = []
+python = ["dep:pyo3"]

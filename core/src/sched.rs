@@ -1,0 +1,1721 @@
+//! Scheduler: turns requests on plans into launches on one device.
+//!
+//! The unit of scheduling is a step, never a request.  Every tick, for each
+//! stepper, the runnable nodes are ordered by the deadline of what they will
+//! produce next (earliest first, undated last) and packed into one launch
+//! until the stepper's token budget, its time budget or the earliest
+//! deadline would be violated.  Memory is taken from the arena as rows are
+//! packed; when it runs out, the most recently admitted running request is
+//! preempted and recomputed later.
+//!
+//! The scheduler owns the arena and the streams.  Python owns the bytes and
+//! the math; it receives launches, executes them and reports outputs back.
+
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, VecDeque};
+use std::hash::{Hash, Hasher};
+
+use crate::cost::{CostModel, Resource};
+use crate::page::{Arena, ClassId, OutOfMemory, PageId};
+use crate::plan::{Kind, Plan};
+use crate::stream::{Clock, Element, Payload, Stream};
+
+pub type RequestId = u64;
+pub type StepperId = usize;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SamplingParams {
+    pub temperature: f32,
+    pub top_p: f32,
+    pub top_k: i32,
+    pub max_new: u32,
+    pub eos: Vec<i32>,
+    pub seed: Option<u64>,
+}
+
+impl Default for SamplingParams {
+    fn default() -> Self {
+        SamplingParams {
+            temperature: 1.0,
+            top_p: 1.0,
+            top_k: -1,
+            max_new: 16,
+            eos: Vec::new(),
+            seed: None,
+        }
+    }
+}
+
+/// What the scheduler needs to know about a stepper.  Everything else about
+/// the model stays in Python.
+#[derive(Clone, Debug)]
+pub struct StepperSpec {
+    pub name: String,
+    /// Page class and tokens per page for autoregressive KV state.
+    pub kv: Option<(ClassId, u32)>,
+    /// Bytes of state read per token of context (cost model input).
+    pub state_bytes_per_token: u64,
+    /// Pages of resident state per request (diffusion latents).
+    pub state_pages: Option<(ClassId, u32)>,
+    pub max_tokens: u32,
+    pub max_rows: u32,
+    /// Reservation: (period, budget) in seconds.  A step is promised every
+    /// period and must fit the budget.
+    pub reservation: Option<(f64, f64)>,
+}
+
+#[derive(Clone, Debug)]
+pub enum RowKind {
+    Ar {
+        /// Tokens to process this step.
+        tokens: Vec<i32>,
+        /// Position of the first of them.
+        start: u64,
+        /// Full page table after allocation.
+        pages: Vec<PageId>,
+        /// Whether this step produces a token.
+        sample: bool,
+        sampling: SamplingParams,
+    },
+    Map {
+        elements: Vec<Element>,
+        from: u64,
+        to: u64,
+        last: bool,
+    },
+    Diffusion {
+        step: u32,
+        steps: u32,
+        pages: Vec<PageId>,
+        cond: Option<Payload>,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct Row {
+    pub request: RequestId,
+    pub node: usize,
+    pub kind: RowKind,
+}
+
+#[derive(Clone, Debug)]
+pub struct Launch {
+    pub id: u64,
+    pub stepper: StepperId,
+    pub rows: Vec<Row>,
+    pub resource: Resource,
+}
+
+/// What Python reports for one row.
+#[derive(Clone, Debug)]
+pub enum RowOutput {
+    /// A sampled token (autoregressive rows with `sample`).
+    Token(i32),
+    /// Produced elements, each with the positions it covers.
+    Elements(Vec<(Payload, u64)>),
+    /// Nothing produced (prefill chunk, intermediate diffusion step).
+    Nothing,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    Output {
+        request: RequestId,
+        node: usize,
+        element: ElementOut,
+    },
+    Finished {
+        request: RequestId,
+    },
+    Failed {
+        request: RequestId,
+        reason: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ElementOut {
+    pub pos: u64,
+    pub len: u64,
+    pub payload: Payload,
+}
+
+#[derive(Debug)]
+enum NodeState {
+    Ar {
+        tokens: Vec<i32>,
+        computed: usize,
+        pages: Vec<PageId>,
+        /// Full blocks already published to the content index.
+        indexed: usize,
+        hashes: Vec<u64>,
+        generated: u32,
+        input_closed: bool,
+        sampling: SamplingParams,
+        done: bool,
+    },
+    Map {
+        consumed: u64,
+        done: bool,
+    },
+    Diffusion {
+        step: u32,
+        pages: Vec<PageId>,
+        cond: Option<Payload>,
+        done: bool,
+    },
+}
+
+struct Request {
+    plan: Plan,
+    nodes: Vec<NodeState>,
+    /// One output stream per node.  Consumer `i` of node `n`'s stream is the
+    /// `i`-th consumer edge in plan order; the client, if any, comes last.
+    streams: Vec<Stream>,
+    arrival: u64,
+    /// Order of admission into running state, for preemption.
+    seq: u64,
+    failed: bool,
+}
+
+struct StepperState {
+    spec: StepperSpec,
+    cost: CostModel,
+}
+
+pub struct Scheduler {
+    pub arena: Arena,
+    steppers: Vec<StepperState>,
+    stepper_by_name: HashMap<String, StepperId>,
+    requests: HashMap<RequestId, Request>,
+    /// Admission order, oldest first.
+    order: VecDeque<RequestId>,
+    launches: HashMap<u64, Launch>,
+    next_launch: u64,
+    next_seq: u64,
+    events: Vec<Event>,
+}
+
+impl Scheduler {
+    pub fn new(arena: Arena) -> Scheduler {
+        Scheduler {
+            arena,
+            steppers: Vec::new(),
+            stepper_by_name: HashMap::new(),
+            requests: HashMap::new(),
+            order: VecDeque::new(),
+            launches: HashMap::new(),
+            next_launch: 0,
+            next_seq: 0,
+            events: Vec::new(),
+        }
+    }
+
+    pub fn register(&mut self, spec: StepperSpec) -> StepperId {
+        assert!(spec.max_tokens > 0 && spec.max_rows > 0);
+        let id = self.steppers.len();
+        self.stepper_by_name.insert(spec.name.clone(), id);
+        self.steppers.push(StepperState {
+            spec,
+            cost: CostModel::new(0.995),
+        });
+        id
+    }
+
+    pub fn stepper(&self, name: &str) -> Option<StepperId> {
+        self.stepper_by_name.get(name).copied()
+    }
+
+    pub fn cost(&self, stepper: StepperId) -> &CostModel {
+        &self.steppers[stepper].cost
+    }
+
+    // ----- admission ---------------------------------------------------------
+
+    /// Admit a request.  `prompts[n]` is the input of source node `n`.
+    pub fn submit(
+        &mut self,
+        id: RequestId,
+        plan: Plan,
+        prompts: HashMap<usize, Payload>,
+        sampling: HashMap<usize, SamplingParams>,
+        clocks: HashMap<usize, Clock>,
+        now_ns: u64,
+    ) -> Result<(), String> {
+        plan.validate()?;
+        if self.requests.contains_key(&id) {
+            return Err(format!("request {id} already exists"));
+        }
+        let mut nodes = Vec::with_capacity(plan.nodes.len());
+        let mut streams = Vec::with_capacity(plan.nodes.len());
+        for (n, node) in plan.nodes.iter().enumerate() {
+            let stepper = self
+                .stepper_by_name
+                .get(&node.stepper)
+                .ok_or_else(|| format!("unknown stepper {}", node.stepper))?;
+            let spec = &self.steppers[*stepper].spec;
+            let is_source = plan.inputs(n).next().is_none();
+            let state = match node.kind {
+                Kind::Ar => {
+                    if spec.kv.is_none() {
+                        return Err(format!("stepper {} has no KV class", node.stepper));
+                    }
+                    let tokens = match prompts.get(&n) {
+                        Some(Payload::Tokens(t)) => t.clone(),
+                        Some(_) => return Err(format!("node {} expects token input", node.name)),
+                        None if is_source => {
+                            return Err(format!("node {} has no prompt", node.name))
+                        }
+                        None => Vec::new(),
+                    };
+                    let sampling = sampling.get(&n).cloned().unwrap_or_default();
+                    let hashes = block_hashes(&tokens, spec.kv.unwrap().1 as usize, 0, &[]);
+                    NodeState::Ar {
+                        tokens,
+                        computed: 0,
+                        pages: Vec::new(),
+                        indexed: 0,
+                        hashes,
+                        generated: 0,
+                        input_closed: is_source,
+                        sampling,
+                        done: false,
+                    }
+                }
+                Kind::Map { .. } => NodeState::Map {
+                    consumed: 0,
+                    done: false,
+                },
+                Kind::Diffusion { .. } => NodeState::Diffusion {
+                    step: 0,
+                    pages: Vec::new(),
+                    cond: prompts.get(&n).cloned(),
+                    done: false,
+                },
+            };
+            nodes.push(state);
+            let consumers = plan.consumers(n).count() + plan.outputs.contains(&n) as usize;
+            let window = plan
+                .consumers(n)
+                .map(|(_, e)| e.window)
+                .min()
+                .unwrap_or(u64::MAX / 4);
+            let clock = clocks
+                .get(&n)
+                .copied()
+                .or_else(|| plan.consumers(n).find_map(|(_, e)| e.clock));
+            streams.push(Stream::new(window, consumers.max(1), clock));
+        }
+        // Source Map/Diffusion inputs arrive as a single element on a
+        // synthetic stream; model them by pre-filling the node's own input.
+        for (n, node) in plan.nodes.iter().enumerate() {
+            if let Kind::Map { .. } = node.kind {
+                if plan.inputs(n).next().is_none() {
+                    return Err(format!("map node {} needs an input edge", node.name));
+                }
+            }
+        }
+        self.requests.insert(
+            id,
+            Request {
+                plan,
+                nodes,
+                streams,
+                arrival: now_ns,
+                seq: self.next_seq,
+                failed: false,
+            },
+        );
+        self.next_seq += 1;
+        self.order.push_back(id);
+        Ok(())
+    }
+
+    /// Append input to an autoregressive source node (streamed prompts).
+    pub fn feed(
+        &mut self,
+        id: RequestId,
+        node: usize,
+        tokens: &[i32],
+        close: bool,
+    ) -> Result<(), String> {
+        let req = self.requests.get_mut(&id).ok_or("unknown request")?;
+        let tpp = self.steppers[self.stepper_by_name[&req.plan.nodes[node].stepper]]
+            .spec
+            .kv
+            .map(|k| k.1)
+            .unwrap_or(1);
+        match &mut req.nodes[node] {
+            NodeState::Ar {
+                tokens: t,
+                input_closed,
+                hashes,
+                ..
+            } if !*input_closed => {
+                let old = t.len();
+                t.extend_from_slice(tokens);
+                let more = block_hashes(t, tpp as usize, old, hashes);
+                hashes.extend(more);
+                *input_closed = close;
+                Ok(())
+            }
+            _ => Err("node does not accept input".into()),
+        }
+    }
+
+    pub fn abort(&mut self, id: RequestId) {
+        if let Some(mut req) = self.requests.remove(&id) {
+            self.order.retain(|&r| r != id);
+            self.release_all(&mut req);
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.requests.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.requests.is_empty()
+    }
+
+    pub fn drain_events(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.events)
+    }
+
+    // ----- deadlines ---------------------------------------------------------
+
+    fn period(&self, stepper: StepperId) -> f64 {
+        let s = &self.steppers[stepper];
+        s.spec
+            .reservation
+            .map(|r| r.0)
+            .or_else(|| {
+                s.cost.predict(Resource {
+                    tokens: 1,
+                    ..Default::default()
+                })
+            })
+            .unwrap_or(0.0)
+    }
+
+    /// Deadline for producing position `pos` on node `n`, inherited through
+    /// the consumers of its output.
+    fn deadline(&self, req: &Request, n: usize, pos: u64) -> Option<u64> {
+        let mut d = req.streams[n].deadline_ns(pos);
+        for (_, e) in req.plan.consumers(n) {
+            let m = e.to;
+            let stepper = self.stepper_by_name[&req.plan.nodes[m].stepper];
+            let period = (self.period(stepper) * 1e9) as u64;
+            let dm = match req.plan.nodes[m].kind {
+                Kind::Map { stride, .. } => {
+                    let out = map_out(&req.nodes[m], &req.streams[m], stride, pos);
+                    self.deadline(req, m, out)
+                }
+                _ => self.deadline(req, m, 0),
+            };
+            if let Some(dm) = dm {
+                let dm = dm.saturating_sub(period);
+                d = Some(d.map_or(dm, |x| x.min(dm)));
+            }
+        }
+        d
+    }
+
+    // ----- tick --------------------------------------------------------------
+
+    pub fn tick(&mut self, now_ns: u64) -> Vec<Launch> {
+        let mut launches = Vec::new();
+        for stepper in 0..self.steppers.len() {
+            if let Some(l) = self.pack(stepper, now_ns) {
+                launches.push(l);
+            }
+        }
+        launches
+    }
+
+    fn pack(&mut self, stepper: StepperId, now_ns: u64) -> Option<Launch> {
+        let spec = self.steppers[stepper].spec.clone();
+        // Candidates: (deadline, arrival, request, node)
+        let mut cands: Vec<(u64, u64, RequestId, usize)> = Vec::new();
+        for &id in &self.order {
+            let req = &self.requests[&id];
+            if req.failed {
+                continue;
+            }
+            for (n, node) in req.plan.nodes.iter().enumerate() {
+                if self.stepper_by_name[&node.stepper] != stepper || !self.runnable(req, n) {
+                    continue;
+                }
+                let pos = next_pos(&req.nodes[n], &req.streams[n]);
+                let d = self.deadline(req, n, pos).unwrap_or(u64::MAX);
+                cands.push((d, req.arrival, id, n));
+            }
+        }
+        if cands.is_empty() {
+            return None;
+        }
+        cands.sort_unstable();
+
+        let mut rows: Vec<Row> = Vec::new();
+        let mut total = Resource::default();
+        let mut used_tokens: u32 = 0;
+        let mut earliest: u64 = u64::MAX;
+        let budget = spec.reservation.map(|r| r.1);
+        for (deadline, _, id, n) in cands {
+            if rows.len() as u32 >= spec.max_rows {
+                break;
+            }
+            let room = spec.max_tokens - used_tokens;
+            if room == 0 {
+                break;
+            }
+            // A running request that cannot grow its KV preempts a newer one
+            // rather than stalling; admission of new work just waits.
+            let running = matches!(self.requests[&id].nodes[n], NodeState::Ar { computed, .. } if computed > 0);
+            let row = match self.make_row(id, n, &spec, room) {
+                Some(r) => r,
+                None if running && self.preempt(id) => match self.make_row(id, n, &spec, room) {
+                    Some(r) => r,
+                    None => continue,
+                },
+                None => continue,
+            };
+            let (kind, res) = row;
+            let next = total + res;
+            if !rows.is_empty() {
+                if let Some(t) = self.steppers[stepper].cost.predict(next) {
+                    let slack = earliest.min(deadline).saturating_sub(now_ns) as f64 / 1e9;
+                    if budget.is_some_and(|b| t > b)
+                        || (earliest.min(deadline) != u64::MAX && t > slack)
+                    {
+                        self.unmake_row(id, n, &kind);
+                        break;
+                    }
+                }
+            }
+            total = next;
+            used_tokens += res.tokens as u32;
+            earliest = earliest.min(deadline);
+            rows.push(Row {
+                request: id,
+                node: n,
+                kind,
+            });
+        }
+        if rows.is_empty() {
+            return None;
+        }
+        let launch = Launch {
+            id: self.next_launch,
+            stepper,
+            rows,
+            resource: total,
+        };
+        self.next_launch += 1;
+        self.launches.insert(launch.id, launch.clone());
+        Some(launch)
+    }
+
+    fn runnable(&self, req: &Request, n: usize) -> bool {
+        let out = &req.streams[n];
+        match &req.nodes[n] {
+            NodeState::Ar {
+                tokens,
+                computed,
+                input_closed,
+                done,
+                ..
+            } => {
+                if *done {
+                    return false;
+                }
+                if *computed < tokens.len() {
+                    // Prefill, or decode of the last sampled token.
+                    let will_sample = *input_closed;
+                    !will_sample || out.credit() >= 1
+                } else {
+                    false
+                }
+            }
+            NodeState::Map { done, .. } => {
+                if *done {
+                    return false;
+                }
+                let (edge, input) = input_of(req, n);
+                let Kind::Map { stride, .. } = req.plan.nodes[n].kind else {
+                    unreachable!()
+                };
+                let pending = input.pending(edge);
+                (pending >= stride || (input.eos().is_some() && pending > 0)) && out.credit() >= 1
+            }
+            NodeState::Diffusion { cond, done, .. } => {
+                !*done && cond.is_some() && out.credit() >= 1
+            }
+        }
+    }
+
+    fn make_row(
+        &mut self,
+        id: RequestId,
+        n: usize,
+        spec: &StepperSpec,
+        room: u32,
+    ) -> Option<(RowKind, Resource)> {
+        let kind = self.requests[&id].plan.nodes[n].kind;
+        if let Kind::Map { stride, lookback } = kind {
+            let req = &self.requests[&id];
+            let NodeState::Map { consumed, .. } = req.nodes[n] else {
+                unreachable!()
+            };
+            let (edge, input) = input_of(req, n);
+            let n_pos = input.pending(edge).min(stride);
+            let from = consumed.saturating_sub(lookback).max(input.oldest());
+            let to = consumed + n_pos;
+            let last = input.eos() == Some(to);
+            let elements: Vec<Element> = input.range(from, to).cloned().collect();
+            let res = Resource {
+                tokens: n_pos,
+                ..Default::default()
+            };
+            return Some((
+                RowKind::Map {
+                    elements,
+                    from,
+                    to,
+                    last,
+                },
+                res,
+            ));
+        }
+        let req = self.requests.get_mut(&id).unwrap();
+        match &mut req.nodes[n] {
+            NodeState::Ar {
+                tokens,
+                computed,
+                pages,
+                hashes,
+                input_closed,
+                sampling,
+                ..
+            } => {
+                let (class, tpp) = spec.kv.unwrap();
+                if *computed == 0 && pages.is_empty() {
+                    // First step: reuse any cached prefix.
+                    let mut cached = 0;
+                    for (i, h) in hashes.iter().enumerate() {
+                        let Some((_, ps)) = self.arena.lookup(*h) else {
+                            break;
+                        };
+                        let p = ps[0];
+                        self.arena.share(class, p);
+                        pages.push(p);
+                        cached = (i + 1) * tpp as usize;
+                    }
+                    // The last token must be recomputed to produce logits.
+                    *computed = cached.min(tokens.len().saturating_sub(1));
+                }
+                let n_tok = (tokens.len() - *computed).min(room as usize);
+                let end = *computed + n_tok;
+                let need = end.div_ceil(tpp as usize);
+                if pages.len() < need {
+                    let want = need - pages.len();
+                    match self.arena.alloc_or_evict(class, want) {
+                        Ok(mut p) => pages.append(&mut p),
+                        Err(OutOfMemory) => return None,
+                    }
+                }
+                let sample = *input_closed && end == tokens.len();
+                let chunk = tokens[*computed..end].to_vec();
+                let res = Resource {
+                    tokens: n_tok as u64,
+                    tokens_ctx: (n_tok * end) as u64,
+                    state_bytes: spec.state_bytes_per_token * *computed as u64,
+                };
+                let kind = RowKind::Ar {
+                    tokens: chunk,
+                    start: *computed as u64,
+                    pages: pages.clone(),
+                    sample,
+                    sampling: sampling.clone(),
+                };
+                Some((kind, res))
+            }
+            NodeState::Map { .. } => unreachable!("handled above"),
+            NodeState::Diffusion {
+                step, pages, cond, ..
+            } => {
+                let Kind::Diffusion { steps } = req.plan.nodes[n].kind else {
+                    unreachable!()
+                };
+                if let Some((class, n_pages)) = spec.state_pages {
+                    if pages.is_empty() {
+                        match self.arena.alloc_or_evict(class, n_pages as usize) {
+                            Ok(p) => *pages = p,
+                            Err(OutOfMemory) => return None,
+                        }
+                    }
+                }
+                let kind = RowKind::Diffusion {
+                    step: *step,
+                    steps,
+                    pages: pages.clone(),
+                    cond: cond.clone(),
+                };
+                Some((
+                    kind,
+                    Resource {
+                        tokens: 1,
+                        ..Default::default()
+                    },
+                ))
+            }
+        }
+    }
+
+    /// Undo page allocation of a row that did not make it into the launch.
+    fn unmake_row(&mut self, id: RequestId, n: usize, kind: &RowKind) {
+        if let RowKind::Ar { .. } = kind {
+            let req = self.requests.get_mut(&id).unwrap();
+            let spec = &self.steppers[self.stepper_by_name[&req.plan.nodes[n].stepper]].spec;
+            let (class, tpp) = spec.kv.unwrap();
+            if let NodeState::Ar {
+                computed, pages, ..
+            } = &mut req.nodes[n]
+            {
+                let need = computed.div_ceil(tpp as usize);
+                for p in pages.drain(need..) {
+                    self.arena.free(class, p);
+                }
+            }
+        }
+    }
+
+    // ----- completion --------------------------------------------------------
+
+    pub fn complete(
+        &mut self,
+        launch: u64,
+        outputs: Vec<RowOutput>,
+        elapsed_s: f64,
+    ) -> Result<(), String> {
+        let l = self.launches.remove(&launch).ok_or("unknown launch")?;
+        if outputs.len() != l.rows.len() {
+            return Err(format!(
+                "launch {launch}: {} rows, {} outputs",
+                l.rows.len(),
+                outputs.len()
+            ));
+        }
+        self.steppers[l.stepper].cost.update(l.resource, elapsed_s);
+        for (row, out) in l.rows.into_iter().zip(outputs) {
+            if !self.requests.contains_key(&row.request) {
+                continue; // aborted while in flight
+            }
+            if let Err(e) = self.apply(&row, out) {
+                self.fail(row.request, e);
+            }
+        }
+        Ok(())
+    }
+
+    fn apply(&mut self, row: &Row, out: RowOutput) -> Result<(), String> {
+        let id = row.request;
+        let n = row.node;
+        let stepper = {
+            let req = &self.requests[&id];
+            self.stepper_by_name[&req.plan.nodes[n].stepper]
+        };
+        let spec = self.steppers[stepper].spec.clone();
+        let req = self.requests.get_mut(&id).unwrap();
+        match (&row.kind, &mut req.nodes[n]) {
+            (
+                RowKind::Ar {
+                    tokens: chunk,
+                    sample,
+                    ..
+                },
+                NodeState::Ar {
+                    tokens,
+                    computed,
+                    pages,
+                    indexed,
+                    hashes,
+                    generated,
+                    sampling,
+                    done,
+                    ..
+                },
+            ) => {
+                *computed += chunk.len();
+                if *sample {
+                    let RowOutput::Token(t) = out else {
+                        return Err("expected a token".into());
+                    };
+                    tokens.push(t);
+                    *generated += 1;
+                    let (_, tpp) = spec.kv.unwrap();
+                    let more = block_hashes(tokens, tpp as usize, tokens.len() - 1, hashes);
+                    hashes.extend(more);
+                    req.streams[n]
+                        .push(Payload::Tokens(vec![t]), 1)
+                        .map_err(|_| "output window full")?;
+                    if sampling.eos.contains(&t) || *generated >= sampling.max_new {
+                        *done = true;
+                        req.streams[n].finish();
+                    }
+                }
+                // Publish newly completed blocks.
+                let (class, tpp) = spec.kv.unwrap();
+                let full = *computed / tpp as usize;
+                while *indexed < full {
+                    self.arena
+                        .insert(hashes[*indexed], class, &pages[*indexed..*indexed + 1]);
+                    *indexed += 1;
+                }
+                if *done {
+                    for p in pages.drain(..) {
+                        self.arena.free(class, p);
+                    }
+                }
+            }
+            (RowKind::Map { to, last, .. }, NodeState::Map { consumed, done }) => {
+                *consumed = *to;
+                let RowOutput::Elements(elems) = out else {
+                    return Err("expected elements".into());
+                };
+                for (payload, len) in elems {
+                    req.streams[n]
+                        .push(payload, len)
+                        .map_err(|_| "output window full")?;
+                }
+                if *last {
+                    *done = true;
+                    req.streams[n].finish();
+                }
+                let (edge, from) = {
+                    let (_, e) = req.plan.inputs(n).next().unwrap();
+                    (
+                        req.plan
+                            .consumers(e.from)
+                            .position(|(_, c)| c.to == n)
+                            .unwrap(),
+                        e.from,
+                    )
+                };
+                let Kind::Map { lookback, .. } = req.plan.nodes[n].kind else {
+                    unreachable!()
+                };
+                let dropped = req.streams[from].advance(edge, *to, lookback);
+                self.release_elements(dropped);
+            }
+            (
+                RowKind::Diffusion { .. },
+                NodeState::Diffusion {
+                    step,
+                    pages,
+                    cond,
+                    done,
+                },
+            ) => {
+                *step += 1;
+                let Kind::Diffusion { steps } = req.plan.nodes[n].kind else {
+                    unreachable!()
+                };
+                if let RowOutput::Elements(elems) = out {
+                    for (payload, len) in elems {
+                        req.streams[n]
+                            .push(payload, len)
+                            .map_err(|_| "output window full")?;
+                    }
+                }
+                if *step >= steps {
+                    *done = true;
+                    *cond = None;
+                    req.streams[n].finish();
+                    if let Some((class, _)) = spec.state_pages {
+                        for p in pages.drain(..) {
+                            self.arena.free(class, p);
+                        }
+                    }
+                }
+            }
+            _ => return Err("row kind does not match node state".into()),
+        }
+        self.emit(id);
+        Ok(())
+    }
+
+    /// Hand client-visible output to the events queue and notice completion.
+    fn emit(&mut self, id: RequestId) {
+        let req = self.requests.get_mut(&id).unwrap();
+        let mut dropped = Vec::new();
+        for &n in &req.plan.outputs {
+            let client = req.plan.consumers(n).count();
+            let s = &mut req.streams[n];
+            let elems: Vec<ElementOut> = s
+                .read(client)
+                .map(|e| ElementOut {
+                    pos: e.pos,
+                    len: e.len,
+                    payload: e.payload.clone(),
+                })
+                .collect();
+            if let Some(last) = elems.last() {
+                let end = last.pos + last.len;
+                dropped.extend(s.advance(client, end, 0));
+            }
+            for element in elems {
+                self.events.push(Event::Output {
+                    request: id,
+                    node: n,
+                    element,
+                });
+            }
+        }
+        let finished = req.nodes.iter().all(|s| match s {
+            NodeState::Ar { done, .. }
+            | NodeState::Map { done, .. }
+            | NodeState::Diffusion { done, .. } => *done,
+        });
+        self.release_elements(dropped);
+        if finished {
+            let mut req = self.requests.remove(&id).unwrap();
+            self.order.retain(|&r| r != id);
+            self.release_all(&mut req);
+            self.events.push(Event::Finished { request: id });
+        }
+    }
+
+    fn fail(&mut self, id: RequestId, reason: String) {
+        if let Some(mut req) = self.requests.remove(&id) {
+            self.order.retain(|&r| r != id);
+            self.release_all(&mut req);
+            self.events.push(Event::Failed {
+                request: id,
+                reason,
+            });
+        }
+    }
+
+    fn release_elements(&mut self, elems: Vec<Element>) {
+        for e in elems {
+            if let Payload::Pages { class, pages } = e.payload {
+                self.arena.free_all(class, &pages);
+            }
+        }
+    }
+
+    fn release_all(&mut self, req: &mut Request) {
+        for (n, state) in req.nodes.iter_mut().enumerate() {
+            let spec = &self.steppers[self.stepper_by_name[&req.plan.nodes[n].stepper]].spec;
+            match state {
+                NodeState::Ar { pages, .. } => {
+                    let (class, _) = spec.kv.unwrap();
+                    for p in pages.drain(..) {
+                        self.arena.free(class, p);
+                    }
+                }
+                NodeState::Diffusion { pages, .. } => {
+                    if let Some((class, _)) = spec.state_pages {
+                        for p in pages.drain(..) {
+                            self.arena.free(class, p);
+                        }
+                    }
+                }
+                NodeState::Map { .. } => {}
+            }
+        }
+        for s in &mut req.streams {
+            let dropped = s.truncate(0);
+            self.release_elements(dropped);
+        }
+    }
+
+    // ----- preemption and truncation ------------------------------------------
+
+    /// Free the KV of the most recently admitted running request other than
+    /// `keep`; it restarts from its prompt later.  Returns whether anything
+    /// was preempted.
+    pub fn preempt(&mut self, keep: RequestId) -> bool {
+        let victim = self
+            .requests
+            .iter()
+            .filter(|(&id, r)| {
+                id != keep
+                    && r.nodes
+                        .iter()
+                        .any(|s| matches!(s, NodeState::Ar { computed, .. } if *computed > 0))
+            })
+            .max_by_key(|(_, r)| r.seq)
+            .map(|(&id, _)| id);
+        let Some(id) = victim else { return false };
+        let req = self.requests.get_mut(&id).unwrap();
+        for (n, state) in req.nodes.iter_mut().enumerate() {
+            if let NodeState::Ar {
+                computed,
+                pages,
+                indexed,
+                ..
+            } = state
+            {
+                let (class, _) = self.steppers[self.stepper_by_name[&req.plan.nodes[n].stepper]]
+                    .spec
+                    .kv
+                    .unwrap();
+                for p in pages.drain(..) {
+                    self.arena.free(class, p);
+                }
+                *computed = 0;
+                *indexed = 0;
+            }
+        }
+        true
+    }
+
+    /// Drop node `n`'s output from `pos` on and roll back the node and its
+    /// consumers.  Autoregressive nodes keep their tokens before `pos` and
+    /// resume generating from there.
+    pub fn truncate(&mut self, id: RequestId, n: usize, pos: u64) -> Result<(), String> {
+        let req = self.requests.get_mut(&id).ok_or("unknown request")?;
+        let dropped = req.streams[n].truncate(pos);
+        let head = req.streams[n].head();
+        self.release_elements(dropped);
+        let req = self.requests.get_mut(&id).unwrap();
+        let spec = self.steppers[self.stepper_by_name[&req.plan.nodes[n].stepper]]
+            .spec
+            .clone();
+        match &mut req.nodes[n] {
+            NodeState::Ar {
+                tokens,
+                computed,
+                pages,
+                indexed,
+                hashes,
+                generated,
+                done,
+                ..
+            } => {
+                // Output position p is generated token p.
+                let prompt = tokens.len() - *generated as usize;
+                let keep = prompt + head as usize;
+                tokens.truncate(keep);
+                hashes.truncate(keep / spec.kv.unwrap().1 as usize);
+                *generated = head as u32;
+                // The kept last token is re-run to regenerate its logits.
+                *computed = (*computed).min(keep - 1);
+                let (class, tpp) = spec.kv.unwrap();
+                let need = computed.div_ceil(tpp as usize);
+                *indexed = (*indexed).min(need);
+                for p in pages.drain(need..) {
+                    self.arena.free(class, p);
+                }
+                *done = false;
+            }
+            NodeState::Map { consumed, done, .. } => {
+                *consumed = (*consumed).min(head);
+                *done = false;
+            }
+            NodeState::Diffusion { .. } => return Err("cannot truncate a diffusion node".into()),
+        }
+        let consumers: Vec<(usize, u64)> = req
+            .plan
+            .consumers(n)
+            .map(|(_, e)| {
+                let m = e.to;
+                let out = match req.plan.nodes[m].kind {
+                    Kind::Map { stride, .. } => {
+                        map_out(&req.nodes[m], &req.streams[m], stride, head)
+                    }
+                    _ => 0,
+                };
+                (m, out)
+            })
+            .collect();
+        for (m, out) in consumers {
+            self.truncate(id, m, out)?;
+        }
+        Ok(())
+    }
+}
+
+/// The input stream of node `n` and the consumer index `n` has on it.
+fn input_of(req: &Request, n: usize) -> (usize, &Stream) {
+    let (_, e) = req.plan.inputs(n).next().expect("node has an input");
+    let idx = req
+        .plan
+        .consumers(e.from)
+        .position(|(_, c)| c.to == n)
+        .unwrap();
+    (idx, &req.streams[e.from])
+}
+
+/// Output position of a map node that corresponds to input position `pos`.
+fn map_out(state: &NodeState, out: &Stream, stride: u64, pos: u64) -> u64 {
+    let NodeState::Map { consumed, .. } = state else {
+        return 0;
+    };
+    let per_step = out
+        .head()
+        .checked_div(consumed.div_ceil(stride))
+        .unwrap_or(0);
+    (pos / stride) * per_step
+}
+
+fn next_pos(state: &NodeState, out: &Stream) -> u64 {
+    match state {
+        NodeState::Ar { .. } | NodeState::Map { .. } | NodeState::Diffusion { .. } => out.head(),
+    }
+}
+
+/// Chained hashes of every full block of `tokens` starting at block
+/// `from_token / tpp`, given the hashes of earlier blocks.
+fn block_hashes(tokens: &[i32], tpp: usize, from_token: usize, prev: &[u64]) -> Vec<u64> {
+    let mut out = Vec::new();
+    let mut b = from_token / tpp;
+    let mut parent = if b == 0 { 0 } else { prev[b - 1] };
+    while (b + 1) * tpp <= tokens.len() {
+        if b < prev.len() {
+            parent = prev[b];
+            b += 1;
+            continue;
+        }
+        let mut h = DefaultHasher::new();
+        parent.hash(&mut h);
+        tokens[b * tpp..(b + 1) * tpp].hash(&mut h);
+        parent = h.finish();
+        out.push(parent);
+        b += 1;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::page::Arena;
+
+    const MB: usize = 1 << 20;
+
+    fn sched(arena_mb: usize, max_tokens: u32) -> (Scheduler, StepperId, ClassId) {
+        let mut arena = Arena::new(arena_mb * MB, 2 * MB);
+        let kv = arena.class("kv", 512 * 1024);
+        let mut s = Scheduler::new(arena);
+        let id = s.register(StepperSpec {
+            name: "lm".into(),
+            kv: Some((kv, 4)),
+            state_bytes_per_token: 1000,
+            state_pages: None,
+            max_tokens,
+            max_rows: 8,
+            reservation: None,
+        });
+        (s, id, kv)
+    }
+
+    fn lm_plan() -> Plan {
+        let mut p = Plan::default();
+        let n = p.add("lm", "lm", Kind::Ar);
+        p.outputs.push(n);
+        p
+    }
+
+    fn submit(s: &mut Scheduler, id: u64, prompt: &[i32], max_new: u32) {
+        let mut prompts = HashMap::new();
+        prompts.insert(0, Payload::Tokens(prompt.to_vec()));
+        let mut sampling = HashMap::new();
+        sampling.insert(
+            0,
+            SamplingParams {
+                max_new,
+                eos: vec![-1],
+                ..Default::default()
+            },
+        );
+        s.submit(id, lm_plan(), prompts, sampling, HashMap::new(), 0)
+            .unwrap();
+    }
+
+    /// Run the scheduler with a fake model that always samples `tok`.
+    fn run(s: &mut Scheduler, tok: i32, max_ticks: usize) -> Vec<Event> {
+        let mut events = Vec::new();
+        for _ in 0..max_ticks {
+            let launches = s.tick(0);
+            if launches.is_empty() {
+                break;
+            }
+            for l in launches {
+                let outs = l
+                    .rows
+                    .iter()
+                    .map(|r| match &r.kind {
+                        RowKind::Ar { sample: true, .. } => RowOutput::Token(tok),
+                        RowKind::Ar { .. } => RowOutput::Nothing,
+                        RowKind::Map { elements, .. } => {
+                            let n: usize = elements.iter().map(|e| e.len as usize).sum();
+                            RowOutput::Elements(vec![(Payload::Bytes(vec![0; n]), 2)])
+                        }
+                        RowKind::Diffusion { step, steps, .. } if step + 1 == *steps => {
+                            RowOutput::Elements(vec![(Payload::Bytes(vec![1]), 1)])
+                        }
+                        RowKind::Diffusion { .. } => RowOutput::Nothing,
+                    })
+                    .collect();
+                s.complete(l.id, outs, 0.001).unwrap();
+            }
+            events.extend(s.drain_events());
+        }
+        events
+    }
+
+    #[test]
+    fn prefill_is_chunked_then_decodes() {
+        let (mut s, _, kv) = sched(8, 5);
+        submit(&mut s, 1, &[1, 2, 3, 4, 5, 6, 7], 3);
+        let l = s.tick(0);
+        assert_eq!(l.len(), 1);
+        let RowKind::Ar {
+            tokens,
+            start,
+            sample,
+            pages,
+            ..
+        } = &l[0].rows[0].kind
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (tokens.as_slice(), *start, *sample),
+            ([1, 2, 3, 4, 5].as_slice(), 0, false)
+        );
+        assert_eq!(pages.len(), 2);
+        s.complete(l[0].id, vec![RowOutput::Nothing], 0.001)
+            .unwrap();
+        let l = s.tick(0);
+        let RowKind::Ar {
+            tokens,
+            start,
+            sample,
+            pages,
+            ..
+        } = &l[0].rows[0].kind
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (tokens.as_slice(), *start, *sample),
+            ([6, 7].as_slice(), 5, true)
+        );
+        assert_eq!(pages.len(), 2);
+        s.complete(l[0].id, vec![RowOutput::Token(9)], 0.001)
+            .unwrap();
+        let l = s.tick(0);
+        let RowKind::Ar {
+            tokens,
+            start,
+            pages,
+            ..
+        } = &l[0].rows[0].kind
+        else {
+            panic!()
+        };
+        assert_eq!((tokens.as_slice(), *start), ([9].as_slice(), 7));
+        assert_eq!(pages.len(), 2);
+        s.complete(l[0].id, vec![RowOutput::Token(9)], 0.001)
+            .unwrap();
+        let events = run(&mut s, 9, 10);
+        assert_eq!(events.last(), Some(&Event::Finished { request: 1 }));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::Output { .. }))
+                .count(),
+            3
+        );
+        assert!(s.is_empty());
+        // Everything freed except what the index holds: 10 tokens, 2 full blocks.
+        assert_eq!(s.arena.available(kv), 16 - 2);
+    }
+
+    #[test]
+    fn eos_and_max_new_finish_the_request() {
+        let (mut s, _, _) = sched(8, 64);
+        submit(&mut s, 1, &[1, 2, 3], 100);
+        let ev = run(&mut s, -1, 10);
+        assert_eq!(
+            ev,
+            vec![
+                Event::Output {
+                    request: 1,
+                    node: 0,
+                    element: ElementOut {
+                        pos: 0,
+                        len: 1,
+                        payload: Payload::Tokens(vec![-1])
+                    }
+                },
+                Event::Finished { request: 1 }
+            ]
+        );
+        submit(&mut s, 2, &[1, 2, 3], 4);
+        let ev = run(&mut s, 7, 10);
+        assert_eq!(
+            ev.iter()
+                .filter(|e| matches!(e, Event::Output { .. }))
+                .count(),
+            4
+        );
+        assert_eq!(ev.last(), Some(&Event::Finished { request: 2 }));
+    }
+
+    #[test]
+    fn requests_share_a_launch_and_respect_the_budget() {
+        let (mut s, _, _) = sched(8, 6);
+        submit(&mut s, 1, &[1, 2, 3, 4], 1);
+        submit(&mut s, 2, &[5, 6, 7, 8], 1);
+        let l = s.tick(0);
+        assert_eq!(l[0].rows.len(), 2);
+        let RowKind::Ar { tokens, .. } = &l[0].rows[0].kind else {
+            panic!()
+        };
+        assert_eq!(tokens.len(), 4);
+        let RowKind::Ar { tokens, .. } = &l[0].rows[1].kind else {
+            panic!()
+        };
+        assert_eq!(tokens.len(), 2);
+        assert_eq!(l[0].resource.tokens, 6);
+    }
+
+    #[test]
+    fn deadlines_order_the_batch() {
+        let (mut s, _, _) = sched(8, 64);
+        submit(&mut s, 1, &[1, 2], 1);
+        let mut prompts = HashMap::new();
+        prompts.insert(0, Payload::Tokens(vec![3, 4]));
+        let mut clocks = HashMap::new();
+        clocks.insert(
+            0,
+            Clock {
+                start_ns: 1_000,
+                rate: 10.0,
+                lead_ns: 0,
+            },
+        );
+        s.submit(2, lm_plan(), prompts, HashMap::new(), clocks, 5)
+            .unwrap();
+        let l = s.tick(0);
+        assert_eq!(l[0].rows[0].request, 2);
+        assert_eq!(l[0].rows[1].request, 1);
+    }
+
+    #[test]
+    fn admission_waits_for_memory() {
+        // 2 chunks of 2 MB = 8 pages of 512 KB, 4 tokens each.
+        let (mut s, _, kv) = sched(4, 64);
+        submit(&mut s, 1, &(0..20).collect::<Vec<i32>>(), 50);
+        submit(&mut s, 2, &(100..120).collect::<Vec<i32>>(), 50);
+        let l = s.tick(0);
+        assert_eq!(l[0].rows.len(), 1, "second request does not fit");
+        assert_eq!(l[0].rows[0].request, 1);
+        s.complete(l[0].id, vec![RowOutput::Token(1)], 0.001)
+            .unwrap();
+        assert_eq!(s.arena.available(kv), 3);
+        // Request 1 keeps decoding; request 2 keeps waiting: its pages are
+        // held by a running request, so nothing is evictable.
+        for _ in 0..3 {
+            let l = s.tick(0);
+            assert_eq!(l[0].rows.len(), 1);
+            assert_eq!(l[0].rows[0].request, 1);
+            s.complete(l[0].id, vec![RowOutput::Token(1)], 0.001)
+                .unwrap();
+        }
+        assert_eq!(s.arena.available(kv), 2);
+    }
+
+    #[test]
+    fn preempted_request_recovers_from_the_cache() {
+        let (mut s, _, kv) = sched(4, 64);
+        submit(&mut s, 1, &(0..20).collect::<Vec<i32>>(), 50);
+        for _ in 0..4 {
+            let l = s.tick(0);
+            s.complete(l[0].id, vec![RowOutput::Token(1)], 0.001)
+                .unwrap();
+        }
+        // 23 tokens computed: 5 full blocks in the index plus one partial page.
+        assert_eq!(s.arena.available(kv), 2);
+        assert!(s.preempt(u64::MAX));
+        assert_eq!(s.arena.available(kv), 3);
+        assert_eq!(s.arena.index_len(), 5);
+        // 24 tokens known, 20 come back from the cache, 4 are recomputed.
+        let l = s.tick(0);
+        let RowKind::Ar {
+            tokens,
+            start,
+            pages,
+            ..
+        } = &l[0].rows[0].kind
+        else {
+            panic!()
+        };
+        assert_eq!((tokens.len(), *start, pages.len()), (4, 20, 6));
+    }
+
+    #[test]
+    fn running_request_preempts_a_newer_one_when_memory_runs_out() {
+        // 8 pages.  Two 12-token requests take 3 pages each and both decode;
+        // at 16 tokens each they need a 5th page and only one can have it.
+        let (mut s, _, kv) = sched(4, 64);
+        submit(&mut s, 1, &(0..12).collect::<Vec<i32>>(), 50);
+        submit(&mut s, 2, &(100..112).collect::<Vec<i32>>(), 50);
+        for _ in 0..5 {
+            let l = s.tick(0);
+            let outs = l[0].rows.iter().map(|_| RowOutput::Token(1)).collect();
+            s.complete(l[0].id, outs, 0.001).unwrap();
+        }
+        assert_eq!(s.arena.available(kv), 0);
+        // Both need another page for token 17: request 2 is preempted and
+        // request 1 takes its partial page.
+        let l = s.tick(0);
+        assert_eq!(l[0].rows.len(), 1);
+        assert_eq!(l[0].rows[0].request, 1);
+        let RowKind::Ar { pages, .. } = &l[0].rows[0].kind else {
+            panic!()
+        };
+        assert_eq!(pages.len(), 5);
+        let req = &s.requests[&2];
+        let NodeState::Ar {
+            computed, pages, ..
+        } = &req.nodes[0]
+        else {
+            panic!()
+        };
+        assert_eq!((*computed, pages.len()), (0, 0));
+    }
+
+    #[test]
+    fn prefix_cache_skips_computed_blocks() {
+        let (mut s, _, _) = sched(8, 64);
+        submit(&mut s, 1, &[1, 2, 3, 4, 5, 6, 7, 8, 9], 1);
+        let ev = run(&mut s, 7, 10);
+        assert_eq!(ev.last(), Some(&Event::Finished { request: 1 }));
+        // Same 8-token prefix: two blocks come from the cache.
+        submit(&mut s, 2, &[1, 2, 3, 4, 5, 6, 7, 8, 42], 1);
+        let l = s.tick(0);
+        let RowKind::Ar {
+            tokens,
+            start,
+            pages,
+            ..
+        } = &l[0].rows[0].kind
+        else {
+            panic!()
+        };
+        assert_eq!((tokens.as_slice(), *start), ([42].as_slice(), 8));
+        assert_eq!(pages.len(), 3);
+        // A prompt that is exactly the cached blocks recomputes its last token.
+        s.complete(l[0].id, vec![RowOutput::Token(7)], 0.001)
+            .unwrap();
+        run(&mut s, 7, 10);
+        submit(&mut s, 3, &[1, 2, 3, 4, 5, 6, 7, 8], 1);
+        let l = s.tick(0);
+        let RowKind::Ar { tokens, start, .. } = &l[0].rows[0].kind else {
+            panic!()
+        };
+        assert_eq!((tokens.as_slice(), *start), ([8].as_slice(), 7));
+    }
+
+    fn tts_plan() -> Plan {
+        let mut p = Plan::default();
+        let lm = p.add("lm", "lm", Kind::Ar);
+        let codec = p.add(
+            "codec",
+            "codec",
+            Kind::Map {
+                stride: 2,
+                lookback: 2,
+            },
+        );
+        p.connect(lm, codec, 4).clock = Some(Clock {
+            start_ns: 0,
+            rate: 1.0,
+            lead_ns: 0,
+        });
+        p.outputs.push(codec);
+        p
+    }
+
+    fn tts_sched() -> Scheduler {
+        let (mut s, _, _) = sched(8, 64);
+        s.register(StepperSpec {
+            name: "codec".into(),
+            kv: None,
+            state_bytes_per_token: 0,
+            state_pages: None,
+            max_tokens: 64,
+            max_rows: 8,
+            reservation: Some((0.01, 0.005)),
+        });
+        s
+    }
+
+    #[test]
+    fn map_node_consumes_in_strides_with_lookback_and_backpressure() {
+        let mut s = tts_sched();
+        let mut prompts = HashMap::new();
+        prompts.insert(0, Payload::Tokens(vec![1]));
+        let mut sampling = HashMap::new();
+        sampling.insert(
+            0,
+            SamplingParams {
+                max_new: 5,
+                eos: vec![],
+                ..Default::default()
+            },
+        );
+        s.submit(1, tts_plan(), prompts, sampling, HashMap::new(), 0)
+            .unwrap();
+        let mut seen: Vec<(u64, u64, u64)> = Vec::new(); // (from, to, n elements)
+        let mut outputs = 0;
+        for _ in 0..20 {
+            let launches = s.tick(0);
+            if launches.is_empty() {
+                break;
+            }
+            for l in launches {
+                let outs = l
+                    .rows
+                    .iter()
+                    .map(|r| match &r.kind {
+                        RowKind::Ar { .. } => RowOutput::Token(3),
+                        RowKind::Map {
+                            elements, from, to, ..
+                        } => {
+                            seen.push((*from, *to, elements.len() as u64));
+                            RowOutput::Elements(vec![(Payload::Bytes(vec![0, 0]), 2)])
+                        }
+                        _ => unreachable!(),
+                    })
+                    .collect();
+                s.complete(l.id, outs, 0.001).unwrap();
+            }
+            for e in s.drain_events() {
+                if let Event::Output { node: 1, .. } = e {
+                    outputs += 1;
+                }
+            }
+        }
+        assert_eq!(seen, vec![(0, 2, 2), (0, 4, 4), (2, 5, 3)]);
+        assert_eq!(outputs, 3);
+        assert!(s.is_empty());
+    }
+
+    #[test]
+    fn deadline_propagates_upstream() {
+        let s = tts_sched();
+        let mut req = Request {
+            plan: tts_plan(),
+            nodes: vec![
+                NodeState::Ar {
+                    tokens: vec![1],
+                    computed: 1,
+                    pages: vec![],
+                    indexed: 0,
+                    hashes: vec![],
+                    generated: 0,
+                    input_closed: true,
+                    sampling: Default::default(),
+                    done: false,
+                },
+                NodeState::Map {
+                    consumed: 0,
+                    done: false,
+                },
+            ],
+            streams: vec![
+                Stream::new(4, 1, None),
+                Stream::new(
+                    100,
+                    1,
+                    Some(Clock {
+                        start_ns: 0,
+                        rate: 1.0,
+                        lead_ns: 0,
+                    }),
+                ),
+            ],
+            arrival: 0,
+            seq: 0,
+            failed: false,
+        };
+        // Codec produces 2 positions per step; its period is 10 ms.
+        req.streams[1].push(Payload::Bytes(vec![0, 0]), 2).unwrap();
+        if let NodeState::Map { consumed, .. } = &mut req.nodes[1] {
+            *consumed = 2;
+        }
+        // Token 2 feeds codec step 1 whose output starts at position 2 -> 2 s.
+        assert_eq!(s.deadline(&req, 0, 2), Some(2_000_000_000 - 10_000_000));
+        assert_eq!(s.deadline(&req, 0, 3), Some(2_000_000_000 - 10_000_000));
+        assert_eq!(s.deadline(&req, 0, 4), Some(4_000_000_000 - 10_000_000));
+    }
+
+    #[test]
+    fn truncate_rolls_back_generation_and_consumers() {
+        let mut s = tts_sched();
+        let mut prompts = HashMap::new();
+        prompts.insert(0, Payload::Tokens(vec![1, 2, 3]));
+        let mut sampling = HashMap::new();
+        sampling.insert(
+            0,
+            SamplingParams {
+                max_new: 8,
+                eos: vec![],
+                ..Default::default()
+            },
+        );
+        s.submit(1, tts_plan(), prompts, sampling, HashMap::new(), 0)
+            .unwrap();
+        // Prefill + 4 decodes; codec consumes the first 2 tokens.
+        for _ in 0..6 {
+            for l in s.tick(0) {
+                let outs = l
+                    .rows
+                    .iter()
+                    .map(|r| match &r.kind {
+                        RowKind::Ar { .. } => RowOutput::Token(5),
+                        RowKind::Map { .. } => {
+                            RowOutput::Elements(vec![(Payload::Bytes(vec![0, 0]), 2)])
+                        }
+                        _ => unreachable!(),
+                    })
+                    .collect();
+                s.complete(l.id, outs, 0.001).unwrap();
+            }
+        }
+        s.drain_events();
+        let req = &s.requests[&1];
+        let NodeState::Ar { generated, .. } = &req.nodes[0] else {
+            panic!()
+        };
+        assert!(*generated >= 3, "generated {generated}");
+        s.truncate(1, 0, 1).unwrap();
+        let req = &s.requests[&1];
+        let NodeState::Ar {
+            tokens,
+            generated,
+            computed,
+            done,
+            ..
+        } = &req.nodes[0]
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (tokens.as_slice(), *generated, *done),
+            ([1, 2, 3, 5].as_slice(), 1, false)
+        );
+        assert!(*computed <= 4);
+        assert_eq!(req.streams[0].head(), 1);
+        let NodeState::Map { consumed, .. } = &req.nodes[1] else {
+            panic!()
+        };
+        assert_eq!(*consumed, 0);
+        assert_eq!(req.streams[1].head(), 0);
+        // Generation resumes from the kept token.
+        let l = s.tick(0);
+        let RowKind::Ar { tokens, start, .. } = &l[0].rows[0].kind else {
+            panic!()
+        };
+        assert_eq!(*start + tokens.len() as u64, 4);
+    }
+
+    #[test]
+    fn diffusion_runs_fixed_steps_then_emits() {
+        let mut arena = Arena::new(8 * MB, 2 * MB);
+        let latent = arena.class("latent", MB);
+        let mut s = Scheduler::new(arena);
+        s.register(StepperSpec {
+            name: "dit".into(),
+            kv: None,
+            state_bytes_per_token: 0,
+            state_pages: Some((latent, 2)),
+            max_tokens: 8,
+            max_rows: 8,
+            reservation: None,
+        });
+        let mut p = Plan::default();
+        let n = p.add("dit", "dit", Kind::Diffusion { steps: 3 });
+        p.outputs.push(n);
+        let mut prompts = HashMap::new();
+        prompts.insert(0, Payload::Tokens(vec![207]));
+        s.submit(1, p, prompts, HashMap::new(), HashMap::new(), 0)
+            .unwrap();
+        let mut steps = Vec::new();
+        let mut events = Vec::new();
+        for _ in 0..10 {
+            let launches = s.tick(0);
+            if launches.is_empty() {
+                break;
+            }
+            for l in launches {
+                let outs = l
+                    .rows
+                    .iter()
+                    .map(|r| match &r.kind {
+                        RowKind::Diffusion {
+                            step,
+                            steps: total,
+                            pages,
+                            cond,
+                        } => {
+                            assert_eq!(pages.len(), 2);
+                            assert_eq!(cond, &Some(Payload::Tokens(vec![207])));
+                            steps.push(*step);
+                            if step + 1 == *total {
+                                RowOutput::Elements(vec![(Payload::Bytes(vec![1]), 1)])
+                            } else {
+                                RowOutput::Nothing
+                            }
+                        }
+                        _ => unreachable!(),
+                    })
+                    .collect();
+                s.complete(l.id, outs, 0.001).unwrap();
+            }
+            events.extend(s.drain_events());
+        }
+        assert_eq!(steps, vec![0, 1, 2]);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1], Event::Finished { request: 1 });
+        assert_eq!(s.arena.available(latent), 8);
+    }
+
+    #[test]
+    fn abort_frees_everything() {
+        let (mut s, _, kv) = sched(8, 64);
+        submit(&mut s, 1, &(0..10).collect::<Vec<i32>>(), 50);
+        let l = s.tick(0);
+        s.complete(l[0].id, vec![RowOutput::Token(1)], 0.001)
+            .unwrap();
+        s.abort(1);
+        assert!(s.is_empty());
+        // Two full blocks stay in the index; the rest is free.
+        assert_eq!(s.arena.available(kv), 14);
+        assert!(s.arena.evict_one());
+        assert!(s.arena.evict_one());
+        assert_eq!(s.arena.available(kv), 16);
+    }
+
+    #[test]
+    fn block_hashes_chain_and_resume() {
+        let t: Vec<i32> = (0..10).collect();
+        let all = block_hashes(&t, 4, 0, &[]);
+        assert_eq!(all.len(), 2);
+        let first = block_hashes(&t[..5], 4, 0, &[]);
+        let rest = block_hashes(&t, 4, 5, &first);
+        assert_eq!(first.len(), 1);
+        assert_eq!(rest.len(), 1);
+        assert_eq!([first, rest].concat(), all);
+        let other = block_hashes(&[0, 1, 2, 3, 9, 9, 9, 9], 4, 0, &[]);
+        assert_eq!(other[0], all[0]);
+        assert_ne!(other[1], all[1]);
+    }
+}
