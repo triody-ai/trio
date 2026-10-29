@@ -18,8 +18,6 @@ class Edge:
     src: int
     dst: int
     window: int = 1 << 20
-    #: (start_ns, positions per second, lead_ns): deadlines for the consumer's output.
-    clock: tuple[int, float, int] | None = None
 
 
 @dataclass
@@ -32,13 +30,16 @@ class Plan:
         self.nodes.append(Node(name, stepper, kind))
         return len(self.nodes) - 1
 
-    def connect(self, src: int, dst: int, window: int = 1 << 20, clock=None) -> None:
-        self.edges.append(Edge(src, dst, window, clock))
+    def connect(self, src: int, dst: int, window: int = 1 << 20) -> None:
+        self.edges.append(Edge(src, dst, window))
+
+    def node(self, name: str) -> int:
+        return next(i for i, n in enumerate(self.nodes) if n.name == name)
 
     def to_dict(self) -> dict:
         return {
             "nodes": [{"name": n.name, "stepper": n.stepper, "kind": n.kind, "device": n.device} for n in self.nodes],
-            "edges": [{"from": e.src, "to": e.dst, "window": e.window, "clock": e.clock} for e in self.edges],
+            "edges": [{"from": e.src, "to": e.dst, "window": e.window} for e in self.edges],
             "outputs": list(self.outputs),
         }
 
@@ -49,8 +50,7 @@ class Plan:
             out = " -> client" if i in self.outputs else ""
             lines.append(f"[{i}] {n.name}: {n.stepper} {kind} @device{n.device}{out}")
         for e in self.edges:
-            clock = f" clock(rate={e.clock[1]})" if e.clock else ""
-            lines.append(f"    {self.nodes[e.src].name} -> {self.nodes[e.dst].name} window={e.window}{clock}")
+            lines.append(f"    {self.nodes[e.src].name} -> {self.nodes[e.dst].name} window={e.window}")
         return "\n".join(lines)
 
 
@@ -62,12 +62,24 @@ def llm(stepper: str) -> Plan:
     return p
 
 
-def speech(lm: str, codec: str, stride: int, lookback: int, window: int, clock=None) -> Plan:
+def speech(lm: str, codec: str, stride: int, lookback: int, window: int) -> Plan:
     """An autoregressive model producing codec tokens, decoded to audio."""
     p = Plan()
     a = p.add("lm", lm, ("ar",))
     c = p.add("codec", codec, ("map", stride, lookback))
-    p.connect(a, c, window, clock)
+    p.connect(a, c, window)
+    p.outputs.append(c)
+    return p
+
+
+def orpheus(lm: str = "lm", codes: str = "codes", codec: str = "snac", window: int = 7 * 8) -> Plan:
+    """Orpheus: LLM -> audio-token filter -> SNAC, seven tokens per frame, three frames of lookback."""
+    p = Plan()
+    a = p.add("lm", lm, ("ar",))
+    f = p.add("codes", codes, ("map", 1, 0))
+    c = p.add("codec", codec, ("map", 7, 21))
+    p.connect(a, f, window)
+    p.connect(f, c, window)
     p.outputs.append(c)
     return p
 

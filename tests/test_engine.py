@@ -81,8 +81,8 @@ def test_speech_plan_streams_through_the_codec():
     engine.add(Counter())
     engine.add(Tenfold())
     events = []
-    p = plan.speech("count", "tenfold", stride=2, lookback=0, window=4, clock=(0, 1.0, 0))
-    engine.submit(p, {0: ("tokens", [7])}, {0: {"max_new": 5, "eos": []}}, on_event=events.append)
+    p = plan.speech("count", "tenfold", stride=2, lookback=0, window=4)
+    engine.submit(p, {0: ("tokens", [7])}, {0: {"max_new": 5, "eos": []}}, clocks={1: (0, 1.0, 0)}, on_event=events.append)
     drive(engine)
     out = [e for e in events if e[0] == "output"]
     assert [e[2] for e in out] == [1, 1, 1]
@@ -91,6 +91,6 @@ def test_speech_plan_streams_through_the_codec():
 
 
 def test_explain_is_readable():
-    text = plan.speech("lm", "codec", 7, 21, 64, (0, 24000.0, 0)).explain()
-    assert "lm -> codec window=64 clock(rate=24000.0)" in text
-    assert "codec: codec map(7, 21)" in text
+    text = plan.orpheus().explain()
+    assert "codes -> codec window=56" in text
+    assert "codec: snac map(7, 21)" in text

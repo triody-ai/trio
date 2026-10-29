@@ -16,7 +16,7 @@ import torch.nn.functional as F
 from ..arena import weight_bytes
 from ..batch import ArBatch
 from ..kernels import select
-from ..kernels.sample import sample
+from ..kernels.sample import penalize, sample
 from ..stepper import Binding, Manifest, Stepper
 from . import loader
 
@@ -227,6 +227,7 @@ class Llama(Stepper):
         logits = self.forward(batch)
         outs: list = [None] * len(rows)
         if batch.sample_rows:
+            penalize(logits, batch.seen, batch.penalty)
             tokens = sample(logits, batch.temperature, batch.top_k, batch.top_p, self.generator).tolist()
             for row, tok in zip(batch.sample_rows, tokens):
                 outs[row] = tok

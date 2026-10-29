@@ -71,10 +71,10 @@ def test_map_pipeline_and_truncate():
             {"name": "lm", "stepper": "lm", "kind": ("ar",)},
             {"name": "codec", "stepper": "codec", "kind": ("map", 2, 2)},
         ],
-        "edges": [{"from": 0, "to": 1, "window": 4, "clock": (0, 1.0, 0)}],
+        "edges": [{"from": 0, "to": 1, "window": 4}],
         "outputs": [1],
     }
-    s.submit(1, plan, {0: ("tokens", [1, 2, 3])}, {0: {"max_new": 6, "eos": []}})
+    s.submit(1, plan, {0: ("tokens", [1, 2, 3])}, {0: {"max_new": 6, "eos": []}}, {1: (0, 1.0, 0)})
     events = run(s, 5)
     outputs = [e for e in events if e[0] == "output"]
     assert [o[3] for o in outputs] == [0, 2, 4]

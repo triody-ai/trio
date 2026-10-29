@@ -20,6 +20,8 @@ class ArBatch:
     temperature: torch.Tensor  # [S]
     top_k: torch.Tensor  # [S]
     top_p: torch.Tensor  # [S]
+    penalty: torch.Tensor  # [S]
+    seen: list[list[int]]  # [S] tokens the penalty applies to
     max_seqlen_q: int
     max_seqlen_k: int
 
@@ -29,7 +31,7 @@ class ArBatch:
         cu = [0]
         lens, tables = [], []
         logits_idx, sample_rows = [], []
-        temperature, top_k, top_p = [], [], []
+        temperature, top_k, top_p, penalty, seen = [], [], [], [], []
         max_pages = max(len(r.pages) for r in rows)
         for i, r in enumerate(rows):
             n = len(r.tokens)
@@ -48,6 +50,8 @@ class ArBatch:
                 temperature.append(r.sampling["temperature"])
                 top_k.append(r.sampling["top_k"])
                 top_p.append(r.sampling["top_p"])
+                penalty.append(r.sampling["repetition_penalty"])
+                seen.append(r.context + r.tokens if r.context else [])
         to = lambda t, dtype: torch.as_tensor(t, dtype=dtype).to(device)  # noqa: E731
         return cls(
             input_ids=to(ids, torch.int64),
@@ -61,6 +65,8 @@ class ArBatch:
             temperature=to(temperature, torch.float32),
             top_k=to(top_k, torch.int32),
             top_p=to(top_p, torch.float32),
+            penalty=to(penalty, torch.float32),
+            seen=seen,
             max_seqlen_q=max(cu[i + 1] - cu[i] for i in range(len(rows))),
             max_seqlen_k=max(lens),
         )

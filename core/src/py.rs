@@ -95,6 +95,9 @@ fn sampling_from_py(d: &Bound<'_, PyDict>) -> PyResult<SamplingParams> {
     if let Some(v) = d.get_item("seed")? {
         s.seed = v.extract()?;
     }
+    if let Some(v) = d.get_item("repetition_penalty")? {
+        s.repetition_penalty = v.extract()?;
+    }
     Ok(s)
 }
 
@@ -106,6 +109,7 @@ fn sampling_to_py(py: Python<'_>, s: &SamplingParams) -> PyResult<Py<PyAny>> {
     d.set_item("max_new", s.max_new)?;
     d.set_item("eos", s.eos.clone())?;
     d.set_item("seed", s.seed)?;
+    d.set_item("repetition_penalty", s.repetition_penalty)?;
     Ok(d.into_any().unbind())
 }
 
@@ -161,9 +165,6 @@ fn plan_from_py(d: &Bound<'_, PyDict>) -> PyResult<Plan> {
                     .ok_or_else(|| PyKeyError::new_err("to"))?
                     .extract()?,
                 window: e.get_item("window")?.map_or(Ok(1 << 20), |v| v.extract())?,
-                clock: e
-                    .get_item("clock")?
-                    .map_or(Ok(None), |v| clock_from_py(&v))?,
             });
         }
     }
@@ -187,6 +188,7 @@ pub struct Row {
     pub pages: Vec<u32>,
     pub sample: bool,
     pub sampling: Option<Py<PyAny>>,
+    pub context: Vec<i32>,
     // map: elements are (pos, len, payload)
     pub elements: Vec<(u64, u64, Py<PyAny>)>,
     pub from_pos: u64,
@@ -216,6 +218,7 @@ fn row_to_py(py: Python<'_>, r: &crate::sched::Row) -> PyResult<Py<Row>> {
         pages: Vec::new(),
         sample: false,
         sampling: None,
+        context: Vec::new(),
         elements: Vec::new(),
         from_pos: 0,
         to_pos: 0,
@@ -231,6 +234,7 @@ fn row_to_py(py: Python<'_>, r: &crate::sched::Row) -> PyResult<Py<Row>> {
             pages,
             sample,
             sampling,
+            context,
         } => {
             row.kind = "ar".into();
             row.tokens = tokens.clone();
@@ -238,6 +242,7 @@ fn row_to_py(py: Python<'_>, r: &crate::sched::Row) -> PyResult<Py<Row>> {
             row.pages = pages.clone();
             row.sample = *sample;
             row.sampling = Some(sampling_to_py(py, sampling)?);
+            row.context = context.clone();
         }
         RowKind::Map {
             elements,

@@ -31,6 +31,7 @@ pub struct SamplingParams {
     pub max_new: u32,
     pub eos: Vec<i32>,
     pub seed: Option<u64>,
+    pub repetition_penalty: f32,
 }
 
 impl Default for SamplingParams {
@@ -42,6 +43,7 @@ impl Default for SamplingParams {
             max_new: 16,
             eos: Vec::new(),
             seed: None,
+            repetition_penalty: 1.0,
         }
     }
 }
@@ -76,6 +78,8 @@ pub enum RowKind {
         /// Whether this step produces a token.
         sample: bool,
         sampling: SamplingParams,
+        /// Every token before `start`, only when sampling penalizes repeats.
+        context: Vec<i32>,
     },
     Map {
         elements: Vec<Element>,
@@ -300,11 +304,11 @@ impl Scheduler {
                 .map(|(_, e)| e.window)
                 .min()
                 .unwrap_or(u64::MAX / 4);
-            let clock = clocks
-                .get(&n)
-                .copied()
-                .or_else(|| plan.consumers(n).find_map(|(_, e)| e.clock));
-            streams.push(Stream::new(window, consumers.max(1), clock));
+            streams.push(Stream::new(
+                window,
+                consumers.max(1),
+                clocks.get(&n).copied(),
+            ));
         }
         // Source Map/Diffusion inputs arrive as a single element on a
         // synthetic stream; model them by pre-filling the node's own input.
@@ -631,12 +635,18 @@ impl Scheduler {
                     tokens_ctx: (n_tok * end) as u64,
                     state_bytes: spec.state_bytes_per_token * *computed as u64,
                 };
+                let context = if sample && sampling.repetition_penalty != 1.0 {
+                    tokens[..*computed].to_vec()
+                } else {
+                    Vec::new()
+                };
                 let kind = RowKind::Ar {
                     tokens: chunk,
                     start: *computed as u64,
                     pages: pages.clone(),
                     sample,
                     sampling: sampling.clone(),
+                    context,
                 };
                 Some((kind, res))
             }
@@ -1434,11 +1444,7 @@ mod tests {
                 lookback: 2,
             },
         );
-        p.connect(lm, codec, 4).clock = Some(Clock {
-            start_ns: 0,
-            rate: 1.0,
-            lead_ns: 0,
-        });
+        p.connect(lm, codec, 4);
         p.outputs.push(codec);
         p
     }

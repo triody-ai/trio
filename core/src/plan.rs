@@ -5,8 +5,6 @@
 //! here; a node only names the stepper that does the math and says how its
 //! steps consume input.
 
-use crate::stream::Clock;
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
     /// Autoregressive: consumes its prompt, then feeds its own output back.
@@ -30,7 +28,6 @@ pub struct Edge {
     pub from: usize,
     pub to: usize,
     pub window: u64,
-    pub clock: Option<Clock>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -52,14 +49,8 @@ impl Plan {
         self.nodes.len() - 1
     }
 
-    pub fn connect(&mut self, from: usize, to: usize, window: u64) -> &mut Edge {
-        self.edges.push(Edge {
-            from,
-            to,
-            window,
-            clock: None,
-        });
-        self.edges.last_mut().unwrap()
+    pub fn connect(&mut self, from: usize, to: usize, window: u64) {
+        self.edges.push(Edge { from, to, window });
     }
 
     pub fn inputs(&self, node: usize) -> impl Iterator<Item = (usize, &Edge)> {

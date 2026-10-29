@@ -30,7 +30,7 @@ def serve(a: argparse.Namespace) -> None:
 
     from .server import Server, create_app
 
-    server = Server(a.model, _device(a.device), _memory(a.memory), a.max_tokens)
+    server = Server(a.model, _device(a.device), _memory(a.memory), a.max_tokens, pipeline=a.pipeline)
     server.start()
     try:
         uvicorn.run(create_app(server), host=a.host, port=a.port, log_level="info")
@@ -82,6 +82,7 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--device")
     s.add_argument("--memory", default="0.9", help="fraction of device memory, or bytes like 8G")
     s.add_argument("--max-tokens", type=int, default=8192, help="tokens per step")
+    s.add_argument("--pipeline", default="llm", choices=["llm", "orpheus"], help="orpheus adds /v1/audio/speech")
     s.set_defaults(fn=serve)
 
     g = sub.add_parser("generate", help="generate once from the command line")

@@ -5,6 +5,16 @@ from __future__ import annotations
 import torch
 
 
+def penalize(logits: torch.Tensor, seen: list[list[int]], penalty: torch.Tensor) -> None:
+    """Repetition penalty in place: seen tokens are divided (if positive) or multiplied by `penalty`."""
+    for i, (ids, p) in enumerate(zip(seen, penalty.tolist())):
+        if p == 1.0 or not ids:
+            continue
+        idx = torch.tensor(sorted(set(ids)), device=logits.device)
+        v = logits[i, idx]
+        logits[i, idx] = torch.where(v > 0, v / p, v * p)
+
+
 def sample(
     logits: torch.Tensor,
     temperature: torch.Tensor,
@@ -24,8 +34,8 @@ def sample(
         x = x.masked_fill(x < kth, float("-inf"))
     if bool((top_p < 1).any()):
         sorted_x, idx = x.sort(dim=-1, descending=True)
-        cum = sorted_x.softmax(dim=-1).cumsum(dim=-1)
-        drop = cum - sorted_x.softmax(dim=-1) > top_p[:, None]
+        probs = sorted_x.softmax(dim=-1)
+        drop = probs.cumsum(dim=-1) - probs > top_p[:, None]
         sorted_x = sorted_x.masked_fill(drop, float("-inf"))
         x = torch.full_like(x, float("-inf")).scatter(1, idx, sorted_x)
     probs = x.softmax(dim=-1)

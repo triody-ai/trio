@@ -26,14 +26,28 @@ from .models.llama import Llama
 from .tokenizer import Detokenizer, Tokenizer
 
 
+PIPELINES = ("llm", "orpheus")
+
+
 class Server:
-    def __init__(self, model: str, device: str = "cuda", memory: int | float = 0.9, max_tokens: int = 8192, dtype=None):
+    def __init__(self, model: str, device: str = "cuda", memory: int | float = 0.9, max_tokens: int = 8192, dtype=None,
+                 pipeline: str = "llm"):
+        if pipeline not in PIPELINES:
+            raise ValueError(f"pipeline must be one of {PIPELINES}")
         self.model = model
         self.engine = Engine(device, memory)
         self.lm = Llama(model, dtype=dtype, max_tokens=max_tokens)
         self.engine.add(self.lm)
         self.tok = Tokenizer(self.lm.path)
         self.eos = sorted(self.tok.eos | set(self.lm.cfg.eos))
+        self.text_plan = plan.llm(self.lm.manifest.name)
+        self.speech_plan = None
+        if pipeline == "orpheus":
+            from .models.snac import OrpheusCodes, Snac
+
+            self.engine.add(OrpheusCodes())
+            self.engine.add(Snac())
+            self.speech_plan = plan.orpheus()
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self.engine.run, args=(self._stop,), name="omni-engine", daemon=True)
 
@@ -44,16 +58,11 @@ class Server:
         self._stop.set()
         self._thread.join()
 
-    async def generate(self, prompt: list[int], sampling: dict) -> AsyncIterator[tuple]:
+    async def generate(self, plan_: plan.Plan, prompts: dict, sampling: dict, clocks: dict | None = None) -> AsyncIterator[tuple]:
         """Yield engine events for one request; abort it if the consumer goes away."""
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue = asyncio.Queue()
-        rid = self.engine.submit(
-            plan.llm(self.lm.manifest.name),
-            {0: ("tokens", prompt)},
-            {0: sampling},
-            on_event=lambda e: loop.call_soon_threadsafe(queue.put_nowait, e),
-        )
+        rid = self.engine.submit(plan_, prompts, sampling, clocks, on_event=lambda e: loop.call_soon_threadsafe(queue.put_nowait, e))
         done = False
         try:
             while not done:
@@ -125,7 +134,7 @@ async def _run(server: Server, request: Request, prompt: list[int], body: dict):
     """Drive one generation; yields (delta_text, finish_reason | None, tokens so far)."""
     sampling = _sampling(body, server.eos)
     c = Completion(server, _stops(body))
-    async for e in server.generate(prompt, sampling):
+    async for e in server.generate(server.text_plan, {0: ("tokens", prompt)}, {0: sampling}):
         if e[0] == "output":
             token = e[5][1][0]
             if token in sampling["eos"]:
@@ -147,6 +156,17 @@ async def _run(server: Server, request: Request, prompt: list[int], body: dict):
 
 def _sse(obj) -> bytes:
     return f"data: {json.dumps(obj)}\n\n".encode()
+
+
+def wav_header(rate: int, channels: int = 1, bits: int = 16, data_bytes: int = 0xFFFFFFFF - 44) -> bytes:
+    """A RIFF header; the default length means "until the stream ends"."""
+    block = channels * bits // 8
+    return b"".join([
+        b"RIFF", (data_bytes + 36).to_bytes(4, "little"), b"WAVE",
+        b"fmt ", (16).to_bytes(4, "little"), (1).to_bytes(2, "little"), channels.to_bytes(2, "little"),
+        rate.to_bytes(4, "little"), (rate * block).to_bytes(4, "little"), block.to_bytes(2, "little"), bits.to_bytes(2, "little"),
+        b"data", data_bytes.to_bytes(4, "little"),
+    ])
 
 
 def create_app(server: Server) -> Starlette:
@@ -215,9 +235,39 @@ def create_app(server: Server) -> Starlette:
             finish = f or finish
         return JSONResponse(obj(text, finish))
 
+    async def speech(request: Request):
+        if server.speech_plan is None:
+            return JSONResponse({"error": "server has no speech pipeline"}, status_code=400)
+        from .models.snac import ORPHEUS_SAMPLING, SAMPLE_RATE, orpheus_prompt
+
+        body = await request.json()
+        prompt = orpheus_prompt(server.tok, body["input"], body.get("voice", "tara"))
+        sampling = dict(ORPHEUS_SAMPLING)
+        for k in ("temperature", "top_p", "repetition_penalty"):
+            if k in body:
+                sampling[k] = float(body[k])
+        fmt = body.get("response_format", "wav")
+        if fmt not in ("wav", "pcm"):
+            return JSONResponse({"error": "response_format must be wav or pcm"}, status_code=400)
+        codec = server.speech_plan.node("codec")
+        # Playback is expected to start 300 ms from now; every sample inherits a deadline from that.
+        clocks = {codec: (time.monotonic_ns() + 300_000_000, float(SAMPLE_RATE), 50_000_000)}
+
+        async def stream():
+            if fmt == "wav":
+                yield wav_header(SAMPLE_RATE)
+            async for e in server.generate(server.speech_plan, {0: ("tokens", prompt)}, {0: sampling}, clocks):
+                if e[0] == "output":
+                    yield e[5][1]
+                elif e[0] == "failed":
+                    raise RuntimeError(e[2])
+
+        return StreamingResponse(stream(), media_type=f"audio/{fmt}")
+
     return Starlette(routes=[
         Route("/health", health),
         Route("/v1/models", models),
         Route("/v1/chat/completions", chat, methods=["POST"]),
         Route("/v1/completions", completions, methods=["POST"]),
+        Route("/v1/audio/speech", speech, methods=["POST"]),
     ])
