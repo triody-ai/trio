@@ -186,6 +186,7 @@ pub struct Row {
     pub tokens: Vec<i32>,
     pub start: u64,
     pub pages: Vec<u32>,
+    pub state: Vec<u32>,
     pub sample: bool,
     pub sampling: Option<Py<PyAny>>,
     pub context: Vec<i32>,
@@ -216,6 +217,7 @@ fn row_to_py(py: Python<'_>, r: &crate::sched::Row) -> PyResult<Py<Row>> {
         tokens: Vec::new(),
         start: 0,
         pages: Vec::new(),
+        state: Vec::new(),
         sample: false,
         sampling: None,
         context: Vec::new(),
@@ -232,6 +234,7 @@ fn row_to_py(py: Python<'_>, r: &crate::sched::Row) -> PyResult<Py<Row>> {
             tokens,
             start,
             pages,
+            state,
             sample,
             sampling,
             context,
@@ -240,6 +243,7 @@ fn row_to_py(py: Python<'_>, r: &crate::sched::Row) -> PyResult<Py<Row>> {
             row.tokens = tokens.clone();
             row.start = *start;
             row.pages = pages.clone();
+            row.state = state.clone();
             row.sample = *sample;
             row.sampling = Some(sampling_to_py(py, sampling)?);
             row.context = context.clone();

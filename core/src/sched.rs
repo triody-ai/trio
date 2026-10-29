@@ -75,6 +75,8 @@ pub enum RowKind {
         start: u64,
         /// Full page table after allocation.
         pages: Vec<PageId>,
+        /// Resident per-request state (recurrent layers), if the stepper has any.
+        state: Vec<PageId>,
         /// Whether this step produces a token.
         sample: bool,
         sampling: SamplingParams,
@@ -150,6 +152,7 @@ enum NodeState {
         tokens: Vec<i32>,
         computed: usize,
         pages: Vec<PageId>,
+        state: Vec<PageId>,
         /// Full blocks already published to the content index.
         indexed: usize,
         hashes: Vec<u64>,
@@ -278,6 +281,7 @@ impl Scheduler {
                         tokens,
                         computed: 0,
                         pages: Vec::new(),
+                        state: Vec::new(),
                         indexed: 0,
                         hashes,
                         generated: 0,
@@ -597,13 +601,23 @@ impl Scheduler {
                 tokens,
                 computed,
                 pages,
+                state,
                 hashes,
                 input_closed,
                 sampling,
                 ..
             } => {
                 let (class, tpp) = spec.kv.unwrap();
-                if *computed == 0 && pages.is_empty() {
+                if let Some((state_class, n_pages)) = spec.state_pages {
+                    if state.is_empty() {
+                        match self.arena.alloc_or_evict(state_class, n_pages as usize) {
+                            Ok(p) => *state = p,
+                            Err(OutOfMemory) => return None,
+                        }
+                    }
+                }
+                // Cached KV cannot rebuild recurrent state, so such steppers skip the index.
+                if *computed == 0 && pages.is_empty() && spec.state_pages.is_none() {
                     // First step: reuse any cached prefix.
                     let mut cached = 0;
                     for (i, h) in hashes.iter().enumerate() {
@@ -644,6 +658,7 @@ impl Scheduler {
                     tokens: chunk,
                     start: *computed as u64,
                     pages: pages.clone(),
+                    state: state.clone(),
                     sample,
                     sampling: sampling.clone(),
                     context,
@@ -748,6 +763,7 @@ impl Scheduler {
                     tokens,
                     computed,
                     pages,
+                    state,
                     indexed,
                     hashes,
                     generated,
@@ -777,7 +793,7 @@ impl Scheduler {
                 // Publish newly completed blocks.
                 let (class, tpp) = spec.kv.unwrap();
                 let full = *computed / tpp as usize;
-                while *indexed < full {
+                while *indexed < full && spec.state_pages.is_none() {
                     self.arena
                         .insert(hashes[*indexed], class, &pages[*indexed..*indexed + 1]);
                     *indexed += 1;
@@ -785,6 +801,11 @@ impl Scheduler {
                 if *done {
                     for p in pages.drain(..) {
                         self.arena.free(class, p);
+                    }
+                    if let Some((state_class, _)) = spec.state_pages {
+                        for p in state.drain(..) {
+                            self.arena.free(state_class, p);
+                        }
                     }
                 }
             }
@@ -919,10 +940,15 @@ impl Scheduler {
         for (n, state) in req.nodes.iter_mut().enumerate() {
             let spec = &self.steppers[self.stepper_by_name[&req.plan.nodes[n].stepper]].spec;
             match state {
-                NodeState::Ar { pages, .. } => {
+                NodeState::Ar { pages, state, .. } => {
                     let (class, _) = spec.kv.unwrap();
                     for p in pages.drain(..) {
                         self.arena.free(class, p);
+                    }
+                    if let Some((state_class, _)) = spec.state_pages {
+                        for p in state.drain(..) {
+                            self.arena.free(state_class, p);
+                        }
                     }
                 }
                 NodeState::Diffusion { pages, .. } => {
@@ -964,16 +990,20 @@ impl Scheduler {
             if let NodeState::Ar {
                 computed,
                 pages,
+                state: resident,
                 indexed,
                 ..
             } = state
             {
-                let (class, _) = self.steppers[self.stepper_by_name[&req.plan.nodes[n].stepper]]
-                    .spec
-                    .kv
-                    .unwrap();
+                let spec = &self.steppers[self.stepper_by_name[&req.plan.nodes[n].stepper]].spec;
+                let (class, _) = spec.kv.unwrap();
                 for p in pages.drain(..) {
                     self.arena.free(class, p);
+                }
+                if let Some((state_class, _)) = spec.state_pages {
+                    for p in resident.drain(..) {
+                        self.arena.free(state_class, p);
+                    }
                 }
                 *computed = 0;
                 *indexed = 0;
@@ -999,6 +1029,7 @@ impl Scheduler {
                 tokens,
                 computed,
                 pages,
+                state,
                 indexed,
                 hashes,
                 generated,
@@ -1013,6 +1044,13 @@ impl Scheduler {
                 *generated = head as u32;
                 // The kept last token is re-run to regenerate its logits.
                 *computed = (*computed).min(keep - 1);
+                if let Some((state_class, _)) = spec.state_pages {
+                    // Recurrent state cannot be rewound: recompute from the start.
+                    *computed = 0;
+                    for p in state.drain(..) {
+                        self.arena.free(state_class, p);
+                    }
+                }
                 let (class, tpp) = spec.kv.unwrap();
                 let need = computed.div_ceil(tpp as usize);
                 *indexed = (*indexed).min(need);
@@ -1524,6 +1562,7 @@ mod tests {
                     tokens: vec![1],
                     computed: 1,
                     pages: vec![],
+                    state: vec![],
                     indexed: 0,
                     hashes: vec![],
                     generated: 0,
@@ -1723,5 +1762,87 @@ mod tests {
         let other = block_hashes(&[0, 1, 2, 3, 9, 9, 9, 9], 4, 0, &[]);
         assert_eq!(other[0], all[0]);
         assert_ne!(other[1], all[1]);
+    }
+}
+
+#[cfg(test)]
+mod stateful_tests {
+    use super::*;
+    use crate::page::Arena;
+
+    const MB: usize = 1 << 20;
+
+    fn plan() -> Plan {
+        let mut p = Plan::default();
+        let n = p.add("lm", "hybrid", Kind::Ar);
+        p.outputs.push(n);
+        p
+    }
+
+    #[test]
+    fn recurrent_state_pages_follow_the_request() {
+        let mut arena = Arena::new(8 * MB, 2 * MB);
+        let kv = arena.class("kv", 512 * 1024);
+        let state = arena.class("state", MB);
+        let mut s = Scheduler::new(arena);
+        s.register(StepperSpec {
+            name: "hybrid".into(),
+            kv: Some((kv, 4)),
+            state_bytes_per_token: 0,
+            state_pages: Some((state, 2)),
+            max_tokens: 64,
+            max_rows: 8,
+            reservation: None,
+        });
+        let mut prompts = HashMap::new();
+        prompts.insert(0, Payload::Tokens((0..9).collect()));
+        let mut sampling = HashMap::new();
+        sampling.insert(
+            0,
+            SamplingParams {
+                max_new: 2,
+                eos: vec![],
+                ..Default::default()
+            },
+        );
+        s.submit(1, plan(), prompts, sampling, HashMap::new(), 0)
+            .unwrap();
+        let l = s.tick(0);
+        let RowKind::Ar {
+            state: st, pages, ..
+        } = &l[0].rows[0].kind
+        else {
+            panic!()
+        };
+        assert_eq!((st.len(), pages.len()), (2, 3));
+        // One chunk became a state slab, one a KV slab; two chunks remain free.
+        assert_eq!(s.arena.available(state), 4);
+        s.complete(l[0].id, vec![RowOutput::Token(5)], 0.001)
+            .unwrap();
+        // Nothing is published to the index: cached KV could not rebuild the state.
+        assert_eq!(s.arena.index_len(), 0);
+        // Truncating output 0 restarts from the prompt with fresh state.
+        s.truncate(1, 0, 0).unwrap();
+        let l = s.tick(0);
+        let RowKind::Ar {
+            tokens,
+            start,
+            state: st,
+            ..
+        } = &l[0].rows[0].kind
+        else {
+            panic!()
+        };
+        assert_eq!((tokens.len(), *start, st.len()), (9, 0, 2));
+        s.complete(l[0].id, vec![RowOutput::Token(5)], 0.001)
+            .unwrap();
+        let l = s.tick(0);
+        s.complete(l[0].id, vec![RowOutput::Token(5)], 0.001)
+            .unwrap();
+        s.drain_events();
+        assert!(s.is_empty());
+        // Everything is free again; the slabs stay with their classes until reclaimed.
+        assert_eq!(s.arena.available(state), 6);
+        assert_eq!(s.arena.available(kv), 12);
     }
 }

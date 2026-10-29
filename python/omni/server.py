@@ -9,6 +9,7 @@ only ever sees tokens.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import threading
 import time
@@ -26,28 +27,37 @@ from .models.llama import Llama
 from .tokenizer import Detokenizer, Tokenizer
 
 
-PIPELINES = ("llm", "orpheus")
+PIPELINES = ("llm", "orpheus", "dit")
 
 
 class Server:
     def __init__(self, model: str, device: str = "cuda", memory: int | float = 0.9, max_tokens: int = 8192, dtype=None,
-                 pipeline: str = "llm"):
+                 pipeline: str = "llm", steps: int = 50, guidance: float = 4.0):
         if pipeline not in PIPELINES:
             raise ValueError(f"pipeline must be one of {PIPELINES}")
         self.model = model
         self.engine = Engine(device, memory)
-        self.lm = Llama(model, dtype=dtype, max_tokens=max_tokens)
-        self.engine.add(self.lm)
-        self.tok = Tokenizer(self.lm.path)
-        self.eos = sorted(self.tok.eos | set(self.lm.cfg.eos))
-        self.text_plan = plan.llm(self.lm.manifest.name)
-        self.speech_plan = None
+        self.text_plan = self.speech_plan = self.image_plan = None
+        if pipeline in ("llm", "orpheus"):
+            self.lm = Llama(model, dtype=dtype, max_tokens=max_tokens)
+            self.engine.add(self.lm)
+            self.tok = Tokenizer(self.lm.path)
+            self.eos = sorted(self.tok.eos | set(self.lm.cfg.eos))
+            self.text_plan = plan.llm(self.lm.manifest.name)
         if pipeline == "orpheus":
             from .models.snac import OrpheusCodes, Snac
 
             self.engine.add(OrpheusCodes())
             self.engine.add(Snac())
             self.speech_plan = plan.orpheus()
+        if pipeline == "dit":
+            from .models.dit import Dit
+            from .models.vae import VaeDecoder
+
+            self.dit = Dit(model, dtype=dtype, steps=steps, guidance=guidance)
+            self.engine.add(self.dit)
+            self.engine.add(VaeDecoder(model, dtype=dtype))
+            self.image_plan = plan.diffusion("dit", steps, decoder="vae")
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self.engine.run, args=(self._stop,), name="omni-engine", daemon=True)
 
@@ -173,10 +183,15 @@ def create_app(server: Server) -> Starlette:
     async def health(_: Request):
         return JSONResponse({"status": "ok", "requests": len(server.engine)})
 
+    def no_text():
+        return JSONResponse({"error": "server has no language model"}, status_code=400)
+
     async def models(_: Request):
         return JSONResponse({"object": "list", "data": [{"id": server.model, "object": "model", "owned_by": "omni"}]})
 
     async def chat(request: Request):
+        if server.text_plan is None:
+            return no_text()
         body = await request.json()
         text = server.tok.chat(body["messages"], add_generation_prompt=True)
         prompt = server.tok.encode(text)
@@ -210,6 +225,8 @@ def create_app(server: Server) -> Starlette:
         })
 
     async def completions(request: Request):
+        if server.text_plan is None:
+            return no_text()
         body = await request.json()
         p = body["prompt"]
         prompt = p if isinstance(p, list) else server.tok.encode(p)
@@ -264,10 +281,35 @@ def create_app(server: Server) -> Starlette:
 
         return StreamingResponse(stream(), media_type=f"audio/{fmt}")
 
+    async def images(request: Request):
+        if server.image_plan is None:
+            return JSONResponse({"error": "server has no image pipeline"}, status_code=400)
+        body = await request.json()
+        # Class-conditional DiT: the prompt is an ImageNet class index.
+        try:
+            label = int(body["prompt"])
+        except (KeyError, ValueError):
+            return JSONResponse({"error": "prompt must be an ImageNet class index"}, status_code=400)
+        n = int(body.get("n", 1))
+        seed = body.get("seed")
+        results = [None] * n
+
+        async def one(i: int):
+            cond = [label] if seed is None else [label, int(seed) + i]
+            async for e in server.generate(server.image_plan, {0: ("tokens", cond)}, {}):
+                if e[0] == "output":
+                    results[i] = base64.b64encode(e[5][1]).decode()
+                elif e[0] == "failed":
+                    raise RuntimeError(e[2])
+
+        await asyncio.gather(*(one(i) for i in range(n)))
+        return JSONResponse({"created": int(time.time()), "data": [{"b64_json": r} for r in results]})
+
     return Starlette(routes=[
         Route("/health", health),
         Route("/v1/models", models),
         Route("/v1/chat/completions", chat, methods=["POST"]),
         Route("/v1/completions", completions, methods=["POST"]),
         Route("/v1/audio/speech", speech, methods=["POST"]),
+        Route("/v1/images/generations", images, methods=["POST"]),
     ])
