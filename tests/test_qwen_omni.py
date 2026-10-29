@@ -76,7 +76,7 @@ def omni_run(path, prompt, thinker_new, talker_new, max_tokens=64, device="cpu",
     events = []
     engine.submit(
         p,
-        {0: ("tokens", prompt), 1: ("tokens", [len(prompt) + 2])},
+        {0: ("tokens", prompt), 1: ("tokens", [-1] * (len(prompt) + 2))},
         {0: {"max_new": thinker_new, "eos": [255], "temperature": 0.0},
          1: {"max_new": talker_new, "eos": list(eos), "temperature": 0.0, "repetition_penalty": 1.05}},
         conds={0: ("tokens", [TEXT_BOS]), 2: ("tokens", [0])},

@@ -17,6 +17,9 @@ pub enum Kind {
     Map { stride: u64, lookback: u64 },
     /// Iterates `steps` times over resident state, then emits once.
     Diffusion { steps: u32 },
+    /// Given, not computed: its output is the request's input (elements
+    /// handed over at submit), finished from the start.
+    Source,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -128,6 +131,12 @@ impl Plan {
                 }
                 Kind::Map { .. } | Kind::Fed if self.inputs(i).next().is_none() => {
                     return Err(format!("node {} needs an input edge", n.name))
+                }
+                Kind::Source if self.inputs(i).next().is_some() || n.ports != 1 => {
+                    return Err(format!(
+                        "source node {} has an input or extra ports",
+                        n.name
+                    ))
                 }
                 _ => {}
             }

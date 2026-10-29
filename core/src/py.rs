@@ -140,6 +140,7 @@ fn plan_from_py(d: &Bound<'_, PyDict>) -> PyResult<Plan> {
         let kind = match tag.as_str() {
             "ar" => Kind::Ar,
             "fed" => Kind::Fed,
+            "source" => Kind::Source,
             "map" => Kind::Map {
                 stride: kind.get_item(1)?.extract()?,
                 lookback: kind.get_item(2)?.extract()?,
@@ -289,10 +290,12 @@ fn row_to_py(py: Python<'_>, r: &crate::sched::Row) -> PyResult<Py<Row>> {
             to,
             fresh,
             last,
+            emit,
             cond,
         } => {
             row.kind = "map".into();
             row.fresh = *fresh;
+            row.emit = emit.clone();
             row.cond = cond.as_ref().map(|c| payload_to_py(py, c)).transpose()?;
             row.elements = elements
                 .iter()
@@ -415,7 +418,7 @@ impl PyScheduler {
 
     // ----- requests -----
 
-    #[pyo3(signature = (id, plan, prompts, sampling=None, clocks=None, conds=None, now_ns=0))]
+    #[pyo3(signature = (id, plan, prompts, sampling=None, clocks=None, conds=None, now_ns=0, inputs=None))]
     #[allow(clippy::too_many_arguments)]
     fn submit(
         &mut self,
@@ -426,11 +429,19 @@ impl PyScheduler {
         clocks: Option<&Bound<'_, PyDict>>,
         conds: Option<&Bound<'_, PyDict>>,
         now_ns: u64,
+        inputs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<()> {
         let plan = plan_from_py(plan)?;
         let mut p = HashMap::new();
         for (k, v) in prompts.iter() {
             p.insert(k.extract::<usize>()?, payload_from_py(&v)?);
+        }
+        // Source nodes: the elements (payload, positions) their stream holds.
+        let mut given = HashMap::new();
+        if let Some(inputs) = inputs {
+            for (k, v) in inputs.iter() {
+                given.insert(k.extract::<usize>()?, elements_from_py(&v)?);
+            }
         }
         let mut s = HashMap::new();
         if let Some(sampling) = sampling {
@@ -456,7 +467,7 @@ impl PyScheduler {
             }
         }
         self.inner
-            .submit(id, plan, p, s, c, k, now_ns)
+            .submit(id, plan, p, s, c, k, now_ns, given)
             .map_err(PyValueError::new_err)
     }
 

@@ -123,7 +123,7 @@ class Server:
         talker = {**self.talker.sampling, "max_new": min(self.talker.sampling["max_new"], room)}
         return (
             self.omni_plan,
-            {0: ("tokens", prompt), 1: ("tokens", [len(prompt) + 2])},
+            {0: ("tokens", prompt), 1: ("tokens", [-1] * (len(prompt) + 2))},
             {0: sampling, 1: talker},
             None,
             {0: ("tokens", [speaker["bos_token"]]), 2: ("tokens", [self.wav.names.index(voice)])},

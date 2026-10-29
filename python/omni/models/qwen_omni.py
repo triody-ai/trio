@@ -94,6 +94,10 @@ class Thinker(Llama):
     def _token_vector(self, token: int) -> torch.Tensor:
         return self.w["embed"][torch.tensor([token], device=self.device)]
 
+    def _vectors(self, pages: list[int]) -> torch.Tensor:
+        idx = torch.tensor(pages, device=self.device)
+        return self.feeds[idx // self.feed_ppc, idx % self.feed_ppc]
+
     def decode_forward(self, batch: ArBatch):
         return self.forward(batch, hidden=True)
 
@@ -106,11 +110,20 @@ class Thinker(Llama):
             cu = range(len(rows) + 1)
         else:
             batch = ArBatch.build(rows, self.tpp, self.ppc, self.device)
-            logits, hidden = self.forward(batch, hidden=True)
             ids = batch.input_ids
+            x = self.w["embed"][ids.clamp(min=0)]
+            # A prompt position that says -1 is an audio (or vision) token: its vector is a page.
+            given = ids < 0
+            if given.any():
+                pages = [p for r in rows for p in r.embeds]
+                x[given] = self._vectors(pages)
+            logits, hidden = self.forward(batch, hidden=True, embeds=x)
             s = batch.sampling
             cu = batch.cu_seqlens_q.tolist()
-        feeds = hidden + self.w["embed"][ids]
+        # What the talker sees of a position: its hidden state plus its token's embedding; a given position's is zero.
+        tokens = self.w["embed"][ids.clamp(min=0)]
+        tokens[ids < 0] = 0
+        feeds = hidden + tokens
         sampled = {}
         if s.rows:
             penalize(logits, s)

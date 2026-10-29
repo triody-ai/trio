@@ -51,7 +51,8 @@ class Plan:
         for i, n in enumerate(self.nodes):
             kind = n.kind[0] + ("" if len(n.kind) == 1 else str(n.kind[1:]))
             out = " -> client" if i in self.outputs else ""
-            lines.append(f"[{i}] {n.name}: {n.stepper} {kind} @device{n.device}{out}")
+            who = n.stepper or "given"
+            lines.append(f"[{i}] {n.name}: {who} {kind} @device{n.device}{out}")
         for e in self.edges:
             port = f":{e.from_port}" if e.from_port else ""
             lines.append(f"    {self.nodes[e.src].name}{port} -> {self.nodes[e.dst].name} window={e.window}")
@@ -89,16 +90,26 @@ def orpheus(lm: str = "lm", codes: str = "codes", codec: str = "snac", window: i
 
 
 def qwen_omni(thinker: str = "thinker", talker: str = "talker", wav: str = "token2wav", chunk: int = 120,
-              context: int = 84) -> Plan:
+              context: int = 84, listen: str | None = None) -> Plan:
     """Thinker text on port 0; its hidden states on port 1 feed the talker, whose codec tokens become audio.
 
     Audio is synthesized `chunk` codes at a time with `context` codes of
     lookback (what the token2wav stepper needs around a chunk).  The
     talker's prompt is the whole thinker prompt, so that edge's window must
     hold one; the vectors are small and the windows are not a knob here.
+
+    With `listen` (the audio encoder's stepper), the request's audio is a
+    source node the encoder turns into one page per audio token, and the
+    thinker's prompt takes those pages where it says -1.
     """
     p = Plan()
-    t = p.add("thinker", thinker, ("ar",), ports=2)
+    if listen:
+        a = p.add("audio", "", ("source",))
+        e = p.add("encoder", listen, ("map", 1 << 20, 0))  # a whole clip at once
+        p.connect(a, e, 1 << 20)
+    t = p.add("thinker", thinker, ("fed",) if listen else ("ar",), ports=2)
+    if listen:
+        p.connect(e, t, 1 << 20)
     k = p.add("talker", talker, ("fed",))
     w = p.add("wav", wav, ("map", chunk, context))
     p.connect(t, k, 1 << 20, from_port=1)
