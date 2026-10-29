@@ -66,3 +66,24 @@ def test_write_kv_matches_reference():
     reference.write_kv(kc1, vc1, k, v, slots)
     paged.write_kv(kc2, vc2, k, v, slots)
     assert torch.equal(kc1, kc2) and torch.equal(vc1, vc2)
+
+
+def test_rms_norm_rope_silu_match_reference():
+    g = torch.Generator(device="cuda").manual_seed(3)
+    x = torch.randn(37, 896, device="cuda", dtype=torch.bfloat16, generator=g)
+    w = torch.randn(896, device="cuda", dtype=torch.bfloat16, generator=g)
+    torch.testing.assert_close(paged.rms_norm(x, w, 1e-6), reference.rms_norm(x, w, 1e-6), atol=1e-2, rtol=1e-2)
+
+    q = torch.randn(37, 14, 64, device="cuda", dtype=torch.bfloat16, generator=g)
+    k = torch.randn(37, 2, 64, device="cuda", dtype=torch.bfloat16, generator=g)
+    pos = torch.randint(0, 4096, (37,), device="cuda", generator=g)
+    inv = 1.0 / 10000 ** (torch.arange(0, 64, 2, device="cuda", dtype=torch.float32) / 64)
+    f = pos[:, None].float() * inv[None]
+    want = reference.rope(q, k, f.cos(), f.sin())
+    got = paged.rope(q.clone(), k.clone(), f.cos(), f.sin())
+    torch.testing.assert_close(got[0], want[0], atol=1e-2, rtol=1e-2)
+    torch.testing.assert_close(got[1], want[1], atol=1e-2, rtol=1e-2)
+
+    a = torch.randn(37, 4864, device="cuda", dtype=torch.bfloat16, generator=g)
+    b = torch.randn(37, 4864, device="cuda", dtype=torch.bfloat16, generator=g)
+    torch.testing.assert_close(paged.silu_mul(a, b), reference.silu_mul(a, b), atol=1e-2, rtol=1e-2)

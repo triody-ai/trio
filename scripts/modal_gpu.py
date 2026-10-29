@@ -36,17 +36,18 @@ image = (
 
 app = modal.App("omni-gpu", image=image)
 hf_cache = modal.Volume.from_name("omni-hf-cache", create_if_missing=True)
+GPUS = ["L4", "A10G", "A100-40GB"]  # whichever is free first
 common = dict(timeout=3600, volumes={HF: hf_cache})
 
 
-@app.function(gpu="L4", **common)
+@app.function(gpu=GPUS, **common)
 def tests(args: str) -> int:
     import subprocess
 
     return subprocess.call(["pytest", "-q", *args.split()], cwd="/root/omni")
 
 
-@app.function(gpu="L4", **common)
+@app.function(gpu=GPUS, **common)
 def generate(model: str, prompt: str, max_new: int) -> None:
     import subprocess
 
@@ -92,7 +93,7 @@ def speech(model: str, text: str) -> dict:
         server.close()
 
 
-@app.function(gpu="L4", **common)
+@app.function(gpu=GPUS, **common)
 def image(labels: list[int], steps: int) -> dict:
     """DiT-XL/2 through /v1/images/generations, one request per label."""
     import base64
@@ -118,13 +119,14 @@ def image(labels: list[int], steps: int) -> dict:
 
 
 @app.local_entrypoint()
-def main(gen: bool = False, speech_: bool = False, image_: bool = False, gpu: str = "L4",
+def main(gen: bool = False, speech_: bool = False, image_: bool = False, gpu: str = "",
          model: str = "Qwen/Qwen2.5-0.5B-Instruct", args: str = "tests -m gpu", steps: int = 50):
+    opts = {"gpu": gpu} if gpu else {}
     if gen:
-        generate.with_options(gpu=gpu).remote(model, "Explain what a page table is in two sentences.", 128)
+        generate.with_options(**opts).remote(model, "Explain what a page table is in two sentences.", 128)
     elif speech_:
-        print(speech.with_options(gpu=gpu).remote("canopylabs/orpheus-3b-0.1-ft", "Pages, streams and plans: an engine that treats a model as a graph."))
+        print(speech.with_options(**opts).remote("canopylabs/orpheus-3b-0.1-ft", "Pages, streams and plans: an engine that treats a model as a graph."))
     elif image_:
-        print(image.with_options(gpu=gpu).remote([207, 360, 980], steps))
+        print(image.with_options(**opts).remote([207, 360, 980], steps))
     else:
-        raise SystemExit(tests.with_options(gpu=gpu).remote(args))
+        raise SystemExit(tests.with_options(**opts).remote(args))

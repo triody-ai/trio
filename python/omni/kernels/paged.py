@@ -121,3 +121,71 @@ def write_kv(k_cache, v_cache, k, v, slots):
         v_cache.stride(0), v_cache.stride(1), v_cache.stride(2),
         N=n, BLOCK=triton.next_power_of_2(n),
     )
+
+
+@triton.jit
+def _rms_norm(X, W, Y, eps, stride, N: tl.constexpr, BLOCK: tl.constexpr):
+    row = tl.program_id(0)
+    i = tl.arange(0, BLOCK)
+    ok = i < N
+    x = tl.load(X + row * stride + i, mask=ok, other=0.0).to(tl.float32)
+    inv = tl.rsqrt(tl.sum(x * x, 0) / N + eps)
+    w = tl.load(W + i, mask=ok, other=0.0).to(tl.float32)
+    tl.store(Y + row * stride + i, (x * inv * w).to(Y.dtype.element_ty), mask=ok)
+
+
+@register("rms_norm", cuda)
+def rms_norm(x, weight, eps):
+    shape = x.shape
+    x = x.reshape(-1, shape[-1])
+    if not x.is_contiguous():
+        x = x.contiguous()
+    y = torch.empty_like(x)
+    n = shape[-1]
+    _rms_norm[(x.shape[0],)](x, weight, y, eps, x.stride(0), N=n, BLOCK=triton.next_power_of_2(n), num_warps=4 if n <= 1024 else 8)
+    return y.view(shape)
+
+
+@triton.jit
+def _rope(X, COS, SIN, stride_t, stride_h, H: tl.constexpr, HALF: tl.constexpr):
+    """Rotate the halves of every head of token t in place: x1' = x1 c - x2 s, x2' = x2 c + x1 s."""
+    t = tl.program_id(0)
+    h = tl.program_id(1)
+    i = tl.arange(0, HALF)
+    base = X + t * stride_t + h * stride_h
+    x1 = tl.load(base + i).to(tl.float32)
+    x2 = tl.load(base + HALF + i).to(tl.float32)
+    c = tl.load(COS + t * HALF + i)
+    s = tl.load(SIN + t * HALF + i)
+    tl.store(base + i, (x1 * c - x2 * s).to(X.dtype.element_ty))
+    tl.store(base + HALF + i, (x2 * c + x1 * s).to(X.dtype.element_ty))
+
+
+@register("rope", cuda)
+def rope(q, k, cos, sin):
+    T, H, D = q.shape
+    cos = cos.contiguous()
+    sin = sin.contiguous()
+    for x in (q, k):
+        assert x.stride(2) == 1 and x.shape[2] == D
+        _rope[(T, x.shape[1])](x, cos, sin, x.stride(0), x.stride(1), H=x.shape[1], HALF=D // 2)
+    return q, k
+
+
+@triton.jit
+def _silu_mul(G, U, Y, n, BLOCK: tl.constexpr):
+    i = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+    ok = i < n
+    g = tl.load(G + i, mask=ok, other=0.0).to(tl.float32)
+    u = tl.load(U + i, mask=ok, other=0.0).to(tl.float32)
+    tl.store(Y + i, (g * tl.sigmoid(g) * u).to(Y.dtype.element_ty), mask=ok)
+
+
+@register("silu_mul", cuda)
+def silu_mul(gate, up):
+    gate = gate.contiguous()
+    up = up.contiguous()
+    y = torch.empty_like(gate)
+    n = gate.numel()
+    _silu_mul[(triton.cdiv(n, 1024),)](gate, up, y, n, BLOCK=1024)
+    return y
