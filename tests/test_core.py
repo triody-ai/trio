@@ -1,0 +1,120 @@
+"""The Rust scheduler driven from Python with a fake model."""
+
+from omni._core import PyScheduler
+
+MB = 1 << 20
+
+
+def lm_scheduler(max_tokens=64):
+    s = PyScheduler(8 * MB, 2 * MB)
+    kv = s.page_class("kv", 512 * 1024)
+    s.register("lm", max_tokens=max_tokens, max_rows=8, kv=(kv, 4), state_bytes_per_token=1000)
+    return s, kv
+
+
+LM_PLAN = {"nodes": [{"name": "lm", "stepper": "lm", "kind": ("ar",)}], "edges": [], "outputs": [0]}
+
+
+def run(s, token, max_ticks=50):
+    events = []
+    for _ in range(max_ticks):
+        launches = s.tick(0)
+        if not launches:
+            break
+        for l in launches:
+            outs = []
+            for r in l.rows:
+                if r.kind == "ar":
+                    outs.append(token if r.sample else None)
+                elif r.kind == "map":
+                    outs.append([(("bytes", b"\0\0"), 2)])
+                else:
+                    outs.append([(("bytes", b"\1"), 1)] if r.step + 1 == r.steps else None)
+            s.complete(l.id, outs, 0.001)
+        events.extend(s.events())
+    return events
+
+
+def test_generation_round_trip():
+    s, kv = lm_scheduler(max_tokens=5)
+    s.submit(1, LM_PLAN, {0: ("tokens", [1, 2, 3, 4, 5, 6, 7])}, {0: {"max_new": 3, "eos": [-1]}})
+    launches = s.tick(0)
+    assert len(launches) == 1
+    (row,) = launches[0].rows
+    assert (row.kind, row.tokens, row.start, row.sample) == ("ar", [1, 2, 3, 4, 5], 0, False)
+    assert len(row.pages) == 2
+    assert row.sampling["max_new"] == 3
+    s.complete(launches[0].id, [None], 0.001)
+    events = run(s, 9)
+    outputs = [e for e in events if e[0] == "output"]
+    assert len(outputs) == 3
+    assert outputs[0] == ("output", 1, 0, 0, 1, ("tokens", [9]))
+    assert events[-1] == ("finished", 1)
+    assert len(s) == 0
+    assert s.available(kv) == 16 - 2
+
+
+def test_eos_finishes_and_cost_model_learns():
+    s, _ = lm_scheduler()
+    for i in range(12):
+        s.submit(i, LM_PLAN, {0: ("tokens", [1, 2, 3])}, {0: {"max_new": 4, "eos": [-1]}})
+    events = run(s, 7)
+    assert sum(e[0] == "finished" for e in events) == 12
+    assert s.predict(0, 12, 12 * 4, 0) is not None
+
+
+def test_map_pipeline_and_truncate():
+    s, _ = lm_scheduler()
+    s.register("codec", max_tokens=64, max_rows=8, reservation=(0.01, 0.005))
+    plan = {
+        "nodes": [
+            {"name": "lm", "stepper": "lm", "kind": ("ar",)},
+            {"name": "codec", "stepper": "codec", "kind": ("map", 2, 2)},
+        ],
+        "edges": [{"from": 0, "to": 1, "window": 4, "clock": (0, 1.0, 0)}],
+        "outputs": [1],
+    }
+    s.submit(1, plan, {0: ("tokens", [1, 2, 3])}, {0: {"max_new": 6, "eos": []}})
+    events = run(s, 5)
+    outputs = [e for e in events if e[0] == "output"]
+    assert [o[3] for o in outputs] == [0, 2, 4]
+    assert events[-1] == ("finished", 1)
+
+    s.submit(2, plan, {0: ("tokens", [1, 2, 3])}, {0: {"max_new": 8, "eos": []}})
+    for _ in range(4):
+        for l in s.tick(0):
+            s.complete(l.id, [5 if r.kind == "ar" else [(("bytes", b"\0\0"), 2)] for r in l.rows], 0.001)
+    s.events()
+    s.truncate(2, 0, 1)
+    (launch,) = s.tick(0)
+    (row,) = launch.rows
+    assert row.kind == "ar" and row.start + len(row.tokens) == 4
+
+
+def test_diffusion_node():
+    s = PyScheduler(8 * MB, 2 * MB)
+    latent = s.page_class("latent", MB)
+    s.register("dit", max_tokens=8, max_rows=8, state_pages=(latent, 2))
+    plan = {"nodes": [{"name": "dit", "stepper": "dit", "kind": ("diffusion", 3)}], "edges": [], "outputs": [0]}
+    s.submit(1, plan, {0: ("tokens", [207])})
+    steps = []
+    for _ in range(5):
+        launches = s.tick(0)
+        if not launches:
+            break
+        for l in launches:
+            (r,) = l.rows
+            assert r.kind == "diffusion" and r.cond == ("tokens", [207]) and len(r.pages) == 2
+            steps.append(r.step)
+            s.complete(l.id, [[(("bytes", b"\1"), 1)] if r.step + 1 == r.steps else None], 0.001)
+    assert steps == [0, 1, 2]
+    assert s.events()[-1] == ("finished", 1)
+    assert s.available(latent) == 8
+
+
+def test_bad_plan_is_rejected():
+    s, _ = lm_scheduler()
+    import pytest
+
+    with pytest.raises(ValueError, match="cycle"):
+        s.submit(1, {"nodes": LM_PLAN["nodes"] * 2, "edges": [{"from": 0, "to": 1}, {"from": 1, "to": 0}]}, {})

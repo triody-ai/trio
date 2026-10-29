@@ -1,0 +1,38 @@
+[build-system]
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
+[project]
+name = "omni-engine"
+version = "0.1.0"
+description = "An inference engine for models that are graphs: LLMs, diffusion, codecs, in one scheduler"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.4",
+    "numpy>=1.24",
+    "safetensors>=0.4",
+    "tokenizers>=0.19",
+    "huggingface_hub>=0.23",
+    "jinja2>=3.1",
+    "starlette>=0.37",
+    "uvicorn>=0.29",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "httpx>=0.27", "transformers>=4.45", "maturin>=1.7"]
+tts = ["snac>=1.2"]
+
+[project.scripts]
+omni = "omni.cli:main"
+
+[tool.maturin]
+python-source = "python"
+module-name = "omni._core"
+manifest-path = "core/Cargo.toml"
+features = ["python"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["gpu: needs a CUDA device", "model: downloads model weights"]
