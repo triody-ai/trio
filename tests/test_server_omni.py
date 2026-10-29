@@ -11,7 +11,7 @@ from tokenizers import Tokenizer, models, pre_tokenizers
 from omni.models.qwen_omni import SYSTEM_PROMPT
 from omni.server import Server, create_app
 
-from test_qwen_omni import CODEC_END, CODEC_PAD, hf_run, make
+from test_qwen_omni import hf_run, make
 
 transformers = pytest.importorskip("transformers")
 

@@ -18,9 +18,10 @@ def make(path, head_dim=8):
     from transformers import Qwen2_5OmniConfig, Qwen2_5OmniForConditionalGeneration
 
     torch.manual_seed(0)
+    # Text-only positions: the three mrope axes coincide, their sections just have to add up to the rotary half.
+    mrope = {"mrope_section": [head_dim // 4, head_dim // 8, head_dim // 8], "rope_type": "default", "type": "default"}
     text = dict(vocab_size=256, hidden_size=4 * head_dim, intermediate_size=64, num_hidden_layers=2, num_attention_heads=4,
-                num_key_value_heads=2, max_position_embeddings=512, rope_theta=10000.0,
-                rope_scaling={"mrope_section": [2, 1, 1], "rope_type": "default", "type": "default"})
+                num_key_value_heads=2, max_position_embeddings=512, rope_theta=10000.0, rope_scaling=mrope)
     audio = dict(num_mel_bins=8, encoder_layers=1, encoder_attention_heads=2, encoder_ffn_dim=16, d_model=16,
                  output_dim=32, max_source_positions=16, n_window=4)
     vision = dict(depth=1, embed_dim=16, hidden_size=16, intermediate_size=16, num_heads=2, out_hidden_size=32,
@@ -28,7 +29,7 @@ def make(path, head_dim=8):
                   fullatt_block_indexes=[0], window_size=28)
     talker = dict(vocab_size=40, embedding_size=4 * head_dim, hidden_size=2 * head_dim, intermediate_size=32, num_hidden_layers=2,
                   num_attention_heads=2, num_key_value_heads=1, head_dim=head_dim, max_position_embeddings=512,
-                  rope_theta=10000.0, rope_scaling={"mrope_section": [2, 1, 1], "rope_type": "default", "type": "default"},
+                  rope_theta=10000.0, rope_scaling=mrope,
                   tts_text_start_token_id=TEXT_BOS, tts_text_end_token_id=TEXT_EOS, tts_text_pad_token_id=TEXT_PAD,
                   tts_codec_start_token_id=CODEC_BOS, tts_codec_end_token_id=CODEC_END, tts_codec_pad_token_id=CODEC_PAD,
                   tts_codec_mask_token_id=CODEC_MASK)
