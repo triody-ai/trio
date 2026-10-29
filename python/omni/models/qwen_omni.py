@@ -150,23 +150,31 @@ class Thinker(Llama):
 
 
 class AudioEncoder(Stepper):
-    """The thinker's audio tower: Whisper-style mel frames in, one thinker-sized vector per audio token out.
+    """The thinker's audio tower: a clip's samples in, one thinker-sized vector per audio token out.
 
     A map node over the request's clips; each clip is one element whose
     length is its token count, and the step fills that many of its pages.
+    The log-mel frames the tower takes are computed here, on the device,
+    with the checkpoint's filter bank, as its processor computes them.
     """
 
     def __init__(self, model: str, dtype: torch.dtype | None = None, max_rows: int = 8):
+        from transformers import WhisperFeatureExtractor
+
         self.path = loader.resolve(model)
         thinker, _, _ = configs(self.path)
         self.cfg = thinker["audio_config"]
         self.dtype = dtype
+        fe = WhisperFeatureExtractor.from_pretrained(self.path)
+        self.rate, self.hop, self.n_fft = fe.sampling_rate, fe.hop_length, fe.n_fft
+        self.seconds = fe.chunk_length  # the longest clip the processor takes
+        self.filters = torch.from_numpy(fe.mel_filters).float()  # [bins, mels]
         self.manifest = Manifest(name="encoder", kind="map", max_tokens=1 << 20, max_rows=max_rows,
                                  emit=self.cfg["output_dim"] * (4 if dtype == torch.float32 else 2))
 
-    @staticmethod
-    def tokens(frames: int) -> int:
-        """Audio tokens for a clip of `frames` mel frames: the conv stride and the pooling halve it."""
+    def tokens(self, samples: int) -> int:
+        """Audio tokens for a clip: a frame per hop, then the conv stride and the pooling halve it."""
+        frames = -(-samples // self.hop)
         return ((frames - 1) // 2 + 1 - 2) // 2 + 1
 
     def bind(self, b: Binding) -> None:
@@ -176,6 +184,8 @@ class AudioEncoder(Stepper):
         self.device = b.device
         if self.dtype is None:
             self.dtype = torch.float32 if b.device.type == "cpu" else torch.bfloat16
+        self.filters = self.filters.to(b.device)
+        self.window = torch.hann_window(self.n_fft, periodic=True, device=b.device)
         cfg = Qwen2_5OmniAudioEncoderConfig.from_dict(self.cfg)
         self.model = Qwen2_5OmniAudioEncoder._from_config(cfg, attn_implementation="sdpa").to(self.dtype).eval()
         self.model.requires_grad_(False)
@@ -190,6 +200,18 @@ class AudioEncoder(Stepper):
         self.feeds = b.arena.pages(b.emit_page_bytes, (self.cfg["output_dim"],), self.dtype)
         self.feed_ppc = self.feeds.shape[1]
 
+    def mel(self, clip: torch.Tensor) -> torch.Tensor:
+        """Whisper's log-mel frames [mels, frames] of a clip, as the model's processor extracts them.
+
+        The processor pads to its window and keeps the clip's frames; a
+        frame of zeros after the clip gives those same frames.
+        """
+        frames = -(-clip.numel() // self.hop)
+        x = F.pad(clip.to(self.device, torch.float32), (0, self.n_fft))
+        power = torch.stft(x, self.n_fft, self.hop, window=self.window, return_complex=True)[:, :frames].abs() ** 2
+        log = (self.filters.t() @ power).clamp(min=1e-10).log10()
+        return (torch.maximum(log, log.max() - 8.0) + 4.0) / 4.0
+
     @torch.inference_mode()
     def step(self, rows: list) -> list:
         outs = []
@@ -197,12 +219,12 @@ class AudioEncoder(Stepper):
             pages = list(r.emit)
             elems = []
             for _, n, (_, data) in r.elements:
-                mel = torch.frombuffer(bytearray(data), dtype=torch.float32).view(self.cfg["num_mel_bins"], -1)
-                mel = mel.to(self.device, self.dtype)
+                clip = torch.frombuffer(bytearray(data), dtype=torch.float32)
+                mel = self.mel(clip).to(self.dtype)
                 lens = torch.tensor([mel.shape[1]], device=self.device)
                 out = self.model(input_features=mel, feature_lens=lens).last_hidden_state
                 if out.shape[0] != n:
-                    raise ValueError(f"a clip of {mel.shape[1]} frames is {out.shape[0]} tokens, not {n}")
+                    raise ValueError(f"a clip of {clip.numel()} samples is {out.shape[0]} tokens, not {n}")
                 mine, pages = pages[:n], pages[n:]
                 idx = torch.tensor(mine, device=self.device)
                 self.feeds[idx // self.feed_ppc, idx % self.feed_ppc] = out.to(self.dtype)

@@ -1,5 +1,7 @@
 """Qwen2.5-Omni thinker -> talker -> token2wav against transformers on a tiny random model."""
 
+import json
+
 import pytest
 import torch
 
@@ -52,7 +54,24 @@ def make(path, head_dim=8):
     model.speaker_map = {"tiny": {"bos_token": TEXT_BOS, "cond": torch.randn(1, 8), "ref_mel": torch.randn(1, 12, 8)}}
     model.save_pretrained(path, safe_serialization=True)
     torch.save(model.speaker_map, path / "spk_dict.pt")
+    (path / "preprocessor_config.json").write_text(json.dumps(dict(
+        feature_extractor_type="WhisperFeatureExtractor", feature_size=audio["num_mel_bins"], sampling_rate=16000,
+        hop_length=160, chunk_length=300, n_fft=400, padding_value=0.0, return_attention_mask=True)))
     return model
+
+
+def features(path, clip):
+    """The mel frames transformers' processor extracts for a clip, and the audio tokens its model makes of them.
+
+    The count is the processor's arithmetic; generate() refuses features
+    that do not match the prompt's audio tokens, so a wrong one fails loudly.
+    """
+    from transformers import WhisperFeatureExtractor
+
+    fe = WhisperFeatureExtractor.from_pretrained(path)
+    feats = fe(clip.numpy(), sampling_rate=16000, padding="max_length", return_attention_mask=True, return_tensors="pt")
+    frames = int(feats["attention_mask"][0].sum())
+    return feats["input_features"][0, :, :frames], ((frames - 1) // 2 + 1 - 2) // 2 + 1
 
 
 def hf_run(model, prompt, thinker_new, talker_new, eos=255, audio=None):
@@ -73,11 +92,12 @@ def hf_run(model, prompt, thinker_new, talker_new, eos=255, audio=None):
 
 def omni_run(path, prompt, thinker_new, talker_new, max_tokens=64, device="cpu", wav=None, chunk=120, tpp=4,
              eos=(CODEC_PAD, CODEC_END), audio=None):
-    """Run the plan; `audio` is a clip's mel features [bins, frames] whose tokens sit at AUDIO in the prompt."""
+    """Run the plan; `audio` is a clip's samples at 16 kHz, whose tokens sit at AUDIO in the prompt."""
     steppers = [Thinker(str(path), dtype=torch.float32, tokens_per_page=tpp, max_tokens=max_tokens),
                 Talker(str(path), dtype=torch.float32, tokens_per_page=tpp, max_tokens=max_tokens), wav or Token2Wav(str(path))]
     if audio is not None:
-        steppers.insert(0, AudioEncoder(str(path), dtype=torch.float32))
+        encoder = AudioEncoder(str(path), dtype=torch.float32)
+        steppers.insert(0, encoder)
     engine = Engine(device, memory=64 * MB, chunk_bytes=chunk_for(steppers))
     for s in steppers:
         engine.add(s)
@@ -87,7 +107,7 @@ def omni_run(path, prompt, thinker_new, talker_new, max_tokens=64, device="cpu",
     inputs = None
     if audio is not None:
         prompt = [-1 if x == AUDIO else x for x in prompt]
-        inputs = {p.node("audio"): [(("bytes", audio.contiguous().numpy().tobytes()), AudioEncoder.tokens(audio.shape[1]))]}
+        inputs = {p.node("audio"): [(("bytes", audio.numpy().tobytes()), encoder.tokens(audio.numel()))]}
     events = []
     engine.submit(
         p,
@@ -127,16 +147,17 @@ class CodeStamp(Token2Wav):
         return torch.tensor(codes[start:end], dtype=torch.int16).repeat_interleave(STAMP).numpy().tobytes()
 
 
-def test_audio_in_matches_transformers(tmp_path):
-    """A clip's mel frames become audio tokens in the thinker's prompt; text and speech out match transformers."""
+@pytest.mark.parametrize("samples, n", [(5920, 9), (6081, 10)])  # 37 frames, and 39
+def test_audio_in_matches_transformers(tmp_path, samples, n):
+    """A clip becomes audio tokens in the thinker's prompt; text and speech out match transformers on its features."""
     model = make(tmp_path)
     torch.manual_seed(2)
-    frames = 37
-    mel = torch.randn(8, frames)
-    n = AudioEncoder.tokens(frames)
+    clip = torch.rand(samples) * 2 - 1
+    mel, n_hf = features(tmp_path, clip)
+    assert n == n_hf == AudioEncoder(str(tmp_path)).tokens(samples)
     prompt = [5, 17, AUDIO_BOS] + [AUDIO] * n + [AUDIO_EOS, 42, 9]
     hf_text, hf_wav = hf_run(model, prompt, thinker_new=5, talker_new=6, audio=mel)
-    text, wav = omni_run(tmp_path, prompt, thinker_new=5, talker_new=6, audio=mel)
+    text, wav = omni_run(tmp_path, prompt, thinker_new=5, talker_new=6, audio=clip)
     assert text == hf_text
     assert wav.numel() == hf_wav.numel() > 0
     torch.testing.assert_close(wav, hf_wav.float(), atol=2e-3, rtol=0)
