@@ -40,16 +40,18 @@ and has not been run yet.
 Qwen2.5-1.5B-Instruct on one A40, 128-word prompts, 128 output tokens,
 greedy, streamed over HTTP (`bench/load.py`):
 
-| concurrency | output tok/s | TTFT p50 | TPOT p50 | TPOT p99 |
+| concurrency | omni tok/s | vLLM 0.32 tok/s | omni TPOT p50 / p99 | vLLM TPOT p50 / p99 |
 |---:|---:|---:|---:|---:|
-| 1 | 128 | 20 ms | 7.3 ms | 7.3 ms |
-| 8 | 791 | 165 ms | 8.1 ms | 8.2 ms |
-| 32 | 1904 | 569 ms | 9.3 ms | 10.2 ms |
-| 64 | 2500 | 1088 ms | 10.1 ms | 13.7 ms |
+| 1 | 128 | 135 | 7.3 / 7.3 ms | 6.9 / 7.0 ms |
+| 8 | 791 | 852 | 8.1 / 8.2 ms | 7.3 / 7.5 ms |
+| 32 | 1904 | 1993 | 9.3 / 10.2 ms | 8.7 / 12.0 ms |
+| 64 | 2500 | 2704 | 10.1 / 13.7 ms | 10.1 / 19.7 ms |
 
-Offline, without HTTP (`bench/engine_bench.py`), the same model decodes
-256 rows in 16.5 ms per step: 8.5k output tokens per second.
-`bench/README.md` says how to reproduce and how vLLM compares.
+Within 5–8% of vLLM on throughput for a first release, with a tighter
+tail at 64 streams; the gap is the synchronous tick (see
+[docs/ROADMAP.md](docs/ROADMAP.md)). Offline, without HTTP
+(`bench/engine_bench.py`), the same model decodes 256 rows in 16.5 ms per
+step: 8.5k output tokens per second. Raw numbers are in `bench/results/`.
 
 Engine features: continuous batching across steppers, chunked prefill,
 block-level prefix caching, LIFO preemption with cache recovery, EDF
