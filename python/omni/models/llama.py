@@ -247,7 +247,7 @@ class Llama(Stepper):
             s = batch.sampling
         outs: list = [None] * len(rows)
         if s.rows:
-            penalize(logits, s.seen, s.penalty)
+            penalize(logits, s)
             tokens = sample(logits, s, self.generator).tolist()
             for row, tok in zip(s.rows, tokens):
                 outs[row] = tok

@@ -17,6 +17,7 @@ class Sampling:
     top_k: torch.Tensor
     top_p: torch.Tensor
     penalty: torch.Tensor
+    penalties: list[float]
     seen: list[list[int]]
     all_greedy: bool
     any_top_k: bool
@@ -30,13 +31,15 @@ class Sampling:
         temperature = [p["temperature"] for p in s]
         top_k = [p["top_k"] for p in s]
         top_p = [p["top_p"] for p in s]
+        penalties = [p["repetition_penalty"] for p in s]
         to = lambda v, dtype: torch.tensor(v, dtype=dtype).to(device)  # noqa: E731
         return cls(
             rows=idx,
             temperature=to(temperature, torch.float32),
             top_k=to(top_k, torch.int32),
             top_p=to(top_p, torch.float32),
-            penalty=to([p["repetition_penalty"] for p in s], torch.float32),
+            penalty=to(penalties, torch.float32),
+            penalties=penalties,
             seen=[rows[i].context + rows[i].tokens if rows[i].context else [] for i in idx],
             all_greedy=all(t <= 0 for t in temperature),
             any_top_k=any(k > 0 for k in top_k),

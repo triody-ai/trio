@@ -44,7 +44,7 @@ class DecodeGraphs:
             input_ids=self.input_ids[:n], positions=self.positions[:n], cu_seqlens_q=self.cu_seqlens_q[: n + 1],
             seq_lens=self.seq_lens[:n], block_tables=self.block_tables[:n], slots=self.slots[:n],
             logits_idx=torch.arange(n, device=self.device),
-            sampling=Sampling(list(range(n)), empty, empty, empty, empty, [], True, False, 0, False),
+            sampling=Sampling(list(range(n)), empty, empty, empty, empty, [], [], True, False, 0, False),
             max_seqlen_q=1, max_seqlen_k=1,
         )
 

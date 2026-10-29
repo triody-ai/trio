@@ -12,14 +12,22 @@ import torch
 from ..batch import Sampling
 
 
-def penalize(logits: torch.Tensor, seen: list[list[int]], penalty: torch.Tensor) -> None:
-    """Repetition penalty in place: seen tokens are divided (if positive) or multiplied by `penalty`."""
-    for i, (ids, p) in enumerate(zip(seen, penalty.tolist())):
-        if p == 1.0 or not ids:
-            continue
-        idx = torch.tensor(sorted(set(ids)), device=logits.device)
-        v = logits[i, idx]
-        logits[i, idx] = torch.where(v > 0, v / p, v * p)
+def penalize(logits: torch.Tensor, s: Sampling) -> None:
+    """Repetition penalty in place: seen tokens are divided (if positive) or multiplied by the penalty.
+
+    One gather and one scatter for the whole batch; rows are padded with
+    their own first token, which scatters the same value twice.
+    """
+    rows = [i for i, (ids, p) in enumerate(zip(s.seen, s.penalties)) if ids and p != 1.0]
+    if not rows:
+        return
+    width = max(len(s.seen[i]) for i in rows)
+    idx = torch.tensor([s.seen[i] + [s.seen[i][0]] * (width - len(s.seen[i])) for i in rows], device=logits.device)
+    p = s.penalty[rows][:, None]
+    sub = logits[rows]
+    v = sub.gather(1, idx)
+    sub.scatter_(1, idx, torch.where(v > 0, v / p, v * p))
+    logits[rows] = sub
 
 
 def sample(logits: torch.Tensor, s: Sampling, generator: torch.Generator | None = None) -> torch.Tensor:

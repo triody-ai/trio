@@ -10,43 +10,51 @@ is the engine and the endpoint, not the network.
 from __future__ import annotations
 
 import argparse
-import asyncio
 import base64
 import json
 import time
 from pathlib import Path
 
+import threading
+
 import httpx
+import uvicorn
 
 from omni.server import Server, create_app, wav_header
 
+PORT = 8765
 
-async def _speech(client: httpx.AsyncClient, text: str) -> tuple[float, bytes]:
-    t0 = time.perf_counter()
-    first = None
-    chunks = []
-    async with client.stream("POST", "/v1/audio/speech", json={"input": text, "response_format": "pcm"}, timeout=600) as r:
-        r.raise_for_status()
-        async for chunk in r.aiter_bytes():
-            if first is None:
-                first = time.perf_counter() - t0
-            chunks.append(chunk)
-    return first, b"".join(chunks)
+
+def serve(server: Server) -> uvicorn.Server:
+    """The real HTTP server on a thread: the ASGI transport buffers whole bodies and would hide streaming."""
+    http = uvicorn.Server(uvicorn.Config(create_app(server), host="127.0.0.1", port=PORT, log_level="warning"))
+    threading.Thread(target=http.run, daemon=True).start()
+    for _ in range(100):
+        try:
+            if httpx.get(f"http://127.0.0.1:{PORT}/health", timeout=1).status_code == 200:
+                return http
+        except httpx.HTTPError:
+            time.sleep(0.1)
+    raise RuntimeError("server did not come up")
 
 
 def speech(a: argparse.Namespace) -> dict:
     server = Server(a.model, device=a.device, pipeline="orpheus")
     server.start()
+    http = serve(server)
     try:
         results = []
         for text in a.text:
             t0 = time.perf_counter()
-
-            async def go():
-                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(server)), base_url="http://omni") as client:
-                    return await _speech(client, text)
-
-            first, pcm = asyncio.run(go())
+            first = None
+            chunks = []
+            with httpx.stream("POST", f"http://127.0.0.1:{PORT}/v1/audio/speech", json={"input": text, "response_format": "pcm"}, timeout=600) as r:
+                r.raise_for_status()
+                for chunk in r.iter_bytes():
+                    if first is None:
+                        first = time.perf_counter() - t0
+                    chunks.append(chunk)
+            pcm = b"".join(chunks)
             total = time.perf_counter() - t0
             seconds = len(pcm) / 2 / 24000
             results.append({"text": text, "first_audio_s": round(first, 3), "total_s": round(total, 2), "audio_s": round(seconds, 2),
@@ -55,29 +63,27 @@ def speech(a: argparse.Namespace) -> dict:
                 Path(a.out).write_bytes(wav_header(24000, data_bytes=len(pcm)) + pcm)
         return {"results": results}
     finally:
+        http.should_exit = True
         server.close()
 
 
 def image(a: argparse.Namespace) -> dict:
     server = Server(a.model, device=a.device, pipeline="dit", steps=a.steps)
     server.start()
+    http = serve(server)
     try:
         t0 = time.perf_counter()
         sizes = {}
-
-        async def go():
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(server)), base_url="http://omni") as client:
-                for label in a.labels:
-                    r = await client.post("/v1/images/generations", json={"prompt": label, "seed": 0}, timeout=600)
-                    r.raise_for_status()
-                    png = base64.b64decode(r.json()["data"][0]["b64_json"])
-                    if a.out:
-                        (Path(a.out) / f"dit-{label}.png").write_bytes(png)
-                    sizes[label] = len(png)
-
-        asyncio.run(go())
+        for label in a.labels:
+            r = httpx.post(f"http://127.0.0.1:{PORT}/v1/images/generations", json={"prompt": label, "seed": 0}, timeout=600)
+            r.raise_for_status()
+            png = base64.b64decode(r.json()["data"][0]["b64_json"])
+            if a.out:
+                (Path(a.out) / f"dit-{label}.png").write_bytes(png)
+            sizes[label] = len(png)
         return {"seconds": round(time.perf_counter() - t0, 2), "png_bytes": sizes, "steps": a.steps}
     finally:
+        http.should_exit = True
         server.close()
 
 
