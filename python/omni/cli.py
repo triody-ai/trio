@@ -41,12 +41,12 @@ def serve(a: argparse.Namespace) -> None:
 
 def generate(a: argparse.Namespace) -> None:
     from . import plan
-    from .engine import Engine
-    from .models.llama import Llama
+    from .engine import Engine, chunk_for
+    from .models import decoder
     from .tokenizer import Detokenizer, Tokenizer
 
-    engine = Engine(_device(a.device), _memory(a.memory))
-    lm = Llama(a.model, max_tokens=a.max_tokens)
+    lm = decoder(a.model, max_tokens=a.max_tokens)
+    engine = Engine(_device(a.device), _memory(a.memory), chunk_for([lm]))
     t0 = time.perf_counter()
     engine.add(lm)
     tok = Tokenizer(lm.path)

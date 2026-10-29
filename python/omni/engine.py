@@ -29,6 +29,16 @@ def _arena_bytes(device: torch.device, memory: int | float) -> int:
     return int((8 << 30) * memory)
 
 
+def chunk_for(steppers: list[Stepper], minimum: int = 2 << 20) -> int:
+    """The smallest power-of-two chunk that holds every stepper's largest page."""
+    largest = minimum
+    for s in steppers:
+        for spec in (s.manifest.kv, s.manifest.state_pages):
+            if spec is not None:
+                largest = max(largest, spec[0])
+    return 1 << (largest - 1).bit_length()
+
+
 class Engine:
     def __init__(self, device: str = "cuda", memory: int | float = 0.9, chunk_bytes: int = 2 << 20):
         self.device = torch.device(device)

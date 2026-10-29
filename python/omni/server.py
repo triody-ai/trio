@@ -22,8 +22,8 @@ from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
 from . import plan
-from .engine import Engine
-from .models.llama import Llama
+from .engine import Engine, chunk_for
+from .models import decoder
 from .tokenizer import Detokenizer, Tokenizer
 
 
@@ -36,28 +36,28 @@ class Server:
         if pipeline not in PIPELINES:
             raise ValueError(f"pipeline must be one of {PIPELINES}")
         self.model = model
-        self.engine = Engine(device, memory)
         self.text_plan = self.speech_plan = self.image_plan = None
+        steppers = []
         if pipeline in ("llm", "orpheus"):
-            self.lm = Llama(model, dtype=dtype, max_tokens=max_tokens)
-            self.engine.add(self.lm)
+            self.lm = decoder(model, dtype=dtype, max_tokens=max_tokens)
             self.tok = Tokenizer(self.lm.path)
             self.eos = sorted(self.tok.eos | set(self.lm.cfg.eos))
             self.text_plan = plan.llm(self.lm.manifest.name)
+            steppers.append(self.lm)
         if pipeline == "orpheus":
             from .models.snac import OrpheusCodes, Snac
 
-            self.engine.add(OrpheusCodes())
-            self.engine.add(Snac())
+            steppers += [OrpheusCodes(), Snac()]
             self.speech_plan = plan.orpheus()
         if pipeline == "dit":
             from .models.dit import Dit
             from .models.vae import VaeDecoder
 
-            self.dit = Dit(model, dtype=dtype, steps=steps, guidance=guidance)
-            self.engine.add(self.dit)
-            self.engine.add(VaeDecoder(model, dtype=dtype))
+            steppers += [Dit(model, dtype=dtype, steps=steps, guidance=guidance), VaeDecoder(model, dtype=dtype)]
             self.image_plan = plan.diffusion("dit", steps, decoder="vae")
+        self.engine = Engine(device, memory, chunk_for(steppers))
+        for s in steppers:
+            self.engine.add(s)
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self.engine.run, args=(self._stop,), name="omni-engine", daemon=True)
 
