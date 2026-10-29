@@ -149,6 +149,68 @@ class Thinker(Llama):
         return outs
 
 
+class AudioEncoder(Stepper):
+    """The thinker's audio tower: Whisper-style mel frames in, one thinker-sized vector per audio token out.
+
+    A map node over the request's clips; each clip is one element whose
+    length is its token count, and the step fills that many of its pages.
+    """
+
+    def __init__(self, model: str, dtype: torch.dtype | None = None, max_rows: int = 8):
+        self.path = loader.resolve(model)
+        thinker, _, _ = configs(self.path)
+        self.cfg = thinker["audio_config"]
+        self.dtype = dtype
+        self.manifest = Manifest(name="encoder", kind="map", max_tokens=1 << 20, max_rows=max_rows,
+                                 emit=self.cfg["output_dim"] * (4 if dtype == torch.float32 else 2))
+
+    @staticmethod
+    def tokens(frames: int) -> int:
+        """Audio tokens for a clip of `frames` mel frames: the conv stride and the pooling halve it."""
+        return ((frames - 1) // 2 + 1 - 2) // 2 + 1
+
+    def bind(self, b: Binding) -> None:
+        from transformers import Qwen2_5OmniAudioEncoderConfig
+        from transformers.models.qwen2_5_omni.modeling_qwen2_5_omni import Qwen2_5OmniAudioEncoder
+
+        self.device = b.device
+        if self.dtype is None:
+            self.dtype = torch.float32 if b.device.type == "cpu" else torch.bfloat16
+        cfg = Qwen2_5OmniAudioEncoderConfig.from_dict(self.cfg)
+        self.model = Qwen2_5OmniAudioEncoder._from_config(cfg, attn_implementation="sdpa").to(self.dtype).eval()
+        self.model.requires_grad_(False)
+        prefix = "thinker.audio_tower."
+        state = {name[len(prefix):]: t for name, t in loader.tensors(self.path) if name.startswith(prefix)}
+        missing, _ = self.model.load_state_dict(state, strict=False)
+        if missing:
+            raise ValueError(f"checkpoint lacks {missing[:5]}")
+        self.model.to(b.device)
+        self.run = adopt(self.model, b.arena)
+        self.emit_class = b.emit_class
+        self.feeds = b.arena.pages(b.emit_page_bytes, (self.cfg["output_dim"],), self.dtype)
+        self.feed_ppc = self.feeds.shape[1]
+
+    @torch.inference_mode()
+    def step(self, rows: list) -> list:
+        outs = []
+        for r in rows:
+            pages = list(r.emit)
+            elems = []
+            for _, n, (_, data) in r.elements:
+                mel = torch.frombuffer(bytearray(data), dtype=torch.float32).view(self.cfg["num_mel_bins"], -1)
+                mel = mel.to(self.device, self.dtype)
+                lens = torch.tensor([mel.shape[1]], device=self.device)
+                out = self.model(input_features=mel, feature_lens=lens).last_hidden_state
+                if out.shape[0] != n:
+                    raise ValueError(f"a clip of {mel.shape[1]} frames is {out.shape[0]} tokens, not {n}")
+                mine, pages = pages[:n], pages[n:]
+                idx = torch.tensor(mine, device=self.device)
+                self.feeds[idx // self.feed_ppc, idx % self.feed_ppc] = out.to(self.dtype)
+                elems.append((("pages", self.emit_class, mine), n))
+            outs.append(elems)
+        return outs
+
+
 class TalkerLM(Llama):
     """The talker's decoder: codec embeddings in the thinker's width, projected into its own."""
 

@@ -5,13 +5,14 @@ import torch
 
 from omni import plan
 from omni.engine import Engine, chunk_for
-from omni.models.qwen_omni import Talker, Thinker, Token2Wav, configs
+from omni.models.qwen_omni import AudioEncoder, Talker, Thinker, Token2Wav, configs
 
 transformers = pytest.importorskip("transformers")
 
 MB = 1 << 20
 TEXT_BOS, TEXT_EOS, TEXT_PAD = 250, 251, 249
 CODEC_PAD, CODEC_BOS, CODEC_END, CODEC_MASK = 32, 33, 34, 36
+AUDIO, AUDIO_BOS, AUDIO_EOS = 200, 201, 202
 
 
 def make(path, head_dim=8):
@@ -42,7 +43,8 @@ def make(path, head_dim=8):
                    upsample_rates=[2, 2], upsample_kernel_sizes=[4, 4])
     cfg = Qwen2_5OmniConfig(
         thinker_config=dict(text_config=text, audio_config=audio, vision_config=vision,
-                            vision_start_token_id=252, vision_end_token_id=253),
+                            vision_start_token_id=252, vision_end_token_id=253,
+                            audio_token_index=AUDIO, audio_start_token_id=AUDIO_BOS, audio_end_token_id=AUDIO_EOS),
         talker_config=talker,
         token2wav_config=dict(dit_config=dit, bigvgan_config=bigvgan),
     )
@@ -53,42 +55,56 @@ def make(path, head_dim=8):
     return model
 
 
-def hf_run(model, prompt, thinker_new, talker_new, eos=255):
+def hf_run(model, prompt, thinker_new, talker_new, eos=255, audio=None):
+    """transformers' answer; `audio` is a clip's mel features [bins, frames]."""
     torch.manual_seed(1)
+    extra = {}
+    if audio is not None:
+        extra = {"input_features": audio[None].to(model.device),
+                 "feature_attention_mask": torch.ones(1, audio.shape[1], dtype=torch.long, device=model.device)}
     with torch.no_grad():
         text, wav = model.generate(
             input_ids=torch.tensor([prompt], device=model.device), speaker="tiny", thinker_max_new_tokens=thinker_new,
             talker_max_new_tokens=talker_new, talker_do_sample=False, thinker_do_sample=False,
-            talker_eos_token_id=[CODEC_PAD, CODEC_END], thinker_eos_token_id=eos,
+            talker_eos_token_id=[CODEC_PAD, CODEC_END], thinker_eos_token_id=eos, **extra,
         )
     return text[0, len(prompt):].tolist(), wav.cpu()
 
 
 def omni_run(path, prompt, thinker_new, talker_new, max_tokens=64, device="cpu", wav=None, chunk=120, tpp=4,
-             eos=(CODEC_PAD, CODEC_END)):
+             eos=(CODEC_PAD, CODEC_END), audio=None):
+    """Run the plan; `audio` is a clip's mel features [bins, frames] whose tokens sit at AUDIO in the prompt."""
     steppers = [Thinker(str(path), dtype=torch.float32, tokens_per_page=tpp, max_tokens=max_tokens),
                 Talker(str(path), dtype=torch.float32, tokens_per_page=tpp, max_tokens=max_tokens), wav or Token2Wav(str(path))]
+    if audio is not None:
+        steppers.insert(0, AudioEncoder(str(path), dtype=torch.float32))
     engine = Engine(device, memory=64 * MB, chunk_bytes=chunk_for(steppers))
     for s in steppers:
         engine.add(s)
-    p = plan.qwen_omni(chunk=chunk)
+    p = plan.qwen_omni(chunk=chunk, listen="encoder" if audio is not None else None)
     p.outputs.append(p.node("talker"))
+    t, k, w = p.node("thinker"), p.node("talker"), p.node("wav")
+    inputs = None
+    if audio is not None:
+        prompt = [-1 if x == AUDIO else x for x in prompt]
+        inputs = {p.node("audio"): [(("bytes", audio.contiguous().numpy().tobytes()), AudioEncoder.tokens(audio.shape[1]))]}
     events = []
     engine.submit(
         p,
-        {0: ("tokens", prompt), 1: ("tokens", [-1] * (len(prompt) + 2))},
-        {0: {"max_new": thinker_new, "eos": [255], "temperature": 0.0},
-         1: {"max_new": talker_new, "eos": list(eos), "temperature": 0.0, "repetition_penalty": 1.05}},
-        conds={0: ("tokens", [TEXT_BOS]), 2: ("tokens", [0])},
+        {t: ("tokens", prompt), k: ("tokens", [-1] * (len(prompt) + 2))},
+        {t: {"max_new": thinker_new, "eos": [255], "temperature": 0.0},
+         k: {"max_new": talker_new, "eos": list(eos), "temperature": 0.0, "repetition_penalty": 1.05}},
+        conds={t: ("tokens", [TEXT_BOS]), w: ("tokens", [0])},
         on_event=events.append,
+        inputs=inputs,
     )
     torch.manual_seed(1)
     while engine.step():
         pass
-    text = [e[5][1][0] for e in events if e[0] == "output" and e[2] == 0]
-    pcm = b"".join(e[5][1] for e in events if e[0] == "output" and e[2] == 2)
+    text = [e[5][1][0] for e in events if e[0] == "output" and e[2] == t]
+    pcm = b"".join(e[5][1] for e in events if e[0] == "output" and e[2] == w)
     assert events[-1][0] == "finished", events[-1]
-    omni_run.codes = [e[5][1][0] for e in events if e[0] == "output" and e[2] == 1]
+    omni_run.codes = [e[5][1][0] for e in events if e[0] == "output" and e[2] == k]
     return text, torch.frombuffer(bytearray(pcm), dtype=torch.int16).float() / 32767
 
 
@@ -109,6 +125,21 @@ class CodeStamp(Token2Wav):
 
     def audio(self, codes, start, end, name, whole=False, noise=None):
         return torch.tensor(codes[start:end], dtype=torch.int16).repeat_interleave(STAMP).numpy().tobytes()
+
+
+def test_audio_in_matches_transformers(tmp_path):
+    """A clip's mel frames become audio tokens in the thinker's prompt; text and speech out match transformers."""
+    model = make(tmp_path)
+    torch.manual_seed(2)
+    frames = 37
+    mel = torch.randn(8, frames)
+    n = AudioEncoder.tokens(frames)
+    prompt = [5, 17, AUDIO_BOS] + [AUDIO] * n + [AUDIO_EOS, 42, 9]
+    hf_text, hf_wav = hf_run(model, prompt, thinker_new=5, talker_new=6, audio=mel)
+    text, wav = omni_run(tmp_path, prompt, thinker_new=5, talker_new=6, audio=mel)
+    assert text == hf_text
+    assert wav.numel() == hf_wav.numel() > 0
+    torch.testing.assert_close(wav, hf_wav.float(), atol=2e-3, rtol=0)
 
 
 @pytest.mark.parametrize("chunk", [1, 2, 3, 120])
