@@ -5,11 +5,13 @@ suite, exercise each pipeline with real weights, report numbers.
     modal run scripts/modal_gpu.py --gen                 # Qwen2.5-0.5B-Instruct, tokens/s
     modal run scripts/modal_gpu.py --speech              # Orpheus -> SNAC, first-audio latency
     modal run scripts/modal_gpu.py --image               # DiT-XL/2 class-conditional PNGs
+    modal run scripts/modal_gpu.py --hear --model Qwen/Qwen2.5-Omni-3B   # speak, then hear it back
     modal run scripts/modal_gpu.py --gen --gpu H100 --model Qwen/Qwen3.8-27B
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import modal
@@ -55,10 +57,10 @@ def generate(model: str, prompt: str, max_new: int) -> None:
     hf_cache.commit()
 
 
-def _serve(model: str, pipeline: str, **kw):
+def _serve(model: str, pipeline: str, memory: float = 0.9, **kw):
     from omni.server import Server, create_app
 
-    server = Server(model, device="cuda", pipeline=pipeline, **kw)
+    server = Server(model, device="cuda", memory=memory, pipeline=pipeline, **kw)
     server.start()
     return server, create_app(server)
 
@@ -118,12 +120,65 @@ def image(labels: list[int], steps: int) -> dict:
         server.close()
 
 
+@app.function(gpu=GPUS, **common)
+def listen(model: str) -> dict:
+    """Qwen2.5-Omni: say a sentence, then hear the recording back; what the model makes of it is the check."""
+    import base64
+    import json
+    import time
+
+    import httpx
+
+    server, app_ = _serve(model, "qwen-omni", memory=0.8)  # the smallest of GPUS has 22 GB; graph pools live outside the arena
+    said = "The quick brown fox jumps over the lazy dog, and the lighthouse keeper counted seven ships."
+    try:
+        with httpx.Client(transport=httpx.ASGITransport(app=app_), base_url="http://omni", timeout=600) as client:
+            r = client.post("/v1/chat/completions", json={
+                "messages": [{"role": "user", "content": f"Repeat this sentence exactly, and say nothing else: {said}"}],
+                "modalities": ["text", "audio"], "audio": {"voice": "Chelsie", "format": "wav"}, "max_tokens": 64, "temperature": 0})
+            r.raise_for_status()
+            spoken = r.json()["choices"][0]["message"]["audio"]
+            clip = {"type": "input_audio", "input_audio": {"data": spoken["data"], "format": "wav"}}
+            t0 = time.perf_counter()
+            r = client.post("/v1/chat/completions", json={
+                "messages": [{"role": "user", "content": [clip, {"type": "text", "text": "Transcribe the recording word for word."}]}],
+                "max_tokens": 64, "temperature": 0})
+            r.raise_for_status()
+            heard = r.json()
+            listen_s = time.perf_counter() - t0
+            t0 = time.perf_counter()
+            first, transcript, pcm = None, "", 0
+            with client.stream("POST", "/v1/chat/completions", json={
+                    "messages": [{"role": "user", "content": [clip, {"type": "text", "text": "What was said in the recording? Answer briefly."}]}],
+                    "modalities": ["text", "audio"], "audio": {"voice": "Ethan", "format": "pcm16"}, "max_tokens": 64,
+                    "temperature": 0, "stream": True}) as r:
+                r.raise_for_status()
+                for line in r.iter_lines():
+                    if not line.startswith("data: ") or line == "data: [DONE]":
+                        continue
+                    audio = json.loads(line[6:])["choices"][0]["delta"].get("audio") or {}
+                    transcript += audio.get("transcript", "")
+                    if "data" in audio:
+                        first = first or time.perf_counter() - t0
+                        pcm += len(base64.b64decode(audio["data"]))
+            answer_s = time.perf_counter() - t0
+        (Path(HF) / "omni" / "omni-said.wav").write_bytes(base64.b64decode(spoken["data"]))
+        hf_cache.commit()
+        return {"said": said, "spoken_transcript": spoken["transcript"], "heard": heard["choices"][0]["message"]["content"],
+                "heard_prompt_tokens": heard["usage"]["prompt_tokens"], "listen_s": listen_s,
+                "answer": transcript, "answer_first_audio_s": first, "answer_s": answer_s, "answer_audio_s": pcm / 2 / 24000}
+    finally:
+        server.close()
+
+
 @app.local_entrypoint()
-def main(gen: bool = False, speech_: bool = False, image_: bool = False, gpu: str = "",
+def main(gen: bool = False, speech_: bool = False, image_: bool = False, hear: bool = False, gpu: str = "",
          model: str = "Qwen/Qwen2.5-0.5B-Instruct", args: str = "tests -m gpu", steps: int = 50):
     opts = {"gpu": gpu} if gpu else {}
     if gen:
         generate.with_options(**opts).remote(model, "Explain what a page table is in two sentences.", 128)
+    elif hear:
+        print(json.dumps(listen.with_options(**opts).remote(model), indent=2))
     elif speech_:
         print(speech.with_options(**opts).remote("canopylabs/orpheus-3b-0.1-ft", "Pages, streams and plans: an engine that treats a model as a graph."))
     elif image_:

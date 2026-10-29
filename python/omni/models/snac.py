@@ -24,7 +24,7 @@ START, END_OF_TEXT, END_OF_PROMPT, END_OF_SPEECH = 128259, 128009, 128260, 12825
 
 
 def adopt(module: torch.nn.Module, arena) -> Run:
-    """Move a module's parameters and buffers into one pinned run of the arena."""
+    """Move a module's parameters and buffers into one pinned run of the arena, straight from wherever they are."""
     tensors = list(module.parameters()) + list(module.buffers())
     run = arena.reserve(weight_bytes([(tuple(t.shape), t.dtype) for t in tensors]))
     for t in tensors:
@@ -68,7 +68,7 @@ class Snac(Stepper):
     def bind(self, b: Binding) -> None:
         from snac import SNAC
 
-        self.model = SNAC.from_pretrained(self.repo).eval().to(b.device)
+        self.model = SNAC.from_pretrained(self.repo).eval()
         self.run = adopt(self.model, b.arena)
         self.device = b.device
 

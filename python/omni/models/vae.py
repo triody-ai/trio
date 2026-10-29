@@ -26,7 +26,7 @@ class VaeDecoder(Stepper):
         from diffusers import AutoencoderKL
 
         dtype = self.dtype or (torch.float32 if b.device.type == "cpu" else torch.bfloat16)
-        self.vae = AutoencoderKL.from_pretrained(self.path, torch_dtype=dtype).eval().to(b.device)
+        self.vae = AutoencoderKL.from_pretrained(self.path, torch_dtype=dtype).eval()
         self.run = adopt(self.vae, b.arena)
         self.device = b.device
         self.arena = b.arena

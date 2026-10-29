@@ -194,7 +194,6 @@ class AudioEncoder(Stepper):
         missing, _ = self.model.load_state_dict(state, strict=False)
         if missing:
             raise ValueError(f"checkpoint lacks {missing[:5]}")
-        self.model.to(b.device)
         self.run = adopt(self.model, b.arena)
         self.emit_class = b.emit_class
         self.feeds = b.arena.pages(b.emit_page_bytes, (self.cfg["output_dim"],), self.dtype)
@@ -393,7 +392,6 @@ class Token2Wav(Stepper):
         missing, _ = self.model.load_state_dict(state, strict=False)
         if missing:
             raise ValueError(f"checkpoint lacks {missing[:5]}")
-        self.model.to(b.device)
         self.run = adopt(self.model, b.arena)
         self.device = b.device
         self.samples_per_code = math.prod(cfg.bigvgan_config.upsample_rates) * cfg.dit_config.repeats
