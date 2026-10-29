@@ -8,7 +8,7 @@ arena; KV lives in pages of it.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import torch
 import torch.nn.functional as F
@@ -43,9 +43,10 @@ class LlamaConfig:
     @classmethod
     def from_hf(cls, c: dict) -> LlamaConfig:
         kind = c["model_type"]
-        if kind not in ("llama", "mistral", "qwen2", "qwen3"):
+        if kind not in ("llama", "mistral", "qwen2", "qwen3", "qwen2_5_omni_text"):
             raise ValueError(f"not a llama-family model: {kind}")
         heads = c["num_attention_heads"]
+        rope = c.get("rope_parameters") or {}
         eos = c.get("eos_token_id")
         eos = () if eos is None else (eos,) if isinstance(eos, int) else tuple(eos)
         return cls(
@@ -57,10 +58,10 @@ class LlamaConfig:
             intermediate=c["intermediate_size"],
             vocab=c["vocab_size"],
             eps=c.get("rms_norm_eps", 1e-6),
-            rope_theta=c.get("rope_theta", 10000.0),
-            rope_scaling=c.get("rope_scaling"),
+            rope_theta=rope.get("rope_theta", c.get("rope_theta", 10000.0)),
+            rope_scaling=c.get("rope_scaling") or rope or None,
             tie_embeddings=c.get("tie_word_embeddings", False),
-            qkv_bias=kind == "qwen2" or bool(c.get("attention_bias", False)),
+            qkv_bias=kind in ("qwen2", "qwen2_5_omni_text") or bool(c.get("attention_bias", False)),
             qk_norm=kind == "qwen3",
             max_position=c.get("max_position_embeddings", 8192),
             eos=eos,
@@ -77,12 +78,16 @@ def inv_freq(cfg: LlamaConfig) -> torch.Tensor:
         wavelen = 2 * math.pi / f
         smooth = (old / wavelen - low) / (high - low)
         f = torch.where(wavelen > old / low, f / factor, torch.where(wavelen < old / high, f, (1 - smooth) * f / factor + smooth * f))
-    elif kind != "default":
+    elif kind not in ("default", "mrope"):
+        # mrope with one position per axis, which is all text needs, is plain RoPE.
         raise NotImplementedError(f"rope scaling {kind}")
     return f
 
 
 class Llama(Stepper):
+    #: Checkpoint name of the output projection.
+    head = "lm_head.weight"
+
     def __init__(
         self,
         model: str,
@@ -91,9 +96,15 @@ class Llama(Stepper):
         tokens_per_page: int = 16,
         max_tokens: int = 8192,
         max_rows: int = 256,
+        config: dict | None = None,
+        prefix: str = "",
     ):
         self.path = loader.resolve(model)
-        self.cfg = LlamaConfig.from_hf(loader.config(self.path))
+        #: Checkpoint tensor names start with this (a sub-model of a larger checkpoint).
+        self.prefix = prefix
+        cfg = LlamaConfig.from_hf(config or loader.config(self.path))
+        # The checkpoint decides whether the head is tied: a tied head is saved once, as the embedding.
+        self.cfg = replace(cfg, tie_embeddings=prefix + self.head not in loader.names(self.path))
         self.dtype = dtype
         self.tpp = tokens_per_page
         #: When a list, the residual stream after the embedding and every layer is appended to it.
@@ -138,7 +149,7 @@ class Llama(Stepper):
         q, k = c.heads * c.head_dim, c.kv_heads * c.head_dim
         t = {"model.embed_tokens.weight": self.w["embed"], "model.norm.weight": self.w["norm"]}
         if not c.tie_embeddings:
-            t["lm_head.weight"] = self.w["lm_head"]
+            t[self.head] = self.w["lm_head"]
         for i in range(c.layers):
             p = f"model.layers.{i}."
             t[p + "input_layernorm.weight"] = self.w[f"{i}.ln1"]
@@ -157,7 +168,7 @@ class Llama(Stepper):
             if c.qk_norm:
                 t[p + "self_attn.q_norm.weight"] = self.w[f"{i}.q_norm"]
                 t[p + "self_attn.k_norm.weight"] = self.w[f"{i}.k_norm"]
-        return t
+        return {self.prefix + k: v for k, v in t.items()}
 
     def bind(self, b: Binding) -> None:
         c = self.cfg
@@ -196,8 +207,9 @@ class Llama(Stepper):
         self.attention = select("attention", b.device)
         self.silu_mul = select("silu_mul", b.device)
 
+        self.binding = b
         self.graphs = None
-        if b.device.type == "cuda":
+        if b.device.type == "cuda" and self.use_graphs:
             scratch = b.arena.core.alloc(b.kv_class, 1)[0]
             max_pages = min(-(-c.max_position // self.tpp), 8192)
             self.graphs = DecodeGraphs(self.forward, b.device, self.manifest.max_rows, max_pages, self.tpp, self.ppc, scratch)
@@ -205,11 +217,17 @@ class Llama(Stepper):
 
     # ----- the step -----
 
-    def forward(self, batch: ArBatch) -> torch.Tensor:
-        """Logits [S, vocab] for the sampling rows of the batch."""
+    #: Subclasses whose inputs are not token embeddings turn this off.
+    use_graphs = True
+
+    def forward(self, batch: ArBatch, hidden: bool = False, embeds: torch.Tensor | None = None):
+        """Logits [S, vocab] for the sampling rows; with `hidden`, also the normed residual of every position.
+
+        `embeds` [T, hidden] replaces the token embeddings of the batch.
+        """
         c, w = self.cfg, self.w
         T = batch.input_ids.shape[0]
-        x = w["embed"][batch.input_ids]
+        x = embeds if embeds is not None else w["embed"][batch.input_ids]
         if self.trace is not None:
             self.trace.append(x.clone())
         cos, sin = self.cos[batch.positions], self.sin[batch.positions]
@@ -233,6 +251,10 @@ class Llama(Stepper):
             x = x + F.linear(self.silu_mul(gate, up), w[f"{i}.down"])
             if self.trace is not None:
                 self.trace.append(x.clone())
+        if hidden:
+            # The normed residual of every position, as the last hidden state transformers reports.
+            h = self.rms_norm(x, w["norm"], c.eps)
+            return F.linear(h[batch.logits_idx], w["lm_head"]).float(), h
         h = self.rms_norm(x[batch.logits_idx], w["norm"], c.eps)
         return F.linear(h, w["lm_head"]).float()
 

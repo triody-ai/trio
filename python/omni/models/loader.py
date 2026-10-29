@@ -9,7 +9,7 @@ from pathlib import Path
 import torch
 from safetensors import safe_open
 
-PATTERNS = ["*.json", "*.safetensors", "*.txt", "*.model", "*.tiktoken", "*.jinja"]
+PATTERNS = ["*.json", "*.safetensors", "*.txt", "*.model", "*.tiktoken", "*.jinja", "spk_dict.pt"]
 
 
 def resolve(model: str) -> Path:
@@ -27,11 +27,24 @@ def config(path: Path) -> dict:
         return json.load(f)
 
 
-def tensors(path: Path) -> Iterator[tuple[str, torch.Tensor]]:
+def _files(path: Path) -> list[Path]:
     files = sorted(path.glob("*.safetensors"))
     if not files:
         raise FileNotFoundError(f"no safetensors in {path}")
-    for f in files:
+    return files
+
+
+def names(path: Path) -> set[str]:
+    """Every tensor name in the checkpoint, from the headers alone."""
+    out = set()
+    for f in _files(path):
+        with safe_open(f, framework="pt", device="cpu") as sf:
+            out.update(sf.keys())
+    return out
+
+
+def tensors(path: Path) -> Iterator[tuple[str, torch.Tensor]]:
+    for f in _files(path):
         with safe_open(f, framework="pt", device="cpu") as sf:
             for name in sf.keys():
                 yield name, sf.get_tensor(name)
