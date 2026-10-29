@@ -91,6 +91,27 @@ def test_streamed_audio(served):
     torch.testing.assert_close(pcm(data, "pcm16"), wav.float(), atol=2e-3, rtol=0)
 
 
+def test_streamed_wav_is_one_file(served):
+    client, model, tok = served
+    data = ""
+    with client.stream("POST", "/v1/chat/completions", json={
+        "messages": [{"role": "user", "content": "t5 t17 t42"}], "max_tokens": 5, "temperature": 0, "stream": True,
+        "modalities": ["text", "audio"], "audio": {"format": "wav"},
+    }) as r:
+        for line in r.iter_lines():
+            if line.startswith("data: ") and line != "data: [DONE]":
+                data += (json.loads(line[6:])["choices"][0]["delta"].get("audio") or {}).get("data", "")
+    raw = base64.b64decode(data)
+    assert raw[:4] == b"RIFF" and raw.count(b"RIFF") == 1 and len(raw) > 44
+
+
+def test_too_long_is_rejected_before_streaming(served):
+    client, model, tok = served
+    r = client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": " ".join(["t5"] * 300)}],
+                                                   "max_tokens": 300, "stream": True})
+    assert r.status_code == 400 and "context" in r.json()["error"]
+
+
 def test_text_only_and_errors(served):
     client, model, tok = served
     r = client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": "t5 t17"}], "max_tokens": 3, "temperature": 0})

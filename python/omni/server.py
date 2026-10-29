@@ -116,10 +116,15 @@ class Server:
     def omni_request(self, prompt: list[int], sampling: dict, voice: str) -> tuple:
         """What to submit for text and speech from one chat prompt: plan, prompts, sampling, clocks, conds."""
         speaker = self.wav.speakers[voice]
+        # The talker's prompt is the thinker's plus two; its codes must fit its context too.
+        room = self.talker.lm.cfg.max_position - (len(prompt) + 2)
+        if room < 1:
+            raise TooLong(f"prompt ({len(prompt)}) leaves the talker no room in its context of {self.talker.lm.cfg.max_position}")
+        talker = {**self.talker.sampling, "max_new": min(self.talker.sampling["max_new"], room)}
         return (
             self.omni_plan,
             {0: ("tokens", prompt), 1: ("tokens", [len(prompt) + 2])},
-            {0: sampling, 1: self.talker.sampling},
+            {0: sampling, 1: talker},
             None,
             {0: ("tokens", [speaker["bos_token"]]), 2: ("tokens", [self.wav.names.index(voice)])},
         )
@@ -185,26 +190,32 @@ class TooLong(ValueError):
     pass
 
 
-async def _run(server: Server, request: Request, prompt: list[int], body: dict, voice: str | None = None):
+def _request(server: Server, prompt: list[int], body: dict, voice: str | None) -> tuple:
+    """What one chat or completion submits to the engine; raises TooLong before anything is sent."""
+    sampling = _sampling(body, server.eos)
+    limit = server.lm.cfg.max_position
+    if len(prompt) + sampling["max_new"] > limit:
+        raise TooLong(f"prompt ({len(prompt)}) plus max_tokens ({sampling['max_new']}) exceeds the context of {limit}")
+    if voice is None:
+        return server.text_plan, {0: ("tokens", prompt)}, {0: sampling}, None, None
+    return server.omni_request(prompt, sampling, voice)
+
+
+async def _run(server: Server, request: Request, submission: tuple, body: dict):
     """Drive one generation; yields (delta_text, finish_reason | None, tokens so far, pcm | None).
 
     Text comes as it is generated.  With a voice, the speech comes in
     chunks of its own, each a little behind the text, the last one possibly
     after the text's finish.
     """
-    sampling = _sampling(body, server.eos)
-    limit = server.lm.cfg.max_position
-    if len(prompt) + sampling["max_new"] > limit:
-        raise TooLong(f"prompt ({len(prompt)}) plus max_tokens ({sampling['max_new']}) exceeds the context of {limit}")
+    sampling = submission[2][0]
     c = Completion(server, _stops(body))
-    if voice is None:
-        events = server.generate(server.text_plan, {0: ("tokens", prompt)}, {0: sampling})
-    else:
-        events = server.generate(*server.omni_request(prompt, sampling, voice))
     text_done = False
-    async for e in events:
+    async for e in server.generate(*submission):
         if e[0] == "output" and e[2] != 0:
             yield "", None, c.tokens, e[5][1]
+            if await request.is_disconnected():
+                return
         elif e[0] == "output":
             token = e[5][1][0]
             if token in sampling["eos"]:
@@ -281,12 +292,16 @@ def create_app(server: Server) -> Starlette:
                 messages = [{"role": "system", "content": SYSTEM_PROMPT}, *messages]
         text = server.tok.chat(messages, add_generation_prompt=True)
         prompt = server.tok.encode(text)
+        try:
+            submission = _request(server, prompt, body, voice)
+        except TooLong as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
         rid = f"chatcmpl-{uuid.uuid4().hex[:24]}"
         aid = f"audio_{uuid.uuid4().hex[:24]}"
         created = int(time.time())
 
-        def encode(pcm: bytes) -> str:
-            return base64.b64encode(pcm if fmt == "pcm16" else wav_header(SAMPLE_RATE, data_bytes=len(pcm)) + pcm).decode()
+        def encode(pcm: bytes, header: bytes = b"") -> str:
+            return base64.b64encode(header + pcm).decode()
 
         def chunk(delta: dict, finish):
             return {"id": rid, "object": "chat.completion.chunk", "created": created, "model": server.model,
@@ -296,11 +311,14 @@ def create_app(server: Server) -> Starlette:
             async def stream():
                 yield _sse(chunk({"role": "assistant", "content": ""}, None))
                 finish = "stop"
-                async for delta, f, _, pcm in _run(server, request, prompt, body, voice):
+                # A wav stream is one open-ended header, then samples: the deltas concatenate to a file.
+                header = wav_header(SAMPLE_RATE) if fmt == "wav" else b""
+                async for delta, f, _, pcm in _run(server, request, submission, body):
                     if delta:
                         yield _sse(chunk({"content": delta} if voice is None else {"audio": {"id": aid, "transcript": delta}}, None))
                     if pcm is not None:
-                        yield _sse(chunk({"audio": {"id": aid, "data": encode(pcm)}}, None))
+                        yield _sse(chunk({"audio": {"id": aid, "data": encode(pcm, header)}}, None))
+                        header = b""
                     finish = f or finish
                 yield _sse(chunk({}, finish))
                 yield b"data: [DONE]\n\n"
@@ -308,16 +326,14 @@ def create_app(server: Server) -> Starlette:
             return StreamingResponse(stream(), media_type="text/event-stream")
 
         text, finish, n, speech = "", "stop", 0, b""
-        try:
-            async for delta, f, n, pcm in _run(server, request, prompt, body, voice):
-                text += delta
-                finish = f or finish
-                speech += pcm or b""
-        except TooLong as e:
-            return JSONResponse({"error": str(e)}, status_code=400)
+        async for delta, f, n, pcm in _run(server, request, submission, body):
+            text += delta
+            finish = f or finish
+            speech += pcm or b""
         message = {"role": "assistant", "content": text}
         if voice is not None:
-            message = {"role": "assistant", "content": None, "audio": {"id": aid, "data": encode(speech), "transcript": text}}
+            header = wav_header(SAMPLE_RATE, data_bytes=len(speech)) if fmt == "wav" else b""
+            message = {"role": "assistant", "content": None, "audio": {"id": aid, "data": encode(speech, header), "transcript": text}}
         return JSONResponse({
             "id": rid, "object": "chat.completion", "created": created, "model": server.model,
             "choices": [{"index": 0, "message": message, "finish_reason": finish}],
@@ -330,6 +346,10 @@ def create_app(server: Server) -> Starlette:
         body = await request.json()
         p = body["prompt"]
         prompt = p if isinstance(p, list) else server.tok.encode(p)
+        try:
+            submission = _request(server, prompt, body, None)
+        except TooLong as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
         rid = f"cmpl-{uuid.uuid4().hex[:24]}"
         created = int(time.time())
 
@@ -339,7 +359,7 @@ def create_app(server: Server) -> Starlette:
 
         if body.get("stream"):
             async def stream():
-                async for delta, finish, _, _ in _run(server, request, prompt, body):
+                async for delta, finish, _, _ in _run(server, request, submission, body):
                     if delta or finish:
                         yield _sse(obj(delta, finish))
                 yield b"data: [DONE]\n\n"
@@ -347,12 +367,9 @@ def create_app(server: Server) -> Starlette:
             return StreamingResponse(stream(), media_type="text/event-stream")
 
         text, finish = "", "stop"
-        try:
-            async for delta, f, _, _ in _run(server, request, prompt, body):
-                text += delta
-                finish = f or finish
-        except TooLong as e:
-            return JSONResponse({"error": str(e)}, status_code=400)
+        async for delta, f, _, _ in _run(server, request, submission, body):
+            text += delta
+            finish = f or finish
         return JSONResponse(obj(text, finish))
 
     async def speech(request: Request):
