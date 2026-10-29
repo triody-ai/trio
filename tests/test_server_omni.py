@@ -18,11 +18,14 @@ transformers = pytest.importorskip("transformers")
 MB = 1 << 20
 
 
-def make_tokenizer(path):
+PROMPT = f"{SYSTEM_PROMPT} t5 t17 t42"
+
+
+def make_tokenizer(path, eos):
     tok = Tokenizer(models.WordLevel({f"t{i}": i for i in range(256)}, unk_token="t0"))
     tok.pre_tokenizer = pre_tokenizers.Whitespace()
     tok.save(str(path / "tokenizer.json"))
-    cfg = {"eos_token": "t255", "chat_template": "{% for m in messages %}{{ m['content'] }} {% endfor %}"}
+    cfg = {"eos_token": f"t{eos}", "chat_template": "{% for m in messages %}{{ m['content'] }} {% endfor %}"}
     (path / "tokenizer_config.json").write_text(json.dumps(cfg))
     return tok
 
@@ -31,20 +34,23 @@ def make_tokenizer(path):
 def served(tmp_path_factory):
     path = tmp_path_factory.mktemp("model")
     model = make(path)
-    tok = make_tokenizer(path)
+    # The end of text is whatever the thinker says third, so answers end the way real ones do.
+    tok = make_tokenizer(path, 255)
+    eos = hf_run(model, tok.encode(PROMPT).ids, thinker_new=5, talker_new=6)[0][2]
+    tok = make_tokenizer(path, eos)
     server = Server(str(path), device="cpu", memory=64 * MB, dtype=torch.float32, pipeline="qwen-omni")
     server.talker.sampling.update(temperature=0.0, max_new=6)  # the model is random: greedy keeps it comparable
     server.start()
     with TestClient(create_app(server)) as client:
-        yield client, model, tok
+        yield client, model, tok, eos
     server.close()
 
 
-def expected(model, tok):
+def expected(model, tok, eos):
     """The transformers answer to the prompt the server builds: system prompt, then the user's words."""
-    prompt = tok.encode(f"{SYSTEM_PROMPT} t5 t17 t42").ids
-    text, wav = hf_run(model, prompt, thinker_new=5, talker_new=6)
-    return " ".join(f"t{t}" for t in text if t != 255), wav
+    text, wav = hf_run(model, tok.encode(PROMPT).ids, thinker_new=5, talker_new=6, eos=eos)
+    assert text[-1] == eos and len(text) == 3, "the answer ends with the end of text"
+    return " ".join(f"t{t}" for t in text if t != eos), wav
 
 
 def pcm(data: str, fmt: str) -> torch.Tensor:
@@ -56,8 +62,8 @@ def pcm(data: str, fmt: str) -> torch.Tensor:
 
 
 def test_chat_with_audio(served):
-    client, model, tok = served
-    text, wav = expected(model, tok)
+    client, model, tok, eos = served
+    text, wav = expected(model, tok, eos)
     torch.manual_seed(1)
     r = client.post("/v1/chat/completions", json={
         "messages": [{"role": "user", "content": "t5 t17 t42"}], "max_tokens": 5, "temperature": 0,
@@ -65,14 +71,15 @@ def test_chat_with_audio(served):
     })
     assert r.status_code == 200, r.text
     message = r.json()["choices"][0]["message"]
+    assert r.json()["choices"][0]["finish_reason"] == "stop"
     assert message["content"] is None
     assert message["audio"]["transcript"].split() == text.split()
     torch.testing.assert_close(pcm(message["audio"]["data"], "wav"), wav.float(), atol=2e-3, rtol=0)
 
 
 def test_streamed_audio(served):
-    client, model, tok = served
-    text, wav = expected(model, tok)
+    client, model, tok, eos = served
+    text, wav = expected(model, tok, eos)
     torch.manual_seed(1)
     transcript, data, finish = "", "", None
     with client.stream("POST", "/v1/chat/completions", json={
@@ -87,12 +94,12 @@ def test_streamed_audio(served):
                 data += audio.get("data", "")
                 assert finish is None, "nothing after the finish"
                 finish = choice["finish_reason"]
-    assert transcript.split() == text.split() and finish in ("stop", "length")
+    assert transcript.split() == text.split() and finish == "stop"
     torch.testing.assert_close(pcm(data, "pcm16"), wav.float(), atol=2e-3, rtol=0)
 
 
 def test_streamed_wav_is_one_file(served):
-    client, model, tok = served
+    client, model, tok, eos = served
     data = ""
     with client.stream("POST", "/v1/chat/completions", json={
         "messages": [{"role": "user", "content": "t5 t17 t42"}], "max_tokens": 5, "temperature": 0, "stream": True,
@@ -106,14 +113,14 @@ def test_streamed_wav_is_one_file(served):
 
 
 def test_too_long_is_rejected_before_streaming(served):
-    client, model, tok = served
+    client, model, tok, eos = served
     r = client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": " ".join(["t5"] * 300)}],
                                                    "max_tokens": 300, "stream": True})
     assert r.status_code == 400 and "context" in r.json()["error"]
 
 
 def test_text_only_and_errors(served):
-    client, model, tok = served
+    client, model, tok, eos = served
     r = client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": "t5 t17"}], "max_tokens": 3, "temperature": 0})
     assert r.status_code == 200 and isinstance(r.json()["choices"][0]["message"]["content"], str)
     assert client.get("/v1/models").json()["data"][0]["pipelines"] == ["text", "omni"]

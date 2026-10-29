@@ -209,6 +209,7 @@ async def _run(server: Server, request: Request, submission: tuple, body: dict):
     after the text's finish.
     """
     sampling = submission[2][0]
+    speaking = len(submission[1]) > 1  # a talker node has a prompt too
     c = Completion(server, _stops(body))
     text_done = False
     async for e in server.generate(*submission):
@@ -221,7 +222,7 @@ async def _run(server: Server, request: Request, submission: tuple, body: dict):
             if token in sampling["eos"]:
                 text_done = True
                 yield c.flush(), "stop", c.tokens, None
-                if voice is None:
+                if not speaking:
                     return
                 continue
             delta = c.push(token)

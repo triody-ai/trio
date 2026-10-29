@@ -53,13 +53,13 @@ def make(path, head_dim=8):
     return model
 
 
-def hf_run(model, prompt, thinker_new, talker_new):
+def hf_run(model, prompt, thinker_new, talker_new, eos=255):
     torch.manual_seed(1)
     with torch.no_grad():
         text, wav = model.generate(
             input_ids=torch.tensor([prompt], device=model.device), speaker="tiny", thinker_max_new_tokens=thinker_new,
             talker_max_new_tokens=talker_new, talker_do_sample=False, thinker_do_sample=False,
-            talker_eos_token_id=[CODEC_PAD, CODEC_END], thinker_eos_token_id=255,
+            talker_eos_token_id=[CODEC_PAD, CODEC_END], thinker_eos_token_id=eos,
         )
     return text[0, len(prompt):].tolist(), wav.cpu()
 
