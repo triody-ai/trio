@@ -917,6 +917,19 @@ impl Scheduler {
         }
     }
 
+    /// A launch that could not be executed: every request in it fails.
+    pub fn fail_launch(&mut self, launch: u64, reason: &str) -> Result<(), String> {
+        let l = self.launches.remove(&launch).ok_or("unknown launch")?;
+        let mut seen = Vec::new();
+        for row in &l.rows {
+            if !seen.contains(&row.request) {
+                seen.push(row.request);
+                self.fail(row.request, reason.to_string());
+            }
+        }
+        Ok(())
+    }
+
     fn fail(&mut self, id: RequestId, reason: String) {
         if let Some(mut req) = self.requests.remove(&id) {
             self.order.retain(|&r| r != id);
@@ -1731,6 +1744,24 @@ mod tests {
         assert_eq!(events.len(), 2);
         assert_eq!(events[1], Event::Finished { request: 1 });
         assert_eq!(s.arena.available(latent), 8);
+    }
+
+    #[test]
+    fn failed_launch_fails_its_requests_and_frees_memory() {
+        let (mut s, _, kv) = sched(8, 64);
+        submit(&mut s, 1, &(0..10).collect::<Vec<i32>>(), 50);
+        submit(&mut s, 2, &(0..3).collect::<Vec<i32>>(), 50);
+        let l = s.tick(0);
+        assert_eq!(l[0].rows.len(), 2);
+        s.fail_launch(l[0].id, "kernel exploded").unwrap();
+        let ev = s.drain_events();
+        assert_eq!(ev.len(), 2);
+        assert!(ev
+            .iter()
+            .all(|e| matches!(e, Event::Failed { reason, .. } if reason == "kernel exploded")));
+        assert!(s.is_empty());
+        assert_eq!(s.arena.available(kv), 16);
+        assert!(s.fail_launch(l[0].id, "again").is_err());
     }
 
     #[test]

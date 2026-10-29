@@ -6,6 +6,7 @@ run it, report what came out.  Everything else is the scheduler's.
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from collections.abc import Callable
@@ -18,6 +19,7 @@ from .plan import Plan
 from .stepper import Binding, Stepper
 
 Event = tuple
+log = logging.getLogger("omni")
 
 
 def _arena_bytes(device: torch.device, memory: int | float) -> int:
@@ -120,8 +122,16 @@ class Engine:
         for launch in launches:
             stepper = self.steppers[launch.stepper]
             t0 = time.perf_counter()
-            outputs = stepper.step(launch.rows)
-            self._sync()
+            try:
+                outputs = stepper.step(launch.rows)
+                self._sync()
+            except Exception as e:  # noqa: BLE001  (a model bug must not take the engine down)
+                log.exception("%s failed on %d rows", stepper.manifest.name, len(launch.rows))
+                with self.lock:
+                    self.core.fail_launch(launch.id, f"{type(e).__name__}: {e}")
+                    events = self.core.events()
+                self._dispatch(events)
+                continue
             elapsed = time.perf_counter() - t0
             with self.lock:
                 self.core.complete(launch.id, outputs, elapsed)

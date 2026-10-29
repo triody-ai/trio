@@ -90,6 +90,30 @@ def test_speech_plan_streams_through_the_codec():
     assert events[-1][0] == "finished"
 
 
+class Broken(Stepper):
+    manifest = Manifest(name="broken", kind="ar", max_tokens=8, max_rows=4, kv=(1024, 4))
+
+    def bind(self, binding: Binding) -> None:
+        pass
+
+    def step(self, rows):
+        raise RuntimeError("no such kernel")
+
+
+def test_a_failing_stepper_fails_only_its_requests():
+    engine = Engine("cpu", memory=8 * MB)
+    engine.add(Counter())
+    engine.add(Broken())
+    events = []
+    engine.submit(plan.llm("broken"), {0: ("tokens", [1, 2])}, {0: {"max_new": 2, "eos": []}}, on_event=events.append)
+    engine.submit(plan.llm("count"), {0: ("tokens", [1, 2])}, {0: {"max_new": 2, "eos": []}}, on_event=events.append)
+    drive(engine)
+    kinds = sorted(e[0] for e in events)
+    assert kinds == ["failed", "finished", "output", "output"]
+    assert "no such kernel" in next(e[2] for e in events if e[0] == "failed")
+    assert len(engine) == 0
+
+
 def test_explain_is_readable():
     text = plan.orpheus().explain()
     assert "codes -> codec window=56" in text

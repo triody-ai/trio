@@ -487,6 +487,12 @@ impl PyScheduler {
             .map_err(PyValueError::new_err)
     }
 
+    fn fail_launch(&mut self, launch: u64, reason: &str) -> PyResult<()> {
+        self.inner
+            .fail_launch(launch, reason)
+            .map_err(PyValueError::new_err)
+    }
+
     /// Events since the last call:
     ///   ("output", request, node, pos, len, payload)
     ///   ("finished", request)
