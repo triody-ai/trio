@@ -74,6 +74,13 @@ def test_write_kv_matches_reference():
     reference.write_kv(kc1, vc1, k, v, slots)
     paged.write_kv(kc2, vc2, k, v, slots)
     assert torch.equal(kc1, kc2) and torch.equal(vc1, vc2)
+    # K and V as differently strided views of one fused projection, as models produce them.
+    fused = torch.randn(T, 3, 2, 64, device="cuda", dtype=torch.bfloat16, generator=g)
+    k2, v2 = fused[:, 0], fused[:, 2]
+    k3 = k2.contiguous()
+    reference.write_kv(kc1, vc1, k3, v2, slots)
+    paged.write_kv(kc2, vc2, k3, v2, slots)
+    assert torch.equal(kc1, kc2) and torch.equal(vc1, vc2)
 
 
 def test_rms_norm_rope_silu_match_reference():

@@ -98,7 +98,7 @@ def attention(q, k_cache, v_cache, cu_seqlens_q, seq_lens, block_tables, tokens_
 
 
 @triton.jit
-def _write_kv(K, V, KC, VC, SLOTS, stride_kt, stride_kc, stride_kp, stride_ktok, stride_vc, stride_vp, stride_vtok, N: tl.constexpr, BLOCK: tl.constexpr):
+def _write_kv(K, V, KC, VC, SLOTS, stride_kt, stride_vt, stride_kc, stride_kp, stride_ktok, stride_vc, stride_vp, stride_vtok, N: tl.constexpr, BLOCK: tl.constexpr):
     t = tl.program_id(0)
     chunk = tl.load(SLOTS + t * 3)
     page = tl.load(SLOTS + t * 3 + 1)
@@ -106,7 +106,7 @@ def _write_kv(K, V, KC, VC, SLOTS, stride_kt, stride_kc, stride_kp, stride_ktok,
     i = tl.arange(0, BLOCK)
     ok = i < N
     k = tl.load(K + t * stride_kt + i, mask=ok)
-    v = tl.load(V + t * stride_kt + i, mask=ok)
+    v = tl.load(V + t * stride_vt + i, mask=ok)
     tl.store(KC + chunk * stride_kc + page * stride_kp + tok * stride_ktok + i, k, mask=ok)
     tl.store(VC + chunk * stride_vc + page * stride_vp + tok * stride_vtok + i, v, mask=ok)
 
@@ -114,11 +114,14 @@ def _write_kv(K, V, KC, VC, SLOTS, stride_kt, stride_kc, stride_kp, stride_ktok,
 @register("write_kv", cuda)
 def write_kv(k_cache, v_cache, k, v, slots):
     T, kvh, D = k.shape
-    assert k.stride(1) == D and k_cache.stride(3) == D, "heads must be contiguous"
+    # Rows may be strided (views of a fused projection); heads within a row must be packed.
+    for x in (k, v):
+        assert x.stride(2) == 1 and x.stride(1) == D, "heads must be contiguous within a token"
+    assert k_cache.stride(3) == D and v_cache.stride(3) == D
     n = kvh * D
     _write_kv[(T,)](
         k, v, k_cache, v_cache, slots,
-        k.stride(0),
+        k.stride(0), v.stride(0),
         k_cache.stride(0), k_cache.stride(1), k_cache.stride(2),
         v_cache.stride(0), v_cache.stride(1), v_cache.stride(2),
         N=n, BLOCK=triton.next_power_of_2(n),
