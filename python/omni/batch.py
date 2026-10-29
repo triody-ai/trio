@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import numpy as np
 import torch
 
 
@@ -17,19 +18,30 @@ class Sampling:
     top_p: torch.Tensor
     penalty: torch.Tensor
     seen: list[list[int]]
+    all_greedy: bool
+    any_top_k: bool
+    max_top_k: int
+    any_top_p: bool
 
     @classmethod
     def build(cls, rows: list, device: torch.device) -> Sampling:
         idx = [i for i, r in enumerate(rows) if r.sample]
         s = [rows[i].sampling for i in idx]
-        to = lambda key, dtype: torch.tensor([p[key] for p in s], dtype=dtype).to(device)  # noqa: E731
+        temperature = [p["temperature"] for p in s]
+        top_k = [p["top_k"] for p in s]
+        top_p = [p["top_p"] for p in s]
+        to = lambda v, dtype: torch.tensor(v, dtype=dtype).to(device)  # noqa: E731
         return cls(
             rows=idx,
-            temperature=to("temperature", torch.float32),
-            top_k=to("top_k", torch.int32),
-            top_p=to("top_p", torch.float32),
-            penalty=to("repetition_penalty", torch.float32),
+            temperature=to(temperature, torch.float32),
+            top_k=to(top_k, torch.int32),
+            top_p=to(top_p, torch.float32),
+            penalty=to([p["repetition_penalty"] for p in s], torch.float32),
             seen=[rows[i].context + rows[i].tokens if rows[i].context else [] for i in idx],
+            all_greedy=all(t <= 0 for t in temperature),
+            any_top_k=any(k > 0 for k in top_k),
+            max_top_k=max((k for k in top_k if k > 0), default=0),
+            any_top_p=any(p < 1 for p in top_p),
         )
 
 
@@ -48,32 +60,36 @@ class ArBatch:
 
     @classmethod
     def build(cls, rows: list, tokens_per_page: int, pages_per_chunk: int, device: torch.device) -> ArBatch:
-        ids, pos, slots, logits_idx = [], [], [], []
-        cu = [0]
-        lens, tables = [], []
+        B = len(rows)
+        lens = np.fromiter((len(r.tokens) for r in rows), dtype=np.int64, count=B)
+        starts = np.fromiter((r.start for r in rows), dtype=np.int64, count=B)
+        cu = np.zeros(B + 1, dtype=np.int32)
+        np.cumsum(lens, out=cu[1:])
+        T = int(cu[-1])
+        ids = np.empty(T, dtype=np.int64)
+        pos = np.empty(T, dtype=np.int64)
         max_pages = max(len(r.pages) for r in rows)
-        for r in rows:
-            n = len(r.tokens)
-            p = torch.arange(r.start, r.start + n)
-            page = torch.tensor(r.pages, dtype=torch.int64)[p // tokens_per_page]
-            ids.extend(r.tokens)
-            pos.append(p)
-            slots.append(torch.stack((page // pages_per_chunk, page % pages_per_chunk, p % tokens_per_page), 1))
-            cu.append(cu[-1] + n)
-            lens.append(r.start + n)
-            tables.append(r.pages + [0] * (max_pages - len(r.pages)))
-            if r.sample:
-                logits_idx.append(cu[-1] - 1)
-        to = lambda t, dtype: torch.as_tensor(t, dtype=dtype).to(device)  # noqa: E731
+        tables = np.zeros((B, max_pages), dtype=np.int32)
+        page_of = np.empty(T, dtype=np.int64)
+        for i, r in enumerate(rows):
+            s, e = cu[i], cu[i + 1]
+            ids[s:e] = r.tokens
+            p = np.arange(r.start, r.start + lens[i])
+            pos[s:e] = p
+            tables[i, : len(r.pages)] = r.pages
+            page_of[s:e] = tables[i, p // tokens_per_page]
+        slots = np.stack((page_of // pages_per_chunk, page_of % pages_per_chunk, pos % tokens_per_page), 1)
+        logits_idx = [int(cu[i + 1]) - 1 for i, r in enumerate(rows) if r.sample]
+        t = lambda a: torch.from_numpy(a).to(device)  # noqa: E731
         return cls(
-            input_ids=to(ids, torch.int64),
-            positions=torch.cat(pos).to(device),
-            cu_seqlens_q=to(cu, torch.int32),
-            seq_lens=to(lens, torch.int32),
-            block_tables=to(tables, torch.int32),
-            slots=torch.cat(slots).to(device),
-            logits_idx=to(logits_idx, torch.int64),
+            input_ids=t(ids),
+            positions=t(pos),
+            cu_seqlens_q=t(cu),
+            seq_lens=t((starts + lens).astype(np.int32)),
+            block_tables=t(tables),
+            slots=t(slots),
+            logits_idx=torch.tensor(logits_idx, dtype=torch.int64).to(device),
             sampling=Sampling.build(rows, device),
-            max_seqlen_q=max(cu[i + 1] - cu[i] for i in range(len(rows))),
-            max_seqlen_k=max(lens),
+            max_seqlen_q=int(lens.max()),
+            max_seqlen_k=int((starts + lens).max()),
         )

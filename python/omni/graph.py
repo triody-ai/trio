@@ -9,6 +9,7 @@ nowhere that matters.
 
 from __future__ import annotations
 
+import numpy as np
 import torch
 
 from .batch import ArBatch, Sampling
@@ -43,7 +44,7 @@ class DecodeGraphs:
             input_ids=self.input_ids[:n], positions=self.positions[:n], cu_seqlens_q=self.cu_seqlens_q[: n + 1],
             seq_lens=self.seq_lens[:n], block_tables=self.block_tables[:n], slots=self.slots[:n],
             logits_idx=torch.arange(n, device=self.device),
-            sampling=Sampling(list(range(n)), empty, empty, empty, empty, []),
+            sampling=Sampling(list(range(n)), empty, empty, empty, empty, [], True, False, 0, False),
             max_seqlen_q=1, max_seqlen_k=1,
         )
 
@@ -71,22 +72,22 @@ class DecodeGraphs:
         """Logits [len(rows), vocab] for a decode launch."""
         B = len(rows)
         n = next(b for b in self.buckets if b >= B)
-        ids, pos, lens = [], [], []
-        tables = torch.full((n, self.max_pages), self.scratch, dtype=torch.int32)
-        slots = torch.tensor([[self.scratch // self.ppc, self.scratch % self.ppc, 0]] * n, dtype=torch.int64)
+        ids = np.zeros(n, dtype=np.int64)
+        pos = np.zeros(n, dtype=np.int64)
+        tables = np.full((n, self.max_pages), self.scratch, dtype=np.int32)
+        page = np.full(n, self.scratch, dtype=np.int64)
         for i, r in enumerate(rows):
-            ids.append(r.tokens[0])
-            pos.append(r.start)
-            lens.append(r.start + 1)
-            tables[i, : len(r.pages)] = torch.tensor(r.pages, dtype=torch.int32)
-            page = r.pages[r.start // self.tpp]
-            slots[i] = torch.tensor([page // self.ppc, page % self.ppc, r.start % self.tpp])
-        pad = n - B
-        self.input_ids[:n].copy_(torch.tensor(ids + [0] * pad), non_blocking=True)
-        self.positions[:n].copy_(torch.tensor(pos + [0] * pad), non_blocking=True)
-        self.seq_lens[:n].copy_(torch.tensor(lens + [1] * pad, dtype=torch.int32), non_blocking=True)
-        self.block_tables[:n].copy_(tables, non_blocking=True)
-        self.slots[:n].copy_(slots, non_blocking=True)
+            ids[i] = r.tokens[0]
+            pos[i] = r.start
+            tables[i, : len(r.pages)] = r.pages
+            page[i] = r.pages[r.start // self.tpp]
+        lens = pos + 1
+        lens[B:] = 1
+        slots = np.stack((page // self.ppc, page % self.ppc, pos % self.tpp), 1)
+        slots[B:] = (self.scratch // self.ppc, self.scratch % self.ppc, 0)
+        for dst, src in ((self.input_ids, ids), (self.positions, pos), (self.seq_lens, lens.astype(np.int32)),
+                         (self.block_tables, tables), (self.slots, slots)):
+            dst[:n].copy_(torch.from_numpy(src), non_blocking=True)
         g, logits, _ = self.graphs[n]
         g.replay()
         return logits[:B]

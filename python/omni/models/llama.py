@@ -241,7 +241,7 @@ class Llama(Stepper):
         outs: list = [None] * len(rows)
         if s.rows:
             penalize(logits, s.seen, s.penalty)
-            tokens = sample(logits, s.temperature, s.top_k, s.top_p, self.generator).tolist()
+            tokens = sample(logits, s, self.generator).tolist()
             for row, tok in zip(s.rows, tokens):
                 outs[row] = tok
         return outs
