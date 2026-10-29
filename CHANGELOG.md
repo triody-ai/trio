@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.2.0
+
+Qwen2.5-Omni: thinker → talker → token2wav, text in, text and speech
+out.  `omni serve <checkpoint> --pipeline qwen-omni`; a chat request with
+`"modalities": ["text", "audio"]` gets OpenAI's audio shape back, streamed
+as transcript deltas and audio chunks.
+
+Core: nodes have output ports; fed nodes take their prompt and decode
+inputs from an upstream stream of pages; plans take per-node conditions;
+nodes with extra ports skip the prefix cache; a fed node whose input ends
+short fails its request.  Streams keep every consumer's lookback.
+
+Engine: decode graphs carry a page index per row and capture forwards
+with several outputs.  Llama exposes hidden states and takes embeddings;
+head tying is read off the checkpoint.
+
+token2wav runs in chunks of 120 codes (2.4 s) with 84 codes of context,
+which is the whole-sequence result (the DiT attends two 24-frame blocks
+back and one ahead; checked on the real model), so speech streams while
+the talker runs.
+
+Verified on an RTX A6000 with Qwen2.5-Omni-3B: it answers in text and
+speech, the first words after 0.1–0.2 s and the first audio after 2.9 s,
+at 0.81–0.85× real time over a 25 s and a 54 s answer; faster-whisper
+transcribes the audio back to the text.  Greedy text, codes and audio
+match transformers on a tiny model, on CPU and through the graphs on
+CUDA.
+
 ## 0.1.0
 
 First release.

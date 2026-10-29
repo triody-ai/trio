@@ -11,22 +11,20 @@ continues, not which token it sampled; the sampled token stays on the
 device and feeds the next step from there. This is the single largest
 decode-throughput item left.
 
-## Qwen-Omni
+## Qwen-Omni, the rest of it
 
-Thinker → talker → token2wav is the plan the engine was built for. The
-pieces that do not exist yet:
+Thinker → talker → token2wav runs (text in, text and speech out). What
+is left:
 
-- An AR node fed by an upstream stream of hidden states (pages) rather
-  than tokens: the talker's prompt is the thinker's projected hidden
-  states, and each decode step adds one more as the thinker streams.
-  This is a payload kind on the AR node's input edge, not a new node.
 - Audio and vision encoders as map steppers producing embedding pages
   for the thinker's prompt (multimodal prefill), with TM-RoPE positions.
-- token2wav as a map stepper with lookback over the whole code history
-  (the flow-matching DiT attends globally), chunked for streaming.
+- CUDA graphs for token2wav. A chunk's DiT sampling is 40 launch-bound
+  forwards of a 22-layer transformer over a few hundred positions
+  (0.9 s on an A6000 whatever the chunk size up to 120 codes); the
+  chunk shapes are fixed, so the whole ODE loop can be captured.
 
-Qwen2.5-Omni-3B fits one 24 GB device; Qwen3-Omni adds MoE layers to
-the thinker and talker, which needs a fused MoE kernel first.
+Qwen3-Omni adds MoE layers to the thinker and talker, which needs a
+fused MoE kernel first.
 
 ## Tensor parallel
 

@@ -4,6 +4,10 @@
 and reports time to first token, time per output token and output
 throughput at a fixed concurrency.
 
+`pipelines.py` runs the speech, image and omni pipelines through a real
+HTTP server on this machine and reports when the first words and the
+first audio arrive, the audio length and the real-time factor.
+
 `scripts/modal_bench.py` runs it against omni and against vLLM on the same
 Modal GPU with the same model and the same load, and writes the numbers to
 `results/`.

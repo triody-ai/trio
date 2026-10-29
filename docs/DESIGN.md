@@ -64,8 +64,19 @@ each token is needed.
 
 A request is a DAG of nodes and edges. It is plain data: it can be
 printed (`explain`), compared, and rewritten by passes. Node kinds say how
-steps consume input: `ar` (prompt then its own output), `map` (stride and
-lookback), `diffusion` (a fixed number of steps over resident state).
+steps consume input: `ar` (prompt then its own output), `fed` (an
+autoregressive node whose prompt and decode inputs are pages from an
+upstream stream, one per position), `map` (stride and lookback),
+`diffusion` (a fixed number of steps over resident state).
+
+A node can have more than one output port. Port 0 is what it is for; the
+others carry what its stepper adds. The thinker of an omni model emits
+text on port 0 and one page per position on port 1, the hidden state the
+talker consumes. The talker is a fed node on that port: its prompt is
+assembled once the thinker's prompt positions have arrived, and every
+later step takes the next page, or pads once the thinker is done. Nothing
+about thinkers or talkers is in the scheduler; it sees ports, pages and a
+node that waits for positions.
 
 ## Scheduling
 

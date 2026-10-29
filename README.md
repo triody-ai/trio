@@ -31,6 +31,7 @@ decides what runs next. [docs/DESIGN.md](docs/DESIGN.md) has the reasoning.
 | Text, hybrid linear attention | Qwen3.5, Qwen3.8 (text only) | token-exact against transformers on a tiny model; Qwen3.5-9B matches transformers layer by layer on an A40; Qwen3.8-27B answers correctly on an A100-80GB (8.8 tok/s, eager) |
 | Speech | Orpheus 3B → SNAC, streaming PCM with deadlines | real audio out of an A40: first chunk after 0.33 s, 1.3× real time (eager 3B decode on an A40; an H100 is ~3× faster) |
 | Images | DiT-XL/2 (class-conditional) → SD VAE | against diffusers; 256×256 images out of an A40, 50 steps in 0.8 s |
+| Omni | Qwen2.5-Omni (thinker → talker → token2wav): text in, text and speech out | greedy text, codes and audio match transformers on a tiny model; Qwen2.5-Omni-3B on an RTX A6000 answers in text and speech, first words at 0.2 s, first audio at 2.9 s, 0.8× real time; the audio transcribes back to the text |
 
 ## Numbers
 
@@ -50,6 +51,12 @@ tail at 64 streams; the gap is the synchronous tick (see
 (`bench/engine_bench.py`), the same model decodes 256 rows in 16.5 ms per
 step: 8.5k output tokens per second. Raw numbers are in `bench/results/`.
 
+Qwen2.5-Omni-3B on one RTX A6000 (`bench/pipelines.py omni`): the first
+words arrive after 0.1–0.2 s, the first 2.4 s of speech after 2.9 s, and a
+54 s answer is spoken in 46 s (0.85× real time). Per step on that card:
+thinker 13 ms, talker 4.5 ms through CUDA graphs (12.3 ms eager), token2wav
+1.3 s per chunk of 120 codes; the vocoder is the next thing to capture.
+
 Engine features: continuous batching across steppers, chunked prefill,
 block-level prefix caching, LIFO preemption with cache recovery, EDF
 scheduling from stream deadlines, an online cost model, CUDA graphs for
@@ -57,7 +64,7 @@ decode, Triton paged attention, repetition penalty, stop strings, SSE
 streaming.
 
 Not yet: tensor parallelism, multi-node, speculative decoding, quantization,
-Qwen-Omni (thinker/talker/wav), vision inputs.
+audio and vision inputs.
 
 ## Use
 
@@ -67,6 +74,7 @@ pip install maturin && maturin develop --release          # or: pip install .
 omni generate Qwen/Qwen2.5-0.5B-Instruct --prompt "What is a page table?" --chat
 omni serve Qwen/Qwen2.5-1.5B-Instruct                      # /v1/chat/completions, /v1/completions
 omni serve canopylabs/orpheus-3b-0.1-ft --pipeline orpheus # + /v1/audio/speech (wav or pcm, streamed)
+omni serve Qwen/Qwen2.5-Omni-3B --pipeline qwen-omni       # chat with "modalities": ["text", "audio"] answers in text and speech
 omni serve path/to/dit-xl-2-256 --pipeline dit             # /v1/images/generations (prompt = ImageNet class)
 ```
 
