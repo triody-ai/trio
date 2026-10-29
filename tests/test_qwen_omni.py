@@ -5,7 +5,7 @@ import torch
 
 from omni import plan
 from omni.engine import Engine, chunk_for
-from omni.models.qwen_omni import SAMPLES_PER_CODE, Talker, Thinker, Token2Wav, configs
+from omni.models.qwen_omni import Talker, Thinker, Token2Wav, configs
 
 transformers = pytest.importorskip("transformers")
 
@@ -91,15 +91,20 @@ def omni_run(path, prompt, thinker_new, talker_new, max_tokens=64, device="cpu",
     return text, torch.frombuffer(bytearray(pcm), dtype=torch.int16).float() / 32767
 
 
+STAMP = 8  # samples per code in the stamp vocoder
+
+
 class CodeStamp(Token2Wav):
-    """Every code becomes SAMPLES_PER_CODE samples holding its id: the chunking is what is under test."""
+    """Every code becomes STAMP samples holding its id: the chunking is what is under test."""
 
     def bind(self, b):
         _, talker, _ = configs(self.path)
         self.eos = {talker["tts_codec_pad_token_id"], talker["tts_codec_end_token_id"]}
+        self.samples_per_code = STAMP
+        self.graphs = {}
 
-    def audio(self, codes, start, end, spk):
-        return torch.tensor(codes[start:end], dtype=torch.int16).repeat_interleave(SAMPLES_PER_CODE).numpy().tobytes()
+    def audio(self, codes, start, end, name, whole=False):
+        return torch.tensor(codes[start:end], dtype=torch.int16).repeat_interleave(STAMP).numpy().tobytes()
 
 
 @pytest.mark.parametrize("chunk", [1, 2, 3, 120])
@@ -110,7 +115,7 @@ def test_chunks_cover_the_codes_once(tmp_path, chunk):
     codes = omni_run.codes
     spoken = codes[: next((i for i, t in enumerate(codes) if t in (CODEC_PAD, CODEC_END)), len(codes))]
     assert len(spoken) >= 3
-    assert (wav * 32767).round().int().tolist() == [c for c in spoken for _ in range(SAMPLES_PER_CODE)]
+    assert (wav * 32767).round().int().tolist() == [c for c in spoken for _ in range(STAMP)]
 
 
 @pytest.mark.parametrize("max_tokens", [64, 3])
@@ -122,6 +127,53 @@ def test_text_and_audio_match_transformers(tmp_path, max_tokens):
     assert text == hf_text
     assert wav.numel() == hf_wav.numel() and wav.numel() > 0
     torch.testing.assert_close(wav, hf_wav.float(), atol=2e-3, rtol=0)
+
+
+def vocoder(path, device="cpu"):
+    """A bound Token2Wav on the tiny model."""
+    wav = Token2Wav(str(path))
+    engine = Engine(device, memory=64 * MB, chunk_bytes=chunk_for([wav]))
+    engine.add(wav)
+    return wav
+
+
+@torch.inference_mode()
+def test_sampling_loop_matches_transformers(tmp_path):
+    """Our RK4 over the sway schedule is transformers' `sample`, given the same noise."""
+    make(tmp_path)
+    wav = vocoder(tmp_path)
+    spk = wav.speakers["tiny"]
+    codes = torch.randint(0, 40, (1, 9))
+    torch.manual_seed(3)
+    expected = wav.model.code2wav_dit_model.sample(spk["cond"], spk["ref_mel"], codes, num_steps=10, guidance_scale=0.5)
+    torch.manual_seed(3)
+    noise = torch.randn(1, 18, 8)
+    torch.testing.assert_close(wav.mel(codes, spk, noise), expected, atol=1e-5, rtol=1e-5)
+
+
+@pytest.mark.gpu
+@torch.inference_mode()
+def test_captured_sampling_matches_eager(tmp_path):
+    """A chunk with its full right context goes through the padded graph; same noise, same mel."""
+    make(tmp_path)
+    wav = vocoder(tmp_path, "cuda")
+    n = wav.chunk + wav.context
+    codes = torch.randint(0, 40, (1, n), device="cuda")
+    torch.manual_seed(5)
+    noise = torch.randn(1, 2 * n, 8, device="cuda")
+    eager = wav.mel(codes, wav.speakers["tiny"], noise)
+    captured = wav.mel(codes, wav.speakers["tiny"], noise, graph=wav.graphs["tiny"])
+    torch.testing.assert_close(captured, eager, atol=1e-4, rtol=1e-4)
+    # Shorter codes are padded to the graph's shape; the pad is beyond the chunk's lookahead.
+    short = codes[:, : n - 24]
+    torch.manual_seed(5)
+    noise = torch.randn(1, 2 * (n - 24), 8, device="cuda")
+    eager = wav.mel(short, wav.speakers["tiny"], noise)
+    captured = wav.mel(short, wav.speakers["tiny"], noise, graph=wav.graphs["tiny"])[:, :, : 2 * (n - 24)]
+    torch.testing.assert_close(captured[:, :, : 2 * (n - 48)], eager[:, :, : 2 * (n - 48)], atol=1e-4, rtol=1e-4)
+    # And through audio(): the padded path yields the chunk's samples.
+    a = wav.audio(codes[0].tolist(), 48, 48 + wav.chunk, "tiny", whole=True)
+    assert len(a) == wav.chunk * wav.samples_per_code * 2 and wav.samples_per_code == 8
 
 
 @pytest.mark.gpu
