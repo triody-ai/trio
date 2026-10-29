@@ -40,4 +40,4 @@ try:
     from . import paged  # noqa: E402,F401  (Triton, registers first)
 except ImportError:
     pass
-from . import reference  # noqa: E402,F401  (registers last: the fallback)
+from . import gdn, reference  # noqa: E402,F401  (references register last)
