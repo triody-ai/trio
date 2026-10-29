@@ -21,6 +21,7 @@ class Arena:
         self.device = device
         self.chunk_bytes = chunk_bytes
         self.buf = torch.empty(nbytes - nbytes % chunk_bytes, dtype=torch.uint8, device=device)
+        self.classes: dict[int, int] = {}
 
     @property
     def nbytes(self) -> int:
@@ -31,7 +32,12 @@ class Arena:
         return self.nbytes // self.chunk_bytes
 
     def page_class(self, name: str, page_bytes: int) -> int:
-        return self.core.page_class(name, page_bytes)
+        cls = self.core.page_class(name, page_bytes)
+        self.classes[cls] = page_bytes
+        return cls
+
+    def page_bytes(self, cls: int) -> int:
+        return self.classes[cls]
 
     def pages(self, page_bytes: int, shape: tuple[int, ...], dtype: torch.dtype) -> torch.Tensor:
         """Every page of a class as one view: [chunks, pages_per_chunk, *shape].

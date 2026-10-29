@@ -222,7 +222,7 @@ class Llama(Stepper):
                 k = self.rms_norm(k, w[f"{i}.k_norm"], c.eps)
             q, k = self.rope(q, k, cos, sin)
             self.write_kv(self.k_cache[i], self.v_cache[i], k, v, batch.slots)
-            o = self.attention(q, self.k_cache[i], self.v_cache[i], batch.cu_seqlens_q, batch.seq_lens, batch.block_tables, self.tpp, self.scale)
+            o = self.attention(q, self.k_cache[i], self.v_cache[i], batch.cu_seqlens_q, batch.seq_lens, batch.block_tables, self.tpp, self.scale, batch.max_seqlen_q)
             x = x + F.linear(o.reshape(T, q_dim), w[f"{i}.o"])
             h = self.rms_norm(x, w[f"{i}.ln2"], c.eps)
             gate, up = F.linear(h, w[f"{i}.gate_up"]).chunk(2, dim=-1)

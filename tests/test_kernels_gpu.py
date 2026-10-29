@@ -39,15 +39,16 @@ def paged_case(seed, rows, tpp=16, kvh=2, G=4, D=64, chunks=8, ppc=3, dtype=torc
 ])
 def test_attention_matches_reference(rows):
     q, kc, vc, cu, lens, tables = paged_case(0, rows)
-    got = paged.attention(q, kc, vc, cu, lens, tables, 16, 0.125)
-    want = reference.attention(q, kc, vc, cu, lens, tables, 16, 0.125)
+    max_q = max(nq for nq, _ in rows)
+    got = paged.attention(q, kc, vc, cu, lens, tables, 16, 0.125, max_q)
+    want = reference.attention(q, kc, vc, cu, lens, tables, 16, 0.125, max_q)
     torch.testing.assert_close(got, want, atol=2e-2, rtol=2e-2)
 
 
 def test_attention_head_dim_128_and_fp16():
     q, kc, vc, cu, lens, tables = paged_case(1, [(3, 40), (1, 9)], kvh=4, G=2, D=128, dtype=torch.float16)
-    got = paged.attention(q, kc, vc, cu, lens, tables, 16, 128**-0.5)
-    want = reference.attention(q, kc, vc, cu, lens, tables, 16, 128**-0.5)
+    got = paged.attention(q, kc, vc, cu, lens, tables, 16, 128**-0.5, 3)
+    want = reference.attention(q, kc, vc, cu, lens, tables, 16, 128**-0.5, 3)
     torch.testing.assert_close(got, want, atol=2e-2, rtol=2e-2)
 
 
@@ -59,7 +60,9 @@ def test_write_kv_matches_reference():
     T = 50
     k = torch.randn(T, 2, 64, device="cuda", dtype=torch.bfloat16, generator=g)
     v = torch.randn(T, 2, 64, device="cuda", dtype=torch.bfloat16, generator=g)
-    slots = torch.stack([torch.randint(0, 4, (T,), device="cuda", generator=g), torch.randint(0, 3, (T,), device="cuda", generator=g), torch.randperm(16, device="cuda", generator=g).repeat(4)[:T]], 1)
+    # Distinct slots: duplicates would make the reference's write order undefined.
+    flat = torch.randperm(4 * 3 * 16, device="cuda", generator=g)[:T]
+    slots = torch.stack([flat // 48, flat % 48 // 16, flat % 16], 1)
     reference.write_kv(kc1, vc1, k, v, slots)
     paged.write_kv(kc2, vc2, k, v, slots)
     assert torch.equal(kc1, kc2) and torch.equal(vc1, vc2)

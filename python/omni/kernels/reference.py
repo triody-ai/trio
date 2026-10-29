@@ -30,12 +30,14 @@ def attention(
     block_tables: torch.Tensor,
     tokens_per_page: int,
     scale: float,
+    max_seqlen_q: int,
 ) -> torch.Tensor:
     """Causal attention of packed queries over paged KV.
 
     q: [T, H, D]; caches: [chunks, pages_per_chunk, tokens_per_page, KVH, D];
     cu_seqlens_q: [B+1]; seq_lens: [B] context length including this step's
-    tokens; block_tables: [B, max_pages] page ids.
+    tokens; block_tables: [B, max_pages] page ids; max_seqlen_q is passed so
+    no implementation has to read it back from the device.
     """
     T, H, D = q.shape
     kvh = k_cache.shape[3]

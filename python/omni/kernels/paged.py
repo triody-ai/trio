@@ -72,12 +72,12 @@ def _attention(
 
 
 @register("attention", cuda)
-def attention(q, k_cache, v_cache, cu_seqlens_q, seq_lens, block_tables, tokens_per_page, scale):
+def attention(q, k_cache, v_cache, cu_seqlens_q, seq_lens, block_tables, tokens_per_page, scale, max_seqlen_q):
     T, H, D = q.shape
     kvh = k_cache.shape[3]
     G = H // kvh
     B = seq_lens.shape[0]
-    max_q = int((cu_seqlens_q[1:] - cu_seqlens_q[:-1]).max()) if B > 0 else 0
+    max_q = max_seqlen_q
     block_m = 16 if max_q * G <= 16 else 64
     nqb = triton.cdiv(max_q * G, block_m)
     out = torch.empty_like(q)
