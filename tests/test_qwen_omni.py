@@ -5,7 +5,7 @@ import torch
 
 from omni import plan
 from omni.engine import Engine, chunk_for
-from omni.models.qwen_omni import Talker, Thinker, Token2Wav
+from omni.models.qwen_omni import SAMPLES_PER_CODE, Talker, Thinker, Token2Wav, configs
 
 transformers = pytest.importorskip("transformers")
 
@@ -14,11 +14,11 @@ TEXT_BOS, TEXT_EOS, TEXT_PAD = 250, 251, 249
 CODEC_PAD, CODEC_BOS, CODEC_END, CODEC_MASK = 32, 33, 34, 36
 
 
-def make(path):
+def make(path, head_dim=8):
     from transformers import Qwen2_5OmniConfig, Qwen2_5OmniForConditionalGeneration
 
     torch.manual_seed(0)
-    text = dict(vocab_size=256, hidden_size=32, intermediate_size=64, num_hidden_layers=2, num_attention_heads=4,
+    text = dict(vocab_size=256, hidden_size=4 * head_dim, intermediate_size=64, num_hidden_layers=2, num_attention_heads=4,
                 num_key_value_heads=2, max_position_embeddings=512, rope_theta=10000.0,
                 rope_scaling={"mrope_section": [2, 1, 1], "rope_type": "default", "type": "default"})
     audio = dict(num_mel_bins=8, encoder_layers=1, encoder_attention_heads=2, encoder_ffn_dim=16, d_model=16,
@@ -26,8 +26,8 @@ def make(path):
     vision = dict(depth=1, embed_dim=16, hidden_size=16, intermediate_size=16, num_heads=2, out_hidden_size=32,
                   patch_size=14, spatial_merge_size=2, temporal_patch_size=2, in_chans=3, hidden_act="silu",
                   fullatt_block_indexes=[0], window_size=28)
-    talker = dict(vocab_size=40, embedding_size=32, hidden_size=16, intermediate_size=32, num_hidden_layers=2,
-                  num_attention_heads=2, num_key_value_heads=1, head_dim=8, max_position_embeddings=512,
+    talker = dict(vocab_size=40, embedding_size=4 * head_dim, hidden_size=2 * head_dim, intermediate_size=32, num_hidden_layers=2,
+                  num_attention_heads=2, num_key_value_heads=1, head_dim=head_dim, max_position_embeddings=512,
                   rope_theta=10000.0, rope_scaling={"mrope_section": [2, 1, 1], "rope_type": "default", "type": "default"},
                   tts_text_start_token_id=TEXT_BOS, tts_text_end_token_id=TEXT_EOS, tts_text_pad_token_id=TEXT_PAD,
                   tts_codec_start_token_id=CODEC_BOS, tts_codec_end_token_id=CODEC_END, tts_codec_pad_token_id=CODEC_PAD,
@@ -46,7 +46,7 @@ def make(path):
         token2wav_config=dict(dit_config=dit, bigvgan_config=bigvgan),
     )
     model = Qwen2_5OmniForConditionalGeneration(cfg).eval()
-    model.speaker_map = {"tiny": {"bos_token": TEXT_BOS, "cond": torch.randn(8), "ref_mel": torch.randn(12, 8)}}
+    model.speaker_map = {"tiny": {"bos_token": TEXT_BOS, "cond": torch.randn(1, 8), "ref_mel": torch.randn(1, 12, 8)}}
     model.save_pretrained(path, safe_serialization=True)
     torch.save(model.speaker_map, path / "spk_dict.pt")
     return model
@@ -56,20 +56,21 @@ def hf_run(model, prompt, thinker_new, talker_new):
     torch.manual_seed(1)
     with torch.no_grad():
         text, wav = model.generate(
-            input_ids=torch.tensor([prompt]), speaker="tiny", thinker_max_new_tokens=thinker_new,
+            input_ids=torch.tensor([prompt], device=model.device), speaker="tiny", thinker_max_new_tokens=thinker_new,
             talker_max_new_tokens=talker_new, talker_do_sample=False, thinker_do_sample=False,
             talker_eos_token_id=[CODEC_PAD, CODEC_END], thinker_eos_token_id=255,
         )
-    return text[0, len(prompt):].tolist(), wav
+    return text[0, len(prompt):].tolist(), wav.cpu()
 
 
-def omni_run(path, prompt, thinker_new, talker_new, max_tokens=64):
+def omni_run(path, prompt, thinker_new, talker_new, max_tokens=64, device="cpu", wav=None, chunk=120):
     steppers = [Thinker(str(path), dtype=torch.float32, tokens_per_page=4, max_tokens=max_tokens),
-                Talker(str(path), dtype=torch.float32, tokens_per_page=4, max_tokens=max_tokens), Token2Wav(str(path))]
-    engine = Engine("cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
+                Talker(str(path), dtype=torch.float32, tokens_per_page=4, max_tokens=max_tokens), wav or Token2Wav(str(path))]
+    engine = Engine(device, memory=64 * MB, chunk_bytes=chunk_for(steppers))
     for s in steppers:
         engine.add(s)
-    p = plan.qwen_omni()
+    p = plan.qwen_omni(chunk=chunk)
+    p.outputs.append(p.node("talker"))
     events = []
     engine.submit(
         p,
@@ -85,7 +86,30 @@ def omni_run(path, prompt, thinker_new, talker_new, max_tokens=64):
     text = [e[5][1][0] for e in events if e[0] == "output" and e[2] == 0]
     pcm = b"".join(e[5][1] for e in events if e[0] == "output" and e[2] == 2)
     assert events[-1][0] == "finished", events[-1]
+    omni_run.codes = [e[5][1][0] for e in events if e[0] == "output" and e[2] == 1]
     return text, torch.frombuffer(bytearray(pcm), dtype=torch.int16).float() / 32767
+
+
+class CodeStamp(Token2Wav):
+    """Every code becomes SAMPLES_PER_CODE samples holding its id: the chunking is what is under test."""
+
+    def bind(self, b):
+        _, talker, _ = configs(self.path)
+        self.eos = {talker["tts_codec_pad_token_id"], talker["tts_codec_end_token_id"]}
+
+    def audio(self, codes, start, end, spk):
+        return torch.tensor(codes[start:end], dtype=torch.int16).repeat_interleave(SAMPLES_PER_CODE).numpy().tobytes()
+
+
+@pytest.mark.parametrize("chunk", [1, 2, 3, 120])
+def test_chunks_cover_the_codes_once(tmp_path, chunk):
+    make(tmp_path)
+    prompt = [5, 17, 42, 9, 77, 3, 100]
+    _, wav = omni_run(tmp_path, prompt, thinker_new=5, talker_new=9, wav=CodeStamp(str(tmp_path)), chunk=chunk)
+    codes = omni_run.codes
+    spoken = codes[: next((i for i, t in enumerate(codes) if t in (CODEC_PAD, CODEC_END)), len(codes))]
+    assert len(spoken) >= 3
+    assert (wav * 32767).round().int().tolist() == [c for c in spoken for _ in range(SAMPLES_PER_CODE)]
 
 
 @pytest.mark.parametrize("max_tokens", [64, 3])
@@ -96,4 +120,16 @@ def test_text_and_audio_match_transformers(tmp_path, max_tokens):
     text, wav = omni_run(tmp_path, prompt, thinker_new=5, talker_new=6, max_tokens=max_tokens)
     assert text == hf_text
     assert wav.numel() == hf_wav.numel() and wav.numel() > 0
+    torch.testing.assert_close(wav, hf_wav.float(), atol=2e-3, rtol=0)
+
+
+@pytest.mark.gpu
+def test_graphs_match_transformers_on_cuda(tmp_path):
+    """Decode through the captured graphs: the thinker's hidden states and the talker's fed inputs."""
+    model = make(tmp_path, head_dim=16).cuda()
+    prompt = [5, 17, 42, 9, 77, 3, 100]
+    hf_text, hf_wav = hf_run(model, prompt, thinker_new=6, talker_new=8)
+    text, wav = omni_run(tmp_path, prompt, thinker_new=6, talker_new=8, device="cuda")
+    assert text == hf_text
+    assert wav.numel() == hf_wav.numel()
     torch.testing.assert_close(wav, hf_wav.float(), atol=2e-3, rtol=0)

@@ -19,7 +19,8 @@ from pathlib import Path
 import torch
 import torch.nn.functional as F
 
-from ..batch import ArBatch
+from ..batch import ArBatch, Sampling
+from ..graph import DecodeGraphs
 from ..kernels.sample import penalize, sample
 from ..stepper import Binding, Manifest, Stepper
 from . import loader
@@ -89,19 +90,27 @@ class Thinker(Llama):
     def _token_vector(self, token: int) -> torch.Tensor:
         return self.w["embed"][torch.tensor([token], device=self.device)]
 
+    def decode_forward(self, batch: ArBatch):
+        return self.forward(batch, hidden=True)
+
     @torch.inference_mode()
     def step(self, rows: list) -> list:
-        if all(r.cond is None for r in rows):
-            return super().step(rows)  # text only, through the captured graphs
-        batch = ArBatch.build(rows, self.tpp, self.ppc, self.device)
-        logits, hidden = self.forward(batch, hidden=True)
-        feeds = hidden + self.w["embed"][batch.input_ids]
-        s = batch.sampling
+        if self.graphs is not None and self.graphs.fits(rows):
+            logits, hidden = self.graphs.run(rows)
+            ids = self.graphs.input_ids[: len(rows)]
+            s = Sampling.build(rows, self.device)
+            cu = range(len(rows) + 1)
+        else:
+            batch = ArBatch.build(rows, self.tpp, self.ppc, self.device)
+            logits, hidden = self.forward(batch, hidden=True)
+            ids = batch.input_ids
+            s = batch.sampling
+            cu = batch.cu_seqlens_q.tolist()
+        feeds = hidden + self.w["embed"][ids]
         sampled = {}
         if s.rows:
             penalize(logits, s)
             sampled = dict(zip(s.rows, sample(logits, s, self.generator).tolist()))
-        cu = batch.cu_seqlens_q.tolist()
         outs = []
         for i, r in enumerate(rows):
             t = sampled.get(i)
@@ -170,17 +179,33 @@ class Talker(Stepper):
         bytes_per_vector = lm.embedding_size * lm.w["embed"].element_size()
         self.feeds = b.arena.pages(bytes_per_vector, (lm.embedding_size,), self.dtype)
         self.feed_ppc = self.feeds.shape[1]
-        # The thinker's embedding of its text-pad token, added once the reply vectors are exhausted.
+        # One page holds the thinker's embedding of its text-pad token: rows past the reply point at it,
+        # so every decode row has a page.
         for name, tensor in loader.tensors(lm.path):
             if name == "thinker.model.embed_tokens.weight":
-                self.pad_vector = tensor[self.text_pad].to(b.device, self.dtype)
+                pad_vector = tensor[self.text_pad].to(b.device, self.dtype)
                 break
         else:
             raise ValueError("checkpoint lacks thinker.model.embed_tokens.weight")
+        self.pad_page = b.arena.core.alloc(b.arena.page_class("talker.pad", bytes_per_vector), 1)[0]
+        self.feeds[self.pad_page // self.feed_ppc, self.pad_page % self.feed_ppc] = pad_vector
+        self.graphs = None
+        if b.device.type == "cuda":
+            scratch = b.arena.core.alloc(b.kv_class, 1)[0]
+            max_pages = min(-(-lm.cfg.max_position // lm.tpp), 8192)
+            self.graphs = DecodeGraphs(self._decode, b.device, lm.manifest.max_rows, max_pages, lm.tpp, lm.ppc, scratch,
+                                       pad_page=self.pad_page)
+            self.graphs.capture()
 
-    def _vectors(self, pages: list[int]) -> torch.Tensor:
-        idx = torch.tensor(pages, device=self.device)
+    def _vectors(self, pages) -> torch.Tensor:
+        idx = torch.as_tensor(pages, device=self.device)
         return self.feeds[idx // self.feed_ppc, idx % self.feed_ppc]
+
+    def _decode(self, batch: ArBatch) -> torch.Tensor:
+        """One codec token per row: its embedding plus the row's vector, projected into the decoder."""
+        lm = self.lm
+        x = lm.w["embed"][batch.input_ids] + self._vectors(batch.feed)
+        return lm.forward(batch, embeds=F.linear(x, lm.w["proj.w"], lm.w["proj.b"]))
 
     def _codec_context(self, r) -> list[int]:
         """The codec-side ids transformers would have seen, for the repetition penalty."""
@@ -190,24 +215,27 @@ class Talker(Stepper):
     @torch.inference_mode()
     def step(self, rows: list) -> list:
         lm = self.lm
-        batch = ArBatch.build(rows, lm.tpp, lm.ppc, self.device)
-        x = torch.empty(batch.input_ids.shape[0], lm.embedding_size, dtype=self.dtype, device=self.device)
-        cu = batch.cu_seqlens_q.tolist()
-        for i, r in enumerate(rows):
-            s, e = cu[i], cu[i + 1]
-            if r.start < r.warmup:
-                # Prompt chunk: thinker vectors, with codec pad and bos added to the last two positions.
-                v = self._vectors(r.embeds).clone()
-                for pos, tok in ((r.warmup - 2, self.codec_pad), (r.warmup - 1, self.codec_bos)):
-                    if r.start <= pos < r.start + len(r.tokens):
-                        v[pos - r.start] += lm.w["embed"][tok]
-                x[s:e] = v
-            else:
-                text = self._vectors(r.embeds)[0] if r.embeds else self.pad_vector
-                x[s:e] = lm.w["embed"][batch.input_ids[s:e]] + text
-        logits = lm.forward(batch, embeds=F.linear(x, lm.w["proj.w"], lm.w["proj.b"]))
+        if self.graphs is not None and all(r.start >= r.warmup for r in rows) and self.graphs.fits(rows):
+            logits = self.graphs.run(rows)
+            sm = Sampling.build(rows, self.device)
+        else:
+            batch = ArBatch.build(rows, lm.tpp, lm.ppc, self.device)
+            x = torch.empty(batch.input_ids.shape[0], lm.embedding_size, dtype=self.dtype, device=self.device)
+            cu = batch.cu_seqlens_q.tolist()
+            for i, r in enumerate(rows):
+                s, e = cu[i], cu[i + 1]
+                if r.start < r.warmup:
+                    # Prompt chunk: thinker vectors, with codec pad and bos added to the last two positions.
+                    v = self._vectors(r.embeds).clone()
+                    for pos, tok in ((r.warmup - 2, self.codec_pad), (r.warmup - 1, self.codec_bos)):
+                        if r.start <= pos < r.start + len(r.tokens):
+                            v[pos - r.start] += lm.w["embed"][tok]
+                    x[s:e] = v
+                else:
+                    x[s:e] = lm.w["embed"][batch.input_ids[s:e]] + self._vectors([r.embeds[0] if r.embeds else self.pad_page])
+            logits = lm.forward(batch, embeds=F.linear(x, lm.w["proj.w"], lm.w["proj.b"]))
+            sm = batch.sampling
         outs: list = [None] * len(rows)
-        sm = batch.sampling
         if sm.rows:
             sm.seen = [self._codec_context(rows[i]) for i in sm.rows]
             penalize(logits, sm)
@@ -217,13 +245,28 @@ class Talker(Stepper):
         return outs
 
 
+#: Codes of context around a chunk.  The DiT attends two 24-frame blocks back and one ahead (12 codes per
+#: block) and the vocoder's receptive field is within MARGIN codes; a chunk's mel is computed with both and the
+#: audio is cut to the chunk, so chunked and whole-sequence synthesis agree.
+MARGIN = 24
+LEFT, RIGHT = 24 + MARGIN, 12 + MARGIN
+SAMPLES_PER_CODE = 480  # two mel frames of 240 samples at 24 kHz
+
+
 class Token2Wav(Stepper):
-    """The whole codec sequence to 24 kHz PCM16, through transformers' DiT and BigVGAN."""
+    """Codec tokens to 24 kHz PCM16 in chunks, through transformers' flow-matching DiT and BigVGAN.
+
+    A map node of stride `chunk` codes and lookback LEFT + RIGHT: each step turns the codes that arrived
+    since the last one into audio, held back by RIGHT codes so their context exists; the final step takes
+    the tail.
+    """
 
     manifest = Manifest(name="token2wav", kind="map", max_tokens=1 << 20, max_rows=4)
+    context = LEFT + RIGHT
 
-    def __init__(self, model: str, steps: int = 10, guidance: float = 0.5):
+    def __init__(self, model: str, chunk: int = 120, steps: int = 10, guidance: float = 0.5):
         self.path = loader.resolve(model)
+        self.chunk = chunk
         self.steps = steps
         self.guidance = guidance
         self.speakers = speakers(self.path)
@@ -231,40 +274,49 @@ class Token2Wav(Stepper):
 
     def bind(self, b: Binding) -> None:
         from transformers import Qwen2_5OmniToken2WavConfig
-        from transformers.models.qwen2_5_omni.modeling_qwen2_5_omni import (
-            Qwen2_5OmniToken2WavModel,
-        )
+        from transformers.models.qwen2_5_omni.modeling_qwen2_5_omni import Qwen2_5OmniToken2WavModel
 
         _, talker, t2w = configs(self.path)
         self.eos = {talker["tts_codec_pad_token_id"], talker["tts_codec_end_token_id"]}
         cfg = Qwen2_5OmniToken2WavConfig.from_dict(t2w)
         self.model = Qwen2_5OmniToken2WavModel._from_config(cfg, attn_implementation="sdpa").float().eval()
         state = {name[len("token2wav."):]: t for name, t in loader.tensors(self.path) if name.startswith("token2wav.")}
-        self.model.load_state_dict(state, strict=True)
+        # The checkpoint also carries buffers the module recomputes (RoPE tables); only a missing weight is an error.
+        missing, _ = self.model.load_state_dict(state, strict=False)
+        if missing:
+            raise ValueError(f"checkpoint lacks {missing[:5]}")
         self.model.to(b.device)
         self.run = adopt(self.model, b.arena)
         self.device = b.device
+        for spk in self.speakers.values():
+            for k in ("cond", "ref_mel"):
+                spk[k] = spk[k].to(b.device).float()
 
     @torch.inference_mode()
     def step(self, rows: list) -> list:
         outs = []
         for r in rows:
             codes = [t for _, _, (_, v) in r.elements for t in v]
-            for i, t in enumerate(codes):
-                if t in self.eos:
-                    codes = codes[:i]
-                    break
-            if not codes:
+            base = r.from_pos
+            stop = base + next((i for i, t in enumerate(codes) if t in self.eos), len(codes))
+            # This step's chunk: what arrived since the last one, less the RIGHT codes held back for context.
+            start = max(r.to_pos - r.fresh - RIGHT, 0)
+            end = min(r.to_pos if r.last else r.to_pos - RIGHT, stop)
+            if end <= start:
                 outs.append([])
                 continue
+            lo, hi = max(base, start - LEFT), min(stop, end + RIGHT)
             spk = self.speakers[self.names[r.cond[1][0] if r.cond else 0]]
-            wav = self.model(
-                torch.tensor([codes], device=self.device),
-                conditioning=spk["cond"].to(self.device).float()[None],
-                reference_mel=spk["ref_mel"].to(self.device).float()[None],
-                num_steps=self.steps,
-                guidance_scale=self.guidance,
-            )
-            pcm = (wav.reshape(-1).clamp(-1, 1) * 32767).to(torch.int16).cpu()
-            outs.append([(("bytes", pcm.numpy().tobytes()), pcm.numel())])
+            pcm = self.audio(codes[lo - base : hi - base], start - lo, end - lo, spk)
+            outs.append([(("bytes", pcm), (end - start) * SAMPLES_PER_CODE)])
         return outs
+
+    def audio(self, codes: list[int], start: int, end: int, spk: dict) -> bytes:
+        """PCM16 of codes[start:end], synthesized with the rest of `codes` as context."""
+        # cond is [1, enc_emb_dim] and ref_mel [1, frames, mel_dim] in the checkpoint's speaker file.
+        mel = self.model.code2wav_dit_model.sample(spk["cond"], spk["ref_mel"], torch.tensor([codes], device=self.device),
+                                                   num_steps=self.steps, guidance_scale=self.guidance)
+        lo, hi = max(0, start - MARGIN), min(len(codes), end + MARGIN)
+        wav = self.model.code2wav_bigvgan_model(mel[:, :, 2 * lo : 2 * hi]).reshape(-1)
+        wav = wav[(start - lo) * SAMPLES_PER_CODE : (end - lo) * SAMPLES_PER_CODE]
+        return (wav.clamp(-1, 1) * 32767).to(torch.int16).cpu().numpy().tobytes()

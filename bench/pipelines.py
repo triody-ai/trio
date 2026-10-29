@@ -1,7 +1,8 @@
-"""End-to-end checks of the speech and image pipelines on this machine.
+"""End-to-end checks of the speech, image and omni pipelines on this machine.
 
     python bench/pipelines.py speech unsloth/orpheus-3b-0.1-ft --out /tmp/orpheus.wav
     python bench/pipelines.py image /path/to/dit-xl-2-256 --labels 207 360 980 --out /tmp
+    python bench/pipelines.py omni Qwen/Qwen2.5-Omni-3B --out /tmp/omni.wav
 
 Runs the server in-process and talks to it over ASGI, so what is measured
 is the engine and the endpoint, not the network.
@@ -87,6 +88,45 @@ def image(a: argparse.Namespace) -> dict:
         server.close()
 
 
+def omni(a: argparse.Namespace) -> dict:
+    """Chat with audio: when the first words and the speech arrive, and how long the speech is."""
+    server = Server(a.model, device=a.device, pipeline="qwen-omni")
+    server.start()
+    http = serve(server)
+    try:
+        results = []
+        for text in a.text:
+            body = {"messages": [{"role": "user", "content": text}], "modalities": ["text", "audio"],
+                    "audio": {"voice": a.voice, "format": "pcm16"}, "max_tokens": a.max_tokens, "stream": True}
+            t0 = time.perf_counter()
+            first_text = first_audio = None
+            transcript, data = "", ""
+            with httpx.stream("POST", f"http://127.0.0.1:{PORT}/v1/chat/completions", json=body, timeout=600) as r:
+                r.raise_for_status()
+                for line in r.iter_lines():
+                    if not line.startswith("data: ") or line == "data: [DONE]":
+                        continue
+                    audio = json.loads(line[6:])["choices"][0]["delta"].get("audio") or {}
+                    if audio.get("transcript"):
+                        first_text = first_text or time.perf_counter() - t0
+                        transcript += audio["transcript"]
+                    if audio.get("data"):
+                        first_audio = first_audio or time.perf_counter() - t0
+                        data += audio["data"]
+            total = time.perf_counter() - t0
+            pcm = base64.b64decode(data)
+            seconds = len(pcm) / 2 / 24000
+            results.append({"prompt": text, "transcript": transcript, "first_text_s": round(first_text or 0, 3),
+                            "audio_at_s": round(first_audio or 0, 2), "total_s": round(total, 2), "audio_s": round(seconds, 2),
+                            "rtf": round(total / seconds, 3) if seconds else None})
+            if a.out:
+                Path(a.out).write_bytes(wav_header(24000, data_bytes=len(pcm)) + pcm)
+        return {"results": results}
+    finally:
+        http.should_exit = True
+        server.close()
+
+
 def main() -> None:
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -103,6 +143,14 @@ def main() -> None:
     i.add_argument("--out")
     i.add_argument("--device", default="cuda")
     i.set_defaults(fn=image)
+    o = sub.add_parser("omni")
+    o.add_argument("model")
+    o.add_argument("--text", nargs="+", default=["In two sentences, what is a page table?"])
+    o.add_argument("--voice", default="Chelsie")
+    o.add_argument("--max-tokens", type=int, default=256)
+    o.add_argument("--out")
+    o.add_argument("--device", default="cuda")
+    o.set_defaults(fn=omni)
     a = p.parse_args()
     print(json.dumps(a.fn(a), indent=2))
 

@@ -56,7 +56,7 @@ class Server:
             self.talker = Talker(model, dtype=dtype, max_tokens=max_tokens)
             self.wav = Token2Wav(model)
             steppers += [self.talker, self.wav]
-            self.omni_plan = plan.qwen_omni()
+            self.omni_plan = plan.qwen_omni(chunk=self.wav.chunk, context=self.wav.context)
         if pipeline == "dit":
             from .models.dit import Dit
             from .models.vae import VaeDecoder
@@ -188,8 +188,9 @@ class TooLong(ValueError):
 async def _run(server: Server, request: Request, prompt: list[int], body: dict, voice: str | None = None):
     """Drive one generation; yields (delta_text, finish_reason | None, tokens so far, pcm | None).
 
-    Text comes as it is generated.  With a voice, the speech for all of it
-    comes as one item of its own, before or after the text's finish.
+    Text comes as it is generated.  With a voice, the speech comes in
+    chunks of its own, each a little behind the text, the last one possibly
+    after the text's finish.
     """
     sampling = _sampling(body, server.eos)
     limit = server.lm.cfg.max_position
@@ -306,17 +307,17 @@ def create_app(server: Server) -> Starlette:
 
             return StreamingResponse(stream(), media_type="text/event-stream")
 
-        text, finish, n, speech = "", "stop", 0, None
+        text, finish, n, speech = "", "stop", 0, b""
         try:
             async for delta, f, n, pcm in _run(server, request, prompt, body, voice):
                 text += delta
                 finish = f or finish
-                speech = pcm if pcm is not None else speech
+                speech += pcm or b""
         except TooLong as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         message = {"role": "assistant", "content": text}
         if voice is not None:
-            message = {"role": "assistant", "content": None, "audio": {"id": aid, "data": encode(speech or b""), "transcript": text}}
+            message = {"role": "assistant", "content": None, "audio": {"id": aid, "data": encode(speech), "transcript": text}}
         return JSONResponse({
             "id": rid, "object": "chat.completion", "created": created, "model": server.model,
             "choices": [{"index": 0, "message": message, "finish_reason": finish}],
