@@ -60,6 +60,8 @@ pub struct Stream {
     window: u64,
     /// Per consumer: next position it needs.
     cursors: Vec<u64>,
+    /// Per consumer: how far behind its cursor elements stay buffered (its lookback).
+    keeps: Vec<u64>,
     eos: Option<u64>,
     pub clock: Option<Clock>,
 }
@@ -72,6 +74,7 @@ impl Stream {
             head: 0,
             window,
             cursors: vec![0; consumers],
+            keeps: vec![0; consumers],
             eos: None,
             clock,
         }
@@ -152,7 +155,15 @@ impl Stream {
     pub fn advance(&mut self, consumer: usize, to: u64, keep: u64) -> Vec<Element> {
         assert!(to <= self.head && to >= self.cursors[consumer]);
         self.cursors[consumer] = to;
-        let limit = self.tail().saturating_sub(keep);
+        self.keeps[consumer] = keep;
+        // Every consumer's lookback holds, not just the one that moved.
+        let limit = self
+            .cursors
+            .iter()
+            .zip(&self.keeps)
+            .map(|(c, k)| c.saturating_sub(*k))
+            .min()
+            .unwrap();
         let mut dropped = Vec::new();
         while let Some(e) = self.buf.front() {
             if e.end() > limit {
@@ -222,6 +233,19 @@ mod tests {
         assert_eq!(dropped.len(), 1);
         assert_eq!(dropped[0].pos, 0);
         assert_eq!(s.credit(), 9);
+    }
+
+    #[test]
+    fn one_consumers_lookback_survives_another_advancing_without() {
+        let mut s = Stream::new(16, 2, None);
+        for i in 0..4 {
+            s.push(Payload::Tokens(vec![i]), 1).unwrap();
+        }
+        s.advance(0, 3, 2);
+        let dropped = s.advance(1, 4, 0);
+        assert_eq!(dropped.len(), 1);
+        assert_eq!(s.oldest(), 1);
+        assert_eq!(s.range(1, 3).count(), 2);
     }
 
     #[test]
