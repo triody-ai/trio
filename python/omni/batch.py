@@ -8,6 +8,32 @@ import torch
 
 
 @dataclass
+class Sampling:
+    """Per-row sampling parameters for the rows that produce a token."""
+
+    rows: list[int]
+    temperature: torch.Tensor
+    top_k: torch.Tensor
+    top_p: torch.Tensor
+    penalty: torch.Tensor
+    seen: list[list[int]]
+
+    @classmethod
+    def build(cls, rows: list, device: torch.device) -> Sampling:
+        idx = [i for i, r in enumerate(rows) if r.sample]
+        s = [rows[i].sampling for i in idx]
+        to = lambda key, dtype: torch.tensor([p[key] for p in s], dtype=dtype).to(device)  # noqa: E731
+        return cls(
+            rows=idx,
+            temperature=to("temperature", torch.float32),
+            top_k=to("top_k", torch.int32),
+            top_p=to("top_p", torch.float32),
+            penalty=to("repetition_penalty", torch.float32),
+            seen=[rows[i].context + rows[i].tokens if rows[i].context else [] for i in idx],
+        )
+
+
+@dataclass
 class ArBatch:
     input_ids: torch.Tensor  # [T]
     positions: torch.Tensor  # [T]
@@ -16,28 +42,20 @@ class ArBatch:
     block_tables: torch.Tensor  # [B, P] page ids
     slots: torch.Tensor  # [T, 3] (chunk, page, token) of every new token
     logits_idx: torch.Tensor  # [S] token indices that produce logits
-    sample_rows: list[int]  # rows those belong to
-    temperature: torch.Tensor  # [S]
-    top_k: torch.Tensor  # [S]
-    top_p: torch.Tensor  # [S]
-    penalty: torch.Tensor  # [S]
-    seen: list[list[int]]  # [S] tokens the penalty applies to
+    sampling: Sampling
     max_seqlen_q: int
     max_seqlen_k: int
 
     @classmethod
     def build(cls, rows: list, tokens_per_page: int, pages_per_chunk: int, device: torch.device) -> ArBatch:
-        ids, pos, slots = [], [], []
+        ids, pos, slots, logits_idx = [], [], [], []
         cu = [0]
         lens, tables = [], []
-        logits_idx, sample_rows = [], []
-        temperature, top_k, top_p, penalty, seen = [], [], [], [], []
         max_pages = max(len(r.pages) for r in rows)
-        for i, r in enumerate(rows):
+        for r in rows:
             n = len(r.tokens)
             p = torch.arange(r.start, r.start + n)
-            pages = torch.tensor(r.pages, dtype=torch.int64)
-            page = pages[p // tokens_per_page]
+            page = torch.tensor(r.pages, dtype=torch.int64)[p // tokens_per_page]
             ids.extend(r.tokens)
             pos.append(p)
             slots.append(torch.stack((page // pages_per_chunk, page % pages_per_chunk, p % tokens_per_page), 1))
@@ -46,12 +64,6 @@ class ArBatch:
             tables.append(r.pages + [0] * (max_pages - len(r.pages)))
             if r.sample:
                 logits_idx.append(cu[-1] - 1)
-                sample_rows.append(i)
-                temperature.append(r.sampling["temperature"])
-                top_k.append(r.sampling["top_k"])
-                top_p.append(r.sampling["top_p"])
-                penalty.append(r.sampling["repetition_penalty"])
-                seen.append(r.context + r.tokens if r.context else [])
         to = lambda t, dtype: torch.as_tensor(t, dtype=dtype).to(device)  # noqa: E731
         return cls(
             input_ids=to(ids, torch.int64),
@@ -61,12 +73,7 @@ class ArBatch:
             block_tables=to(tables, torch.int32),
             slots=torch.cat(slots).to(device),
             logits_idx=to(logits_idx, torch.int64),
-            sample_rows=sample_rows,
-            temperature=to(temperature, torch.float32),
-            top_k=to(top_k, torch.int32),
-            top_p=to(top_p, torch.float32),
-            penalty=to(penalty, torch.float32),
-            seen=seen,
+            sampling=Sampling.build(rows, device),
             max_seqlen_q=max(cu[i + 1] - cu[i] for i in range(len(rows))),
             max_seqlen_k=max(lens),
         )

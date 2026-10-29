@@ -14,7 +14,8 @@ import torch
 import torch.nn.functional as F
 
 from ..arena import weight_bytes
-from ..batch import ArBatch
+from ..batch import ArBatch, Sampling
+from ..graph import DecodeGraphs
 from ..kernels import select
 from ..kernels.sample import penalize, sample
 from ..stepper import Binding, Manifest, Stepper
@@ -193,6 +194,13 @@ class Llama(Stepper):
         self.attention = select("attention", b.device)
         self.silu_mul = select("silu_mul", b.device)
 
+        self.graphs = None
+        if b.device.type == "cuda":
+            scratch = b.arena.core.alloc(b.kv_class, 1)[0]
+            max_pages = min(-(-c.max_position // self.tpp), 8192)
+            self.graphs = DecodeGraphs(self.forward, b.device, self.manifest.max_rows, max_pages, self.tpp, self.ppc, scratch)
+            self.graphs.capture()
+
     # ----- the step -----
 
     def forward(self, batch: ArBatch) -> torch.Tensor:
@@ -223,12 +231,17 @@ class Llama(Stepper):
         return F.linear(h, w["lm_head"]).float()
 
     def step(self, rows: list) -> list:
-        batch = ArBatch.build(rows, self.tpp, self.ppc, self.device)
-        logits = self.forward(batch)
+        if self.graphs is not None and self.graphs.fits(rows):
+            logits = self.graphs.run(rows)
+            s = Sampling.build(rows, self.device)
+        else:
+            batch = ArBatch.build(rows, self.tpp, self.ppc, self.device)
+            logits = self.forward(batch)
+            s = batch.sampling
         outs: list = [None] * len(rows)
-        if batch.sample_rows:
-            penalize(logits, batch.seen, batch.penalty)
-            tokens = sample(logits, batch.temperature, batch.top_k, batch.top_p, self.generator).tolist()
-            for row, tok in zip(batch.sample_rows, tokens):
+        if s.rows:
+            penalize(logits, s.seen, s.penalty)
+            tokens = sample(logits, s.temperature, s.top_k, s.top_p, self.generator).tolist()
+            for row, tok in zip(s.rows, tokens):
                 outs[row] = tok
         return outs
