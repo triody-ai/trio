@@ -64,6 +64,10 @@ pub struct StepperSpec {
     /// Reservation: (period, budget) in seconds.  A step is promised every
     /// period and must fit the budget.
     pub reservation: Option<(f64, f64)>,
+    /// Page class of what the stepper emits on port 1: one page per position
+    /// it computes, plus two per request.  The scheduler hands a step its
+    /// pages; the stepper only fills them.
+    pub emit: Option<ClassId>,
 }
 
 #[derive(Clone, Debug)]
@@ -87,6 +91,8 @@ pub enum RowKind {
         generated: u32,
         /// Fed nodes: positions of the prompt the input stream supplies (0 otherwise).
         warmup: u64,
+        /// Pages for what this step emits on port 1: its positions plus two.
+        emit: Vec<PageId>,
         /// Every token before `start`, only when sampling penalizes repeats.
         context: Vec<i32>,
         cond: Option<Payload>,
@@ -479,6 +485,14 @@ impl Scheduler {
                     let out = map_out(&req.nodes[m], &req.streams[m][0], stride, pos);
                     self.deadline(req, m, out)
                 }
+                Kind::Fed => {
+                    // The prompt yields output 0; every later input position one more.
+                    let warmup = match &req.nodes[m] {
+                        NodeState::Ar { feed: Some(f), .. } => f.warmup,
+                        _ => 0,
+                    };
+                    self.deadline(req, m, pos.saturating_sub(warmup.saturating_sub(1)))
+                }
                 _ => self.deadline(req, m, 0),
             };
             if let Some(dm) = dm {
@@ -539,6 +553,9 @@ impl Scheduler {
         let mut earliest: u64 = u64::MAX;
         let budget = spec.reservation.map(|r| r.1);
         for (deadline, _, id, n) in cands {
+            if !self.requests.contains_key(&id) {
+                continue; // failed earlier in this loop
+            }
             if rows.len() as u32 >= spec.max_rows {
                 break;
             }
@@ -551,10 +568,17 @@ impl Scheduler {
             let running = matches!(self.requests[&id].nodes[n], NodeState::Ar { computed, .. } if computed > 0);
             let row = match self.make_row(id, n, &spec, room) {
                 Some(r) => r,
-                None if running && self.preempt(id) => match self.make_row(id, n, &spec, room) {
-                    Some(r) => r,
-                    None => continue,
-                },
+                None if running => {
+                    // Preempt a newer request; failing that, fail the newest one that cannot be
+                    // preempted, so memory comes back and nothing spins forever.
+                    if !self.preempt(id) && !self.evict_for(id) {
+                        continue;
+                    }
+                    match self.make_row(id, n, &spec, room) {
+                        Some(r) => r,
+                        None => continue,
+                    }
+                }
                 None => continue,
             };
             let (kind, res) = row;
@@ -617,6 +641,11 @@ impl Scheduler {
     }
 
     fn runnable(&self, req: &Request, n: usize) -> bool {
+        fn spec_max_tokens(s: &Scheduler, req: &Request, n: usize) -> usize {
+            s.steppers[s.stepper_by_name[&req.plan.nodes[n].stepper]]
+                .spec
+                .max_tokens as usize
+        }
         let ports = &req.streams[n];
         match &req.nodes[n] {
             NodeState::Ar {
@@ -647,9 +676,13 @@ impl Scheduler {
                     return (input.head() > feed.consumed || input.eos().is_some()) && credit;
                 }
                 if *computed < tokens.len() {
-                    // Prefill, or decode of the last sampled token.
+                    // Prefill, or decode of the last sampled token.  A second port must have
+                    // room for everything one step can push: its positions and two more.
+                    let step =
+                        (tokens.len() - *computed).min(spec_max_tokens(self, req, n)) as u64 + 2;
                     let will_sample = *input_closed;
-                    !will_sample || ports.iter().all(|s| s.credit() >= 1)
+                    (!will_sample || ports[0].credit() >= 1)
+                        && ports[1..].iter().all(|s| s.credit() >= step)
                 } else {
                     false
                 }
@@ -804,6 +837,13 @@ impl Scheduler {
                         Err(OutOfMemory) => return None,
                     }
                 }
+                let emit = match (ports > 1, spec.emit) {
+                    (true, Some(class)) => match self.arena.alloc_or_evict(class, n_tok + 2) {
+                        Ok(p) => p,
+                        Err(OutOfMemory) => return None,
+                    },
+                    _ => Vec::new(),
+                };
                 let sample = *input_closed && end == tokens.len();
                 let chunk = tokens[*computed..end].to_vec();
                 let res = Resource {
@@ -826,6 +866,7 @@ impl Scheduler {
                     sampling: sampling.clone(),
                     generated: *generated,
                     warmup: feed.as_ref().map_or(0, |f| f.warmup),
+                    emit,
                     context,
                     cond: cond.clone(),
                 };
@@ -865,9 +906,12 @@ impl Scheduler {
 
     /// Undo page allocation of a row that did not make it into the launch.
     fn unmake_row(&mut self, id: RequestId, n: usize, kind: &RowKind) {
-        if let RowKind::Ar { .. } = kind {
+        if let RowKind::Ar { emit, .. } = kind {
             let req = self.requests.get_mut(&id).unwrap();
             let spec = &self.steppers[self.stepper_by_name[&req.plan.nodes[n].stepper]].spec;
+            if let Some(class) = spec.emit {
+                self.arena.free_all(class, emit);
+            }
             let (class, tpp) = spec.kv.unwrap();
             if let NodeState::Ar {
                 computed, pages, ..
@@ -898,9 +942,14 @@ impl Scheduler {
             ));
         }
         self.steppers[l.stepper].cost.update(l.resource, elapsed_s);
+        let emit_class = self.steppers[l.stepper].spec.emit;
         for (row, out) in l.rows.into_iter().zip(outputs) {
             if !self.requests.contains_key(&row.request) {
-                continue; // aborted while in flight
+                // Aborted while in flight: nothing of its output has a home.
+                if let (RowKind::Ar { emit, .. }, Some(class)) = (&row.kind, emit_class) {
+                    self.arena.free_all(class, emit);
+                }
+                continue;
             }
             if let Err(e) = self.apply(&row, out) {
                 self.fail(row.request, e);
@@ -919,6 +968,7 @@ impl Scheduler {
         let spec = self.steppers[stepper].spec.clone();
         let req = self.requests.get_mut(&id).unwrap();
         let mut consumed_input: Option<u64> = None;
+        let mut finished = false;
         match (&row.kind, &mut req.nodes[n]) {
             (
                 RowKind::Ar {
@@ -926,6 +976,7 @@ impl Scheduler {
                     start,
                     embeds,
                     sample,
+                    emit,
                     ..
                 },
                 NodeState::Ar {
@@ -949,21 +1000,45 @@ impl Scheduler {
                     RowOutput::Elements(extras) => (None, extras),
                     RowOutput::Nothing => (None, Vec::new()),
                 };
-                if *sample != token.is_some() {
-                    return Err(if *sample {
-                        "expected a token"
-                    } else {
-                        "unexpected token"
+                // Until the extras are pushed, the step's emit pages are ours to give back.
+                let checked = (|| -> Result<(), &'static str> {
+                    if *sample != token.is_some() {
+                        return Err(if *sample {
+                            "expected a token"
+                        } else {
+                            "unexpected token"
+                        });
                     }
-                    .into());
+                    if !extras.is_empty() && req.streams[n].len() < 2 {
+                        return Err("node has no second port for extra output");
+                    }
+                    let total: u64 = extras.iter().map(|(_, len)| len).sum();
+                    if total > 0 && total > req.streams[n][1].credit() {
+                        return Err("second port window full");
+                    }
+                    Ok(())
+                })();
+                if let Some(class) = spec.emit {
+                    let used: Vec<PageId> = extras
+                        .iter()
+                        .filter_map(|(p, _)| match p {
+                            Payload::Pages { pages, .. } => Some(pages.clone()),
+                            _ => None,
+                        })
+                        .flatten()
+                        .collect();
+                    let back: Vec<PageId> = emit
+                        .iter()
+                        .copied()
+                        .filter(|p| checked.is_err() || !used.contains(p))
+                        .collect();
+                    self.arena.free_all(class, &back);
                 }
-                if !extras.is_empty() && req.streams[n].len() < 2 {
-                    return Err("node has no second port for extra output".into());
-                }
+                checked?;
                 for (payload, len) in extras {
                     req.streams[n][1]
                         .push(payload, len)
-                        .map_err(|_| "second port window full")?;
+                        .expect("credit was checked");
                 }
                 if let Some(t) = token {
                     tokens.push(t);
@@ -978,6 +1053,7 @@ impl Scheduler {
                         .map_err(|_| "output window full")?;
                     if sampling.eos.contains(&t) || *generated >= sampling.max_new {
                         *done = true;
+                        finished = true;
                         for s in &mut req.streams[n] {
                             s.finish();
                         }
@@ -1023,6 +1099,7 @@ impl Scheduler {
                 }
                 if *last {
                     *done = true;
+                    finished = true;
                     req.streams[n][0].finish();
                 }
                 consumed_input = Some(*to);
@@ -1060,15 +1137,21 @@ impl Scheduler {
             }
             _ => return Err("row kind does not match node state".into()),
         }
+        let mut dropped = Vec::new();
         if let Some(to) = consumed_input {
             let lookback = match req.plan.nodes[n].kind {
                 Kind::Map { lookback, .. } => lookback,
                 _ => 0,
             };
             let (edge, from, port) = input_edge(req, n);
-            let dropped = req.streams[from][port].advance(edge, to, lookback);
-            self.release_elements(dropped);
+            dropped = req.streams[from][port].advance(edge, to, lookback);
         }
+        if finished && req.plan.inputs(n).next().is_some() {
+            // A done node reads no more: its cursor must not hold its producer back.
+            let (edge, from, port) = input_edge(req, n);
+            dropped.extend(req.streams[from][port].release(edge));
+        }
+        self.release_elements(dropped);
         self.emit(id);
         Ok(())
     }
@@ -1115,6 +1198,11 @@ impl Scheduler {
         let l = self.launches.remove(&launch).ok_or("unknown launch")?;
         let mut seen = Vec::new();
         for row in &l.rows {
+            if let (RowKind::Ar { emit, .. }, Some(class)) =
+                (&row.kind, self.steppers[l.stepper].spec.emit)
+            {
+                self.arena.free_all(class, emit);
+            }
             if !seen.contains(&row.request) {
                 seen.push(row.request);
                 self.fail(row.request, reason.to_string());
@@ -1181,6 +1269,26 @@ impl Scheduler {
     /// `keep`; it restarts from its prompt later.  Requests with a fed node
     /// cannot restart (their input has been consumed) and are never victims.
     /// Returns whether anything was preempted.
+    /// Out of memory with nothing to preempt: fail the newest other request that
+    /// holds pages (a fed one, which preemption cannot restart), or `keep` itself
+    /// when it is alone.  Returns whether `keep` survived.
+    fn evict_for(&mut self, keep: RequestId) -> bool {
+        let victim = self
+            .requests
+            .iter()
+            .filter(|(&id, r)| {
+                id != keep
+                    && r.nodes
+                        .iter()
+                        .any(|s| matches!(s, NodeState::Ar { pages, .. } if !pages.is_empty()))
+            })
+            .max_by_key(|(_, r)| r.seq)
+            .map(|(&id, _)| id);
+        let id = victim.unwrap_or(keep);
+        self.fail(id, "out of memory".into());
+        id != keep
+    }
+
     pub fn preempt(&mut self, keep: RequestId) -> bool {
         let victim = self
             .requests
@@ -1232,6 +1340,11 @@ impl Scheduler {
         if req.streams[n].len() > 1 {
             return Err("cannot truncate a node with more than one output port".into());
         }
+        match &req.nodes[n] {
+            NodeState::Ar { feed: Some(_), .. } => return Err("cannot truncate a fed node".into()),
+            NodeState::Diffusion { .. } => return Err("cannot truncate a diffusion node".into()),
+            _ => {}
+        }
         let dropped = req.streams[n][0].truncate(pos);
         let head = req.streams[n][0].head();
         self.release_elements(dropped);
@@ -1240,7 +1353,6 @@ impl Scheduler {
             .spec
             .clone();
         match &mut req.nodes[n] {
-            NodeState::Ar { feed: Some(_), .. } => return Err("cannot truncate a fed node".into()),
             NodeState::Ar {
                 tokens,
                 computed,
@@ -1279,7 +1391,7 @@ impl Scheduler {
                 *consumed = (*consumed).min(head);
                 *done = false;
             }
-            NodeState::Diffusion { .. } => return Err("cannot truncate a diffusion node".into()),
+            NodeState::Diffusion { .. } => unreachable!("refused above"),
         }
         let consumers: Vec<(usize, u64)> = req
             .plan
@@ -1386,6 +1498,7 @@ mod tests {
             max_tokens,
             max_rows: 8,
             reservation: None,
+            emit: None,
         });
         (s, id, kv)
     }
@@ -1743,6 +1856,7 @@ mod tests {
             max_tokens: 64,
             max_rows: 8,
             reservation: Some((0.01, 0.005)),
+            emit: None,
         });
         s
     }
@@ -1819,6 +1933,7 @@ mod tests {
             max_tokens: 64,
             max_rows: 8,
             reservation: None,
+            emit: None,
         });
         let mut p = Plan::default();
         let lm = p.add("lm", "lm", Kind::Ar);
@@ -2045,6 +2160,7 @@ mod tests {
             max_tokens: 8,
             max_rows: 8,
             reservation: None,
+            emit: None,
         });
         let mut p = Plan::default();
         let n = p.add("dit", "dit", Kind::Diffusion { steps: 3 });
@@ -2179,6 +2295,7 @@ mod stateful_tests {
             max_tokens: 64,
             max_rows: 8,
             reservation: None,
+            emit: None,
         });
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens((0..9).collect()));
@@ -2248,8 +2365,9 @@ mod fed_tests {
 
     const MB: usize = 1 << 20;
 
-    /// thinker (tokens on port 0, hidden-state pages on port 1) -> talker (fed).
-    fn setup() -> (Scheduler, ClassId, Plan) {
+    /// thinker (tokens on port 0, hidden-state pages on port 1) -> talker (fed), the
+    /// feed edge with `window` positions of room.
+    fn setup(window: u64) -> (Scheduler, ClassId, Plan) {
         let mut arena = Arena::new(16 * MB, 2 * MB);
         let kv = arena.class("kv", 512 * 1024);
         let feed = arena.class("feed", 64 * 1024);
@@ -2263,20 +2381,21 @@ mod fed_tests {
                 max_tokens: 64,
                 max_rows: 8,
                 reservation: None,
+                emit: (name == "thinker").then_some(feed),
             });
         }
         let mut p = Plan::default();
         let t = p.add("thinker", "thinker", Kind::Ar);
         p.nodes[t].ports = 2;
         let k = p.add("talker", "talker", Kind::Fed);
-        p.connect_port(t, 1, k, 6);
+        p.connect_port(t, 1, k, window);
         p.outputs = vec![t, k];
         (s, feed, p)
     }
 
     #[test]
     fn talker_prompt_comes_from_the_thinker_then_one_feed_per_step() {
-        let (mut s, feed, p) = setup();
+        let (mut s, feed, p) = setup(16);
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(vec![1, 2, 3, 4, 5])); // 5 prompt tokens
         prompts.insert(1, Payload::Tokens(vec![6])); // talker prompt: 5 prompt vectors + the first reply vector
@@ -2318,14 +2437,16 @@ mod fed_tests {
                         embeds,
                         sample,
                         cond,
+                        emit,
                         ..
                     } = &r.kind
                     else {
                         panic!()
                     };
                     if l.stepper == 0 {
-                        // The thinker emits one hidden-state page per position it computed.
-                        let pages = s.arena.alloc(feed, tokens.len()).unwrap();
+                        // The thinker fills one of its pages per position; the two spare ones go back.
+                        assert_eq!(emit.len(), tokens.len() + 2);
+                        let pages = emit[..tokens.len()].to_vec();
                         let extra = (Payload::Pages { class: feed, pages }, tokens.len() as u64);
                         outs.push(if *sample {
                             RowOutput::TokenAnd(7, vec![extra])
@@ -2397,14 +2518,20 @@ mod fed_tests {
                     .rows
                     .iter()
                     .map(|r| {
-                        let RowKind::Ar { tokens, sample, .. } = &r.kind else {
+                        let RowKind::Ar {
+                            tokens,
+                            sample,
+                            emit,
+                            ..
+                        } = &r.kind
+                        else {
                             panic!()
                         };
                         if l.stepper != 0 {
                             return RowOutput::Token(9);
                         }
                         let extras = if pages {
-                            let pages = s.arena.alloc(feed, tokens.len()).unwrap();
+                            let pages = emit[..tokens.len()].to_vec();
                             vec![(Payload::Pages { class: feed, pages }, tokens.len() as u64)]
                         } else {
                             vec![]
@@ -2425,7 +2552,7 @@ mod fed_tests {
 
     #[test]
     fn a_cached_prompt_is_recomputed_for_the_talker() {
-        let (mut s, feed, p) = setup();
+        let (mut s, feed, p) = setup(16);
         submit(&mut s, p.clone(), 1, &[1, 2, 3, 4, 5], 2);
         let events = drive(&mut s, feed, true);
         assert_eq!(events.last(), Some(&Event::Finished { request: 1 }));
@@ -2440,7 +2567,8 @@ mod fed_tests {
 
     #[test]
     fn a_feed_that_ends_short_fails_the_request() {
-        let (mut s, feed, p) = setup();
+        let (mut s, feed, p) = setup(16);
+        let before = s.arena.available(feed);
         submit(&mut s, p, 1, &[1, 2, 3, 4, 5], 1);
         let events = drive(&mut s, feed, false);
         assert!(matches!(
@@ -2448,11 +2576,168 @@ mod fed_tests {
             Some(Event::Failed { request: 1, reason }) if reason == "fed node talker got 0 of its 6 prompt positions"
         ));
         assert!(s.is_empty());
+        // The pages the thinker did not use went back; one chunk stays a KV slab.
+        assert_eq!(s.arena.available(feed), before - 32);
+    }
+
+    #[test]
+    fn an_abort_in_flight_gives_the_emit_pages_back() {
+        let (mut s, feed, p) = setup(16);
+        let before = s.arena.available(feed);
+        submit(&mut s, p, 1, &[1, 2, 3, 4, 5], 2);
+        let l = s.tick(0).remove(0);
+        let RowKind::Ar { tokens, emit, .. } = &l.rows[0].kind else {
+            panic!()
+        };
+        assert_eq!(emit.len(), tokens.len() + 2);
+        let pages = emit[..tokens.len()].to_vec();
+        s.abort(1);
+        let out = RowOutput::TokenAnd(
+            7,
+            vec![(Payload::Pages { class: feed, pages }, tokens.len() as u64)],
+        );
+        s.complete(l.id, vec![out], 0.001).unwrap();
+        assert!(s.is_empty());
+        assert_eq!(
+            s.arena.available(feed),
+            before - 32,
+            "one chunk stays a KV slab"
+        );
+    }
+
+    #[test]
+    fn a_failed_launch_gives_the_emit_pages_back() {
+        let (mut s, feed, p) = setup(16);
+        let before = s.arena.available(feed);
+        submit(&mut s, p, 1, &[1, 2, 3, 4, 5], 2);
+        let l = s.tick(0).remove(0);
+        s.fail_launch(l.id, "kernel exploded").unwrap();
+        assert!(s.is_empty());
+        assert_eq!(
+            s.arena.available(feed),
+            before - 32,
+            "one chunk stays a KV slab"
+        );
+    }
+
+    #[test]
+    fn a_refused_truncate_changes_nothing() {
+        let (mut s, feed, p) = setup(16);
+        submit(&mut s, p, 1, &[1, 2, 3, 4, 5], 3);
+        let events = drive(&mut s, feed, true);
+        assert_eq!(events.last(), Some(&Event::Finished { request: 1 }));
+        // On a live request: the talker is fed, so it cannot be rewound, and its stream stays put.
+        let (mut s, feed, p) = setup(16);
+        submit(&mut s, p, 1, &[1, 2, 3, 4, 5], 8);
+        while s.requests[&1].streams[1][0].head() == 0 {
+            let launches = s.tick(0);
+            assert!(!launches.is_empty());
+            for l in launches {
+                let outs = l
+                    .rows
+                    .iter()
+                    .map(|r| {
+                        let RowKind::Ar {
+                            tokens,
+                            sample,
+                            emit,
+                            ..
+                        } = &r.kind
+                        else {
+                            panic!()
+                        };
+                        if l.stepper != 0 {
+                            return RowOutput::Token(9);
+                        }
+                        let pages = emit[..tokens.len()].to_vec();
+                        let extras =
+                            vec![(Payload::Pages { class: feed, pages }, tokens.len() as u64)];
+                        if *sample {
+                            RowOutput::TokenAnd(7, extras)
+                        } else {
+                            RowOutput::Elements(extras)
+                        }
+                    })
+                    .collect();
+                s.complete(l.id, outs, 0.001).unwrap();
+            }
+        }
+        let head = s.requests[&1].streams[1][0].head();
+        assert!(head > 0);
+        assert_eq!(
+            s.truncate(1, 1, 0),
+            Err("cannot truncate a fed node".into())
+        );
+        assert_eq!(s.requests[&1].streams[1][0].head(), head);
+    }
+
+    #[test]
+    fn out_of_memory_with_nothing_to_preempt_fails_instead_of_spinning() {
+        // Two chunks: one holds the feed pages, the other four KV pages of four tokens.
+        let mut arena = Arena::new(4 * MB, 2 * MB);
+        let kv = arena.class("kv", 512 * 1024);
+        let feed = arena.class("feed", 64 * 1024);
+        let mut s = Scheduler::new(arena);
+        for name in ["thinker", "talker"] {
+            s.register(StepperSpec {
+                name: name.into(),
+                kv: Some((kv, 4)),
+                state_bytes_per_token: 0,
+                state_pages: None,
+                max_tokens: 64,
+                max_rows: 8,
+                reservation: None,
+                emit: (name == "thinker").then_some(feed),
+            });
+        }
+        let mut p = Plan::default();
+        let t = p.add("thinker", "thinker", Kind::Ar);
+        p.nodes[t].ports = 2;
+        let k = p.add("talker", "talker", Kind::Fed);
+        p.connect_port(t, 1, k, 1 << 20);
+        p.outputs = vec![t, k];
+        submit(&mut s, p.clone(), 1, &[1, 2, 3, 4, 5], 30);
+        submit(&mut s, p, 2, &[1, 2, 3, 4, 5], 30);
+        let events = drive(&mut s, feed, true);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::Failed { reason, .. } if reason == "out of memory")),
+            "{events:?}"
+        );
+        assert!(s.is_empty(), "every request ended, none spins");
+    }
+
+    #[test]
+    fn deadlines_inherit_through_a_fed_edge_by_position() {
+        let (mut s, _feed, p) = setup(16);
+        let mut prompts = HashMap::new();
+        prompts.insert(0, Payload::Tokens(vec![1, 2, 3, 4, 5]));
+        prompts.insert(1, Payload::Tokens(vec![6]));
+        let mut clocks = HashMap::new();
+        clocks.insert(
+            1,
+            Clock {
+                start_ns: 0,
+                rate: 1.0,
+                lead_ns: 0,
+            },
+        );
+        s.submit(1, p, prompts, HashMap::new(), clocks, HashMap::new(), 0)
+            .unwrap();
+        let req = &s.requests[&1];
+        let period = (s.period(1) * 1e9) as u64;
+        // Input position 8 on the talker's feed is its output 3 (6 prompt positions yield output 0).
+        assert_eq!(
+            s.deadline(req, 0, 8),
+            Some(3_000_000_000u64.saturating_sub(period))
+        );
+        assert_eq!(s.deadline(req, 0, 2), Some(0u64.saturating_sub(period)));
     }
 
     #[test]
     fn second_port_window_holds_the_thinker_back() {
-        let (mut s, feed, p) = setup();
+        let (mut s, feed, p) = setup(6);
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(vec![1, 2, 3]));
         prompts.insert(1, Payload::Tokens(vec![4]));
@@ -2479,10 +2764,16 @@ mod fed_tests {
                 .rows
                 .iter()
                 .map(|r| {
-                    let RowKind::Ar { tokens, sample, .. } = &r.kind else {
+                    let RowKind::Ar {
+                        tokens,
+                        sample,
+                        emit,
+                        ..
+                    } = &r.kind
+                    else {
                         panic!()
                     };
-                    let pages = s.arena.alloc(feed, tokens.len()).unwrap();
+                    let pages = emit[..tokens.len()].to_vec();
                     let extra = (Payload::Pages { class: feed, pages }, tokens.len() as u64);
                     if *sample {
                         RowOutput::TokenAnd(7, vec![extra])
@@ -2493,9 +2784,11 @@ mod fed_tests {
                 .collect();
             s.complete(l.id, outs, 0.001).unwrap();
         }
+        // The prefill pushes 3 of the window's 6; one decode fits its three (feed, bos, eos);
+        // the next must wait for room for three more.
         assert_eq!(
-            thinker_launches, 4,
-            "prefill plus three decodes fill the window"
+            thinker_launches, 2,
+            "prefill plus one decode fill the window"
         );
     }
 }

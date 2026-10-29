@@ -62,6 +62,8 @@ pub struct Stream {
     cursors: Vec<u64>,
     /// Per consumer: how far behind its cursor elements stay buffered (its lookback).
     keeps: Vec<u64>,
+    /// Per consumer: done reading; it no longer holds anything back.
+    released: Vec<bool>,
     eos: Option<u64>,
     pub clock: Option<Clock>,
 }
@@ -75,6 +77,7 @@ impl Stream {
             window,
             cursors: vec![0; consumers],
             keeps: vec![0; consumers],
+            released: vec![false; consumers],
             eos: None,
             clock,
         }
@@ -85,8 +88,15 @@ impl Stream {
     }
 
     /// Position of the slowest consumer.
+    /// The slowest reader's position, among those still reading.
     pub fn tail(&self) -> u64 {
-        *self.cursors.iter().min().unwrap()
+        self.cursors
+            .iter()
+            .zip(&self.released)
+            .filter(|(_, r)| !**r)
+            .map(|(c, _)| *c)
+            .min()
+            .unwrap_or(self.head)
     }
 
     pub fn consumers(&self) -> usize {
@@ -156,14 +166,26 @@ impl Stream {
         assert!(to <= self.head && to >= self.cursors[consumer]);
         self.cursors[consumer] = to;
         self.keeps[consumer] = keep;
-        // Every consumer's lookback holds, not just the one that moved.
+        self.drop_behind()
+    }
+
+    /// A consumer that is done: it reads nothing more and holds nothing back.
+    pub fn release(&mut self, consumer: usize) -> Vec<Element> {
+        self.released[consumer] = true;
+        self.drop_behind()
+    }
+
+    /// Drop what no reader will look at again: every reader's lookback holds, not just the one that moved.
+    fn drop_behind(&mut self) -> Vec<Element> {
         let limit = self
             .cursors
             .iter()
             .zip(&self.keeps)
-            .map(|(c, k)| c.saturating_sub(*k))
+            .zip(&self.released)
+            .filter(|(_, r)| !**r)
+            .map(|((c, k), _)| c.saturating_sub(*k))
             .min()
-            .unwrap();
+            .unwrap_or(self.head);
         let mut dropped = Vec::new();
         while let Some(e) = self.buf.front() {
             if e.end() > limit {
@@ -233,6 +255,20 @@ mod tests {
         assert_eq!(dropped.len(), 1);
         assert_eq!(dropped[0].pos, 0);
         assert_eq!(s.credit(), 9);
+    }
+
+    #[test]
+    fn a_released_consumer_holds_nothing_back() {
+        let mut s = Stream::new(4, 2, None);
+        for i in 0..4 {
+            s.push(Payload::Tokens(vec![i]), 1).unwrap();
+        }
+        assert_eq!(s.credit(), 0);
+        s.advance(1, 4, 0);
+        assert_eq!(s.credit(), 0, "consumer 0 still reads");
+        let dropped = s.release(0);
+        assert_eq!(dropped.len(), 4);
+        assert_eq!(s.credit(), 4);
     }
 
     #[test]

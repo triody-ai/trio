@@ -67,6 +67,7 @@ class Engine:
             state_bytes, n = m.state_pages
             state_class = self.arena.page_class(f"{m.name}.state", state_bytes)
             state = (state_class, n)
+        emit_class = self.arena.page_class(f"{m.name}.emit", m.emit) if m.emit else None
         sid = self.core.register(
             m.name,
             m.max_tokens,
@@ -75,10 +76,11 @@ class Engine:
             state_bytes_per_token=m.state_bytes_per_token,
             state_pages=state,
             reservation=m.reservation,
+            emit=emit_class,
         )
         assert sid == len(self.steppers)
         self.steppers.append(stepper)
-        stepper.bind(Binding(self.device, self.arena, kv_class, kv_bytes, state_class, state_bytes))
+        stepper.bind(Binding(self.device, self.arena, kv_class, kv_bytes, state_class, state_bytes, emit_class, m.emit or None))
         return sid
 
     # ----- requests -----

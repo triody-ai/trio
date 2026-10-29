@@ -206,6 +206,8 @@ pub struct Row {
     pub sampling: Option<Py<PyAny>>,
     pub generated: u32,
     pub warmup: u64,
+    /// Pages for what this step emits on port 1 (nodes with one).
+    pub emit: Vec<u32>,
     pub context: Vec<i32>,
     // map: elements are (pos, len, payload)
     pub elements: Vec<(u64, u64, Py<PyAny>)>,
@@ -241,6 +243,7 @@ fn row_to_py(py: Python<'_>, r: &crate::sched::Row) -> PyResult<Py<Row>> {
         sampling: None,
         generated: 0,
         warmup: 0,
+        emit: Vec::new(),
         context: Vec::new(),
         elements: Vec::new(),
         from_pos: 0,
@@ -262,11 +265,13 @@ fn row_to_py(py: Python<'_>, r: &crate::sched::Row) -> PyResult<Py<Row>> {
             sampling,
             generated,
             warmup,
+            emit,
             context,
             cond,
         } => {
             row.generated = *generated;
             row.warmup = *warmup;
+            row.emit = emit.clone();
             row.kind = "ar".into();
             row.tokens = tokens.clone();
             row.start = *start;
@@ -365,7 +370,7 @@ impl PyScheduler {
 
     // ----- steppers -----
 
-    #[pyo3(signature = (name, max_tokens, max_rows, kv=None, state_bytes_per_token=0, state_pages=None, reservation=None))]
+    #[pyo3(signature = (name, max_tokens, max_rows, kv=None, state_bytes_per_token=0, state_pages=None, reservation=None, emit=None))]
     #[allow(clippy::too_many_arguments)]
     fn register(
         &mut self,
@@ -376,6 +381,7 @@ impl PyScheduler {
         state_bytes_per_token: u64,
         state_pages: Option<(usize, u32)>,
         reservation: Option<(f64, f64)>,
+        emit: Option<usize>,
     ) -> usize {
         self.inner.register(StepperSpec {
             name: name.to_string(),
@@ -385,6 +391,7 @@ impl PyScheduler {
             max_tokens,
             max_rows,
             reservation,
+            emit,
         })
     }
 

@@ -31,6 +31,9 @@ class Manifest:
     #: (period, budget) in seconds: a step is promised every period and
     #: must fit the budget.  Gives the stepper a real-time reservation.
     reservation: tuple[float, float] | None = None
+    #: Bytes per page of what the stepper emits on port 1, one page per
+    #: position.  The scheduler hands every step its pages (`row.emit`).
+    emit: int = 0
 
 
 @dataclass
@@ -43,6 +46,8 @@ class Binding:
     kv_page_bytes: int | None
     state_class: int | None
     state_page_bytes: int | None
+    emit_class: int | None = None
+    emit_page_bytes: int | None = None
 
 
 class Stepper:

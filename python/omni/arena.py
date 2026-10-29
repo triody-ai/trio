@@ -22,6 +22,7 @@ class Arena:
         self.chunk_bytes = chunk_bytes
         self.buf = torch.empty(nbytes - nbytes % chunk_bytes, dtype=torch.uint8, device=device)
         self.classes: dict[int, int] = {}
+        self.named: dict[str, int] = {}
 
     @property
     def nbytes(self) -> int:
@@ -34,6 +35,7 @@ class Arena:
     def page_class(self, name: str, page_bytes: int) -> int:
         cls = self.core.page_class(name, page_bytes)
         self.classes[cls] = page_bytes
+        self.named[name] = cls
         return cls
 
     def page_bytes(self, cls: int) -> int:
