@@ -87,7 +87,8 @@ class Snac(Stepper):
             audio = self.model.decode(layers)[:, 0]
             for (i, _), wave in zip(items, audio):
                 pieces = []
-                if frames >= 2:
+                # A new frame gives the previous one its right context: emit that one.
+                if frames >= 2 and rows[i].fresh:
                     pieces.append(wave[(frames - 2) * FRAME_SAMPLES : (frames - 1) * FRAME_SAMPLES])
                 if rows[i].last:
                     pieces.append(wave[(frames - 1) * FRAME_SAMPLES :])

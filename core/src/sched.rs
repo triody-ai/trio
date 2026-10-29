@@ -87,6 +87,8 @@ pub enum RowKind {
         elements: Vec<Element>,
         from: u64,
         to: u64,
+        /// Positions consumed for the first time in this step (zero on a final flush).
+        fresh: u64,
         last: bool,
     },
     Diffusion {
@@ -554,7 +556,8 @@ impl Scheduler {
                     unreachable!()
                 };
                 let pending = input.pending(edge);
-                (pending >= stride || (input.eos().is_some() && pending > 0)) && out.credit() >= 1
+                // A finished input always gets one last step, so the node can flush and complete.
+                (pending >= stride || input.eos().is_some()) && out.credit() >= 1
             }
             NodeState::Diffusion { cond, done, .. } => {
                 !*done && cond.is_some() && out.credit() >= 1
@@ -582,7 +585,7 @@ impl Scheduler {
             let last = input.eos() == Some(to);
             let elements: Vec<Element> = input.range(from, to).cloned().collect();
             let res = Resource {
-                tokens: n_pos,
+                tokens: n_pos.max(1),
                 ..Default::default()
             };
             return Some((
@@ -590,6 +593,7 @@ impl Scheduler {
                     elements,
                     from,
                     to,
+                    fresh: n_pos,
                     last,
                 },
                 res,
@@ -1562,6 +1566,99 @@ mod tests {
         }
         assert_eq!(seen, vec![(0, 2, 2), (0, 4, 4), (2, 5, 3)]);
         assert_eq!(outputs, 3);
+        assert!(s.is_empty());
+    }
+
+    #[test]
+    fn map_node_flushes_when_its_input_ends_on_a_boundary() {
+        // lm -> filter (stride 1) -> codec (stride 2).  The filter drops the
+        // final token, so the codec's input finishes with nothing pending.
+        let mut s = tts_sched();
+        s.register(StepperSpec {
+            name: "filter".into(),
+            kv: None,
+            state_bytes_per_token: 0,
+            state_pages: None,
+            max_tokens: 64,
+            max_rows: 8,
+            reservation: None,
+        });
+        let mut p = Plan::default();
+        let lm = p.add("lm", "lm", Kind::Ar);
+        let f = p.add(
+            "filter",
+            "filter",
+            Kind::Map {
+                stride: 1,
+                lookback: 0,
+            },
+        );
+        let codec = p.add(
+            "codec",
+            "codec",
+            Kind::Map {
+                stride: 2,
+                lookback: 0,
+            },
+        );
+        p.connect(lm, f, 8);
+        p.connect(f, codec, 8);
+        p.outputs.push(codec);
+        let mut prompts = HashMap::new();
+        prompts.insert(0, Payload::Tokens(vec![1]));
+        let mut sampling = HashMap::new();
+        sampling.insert(
+            0,
+            SamplingParams {
+                max_new: 5,
+                eos: vec![9],
+                ..Default::default()
+            },
+        );
+        s.submit(1, p, prompts, sampling, HashMap::new(), 0)
+            .unwrap();
+        let mut produced = 0;
+        let mut codec_launches = Vec::new();
+        for _ in 0..30 {
+            let ls = s.tick(0);
+            if ls.is_empty() {
+                break;
+            }
+            for l in ls {
+                let outs = l
+                    .rows
+                    .iter()
+                    .map(|r| match (l.stepper, &r.kind) {
+                        (_, RowKind::Ar { .. }) => {
+                            produced += 1;
+                            RowOutput::Token(if produced == 5 { 9 } else { 3 })
+                        }
+                        (2, RowKind::Map { elements, .. }) => RowOutput::Elements(
+                            elements
+                                .iter()
+                                .filter(|e| e.payload != Payload::Tokens(vec![9]))
+                                .map(|_| (Payload::Tokens(vec![3]), 1))
+                                .collect(),
+                        ),
+                        (_, RowKind::Map { fresh, last, .. }) => {
+                            codec_launches.push((*fresh, *last));
+                            RowOutput::Elements(if *fresh > 0 {
+                                vec![(Payload::Bytes(vec![0, 0]), 2)]
+                            } else {
+                                vec![]
+                            })
+                        }
+                        _ => unreachable!(),
+                    })
+                    .collect();
+                s.complete(l.id, outs, 0.001).unwrap();
+            }
+        }
+        assert_eq!(codec_launches, vec![(2, false), (2, false), (0, true)]);
+        assert!(matches!(
+            s.drain_events().last(),
+            Some(Event::Finished { request: 1 })
+        ));
         assert!(s.is_empty());
     }
 

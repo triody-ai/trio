@@ -194,6 +194,7 @@ pub struct Row {
     pub elements: Vec<(u64, u64, Py<PyAny>)>,
     pub from_pos: u64,
     pub to_pos: u64,
+    pub fresh: u64,
     pub last: bool,
     // diffusion
     pub step: u32,
@@ -224,6 +225,7 @@ fn row_to_py(py: Python<'_>, r: &crate::sched::Row) -> PyResult<Py<Row>> {
         elements: Vec::new(),
         from_pos: 0,
         to_pos: 0,
+        fresh: 0,
         last: false,
         step: 0,
         steps: 0,
@@ -252,9 +254,11 @@ fn row_to_py(py: Python<'_>, r: &crate::sched::Row) -> PyResult<Py<Row>> {
             elements,
             from,
             to,
+            fresh,
             last,
         } => {
             row.kind = "map".into();
+            row.fresh = *fresh;
             row.elements = elements
                 .iter()
                 .map(|e: &Element| Ok((e.pos, e.len, payload_to_py(py, &e.payload)?)))
