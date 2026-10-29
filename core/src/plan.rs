@@ -9,6 +9,10 @@
 pub enum Kind {
     /// Autoregressive: consumes its prompt, then feeds its own output back.
     Ar,
+    /// Autoregressive over embeddings: its prompt and every later input
+    /// position arrive as pages on its input edge (a talker fed by a
+    /// thinker's hidden states).
+    Fed,
     /// Each step consumes `stride` new positions and may look back `lookback`.
     Map { stride: u64, lookback: u64 },
     /// Iterates `steps` times over resident state, then emits once.
@@ -21,11 +25,15 @@ pub struct Node {
     pub stepper: String,
     pub kind: Kind,
     pub device: u32,
+    /// Output streams.  Port 0 carries the node's main output (tokens for
+    /// an autoregressive node); further ports carry what the stepper adds.
+    pub ports: u8,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Edge {
     pub from: usize,
+    pub from_port: u8,
     pub to: usize,
     pub window: u64,
 }
@@ -45,12 +53,35 @@ impl Plan {
             stepper: stepper.into(),
             kind,
             device: 0,
+            ports: 1,
         });
         self.nodes.len() - 1
     }
 
     pub fn connect(&mut self, from: usize, to: usize, window: u64) {
-        self.edges.push(Edge { from, to, window });
+        self.edges.push(Edge {
+            from,
+            from_port: 0,
+            to,
+            window,
+        });
+    }
+
+    pub fn connect_port(&mut self, from: usize, from_port: u8, to: usize, window: u64) {
+        self.edges.push(Edge {
+            from,
+            from_port,
+            to,
+            window,
+        });
+    }
+
+    /// Edges leaving `node` on `port`, in plan order.
+    pub fn consumers_of(&self, node: usize, port: u8) -> impl Iterator<Item = (usize, &Edge)> {
+        self.edges
+            .iter()
+            .enumerate()
+            .filter(move |(_, e)| e.from == node && e.from_port == port)
     }
 
     pub fn inputs(&self, node: usize) -> impl Iterator<Item = (usize, &Edge)> {
@@ -80,13 +111,25 @@ impl Plan {
             if e.window == 0 {
                 return Err(format!("edge {i} has a zero window"));
             }
+            if e.from_port >= self.nodes[e.from].ports {
+                return Err(format!("edge {i} leaves a port the node does not have"));
+            }
         }
         for (i, n) in self.nodes.iter().enumerate() {
             if self.inputs(i).count() > 1 {
                 return Err(format!("node {} has more than one input", n.name));
             }
-            if let Kind::Map { stride: 0, .. } = n.kind {
-                return Err(format!("node {} has a zero stride", n.name));
+            if n.ports == 0 {
+                return Err(format!("node {} has no output port", n.name));
+            }
+            match n.kind {
+                Kind::Map { stride: 0, .. } => {
+                    return Err(format!("node {} has a zero stride", n.name))
+                }
+                Kind::Map { .. } | Kind::Fed if self.inputs(i).next().is_none() => {
+                    return Err(format!("node {} needs an input edge", n.name))
+                }
+                _ => {}
             }
         }
         for &o in &self.outputs {

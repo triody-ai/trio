@@ -69,7 +69,7 @@ pub struct StepperSpec {
 #[derive(Clone, Debug)]
 pub enum RowKind {
     Ar {
-        /// Tokens to process this step.
+        /// Tokens to process this step (placeholders for a fed node's prompt).
         tokens: Vec<i32>,
         /// Position of the first of them.
         start: u64,
@@ -77,11 +77,19 @@ pub enum RowKind {
         pages: Vec<PageId>,
         /// Resident per-request state (recurrent layers), if the stepper has any.
         state: Vec<PageId>,
+        /// Fed nodes: one embedding page per position of this step; a decode
+        /// step with none means the input is exhausted.
+        embeds: Vec<PageId>,
         /// Whether this step produces a token.
         sample: bool,
         sampling: SamplingParams,
+        /// Tokens the node generated before this step.
+        generated: u32,
+        /// Fed nodes: positions of the prompt the input stream supplies (0 otherwise).
+        warmup: u64,
         /// Every token before `start`, only when sampling penalizes repeats.
         context: Vec<i32>,
+        cond: Option<Payload>,
     },
     Map {
         elements: Vec<Element>,
@@ -90,6 +98,7 @@ pub enum RowKind {
         /// Positions consumed for the first time in this step (zero on a final flush).
         fresh: u64,
         last: bool,
+        cond: Option<Payload>,
     },
     Diffusion {
         step: u32,
@@ -119,7 +128,10 @@ pub struct Launch {
 pub enum RowOutput {
     /// A sampled token (autoregressive rows with `sample`).
     Token(i32),
-    /// Produced elements, each with the positions it covers.
+    /// A sampled token plus elements for the node's second port.
+    TokenAnd(i32, Vec<(Payload, u64)>),
+    /// Produced elements, each with the positions it covers.  For an
+    /// autoregressive row that does not sample they go to the second port.
     Elements(Vec<(Payload, u64)>),
     /// Nothing produced (prefill chunk, intermediate diffusion step).
     Nothing,
@@ -148,6 +160,15 @@ pub struct ElementOut {
     pub payload: Payload,
 }
 
+/// A fed node's view of its input stream.
+#[derive(Debug)]
+struct Feed {
+    /// Input positions that form the prompt.
+    warmup: u64,
+    /// Input positions consumed so far.
+    consumed: u64,
+}
+
 #[derive(Debug)]
 enum NodeState {
     Ar {
@@ -161,10 +182,13 @@ enum NodeState {
         generated: u32,
         input_closed: bool,
         sampling: SamplingParams,
+        feed: Option<Feed>,
+        cond: Option<Payload>,
         done: bool,
     },
     Map {
         consumed: u64,
+        cond: Option<Payload>,
         done: bool,
     },
     Diffusion {
@@ -175,12 +199,23 @@ enum NodeState {
     },
 }
 
+impl NodeState {
+    fn done(&self) -> bool {
+        match self {
+            NodeState::Ar { done, .. }
+            | NodeState::Map { done, .. }
+            | NodeState::Diffusion { done, .. } => *done,
+        }
+    }
+}
+
 struct Request {
     plan: Plan,
     nodes: Vec<NodeState>,
-    /// One output stream per node.  Consumer `i` of node `n`'s stream is the
-    /// `i`-th consumer edge in plan order; the client, if any, comes last.
-    streams: Vec<Stream>,
+    /// Output streams per node and port.  Consumer `i` of a stream is the
+    /// `i`-th edge leaving that port in plan order; on port 0 the client,
+    /// if any, comes last.
+    streams: Vec<Vec<Stream>>,
     arrival: u64,
     /// Order of admission into running state, for preemption.
     seq: u64,
@@ -241,7 +276,10 @@ impl Scheduler {
 
     // ----- admission ---------------------------------------------------------
 
-    /// Admit a request.  `prompts[n]` is the input of source node `n`.
+    #[allow(clippy::too_many_arguments)]
+    /// Admit a request.  `prompts[n]` is the input of source node `n` (for a
+    /// fed node: how many input positions form its prompt); `conds[n]` is
+    /// handed to every row of node `n` untouched.
     pub fn submit(
         &mut self,
         id: RequestId,
@@ -249,6 +287,7 @@ impl Scheduler {
         prompts: HashMap<usize, Payload>,
         sampling: HashMap<usize, SamplingParams>,
         clocks: HashMap<usize, Clock>,
+        conds: HashMap<usize, Payload>,
         now_ns: u64,
     ) -> Result<(), String> {
         plan.validate()?;
@@ -264,21 +303,38 @@ impl Scheduler {
                 .ok_or_else(|| format!("unknown stepper {}", node.stepper))?;
             let spec = &self.steppers[*stepper].spec;
             let is_source = plan.inputs(n).next().is_none();
+            let cond = conds.get(&n).cloned();
             let state = match node.kind {
-                Kind::Ar => {
+                Kind::Ar | Kind::Fed => {
                     if spec.kv.is_none() {
                         return Err(format!("stepper {} has no KV class", node.stepper));
                     }
-                    let tokens = match prompts.get(&n) {
-                        Some(Payload::Tokens(t)) => t.clone(),
-                        Some(_) => return Err(format!("node {} expects token input", node.name)),
-                        None if is_source => {
+                    let tpp = spec.kv.unwrap().1 as usize;
+                    let fed = node.kind == Kind::Fed;
+                    let (tokens, feed) = match (fed, prompts.get(&n)) {
+                        (false, Some(Payload::Tokens(t))) => (t.clone(), None),
+                        (false, None) if is_source => {
                             return Err(format!("node {} has no prompt", node.name))
                         }
-                        None => Vec::new(),
+                        (false, None) => (Vec::new(), None),
+                        (true, Some(Payload::Tokens(t))) if t.len() == 1 && t[0] > 0 => (
+                            Vec::new(),
+                            Some(Feed {
+                                warmup: t[0] as u64,
+                                consumed: 0,
+                            }),
+                        ),
+                        (true, _) => {
+                            return Err(format!(
+                                "fed node {} needs a prompt of one number: its prompt positions",
+                                node.name
+                            ))
+                        }
+                        (false, Some(_)) => {
+                            return Err(format!("node {} expects token input", node.name))
+                        }
                     };
-                    let sampling = sampling.get(&n).cloned().unwrap_or_default();
-                    let hashes = block_hashes(&tokens, spec.kv.unwrap().1 as usize, 0, &[]);
+                    let hashes = block_hashes(&tokens, tpp, 0, &[]);
                     NodeState::Ar {
                         tokens,
                         computed: 0,
@@ -288,42 +344,43 @@ impl Scheduler {
                         hashes,
                         generated: 0,
                         input_closed: is_source,
-                        sampling,
+                        sampling: sampling.get(&n).cloned().unwrap_or_default(),
+                        feed,
+                        cond,
                         done: false,
                     }
                 }
                 Kind::Map { .. } => NodeState::Map {
                     consumed: 0,
+                    cond,
                     done: false,
                 },
                 Kind::Diffusion { .. } => NodeState::Diffusion {
                     step: 0,
                     pages: Vec::new(),
-                    cond: prompts.get(&n).cloned(),
+                    cond: cond.or_else(|| prompts.get(&n).cloned()),
                     done: false,
                 },
             };
             nodes.push(state);
-            let consumers = plan.consumers(n).count() + plan.outputs.contains(&n) as usize;
-            let window = plan
-                .consumers(n)
-                .map(|(_, e)| e.window)
-                .min()
-                .unwrap_or(u64::MAX / 4);
-            streams.push(Stream::new(
-                window,
-                consumers.max(1),
-                clocks.get(&n).copied(),
-            ));
-        }
-        // Source Map/Diffusion inputs arrive as a single element on a
-        // synthetic stream; model them by pre-filling the node's own input.
-        for (n, node) in plan.nodes.iter().enumerate() {
-            if let Kind::Map { .. } = node.kind {
-                if plan.inputs(n).next().is_none() {
-                    return Err(format!("map node {} needs an input edge", node.name));
-                }
-            }
+            let ports: Vec<Stream> = (0..node.ports)
+                .map(|port| {
+                    let edges = plan.consumers_of(n, port).count();
+                    let client = (port == 0 && plan.outputs.contains(&n)) as usize;
+                    let window = plan
+                        .consumers_of(n, port)
+                        .map(|(_, e)| e.window)
+                        .min()
+                        .unwrap_or(u64::MAX / 4);
+                    let clock = if port == 0 {
+                        clocks.get(&n).copied()
+                    } else {
+                        None
+                    };
+                    Stream::new(window, (edges + client).max(1), clock)
+                })
+                .collect();
+            streams.push(ports);
         }
         self.requests.insert(
             id,
@@ -360,6 +417,7 @@ impl Scheduler {
                 tokens: t,
                 input_closed,
                 hashes,
+                feed: None,
                 ..
             } if !*input_closed => {
                 let old = t.len();
@@ -411,14 +469,14 @@ impl Scheduler {
     /// Deadline for producing position `pos` on node `n`, inherited through
     /// the consumers of its output.
     fn deadline(&self, req: &Request, n: usize, pos: u64) -> Option<u64> {
-        let mut d = req.streams[n].deadline_ns(pos);
+        let mut d = req.streams[n][0].deadline_ns(pos);
         for (_, e) in req.plan.consumers(n) {
             let m = e.to;
             let stepper = self.stepper_by_name[&req.plan.nodes[m].stepper];
             let period = (self.period(stepper) * 1e9) as u64;
             let dm = match req.plan.nodes[m].kind {
                 Kind::Map { stride, .. } => {
-                    let out = map_out(&req.nodes[m], &req.streams[m], stride, pos);
+                    let out = map_out(&req.nodes[m], &req.streams[m][0], stride, pos);
                     self.deadline(req, m, out)
                 }
                 _ => self.deadline(req, m, 0),
@@ -434,6 +492,15 @@ impl Scheduler {
     // ----- tick --------------------------------------------------------------
 
     pub fn tick(&mut self, now_ns: u64) -> Vec<Launch> {
+        let starved: Vec<(RequestId, String)> = self
+            .requests
+            .iter()
+            .filter(|(_, r)| !r.failed)
+            .filter_map(|(&id, r)| Self::starved(r).map(|why| (id, why)))
+            .collect();
+        for (id, why) in starved {
+            self.fail(id, why);
+        }
         let mut launches = Vec::new();
         for stepper in 0..self.steppers.len() {
             if let Some(l) = self.pack(stepper, now_ns) {
@@ -456,7 +523,7 @@ impl Scheduler {
                 if self.stepper_by_name[&node.stepper] != stepper || !self.runnable(req, n) {
                     continue;
                 }
-                let pos = next_pos(&req.nodes[n], &req.streams[n]);
+                let pos = req.streams[n][0].head();
                 let d = self.deadline(req, n, pos).unwrap_or(u64::MAX);
                 cands.push((d, req.arrival, id, n));
             }
@@ -526,23 +593,63 @@ impl Scheduler {
         Some(launch)
     }
 
+    /// A fed node whose input ended before its prompt was whole can never run.
+    fn starved(req: &Request) -> Option<String> {
+        for (n, node) in req.nodes.iter().enumerate() {
+            if let NodeState::Ar {
+                tokens,
+                feed: Some(feed),
+                ..
+            } = node
+            {
+                let (_, input) = input_of(req, n);
+                if tokens.is_empty() && input.eos().is_some() && input.head() < feed.warmup {
+                    return Some(format!(
+                        "fed node {} got {} of its {} prompt positions",
+                        req.plan.nodes[n].name,
+                        input.head(),
+                        feed.warmup
+                    ));
+                }
+            }
+        }
+        None
+    }
+
     fn runnable(&self, req: &Request, n: usize) -> bool {
-        let out = &req.streams[n];
+        let ports = &req.streams[n];
         match &req.nodes[n] {
             NodeState::Ar {
                 tokens,
                 computed,
                 input_closed,
+                feed,
                 done,
                 ..
             } => {
                 if *done {
                     return false;
                 }
+                if let Some(feed) = feed {
+                    let (_, input) = input_of(req, n);
+                    let credit = ports.iter().all(|s| s.credit() >= 1);
+                    if tokens.is_empty() {
+                        // The prompt is assembled once all its positions have arrived.
+                        return input.head() >= feed.warmup && credit;
+                    }
+                    if *computed >= tokens.len() {
+                        return false;
+                    }
+                    if (*computed as u64) < feed.warmup {
+                        return credit; // still prefilling the prompt
+                    }
+                    // Decode: needs the next input position, or a finished input (the stepper pads).
+                    return (input.head() > feed.consumed || input.eos().is_some()) && credit;
+                }
                 if *computed < tokens.len() {
                     // Prefill, or decode of the last sampled token.
                     let will_sample = *input_closed;
-                    !will_sample || out.credit() >= 1
+                    !will_sample || ports.iter().all(|s| s.credit() >= 1)
                 } else {
                     false
                 }
@@ -557,10 +664,10 @@ impl Scheduler {
                 };
                 let pending = input.pending(edge);
                 // A finished input always gets one last step, so the node can flush and complete.
-                (pending >= stride || input.eos().is_some()) && out.credit() >= 1
+                (pending >= stride || input.eos().is_some()) && ports[0].credit() >= 1
             }
             NodeState::Diffusion { cond, done, .. } => {
-                !*done && cond.is_some() && out.credit() >= 1
+                !*done && cond.is_some() && ports[0].credit() >= 1
             }
         }
     }
@@ -575,7 +682,7 @@ impl Scheduler {
         let kind = self.requests[&id].plan.nodes[n].kind;
         if let Kind::Map { stride, lookback } = kind {
             let req = &self.requests[&id];
-            let NodeState::Map { consumed, .. } = req.nodes[n] else {
+            let NodeState::Map { consumed, cond, .. } = &req.nodes[n] else {
                 unreachable!()
             };
             let (edge, input) = input_of(req, n);
@@ -595,11 +702,42 @@ impl Scheduler {
                     to,
                     fresh: n_pos,
                     last,
+                    cond: cond.clone(),
                 },
                 res,
             ));
         }
+        // A fed node reads its positions' pages from its input before anything is borrowed mutably.
+        let fed_pages: Option<Vec<PageId>> = {
+            let req = &self.requests[&id];
+            match &req.nodes[n] {
+                NodeState::Ar {
+                    tokens,
+                    computed,
+                    feed: Some(feed),
+                    ..
+                } => {
+                    let (_, input) = input_of(req, n);
+                    let warmup = feed.warmup as usize;
+                    let prompt_len = if tokens.is_empty() {
+                        warmup
+                    } else {
+                        tokens.len()
+                    };
+                    Some(if *computed < warmup {
+                        let n_pos = (prompt_len.min(warmup) - *computed).min(room as usize);
+                        pages_at(input, *computed as u64, n_pos as u64)
+                    } else if input.head() > feed.consumed {
+                        pages_at(input, feed.consumed, 1)
+                    } else {
+                        Vec::new()
+                    })
+                }
+                _ => None,
+            }
+        };
         let req = self.requests.get_mut(&id).unwrap();
+        let ports = req.plan.nodes[n].ports;
         match &mut req.nodes[n] {
             NodeState::Ar {
                 tokens,
@@ -609,6 +747,9 @@ impl Scheduler {
                 hashes,
                 input_closed,
                 sampling,
+                generated,
+                feed,
+                cond,
                 ..
             } => {
                 let (class, tpp) = spec.kv.unwrap();
@@ -620,8 +761,25 @@ impl Scheduler {
                         }
                     }
                 }
-                // Cached KV cannot rebuild recurrent state, so such steppers skip the index.
-                if *computed == 0 && pages.is_empty() && spec.state_pages.is_none() {
+                let embeds = match (&*feed, fed_pages) {
+                    (Some(f), Some(embeds)) => {
+                        if tokens.is_empty() {
+                            // Placeholders for the prompt positions; the stepper has the pages.
+                            tokens.resize(f.warmup as usize, -1);
+                            *input_closed = true;
+                        }
+                        embeds
+                    }
+                    _ => Vec::new(),
+                };
+                // Cached KV cannot rebuild recurrent state, nor the hidden states a
+                // second port carries, so such nodes skip the index.
+                if *computed == 0
+                    && pages.is_empty()
+                    && spec.state_pages.is_none()
+                    && feed.is_none()
+                    && ports == 1
+                {
                     // First step: reuse any cached prefix.
                     let mut cached = 0;
                     for (i, h) in hashes.iter().enumerate() {
@@ -663,9 +821,13 @@ impl Scheduler {
                     start: *computed as u64,
                     pages: pages.clone(),
                     state: state.clone(),
+                    embeds,
                     sample,
                     sampling: sampling.clone(),
+                    generated: *generated,
+                    warmup: feed.as_ref().map_or(0, |f| f.warmup),
                     context,
+                    cond: cond.clone(),
                 };
                 Some((kind, res))
             }
@@ -756,10 +918,13 @@ impl Scheduler {
         };
         let spec = self.steppers[stepper].spec.clone();
         let req = self.requests.get_mut(&id).unwrap();
+        let mut consumed_input: Option<u64> = None;
         match (&row.kind, &mut req.nodes[n]) {
             (
                 RowKind::Ar {
                     tokens: chunk,
+                    start,
+                    embeds,
                     sample,
                     ..
                 },
@@ -772,32 +937,65 @@ impl Scheduler {
                     hashes,
                     generated,
                     sampling,
+                    feed,
                     done,
                     ..
                 },
             ) => {
                 *computed += chunk.len();
-                if *sample {
-                    let RowOutput::Token(t) = out else {
-                        return Err("expected a token".into());
-                    };
+                let (token, extras) = match out {
+                    RowOutput::Token(t) => (Some(t), Vec::new()),
+                    RowOutput::TokenAnd(t, extras) => (Some(t), extras),
+                    RowOutput::Elements(extras) => (None, extras),
+                    RowOutput::Nothing => (None, Vec::new()),
+                };
+                if *sample != token.is_some() {
+                    return Err(if *sample {
+                        "expected a token"
+                    } else {
+                        "unexpected token"
+                    }
+                    .into());
+                }
+                if !extras.is_empty() && req.streams[n].len() < 2 {
+                    return Err("node has no second port for extra output".into());
+                }
+                for (payload, len) in extras {
+                    req.streams[n][1]
+                        .push(payload, len)
+                        .map_err(|_| "second port window full")?;
+                }
+                if let Some(t) = token {
                     tokens.push(t);
                     *generated += 1;
                     let (_, tpp) = spec.kv.unwrap();
-                    let more = block_hashes(tokens, tpp as usize, tokens.len() - 1, hashes);
-                    hashes.extend(more);
-                    req.streams[n]
+                    if feed.is_none() {
+                        let more = block_hashes(tokens, tpp as usize, tokens.len() - 1, hashes);
+                        hashes.extend(more);
+                    }
+                    req.streams[n][0]
                         .push(Payload::Tokens(vec![t]), 1)
                         .map_err(|_| "output window full")?;
                     if sampling.eos.contains(&t) || *generated >= sampling.max_new {
                         *done = true;
-                        req.streams[n].finish();
+                        for s in &mut req.streams[n] {
+                            s.finish();
+                        }
                     }
+                }
+                if let Some(f) = feed {
+                    // Prompt chunks consume their positions; a decode step consumes one feed if it got one.
+                    if *start < f.warmup {
+                        f.consumed = *start + chunk.len() as u64;
+                    } else {
+                        f.consumed += embeds.len() as u64;
+                    }
+                    consumed_input = Some(f.consumed);
                 }
                 // Publish newly completed blocks.
                 let (class, tpp) = spec.kv.unwrap();
                 let full = *computed / tpp as usize;
-                while *indexed < full && spec.state_pages.is_none() {
+                while *indexed < full && spec.state_pages.is_none() && feed.is_none() {
                     self.arena
                         .insert(hashes[*indexed], class, &pages[*indexed..*indexed + 1]);
                     *indexed += 1;
@@ -813,35 +1011,21 @@ impl Scheduler {
                     }
                 }
             }
-            (RowKind::Map { to, last, .. }, NodeState::Map { consumed, done }) => {
+            (RowKind::Map { to, last, .. }, NodeState::Map { consumed, done, .. }) => {
                 *consumed = *to;
                 let RowOutput::Elements(elems) = out else {
                     return Err("expected elements".into());
                 };
                 for (payload, len) in elems {
-                    req.streams[n]
+                    req.streams[n][0]
                         .push(payload, len)
                         .map_err(|_| "output window full")?;
                 }
                 if *last {
                     *done = true;
-                    req.streams[n].finish();
+                    req.streams[n][0].finish();
                 }
-                let (edge, from) = {
-                    let (_, e) = req.plan.inputs(n).next().unwrap();
-                    (
-                        req.plan
-                            .consumers(e.from)
-                            .position(|(_, c)| c.to == n)
-                            .unwrap(),
-                        e.from,
-                    )
-                };
-                let Kind::Map { lookback, .. } = req.plan.nodes[n].kind else {
-                    unreachable!()
-                };
-                let dropped = req.streams[from].advance(edge, *to, lookback);
-                self.release_elements(dropped);
+                consumed_input = Some(*to);
             }
             (
                 RowKind::Diffusion { .. },
@@ -858,7 +1042,7 @@ impl Scheduler {
                 };
                 if let RowOutput::Elements(elems) = out {
                     for (payload, len) in elems {
-                        req.streams[n]
+                        req.streams[n][0]
                             .push(payload, len)
                             .map_err(|_| "output window full")?;
                     }
@@ -866,7 +1050,7 @@ impl Scheduler {
                 if *step >= steps {
                     *done = true;
                     *cond = None;
-                    req.streams[n].finish();
+                    req.streams[n][0].finish();
                     if let Some((class, _)) = spec.state_pages {
                         for p in pages.drain(..) {
                             self.arena.free(class, p);
@@ -875,6 +1059,15 @@ impl Scheduler {
                 }
             }
             _ => return Err("row kind does not match node state".into()),
+        }
+        if let Some(to) = consumed_input {
+            let lookback = match req.plan.nodes[n].kind {
+                Kind::Map { lookback, .. } => lookback,
+                _ => 0,
+            };
+            let (edge, from, port) = input_edge(req, n);
+            let dropped = req.streams[from][port].advance(edge, to, lookback);
+            self.release_elements(dropped);
         }
         self.emit(id);
         Ok(())
@@ -885,8 +1078,8 @@ impl Scheduler {
         let req = self.requests.get_mut(&id).unwrap();
         let mut dropped = Vec::new();
         for &n in &req.plan.outputs {
-            let client = req.plan.consumers(n).count();
-            let s = &mut req.streams[n];
+            let client = req.plan.consumers_of(n, 0).count();
+            let s = &mut req.streams[n][0];
             let elems: Vec<ElementOut> = s
                 .read(client)
                 .map(|e| ElementOut {
@@ -907,11 +1100,7 @@ impl Scheduler {
                 });
             }
         }
-        let finished = req.nodes.iter().all(|s| match s {
-            NodeState::Ar { done, .. }
-            | NodeState::Map { done, .. }
-            | NodeState::Diffusion { done, .. } => *done,
-        });
+        let finished = req.nodes.iter().all(NodeState::done);
         self.release_elements(dropped);
         if finished {
             let mut req = self.requests.remove(&id).unwrap();
@@ -978,23 +1167,29 @@ impl Scheduler {
                 NodeState::Map { .. } => {}
             }
         }
-        for s in &mut req.streams {
-            let dropped = s.truncate(0);
-            self.release_elements(dropped);
+        for ports in &mut req.streams {
+            for s in ports {
+                let dropped = s.truncate(0);
+                self.release_elements(dropped);
+            }
         }
     }
 
     // ----- preemption and truncation ------------------------------------------
 
     /// Free the KV of the most recently admitted running request other than
-    /// `keep`; it restarts from its prompt later.  Returns whether anything
-    /// was preempted.
+    /// `keep`; it restarts from its prompt later.  Requests with a fed node
+    /// cannot restart (their input has been consumed) and are never victims.
+    /// Returns whether anything was preempted.
     pub fn preempt(&mut self, keep: RequestId) -> bool {
         let victim = self
             .requests
             .iter()
             .filter(|(&id, r)| {
                 id != keep
+                    && r.nodes
+                        .iter()
+                        .all(|s| !matches!(s, NodeState::Ar { feed: Some(_), .. }))
                     && r.nodes
                         .iter()
                         .any(|s| matches!(s, NodeState::Ar { computed, .. } if *computed > 0))
@@ -1034,14 +1229,18 @@ impl Scheduler {
     /// resume generating from there.
     pub fn truncate(&mut self, id: RequestId, n: usize, pos: u64) -> Result<(), String> {
         let req = self.requests.get_mut(&id).ok_or("unknown request")?;
-        let dropped = req.streams[n].truncate(pos);
-        let head = req.streams[n].head();
+        if req.streams[n].len() > 1 {
+            return Err("cannot truncate a node with more than one output port".into());
+        }
+        let dropped = req.streams[n][0].truncate(pos);
+        let head = req.streams[n][0].head();
         self.release_elements(dropped);
         let req = self.requests.get_mut(&id).unwrap();
         let spec = self.steppers[self.stepper_by_name[&req.plan.nodes[n].stepper]]
             .spec
             .clone();
         match &mut req.nodes[n] {
+            NodeState::Ar { feed: Some(_), .. } => return Err("cannot truncate a fed node".into()),
             NodeState::Ar {
                 tokens,
                 computed,
@@ -1089,7 +1288,7 @@ impl Scheduler {
                 let m = e.to;
                 let out = match req.plan.nodes[m].kind {
                     Kind::Map { stride, .. } => {
-                        map_out(&req.nodes[m], &req.streams[m], stride, head)
+                        map_out(&req.nodes[m], &req.streams[m][0], stride, head)
                     }
                     _ => 0,
                 };
@@ -1103,15 +1302,35 @@ impl Scheduler {
     }
 }
 
-/// The input stream of node `n` and the consumer index `n` has on it.
-fn input_of(req: &Request, n: usize) -> (usize, &Stream) {
+/// The edge feeding node `n`: (consumer index on its stream, source node, source port).
+fn input_edge(req: &Request, n: usize) -> (usize, usize, usize) {
     let (_, e) = req.plan.inputs(n).next().expect("node has an input");
     let idx = req
         .plan
-        .consumers(e.from)
+        .consumers_of(e.from, e.from_port)
         .position(|(_, c)| c.to == n)
         .unwrap();
-    (idx, &req.streams[e.from])
+    (idx, e.from, e.from_port as usize)
+}
+
+/// The input stream of node `n` and the consumer index `n` has on it.
+fn input_of(req: &Request, n: usize) -> (usize, &Stream) {
+    let (idx, from, port) = input_edge(req, n);
+    (idx, &req.streams[from][port])
+}
+
+/// One page per position for `[from, from + n)` of a stream of page elements.
+fn pages_at(input: &Stream, from: u64, n: u64) -> Vec<PageId> {
+    let mut out = Vec::with_capacity(n as usize);
+    for e in input.range(from, from + n) {
+        let Payload::Pages { pages, .. } = &e.payload else {
+            continue;
+        };
+        let lo = from.max(e.pos) - e.pos;
+        let hi = (from + n).min(e.end()) - e.pos;
+        out.extend_from_slice(&pages[lo as usize..hi as usize]);
+    }
+    out
 }
 
 /// Output position of a map node that corresponds to input position `pos`.
@@ -1124,12 +1343,6 @@ fn map_out(state: &NodeState, out: &Stream, stride: u64, pos: u64) -> u64 {
         .checked_div(consumed.div_ceil(stride))
         .unwrap_or(0);
     (pos / stride) * per_step
-}
-
-fn next_pos(state: &NodeState, out: &Stream) -> u64 {
-    match state {
-        NodeState::Ar { .. } | NodeState::Map { .. } | NodeState::Diffusion { .. } => out.head(),
-    }
 }
 
 /// Chained hashes of every full block of `tokens` starting at block
@@ -1196,8 +1409,16 @@ mod tests {
                 ..Default::default()
             },
         );
-        s.submit(id, lm_plan(), prompts, sampling, HashMap::new(), 0)
-            .unwrap();
+        s.submit(
+            id,
+            lm_plan(),
+            prompts,
+            sampling,
+            HashMap::new(),
+            HashMap::new(),
+            0,
+        )
+        .unwrap();
     }
 
     /// Run the scheduler with a fake model that always samples `tok`.
@@ -1365,8 +1586,16 @@ mod tests {
                 lead_ns: 0,
             },
         );
-        s.submit(2, lm_plan(), prompts, HashMap::new(), clocks, 5)
-            .unwrap();
+        s.submit(
+            2,
+            lm_plan(),
+            prompts,
+            HashMap::new(),
+            clocks,
+            HashMap::new(),
+            5,
+        )
+        .unwrap();
         let l = s.tick(0);
         assert_eq!(l[0].rows[0].request, 2);
         assert_eq!(l[0].rows[1].request, 1);
@@ -1532,8 +1761,16 @@ mod tests {
                 ..Default::default()
             },
         );
-        s.submit(1, tts_plan(), prompts, sampling, HashMap::new(), 0)
-            .unwrap();
+        s.submit(
+            1,
+            tts_plan(),
+            prompts,
+            sampling,
+            HashMap::new(),
+            HashMap::new(),
+            0,
+        )
+        .unwrap();
         let mut seen: Vec<(u64, u64, u64)> = Vec::new(); // (from, to, n elements)
         let mut outputs = 0;
         for _ in 0..20 {
@@ -1615,7 +1852,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        s.submit(1, p, prompts, sampling, HashMap::new(), 0)
+        s.submit(1, p, prompts, sampling, HashMap::new(), HashMap::new(), 0)
             .unwrap();
         let mut produced = 0;
         let mut codec_launches = Vec::new();
@@ -1678,16 +1915,19 @@ mod tests {
                     generated: 0,
                     input_closed: true,
                     sampling: Default::default(),
+                    feed: None,
+                    cond: None,
                     done: false,
                 },
                 NodeState::Map {
                     consumed: 0,
+                    cond: None,
                     done: false,
                 },
             ],
             streams: vec![
-                Stream::new(4, 1, None),
-                Stream::new(
+                vec![Stream::new(4, 1, None)],
+                vec![Stream::new(
                     100,
                     1,
                     Some(Clock {
@@ -1695,14 +1935,16 @@ mod tests {
                         rate: 1.0,
                         lead_ns: 0,
                     }),
-                ),
+                )],
             ],
             arrival: 0,
             seq: 0,
             failed: false,
         };
         // Codec produces 2 positions per step; its period is 10 ms.
-        req.streams[1].push(Payload::Bytes(vec![0, 0]), 2).unwrap();
+        req.streams[1][0]
+            .push(Payload::Bytes(vec![0, 0]), 2)
+            .unwrap();
         if let NodeState::Map { consumed, .. } = &mut req.nodes[1] {
             *consumed = 2;
         }
@@ -1726,8 +1968,16 @@ mod tests {
                 ..Default::default()
             },
         );
-        s.submit(1, tts_plan(), prompts, sampling, HashMap::new(), 0)
-            .unwrap();
+        s.submit(
+            1,
+            tts_plan(),
+            prompts,
+            sampling,
+            HashMap::new(),
+            HashMap::new(),
+            0,
+        )
+        .unwrap();
         // Prefill + 4 decodes; codec consumes the first 2 tokens.
         for _ in 0..6 {
             for l in s.tick(0) {
@@ -1768,12 +2018,12 @@ mod tests {
             ([1, 2, 3, 5].as_slice(), 1, false)
         );
         assert!(*computed <= 4);
-        assert_eq!(req.streams[0].head(), 1);
+        assert_eq!(req.streams[0][0].head(), 1);
         let NodeState::Map { consumed, .. } = &req.nodes[1] else {
             panic!()
         };
         assert_eq!(*consumed, 0);
-        assert_eq!(req.streams[1].head(), 0);
+        assert_eq!(req.streams[1][0].head(), 0);
         // Generation resumes from the kept token.
         let l = s.tick(0);
         let RowKind::Ar { tokens, start, .. } = &l[0].rows[0].kind else {
@@ -1801,8 +2051,16 @@ mod tests {
         p.outputs.push(n);
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(vec![207]));
-        s.submit(1, p, prompts, HashMap::new(), HashMap::new(), 0)
-            .unwrap();
+        s.submit(
+            1,
+            p,
+            prompts,
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            0,
+        )
+        .unwrap();
         let mut steps = Vec::new();
         let mut events = Vec::new();
         for _ in 0..10 {
@@ -1933,8 +2191,16 @@ mod stateful_tests {
                 ..Default::default()
             },
         );
-        s.submit(1, plan(), prompts, sampling, HashMap::new(), 0)
-            .unwrap();
+        s.submit(
+            1,
+            plan(),
+            prompts,
+            sampling,
+            HashMap::new(),
+            HashMap::new(),
+            0,
+        )
+        .unwrap();
         let l = s.tick(0);
         let RowKind::Ar {
             state: st, pages, ..
@@ -1972,5 +2238,264 @@ mod stateful_tests {
         // Everything is free again; the slabs stay with their classes until reclaimed.
         assert_eq!(s.arena.available(state), 6);
         assert_eq!(s.arena.available(kv), 12);
+    }
+}
+
+#[cfg(test)]
+mod fed_tests {
+    use super::*;
+    use crate::page::Arena;
+
+    const MB: usize = 1 << 20;
+
+    /// thinker (tokens on port 0, hidden-state pages on port 1) -> talker (fed).
+    fn setup() -> (Scheduler, ClassId, Plan) {
+        let mut arena = Arena::new(16 * MB, 2 * MB);
+        let kv = arena.class("kv", 512 * 1024);
+        let feed = arena.class("feed", 64 * 1024);
+        let mut s = Scheduler::new(arena);
+        for name in ["thinker", "talker"] {
+            s.register(StepperSpec {
+                name: name.into(),
+                kv: Some((kv, 4)),
+                state_bytes_per_token: 0,
+                state_pages: None,
+                max_tokens: 64,
+                max_rows: 8,
+                reservation: None,
+            });
+        }
+        let mut p = Plan::default();
+        let t = p.add("thinker", "thinker", Kind::Ar);
+        p.nodes[t].ports = 2;
+        let k = p.add("talker", "talker", Kind::Fed);
+        p.connect_port(t, 1, k, 6);
+        p.outputs = vec![t, k];
+        (s, feed, p)
+    }
+
+    #[test]
+    fn talker_prompt_comes_from_the_thinker_then_one_feed_per_step() {
+        let (mut s, feed, p) = setup();
+        let mut prompts = HashMap::new();
+        prompts.insert(0, Payload::Tokens(vec![1, 2, 3, 4, 5])); // 5 prompt tokens
+        prompts.insert(1, Payload::Tokens(vec![6])); // talker prompt: 5 prompt vectors + the first reply vector
+        let mut sampling = HashMap::new();
+        sampling.insert(
+            0,
+            SamplingParams {
+                max_new: 3,
+                eos: vec![],
+                ..Default::default()
+            },
+        );
+        sampling.insert(
+            1,
+            SamplingParams {
+                max_new: 5,
+                eos: vec![],
+                ..Default::default()
+            },
+        );
+        let mut conds = HashMap::new();
+        conds.insert(1, Payload::Tokens(vec![42]));
+        s.submit(1, p, prompts, sampling, HashMap::new(), conds, 0)
+            .unwrap();
+
+        let mut talker_rows: Vec<(usize, usize, bool, Vec<i32>)> = Vec::new(); // (start, embeds, sample, tokens)
+        let mut events = Vec::new();
+        for _ in 0..40 {
+            let launches = s.tick(0);
+            if launches.is_empty() {
+                break;
+            }
+            for l in launches {
+                let mut outs = Vec::new();
+                for r in &l.rows {
+                    let RowKind::Ar {
+                        tokens,
+                        start,
+                        embeds,
+                        sample,
+                        cond,
+                        ..
+                    } = &r.kind
+                    else {
+                        panic!()
+                    };
+                    if l.stepper == 0 {
+                        // The thinker emits one hidden-state page per position it computed.
+                        let pages = s.arena.alloc(feed, tokens.len()).unwrap();
+                        let extra = (Payload::Pages { class: feed, pages }, tokens.len() as u64);
+                        outs.push(if *sample {
+                            RowOutput::TokenAnd(7, vec![extra])
+                        } else {
+                            RowOutput::Elements(vec![extra])
+                        });
+                    } else {
+                        assert_eq!(cond, &Some(Payload::Tokens(vec![42])));
+                        talker_rows.push((*start as usize, embeds.len(), *sample, tokens.clone()));
+                        outs.push(RowOutput::Token(9));
+                    }
+                }
+                s.complete(l.id, outs, 0.001).unwrap();
+            }
+            events.extend(s.drain_events());
+        }
+        // Prefill of 5 placeholder positions plus the first feed, sampling at the end.
+        assert_eq!(talker_rows[0], (0, 6, true, vec![-1; 6]));
+        // The thinker computed 7 positions (5 prompt, 2 decode inputs); after the
+        // 6 the prompt took, one feed remains, then the talker runs on nothing.
+        let decode: Vec<(usize, usize)> = talker_rows[1..].iter().map(|r| (r.0, r.1)).collect();
+        assert_eq!(decode, vec![(6, 1), (7, 0), (8, 0), (9, 0)]);
+        assert!(talker_rows[1..].iter().all(|r| r.2 && r.3 == vec![9]));
+        let thinker_out = events
+            .iter()
+            .filter(|e| matches!(e, Event::Output { node: 0, .. }))
+            .count();
+        let talker_out = events
+            .iter()
+            .filter(|e| matches!(e, Event::Output { node: 1, .. }))
+            .count();
+        assert_eq!((thinker_out, talker_out), (3, 5));
+        assert_eq!(events.last(), Some(&Event::Finished { request: 1 }));
+        assert!(s.is_empty());
+        // Every hidden-state page was consumed and freed; one chunk stays a KV slab.
+        assert_eq!(s.arena.available(feed), 16 * MB / (64 * 1024) - 32);
+    }
+
+    fn submit(s: &mut Scheduler, p: Plan, id: RequestId, prompt: &[i32], thinker_new: u32) {
+        let mut prompts = HashMap::new();
+        prompts.insert(0, Payload::Tokens(prompt.to_vec()));
+        prompts.insert(1, Payload::Tokens(vec![prompt.len() as i32 + 1]));
+        let mut sampling = HashMap::new();
+        for (n, max_new) in [(0, thinker_new), (1, 2)] {
+            sampling.insert(
+                n,
+                SamplingParams {
+                    max_new,
+                    eos: vec![],
+                    ..Default::default()
+                },
+            );
+        }
+        s.submit(id, p, prompts, sampling, HashMap::new(), HashMap::new(), 0)
+            .unwrap();
+    }
+
+    /// Tick until nothing launches.  Thinker rows emit one page per position when `pages`.
+    fn drive(s: &mut Scheduler, feed: ClassId, pages: bool) -> Vec<Event> {
+        let mut events = Vec::new();
+        for _ in 0..40 {
+            let launches = s.tick(0);
+            events.extend(s.drain_events());
+            if launches.is_empty() {
+                break;
+            }
+            for l in launches {
+                let outs = l
+                    .rows
+                    .iter()
+                    .map(|r| {
+                        let RowKind::Ar { tokens, sample, .. } = &r.kind else {
+                            panic!()
+                        };
+                        if l.stepper != 0 {
+                            return RowOutput::Token(9);
+                        }
+                        let extras = if pages {
+                            let pages = s.arena.alloc(feed, tokens.len()).unwrap();
+                            vec![(Payload::Pages { class: feed, pages }, tokens.len() as u64)]
+                        } else {
+                            vec![]
+                        };
+                        if *sample {
+                            RowOutput::TokenAnd(7, extras)
+                        } else {
+                            RowOutput::Elements(extras)
+                        }
+                    })
+                    .collect();
+                s.complete(l.id, outs, 0.001).unwrap();
+            }
+            events.extend(s.drain_events());
+        }
+        events
+    }
+
+    #[test]
+    fn a_cached_prompt_is_recomputed_for_the_talker() {
+        let (mut s, feed, p) = setup();
+        submit(&mut s, p.clone(), 1, &[1, 2, 3, 4, 5], 2);
+        let events = drive(&mut s, feed, true);
+        assert_eq!(events.last(), Some(&Event::Finished { request: 1 }));
+        // The same prompt again: its KV is in the index, but the talker needs every hidden state.
+        submit(&mut s, p, 2, &[1, 2, 3, 4, 5], 2);
+        let l = s.tick(0);
+        let RowKind::Ar { tokens, start, .. } = &l[0].rows[0].kind else {
+            panic!()
+        };
+        assert_eq!((*start, tokens.len()), (0, 5));
+    }
+
+    #[test]
+    fn a_feed_that_ends_short_fails_the_request() {
+        let (mut s, feed, p) = setup();
+        submit(&mut s, p, 1, &[1, 2, 3, 4, 5], 1);
+        let events = drive(&mut s, feed, false);
+        assert!(matches!(
+            events.last(),
+            Some(Event::Failed { request: 1, reason }) if reason == "fed node talker got 0 of its 6 prompt positions"
+        ));
+        assert!(s.is_empty());
+    }
+
+    #[test]
+    fn second_port_window_holds_the_thinker_back() {
+        let (mut s, feed, p) = setup();
+        let mut prompts = HashMap::new();
+        prompts.insert(0, Payload::Tokens(vec![1, 2, 3]));
+        prompts.insert(1, Payload::Tokens(vec![4]));
+        let mut sampling = HashMap::new();
+        sampling.insert(
+            0,
+            SamplingParams {
+                max_new: 20,
+                eos: vec![],
+                ..Default::default()
+            },
+        );
+        s.submit(1, p, prompts, sampling, HashMap::new(), HashMap::new(), 0)
+            .unwrap();
+        // Run only the thinker: 3 prompt positions + 3 decode feeds fill the window of 6.
+        let mut thinker_launches = 0;
+        for _ in 0..10 {
+            let launches = s.tick(0);
+            let Some(l) = launches.into_iter().find(|l| l.stepper == 0) else {
+                break;
+            };
+            thinker_launches += 1;
+            let outs = l
+                .rows
+                .iter()
+                .map(|r| {
+                    let RowKind::Ar { tokens, sample, .. } = &r.kind else {
+                        panic!()
+                    };
+                    let pages = s.arena.alloc(feed, tokens.len()).unwrap();
+                    let extra = (Payload::Pages { class: feed, pages }, tokens.len() as u64);
+                    if *sample {
+                        RowOutput::TokenAnd(7, vec![extra])
+                    } else {
+                        RowOutput::Elements(vec![extra])
+                    }
+                })
+                .collect();
+            s.complete(l.id, outs, 0.001).unwrap();
+        }
+        assert_eq!(
+            thinker_launches, 4,
+            "prefill plus three decodes fill the window"
+        );
     }
 }

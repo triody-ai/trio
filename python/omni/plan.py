@@ -11,6 +11,8 @@ class Node:
     stepper: str
     kind: tuple
     device: int = 0
+    #: Output streams: port 0 is the main output, further ports carry what the stepper adds.
+    ports: int = 1
 
 
 @dataclass
@@ -18,6 +20,7 @@ class Edge:
     src: int
     dst: int
     window: int = 1 << 20
+    from_port: int = 0
 
 
 @dataclass
@@ -26,20 +29,20 @@ class Plan:
     edges: list[Edge] = field(default_factory=list)
     outputs: list[int] = field(default_factory=list)
 
-    def add(self, name: str, stepper: str, kind: tuple) -> int:
-        self.nodes.append(Node(name, stepper, kind))
+    def add(self, name: str, stepper: str, kind: tuple, ports: int = 1) -> int:
+        self.nodes.append(Node(name, stepper, kind, ports=ports))
         return len(self.nodes) - 1
 
-    def connect(self, src: int, dst: int, window: int = 1 << 20) -> None:
-        self.edges.append(Edge(src, dst, window))
+    def connect(self, src: int, dst: int, window: int = 1 << 20, from_port: int = 0) -> None:
+        self.edges.append(Edge(src, dst, window, from_port))
 
     def node(self, name: str) -> int:
         return next(i for i, n in enumerate(self.nodes) if n.name == name)
 
     def to_dict(self) -> dict:
         return {
-            "nodes": [{"name": n.name, "stepper": n.stepper, "kind": n.kind, "device": n.device} for n in self.nodes],
-            "edges": [{"from": e.src, "to": e.dst, "window": e.window} for e in self.edges],
+            "nodes": [{"name": n.name, "stepper": n.stepper, "kind": n.kind, "device": n.device, "ports": n.ports} for n in self.nodes],
+            "edges": [{"from": e.src, "from_port": e.from_port, "to": e.dst, "window": e.window} for e in self.edges],
             "outputs": list(self.outputs),
         }
 
@@ -50,7 +53,8 @@ class Plan:
             out = " -> client" if i in self.outputs else ""
             lines.append(f"[{i}] {n.name}: {n.stepper} {kind} @device{n.device}{out}")
         for e in self.edges:
-            lines.append(f"    {self.nodes[e.src].name} -> {self.nodes[e.dst].name} window={e.window}")
+            port = f":{e.from_port}" if e.from_port else ""
+            lines.append(f"    {self.nodes[e.src].name}{port} -> {self.nodes[e.dst].name} window={e.window}")
         return "\n".join(lines)
 
 
@@ -81,6 +85,22 @@ def orpheus(lm: str = "lm", codes: str = "codes", codec: str = "snac", window: i
     p.connect(a, f, window)
     p.connect(f, c, window)
     p.outputs.append(c)
+    return p
+
+
+def qwen_omni(thinker: str = "thinker", talker: str = "talker", wav: str = "token2wav") -> Plan:
+    """Thinker text on port 0; its hidden states on port 1 feed the talker, whose codec tokens become audio.
+
+    The talker's prompt is the whole thinker prompt, so that edge's window
+    must hold one; the vectors are small and the windows are not a knob here.
+    """
+    p = Plan()
+    t = p.add("thinker", thinker, ("ar",), ports=2)
+    k = p.add("talker", talker, ("fed",))
+    w = p.add("wav", wav, ("map", 1 << 40, 0))  # the whole code sequence at once
+    p.connect(t, k, 1 << 20, from_port=1)
+    p.connect(k, w, 1 << 20)
+    p.outputs = [t, w]
     return p
 
 

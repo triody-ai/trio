@@ -63,6 +63,16 @@ fn payload_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Payload> {
     }
 }
 
+fn elements_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Vec<(Payload, u64)>> {
+    let mut elems = Vec::new();
+    for e in obj.try_iter()? {
+        let e = e?;
+        let e = e.downcast::<PyTuple>()?;
+        elems.push((payload_from_py(&e.get_item(0)?)?, e.get_item(1)?.extract()?));
+    }
+    Ok(elems)
+}
+
 fn clock_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Option<Clock>> {
     if obj.is_none() {
         return Ok(None);
@@ -129,6 +139,7 @@ fn plan_from_py(d: &Bound<'_, PyDict>) -> PyResult<Plan> {
         let tag: String = kind.get_item(0)?.extract()?;
         let kind = match tag.as_str() {
             "ar" => Kind::Ar,
+            "fed" => Kind::Fed,
             "map" => Kind::Map {
                 stride: kind.get_item(1)?.extract()?,
                 lookback: kind.get_item(2)?.extract()?,
@@ -149,6 +160,7 @@ fn plan_from_py(d: &Bound<'_, PyDict>) -> PyResult<Plan> {
                 .extract()?,
             kind,
             device: n.get_item("device")?.map_or(Ok(0), |v| v.extract())?,
+            ports: n.get_item("ports")?.map_or(Ok(1), |v| v.extract())?,
         });
     }
     if let Some(edges) = d.get_item("edges")? {
@@ -160,6 +172,7 @@ fn plan_from_py(d: &Bound<'_, PyDict>) -> PyResult<Plan> {
                     .get_item("from")?
                     .ok_or_else(|| PyKeyError::new_err("from"))?
                     .extract()?,
+                from_port: e.get_item("from_port")?.map_or(Ok(0), |v| v.extract())?,
                 to: e
                     .get_item("to")?
                     .ok_or_else(|| PyKeyError::new_err("to"))?
@@ -187,8 +200,12 @@ pub struct Row {
     pub start: u64,
     pub pages: Vec<u32>,
     pub state: Vec<u32>,
+    /// Fed nodes: one embedding page per position of this step.
+    pub embeds: Vec<u32>,
     pub sample: bool,
     pub sampling: Option<Py<PyAny>>,
+    pub generated: u32,
+    pub warmup: u64,
     pub context: Vec<i32>,
     // map: elements are (pos, len, payload)
     pub elements: Vec<(u64, u64, Py<PyAny>)>,
@@ -219,8 +236,11 @@ fn row_to_py(py: Python<'_>, r: &crate::sched::Row) -> PyResult<Py<Row>> {
         start: 0,
         pages: Vec::new(),
         state: Vec::new(),
+        embeds: Vec::new(),
         sample: false,
         sampling: None,
+        generated: 0,
+        warmup: 0,
         context: Vec::new(),
         elements: Vec::new(),
         from_pos: 0,
@@ -237,15 +257,23 @@ fn row_to_py(py: Python<'_>, r: &crate::sched::Row) -> PyResult<Py<Row>> {
             start,
             pages,
             state,
+            embeds,
             sample,
             sampling,
+            generated,
+            warmup,
             context,
+            cond,
         } => {
+            row.generated = *generated;
+            row.warmup = *warmup;
             row.kind = "ar".into();
             row.tokens = tokens.clone();
             row.start = *start;
             row.pages = pages.clone();
             row.state = state.clone();
+            row.embeds = embeds.clone();
+            row.cond = cond.as_ref().map(|c| payload_to_py(py, c)).transpose()?;
             row.sample = *sample;
             row.sampling = Some(sampling_to_py(py, sampling)?);
             row.context = context.clone();
@@ -256,9 +284,11 @@ fn row_to_py(py: Python<'_>, r: &crate::sched::Row) -> PyResult<Py<Row>> {
             to,
             fresh,
             last,
+            cond,
         } => {
             row.kind = "map".into();
             row.fresh = *fresh;
+            row.cond = cond.as_ref().map(|c| payload_to_py(py, c)).transpose()?;
             row.elements = elements
                 .iter()
                 .map(|e: &Element| Ok((e.pos, e.len, payload_to_py(py, &e.payload)?)))
@@ -378,7 +408,8 @@ impl PyScheduler {
 
     // ----- requests -----
 
-    #[pyo3(signature = (id, plan, prompts, sampling=None, clocks=None, now_ns=0))]
+    #[pyo3(signature = (id, plan, prompts, sampling=None, clocks=None, conds=None, now_ns=0))]
+    #[allow(clippy::too_many_arguments)]
     fn submit(
         &mut self,
         id: u64,
@@ -386,6 +417,7 @@ impl PyScheduler {
         prompts: &Bound<'_, PyDict>,
         sampling: Option<&Bound<'_, PyDict>>,
         clocks: Option<&Bound<'_, PyDict>>,
+        conds: Option<&Bound<'_, PyDict>>,
         now_ns: u64,
     ) -> PyResult<()> {
         let plan = plan_from_py(plan)?;
@@ -410,8 +442,14 @@ impl PyScheduler {
                 }
             }
         }
+        let mut k = HashMap::new();
+        if let Some(conds) = conds {
+            for (key, v) in conds.iter() {
+                k.insert(key.extract::<usize>()?, payload_from_py(&v)?);
+            }
+        }
         self.inner
-            .submit(id, plan, p, s, c, now_ns)
+            .submit(id, plan, p, s, c, k, now_ns)
             .map_err(PyValueError::new_err)
     }
 
@@ -460,8 +498,9 @@ impl PyScheduler {
             .collect()
     }
 
-    /// `outputs[i]` is an int (sampled token), None, or a list of
-    /// (payload, len) for produced elements.
+    /// `outputs[i]` is an int (sampled token), None, a list of
+    /// (payload, len) for produced elements, or (int, list) for a token
+    /// with elements for the node's second port.
     fn complete(
         &mut self,
         launch: u64,
@@ -475,14 +514,10 @@ impl PyScheduler {
                 RowOutput::Nothing
             } else if let Ok(t) = o.extract::<i32>() {
                 RowOutput::Token(t)
+            } else if let Ok((t, extras)) = o.extract::<(i32, Bound<'_, PyAny>)>() {
+                RowOutput::TokenAnd(t, elements_from_py(&extras)?)
             } else {
-                let mut elems = Vec::new();
-                for e in o.try_iter()? {
-                    let e = e?;
-                    let e = e.downcast::<PyTuple>()?;
-                    elems.push((payload_from_py(&e.get_item(0)?)?, e.get_item(1)?.extract()?));
-                }
-                RowOutput::Elements(elems)
+                RowOutput::Elements(elements_from_py(&o)?)
             };
             outs.push(out);
         }

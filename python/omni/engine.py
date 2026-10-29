@@ -84,11 +84,11 @@ class Engine:
     # ----- requests -----
 
     def submit(self, plan: Plan, prompts: dict, sampling: dict | None = None, clocks: dict | None = None,
-               on_event: Callable[[Event], None] | None = None) -> int:
+               on_event: Callable[[Event], None] | None = None, conds: dict | None = None) -> int:
         with self.wake:
             rid = self.next_id
             self.next_id += 1
-            self.core.submit(rid, plan.to_dict(), prompts, sampling or {}, clocks or {}, time.monotonic_ns())
+            self.core.submit(rid, plan.to_dict(), prompts, sampling or {}, clocks or {}, conds or {}, time.monotonic_ns())
             if on_event is not None:
                 self.callbacks[rid] = on_event
             self.wake.notify()

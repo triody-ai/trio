@@ -16,7 +16,7 @@ import torch
 @dataclass(frozen=True)
 class Manifest:
     name: str
-    #: "ar" | "map" | "diffusion"
+    #: "ar" | "fed" | "map" | "diffusion"
     kind: str
     #: Tokens one launch may process.
     max_tokens: int = 4096
