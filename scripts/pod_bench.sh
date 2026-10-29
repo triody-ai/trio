@@ -22,8 +22,9 @@ vllm)
         python -m venv /root/vllm-venv
         /root/vllm-venv/bin/pip install -q vllm httpx
     fi
-    /root/vllm-venv/bin/python -m vllm.entrypoints.openai.api_server --model "$model" --host 127.0.0.1 --port "$port" \
-        --max-model-len 4096 > "/tmp/$engine-serve.log" 2>&1 &
+    # vLLM's JIT shells out to ninja, which must be on PATH, not just in the venv.
+    PATH="/root/vllm-venv/bin:$PATH" /root/vllm-venv/bin/python -m vllm.entrypoints.openai.api_server --model "$model" \
+        --host 127.0.0.1 --port "$port" --max-model-len 4096 > "/tmp/$engine-serve.log" 2>&1 &
     ;;
 *)
     echo "engine must be omni or vllm" >&2
