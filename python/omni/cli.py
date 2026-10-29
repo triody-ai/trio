@@ -72,9 +72,21 @@ def generate(a: argparse.Namespace) -> None:
     print(f"\n{n} tokens in {dt:.2f}s ({n / dt:.1f} tok/s)", file=sys.stderr)
 
 
+def explain(a: argparse.Namespace) -> None:
+    from . import plan
+
+    plans = {"llm": plan.llm("lm"), "orpheus": plan.orpheus(), "dit": plan.diffusion("dit", a.steps, decoder="vae")}
+    print(plans[a.pipeline].explain())
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="omni")
     sub = p.add_subparsers(dest="cmd", required=True)
+
+    e = sub.add_parser("explain", help="print the plan a pipeline runs")
+    e.add_argument("pipeline", choices=["llm", "orpheus", "dit"])
+    e.add_argument("--steps", type=int, default=50)
+    e.set_defaults(fn=explain)
 
     s = sub.add_parser("serve", help="serve a model over an OpenAI-compatible API")
     s.add_argument("model")

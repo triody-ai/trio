@@ -140,9 +140,16 @@ class Completion:
         return out
 
 
+class TooLong(ValueError):
+    pass
+
+
 async def _run(server: Server, request: Request, prompt: list[int], body: dict):
     """Drive one generation; yields (delta_text, finish_reason | None, tokens so far)."""
     sampling = _sampling(body, server.eos)
+    limit = server.lm.cfg.max_position
+    if len(prompt) + sampling["max_new"] > limit:
+        raise TooLong(f"prompt ({len(prompt)}) plus max_tokens ({sampling['max_new']}) exceeds the context of {limit}")
     c = Completion(server, _stops(body))
     async for e in server.generate(server.text_plan, {0: ("tokens", prompt)}, {0: sampling}):
         if e[0] == "output":
@@ -187,7 +194,8 @@ def create_app(server: Server) -> Starlette:
         return JSONResponse({"error": "server has no language model"}, status_code=400)
 
     async def models(_: Request):
-        return JSONResponse({"object": "list", "data": [{"id": server.model, "object": "model", "owned_by": "omni"}]})
+        pipelines = [name for name, p in (("text", server.text_plan), ("speech", server.speech_plan), ("image", server.image_plan)) if p]
+        return JSONResponse({"object": "list", "data": [{"id": server.model, "object": "model", "owned_by": "omni", "pipelines": pipelines}]})
 
     async def chat(request: Request):
         if server.text_plan is None:
@@ -215,9 +223,12 @@ def create_app(server: Server) -> Starlette:
             return StreamingResponse(stream(), media_type="text/event-stream")
 
         text, finish, n = "", "stop", 0
-        async for delta, f, n in _run(server, request, prompt, body):
-            text += delta
-            finish = f or finish
+        try:
+            async for delta, f, n in _run(server, request, prompt, body):
+                text += delta
+                finish = f or finish
+        except TooLong as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
         return JSONResponse({
             "id": rid, "object": "chat.completion", "created": created, "model": server.model,
             "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": finish}],
@@ -247,9 +258,12 @@ def create_app(server: Server) -> Starlette:
             return StreamingResponse(stream(), media_type="text/event-stream")
 
         text, finish = "", "stop"
-        async for delta, f, _ in _run(server, request, prompt, body):
-            text += delta
-            finish = f or finish
+        try:
+            async for delta, f, _ in _run(server, request, prompt, body):
+                text += delta
+                finish = f or finish
+        except TooLong as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
         return JSONResponse(obj(text, finish))
 
     async def speech(request: Request):

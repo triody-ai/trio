@@ -85,4 +85,10 @@ def test_chat_completions(served):
 def test_health_and_models(served):
     client, _ = served
     assert client.get("/health").json()["status"] == "ok"
-    assert client.get("/v1/models").json()["data"][0]["object"] == "model"
+    assert client.get("/v1/models").json()["data"][0]["pipelines"] == ["text"]
+
+
+def test_too_long_is_rejected(served):
+    client, _ = served
+    r = client.post("/v1/completions", json={"prompt": words([5] * 200), "max_tokens": 100})
+    assert r.status_code == 400 and "context" in r.json()["error"]
