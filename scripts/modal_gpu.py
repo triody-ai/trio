@@ -1,9 +1,11 @@
 """GPU checks on Modal: build the extension in the image, run the GPU test
-suite, generate with a real model, report tokens per second.
+suite, exercise each pipeline with real weights, report numbers.
 
-    modal run scripts/modal_gpu.py            # tests
-    modal run scripts/modal_gpu.py --generate # Qwen2.5-0.5B-Instruct sanity
-    modal run scripts/modal_gpu.py --gpu A100-40GB --model Qwen/Qwen2.5-1.5B-Instruct --generate
+    modal run scripts/modal_gpu.py                       # GPU tests
+    modal run scripts/modal_gpu.py --gen                 # Qwen2.5-0.5B-Instruct, tokens/s
+    modal run scripts/modal_gpu.py --speech              # Orpheus -> SNAC, first-audio latency
+    modal run scripts/modal_gpu.py --image               # DiT-XL/2 class-conditional PNGs
+    modal run scripts/modal_gpu.py --gen --gpu H100 --model Qwen/Qwen3.8-27B
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ from pathlib import Path
 import modal
 
 ROOT = Path(__file__).resolve().parent.parent
+HF = "/root/.cache/huggingface"
 
 image = (
     modal.Image.debian_slim(python_version="3.12")
@@ -20,6 +23,7 @@ image = (
     .run_commands("curl https://sh.rustup.rs -sSf | sh -s -- -y --profile minimal")
     .env({"PATH": "/root/.cargo/bin:/usr/local/bin:/usr/bin:/bin"})
     .pip_install("torch==2.8.0", "maturin>=1.7", "pytest", "transformers>=4.51", "httpx", "snac")
+    .pip_install("flash-linear-attention==0.6.0", "diffusers>=0.33")
     .add_local_dir(ROOT / "core", "/root/omni/core", copy=True)
     .add_local_dir(ROOT / "python", "/root/omni/python", copy=True)
     .add_local_dir(ROOT / "tests", "/root/omni/tests", copy=True)
@@ -32,16 +36,17 @@ image = (
 
 app = modal.App("omni-gpu", image=image)
 hf_cache = modal.Volume.from_name("omni-hf-cache", create_if_missing=True)
+common = dict(timeout=3600, volumes={HF: hf_cache})
 
 
-@app.function(gpu="L4", timeout=1800, volumes={"/root/.cache/huggingface": hf_cache})
+@app.function(gpu="L4", **common)
 def tests(args: str) -> int:
     import subprocess
 
     return subprocess.call(["pytest", "-q", *args.split()], cwd="/root/omni")
 
 
-@app.function(gpu="L4", timeout=1800, volumes={"/root/.cache/huggingface": hf_cache})
+@app.function(gpu="L4", **common)
 def generate(model: str, prompt: str, max_new: int) -> None:
     import subprocess
 
@@ -49,10 +54,77 @@ def generate(model: str, prompt: str, max_new: int) -> None:
     hf_cache.commit()
 
 
+def _serve(model: str, pipeline: str, **kw):
+    from omni.server import Server, create_app
+
+    server = Server(model, device="cuda", pipeline=pipeline, **kw)
+    server.start()
+    return server, create_app(server)
+
+
+@app.function(gpu="A100-40GB", **common)
+def speech(model: str, text: str) -> dict:
+    """Orpheus through /v1/audio/speech: time to first audio chunk, real-time factor."""
+    import time
+
+    import httpx
+
+    server, app_ = _serve(model, "orpheus")
+    try:
+        t0 = time.perf_counter()
+        first = None
+        chunks = []
+        with httpx.Client(transport=httpx.ASGITransport(app=app_), base_url="http://omni") as client:
+            with client.stream("POST", "/v1/audio/speech", json={"input": text, "response_format": "pcm"}, timeout=600) as r:
+                for chunk in r.iter_bytes():
+                    if first is None:
+                        first = time.perf_counter() - t0
+                    chunks.append(chunk)
+        total = time.perf_counter() - t0
+        pcm = b"".join(chunks)
+        seconds = len(pcm) / 2 / 24000
+        out = Path(HF) / "omni" / "orpheus-sample.pcm"
+        out.write_bytes(pcm)
+        hf_cache.commit()
+        return {"first_audio_s": first, "total_s": total, "audio_s": seconds, "rtf": total / seconds if seconds else None,
+                "text": text}
+    finally:
+        server.close()
+
+
+@app.function(gpu="L4", **common)
+def image(labels: list[int], steps: int) -> dict:
+    """DiT-XL/2 through /v1/images/generations, one request per label."""
+    import base64
+    import time
+
+    import httpx
+
+    server, app_ = _serve(f"{HF}/omni/dit-xl-2-256", "dit", steps=steps)
+    try:
+        t0 = time.perf_counter()
+        sizes = {}
+        with httpx.Client(transport=httpx.ASGITransport(app=app_), base_url="http://omni") as client:
+            for label in labels:
+                r = client.post("/v1/images/generations", json={"prompt": label, "seed": 0}, timeout=600)
+                r.raise_for_status()
+                png = base64.b64decode(r.json()["data"][0]["b64_json"])
+                (Path(HF) / "omni" / f"dit-{label}.png").write_bytes(png)
+                sizes[label] = len(png)
+        hf_cache.commit()
+        return {"seconds": time.perf_counter() - t0, "png_bytes": sizes, "steps": steps}
+    finally:
+        server.close()
+
+
 @app.local_entrypoint()
-def main(gen: bool = False, gpu: str = "L4", model: str = "Qwen/Qwen2.5-0.5B-Instruct", args: str = "tests -m gpu"):
+def main(gen: bool = False, speech_: bool = False, image_: bool = False, gpu: str = "L4",
+         model: str = "Qwen/Qwen2.5-0.5B-Instruct", args: str = "tests -m gpu", steps: int = 50):
     if gen:
         generate.with_options(gpu=gpu).remote(model, "Explain what a page table is in two sentences.", 128)
+    elif speech_:
+        print(speech.with_options(gpu=gpu).remote("canopylabs/orpheus-3b-0.1-ft", "Pages, streams and plans: an engine that treats a model as a graph."))
+    elif image_:
+        print(image.with_options(gpu=gpu).remote([207, 360, 980], steps))
     else:
-        code = tests.with_options(gpu=gpu).remote(args)
-        raise SystemExit(code)
+        raise SystemExit(tests.with_options(gpu=gpu).remote(args))

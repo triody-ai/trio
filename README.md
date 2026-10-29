@@ -15,40 +15,65 @@ omni starts from the graph. Four data structures, nothing else:
 | | |
 |---|---|
 | **Step** | Every network is a stepper: AR decode, a denoising step, an encoder pass, a vocoder chunk. One scheduler batches steps across requests, whatever the network. |
-| **Page** | One arena per device. Weights, KV cache, latents and codec state are pages in it, with reference counts, copy-on-write and a content index. Memory flows between models instead of being carved up. |
+| **Page** | One arena per device. Weights, KV cache, latents and recurrent state are pages in it, with reference counts, copy-on-write and a content index. Memory flows between models instead of being carved up. |
 | **Stream** | Nodes are joined by bounded, position-stamped channels. Backpressure is the window; barge-in is truncation; deadlines come from the sink's clock and inherit upstream. |
 | **Plan** | A request is a DAG of steppers and streams. It is data: printable, diffable, transformed by passes. |
 
 The scheduler, allocator and streams are Rust (`core/`). Models, kernels and
 the server are Python (`python/omni/`). Python runs the math; it never
-decides what runs next.
+decides what runs next. [docs/DESIGN.md](docs/DESIGN.md) has the reasoning.
 
-## Status
+## What works
 
-Pre-release. What exists and what is verified:
+| | Models | Verified |
+|---|---|---|
+| Text | Llama 1/2/3, Mistral, Qwen2/2.5, Qwen3 | token-exact against transformers; CUDA |
+| Text, hybrid linear attention | Qwen3.5, Qwen3.8 (text only) | token-exact against transformers on CPU |
+| Speech | Orpheus 3B → SNAC, streaming PCM with deadlines | real SNAC on CPU; CUDA pending |
+| Images | DiT-XL/2 (class-conditional) → SD VAE | against diffusers on CPU; CUDA pending |
 
-| Area | State |
-|---|---|
-| Arena, streams, plans, scheduler | implemented, unit tested |
-| Autoregressive LLMs (Llama, Qwen2, Qwen3) | in progress |
-| OpenAI-compatible server | in progress |
-| Speech pipeline (LLM → codec, streaming audio) | planned |
-| Diffusion (DiT) | planned |
-| Qwen3.5 / Qwen3.8 (hybrid linear attention, vision) | planned |
-| Qwen-Omni (thinker → talker → wav) | planned |
-| Tensor parallel, multi-node | planned |
+Engine features: continuous batching across steppers, chunked prefill,
+block-level prefix caching, LIFO preemption with cache recovery, EDF
+scheduling from stream deadlines, an online cost model, CUDA graphs for
+decode, Triton paged attention, repetition penalty, stop strings, SSE
+streaming.
 
-## Build
+Not yet: tensor parallelism, multi-node, speculative decoding, quantization,
+Qwen-Omni (thinker/talker/wav), vision inputs.
+
+## Use
 
 ```bash
-python -m venv .venv && . .venv/bin/activate
-pip install maturin
-maturin develop --release
-pytest
+pip install maturin && maturin develop --release          # or: pip install .
+
+omni generate Qwen/Qwen2.5-0.5B-Instruct --prompt "What is a page table?" --chat
+omni serve Qwen/Qwen2.5-1.5B-Instruct                      # /v1/chat/completions, /v1/completions
+omni serve canopylabs/orpheus-3b-0.1-ft --pipeline orpheus # + /v1/audio/speech (wav or pcm, streamed)
+omni serve path/to/dit-xl-2-256 --pipeline dit             # /v1/images/generations (prompt = ImageNet class)
 ```
 
-Rust 1.80+ and Python 3.10+.
+`scripts/convert_dit.py` turns `facebook/DiT-XL-2-256` into the safetensors
+layout the dit pipeline loads.
 
-## License
+```python
+from omni import plan
+from omni.engine import Engine
+from omni.models import decoder
 
-Apache-2.0.
+engine = Engine("cuda")
+engine.add(decoder("Qwen/Qwen2.5-0.5B-Instruct"))
+engine.submit(plan.llm("lm"), {0: ("tokens", prompt_ids)}, {0: {"max_new": 64, "temperature": 0.0}}, on_event=print)
+while engine.step():
+    pass
+```
+
+## Develop
+
+```bash
+cargo test                                    # the core
+maturin develop --release && pytest           # engine, models, server (CPU)
+modal run scripts/modal_gpu.py                # GPU kernels and graphs
+modal run scripts/modal_bench.py --engine omni|vllm
+```
+
+Rust 1.80+, Python 3.10+, Apache-2.0.
