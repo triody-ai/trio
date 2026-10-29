@@ -112,8 +112,7 @@ class Qwen35(Stepper):
     def __init__(self, model: str, name: str = "lm", dtype: torch.dtype | None = None, tokens_per_page: int = 16,
                  max_tokens: int = 8192, max_rows: int = 256):
         self.path = loader.resolve(model)
-        self.cfg = LlamaLike = Qwen35Config.from_hf(loader.config(self.path))
-        del LlamaLike
+        self.cfg = Qwen35Config.from_hf(loader.config(self.path))
         self.dtype = dtype
         self.tpp = tokens_per_page
         #: When a list, the residual stream after the embedding and every layer is appended to it.
