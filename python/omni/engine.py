@@ -1,0 +1,142 @@
+"""The engine: one device, one arena, one scheduler, many steppers.
+
+Python here does three things per tick: ask the scheduler what to run,
+run it, report what came out.  Everything else is the scheduler's.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections.abc import Callable
+
+import torch
+
+from ._core import PyScheduler
+from .arena import Arena
+from .plan import Plan
+from .stepper import Binding, Stepper
+
+Event = tuple
+
+
+def _arena_bytes(device: torch.device, memory: int | float) -> int:
+    if isinstance(memory, int):
+        return memory
+    if device.type == "cuda":
+        free, total = torch.cuda.mem_get_info(device)
+        return int(total * memory) - (total - free)
+    return int((8 << 30) * memory)
+
+
+class Engine:
+    def __init__(self, device: str = "cuda", memory: int | float = 0.9, chunk_bytes: int = 2 << 20):
+        self.device = torch.device(device)
+        nbytes = _arena_bytes(self.device, memory)
+        self.core = PyScheduler(nbytes, chunk_bytes)
+        self.arena = Arena(self.core, self.device, nbytes, chunk_bytes)
+        self.steppers: list[Stepper] = []
+        self.lock = threading.Lock()
+        self.wake = threading.Condition(self.lock)
+        self.callbacks: dict[int, Callable[[Event], None]] = {}
+        self.next_id = 1
+
+    def add(self, stepper: Stepper) -> int:
+        m = stepper.manifest
+        kv = kv_class = kv_bytes = None
+        if m.kv is not None:
+            kv_bytes, tpp = m.kv
+            kv_class = self.arena.page_class(f"{m.name}.kv", kv_bytes)
+            kv = (kv_class, tpp)
+        state = state_class = state_bytes = None
+        if m.state_pages is not None:
+            state_bytes, n = m.state_pages
+            state_class = self.arena.page_class(f"{m.name}.state", state_bytes)
+            state = (state_class, n)
+        sid = self.core.register(
+            m.name,
+            m.max_tokens,
+            m.max_rows,
+            kv=kv,
+            state_bytes_per_token=m.state_bytes_per_token,
+            state_pages=state,
+            reservation=m.reservation,
+        )
+        assert sid == len(self.steppers)
+        self.steppers.append(stepper)
+        stepper.bind(Binding(self.device, self.arena, kv_class, kv_bytes, state_class, state_bytes))
+        return sid
+
+    # ----- requests -----
+
+    def submit(self, plan: Plan, prompts: dict, sampling: dict | None = None, clocks: dict | None = None,
+               on_event: Callable[[Event], None] | None = None) -> int:
+        with self.wake:
+            rid = self.next_id
+            self.next_id += 1
+            self.core.submit(rid, plan.to_dict(), prompts, sampling or {}, clocks or {}, time.monotonic_ns())
+            if on_event is not None:
+                self.callbacks[rid] = on_event
+            self.wake.notify()
+        return rid
+
+    def feed(self, rid: int, node: int, tokens: list[int], close: bool) -> None:
+        with self.wake:
+            self.core.feed(rid, node, tokens, close)
+            self.wake.notify()
+
+    def abort(self, rid: int) -> None:
+        with self.lock:
+            self.core.abort(rid)
+            self.callbacks.pop(rid, None)
+
+    def truncate(self, rid: int, node: int, pos: int) -> None:
+        with self.wake:
+            self.core.truncate(rid, node, pos)
+            self.wake.notify()
+
+    def __len__(self) -> int:
+        with self.lock:
+            return len(self.core)
+
+    # ----- the loop -----
+
+    def step(self) -> bool:
+        """One tick.  Returns whether anything ran."""
+        with self.lock:
+            launches = self.core.tick(time.monotonic_ns())
+        if not launches:
+            return False
+        for launch in launches:
+            stepper = self.steppers[launch.stepper]
+            t0 = time.perf_counter()
+            outputs = stepper.step(launch.rows)
+            self._sync()
+            elapsed = time.perf_counter() - t0
+            with self.lock:
+                self.core.complete(launch.id, outputs, elapsed)
+                events = self.core.events()
+            self._dispatch(events)
+        return True
+
+    def run(self, stop: threading.Event) -> None:
+        while not stop.is_set():
+            if self.step():
+                continue
+            with self.wake:
+                self.wake.wait(timeout=0.05 if len(self.core) == 0 else 0.001)
+
+    def _sync(self) -> None:
+        if self.device.type == "cuda":
+            torch.cuda.synchronize(self.device)
+        elif self.device.type == "mps":
+            torch.mps.synchronize()
+
+    def _dispatch(self, events: list[Event]) -> None:
+        for e in events:
+            rid = e[1]
+            cb = self.callbacks.get(rid)
+            if cb is not None:
+                cb(e)
+            if e[0] != "output":
+                self.callbacks.pop(rid, None)

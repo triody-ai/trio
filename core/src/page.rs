@@ -90,8 +90,10 @@ impl Arena {
     }
 
     /// Register a page class.  `page_bytes` must divide the chunk size.
+    /// Pages are packed from the start of each chunk; a page's bytes start at
+    /// `(page / pages_per_chunk) * chunk_bytes + (page % pages_per_chunk) * page_bytes`.
     pub fn class(&mut self, name: &str, page_bytes: usize) -> ClassId {
-        assert!(page_bytes > 0 && self.chunk_bytes.is_multiple_of(page_bytes));
+        assert!(page_bytes > 0 && page_bytes <= self.chunk_bytes);
         let ppc = (self.chunk_bytes / page_bytes) as u32;
         self.classes.push(Class {
             name: name.to_string(),
@@ -335,13 +337,20 @@ mod tests {
     #[test]
     fn page_ids_map_to_distinct_byte_ranges() {
         let mut a = arena();
-        let kv = a.class("kv", 512 * 1024);
-        let pages = a.alloc(kv, 16).unwrap();
-        let mut offsets: Vec<usize> = pages.iter().map(|&p| p as usize * 512 * 1024).collect();
+        // 768 KB pages: two per 2 MB chunk, half a megabyte wasted per chunk.
+        let kv = a.class("kv", 768 * 1024);
+        assert_eq!(a.classes()[kv].pages_per_chunk, 2);
+        assert_eq!(a.available(kv), 8);
+        let pages = a.alloc(kv, 8).unwrap();
+        let mut offsets: Vec<usize> = pages
+            .iter()
+            .map(|&p| (p as usize / 2) * 2 * MB + (p as usize % 2) * 768 * 1024)
+            .collect();
         offsets.sort();
         offsets.dedup();
-        assert_eq!(offsets.len(), 16);
-        assert!(offsets.iter().all(|&o| o + 512 * 1024 <= 8 * MB));
+        assert_eq!(offsets.len(), 8);
+        assert!(offsets.windows(2).all(|w| w[0] + 768 * 1024 <= w[1]));
+        assert!(offsets.iter().all(|&o| o + 768 * 1024 <= 8 * MB));
     }
 
     #[test]

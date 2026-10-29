@@ -1,0 +1,39 @@
+"""Kernel registry: one name, several implementations, picked per device.
+
+Implementations register in order of preference.  Models ask for an op by
+name at bind time and never see which implementation they got.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+import torch
+
+_REGISTRY: dict[str, list[tuple[Callable[[torch.device], bool], Callable]]] = {}
+
+
+def register(op: str, available: Callable[[torch.device], bool]):
+    def deco(fn):
+        _REGISTRY.setdefault(op, []).append((available, fn))
+        return fn
+
+    return deco
+
+
+def select(op: str, device: torch.device) -> Callable:
+    for available, fn in _REGISTRY.get(op, []):
+        if available(device):
+            return fn
+    raise LookupError(f"no implementation of {op} for {device}")
+
+
+def always(_: torch.device) -> bool:
+    return True
+
+
+def cuda(device: torch.device) -> bool:
+    return device.type == "cuda"
+
+
+from . import reference  # noqa: E402,F401  (registers last: the fallback)

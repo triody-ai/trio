@@ -1,0 +1,89 @@
+"""Reference kernels in plain torch.  Correct everywhere, fast nowhere.
+
+Every faster implementation is checked against these.
+"""
+
+from __future__ import annotations
+
+import math
+
+import torch
+
+from . import always, register
+
+
+@register("write_kv", always)
+def write_kv(k_cache: torch.Tensor, v_cache: torch.Tensor, k: torch.Tensor, v: torch.Tensor, slots: torch.Tensor) -> None:
+    """Store k, v [T, KVH, D] into the caches at `slots` = (chunk, page, token) [T, 3]."""
+    c, p, t = slots.unbind(1)
+    k_cache[c, p, t] = k
+    v_cache[c, p, t] = v
+
+
+@register("attention", always)
+def attention(
+    q: torch.Tensor,
+    k_cache: torch.Tensor,
+    v_cache: torch.Tensor,
+    cu_seqlens_q: torch.Tensor,
+    seq_lens: torch.Tensor,
+    block_tables: torch.Tensor,
+    tokens_per_page: int,
+    scale: float,
+) -> torch.Tensor:
+    """Causal attention of packed queries over paged KV.
+
+    q: [T, H, D]; caches: [chunks, pages_per_chunk, tokens_per_page, KVH, D];
+    cu_seqlens_q: [B+1]; seq_lens: [B] context length including this step's
+    tokens; block_tables: [B, max_pages] page ids.
+    """
+    T, H, D = q.shape
+    kvh = k_cache.shape[3]
+    ppc = k_cache.shape[1]
+    rep = H // kvh
+    out = torch.empty_like(q)
+    cu = cu_seqlens_q.tolist()
+    lens = seq_lens.tolist()
+    for b in range(len(lens)):
+        L = lens[b]
+        nq = cu[b + 1] - cu[b]
+        pages = block_tables[b, : math.ceil(L / tokens_per_page)]
+        k = k_cache[pages // ppc, pages % ppc].reshape(-1, kvh, D)[:L]
+        v = v_cache[pages // ppc, pages % ppc].reshape(-1, kvh, D)[:L]
+        qb = q[cu[b] : cu[b + 1]].float()
+        k = k.repeat_interleave(rep, dim=1).float()
+        v = v.repeat_interleave(rep, dim=1).float()
+        s = torch.einsum("qhd,khd->hqk", qb, k) * scale
+        qpos = torch.arange(L - nq, L, device=q.device)[:, None]
+        kpos = torch.arange(L, device=q.device)[None, :]
+        s = s.masked_fill(kpos > qpos, float("-inf"))
+        p = torch.softmax(s, dim=-1)
+        out[cu[b] : cu[b + 1]] = torch.einsum("hqk,khd->qhd", p, v).to(q.dtype)
+    return out
+
+
+@register("rms_norm", always)
+def rms_norm(x: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.Tensor:
+    xf = x.float()
+    xf = xf * torch.rsqrt(xf.pow(2).mean(-1, keepdim=True) + eps)
+    return (xf * weight.float()).to(x.dtype)
+
+
+@register("rope", always)
+def rope(q: torch.Tensor, k: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Rotate q [T, H, D] and k [T, KVH, D] by per-token cos/sin [T, D/2] (neox style)."""
+
+    def rot(x):
+        x = x.float()
+        d = x.shape[-1] // 2
+        x1, x2 = x[..., :d], x[..., d:]
+        c = cos[:, None, :]
+        s = sin[:, None, :]
+        return torch.cat((x1 * c - x2 * s, x2 * c + x1 * s), dim=-1)
+
+    return rot(q).to(q.dtype), rot(k).to(k.dtype)
+
+
+@register("silu_mul", always)
+def silu_mul(gate: torch.Tensor, up: torch.Tensor) -> torch.Tensor:
+    return torch.nn.functional.silu(gate) * up
