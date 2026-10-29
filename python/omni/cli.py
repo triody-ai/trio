@@ -72,6 +72,27 @@ def generate(a: argparse.Namespace) -> None:
     print(f"\n{n} tokens in {dt:.2f}s ({n / dt:.1f} tok/s)", file=sys.stderr)
 
 
+def convert_dit(a: argparse.Namespace) -> None:
+    """facebook/DiT-XL-2-* ships pickled .bin weights; write the safetensors layout the dit pipeline loads."""
+    import json
+    import shutil
+    from pathlib import Path
+
+    from huggingface_hub import hf_hub_download
+    from safetensors.torch import save_file
+
+    out = Path(a.out)
+    for part in ("transformer", "vae"):
+        (out / part).mkdir(parents=True, exist_ok=True)
+        shutil.copy(hf_hub_download(a.repo, f"{part}/config.json"), out / part / "config.json")
+        sd = torch.load(hf_hub_download(a.repo, f"{part}/diffusion_pytorch_model.bin"), map_location="cpu", weights_only=True)
+        save_file({k: v.contiguous() for k, v in sd.items()}, out / part / "diffusion_pytorch_model.safetensors")
+        print(f"{part}: {len(sd)} tensors", file=sys.stderr)
+    with open(hf_hub_download(a.repo, "scheduler/scheduler_config.json")) as f:
+        (out / "scheduler_config.json").write_text(json.dumps(json.load(f)))
+    print(out)
+
+
 def explain(a: argparse.Namespace) -> None:
     from . import plan
 
@@ -82,6 +103,11 @@ def explain(a: argparse.Namespace) -> None:
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="omni")
     sub = p.add_subparsers(dest="cmd", required=True)
+
+    c = sub.add_parser("convert-dit", help="write a DiT checkpoint as safetensors for the dit pipeline")
+    c.add_argument("repo", nargs="?", default="facebook/DiT-XL-2-256")
+    c.add_argument("--out", required=True)
+    c.set_defaults(fn=convert_dit)
 
     e = sub.add_parser("explain", help="print the plan a pipeline runs")
     e.add_argument("pipeline", choices=["llm", "orpheus", "dit"])
