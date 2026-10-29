@@ -29,7 +29,11 @@ the network is, because batching is the only thing it does.
 
 The contract is small on purpose: `manifest` (what the stepper needs),
 `bind` (take memory once), `step` (advance a batch). A stepper never
-decides which rows to run, and never allocates device memory of its own.
+decides which rows to run, and never allocates device memory of its own:
+a row arrives with its KV pages, its resident state and the pages for
+what the step emits on a second port, and the scheduler takes back
+whatever the step did not fill. Memory is admission, and admission is
+the scheduler's.
 
 Prefill is not special: it is a step over n tokens. Chunking is the
 scheduler's choice of n, not a model feature.

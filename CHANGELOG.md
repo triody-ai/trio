@@ -12,6 +12,21 @@ over the whole chunk; the DiT's fp32 matmuls use TF32 (1.3e-4 on the
 mel).  Qwen2.5-Omni-3B now answers at 0.48-0.51x real time with the
 first audio after 2.0-2.3 s.  Samples per code come from the checkpoint.
 
+A review of the Qwen-Omni path fixed what it found: a stepper never
+allocates per-request memory, so the thinker's hidden-state pages now
+come from the scheduler with the row (an abort in flight or a failed
+step used to leak them, and an allocation failure took down the whole
+batch); a request that cannot grow with nothing to preempt fails with
+"out of memory" instead of spinning; truncate refuses fed and diffusion
+nodes before touching a stream; deadlines inherit through a fed edge by
+position; a done node no longer bounds its producer's window; a second
+port waits for room for a whole step.  token2wav's noise is a function
+of the request and the position, so chunks are the whole sequence
+exactly (tested across thirty seams); TF32 is scoped to the DiT.  The
+server refuses too-long requests before the first byte, streams one wav
+header, notices a client leaving while the talker speaks, and keeps the
+talker inside its context.
+
 Head to head with vLLM-Omni 0.32.0 on that card (scripts/pod_omni_compare.sh,
 bench/pipelines.py omni --url drives both): the same real-time factor
 once vLLM-Omni's thinker and talker run with CUDA graphs (0.48; 1.22-1.24
