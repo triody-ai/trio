@@ -64,7 +64,8 @@ def hf_run(model, prompt, thinker_new, talker_new):
     return text[0, len(prompt):].tolist(), wav.cpu()
 
 
-def omni_run(path, prompt, thinker_new, talker_new, max_tokens=64, device="cpu", wav=None, chunk=120, tpp=4):
+def omni_run(path, prompt, thinker_new, talker_new, max_tokens=64, device="cpu", wav=None, chunk=120, tpp=4,
+             eos=(CODEC_PAD, CODEC_END)):
     steppers = [Thinker(str(path), dtype=torch.float32, tokens_per_page=tpp, max_tokens=max_tokens),
                 Talker(str(path), dtype=torch.float32, tokens_per_page=tpp, max_tokens=max_tokens), wav or Token2Wav(str(path))]
     engine = Engine(device, memory=64 * MB, chunk_bytes=chunk_for(steppers))
@@ -77,7 +78,7 @@ def omni_run(path, prompt, thinker_new, talker_new, max_tokens=64, device="cpu",
         p,
         {0: ("tokens", prompt), 1: ("tokens", [len(prompt) + 2])},
         {0: {"max_new": thinker_new, "eos": [255], "temperature": 0.0},
-         1: {"max_new": talker_new, "eos": [CODEC_PAD, CODEC_END], "temperature": 0.0, "repetition_penalty": 1.05}},
+         1: {"max_new": talker_new, "eos": list(eos), "temperature": 0.0, "repetition_penalty": 1.05}},
         conds={0: ("tokens", [TEXT_BOS]), 2: ("tokens", [0])},
         on_event=events.append,
     )
@@ -103,7 +104,10 @@ class CodeStamp(Token2Wav):
         self.samples_per_code = STAMP
         self.graphs = {}
 
-    def audio(self, codes, start, end, name, whole=False):
+    def noise(self, request, lo, n):
+        return None
+
+    def audio(self, codes, start, end, name, whole=False, noise=None):
         return torch.tensor(codes[start:end], dtype=torch.int16).repeat_interleave(STAMP).numpy().tobytes()
 
 
@@ -135,6 +139,29 @@ def vocoder(path, device="cpu"):
     engine = Engine(device, memory=64 * MB, chunk_bytes=chunk_for([wav]))
     engine.add(wav)
     return wav
+
+
+class NoEos(Token2Wav):
+    """The random talker says the end-of-speech codes like any other; here nothing ends the audio."""
+
+    def bind(self, b):
+        super().bind(b)
+        self.eos = set()
+
+
+@torch.inference_mode()
+def test_chunks_are_the_whole_sequence(tmp_path):
+    """Chunk by chunk, with context and position-stamped noise, the audio is what one pass over all the codes gives."""
+    make(tmp_path)
+    prompt = [5, 17, 42, 9, 77, 3, 100]
+    # The tiny DiT's block is two codes; 2-code chunks with 84 codes of context exercise many seams.
+    chunked = omni_run(tmp_path, prompt, thinker_new=4, talker_new=60, chunk=2, eos=[], wav=NoEos(str(tmp_path)))[1]
+    codes = omni_run.codes
+    wav = vocoder(tmp_path)
+    mel = wav.mel(torch.tensor([codes]), wav.speakers["tiny"], wav.noise(1, 0, len(codes)))
+    whole = wav.model.code2wav_bigvgan_model(mel).reshape(-1)
+    assert chunked.numel() == whole.numel() == len(codes) * wav.samples_per_code
+    torch.testing.assert_close(chunked, whole.clamp(-1, 1), atol=2e-3, rtol=0)
 
 
 @torch.inference_mode()

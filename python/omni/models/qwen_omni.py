@@ -14,7 +14,9 @@ Text in only: the audio and vision encoders are not loaded yet.
 
 from __future__ import annotations
 
+import contextlib
 import math
+from dataclasses import replace
 from pathlib import Path
 
 import torch
@@ -73,20 +75,21 @@ class Thinker(Llama):
         thinker, talker, _ = configs(path)
         super().__init__(model, name="thinker", dtype=dtype, config=thinker["text_config"], prefix="thinker.", **kw)
         self.text_eos = talker["tts_text_end_token_id"]
+        # One page per position: its last hidden state plus its token's embedding, for the talker.
+        self.manifest = replace(self.manifest, emit=self.cfg.hidden * (4 if dtype == torch.float32 else 2))
 
     def bind(self, b: Binding) -> None:
         super().bind(b)
-        bytes_per_vector = self.cfg.hidden * self.w["embed"].element_size()
-        self.feed_class = b.arena.page_class("thinker.feed", bytes_per_vector)
-        self.feeds = b.arena.pages(bytes_per_vector, (self.cfg.hidden,), self.dtype)
+        self.emit_class = b.emit_class
+        self.feeds = b.arena.pages(b.emit_page_bytes, (self.cfg.hidden,), self.dtype)
         self.feed_ppc = self.feeds.shape[1]
 
-    def _emit(self, vectors: torch.Tensor) -> tuple:
-        """Store vectors [n, hidden] in fresh pages; return the element for port 1."""
-        pages = self.binding.arena.core.alloc(self.feed_class, vectors.shape[0])
-        idx = torch.tensor(pages, device=self.device)
+    def _emit(self, vectors: torch.Tensor, pages: list[int]) -> tuple:
+        """Fill the step's next pages with vectors [n, hidden]; the element for port 1."""
+        mine, pages[:] = pages[: vectors.shape[0]], pages[vectors.shape[0] :]
+        idx = torch.tensor(mine, device=self.device)
         self.feeds[idx // self.feed_ppc, idx % self.feed_ppc] = vectors.to(self.dtype)
-        return ("pages", self.feed_class, pages), vectors.shape[0]
+        return ("pages", self.emit_class, mine), vectors.shape[0]
 
     def _token_vector(self, token: int) -> torch.Tensor:
         return self.w["embed"][torch.tensor([token], device=self.device)]
@@ -119,15 +122,16 @@ class Thinker(Llama):
                 outs.append(t)
                 continue
             done = t is not None and (t in r.sampling["eos"] or r.generated + 1 >= r.sampling["max_new"])
+            pages = list(r.emit)  # the step's positions plus two; what is not filled goes back
             extras = []
             # The speaker's text-bos vector goes between the prompt and the first reply vector.
             if r.generated == 1:
-                extras.append(self._emit(self._token_vector(r.cond[1][0])))
-            extras.append(self._emit(feeds[cu[i] : cu[i + 1]]))
+                extras.append(self._emit(self._token_vector(r.cond[1][0]), pages))
+            extras.append(self._emit(feeds[cu[i] : cu[i + 1]], pages))
             if done:
                 if r.generated == 0:
-                    extras.append(self._emit(self._token_vector(r.cond[1][0])))
-                extras.append(self._emit(self._token_vector(self.text_eos)))
+                    extras.append(self._emit(self._token_vector(r.cond[1][0]), pages))
+                extras.append(self._emit(self._token_vector(self.text_eos), pages))
             outs.append(extras if t is None else (t, extras))
         return outs
 
@@ -157,9 +161,10 @@ class Talker(Stepper):
     """Codec-token decoder fed by the thinker's vectors."""
 
     def __init__(self, model: str, dtype: torch.dtype | None = None, tokens_per_page: int = 16, max_tokens: int = 4096,
-                 max_rows: int = 64):
+                 max_rows: int = 64, thinker: str = "thinker"):
         path = loader.resolve(model)
         _, talker, _ = configs(path)
+        self.thinker = thinker
         self.codec_bos = talker["tts_codec_start_token_id"]
         self.codec_pad = talker["tts_codec_pad_token_id"]
         self.codec_mask = talker["tts_codec_mask_token_id"]
@@ -176,8 +181,11 @@ class Talker(Stepper):
         lm.bind(b)
         self.device = b.device
         self.dtype = lm.dtype
-        # Pages the thinker filled: same bytes per page, so the same (chunk, slot) view reaches them.
+        # The thinker's pages: the same bytes per page, so the same (chunk, slot) view reaches them.
         bytes_per_vector = lm.embedding_size * lm.w["embed"].element_size()
+        theirs = b.arena.page_bytes(b.arena.named[f"{self.thinker}.emit"])
+        if theirs != bytes_per_vector:
+            raise ValueError(f"{self.thinker} emits {theirs}-byte pages, the talker reads {bytes_per_vector}-byte ones")
         self.feeds = b.arena.pages(bytes_per_vector, (lm.embedding_size,), self.dtype)
         self.feed_ppc = self.feeds.shape[1]
         # One page holds the thinker's embedding of its text-pad token: rows past the reply point at it,
@@ -292,6 +300,10 @@ class Token2Wav(Stepper):
         self.run = adopt(self.model, b.arena)
         self.device = b.device
         self.samples_per_code = math.prod(cfg.bigvgan_config.upsample_rates) * cfg.dit_config.repeats
+        # Chunks and their context must start on DiT blocks for the chunked result to be the whole one.
+        block = cfg.dit_config.block_size // cfg.dit_config.repeats
+        if self.chunk % block or self.context % block:
+            raise ValueError(f"chunk ({self.chunk}) and context ({self.context}) must be multiples of {block} codes")
         self.masks: dict[tuple, torch.Tensor] = {}
         encoder = self.model.code2wav_dit_model.input_embed.spk_encoder
         with torch.inference_mode():
@@ -306,10 +318,27 @@ class Token2Wav(Stepper):
         self.times = [x.to(b.device) for x in t]
         self.graphs: dict[str, tuple] = {}
         if b.device.type == "cuda":
-            # The DiT's fp32 matmuls are the cost of a chunk; TF32 keeps fp32's range with tensor-core speed.
-            torch.backends.cuda.matmul.allow_tf32 = True
             for name in self.names:
                 self._capture(name, self.chunk + self.context)
+
+    @staticmethod
+    @contextlib.contextmanager
+    def tf32():
+        """The DiT's fp32 matmuls are the cost of a chunk; TF32 keeps fp32's range with tensor-core speed."""
+        was = torch.backends.cuda.matmul.allow_tf32
+        torch.backends.cuda.matmul.allow_tf32 = True
+        try:
+            yield
+        finally:
+            torch.backends.cuda.matmul.allow_tf32 = was
+
+    def noise(self, request: int, lo: int, n: int) -> torch.Tensor:
+        """The starting noise of codes [lo, lo + n): a function of the request and the position, so a
+        chunk starts from what the whole sequence would, whatever came before it."""
+        dit = self.model.code2wav_dit_model
+        g = torch.Generator(device=self.device).manual_seed(request)
+        z = torch.randn(1, (lo + n) * dit.repeats, dit.mel_dim, generator=g, device=self.device)
+        return z[:, lo * dit.repeats :]
 
     @torch.inference_mode()
     def step(self, rows: list) -> list:
@@ -326,11 +355,13 @@ class Token2Wav(Stepper):
                 continue
             lo, hi = max(base, start - LEFT), min(stop, end + RIGHT)
             name = self.names[r.cond[1][0] if r.cond else 0]
-            pcm = self.audio(codes[lo - base : hi - base], start - lo, end - lo, name, whole=hi == end + RIGHT)
+            pcm = self.audio(codes[lo - base : hi - base], start - lo, end - lo, name, whole=hi == end + RIGHT,
+                             noise=self.noise(r.request, lo, hi - lo))
             outs.append([(("bytes", pcm), (end - start) * self.samples_per_code)])
         return outs
 
-    def audio(self, codes: list[int], start: int, end: int, name: str, whole: bool = False) -> bytes:
+    def audio(self, codes: list[int], start: int, end: int, name: str, whole: bool = False,
+              noise: torch.Tensor | None = None) -> bytes:
         """PCM16 of codes[start:end], synthesized with the rest of `codes` as context.
 
         `whole` says the codes end RIGHT past the chunk, so the chunk sees
@@ -338,10 +369,8 @@ class Token2Wav(Stepper):
         """
         n = len(codes)
         spk = self.speakers[name]
-        if whole and name in self.graphs and n <= self.chunk + self.context:
-            mel = self.mel(torch.tensor([codes], device=self.device), spk, graph=self.graphs[name])[:, :, : 2 * n]
-        else:
-            mel = self.mel(torch.tensor([codes], device=self.device), spk)
+        graph = self.graphs.get(name) if whole and n <= self.chunk + self.context else None
+        mel = self.mel(torch.tensor([codes], device=self.device), spk, noise, graph)[:, :, : 2 * n]
         lo, hi = max(0, start - MARGIN), min(n, end + MARGIN)
         wav = self.model.code2wav_bigvgan_model(mel[:, :, 2 * lo : 2 * hi]).reshape(-1)
         wav = wav[(start - lo) * self.samples_per_code : (end - lo) * self.samples_per_code]
@@ -441,6 +470,7 @@ class Token2Wav(Stepper):
             g, buf_codes, buf_x, buf_t, out = graph
             buf_codes.zero_()
             buf_codes[0, : codes.shape[1]] = codes[0]
+            buf_x[:, frames:].zero_()  # pad rows: beyond anything the kept frames can see
 
             def f(t, x):
                 buf_x[:, :frames].copy_(x)
@@ -448,13 +478,14 @@ class Token2Wav(Stepper):
                 g.replay()
                 return out[:, :frames].clone()
 
-        for t0, t1 in zip(self.times[:-1], self.times[1:]):
-            dt = t1 - t0
-            k1 = f(t0, x)
-            k2 = f(t0 + dt / 3, x + dt * k1 / 3)
-            k3 = f(t0 + dt * 2 / 3, x + dt * (k2 - k1 / 3))
-            k4 = f(t1, x + dt * (k1 - k2 + k3))
-            x = x + (k1 + 3 * (k2 + k3) + k4) * dt / 8
+        with self.tf32():
+            for t0, t1 in zip(self.times[:-1], self.times[1:]):
+                dt = t1 - t0
+                k1 = f(t0, x)
+                k2 = f(t0 + dt / 3, x + dt * k1 / 3)
+                k3 = f(t0 + dt * 2 / 3, x + dt * (k2 - k1 / 3))
+                k4 = f(t1, x + dt * (k1 - k2 + k3))
+                x = x + (k1 + 3 * (k2 + k3) + k4) * dt / 8
         return x.permute(0, 2, 1)
 
     @torch.inference_mode()
@@ -465,10 +496,11 @@ class Token2Wav(Stepper):
         codes = torch.zeros(1, pad_to, dtype=torch.int64, device=self.device)
         x = torch.zeros(1, pad_to * dit.repeats, dit.mel_dim, device=self.device)
         t = torch.zeros((), device=self.device)
-        self.velocity(x, t, codes, spk)  # warm up outside the capture
-        torch.cuda.synchronize(self.device)
-        graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(graph):
-            out = self.velocity(x, t, codes, spk)
+        with self.tf32():
+            self.velocity(x, t, codes, spk)  # warm up outside the capture
+            torch.cuda.synchronize(self.device)
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph):
+                out = self.velocity(x, t, codes, spk)
         self.graphs[name] = (graph, codes, x, t, out)
         return self.graphs[name]
