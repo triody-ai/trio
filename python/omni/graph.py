@@ -19,7 +19,12 @@ BUCKETS = (1, 2, 4, 8, 16, 24, 32, 48, 64, 96, 128, 192, 256)
 
 class DecodeGraphs:
     def __init__(self, forward, device: torch.device, max_rows: int, max_pages: int, tokens_per_page: int,
-                 pages_per_chunk: int, scratch_page: int):
+                 pages_per_chunk: int, scratch_page: int, pad_page: int | None = None):
+        """`forward` returns a tensor or a tuple of tensors with one row per batch row.
+
+        With `pad_page`, rows are fed: each carries the page of its input
+        vector, and rows without one get the pad page.
+        """
         self.forward = forward
         self.device = device
         self.buckets = [b for b in BUCKETS if b <= max_rows]
@@ -33,8 +38,11 @@ class DecodeGraphs:
         self.seq_lens = torch.ones(n, dtype=torch.int32, device=device)
         self.block_tables = torch.full((n, max_pages), scratch_page, dtype=torch.int32, device=device)
         self.slots = torch.tensor([[scratch_page // pages_per_chunk, scratch_page % pages_per_chunk, 0]] * n, dtype=torch.int64, device=device)
-        # (graph, its logits, its batch): the batch's index tensors must outlive the capture.
-        self.graphs: dict[int, tuple[torch.cuda.CUDAGraph, torch.Tensor, ArBatch]] = {}
+        self.pad = pad_page
+        self.feed = None if pad_page is None else torch.full((n,), pad_page, dtype=torch.int64, device=device)
+        # (graph, its outputs, its batch): the batch's index tensors must outlive the capture.
+        self.graphs: dict[int, tuple[torch.cuda.CUDAGraph, tuple[torch.Tensor, ...], ArBatch]] = {}
+        self.tuple = False
         self.max_pages = max_pages
 
     def batch(self, n: int) -> ArBatch:
@@ -45,7 +53,7 @@ class DecodeGraphs:
             seq_lens=self.seq_lens[:n], block_tables=self.block_tables[:n], slots=self.slots[:n],
             logits_idx=torch.arange(n, device=self.device),
             sampling=Sampling(list(range(n)), empty, empty, empty, empty, [], [], True, False, 0, False),
-            max_seqlen_q=1, max_seqlen_k=1,
+            max_seqlen_q=1, max_seqlen_k=1, feed=None if self.feed is None else self.feed[:n],
         )
 
     @torch.inference_mode()
@@ -57,8 +65,9 @@ class DecodeGraphs:
             torch.cuda.synchronize(self.device)
             g = torch.cuda.CUDAGraph()
             with torch.cuda.graph(g, pool=pool):
-                logits = self.forward(batch)
-            self.graphs[n] = (g, logits, batch)
+                out = self.forward(batch)
+            self.tuple = isinstance(out, tuple)
+            self.graphs[n] = (g, out if self.tuple else (out,), batch)
         torch.cuda.synchronize(self.device)
 
     def fits(self, rows: list) -> bool:
@@ -68,8 +77,8 @@ class DecodeGraphs:
         )
 
     @torch.inference_mode()
-    def run(self, rows: list) -> torch.Tensor:
-        """Logits [len(rows), vocab] for a decode launch."""
+    def run(self, rows: list):
+        """The forward's outputs for a decode launch, cut to len(rows) rows."""
         B = len(rows)
         n = next(b for b in self.buckets if b >= B)
         ids = np.zeros(n, dtype=np.int64)
@@ -88,6 +97,10 @@ class DecodeGraphs:
         for dst, src in ((self.input_ids, ids), (self.positions, pos), (self.seq_lens, lens.astype(np.int32)),
                          (self.block_tables, tables), (self.slots, slots)):
             dst[:n].copy_(torch.from_numpy(src), non_blocking=True)
-        g, logits, _ = self.graphs[n]
+        if self.feed is not None:
+            feed = np.array([r.embeds[0] if r.embeds else self.pad for r in rows] + [self.pad] * (n - B), dtype=np.int64)
+            self.feed[:n].copy_(torch.from_numpy(feed), non_blocking=True)
+        g, outs, _ = self.graphs[n]
         g.replay()
-        return logits[:B]
+        outs = tuple(o[:B] for o in outs)
+        return outs if self.tuple else outs[0]

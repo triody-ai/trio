@@ -212,13 +212,17 @@ class Llama(Stepper):
         if b.device.type == "cuda" and self.use_graphs:
             scratch = b.arena.core.alloc(b.kv_class, 1)[0]
             max_pages = min(-(-c.max_position // self.tpp), 8192)
-            self.graphs = DecodeGraphs(self.forward, b.device, self.manifest.max_rows, max_pages, self.tpp, self.ppc, scratch)
+            self.graphs = DecodeGraphs(self.decode_forward, b.device, self.manifest.max_rows, max_pages, self.tpp, self.ppc, scratch)
             self.graphs.capture()
 
     # ----- the step -----
 
     #: Subclasses whose inputs are not token embeddings turn this off.
     use_graphs = True
+
+    def decode_forward(self, batch: ArBatch):
+        """What the decode graphs capture; subclasses that need more than logits widen it."""
+        return self.forward(batch)
 
     def forward(self, batch: ArBatch, hidden: bool = False, embeds: torch.Tensor | None = None):
         """Logits [S, vocab] for the sampling rows; with `hidden`, also the normed residual of every position.

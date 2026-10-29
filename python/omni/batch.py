@@ -60,6 +60,8 @@ class ArBatch:
     sampling: Sampling
     max_seqlen_q: int
     max_seqlen_k: int
+    #: Fed decode rows: the page holding each row's input vector.
+    feed: torch.Tensor | None = None
 
     @classmethod
     def build(cls, rows: list, tokens_per_page: int, pages_per_chunk: int, device: torch.device) -> ArBatch:
