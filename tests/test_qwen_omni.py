@@ -64,9 +64,9 @@ def hf_run(model, prompt, thinker_new, talker_new):
     return text[0, len(prompt):].tolist(), wav.cpu()
 
 
-def omni_run(path, prompt, thinker_new, talker_new, max_tokens=64, device="cpu", wav=None, chunk=120):
-    steppers = [Thinker(str(path), dtype=torch.float32, tokens_per_page=4, max_tokens=max_tokens),
-                Talker(str(path), dtype=torch.float32, tokens_per_page=4, max_tokens=max_tokens), wav or Token2Wav(str(path))]
+def omni_run(path, prompt, thinker_new, talker_new, max_tokens=64, device="cpu", wav=None, chunk=120, tpp=4):
+    steppers = [Thinker(str(path), dtype=torch.float32, tokens_per_page=tpp, max_tokens=max_tokens),
+                Talker(str(path), dtype=torch.float32, tokens_per_page=tpp, max_tokens=max_tokens), wav or Token2Wav(str(path))]
     engine = Engine(device, memory=64 * MB, chunk_bytes=chunk_for(steppers))
     for s in steppers:
         engine.add(s)
@@ -130,7 +130,7 @@ def test_graphs_match_transformers_on_cuda(tmp_path):
     model = make(tmp_path, head_dim=16).cuda()
     prompt = [5, 17, 42, 9, 77, 3, 100]
     hf_text, hf_wav = hf_run(model, prompt, thinker_new=6, talker_new=8)
-    text, wav = omni_run(tmp_path, prompt, thinker_new=6, talker_new=8, device="cuda")
+    text, wav = omni_run(tmp_path, prompt, thinker_new=6, talker_new=8, device="cuda", tpp=16)  # the kernels' smallest page
     assert text == hf_text
     assert wav.numel() == hf_wav.numel()
     torch.testing.assert_close(wav, hf_wav.float(), atol=2e-3, rtol=0)
