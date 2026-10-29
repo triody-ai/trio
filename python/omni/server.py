@@ -1,0 +1,223 @@
+"""OpenAI-compatible HTTP server.
+
+The engine runs on its own thread.  Each HTTP request becomes one engine
+request; events come back through an asyncio queue.  The server owns
+text: tokenizing, chat templates, stop strings, detokenizing.  The engine
+only ever sees tokens.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+import time
+import uuid
+from collections.abc import AsyncIterator
+
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse, StreamingResponse
+from starlette.routing import Route
+
+from . import plan
+from .engine import Engine
+from .models.llama import Llama
+from .tokenizer import Detokenizer, Tokenizer
+
+
+class Server:
+    def __init__(self, model: str, device: str = "cuda", memory: int | float = 0.9, max_tokens: int = 8192, dtype=None):
+        self.model = model
+        self.engine = Engine(device, memory)
+        self.lm = Llama(model, dtype=dtype, max_tokens=max_tokens)
+        self.engine.add(self.lm)
+        self.tok = Tokenizer(self.lm.path)
+        self.eos = sorted(self.tok.eos | set(self.lm.cfg.eos))
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self.engine.run, args=(self._stop,), name="omni-engine", daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def close(self) -> None:
+        self._stop.set()
+        self._thread.join()
+
+    async def generate(self, prompt: list[int], sampling: dict) -> AsyncIterator[tuple]:
+        """Yield engine events for one request; abort it if the consumer goes away."""
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue = asyncio.Queue()
+        rid = self.engine.submit(
+            plan.llm(self.lm.manifest.name),
+            {0: ("tokens", prompt)},
+            {0: sampling},
+            on_event=lambda e: loop.call_soon_threadsafe(queue.put_nowait, e),
+        )
+        done = False
+        try:
+            while not done:
+                e = await queue.get()
+                done = e[0] != "output"
+                yield e
+        finally:
+            if not done:
+                self.engine.abort(rid)
+
+
+def _sampling(body: dict, eos: list[int]) -> dict:
+    return {
+        "temperature": float(body.get("temperature", 1.0)),
+        "top_p": float(body.get("top_p", 1.0)),
+        "top_k": int(body.get("top_k", -1)),
+        "max_new": int(body.get("max_tokens") or body.get("max_completion_tokens") or 256),
+        "eos": [] if body.get("ignore_eos") else eos,
+    }
+
+
+def _stops(body: dict) -> list[str]:
+    stop = body.get("stop") or []
+    return [stop] if isinstance(stop, str) else list(stop)
+
+
+class Completion:
+    """Text accumulated for one request, with stop-string handling.
+
+    The last `hold` characters are kept back until it is clear they do
+    not begin a stop string.
+    """
+
+    def __init__(self, server: Server, stops: list[str]):
+        self.detok = Detokenizer(server.tok)
+        self.stops = stops
+        self.hold = max((len(s) - 1 for s in stops), default=0)
+        self.text = ""
+        self.sent = 0
+        self.tokens = 0
+        self.finish: str | None = None
+
+    def push(self, token: int) -> str:
+        self.tokens += 1
+        piece = self.detok.push(token)
+        if not piece:
+            return ""
+        self.text += piece
+        for s in self.stops:
+            i = self.text.find(s, max(0, self.sent - self.hold))
+            if i >= 0:
+                self.finish = "stop"
+                self.text = self.text[:i]
+                return self._emit(i)
+        return self._emit(len(self.text) - self.hold)
+
+    def flush(self) -> str:
+        return self._emit(len(self.text))
+
+    def _emit(self, upto: int) -> str:
+        if upto <= self.sent:
+            return ""
+        out = self.text[self.sent : upto]
+        self.sent = upto
+        return out
+
+
+async def _run(server: Server, request: Request, prompt: list[int], body: dict):
+    """Drive one generation; yields (delta_text, finish_reason | None, tokens so far)."""
+    sampling = _sampling(body, server.eos)
+    c = Completion(server, _stops(body))
+    async for e in server.generate(prompt, sampling):
+        if e[0] == "output":
+            token = e[5][1][0]
+            if token in sampling["eos"]:
+                yield c.flush(), "stop", c.tokens
+                return
+            delta = c.push(token)
+            if c.finish:
+                yield delta, "stop", c.tokens
+                return
+            if delta:
+                yield delta, None, c.tokens
+            if await request.is_disconnected():
+                return
+        elif e[0] == "finished":
+            yield c.flush(), "length" if c.tokens >= sampling["max_new"] else "stop", c.tokens
+        else:
+            raise RuntimeError(e[2])
+
+
+def _sse(obj) -> bytes:
+    return f"data: {json.dumps(obj)}\n\n".encode()
+
+
+def create_app(server: Server) -> Starlette:
+    async def health(_: Request):
+        return JSONResponse({"status": "ok", "requests": len(server.engine)})
+
+    async def models(_: Request):
+        return JSONResponse({"object": "list", "data": [{"id": server.model, "object": "model", "owned_by": "omni"}]})
+
+    async def chat(request: Request):
+        body = await request.json()
+        text = server.tok.chat(body["messages"], add_generation_prompt=True)
+        prompt = server.tok.encode(text)
+        rid = f"chatcmpl-{uuid.uuid4().hex[:24]}"
+        created = int(time.time())
+
+        def chunk(delta: dict, finish):
+            return {"id": rid, "object": "chat.completion.chunk", "created": created, "model": server.model,
+                    "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+
+        if body.get("stream"):
+            async def stream():
+                yield _sse(chunk({"role": "assistant", "content": ""}, None))
+                async for delta, finish, _ in _run(server, request, prompt, body):
+                    if delta:
+                        yield _sse(chunk({"content": delta}, None))
+                    if finish:
+                        yield _sse(chunk({}, finish))
+                yield b"data: [DONE]\n\n"
+
+            return StreamingResponse(stream(), media_type="text/event-stream")
+
+        text, finish, n = "", "stop", 0
+        async for delta, f, n in _run(server, request, prompt, body):
+            text += delta
+            finish = f or finish
+        return JSONResponse({
+            "id": rid, "object": "chat.completion", "created": created, "model": server.model,
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": finish}],
+            "usage": {"prompt_tokens": len(prompt), "completion_tokens": n, "total_tokens": len(prompt) + n},
+        })
+
+    async def completions(request: Request):
+        body = await request.json()
+        p = body["prompt"]
+        prompt = p if isinstance(p, list) else server.tok.encode(p)
+        rid = f"cmpl-{uuid.uuid4().hex[:24]}"
+        created = int(time.time())
+
+        def obj(text, finish, kind="text_completion"):
+            return {"id": rid, "object": kind, "created": created, "model": server.model,
+                    "choices": [{"index": 0, "text": text, "finish_reason": finish}]}
+
+        if body.get("stream"):
+            async def stream():
+                async for delta, finish, _ in _run(server, request, prompt, body):
+                    if delta or finish:
+                        yield _sse(obj(delta, finish))
+                yield b"data: [DONE]\n\n"
+
+            return StreamingResponse(stream(), media_type="text/event-stream")
+
+        text, finish = "", "stop"
+        async for delta, f, _ in _run(server, request, prompt, body):
+            text += delta
+            finish = f or finish
+        return JSONResponse(obj(text, finish))
+
+    return Starlette(routes=[
+        Route("/health", health),
+        Route("/v1/models", models),
+        Route("/v1/chat/completions", chat, methods=["POST"]),
+        Route("/v1/completions", completions, methods=["POST"]),
+    ])

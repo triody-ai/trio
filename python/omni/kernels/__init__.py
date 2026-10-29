@@ -36,4 +36,8 @@ def cuda(device: torch.device) -> bool:
     return device.type == "cuda"
 
 
+try:
+    from . import paged  # noqa: E402,F401  (Triton, registers first)
+except ImportError:
+    pass
 from . import reference  # noqa: E402,F401  (registers last: the fallback)

@@ -1,0 +1,123 @@
+"""Triton kernels over paged KV.
+
+One attention kernel serves prefill and decode: queries are packed
+varlen, keys live in pages addressed by (chunk, slot).  The query heads of
+one KV group share the M dimension of a program, so a decode row with
+four query heads per KV head fills four rows of the tile instead of one.
+"""
+
+from __future__ import annotations
+
+import torch
+import triton
+import triton.language as tl
+
+from . import cuda, register
+
+
+@triton.jit
+def _attention(
+    Q, K, V, O, CU, LENS, TABLES, scale,
+    stride_qt, stride_qh,
+    stride_kc, stride_kp, stride_kt, stride_kh,
+    stride_vc, stride_vp, stride_vt, stride_vh,
+    stride_ot, stride_oh,
+    stride_tb,
+    NUM_QBLOCKS,
+    PPC: tl.constexpr, TPP: tl.constexpr, G: tl.constexpr, D: tl.constexpr, BLOCK_M: tl.constexpr,
+):
+    pid = tl.program_id(0)
+    kvh = tl.program_id(1)
+    b = pid // NUM_QBLOCKS
+    mb = pid % NUM_QBLOCKS
+    q_start = tl.load(CU + b)
+    nq = tl.load(CU + b + 1) - q_start
+    L = tl.load(LENS + b)
+
+    rows = mb * BLOCK_M + tl.arange(0, BLOCK_M)
+    tok = rows // G
+    head = kvh * G + rows % G
+    row_ok = tok < nq
+    qpos = L - nq + tok
+    d = tl.arange(0, D)
+    q = tl.load(Q + (q_start + tok)[:, None] * stride_qt + head[:, None] * stride_qh + d[None, :], mask=row_ok[:, None], other=0.0)
+
+    m_i = tl.full([BLOCK_M], float("-inf"), tl.float32)
+    l_i = tl.zeros([BLOCK_M], tl.float32)
+    acc = tl.zeros([BLOCK_M, D], tl.float32)
+
+    last_tok = tl.minimum(nq - 1, ((mb + 1) * BLOCK_M - 1) // G)
+    n_blocks = (L - nq + last_tok) // TPP + 1
+    kt = tl.arange(0, TPP)
+    for j in range(0, n_blocks):
+        page = tl.load(TABLES + b * stride_tb + j)
+        chunk = page // PPC
+        slot = page % PPC
+        kpos = j * TPP + kt
+        k_ok = kpos < L
+        k = tl.load(K + chunk * stride_kc + slot * stride_kp + kvh * stride_kh + kt[:, None] * stride_kt + d[None, :], mask=k_ok[:, None], other=0.0)
+        s = tl.dot(q, tl.trans(k)) * scale
+        s = tl.where((kpos[None, :] <= qpos[:, None]) & k_ok[None, :] & row_ok[:, None], s, float("-inf"))
+        m_new = tl.maximum(m_i, tl.max(s, 1))
+        alpha = tl.exp(m_i - m_new)
+        p = tl.exp(s - m_new[:, None])
+        l_i = l_i * alpha + tl.sum(p, 1)
+        acc = acc * alpha[:, None]
+        v = tl.load(V + chunk * stride_vc + slot * stride_vp + kvh * stride_vh + kt[:, None] * stride_vt + d[None, :], mask=k_ok[:, None], other=0.0)
+        acc += tl.dot(p.to(v.dtype), v)
+        m_i = m_new
+
+    out = acc / l_i[:, None]
+    tl.store(O + (q_start + tok)[:, None] * stride_ot + head[:, None] * stride_oh + d[None, :], out.to(O.dtype.element_ty), mask=row_ok[:, None])
+
+
+@register("attention", cuda)
+def attention(q, k_cache, v_cache, cu_seqlens_q, seq_lens, block_tables, tokens_per_page, scale):
+    T, H, D = q.shape
+    kvh = k_cache.shape[3]
+    G = H // kvh
+    B = seq_lens.shape[0]
+    max_q = int((cu_seqlens_q[1:] - cu_seqlens_q[:-1]).max()) if B > 0 else 0
+    block_m = 16 if max_q * G <= 16 else 64
+    nqb = triton.cdiv(max_q * G, block_m)
+    out = torch.empty_like(q)
+    _attention[(B * nqb, kvh)](
+        q, k_cache, v_cache, out, cu_seqlens_q, seq_lens, block_tables, scale,
+        q.stride(0), q.stride(1),
+        k_cache.stride(0), k_cache.stride(1), k_cache.stride(2), k_cache.stride(3),
+        v_cache.stride(0), v_cache.stride(1), v_cache.stride(2), v_cache.stride(3),
+        out.stride(0), out.stride(1),
+        block_tables.stride(0),
+        nqb,
+        PPC=k_cache.shape[1], TPP=tokens_per_page, G=G, D=D, BLOCK_M=block_m,
+        num_warps=4 if block_m == 16 else 8,
+    )
+    return out
+
+
+@triton.jit
+def _write_kv(K, V, KC, VC, SLOTS, stride_kt, stride_kc, stride_kp, stride_ktok, stride_vc, stride_vp, stride_vtok, N: tl.constexpr, BLOCK: tl.constexpr):
+    t = tl.program_id(0)
+    chunk = tl.load(SLOTS + t * 3)
+    page = tl.load(SLOTS + t * 3 + 1)
+    tok = tl.load(SLOTS + t * 3 + 2)
+    i = tl.arange(0, BLOCK)
+    ok = i < N
+    k = tl.load(K + t * stride_kt + i, mask=ok)
+    v = tl.load(V + t * stride_kt + i, mask=ok)
+    tl.store(KC + chunk * stride_kc + page * stride_kp + tok * stride_ktok + i, k, mask=ok)
+    tl.store(VC + chunk * stride_vc + page * stride_vp + tok * stride_vtok + i, v, mask=ok)
+
+
+@register("write_kv", cuda)
+def write_kv(k_cache, v_cache, k, v, slots):
+    T, kvh, D = k.shape
+    assert k.stride(1) == D and k_cache.stride(3) == D, "heads must be contiguous"
+    n = kvh * D
+    _write_kv[(T,)](
+        k, v, k_cache, v_cache, slots,
+        k.stride(0),
+        k_cache.stride(0), k_cache.stride(1), k_cache.stride(2),
+        v_cache.stride(0), v_cache.stride(1), v_cache.stride(2),
+        N=n, BLOCK=triton.next_power_of_2(n),
+    )

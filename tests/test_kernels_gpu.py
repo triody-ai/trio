@@ -1,0 +1,65 @@
+"""Fast kernels against the torch references.  Needs a CUDA device."""
+
+import pytest
+import torch
+
+from omni.kernels import reference
+
+pytestmark = pytest.mark.gpu
+if not torch.cuda.is_available():
+    pytest.skip("needs CUDA", allow_module_level=True)
+
+from omni.kernels import paged  # noqa: E402
+
+
+def paged_case(seed, rows, tpp=16, kvh=2, G=4, D=64, chunks=8, ppc=3, dtype=torch.bfloat16):
+    """A batch of (nq, L) rows over a randomly laid out cache."""
+    g = torch.Generator(device="cuda").manual_seed(seed)
+    H = kvh * G
+    k_cache = torch.randn(chunks, ppc, tpp, kvh, D, device="cuda", dtype=dtype, generator=g)
+    v_cache = torch.randn(chunks, ppc, tpp, kvh, D, device="cuda", dtype=dtype, generator=g)
+    free = torch.randperm(chunks * ppc, device="cuda", generator=g).tolist()
+    tables, cu, lens = [], [0], []
+    for nq, L in rows:
+        n = -(-L // tpp)
+        tables.append([free.pop() for _ in range(n)])
+        cu.append(cu[-1] + nq)
+        lens.append(L)
+    P = max(len(t) for t in tables)
+    tables = torch.tensor([t + [0] * (P - len(t)) for t in tables], device="cuda", dtype=torch.int32)
+    q = torch.randn(cu[-1], H, D, device="cuda", dtype=dtype, generator=g)
+    return q, k_cache, v_cache, torch.tensor(cu, device="cuda", dtype=torch.int32), torch.tensor(lens, device="cuda", dtype=torch.int32), tables
+
+
+@pytest.mark.parametrize("rows", [
+    [(1, 1)],
+    [(1, 17), (1, 48), (1, 5)],
+    [(37, 37)],
+    [(20, 50), (1, 33), (7, 7), (64, 70)],
+])
+def test_attention_matches_reference(rows):
+    q, kc, vc, cu, lens, tables = paged_case(0, rows)
+    got = paged.attention(q, kc, vc, cu, lens, tables, 16, 0.125)
+    want = reference.attention(q, kc, vc, cu, lens, tables, 16, 0.125)
+    torch.testing.assert_close(got, want, atol=2e-2, rtol=2e-2)
+
+
+def test_attention_head_dim_128_and_fp16():
+    q, kc, vc, cu, lens, tables = paged_case(1, [(3, 40), (1, 9)], kvh=4, G=2, D=128, dtype=torch.float16)
+    got = paged.attention(q, kc, vc, cu, lens, tables, 16, 128**-0.5)
+    want = reference.attention(q, kc, vc, cu, lens, tables, 16, 128**-0.5)
+    torch.testing.assert_close(got, want, atol=2e-2, rtol=2e-2)
+
+
+def test_write_kv_matches_reference():
+    g = torch.Generator(device="cuda").manual_seed(2)
+    kc1 = torch.zeros(4, 3, 16, 2, 64, device="cuda", dtype=torch.bfloat16)
+    vc1 = torch.zeros_like(kc1)
+    kc2, vc2 = kc1.clone(), vc1.clone()
+    T = 50
+    k = torch.randn(T, 2, 64, device="cuda", dtype=torch.bfloat16, generator=g)
+    v = torch.randn(T, 2, 64, device="cuda", dtype=torch.bfloat16, generator=g)
+    slots = torch.stack([torch.randint(0, 4, (T,), device="cuda", generator=g), torch.randint(0, 3, (T,), device="cuda", generator=g), torch.randperm(16, device="cuda", generator=g).repeat(4)[:T]], 1)
+    reference.write_kv(kc1, vc1, k, v, slots)
+    paged.write_kv(kc2, vc2, k, v, slots)
+    assert torch.equal(kc1, kc2) and torch.equal(vc1, vc2)
