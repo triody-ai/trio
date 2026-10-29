@@ -1,0 +1,40 @@
+{
+  "results": [
+    {
+      "prompt": "In two sentences, what is a page table?",
+      "transcript": "Well, a page table is like a list that maps physical memory addresses to logical memory addresses. It helps the CPU know where in physical memory to find the data or instructions you're trying to access.If you want to know more about how it works or some examples, feel free to ask.",
+      "first_text_s": 0.103,
+      "audio_at_s": 21.75,
+      "total_s": 21.75,
+      "audio_s": 17.56,
+      "rtf": 1.239
+    },
+    {
+      "prompt": "Tell me a short story about a lighthouse keeper who finds a message in a bottle.",
+      "transcript": "Well, there was this lighthouse keeper named Tom. One day, he was out on his usual patrol when he noticed something strange floating in the water near the lighthouse. He went over to check it out.As he picked up the bottle, he saw some writing inside. It said \"Help! I'm lost at sea.\".Tom knew that this could be a real emergency for someone out there. So, he started looking into it. He found out that the person had been sailing from another country and got caught in a storm. They were now adrift and needed help.Tom then contacted the coast guard. The coast guard sent a rescue team to find the person in the bottle. And they managed to save the person just in time.So, you see, sometimes a simple thing like a message in a bottle can lead to a big adventure. What do you think? Do you have any similar stories?",
+      "first_text_s": 0.109,
+      "audio_at_s": 50.74,
+      "total_s": 50.74,
+      "audio_s": 40.96,
+      "rtf": 1.239
+    },
+    {
+      "prompt": "In two sentences, what is a page table?",
+      "transcript": "Well, a page table is like a list that maps physical memory addresses to logical memory addresses. It helps the CPU know where in physical memory to find the data or instructions you're trying to access.If you want to know more about how it works or some examples, feel free to ask.",
+      "first_text_s": 0.091,
+      "audio_at_s": 21.45,
+      "total_s": 21.45,
+      "audio_s": 17.56,
+      "rtf": 1.221
+    },
+    {
+      "prompt": "Tell me a short story about a lighthouse keeper who finds a message in a bottle.",
+      "transcript": "Well, there was this lighthouse keeper named Tom. One day, he was out on his usual patrol when he noticed something strange floating in the water near the lighthouse. He went over to check it out.As he picked up the bottle, he saw some writing inside. It said \"Help! I'm lost at sea.\".Tom knew that this could be a real emergency for someone out there. So, he started looking into it. He found out that the person had been sailing from another country and got caught in a storm. They were now adrift and needed help.Tom then contacted the coast guard. The coast guard sent a rescue team to find the person in the bottle. And they managed to save the person just in time.So, you see, sometimes a simple thing like a message in a bottle can lead to a big adventure. What do you think? Do you have any similar stories?",
+      "first_text_s": 0.11,
+      "audio_at_s": 50.67,
+      "total_s": 50.67,
+      "audio_s": 40.96,
+      "rtf": 1.237
+    }
+  ]
+}

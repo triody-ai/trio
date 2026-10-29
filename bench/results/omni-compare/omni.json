@@ -1,0 +1,55 @@
+Fetching 15 files:   0%|          | 0/15 [00:00<?, ?it/s]Fetching 15 files: 100%|██████████| 15/15 [00:00<00:00, 1537.88it/s]
+Fetching 15 files:   0%|          | 0/15 [00:00<?, ?it/s]Fetching 15 files: 100%|██████████| 15/15 [00:00<00:00, 1886.32it/s]
+Fetching 15 files:   0%|          | 0/15 [00:00<?, ?it/s]Fetching 15 files: 100%|██████████| 15/15 [00:00<00:00, 853.15it/s]
+Fetching 15 files:   0%|          | 0/15 [00:00<?, ?it/s]Fetching 15 files: 100%|██████████| 15/15 [00:00<00:00, 1723.36it/s]
+Fetching 15 files:   0%|          | 0/15 [00:00<?, ?it/s]Fetching 15 files: 100%|██████████| 15/15 [00:00<00:00, 1518.94it/s]
+Fetching 15 files:   0%|          | 0/15 [00:00<?, ?it/s]Fetching 15 files: 100%|██████████| 15/15 [00:00<00:00, 1544.52it/s]
+{
+  "results": [
+    {
+      "prompt": "Say hello in one short sentence.",
+      "transcript": "Hello! How can I help you today?",
+      "first_text_s": 0.062,
+      "audio_at_s": 1.29,
+      "total_s": 2.11,
+      "audio_s": 2.48,
+      "rtf": 0.852
+    },
+    {
+      "prompt": "In two sentences, what is a page table?",
+      "transcript": "Well, a page table is a data structure in a computer's memory management system. It's used to map virtual page numbers to physical page frames. So, it helps the operating system keep track of where in physical memory each virtual page is located.If you want to know more about how it works or some related concepts, feel free to ask.",
+      "first_text_s": 0.06,
+      "audio_at_s": 1.71,
+      "total_s": 10.42,
+      "audio_s": 21.84,
+      "rtf": 0.477
+    },
+    {
+      "prompt": "Tell me a short story about a lighthouse keeper who finds a message in a bottle.",
+      "transcript": "Well, there was this lighthouse keeper named Tom. One day, he was out on the lighthouse, just doing his usual routine. He noticed a small bottle floating in the sea. Tom picked it up and opened it. Inside was a piece of paper with a message written on it. It said, \"Dear Tom, I'm lost at sea. Please help me find my way home.\".Tom was a bit shocked. He thought about all the people who might be out there, just like him. He decided to start a search. He went to the local harbor and asked around. He found a young girl who had been lost at sea. She was so grateful to Tom for finding her. Tom was happy to help her find her family again.So, that's a simple story about a lighthouse keeper and a message in a bottle. What do you think? Do you have any similar stories to share?",
+      "first_text_s": 0.061,
+      "audio_at_s": 2.28,
+      "total_s": 29.78,
+      "audio_s": 58.04,
+      "rtf": 0.513
+    },
+    {
+      "prompt": "In two sentences, what is a page table?",
+      "transcript": "Well, a page table is a data structure in a computer's memory management system. It's used to map virtual page numbers to physical page frames. So, it helps the operating system keep track of where in physical memory each virtual page is located.If you want to know more about how it works or some related concepts, feel free to ask.",
+      "first_text_s": 0.073,
+      "audio_at_s": 1.72,
+      "total_s": 11.48,
+      "audio_s": 24.1,
+      "rtf": 0.476
+    },
+    {
+      "prompt": "Tell me a short story about a lighthouse keeper who finds a message in a bottle.",
+      "transcript": "Well, there was this lighthouse keeper named Tom. One day, he was out on the lighthouse, just doing his usual routine. He noticed a small bottle floating in the sea. Tom picked it up and opened it. Inside was a piece of paper with a message written on it. It said, \"Dear Tom, I'm lost at sea. Please help me find my way home.\".Tom was a bit shocked. He thought about all the people who might be out there, just like him. He decided to start a search. He went to the local harbor and asked around. He found a young girl who had been lost at sea. She was so grateful to Tom for finding her. Tom was happy to help her find her family again.So, that's a simple story about a lighthouse keeper and a message in a bottle. What do you think? Do you have any similar stories to share?",
+      "first_text_s": 0.067,
+      "audio_at_s": 2.29,
+      "total_s": 26.23,
+      "audio_s": 52.02,
+      "rtf": 0.504
+    }
+  ]
+}

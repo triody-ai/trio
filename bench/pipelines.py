@@ -93,7 +93,8 @@ def omni(a: argparse.Namespace) -> dict:
     """Chat with audio: when the first words and the speech arrive, and how long the speech is.
 
     With --url the server is already running (ours or another engine's) and only the client runs.
-    OpenAI's streaming audio shape: text in delta.content or delta.audio.transcript, speech in delta.audio.data.
+    Streaming shapes understood: OpenAI's (text in delta.content or delta.audio.transcript, speech in
+    delta.audio.data) and vLLM-Omni's (a top-level "modality", speech as one base64 WAV in delta.content).
     """
     http = server = None
     if a.url is None:
@@ -104,8 +105,11 @@ def omni(a: argparse.Namespace) -> dict:
     try:
         results = []
         for text in a.text:
-            body = {"model": a.model, "messages": [{"role": "user", "content": text}], "modalities": ["text", "audio"],
+            messages = ([{"role": "system", "content": a.system}] if a.system else []) + [{"role": "user", "content": text}]
+            body = {"model": a.model, "messages": messages, "modalities": ["text", "audio"], "speaker": a.voice,
                     "audio": {"voice": a.voice, "format": a.format}, "max_tokens": a.max_tokens, "stream": True}
+            if a.temperature is not None:
+                body["temperature"] = a.temperature
             t0 = time.perf_counter()
             first_text = first_audio = None
             transcript, data = "", ""
@@ -114,9 +118,15 @@ def omni(a: argparse.Namespace) -> dict:
                 for line in r.iter_lines():
                     if not line.startswith("data: ") or line == "data: [DONE]":
                         continue
-                    delta = json.loads(line[6:])["choices"][0]["delta"]
+                    chunk = json.loads(line[6:])
+                    if not chunk.get("choices"):
+                        continue
+                    delta = chunk["choices"][0].get("delta") or {}
                     audio = delta.get("audio") or {}
-                    words = delta.get("content") or audio.get("transcript")
+                    content = delta.get("content")
+                    if chunk.get("modality") == "audio":
+                        audio, content = {"data": content}, None
+                    words = content or audio.get("transcript")
                     if words:
                         first_text = first_text or time.perf_counter() - t0
                         transcript += words
@@ -164,6 +174,8 @@ def main() -> None:
     o.add_argument("--out")
     o.add_argument("--device", default="cuda")
     o.add_argument("--url", help="measure a server that is already running instead of starting one")
+    o.add_argument("--system", help="a system message to send (ours supplies the model's own when absent)")
+    o.add_argument("--temperature", type=float, help="text sampling temperature (0 for greedy)")
     o.add_argument("--format", default="pcm16", choices=["pcm16", "wav"], help="what the server is asked for")
     o.add_argument("--rate", type=int, default=24000, help="sample rate of the returned audio")
     o.set_defaults(fn=omni)
