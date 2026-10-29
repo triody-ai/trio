@@ -96,7 +96,8 @@ def convert_dit(a: argparse.Namespace) -> None:
 def explain(a: argparse.Namespace) -> None:
     from . import plan
 
-    plans = {"llm": plan.llm("lm"), "orpheus": plan.orpheus(), "dit": plan.diffusion("dit", a.steps, decoder="vae")}
+    plans = {"llm": plan.llm("lm"), "orpheus": plan.orpheus(), "dit": plan.diffusion("dit", a.steps, decoder="vae"),
+             "qwen-omni": plan.qwen_omni()}
     print(plans[a.pipeline].explain())
 
 
@@ -110,7 +111,7 @@ def main(argv: list[str] | None = None) -> None:
     c.set_defaults(fn=convert_dit)
 
     e = sub.add_parser("explain", help="print the plan a pipeline runs")
-    e.add_argument("pipeline", choices=["llm", "orpheus", "dit"])
+    e.add_argument("pipeline", choices=["llm", "orpheus", "dit", "qwen-omni"])
     e.add_argument("--steps", type=int, default=50)
     e.set_defaults(fn=explain)
 
@@ -121,8 +122,9 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--device")
     s.add_argument("--memory", default="0.9", help="fraction of device memory, or bytes like 8G")
     s.add_argument("--max-tokens", type=int, default=8192, help="tokens per step")
-    s.add_argument("--pipeline", default="llm", choices=["llm", "orpheus", "dit"],
-                   help="orpheus adds /v1/audio/speech; dit serves /v1/images/generations instead of text")
+    s.add_argument("--pipeline", default="llm", choices=["llm", "orpheus", "dit", "qwen-omni"],
+                   help="orpheus adds /v1/audio/speech; qwen-omni adds speech to chat (modalities: [text, audio]); "
+                        "dit serves /v1/images/generations instead of text")
     s.add_argument("--steps", type=int, default=50, help="diffusion steps (dit)")
     s.add_argument("--guidance", type=float, default=4.0, help="classifier-free guidance scale (dit)")
     s.set_defaults(fn=serve)

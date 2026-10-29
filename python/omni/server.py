@@ -28,7 +28,7 @@ from .models import decoder
 from .tokenizer import Detokenizer, Tokenizer
 
 
-PIPELINES = ("llm", "orpheus", "dit")
+PIPELINES = ("llm", "orpheus", "dit", "qwen-omni")
 
 
 class Server:
@@ -37,9 +37,9 @@ class Server:
         if pipeline not in PIPELINES:
             raise ValueError(f"pipeline must be one of {PIPELINES}")
         self.model = model
-        self.text_plan = self.speech_plan = self.image_plan = None
+        self.text_plan = self.speech_plan = self.image_plan = self.omni_plan = None
         steppers = []
-        if pipeline in ("llm", "orpheus"):
+        if pipeline in ("llm", "orpheus", "qwen-omni"):
             self.lm = decoder(model, dtype=dtype, max_tokens=max_tokens)
             self.tok = Tokenizer(self.lm.path)
             self.eos = sorted(self.tok.eos | set(self.lm.cfg.eos))
@@ -50,6 +50,13 @@ class Server:
 
             steppers += [OrpheusCodes(), Snac()]
             self.speech_plan = plan.orpheus()
+        if pipeline == "qwen-omni":
+            from .models.qwen_omni import Talker, Token2Wav
+
+            self.talker = Talker(model, dtype=dtype, max_tokens=max_tokens)
+            self.wav = Token2Wav(model)
+            steppers += [self.talker, self.wav]
+            self.omni_plan = plan.qwen_omni()
         if pipeline == "dit":
             from .models.dit import Dit
             from .models.vae import VaeDecoder
@@ -86,14 +93,15 @@ class Server:
         self._stop.set()
         self._thread.join()
 
-    async def generate(self, plan_: plan.Plan, prompts: dict, sampling: dict, clocks: dict | None = None) -> AsyncIterator[tuple]:
+    async def generate(self, plan_: plan.Plan, prompts: dict, sampling: dict, clocks: dict | None = None,
+                       conds: dict | None = None) -> AsyncIterator[tuple]:
         """Yield engine events for one request; abort it if the consumer goes away."""
         self.loop = asyncio.get_running_loop()
         queue: asyncio.Queue = asyncio.Queue()
         with self.engine.lock:
             rid = self.engine.next_id
             self.queues[rid] = queue
-        rid = self.engine.submit(plan_, prompts, sampling, clocks)
+        rid = self.engine.submit(plan_, prompts, sampling, clocks, conds=conds)
         done = False
         try:
             while not done:
@@ -104,6 +112,17 @@ class Server:
             self.queues.pop(rid, None)
             if not done:
                 self.engine.abort(rid)
+
+    def omni_request(self, prompt: list[int], sampling: dict, voice: str) -> tuple:
+        """What to submit for text and speech from one chat prompt: plan, prompts, sampling, clocks, conds."""
+        speaker = self.wav.speakers[voice]
+        return (
+            self.omni_plan,
+            {0: ("tokens", prompt), 1: ("tokens", [len(prompt) + 2])},
+            {0: sampling, 1: self.talker.sampling},
+            None,
+            {0: ("tokens", [speaker["bos_token"]]), 2: ("tokens", [self.wav.names.index(voice)])},
+        )
 
 
 def _sampling(body: dict, eos: list[int]) -> dict:
@@ -166,29 +185,44 @@ class TooLong(ValueError):
     pass
 
 
-async def _run(server: Server, request: Request, prompt: list[int], body: dict):
-    """Drive one generation; yields (delta_text, finish_reason | None, tokens so far)."""
+async def _run(server: Server, request: Request, prompt: list[int], body: dict, voice: str | None = None):
+    """Drive one generation; yields (delta_text, finish_reason | None, tokens so far, pcm | None).
+
+    Text comes as it is generated.  With a voice, the speech for all of it
+    comes as one item of its own, before or after the text's finish.
+    """
     sampling = _sampling(body, server.eos)
     limit = server.lm.cfg.max_position
     if len(prompt) + sampling["max_new"] > limit:
         raise TooLong(f"prompt ({len(prompt)}) plus max_tokens ({sampling['max_new']}) exceeds the context of {limit}")
     c = Completion(server, _stops(body))
-    async for e in server.generate(server.text_plan, {0: ("tokens", prompt)}, {0: sampling}):
-        if e[0] == "output":
+    if voice is None:
+        events = server.generate(server.text_plan, {0: ("tokens", prompt)}, {0: sampling})
+    else:
+        events = server.generate(*server.omni_request(prompt, sampling, voice))
+    text_done = False
+    async for e in events:
+        if e[0] == "output" and e[2] != 0:
+            yield "", None, c.tokens, e[5][1]
+        elif e[0] == "output":
             token = e[5][1][0]
             if token in sampling["eos"]:
-                yield c.flush(), "stop", c.tokens
-                return
+                text_done = True
+                yield c.flush(), "stop", c.tokens, None
+                if voice is None:
+                    return
+                continue
             delta = c.push(token)
             if c.finish:
-                yield delta, "stop", c.tokens
+                yield delta, "stop", c.tokens, None
                 return
             if delta:
-                yield delta, None, c.tokens
+                yield delta, None, c.tokens, None
             if await request.is_disconnected():
                 return
         elif e[0] == "finished":
-            yield c.flush(), "length" if c.tokens >= sampling["max_new"] else "stop", c.tokens
+            if not text_done:
+                yield c.flush(), "length" if c.tokens >= sampling["max_new"] else "stop", c.tokens, None
         else:
             raise RuntimeError(e[2])
 
@@ -216,17 +250,42 @@ def create_app(server: Server) -> Starlette:
         return JSONResponse({"error": "server has no language model"}, status_code=400)
 
     async def models(_: Request):
-        pipelines = [name for name, p in (("text", server.text_plan), ("speech", server.speech_plan), ("image", server.image_plan)) if p]
+        pipelines = [name for name, p in (("text", server.text_plan), ("speech", server.speech_plan), ("image", server.image_plan),
+                                          ("omni", server.omni_plan)) if p]
         return JSONResponse({"object": "list", "data": [{"id": server.model, "object": "model", "owned_by": "omni", "pipelines": pipelines}]})
 
     async def chat(request: Request):
         if server.text_plan is None:
             return no_text()
         body = await request.json()
-        text = server.tok.chat(body["messages"], add_generation_prompt=True)
+        messages = body["messages"]
+        voice = fmt = None
+        if "audio" in (body.get("modalities") or []):
+            # OpenAI's audio chat: the text goes into the audio transcript, the speech is base64 in the message.
+            if server.omni_plan is None:
+                return JSONResponse({"error": "server has no omni pipeline (serve a Qwen-Omni checkpoint with --pipeline qwen-omni)"}, status_code=400)
+            if _stops(body):
+                return JSONResponse({"error": "stop strings cannot cut speech"}, status_code=400)
+            from .models.qwen_omni import SAMPLE_RATE, SYSTEM_PROMPT
+
+            audio = body.get("audio") or {}
+            fmt = audio.get("format", "wav")
+            if fmt not in ("wav", "pcm16"):
+                return JSONResponse({"error": "audio.format must be wav or pcm16"}, status_code=400)
+            want = audio.get("voice", server.wav.names[0])
+            voice = next((n for n in server.wav.names if n.lower() == want.lower()), None)
+            if voice is None:
+                return JSONResponse({"error": f"audio.voice must be one of {server.wav.names}"}, status_code=400)
+            if not any(m["role"] == "system" for m in messages):
+                messages = [{"role": "system", "content": SYSTEM_PROMPT}, *messages]
+        text = server.tok.chat(messages, add_generation_prompt=True)
         prompt = server.tok.encode(text)
         rid = f"chatcmpl-{uuid.uuid4().hex[:24]}"
+        aid = f"audio_{uuid.uuid4().hex[:24]}"
         created = int(time.time())
+
+        def encode(pcm: bytes) -> str:
+            return base64.b64encode(pcm if fmt == "pcm16" else wav_header(SAMPLE_RATE, data_bytes=len(pcm)) + pcm).decode()
 
         def chunk(delta: dict, finish):
             return {"id": rid, "object": "chat.completion.chunk", "created": created, "model": server.model,
@@ -235,25 +294,32 @@ def create_app(server: Server) -> Starlette:
         if body.get("stream"):
             async def stream():
                 yield _sse(chunk({"role": "assistant", "content": ""}, None))
-                async for delta, finish, _ in _run(server, request, prompt, body):
+                finish = "stop"
+                async for delta, f, _, pcm in _run(server, request, prompt, body, voice):
                     if delta:
-                        yield _sse(chunk({"content": delta}, None))
-                    if finish:
-                        yield _sse(chunk({}, finish))
+                        yield _sse(chunk({"content": delta} if voice is None else {"audio": {"id": aid, "transcript": delta}}, None))
+                    if pcm is not None:
+                        yield _sse(chunk({"audio": {"id": aid, "data": encode(pcm)}}, None))
+                    finish = f or finish
+                yield _sse(chunk({}, finish))
                 yield b"data: [DONE]\n\n"
 
             return StreamingResponse(stream(), media_type="text/event-stream")
 
-        text, finish, n = "", "stop", 0
+        text, finish, n, speech = "", "stop", 0, None
         try:
-            async for delta, f, n in _run(server, request, prompt, body):
+            async for delta, f, n, pcm in _run(server, request, prompt, body, voice):
                 text += delta
                 finish = f or finish
+                speech = pcm if pcm is not None else speech
         except TooLong as e:
             return JSONResponse({"error": str(e)}, status_code=400)
+        message = {"role": "assistant", "content": text}
+        if voice is not None:
+            message = {"role": "assistant", "content": None, "audio": {"id": aid, "data": encode(speech or b""), "transcript": text}}
         return JSONResponse({
             "id": rid, "object": "chat.completion", "created": created, "model": server.model,
-            "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": finish}],
+            "choices": [{"index": 0, "message": message, "finish_reason": finish}],
             "usage": {"prompt_tokens": len(prompt), "completion_tokens": n, "total_tokens": len(prompt) + n},
         })
 
@@ -272,7 +338,7 @@ def create_app(server: Server) -> Starlette:
 
         if body.get("stream"):
             async def stream():
-                async for delta, finish, _ in _run(server, request, prompt, body):
+                async for delta, finish, _, _ in _run(server, request, prompt, body):
                     if delta or finish:
                         yield _sse(obj(delta, finish))
                 yield b"data: [DONE]\n\n"
@@ -281,7 +347,7 @@ def create_app(server: Server) -> Starlette:
 
         text, finish = "", "stop"
         try:
-            async for delta, f, _ in _run(server, request, prompt, body):
+            async for delta, f, _, _ in _run(server, request, prompt, body):
                 text += delta
                 finish = f or finish
         except TooLong as e:
