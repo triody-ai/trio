@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Serve a model with omni (or vLLM in its own venv) on this box and drive it
+# with bench/load.py at several concurrencies.  Writes bench/results/*.json.
+#
+#   scripts/pod_bench.sh omni Qwen/Qwen2.5-1.5B-Instruct
+#   scripts/pod_bench.sh vllm Qwen/Qwen2.5-1.5B-Instruct
+set -euo pipefail
+cd "$(dirname "$0")/.."
+engine=$1
+model=$2
+port=${PORT:-8000}
+gpu=$(nvidia-smi --query-gpu=name --format=csv,noheader | head -1 | tr ' ' '-')
+mkdir -p bench/results
+out="bench/results/$engine-$gpu-$(basename "$model").json"
+
+case $engine in
+omni)
+    omni serve "$model" --host 127.0.0.1 --port "$port" > "/tmp/$engine-serve.log" 2>&1 &
+    ;;
+vllm)
+    if [ ! -x /root/vllm-venv/bin/python ]; then
+        python -m venv /root/vllm-venv
+        /root/vllm-venv/bin/pip install -q vllm httpx
+    fi
+    /root/vllm-venv/bin/python -m vllm.entrypoints.openai.api_server --model "$model" --host 127.0.0.1 --port "$port" \
+        --max-model-len 4096 --disable-log-requests > "/tmp/$engine-serve.log" 2>&1 &
+    ;;
+*)
+    echo "engine must be omni or vllm" >&2
+    exit 2
+    ;;
+esac
+server=$!
+trap 'kill $server 2>/dev/null || true' EXIT
+
+for _ in $(seq 1 600); do
+    if curl -sf "http://127.0.0.1:$port/health" > /dev/null; then break; fi
+    if ! kill -0 $server 2>/dev/null; then echo "server died; see /tmp/$engine-serve.log" >&2; exit 1; fi
+    sleep 1
+done
+
+python bench/load.py --url "http://127.0.0.1:$port" --model "$model" --concurrency 4 --requests 8 --max-tokens 32 > /dev/null
+echo "[" > "$out"
+first=1
+for c in 1 8 32 64; do
+    [ $first = 1 ] || echo "," >> "$out"
+    first=0
+    python bench/load.py --url "http://127.0.0.1:$port" --model "$model" --concurrency "$c" --requests $((c * 4 > 16 ? c * 4 : 16)) --max-tokens 128 >> "$out"
+done
+echo "]" >> "$out"
+python - "$out" <<'EOF'
+import json, sys
+rows = json.load(open(sys.argv[1]))
+print(f"{'conc':>5} {'out tok/s':>10} {'ttft p50':>9} {'tpot p50':>9} {'tpot p99':>9}")
+for r in rows:
+    print(f"{r['concurrency']:>5} {r['output_tok_s']:>10.1f} {r['ttft_p50_ms']:>8.0f}ms {r['tpot_p50_ms']:>8.1f}ms {r['tpot_p99_ms']:>8.1f}ms")
+EOF
