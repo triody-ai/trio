@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.2.1
+
+token2wav runs 2.4 s of speech in 0.59 s on an RTX A6000 (was 1.33 s):
+the sampling loop is ours (transformers' compares tensors on the host),
+so one DiT forward per speaker is captured as a CUDA graph and driven by
+the RK4 steps; the forward itself is ours over the model's blocks, with
+the speaker encoder run once per speaker and attention computed per
+24-frame block over the window a layer sees instead of a masked pass
+over the whole chunk; the DiT's fp32 matmuls use TF32 (1.3e-4 on the
+mel).  Qwen2.5-Omni-3B now answers at 0.48-0.51x real time with the
+first audio after 2.0-2.3 s.  Samples per code come from the checkpoint.
+
+Head to head with vLLM-Omni 0.32.0 on that card (scripts/pod_omni_compare.sh,
+bench/pipelines.py omni --url drives both): the same real-time factor
+once vLLM-Omni's thinker and talker run with CUDA graphs (0.48; 1.22-1.24
+as shipped), and omni's first audio after 1.7-2.3 s against 9.2-19.8 s,
+since vLLM-Omni synthesizes the whole utterance at the end.
+
 ## 0.2.0
 
 Qwen2.5-Omni: thinker → talker → token2wav, text in, text and speech

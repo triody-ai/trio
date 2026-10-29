@@ -8,6 +8,11 @@ throughput at a fixed concurrency.
 HTTP server on this machine and reports when the first words and the
 first audio arrive, the audio length and the real-time factor.
 
+`scripts/pod_omni_compare.sh` serves Qwen2.5-Omni with vLLM-Omni (as
+shipped, then with CUDA graphs on) and with omni on the same box and
+drives each with `pipelines.py omni --url`, same prompts and sampling;
+results go to `results/omni-compare/`.
+
 `scripts/modal_bench.py` runs it against omni and against vLLM on the same
 Modal GPU with the same model and the same load, and writes the numbers to
 `results/`.

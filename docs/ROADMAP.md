@@ -18,10 +18,19 @@ is left:
 
 - Audio and vision encoders as map steppers producing embedding pages
   for the thinker's prompt (multimodal prefill), with TM-RoPE positions.
-- CUDA graphs for token2wav. A chunk's DiT sampling is 40 launch-bound
-  forwards of a 22-layer transformer over a few hundred positions
-  (0.9 s on an A6000 whatever the chunk size up to 120 codes); the
-  chunk shapes are fixed, so the whole ODE loop can be captured.
+- The vocoder is a third of a token2wav chunk (0.19 of 0.59 s on an
+  A6000): BigVGAN in fp32 over 336 frames. Its middle-chunk shape is
+  fixed too, so it can be captured; its convs are the cost, though.
+- The talker's 4 ms step is 2.3 ms of GPU for a 24-layer, 896-wide
+  decoder: kernel count, not math. Fused decode kernels (norm + residual,
+  RoPE + KV write) would halve it, for every model.
+- Repetition state as a page: the penalty gathers each row's whole
+  context every step; a per-request count page in the arena makes it one
+  gather, and lets sampling join the decode graph.
+- A growing stride for token2wav: a short first chunk for the first
+  audio, long ones after it, since every chunk recomputes 84 codes of
+  context (1.7x the DiT work at 120 codes, 1.35x at 240). The map node's
+  stride is one number in the plan today.
 
 Qwen3-Omni adds MoE layers to the thinker and talker, which needs a
 fused MoE kernel first.

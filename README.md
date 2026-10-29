@@ -31,7 +31,7 @@ decides what runs next. [docs/DESIGN.md](docs/DESIGN.md) has the reasoning.
 | Text, hybrid linear attention | Qwen3.5, Qwen3.8 (text only) | token-exact against transformers on a tiny model; Qwen3.5-9B matches transformers layer by layer on an A40; Qwen3.8-27B answers correctly on an A100-80GB (8.8 tok/s, eager) |
 | Speech | Orpheus 3B → SNAC, streaming PCM with deadlines | real audio out of an A40: first chunk after 0.33 s, 1.3× real time (eager 3B decode on an A40; an H100 is ~3× faster) |
 | Images | DiT-XL/2 (class-conditional) → SD VAE | against diffusers; 256×256 images out of an A40, 50 steps in 0.8 s |
-| Omni | Qwen2.5-Omni (thinker → talker → token2wav): text in, text and speech out | greedy text, codes and audio match transformers on a tiny model; Qwen2.5-Omni-3B on an RTX A6000 answers in text and speech, first words at 0.2 s, first audio at 2.9 s, 0.8× real time; the audio transcribes back to the text |
+| Omni | Qwen2.5-Omni (thinker → talker → token2wav): text in, text and speech out | greedy text, codes and audio match transformers on a tiny model; Qwen2.5-Omni-3B on an RTX A6000 answers in text and speech, first words at 0.1 s, first audio at 2.0–2.3 s, 0.5× real time; the audio transcribes back to the text |
 
 ## Numbers
 
@@ -51,11 +51,28 @@ tail at 64 streams; the gap is the synchronous tick (see
 (`bench/engine_bench.py`), the same model decodes 256 rows in 16.5 ms per
 step: 8.5k output tokens per second. Raw numbers are in `bench/results/`.
 
-Qwen2.5-Omni-3B on one RTX A6000 (`bench/pipelines.py omni`): the first
-words arrive after 0.1–0.2 s, the first 2.4 s of speech after 2.9 s, and a
-54 s answer is spoken in 46 s (0.85× real time). Per step on that card:
-thinker 13 ms, talker 4.5 ms through CUDA graphs (12.3 ms eager), token2wav
-1.3 s per chunk of 120 codes; the vocoder is the next thing to capture.
+Qwen2.5-Omni-3B on one RTX A6000 against vLLM-Omni 0.32.0, same prompts,
+same client, greedy thinker, the model's system prompt sent to both
+(`scripts/pod_omni_compare.sh`; two prompts, each twice):
+
+| | first words | first audio | real-time factor |
+|---|---:|---:|---:|
+| vLLM-Omni, as shipped (every stage eager) | 0.10 s | 21.5 s / 50.7 s | 1.22–1.24 |
+| vLLM-Omni, CUDA graphs on for thinker and talker | 0.07 s | 9.2 s / 19.8 s | 0.48 |
+| omni | 0.06 s | 1.7 s / 2.3 s | 0.48–0.51 |
+
+The two engines finish at the same real-time factor. vLLM-Omni's
+Qwen2.5-Omni path synthesizes the whole utterance once the talker is
+done, so its first audio is its last; omni's token2wav is a map node over
+the code stream, 2.4 s of speech at a time with the context the DiT can
+see, so the listener hears the answer four to nine times sooner. (The
+first-audio pairs are a two-sentence answer and a one-minute story; each
+engine's greedy text differs a little, the factor normalizes that.)
+
+Per step on that card: thinker 11 ms, talker 4.0 ms through CUDA graphs
+(12.3 ms eager), token2wav 0.59 s per chunk of 120 codes (DiT 0.48 s
+through a captured forward with per-block attention, vocoder 0.19 s).
+Raw numbers are in `bench/results/omni-compare/`.
 
 Engine features: continuous batching across steppers, chunked prefill,
 block-level prefix caching, LIFO preemption with cache recovery, EDF
