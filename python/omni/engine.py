@@ -135,6 +135,7 @@ class Engine:
                 self._dispatch(events)
                 continue
             elapsed = time.perf_counter() - t0
+            log.debug("%s: %d rows in %.1f ms", stepper.manifest.name, len(launch.rows), elapsed * 1e3)
             with self.lock:
                 self.core.complete(launch.id, outputs, elapsed)
                 events = self.core.events()
