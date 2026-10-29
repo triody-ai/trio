@@ -51,6 +51,8 @@ class Engine:
         self.lock = threading.Lock()
         self.wake = threading.Condition(self.lock)
         self.callbacks: dict[int, Callable[[Event], None]] = {}
+        #: Called once per tick with every event of the tick, before per-request callbacks.
+        self.on_events: Callable[[list[Event]], None] | None = None
         self.next_id = 1
 
     def add(self, stepper: Stepper) -> int:
@@ -153,6 +155,8 @@ class Engine:
             torch.mps.synchronize()
 
     def _dispatch(self, events: list[Event]) -> None:
+        if self.on_events is not None and events:
+            self.on_events(events)
         for e in events:
             rid = e[1]
             cb = self.callbacks.get(rid)

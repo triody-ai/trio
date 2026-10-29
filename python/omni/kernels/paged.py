@@ -40,7 +40,8 @@ def _attention(
     row_ok = tok < nq
     qpos = L - nq + tok
     d = tl.arange(0, D)
-    q = tl.load(Q + (q_start + tok)[:, None] * stride_qt + head[:, None] * stride_qh + d[None, :], mask=row_ok[:, None], other=0.0)
+    q_rows = (q_start + tok).to(tl.int64)
+    q = tl.load(Q + q_rows[:, None] * stride_qt + head[:, None] * stride_qh + d[None, :], mask=row_ok[:, None], other=0.0)
 
     m_i = tl.full([BLOCK_M], float("-inf"), tl.float32)
     l_i = tl.zeros([BLOCK_M], tl.float32)
@@ -51,7 +52,8 @@ def _attention(
     kt = tl.arange(0, TPP)
     for j in range(0, n_blocks):
         page = tl.load(TABLES + b * stride_tb + j)
-        chunk = page // PPC
+        # Chunk offsets exceed 2^31 elements in a large arena: keep them in 64 bits.
+        chunk = (page // PPC).to(tl.int64)
         slot = page % PPC
         kpos = j * TPP + kt
         k_ok = kpos < L
@@ -68,7 +70,7 @@ def _attention(
         m_i = m_new
 
     out = acc / l_i[:, None]
-    tl.store(O + (q_start + tok)[:, None] * stride_ot + head[:, None] * stride_oh + d[None, :], out.to(O.dtype.element_ty), mask=row_ok[:, None])
+    tl.store(O + q_rows[:, None] * stride_ot + head[:, None] * stride_oh + d[None, :], out.to(O.dtype.element_ty), mask=row_ok[:, None])
 
 
 @register("attention", cuda)

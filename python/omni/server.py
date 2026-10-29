@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import sys
 import threading
 import time
 import uuid
@@ -58,11 +59,28 @@ class Server:
         self.engine = Engine(device, memory, chunk_for(steppers))
         for s in steppers:
             self.engine.add(s)
+        self.queues: dict[int, asyncio.Queue] = {}
+        self.loop: asyncio.AbstractEventLoop | None = None
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self.engine.run, args=(self._stop,), name="omni-engine", daemon=True)
 
     def start(self) -> None:
+        # The engine thread and the event loop share the interpreter; a long
+        # switch interval would hand each of them the lock in 5 ms slices.
+        sys.setswitchinterval(0.0005)
+        self.engine.on_events = self._events_from_engine
         self._thread.start()
+
+    def _events_from_engine(self, events: list[tuple]) -> None:
+        """Engine thread: one wake-up of the loop per tick, not one per token."""
+        if self.loop is not None:
+            self.loop.call_soon_threadsafe(self._deliver, events)
+
+    def _deliver(self, events: list[tuple]) -> None:
+        for e in events:
+            q = self.queues.get(e[1])
+            if q is not None:
+                q.put_nowait(e)
 
     def close(self) -> None:
         self._stop.set()
@@ -70,9 +88,12 @@ class Server:
 
     async def generate(self, plan_: plan.Plan, prompts: dict, sampling: dict, clocks: dict | None = None) -> AsyncIterator[tuple]:
         """Yield engine events for one request; abort it if the consumer goes away."""
-        loop = asyncio.get_running_loop()
+        self.loop = asyncio.get_running_loop()
         queue: asyncio.Queue = asyncio.Queue()
-        rid = self.engine.submit(plan_, prompts, sampling, clocks, on_event=lambda e: loop.call_soon_threadsafe(queue.put_nowait, e))
+        with self.engine.lock:
+            rid = self.engine.next_id
+            self.queues[rid] = queue
+        rid = self.engine.submit(plan_, prompts, sampling, clocks)
         done = False
         try:
             while not done:
@@ -80,6 +101,7 @@ class Server:
                 done = e[0] != "output"
                 yield e
         finally:
+            self.queues.pop(rid, None)
             if not done:
                 self.engine.abort(rid)
 
