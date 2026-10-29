@@ -23,6 +23,7 @@ from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
 from . import plan
+from .audio import decode_wav, resample
 from .engine import Engine, chunk_for
 from .models import decoder
 from .tokenizer import Detokenizer, Tokenizer
@@ -38,6 +39,7 @@ class Server:
             raise ValueError(f"pipeline must be one of {PIPELINES}")
         self.model = model
         self.text_plan = self.speech_plan = self.image_plan = self.omni_plan = None
+        self.listen_plans: dict[bool, plan.Plan] = {}  # the plans taking clips, by whether the answer is spoken
         steppers = []
         if pipeline in ("llm", "orpheus", "qwen-omni"):
             self.lm = decoder(model, dtype=dtype, max_tokens=max_tokens)
@@ -51,12 +53,17 @@ class Server:
             steppers += [OrpheusCodes(), Snac()]
             self.speech_plan = plan.orpheus()
         if pipeline == "qwen-omni":
-            from .models.qwen_omni import Talker, Token2Wav
+            from .models.qwen_omni import AudioEncoder, Talker, Token2Wav, configs
 
             self.talker = Talker(model, dtype=dtype, max_tokens=max_tokens)
             self.wav = Token2Wav(model)
-            steppers += [self.talker, self.wav]
+            self.encoder = AudioEncoder(model, dtype=dtype)
+            steppers += [self.talker, self.wav, self.encoder]
             self.omni_plan = plan.qwen_omni(chunk=self.wav.chunk, context=self.wav.context)
+            listen = self.encoder.manifest.name
+            self.listen_plans = {False: plan.llm(self.lm.manifest.name, listen=listen),
+                                 True: plan.qwen_omni(chunk=self.wav.chunk, context=self.wav.context, listen=listen)}
+            self.audio_token = configs(self.lm.path)[0]["audio_token_index"]
         if pipeline == "dit":
             from .models.dit import Dit
             from .models.vae import VaeDecoder
@@ -94,14 +101,14 @@ class Server:
         self._thread.join()
 
     async def generate(self, plan_: plan.Plan, prompts: dict, sampling: dict, clocks: dict | None = None,
-                       conds: dict | None = None) -> AsyncIterator[tuple]:
+                       conds: dict | None = None, inputs: dict | None = None) -> AsyncIterator[tuple]:
         """Yield engine events for one request; abort it if the consumer goes away."""
         self.loop = asyncio.get_running_loop()
         queue: asyncio.Queue = asyncio.Queue()
         with self.engine.lock:
             rid = self.engine.next_id
             self.queues[rid] = queue
-        rid = self.engine.submit(plan_, prompts, sampling, clocks, conds=conds)
+        rid = self.engine.submit(plan_, prompts, sampling, clocks, conds=conds, inputs=inputs)
         done = False
         try:
             while not done:
@@ -113,20 +120,33 @@ class Server:
             if not done:
                 self.engine.abort(rid)
 
-    def omni_request(self, prompt: list[int], sampling: dict, voice: str) -> tuple:
-        """What to submit for text and speech from one chat prompt: plan, prompts, sampling, clocks, conds."""
+    def listen(self, plan_: plan.Plan, prompt: list[int], clips: list) -> tuple[list[int], dict]:
+        """The prompt with each audio token opened into its clip's placeholders, and the clips as the plan's input."""
+        if prompt.count(self.audio_token) != len(clips):
+            raise ValueError(f"{prompt.count(self.audio_token)} audio tokens in the prompt for {len(clips)} clips")
+        counts = [self.encoder.tokens(len(c)) for c in clips]
+        if min(counts) < 1:
+            raise ValueError("a clip is too short to hear")
+        left = iter(counts)
+        opened = [x for t in prompt for x in ([-1] * next(left) if t == self.audio_token else [t])]
+        return opened, {plan_.node("audio"): [(("bytes", c.tobytes()), n) for c, n in zip(clips, counts)]}
+
+    def omni_request(self, plan_: plan.Plan, prompt: list[int], sampling: dict, voice: str, inputs: dict | None) -> tuple:
+        """What to submit for text and speech from one chat prompt: plan, prompts, sampling, clocks, conds, inputs."""
         speaker = self.wav.speakers[voice]
         # The talker's prompt is the thinker's plus two; its codes must fit its context too.
         room = self.talker.lm.cfg.max_position - (len(prompt) + 2)
         if room < 1:
             raise TooLong(f"prompt ({len(prompt)}) leaves the talker no room in its context of {self.talker.lm.cfg.max_position}")
         talker = {**self.talker.sampling, "max_new": min(self.talker.sampling["max_new"], room)}
+        t, k, w = plan_.node("thinker"), plan_.node("talker"), plan_.node("wav")
         return (
-            self.omni_plan,
-            {0: ("tokens", prompt), 1: ("tokens", [-1] * (len(prompt) + 2))},
-            {0: sampling, 1: talker},
+            plan_,
+            {t: ("tokens", prompt), k: ("tokens", [-1] * (len(prompt) + 2))},
+            {t: sampling, k: talker},
             None,
-            {0: ("tokens", [speaker["bos_token"]]), 2: ("tokens", [self.wav.names.index(voice)])},
+            {t: ("tokens", [speaker["bos_token"]]), w: ("tokens", [self.wav.names.index(voice)])},
+            inputs,
         )
 
 
@@ -190,15 +210,51 @@ class TooLong(ValueError):
     pass
 
 
-def _request(server: Server, prompt: list[int], body: dict, voice: str | None) -> tuple:
-    """What one chat or completion submits to the engine; raises TooLong before anything is sent."""
+def _clips(server: Server, messages: list) -> tuple[list, list]:
+    """The messages with OpenAI's input_audio parts as the template's audio parts, and those clips at the encoder's rate."""
+    out, clips = [], []
+    for m in messages:
+        if isinstance(m.get("content"), list):
+            parts = []
+            for part in m["content"]:
+                if part.get("type") == "input_audio":
+                    if not server.listen_plans:
+                        raise ValueError("server takes no audio in (serve a Qwen-Omni checkpoint with --pipeline qwen-omni)")
+                    audio = part["input_audio"]
+                    if audio.get("format", "wav") != "wav":
+                        raise ValueError("input_audio.format must be wav")
+                    x, rate = decode_wav(base64.b64decode(audio["data"]))
+                    if len(x) > server.encoder.seconds * rate:
+                        raise ValueError(f"a clip is longer than the {server.encoder.seconds} s the encoder takes")
+                    clips.append(resample(x, rate, server.encoder.rate))
+                    part = {"type": "audio"}
+                parts.append(part)
+            m = {**m, "content": parts}
+        out.append(m)
+    return out, clips
+
+
+def _request(server: Server, prompt: list[int], body: dict, voice: str | None, clips: list = ()) -> tuple:
+    """What one chat or completion submits to the engine; raises ValueError before anything is sent."""
     sampling = _sampling(body, server.eos)
+    inputs = None
+    if clips:
+        plan_ = server.listen_plans[voice is not None]
+        prompt, inputs = server.listen(plan_, prompt, clips)
+    else:
+        plan_ = server.text_plan if voice is None else server.omni_plan
     limit = server.lm.cfg.max_position
     if len(prompt) + sampling["max_new"] > limit:
         raise TooLong(f"prompt ({len(prompt)}) plus max_tokens ({sampling['max_new']}) exceeds the context of {limit}")
-    if voice is None:
-        return server.text_plan, {0: ("tokens", prompt)}, {0: sampling}, None, None
-    return server.omni_request(prompt, sampling, voice)
+    if voice is not None:
+        return server.omni_request(plan_, prompt, sampling, voice, inputs)
+    lm = plan_.outputs[0]
+    return plan_, {lm: ("tokens", prompt)}, {lm: sampling}, None, None, inputs
+
+
+def _lm(submission: tuple) -> int:
+    """The language model's node in a submission: its plan's first output."""
+    return submission[0].outputs[0]
 
 
 async def _run(server: Server, request: Request, submission: tuple, body: dict):
@@ -208,12 +264,13 @@ async def _run(server: Server, request: Request, submission: tuple, body: dict):
     chunks of its own, each a little behind the text, the last one possibly
     after the text's finish.
     """
-    sampling = submission[2][0]
+    lm = _lm(submission)
+    sampling = submission[2][lm]
     speaking = len(submission[1]) > 1  # a talker node has a prompt too
     c = Completion(server, _stops(body))
     text_done = False
     async for e in server.generate(*submission):
-        if e[0] == "output" and e[2] != 0:
+        if e[0] == "output" and e[2] != lm:
             yield "", None, c.tokens, e[5][1]
             if await request.is_disconnected():
                 return
@@ -264,7 +321,7 @@ def create_app(server: Server) -> Starlette:
 
     async def models(_: Request):
         pipelines = [name for name, p in (("text", server.text_plan), ("speech", server.speech_plan), ("image", server.image_plan),
-                                          ("omni", server.omni_plan)) if p]
+                                          ("omni", server.omni_plan), ("listen", server.listen_plans)) if p]
         return JSONResponse({"object": "list", "data": [{"id": server.model, "object": "model", "owned_by": "omni", "pipelines": pipelines}]})
 
     async def chat(request: Request):
@@ -273,6 +330,10 @@ def create_app(server: Server) -> Starlette:
         body = await request.json()
         messages = body["messages"]
         voice = fmt = None
+        try:
+            messages, clips = _clips(server, messages)
+        except ValueError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
         if "audio" in (body.get("modalities") or []):
             # OpenAI's audio chat: the text goes into the audio transcript, the speech is base64 in the message.
             if server.omni_plan is None:
@@ -294,9 +355,10 @@ def create_app(server: Server) -> Starlette:
         text = server.tok.chat(messages, add_generation_prompt=True)
         prompt = server.tok.encode(text)
         try:
-            submission = _request(server, prompt, body, voice)
-        except TooLong as e:
+            submission = _request(server, prompt, body, voice, clips)
+        except ValueError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
+        n_prompt = len(submission[1][_lm(submission)][1])  # with the clips' positions
         rid = f"chatcmpl-{uuid.uuid4().hex[:24]}"
         aid = f"audio_{uuid.uuid4().hex[:24]}"
         created = int(time.time())
@@ -338,7 +400,7 @@ def create_app(server: Server) -> Starlette:
         return JSONResponse({
             "id": rid, "object": "chat.completion", "created": created, "model": server.model,
             "choices": [{"index": 0, "message": message, "finish_reason": finish}],
-            "usage": {"prompt_tokens": len(prompt), "completion_tokens": n, "total_tokens": len(prompt) + n},
+            "usage": {"prompt_tokens": n_prompt, "completion_tokens": n, "total_tokens": n_prompt + n},
         })
 
     async def completions(request: Request):

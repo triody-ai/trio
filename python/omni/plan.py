@@ -59,10 +59,16 @@ class Plan:
         return "\n".join(lines)
 
 
-def llm(stepper: str) -> Plan:
-    """One autoregressive model, tokens in, tokens out."""
+def llm(stepper: str, listen: str | None = None) -> Plan:
+    """One autoregressive model, tokens in, tokens out; with `listen` (an audio encoder), clips in too."""
     p = Plan()
-    n = p.add("lm", stepper, ("ar",))
+    if listen:
+        a = p.add("audio", "", ("source",))
+        e = p.add("encoder", listen, ("map", 1 << 20, 0))
+        p.connect(a, e, 1 << 20)
+    n = p.add("lm", stepper, ("fed",) if listen else ("ar",))
+    if listen:
+        p.connect(e, n, 1 << 20)
     p.outputs.append(n)
     return p
 
