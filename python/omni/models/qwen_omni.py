@@ -292,9 +292,14 @@ class Token2Wav(Stepper):
         self.run = adopt(self.model, b.arena)
         self.device = b.device
         self.samples_per_code = math.prod(cfg.bigvgan_config.upsample_rates) * cfg.dit_config.repeats
-        for spk in self.speakers.values():
-            for k in ("cond", "ref_mel"):
-                spk[k] = spk[k].to(b.device).float()
+        self.masks: dict[tuple, torch.Tensor] = {}
+        encoder = self.model.code2wav_dit_model.input_embed.spk_encoder
+        with torch.inference_mode():
+            for spk in self.speakers.values():
+                for k in ("cond", "ref_mel"):
+                    spk[k] = spk[k].to(b.device).float()
+                # The speaker encoder's output for this voice and for the null (zero) mel, once.
+                spk["enc"] = encoder(torch.cat([spk["ref_mel"], torch.zeros_like(spk["ref_mel"])]))
         # The schedule: linspace(0, 1) bent by the sway coefficient, as transformers does it.
         t = torch.linspace(0, 1, self.steps, dtype=torch.float32)
         t += self.sway * (torch.cos(torch.pi / 2 * t) - 1 + t)
@@ -343,12 +348,74 @@ class Token2Wav(Stepper):
         return (wav.clamp(-1, 1) * 32767).to(torch.int16).cpu().numpy().tobytes()
 
     def velocity(self, x: torch.Tensor, t: torch.Tensor, codes: torch.Tensor, spk: dict) -> torch.Tensor:
-        """The guided flow at time t: one DiT forward with classifier-free guidance."""
+        """The guided flow at time t: the DiT with classifier-free guidance, batch 2 (conditioned, null).
+
+        transformers' forward, with the speaker encoder run once per speaker
+        (`spk["enc"]`) and attention done per block: a position attends to its
+        24-frame block and the blocks a layer looks back and ahead, nothing else.
+        """
         dit = self.model.code2wav_dit_model
-        cond = spk["cond"].unsqueeze(1).expand(1, x.shape[1], -1)
-        out = dit(hidden_states=x, quantized_code=codes, speaker_embedding=cond, condition_vector=spk["ref_mel"], time_step=t)
+        T = x.shape[1]
+        temb = dit.time_embed(t.repeat(2))
+        code_emb = torch.cat([dit.text_embed(codes), dit.text_embed(codes, drop_code=True)])
+        voice = spk["cond"].unsqueeze(1).expand(1, T, -1)
+        voice = torch.cat([voice, torch.zeros_like(voice)])
+        enc = spk["enc"].unsqueeze(1).expand(2, T, -1)
+        h = dit.input_embed.proj(torch.cat((torch.cat([x, x]), enc, code_emb, voice), dim=-1))
+        cos, sin = dit.rotary_embed(h, torch.arange(T, device=x.device)[None].repeat(2, 1))
+        for layer in dit.transformer_blocks:
+            norm, gate_msa, shift_mlp, scale_mlp, gate_mlp = layer.attn_norm(h, emb=temb)
+            h = h + gate_msa.unsqueeze(1) * self._attention(layer, norm, cos, sin)
+            norm = layer.ff_norm(h) * (1 + scale_mlp[:, None]) + shift_mlp[:, None]
+            h = h + gate_mlp.unsqueeze(1) * layer.ff(norm)
+        out = dit.proj_out(dit.norm_out(h, temb))
         guided, null = out.chunk(2)
         return guided + (guided - null) * self.guidance
+
+    def _attention(self, layer, x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
+        from transformers.models.qwen2_5_omni.modeling_qwen2_5_omni import apply_rotary_pos_emb, deinterleave_head_dim
+
+        attn, bs = layer.attn, self.model.code2wav_dit_model.block_size
+        back, ahead = layer.look_backward_block, layer.look_ahead_block
+        B, T, _ = x.shape
+        H = attn.heads
+        D = attn.inner_dim // H
+        q = attn.to_q(x).view(B, T, H, D).transpose(1, 2)
+        k = attn.to_k(x).view(B, T, H, D).transpose(1, 2)
+        v = attn.to_v(x).view(B, T, H, D).transpose(1, 2)
+        # As transformers has it: rotary on the first head only, in the half-split layout.
+        q[:, :1], k[:, :1] = apply_rotary_pos_emb(deinterleave_head_dim(q[:, :1]), deinterleave_head_dim(k[:, :1]), cos, sin)
+        nb = -(-T // bs)
+        pad = nb * bs - T
+        q, k, v = (F.pad(z, (0, 0, 0, pad)).view(B, H, nb, bs, D) for z in (q, k, v))
+        # Keys of block i: blocks i - back .. i + ahead, missing ones masked.
+        keys = torch.cat([self._shift(k, o) for o in range(-back, ahead + 1)], dim=3)
+        values = torch.cat([self._shift(v, o) for o in range(-back, ahead + 1)], dim=3)
+        scores = (q @ keys.transpose(-1, -2)) * D**-0.5
+        scores = scores.masked_fill(~self._valid(T, back, ahead), float("-inf"))
+        out = (scores.softmax(-1) @ values).view(B, H, nb * bs, D)[:, :, :T]
+        return attn.to_out[0](out.transpose(1, 2).reshape(B, T, H * D))
+
+    @staticmethod
+    def _shift(z: torch.Tensor, o: int) -> torch.Tensor:
+        """Block i of the result is block i + o of z, zeros past either end."""
+        if o == 0:
+            return z
+        pad = torch.zeros_like(z[:, :, : abs(o)])
+        return torch.cat([z[:, :, o:], pad], dim=2) if o > 0 else torch.cat([pad, z[:, :, :o]], dim=2)
+
+    def _valid(self, T: int, back: int, ahead: int) -> torch.Tensor:
+        """[blocks, 1, window] mask: which keys of a block's window exist."""
+        key = (T, back, ahead)
+        if key not in self.masks:
+            bs = self.model.code2wav_dit_model.block_size
+            nb = -(-T // bs)
+            pos = torch.arange(nb * bs, device=self.device).view(nb, bs)
+            windows = [self._shift(pos[None, None], o)[0, 0] for o in range(-back, ahead + 1)]
+            exists = [(self._shift(torch.ones(1, 1, nb, 1, device=self.device), o)[0, 0] > 0).expand(nb, bs) for o in range(-back, ahead + 1)]
+            valid = torch.cat([e & (w < T) for w, e in zip(windows, exists)], dim=1)
+            self.masks[key] = valid[:, None, :]
+        return self.masks[key]
 
     def mel(self, codes: torch.Tensor, spk: dict, noise: torch.Tensor | None = None, graph: tuple | None = None) -> torch.Tensor:
         """Mel [1, mel_dim, 2 * codes] from noise, by flow matching with classifier-free guidance.
