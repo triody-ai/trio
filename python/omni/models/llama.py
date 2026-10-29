@@ -230,6 +230,7 @@ class Llama(Stepper):
         h = self.rms_norm(x[batch.logits_idx], w["norm"], c.eps)
         return F.linear(h, w["lm_head"]).float()
 
+    @torch.inference_mode()
     def step(self, rows: list) -> list:
         if self.graphs is not None and self.graphs.fits(rows):
             logits = self.graphs.run(rows)

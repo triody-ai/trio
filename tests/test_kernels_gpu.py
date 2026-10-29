@@ -52,6 +52,14 @@ def test_attention_head_dim_128_and_fp16():
     torch.testing.assert_close(got, want, atol=2e-2, rtol=2e-2)
 
 
+@pytest.mark.parametrize("D", [256, 32])
+def test_attention_other_head_dims(D):
+    q, kc, vc, cu, lens, tables = paged_case(5, [(1, 40), (9, 9), (1, 130)], kvh=4, G=4, D=D)
+    got = paged.attention(q, kc, vc, cu, lens, tables, 16, D**-0.5, 9)
+    want = reference.attention(q, kc, vc, cu, lens, tables, 16, D**-0.5, 9)
+    torch.testing.assert_close(got, want, atol=2e-2, rtol=2e-2)
+
+
 def test_write_kv_matches_reference():
     g = torch.Generator(device="cuda").manual_seed(2)
     kc1 = torch.zeros(4, 3, 16, 2, 64, device="cuda", dtype=torch.bfloat16)

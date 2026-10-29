@@ -23,7 +23,7 @@ image = (
     .run_commands("curl https://sh.rustup.rs -sSf | sh -s -- -y --profile minimal")
     .env({"PATH": "/root/.cargo/bin:/usr/local/bin:/usr/bin:/bin"})
     .pip_install("torch==2.8.0", "maturin>=1.7", "pytest", "transformers>=4.51", "httpx", "snac")
-    .pip_install("flash-linear-attention==0.6.0", "diffusers>=0.33")
+    .pip_install("flash-linear-attention==0.5.2", "diffusers>=0.33")
     .add_local_dir(ROOT / "core", "/root/omni/core", copy=True)
     .add_local_dir(ROOT / "python", "/root/omni/python", copy=True)
     .add_local_dir(ROOT / "tests", "/root/omni/tests", copy=True)

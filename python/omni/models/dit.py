@@ -167,7 +167,7 @@ class Dit(Stepper):
             elif ".norm1.emb." in name:
                 # Every block carries a copy of the conditioning embedder; we keep block 0's.
                 twin = "transformer_blocks.0." + name.split(".", 2)[2]
-                if twin in seen and not torch.equal(targets[twin], tensor.to(self.dtype)):
+                if twin in seen and not torch.equal(targets[twin], tensor.to(targets[twin].device, self.dtype)):
                     raise ValueError(f"{name} differs from {twin}")
         missing = set(targets) - seen
         if missing:

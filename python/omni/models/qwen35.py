@@ -338,6 +338,7 @@ class Qwen35(Stepper):
         h = rms_norm_centered(x[batch.logits_idx], w["norm"], c.eps)
         return F.linear(h, w["lm_head"]).float()
 
+    @torch.inference_mode()
     def step(self, rows: list) -> list:
         batch = ArBatch.build(rows, self.tpp, self.ppc, self.device)
         logits = self.forward(batch, rows)
