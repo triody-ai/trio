@@ -32,7 +32,8 @@ class DecodeGraphs:
         self.seq_lens = torch.ones(n, dtype=torch.int32, device=device)
         self.block_tables = torch.full((n, max_pages), scratch_page, dtype=torch.int32, device=device)
         self.slots = torch.tensor([[scratch_page // pages_per_chunk, scratch_page % pages_per_chunk, 0]] * n, dtype=torch.int64, device=device)
-        self.graphs: dict[int, tuple[torch.cuda.CUDAGraph, torch.Tensor]] = {}
+        # (graph, its logits, its batch): the batch's index tensors must outlive the capture.
+        self.graphs: dict[int, tuple[torch.cuda.CUDAGraph, torch.Tensor, ArBatch]] = {}
         self.max_pages = max_pages
 
     def batch(self, n: int) -> ArBatch:
@@ -56,7 +57,7 @@ class DecodeGraphs:
             g = torch.cuda.CUDAGraph()
             with torch.cuda.graph(g, pool=pool):
                 logits = self.forward(batch)
-            self.graphs[n] = (g, logits)
+            self.graphs[n] = (g, logits, batch)
         torch.cuda.synchronize(self.device)
 
     def fits(self, rows: list) -> bool:
@@ -86,6 +87,6 @@ class DecodeGraphs:
         self.seq_lens[:n].copy_(torch.tensor(lens + [1] * pad, dtype=torch.int32), non_blocking=True)
         self.block_tables[:n].copy_(tables, non_blocking=True)
         self.slots[:n].copy_(slots, non_blocking=True)
-        g, logits = self.graphs[n]
+        g, logits, _ = self.graphs[n]
         g.replay()
         return logits[:B]
