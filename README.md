@@ -29,7 +29,7 @@ decides what runs next. [docs/DESIGN.md](docs/DESIGN.md) has the reasoning.
 |---|---|---|
 | Text | Llama 1/2/3, Mistral, Qwen2/2.5, Qwen3 | token-exact against transformers (CPU and CUDA graphs); served on an A40 |
 | Text, hybrid linear attention | Qwen3.5, Qwen3.8 (text only) | token-exact against transformers on a tiny model; Qwen3.5-9B matches transformers layer by layer on CUDA |
-| Speech | Orpheus 3B → SNAC, streaming PCM with deadlines | real audio out of an A40 end to end |
+| Speech | Orpheus 3B → SNAC, streaming PCM with deadlines | real audio out of an A40: first chunk after 0.33 s, 1.3× real time (eager 3B decode on an A40; an H100 is ~3× faster) |
 | Images | DiT-XL/2 (class-conditional) → SD VAE | against diffusers; 256×256 images out of an A40, 50 steps in 0.8 s |
 
 Qwen3.8-27B uses the same code as Qwen3.5-9B but needs an 80 GB device

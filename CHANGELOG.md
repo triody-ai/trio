@@ -20,3 +20,9 @@ Models: Llama 1/2/3, Mistral, Qwen2/2.5, Qwen3; Qwen3.5 and Qwen3.8 text
 
 Server: /v1/chat/completions, /v1/completions (SSE), /v1/audio/speech
 (streamed WAV or PCM with deadlines), /v1/images/generations.
+
+Verified on an A40: Llama-family decode through CUDA graphs is
+token-exact against transformers; Qwen2.5-1.5B serves within 5–8% of
+vLLM 0.32's throughput at 1–64 streams; Qwen3.5-9B matches transformers
+layer by layer; Orpheus streams audio with a 0.33 s first chunk;
+DiT-XL/2 renders 256×256 images in 0.8 s.
