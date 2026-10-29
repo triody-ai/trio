@@ -88,14 +88,17 @@ def gdn_chunk(q, k, v, g, beta, state, chunk: int = 64) -> tuple[torch.Tensor, t
 
 
 try:
-    from fla.ops.gated_delta_rule import chunk_gated_delta_rule, fused_recurrent_gated_delta_rule
+    from fla.ops.gated_delta_rule import chunk_gated_delta_rule
 except ImportError:  # pragma: no cover
     pass
 else:
 
     @register("gdn_recurrent", cuda)
     def gdn_recurrent_fla(q, k, v, g, beta, state):
-        out, s = fused_recurrent_gated_delta_rule(
+        # One token per row through the chunk kernel.  fla's fused recurrent
+        # kernel returns outputs that match the reference but a final state
+        # that does not (checked at head sizes 32 to 128), so it is not used.
+        out, s = chunk_gated_delta_rule(
             q[:, None], k[:, None], v[:, None], g[:, None], beta[:, None], initial_state=state, output_final_state=True,
             use_qk_l2norm_in_kernel=True,
         )
