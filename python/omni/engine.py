@@ -142,11 +142,15 @@ class Engine:
         return True
 
     def run(self, stop: threading.Event) -> None:
-        while not stop.is_set():
-            if self.step():
-                continue
-            with self.wake:
-                self.wake.wait(timeout=0.05 if len(self.core) == 0 else 0.001)
+        try:
+            while not stop.is_set():
+                if self.step():
+                    continue
+                with self.wake:
+                    self.wake.wait(timeout=0.05 if len(self.core) == 0 else 0.001)
+        except BaseException:
+            log.exception("engine loop died")
+            raise
 
     def _sync(self) -> None:
         if self.device.type == "cuda":
