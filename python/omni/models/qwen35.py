@@ -116,6 +116,8 @@ class Qwen35(Stepper):
         del LlamaLike
         self.dtype = dtype
         self.tpp = tokens_per_page
+        #: When a list, the residual stream after the embedding and every layer is appended to it.
+        self.trace: list | None = None
         c = self.cfg
         item = 4 if dtype == torch.float32 else 2
         self.kv_token_bytes = len(c.full_layers) * 2 * c.kv_heads * c.head_dim * item
@@ -323,6 +325,8 @@ class Qwen35(Stepper):
     def forward(self, batch: ArBatch, rows: list) -> torch.Tensor:
         c, w = self.cfg, self.w
         x = w["embed"][batch.input_ids]
+        if self.trace is not None:
+            self.trace.append(x.clone())
         cos, sin = self.cos[batch.positions], self.sin[batch.positions]
         j = 0
         for i in range(c.layers):
@@ -335,6 +339,8 @@ class Qwen35(Stepper):
             h = rms_norm_centered(x, w[f"{i}.ln2"], c.eps)
             gate, up = F.linear(h, w[f"{i}.gate_up"]).chunk(2, dim=-1)
             x = x + F.linear(self.silu_mul(gate, up), w[f"{i}.down"])
+            if self.trace is not None:
+                self.trace.append(x.clone())
         h = rms_norm_centered(x[batch.logits_idx], w["norm"], c.eps)
         return F.linear(h, w["lm_head"]).float()
 

@@ -10,6 +10,7 @@ is the engine and the endpoint, not the network.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import base64
 import json
 import time
@@ -20,6 +21,19 @@ import httpx
 from omni.server import Server, create_app, wav_header
 
 
+async def _speech(client: httpx.AsyncClient, text: str) -> tuple[float, bytes]:
+    t0 = time.perf_counter()
+    first = None
+    chunks = []
+    async with client.stream("POST", "/v1/audio/speech", json={"input": text, "response_format": "pcm"}, timeout=600) as r:
+        r.raise_for_status()
+        async for chunk in r.aiter_bytes():
+            if first is None:
+                first = time.perf_counter() - t0
+            chunks.append(chunk)
+    return first, b"".join(chunks)
+
+
 def speech(a: argparse.Namespace) -> dict:
     server = Server(a.model, device=a.device, pipeline="orpheus")
     server.start()
@@ -27,17 +41,13 @@ def speech(a: argparse.Namespace) -> dict:
         results = []
         for text in a.text:
             t0 = time.perf_counter()
-            first = None
-            chunks = []
-            with httpx.Client(transport=httpx.ASGITransport(app=create_app(server)), base_url="http://omni") as client:
-                with client.stream("POST", "/v1/audio/speech", json={"input": text, "response_format": "pcm"}, timeout=600) as r:
-                    r.raise_for_status()
-                    for chunk in r.iter_bytes():
-                        if first is None:
-                            first = time.perf_counter() - t0
-                        chunks.append(chunk)
+
+            async def go():
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(server)), base_url="http://omni") as client:
+                    return await _speech(client, text)
+
+            first, pcm = asyncio.run(go())
             total = time.perf_counter() - t0
-            pcm = b"".join(chunks)
             seconds = len(pcm) / 2 / 24000
             results.append({"text": text, "first_audio_s": round(first, 3), "total_s": round(total, 2), "audio_s": round(seconds, 2),
                             "rtf": round(total / seconds, 3) if seconds else None})
@@ -54,14 +64,18 @@ def image(a: argparse.Namespace) -> dict:
     try:
         t0 = time.perf_counter()
         sizes = {}
-        with httpx.Client(transport=httpx.ASGITransport(app=create_app(server)), base_url="http://omni") as client:
-            for label in a.labels:
-                r = client.post("/v1/images/generations", json={"prompt": label, "seed": 0}, timeout=600)
-                r.raise_for_status()
-                png = base64.b64decode(r.json()["data"][0]["b64_json"])
-                if a.out:
-                    (Path(a.out) / f"dit-{label}.png").write_bytes(png)
-                sizes[label] = len(png)
+
+        async def go():
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=create_app(server)), base_url="http://omni") as client:
+                for label in a.labels:
+                    r = await client.post("/v1/images/generations", json={"prompt": label, "seed": 0}, timeout=600)
+                    r.raise_for_status()
+                    png = base64.b64decode(r.json()["data"][0]["b64_json"])
+                    if a.out:
+                        (Path(a.out) / f"dit-{label}.png").write_bytes(png)
+                    sizes[label] = len(png)
+
+        asyncio.run(go())
         return {"seconds": round(time.perf_counter() - t0, 2), "png_bytes": sizes, "steps": a.steps}
     finally:
         server.close()

@@ -96,6 +96,8 @@ class Llama(Stepper):
         self.cfg = LlamaConfig.from_hf(loader.config(self.path))
         self.dtype = dtype
         self.tpp = tokens_per_page
+        #: When a list, the residual stream after the embedding and every layer is appended to it.
+        self.trace: list | None = None
         c = self.cfg
         self.kv_token_bytes = c.layers * 2 * c.kv_heads * c.head_dim * (2 if dtype != torch.float32 else 4)
         self.manifest = Manifest(
@@ -208,6 +210,8 @@ class Llama(Stepper):
         c, w = self.cfg, self.w
         T = batch.input_ids.shape[0]
         x = w["embed"][batch.input_ids]
+        if self.trace is not None:
+            self.trace.append(x.clone())
         cos, sin = self.cos[batch.positions], self.sin[batch.positions]
         q_dim, kv_dim = c.heads * c.head_dim, c.kv_heads * c.head_dim
         for i in range(c.layers):
@@ -227,6 +231,8 @@ class Llama(Stepper):
             h = self.rms_norm(x, w[f"{i}.ln2"], c.eps)
             gate, up = F.linear(h, w[f"{i}.gate_up"]).chunk(2, dim=-1)
             x = x + F.linear(self.silu_mul(gate, up), w[f"{i}.down"])
+            if self.trace is not None:
+                self.trace.append(x.clone())
         h = self.rms_norm(x[batch.logits_idx], w["norm"], c.eps)
         return F.linear(h, w["lm_head"]).float()
 

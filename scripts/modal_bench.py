@@ -73,7 +73,7 @@ def omni_bench(model: str) -> list[dict]:
 @app.function(image=vllm_image.add_local_file(LOAD, "/root/bench/load.py"), gpu="L4", timeout=3600, volumes={"/root/.cache/huggingface": hf_cache})
 def vllm_bench(model: str) -> list[dict]:
     cmd = ["python3", "-m", "vllm.entrypoints.openai.api_server", "--model", model, "--host", "127.0.0.1", "--port", "8000",
-           "--max-model-len", "4096", "--disable-log-requests"]
+           "--max-model-len", "4096"]
     out = _drive(cmd, model)
     hf_cache.commit()
     return out

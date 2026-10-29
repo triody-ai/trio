@@ -109,8 +109,9 @@ def test_gated_delta_rule_fla_matches_reference():
     gate = -torch.rand(T, H, device="cuda", generator=g)
     beta = torch.rand(T, H, device="cuda", generator=g)
     state = torch.randn(H, Dk, Dv, device="cuda", generator=g) * 0.1
+    q, k, v = (x.bfloat16() for x in (q, k, v))  # the same rounded inputs for both
     out_ref, s_ref = gdn.gdn_chunk(q, k, v, gate, beta, state)
-    out_fla, s_fla = gdn.gdn_chunk_fla(q.bfloat16(), k.bfloat16(), v.bfloat16(), gate, beta, state)
+    out_fla, s_fla = gdn.gdn_chunk_fla(q, k, v, gate, beta, state)
     torch.testing.assert_close(out_fla.float(), out_ref, atol=5e-2, rtol=5e-2)
     torch.testing.assert_close(s_fla.float(), s_ref, atol=5e-2, rtol=5e-2)
     # One decode token through both recurrent forms.
@@ -118,7 +119,8 @@ def test_gated_delta_rule_fla_matches_reference():
     q1, k1, v1 = (torch.randn(B, H, d, device="cuda", generator=g) for d in (Dk, Dk, Dv))
     g1, b1 = -torch.rand(B, H, device="cuda", generator=g), torch.rand(B, H, device="cuda", generator=g)
     s0 = torch.randn(B, H, Dk, Dv, device="cuda", generator=g) * 0.1
+    q1, k1, v1 = (x.bfloat16() for x in (q1, k1, v1))
     o_ref, s_ref = gdn.gdn_recurrent(q1, k1, v1, g1, b1, s0)
-    o_fla, s_fla = gdn.gdn_recurrent_fla(q1.bfloat16(), k1.bfloat16(), v1.bfloat16(), g1, b1, s0.clone())
+    o_fla, s_fla = gdn.gdn_recurrent_fla(q1, k1, v1, g1, b1, s0.clone())
     torch.testing.assert_close(o_fla.float(), o_ref, atol=5e-2, rtol=5e-2)
     torch.testing.assert_close(s_fla.float(), s_ref, atol=5e-2, rtol=5e-2)
