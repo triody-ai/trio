@@ -7,7 +7,7 @@ import torch
 
 from omni import plan
 from omni.engine import Engine, chunk_for
-from omni.models.qwen_omni import Encoder, Talker, Thinker, Token2Wav, behind, configs, positions
+from omni.models.qwen_omni import Chunk, Encoder, Talker, Thinker, Token2Wav, behind, configs, positions
 
 transformers = pytest.importorskip("transformers")
 
@@ -149,6 +149,36 @@ def omni_run(path, prompt, thinker_new, talker_new, max_tokens=64, device="cpu",
     return text, torch.frombuffer(bytearray(pcm), dtype=torch.int16).float() / 32767
 
 
+def omni_runs(path, prompts, thinker_new, talker_new, device="cpu", tpp=4):
+    """Several requests through one engine at once; (text, wav) per request, in order."""
+    steppers = [Thinker(str(path), dtype=torch.float32, tokens_per_page=tpp),
+                Talker(str(path), dtype=torch.float32, tokens_per_page=tpp), Token2Wav(str(path))]
+    engine = Engine(device, memory=64 * MB, chunk_bytes=chunk_for(steppers))
+    for s in steppers:
+        engine.add(s)
+    p = plan.qwen_omni()
+    t, k, w = p.node("thinker"), p.node("talker"), p.node("wav")
+    events = []
+    for prompt in prompts:
+        engine.submit(
+            p,
+            {t: ("tokens", prompt), k: ("tokens", [-1] * (len(prompt) + 2))},
+            {t: {"max_new": thinker_new, "eos": [255], "temperature": 0.0},
+             k: {"max_new": talker_new, "eos": [CODEC_PAD, CODEC_END], "temperature": 0.0, "repetition_penalty": 1.05}},
+            conds={t: ("tokens", [TEXT_BOS]), w: ("tokens", [0])},
+            on_event=events.append,
+        )
+    torch.manual_seed(1)
+    while engine.step():
+        pass
+    out = []
+    for rid in sorted({e[1] for e in events}):
+        text = [e[5][1][0] for e in events if e[0] == "output" and e[1] == rid and e[2] == t]
+        pcm = b"".join(e[5][1] for e in events if e[0] == "output" and e[1] == rid and e[2] == w)
+        out.append((text, torch.frombuffer(bytearray(pcm), dtype=torch.int16).float() / 32767))
+    return out
+
+
 STAMP = 8  # samples per code in the stamp vocoder
 
 
@@ -164,8 +194,8 @@ class CodeStamp(Token2Wav):
     def noise(self, request, lo, n):
         return None
 
-    def audio(self, codes, start, end, name, whole=False, noise=None):
-        return torch.tensor(codes[start:end], dtype=torch.int16).repeat_interleave(STAMP).numpy().tobytes()
+    def synthesize(self, chunks):
+        return [torch.tensor(c.codes[c.start : c.end], dtype=torch.int16).repeat_interleave(STAMP).numpy().tobytes() for c in chunks]
 
 
 @pytest.mark.parametrize("samples, n", [(5920, 9), (6081, 10)])  # 37 frames, and 39
@@ -264,6 +294,17 @@ def test_chunks_cover_the_codes_once(tmp_path, chunk):
     assert (wav * 32767).round().int().tolist() == [c for c in spoken for _ in range(STAMP)]
 
 
+def test_requests_together_sound_as_alone(tmp_path):
+    """Two requests at once: the talker and token2wav batch their rows, and each stream is what it is alone."""
+    make(tmp_path)
+    prompts = [[5, 17, 42, 9, 77, 3, 100], [7, 7, 1, 90, 12]]
+    alone = [omni_run(tmp_path, p, thinker_new=5, talker_new=6) for p in prompts]
+    together = omni_runs(tmp_path, prompts, thinker_new=5, talker_new=6)
+    for (text, wav), (text2, wav2) in zip(alone, together):
+        assert text == text2
+        torch.testing.assert_close(wav2, wav, atol=1e-4, rtol=0)
+
+
 @pytest.mark.parametrize("max_tokens", [64, 3])
 def test_text_and_audio_match_transformers(tmp_path, max_tokens):
     model = make(tmp_path)
@@ -300,7 +341,7 @@ def test_chunks_are_the_whole_sequence(tmp_path):
     chunked = omni_run(tmp_path, prompt, thinker_new=4, talker_new=60, chunk=2, eos=[], wav=NoEos(str(tmp_path)))[1]
     codes = omni_run.codes
     wav = vocoder(tmp_path)
-    mel = wav.mel(torch.tensor([codes]), wav.speakers["tiny"], wav.noise(1, 0, len(codes)))
+    mel = wav.mel([Chunk(codes, 0, len(codes), "tiny", False, wav.noise(1, 0, len(codes)))])[0]
     whole = wav.model.code2wav_bigvgan_model(mel).reshape(-1)
     assert chunked.numel() == whole.numel() == len(codes) * wav.samples_per_code
     torch.testing.assert_close(chunked, whole.clamp(-1, 1), atol=2e-3, rtol=0)
@@ -316,8 +357,25 @@ def test_sampling_loop_matches_transformers(tmp_path):
     torch.manual_seed(3)
     expected = wav.model.code2wav_dit_model.sample(spk["cond"], spk["ref_mel"], codes, num_steps=10, guidance_scale=0.5)
     torch.manual_seed(3)
-    noise = torch.randn(1, 18, 8)
-    torch.testing.assert_close(wav.mel(codes, spk, noise), expected, atol=1e-5, rtol=1e-5)
+    noise = torch.randn(18, 8)
+    torch.testing.assert_close(wav.mel([Chunk(codes[0].tolist(), 0, 9, "tiny", False, noise)])[0], expected, atol=1e-5, rtol=1e-5)
+
+
+@torch.inference_mode()
+def test_chunks_synthesized_together_match_alone(tmp_path):
+    """Chunks of one voice go through the DiT as a batch, padded to one length: each mel is its own."""
+    make(tmp_path)
+    wav = vocoder(tmp_path)
+    torch.manual_seed(6)
+    chunks = [Chunk(torch.randint(0, 40, (n,)).tolist(), 0, n, "tiny", True, torch.randn(2 * n, 8)) for n in (12, 9, 12)]
+    alone = [wav.mel([c])[0] for c in chunks]
+    together = wav.mel(chunks)
+    for a, b in zip(alone, together):
+        torch.testing.assert_close(b, a, atol=1e-5, rtol=1e-5)
+    # And through synthesize(): the vocoder takes equal spans together.
+    pcm = wav.synthesize(chunks)
+    assert [len(p) for p in pcm] == [n * wav.samples_per_code * 2 for n in (12, 9, 12)]
+    assert pcm == [wav.synthesize([c])[0] for c in chunks]
 
 
 @pytest.mark.gpu
@@ -330,18 +388,23 @@ def test_captured_sampling_matches_eager(tmp_path):
     codes = torch.randint(0, 40, (1, n), device="cuda")
     torch.manual_seed(5)
     noise = torch.randn(1, 2 * n, 8, device="cuda")
-    eager = wav.mel(codes, wav.speakers["tiny"], noise)
-    captured = wav.mel(codes, wav.speakers["tiny"], noise, graph=wav.graphs["tiny"])
+    whole = Chunk(codes[0].tolist(), 48, 48 + wav.chunk, "tiny", True, noise[0])
+    eager = wav.mel([whole])[0]
+    captured = wav.mel([whole], graph=True)[0]
     torch.testing.assert_close(captured, eager, atol=1e-4, rtol=1e-4)
     # Shorter codes are padded to the graph's shape; the pad is beyond the chunk's lookahead.
-    short = codes[:, : n - 24]
     torch.manual_seed(5)
-    noise = torch.randn(1, 2 * (n - 24), 8, device="cuda")
-    eager = wav.mel(short, wav.speakers["tiny"], noise)
-    captured = wav.mel(short, wav.speakers["tiny"], noise, graph=wav.graphs["tiny"])[:, :, : 2 * (n - 24)]
+    short = Chunk(codes[0, : n - 24].tolist(), 48, n - 48, "tiny", True, torch.randn(2 * (n - 24), 8, device="cuda"))
+    eager = wav.mel([short])[0]
+    captured = wav.mel([short], graph=True)[0]
     torch.testing.assert_close(captured[:, :, : 2 * (n - 48)], eager[:, :, : 2 * (n - 48)], atol=1e-4, rtol=1e-4)
-    # And through audio(): the padded path yields the chunk's samples.
-    a = wav.audio(codes[0].tolist(), 48, 48 + wav.chunk, "tiny", whole=True)
+    # Three chunks at once go through the four-row bucket, each as alone.
+    together = wav.mel([whole, short, whole], graph=True)
+    torch.testing.assert_close(together[0], captured_whole := wav.mel([whole], graph=True)[0], atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(together[2], captured_whole, atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(together[1], captured, atol=1e-5, rtol=1e-5)
+    # And through synthesize(): the padded path yields the chunk's samples.
+    a = wav.synthesize([whole])[0]
     assert len(a) == wav.chunk * wav.samples_per_code * 2 and wav.samples_per_code == 8
 
 

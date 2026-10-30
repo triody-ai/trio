@@ -530,14 +530,27 @@ MARGIN = 24
 LEFT, RIGHT = 24 + MARGIN, 12 + MARGIN
 
 
+@dataclass
+class Chunk:
+    """One row's synthesis in a step: codes with their context, the span [start, end) to voice, the voice,
+    whether the codes run RIGHT past the span (so a padded forward is exact), and the starting noise."""
+
+    codes: list[int]
+    start: int
+    end: int
+    name: str
+    whole: bool
+    noise: torch.Tensor | None
+
+
 class Token2Wav(Stepper):
     """Codec tokens to 24 kHz PCM16 in chunks, through transformers' flow-matching DiT and BigVGAN.
 
     A map node of stride `chunk` codes and lookback LEFT + RIGHT: each step turns the codes that arrived
     since the last one into audio, held back by RIGHT codes so their context exists; the final step takes
-    the tail.  The sampling loop is ours (same math as transformers' `sample`), so on CUDA a chunk with its
-    full right context runs through one captured graph per speaker, its codes padded to one shape: the
-    pad sits beyond the chunk's lookahead and changes nothing it keeps.
+    the tail.  The sampling loop is ours (same math as transformers' `sample`), so on CUDA the whole chunks
+    of one voice in a step run through one captured graph for their number, their codes padded to one
+    shape: the pad sits beyond the chunk's lookahead and changes nothing it keeps.
     """
 
     manifest = Manifest(name="token2wav", kind="map", max_tokens=1 << 20, max_rows=4)
@@ -584,10 +597,14 @@ class Token2Wav(Stepper):
         t = torch.linspace(0, 1, self.steps, dtype=torch.float32)
         t += self.sway * (torch.cos(torch.pi / 2 * t) - 1 + t)
         self.times = [x.to(b.device) for x in t]
-        self.graphs: dict[str, tuple] = {}
+        # Captured forwards per voice and batch bucket; the graphs share one pool, since they never run together.
+        self.graphs: dict[tuple[str, int], tuple] = {}
+        self.buckets = [n for n in (1, 2, 4, 8) if n <= self.manifest.max_rows]
         if b.device.type == "cuda":
+            self.pool = torch.cuda.graph_pool_handle()
             for name in self.names:
-                self._capture(name, self.chunk + self.context)
+                for bucket in self.buckets:
+                    self._capture(name, bucket, self.chunk + self.context)
 
     @staticmethod
     @contextlib.contextmanager
@@ -606,12 +623,13 @@ class Token2Wav(Stepper):
         dit = self.model.code2wav_dit_model
         g = torch.Generator(device=self.device).manual_seed(request)
         z = torch.randn(1, (lo + n) * dit.repeats, dit.mel_dim, generator=g, device=self.device)
-        return z[:, lo * dit.repeats :]
+        return z[0, lo * dit.repeats :]
 
     @torch.inference_mode()
     def step(self, rows: list) -> list:
-        outs = []
-        for r in rows:
+        outs: list = [[] for _ in rows]
+        chunks, owners = [], []
+        for i, r in enumerate(rows):
             codes = [t for _, _, (_, v) in r.elements for t in v]
             base = r.from_pos
             stop = base + next((i for i, t in enumerate(codes) if t in self.eos), len(codes))
@@ -619,48 +637,66 @@ class Token2Wav(Stepper):
             start = max(r.to_pos - r.fresh - RIGHT, 0)
             end = min(r.to_pos if r.last else r.to_pos - RIGHT, stop)
             if end <= start:
-                outs.append([])
                 continue
             lo, hi = max(base, start - LEFT), min(stop, end + RIGHT)
             name = self.names[r.cond[1][0] if r.cond else 0]
-            pcm = self.audio(codes[lo - base : hi - base], start - lo, end - lo, name, whole=hi == end + RIGHT,
-                             noise=self.noise(r.request, lo, hi - lo))
-            outs.append([(("bytes", pcm), (end - start) * self.samples_per_code)])
+            chunks.append(Chunk(codes[lo - base : hi - base], start - lo, end - lo, name, hi == end + RIGHT,
+                                self.noise(r.request, lo, hi - lo)))
+            owners.append(i)
+        for i, c, pcm in zip(owners, chunks, self.synthesize(chunks)):
+            outs[i] = [(("bytes", pcm), (c.end - c.start) * self.samples_per_code)]
         return outs
 
-    def audio(self, codes: list[int], start: int, end: int, name: str, whole: bool = False,
-              noise: torch.Tensor | None = None) -> bytes:
-        """PCM16 of codes[start:end], synthesized with the rest of `codes` as context.
+    def synthesize(self, chunks: list[Chunk]) -> list[bytes]:
+        """PCM16 of every chunk's span, each voiced with the rest of its codes as context.
 
-        `whole` says the codes end RIGHT past the chunk, so the chunk sees
-        every block it would in the whole sequence and a padded graph is exact.
+        Whole chunks of one voice (their codes end RIGHT past the span, so a
+        padded forward is exact) go through the DiT together, up to the
+        stepper's rows at a time, and through the vocoder together where
+        their spans match; the others go one by one.
         """
-        n = len(codes)
-        spk = self.speakers[name]
-        graph = self.graphs.get(name) if whole and n <= self.chunk + self.context else None
-        mel = self.mel(torch.tensor([codes], device=self.device), spk, noise, graph)[:, :, : 2 * n]
-        lo, hi = max(0, start - MARGIN), min(n, end + MARGIN)
-        wav = self.model.code2wav_bigvgan_model(mel[:, :, 2 * lo : 2 * hi]).reshape(-1)
-        wav = wav[(start - lo) * self.samples_per_code : (end - lo) * self.samples_per_code]
-        return (wav.clamp(-1, 1) * 32767).to(torch.int16).cpu().numpy().tobytes()
+        mels: list = [None] * len(chunks)
+        groups: dict = {}
+        for i, c in enumerate(chunks):
+            key = c.name if c.whole and len(c.codes) <= self.chunk + self.context else (c.name, i)
+            groups.setdefault(key, []).append(i)
+        for key, idx in groups.items():
+            for lo in range(0, len(idx), self.manifest.max_rows):
+                some = idx[lo : lo + self.manifest.max_rows]
+                for i, m in zip(some, self.mel([chunks[i] for i in some], isinstance(key, str) and bool(self.graphs))):
+                    mels[i] = m
+        out: list = [None] * len(chunks)
+        # The vocoder takes equal spans together: a middle chunk's span is always the same.
+        spans: dict = {}
+        for i, c in enumerate(chunks):
+            lo, hi = max(0, c.start - MARGIN), min(len(c.codes), c.end + MARGIN)
+            spans.setdefault(hi - lo, []).append((i, lo, hi))
+        for same in spans.values():
+            mel = torch.cat([mels[i][:, :, 2 * lo : 2 * hi] for i, lo, hi in same])
+            wavs = self.model.code2wav_bigvgan_model(mel).reshape(len(same), -1)
+            for (i, lo, _), wav in zip(same, wavs):
+                c = chunks[i]
+                wav = wav[(c.start - lo) * self.samples_per_code : (c.end - lo) * self.samples_per_code]
+                out[i] = (wav.clamp(-1, 1) * 32767).to(torch.int16).cpu().numpy().tobytes()
+        return out
 
     def velocity(self, x: torch.Tensor, t: torch.Tensor, codes: torch.Tensor, spk: dict) -> torch.Tensor:
-        """The guided flow at time t: the DiT with classifier-free guidance, batch 2 (conditioned, null).
+        """The guided flow at time t for a batch: the DiT with classifier-free guidance (conditioned rows, then null).
 
         transformers' forward, with the speaker encoder run once per speaker
         (`spk["enc"]`) and attention done per block: a position attends to its
         24-frame block and the blocks a layer looks back and ahead, nothing else.
         """
         dit = self.model.code2wav_dit_model
-        T = x.shape[1]
-        temb = dit.time_embed(t.repeat(2))
+        B, T, _ = x.shape
+        temb = dit.time_embed(t.repeat(2 * B))
         code_emb = torch.cat([dit.text_embed(codes), dit.text_embed(codes, drop_code=True)])
-        voice = spk["cond"].unsqueeze(1).expand(1, T, -1)
+        voice = spk["cond"].unsqueeze(1).expand(B, T, -1)
         voice = torch.cat([voice, torch.zeros_like(voice)])
-        enc = spk["enc"].unsqueeze(1).expand(2, T, -1)
+        enc = spk["enc"].repeat_interleave(B, 0).unsqueeze(1).expand(2 * B, T, -1)
         h = dit.input_embed.proj(torch.cat((torch.cat([x, x]), enc, code_emb, voice), dim=-1))
         padded = -(-T // dit.block_size) * dit.block_size  # attention pads the last block
-        cos, sin = dit.rotary_embed(h, torch.arange(padded, device=x.device)[None].repeat(2, 1))
+        cos, sin = dit.rotary_embed(h, torch.arange(padded, device=x.device)[None].repeat(2 * B, 1))
         for layer in dit.transformer_blocks:
             norm, gate_msa, shift_mlp, scale_mlp, gate_mlp = layer.attn_norm(h, emb=temb)
             h = h + gate_msa.unsqueeze(1) * self._attention(layer, norm, cos, sin)
@@ -721,31 +757,41 @@ class Token2Wav(Stepper):
             self.masks[key] = valid[:, None, :]
         return self.masks[key]
 
-    def mel(self, codes: torch.Tensor, spk: dict, noise: torch.Tensor | None = None, graph: tuple | None = None) -> torch.Tensor:
-        """Mel [1, mel_dim, 2 * codes] from noise, by flow matching with classifier-free guidance.
+    def mel(self, chunks: list[Chunk], graph: bool = False) -> list[torch.Tensor]:
+        """Mel [1, mel_dim, 2 * codes] of every chunk (one voice), from its noise, by flow matching with
+        classifier-free guidance.
 
         Runge-Kutta's 3/8 rule over the sway-bent schedule: what transformers'
         `sample` computes, without the host-side comparisons that keep it out
-        of a CUDA graph.  With `graph`, every velocity is one replay of a
-        captured forward over static buffers, the codes padded to its shape.
+        of a CUDA graph.  The chunks are padded to one length, their pads
+        zero at every evaluation; with `graph`, every velocity is one replay
+        of the voice's captured forward for the batch's bucket.
         """
         dit = self.model.code2wav_dit_model
-        frames = codes.shape[1] * dit.repeats
-        x = torch.randn(1, frames, dit.mel_dim, device=codes.device) if noise is None else noise
-        if graph is None:
-            f = lambda t, x: self.velocity(x, t, codes, spk)  # noqa: E731
-        else:
-            g, buf_codes, buf_x, buf_t, out = graph
-            buf_codes.zero_()
-            buf_codes[0, : codes.shape[1]] = codes[0]
-            buf_x[:, frames:].zero_()  # pad rows: beyond anything the kept frames can see
+        spk = self.speakers[chunks[0].name]
+        B = len(chunks)
+        lens = [len(c.codes) for c in chunks]
+        bucket = next(b for b in self.buckets if b >= B) if graph and self.buckets else B
+        T = self.chunk + self.context if graph else max(lens)
+        codes = torch.zeros(bucket, T, dtype=torch.int64, device=self.device)
+        x = torch.zeros(bucket, T * dit.repeats, dit.mel_dim, device=self.device)
+        keep = torch.zeros(bucket, T * dit.repeats, 1, device=self.device)
+        for i, c in enumerate(chunks):
+            codes[i, : lens[i]] = torch.tensor(c.codes, device=self.device)
+            frames = lens[i] * dit.repeats
+            x[i, :frames] = torch.randn(frames, dit.mel_dim, device=self.device) if c.noise is None else c.noise[:frames]
+            keep[i, :frames] = 1
+        if graph:
+            g, buf_codes, buf_x, buf_t, out = self.graphs[(chunks[0].name, bucket)]
+            buf_codes.copy_(codes)
 
             def f(t, x):
-                buf_x[:, :frames].copy_(x)
+                buf_x.copy_(x)
                 buf_t.copy_(t)
                 g.replay()
-                return out[:, :frames].clone()
-
+                return out * keep
+        else:
+            f = lambda t, x: self.velocity(x, t, codes, spk) * keep  # noqa: E731
         with self.tf32():
             for t0, t1 in zip(self.times[:-1], self.times[1:]):
                 dt = t1 - t0
@@ -754,21 +800,20 @@ class Token2Wav(Stepper):
                 k3 = f(t0 + dt * 2 / 3, x + dt * (k2 - k1 / 3))
                 k4 = f(t1, x + dt * (k1 - k2 + k3))
                 x = x + (k1 + 3 * (k2 + k3) + k4) * dt / 8
-        return x.permute(0, 2, 1)
+        return [x[i : i + 1, : n * dit.repeats].permute(0, 2, 1) for i, n in enumerate(lens)]
 
     @torch.inference_mode()
-    def _capture(self, name: str, pad_to: int) -> tuple:
-        """One velocity forward over static codes, state and time, captured once per speaker."""
+    def _capture(self, name: str, bucket: int, pad_to: int) -> None:
+        """One velocity forward over static codes, state and time for `bucket` chunks of one voice."""
         dit = self.model.code2wav_dit_model
         spk = self.speakers[name]
-        codes = torch.zeros(1, pad_to, dtype=torch.int64, device=self.device)
-        x = torch.zeros(1, pad_to * dit.repeats, dit.mel_dim, device=self.device)
+        codes = torch.zeros(bucket, pad_to, dtype=torch.int64, device=self.device)
+        x = torch.zeros(bucket, pad_to * dit.repeats, dit.mel_dim, device=self.device)
         t = torch.zeros((), device=self.device)
         with self.tf32():
             self.velocity(x, t, codes, spk)  # warm up outside the capture
             torch.cuda.synchronize(self.device)
             graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(graph):
+            with torch.cuda.graph(graph, pool=self.pool):
                 out = self.velocity(x, t, codes, spk)
-        self.graphs[name] = (graph, codes, x, t, out)
-        return self.graphs[name]
+        self.graphs[(name, bucket)] = (graph, codes, x, t, out)
