@@ -1,0 +1,94 @@
+{
+  "gpu": "NVIDIA A10G",
+  "runs": [
+    {
+      "concurrency": 1,
+      "results": [
+        {
+          "prompt": "In two sentences, what is a page table?",
+          "transcript": "Well, a page table is a data structure in a computer's memory management system. It's used to map virtual page numbers to physical page frames. So, it helps the operating system keep track of where in physical memory each virtual page is located.If you want to know more about how it works or some related concepts, feel free to ask.",
+          "first_text_s": 1.21,
+          "audio_at_s": 4.49,
+          "total_s": 17.52,
+          "audio_s": 23.12,
+          "rtf": 0.758
+        }
+      ]
+    },
+    {
+      "concurrency": 2,
+      "results": [
+        {
+          "prompt": "In two sentences, what is a page table?",
+          "transcript": "Well, a page table is a data structure in a computer's memory management system. It's used to map virtual page numbers to physical page frames. So, it helps the operating system keep track of where in physical memory each virtual page is located.If you want to know more about how it works or some related concepts, feel free to ask.",
+          "first_text_s": 0.082,
+          "audio_at_s": 3.54,
+          "total_s": 24.45,
+          "audio_s": 22.36,
+          "rtf": 1.093
+        },
+        {
+          "prompt": "In two sentences, what is a page table?",
+          "transcript": "Well, a page table is a data structure in a computer's memory management system. It's used to map virtual page numbers to physical page frames. So, it helps the operating system keep track of where in physical memory each virtual page is located.If you want to know more about how it works or some related concepts, feel free to ask.",
+          "first_text_s": 0.08,
+          "audio_at_s": 3.54,
+          "total_s": 25.73,
+          "audio_s": 23.3,
+          "rtf": 1.104
+        }
+      ],
+      "worst": {
+        "first_text_s": 0.082,
+        "audio_at_s": 3.54,
+        "rtf": 1.104
+      }
+    },
+    {
+      "concurrency": 4,
+      "results": [
+        {
+          "prompt": "In two sentences, what is a page table?",
+          "transcript": "Well, a page table is a data structure in a computer's memory management system. It's used to map virtual page numbers to physical page numbers. So, it helps the operating system keep track of where in physical memory each virtual page is located.If you want to know more about how it works or some related concepts, feel free to ask.",
+          "first_text_s": 0.088,
+          "audio_at_s": 2.78,
+          "total_s": 37.45,
+          "audio_s": 20.88,
+          "rtf": 1.793
+        },
+        {
+          "prompt": "In two sentences, what is a page table?",
+          "transcript": "Well, a page table is a data structure in a computer's memory management system. It's used to map virtual page numbers to physical page numbers. So, it helps the operating system keep track of where in physical memory a particular virtual page is located.If you want to know more about how it works or some related concepts, feel free to ask.",
+          "first_text_s": 0.12,
+          "audio_at_s": 5.44,
+          "total_s": 43.02,
+          "audio_s": 23.12,
+          "rtf": 1.861
+        },
+        {
+          "prompt": "In two sentences, what is a page table?",
+          "transcript": "Well, a page table is a data structure in a computer's memory management system. It's used to map virtual page numbers to physical page numbers. So, it helps the operating system keep track of where in physical memory a particular virtual page is located.If you want to know more about how it works or some related concepts, feel free to ask.",
+          "first_text_s": 0.119,
+          "audio_at_s": 5.44,
+          "total_s": 45.38,
+          "audio_s": 24.32,
+          "rtf": 1.866
+        },
+        {
+          "prompt": "In two sentences, what is a page table?",
+          "transcript": "Well, a page table is a data structure in a computer's memory management system. It's used to map virtual page numbers to physical page numbers. So, it helps the operating system keep track of where in physical memory a particular virtual page is located.If you want to know more about how it works or some related concepts, feel free to ask.",
+          "first_text_s": 0.118,
+          "audio_at_s": 5.44,
+          "total_s": 41.83,
+          "audio_s": 22.62,
+          "rtf": 1.849
+        }
+      ],
+      "worst": {
+        "first_text_s": 0.12,
+        "audio_at_s": 5.44,
+        "rtf": 1.866
+      }
+    }
+  ],
+  "note": "Qwen2.5-Omni-3B, greedy, 'In two sentences, what is a page table?', max_tokens 128, every stream at once; before token2wav batched across requests"
+}

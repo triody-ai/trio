@@ -4,6 +4,7 @@
     python bench/pipelines.py image /path/to/dit-xl-2-256 --labels 207 360 980 --out /tmp
     python bench/pipelines.py omni Qwen/Qwen2.5-Omni-3B --out /tmp/omni.wav
     python bench/pipelines.py omni Qwen/Qwen2.5-Omni-3B --url http://127.0.0.1:8000   # a server already running (any engine)
+    python bench/pipelines.py omni Qwen/Qwen2.5-Omni-3B --url ... --concurrency 4     # four of each prompt at once
 
 Runs the server in-process and talks to it over ASGI, so what is measured
 is the engine and the endpoint, not the network.
@@ -14,10 +15,10 @@ from __future__ import annotations
 import argparse
 import base64
 import json
-import time
-from pathlib import Path
-
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import httpx
 import uvicorn
@@ -92,7 +93,8 @@ def image(a: argparse.Namespace) -> dict:
 def omni(a: argparse.Namespace) -> dict:
     """Chat with audio: when the first words and the speech arrive, and how long the speech is.
 
-    With --url the server is already running (ours or another engine's) and only the client runs.
+    With --url the server is already running (ours or another engine's) and only the client runs;
+    with --concurrency every prompt is sent that many times at once, and the worst stream is reported too.
     Streaming shapes understood: OpenAI's (text in delta.content or delta.audio.transcript, speech in
     delta.audio.data) and vLLM-Omni's (a top-level "modality", speech as one base64 WAV in delta.content).
     """
@@ -102,48 +104,57 @@ def omni(a: argparse.Namespace) -> dict:
         server.start()
         http = serve(server)
     url = a.url or f"http://127.0.0.1:{PORT}"
+
+    def one(text: str) -> tuple[dict, bytes]:
+        messages = ([{"role": "system", "content": a.system}] if a.system else []) + [{"role": "user", "content": text}]
+        body = {"model": a.model, "messages": messages, "modalities": ["text", "audio"], "speaker": a.voice,
+                "audio": {"voice": a.voice, "format": a.format}, "max_tokens": a.max_tokens, "stream": True}
+        if a.temperature is not None:
+            body["temperature"] = a.temperature
+        t0 = time.perf_counter()
+        first_text = first_audio = None
+        transcript, data = "", ""
+        with httpx.stream("POST", f"{url}/v1/chat/completions", json=body, timeout=600) as r:
+            r.raise_for_status()
+            for line in r.iter_lines():
+                if not line.startswith("data: ") or line == "data: [DONE]":
+                    continue
+                chunk = json.loads(line[6:])
+                if not chunk.get("choices"):
+                    continue
+                delta = chunk["choices"][0].get("delta") or {}
+                audio = delta.get("audio") or {}
+                content = delta.get("content")
+                if chunk.get("modality") == "audio":
+                    audio, content = {"data": content}, None
+                words = content or audio.get("transcript")
+                if words:
+                    first_text = first_text or time.perf_counter() - t0
+                    transcript += words
+                if audio.get("data"):
+                    first_audio = first_audio or time.perf_counter() - t0
+                    data += audio["data"]
+        total = time.perf_counter() - t0
+        pcm = base64.b64decode(data)
+        if a.format == "wav":
+            pcm = pcm[44:]
+        seconds = len(pcm) / 2 / a.rate
+        return {"prompt": text, "transcript": transcript, "first_text_s": round(first_text or 0, 3),
+                "audio_at_s": round(first_audio or 0, 2), "total_s": round(total, 2), "audio_s": round(seconds, 2),
+                "rtf": round(total / seconds, 3) if seconds else None}, pcm
+
     try:
-        results = []
-        for text in a.text:
-            messages = ([{"role": "system", "content": a.system}] if a.system else []) + [{"role": "user", "content": text}]
-            body = {"model": a.model, "messages": messages, "modalities": ["text", "audio"], "speaker": a.voice,
-                    "audio": {"voice": a.voice, "format": a.format}, "max_tokens": a.max_tokens, "stream": True}
-            if a.temperature is not None:
-                body["temperature"] = a.temperature
-            t0 = time.perf_counter()
-            first_text = first_audio = None
-            transcript, data = "", ""
-            with httpx.stream("POST", f"{url}/v1/chat/completions", json=body, timeout=600) as r:
-                r.raise_for_status()
-                for line in r.iter_lines():
-                    if not line.startswith("data: ") or line == "data: [DONE]":
-                        continue
-                    chunk = json.loads(line[6:])
-                    if not chunk.get("choices"):
-                        continue
-                    delta = chunk["choices"][0].get("delta") or {}
-                    audio = delta.get("audio") or {}
-                    content = delta.get("content")
-                    if chunk.get("modality") == "audio":
-                        audio, content = {"data": content}, None
-                    words = content or audio.get("transcript")
-                    if words:
-                        first_text = first_text or time.perf_counter() - t0
-                        transcript += words
-                    if audio.get("data"):
-                        first_audio = first_audio or time.perf_counter() - t0
-                        data += audio["data"]
-            total = time.perf_counter() - t0
-            pcm = base64.b64decode(data)
-            if a.format == "wav":
-                pcm = pcm[44:]
-            seconds = len(pcm) / 2 / a.rate
-            results.append({"prompt": text, "transcript": transcript, "first_text_s": round(first_text or 0, 3),
-                            "audio_at_s": round(first_audio or 0, 2), "total_s": round(total, 2), "audio_s": round(seconds, 2),
-                            "rtf": round(total / seconds, 3) if seconds else None})
-            if a.out:
-                Path(a.out).write_bytes(wav_header(a.rate, data_bytes=len(pcm)) + pcm)
-        return {"results": results}
+        prompts = [text for text in a.text for _ in range(a.concurrency)]
+        with ThreadPoolExecutor(len(prompts)) as pool:
+            runs = list(pool.map(one, prompts))
+        results = [r for r, _ in runs]
+        if a.out:
+            pcm = runs[0][1]
+            Path(a.out).write_bytes(wav_header(a.rate, data_bytes=len(pcm)) + pcm)
+        out = {"concurrency": a.concurrency, "results": results}
+        if a.concurrency > 1:
+            out["worst"] = {k: max(r[k] or 0 for r in results) for k in ("first_text_s", "audio_at_s", "rtf")}
+        return out
     finally:
         if http is not None:
             http.should_exit = True
@@ -178,6 +189,7 @@ def main() -> None:
     o.add_argument("--temperature", type=float, help="text sampling temperature (0 for greedy)")
     o.add_argument("--format", default="pcm16", choices=["pcm16", "wav"], help="what the server is asked for")
     o.add_argument("--rate", type=int, default=24000, help="sample rate of the returned audio")
+    o.add_argument("--concurrency", type=int, default=1, help="send every prompt this many times at once")
     o.set_defaults(fn=omni)
     a = p.parse_args()
     print(json.dumps(a.fn(a), indent=2))

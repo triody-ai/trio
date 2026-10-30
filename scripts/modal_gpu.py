@@ -7,6 +7,7 @@ suite, exercise each pipeline with real weights, report numbers.
     modal run scripts/modal_gpu.py --image               # DiT-XL/2 class-conditional PNGs
     modal run scripts/modal_gpu.py --hear --model Qwen/Qwen2.5-Omni-3B   # speak, then hear it back
     modal run scripts/modal_gpu.py --see --model Qwen/Qwen2.5-Omni-3B    # a drawn picture in a message
+    modal run scripts/modal_gpu.py --voices --model Qwen/Qwen2.5-Omni-3B # spoken answers at concurrency 1, 2, 4
     modal run scripts/modal_gpu.py --gen --gpu H100 --model Qwen/Qwen3.8-27B
 """
 
@@ -231,9 +232,29 @@ async def look(model: str) -> dict:
         server.close()
 
 
+@app.function(image=image.add_local_file(ROOT / "bench" / "pipelines.py", "/root/bench/pipelines.py"), gpu=GPUS, **common)
+def chorus(model: str, concurrencies: list[int]) -> dict:
+    """Spoken answers to one prompt, several at once: every stream's first audio and real-time factor, per concurrency."""
+    import subprocess
+
+    import torch
+
+    server, _ = _serve(model, "qwen-omni", memory=0.8)
+    try:
+        runs = []
+        for c in concurrencies:
+            cmd = ["python", "/root/bench/pipelines.py", "omni", model, "--url", "http://127.0.0.1:8000",
+                   "--concurrency", str(c), "--temperature", "0", "--max-tokens", "128"]
+            runs.append(json.loads(subprocess.run(cmd, capture_output=True, text=True, check=True).stdout))
+        return {"gpu": torch.cuda.get_device_name(), "runs": runs}
+    finally:
+        server.close()
+
+
 @app.local_entrypoint()
-def main(gen: bool = False, speech: bool = False, image: bool = False, hear: bool = False, see: bool = False, gpu: str = "",
-         model: str = "Qwen/Qwen2.5-0.5B-Instruct", args: str = "tests -m gpu", steps: int = 50):
+def main(gen: bool = False, speech: bool = False, image: bool = False, hear: bool = False, see: bool = False,
+         voices: bool = False, gpu: str = "", model: str = "Qwen/Qwen2.5-0.5B-Instruct", args: str = "tests -m gpu",
+         steps: int = 50):
     opts = {"gpu": gpu} if gpu else {}
     if gen:
         generate.with_options(**opts).remote(model, "Explain what a page table is in two sentences.", 128)
@@ -241,6 +262,8 @@ def main(gen: bool = False, speech: bool = False, image: bool = False, hear: boo
         print(json.dumps(listen.with_options(**opts).remote(model), indent=2))
     elif see:
         print(json.dumps(look.with_options(**opts).remote(model), indent=2))
+    elif voices:
+        print(json.dumps(chorus.with_options(**opts).remote(model, [1, 2, 4]), indent=2))
     elif speech:
         print(speak.with_options(**opts).remote("canopylabs/orpheus-3b-0.1-ft", "Pages, streams and plans: an engine that treats a model as a graph."))
     elif image:
