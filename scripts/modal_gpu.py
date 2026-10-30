@@ -268,7 +268,8 @@ async def timeline(model: str, n: int) -> dict:
 
     import torch
 
-    server, client = _serve(model, "qwen-omni", memory=0.8)
+    qwen3 = "Qwen3-Omni" in model
+    server, client = _serve(model, "qwen3-omni" if qwen3 else "qwen-omni", memory=0.92 if qwen3 else 0.8)
     launches = []
 
     class Record(logging.Handler):
@@ -281,8 +282,8 @@ async def timeline(model: str, n: int) -> dict:
     log.setLevel(logging.DEBUG)
     log.addHandler(Record())
     body = {"messages": [{"role": "user", "content": "In two sentences, what is a page table?"}],
-            "modalities": ["text", "audio"], "audio": {"voice": "Chelsie", "format": "pcm16"}, "max_tokens": 128,
-            "temperature": 0, "stream": True}
+            "modalities": ["text", "audio"], "audio": {"voice": "Ethan" if qwen3 else "Chelsie", "format": "pcm16"},
+            "max_tokens": 128, "temperature": 0, "stream": True}
 
     async def one():
         t0, first_text, audio = time.perf_counter(), None, []
