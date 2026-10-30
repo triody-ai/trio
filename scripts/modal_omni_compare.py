@@ -54,6 +54,26 @@ def _up(proc, log: str) -> None:
     raise RuntimeError(f"server never came up:\n{Path(log).read_text()[-4000:]}")
 
 
+def _kill(*patterns: str) -> None:
+    """Kill every process whose command line has one of the patterns (the image has no pkill)."""
+    import os
+    import signal
+    import time
+
+    me = os.getpid()
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            cmd = open(f"/proc/{pid}/cmdline", "rb").read().replace(b"\0", b" ").decode()
+        except OSError:
+            continue
+        if int(pid) != me and any(p in cmd for p in patterns):
+            try:
+                os.kill(int(pid), signal.SIGKILL)
+            except OSError:
+                pass
+    time.sleep(5)
+
+
 def _ours(levels: list[int]) -> list[dict]:
     import subprocess
 
@@ -123,7 +143,7 @@ def compare(levels: list[int], engines: list[str]) -> dict:
         finally:
             proc.terminate()
             proc.wait(timeout=120)
-            subprocess.run("pkill -f StageEngineCoreProc; pkill -f 'vllm serve'; sleep 5", shell=True)
+            _kill("StageEngineCoreProc", "vllm serve", "omni serve")  # vLLM-Omni's stage engines outlive its server
     return out
 
 
