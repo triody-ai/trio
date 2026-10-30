@@ -16,12 +16,15 @@ audio: a source kind, map nodes that emit pages, fed prompts that say
 where their input goes, and a fed node that fails when its input ends
 short.  `/v1/models` lists what a server takes in.
 
-Qwen2.5-Omni-3B hears a 12 s recording of its own voice back and
-transcribes it word for word (333 prompt tokens, 1.0 s to the answer, on
-Modal); the tiny model's text and speech match transformers on a clip's
-features at the processor's own frame counts.  transformers modules go
-into the arena straight from host memory (a 22 GB card ran out while the
-audio tower was copied twice).
+Qwen2.5-Omni-3B on an A10 hears a 12 s recording of its own voice back
+and transcribes it (320 prompt tokens, 0.85 s to the answer); asked what
+was said with a spoken answer, its first audio comes after 1.8 s and the
+12.3 s of speech in 7.8 s.  The tiny model's text and speech match
+transformers on a clip's features at the processor's own frame counts.
+transformers modules go into the arena straight from host memory (a
+22 GB card ran out while the audio tower was copied twice); the Modal
+check serves over a socket, since httpx's in-process transport buffers a
+streamed response whole.
 
 ## 0.2.1
 
