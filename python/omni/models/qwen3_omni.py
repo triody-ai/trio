@@ -19,6 +19,7 @@ import torch
 import torch.nn.functional as F
 
 from ..batch import ArBatch, Sampling
+from ..graph import BUCKETS, DecodeGraphs
 from ..kernels.sample import penalize, sample
 from ..stepper import Binding, Manifest, Stepper
 from . import loader
@@ -176,6 +177,7 @@ class CodePredictor:
         self.eps = cfg.get("rms_norm_eps", 1e-6)
         self.theta = cfg.get("rope_theta", 10000.0)
         self.groups = groups
+        self.top_k = min(TOP_K, self.vocab)
 
     def shapes(self) -> list:
         h, q, kv = self.hidden, self.heads * self.head_dim, self.kv_heads * self.head_dim
@@ -212,6 +214,7 @@ class CodePredictor:
 
     def bind(self, w: dict, device: torch.device) -> None:
         self.w = w
+        self.device = device
         d = self.head_dim
         inv = 1.0 / self.theta ** (torch.arange(0, d, 2, dtype=torch.float32) / d)
         angles = torch.arange(self.groups + 1, dtype=torch.float32)[:, None] * inv[None]
@@ -222,70 +225,73 @@ class CodePredictor:
         xf = x.float()
         return (xf * torch.rsqrt(xf.pow(2).mean(-1, keepdim=True) + eps) * weight.float()).to(x.dtype)
 
-    def _rope(self, x, pos):
-        """NeoX rotation of x [B, heads, T, D] at positions pos [T]."""
-        c, s = self.cos[pos][None, None], self.sin[pos][None, None]
+    def _rope(self, x, lo, hi):
+        """NeoX rotation of x [B, heads, T, D] at positions lo..hi."""
+        c, s = self.cos[lo:hi][None, None], self.sin[lo:hi][None, None]
         x1, x2 = x.float().chunk(2, dim=-1)
         return torch.cat((x1 * c - x2 * s, x2 * c + x1 * s), dim=-1).to(x.dtype)
 
-    def _forward(self, x: torch.Tensor, cache: list, pos: torch.Tensor) -> torch.Tensor:
-        """x [B, T, H] at positions pos, appending to the per-layer (k, v) cache; the normed last state [B, H]."""
+    def _forward(self, x: torch.Tensor, kv: tuple, lo: int) -> torch.Tensor:
+        """x [B, T, H] at positions lo.., written into the static cache kv = (k, v) [layers, B, kvh, positions, D]
+        and attending to everything before; the normed last state [B, H].  Every shape is fixed by (B, T, lo)."""
         w, B, T = self.w, x.shape[0], x.shape[1]
-        q_dim, kv_dim, d = self.heads * self.head_dim, self.kv_heads * self.head_dim, self.head_dim
+        q_dim, kv_dim, d, hi = self.heads * self.head_dim, self.kv_heads * self.head_dim, self.head_dim, lo + x.shape[1]
+        mask = None if T == 1 else torch.ones(T, hi, dtype=torch.bool, device=x.device).tril(lo)
         for i in range(self.layers):
             p = f"cp.{i}"
             h = self._norm(x, w[f"{p}.ln1"], self.eps)
             q, k, v = F.linear(h, w[f"{p}.qkv"]).split([q_dim, kv_dim, kv_dim], dim=-1)
             q = self._norm(q.view(B, T, self.heads, d), w[f"{p}.q_norm"], self.eps).transpose(1, 2)
             k = self._norm(k.view(B, T, self.kv_heads, d), w[f"{p}.k_norm"], self.eps).transpose(1, 2)
-            v = v.view(B, T, self.kv_heads, d).transpose(1, 2)
-            q, k = self._rope(q, pos), self._rope(k, pos)
-            if cache[i] is not None:
-                k, v = torch.cat((cache[i][0], k), 2), torch.cat((cache[i][1], v), 2)
-            cache[i] = (k, v)
+            kv[0][i, :, :, lo:hi] = self._rope(k, lo, hi)
+            kv[1][i, :, :, lo:hi] = v.view(B, T, self.kv_heads, d).transpose(1, 2)
             rep = self.heads // self.kv_heads
-            k, v = k.repeat_interleave(rep, 1), v.repeat_interleave(rep, 1)
-            past = k.shape[2] - T
-            mask = torch.ones(T, k.shape[2], dtype=torch.bool, device=x.device).tril(past)
-            o = F.scaled_dot_product_attention(q, k, v, attn_mask=mask)
+            keys, values = kv[0][i, :, :, :hi].repeat_interleave(rep, 1), kv[1][i, :, :, :hi].repeat_interleave(rep, 1)
+            o = F.scaled_dot_product_attention(self._rope(q, lo, hi), keys, values, attn_mask=mask)
             x = x + F.linear(o.transpose(1, 2).reshape(B, T, q_dim), w[f"{p}.o"])
             h = self._norm(x, w[f"{p}.ln2"], self.eps)
             gate, up = F.linear(h, w[f"{p}.gate_up"]).chunk(2, dim=-1)
             x = x + F.linear(F.silu(gate) * up, w[f"{p}.down"])
         return self._norm(x[:, -1], w["cp.norm"], self.eps)
 
-    def predict(self, hidden: torch.Tensor, first: torch.Tensor, pick) -> tuple[torch.Tensor, torch.Tensor]:
-        """The residual codes [B, groups - 1] of frames whose talker state is `hidden` [B, H] and whose first
-        code's embedding is `first` [B, H]; and the sum of their embeddings [B, H], for the next frame's input."""
-        cache: list = [None] * self.layers
-        dev = hidden.device
-        x = torch.stack((hidden, first), dim=1)
-        h = self._forward(x, cache, torch.arange(2, device=dev))
-        codes, total = [], torch.zeros_like(hidden)
+    def buffers(self, rows: int, dtype: torch.dtype) -> dict:
+        """The static inputs, cache and outputs of `predict` for `rows` rows."""
+        dev, g = self.device, self.groups
+        cache = (rows, self.kv_heads, g + 1, self.head_dim)
+        return {"kv": (torch.zeros(self.layers, *cache, dtype=dtype, device=dev), torch.zeros(self.layers, *cache, dtype=dtype, device=dev)),
+                "hidden": torch.zeros(rows, self.hidden, dtype=dtype, device=dev),
+                "first": torch.zeros(rows, self.hidden, dtype=dtype, device=dev),
+                "greedy": torch.ones(rows, dtype=torch.bool, device=dev),
+                "noise": torch.zeros(g - 1, rows, self.top_k, device=dev)}
+
+    def predict(self, buf: dict) -> tuple[torch.Tensor, torch.Tensor]:
+        """The residual codes [B, groups - 1] of frames whose talker state is buf["hidden"] and whose first code's
+        embedding is buf["first"], and the sum of their embeddings [B, H] for the next frame's input.
+
+        Fixed shapes throughout, so a decode step's prediction captures into one CUDA graph.  A sampled code is
+        top-k then nucleus, chosen by the Gumbel noise in buf["noise"] (the same distribution as drawing from the
+        kept probabilities); a greedy row takes the most likely code.
+        """
+        kv = buf["kv"]
+        h = self._forward(torch.stack((buf["hidden"], buf["first"]), dim=1), kv, 0)
+        codes, total = [], torch.zeros_like(buf["hidden"])
         for g in range(self.groups - 1):
-            c = pick(F.linear(h, self.w[f"cp.head.{g}"]).float())
+            logits = F.linear(h, self.w[f"cp.head.{g}"]).float()
+            v, i = logits.topk(self.top_k, dim=-1)
+            p = v.softmax(-1)
+            keep = (p.cumsum(-1) - p) < TOP_P
+            drawn = i.gather(-1, torch.where(keep, p.log() + buf["noise"][g], float("-inf")).argmax(-1, keepdim=True))[:, 0]
+            c = torch.where(buf["greedy"], i[:, 0], drawn)
             codes.append(c)
             e = self.w[f"cp.embed.{g}"][c]
             total = total + e
             if g + 1 < self.groups - 1:
-                h = self._forward(e[:, None], cache, torch.tensor([g + 2], device=dev))
+                h = self._forward(e[:, None], kv, g + 2)
         return torch.stack(codes, dim=1), total
 
 
-def _pick(greedy: bool, generator: torch.Generator | None, top_k: int = 50, top_p: float = 0.8):
-    """How the code predictor chooses a code from logits [B, V]: greedily, or by top-k then nucleus sampling."""
-    if greedy:
-        return lambda logits: logits.argmax(-1)
-
-    def pick(logits):
-        v, i = logits.topk(min(top_k, logits.shape[-1]), dim=-1)
-        p = v.softmax(-1)
-        keep = (p.cumsum(-1) - p) < top_p
-        p = torch.where(keep, p, torch.zeros_like(p))
-        choice = torch.multinomial(p / p.sum(-1, keepdim=True), 1, generator=generator)
-        return i.gather(-1, choice)[:, 0]
-
-    return pick
+#: The code predictor's sampling when the talker samples (transformers: top_k 50, top_p 0.8, temperature 1).
+TOP_K, TOP_P = 50, 0.8
 
 
 class Talker(Stepper):
@@ -351,6 +357,52 @@ class Talker(Stepper):
         self.pad_page = b.arena.core.alloc(b.arena.page_class("talker.pad", bytes_per_vector), 1)[0]
         self.feeds[self.pad_page // self.feed_ppc, self.pad_page % self.feed_ppc] = pad
         self.generator = lm.generator
+        # Decode steps on CUDA replay graphs: the talker's forward over a static input buffer, and the code
+        # predictor's fifteen steps; the inputs are assembled outside them.
+        self.graphs = None
+        self.buckets = [n for n in BUCKETS if n <= lm.manifest.max_rows]
+        self.inputs = torch.zeros(self.buckets[-1], hidden, dtype=self.dtype, device=b.device)
+        self.predictions: dict[int, tuple] = {}
+        if b.device.type == "cuda":
+            scratch = b.arena.core.alloc(b.kv_class, 1)[0]
+            max_pages = min(-(-lm.cfg.max_position // lm.tpp), 8192)
+            self.graphs = DecodeGraphs(self._decode, b.device, lm.manifest.max_rows, max_pages, lm.tpp, lm.ppc, scratch)
+            self.graphs.capture()
+            self._capture_predictor()
+
+    def _decode(self, batch: ArBatch):
+        """What the decode graphs capture: the forward over the static inputs, logits and hidden states."""
+        return self.lm.forward(batch, hidden=True, embeds=self.inputs[: batch.input_ids.shape[0]])
+
+    @torch.inference_mode()
+    def _capture_predictor(self) -> None:
+        pool = torch.cuda.graph_pool_handle()
+        for n in reversed(self.buckets):
+            buf = self.predictor.buffers(n, self.dtype)
+            self.predictor.predict(buf)  # warm up outside the capture
+            torch.cuda.synchronize(self.device)
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph, pool=pool):
+                out = self.predictor.predict(buf)
+            self.predictions[n] = (graph, buf, out)
+
+    def _predict(self, hidden: torch.Tensor, first: torch.Tensor, greedy: list[bool]) -> tuple[torch.Tensor, torch.Tensor]:
+        """The code predictor over B rows: a captured graph for the bucket on CUDA, the same code eagerly elsewhere."""
+        B = hidden.shape[0]
+        n = next((b for b in self.buckets if b >= B), None) if self.predictions else None
+        graph, buf, out = self.predictions[n] if n is not None else (None, self.predictor.buffers(B, self.dtype), None)
+        buf["hidden"][:B] = hidden
+        buf["first"][:B] = first
+        buf["greedy"][:B] = torch.tensor(greedy, device=self.device)
+        if not all(greedy):
+            u = torch.rand(buf["noise"].shape, device=self.device, generator=self.generator).clamp_(1e-20, 1)
+            buf["noise"].copy_(-torch.log(-torch.log(u)))
+        if graph is None:
+            codes, total = self.predictor.predict(buf)
+        else:
+            graph.replay()
+            codes, total = out
+        return codes[:B], total[:B]
 
     def end(self, request: int) -> None:
         self.last.pop(request, None)
@@ -359,28 +411,40 @@ class Talker(Stepper):
         idx = torch.as_tensor(pages, device=self.device)
         return self.feeds[idx // self.feed_ppc, idx % self.feed_ppc]
 
+    def _next(self, rows: list) -> torch.Tensor:
+        """Decode rows' inputs [B, H]: the last frame (its first code is the row's token, the rest summed in
+        self.last) and the next text vector, or the pad once the text is spoken."""
+        ids = torch.tensor([r.tokens[0] for r in rows], device=self.device)
+        last = torch.stack([self.last[r.request] for r in rows])
+        return self.lm.w["embed"][ids] + last + self._vectors([r.embeds[0] if r.embeds else self.pad_page for r in rows])
+
     @torch.inference_mode()
     def step(self, rows: list) -> list:
         lm, embed = self.lm, self.lm.w["embed"]
-        batch = ArBatch.build(rows, lm.tpp, lm.ppc, self.device)
-        x = torch.empty(batch.input_ids.shape[0], lm.cfg.hidden, dtype=self.dtype, device=self.device)
-        cu = batch.cu_seqlens_q.tolist()
-        for i, r in enumerate(rows):
-            s, e = cu[i], cu[i + 1]
-            if r.start < r.warmup:
-                # Prompt chunk: the thinker's vectors, the codec's opening, speaker, pad and bos on the last six.
-                v = self._vectors(r.embeds).clone()
-                codec = [*self.opening, r.cond[1][0], self.codec_pad, self.codec_bos]
-                for j, tok in enumerate(codec):
-                    pos = r.warmup - len(codec) + j
-                    if r.start <= pos < r.start + len(r.tokens):
-                        v[pos - r.start] += embed[tok]
-                x[s:e] = v
-            else:
-                # The last frame (its first code is this row's token) and the next text vector, or the pad.
-                x[s:e] = embed[batch.input_ids[s:e]] + self.last[r.request] + self._vectors([r.embeds[0] if r.embeds else self.pad_page])
-        logits, hidden = lm.forward(batch, hidden=True, embeds=x)
-        sm = batch.sampling
+        if self.graphs is not None and all(r.start >= r.warmup for r in rows) and self.graphs.fits(rows):
+            self.inputs[: len(rows)] = self._next(rows)
+            logits, h = self.graphs.run(rows)
+            sm = Sampling.build(rows, self.device)
+        else:
+            batch = ArBatch.build(rows, lm.tpp, lm.ppc, self.device)
+            x = torch.empty(batch.input_ids.shape[0], lm.cfg.hidden, dtype=self.dtype, device=self.device)
+            cu = batch.cu_seqlens_q.tolist()
+            for i, r in enumerate(rows):
+                s, e = cu[i], cu[i + 1]
+                if r.start < r.warmup:
+                    # Prompt chunk: the thinker's vectors, the codec's opening, speaker, pad and bos on the last six.
+                    v = self._vectors(r.embeds).clone()
+                    codec = [*self.opening, r.cond[1][0], self.codec_pad, self.codec_bos]
+                    for j, tok in enumerate(codec):
+                        pos = r.warmup - len(codec) + j
+                        if r.start <= pos < r.start + len(r.tokens):
+                            v[pos - r.start] += embed[tok]
+                    x[s:e] = v
+                else:
+                    x[s:e] = self._next([r])
+            logits, hidden = lm.forward(batch, hidden=True, embeds=x)
+            sm = batch.sampling
+            h = hidden[batch.logits_idx]
         outs: list = [None] * len(rows)
         if not sm.rows:
             return outs
@@ -392,9 +456,8 @@ class Talker(Stepper):
         sm.seen = [[t for t in rows[i].context + rows[i].tokens if t >= 0] for i in sm.rows]
         penalize(logits, sm)
         firsts = sample(logits, sm, self.generator)
-        h = hidden[batch.logits_idx]
-        greedy = all(rows[i].sampling["temperature"] <= 0 for i in sm.rows)
-        residual, total = self.predictor.predict(h, embed[firsts], _pick(greedy, self.generator))
+        greedy = [rows[i].sampling["temperature"] <= 0 for i in sm.rows]
+        residual, total = self._predict(h, embed[firsts], greedy)  # h: the sampling rows' states
         for j, (row, first) in enumerate(zip(sm.rows, firsts.tolist())):
             r = rows[row]
             # The end makes no frame, nor does the last first code: transformers predicts a frame's other

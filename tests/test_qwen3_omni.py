@@ -90,7 +90,8 @@ def hf_run(model, prompt, thinker_new, talker_new, speaker="Ethan"):
     return text[0, len(prompt):].tolist(), codes[0][0], wav.reshape(-1)
 
 
-def omni_run(path, prompt, thinker_new, talker_new, speaker="ethan", context=1 << 16, chunk=25, first=1, tpp=4):
+def omni_run(path, prompt, thinker_new, talker_new, speaker="ethan", context=1 << 16, chunk=25, first=1, tpp=4,
+             device="cpu"):
     """Run the plan, greedy everywhere: the text, the codes [groups, frames] and the audio."""
     from omni import plan
     from omni.engine import Engine, chunk_for
@@ -98,7 +99,7 @@ def omni_run(path, prompt, thinker_new, talker_new, speaker="ethan", context=1 <
 
     steppers = [Thinker(str(path), dtype=torch.float32, tokens_per_page=tpp),
                 Talker(str(path), dtype=torch.float32, tokens_per_page=tpp), Code2Wav(str(path))]
-    engine = Engine("cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
+    engine = Engine(device, memory=64 * MB, chunk_bytes=chunk_for(steppers))
     for s in steppers:
         engine.add(s)
     p = plan.qwen3_omni(chunk=chunk, context=context, first=first)
@@ -165,3 +166,15 @@ def test_a_conversation_is_heard_in_its_user_turns(tmp_path):
     text, codes, wav = omni_run(tmp_path, prompt, thinker_new=5, talker_new=8, speaker="chelsie")
     assert text == hf_text and codes.tolist() == hf_codes.tolist()
     torch.testing.assert_close(wav, hf_wav.clamp(-1, 1), atol=2e-3, rtol=0)
+
+
+@pytest.mark.gpu
+def test_graphs_match_transformers_on_cuda(tmp_path):
+    """The thinker, the talker and the code predictor through their CUDA graphs: transformers' text, codes, audio."""
+    torch.backends.cuda.matmul.allow_tf32 = False
+    model = make(tmp_path)
+    hf_text, hf_codes, hf_wav = hf_run(model, PROMPT, thinker_new=6, talker_new=12)
+    text, codes, wav = omni_run(tmp_path, PROMPT, thinker_new=6, talker_new=12, tpp=16, device="cuda")
+    assert text == hf_text and codes.tolist() == hf_codes.tolist()
+    torch.testing.assert_close(wav, hf_wav.clamp(-1, 1), atol=2e-3, rtol=0)
+
