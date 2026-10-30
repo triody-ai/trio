@@ -492,12 +492,103 @@ def costs(model: str) -> dict:
             "code2wav_ms": round(sorted(ms["code2wav"])[len(ms["code2wav"]) // 2], 2)}
 
 
+@app.function(gpu="H100:2", **common)
+def saturate(model: str, streams: int, prompt_len: int, text_len: int) -> dict:
+    """`streams` spoken answers at once, shaped as vllm bench serve shapes them (random prompts of `prompt_len`,
+    `text_len` text tokens past the end): every launch's rows and time, and the talker's step by part."""
+    import collections
+    import logging
+    import random
+    import threading
+    import time
+
+    import torch
+    from omni.kernels import sample as sampling_kernels
+    from omni.models import qwen3_omni
+    from omni.server import Server, _sampling
+
+    server = Server(model, device="cuda:0,cuda:1", memory=(0.9, 0.6), pipeline="qwen3-omni")
+    server.start()
+    server.warm()
+    launches = []
+
+    class Record(logging.Handler):
+        def emit(self, r):
+            if r.msg.startswith("%s: %d rows"):
+                launches.append((time.perf_counter(), *r.args))
+
+    log = logging.getLogger("omni")
+    log.setLevel(logging.DEBUG)
+    log.addHandler(Record())
+    talker, dev = server.talker, server.talker.device
+    parts = collections.defaultdict(lambda: collections.defaultdict(float))  # rows -> part -> ms
+    steps = collections.Counter()
+
+    def timed(name, f):
+        def g(*a, **k):
+            torch.cuda.synchronize(dev)
+            t = time.perf_counter()
+            out = f(*a, **k)
+            torch.cuda.synchronize(dev)
+            rows = len(a[0]) if a and isinstance(a[0], list) else 0
+            parts[current[0]][name] += (time.perf_counter() - t) * 1e3
+            return out
+        return g
+
+    current = [0]
+    step = talker.step
+
+    def whole(rows):
+        current[0] = len(rows)
+        steps[len(rows)] += 1
+        t = time.perf_counter()
+        out = step(rows)
+        parts[len(rows)]["whole step"] += (time.perf_counter() - t) * 1e3
+        return out
+
+    talker._next = timed("inputs", talker._next)
+    talker.graphs.run = timed("talker graph", talker.graphs.run)
+    talker._predict = timed("code predictor", talker._predict)
+    qwen3_omni.penalize = timed("penalty", qwen3_omni.penalize)
+    qwen3_omni.sample = timed("sample", qwen3_omni.sample)
+    qwen3_omni.Sampling.build = timed("sampling params", qwen3_omni.Sampling.build)
+    talker.step = whole
+    rng = random.Random(0)
+    done = threading.Semaphore(0)
+    firsts = {}
+    t0 = time.perf_counter()
+    for _ in range(streams):
+        prompt = server.tok.encode(server.tok.chat([{"role": "user", "content": "x"}], add_generation_prompt=True))
+        prompt = prompt[:3] + [rng.randrange(1000, 100000) for _ in range(prompt_len)] + prompt[3:]
+        sub = server.omni_request(server.omni_plan, prompt, _sampling({"max_tokens": text_len, "ignore_eos": True}, server.eos),
+                                  "Ethan", None, [])
+
+        def on(e, at=time.perf_counter()):
+            if e[0] == "output" and e[2] == 2 and e[1] not in firsts:
+                firsts[e[1]] = time.perf_counter() - at
+            if e[0] != "output":
+                done.release()
+        server.engine.submit(*sub[:3], clocks=sub[3], conds=sub[4], on_event=on)
+    for _ in range(streams):
+        done.acquire()
+    total = time.perf_counter() - t0
+    by = collections.defaultdict(lambda: [0, 0.0])
+    for _, name, rows, ms in launches:
+        by[(name, rows)][0] += 1
+        by[(name, rows)][1] += ms
+    return {"seconds": round(total, 1), "first_audio_s": sorted(round(v, 3) for v in firsts.values()),
+            "launches": {f"{n}x{r}": [c, round(ms / c, 1)] for (n, r), (c, ms) in sorted(by.items())},
+            "talker_parts_ms": {r: {k: round(v / steps[r], 2) for k, v in p.items()} for r, p in sorted(parts.items())}}
+
+
 @app.local_entrypoint()
 def main(gen: bool = False, speech: bool = False, image: bool = False, hear: bool = False, see: bool = False,
          voices: bool = False, trace: bool = False, streams: int = 1, dit: bool = False, probe: bool = False, gpu: str = "", levels: str = "1,2,4,8", model: str = "Qwen/Qwen2.5-0.5B-Instruct", args: str = "tests -m gpu",
-         steps: int = 50, cost: bool = False):
+         steps: int = 50, cost: bool = False, saturation: int = 0):
     opts = {"gpu": gpu} if gpu else {}
-    if cost:
+    if saturation:
+        print(json.dumps(saturate.with_options(**opts).remote(model, saturation, 2500, 900), indent=2))
+    elif cost:
         print(json.dumps(costs.with_options(**opts).remote(model), indent=2))
     elif gen:
         generate.with_options(**opts).remote(model, "Explain what a page table is in two sentences.", 128)
