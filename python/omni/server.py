@@ -87,7 +87,9 @@ class Server:
             self.wav = qwen3_omni.Code2Wav(model)
             steppers += [self.talker, self.wav]
             self.omni_plan = plan.qwen3_omni()
-            self.voices, self.sample_rate = [n.capitalize() for n in self.talker.speakers], qwen3_omni.SAMPLE_RATE
+            # transformers speaks as Ethan unless told otherwise; so does a request that names no voice.
+            names = sorted(self.talker.speakers, key=lambda n: n != "ethan")
+            self.voices, self.sample_rate = [n.capitalize() for n in names], qwen3_omni.SAMPLE_RATE
             c = qwen3_omni.config(self.lm.path)
             self.turns = (c["im_start_token_id"], c["user_token_id"])
         if pipeline == "dit":
