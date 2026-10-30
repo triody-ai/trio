@@ -85,7 +85,7 @@ class Thinker(Llama):
         self.feeds = b.arena.pages(b.emit_class, (self.talker_hidden,), self.dtype)
         self.feed_ppc = self.feeds.shape[1]
         with torch.inference_mode():
-            self.bos, self.eos, self.pad = self.text(torch.tensor(self.markers, device=b.device))
+            self.marks = self.text(torch.tensor(self.markers, device=b.device))  # bos, eos, pad
 
     def text(self, tokens: torch.Tensor) -> torch.Tensor:
         """What the talker reads of text tokens: their embeddings through its text projection."""
@@ -104,7 +104,9 @@ class Thinker(Llama):
         if s.rows:
             penalize(logits, s)
             sampled = dict(zip(s.rows, sample(logits, s, self.generator).tolist()))
-        # What each speaking row sends the talker: text tokens to project, or markers; projected together.
+        # What each speaking row sends the talker, as rows of one table: every text token of the launch
+        # projected together, then the markers.  A text token is its place in `tokens`, a marker -1 - k.
+        bos, eos, pad = -1, -2, -3
         plans, tokens = [], []
         for i, r in enumerate(rows):
             if not r.emit:
@@ -113,29 +115,35 @@ class Thinker(Llama):
             t = sampled.get(i)
             cond = r.cond[1]
             opening, spans = cond[:3], cond[3:]
-            items: list = []
+            text: list[int] = []
             if r.generated == 0:
                 lo, hi = r.start, r.start + len(r.tokens)
                 for a, e in zip(spans[::2], spans[1::2]):
-                    items += [("text", r.tokens[p - lo]) for p in range(max(a, lo), min(e, hi))]
+                    text += r.tokens[max(a, lo) - lo : min(e, hi) - lo]
                 if t is not None:
-                    items += [("text", x) for x in opening] + [("mark", self.pad)] * 4 + [("mark", self.bos), ("text", t)]
-            elif t is not None:
-                done = t in r.sampling["eos"] or r.generated + 1 >= r.sampling["max_new"]
-                items.append(("mark", self.eos) if done else ("text", t))
-            plans.append(items)
-            tokens += [x for kind, x in items if kind == "text"]
-        projected = iter(self.text(torch.tensor(tokens, device=self.device))) if tokens else iter(())
+                    text += opening
+            elif t is not None and not (t in r.sampling["eos"] or r.generated + 1 >= r.sampling["max_new"]):
+                text.append(t)
+            ids = list(range(len(tokens), len(tokens) + len(text)))
+            tokens += text
+            if r.generated == 0 and t is not None:
+                tokens.append(t)
+                ids += [pad] * 4 + [bos, len(tokens) - 1]
+            elif r.generated and t is not None and not text:
+                ids.append(eos)
+            plans.append(ids)
+        if tokens or any(plans):
+            table = torch.cat((self.text(torch.tensor(tokens, device=self.device, dtype=torch.long)), self.marks))
         outs = []
-        for i, (r, items) in enumerate(zip(rows, plans)):
+        for i, (r, ids) in enumerate(zip(rows, plans)):
             t = sampled.get(i)
-            if items is None:
+            if ids is None:
                 outs.append(t)
                 continue
             extras = []
-            if items:
-                vectors = torch.stack([next(projected) if kind == "text" else x for kind, x in items])
-                extras.append(self._emit(vectors, list(r.emit)))
+            if ids:
+                idx = torch.tensor([x if x >= 0 else len(tokens) - 1 - x for x in ids], device=self.device)
+                extras.append(self._emit(table[idx], list(r.emit)))
             outs.append(extras if t is None else (t, extras))
         return outs
 
