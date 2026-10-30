@@ -13,13 +13,15 @@ decode-throughput item left.
 
 ## Qwen-Omni, the rest of it
 
-Thinker → talker → token2wav runs (text in, text and speech out). What
-is left:
+Thinker → talker → token2wav runs; text, clips and pictures in, text and
+speech out. What is left:
 
-- The vision encoder as a map stepper producing embedding pages for the
-  thinker's prompt, as the audio tower now does, with TM-RoPE positions
-  (an image's tokens take a plane of positions; text after it continues
-  from the plane's edge).
+- Video: frames through the vision tower with a time axis per frame
+  (`position_id_per_seconds`), and audio-in-video interleaved by chunks
+  of two seconds, as transformers' get_rope_index lays them out.
+- The encoder batches nothing: one tower pass per clip or image.  Rows
+  with several images could share a pass through the processor's packed
+  layout (cu_seqlens), as could clips through feature_lens.
 - The vocoder is a third of a token2wav chunk (0.19 of 0.59 s on an
   A6000): BigVGAN in fp32 over 336 frames. Its middle-chunk shape is
   fixed too, so it can be captured; its convs are the cost, though.
@@ -55,7 +57,7 @@ Cached KV cannot rebuild a recurrent state, so hybrid steppers skip the
 index today. Snapshotting the state at block boundaries into the index
 makes the cache work for them too.
 
-## Vision inputs
+## Vision for the text models
 
-Qwen3.5's vision encoder is a map stepper; its output pages become part
-of the thinker's prompt. Same mechanism as the omni encoders.
+Qwen3.5's vision encoder is a map stepper with its own layout of
+positions (interleaved mrope); the mechanism is the omni encoder's.

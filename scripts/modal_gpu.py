@@ -82,7 +82,7 @@ def _serve(model: str, pipeline: str, memory: float = 0.9, **kw):
 
 
 @app.function(gpu="A100-40GB", **common)
-async def speech(model: str, text: str) -> dict:
+async def speak(model: str, text: str) -> dict:
     """Orpheus through /v1/audio/speech: time to first audio chunk, real-time factor."""
     import time
 
@@ -109,7 +109,7 @@ async def speech(model: str, text: str) -> dict:
 
 
 @app.function(gpu=GPUS, **common)
-async def image(labels: list[int], steps: int) -> dict:
+async def draw(labels: list[int], steps: int) -> dict:
     """DiT-XL/2 through /v1/images/generations, one request per label."""
     import base64
     import time
@@ -182,7 +182,7 @@ async def listen(model: str) -> dict:
 
 
 @app.function(gpu=GPUS, **common)
-async def see(model: str) -> dict:
+async def look(model: str) -> dict:
     """Qwen2.5-Omni: a drawn picture in a chat message; what the model says is in it is the check."""
     import base64
     import io
@@ -232,18 +232,18 @@ async def see(model: str) -> dict:
 
 
 @app.local_entrypoint()
-def main(gen: bool = False, speech_: bool = False, image_: bool = False, hear: bool = False, see_: bool = False, gpu: str = "",
+def main(gen: bool = False, speech: bool = False, image: bool = False, hear: bool = False, see: bool = False, gpu: str = "",
          model: str = "Qwen/Qwen2.5-0.5B-Instruct", args: str = "tests -m gpu", steps: int = 50):
     opts = {"gpu": gpu} if gpu else {}
     if gen:
         generate.with_options(**opts).remote(model, "Explain what a page table is in two sentences.", 128)
     elif hear:
         print(json.dumps(listen.with_options(**opts).remote(model), indent=2))
-    elif see_:
-        print(json.dumps(see.with_options(**opts).remote(model), indent=2))
-    elif speech_:
-        print(speech.with_options(**opts).remote("canopylabs/orpheus-3b-0.1-ft", "Pages, streams and plans: an engine that treats a model as a graph."))
-    elif image_:
-        print(image.with_options(**opts).remote([207, 360, 980], steps))
+    elif see:
+        print(json.dumps(look.with_options(**opts).remote(model), indent=2))
+    elif speech:
+        print(speak.with_options(**opts).remote("canopylabs/orpheus-3b-0.1-ft", "Pages, streams and plans: an engine that treats a model as a graph."))
+    elif image:
+        print(draw.with_options(**opts).remote([207, 360, 980], steps))
     else:
         raise SystemExit(tests.with_options(**opts).remote(args))

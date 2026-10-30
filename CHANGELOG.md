@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.4.0
+
+Images in.  A chat message may carry pictures as OpenAI's `image_url`
+parts (data URLs).  The encoder is both of the thinker's towers now: a
+request's clips and images are the elements of one source node, each
+saying what it is, and the vision tower makes an image's patches on the
+device as the processor does (resized to multiples of the merged patch
+within its pixel budget, the aspect kept) and fills one page per merged
+patch.  The thinker's RoPE has three axes mixed by frequency band: text
+and clips keep them equal, an image's tokens take a plane of positions
+(one time, the grid's rows and columns) and what follows continues from
+the plane's far corner, so a request's decode sits behind its KV slots
+by a shift the thinker keeps until the engine says the request is over.
+`positions()` is transformers' get_rope_index for text, audio and images
+and is checked against it; a prompt chunk of a fed node carries the
+tokens before it, since where its positions go depends on them.  RoPE
+positions are apart from KV slots in a batch and in the decode graphs,
+and `Llama.rotary` is the one place the tables are read.
+
+A picture, and a clip then a picture, match transformers' text and
+speech on the tiny model; the server sees a PNG.
+
 ## 0.3.0
 
 Audio in.  A chat message may carry WAV clips as OpenAI's `input_audio`
