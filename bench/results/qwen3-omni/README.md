@@ -21,19 +21,19 @@ Two clients, both against each server:
 
 | streams | first audio omni / vLLM-Omni | RTF omni / vLLM-Omni | silence omni / vLLM-Omni |
 |---|---|---|---|
-| 1 | **0.10** / 0.16 s | 0.14 / **0.11** | **0.00** / 0.04 s |
-| 4 | **0.14** / 1.00 s | 0.17 / 0.16 | **0.00** / 0.03 s |
-| 8 | **0.15** / 1.19 s | 0.21 / 0.20 | **0.00** / 0.18 s |
-| 16 | **0.28** / 1.49 s | **0.27** / 0.30 | **0.00** / 0.54 s |
+| 1 | **0.09** / 0.16 s | 0.14 / **0.11** | **0.00** / 0.04 s |
+| 4 | **0.13** / 1.00 s | 0.17 / **0.16** | **0.00** / 0.03 s |
+| 8 | **0.14** / 1.19 s | 0.20 / 0.20 | **0.00** / 0.18 s |
+| 16 | **0.25** / 1.49 s | **0.27** / 0.30 | **0.01** / 0.54 s |
 
 ## Theirs (2500 tokens in, 900 out)
 
 | streams | TTFP mean | median | p99 | RTF | audio per wall second |
 |---|---|---|---|---|---|
-| 1 | **284** / 523 ms | 284 / **194** | **287** / 1478 | 0.18 / **0.12** | 5.6 / **8.5** |
-| 4 | **613** / 733 ms | **435** / 731 | **997** / 1254 | 0.22 / **0.15** | 14.2 / **23.8** |
-| 8 | 960 / **795** ms | **644** / 1097 | 2016 / **1246** | 0.27 / **0.18** | 18.9 / **40.5** |
-| 16 | 1809 / **813** ms | 1231 / **894** | 5013 / **1241** | 0.37 / **0.23** | 35.7 / **60.3** |
+| 1 | **215** / 523 ms | 214 / **194** | **221** / 1478 | 0.16 / **0.12** | 6.1 / **8.5** |
+| 4 | **435** / 733 ms | **251** / 731 | **756** / 1254 | 0.20 / **0.15** | 16.3 / **23.8** |
+| 8 | **656** / 795 ms | **444** / 1097 | 1365 / **1246** | 0.24 / **0.18** | 22.2 / **40.5** |
+| 16 | 953 / **813** ms | **376** / 894 | 2562 / **1241** | 0.30 / **0.23** | 40.2 / **60.3** |
 
 omni / vLLM-Omni in every cell.
 
@@ -43,27 +43,27 @@ Where the engine's structure decides, omni leads by a wide margin: one
 scheduler over the three models, deadlines from each answer's playback
 clock, and stages joined by streams (the talker prefills as the thinker's
 vectors arrive, code2wav's first chunk is one frame). First audio grows
-from 0.10 s to 0.28 s between one and sixteen answers, against 0.16 s to
-1.49 s. A listener hears no gap at any level, where vLLM-Omni leaves 0.54 s
-at sixteen. The RTF is the same or better from four answers up.
+from 0.09 s to 0.25 s between one and sixteen answers, against 0.16 s to
+1.49 s; with long prompts the median is ahead at every level from four,
+by 2.4x at sixteen. A listener hears no gap at any level, where vLLM-Omni
+leaves 0.54 s at sixteen. The RTF is level or better from eight answers up
+on real prompts.
 
-Where kernels and prefill throughput decide, vLLM-Omni leads. Long
-prompts arriving together are the case: omni prefills a launch of three
-2500-token prompts at 9 to 11 thousand tokens a second, eagerly (past the
-largest graph bucket) and with attention and MoE kernels that lose
-efficiency at that size. Requests are admitted in waves a second apart,
-which is the mean and p99 at eight and sixteen. vLLM-Omni prefills about
-40 thousand a second. At sixteen streams the talker step is 22 ms, of which
-the talker's forward is 7 to 9.5, the code predictor 6, the assembly of its
-inputs (the gather from the thinker's GPU) 3.5 to 4.5.
+Where kernels and prefill throughput decide, vLLM-Omni still leads, by
+less. Long prompts arriving sixteen at once are admitted in waves (omni's
+p99 at sixteen is 2.6 s against 1.2 s), and audio throughput there is 40
+seconds a second against 60. Prefill was the larger part of that and is
+now 35% faster for one 2500-token prompt (attention 3.2x, the MoE layer
+15 to 31%, every launch up to 8192 tokens replayed); the talker's step at
+sixteen rows (22 ms: forward 7 to 9.5, code predictor 6, input assembly
+3.5 to 4.5) is the rest.
 
 ## Next
 
-- Prefill of long prompts in batches: graph buckets past 4096 tokens,
-  prefill chunks sized against the decoders' deadlines, attention and MoE
-  kernels tuned for large M.
-- The talker's inputs on its own GPU: the thinker writing its vectors to
-  the talker's arena instead of the talker gathering across GPUs.
+- The talker's step at many rows: its inputs assembled on its own GPU
+  (the thinker writing its vectors into the talker's arena), the code
+  predictor's fifteen passes fused further.
+- Admission under a burst of long prompts: prefill chunks sized against
+  the decoders' deadlines rather than the launch's token limit.
 - The HTTP server and tokenizer in a process of their own: the engine's
-  lanes and the event loop share one interpreter lock (a trace showed
-  requests reaching the engine 200 ms late under a burst).
+  lanes and the event loop share one interpreter lock.
