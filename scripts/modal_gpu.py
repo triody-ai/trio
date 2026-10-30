@@ -601,7 +601,7 @@ def predbench(model: str) -> dict:
 
     t = config(loader.resolve(model))["talker_config"]
     out = {}
-    for name in ("fused", "compiled"):
+    for name in ("fused",):
         cp = CodePredictor(t["code_predictor_config"], t["num_code_groups"])
         g = torch.Generator(device="cuda").manual_seed(0)
         w = {k: torch.randn(*shape, device="cuda", dtype=torch.bfloat16, generator=g) * 0.02 for k, shape in cp.shapes()}

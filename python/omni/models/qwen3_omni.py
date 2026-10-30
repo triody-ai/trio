@@ -222,9 +222,12 @@ class CodePredictor:
         inv = 1.0 / self.theta ** (torch.arange(0, d, 2, dtype=torch.float32) / d)
         angles = torch.arange(self.groups + 1, dtype=torch.float32)[:, None] * inv[None]
         self.cos, self.sin = angles.cos().to(device), angles.sin().to(device)
-        # A pass is some 5000 kernels of a few microseconds each, fifteen passes a frame: the registry's fused
-        # norm and rotation make a layer a third of the launches it was in plain torch.
-        self.rms_norm, self.rope = select("rms_norm", device), select("rope", device)
+        # Fifteen passes a frame of kernels a few microseconds long: the count of launches is the cost, so a
+        # layer is nine of them (projection to cache in one, every residual add with the norm after it).
+        self.rms_norm = select("rms_norm", device)
+        self.qk_norm_rope_kv = select("qk_norm_rope_kv", device)
+        self.add_rms_norm = select("add_rms_norm", device)
+        self.silu_mul = select("silu_mul", device)
 
     def _forward(self, x: torch.Tensor, kv: tuple, lo: int) -> torch.Tensor:
         """x [B, T, H] at positions lo.., written into the static cache kv = (k, v) [layers, B, positions, kvh, D]
@@ -232,23 +235,20 @@ class CodePredictor:
         w, B, T = self.w, x.shape[0], x.shape[1]
         q_dim, kv_dim, d, hi = self.heads * self.head_dim, self.kv_heads * self.head_dim, self.head_dim, lo + T
         mask = None if T == 1 else torch.ones(T, hi, dtype=torch.bool, device=x.device).tril(lo)
-        cos, sin = self.cos[lo:hi].repeat(B, 1), self.sin[lo:hi].repeat(B, 1)  # per token of x, rows after rows
-        x = x.reshape(B * T, -1)
+        x = x.reshape(B * T, -1).contiguous()  # the residual, updated in place
+        h = self.rms_norm(x, w["cp.0.ln1"], self.eps)
         for i in range(self.layers):
             p = f"cp.{i}"
-            q, k, v = F.linear(self.rms_norm(x, w[f"{p}.ln1"], self.eps), w[f"{p}.qkv"]).split([q_dim, kv_dim, kv_dim], dim=-1)
-            q = self.rms_norm(q.reshape(B * T, self.heads, d), w[f"{p}.q_norm"], self.eps)
-            k = self.rms_norm(k.reshape(B * T, self.kv_heads, d), w[f"{p}.k_norm"], self.eps)
-            q, k = self.rope(q, k, cos, sin)
-            kv[0][i, :, lo:hi] = k.view(B, T, self.kv_heads, d)
-            kv[1][i, :, lo:hi] = v.view(B, T, self.kv_heads, d)
+            q = self.qk_norm_rope_kv(F.linear(h, w[f"{p}.qkv"]), w[f"{p}.q_norm"], w[f"{p}.k_norm"], self.cos, self.sin,
+                                     self.eps, self.heads, kv[0][i], kv[1][i], lo, T)
             o = F.scaled_dot_product_attention(q.view(B, T, self.heads, d).transpose(1, 2),
                                                kv[0][i, :, :hi].transpose(1, 2), kv[1][i, :, :hi].transpose(1, 2),
                                                attn_mask=mask, enable_gqa=True)
-            x = x + F.linear(o.transpose(1, 2).reshape(B * T, q_dim), w[f"{p}.o"])
-            gate, up = F.linear(self.rms_norm(x, w[f"{p}.ln2"], self.eps), w[f"{p}.gate_up"]).chunk(2, dim=-1)
-            x = x + F.linear(F.silu(gate) * up, w[f"{p}.down"])
-        return self.rms_norm(x.view(B, T, -1)[:, -1], w["cp.norm"], self.eps)
+            x, h = self.add_rms_norm(x, F.linear(o.transpose(1, 2).reshape(B * T, q_dim), w[f"{p}.o"]), w[f"{p}.ln2"], self.eps)
+            gate, up = F.linear(h, w[f"{p}.gate_up"]).chunk(2, dim=-1)
+            after = w[f"cp.{i + 1}.ln1"] if i + 1 < self.layers else w["cp.norm"]
+            x, h = self.add_rms_norm(x, F.linear(self.silu_mul(gate, up), w[f"{p}.down"]), after, self.eps)
+        return h.view(B, T, -1)[:, -1]
 
     def buffers(self, rows: int, dtype: torch.dtype) -> dict:
         """The static inputs, cache and outputs of `predict` for `rows` rows."""
@@ -361,6 +361,10 @@ class Talker(Stepper):
         self.buckets = [n for n in BUCKETS if n <= lm.manifest.max_rows]
         self.inputs = torch.zeros(self.buckets[-1], hidden, dtype=self.dtype, device=b.device)
         self.predictions: dict[int, tuple] = {}
+        # Only codes and the end may come first: transformers suppresses the vocabulary's last 1024 but the end.
+        self.suppressed = torch.zeros(self.vocab, dtype=torch.bool, device=b.device)
+        self.suppressed[self.vocab - 1024 :] = True
+        self.suppressed[self.eos] = False
         if b.device.type == "cuda":
             scratch = b.arena.core.alloc(b.kv_class, 1)[0]
             max_pages = min(-(-lm.cfg.max_position // lm.tpp), 8192)
@@ -457,25 +461,22 @@ class Talker(Stepper):
         outs: list = [None] * len(rows)
         if not sm.rows:
             return outs
-        # Only codes and the end may come first: transformers suppresses the vocabulary's last 1024 but the end.
-        mask = torch.zeros(self.vocab, dtype=torch.bool, device=self.device)
-        mask[self.vocab - 1024 :] = True
-        mask[self.eos] = False
-        logits[:, mask] = float("-inf")
+        logits.masked_fill_(self.suppressed, float("-inf"))  # no host sync, unlike indexing by a mask
         sm.seen = [[t for t in rows[i].context + rows[i].tokens if t >= 0] for i in sm.rows]
         penalize(logits, sm)
         firsts = sample(logits, sm, self.generator)
         greedy = [rows[i].sampling["temperature"] <= 0 for i in sm.rows]
         residual, total = self._predict(h, embed[firsts], greedy)  # h: the sampling rows' states
-        for j, (row, first) in enumerate(zip(sm.rows, firsts.tolist())):
+        frames = torch.cat((firsts[:, None], residual), dim=1).tolist()  # one wait for the device, not one a row
+        for j, (row, frame) in enumerate(zip(sm.rows, frames)):
             r = rows[row]
             # The end makes no frame, nor does the last first code: transformers predicts a frame's other
             # codebooks at the next step, and there is none.
-            if first == self.eos or r.generated + 1 >= r.sampling["max_new"]:
-                outs[row] = first
+            if frame[0] == self.eos or r.generated + 1 >= r.sampling["max_new"]:
+                outs[row] = frame[0]
                 continue
             self.last[r.request] = total[j]
-            outs[row] = [first, *residual[j].tolist()]
+            outs[row] = frame
         return outs
 
 
