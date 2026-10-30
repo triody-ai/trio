@@ -1,0 +1,135 @@
+"""Qwen3-Omni head to head on one Modal GPU: vLLM-Omni, then omni, measured by both engines' clients.
+
+    modal run scripts/modal_omni_compare.py --gpu H200 --levels 1,4,8,16
+
+vLLM-Omni 0.32.0 lives in its own venv (torch 2.13, CUDA 13) beside omni's (torch 2.8).  Each server is
+started in the container, warmed up, then driven by bench/pipelines.py (first audio, real-time factor,
+the silence a listener hears) and by `vllm bench serve --omni --backend openai-chat-omni` (vLLM-Omni's own
+TTFP and audio RTF on its random 2500-in / 900-out workload).
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import modal
+
+from modal_gpu import ROOT, hf_cache
+from modal_gpu import image as omni_image
+
+MODEL = "Qwen/Qwen3-Omni-30B-A3B-Instruct"
+VLLM = "/root/vllm-venv"
+image = (
+    omni_image.run_commands(
+        "pip install uv",
+        f"uv venv --python 3.12 --seed {VLLM}",
+        f"{VLLM}/bin/python -m pip install -q uv",
+        f"{VLLM}/bin/uv pip install --python {VLLM}/bin/python 'vllm==0.32.0' 'vllm-omni==0.32.0' --torch-backend=cu130",
+    )
+    .add_local_file(ROOT / "bench" / "pipelines.py", "/root/bench/pipelines.py")
+)
+app = modal.App("omni-compare", image=image)
+PORT = 8091
+WARM = "Say hello in one short sentence."
+PROMPTS = ["In two sentences, what is a page table?",
+           "Tell me a short story about a lighthouse keeper who finds a message in a bottle."]
+
+
+def _up(proc, log: str) -> None:
+    import time
+
+    import httpx
+
+    for _ in range(360):
+        try:
+            if httpx.get(f"http://127.0.0.1:{PORT}/health", timeout=2).status_code == 200:
+                return
+        except httpx.HTTPError:
+            pass
+        if proc.poll() is not None:
+            raise RuntimeError(f"server died:\n{Path(log).read_text()[-4000:]}")
+        time.sleep(5)
+    raise RuntimeError(f"server never came up:\n{Path(log).read_text()[-4000:]}")
+
+
+def _ours(levels: list[int]) -> list[dict]:
+    import subprocess
+
+    base = ["python", "/root/bench/pipelines.py", "omni", MODEL, "--url", f"http://127.0.0.1:{PORT}", "--format", "wav",
+            "--temperature", "0", "--voice", "Ethan"]
+    subprocess.run(base + ["--text", WARM], check=True, capture_output=True)
+    return [json.loads(subprocess.run(base + ["--concurrency", str(c), "--text", *PROMPTS], check=True, capture_output=True,
+                                      text=True).stdout) for c in levels]
+
+
+def _theirs(levels: list[int], out: str) -> list[dict]:
+    """vllm bench serve, their workload: random 2500 tokens in, 900 out ignoring the end, text and audio."""
+    import subprocess
+
+    results = []
+    for c in levels:
+        name = f"c{c}.json"
+        cmd = [f"{VLLM}/bin/vllm", "bench", "serve", "--omni", "--host", "127.0.0.1", "--port", str(PORT), "--model", MODEL,
+               "--endpoint", "/v1/chat/completions", "--backend", "openai-chat-omni", "--dataset-name", "random",
+               "--num-prompts", str(max(2 * c, 4)), "--max-concurrency", str(c), "--random-input-len", "2500",
+               "--random-output-len", "900", "--ignore-eos", "--extra-body", '{"modalities": ["text", "audio"]}',
+               "--percentile-metrics", "ttft,e2el,audio_ttfp,audio_rtf", "--save-result", "--result-dir", out,
+               "--result-filename", name]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode:
+            results.append({"concurrency": c, "error": (r.stdout + r.stderr)[-3000:]})
+            continue
+        data = json.loads((Path(out) / name).read_text())
+        results.append({"concurrency": c, **{k: v for k, v in data.items() if any(m in k for m in (
+            "audio_ttfp", "audio_rtf", "ttft", "e2el", "completed", "duration", "request_throughput"))}})
+    return results
+
+
+@app.function(gpu="H200", timeout=4 * 3600, volumes={"/root/.cache/huggingface": hf_cache})
+def compare(levels: list[int], engines: list[str]) -> dict:
+    import os
+    import subprocess
+
+    import torch
+    from huggingface_hub import snapshot_download
+
+    snapshot_download(MODEL, allow_patterns=["*.json", "*.safetensors", "*.txt", "*.jinja"])
+    hf_cache.commit()
+    out = {"gpu": torch.cuda.get_device_name()}
+    for engine in engines:
+        log = f"/tmp/{engine}.log"
+        if engine == "omni":
+            cmd = ["omni", "serve", MODEL, "--pipeline", "qwen3-omni", "--host", "127.0.0.1", "--port", str(PORT)]
+        else:
+            # Every stage on the one GPU, with its H200 profile's memory split.
+            overrides = {"0": {"devices": "0", "gpu_memory_utilization": 0.60},
+                         "1": {"devices": "0", "gpu_memory_utilization": 0.22},
+                         "2": {"devices": "0", "gpu_memory_utilization": 0.10}}
+            cmd = [f"{VLLM}/bin/vllm", "serve", MODEL, "--omni", "--host", "127.0.0.1", "--port", str(PORT),
+                   "--stage-overrides", json.dumps(overrides)]
+            if engine == "vllm-omni-mrv2":
+                import glob
+
+                cmd += ["--deploy-config", glob.glob(f"{VLLM}/lib/python3.12/site-packages/vllm_omni/deploy/qwen3_omni_moe_mrv2.yaml")[0]]
+        with open(log, "w") as f:
+            proc = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, env={**os.environ})
+        try:
+            _up(proc, log)
+            out[engine] = {"ours": _ours(levels), "theirs": _theirs(levels, f"/tmp/bench-{engine}")}
+        except Exception as e:  # noqa: BLE001  (report it and go on to the next engine)
+            out[engine] = {"error": str(e)[-4000:]}
+        finally:
+            proc.terminate()
+            proc.wait(timeout=120)
+            subprocess.run("pkill -f StageEngineCoreProc; pkill -f 'vllm serve'; sleep 5", shell=True)
+    return out
+
+
+@app.local_entrypoint()
+def main(levels: str = "1,4,8,16", engines: str = "vllm-omni,omni", gpu: str = ""):
+    opts = {"gpu": gpu} if gpu else {}
+    result = compare.with_options(**opts).remote([int(c) for c in levels.split(",")], engines.split(","))
+    Path(ROOT / "bench" / "results" / "qwen3-omni").mkdir(parents=True, exist_ok=True)
+    (ROOT / "bench" / "results" / "qwen3-omni" / f"{result['gpu'].replace(' ', '-')}.json").write_text(json.dumps(result, indent=2))
+    print(json.dumps(result, indent=2)[:20000])

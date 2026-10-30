@@ -21,15 +21,15 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import httpx
-import uvicorn
-
-from omni.server import Server, create_app, wav_header
 
 PORT = 8765
 
 
-def serve(server: Server) -> uvicorn.Server:
+def serve(server):
     """The real HTTP server on a thread: the ASGI transport buffers whole bodies and would hide streaming."""
+    import uvicorn
+
+    from omni.server import create_app
     http = uvicorn.Server(uvicorn.Config(create_app(server), host="127.0.0.1", port=PORT, log_level="warning"))
     threading.Thread(target=http.run, daemon=True).start()
     for _ in range(100):
@@ -42,6 +42,8 @@ def serve(server: Server) -> uvicorn.Server:
 
 
 def speech(a: argparse.Namespace) -> dict:
+    from omni.server import Server, wav_header
+
     server = Server(a.model, device=a.device, pipeline="orpheus")
     server.start()
     http = serve(server)
@@ -71,6 +73,8 @@ def speech(a: argparse.Namespace) -> dict:
 
 
 def image(a: argparse.Namespace) -> dict:
+    from omni.server import Server
+
     server = Server(a.model, device=a.device, pipeline="dit", steps=a.steps)
     server.start()
     http = serve(server)
@@ -115,7 +119,9 @@ def omni(a: argparse.Namespace) -> dict:
     """
     http = server = None
     if a.url is None:
-        server = Server(a.model, device=a.device, pipeline="qwen-omni")
+        from omni.server import Server
+
+        server = Server(a.model, device=a.device, pipeline=a.pipeline)
         server.start()
         http = serve(server)
     url = a.url or f"http://127.0.0.1:{PORT}"
@@ -171,6 +177,8 @@ def omni(a: argparse.Namespace) -> dict:
         results = [r for r, _ in runs]
         if a.out:
             pcm = runs[0][1]
+            from omni.server import wav_header
+
             Path(a.out).write_bytes(wav_header(a.rate, data_bytes=len(pcm)) + pcm)
         out = {"concurrency": a.concurrency, "results": results}
         if a.concurrency > 1:
@@ -211,6 +219,7 @@ def main() -> None:
     o.add_argument("--format", default="pcm16", choices=["pcm16", "wav"], help="what the server is asked for")
     o.add_argument("--rate", type=int, default=24000, help="sample rate of the returned audio")
     o.add_argument("--concurrency", type=int, default=1, help="send every prompt this many times at once")
+    o.add_argument("--pipeline", default="qwen-omni", help="the pipeline to serve when no --url is given")
     o.set_defaults(fn=omni)
     a = p.parse_args()
     print(json.dumps(a.fn(a), indent=2))
