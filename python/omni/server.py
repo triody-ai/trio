@@ -214,8 +214,10 @@ class TooLong(ValueError):
     pass
 
 
-def _clip(server: Server, audio: dict):
+def _clip(server: Server, audio):
     """An input_audio part's WAV as the encoder's element."""
+    if not isinstance(audio, dict) or not isinstance(audio.get("data"), str):
+        raise ValueError("input_audio needs base64 WAV in data")
     if audio.get("format", "wav") != "wav":
         raise ValueError("input_audio.format must be wav")
     x, rate = decode_wav(base64.b64decode(audio["data"]))
@@ -224,14 +226,17 @@ def _clip(server: Server, audio: dict):
     return server.encoder.clip(resample(x, rate, server.encoder.rate))
 
 
-def _image(server: Server, url: str):
-    """An image_url part's data URL as the encoder's element: decoded, resized to the processor's size."""
-    from PIL import Image, UnidentifiedImageError
+def _image(server: Server, image):
+    """An image_url part's data URL as the encoder's element: decoded, turned upright, resized to the processor's size."""
+    from PIL import Image, ImageOps, UnidentifiedImageError
 
-    if not url.startswith("data:"):
+    url = image.get("url") if isinstance(image, dict) else image
+    if not isinstance(url, str) or not url.startswith("data:"):
         raise ValueError("image_url must be a data URL (data:image/png;base64,...)")
     try:
-        img = Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))).convert("RGB")
+        img = ImageOps.exif_transpose(Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1])))).convert("RGB")
+    except Image.DecompressionBombError:
+        raise ValueError("image_url holds an image too large to decode") from None
     except (UnidentifiedImageError, OSError, IndexError):
         raise ValueError("image_url does not hold an image") from None
     h, w = server.encoder.fit(img.height, img.width)
@@ -240,20 +245,26 @@ def _image(server: Server, url: str):
 
 def _media(server: Server, messages: list) -> tuple[list, list]:
     """The messages with OpenAI's input_audio and image_url parts as the template's audio and image parts, and those as elements."""
+    if not isinstance(messages, list) or not all(isinstance(m, dict) and isinstance(m.get("role"), str) for m in messages):
+        raise ValueError("messages must be a list of objects with a role")
     out, media = [], []
     for m in messages:
         if isinstance(m.get("content"), list):
             parts = []
             for part in m["content"]:
+                if not isinstance(part, dict):
+                    raise ValueError("a content part must be an object")
                 kind = part.get("type")
+                if kind in ("video", "video_url", "input_video") or "video" in part:
+                    raise ValueError("video input is not supported")
                 if kind in ("input_audio", "image_url"):
                     if not server.media_plans:
                         raise ValueError("server takes no clips or images (serve a Qwen-Omni checkpoint with --pipeline qwen-omni)")
                     if kind == "input_audio":
-                        media.append(_clip(server, part["input_audio"]))
+                        media.append(_clip(server, part.get("input_audio")))
                         part = {"type": "audio"}
                     else:
-                        media.append(_image(server, part["image_url"]["url"]))
+                        media.append(_image(server, part.get("image_url")))
                         part = {"type": "image"}
                 parts.append(part)
             m = {**m, "content": parts}
@@ -357,10 +368,10 @@ def create_app(server: Server) -> Starlette:
         if server.text_plan is None:
             return no_text()
         body = await request.json()
-        messages = body["messages"]
         voice = fmt = None
         try:
-            messages, media = _media(server, messages)
+            # Decoding and resampling media is work: off the event loop, so other streams keep flowing.
+            messages, media = await asyncio.to_thread(_media, server, body.get("messages"))
         except ValueError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         if "audio" in (body.get("modalities") or []):

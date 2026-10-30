@@ -185,6 +185,22 @@ def test_audio_in_matches_transformers(tmp_path, samples, n):
     torch.testing.assert_close(wav, hf_wav.float(), atol=2e-3, rtol=0)
 
 
+@pytest.mark.parametrize("samples", [4_800_000, 4_799_900, 4_800_100])  # filling the processor's window, nearly, and past it
+def test_mel_at_the_edge_of_the_window(tmp_path, samples):
+    """A clip as long as the processor takes: the same frames as its extractor, the last one too."""
+    make(tmp_path)
+    encoder = Encoder(str(tmp_path), dtype=torch.float32)
+    engine = Engine("cpu", memory=64 * MB, chunk_bytes=chunk_for([encoder]))
+    engine.add(encoder)
+    torch.manual_seed(7)
+    clip = torch.rand(samples) * 2 - 1
+    expected, n = features(tmp_path, clip)
+    element = encoder.clip(clip.numpy())
+    kept = torch.frombuffer(bytearray(element.payload[12:]), dtype=torch.float32)
+    assert element.tokens == n
+    torch.testing.assert_close(encoder.mel(kept), expected, atol=1e-4, rtol=0)
+
+
 @pytest.mark.parametrize("max_tokens", [64, 4])  # whole, and in chunks that cut the picture
 def test_image_in_matches_transformers(tmp_path, max_tokens):
     """A picture becomes image tokens on a plane of positions; text and speech out match transformers on its patches."""
@@ -327,6 +343,17 @@ def test_captured_sampling_matches_eager(tmp_path):
     # And through audio(): the padded path yields the chunk's samples.
     a = wav.audio(codes[0].tolist(), 48, 48 + wav.chunk, "tiny", whole=True)
     assert len(a) == wav.chunk * wav.samples_per_code * 2 and wav.samples_per_code == 8
+
+
+@pytest.mark.gpu
+def test_towers_keep_rotary_frequencies_in_float32(tmp_path):
+    """A bf16 encoder keeps the vision tower's rotary frequencies float32, as transformers does."""
+    make(tmp_path)
+    encoder = Encoder(str(tmp_path), dtype=torch.bfloat16)
+    Engine("cuda", memory=64 * MB, chunk_bytes=chunk_for([encoder])).add(encoder)
+    freqs = [t for n, t in encoder.eyes.named_buffers() if n.endswith("inv_freq")]
+    assert freqs and all(t.dtype == torch.float32 and t.is_cuda for t in freqs)
+    assert all(p.dtype == torch.bfloat16 for p in encoder.eyes.parameters())
 
 
 @pytest.mark.gpu

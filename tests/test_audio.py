@@ -59,3 +59,14 @@ def test_decode_wav_mixes_channels_down(width):
 def test_decode_wav_rejects_what_is_not_wav():
     with pytest.raises(ValueError, match="WAV"):
         decode_wav(b"ID3\x03\x00\x00\x00\x00\x00\x00 not a wav")
+    # A header that says 0 Hz.
+    data = bytearray(wav_bytes([tone(8000)[:4]], 8000, 2))
+    data[24:28] = (0).to_bytes(4, "little")
+    with pytest.raises(ValueError, match="sample rate of 0"):
+        decode_wav(bytes(data))
+
+
+@pytest.mark.parametrize("src", [44101, 48003, 16001])
+def test_resample_refuses_rates_whose_filter_bank_would_be_huge(src):
+    with pytest.raises(ValueError, match=f"{src} Hz"):
+        resample(tone(src, 0.01), src, 16000)

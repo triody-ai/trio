@@ -19,6 +19,8 @@ def decode_wav(data: bytes) -> tuple[np.ndarray, int]:
             raw = w.readframes(n)
     except (wave.Error, EOFError) as e:
         raise ValueError(f"not a PCM WAV: {e}") from None
+    if rate < 1:
+        raise ValueError(f"not a PCM WAV: a sample rate of {rate}")
     if width == 2:
         x = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768
     elif width == 1:
@@ -33,11 +35,19 @@ def decode_wav(data: bytes) -> tuple[np.ndarray, int]:
 
 
 def resample(x: np.ndarray, src: int, dst: int) -> np.ndarray:
-    """Rate conversion by a Hann-windowed sinc: one filter phase per output sample of the common grid."""
+    """Rate conversion by a Hann-windowed sinc: one filter phase per output sample of the common grid.
+
+    The filter bank is [dst, 2 * taps + src] over the rates reduced by
+    their gcd, so rates that share little with the target (44101 Hz) would
+    need gigabytes; those are refused.  Every common rate reduces to a few
+    hundred at most (44100 -> 16000 is 441 -> 160).
+    """
     if src == dst:
         return x
     g = math.gcd(src, dst)
     src, dst = src // g, dst // g
+    if src + dst > 2000:
+        raise ValueError(f"a sample rate of {src * g} Hz is not one this server converts from")
     width = 6  # zero crossings of the sinc on each side
     cutoff = min(src, dst) * 0.99  # below both Nyquist rates, in units of the common grid
     taps = math.ceil(width * src / cutoff)

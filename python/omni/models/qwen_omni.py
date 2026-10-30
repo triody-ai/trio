@@ -287,7 +287,9 @@ class Encoder(Stepper):
     # ----- elements -----
 
     def clip(self, samples: np.ndarray) -> Element:
-        """A clip at the encoder's rate: a frame per hop, then the conv stride and the pooling halve the frames."""
+        """A clip at the encoder's rate, cut to the processor's window: a frame per hop, then the conv stride
+        and the pooling halve the frames."""
+        samples = samples[: self.seconds * self.rate]
         frames = -(-len(samples) // self.hop)
         tokens = ((frames - 1) // 2 + 1 - 2) // 2 + 1
         return Element(self.audio_token, HEADER.pack(0, 0, 0) + samples.astype(np.float32).tobytes(), tokens)
@@ -336,7 +338,13 @@ class Encoder(Stepper):
         self.feed_ppc = self.feeds.shape[1]
 
     def _tower(self, cls, cfg, prefix: str, b: Binding):
-        model = cls._from_config(cfg, attn_implementation="sdpa").to(self.dtype).eval()
+        model = cls._from_config(cfg, attn_implementation="sdpa").eval()
+        # Rotary frequencies stay float32 under a half-precision model, as transformers keeps them.
+        rotary = {n: t.clone() for n, t in model.named_buffers() if n.endswith("inv_freq")}
+        model.to(self.dtype)
+        for n, t in rotary.items():
+            owner, _, name = n.rpartition(".")
+            model.get_submodule(owner)._buffers[name] = t
         model.requires_grad_(False)
         state = {name[len(prefix):]: t for name, t in loader.tensors(self.path) if name.startswith(prefix)}
         missing, _ = model.load_state_dict(state, strict=False)
@@ -348,11 +356,13 @@ class Encoder(Stepper):
     def mel(self, clip: torch.Tensor) -> torch.Tensor:
         """Whisper's log-mel frames [mels, frames] of a clip, as the model's processor extracts them.
 
-        The processor pads to its window and keeps the clip's frames; a
-        frame of zeros after the clip gives those same frames.
+        The processor pads to its window with zeros and keeps the clip's
+        frames; a frame of zeros after the clip gives those same frames, and
+        a clip that fills the window ends where the processor's buffer does.
         """
-        frames = -(-clip.numel() // self.hop)
-        x = F.pad(clip.to(self.device, torch.float32), (0, self.n_fft))
+        n = clip.numel()
+        frames = -(-n // self.hop)
+        x = F.pad(clip.to(self.device, torch.float32), (0, max(0, min(self.n_fft, self.seconds * self.rate - n))))
         power = torch.stft(x, self.n_fft, self.hop, window=self.window, return_complex=True)[:, :frames].abs() ** 2
         log = (self.filters.t() @ power).clamp(min=1e-10).log10()
         return (torch.maximum(log, log.max() - 8.0) + 4.0) / 4.0

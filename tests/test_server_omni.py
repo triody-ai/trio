@@ -153,7 +153,7 @@ def wav_bytes(x: torch.Tensor, rate: int) -> bytes:
         w.setnchannels(1)
         w.setsampwidth(2)
         w.setframerate(rate)
-        w.writeframes((x * 32767).round().to(torch.int16).numpy().tobytes())
+        w.writeframes((x * 32768).round().clamp(-32768, 32767).to(torch.int16).numpy().tobytes())
     return buf.getvalue()
 
 
@@ -162,7 +162,7 @@ def test_chat_hears(served, speak):
     """A WAV clip in the user's message is heard: the answer is transformers' on the processor's features of it."""
     client, model, tok, eos, path = served
     torch.manual_seed(2)
-    clip = ((torch.rand(5920) * 2 - 1) * 32767).round() / 32767  # 37 frames, as 16-bit PCM carries it
+    clip = ((torch.rand(5920) * 2 - 1) * 32767).round() / 32768  # 37 frames, as 16-bit PCM carries it
     mel, n = features(path, clip)
     ids = tok.encode(HEARD).ids
     assert ids.count(AUDIO) == 1
@@ -232,3 +232,62 @@ def test_a_picture_must_be_an_image(served):
     part["image_url"]["url"] = "https://example.com/a.png"
     r = client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": [part]}]})
     assert r.status_code == 400 and "data URL" in r.json()["error"]
+
+
+@pytest.mark.parametrize("content", [
+    ["hello"],
+    [{"type": "input_audio"}],
+    [{"type": "input_audio", "input_audio": {"format": "wav"}}],
+    [{"type": "input_audio", "input_audio": "AAAA"}],
+    [{"type": "input_audio", "input_audio": {"data": 123}}],
+    [{"type": "image_url"}],
+    [{"type": "image_url", "image_url": {"url": 5}}],
+    [{"type": "video_url", "video_url": {"url": "data:video/mp4;base64,AAAA"}}],
+    [{"type": "video", "video": "clip.mp4"}],
+])
+def test_malformed_parts_are_refused(served, content):
+    r = served[0].post("/v1/chat/completions", json={"messages": [{"role": "user", "content": content}]})
+    assert r.status_code == 400, r.text
+
+
+def test_malformed_messages_are_refused(served):
+    for messages in (None, "hi", ["hi"], [{"content": "no role"}]):
+        r = served[0].post("/v1/chat/completions", json={"messages": messages})
+        assert r.status_code == 400, (messages, r.text)
+
+
+def test_odd_sample_rates_are_refused(served):
+    part = {"type": "input_audio", "input_audio": {"data": base64.b64encode(wav_bytes(torch.zeros(8), 44101)).decode()}}
+    r = served[0].post("/v1/chat/completions", json={"messages": [{"role": "user", "content": [part]}]})
+    assert r.status_code == 400 and "44101 Hz" in r.json()["error"]
+
+
+def test_a_picture_is_turned_upright(served):
+    """A camera JPEG's EXIF orientation is applied, as transformers' loader does: the grid is the upright one."""
+    from PIL import Image
+
+    from omni.models.qwen_omni import Encoder
+    from omni.server import _image
+
+    class Bare:  # what _image reads of a server
+        encoder = Encoder(str(served[4]))
+
+    rgb = torch.randint(0, 256, (56, 84, 3), dtype=torch.uint8).numpy()
+    img = Image.fromarray(rgb)
+    exif = img.getexif()
+    exif[0x0112] = 6  # stored sideways: shown turned 90 degrees
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", exif=exif.tobytes())
+    upright = _image(Bare, {"url": "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()})
+    plain = _image(Bare, {"url": "data:image/png;base64," + base64.b64encode(png_bytes(rgb)).decode()})
+    assert (upright.grid, plain.grid) == ((3, 2), (2, 3))
+
+
+def test_a_decompression_bomb_is_refused(served, monkeypatch):
+    from PIL import Image
+
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 100)
+    rgb = torch.randint(0, 256, (56, 84, 3), dtype=torch.uint8).numpy()
+    url = "data:image/png;base64," + base64.b64encode(png_bytes(rgb)).decode()
+    r = served[0].post("/v1/chat/completions", json={"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": url}}]}]})
+    assert r.status_code == 400 and "too large" in r.json()["error"]
