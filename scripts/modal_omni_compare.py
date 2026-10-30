@@ -166,9 +166,42 @@ def compare(levels: list[int], engines: list[str]) -> dict:
     return out
 
 
+@app.function(gpu="H200", timeout=1800, volumes={"/root/.cache/huggingface": hf_cache})
+def start_log(overrides: str) -> str:
+    """Start vLLM-Omni alone and return why it does not come up (or that it does)."""
+    import subprocess
+    import time
+
+    import httpx
+
+    head = subprocess.run(["nvidia-smi"], capture_output=True, text=True).stdout[:900]
+    with open("/tmp/v.log", "w") as log:
+        proc = subprocess.Popen([f"{VLLM}/bin/vllm", "serve", MODEL, "--omni", "--port", str(PORT), "--stage-overrides", overrides],
+                                stdout=log, stderr=subprocess.STDOUT)
+    up = False
+    for _ in range(300):
+        time.sleep(5)
+        try:
+            up = httpx.get(f"http://127.0.0.1:{PORT}/health", timeout=2).status_code == 200
+        except httpx.HTTPError:
+            pass
+        if up or proc.poll() is not None:
+            break
+    proc.kill()
+    _kill("StageEngineCoreProc", "vllm serve")
+    text = Path("/tmp/v.log").read_text()
+    hits = [line for line in text.splitlines() if any(w in line for w in ("Error", "error", "CUDA", "memory", "Memory"))]
+    return head + f"\nUP={up}\n" + "\n".join(hits[:80]) + "\n----\n" + text[-5000:]
+
+
 @app.local_entrypoint()
-def main(levels: str = "1,4,8,16", engines: str = "vllm-omni,omni", gpu: str = ""):
+def main(levels: str = "1,4,8,16", engines: str = "vllm-omni,omni", gpu: str = "", why: bool = False):
     opts = {"gpu": gpu} if gpu else {}
+    if why:
+        overrides = {"0": {"devices": "0", "gpu_memory_utilization": 0.60}, "1": {"devices": "0", "gpu_memory_utilization": 0.22},
+                     "2": {"devices": "0", "gpu_memory_utilization": 0.10}}
+        print(start_log.with_options(**opts).remote(json.dumps(overrides)))
+        return
     result = compare.with_options(**opts).remote([int(c) for c in levels.split(",")], engines.split(","))
     Path(ROOT / "bench" / "results" / "qwen3-omni").mkdir(parents=True, exist_ok=True)
     (ROOT / "bench" / "results" / "qwen3-omni" / f"{result['gpu'].replace(' ', '-')}.json").write_text(json.dumps(result, indent=2))
