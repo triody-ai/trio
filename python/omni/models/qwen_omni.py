@@ -556,9 +556,14 @@ class Token2Wav(Stepper):
     manifest = Manifest(name="token2wav", kind="map", max_tokens=1 << 20, max_rows=4)
     context = LEFT + RIGHT
 
-    def __init__(self, model: str, chunk: int = 120, steps: int = 10, guidance: float = 0.5, sway: float = -1.0):
+    def __init__(self, model: str, chunk: int = 120, first: int = 24, steps: int = 10, guidance: float = 0.5,
+                 sway: float = -1.0):
         self.path = loader.resolve(model)
         self.chunk = chunk
+        # The first chunk is short, for the first audio; the next ones grow to `chunk` (see Kind::Map).
+        # The map node's first step waits for it and the RIGHT codes held back for its context.
+        self.first = first
+        self.lead = first + RIGHT if first else 0
         self.steps = steps
         self.guidance = guidance
         self.sway = sway
@@ -583,8 +588,8 @@ class Token2Wav(Stepper):
         self.samples_per_code = math.prod(cfg.bigvgan_config.upsample_rates) * cfg.dit_config.repeats
         # Chunks and their context must start on DiT blocks for the chunked result to be the whole one.
         block = cfg.dit_config.block_size // cfg.dit_config.repeats
-        if self.chunk % block or self.context % block:
-            raise ValueError(f"chunk ({self.chunk}) and context ({self.context}) must be multiples of {block} codes")
+        if self.chunk % block or self.context % block or self.first % block:
+            raise ValueError(f"chunk ({self.chunk}), first ({self.first}) and context ({self.context}) must be multiples of {block} codes")
         self.masks: dict[tuple, torch.Tensor] = {}
         encoder = self.model.code2wav_dit_model.input_embed.spk_encoder
         with torch.inference_mode():
@@ -597,14 +602,28 @@ class Token2Wav(Stepper):
         t = torch.linspace(0, 1, self.steps, dtype=torch.float32)
         t += self.sway * (torch.cos(torch.pi / 2 * t) - 1 + t)
         self.times = [x.to(b.device) for x in t]
-        # Captured forwards per voice and batch bucket; the graphs share one pool, since they never run together.
-        self.graphs: dict[tuple[str, int], tuple] = {}
+        # Captured forwards per voice, batch bucket and length; the graphs share one pool, since they never run
+        # together.  The lengths are those the growing chunks take, so a short first chunk costs what it is.
+        self.graphs: dict[tuple[str, int, int], tuple] = {}
         self.buckets = [n for n in (1, 2, 4, 8) if n <= self.manifest.max_rows]
+        self.lengths = self.spans()
         if b.device.type == "cuda":
             self.pool = torch.cuda.graph_pool_handle()
             for name in self.names:
                 for bucket in self.buckets:
-                    self._capture(name, bucket, self.chunk + self.context)
+                    for length in self.lengths:
+                        self._capture(name, bucket, length)
+
+    def spans(self) -> list[int]:
+        """The code lengths (span plus context) of whole chunks as the map node's steps grow (Kind::Map)."""
+        out, consumed, longest = set(), 0, self.chunk + self.context
+        while True:
+            step = min(max(consumed, self.lead), self.chunk) if self.lead else self.chunk
+            to = consumed + step
+            out.add(min(to - max(0, consumed - RIGHT - LEFT), longest))
+            if step == self.chunk:
+                return sorted(out | {longest})
+            consumed = to
 
     @staticmethod
     @contextlib.contextmanager
@@ -658,7 +677,7 @@ class Token2Wav(Stepper):
         mels: list = [None] * len(chunks)
         groups: dict = {}
         for i, c in enumerate(chunks):
-            key = c.name if c.whole and len(c.codes) <= self.chunk + self.context else (c.name, i)
+            key = c.name if c.whole and len(c.codes) <= self.lengths[-1] else (c.name, i)
             groups.setdefault(key, []).append(i)
         for key, idx in groups.items():
             for lo in range(0, len(idx), self.manifest.max_rows):
@@ -772,7 +791,7 @@ class Token2Wav(Stepper):
         B = len(chunks)
         lens = [len(c.codes) for c in chunks]
         bucket = next(b for b in self.buckets if b >= B) if graph and self.buckets else B
-        T = self.chunk + self.context if graph else max(lens)
+        T = next(n for n in self.lengths if n >= max(lens)) if graph else max(lens)
         codes = torch.zeros(bucket, T, dtype=torch.int64, device=self.device)
         x = torch.zeros(bucket, T * dit.repeats, dit.mel_dim, device=self.device)
         keep = torch.zeros(bucket, T * dit.repeats, 1, device=self.device)
@@ -782,7 +801,7 @@ class Token2Wav(Stepper):
             x[i, :frames] = torch.randn(frames, dit.mel_dim, device=self.device) if c.noise is None else c.noise[:frames]
             keep[i, :frames] = 1
         if graph:
-            g, buf_codes, buf_x, buf_t, out = self.graphs[(chunks[0].name, bucket)]
+            g, buf_codes, buf_x, buf_t, out = self.graphs[(chunks[0].name, bucket, T)]
             buf_codes.copy_(codes)
 
             def f(t, x):
@@ -816,4 +835,4 @@ class Token2Wav(Stepper):
             graph = torch.cuda.CUDAGraph()
             with torch.cuda.graph(graph, pool=self.pool):
                 out = self.velocity(x, t, codes, spk)
-        self.graphs[(name, bucket)] = (graph, codes, x, t, out)
+        self.graphs[(name, bucket, pad_to)] = (graph, codes, x, t, out)

@@ -112,7 +112,7 @@ def hf_run(model, prompt, thinker_new, talker_new, eos=255, audio=None, image=No
 
 
 def omni_run(path, prompt, thinker_new, talker_new, max_tokens=64, device="cpu", wav=None, chunk=120, tpp=4,
-             eos=(CODEC_PAD, CODEC_END), media=None):
+             eos=(CODEC_PAD, CODEC_END), media=None, first=0):
     """Run the plan; `media` are the encoder's elements for the prompt's AUDIO and IMAGE tokens, in order."""
     steppers = [Thinker(str(path), dtype=torch.float32, tokens_per_page=tpp, max_tokens=max_tokens),
                 Talker(str(path), dtype=torch.float32, tokens_per_page=tpp, max_tokens=max_tokens), wav or Token2Wav(str(path))]
@@ -121,7 +121,7 @@ def omni_run(path, prompt, thinker_new, talker_new, max_tokens=64, device="cpu",
     engine = Engine(device, memory=64 * MB, chunk_bytes=chunk_for(steppers))
     for s in steppers:
         engine.add(s)
-    p = plan.qwen_omni(chunk=chunk, encoder="encoder" if media else None)
+    p = plan.qwen_omni(chunk=chunk, encoder="encoder" if media else None, first=first)
     p.outputs.append(p.node("talker"))
     t, k, w = p.node("thinker"), p.node("talker"), p.node("wav")
     inputs = None
@@ -332,13 +332,15 @@ class NoEos(Token2Wav):
         self.eos = set()
 
 
+@pytest.mark.parametrize("chunk, first", [(2, 0), (48, 4 + 36)])  # many seams; a short first chunk growing to 48
 @torch.inference_mode()
-def test_chunks_are_the_whole_sequence(tmp_path):
+def test_chunks_are_the_whole_sequence(tmp_path, chunk, first):
     """Chunk by chunk, with context and position-stamped noise, the audio is what one pass over all the codes gives."""
     make(tmp_path)
     prompt = [5, 17, 42, 9, 77, 3, 100]
-    # The tiny DiT's block is two codes; 2-code chunks with 84 codes of context exercise many seams.
-    chunked = omni_run(tmp_path, prompt, thinker_new=4, talker_new=60, chunk=2, eos=[], wav=NoEos(str(tmp_path)))[1]
+    # The tiny DiT's block is two codes; small chunks with 84 codes of context exercise many seams.
+    chunked = omni_run(tmp_path, prompt, thinker_new=4, talker_new=60, chunk=chunk, eos=[], wav=NoEos(str(tmp_path)),
+                       first=first)[1]
     codes = omni_run.codes
     wav = vocoder(tmp_path)
     mel = wav.mel([Chunk(codes, 0, len(codes), "tiny", False, wav.noise(1, 0, len(codes)))])[0]

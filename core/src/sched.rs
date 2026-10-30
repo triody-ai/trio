@@ -17,7 +17,7 @@ use std::hash::{Hash, Hasher};
 
 use crate::cost::{CostModel, Resource};
 use crate::page::{Arena, ClassId, OutOfMemory, PageId};
-use crate::plan::{Kind, Plan};
+use crate::plan::{map_step, Kind, Plan};
 use crate::stream::{Clock, Element, Payload, Stream};
 
 pub type RequestId = u64;
@@ -719,12 +719,16 @@ impl Scheduler {
                     return false;
                 }
                 let (edge, input) = input_of(req, n);
-                let Kind::Map { stride, .. } = req.plan.nodes[n].kind else {
+                let Kind::Map { stride, first, .. } = req.plan.nodes[n].kind else {
+                    unreachable!()
+                };
+                let NodeState::Map { consumed, .. } = &req.nodes[n] else {
                     unreachable!()
                 };
                 let pending = input.pending(edge);
                 // A finished input always gets one last step, so the node can flush and complete.
-                (pending >= stride || input.eos().is_some()) && ports[0].credit() >= 1
+                (pending >= map_step(stride, first, *consumed) || input.eos().is_some())
+                    && ports[0].credit() >= 1
             }
             NodeState::Diffusion { cond, done, .. } => {
                 !*done && cond.is_some() && ports[0].credit() >= 1
@@ -741,13 +745,18 @@ impl Scheduler {
         room: u32,
     ) -> Option<(RowKind, Resource)> {
         let kind = self.requests[&id].plan.nodes[n].kind;
-        if let Kind::Map { stride, lookback } = kind {
+        if let Kind::Map {
+            stride,
+            lookback,
+            first,
+        } = kind
+        {
             let req = &self.requests[&id];
             let NodeState::Map { consumed, cond, .. } = &req.nodes[n] else {
                 unreachable!()
             };
             let (edge, input) = input_of(req, n);
-            let n_pos = input.pending(edge).min(stride);
+            let n_pos = input.pending(edge).min(map_step(stride, first, *consumed));
             let from = consumed.saturating_sub(lookback).max(input.oldest());
             let to = consumed + n_pos;
             let last = input.eos() == Some(to);
@@ -1924,6 +1933,7 @@ mod tests {
             Kind::Map {
                 stride: 2,
                 lookback: 2,
+                first: 0,
             },
         );
         p.connect(lm, codec, 4);
@@ -2007,6 +2017,72 @@ mod tests {
     }
 
     #[test]
+    fn a_map_nodes_steps_grow_from_its_first() {
+        let mut s = tts_sched();
+        let mut p = Plan::default();
+        let lm = p.add("lm", "lm", Kind::Ar);
+        let codec = p.add(
+            "codec",
+            "codec",
+            Kind::Map {
+                stride: 8,
+                lookback: 0,
+                first: 2,
+            },
+        );
+        p.connect(lm, codec, 16);
+        p.outputs.push(codec);
+        let mut prompts = HashMap::new();
+        prompts.insert(0, Payload::Tokens(vec![1]));
+        let mut sampling = HashMap::new();
+        sampling.insert(
+            0,
+            SamplingParams {
+                max_new: 22,
+                eos: vec![],
+                ..Default::default()
+            },
+        );
+        s.submit(
+            1,
+            p,
+            prompts,
+            sampling,
+            HashMap::new(),
+            HashMap::new(),
+            0,
+            HashMap::new(),
+        )
+        .unwrap();
+        let mut seen: Vec<(u64, u64)> = Vec::new();
+        for _ in 0..40 {
+            let launches = s.tick(0);
+            if launches.is_empty() {
+                break;
+            }
+            for l in launches {
+                let outs = l
+                    .rows
+                    .iter()
+                    .map(|r| match &r.kind {
+                        RowKind::Ar { .. } => RowOutput::Token(3),
+                        RowKind::Map { from, to, .. } => {
+                            seen.push((*from, *to));
+                            RowOutput::Elements(vec![(Payload::Bytes(vec![0]), 1)])
+                        }
+                        _ => unreachable!(),
+                    })
+                    .collect();
+                s.complete(l.id, outs, 0.001).unwrap();
+            }
+            s.drain_events();
+        }
+        // 2, then what came before (2, 4), then the stride (8), then the tail.
+        assert_eq!(seen, vec![(0, 2), (2, 4), (4, 8), (8, 16), (16, 22)]);
+        assert!(s.is_empty());
+    }
+
+    #[test]
     fn map_node_flushes_when_its_input_ends_on_a_boundary() {
         // lm -> filter (stride 1) -> codec (stride 2).  The filter drops the
         // final token, so the codec's input finishes with nothing pending.
@@ -2029,6 +2105,7 @@ mod tests {
             Kind::Map {
                 stride: 1,
                 lookback: 0,
+                first: 0,
             },
         );
         let codec = p.add(
@@ -2037,6 +2114,7 @@ mod tests {
             Kind::Map {
                 stride: 2,
                 lookback: 0,
+                first: 0,
             },
         );
         p.connect(lm, f, 8);
@@ -2861,6 +2939,7 @@ mod fed_tests {
             Kind::Map {
                 stride: 1 << 20,
                 lookback: 0,
+                first: 0,
             },
         );
         let t = p.add("thinker", "thinker", Kind::Fed);
@@ -3015,6 +3094,7 @@ mod fed_tests {
             Kind::Map {
                 stride: 1 << 20,
                 lookback: 0,
+                first: 0,
             },
         );
         let t = p.add("thinker", "thinker", Kind::Fed);
@@ -3103,6 +3183,7 @@ mod fed_tests {
             Kind::Map {
                 stride: 1,
                 lookback: 0,
+                first: 0,
             },
         );
         p.connect(a, e, 8);

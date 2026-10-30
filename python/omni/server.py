@@ -62,10 +62,11 @@ class Server:
             self.wav = Token2Wav(model)
             self.encoder = Encoder(model, dtype=dtype)
             steppers += [self.talker, self.wav, self.encoder]
-            self.omni_plan = plan.qwen_omni(chunk=self.wav.chunk, context=self.wav.context)
+            self.omni_plan = plan.qwen_omni(chunk=self.wav.chunk, context=self.wav.context, first=self.wav.lead)
             encoder = self.encoder.manifest.name
             self.media_plans = {False: plan.llm(self.lm.manifest.name, encoder=encoder),
-                                True: plan.qwen_omni(chunk=self.wav.chunk, context=self.wav.context, encoder=encoder)}
+                                True: plan.qwen_omni(chunk=self.wav.chunk, context=self.wav.context, encoder=encoder,
+                                                     first=self.wav.lead)}
         if pipeline == "dit":
             from .models.dit import Dit
             from .models.vae import VaeDecoder

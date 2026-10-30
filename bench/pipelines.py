@@ -90,6 +90,21 @@ def image(a: argparse.Namespace) -> dict:
         server.close()
 
 
+def playback(chunks: list[tuple[float, float]]) -> tuple[float, int]:
+    """Total silence and the number of gaps a listener hears, playing each chunk (arrival, seconds) as it comes.
+
+    Playback starts with the first chunk and runs on; a chunk that comes
+    after the audio before it ran out leaves a gap.
+    """
+    stalled, gaps, until = 0.0, 0, None
+    for at, seconds in chunks:
+        if until is not None and at > until:
+            stalled += at - until
+            gaps += 1
+        until = max(until or at, at) + seconds
+    return stalled, gaps
+
+
 def omni(a: argparse.Namespace) -> dict:
     """Chat with audio: when the first words and the speech arrive, and how long the speech is.
 
@@ -114,6 +129,7 @@ def omni(a: argparse.Namespace) -> dict:
         t0 = time.perf_counter()
         first_text = first_audio = None
         transcript, data = "", ""
+        chunks = []  # (arrival, seconds of audio)
         with httpx.stream("POST", f"{url}/v1/chat/completions", json=body, timeout=600) as r:
             r.raise_for_status()
             for line in r.iter_lines():
@@ -132,16 +148,23 @@ def omni(a: argparse.Namespace) -> dict:
                     first_text = first_text or time.perf_counter() - t0
                     transcript += words
                 if audio.get("data"):
-                    first_audio = first_audio or time.perf_counter() - t0
+                    at = time.perf_counter() - t0
+                    first_audio = first_audio or at
                     data += audio["data"]
+                    piece = base64.b64decode(audio["data"])
+                    if a.format == "wav" and piece[:4] == b"RIFF":
+                        piece = piece[44:]
+                    chunks.append((at, len(piece) / 2 / a.rate))
         total = time.perf_counter() - t0
         pcm = base64.b64decode(data)
         if a.format == "wav":
             pcm = pcm[44:]
         seconds = len(pcm) / 2 / a.rate
+        stalled, gaps = playback(chunks)
         return {"prompt": text, "transcript": transcript, "first_text_s": round(first_text or 0, 3),
                 "audio_at_s": round(first_audio or 0, 2), "total_s": round(total, 2), "audio_s": round(seconds, 2),
-                "rtf": round(total / seconds, 3) if seconds else None}, pcm
+                "rtf": round(total / seconds, 3) if seconds else None, "stall_s": round(stalled, 2), "gaps": gaps,
+                "chunks": len(chunks)}, pcm
 
     try:
         prompts = [text for text in a.text for _ in range(a.concurrency)]
@@ -153,7 +176,7 @@ def omni(a: argparse.Namespace) -> dict:
             Path(a.out).write_bytes(wav_header(a.rate, data_bytes=len(pcm)) + pcm)
         out = {"concurrency": a.concurrency, "results": results}
         if a.concurrency > 1:
-            out["worst"] = {k: max(r[k] or 0 for r in results) for k in ("first_text_s", "audio_at_s", "rtf")}
+            out["worst"] = {k: max(r[k] or 0 for r in results) for k in ("first_text_s", "audio_at_s", "rtf", "stall_s")}
         return out
     finally:
         if http is not None:

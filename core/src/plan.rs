@@ -14,7 +14,14 @@ pub enum Kind {
     /// thinker's hidden states).
     Fed,
     /// Each step consumes `stride` new positions and may look back `lookback`.
-    Map { stride: u64, lookback: u64 },
+    /// Every step takes up to `stride` new positions with `lookback` before them.  With `first`, the
+    /// steps start at `first` and grow with what came before (first, first, 2 first, ...) up to
+    /// `stride`: a short first step for a sink that wants its first output soon.
+    Map {
+        stride: u64,
+        lookback: u64,
+        first: u64,
+    },
     /// Iterates `steps` times over resident state, then emits once.
     Diffusion { steps: u32 },
     /// Given, not computed: its output is the request's input (elements
@@ -129,6 +136,12 @@ impl Plan {
                 Kind::Map { stride: 0, .. } => {
                     return Err(format!("node {} has a zero stride", n.name))
                 }
+                Kind::Map { stride, first, .. } if first > stride => {
+                    return Err(format!(
+                        "node {} has a first step longer than its stride",
+                        n.name
+                    ))
+                }
                 Kind::Map { .. } | Kind::Fed if self.inputs(i).next().is_none() => {
                     return Err(format!("node {} needs an input edge", n.name))
                 }
@@ -181,6 +194,15 @@ pub trait Pass {
     fn run(&self, plan: &mut Plan) -> Result<(), String>;
 }
 
+/// Positions a map node takes in its next step, having consumed `consumed` (see `Kind::Map`).
+pub fn map_step(stride: u64, first: u64, consumed: u64) -> u64 {
+    if first == 0 {
+        stride
+    } else {
+        consumed.max(first).min(stride)
+    }
+}
+
 /// Put every node on one device.
 pub struct Place(pub u32);
 
@@ -219,11 +241,22 @@ mod tests {
             Kind::Map {
                 stride: 7,
                 lookback: 21,
+                first: 0,
             },
         );
         p.connect(lm, codec, 64);
         p.outputs.push(codec);
         p
+    }
+
+    #[test]
+    fn map_steps_grow_from_first_to_stride() {
+        let steps: Vec<u64> = [0, 24, 48, 96, 192, 312]
+            .iter()
+            .map(|&c| map_step(120, 24, c))
+            .collect();
+        assert_eq!(steps, vec![24, 24, 48, 96, 120, 120]);
+        assert_eq!(map_step(120, 0, 0), 120);
     }
 
     #[test]

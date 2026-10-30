@@ -144,6 +144,10 @@ fn plan_from_py(d: &Bound<'_, PyDict>) -> PyResult<Plan> {
             "map" => Kind::Map {
                 stride: kind.get_item(1)?.extract()?,
                 lookback: kind.get_item(2)?.extract()?,
+                first: match kind.len() {
+                    4 => kind.get_item(3)?.extract()?,
+                    _ => 0,
+                },
             },
             "diffusion" => Kind::Diffusion {
                 steps: kind.get_item(1)?.extract()?,

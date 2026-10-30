@@ -96,11 +96,12 @@ def orpheus(lm: str = "lm", codes: str = "codes", codec: str = "snac", window: i
 
 
 def qwen_omni(thinker: str = "thinker", talker: str = "talker", wav: str = "token2wav", chunk: int = 120,
-              context: int = 84, encoder: str | None = None) -> Plan:
+              context: int = 84, encoder: str | None = None, first: int = 0) -> Plan:
     """Thinker text on port 0; its hidden states on port 1 feed the talker, whose codec tokens become audio.
 
     Audio is synthesized `chunk` codes at a time with `context` codes of
-    lookback (what the token2wav stepper needs around a chunk).  The
+    lookback (what the token2wav stepper needs around a chunk), the first
+    step after `first` codes and the next ones growing to `chunk`.  The
     talker's prompt is the whole thinker prompt, so that edge's window must
     hold one; the vectors are small and the windows are not a knob here.
 
@@ -117,7 +118,7 @@ def qwen_omni(thinker: str = "thinker", talker: str = "talker", wav: str = "toke
     if encoder:
         p.connect(e, t, 1 << 20)
     k = p.add("talker", talker, ("fed",))
-    w = p.add("wav", wav, ("map", chunk, context))
+    w = p.add("wav", wav, ("map", chunk, context, first))
     p.connect(t, k, 1 << 20, from_port=1)
     p.connect(k, w, 1 << 20)
     p.outputs = [t, w]
