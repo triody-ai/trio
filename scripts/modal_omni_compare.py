@@ -28,6 +28,7 @@ image = (
         f"{VLLM}/bin/uv pip install --python {VLLM}/bin/python 'vllm==0.32.0' 'vllm-omni==0.32.0' --torch-backend=cu130",
     )
     .add_local_file(ROOT / "bench" / "pipelines.py", "/root/bench/pipelines.py")
+    .add_local_python_source("modal_gpu")  # this module imports it in the container too
 )
 app = modal.App("omni-compare", image=image)
 PORT = 8091
