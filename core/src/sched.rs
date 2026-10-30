@@ -95,8 +95,11 @@ pub enum RowKind {
         warmup: u64,
         /// Pages for what this step emits on port 1: its positions plus two.
         emit: Vec<PageId>,
-        /// Every token before `start`, when the stepper needs them: sampling
-        /// penalizes repeats, or a fed prompt lays out positions from what came before.
+        /// What the stepper needs of the tokens before `start`: all of them for
+        /// a fed prompt chunk (it lays out positions from what came before);
+        /// for a row that penalizes repeats, the distinct ones, in order of
+        /// value (a penalty counts a token once, and the set is bounded by the
+        /// vocabulary where the history is not).
         context: Vec<i32>,
         cond: Option<Payload>,
     },
@@ -919,8 +922,10 @@ impl Scheduler {
                     state_bytes: spec.state_bytes_per_token * *computed as u64,
                 };
                 let prompt_chunk = feed.is_some() && *computed < tokens.len() - *generated as usize;
-                let context = if (sample && sampling.repetition_penalty != 1.0) || prompt_chunk {
+                let context = if prompt_chunk {
                     tokens[..*computed].to_vec()
+                } else if sample && sampling.repetition_penalty != 1.0 {
+                    distinct(&tokens[..*computed])
                 } else {
                     Vec::new()
                 };
@@ -1582,6 +1587,14 @@ fn map_out(state: &NodeState, out: &Stream, stride: u64, pos: u64) -> u64 {
 
 /// The end of the longest prefix of a fed prompt whose positions are all there: from `computed`, every
 /// placeholder (-1) up to it has one of the `head` input positions that have arrived.
+/// The distinct tokens (placeholders aside), in order of value.
+fn distinct(tokens: &[i32]) -> Vec<i32> {
+    let mut v: Vec<i32> = tokens.iter().copied().filter(|&t| t >= 0).collect();
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
 fn arrived(prompt: &[i32], computed: usize, head: u64) -> usize {
     let mut holes = prompt[..computed].iter().filter(|&&t| t < 0).count() as u64;
     for (i, &t) in prompt[computed..].iter().enumerate() {
@@ -1857,6 +1870,25 @@ mod tests {
                 Payload::Tokens(vec![8, 40, 41])
             ]
         );
+    }
+
+    #[test]
+    fn a_penalized_row_gets_its_distinct_tokens() {
+        let (mut s, _, _) = sched(8, 64);
+        let mut prompts = HashMap::new();
+        prompts.insert(0, Payload::Tokens(vec![5, 3, 5, 9]));
+        let mut sampling = HashMap::new();
+        sampling.insert(0, SamplingParams { max_new: 4, eos: vec![-1], repetition_penalty: 1.1, ..Default::default() });
+        s.submit(1, lm_plan(), prompts, sampling, HashMap::new(), HashMap::new(), 0, HashMap::new()).unwrap();
+        let mut seen = Vec::new();
+        for tok in [3, 7, 7] {
+            let l = s.tick(0).remove(0);
+            let RowKind::Ar { context, .. } = &l.rows[0].kind else { panic!() };
+            seen.push(context.clone());
+            s.complete(l.id, vec![RowOutput::Token(tok)], 0.001).unwrap();
+        }
+        // The prompt chunk samples too; then each decode step: the set before its token, not the history.
+        assert_eq!(seen, [vec![], vec![3, 5, 9], vec![3, 5, 9]]);
     }
 
     #[test]
