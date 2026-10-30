@@ -126,7 +126,7 @@ class DecodeGraphs:
 
 
 #: Tokens a prompt launch may fill: each bucket at most a third more than the one below.
-PREFILL_BUCKETS = (64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096)
+PREFILL_BUCKETS = (64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096, 6144, 8192)
 
 
 class PrefillGraphs:

@@ -66,27 +66,39 @@ def align(idx: torch.Tensor, n_experts: int, block: int) -> tuple[torch.Tensor, 
     return pairs, torch.searchsorted(ends, blocks, right=True)
 
 
-def _launch(a, b, c, pairs, expert, weights, n_pairs, top_k, by_pair, weigh, block_m):
+#: (pairs per expert up to, BLOCK_M, BLOCK_N, BLOCK_K, warps, stages), smallest first.  BLOCK_M also pads
+#: each expert's group, so it grows with the pairs an expert gets.  Measured on an H100 at Qwen3-Omni's
+#: thinker shapes (scripts/modal_gpu.py --args moe): the wide tile is 15% faster at 2500 tokens, 31% at 7500.
+TILES = [(32, 16, 64, 64, 4, 3), (128, 64, 128, 64, 4, 3), (1 << 62, 128, 128, 64, 8, 3)]
+
+
+def tiles(n: int, experts: int) -> tuple[int, int, int, int, int]:
+    return next(t[1:] for t in TILES if n <= t[0] * experts)
+
+
+def _launch(a, b, c, pairs, expert, weights, n_pairs, top_k, by_pair, weigh, tile):
+    block_m, block_n, block_k, warps, stages = tile
     E, N, K = b.shape
-    grid = (pairs.numel() // block_m, triton.cdiv(N, 64))
+    grid = (pairs.numel() // block_m, triton.cdiv(N, block_n))
     _gemm[grid](a, b, c, pairs, expert, weights, n_pairs, E, N, K, top_k,
                 a.stride(0), b.stride(0), b.stride(1), c.stride(0),
-                BY_PAIR=by_pair, WEIGH=weigh, IEEE=a.dtype == torch.float32, BLOCK_M=block_m, BLOCK_N=64,
-                BLOCK_K=64, num_warps=4)
+                BY_PAIR=by_pair, WEIGH=weigh, IEEE=a.dtype == torch.float32, BLOCK_M=block_m, BLOCK_N=block_n,
+                BLOCK_K=block_k, num_warps=warps, num_stages=stages)
 
 
 @register("moe", cuda)
-def moe(x, router, gate_up, down, top_k, renorm):
+def moe(x, router, gate_up, down, top_k, renorm, tile=None):
+    """`tile`: (BLOCK_M, BLOCK_N, BLOCK_K, warps, stages), by default the one TILES gives the pairs."""
     T, H = x.shape
     E, two_i, _ = gate_up.shape
     w, idx = route(x, router, top_k, renorm)
     n = T * top_k
-    block_m = 16 if n <= 2 * E * 16 else 64
-    pairs, expert = align(idx, E, block_m)
+    tile = tile or tiles(n, E)
+    pairs, expert = align(idx, E, tile[0])
     inter = torch.empty(n, two_i, dtype=x.dtype, device=x.device)
-    _launch(x, gate_up, inter, pairs, expert, w, n, top_k, False, False, block_m)
+    _launch(x, gate_up, inter, pairs, expert, w, n, top_k, False, False, tile)
     gate, up = inter.chunk(2, dim=-1)
     act = (torch.nn.functional.silu(gate) * up).contiguous()
     out = torch.empty(n, H, dtype=x.dtype, device=x.device)
-    _launch(act, down, out, pairs, expert, w.flatten(), n, top_k, True, True, block_m)
+    _launch(act, down, out, pairs, expert, w.flatten(), n, top_k, True, True, tile)
     return out.view(T, top_k, H).sum(1)

@@ -586,12 +586,91 @@ def saturate(model: str, streams: int, prompt_len: int, text_len: int) -> dict:
             "talker_parts_ms": {r: {k: round(v / steps[r], 2) for k, v in p.items()} for r, p in sorted(parts.items())}}
 
 
+@app.function(gpu="H100", **common)
+def moebench() -> dict:
+    """The MoE kernel at Qwen3-Omni thinker shapes (128 experts, top 8, 2048 -> 768) for prompt-sized batches:
+    milliseconds and TFLOPS for each tile, the fastest first."""
+    import itertools
+
+    import torch
+    from omni.kernels import moe
+
+    E, H, I, k = 128, 2048, 768, 8
+    g = torch.Generator(device="cuda").manual_seed(0)
+    router = torch.randn(E, H, device="cuda", dtype=torch.bfloat16, generator=g)
+    gate_up = torch.randn(E, 2 * I, H, device="cuda", dtype=torch.bfloat16, generator=g) / 32
+    down = torch.randn(E, H, I, device="cuda", dtype=torch.bfloat16, generator=g) / 32
+    out = {}
+    for T in (512, 2500, 7500):
+        x = torch.randn(T, H, device="cuda", dtype=torch.bfloat16, generator=g)
+        flops = 2 * T * k * (H * 2 * I + I * H)
+        ref = moe.moe(x, router, gate_up, down, k, True)
+        rows = []
+        for tile in itertools.product((16, 32, 64, 128), (64, 128), (64, 128), (4, 8), (2, 3, 4)):
+            try:
+                y = moe.moe(x, router, gate_up, down, k, True, tile)
+                torch.cuda.synchronize()
+                assert (y - ref).abs().max().item() < 0.05, tile
+                start, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+                start.record()
+                for _ in range(10):
+                    moe.moe(x, router, gate_up, down, k, True, tile)
+                end.record()
+                torch.cuda.synchronize()
+                ms = start.elapsed_time(end) / 10
+                rows.append((round(ms, 3), round(flops / ms / 1e9, 1), tile))
+            except Exception as e:  # noqa: BLE001  (a tile that does not fit in shared memory)
+                rows.append((None, None, tile, type(e).__name__))
+        good = sorted((r for r in rows if r[0] is not None), key=lambda r: r[0])
+        out[T] = {"default": next(r for r in good if r[2] == moe.tiles(T * k, E)), "best": good[:6]}
+    return out
+
+
+@app.function(gpu="H100", **common)
+def prefill_profile(model: str) -> dict:
+    """The Qwen3-Omni thinker prefilling 1, 2 and 3 random prompts of 2500 tokens in one launch: the launch's
+    time, and the kernels that take it (torch's profiler, CUDA time)."""
+    import random
+    import time
+
+    import torch
+    from omni import plan
+    from omni.engine import Engine, chunk_for
+    from omni.models.qwen3_omni import Thinker
+
+    thinker = Thinker(model, max_tokens=8192)
+    engine = Engine("cuda", memory=0.9, chunk_bytes=chunk_for([thinker]), overlap=False)
+    engine.add(thinker)
+    rng = random.Random(0)
+    out = {}
+    for n in (1, 2, 3, 1, 2, 3):
+        for _ in range(n):
+            prompt = [rng.randrange(1000, 100000) for _ in range(2500)]
+            engine.submit(plan.llm("thinker"), {0: ("tokens", prompt)}, {0: {"max_new": 1, "eos": []}})
+        torch.cuda.synchronize()
+        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CUDA]) as prof:
+            t = time.perf_counter()
+            engine.step()
+            torch.cuda.synchronize()
+            ms = (time.perf_counter() - t) * 1e3
+        while engine.step():
+            pass
+        top = sorted(prof.key_averages(), key=lambda e: -e.device_time_total)[:8]
+        out[f"{n}x2500"] = {"launch_ms": round(ms, 1),
+                            "kernels_ms": {e.key[:60]: round(e.device_time_total / 1e3, 1) for e in top}}
+    return out
+
+
 @app.local_entrypoint()
 def main(gen: bool = False, speech: bool = False, image: bool = False, hear: bool = False, see: bool = False,
          voices: bool = False, trace: bool = False, streams: int = 1, dit: bool = False, probe: bool = False, gpu: str = "", levels: str = "1,2,4,8", model: str = "Qwen/Qwen2.5-0.5B-Instruct", args: str = "tests -m gpu",
-         steps: int = 50, cost: bool = False, saturation: int = 0):
+         steps: int = 50, cost: bool = False, saturation: int = 0, prefill: bool = False):
     opts = {"gpu": gpu} if gpu else {}
-    if saturation:
+    if args == "moe":
+        print(json.dumps(moebench.with_options(**opts).remote(), indent=2, default=str))
+    elif prefill:
+        print(json.dumps(prefill_profile.with_options(**opts).remote(model), indent=2))
+    elif saturation:
         print(json.dumps(saturate.with_options(**opts).remote(model, saturation, 2500, 900), indent=2))
     elif cost:
         print(json.dumps(costs.with_options(**opts).remote(model), indent=2))
