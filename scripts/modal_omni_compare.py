@@ -128,7 +128,8 @@ def compare(levels: list[int], engines: list[str]) -> dict:
     snapshot_download(MODEL, allow_patterns=["*.json", "*.safetensors", "*.txt", "*.jinja"])
     hf_cache.commit()
     out = {"gpu": torch.cuda.get_device_name()}
-    where = Path("/root/.cache/huggingface/omni/compare") / f"{out['gpu'].split()[-1]}.json"
+    out["gpus"] = torch.cuda.device_count()
+    where = Path("/root/.cache/huggingface/omni/compare") / f"{out['gpu'].split()[-1]}x{out['gpus']}.json"
     where.parent.mkdir(parents=True, exist_ok=True)
     if where.exists():  # what earlier runs measured stays; the engines run now replace theirs
         out = {**json.loads(where.read_text()), **{k: v for k, v in out.items()}}
@@ -144,8 +145,15 @@ def compare(levels: list[int], engines: list[str]) -> dict:
 
     for engine in engines:
         log = f"/tmp/{engine}.log"
+        env = dict(os.environ)
         if engine == "omni":
+            # One GPU, whatever the machine has.
+            env["CUDA_VISIBLE_DEVICES"] = "0"
             cmd = ["omni", "serve", MODEL, "--pipeline", "qwen3-omni", "--host", "127.0.0.1", "--port", str(PORT)]
+        elif engine == "vllm-omni-official":
+            # Its default deploy, qwen3_omni_moe.yaml, as its recipe serves it: the thinker on cuda:0, the talker
+            # and code2wav on cuda:1 ("verified on 2x H100").
+            cmd = [f"{VLLM}/bin/vllm", "serve", MODEL, "--omni", "--host", "127.0.0.1", "--port", str(PORT)]
         else:
             # Every stage on the one GPU, with its H200 profile's memory split.
             overrides = {"0": {"devices": "0", "gpu_memory_utilization": 0.60},
@@ -158,13 +166,15 @@ def compare(levels: list[int], engines: list[str]) -> dict:
 
                 cmd += ["--deploy-config", glob.glob(f"{VLLM}/lib/python3.12/site-packages/vllm_omni/deploy/qwen3_omni_moe_mrv2.yaml")[0]]
         with open(log, "w") as f:
-            proc = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, env={**os.environ})
+            proc = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, env=env)
         try:
             _up(proc, log)
             _ours(levels, keep(engine, "ours"))
             _theirs(levels, f"/tmp/bench-{engine}", keep(engine, "theirs"))
         except Exception as e:  # noqa: BLE001  (report it and go on to the next engine)
-            keep(engine, "error")(str(e)[-4000:])
+            text = Path(log).read_text()
+            hits = [line for line in text.splitlines() if any(w in line for w in ("Error", "error", "CUDA out", "memory"))]
+            keep(engine, "error")(str(e)[-2000:] + "\n--- log ---\n" + "\n".join(hits[:60]))
         finally:
             proc.terminate()
             proc.wait(timeout=120)
