@@ -509,19 +509,22 @@ class Code2Wav(Stepper):
 
     @torch.inference_mode()
     def step(self, rows: list) -> list:
-        outs = []
-        for r in rows:
+        """Every row's new samples; rows whose windows (new frames and their context) are as long go through the
+        decoder together."""
+        outs: list = [[] for _ in rows]
+        groups: dict[int, list] = {}
+        for i, r in enumerate(rows):
             # The talker's last token is a lone code, not a frame.
             frames = [v for _, _, (_, v) in r.elements if len(v) == self.cfg["num_quantizers"]]
-            lo = r.from_pos
-            start = r.to_pos - r.fresh
+            lo, start = r.from_pos, r.to_pos - r.fresh
             end = min(r.to_pos, lo + len(frames))
-            if end <= start:
-                outs.append([])
-                continue
-            codes = torch.tensor(frames[: end - lo], device=self.device).t()[None]  # [1, groups, frames]
-            wav = self.model(codes).reshape(-1)
-            keep = wav[(start - lo) * self.samples_per_frame - self.delay if start else 0 :]
-            pcm = (keep.clamp(-1, 1) * 32767).to(torch.int16).cpu().numpy().tobytes()
-            outs.append([(("bytes", pcm), keep.numel())])
+            if end > start:
+                groups.setdefault(end - lo, []).append((i, frames[: end - lo], start - lo))
+        for length, members in groups.items():
+            codes = torch.tensor([f for _, f, _ in members], device=self.device).transpose(1, 2)  # [B, groups, frames]
+            wavs = self.model(codes).reshape(len(members), -1)
+            for (i, _, new), wav in zip(members, wavs):
+                keep = wav[new * self.samples_per_frame - self.delay if new else 0 :]
+                pcm = (keep.clamp(-1, 1) * 32767).to(torch.int16).cpu().numpy().tobytes()
+                outs[i] = [(("bytes", pcm), keep.numel())]
         return outs

@@ -214,3 +214,35 @@ def test_predictor_graph_matches_eager(tmp_path):
     codes, total = talker.predictor.predict(eager)
     assert graphed[0].tolist() == codes.tolist()
     torch.testing.assert_close(graphed[1], total)
+
+
+def test_requests_together_sound_as_alone(tmp_path):
+    """Two answers at once: the talker batches its rows, code2wav its equal windows; each is what it is alone."""
+    from omni import plan
+    from omni.engine import Engine, chunk_for
+    from omni.models.qwen3_omni import Code2Wav, Talker, Thinker
+
+    make(tmp_path)
+    prompts = [PROMPT, chat(("user", [61, 2, 9, 9]))]
+    alone = [omni_run(tmp_path, p, thinker_new=6, talker_new=10, context=4, chunk=4) for p in prompts]
+    steppers = [Thinker(str(tmp_path), dtype=torch.float32, tokens_per_page=4),
+                Talker(str(tmp_path), dtype=torch.float32, tokens_per_page=4), Code2Wav(str(tmp_path))]
+    engine = Engine("cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
+    for s in steppers:
+        engine.add(s)
+    p = plan.qwen3_omni(chunk=4, context=4, first=1)
+    t, k, w = p.node("thinker"), p.node("talker"), p.node("wav")
+    events = []
+    for prompt in prompts:
+        users = user_spans(prompt)
+        engine.submit(
+            p, {t: ("tokens", prompt), k: ("tokens", [-1] * (sum(e - s for s, e in zip(users[::2], users[1::2])) + 9))},
+            {t: {"max_new": 6, "eos": [IM_END], "temperature": 0.0},
+             k: {"max_new": 10, "eos": [EOS], "temperature": 0.0, "repetition_penalty": 1.05}},
+            conds={t: ("tokens", [*prompt[-3:], *users]), k: ("tokens", [SPEAKERS["ethan"]])}, on_event=events.append)
+    while engine.step():
+        pass
+    for rid, (text, _, wav) in zip(sorted({e[1] for e in events}), alone):
+        assert [e[5][1][0] for e in events if e[0] == "output" and e[1] == rid and e[2] == t] == text
+        pcm = b"".join(e[5][1] for e in events if e[0] == "output" and e[1] == rid and e[2] == w)
+        torch.testing.assert_close(torch.frombuffer(bytearray(pcm), dtype=torch.int16).float() / 32767, wav, atol=1e-4, rtol=0)
