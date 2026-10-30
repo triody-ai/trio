@@ -16,7 +16,7 @@ import torch.nn.functional as F
 
 from ..arena import weight_bytes
 from ..batch import ArBatch, Sampling
-from ..graph import DecodeGraphs
+from ..graph import DecodeGraphs, PrefillGraphs
 from ..kernels import select
 from ..kernels.sample import penalize, sample
 from ..stepper import Binding, Manifest, Stepper
@@ -253,13 +253,17 @@ class Llama(Stepper):
         self.moe = select("moe", b.device)
 
         self.binding = b
-        self.graphs = None
+        self.graphs = self.prefill = None
         if b.device.type == "cuda" and self.use_graphs:
             scratch = b.arena.core.alloc(b.kv_class, 1)[0]
             max_pages = min(-(-c.max_position // self.tpp), 8192)
             self.graphs = DecodeGraphs(self.decode_forward, b.device, self.manifest.max_rows, max_pages, self.tpp, self.ppc, scratch,
                                        rope_axes=self.rope_axes)
             self.graphs.capture()
+            if not self.rope_axes:  # positions apart from slots come from the prompt: not in a static batch yet
+                self.prefill = PrefillGraphs(lambda batch, _: self.forward(batch), b.device, min(self.manifest.max_rows, 16),
+                                             self.manifest.max_tokens, max_pages, self.tpp, self.ppc, scratch)
+                self.prefill.capture()
 
     # ----- the step -----
 
@@ -325,15 +329,18 @@ class Llama(Stepper):
             out = out + torch.sigmoid(F.linear(h, w[f"{i}.shared_gate"])) * F.linear(self.silu_mul(gate, up), w[f"{i}.down"])
         return out
 
+    def logits(self, rows: list) -> tuple[torch.Tensor, Sampling]:
+        """The sampling rows' logits and parameters: from a decode graph, a prefill graph, or eagerly."""
+        if self.graphs is not None and self.graphs.fits(rows):
+            return self.graphs.run(rows), Sampling.build(rows, self.device)
+        if self.prefill is not None and self.prefill.fits(rows):
+            return self.prefill.run(rows), Sampling.build(rows, self.device)
+        batch = ArBatch.build(rows, self.tpp, self.ppc, self.device)
+        return self.forward(batch), batch.sampling
+
     @torch.inference_mode()
     def step(self, rows: list) -> list:
-        if self.graphs is not None and self.graphs.fits(rows):
-            logits = self.graphs.run(rows)
-            s = Sampling.build(rows, self.device)
-        else:
-            batch = ArBatch.build(rows, self.tpp, self.ppc, self.device)
-            logits = self.forward(batch)
-            s = batch.sampling
+        logits, s = self.logits(rows)
         outs: list = [None] * len(rows)
         if s.rows:
             penalize(logits, s)

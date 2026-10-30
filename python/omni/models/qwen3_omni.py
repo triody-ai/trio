@@ -19,7 +19,7 @@ import torch
 import torch.nn.functional as F
 
 from ..batch import ArBatch, Sampling
-from ..graph import BUCKETS, DecodeGraphs, capturing
+from ..graph import BUCKETS, DecodeGraphs, PrefillGraphs, capturing
 from ..kernels import select
 from ..kernels.sample import penalize, sample
 from ..stepper import Binding, Manifest, Stepper
@@ -99,13 +99,7 @@ class Thinker(Llama):
 
     @torch.inference_mode()
     def step(self, rows: list) -> list:
-        if self.graphs is not None and self.graphs.fits(rows):
-            logits = self.graphs.run(rows)
-            s = Sampling.build(rows, self.device)
-        else:
-            batch = ArBatch.build(rows, self.tpp, self.ppc, self.device)
-            logits = self.forward(batch)
-            s = batch.sampling
+        logits, s = self.logits(rows)
         sampled = {}
         if s.rows:
             penalize(logits, s)
@@ -355,7 +349,7 @@ class Talker(Stepper):
         self.generator = lm.generator
         # Decode steps on CUDA replay graphs: the talker's forward over a static input buffer, and the code
         # predictor's fifteen steps; the inputs are assembled outside them.
-        self.graphs = None
+        self.graphs = self.prefill = None
         self.buckets = [n for n in BUCKETS if n <= lm.manifest.max_rows]
         self.inputs = torch.zeros(self.buckets[-1], hidden, dtype=self.dtype, device=b.device)
         self.predictions: dict[int, tuple] = {}
@@ -364,11 +358,19 @@ class Talker(Stepper):
             max_pages = min(-(-lm.cfg.max_position // lm.tpp), 8192)
             self.graphs = DecodeGraphs(self._decode, b.device, lm.manifest.max_rows, max_pages, lm.tpp, lm.ppc, scratch)
             self.graphs.capture()
+            self.prefill = PrefillGraphs(self._prompt, b.device, min(lm.manifest.max_rows, 16), lm.manifest.max_tokens,
+                                         max_pages, lm.tpp, lm.ppc, scratch, hidden=hidden, dtype=self.dtype)
+            self.prefill.capture()
             self._capture_predictor()
 
     def _decode(self, batch: ArBatch):
         """What the decode graphs capture: the forward over the static inputs, logits and hidden states."""
         return self.lm.forward(batch, hidden=True, embeds=self.inputs[: batch.input_ids.shape[0]])
+
+    def _prompt(self, batch: ArBatch, embeds: torch.Tensor):
+        """What the prefill graphs capture: logits and hidden states of the sampling rows."""
+        logits, hidden = self.lm.forward(batch, hidden=True, embeds=embeds)
+        return logits, hidden[batch.logits_idx]
 
     @torch.inference_mode()
     def _capture_predictor(self) -> None:
@@ -439,9 +441,11 @@ class Talker(Stepper):
                     x[s:e] = v
                 else:
                     x[s:e] = self._next([r])
-            logits, hidden = lm.forward(batch, hidden=True, embeds=x)
+            if self.prefill is not None and self.prefill.fits(rows):
+                logits, h = self.prefill.run(rows, embeds=x)
+            else:
+                logits, h = self._prompt(batch, x)
             sm = batch.sampling
-            h = hidden[batch.logits_idx]
         outs: list = [None] * len(rows)
         if not sm.rows:
             return outs
