@@ -680,6 +680,66 @@ def moebench(sizes: tuple = (512, 2500, 7500)) -> dict:
     return out
 
 
+@app.function(gpu="H100:2", **common)
+def decode_gap(model: str) -> dict:
+    """Where the host's time goes in a one-row thinker decode step (Qwen3-Omni, thinker emitting to a talker
+    arena on the second GPU as served): each piece timed on the host, the GPU synchronized only where the
+    step itself waits for it."""
+    import collections
+    import random
+    import time
+
+    import torch
+    from omni import plan
+    from omni.engine import Engine, chunk_for
+    from omni.models.qwen3_omni import Thinker
+    from omni.server import Server, _sampling
+
+    server = Server(model, device="cuda:0,cuda:1", memory=(0.9, 0.6), pipeline="qwen3-omni")
+    engine, thinker = server.engine, server.lm
+    engine.lanes.clear()  # run inline: one thread, nothing else in the way
+    parts = collections.defaultdict(float)
+
+    def timed(name, f):
+        def g(*a, **k):
+            t = time.perf_counter()
+            out = f(*a, **k)
+            parts[name] += (time.perf_counter() - t) * 1e3
+            return out
+        return g
+
+    thinker.graphs.run = timed("graph fill + replay launch", thinker.graphs.run)
+    thinker._emit = timed("emit to talker", thinker._emit)
+    thinker.text = timed("text projection", thinker.text)
+    engine.core_tick = engine.core.tick
+    rng = random.Random(0)
+    prompt = server.tok.encode(server.tok.chat([{"role": "user", "content": "Tell me a long story."}], add_generation_prompt=True))
+    sub = server.omni_request(server.omni_plan, prompt, _sampling({"max_tokens": 120, "ignore_eos": True, "temperature": 0}, server.eos),
+                              "Ethan", None, [])
+    engine.submit(*sub[:3], clocks=sub[3], conds=sub[4])
+    steps = 0
+    t_total = 0.0
+    import types
+    orig_run = engine._run
+    def run(self, launch, streams=None):
+        t = time.perf_counter()
+        orig_run(launch, streams)
+        parts[f"{self.steppers[launch.stepper].manifest.name} launch (all of it)"] += (time.perf_counter() - t) * 1e3
+    engine._run = types.MethodType(run, engine)
+    tick = engine.core.tick
+    t0 = time.perf_counter()
+    while engine.step():
+        steps += 1
+        if steps == 40:
+            parts.clear()
+            t0 = time.perf_counter()
+        if steps == 240:
+            break
+    wall = (time.perf_counter() - t0) * 1e3
+    n = steps - 40
+    return {"ticks": n, "wall_ms_per_tick": round(wall / n, 2), "ms_per_tick": {k: round(v / n, 3) for k, v in parts.items()}}
+
+
 @app.function(gpu="H100", **common)
 def prefill_profile(model: str) -> dict:
     """The Qwen3-Omni thinker prefilling 1, 2 and 3 random prompts of 2500 tokens in one launch: the launch's
@@ -740,7 +800,9 @@ def main(gen: bool = False, speech: bool = False, image: bool = False, hear: boo
          steps: int = 50, cost: bool = False, saturation: int = 0, prefill: bool = False, placement: str = "",
          tokens: int = 8192):
     opts = {"gpu": gpu} if gpu else {}
-    if args == "moe-decode":
+    if args == "decode-gap":
+        print(json.dumps(decode_gap.with_options(**opts).remote(model), indent=2))
+    elif args == "moe-decode":
         print(json.dumps(moebench.with_options(**opts).remote((1, 4, 16, 64)), indent=2, default=str))
     elif args == "predictor":
         print(json.dumps(predbench.with_options(**opts).remote(model), indent=2))
