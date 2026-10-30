@@ -19,10 +19,9 @@ def _device(arg: str | None) -> str:
     return "cpu"
 
 
-def _memory(arg: str) -> int | float:
-    if arg.endswith(("G", "g")):
-        return int(float(arg[:-1]) * (1 << 30))
-    return float(arg)
+def _memory(arg: str) -> list[int | float]:
+    """Per device, in order: a fraction ("0.9") or bytes ("8G"); the last holds for the rest."""
+    return [int(float(a[:-1]) * (1 << 30)) if a.endswith(("G", "g")) else float(a) for a in arg.split(",")]
 
 
 def serve(a: argparse.Namespace) -> None:
@@ -121,7 +120,8 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--host", default="0.0.0.0")
     s.add_argument("--port", type=int, default=8000)
     s.add_argument("--device", help="cuda, cpu, mps; or several, like cuda:0,cuda:1: the thinker on the first, the rest on the last")
-    s.add_argument("--memory", default="0.9", help="fraction of each device's memory, or bytes like 8G")
+    s.add_argument("--memory", default="0.9,0.6", help="each device's arena: a fraction of it or bytes like 8G; "
+                   "the last for the rest")
     s.add_argument("--max-tokens", type=int, default=8192, help="tokens per step")
     s.add_argument("--pipeline", default="llm", choices=["llm", "orpheus", "dit", "qwen-omni", "qwen3-omni"],
                    help="orpheus adds /v1/audio/speech; qwen-omni adds speech to chat (modalities: [text, audio]); "

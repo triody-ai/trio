@@ -70,9 +70,12 @@ class Lane:
 
 
 class Engine:
-    def __init__(self, device: str | list[str] = "cuda", memory: int | float = 0.9, chunk_bytes: int = 2 << 20,
-                 overlap: bool | None = None):
-        """`device`: one device, or several ("cuda:0,cuda:1"), each with an arena of `memory`.
+    def __init__(self, device: str | list[str] = "cuda", memory: int | float | list = (0.9, 0.6),
+                 chunk_bytes: int = 2 << 20, overlap: bool | None = None):
+        """`device`: one device, or several ("cuda:0,cuda:1").  `memory`: each device's arena, as a fraction of
+        it or bytes; a list gives the devices theirs in order, its last for the rest.  By default the first
+        device (the thinker's, most of its memory weights and KV) gives 0.9 and the others 0.6: what runs
+        there (talkers, vocoders) needs room outside the arena for its activations and graphs.
         `overlap`: run each device's steppers on a thread of their own, and the steppers that ask for it
         (`Manifest.apart`) beside them; on CUDA by default.  Without it everything runs on the caller's thread."""
         self.devices = [torch.device(d) for d in (device.split(",") if isinstance(device, str) else device)]
@@ -81,10 +84,11 @@ class Engine:
         self.lanes: dict[int, Lane] = {}  # stepper -> its lane, when overlapping
         self.device_lanes: dict[torch.device, Lane] = {}
         self.flying = 0  # launches out on a lane
-        nbytes = _arena_bytes(self.device, memory)
-        self.core = PyScheduler(nbytes, chunk_bytes)
-        self.arena = Arena(self.core, self.device, nbytes, chunk_bytes)
-        self.arenas = [self.arena] + [self.arena.beside(d, _arena_bytes(d, memory)) for d in self.devices[1:]]
+        memory = list(memory) if isinstance(memory, (list, tuple)) else [memory]
+        sizes = [_arena_bytes(d, memory[min(i, len(memory) - 1)]) for i, d in enumerate(self.devices)]
+        self.core = PyScheduler(sizes[0], chunk_bytes)
+        self.arena = Arena(self.core, self.device, sizes[0], chunk_bytes)
+        self.arenas = [self.arena] + [self.arena.beside(d, n) for d, n in zip(self.devices[1:], sizes[1:])]
         self.where: list[torch.device] = []  # stepper -> its device
         #: Per stepper: requests over since its last step.  It drops them on its own thread, before its next
         #: step, so `end` never runs under a step that still has the request.

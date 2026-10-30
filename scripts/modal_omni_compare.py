@@ -127,7 +127,7 @@ def _theirs(levels: list[int], out: str, save) -> list[dict]:
 
 
 @app.function(gpu="H200", timeout=4 * 3600, volumes={"/root/.cache/huggingface": hf_cache})
-def compare(levels: list[int], engines: list[str]) -> dict:
+def compare(levels: list[int], engines: list[str], tag: str = "") -> dict:
     import os
     import subprocess
 
@@ -138,7 +138,7 @@ def compare(levels: list[int], engines: list[str]) -> dict:
     hf_cache.commit()
     out = {"gpu": torch.cuda.get_device_name()}
     out["gpus"] = torch.cuda.device_count()
-    where = Path("/root/.cache/huggingface/omni/compare") / f"{out['gpu'].split()[-1]}x{out['gpus']}.json"
+    where = Path("/root/.cache/huggingface/omni/compare") / f"{out['gpu'].split()[-1]}x{out['gpus']}{tag}.json"
     where.parent.mkdir(parents=True, exist_ok=True)
     if where.exists():  # what earlier runs measured stays; the engines run now replace theirs
         out = {**json.loads(where.read_text()), **{k: v for k, v in out.items()}}
@@ -221,14 +221,14 @@ def start_log(overrides: str) -> str:
 
 
 @app.local_entrypoint()
-def main(levels: str = "1,4,8,16", engines: str = "vllm-omni,omni", gpu: str = "", why: bool = False):
+def main(levels: str = "1,4,8,16", engines: str = "vllm-omni,omni", gpu: str = "", why: bool = False, tag: str = ""):
     opts = {"gpu": gpu} if gpu else {}
     if why:
         overrides = {"0": {"devices": "0", "gpu_memory_utilization": 0.60}, "1": {"devices": "0", "gpu_memory_utilization": 0.22},
                      "2": {"devices": "0", "gpu_memory_utilization": 0.10}}
         print(start_log.with_options(**opts).remote(json.dumps(overrides)))
         return
-    result = compare.with_options(**opts).remote([int(c) for c in levels.split(",")], engines.split(","))
+    result = compare.with_options(**opts).remote([int(c) for c in levels.split(",")], engines.split(","), tag)
     Path(ROOT / "bench" / "results" / "qwen3-omni").mkdir(parents=True, exist_ok=True)
     (ROOT / "bench" / "results" / "qwen3-omni" / f"{result['gpu'].replace(' ', '-')}.json").write_text(json.dumps(result, indent=2))
     print(json.dumps(result, indent=2)[:20000])

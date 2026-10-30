@@ -41,7 +41,7 @@ PLAYBACK_S = 0.3
 
 
 class Server:
-    def __init__(self, model: str, device: str = "cuda", memory: int | float = 0.9, max_tokens: int = 8192, dtype=None,
+    def __init__(self, model: str, device: str = "cuda", memory: int | float | list = (0.9, 0.6), max_tokens: int = 8192, dtype=None,
                  pipeline: str = "llm", steps: int = 50, guidance: float = 4.0):
         if pipeline not in PIPELINES:
             raise ValueError(f"pipeline must be one of {PIPELINES}")
