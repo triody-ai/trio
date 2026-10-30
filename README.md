@@ -31,9 +31,33 @@ decides what runs next. [docs/DESIGN.md](docs/DESIGN.md) has the reasoning.
 | Text, hybrid linear attention | Qwen3.5, Qwen3.8 (text only) | token-exact against transformers on a tiny model; Qwen3.5-9B matches transformers layer by layer on an A40; Qwen3.8-27B answers correctly on an A100-80GB (8.8 tok/s, eager) |
 | Speech | Orpheus 3B → SNAC, streaming PCM with deadlines | real audio out of an A40: first chunk after 0.33 s, 1.3× real time (eager 3B decode on an A40; an H100 is ~3× faster) |
 | Images | DiT-XL/2 (class-conditional) → SD VAE | against diffusers; 256×256 images out of an A40, 50 steps in 0.8 s |
+| Omni, MoE, two GPUs | Qwen3-Omni-30B-A3B (MoE thinker → talker with its code predictor → code2wav): text in, text and speech out | greedy text, codes and audio match transformers on a tiny model, on one GPU and on two; on two H100s against vLLM-Omni's official two-GPU deploy, first audio is sooner at every load on both clients (below) |
 | Omni | Qwen2.5-Omni (audio and vision towers → thinker → talker → token2wav): text, speech and pictures in, text and speech out | greedy text, codes and audio match transformers on a tiny model, with a clip, a picture, or both in the prompt; Qwen2.5-Omni-3B on an RTX A6000 answers in text and speech, first words at 0.1 s, first audio at 2.0–2.3 s, 0.5× real time; the audio transcribes back to the text; given a 12 s recording of its own voice, it transcribes that back; shown a drawing, it says what is in it |
 
 ## Numbers
+
+Qwen3-Omni-30B-A3B-Instruct on two H100s against vLLM-Omni 0.32.0's
+default deploy (`qwen3_omni_moe.yaml`, "verified on 2x H100": the
+thinker on one GPU, the talker and code2wav on the other, CUDA graphs);
+omni splits them the same way. Two clients against each server: ours,
+two real prompts sent N times at once, and `vllm bench serve --omni` on
+vLLM-Omni's random workload, 2500 tokens in and 900 out
+(`scripts/modal_omni_compare.py`):
+
+| streams | first audio | silence heard | first audio, long prompts, mean | p99 | real-time factor | real-time factor, long |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | **0.10** / 0.16 s | **0.00** / 0.04 s | **133** / 523 ms | **136** / 1478 ms | 0.12 / **0.11** | **0.116** / 0.119 |
+| 4 | **0.13** / 1.00 s | **0.00** / 0.03 s | **244** / 733 ms | **457** / 1254 ms | **0.15** / 0.16 | **0.146** / 0.148 |
+| 8 | **0.14** / 1.19 s | **0.00** / 0.18 s | **369** / 795 ms | **737** / 1246 ms | **0.18** / 0.20 | 0.182 / **0.177** |
+| 16 | **0.36** / 1.49 s | **0.03** / 0.54 s | **523** / 813 ms | **1230** / 1241 ms | **0.27** / 0.30 | 0.249 / **0.229** |
+
+omni / vLLM-Omni. One scheduler over the three models, with deadlines
+from each answer's playback clock and stages joined by streams, keeps
+first audio nearly flat as load grows where a pipeline of stages queues
+at each; vLLM-Omni still generates long answers a little faster at
+sixteen streams. [bench/results/qwen3-omni](bench/results/qwen3-omni/)
+has the medians, the throughput, the spread between runs and the
+analysis.
 
 Qwen2.5-1.5B-Instruct on one A40, 128-word prompts, 128 output tokens,
 greedy, streamed over HTTP (`bench/load.py`):
@@ -98,8 +122,9 @@ first audio comes after 2.7 s.
 Engine features: continuous batching across steppers, chunked prefill,
 block-level prefix caching, LIFO preemption with cache recovery, EDF
 scheduling from stream deadlines, an online cost model, CUDA graphs for
-decode, Triton paged attention, repetition penalty, stop strings, SSE
-streaming.
+decode and prefill, several decode steps a launch, Triton paged attention
+(split-KV for decode), a fused MoE kernel, models placed across GPUs,
+repetition penalty, stop strings, SSE streaming.
 
 Not yet: tensor parallelism, multi-node, speculative decoding, quantization,
 video input.

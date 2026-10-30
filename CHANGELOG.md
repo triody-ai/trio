@@ -1,5 +1,63 @@
 # Changelog
 
+## 0.5.0
+
+Qwen3-Omni speaks, on two GPUs, and against vLLM-Omni's own two-GPU
+deploy on two H100s it reaches first audio sooner at every load and on
+both clients: 0.10 s against 0.16 s for one real prompt, 0.36 s against
+1.49 s for sixteen, and with 2500-token prompts a lower mean, median and
+p99 at every level from one to sixteen.  A listener hears almost no gap
+(0.03 s at sixteen answers, vLLM-Omni 0.54 s), and the real-time factor
+is the lower from four answers up on real prompts, within 9% on long
+ones.  `bench/results/qwen3-omni/` has every number and how to get them.
+
+`--pipeline qwen3-omni` serves Qwen3-Omni-30B-A3B-Instruct: the MoE
+thinker, the talker with its code predictor (a frame is sixteen
+codebooks: the talker's first, fifteen more from a small decoder run
+afresh every frame), and code2wav, a causal decoder over chunks with
+left context whose first chunk is one frame.  Text, codes and audio
+match transformers on a tiny model drawn whole, on one GPU and on two.
+MoE layers run a fused Triton kernel (pairs sorted by expert, one grouped
+GEMM, static shapes so decode graphs capture it), which Qwen3-MoE gets
+too; the tile is chosen by pairs per expert from measurements on an H100.
+
+Several devices: `--device cuda:0,cuda:1` puts the thinker on the first
+and the rest on the last.  The allocator has a pool of chunks per device
+and a class lives in one; a stepper may emit into its consumer's pool, so
+the thinker writes each vector once where the talker reads it.  Each
+device's steppers run in order on a lane, a thread with a stream on every
+device, and a lane that finishes a step ticks the scheduler itself.
+`--memory 0.9,0.6` sizes each device's arena.
+
+Decode and prefill: prompt launches replay from CUDA graphs bucketed by
+tokens up to 8192; a decode row of a stepper that asks for it takes
+several steps a launch, each sampled token the next one's input on the
+device (`Manifest.decode_steps`, `RowOutput::Tokens`; the Qwen3-Omni
+thinker takes four); decode attention splits a row's keys over sixteen
+programs and merges them, so a long context fills the GPU; prefill
+attention takes 64 keys a step and skips empty blocks.  New fused kernels
+(`qk_norm_rope_kv`, `add_rms_norm`, a `silu_mul` that reads a
+projection's halves in place) make the code predictor's layer nine
+launches instead of nineteen.  Triton no longer compiles a kernel again
+for each new remainder of a batch size, and the server warms a short and
+a long prompt at start.  The engine thread waits instead of polling, a
+fed prompt runs as far as its input has come, and a penalized row is
+given the distinct tokens before it rather than its whole history.
+
+Qwen2.5-Omni: token2wav voices a step's chunks together, starts with a
+short chunk that grows to the stride, runs beside the decoders on a lane
+of its own, and replays its DiT from graphs; its precision is a choice.
+Spoken answers have a playback clock the scheduler packs against, and a
+batch already late still takes rows.
+
+Fixed: an abort ran a stepper's `end` under its step and failed the whole
+batch; a stepper now drops a finished request on its own thread.  torch's
+graph capture stream lives on whichever device asks first, which put a
+second GPU's Triton launches on the first; captures use a stream of
+their device's own.  Streamed WAV chunks are files of their own, and
+chunks say their modality.  A checkpoint without tokenizer.json is read
+through transformers.
+
 ## 0.4.0
 
 Images in.  A chat message may carry pictures as OpenAI's `image_url`
