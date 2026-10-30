@@ -141,7 +141,7 @@ def omni(a: argparse.Namespace) -> dict:
                 delta = chunk["choices"][0].get("delta") or {}
                 audio = delta.get("audio") or {}
                 content = delta.get("content")
-                if chunk.get("modality") == "audio":
+                if chunk.get("modality") == "audio" and content:  # vLLM-Omni: the audio in delta.content
                     audio, content = {"data": content}, None
                 words = content or audio.get("transcript")
                 if words:

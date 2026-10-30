@@ -372,9 +372,46 @@ def _ditbench(model: str) -> dict:
     return out
 
 
+@app.function(gpu=GPUS, **common)
+def probe3(model: str, question: str) -> dict:
+    """One Qwen3-Omni spoken answer straight through the engine: what every node put out, every launch, any failure."""
+    import collections
+    import logging
+    import time
+
+    import torch
+    from omni.server import Server, _sampling
+
+    launches = collections.Counter()
+
+    class Record(logging.Handler):
+        def emit(self, r):
+            if r.msg.startswith("%s: %d rows"):
+                launches[r.args[0]] += 1
+
+    log = logging.getLogger("omni")
+    log.setLevel(logging.DEBUG)
+    log.addHandler(Record())
+    server = Server(model, device="cuda", memory=0.92, pipeline="qwen3-omni")
+    prompt = server.tok.encode(server.tok.chat([{"role": "user", "content": question}], add_generation_prompt=True))
+    sub = server.omni_request(server.omni_plan, prompt, _sampling({"max_tokens": 64, "temperature": 0}, server.eos), "Ethan", None, [])
+    events = []
+    t0 = time.perf_counter()
+    server.engine.submit(*sub[:3], clocks=sub[3], conds=sub[4], on_event=events.append)
+    while server.engine.step() and time.perf_counter() - t0 < 120:
+        pass
+    by_node = collections.Counter(e[2] for e in events if e[0] == "output")
+    talker = [e[5][1] for e in events if e[0] == "output" and e[2] == 1]
+    return {"gpu": torch.cuda.get_device_name(), "prompt_len": len(prompt), "talker_prompt": len(sub[1][1][1]),
+            "outputs_by_node": dict(by_node), "launches": dict(launches), "first_frames": talker[:4],
+            "last_frames": talker[-2:], "end": [e for e in events if e[0] != "output"][:3],
+            "text": server.tok.decode([e[5][1][0] for e in events if e[0] == "output" and e[2] == 0]),
+            "seconds": round(time.perf_counter() - t0, 1)}
+
+
 @app.local_entrypoint()
 def main(gen: bool = False, speech: bool = False, image: bool = False, hear: bool = False, see: bool = False,
-         voices: bool = False, trace: bool = False, streams: int = 1, dit: bool = False, gpu: str = "", levels: str = "1,2,4,8", model: str = "Qwen/Qwen2.5-0.5B-Instruct", args: str = "tests -m gpu",
+         voices: bool = False, trace: bool = False, streams: int = 1, dit: bool = False, probe: bool = False, gpu: str = "", levels: str = "1,2,4,8", model: str = "Qwen/Qwen2.5-0.5B-Instruct", args: str = "tests -m gpu",
          steps: int = 50):
     opts = {"gpu": gpu} if gpu else {}
     if gen:
@@ -383,6 +420,8 @@ def main(gen: bool = False, speech: bool = False, image: bool = False, hear: boo
         print(json.dumps(listen.with_options(**opts).remote(model), indent=2))
     elif see:
         print(json.dumps(look.with_options(**opts).remote(model), indent=2))
+    elif probe:
+        print(json.dumps(probe3.with_options(**opts).remote(model, "In two sentences, what is a page table?"), indent=2, default=str))
     elif dit:
         print(json.dumps(ditbench.with_options(**opts).remote(model), indent=2))
     elif trace:
