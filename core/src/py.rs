@@ -378,7 +378,7 @@ impl PyScheduler {
 
     // ----- steppers -----
 
-    #[pyo3(signature = (name, max_tokens, max_rows, kv=None, state_bytes_per_token=0, state_pages=None, reservation=None, emit=None))]
+    #[pyo3(signature = (name, max_tokens, max_rows, kv=None, state_bytes_per_token=0, state_pages=None, reservation=None, emit=None, emit_extra=2))]
     #[allow(clippy::too_many_arguments)]
     fn register(
         &mut self,
@@ -390,6 +390,7 @@ impl PyScheduler {
         state_pages: Option<(usize, u32)>,
         reservation: Option<(f64, f64)>,
         emit: Option<usize>,
+        emit_extra: u32,
     ) -> usize {
         self.inner.register(StepperSpec {
             name: name.to_string(),
@@ -400,6 +401,7 @@ impl PyScheduler {
             max_rows,
             reservation,
             emit,
+            emit_extra,
         })
     }
 
@@ -522,8 +524,9 @@ impl PyScheduler {
     }
 
     /// `outputs[i]` is an int (sampled token), None, a list of
-    /// (payload, len) for produced elements, or (int, list) for a token
-    /// with elements for the node's second port.
+    /// (payload, len) for produced elements, (int, list) for a token
+    /// with elements for the node's second port, or a list of ints for a
+    /// frame (its first is the node's token).
     fn complete(
         &mut self,
         launch: u64,
@@ -537,6 +540,9 @@ impl PyScheduler {
                 RowOutput::Nothing
             } else if let Ok(t) = o.extract::<i32>() {
                 RowOutput::Token(t)
+            } else if let Some(codes) = o.extract::<Vec<i32>>().ok().filter(|c| !c.is_empty()) {
+                // An empty list is no elements, not an empty frame.
+                RowOutput::Frame(codes)
             } else if let Ok((t, extras)) = o.extract::<(i32, Bound<'_, PyAny>)>() {
                 RowOutput::TokenAnd(t, elements_from_py(&extras)?)
             } else {

@@ -99,6 +99,7 @@ class Engine:
             state_pages=state,
             reservation=m.reservation,
             emit=emit_class,
+            emit_extra=m.emit_extra,
         )
         assert sid == len(self.steppers)
         self.steppers.append(stepper)

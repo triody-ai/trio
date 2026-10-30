@@ -65,9 +65,11 @@ pub struct StepperSpec {
     /// period and must fit the budget.
     pub reservation: Option<(f64, f64)>,
     /// Page class of what the stepper emits on port 1: one page per position
-    /// it computes, plus two per request.  The scheduler hands a step its
-    /// pages; the stepper only fills them.
+    /// it computes, plus `emit_extra` per autoregressive step.  The scheduler
+    /// hands a step its pages; the stepper only fills them.
     pub emit: Option<ClassId>,
+    /// Pages an autoregressive step may emit beyond its positions (what it adds around them).
+    pub emit_extra: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -137,6 +139,9 @@ pub struct Launch {
 pub enum RowOutput {
     /// A sampled token (autoregressive rows with `sample`).
     Token(i32),
+    /// A sampled token and what else its position carries downstream: an audio frame's codebooks,
+    /// the first of which is the token the node itself continues from.
+    Frame(Vec<i32>),
     /// A sampled token plus elements for the node's second port.
     TokenAnd(i32, Vec<(Payload, u64)>),
     /// Produced elements, each with the positions it covers.  For an
@@ -684,11 +689,6 @@ impl Scheduler {
     }
 
     fn runnable(&self, req: &Request, n: usize) -> bool {
-        fn spec_max_tokens(s: &Scheduler, req: &Request, n: usize) -> usize {
-            s.steppers[s.stepper_by_name[&req.plan.nodes[n].stepper]]
-                .spec
-                .max_tokens as usize
-        }
         let ports = &req.streams[n];
         match &req.nodes[n] {
             NodeState::Ar {
@@ -705,7 +705,9 @@ impl Scheduler {
                 }
                 // A second port must have room for everything one step can push: its
                 // positions and two more.
-                let step = (tokens.len() - *computed).min(spec_max_tokens(self, req, n)) as u64 + 2;
+                let spec = &self.steppers[self.stepper_by_name[&req.plan.nodes[n].stepper]].spec;
+                let step = (tokens.len() - *computed).min(spec.max_tokens as usize) as u64
+                    + spec.emit_extra as u64;
                 let room = ports[1..].iter().all(|s| s.credit() >= step);
                 if let Some(feed) = feed {
                     let (_, input) = input_of(req, n);
@@ -888,7 +890,10 @@ impl Scheduler {
                     }
                 }
                 let emit = match (ports > 1, spec.emit) {
-                    (true, Some(class)) => match self.arena.alloc_or_evict(class, n_tok + 2) {
+                    (true, Some(class)) => match self
+                        .arena
+                        .alloc_or_evict(class, n_tok + spec.emit_extra as usize)
+                    {
                         Ok(p) => p,
                         Err(OutOfMemory) => return None,
                     },
@@ -1045,12 +1050,15 @@ impl Scheduler {
                 },
             ) => {
                 *computed += chunk.len();
-                let (token, extras) = match out {
-                    RowOutput::Token(t) => (Some(t), Vec::new()),
-                    RowOutput::TokenAnd(t, extras) => (Some(t), extras),
+                let (frame, extras) = match out {
+                    RowOutput::Token(t) => (Some(vec![t]), Vec::new()),
+                    RowOutput::Frame(codes) if !codes.is_empty() => (Some(codes), Vec::new()),
+                    RowOutput::Frame(_) => return Err("an empty frame".into()),
+                    RowOutput::TokenAnd(t, extras) => (Some(vec![t]), extras),
                     RowOutput::Elements(extras) => (None, extras),
                     RowOutput::Nothing => (None, Vec::new()),
                 };
+                let token = frame.as_ref().map(|f| f[0]);
                 // Until the extras are pushed, the step's emit pages are ours to give back.
                 let checked = (|| -> Result<(), &'static str> {
                     if *sample != token.is_some() {
@@ -1100,7 +1108,7 @@ impl Scheduler {
                         hashes.extend(more);
                     }
                     req.streams[n][0]
-                        .push(Payload::Tokens(vec![t]), 1)
+                        .push(Payload::Tokens(frame.unwrap()), 1)
                         .map_err(|_| "output window full")?;
                     if sampling.eos.contains(&t) || *generated >= sampling.max_new {
                         *done = true;
@@ -1602,6 +1610,7 @@ mod tests {
             max_rows: 8,
             reservation: None,
             emit: None,
+            emit_extra: 2,
         });
         (s, id, kv)
     }
@@ -1786,6 +1795,41 @@ mod tests {
         };
         assert_eq!(tokens.len(), 2);
         assert_eq!(l[0].resource.tokens, 6);
+    }
+
+    #[test]
+    fn a_frame_is_one_position_carrying_its_codebooks() {
+        let (mut s, _, _) = sched(8, 64);
+        submit(&mut s, 1, &[1, 2], 2);
+        let l = s.tick(0);
+        s.complete(l[0].id, vec![RowOutput::Frame(vec![7, 30, 31])], 0.001)
+            .unwrap();
+        let l = s.tick(0);
+        let RowKind::Ar { tokens, .. } = &l[0].rows[0].kind else {
+            panic!()
+        };
+        assert_eq!(
+            tokens,
+            &vec![7],
+            "the node continues from the frame's first code"
+        );
+        s.complete(l[0].id, vec![RowOutput::Frame(vec![8, 40, 41])], 0.001)
+            .unwrap();
+        let frames: Vec<Payload> = s
+            .drain_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::Output { element, .. } => Some(element.payload),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            frames,
+            vec![
+                Payload::Tokens(vec![7, 30, 31]),
+                Payload::Tokens(vec![8, 40, 41])
+            ]
+        );
     }
 
     #[test]
@@ -2013,6 +2057,7 @@ mod tests {
             max_rows: 8,
             reservation: Some((0.01, 0.005)),
             emit: None,
+            emit_extra: 2,
         });
         s
     }
@@ -2221,6 +2266,7 @@ mod tests {
             max_rows: 8,
             reservation: None,
             emit: None,
+            emit_extra: 2,
         });
         let mut p = Plan::default();
         let lm = p.add("lm", "lm", Kind::Ar);
@@ -2460,6 +2506,7 @@ mod tests {
             max_rows: 8,
             reservation: None,
             emit: None,
+            emit_extra: 2,
         });
         let mut p = Plan::default();
         let n = p.add("dit", "dit", Kind::Diffusion { steps: 3 });
@@ -2596,6 +2643,7 @@ mod stateful_tests {
             max_rows: 8,
             reservation: None,
             emit: None,
+            emit_extra: 2,
         });
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens((0..9).collect()));
@@ -2683,6 +2731,7 @@ mod fed_tests {
                 max_rows: 8,
                 reservation: None,
                 emit: (name == "thinker").then_some(feed),
+                emit_extra: 2,
             });
         }
         let mut p = Plan::default();
@@ -3007,6 +3056,7 @@ mod fed_tests {
                 max_rows: 8,
                 reservation: None,
                 emit: (name == "thinker").then_some(feed),
+                emit_extra: 2,
             });
         }
         let mut p = Plan::default();
@@ -3044,6 +3094,7 @@ mod fed_tests {
             max_rows: 8,
             reservation: None,
             emit: Some(feed),
+            emit_extra: 2,
         });
         s.register(StepperSpec {
             name: "thinker".into(),
@@ -3054,6 +3105,7 @@ mod fed_tests {
             max_rows: 8,
             reservation: None,
             emit: None,
+            emit_extra: 2,
         });
         let mut p = Plan::default();
         let a = p.add("audio", "", Kind::Source);
@@ -3209,6 +3261,7 @@ mod fed_tests {
                 max_rows: 8,
                 reservation: None,
                 emit,
+                emit_extra: 2,
             });
         }
         let mut p = Plan::default();
@@ -3299,6 +3352,7 @@ mod fed_tests {
             max_rows: 8,
             reservation: None,
             emit: Some(feed),
+            emit_extra: 2,
         });
         let mut p = Plan::default();
         let a = p.add("audio", "", Kind::Source);
