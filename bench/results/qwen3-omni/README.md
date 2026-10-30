@@ -21,49 +21,47 @@ Two clients, both against each server:
 
 | streams | first audio omni / vLLM-Omni | RTF omni / vLLM-Omni | silence omni / vLLM-Omni |
 |---|---|---|---|
-| 1 | **0.09** / 0.16 s | 0.12 / **0.11** | **0.00** / 0.04 s |
-| 4 | **0.13** / 1.00 s | 0.16 / 0.16 | **0.00** / 0.03 s |
-| 8 | **0.14** / 1.19 s | **0.19** / 0.20 | **0.00** / 0.18 s |
-| 16 | **0.25** / 1.49 s | **0.25** / 0.30 | **0.01** / 0.54 s |
+| 1 | **0.10** / 0.16 s | 0.12 / **0.11** | **0.00** / 0.04 s |
+| 4 | **0.13** / 1.00 s | **0.15** / 0.16 | **0.00** / 0.03 s |
+| 8 | **0.14** / 1.19 s | **0.18** / 0.20 | **0.00** / 0.18 s |
+| 16 | **0.36** / 1.49 s | **0.27** / 0.30 | **0.03** / 0.54 s |
 
 ## Theirs (2500 tokens in, 900 out)
 
 | streams | TTFP mean | median | p99 | RTF | audio per wall second |
 |---|---|---|---|---|---|
-| 1 | **134** / 523 ms | **134** / 194 | **137** / 1478 | 0.15 / **0.12** | 6.3 / **8.5** |
-| 4 | **245** / 733 ms | **194** / 731 | **453** / 1254 | 0.18 / **0.15** | 18.2 / **23.8** |
-| 8 | **392** / 795 ms | **234** / 1097 | **792** / 1246 | 0.24 / **0.18** | 24.3 / **40.5** |
-| 16 | **549** / 813 ms | **350** / 894 | 1288 / 1241 | 0.30 / **0.23** | 42.1 / **60.3** |
+| 1 | **133** / 523 ms | **132** / 194 | **136** / 1478 | **0.116** / 0.119 | 7.9 / **8.5** |
+| 4 | **244** / 733 ms | **169** / 731 | **457** / 1254 | **0.146** / 0.148 | 22.0 / **23.8** |
+| 8 | **369** / 795 ms | **199** / 1097 | **737** / 1246 | 0.182 / **0.177** | 32.9 / **40.5** |
+| 16 | **523** / 813 ms | **328** / 894 | **1230** / 1241 | 0.249 / **0.229** | 53.8 / **60.3** |
 
-omni / vLLM-Omni in every cell.  Their workload's random answers differ in length run to run, so
-differences under about 20% at four streams and up are noise; the 16-stream p99 (4% apart) is a tie.
+omni / vLLM-Omni in every cell.  Their workload's random answers differ in length run to run (this run
+made 1247 seconds of audio at four streams, vLLM-Omni's 1505), so differences under about 20% at four
+streams and up are noise, and audio per wall second follows how long the answers happened to be.
 
 ## What it says
 
-Every first-audio figure goes to omni, on both clients, at every level but one tie: one scheduler over
-the three models, deadlines from each answer's playback clock, and stages joined by streams (the
-talker prefills as the thinker's vectors arrive, code2wav's first chunk is one frame).  With real
-prompts first audio grows from 0.09 s to 0.25 s between one and sixteen answers, against 0.16 s to
-1.49 s, and a listener hears no gap at any level, where vLLM-Omni leaves 0.54 s at sixteen.  With
-2500-token prompts the mean is 1.5x to 3.9x lower, the median 1.4x to 4.7x, the p99 1.6x to 10.8x
-up to eight streams.  On real prompts omni also generates faster from eight answers up (RTF 0.25
-against 0.30 at sixteen).
+Every first-audio figure goes to omni, on both clients and at every level: one scheduler over the three
+models, deadlines from each answer's playback clock, and stages joined by streams (the talker prefills as
+the thinker's vectors arrive, code2wav's first chunk is one frame).  With real prompts first audio grows
+from 0.10 s to 0.36 s between one and sixteen answers, against 0.16 s to 1.49 s, and a listener hears
+almost no gap, where vLLM-Omni leaves 0.54 s at sixteen.  With 2500-token prompts the mean is 1.6x to
+3.9x lower, the median 1.5x to 4.3x, the p99 10.9x at one stream and level at sixteen.  Generation keeps
+up: omni's RTF is the lower from four answers up on real prompts and at one and four on long ones, within
+3% at eight and 9% at sixteen.
 
-The largest single step was not a kernel but the path around them: the thinker built the talker's
-prompt a vector per token in Python (thousands of tensor operations per request, under the
-interpreter lock); one gather from one table took the long-prompt tail from 3-5 s to 1.3 s.  Prefill
-graphs, a rewritten attention kernel (3.2x on a 2500-token prompt), measured MoE tiles (15 to 31%)
-and a code predictor layer of nine launches instead of nineteen (its frame 3.8 to 4.0 ms) did the
-rest.
-
-vLLM-Omni still generates long answers faster.  Nine hundred tokens of text pace the talker (a frame
-reads a text token), so there the thinker's decode sets the RTF, and of its 12.4 ms step the GPU is
-busy 7.6: the rest is the host deciding the next token before the next step can start.
+How it got there, largest first: the thinker built the talker's prompt a vector per token in Python
+(one gather now; the long-prompt tail went from 3-5 s to 1.3 s); prompt launches replay from CUDA graphs;
+decode attention splits a row's keys over sixteen programs (a long answer's frame from 11.6 ms to 9.3);
+a decode launch of the thinker takes four tokens on the device before the host reads them; the code
+predictor's layer is nine launches where it was nineteen; attention takes 64 keys a step; the MoE tile is
+chosen by size.
 
 ## Next
 
-- The decode loop on the device: the sampled token stays there and feeds the next step, so the host
-  leaves the critical path (ROADMAP's first item).  This is what is left of RTF on long answers.
+- At sixteen long answers the GPUs are the limit: the thinker's MoE reads nearly every expert a step at
+  about half the H100's bandwidth, and the talker's step is 16 ms.  A decode MoE kernel nearer the
+  bandwidth, and several steps a launch for the talker too, are what is left of RTF there.
 - The HTTP server and tokenizer in a process of their own: the engine's lanes and the event loop
   share one interpreter lock.
 - code2wav on the thinker's GPU (`Server(placement=[0, 1, 0])`) stalled ten of sixteen long answers for

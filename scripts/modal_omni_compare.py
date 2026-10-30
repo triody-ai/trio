@@ -1,9 +1,10 @@
 """Qwen3-Omni head to head on a Modal machine: vLLM-Omni, then omni, measured by both engines' clients.
 
-    modal run --detach scripts/modal_omni_compare.py --levels 1,4,8,16
-    modal volume get omni-hf-cache omni/compare/H200.json bench/results/qwen3-omni/   # when it is done
+    modal run --detach scripts/modal_omni_compare.py --gpu 'H100!:2' --engines vllm-omni-official,omni
 
-Results are written to the volume as they come (the run outlives a client that loses its connection).
+Results are written to the volume as they come, at omni/compare/<GPU>x<count><tag>.json (the run outlives a
+client that loses its connection); the ones kept are in bench/results/qwen3-omni/.  'H100!' pins the card:
+Modal may serve a plain H100 request with H200s.
 
 vLLM-Omni 0.32.0 lives in its own venv (torch 2.13, CUDA 13) beside omni's (torch 2.8).  Each server is
 started in the container, warmed up, then driven by bench/pipelines.py (first audio, real-time factor,
@@ -229,6 +230,4 @@ def main(levels: str = "1,4,8,16", engines: str = "vllm-omni,omni", gpu: str = "
         print(start_log.with_options(**opts).remote(json.dumps(overrides)))
         return
     result = compare.with_options(**opts).remote([int(c) for c in levels.split(",")], engines.split(","), tag)
-    Path(ROOT / "bench" / "results" / "qwen3-omni").mkdir(parents=True, exist_ok=True)
-    (ROOT / "bench" / "results" / "qwen3-omni" / f"{result['gpu'].replace(' ', '-')}.json").write_text(json.dumps(result, indent=2))
     print(json.dumps(result, indent=2)[:20000])
