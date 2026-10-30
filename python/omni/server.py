@@ -32,7 +32,7 @@ from .models import decoder
 from .tokenizer import Detokenizer, Tokenizer
 
 
-PIPELINES = ("llm", "orpheus", "dit", "qwen-omni")
+PIPELINES = ("llm", "orpheus", "dit", "qwen-omni", "qwen3-omni")
 
 #: When a spoken answer's playback is taken to start, after its request; every sample is due
 #: then plus its place in the speech, and the deadline is inherited up the graph.  The scheduler
@@ -46,10 +46,15 @@ class Server:
         if pipeline not in PIPELINES:
             raise ValueError(f"pipeline must be one of {PIPELINES}")
         self.model = model
+        self.pipeline = pipeline
         self.text_plan = self.speech_plan = self.image_plan = self.omni_plan = None
+        #: Spoken answers: the voices, the audio's rate, the system prompt the model speaks under (if it needs one).
+        self.voices: list[str] = []
+        self.sample_rate = 24000
+        self.system_prompt: str | None = None
         self.media_plans: dict[bool, plan.Plan] = {}  # the plans taking clips and images, by whether the answer is spoken
         steppers = []
-        if pipeline in ("llm", "orpheus", "qwen-omni"):
+        if pipeline in ("llm", "orpheus", "qwen-omni", "qwen3-omni"):
             self.lm = decoder(model, dtype=dtype, max_tokens=max_tokens)
             self.tok = Tokenizer(self.lm.path)
             self.eos = sorted(self.tok.eos | set(self.lm.cfg.eos))
@@ -68,10 +73,23 @@ class Server:
             self.encoder = Encoder(model, dtype=dtype)
             steppers += [self.talker, self.wav, self.encoder]
             self.omni_plan = plan.qwen_omni(chunk=self.wav.chunk, context=self.wav.context, first=self.wav.lead)
+            from .models.qwen_omni import SAMPLE_RATE, SYSTEM_PROMPT
+
+            self.voices, self.sample_rate, self.system_prompt = self.wav.names, SAMPLE_RATE, SYSTEM_PROMPT
             encoder = self.encoder.manifest.name
             self.media_plans = {False: plan.llm(self.lm.manifest.name, encoder=encoder),
                                 True: plan.qwen_omni(chunk=self.wav.chunk, context=self.wav.context, encoder=encoder,
                                                      first=self.wav.lead)}
+        if pipeline == "qwen3-omni":
+            from .models import qwen3_omni
+
+            self.talker = qwen3_omni.Talker(model, dtype=dtype, max_tokens=max_tokens)
+            self.wav = qwen3_omni.Code2Wav(model)
+            steppers += [self.talker, self.wav]
+            self.omni_plan = plan.qwen3_omni()
+            self.voices, self.sample_rate = [n.capitalize() for n in self.talker.speakers], qwen3_omni.SAMPLE_RATE
+            c = qwen3_omni.config(self.lm.path)
+            self.turns = (c["im_start_token_id"], c["user_token_id"])
         if pipeline == "dit":
             from .models.dit import Dit
             from .models.vae import VaeDecoder
@@ -143,6 +161,8 @@ class Server:
     def omni_request(self, plan_: plan.Plan, prompt: list[int], sampling: dict, voice: str, inputs: dict | None,
                      grids: list[int]) -> tuple:
         """What to submit for text and speech from one chat prompt: plan, prompts, sampling, clocks, conds, inputs."""
+        if self.pipeline == "qwen3-omni":
+            return self._omni3_request(prompt, sampling, voice)
         speaker = self.wav.speakers[voice]
         # The talker's prompt is the thinker's plus two; its codes must fit its context too.
         room = self.talker.lm.cfg.max_position - (len(prompt) + 2)
@@ -160,6 +180,30 @@ class Server:
             {w: clock},
             {t: ("tokens", [speaker["bos_token"], *grids]), w: ("tokens", [self.wav.names.index(voice)])},
             inputs,
+        )
+
+
+    def _omni3_request(self, prompt: list[int], sampling: dict, voice: str) -> tuple:
+        """Qwen3-Omni: the talker hears the user turns (each from its <|im_start|> to the next) and then the
+        answer; its prompt is those positions and the nine the thinker adds around the first token."""
+        start, user = self.turns
+        marks = [i for i, t in enumerate(prompt) if t == start] + [len(prompt)]
+        spans = [x for a, b in zip(marks, marks[1:]) if a + 1 < len(prompt) and prompt[a + 1] == user for x in (a, b)]
+        heard = sum(b - a for a, b in zip(spans[::2], spans[1::2])) + 9
+        room = self.talker.lm.cfg.max_position - heard
+        if room < 1:
+            raise TooLong(f"the user turns ({heard - 9}) leave the talker no room in its context of {self.talker.lm.cfg.max_position}")
+        talker = {**self.talker.sampling, "max_new": min(self.talker.sampling["max_new"], room)}
+        p = self.omni_plan
+        t, k, w = p.node("thinker"), p.node("talker"), p.node("wav")
+        clock = (time.monotonic_ns() + int(PLAYBACK_S * 1e9), float(self.sample_rate), 50_000_000)
+        return (
+            p,
+            {t: ("tokens", prompt), k: ("tokens", [-1] * heard)},
+            {t: {**sampling, "max_new": max(2, sampling["max_new"])}, k: talker},
+            {w: clock},
+            {t: ("tokens", [*prompt[-3:], *spans]), k: ("tokens", [self.talker.speakers[voice.lower()]])},
+            None,
         )
 
 
@@ -389,18 +433,16 @@ def create_app(server: Server) -> Starlette:
                 return JSONResponse({"error": "server has no omni pipeline (serve a Qwen-Omni checkpoint with --pipeline qwen-omni)"}, status_code=400)
             if _stops(body):
                 return JSONResponse({"error": "stop strings cannot cut speech"}, status_code=400)
-            from .models.qwen_omni import SAMPLE_RATE, SYSTEM_PROMPT
-
             audio = body.get("audio") or {}
             fmt = audio.get("format", "wav")
             if fmt not in ("wav", "pcm16"):
                 return JSONResponse({"error": "audio.format must be wav or pcm16"}, status_code=400)
-            want = audio.get("voice", server.wav.names[0])
-            voice = next((n for n in server.wav.names if n.lower() == want.lower()), None)
+            want = str(audio.get("voice", server.voices[0]))
+            voice = next((n for n in server.voices if n.lower() == want.lower()), None)
             if voice is None:
-                return JSONResponse({"error": f"audio.voice must be one of {server.wav.names}"}, status_code=400)
-            if not any(m["role"] == "system" for m in messages):
-                messages = [{"role": "system", "content": SYSTEM_PROMPT}, *messages]
+                return JSONResponse({"error": f"audio.voice must be one of {server.voices}"}, status_code=400)
+            if server.system_prompt and not any(m["role"] == "system" for m in messages):
+                messages = [{"role": "system", "content": server.system_prompt}, *messages]
         text = server.tok.chat(messages, add_generation_prompt=True)
         prompt = server.tok.encode(text)
         try:
@@ -424,7 +466,7 @@ def create_app(server: Server) -> Starlette:
                 yield _sse(chunk({"role": "assistant", "content": ""}, None))
                 finish = "stop"
                 # A wav stream is one open-ended header, then samples: the deltas concatenate to a file.
-                header = wav_header(SAMPLE_RATE) if fmt == "wav" else b""
+                header = wav_header(server.sample_rate) if fmt == "wav" else b""
                 async for delta, f, _, pcm in _run(server, request, submission, body):
                     if delta:
                         yield _sse(chunk({"content": delta} if voice is None else {"audio": {"id": aid, "transcript": delta}}, None))
@@ -444,7 +486,7 @@ def create_app(server: Server) -> Starlette:
             speech += pcm or b""
         message = {"role": "assistant", "content": text}
         if voice is not None:
-            header = wav_header(SAMPLE_RATE, data_bytes=len(speech)) if fmt == "wav" else b""
+            header = wav_header(server.sample_rate, data_bytes=len(speech)) if fmt == "wav" else b""
             message = {"role": "assistant", "content": None, "audio": {"id": aid, "data": encode(speech, header), "transcript": text}}
         return JSONResponse({
             "id": rid, "object": "chat.completion", "created": created, "model": server.model,
