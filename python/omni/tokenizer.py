@@ -18,7 +18,13 @@ def _ids(value) -> set[int]:
 
 class Tokenizer:
     def __init__(self, path: Path):
-        self.tok = _Tokenizer.from_file(str(path / "tokenizer.json"))
+        if (path / "tokenizer.json").exists():
+            self.tok = _Tokenizer.from_file(str(path / "tokenizer.json"))
+        else:
+            # Only vocab.json and merges.txt (Qwen3-Omni): transformers builds the same fast tokenizer from them.
+            from transformers import AutoTokenizer
+
+            self.tok = AutoTokenizer.from_pretrained(path).backend_tokenizer
         cfg = {}
         if (path / "tokenizer_config.json").exists():
             with open(path / "tokenizer_config.json") as f:
@@ -35,6 +41,9 @@ class Tokenizer:
         template = cfg.get("chat_template")
         if template is None and (path / "chat_template.jinja").exists():
             template = (path / "chat_template.jinja").read_text()
+        if template is None and (path / "chat_template.json").exists():
+            with open(path / "chat_template.json") as f:
+                template = json.load(f)["chat_template"]
         self.bos_token = cfg.get("bos_token")
         self.eos_token = cfg.get("eos_token")
         env = jinja2.Environment(trim_blocks=True, lstrip_blocks=True)
