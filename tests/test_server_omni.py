@@ -136,7 +136,8 @@ def test_text_only_and_errors(served):
     client, model, tok, eos, _ = served
     r = client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": "t5 t17"}], "max_tokens": 3, "temperature": 0})
     assert r.status_code == 200 and isinstance(r.json()["choices"][0]["message"]["content"], str)
-    assert client.get("/v1/models").json()["data"][0]["pipelines"] == ["text", "omni", "listen"]
+    model_ = client.get("/v1/models").json()["data"][0]
+    assert (model_["pipelines"], model_["inputs"]) == (["text", "omni"], ["text", "audio"])
     bad = {"messages": [{"role": "user", "content": "t5"}], "modalities": ["text", "audio"], "audio": {"voice": "nobody"}}
     assert client.post("/v1/chat/completions", json=bad).status_code == 400
     bad = {"messages": [{"role": "user", "content": "t5"}], "modalities": ["text", "audio"], "stop": "t9"}

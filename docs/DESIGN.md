@@ -71,7 +71,14 @@ printed (`explain`), compared, and rewritten by passes. Node kinds say how
 steps consume input: `ar` (prompt then its own output), `fed` (an
 autoregressive node whose prompt and decode inputs are pages from an
 upstream stream, one per position), `map` (stride and lookback),
-`diffusion` (a fixed number of steps over resident state).
+`diffusion` (a fixed number of steps over resident state), `source` (what
+the request brought: given at submit, finished from the start).
+
+A request's media are nodes like the rest: a source holds the clips, an
+encoder is a map node over it that emits one page per token, and the
+thinker is a fed node whose prompt says where those pages go. The
+scheduler hands the encoder its pages with the row and takes back what a
+step did not fill; nothing about clips is in it.
 
 A node can have more than one output port. Port 0 is what it is for; the
 others carry what its stepper adds. The thinker of an omni model emits

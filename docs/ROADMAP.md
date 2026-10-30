@@ -16,8 +16,10 @@ decode-throughput item left.
 Thinker → talker → token2wav runs (text in, text and speech out). What
 is left:
 
-- Audio and vision encoders as map steppers producing embedding pages
-  for the thinker's prompt (multimodal prefill), with TM-RoPE positions.
+- The vision encoder as a map stepper producing embedding pages for the
+  thinker's prompt, as the audio tower now does, with TM-RoPE positions
+  (an image's tokens take a plane of positions; text after it continues
+  from the plane's edge).
 - The vocoder is a third of a token2wav chunk (0.19 of 0.59 s on an
   A6000): BigVGAN in fp32 over 336 frames. Its middle-chunk shape is
   fixed too, so it can be captured; its convs are the cost, though.

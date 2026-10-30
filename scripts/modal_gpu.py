@@ -24,7 +24,7 @@ image = (
     .apt_install("curl", "build-essential", "git")
     .run_commands("curl https://sh.rustup.rs -sSf | sh -s -- -y --profile minimal")
     .env({"PATH": "/root/.cargo/bin:/usr/local/bin:/usr/bin:/bin"})
-    .pip_install("torch==2.8.0", "maturin>=1.7", "pytest", "transformers>=4.51", "httpx", "snac")
+    .pip_install("torch==2.8.0", "maturin>=1.7", "pytest", "transformers>=4.51", "httpx", "uvicorn", "snac")
     .pip_install("flash-linear-attention==0.5.2", "diffusers>=0.33")
     .add_local_dir(ROOT / "core", "/root/omni/core", copy=True)
     .add_local_dir(ROOT / "python", "/root/omni/python", copy=True)
@@ -58,37 +58,49 @@ def generate(model: str, prompt: str, max_new: int) -> None:
 
 
 def _serve(model: str, pipeline: str, memory: float = 0.9, **kw):
+    """The server on a local socket, and an HTTP client on it.
+
+    httpx's in-process ASGI transport buffers a streamed response whole,
+    which would hide when the first audio arrives.
+    """
+    import threading
+    import time
+
+    import httpx
+    import uvicorn
     from omni.server import Server, create_app
 
     server = Server(model, device="cuda", memory=memory, pipeline=pipeline, **kw)
     server.start()
-    return server, create_app(server)
+    http = uvicorn.Server(uvicorn.Config(create_app(server), host="127.0.0.1", port=8000, log_level="warning"))
+    threading.Thread(target=http.run, daemon=True).start()
+    client = httpx.AsyncClient(base_url="http://127.0.0.1:8000", timeout=600)
+    while not http.started:
+        time.sleep(0.05)
+    return server, client
 
 
 @app.function(gpu="A100-40GB", **common)
-def speech(model: str, text: str) -> dict:
+async def speech(model: str, text: str) -> dict:
     """Orpheus through /v1/audio/speech: time to first audio chunk, real-time factor."""
     import time
 
-    import httpx
-
-    server, app_ = _serve(model, "orpheus")
+    server, client = _serve(model, "orpheus")
     try:
         t0 = time.perf_counter()
         first = None
         chunks = []
-        with httpx.Client(transport=httpx.ASGITransport(app=app_), base_url="http://omni") as client:
-            with client.stream("POST", "/v1/audio/speech", json={"input": text, "response_format": "pcm"}, timeout=600) as r:
-                for chunk in r.iter_bytes():
-                    if first is None:
-                        first = time.perf_counter() - t0
-                    chunks.append(chunk)
+        async with client.stream("POST", "/v1/audio/speech", json={"input": text, "response_format": "pcm"}) as r:
+            async for chunk in r.aiter_bytes():
+                if first is None:
+                    first = time.perf_counter() - t0
+                chunks.append(chunk)
         total = time.perf_counter() - t0
         pcm = b"".join(chunks)
         seconds = len(pcm) / 2 / 24000
         out = Path(HF) / "omni" / "orpheus-sample.pcm"
         out.write_bytes(pcm)
-        hf_cache.commit()
+        await hf_cache.commit.aio()
         return {"first_audio_s": first, "total_s": total, "audio_s": seconds, "rtf": total / seconds if seconds else None,
                 "text": text}
     finally:
@@ -96,77 +108,74 @@ def speech(model: str, text: str) -> dict:
 
 
 @app.function(gpu=GPUS, **common)
-def image(labels: list[int], steps: int) -> dict:
+async def image(labels: list[int], steps: int) -> dict:
     """DiT-XL/2 through /v1/images/generations, one request per label."""
     import base64
     import time
 
-    import httpx
-
-    server, app_ = _serve(f"{HF}/omni/dit-xl-2-256", "dit", steps=steps)
+    server, client = _serve(f"{HF}/omni/dit-xl-2-256", "dit", steps=steps)
     try:
         t0 = time.perf_counter()
         sizes = {}
-        with httpx.Client(transport=httpx.ASGITransport(app=app_), base_url="http://omni") as client:
-            for label in labels:
-                r = client.post("/v1/images/generations", json={"prompt": label, "seed": 0}, timeout=600)
-                r.raise_for_status()
-                png = base64.b64decode(r.json()["data"][0]["b64_json"])
-                (Path(HF) / "omni" / f"dit-{label}.png").write_bytes(png)
-                sizes[label] = len(png)
-        hf_cache.commit()
+        for label in labels:
+            r = await client.post("/v1/images/generations", json={"prompt": label, "seed": 0})
+            r.raise_for_status()
+            png = base64.b64decode(r.json()["data"][0]["b64_json"])
+            (Path(HF) / "omni" / f"dit-{label}.png").write_bytes(png)
+            sizes[label] = len(png)
+        await hf_cache.commit.aio()
         return {"seconds": time.perf_counter() - t0, "png_bytes": sizes, "steps": steps}
     finally:
         server.close()
 
 
 @app.function(gpu=GPUS, **common)
-def listen(model: str) -> dict:
+async def listen(model: str) -> dict:
     """Qwen2.5-Omni: say a sentence, then hear the recording back; what the model makes of it is the check."""
     import base64
     import json
     import time
 
-    import httpx
+    import torch
 
-    server, app_ = _serve(model, "qwen-omni", memory=0.8)  # the smallest of GPUS has 22 GB; graph pools live outside the arena
+    server, client = _serve(model, "qwen-omni", memory=0.8)  # the smallest of GPUS has 22 GB; graph pools live outside the arena
     said = "The quick brown fox jumps over the lazy dog, and the lighthouse keeper counted seven ships."
     try:
-        with httpx.Client(transport=httpx.ASGITransport(app=app_), base_url="http://omni", timeout=600) as client:
-            r = client.post("/v1/chat/completions", json={
-                "messages": [{"role": "user", "content": f"Repeat this sentence exactly, and say nothing else: {said}"}],
-                "modalities": ["text", "audio"], "audio": {"voice": "Chelsie", "format": "wav"}, "max_tokens": 64, "temperature": 0})
+        r = await client.post("/v1/chat/completions", json={
+            "messages": [{"role": "user", "content": f"Repeat this sentence exactly, and say nothing else: {said}"}],
+            "modalities": ["text", "audio"], "audio": {"voice": "Chelsie", "format": "wav"}, "max_tokens": 64, "temperature": 0})
+        r.raise_for_status()
+        spoken = r.json()["choices"][0]["message"]["audio"]
+        clip = {"type": "input_audio", "input_audio": {"data": spoken["data"], "format": "wav"}}
+        t0 = time.perf_counter()
+        r = await client.post("/v1/chat/completions", json={
+            "messages": [{"role": "user", "content": [clip, {"type": "text", "text": "Transcribe the recording word for word."}]}],
+            "max_tokens": 64, "temperature": 0})
+        r.raise_for_status()
+        heard = r.json()
+        listen_s = time.perf_counter() - t0
+        t0 = time.perf_counter()
+        first, transcript, pcm = None, "", 0
+        async with client.stream("POST", "/v1/chat/completions", json={
+                "messages": [{"role": "user", "content": [clip, {"type": "text", "text": "What was said in the recording? Answer briefly."}]}],
+                "modalities": ["text", "audio"], "audio": {"voice": "Ethan", "format": "pcm16"}, "max_tokens": 64,
+                "temperature": 0, "stream": True}) as r:
             r.raise_for_status()
-            spoken = r.json()["choices"][0]["message"]["audio"]
-            clip = {"type": "input_audio", "input_audio": {"data": spoken["data"], "format": "wav"}}
-            t0 = time.perf_counter()
-            r = client.post("/v1/chat/completions", json={
-                "messages": [{"role": "user", "content": [clip, {"type": "text", "text": "Transcribe the recording word for word."}]}],
-                "max_tokens": 64, "temperature": 0})
-            r.raise_for_status()
-            heard = r.json()
-            listen_s = time.perf_counter() - t0
-            t0 = time.perf_counter()
-            first, transcript, pcm = None, "", 0
-            with client.stream("POST", "/v1/chat/completions", json={
-                    "messages": [{"role": "user", "content": [clip, {"type": "text", "text": "What was said in the recording? Answer briefly."}]}],
-                    "modalities": ["text", "audio"], "audio": {"voice": "Ethan", "format": "pcm16"}, "max_tokens": 64,
-                    "temperature": 0, "stream": True}) as r:
-                r.raise_for_status()
-                for line in r.iter_lines():
-                    if not line.startswith("data: ") or line == "data: [DONE]":
-                        continue
-                    audio = json.loads(line[6:])["choices"][0]["delta"].get("audio") or {}
-                    transcript += audio.get("transcript", "")
-                    if "data" in audio:
-                        first = first or time.perf_counter() - t0
-                        pcm += len(base64.b64decode(audio["data"]))
-            answer_s = time.perf_counter() - t0
+            async for line in r.aiter_lines():
+                if not line.startswith("data: ") or line == "data: [DONE]":
+                    continue
+                audio = json.loads(line[6:])["choices"][0]["delta"].get("audio") or {}
+                transcript += audio.get("transcript", "")
+                if "data" in audio:
+                    first = first or time.perf_counter() - t0
+                    pcm += len(base64.b64decode(audio["data"]))
+        answer_s = time.perf_counter() - t0
         (Path(HF) / "omni" / "omni-said.wav").write_bytes(base64.b64decode(spoken["data"]))
-        hf_cache.commit()
-        return {"said": said, "spoken_transcript": spoken["transcript"], "heard": heard["choices"][0]["message"]["content"],
-                "heard_prompt_tokens": heard["usage"]["prompt_tokens"], "listen_s": listen_s,
-                "answer": transcript, "answer_first_audio_s": first, "answer_s": answer_s, "answer_audio_s": pcm / 2 / 24000}
+        await hf_cache.commit.aio()
+        return {"gpu": torch.cuda.get_device_name(), "said": said, "spoken_transcript": spoken["transcript"],
+                "heard": heard["choices"][0]["message"]["content"], "heard_prompt_tokens": heard["usage"]["prompt_tokens"],
+                "listen_s": listen_s, "answer": transcript, "answer_first_audio_s": first, "answer_s": answer_s,
+                "answer_audio_s": pcm / 2 / 24000}
     finally:
         server.close()
 

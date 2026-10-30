@@ -31,7 +31,7 @@ decides what runs next. [docs/DESIGN.md](docs/DESIGN.md) has the reasoning.
 | Text, hybrid linear attention | Qwen3.5, Qwen3.8 (text only) | token-exact against transformers on a tiny model; Qwen3.5-9B matches transformers layer by layer on an A40; Qwen3.8-27B answers correctly on an A100-80GB (8.8 tok/s, eager) |
 | Speech | Orpheus 3B → SNAC, streaming PCM with deadlines | real audio out of an A40: first chunk after 0.33 s, 1.3× real time (eager 3B decode on an A40; an H100 is ~3× faster) |
 | Images | DiT-XL/2 (class-conditional) → SD VAE | against diffusers; 256×256 images out of an A40, 50 steps in 0.8 s |
-| Omni | Qwen2.5-Omni (thinker → talker → token2wav): text in, text and speech out | greedy text, codes and audio match transformers on a tiny model; Qwen2.5-Omni-3B on an RTX A6000 answers in text and speech, first words at 0.1 s, first audio at 2.0–2.3 s, 0.5× real time; the audio transcribes back to the text |
+| Omni | Qwen2.5-Omni (audio tower → thinker → talker → token2wav): text and speech in, text and speech out | greedy text, codes and audio match transformers on a tiny model, with and without a clip in the prompt; Qwen2.5-Omni-3B on an RTX A6000 answers in text and speech, first words at 0.1 s, first audio at 2.0–2.3 s, 0.5× real time; the audio transcribes back to the text; given a 12 s recording of its own voice, it transcribes that word for word |
 
 ## Numbers
 
@@ -74,6 +74,18 @@ Per step on that card: thinker 11 ms, talker 4.0 ms through CUDA graphs
 through a captured forward with per-block attention, vocoder 0.19 s).
 Raw numbers are in `bench/results/omni-compare/`.
 
+Audio in: a chat message may carry WAV clips as OpenAI's `input_audio`
+parts. The clips are a source node of the request's plan; the audio
+tower is a map stepper over them that computes the log-mel frames on
+the device and fills one page per audio token (25 a second); the
+thinker's prompt is a fed prompt that takes those pages where the
+template put the audio token. The encoder's output never crosses the
+host, and the scheduler sees only pages. Qwen2.5-Omni-3B, asked to
+repeat a sentence and then given its own recording back
+(`modal run scripts/modal_gpu.py --hear --model Qwen/Qwen2.5-Omni-3B`),
+transcribes it word for word: the 12 s clip is 333 prompt tokens,
+answered in 1.0 s.
+
 Engine features: continuous batching across steppers, chunked prefill,
 block-level prefix caching, LIFO preemption with cache recovery, EDF
 scheduling from stream deadlines, an online cost model, CUDA graphs for
@@ -81,7 +93,7 @@ decode, Triton paged attention, repetition penalty, stop strings, SSE
 streaming.
 
 Not yet: tensor parallelism, multi-node, speculative decoding, quantization,
-audio and vision inputs.
+vision inputs.
 
 ## Use
 
@@ -91,7 +103,8 @@ pip install maturin && maturin develop --release          # or: pip install .
 omni generate Qwen/Qwen2.5-0.5B-Instruct --prompt "What is a page table?" --chat
 omni serve Qwen/Qwen2.5-1.5B-Instruct                      # /v1/chat/completions, /v1/completions
 omni serve canopylabs/orpheus-3b-0.1-ft --pipeline orpheus # + /v1/audio/speech (wav or pcm, streamed)
-omni serve Qwen/Qwen2.5-Omni-3B --pipeline qwen-omni       # chat with "modalities": ["text", "audio"] answers in text and speech
+omni serve Qwen/Qwen2.5-Omni-3B --pipeline qwen-omni       # chat with "modalities": ["text", "audio"] answers in text and speech;
+                                                           # input_audio parts (WAV) in a message are heard
 omni serve path/to/dit-xl-2-256 --pipeline dit             # /v1/images/generations (prompt = ImageNet class)
 ```
 

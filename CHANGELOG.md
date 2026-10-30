@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.3.0
+
+Audio in.  A chat message may carry WAV clips as OpenAI's `input_audio`
+parts (any rate, any PCM width; resampled by a windowed sinc).  The
+request's clips are a source node of the plan, given at submit and
+finished from the start; the thinker's audio tower is a map stepper over
+them that computes Whisper's log-mel frames on the device exactly as the
+model's processor does, at a thousandth of its cost (the processor pads
+every clip to 300 s), and fills one scheduler-owned page per audio token;
+the thinker's prompt is a fed prompt that takes those pages where the
+template put the audio token, and the talker's prompt grows by the same
+positions.  Inputs are nodes, so the scheduler learned nothing about
+audio: a source kind, map nodes that emit pages, fed prompts that say
+where their input goes, and a fed node that fails when its input ends
+short.  `/v1/models` lists what a server takes in.
+
+Qwen2.5-Omni-3B hears a 12 s recording of its own voice back and
+transcribes it word for word (333 prompt tokens, 1.0 s to the answer, on
+Modal); the tiny model's text and speech match transformers on a clip's
+features at the processor's own frame counts.  transformers modules go
+into the arena straight from host memory (a 22 GB card ran out while the
+audio tower was copied twice).
+
 ## 0.2.1
 
 token2wav runs 2.4 s of speech in 0.59 s on an RTX A6000 (was 1.33 s):

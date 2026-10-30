@@ -321,8 +321,10 @@ def create_app(server: Server) -> Starlette:
 
     async def models(_: Request):
         pipelines = [name for name, p in (("text", server.text_plan), ("speech", server.speech_plan), ("image", server.image_plan),
-                                          ("omni", server.omni_plan), ("listen", server.listen_plans)) if p]
-        return JSONResponse({"object": "list", "data": [{"id": server.model, "object": "model", "owned_by": "omni", "pipelines": pipelines}]})
+                                          ("omni", server.omni_plan)) if p]
+        inputs = [name for name, p in (("text", server.text_plan), ("audio", server.listen_plans)) if p]
+        return JSONResponse({"object": "list", "data": [{"id": server.model, "object": "model", "owned_by": "omni",
+                                                         "pipelines": pipelines, "inputs": inputs}]})
 
     async def chat(request: Request):
         if server.text_plan is None:
