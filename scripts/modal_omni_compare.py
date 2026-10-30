@@ -1,6 +1,9 @@
 """Qwen3-Omni head to head on one Modal GPU: vLLM-Omni, then omni, measured by both engines' clients.
 
-    modal run scripts/modal_omni_compare.py --gpu H200 --levels 1,4,8,16
+    modal run --detach scripts/modal_omni_compare.py --levels 1,4,8,16
+    modal volume get omni-hf-cache omni/compare/H200.json bench/results/qwen3-omni/   # when it is done
+
+Results are written to the volume as they come (the run outlives a client that loses its connection).
 
 vLLM-Omni 0.32.0 lives in its own venv (torch 2.13, CUDA 13) beside omni's (torch 2.8).  Each server is
 started in the container, warmed up, then driven by bench/pipelines.py (first audio, real-time factor,
@@ -74,17 +77,21 @@ def _kill(*patterns: str) -> None:
     time.sleep(5)
 
 
-def _ours(levels: list[int]) -> list[dict]:
+def _ours(levels: list[int], save) -> list[dict]:
     import subprocess
 
     base = ["python", "/root/bench/pipelines.py", "omni", MODEL, "--url", f"http://127.0.0.1:{PORT}", "--format", "wav",
             "--temperature", "0", "--voice", "Ethan"]
     subprocess.run(base + ["--text", WARM], check=True, capture_output=True)
-    return [json.loads(subprocess.run(base + ["--concurrency", str(c), "--text", *PROMPTS], check=True, capture_output=True,
-                                      text=True).stdout) for c in levels]
+    results = []
+    for c in levels:
+        r = subprocess.run(base + ["--concurrency", str(c), "--text", *PROMPTS], capture_output=True, text=True)
+        results.append(json.loads(r.stdout) if r.returncode == 0 else {"concurrency": c, "error": r.stderr[-3000:]})
+        save(results)
+    return results
 
 
-def _theirs(levels: list[int], out: str) -> list[dict]:
+def _theirs(levels: list[int], out: str, save) -> list[dict]:
     """vllm bench serve, their workload: random 2500 tokens in, 900 out ignoring the end, text and audio."""
     import subprocess
 
@@ -104,6 +111,7 @@ def _theirs(levels: list[int], out: str) -> list[dict]:
         data = json.loads((Path(out) / name).read_text())
         results.append({"concurrency": c, **{k: v for k, v in data.items() if any(m in k for m in (
             "audio_ttfp", "audio_rtf", "ttft", "e2el", "completed", "duration", "request_throughput"))}})
+        save(results)
     return results
 
 
@@ -118,6 +126,16 @@ def compare(levels: list[int], engines: list[str]) -> dict:
     snapshot_download(MODEL, allow_patterns=["*.json", "*.safetensors", "*.txt", "*.jinja"])
     hf_cache.commit()
     out = {"gpu": torch.cuda.get_device_name()}
+    where = Path("/root/.cache/huggingface/omni/compare") / f"{out['gpu'].split()[-1]}.json"
+    where.parent.mkdir(parents=True, exist_ok=True)
+
+    def keep(engine: str, part: str):
+        def save(results):
+            out.setdefault(engine, {})[part] = results
+            where.write_text(json.dumps(out, indent=2))
+            hf_cache.commit()
+        return save
+
     for engine in engines:
         log = f"/tmp/{engine}.log"
         if engine == "omni":
@@ -137,9 +155,10 @@ def compare(levels: list[int], engines: list[str]) -> dict:
             proc = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, env={**os.environ})
         try:
             _up(proc, log)
-            out[engine] = {"ours": _ours(levels), "theirs": _theirs(levels, f"/tmp/bench-{engine}")}
+            _ours(levels, keep(engine, "ours"))
+            _theirs(levels, f"/tmp/bench-{engine}", keep(engine, "theirs"))
         except Exception as e:  # noqa: BLE001  (report it and go on to the next engine)
-            out[engine] = {"error": str(e)[-4000:]}
+            keep(engine, "error")(str(e)[-4000:])
         finally:
             proc.terminate()
             proc.wait(timeout=120)
