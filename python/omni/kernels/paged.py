@@ -27,6 +27,7 @@ def _attention(
     stride_tb,
     NUM_QBLOCKS,
     PPC: tl.constexpr, TPP: tl.constexpr, G: tl.constexpr, D: tl.constexpr, BLOCK_M: tl.constexpr,
+    BLOCK_N: tl.constexpr,
 ):
     pid = tl.program_id(0)
     kvh = tl.program_id(1)
@@ -34,6 +35,8 @@ def _attention(
     mb = pid % NUM_QBLOCKS
     q_start = tl.load(CU + b)
     nq = tl.load(CU + b + 1) - q_start
+    if mb * BLOCK_M >= nq * G:
+        return  # past the row's queries (the grid is sized for the longest row; a graph's spare rows have none)
     L = tl.load(LENS + b)
 
     rows = mb * BLOCK_M + tl.arange(0, BLOCK_M)
@@ -50,16 +53,16 @@ def _attention(
     acc = tl.zeros([BLOCK_M, D], tl.float32)
 
     last_tok = tl.minimum(nq - 1, ((mb + 1) * BLOCK_M - 1) // G)
-    n_blocks = (L - nq + last_tok) // TPP + 1
-    kt = tl.arange(0, TPP)
+    n_blocks = tl.cdiv(L - nq + last_tok + 1, BLOCK_N)
+    kn = tl.arange(0, BLOCK_N)
     for j in range(0, n_blocks):
-        page = tl.load(TABLES + b * stride_tb + j)
-        # Chunk offsets exceed 2^31 elements in a large arena: keep them in 64 bits.
-        chunk = (page // PPC).to(tl.int64)
-        slot = page % PPC
-        kpos = j * TPP + kt
+        # BLOCK_N keys a step, gathered from the pages they are on.
+        kpos = j * BLOCK_N + kn
         k_ok = kpos < L
-        k = tl.load(K + chunk * stride_kc + slot * stride_kp + kvh * stride_kh + kt[:, None] * stride_kt + d[None, :], mask=k_ok[:, None], other=0.0)
+        page = tl.load(TABLES + b * stride_tb + kpos // TPP, mask=k_ok, other=0)
+        # Chunk offsets exceed 2^31 elements in a large arena: keep them in 64 bits.
+        base = (page // PPC).to(tl.int64) * stride_kc + (page % PPC) * stride_kp + (kpos % TPP) * stride_kt
+        k = tl.load(K + base[:, None] + kvh * stride_kh + d[None, :], mask=k_ok[:, None], other=0.0)
         s = tl.dot(q, tl.trans(k)) * scale
         s = tl.where((kpos[None, :] <= qpos[:, None]) & k_ok[None, :] & row_ok[:, None], s, float("-inf"))
         m_new = tl.maximum(m_i, tl.max(s, 1))
@@ -67,7 +70,8 @@ def _attention(
         p = tl.exp(s - m_new[:, None])
         l_i = l_i * alpha + tl.sum(p, 1)
         acc = acc * alpha[:, None]
-        v = tl.load(V + chunk * stride_vc + slot * stride_vp + kvh * stride_vh + kt[:, None] * stride_vt + d[None, :], mask=k_ok[:, None], other=0.0)
+        vbase = (page // PPC).to(tl.int64) * stride_vc + (page % PPC) * stride_vp + (kpos % TPP) * stride_vt
+        v = tl.load(V + vbase[:, None] + kvh * stride_vh + d[None, :], mask=k_ok[:, None], other=0.0)
         acc += tl.dot(p.to(v.dtype), v)
         m_i = m_new
 
@@ -82,7 +86,9 @@ def attention(q, k_cache, v_cache, cu_seqlens_q, seq_lens, block_tables, tokens_
     G = H // kvh
     B = seq_lens.shape[0]
     max_q = max_seqlen_q
-    block_m = 16 if max_q * G <= 16 else 64
+    # Query rows per program (tokens x the group's heads): more for long prompts, so each block of keys
+    # read is used by more queries; 128 rows of a large head would not fit the registers.
+    block_m = 16 if max_q * G <= 16 else 64 if max_q * G <= 512 or D > 128 else 128
     nqb = triton.cdiv(max_q * G, block_m)
     out = torch.empty_like(q)
     _attention[(B * nqb, kvh)](
@@ -93,7 +99,7 @@ def attention(q, k_cache, v_cache, cu_seqlens_q, seq_lens, block_tables, tokens_
         out.stride(0), out.stride(1),
         block_tables.stride(0),
         nqb,
-        PPC=k_cache.shape[1], TPP=tokens_per_page, G=G, D=D, BLOCK_M=block_m,
+        PPC=k_cache.shape[1], TPP=tokens_per_page, G=G, D=D, BLOCK_M=block_m, BLOCK_N=64 if D <= 128 else 32,
         num_warps=4 if block_m == 16 else 8,
     )
     return out

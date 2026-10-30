@@ -52,6 +52,18 @@ def test_attention_head_dim_128_and_fp16():
     torch.testing.assert_close(got, want, atol=2e-2, rtol=2e-2)
 
 
+@pytest.mark.parametrize("rows", [
+    [(300, 300), (1, 90), (129, 400)],  # 128 query rows a program, keys from many pages
+    [(0, 1), (200, 260), (0, 1)],  # rows with no queries, as a graph's spare rows are
+])
+def test_attention_long_prompts(rows):
+    q, kc, vc, cu, lens, tables = paged_case(7, rows, kvh=4, G=8, D=128, chunks=64, ppc=4)
+    max_q = max(nq for nq, _ in rows)
+    got = paged.attention(q, kc, vc, cu, lens, tables, 16, 128**-0.5, max_q)
+    want = reference.attention(q, kc, vc, cu, lens, tables, 16, 128**-0.5, max_q)
+    torch.testing.assert_close(got, want, atol=2e-2, rtol=2e-2)
+
+
 @pytest.mark.parametrize("D", [256, 32])
 def test_attention_other_head_dims(D):
     q, kc, vc, cu, lens, tables = paged_case(5, [(1, 40), (9, 9), (1, 130)], kvh=4, G=4, D=D)
