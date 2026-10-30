@@ -19,6 +19,24 @@ tokens before it, since where its positions go depends on them.  RoPE
 positions are apart from KV slots in a batch and in the decode graphs,
 and `Llama.rotary` is the one place the tables are read.
 
+A review of everything since 0.2.1 fixed what it found.  A prompt
+chunk that cut a picture, or ended before one, failed its whole launch;
+positions() now lays out any prefix, and the decode shift comes from the
+grids, so the thinker keeps nothing per request.  The repetition penalty
+gathered at placeholders (a device assert on CUDA).  A one-token prompt
+chunk holding a placeholder took the decode graph and embedded the last
+vocabulary row.  The vision tower's rotary frequencies were bf16 on CUDA
+(cos off by up to 0.05 at 448 px); they stay float32, as transformers
+keeps them.  A WAV header claiming an odd rate (44101 Hz) asked the
+resampler for gigabytes; such rates and 0 Hz are refused.  Media
+decoding runs off the event loop; malformed messages and parts, video
+parts and decompression bombs are a 400; images are turned upright by
+their EXIF orientation.  truncate refuses before rewinding anything,
+feed on a source is an error instead of a panic, and a plan of sources
+alone is refused.  The talker's positions are its slots, as
+transformers' talker has them for a single request (generate drops an
+all-ones mask, so its image-aware branch never runs).
+
 A picture, and a clip then a picture, match transformers' text and
 speech on the tiny model; the server sees a PNG.  Qwen2.5-Omni-3B on an
 A10G, shown a 448×448 drawing, says there is a red circle at the top
