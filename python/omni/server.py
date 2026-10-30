@@ -457,22 +457,24 @@ def create_app(server: Server) -> Starlette:
         def encode(pcm: bytes, header: bytes = b"") -> str:
             return base64.b64encode(header + pcm).decode()
 
-        def chunk(delta: dict, finish):
-            return {"id": rid, "object": "chat.completion.chunk", "created": created, "model": server.model,
-                    "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+        def chunk(delta: dict, finish, modality: str | None = None):
+            # `modality` says what a chunk carries, as vLLM-Omni's server and benchmark client have it.
+            out = {"id": rid, "object": "chat.completion.chunk", "created": created, "model": server.model,
+                   "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+            return out if modality is None else {**out, "modality": modality}
 
         if body.get("stream"):
             async def stream():
                 yield _sse(chunk({"role": "assistant", "content": ""}, None))
                 finish = "stop"
-                # A wav stream is one open-ended header, then samples: the deltas concatenate to a file.
-                header = wav_header(server.sample_rate) if fmt == "wav" else b""
                 async for delta, f, _, pcm in _run(server, request, submission, body):
                     if delta:
-                        yield _sse(chunk({"content": delta} if voice is None else {"audio": {"id": aid, "transcript": delta}}, None))
+                        yield _sse(chunk({"content": delta} if voice is None else {"audio": {"id": aid, "transcript": delta}},
+                                         None, "text"))
                     if pcm is not None:
-                        yield _sse(chunk({"audio": {"id": aid, "data": encode(pcm, header)}}, None))
-                        header = b""
+                        # A streamed wav chunk is a file of its own, so a player (or a benchmark) can take each as it comes.
+                        header = wav_header(server.sample_rate, data_bytes=len(pcm)) if fmt == "wav" else b""
+                        yield _sse(chunk({"audio": {"id": aid, "data": encode(pcm, header)}}, None, "audio"))
                     finish = f or finish
                 yield _sse(chunk({}, finish))
                 yield b"data: [DONE]\n\n"

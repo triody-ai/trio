@@ -234,13 +234,16 @@ async def look(model: str) -> dict:
 
 
 @app.function(image=image.add_local_file(ROOT / "bench" / "pipelines.py", "/root/bench/pipelines.py"), gpu=GPUS, **common)
-def chorus(model: str, concurrencies: list[int]) -> dict:
+def chorus(model: str, concurrencies: list[int], pipeline: str = "qwen-omni") -> dict:
     """Spoken answers to one prompt, several at once: every stream's first audio and real-time factor, per concurrency."""
     import subprocess
 
     import torch
+    from huggingface_hub import snapshot_download
 
-    server, _ = _serve(model, "qwen-omni", memory=0.8)
+    snapshot_download(model, allow_patterns=["*.json", "*.safetensors", "*.txt", "*.jinja", "spk_dict.pt"])
+    hf_cache.commit()
+    server, _ = _serve(model, pipeline, memory=0.8 if pipeline == "qwen-omni" else 0.92)
     try:
         runs = []
         warm = ["python", "/root/bench/pipelines.py", "omni", model, "--url", "http://127.0.0.1:8000", "--text", "Say hello."]
@@ -371,7 +374,7 @@ def _ditbench(model: str) -> dict:
 
 @app.local_entrypoint()
 def main(gen: bool = False, speech: bool = False, image: bool = False, hear: bool = False, see: bool = False,
-         voices: bool = False, trace: bool = False, streams: int = 1, dit: bool = False, gpu: str = "", model: str = "Qwen/Qwen2.5-0.5B-Instruct", args: str = "tests -m gpu",
+         voices: bool = False, trace: bool = False, streams: int = 1, dit: bool = False, gpu: str = "", levels: str = "1,2,4,8", model: str = "Qwen/Qwen2.5-0.5B-Instruct", args: str = "tests -m gpu",
          steps: int = 50):
     opts = {"gpu": gpu} if gpu else {}
     if gen:
@@ -385,7 +388,8 @@ def main(gen: bool = False, speech: bool = False, image: bool = False, hear: boo
     elif trace:
         print(json.dumps(timeline.with_options(**opts).remote(model, streams)))
     elif voices:
-        print(json.dumps(chorus.with_options(**opts).remote(model, [1, 2, 4, 8]), indent=2))
+        pipeline = "qwen3-omni" if "Qwen3-Omni" in model else "qwen-omni"
+        print(json.dumps(chorus.with_options(**opts).remote(model, [int(c) for c in levels.split(",")], pipeline), indent=2))
     elif speech:
         print(speak.with_options(**opts).remote("canopylabs/orpheus-3b-0.1-ft", "Pages, streams and plans: an engine that treats a model as a graph."))
     elif image:

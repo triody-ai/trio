@@ -114,18 +114,24 @@ def test_streamed_audio(served):
     torch.testing.assert_close(pcm(data, "pcm16"), wav.float(), atol=2e-3, rtol=0)
 
 
-def test_streamed_wav_is_one_file(served):
+def test_streamed_wav_chunks_are_files(served):
+    """Each streamed wav chunk is a file of its own, and every chunk says its modality (vLLM-Omni's client reads both)."""
     client, model, tok, eos, _ = served
-    data = ""
+    files, kinds = [], set()
     with client.stream("POST", "/v1/chat/completions", json={
         "messages": [{"role": "user", "content": "t5 t17 t42"}], "max_tokens": 5, "temperature": 0, "stream": True,
         "modalities": ["text", "audio"], "audio": {"format": "wav"},
     }) as r:
         for line in r.iter_lines():
             if line.startswith("data: ") and line != "data: [DONE]":
-                data += (json.loads(line[6:])["choices"][0]["delta"].get("audio") or {}).get("data", "")
-    raw = base64.b64decode(data)
-    assert raw[:4] == b"RIFF" and raw.count(b"RIFF") == 1 and len(raw) > 44
+                c = json.loads(line[6:])
+                data = (c["choices"][0]["delta"].get("audio") or {}).get("data")
+                if data:
+                    files.append(base64.b64decode(data))
+                    assert c["modality"] == "audio"
+                kinds.add(c.get("modality"))
+    assert files and all(f[:4] == b"RIFF" and f[40:44] == (len(f) - 44).to_bytes(4, "little") for f in files)
+    assert {"text", "audio"} <= kinds
 
 
 def test_too_long_is_rejected_before_streaming(served):

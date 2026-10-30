@@ -128,7 +128,7 @@ def omni(a: argparse.Namespace) -> dict:
             body["temperature"] = a.temperature
         t0 = time.perf_counter()
         first_text = first_audio = None
-        transcript, data = "", ""
+        transcript, pieces = "", []
         chunks = []  # (arrival, seconds of audio)
         with httpx.stream("POST", f"{url}/v1/chat/completions", json=body, timeout=600) as r:
             r.raise_for_status()
@@ -150,15 +150,13 @@ def omni(a: argparse.Namespace) -> dict:
                 if audio.get("data"):
                     at = time.perf_counter() - t0
                     first_audio = first_audio or at
-                    data += audio["data"]
                     piece = base64.b64decode(audio["data"])
-                    if a.format == "wav" and piece[:4] == b"RIFF":
+                    if piece[:4] == b"RIFF":  # a wav chunk is a file of its own (omni, vLLM-Omni)
                         piece = piece[44:]
+                    pieces.append(piece)
                     chunks.append((at, len(piece) / 2 / a.rate))
         total = time.perf_counter() - t0
-        pcm = base64.b64decode(data)
-        if a.format == "wav":
-            pcm = pcm[44:]
+        pcm = b"".join(pieces)
         seconds = len(pcm) / 2 / a.rate
         stalled, gaps = playback(chunks)
         return {"prompt": text, "transcript": transcript, "first_text_s": round(first_text or 0, 3),
