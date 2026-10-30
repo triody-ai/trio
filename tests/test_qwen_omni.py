@@ -7,7 +7,7 @@ import torch
 
 from omni import plan
 from omni.engine import Engine, chunk_for
-from omni.models.qwen_omni import Encoder, Talker, Thinker, Token2Wav, configs, positions
+from omni.models.qwen_omni import Encoder, Talker, Thinker, Token2Wav, behind, configs, positions
 
 transformers = pytest.importorskip("transformers")
 
@@ -185,7 +185,8 @@ def test_audio_in_matches_transformers(tmp_path, samples, n):
     torch.testing.assert_close(wav, hf_wav.float(), atol=2e-3, rtol=0)
 
 
-def test_image_in_matches_transformers(tmp_path):
+@pytest.mark.parametrize("max_tokens", [64, 4])  # whole, and in chunks that cut the picture
+def test_image_in_matches_transformers(tmp_path, max_tokens):
     """A picture becomes image tokens on a plane of positions; text and speech out match transformers on its patches."""
     model = make(tmp_path)
     torch.manual_seed(3)
@@ -197,7 +198,7 @@ def test_image_in_matches_transformers(tmp_path):
     assert grid.tolist() == [[1, 4, 6]] and (element.tokens, element.grid) == (6, (2, 3))
     prompt = [5, 17, VISION_BOS] + [IMAGE] * 6 + [VISION_EOS, 42, 9]
     hf_text, hf_wav = hf_run(model, prompt, thinker_new=5, talker_new=6, image=(patches, grid))
-    text, wav = omni_run(tmp_path, prompt, thinker_new=5, talker_new=6, media=[element])
+    text, wav = omni_run(tmp_path, prompt, thinker_new=5, talker_new=6, media=[element], max_tokens=max_tokens)
     assert text == hf_text
     assert wav.numel() == hf_wav.numel() > 0
     torch.testing.assert_close(wav, hf_wav.float(), atol=2e-3, rtol=0)
@@ -226,11 +227,14 @@ def test_positions_match_transformers(tmp_path):
     grids = torch.tensor([[1, 4, 6], [1, 2, 4]])
     pos, delta = model.thinker.model.get_rope_index(
         torch.tensor([ids]), grids, None, torch.ones(1, len(ids), dtype=torch.long), False, torch.tensor([37]), None)
-    ours, shift = positions([-1 if t in (AUDIO, IMAGE) else t for t in ids], [(2, 3), (1, 2)], VISION_BOS)
+    opened = [-1 if t in (AUDIO, IMAGE) else t for t in ids]
+    ours = positions(opened, [(2, 3), (1, 2)], VISION_BOS)
     assert ours.tolist() == pos[:, 0].tolist()
-    assert shift == int(delta[0, 0]) == -3  # a 2x3 plane holds six tokens in three positions; a 1x2 one two in two
-    plain, shift = positions([5, AUDIO_BOS] + [-1] * 9 + [AUDIO_EOS], [], VISION_BOS)
-    assert plain.tolist() == [list(range(12))] * 3 and shift == 0
+    assert behind([(2, 3), (1, 2)]) == int(delta[0, 0]) == -3  # a 2x3 plane holds six tokens in three positions; a 1x2 one two in two
+    # A prefix ending inside the first picture, before the second: the same positions as far as it goes.
+    assert positions(opened[:5], [(2, 3), (1, 2)], VISION_BOS).tolist() == pos[:, 0, :5].tolist()
+    plain = positions([5, AUDIO_BOS] + [-1] * 9 + [AUDIO_EOS], [], VISION_BOS)
+    assert plain.tolist() == [list(range(12))] * 3 and behind([]) == 0
 
 
 @pytest.mark.parametrize("chunk", [1, 2, 3, 120])

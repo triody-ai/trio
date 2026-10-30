@@ -70,32 +70,40 @@ def talker_text_config(t: dict) -> dict:
     }
 
 
-def positions(tokens: list[int], grids: list[tuple[int, int]], vision_start: int) -> tuple[np.ndarray, int]:
-    """TM-RoPE positions [3, n] of a prompt, and how far its decode positions then sit behind its slots.
+def positions(tokens: list[int], grids: list[tuple[int, int]], vision_start: int) -> np.ndarray:
+    """TM-RoPE positions [3, n] of a prompt, or of as much of it as has been seen.
 
     Text and audio advance the three axes together.  An image, the run of
     placeholders after a vision-start token, lays out on a plane: one time
     for all its tokens, rows and columns of its merged grid (`grids`, in
-    prompt order); what follows continues from the plane's far corner.
+    prompt order); what follows continues from the plane's far corner.  A
+    prefix may end inside an image, and the grids of images not yet seen
+    go unused.
     """
     tokens = np.asarray(tokens)
     n = len(tokens)
     pos = np.broadcast_to(np.arange(n), (3, n))
     if not grids:
-        return pos, 0
+        return pos
     starts = np.flatnonzero((tokens < 0) & (np.roll(tokens, 1) == vision_start))
-    if len(starts) != len(grids):
+    if len(starts) > len(grids):
         raise ValueError(f"{len(starts)} images in the prompt for {len(grids)} grids")
     shift = np.zeros(n, dtype=np.int64)
     for s, (h, w) in zip(starts, grids):
         shift[s + h * w :] += max(h, w) - h * w
     pos = pos + shift
     for s, (h, w) in zip(starts, grids):
-        r, c = np.divmod(np.arange(h * w), w)
-        pos[1, s : s + h * w] = pos[0, s] + r
-        pos[2, s : s + h * w] = pos[0, s] + c
-        pos[0, s : s + h * w] = pos[0, s]
-    return pos, int(pos.max()) + 1 - n
+        m = min(h * w, n - s)
+        r, c = np.divmod(np.arange(m), w)
+        pos[1, s : s + m] = pos[0, s] + r
+        pos[2, s : s + m] = pos[0, s] + c
+        pos[0, s : s + m] = pos[0, s]
+    return pos
+
+
+def behind(grids: list[tuple[int, int]]) -> int:
+    """How far a prompt's decode positions sit behind its slots: a plane of h x w tokens takes max(h, w) positions."""
+    return sum(max(h, w) - h * w for h, w in grids)
 
 
 class Thinker(Llama):
@@ -103,10 +111,10 @@ class Thinker(Llama):
 
     Its RoPE has three axes mixed by frequency band (mrope sections).  Text
     and clips keep them equal; an image's tokens take a plane of positions
-    and the decode after it sits behind its slots, which `shift` remembers
-    per request.  A row's cond is `[bos, *grids]` when it speaks (the
-    speaker's text-bos token, then each image's merged rows and columns)
-    and `[*grids]` when it does not.
+    and the decode after it sits behind its slots by what the planes saved.
+    A row's cond is `[bos, *grids]` when it speaks (the speaker's text-bos
+    token, then each image's merged rows and columns) and `[*grids]` when
+    it does not.
     """
 
     rope_axes = 3
@@ -118,7 +126,6 @@ class Thinker(Llama):
         self.text_eos = talker["tts_text_end_token_id"]
         self.vision_start = thinker["vision_start_token_id"]
         self.sections = self.cfg.rope_scaling["mrope_section"]
-        self.shift: dict[int, int] = {}
         # One page per position: its last hidden state plus its token's embedding, for the talker.
         self.manifest = replace(self.manifest, emit=self.cfg.hidden * (4 if dtype == torch.float32 else 2))
 
@@ -137,13 +144,12 @@ class Thinker(Llama):
         cos, sin = self.cos[positions], self.sin[positions]  # [3, T, half]
         return cos[self.axis, :, self.lane].t(), sin[self.axis, :, self.lane].t()
 
-    def end(self, request: int) -> None:
-        self.shift.pop(request, None)
-
     @staticmethod
     def _cond(r) -> tuple[int | None, list[tuple[int, int]]]:
         """A row's speaker text-bos token (None when it does not speak) and its images' grids."""
         values = r.cond[1] if r.cond else []
+        if r.emit and not values:
+            raise ValueError("a speaking thinker needs its speaker's text-bos token in its cond")
         bos, dims = (values[0], values[1:]) if r.emit else (None, values)
         return bos, list(zip(dims[::2], dims[1::2]))
 
@@ -152,15 +158,13 @@ class Thinker(Llama):
         cols, apart = [], False
         for r in rows:
             n = len(r.tokens)
-            if r.generated == 0 and (grids := self._cond(r)[1]):
+            grids = self._cond(r)[1]
+            if r.generated == 0 and grids:
                 # A prompt chunk with images: lay out the prompt so far (a fed chunk carries what came before it).
-                pos, delta = positions(r.context + r.tokens, grids, self.vision_start)
-                if r.sample and delta:
-                    self.shift[r.request] = delta
-                cols.append(pos[:, r.start :])
+                cols.append(positions(r.context + r.tokens, grids, self.vision_start)[:, r.start :])
                 apart = True
             else:
-                delta = self.shift.get(r.request, 0)
+                delta = behind(grids)
                 cols.append(np.broadcast_to(np.arange(r.start, r.start + n) + delta, (3, n)))
                 apart |= delta != 0
         return np.concatenate(cols, axis=1) if apart else None
@@ -184,7 +188,7 @@ class Thinker(Llama):
 
     @torch.inference_mode()
     def step(self, rows: list) -> list:
-        if self.graphs is not None and self.graphs.fits(rows):
+        if self.graphs is not None and self.graphs.fits(rows) and not any(r.embeds for r in rows):
             logits, hidden = self.graphs.run(rows, self._rope(rows))
             ids = self.graphs.input_ids[: len(rows)]
             s = Sampling.build(rows, self.device)

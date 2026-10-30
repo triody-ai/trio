@@ -40,7 +40,7 @@ class Sampling:
             top_p=to(top_p, torch.float32),
             penalty=to(penalties, torch.float32),
             penalties=penalties,
-            seen=[rows[i].context + rows[i].tokens if p != 1.0 else [] for i, p in zip(idx, penalties)],
+            seen=[[t for t in rows[i].context + rows[i].tokens if t >= 0] if p != 1.0 else [] for i, p in zip(idx, penalties)],
             all_greedy=all(t <= 0 for t in temperature),
             any_top_k=any(k > 0 for k in top_k),
             max_top_k=max((k for k in top_k if k > 0), default=0),
