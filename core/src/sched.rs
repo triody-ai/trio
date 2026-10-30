@@ -713,8 +713,8 @@ impl Scheduler {
                     let (_, input) = input_of(req, n);
                     let prompt = tokens.len() - *generated as usize;
                     let ready = if *computed < prompt {
-                        // The prompt runs once every position its input supplies has arrived.
-                        input.head() >= feed.warmup
+                        // The prompt runs as far as its input has come, a chunk at a time.
+                        arrived(&tokens[..prompt], *computed, input.head()) > *computed
                     } else {
                         // Decode: needs the next input position, or a finished input (the stepper pads).
                         input.head() > feed.consumed || input.eos().is_some()
@@ -801,7 +801,8 @@ impl Scheduler {
             ));
         }
         // A fed node reads its positions' pages from its input before anything is borrowed mutably.
-        let fed_pages: Option<Vec<PageId>> = {
+        // With the pages, where a prompt chunk ends: as far as the input has come.
+        let (fed_pages, embeds_end): (Option<Vec<PageId>>, usize) = {
             let req = &self.requests[&id];
             match &req.nodes[n] {
                 NodeState::Ar {
@@ -813,22 +814,27 @@ impl Scheduler {
                 } => {
                     let (_, input) = input_of(req, n);
                     let prompt = tokens.len() - *generated as usize;
-                    Some(if *computed < prompt {
+                    if *computed < prompt {
                         // The pages of the placeholders in this chunk, in order.
-                        let end = (*computed + room as usize).min(prompt);
+                        let end = (*computed + room as usize).min(arrived(
+                            &tokens[..prompt],
+                            *computed,
+                            input.head(),
+                        ));
                         let holes = |range: &[i32]| range.iter().filter(|&&t| t < 0).count() as u64;
-                        pages_at(
+                        let pages = pages_at(
                             input,
                             holes(&tokens[..*computed]),
                             holes(&tokens[*computed..end]),
-                        )
+                        );
+                        (Some(pages), end)
                     } else if input.head() > feed.consumed {
-                        pages_at(input, feed.consumed, 1)
+                        (Some(pages_at(input, feed.consumed, 1)), 0)
                     } else {
-                        Vec::new()
-                    })
+                        (Some(Vec::new()), 0)
+                    }
                 }
-                _ => None,
+                _ => (None, 0),
             }
         };
         let req = self.requests.get_mut(&id).unwrap();
@@ -879,7 +885,13 @@ impl Scheduler {
                     // The last token must be recomputed to produce logits.
                     *computed = cached.min(tokens.len().saturating_sub(1));
                 }
-                let n_tok = (tokens.len() - *computed).min(room as usize);
+                // A fed prompt runs as far as its input has come (the pages taken above are that far).
+                let n_tok = match feed {
+                    Some(_) if *computed < tokens.len() - *generated as usize => {
+                        embeds_end - *computed
+                    }
+                    _ => (tokens.len() - *computed).min(room as usize),
+                };
                 let end = *computed + n_tok;
                 let need = end.div_ceil(tpp as usize);
                 if pages.len() < need {
@@ -1566,6 +1578,21 @@ fn map_out(state: &NodeState, out: &Stream, stride: u64, pos: u64) -> u64 {
         .checked_div(consumed.div_ceil(stride))
         .unwrap_or(0);
     (pos / stride) * per_step
+}
+
+/// The end of the longest prefix of a fed prompt whose positions are all there: from `computed`, every
+/// placeholder (-1) up to it has one of the `head` input positions that have arrived.
+fn arrived(prompt: &[i32], computed: usize, head: u64) -> usize {
+    let mut holes = prompt[..computed].iter().filter(|&&t| t < 0).count() as u64;
+    for (i, &t) in prompt[computed..].iter().enumerate() {
+        if t < 0 {
+            if holes == head {
+                return computed + i;
+            }
+            holes += 1;
+        }
+    }
+    prompt.len()
 }
 
 /// Chained hashes of every full block of `tokens` starting at block
@@ -2815,20 +2842,26 @@ mod fed_tests {
                     } else {
                         assert_eq!(cond, &Some(Payload::Tokens(vec![42])));
                         talker_rows.push((*start as usize, embeds.len(), *sample, tokens.clone()));
-                        outs.push(RowOutput::Token(9));
+                        outs.push(if *sample {
+                            RowOutput::Token(9)
+                        } else {
+                            RowOutput::Nothing
+                        });
                     }
                 }
                 s.complete(l.id, outs, 0.001).unwrap();
             }
             events.extend(s.drain_events());
         }
-        // Prefill of 5 placeholder positions plus the first feed, sampling at the end.
-        assert_eq!(talker_rows[0], (0, 6, true, vec![-1; 6]));
+        // Prefill as the thinker's pages come: its 5 prompt positions as soon as they are
+        // there, then the first feed, sampling at the end.
+        assert_eq!(talker_rows[0], (0, 5, false, vec![-1; 5]));
+        assert_eq!(talker_rows[1], (5, 1, true, vec![-1]));
         // The thinker computed 7 positions (5 prompt, 2 decode inputs); after the
         // 6 the prompt took, one feed remains, then the talker runs on nothing.
-        let decode: Vec<(usize, usize)> = talker_rows[1..].iter().map(|r| (r.0, r.1)).collect();
+        let decode: Vec<(usize, usize)> = talker_rows[2..].iter().map(|r| (r.0, r.1)).collect();
         assert_eq!(decode, vec![(6, 1), (7, 0), (8, 0), (9, 0)]);
-        assert!(talker_rows[1..].iter().all(|r| r.2 && r.3 == vec![9]));
+        assert!(talker_rows[2..].iter().all(|r| r.2 && r.3 == vec![9]));
         let thinker_out = events
             .iter()
             .filter(|e| matches!(e, Event::Output { node: 0, .. }))
@@ -2896,7 +2929,11 @@ mod fed_tests {
                             panic!()
                         };
                         if l.stepper != 0 {
-                            return RowOutput::Token(9);
+                            return if *sample {
+                                RowOutput::Token(9)
+                            } else {
+                                RowOutput::Nothing
+                            }; // a talker chunk before its last samples nothing
                         }
                         let extras = if pages {
                             let pages = emit[..tokens.len()].to_vec();
@@ -3015,7 +3052,11 @@ mod fed_tests {
                             panic!()
                         };
                         if l.stepper != 0 {
-                            return RowOutput::Token(9);
+                            return if *sample {
+                                RowOutput::Token(9)
+                            } else {
+                                RowOutput::Nothing
+                            };
                         }
                         let pages = emit[..tokens.len()].to_vec();
                         let extras =
@@ -3148,10 +3189,26 @@ mod fed_tests {
             inputs,
         )
         .unwrap();
-        // The thinker waits for the encoder; the encoder runs once over the whole clip.
-        let launches = s.tick(0);
-        assert_eq!(launches.len(), 1);
-        let l = launches.into_iter().next().unwrap();
+        // The encoder runs once over the whole clip; meanwhile the thinker runs the text before it.
+        let mut launches = s.tick(0);
+        assert_eq!(launches.len(), 2);
+        let text = launches.pop().unwrap();
+        let RowKind::Ar {
+            tokens,
+            embeds,
+            sample,
+            ..
+        } = &text.rows[0].kind
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (tokens.as_slice(), embeds.len(), *sample),
+            (&[10][..], 0, false)
+        );
+        s.complete(text.id, vec![RowOutput::Nothing], 0.001)
+            .unwrap();
+        let l = launches.pop().unwrap();
         assert_eq!(l.stepper, 0);
         let RowKind::Map {
             elements,
@@ -3177,9 +3234,9 @@ mod fed_tests {
             0.001,
         )
         .unwrap();
-        // Now the thinker's prefill, in two chunks: each carries the pages of its own
-        // placeholders, and the second the tokens before it, since where a fed prompt's
-        // positions go depends on what came before.
+        // Now the rest of the thinker's prefill, in chunks of three: each carries the pages of
+        // its own placeholders and the tokens before it, since where a fed prompt's positions
+        // go depends on what came before.
         let l = s.tick(0).into_iter().next().unwrap();
         assert_eq!(l.stepper, 1);
         let RowKind::Ar {
@@ -3201,7 +3258,7 @@ mod fed_tests {
                 *sample,
                 context.as_slice()
             ),
-            (&[10, -1, -1][..], &pages[..2], 3, false, &[][..])
+            (&[-1, -1, -1][..], &pages[..], 3, false, &[10][..])
         );
         s.complete(l.id, vec![RowOutput::Nothing], 0.001).unwrap();
         let l = s.tick(0).into_iter().next().unwrap();
@@ -3222,7 +3279,7 @@ mod fed_tests {
                 *sample,
                 context.as_slice()
             ),
-            (&[-1, 11][..], &pages[2..], true, &[10, -1, -1][..])
+            (&[11][..], &[][..], true, &[10, -1, -1, -1][..])
         );
         s.complete(l.id, vec![RowOutput::Token(7)], 0.001).unwrap();
         // Decode: the input is finished, so steps get no page and the thinker goes on alone.
@@ -3294,7 +3351,12 @@ mod fed_tests {
             inputs,
         )
         .unwrap();
-        let l = s.tick(0).into_iter().next().unwrap();
+        // The encoder, and the thinker's text before the clip, which samples nothing.
+        let mut launches = s.tick(0);
+        let text = launches.pop().unwrap();
+        s.complete(text.id, vec![RowOutput::Nothing], 0.001)
+            .unwrap();
+        let l = launches.pop().unwrap();
         let RowKind::Map { emit, .. } = &l.rows[0].kind else {
             panic!()
         };
