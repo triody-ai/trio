@@ -115,7 +115,8 @@ def omni_run(path, prompt, thinker_new, talker_new, max_tokens=64, device="cpu",
              eos=(CODEC_PAD, CODEC_END), media=None, first=0):
     """Run the plan; `media` are the encoder's elements for the prompt's AUDIO and IMAGE tokens, in order."""
     steppers = [Thinker(str(path), dtype=torch.float32, tokens_per_page=tpp, max_tokens=max_tokens),
-                Talker(str(path), dtype=torch.float32, tokens_per_page=tpp, max_tokens=max_tokens), wav or Token2Wav(str(path))]
+                Talker(str(path), dtype=torch.float32, tokens_per_page=tpp, max_tokens=max_tokens),
+                wav or Token2Wav(str(path), dit_dtype=torch.float32)]  # float32 throughout, to compare with transformers
     if media:
         steppers.insert(0, Encoder(str(path), dtype=torch.float32))
     engine = Engine(device, memory=64 * MB, chunk_bytes=chunk_for(steppers))
@@ -318,9 +319,9 @@ def test_text_and_audio_match_transformers(tmp_path, max_tokens):
     torch.testing.assert_close(wav, hf_wav.float(), atol=2e-3, rtol=0)
 
 
-def vocoder(path, device="cpu"):
+def vocoder(path, device="cpu", **kw):
     """A bound Token2Wav on the tiny model."""
-    wav = Token2Wav(str(path))
+    wav = Token2Wav(str(path), **kw)
     engine = Engine(device, memory=64 * MB, chunk_bytes=chunk_for([wav]))
     engine.add(wav)
     return wav
@@ -387,7 +388,7 @@ def test_chunks_synthesized_together_match_alone(tmp_path):
 def test_captured_sampling_matches_eager(tmp_path):
     """A chunk with its full right context goes through the padded graph; same noise, same mel."""
     make(tmp_path)
-    wav = vocoder(tmp_path, "cuda")
+    wav = vocoder(tmp_path, "cuda", dit_dtype=torch.float32)  # exact in float32; bf16 is checked against it below
     n = wav.chunk + wav.context
     codes = torch.randint(0, 40, (1, n), device="cuda")
     torch.manual_seed(5)
@@ -410,6 +411,20 @@ def test_captured_sampling_matches_eager(tmp_path):
     # And through synthesize(): the padded path yields the chunk's samples.
     a = wav.synthesize([whole])[0]
     assert len(a) == wav.chunk * wav.samples_per_code * 2 and wav.samples_per_code == 8
+
+
+@pytest.mark.gpu
+@torch.inference_mode()
+def test_a_bf16_dit_is_close_to_float32(tmp_path):
+    """The DiT in bf16 against float32: the same mel to within a few percent."""
+    make(tmp_path)
+    wide, half = vocoder(tmp_path, "cuda"), vocoder(tmp_path, "cuda", dit_dtype=torch.bfloat16)
+    assert half.dit_dtype == torch.bfloat16
+    torch.manual_seed(8)
+    n = half.chunk + half.context
+    c = Chunk(torch.randint(0, 40, (n,)).tolist(), 48, 48 + half.chunk, "tiny", True, torch.randn(2 * n, 8, device="cuda"))
+    a, b = wide.mel([c], graph=True)[0], half.mel([c], graph=True)[0]
+    assert ((b - a).norm() / a.norm()).item() < 0.05
 
 
 @pytest.mark.gpu

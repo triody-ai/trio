@@ -8,6 +8,7 @@ suite, exercise each pipeline with real weights, report numbers.
     modal run scripts/modal_gpu.py --hear --model Qwen/Qwen2.5-Omni-3B   # speak, then hear it back
     modal run scripts/modal_gpu.py --see --model Qwen/Qwen2.5-Omni-3B    # a drawn picture in a message
     modal run scripts/modal_gpu.py --voices --model Qwen/Qwen2.5-Omni-3B # spoken answers at concurrency 1, 2, 4, 8
+    modal run scripts/modal_gpu.py --trace --model Qwen/Qwen2.5-Omni-3B  # every launch of N spoken answers, timed
     modal run scripts/modal_gpu.py --gen --gpu H100 --model Qwen/Qwen3.8-27B
 """
 
@@ -242,6 +243,8 @@ def chorus(model: str, concurrencies: list[int]) -> dict:
     server, _ = _serve(model, "qwen-omni", memory=0.8)
     try:
         runs = []
+        warm = ["python", "/root/bench/pipelines.py", "omni", model, "--url", "http://127.0.0.1:8000", "--text", "Say hello."]
+        subprocess.run(warm, capture_output=True, check=True)  # compile and autotune before anything is measured
         for c in concurrencies:
             cmd = ["python", "/root/bench/pipelines.py", "omni", model, "--url", "http://127.0.0.1:8000",
                    "--concurrency", str(c), "--temperature", "0", "--max-tokens", "128"]
@@ -251,9 +254,124 @@ def chorus(model: str, concurrencies: list[int]) -> dict:
         server.close()
 
 
+@app.function(gpu=GPUS, **common)
+async def timeline(model: str, n: int) -> dict:
+    """Every launch of `n` spoken answers at once, after a warm-up: when it started, how long, how many rows."""
+    import asyncio
+    import base64
+    import json
+    import logging
+    import time
+
+    import torch
+
+    server, client = _serve(model, "qwen-omni", memory=0.8)
+    launches = []
+
+    class Record(logging.Handler):
+        def emit(self, r):
+            if r.msg.startswith("%s: %d rows"):
+                name, rows, ms = r.args
+                launches.append((time.perf_counter() - ms / 1e3, name, rows, ms))
+
+    log = logging.getLogger("omni")
+    log.setLevel(logging.DEBUG)
+    log.addHandler(Record())
+    body = {"messages": [{"role": "user", "content": "In two sentences, what is a page table?"}],
+            "modalities": ["text", "audio"], "audio": {"voice": "Chelsie", "format": "pcm16"}, "max_tokens": 128,
+            "temperature": 0, "stream": True}
+
+    async def one():
+        t0, first_text, audio = time.perf_counter(), None, []
+        async with client.stream("POST", "/v1/chat/completions", json=body) as r:
+            async for line in r.aiter_lines():
+                if not line.startswith("data: ") or line == "data: [DONE]":
+                    continue
+                a = json.loads(line[6:])["choices"][0]["delta"].get("audio") or {}
+                if a.get("transcript") and first_text is None:
+                    first_text = time.perf_counter() - t0
+                if "data" in a:
+                    audio.append((round(time.perf_counter() - t0, 3), len(base64.b64decode(a["data"])) / 2 / 24000))
+        return t0, first_text, audio
+
+    try:
+        await one()  # warm up
+        launches.clear()
+        runs = await asyncio.gather(*(one() for _ in range(n)))
+        t0 = min(r[0] for r in runs)
+        until = max(r[0] + r[2][0][0] for r in runs)  # the last stream's first audio
+        steps = {}
+        for at, name, rows, ms in launches:
+            if at - t0 <= until - t0:
+                s = steps.setdefault(name, [0, 0.0, 0])
+                s[0] += 1
+                s[1] += ms
+                s[2] += rows
+        return {"gpu": torch.cuda.get_device_name(), "streams": n,
+                "first_text_s": [round(r[1], 3) for r in runs], "chunks": [r[2] for r in runs],
+                "before_last_first_audio": {k: {"launches": v[0], "ms": round(v[1]), "rows": v[2]} for k, v in steps.items()},
+                "launches": [(round(at - t0, 3), name, rows, round(ms, 1)) for at, name, rows, ms in launches][:400]}
+    finally:
+        server.close()
+
+
+@app.function(gpu=GPUS, **common)
+def ditbench(model: str) -> dict:
+    import torch
+
+    with torch.inference_mode():  # the steppers' tensors are inference tensors
+        return _ditbench(model)
+
+
+def _ditbench(model: str) -> dict:
+    """token2wav's DiT in float32 (TF32) and in bf16 on the real checkpoint: seconds per chunk, by batch and
+    length, and how far bf16's mel and audio are from float32's."""
+    import gc
+    import time
+
+    import torch
+    from omni.engine import Engine
+    from omni.models.qwen_omni import RIGHT, Chunk, Token2Wav
+
+    torch.manual_seed(0)
+    out, ref = {"gpu": torch.cuda.get_device_name()}, {}
+    for dtype in (torch.float32, torch.bfloat16):
+        engine = Engine("cuda", memory=6 << 30)  # an Apart thread keeps an engine alive: room for both
+        wav = Token2Wav(model, dit_dtype=dtype)
+        engine.add(wav)
+        name = wav.names[0]
+        times = {}
+        for length in wav.lengths:
+            g = torch.Generator().manual_seed(length)
+            codes = torch.randint(0, 8000, (length,), generator=g).tolist()
+            noise = torch.randn(2 * length, 80, generator=g).cuda()
+            chunk = Chunk(codes, 0, length - RIGHT, name, True, noise)
+            for b in (1, 4):
+                wav.synthesize([chunk] * b)  # warm
+                torch.cuda.synchronize()
+                t0 = time.perf_counter()
+                pcm = wav.synthesize([chunk] * b)
+                torch.cuda.synchronize()
+                times[f"len{length}_x{b}"] = round(time.perf_counter() - t0, 3)
+            mel = wav.mel([chunk], graph=True)[0].float().cpu()
+            if dtype == torch.float32:
+                ref[length] = (mel, pcm[0])
+            else:
+                m, p = ref[length]
+                a = torch.frombuffer(bytearray(p), dtype=torch.int16).float()
+                bb = torch.frombuffer(bytearray(pcm[0]), dtype=torch.int16).float()
+                times[f"len{length}_mel_rel_err"] = round(((mel - m).norm() / m.norm()).item(), 4)
+                times[f"len{length}_wav_snr_db"] = round((10 * torch.log10(a.pow(2).sum() / (a - bb).pow(2).sum())).item(), 1)
+        out[str(dtype)] = times
+        del engine, wav
+        gc.collect()
+        torch.cuda.empty_cache()
+    return out
+
+
 @app.local_entrypoint()
 def main(gen: bool = False, speech: bool = False, image: bool = False, hear: bool = False, see: bool = False,
-         voices: bool = False, gpu: str = "", model: str = "Qwen/Qwen2.5-0.5B-Instruct", args: str = "tests -m gpu",
+         voices: bool = False, trace: bool = False, streams: int = 1, dit: bool = False, gpu: str = "", model: str = "Qwen/Qwen2.5-0.5B-Instruct", args: str = "tests -m gpu",
          steps: int = 50):
     opts = {"gpu": gpu} if gpu else {}
     if gen:
@@ -262,6 +380,10 @@ def main(gen: bool = False, speech: bool = False, image: bool = False, hear: boo
         print(json.dumps(listen.with_options(**opts).remote(model), indent=2))
     elif see:
         print(json.dumps(look.with_options(**opts).remote(model), indent=2))
+    elif dit:
+        print(json.dumps(ditbench.with_options(**opts).remote(model), indent=2))
+    elif trace:
+        print(json.dumps(timeline.with_options(**opts).remote(model, streams)))
     elif voices:
         print(json.dumps(chorus.with_options(**opts).remote(model, [1, 2, 4, 8]), indent=2))
     elif speech:

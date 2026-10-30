@@ -557,8 +557,11 @@ class Token2Wav(Stepper):
     context = LEFT + RIGHT
 
     def __init__(self, model: str, chunk: int = 120, first: int = 24, steps: int = 10, guidance: float = 0.5,
-                 sway: float = -1.0):
+                 sway: float = -1.0, dit_dtype: torch.dtype | None = None):
+        """`dit_dtype`: the DiT's weights and matmuls (the ODE state stays float32).  bf16 is 1.3-1.4x faster
+        on an A10, its mel 0.3 % off float32's, but the waveform only 8-16 dB from it: float32 by default."""
         self.path = loader.resolve(model)
+        self.dit_dtype = dit_dtype
         self.chunk = chunk
         # The first chunk is short, for the first audio; the next ones grow to `chunk` (see Kind::Map).
         # The map node's first step waits for it and the RIGHT codes held back for its context.
@@ -583,6 +586,15 @@ class Token2Wav(Stepper):
         missing, _ = self.model.load_state_dict(state, strict=False)
         if missing:
             raise ValueError(f"checkpoint lacks {missing[:5]}")
+        if self.dit_dtype is None:
+            self.dit_dtype = torch.float32
+        dit = self.model.code2wav_dit_model
+        # The DiT in half precision; its rotary frequencies stay float32, the vocoder float32.
+        rotary = {n: t.clone() for n, t in dit.named_buffers() if n.endswith("inv_freq")}
+        dit.to(self.dit_dtype)
+        for n, t in rotary.items():
+            owner, _, name = n.rpartition(".")
+            dit.get_submodule(owner)._buffers[name] = t
         self.run = adopt(self.model, b.arena)
         self.device = b.device
         self.samples_per_code = math.prod(cfg.bigvgan_config.upsample_rates) * cfg.dit_config.repeats
@@ -597,7 +609,8 @@ class Token2Wav(Stepper):
                 for k in ("cond", "ref_mel"):
                     spk[k] = spk[k].to(b.device).float()
                 # The speaker encoder's output for this voice and for the null (zero) mel, once.
-                spk["enc"] = encoder(torch.cat([spk["ref_mel"], torch.zeros_like(spk["ref_mel"])]))
+                with self.precision():
+                    spk["enc"] = encoder(torch.cat([spk["ref_mel"], torch.zeros_like(spk["ref_mel"])]).to(self.dit_dtype))
         # The schedule: linspace(0, 1) bent by the sway coefficient, as transformers does it.
         t = torch.linspace(0, 1, self.steps, dtype=torch.float32)
         t += self.sway * (torch.cos(torch.pi / 2 * t) - 1 + t)
@@ -625,10 +638,14 @@ class Token2Wav(Stepper):
                 return sorted(out | {longest})
             consumed = to
 
-    @staticmethod
     @contextlib.contextmanager
-    def tf32():
-        """The DiT's fp32 matmuls are the cost of a chunk; TF32 keeps fp32's range with tensor-core speed."""
+    def precision(self):
+        """The DiT's matmuls are the cost of a chunk: in its half precision under autocast, or in float32
+        through TF32, which keeps float32's range at tensor-core speed."""
+        if self.dit_dtype != torch.float32:
+            with torch.autocast(self.device.type, dtype=self.dit_dtype, cache_enabled=False):
+                yield
+            return
         was = torch.backends.cuda.matmul.allow_tf32
         torch.backends.cuda.matmul.allow_tf32 = True
         try:
@@ -721,7 +738,7 @@ class Token2Wav(Stepper):
             h = h + gate_msa.unsqueeze(1) * self._attention(layer, norm, cos, sin)
             norm = layer.ff_norm(h) * (1 + scale_mlp[:, None]) + shift_mlp[:, None]
             h = h + gate_mlp.unsqueeze(1) * layer.ff(norm)
-        out = dit.proj_out(dit.norm_out(h, temb))
+        out = dit.proj_out(dit.norm_out(h, temb)).float()
         guided, null = out.chunk(2)
         return guided + (guided - null) * self.guidance
 
@@ -811,7 +828,7 @@ class Token2Wav(Stepper):
                 return out * keep
         else:
             f = lambda t, x: self.velocity(x, t, codes, spk) * keep  # noqa: E731
-        with self.tf32():
+        with self.precision():
             for t0, t1 in zip(self.times[:-1], self.times[1:]):
                 dt = t1 - t0
                 k1 = f(t0, x)
@@ -829,7 +846,7 @@ class Token2Wav(Stepper):
         codes = torch.zeros(bucket, pad_to, dtype=torch.int64, device=self.device)
         x = torch.zeros(bucket, pad_to * dit.repeats, dit.mel_dim, device=self.device)
         t = torch.zeros((), device=self.device)
-        with self.tf32():
+        with self.precision():
             self.velocity(x, t, codes, spk)  # warm up outside the capture
             torch.cuda.synchronize(self.device)
             graph = torch.cuda.CUDAGraph()
