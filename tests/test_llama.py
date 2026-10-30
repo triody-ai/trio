@@ -31,6 +31,10 @@ def make(kind: str, path):
     elif kind == "qwen3":
         cfg = transformers.Qwen3Config(**COMMON, head_dim=16, tie_word_embeddings=False)
         model = transformers.Qwen3ForCausalLM(cfg)
+    elif kind == "qwen3_moe":
+        cfg = transformers.Qwen3MoeConfig(**COMMON, head_dim=16, tie_word_embeddings=False, num_experts=8,
+                                          num_experts_per_tok=3, moe_intermediate_size=24, norm_topk_prob=True)
+        model = transformers.Qwen3MoeForCausalLM(cfg)
     model.eval()
     model.save_pretrained(path, safe_serialization=True)
     return model
@@ -56,7 +60,7 @@ def hf_generate(model, prompt, n):
     return out[0, len(prompt):].tolist()
 
 
-@pytest.mark.parametrize("kind", ["llama", "llama3", "qwen2", "qwen3"])
+@pytest.mark.parametrize("kind", ["llama", "llama3", "qwen2", "qwen3", "qwen3_moe"])
 def test_matches_transformers(kind, tmp_path):
     model = make(kind, tmp_path)
     prompt = [5, 17, 42, 9, 77, 3, 100]

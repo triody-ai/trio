@@ -9,7 +9,7 @@ pytestmark = pytest.mark.gpu
 if not torch.cuda.is_available():
     pytest.skip("needs CUDA", allow_module_level=True)
 
-from omni.kernels import paged  # noqa: E402
+from omni.kernels import paged, select  # noqa: E402
 
 
 def paged_case(seed, rows, tpp=16, kvh=2, G=4, D=64, chunks=8, ppc=3, dtype=torch.bfloat16):
@@ -131,3 +131,40 @@ def test_gated_delta_rule_fla_matches_reference():
     o_fla, s_fla = gdn.gdn_recurrent_fla(q1, k1, v1, g1, b1, s0.clone())
     torch.testing.assert_close(o_fla.float(), o_ref, atol=5e-2, rtol=5e-2)
     torch.testing.assert_close(s_fla.float(), s_ref, atol=5e-2, rtol=5e-2)
+
+
+@pytest.mark.parametrize("tokens, experts, top_k", [(1, 128, 8), (7, 128, 8), (64, 128, 8), (300, 128, 6), (3000, 16, 4)])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_moe_matches_reference(tokens, experts, top_k, dtype):
+    from omni.kernels import moe
+
+    g = torch.Generator(device="cuda").manual_seed(tokens)
+    H, I = 256, 96
+    x = torch.randn(tokens, H, device="cuda", dtype=dtype, generator=g)
+    router = torch.randn(experts, H, device="cuda", dtype=dtype, generator=g) / 8
+    gate_up = torch.randn(experts, 2 * I, H, device="cuda", dtype=dtype, generator=g) / 16
+    down = torch.randn(experts, H, I, device="cuda", dtype=dtype, generator=g) / 10
+    expected = reference.moe(x, router, gate_up, down, top_k, True)
+    assert select("attention", torch.device("cuda")) is paged.attention, "a reference registered ahead of a kernel"
+    got = moe.moe(x, router, gate_up, down, top_k, True)
+    tol = 2e-2 if dtype == torch.bfloat16 else 1e-3
+    torch.testing.assert_close(got.float(), expected.float(), atol=tol, rtol=tol)
+
+
+def test_moe_captures_into_a_graph():
+    """Static shapes, no host sync: a decode step's experts replay from a CUDA graph."""
+    from omni.kernels import moe
+
+    g = torch.Generator(device="cuda").manual_seed(0)
+    x = torch.randn(8, 128, device="cuda", dtype=torch.bfloat16, generator=g)
+    router = torch.randn(32, 128, device="cuda", dtype=torch.bfloat16, generator=g)
+    gate_up = torch.randn(32, 64, 128, device="cuda", dtype=torch.bfloat16, generator=g) / 16
+    down = torch.randn(32, 128, 32, device="cuda", dtype=torch.bfloat16, generator=g) / 8
+    moe.moe(x, router, gate_up, down, 4, True)  # compile outside the capture
+    torch.cuda.synchronize()
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        out = moe.moe(x, router, gate_up, down, 4, True)
+    x.copy_(torch.randn(8, 128, device="cuda", dtype=torch.bfloat16, generator=g))
+    graph.replay()
+    torch.testing.assert_close(out.float(), reference.moe(x, router, gate_up, down, 4, True).float(), atol=2e-2, rtol=2e-2)

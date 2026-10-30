@@ -1,7 +1,8 @@
-"""Llama-family decoders: Llama 1/2/3, Mistral, Qwen2/2.5, Qwen3.
+"""Llama-family decoders: Llama 1/2/3, Mistral, Qwen2/2.5, Qwen3, Qwen3-MoE.
 
-One stepper covers them; the differences are three config bits (qkv bias,
-per-head qk norm, rope scaling).  Weights live in one pinned run of the
+One stepper covers them; the differences are a few config bits (qkv bias,
+per-head qk norm, rope scaling) and whether the MLP is sparse (experts,
+top k, an optional shared expert).  Weights live in one pinned run of the
 arena; KV lives in pages of it.
 """
 
@@ -39,12 +40,24 @@ class LlamaConfig:
     qk_norm: bool
     max_position: int
     eos: tuple[int, ...]
+    #: Sparse MLPs: experts, how many each token takes, their width, whether their weights are renormalized.
+    experts: int = 0
+    top_k: int = 0
+    moe_intermediate: int = 0
+    norm_topk: bool = True
+    #: A dense expert every token also takes, gated by sigmoid(x . g) (0: none).
+    shared_intermediate: int = 0
 
     @classmethod
     def from_hf(cls, c: dict) -> LlamaConfig:
         kind = c["model_type"]
-        if kind not in ("llama", "mistral", "qwen2", "qwen3", "qwen2_5_omni_text"):
+        qwen3 = ("qwen3", "qwen3_moe", "qwen3_omni_moe_text", "qwen3_omni_moe_talker_text",
+                 "qwen3_omni_moe_talker_code_predictor")
+        if kind not in ("llama", "mistral", "qwen2", "qwen2_5_omni_text", *qwen3):
             raise ValueError(f"not a llama-family model: {kind}")
+        experts = c.get("num_experts") or c.get("num_local_experts") or 0  # transformers 5 writes the latter
+        if experts and (c.get("mlp_only_layers") or c.get("decoder_sparse_step", 1) != 1):
+            raise NotImplementedError("dense layers among sparse ones")
         heads = c["num_attention_heads"]
         rope = c.get("rope_parameters") or {}
         eos = c.get("eos_token_id")
@@ -62,9 +75,14 @@ class LlamaConfig:
             rope_scaling=c.get("rope_scaling") or rope or None,
             tie_embeddings=c.get("tie_word_embeddings", False),
             qkv_bias=kind in ("qwen2", "qwen2_5_omni_text") or bool(c.get("attention_bias", False)),
-            qk_norm=kind == "qwen3",
+            qk_norm=kind in qwen3,
             max_position=c.get("max_position_embeddings", 8192),
             eos=eos,
+            experts=experts,
+            top_k=c.get("num_experts_per_tok", 0) if experts else 0,
+            moe_intermediate=c.get("moe_intermediate_size", 0) if experts else 0,
+            norm_topk=bool(c.get("norm_topk_prob", True)),
+            shared_intermediate=c.get("shared_expert_intermediate_size") or 0 if experts else 0,
         )
 
 
@@ -79,7 +97,7 @@ def inv_freq(cfg: LlamaConfig) -> torch.Tensor:
         smooth = (old / wavelen - low) / (high - low)
         f = torch.where(wavelen > old / low, f / factor, torch.where(wavelen < old / high, f, (1 - smooth) * f / factor + smooth * f))
     elif kind not in ("default", "mrope"):
-        # mrope with one position per axis, which is all text needs, is plain RoPE.
+        # mrope with one position per axis, which is all text needs, is plain RoPE (interleaved or not).
         raise NotImplementedError(f"rope scaling {kind}")
     return f
 
@@ -134,9 +152,21 @@ class Llama(Stepper):
                 (f"{i}.qkv", (qkv, c.hidden)),
                 (f"{i}.o", (c.hidden, c.heads * c.head_dim)),
                 (f"{i}.ln2", (c.hidden,)),
-                (f"{i}.gate_up", (2 * c.intermediate, c.hidden)),
-                (f"{i}.down", (c.hidden, c.intermediate)),
             ]
+            if c.experts:
+                shapes += [
+                    (f"{i}.router", (c.experts, c.hidden)),
+                    (f"{i}.experts_gate_up", (c.experts, 2 * c.moe_intermediate, c.hidden)),
+                    (f"{i}.experts_down", (c.experts, c.hidden, c.moe_intermediate)),
+                ]
+                if c.shared_intermediate:
+                    shapes += [
+                        (f"{i}.gate_up", (2 * c.shared_intermediate, c.hidden)),
+                        (f"{i}.down", (c.hidden, c.shared_intermediate)),
+                        (f"{i}.shared_gate", (1, c.hidden)),
+                    ]
+            else:
+                shapes += [(f"{i}.gate_up", (2 * c.intermediate, c.hidden)), (f"{i}.down", (c.hidden, c.intermediate))]
             if c.qkv_bias:
                 shapes.append((f"{i}.qkv_bias", (qkv,)))
             if c.qk_norm:
@@ -158,9 +188,23 @@ class Llama(Stepper):
             t[p + "self_attn.k_proj.weight"] = self.w[f"{i}.qkv"][q : q + k]
             t[p + "self_attn.v_proj.weight"] = self.w[f"{i}.qkv"][q + k :]
             t[p + "self_attn.o_proj.weight"] = self.w[f"{i}.o"]
-            t[p + "mlp.gate_proj.weight"] = self.w[f"{i}.gate_up"][: c.intermediate]
-            t[p + "mlp.up_proj.weight"] = self.w[f"{i}.gate_up"][c.intermediate :]
-            t[p + "mlp.down_proj.weight"] = self.w[f"{i}.down"]
+            if c.experts:
+                m = c.moe_intermediate
+                t[p + "mlp.gate.weight"] = self.w[f"{i}.router"]
+                for e in range(c.experts):
+                    t[p + f"mlp.experts.{e}.gate_proj.weight"] = self.w[f"{i}.experts_gate_up"][e, :m]
+                    t[p + f"mlp.experts.{e}.up_proj.weight"] = self.w[f"{i}.experts_gate_up"][e, m:]
+                    t[p + f"mlp.experts.{e}.down_proj.weight"] = self.w[f"{i}.experts_down"][e]
+                if c.shared_intermediate:
+                    s = c.shared_intermediate
+                    t[p + "mlp.shared_expert.gate_proj.weight"] = self.w[f"{i}.gate_up"][:s]
+                    t[p + "mlp.shared_expert.up_proj.weight"] = self.w[f"{i}.gate_up"][s:]
+                    t[p + "mlp.shared_expert.down_proj.weight"] = self.w[f"{i}.down"]
+                    t[p + "mlp.shared_expert_gate.weight"] = self.w[f"{i}.shared_gate"]
+            else:
+                t[p + "mlp.gate_proj.weight"] = self.w[f"{i}.gate_up"][: c.intermediate]
+                t[p + "mlp.up_proj.weight"] = self.w[f"{i}.gate_up"][c.intermediate :]
+                t[p + "mlp.down_proj.weight"] = self.w[f"{i}.down"]
             if c.qkv_bias:
                 t[p + "self_attn.q_proj.bias"] = self.w[f"{i}.qkv_bias"][:q]
                 t[p + "self_attn.k_proj.bias"] = self.w[f"{i}.qkv_bias"][q : q + k]
@@ -206,6 +250,7 @@ class Llama(Stepper):
         self.write_kv = select("write_kv", b.device)
         self.attention = select("attention", b.device)
         self.silu_mul = select("silu_mul", b.device)
+        self.moe = select("moe", b.device)
 
         self.binding = b
         self.graphs = None
@@ -258,8 +303,7 @@ class Llama(Stepper):
             o = self.attention(q, self.k_cache[i], self.v_cache[i], batch.cu_seqlens_q, batch.seq_lens, batch.block_tables, self.tpp, self.scale, batch.max_seqlen_q)
             x = x + F.linear(o.reshape(T, q_dim), w[f"{i}.o"])
             h = self.rms_norm(x, w[f"{i}.ln2"], c.eps)
-            gate, up = F.linear(h, w[f"{i}.gate_up"]).chunk(2, dim=-1)
-            x = x + F.linear(self.silu_mul(gate, up), w[f"{i}.down"])
+            x = x + self.mlp(i, h)
             if self.trace is not None:
                 self.trace.append(x.clone())
         if hidden:
@@ -268,6 +312,18 @@ class Llama(Stepper):
             return F.linear(h[batch.logits_idx], w["lm_head"]).float(), h
         h = self.rms_norm(x[batch.logits_idx], w["norm"], c.eps)
         return F.linear(h, w["lm_head"]).float()
+
+    def mlp(self, i: int, h: torch.Tensor) -> torch.Tensor:
+        """Layer i's MLP: dense SwiGLU, or experts with an optional gated shared one."""
+        c, w = self.cfg, self.w
+        if not c.experts:
+            gate, up = F.linear(h, w[f"{i}.gate_up"]).chunk(2, dim=-1)
+            return F.linear(self.silu_mul(gate, up), w[f"{i}.down"])
+        out = self.moe(h, w[f"{i}.router"], w[f"{i}.experts_gate_up"], w[f"{i}.experts_down"], c.top_k, c.norm_topk)
+        if c.shared_intermediate:
+            gate, up = F.linear(h, w[f"{i}.gate_up"]).chunk(2, dim=-1)
+            out = out + torch.sigmoid(F.linear(h, w[f"{i}.shared_gate"])) * F.linear(self.silu_mul(gate, up), w[f"{i}.down"])
+        return out
 
     @torch.inference_mode()
     def step(self, rows: list) -> list:

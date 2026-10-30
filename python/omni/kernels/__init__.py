@@ -46,7 +46,7 @@ def cuda(device: torch.device) -> bool:
 
 
 try:
-    from . import paged  # noqa: E402,F401  (Triton, registers first)
+    from . import moe, paged  # noqa: E402,F401  (Triton, registers first)
 except ImportError:
     pass
 from . import gdn, reference  # noqa: E402,F401  (references register last)

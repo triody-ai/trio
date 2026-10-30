@@ -40,3 +40,11 @@ def test_graph_decode_matches_eager_and_transformers(tmp_path):
     with_graphs = generate(tmp_path, prompts, 20, graphs=True)
     assert with_graphs == generate(tmp_path, prompts, 20, graphs=False)
     assert with_graphs == [hf_generate(model, p, 20) for p in prompts]
+
+
+def test_graph_decode_with_moe_experts(tmp_path):
+    model = make("qwen3_moe", tmp_path)
+    prompts = [[5, 17, 42, 9, 77, 3, 100, 11, 12], [1, 2, 3]]
+    with_graphs = generate(tmp_path, prompts, 12, graphs=True)
+    assert with_graphs == generate(tmp_path, prompts, 12, graphs=False)
+    assert with_graphs == [hf_generate(model, p, 12) for p in prompts]

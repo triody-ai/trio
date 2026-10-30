@@ -10,6 +10,7 @@ import math
 import torch
 
 from . import always, register
+from .routing import route
 
 
 @register("write_kv", always)
@@ -89,3 +90,17 @@ def rope(q: torch.Tensor, k: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor)
 @register("silu_mul", always)
 def silu_mul(gate: torch.Tensor, up: torch.Tensor) -> torch.Tensor:
     return torch.nn.functional.silu(gate) * up
+
+
+@register("moe", always)
+def moe(x: torch.Tensor, router: torch.Tensor, gate_up: torch.Tensor, down: torch.Tensor, top_k: int,
+        renorm: bool) -> torch.Tensor:
+    """A sparse SwiGLU layer: x [T, H]; router [E, H]; gate_up [E, 2I, H] (gate first); down [E, H, I]."""
+    w, idx = route(x, router, top_k, renorm)
+    out = torch.zeros_like(x)
+    for e in idx.unique().tolist():
+        tok, slot = (idx == e).nonzero(as_tuple=True)
+        gate, up = torch.nn.functional.linear(x[tok], gate_up[e]).chunk(2, dim=-1)
+        y = torch.nn.functional.linear(torch.nn.functional.silu(gate) * up, down[e])
+        out.index_add_(0, tok, (y * w[tok, slot, None]).to(out.dtype))
+    return out
