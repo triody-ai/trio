@@ -101,8 +101,10 @@ class Engine:
         self.on_events: Callable[[list[Event]], None] | None = None
         self.next_id = 1
 
-    def add(self, stepper: Stepper, device: int = 0) -> int:
-        """Register a stepper on `self.devices[device]`: its weights and pages come from that device's arena."""
+    def add(self, stepper: Stepper, device: int = 0, emit_device: int | None = None) -> int:
+        """Register a stepper on `self.devices[device]`: its weights and pages come from that device's arena.
+        `emit_device`: where the pages it emits live, when its consumer is elsewhere (written once there,
+        rather than gathered across devices at every step of the consumer)."""
         m = stepper.manifest
         arena = self.arenas[device]
         kv = kv_class = kv_bytes = None
@@ -115,7 +117,8 @@ class Engine:
             state_bytes, n = m.state_pages
             state_class = arena.page_class(f"{m.name}.state", state_bytes)
             state = (state_class, n)
-        emit_class = arena.page_class(f"{m.name}.emit", m.emit) if m.emit else None
+        emit_arena = self.arenas[device if emit_device is None else emit_device]
+        emit_class = emit_arena.page_class(f"{m.name}.emit", m.emit) if m.emit else None
         sid = self.core.register(
             m.name,
             m.max_tokens,

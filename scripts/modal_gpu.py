@@ -493,7 +493,7 @@ def costs(model: str) -> dict:
 
 
 @app.function(gpu="H100:2", **common)
-def saturate(model: str, streams: int, prompt_len: int, text_len: int) -> dict:
+def saturate(model: str, streams: int, prompt_len: int, text_len: int, placement: list[int] | None = None) -> dict:
     """`streams` spoken answers at once, shaped as vllm bench serve shapes them (random prompts of `prompt_len`,
     `text_len` text tokens past the end): every launch's rows and time, and the talker's step by part."""
     import collections
@@ -507,7 +507,7 @@ def saturate(model: str, streams: int, prompt_len: int, text_len: int) -> dict:
     from omni.models import qwen3_omni
     from omni.server import Server, _sampling
 
-    server = Server(model, device="cuda:0,cuda:1", memory=(0.9, 0.6), pipeline="qwen3-omni")
+    server = Server(model, device="cuda:0,cuda:1", memory=(0.9, 0.6), pipeline="qwen3-omni", placement=placement)
     server.start()
     server.warm()
     launches = []
@@ -664,14 +664,15 @@ def prefill_profile(model: str) -> dict:
 @app.local_entrypoint()
 def main(gen: bool = False, speech: bool = False, image: bool = False, hear: bool = False, see: bool = False,
          voices: bool = False, trace: bool = False, streams: int = 1, dit: bool = False, probe: bool = False, gpu: str = "", levels: str = "1,2,4,8", model: str = "Qwen/Qwen2.5-0.5B-Instruct", args: str = "tests -m gpu",
-         steps: int = 50, cost: bool = False, saturation: int = 0, prefill: bool = False):
+         steps: int = 50, cost: bool = False, saturation: int = 0, prefill: bool = False, placement: str = ""):
     opts = {"gpu": gpu} if gpu else {}
     if args == "moe":
         print(json.dumps(moebench.with_options(**opts).remote(), indent=2, default=str))
     elif prefill:
         print(json.dumps(prefill_profile.with_options(**opts).remote(model), indent=2))
     elif saturation:
-        print(json.dumps(saturate.with_options(**opts).remote(model, saturation, 2500, 900), indent=2))
+        where = [int(d) for d in placement.split(",")] if placement else None
+        print(json.dumps(saturate.with_options(**opts).remote(model, saturation, 2500, 900, where), indent=2))
     elif cost:
         print(json.dumps(costs.with_options(**opts).remote(model), indent=2))
     elif gen:

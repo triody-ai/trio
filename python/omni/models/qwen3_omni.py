@@ -93,8 +93,8 @@ class Thinker(Llama):
 
     def _emit(self, vectors: torch.Tensor, pages: list[int]) -> tuple:
         mine, pages[:] = pages[: vectors.shape[0]], pages[vectors.shape[0] :]
-        idx = torch.tensor(mine, device=self.device)
-        self.feeds[idx // self.feed_ppc, idx % self.feed_ppc] = vectors.to(self.dtype)
+        idx = torch.tensor(mine, device=self.feeds.device)  # the talker's arena, perhaps another GPU
+        self.feeds[idx // self.feed_ppc, idx % self.feed_ppc] = vectors.to(self.feeds.device, self.dtype)
         return ("pages", self.emit_class, mine), vectors.shape[0]
 
     @torch.inference_mode()
@@ -332,7 +332,7 @@ class Talker(Stepper):
         theirs = b.arena.page_bytes(emit)
         if theirs != bytes_per_vector:
             raise ValueError(f"{self.thinker} emits {theirs}-byte pages, the talker reads {bytes_per_vector}-byte ones")
-        # The thinker's pages, on the thinker's device: rows' vectors are gathered there and brought here.
+        # The thinker's pages, where the engine put them (here, when the thinker writes to this device).
         self.feeds = b.arena.pages(emit, (hidden,), self.dtype)
         self.feed_ppc = self.feeds.shape[1]
         # One page holds the pad marker (the thinker's tts_pad through the text projection): rows past the

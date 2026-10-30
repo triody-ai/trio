@@ -112,8 +112,9 @@ def omni_run(path, prompt, thinker_new, talker_new, speaker="ethan", context=1 <
     steppers = [Thinker(str(path), dtype=torch.float32, tokens_per_page=tpp),
                 Talker(str(path), dtype=torch.float32, tokens_per_page=tpp), Code2Wav(str(path))]
     engine = Engine(device, memory=64 * MB, chunk_bytes=chunk_for(steppers), overlap=overlap)
+    last = len(engine.devices) - 1
     for i, s in enumerate(steppers):
-        engine.add(s, device=0 if i == 0 else len(engine.devices) - 1)
+        engine.add(s, device=0 if i == 0 else last, emit_device=last if i == 0 else None)
     p = plan.qwen3_omni(chunk=chunk, context=context, first=first)
     p.outputs.append(p.node("talker"))
     t, k, w = p.node("thinker"), p.node("talker"), p.node("wav")

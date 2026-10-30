@@ -42,7 +42,9 @@ PLAYBACK_S = 0.3
 
 class Server:
     def __init__(self, model: str, device: str = "cuda", memory: int | float | list = (0.9, 0.6), max_tokens: int = 8192, dtype=None,
-                 pipeline: str = "llm", steps: int = 50, guidance: float = 4.0):
+                 pipeline: str = "llm", steps: int = 50, guidance: float = 4.0, placement: list[int] | None = None):
+        """`placement`: each stepper's device (an index into `device`); by default the first stepper (the
+        thinker) has the first device and the rest share the last."""
         if pipeline not in PIPELINES:
             raise ValueError(f"pipeline must be one of {PIPELINES}")
         self.model = model
@@ -98,11 +100,12 @@ class Server:
 
             steppers += [Dit(model, dtype=dtype, steps=steps, guidance=guidance), VaeDecoder(model, dtype=dtype)]
             self.image_plan = plan.diffusion("dit", steps, decoder="vae")
-        # On several devices the first stepper (the thinker, the language model) has the first to itself and
-        # the others share the last.
         self.engine = Engine(device, memory, chunk_for(steppers))
+        last = len(self.engine.devices) - 1
+        where = [p % (last + 1) for p in placement] if placement else [min(i, 1) * last for i in range(len(steppers))]
         for i, s in enumerate(steppers):
-            self.engine.add(s, device=0 if i == 0 else len(self.engine.devices) - 1)
+            # The thinker's vectors are written where the talker reads them.
+            self.engine.add(s, device=where[i], emit_device=where[1] if i == 0 and len(steppers) > 1 else None)
         self.queues: dict[int, asyncio.Queue] = {}
         self.loop: asyncio.AbstractEventLoop | None = None
         self._stop = threading.Event()
