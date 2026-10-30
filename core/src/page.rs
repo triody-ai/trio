@@ -175,7 +175,9 @@ impl Arena {
         for c in start + 1..start + n {
             self.chunks[c as usize] = Chunk::RunTail;
         }
-        self.pools[pool].free.retain(|&c| c < start || c >= start + n);
+        self.pools[pool]
+            .free
+            .retain(|&c| c < start || c >= start + n);
         Ok(start)
     }
 
@@ -183,7 +185,11 @@ impl Arena {
         let Pool { base, len, .. } = self.pools[pool];
         let mut run = 0u32;
         for i in base..base + len {
-            run = if self.chunks[i as usize] == Chunk::Free { run + 1 } else { 0 };
+            run = if self.chunks[i as usize] == Chunk::Free {
+                run + 1
+            } else {
+                0
+            };
             if run == n {
                 return Some(i + 1 - n);
             }

@@ -36,6 +36,10 @@ class Manifest:
     emit: int = 0
     #: Pages an autoregressive step may emit on port 1 beyond its positions.
     emit_extra: int = 2
+    #: Tokens a decode row may sample in one launch, each fed back as the
+    #: next step's input on the device (`row.steps` says how many it may).
+    #: The host reads them once a launch, not once a token.
+    decode_steps: int = 1
     #: Steps run beside the others of its device, on a lane (a thread and
     #: CUDA streams) of their own, so a long step (a vocoder chunk) does not
     #: hold up the decoders.  Only for steppers whose rows hold no arena

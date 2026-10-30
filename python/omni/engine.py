@@ -129,6 +129,7 @@ class Engine:
             reservation=m.reservation,
             emit=emit_class,
             emit_extra=m.emit_extra,
+            decode_steps=m.decode_steps,
         )
         assert sid == len(self.steppers)
         self.steppers.append(stepper)

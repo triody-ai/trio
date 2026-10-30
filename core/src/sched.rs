@@ -70,6 +70,9 @@ pub struct StepperSpec {
     pub emit: Option<ClassId>,
     /// Pages an autoregressive step may emit beyond its positions (what it adds around them).
     pub emit_extra: u32,
+    /// Tokens a decode row may sample in one launch, each the next one's input on the device: the
+    /// host reads them back once, not once a token.  Rows that penalize repeats or are fed take one.
+    pub decode_steps: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -95,6 +98,8 @@ pub enum RowKind {
         warmup: u64,
         /// Pages for what this step emits on port 1: its positions plus two.
         emit: Vec<PageId>,
+        /// Tokens the row may sample this launch (more than one only for decode; see `decode_steps`).
+        steps: u32,
         /// What the stepper needs of the tokens before `start`: all of them for
         /// a fed prompt chunk (it lays out positions from what came before);
         /// for a row that penalizes repeats, the distinct ones, in order of
@@ -147,6 +152,9 @@ pub enum RowOutput {
     Frame(Vec<i32>),
     /// A sampled token plus elements for the node's second port.
     TokenAnd(i32, Vec<(Payload, u64)>),
+    /// Tokens sampled one after another in a launch of several steps (at most the row's `steps`, the
+    /// last perhaps the end), plus elements for the second port.
+    Tokens(Vec<i32>, Vec<(Payload, u64)>),
     /// Produced elements, each with the positions it covers.  For an
     /// autoregressive row that does not sample they go to the second port.
     Elements(Vec<(Payload, u64)>),
@@ -896,7 +904,25 @@ impl Scheduler {
                     _ => (tokens.len() - *computed).min(room as usize),
                 };
                 let end = *computed + n_tok;
-                let need = end.div_ceil(tpp as usize);
+                // A decode row may run several steps, each sampled token the next one's input.
+                let decode = n_tok == 1
+                    && *generated > 0
+                    && end == tokens.len()
+                    && feed.is_none()
+                    && *input_closed;
+                let steps = if decode && sampling.repetition_penalty == 1.0 {
+                    let mut k = spec.decode_steps.min(sampling.max_new - *generated).max(1);
+                    if ports > 1 {
+                        let credit = req.streams[n][1]
+                            .credit()
+                            .saturating_sub(spec.emit_extra as u64);
+                        k = k.min(credit.max(1) as u32);
+                    }
+                    k.min(req.streams[n][0].credit().max(1) as u32)
+                } else {
+                    1
+                };
+                let need = (end + steps as usize - 1).div_ceil(tpp as usize);
                 if pages.len() < need {
                     let want = need - pages.len();
                     match self.arena.alloc_or_evict(class, want) {
@@ -905,10 +931,10 @@ impl Scheduler {
                     }
                 }
                 let emit = match (ports > 1, spec.emit) {
-                    (true, Some(class)) => match self
-                        .arena
-                        .alloc_or_evict(class, n_tok + spec.emit_extra as usize)
-                    {
+                    (true, Some(class)) => match self.arena.alloc_or_evict(
+                        class,
+                        n_tok + steps as usize - 1 + spec.emit_extra as usize,
+                    ) {
                         Ok(p) => p,
                         Err(OutOfMemory) => return None,
                     },
@@ -916,9 +942,10 @@ impl Scheduler {
                 };
                 let sample = *input_closed && end == tokens.len();
                 let chunk = tokens[*computed..end].to_vec();
+                let positions = n_tok + steps as usize - 1;
                 let res = Resource {
-                    tokens: n_tok as u64,
-                    tokens_ctx: (n_tok * end) as u64,
+                    tokens: positions as u64,
+                    tokens_ctx: (positions * end) as u64,
                     state_bytes: spec.state_bytes_per_token * *computed as u64,
                 };
                 let prompt_chunk = feed.is_some() && *computed < tokens.len() - *generated as usize;
@@ -940,6 +967,7 @@ impl Scheduler {
                     generated: *generated,
                     warmup: feed.as_ref().map_or(0, |f| f.warmup),
                     emit,
+                    steps,
                     context,
                     cond: cond.clone(),
                 };
@@ -1050,6 +1078,7 @@ impl Scheduler {
                     embeds,
                     sample,
                     emit,
+                    steps,
                     ..
                 },
                 NodeState::Ar {
@@ -1066,24 +1095,34 @@ impl Scheduler {
                     ..
                 },
             ) => {
-                *computed += chunk.len();
-                let (frame, extras) = match out {
-                    RowOutput::Token(t) => (Some(vec![t]), Vec::new()),
-                    RowOutput::Frame(codes) if !codes.is_empty() => (Some(codes), Vec::new()),
+                // What each sampled position carries: its token first (a frame's other codebooks after it).
+                let (frames, extras): (Vec<Vec<i32>>, _) = match out {
+                    RowOutput::Token(t) => (vec![vec![t]], Vec::new()),
+                    RowOutput::Frame(codes) if !codes.is_empty() => (vec![codes], Vec::new()),
                     RowOutput::Frame(_) => return Err("an empty frame".into()),
-                    RowOutput::TokenAnd(t, extras) => (Some(vec![t]), extras),
-                    RowOutput::Elements(extras) => (None, extras),
-                    RowOutput::Nothing => (None, Vec::new()),
+                    RowOutput::TokenAnd(t, extras) => (vec![vec![t]], extras),
+                    RowOutput::Tokens(ts, extras) => {
+                        (ts.into_iter().map(|t| vec![t]).collect(), extras)
+                    }
+                    RowOutput::Elements(extras) => (Vec::new(), extras),
+                    RowOutput::Nothing => (Vec::new(), Vec::new()),
                 };
-                let token = frame.as_ref().map(|f| f[0]);
+                // The step computed the chunk and fed each sampled token but the last.
+                *computed += chunk.len() + frames.len().saturating_sub(1);
                 // Until the extras are pushed, the step's emit pages are ours to give back.
                 let checked = (|| -> Result<(), &'static str> {
-                    if *sample != token.is_some() {
+                    if *sample == frames.is_empty() {
                         return Err(if *sample {
                             "expected a token"
                         } else {
                             "unexpected token"
                         });
+                    }
+                    if frames.len() > *steps as usize {
+                        return Err("more tokens than the row's steps");
+                    }
+                    if frames.len() as u64 > req.streams[n][0].credit() {
+                        return Err("output window full");
                     }
                     if !extras.is_empty() && req.streams[n].len() < 2 {
                         return Err("node has no second port for extra output");
@@ -1116,7 +1155,8 @@ impl Scheduler {
                         .push(payload, len)
                         .expect("credit was checked");
                 }
-                if let Some(t) = token {
+                for frame in frames {
+                    let t = frame[0];
                     tokens.push(t);
                     *generated += 1;
                     let (_, tpp) = spec.kv.unwrap();
@@ -1125,7 +1165,7 @@ impl Scheduler {
                         hashes.extend(more);
                     }
                     req.streams[n][0]
-                        .push(Payload::Tokens(frame.unwrap()), 1)
+                        .push(Payload::Tokens(frame), 1)
                         .map_err(|_| "output window full")?;
                     if sampling.eos.contains(&t) || *generated >= sampling.max_new {
                         *done = true;
@@ -1133,6 +1173,7 @@ impl Scheduler {
                         for s in &mut req.streams[n] {
                             s.finish();
                         }
+                        break; // what a launch of several steps sampled past the end is not the answer's
                     }
                 }
                 if let Some(f) = feed {
@@ -1651,6 +1692,7 @@ mod tests {
             reservation: None,
             emit: None,
             emit_extra: 2,
+            decode_steps: 1,
         });
         (s, id, kv)
     }
@@ -1873,19 +1915,112 @@ mod tests {
     }
 
     #[test]
+    fn a_decode_row_takes_several_steps_and_stops_at_the_end() {
+        let (mut s, id, _) = sched(8, 64);
+        s.steppers[id].spec.decode_steps = 4;
+        let mut prompts = HashMap::new();
+        prompts.insert(0, Payload::Tokens(vec![5, 6, 7]));
+        let mut sampling = HashMap::new();
+        sampling.insert(
+            0,
+            SamplingParams {
+                max_new: 9,
+                eos: vec![99],
+                ..Default::default()
+            },
+        );
+        s.submit(
+            1,
+            lm_plan(),
+            prompts,
+            sampling,
+            HashMap::new(),
+            HashMap::new(),
+            0,
+            HashMap::new(),
+        )
+        .unwrap();
+        let steps = |l: &Launch| match &l.rows[0].kind {
+            RowKind::Ar {
+                steps,
+                start,
+                pages,
+                ..
+            } => (*steps, *start, pages.len()),
+            _ => panic!(),
+        };
+        // The prompt samples one token; decode then takes four a launch, with pages for all four.
+        let l = s.tick(0).remove(0);
+        assert_eq!(steps(&l).0, 1);
+        s.complete(l.id, vec![RowOutput::Token(10)], 0.001).unwrap();
+        let l = s.tick(0).remove(0);
+        assert_eq!(steps(&l), (4, 3, 2)); // positions 3..7 over pages of four
+        s.complete(
+            l.id,
+            vec![RowOutput::Tokens(vec![11, 12, 13, 14], Vec::new())],
+            0.001,
+        )
+        .unwrap();
+        // Four tokens in: the next launch starts after them; nine at most, so four left.
+        let l = s.tick(0).remove(0);
+        assert_eq!(steps(&l), (4, 7, 3));
+        // The end in the middle finishes the answer; what came after it is dropped.
+        s.complete(
+            l.id,
+            vec![RowOutput::Tokens(vec![15, 99, 16], Vec::new())],
+            0.001,
+        )
+        .unwrap();
+        let out: Vec<i32> = s
+            .drain_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::Output { element, .. } => match element.payload {
+                    Payload::Tokens(t) => Some(t[0]),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(out, [10, 11, 12, 13, 14, 15, 99]);
+        assert!(s.tick(0).is_empty());
+    }
+
+    #[test]
     fn a_penalized_row_gets_its_distinct_tokens() {
         let (mut s, _, _) = sched(8, 64);
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(vec![5, 3, 5, 9]));
         let mut sampling = HashMap::new();
-        sampling.insert(0, SamplingParams { max_new: 4, eos: vec![-1], repetition_penalty: 1.1, ..Default::default() });
-        s.submit(1, lm_plan(), prompts, sampling, HashMap::new(), HashMap::new(), 0, HashMap::new()).unwrap();
+        sampling.insert(
+            0,
+            SamplingParams {
+                max_new: 4,
+                eos: vec![-1],
+                repetition_penalty: 1.1,
+                ..Default::default()
+            },
+        );
+        s.submit(
+            1,
+            lm_plan(),
+            prompts,
+            sampling,
+            HashMap::new(),
+            HashMap::new(),
+            0,
+            HashMap::new(),
+        )
+        .unwrap();
         let mut seen = Vec::new();
         for tok in [3, 7, 7] {
             let l = s.tick(0).remove(0);
-            let RowKind::Ar { context, .. } = &l.rows[0].kind else { panic!() };
+            let RowKind::Ar { context, .. } = &l.rows[0].kind else {
+                panic!()
+            };
             seen.push(context.clone());
-            s.complete(l.id, vec![RowOutput::Token(tok)], 0.001).unwrap();
+            s.complete(l.id, vec![RowOutput::Token(tok)], 0.001)
+                .unwrap();
         }
         // The prompt chunk samples too; then each decode step: the set before its token, not the history.
         assert_eq!(seen, [vec![], vec![3, 5, 9], vec![3, 5, 9]]);
@@ -2117,6 +2252,7 @@ mod tests {
             reservation: Some((0.01, 0.005)),
             emit: None,
             emit_extra: 2,
+            decode_steps: 1,
         });
         s
     }
@@ -2326,6 +2462,7 @@ mod tests {
             reservation: None,
             emit: None,
             emit_extra: 2,
+            decode_steps: 1,
         });
         let mut p = Plan::default();
         let lm = p.add("lm", "lm", Kind::Ar);
@@ -2566,6 +2703,7 @@ mod tests {
             reservation: None,
             emit: None,
             emit_extra: 2,
+            decode_steps: 1,
         });
         let mut p = Plan::default();
         let n = p.add("dit", "dit", Kind::Diffusion { steps: 3 });
@@ -2703,6 +2841,7 @@ mod stateful_tests {
             reservation: None,
             emit: None,
             emit_extra: 2,
+            decode_steps: 1,
         });
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens((0..9).collect()));
@@ -2791,6 +2930,7 @@ mod fed_tests {
                 reservation: None,
                 emit: (name == "thinker").then_some(feed),
                 emit_extra: 2,
+                decode_steps: 1,
             });
         }
         let mut p = Plan::default();
@@ -3130,6 +3270,7 @@ mod fed_tests {
                 reservation: None,
                 emit: (name == "thinker").then_some(feed),
                 emit_extra: 2,
+                decode_steps: 1,
             });
         }
         let mut p = Plan::default();
@@ -3168,6 +3309,7 @@ mod fed_tests {
             reservation: None,
             emit: Some(feed),
             emit_extra: 2,
+            decode_steps: 1,
         });
         s.register(StepperSpec {
             name: "thinker".into(),
@@ -3179,6 +3321,7 @@ mod fed_tests {
             reservation: None,
             emit: None,
             emit_extra: 2,
+            decode_steps: 1,
         });
         let mut p = Plan::default();
         let a = p.add("audio", "", Kind::Source);
@@ -3351,6 +3494,7 @@ mod fed_tests {
                 reservation: None,
                 emit,
                 emit_extra: 2,
+                decode_steps: 1,
             });
         }
         let mut p = Plan::default();
@@ -3447,6 +3591,7 @@ mod fed_tests {
             reservation: None,
             emit: Some(feed),
             emit_extra: 2,
+            decode_steps: 1,
         });
         let mut p = Plan::default();
         let a = p.add("audio", "", Kind::Source);

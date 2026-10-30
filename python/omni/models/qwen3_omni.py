@@ -69,7 +69,8 @@ class Thinker(Llama):
         self.markers = [c["tts_bos_token_id"], c["tts_eos_token_id"], c["tts_pad_token_id"]]
         size = 4 if dtype == torch.float32 else 2
         # A turn's start adds nine vectors around its first token (the assistant's opening and the markers).
-        self.manifest = replace(self.manifest, emit=self.talker_hidden * size, emit_extra=9)
+        # Four decode steps a launch: the host is back once every four tokens, not between each.
+        self.manifest = replace(self.manifest, emit=self.talker_hidden * size, emit_extra=9, decode_steps=4)
 
     def _shapes(self):
         return super()._shapes() + projection_shapes("text_proj", self.cfg.hidden, self.talker_inner, self.talker_hidden)
@@ -99,11 +100,19 @@ class Thinker(Llama):
 
     @torch.inference_mode()
     def step(self, rows: list) -> list:
-        logits, s = self.logits(rows)
-        sampled = {}
-        if s.rows:
-            penalize(logits, s)
-            sampled = dict(zip(s.rows, sample(logits, s, self.generator).tolist()))
+        # Each sampling row's tokens: one, or several from a launch of decode steps on the device.
+        several = (any(r.steps > 1 for r in rows) and all(r.sample for r in rows) and self.graphs is not None
+                   and self.graphs.fits(rows))
+        if several:
+            s = Sampling.build(rows, self.device)
+            made = self.graphs.run_steps(rows, lambda logits: sample(logits, s, self.generator)).t().tolist()
+            sampled = {i: kept(made[i][: r.steps], r) for i, r in enumerate(rows)}
+        else:
+            logits, s = self.logits(rows)
+            sampled = {}
+            if s.rows:
+                penalize(logits, s)
+                sampled = {i: [t] for i, t in zip(s.rows, sample(logits, s, self.generator).tolist())}
         # What each speaking row sends the talker, as rows of one table: every text token of the launch
         # projected together, then the markers.  A text token is its place in `tokens`, a marker -1 - k.
         bos, eos, pad = -1, -2, -3
@@ -112,7 +121,7 @@ class Thinker(Llama):
             if not r.emit:
                 plans.append(None)
                 continue
-            t = sampled.get(i)
+            got = sampled.get(i, [])
             cond = r.cond[1]
             opening, spans = cond[:3], cond[3:]
             text: list[int] = []
@@ -120,32 +129,49 @@ class Thinker(Llama):
                 lo, hi = r.start, r.start + len(r.tokens)
                 for a, e in zip(spans[::2], spans[1::2]):
                     text += r.tokens[max(a, lo) - lo : min(e, hi) - lo]
-                if t is not None:
+                if got:
                     text += opening
-            elif t is not None and not (t in r.sampling["eos"] or r.generated + 1 >= r.sampling["max_new"]):
-                text.append(t)
+            else:
+                # The text spoken, and the end marker in place of the token that ends the answer.
+                ending = bool(got) and ends(got, r)
+                text += got[:-1] if ending else got
             ids = list(range(len(tokens), len(tokens) + len(text)))
             tokens += text
-            if r.generated == 0 and t is not None:
-                tokens.append(t)
+            if r.generated == 0 and got:
+                tokens.append(got[0])
                 ids += [pad] * 4 + [bos, len(tokens) - 1]
-            elif r.generated and t is not None and not text:
+            elif r.generated and got and ending:
                 ids.append(eos)
             plans.append(ids)
         if tokens or any(plans):
             table = torch.cat((self.text(torch.tensor(tokens, device=self.device, dtype=torch.long)), self.marks))
         outs = []
         for i, (r, ids) in enumerate(zip(rows, plans)):
-            t = sampled.get(i)
-            if ids is None:
-                outs.append(t)
-                continue
+            got = sampled.get(i)
             extras = []
             if ids:
                 idx = torch.tensor([x if x >= 0 else len(tokens) - 1 - x for x in ids], device=self.device)
                 extras.append(self._emit(table[idx], list(r.emit)))
-            outs.append(extras if t is None else (t, extras))
+            if several and got:
+                outs.append((got, extras))  # a tuple: a bare list of ints would be a frame
+            elif ids is None:
+                outs.append(got[0] if got else None)
+            else:
+                outs.append(extras if not got else (got[0], extras))
         return outs
+
+
+def ends(tokens: list[int], row) -> bool:
+    """Whether the last of a row's new tokens ends its answer (an end token, or its last allowed)."""
+    return tokens[-1] in row.sampling["eos"] or row.generated + len(tokens) >= row.sampling["max_new"]
+
+
+def kept(tokens: list[int], row) -> list[int]:
+    """A row's tokens from a launch of several steps, up to and with the one that ends the answer."""
+    for j, t in enumerate(tokens):
+        if t in row.sampling["eos"] or row.generated + j + 1 >= row.sampling["max_new"]:
+            return tokens[: j + 1]
+    return tokens
 
 
 class TalkerLM(Llama):

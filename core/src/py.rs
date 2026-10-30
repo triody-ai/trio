@@ -272,9 +272,11 @@ fn row_to_py(py: Python<'_>, r: &crate::sched::Row) -> PyResult<Py<Row>> {
             generated,
             warmup,
             emit,
+            steps,
             context,
             cond,
         } => {
+            row.steps = *steps;
             row.generated = *generated;
             row.warmup = *warmup;
             row.emit = emit.clone();
@@ -390,7 +392,7 @@ impl PyScheduler {
 
     // ----- steppers -----
 
-    #[pyo3(signature = (name, max_tokens, max_rows, kv=None, state_bytes_per_token=0, state_pages=None, reservation=None, emit=None, emit_extra=2))]
+    #[pyo3(signature = (name, max_tokens, max_rows, kv=None, state_bytes_per_token=0, state_pages=None, reservation=None, emit=None, emit_extra=2, decode_steps=1))]
     #[allow(clippy::too_many_arguments)]
     fn register(
         &mut self,
@@ -403,6 +405,7 @@ impl PyScheduler {
         reservation: Option<(f64, f64)>,
         emit: Option<usize>,
         emit_extra: u32,
+        decode_steps: u32,
     ) -> usize {
         self.inner.register(StepperSpec {
             name: name.to_string(),
@@ -414,6 +417,7 @@ impl PyScheduler {
             reservation,
             emit,
             emit_extra,
+            decode_steps,
         })
     }
 
@@ -557,6 +561,9 @@ impl PyScheduler {
                 RowOutput::Frame(codes)
             } else if let Ok((t, extras)) = o.extract::<(i32, Bound<'_, PyAny>)>() {
                 RowOutput::TokenAnd(t, elements_from_py(&extras)?)
+            } else if let Ok((ts, extras)) = o.extract::<(Vec<i32>, Bound<'_, PyAny>)>() {
+                // Several steps' tokens, in a tuple: a bare list of ints is a frame.
+                RowOutput::Tokens(ts, elements_from_py(&extras)?)
             } else {
                 RowOutput::Elements(elements_from_py(&o)?)
             };

@@ -91,6 +91,44 @@ class DecodeGraphs:
         )
 
     @torch.inference_mode()
+    def run_steps(self, rows: list, sample) -> torch.Tensor:
+        """Decode every row up to its `steps` times, each replay's samples the next one's inputs, without the
+        host in between: the tokens [k, B].  `sample(outputs)` makes a replay's tokens [B] on the device.  A
+        row past its own steps writes to the scratch page; its tokens there are not the answer's."""
+        assert self.feed is None and self.rope is None, "positions and inputs from the device only"
+        B, k = len(rows), max(r.steps for r in rows)
+        n = next(b for b in self.buckets if b >= B)
+        ids = np.zeros(n, dtype=np.int64)
+        tables = np.full((n, self.max_pages), self.scratch, dtype=np.int32)
+        pos = np.zeros((k, n), dtype=np.int64)
+        page = np.full((k, n), self.scratch, dtype=np.int64)
+        for i, r in enumerate(rows):
+            ids[i] = r.tokens[0]
+            tables[i, : len(r.pages)] = r.pages
+            for j in range(k):
+                pos[j, i] = r.start + min(j, r.steps - 1)
+                if j < r.steps:
+                    page[j, i] = r.pages[pos[j, i] // self.tpp]
+        lens = (pos + 1).astype(np.int32)
+        lens[:, B:] = 1
+        slots = np.stack((page // self.ppc, page % self.ppc, np.where(page == self.scratch, 0, pos % self.tpp)), -1)
+        dev = lambda a: torch.from_numpy(a).to(self.device, non_blocking=True)  # noqa: E731
+        pos, lens, slots = dev(pos), dev(lens), dev(slots)
+        self.input_ids[:n].copy_(torch.from_numpy(ids), non_blocking=True)
+        self.block_tables[:n].copy_(torch.from_numpy(tables), non_blocking=True)
+        g, outs, _ = self.graphs[n]
+        made = []
+        for j in range(k):
+            self.positions[:n].copy_(pos[j])
+            self.seq_lens[:n].copy_(lens[j])
+            self.slots[:n].copy_(slots[j])
+            if j:
+                self.input_ids[:B].copy_(made[-1])
+            g.replay()
+            made.append(sample(tuple(o[:B] for o in outs) if self.tuple else outs[0][:B]))
+        return torch.stack(made)
+
+    @torch.inference_mode()
     def run(self, rows: list, rope: np.ndarray | None = None):
         """The forward's outputs for a decode launch, cut to len(rows) rows; `rope` [axes, B] when positions are not slots."""
         B = len(rows)
