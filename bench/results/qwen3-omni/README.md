@@ -35,7 +35,11 @@ Two clients, both against each server:
 | 8 | **656** / 795 ms | **444** / 1097 | 1365 / **1246** | 0.24 / **0.18** | 22.2 / **40.5** |
 | 16 | 953 / **813** ms | **376** / 894 | 2562 / **1241** | 0.30 / **0.23** | 40.2 / **60.3** |
 
-omni / vLLM-Omni in every cell.
+omni / vLLM-Omni in every cell.  A repeat of omni's run (`omni-repeat` in the JSON, the same kernels
+and the thinker writing straight into the talker's arena) lands within run-to-run spread: theirs at
+4, 8, 16 streams gave means of 567, 730, 1155 ms, medians 608, 580, 702, p99 730, 1475, 2996, RTF 0.22,
+0.25, 0.33.  Their workload's random answers differ in length run to run (1861 against 1505 seconds of
+audio at four streams), so differences under about 20% at four streams and up are noise.
 
 ## What it says
 
@@ -67,3 +71,5 @@ sixteen rows (22 ms: forward 7 to 9.5, code predictor 6, input assembly
   the decoders' deadlines rather than the launch's token limit.
 - The HTTP server and tokenizer in a process of their own: the engine's
   lanes and the event loop share one interpreter lock.
+- code2wav on the thinker's GPU (`Server(placement=[0, 1, 0])`) stalled ten of sixteen long answers for
+  half an hour once; it stays with the talker until that is understood.
