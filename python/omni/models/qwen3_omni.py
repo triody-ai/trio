@@ -20,6 +20,7 @@ import torch.nn.functional as F
 
 from ..batch import ArBatch, Sampling
 from ..graph import BUCKETS, DecodeGraphs, capturing
+from ..kernels import select
 from ..kernels.sample import penalize, sample
 from ..stepper import Binding, Manifest, Stepper
 from . import loader
@@ -219,45 +220,38 @@ class CodePredictor:
         inv = 1.0 / self.theta ** (torch.arange(0, d, 2, dtype=torch.float32) / d)
         angles = torch.arange(self.groups + 1, dtype=torch.float32)[:, None] * inv[None]
         self.cos, self.sin = angles.cos().to(device), angles.sin().to(device)
-
-    @staticmethod
-    def _norm(x, weight, eps):
-        xf = x.float()
-        return (xf * torch.rsqrt(xf.pow(2).mean(-1, keepdim=True) + eps) * weight.float()).to(x.dtype)
-
-    def _rope(self, x, lo, hi):
-        """NeoX rotation of x [B, heads, T, D] at positions lo..hi."""
-        c, s = self.cos[lo:hi][None, None], self.sin[lo:hi][None, None]
-        x1, x2 = x.float().chunk(2, dim=-1)
-        return torch.cat((x1 * c - x2 * s, x2 * c + x1 * s), dim=-1).to(x.dtype)
+        # A pass is some 5000 kernels of a few microseconds each, fifteen passes a frame: the registry's fused
+        # norm and rotation make a layer a third of the launches it was in plain torch.
+        self.rms_norm, self.rope = select("rms_norm", device), select("rope", device)
 
     def _forward(self, x: torch.Tensor, kv: tuple, lo: int) -> torch.Tensor:
-        """x [B, T, H] at positions lo.., written into the static cache kv = (k, v) [layers, B, kvh, positions, D]
+        """x [B, T, H] at positions lo.., written into the static cache kv = (k, v) [layers, B, positions, kvh, D]
         and attending to everything before; the normed last state [B, H].  Every shape is fixed by (B, T, lo)."""
         w, B, T = self.w, x.shape[0], x.shape[1]
-        q_dim, kv_dim, d, hi = self.heads * self.head_dim, self.kv_heads * self.head_dim, self.head_dim, lo + x.shape[1]
+        q_dim, kv_dim, d, hi = self.heads * self.head_dim, self.kv_heads * self.head_dim, self.head_dim, lo + T
         mask = None if T == 1 else torch.ones(T, hi, dtype=torch.bool, device=x.device).tril(lo)
+        cos, sin = self.cos[lo:hi].repeat(B, 1), self.sin[lo:hi].repeat(B, 1)  # per token of x, rows after rows
+        x = x.reshape(B * T, -1)
         for i in range(self.layers):
             p = f"cp.{i}"
-            h = self._norm(x, w[f"{p}.ln1"], self.eps)
-            q, k, v = F.linear(h, w[f"{p}.qkv"]).split([q_dim, kv_dim, kv_dim], dim=-1)
-            q = self._norm(q.view(B, T, self.heads, d), w[f"{p}.q_norm"], self.eps).transpose(1, 2)
-            k = self._norm(k.view(B, T, self.kv_heads, d), w[f"{p}.k_norm"], self.eps).transpose(1, 2)
-            kv[0][i, :, :, lo:hi] = self._rope(k, lo, hi)
-            kv[1][i, :, :, lo:hi] = v.view(B, T, self.kv_heads, d).transpose(1, 2)
-            rep = self.heads // self.kv_heads
-            keys, values = kv[0][i, :, :, :hi].repeat_interleave(rep, 1), kv[1][i, :, :, :hi].repeat_interleave(rep, 1)
-            o = F.scaled_dot_product_attention(self._rope(q, lo, hi), keys, values, attn_mask=mask)
-            x = x + F.linear(o.transpose(1, 2).reshape(B, T, q_dim), w[f"{p}.o"])
-            h = self._norm(x, w[f"{p}.ln2"], self.eps)
-            gate, up = F.linear(h, w[f"{p}.gate_up"]).chunk(2, dim=-1)
+            q, k, v = F.linear(self.rms_norm(x, w[f"{p}.ln1"], self.eps), w[f"{p}.qkv"]).split([q_dim, kv_dim, kv_dim], dim=-1)
+            q = self.rms_norm(q.reshape(B * T, self.heads, d), w[f"{p}.q_norm"], self.eps)
+            k = self.rms_norm(k.reshape(B * T, self.kv_heads, d), w[f"{p}.k_norm"], self.eps)
+            q, k = self.rope(q, k, cos, sin)
+            kv[0][i, :, lo:hi] = k.view(B, T, self.kv_heads, d)
+            kv[1][i, :, lo:hi] = v.view(B, T, self.kv_heads, d)
+            o = F.scaled_dot_product_attention(q.view(B, T, self.heads, d).transpose(1, 2),
+                                               kv[0][i, :, :hi].transpose(1, 2), kv[1][i, :, :hi].transpose(1, 2),
+                                               attn_mask=mask, enable_gqa=True)
+            x = x + F.linear(o.transpose(1, 2).reshape(B * T, q_dim), w[f"{p}.o"])
+            gate, up = F.linear(self.rms_norm(x, w[f"{p}.ln2"], self.eps), w[f"{p}.gate_up"]).chunk(2, dim=-1)
             x = x + F.linear(F.silu(gate) * up, w[f"{p}.down"])
-        return self._norm(x[:, -1], w["cp.norm"], self.eps)
+        return self.rms_norm(x.view(B, T, -1)[:, -1], w["cp.norm"], self.eps)
 
     def buffers(self, rows: int, dtype: torch.dtype) -> dict:
         """The static inputs, cache and outputs of `predict` for `rows` rows."""
         dev, g = self.device, self.groups
-        cache = (rows, self.kv_heads, g + 1, self.head_dim)
+        cache = (rows, g + 1, self.kv_heads, self.head_dim)
         return {"kv": (torch.zeros(self.layers, *cache, dtype=dtype, device=dev), torch.zeros(self.layers, *cache, dtype=dtype, device=dev)),
                 "hidden": torch.zeros(rows, self.hidden, dtype=dtype, device=dev),
                 "first": torch.zeros(rows, self.hidden, dtype=dtype, device=dev),
