@@ -342,14 +342,26 @@ impl PyScheduler {
 
     // ----- memory -----
 
-    fn page_class(&mut self, name: &str, page_bytes: usize) -> usize {
-        self.inner.arena.class(name, page_bytes)
+    /// Add a pool of memory (another device).  Returns its id.
+    fn pool(&mut self, bytes: usize) -> usize {
+        self.inner.arena.pool(bytes)
     }
 
-    fn reserve(&mut self, chunks: u32) -> PyResult<u32> {
+    /// First chunk of a pool.
+    fn base(&self, pool: usize) -> u32 {
+        self.inner.arena.base(pool)
+    }
+
+    #[pyo3(signature = (name, page_bytes, pool=0))]
+    fn page_class(&mut self, name: &str, page_bytes: usize, pool: usize) -> usize {
+        self.inner.arena.class_in(name, page_bytes, pool)
+    }
+
+    #[pyo3(signature = (chunks, pool=0))]
+    fn reserve(&mut self, chunks: u32, pool: usize) -> PyResult<u32> {
         self.inner
             .arena
-            .reserve(chunks)
+            .reserve_in(chunks, pool)
             .map_err(|_| PyValueError::new_err("out of memory"))
     }
 
