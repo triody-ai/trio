@@ -125,6 +125,21 @@ def qwen_omni(thinker: str = "thinker", talker: str = "talker", wav: str = "toke
     return p
 
 
+def qwen3_omni(thinker: str = "thinker", talker: str = "talker", wav: str = "code2wav", chunk: int = 25,
+               context: int = 25, first: int = 1) -> Plan:
+    """Qwen3-Omni: thinker text on port 0; on port 1 what the talker reads, one frame of codes per step,
+    which code2wav turns into audio `chunk` frames at a time with `context` frames before them, the first
+    step after `first` frames and the next ones growing to `chunk`."""
+    p = Plan()
+    t = p.add("thinker", thinker, ("ar",), ports=2)
+    k = p.add("talker", talker, ("fed",))
+    w = p.add("wav", wav, ("map", chunk, context, first))
+    p.connect(t, k, 1 << 20, from_port=1)
+    p.connect(k, w, 1 << 20)
+    p.outputs = [t, w]
+    return p
+
+
 def diffusion(stepper: str, steps: int, decoder: str | None = None) -> Plan:
     """Iterative denoising, optionally followed by a one-shot decoder (VAE)."""
     p = Plan()

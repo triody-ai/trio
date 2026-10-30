@@ -1,0 +1,167 @@
+"""Qwen3-Omni thinker -> talker (with its code predictor) -> code2wav against transformers on a tiny random model."""
+
+import pytest
+import torch
+
+transformers = pytest.importorskip("transformers")
+
+MB = 1 << 20
+# Text side: the template's tokens and the talker's text markers, inside a small vocabulary.
+IM_START, IM_END, USER, ASSISTANT, SYSTEM, NEWLINE = 240, 241, 242, 243, 244, 10
+TTS_PAD, TTS_BOS, TTS_EOS = 245, 246, 247
+# Codec side: 32 codes per codebook, the specials after them (transformers suppresses all but EOS from vocab - 1024).
+CODES, GROUPS = 32, 4
+TALKER_VOCAB = 1024 + CODES
+PAD, BOS, EOS, NOTHINK, THINK_BOS, THINK_EOS = 1032, 1033, 1034, 1035, 1036, 1037
+SPEAKERS = {"ethan": 1040, "chelsie": 1041}
+
+
+def make(path):
+    from transformers import Qwen3OmniMoeConfig, Qwen3OmniMoeForConditionalGeneration
+
+    torch.manual_seed(0)
+    mrope = {"mrope_section": [2, 1, 1], "interleaved": True, "mrope_interleaved": True, "rope_type": "default"}
+    text = dict(vocab_size=256, hidden_size=32, intermediate_size=48, num_hidden_layers=2, num_attention_heads=4,
+                num_key_value_heads=2, head_dim=8, max_position_embeddings=512, rope_theta=10000.0, rope_scaling=mrope,
+                num_experts=8, num_experts_per_tok=2, moe_intermediate_size=16, norm_topk_prob=True,
+                decoder_sparse_step=1, mlp_only_layers=[])
+    audio = dict(num_mel_bins=8, encoder_layers=1, encoder_attention_heads=2, encoder_ffn_dim=16, d_model=16,
+                 output_dim=32, n_window=4, n_window_infer=8, conv_chunksize=16, downsample_hidden_size=8)
+    vision = dict(depth=1, hidden_size=16, intermediate_size=16, num_heads=2, out_hidden_size=32, patch_size=16,
+                  spatial_merge_size=2, temporal_patch_size=2, in_channels=3, deepstack_visual_indexes=[0],
+                  num_position_embeddings=16)
+    talker_text = dict(vocab_size=TALKER_VOCAB, hidden_size=16, intermediate_size=24, num_hidden_layers=2,
+                       num_attention_heads=2, num_key_value_heads=1, head_dim=8, max_position_embeddings=512,
+                       rope_theta=10000.0, rope_scaling=mrope, num_experts=8, num_experts_per_tok=2,
+                       moe_intermediate_size=8, norm_topk_prob=True, shared_expert_intermediate_size=12)
+    predictor = dict(vocab_size=CODES, hidden_size=16, intermediate_size=24, num_hidden_layers=2, num_attention_heads=2,
+                     num_key_value_heads=1, head_dim=8, max_position_embeddings=64, rope_theta=10000.0,
+                     num_code_groups=GROUPS)
+    talker = dict(text_config=talker_text, code_predictor_config=predictor, num_code_groups=GROUPS, thinker_hidden_size=32,
+                  accept_hidden_layer=1, codec_pad_id=PAD, codec_bos_id=BOS, codec_eos_token_id=EOS,
+                  codec_nothink_id=NOTHINK, codec_think_bos_id=THINK_BOS, codec_think_eos_id=THINK_EOS,
+                  speaker_id=SPEAKERS, audio_token_id=250, image_token_id=251, video_token_id=252,
+                  vision_start_token_id=253, audio_start_token_id=254, spatial_merge_size=2, position_id_per_seconds=13,
+                  seconds_per_chunk=2)
+    code2wav = dict(codebook_size=CODES, hidden_size=16, intermediate_size=32, num_hidden_layers=1, num_attention_heads=2,
+                    num_key_value_heads=2, num_quantizers=GROUPS, upsample_rates=[2, 2], upsampling_ratios=[2, 2],
+                    decoder_dim=16, sliding_window=72, max_position_embeddings=512)
+    cfg = Qwen3OmniMoeConfig(
+        thinker_config=dict(text_config=text, audio_config=audio, vision_config=vision, audio_token_id=250,
+                            image_token_id=251, video_token_id=252, vision_start_token_id=253, audio_start_token_id=254,
+                            user_token_id=USER),
+        talker_config=talker, code2wav_config=code2wav,
+        im_start_token_id=IM_START, im_end_token_id=IM_END, tts_pad_token_id=TTS_PAD, tts_bos_token_id=TTS_BOS,
+        tts_eos_token_id=TTS_EOS, system_token_id=SYSTEM, user_token_id=USER, assistant_token_id=ASSISTANT,
+    )
+    model = Qwen3OmniMoeForConditionalGeneration(cfg).eval()
+    model.save_pretrained(path, safe_serialization=True)
+    return model
+
+
+def chat(*turns):
+    """Token ids of a chat in the template's shape: <|im_start|>role \\n words <|im_end|> \\n ..., then the assistant's start."""
+    roles = {"system": SYSTEM, "user": USER}
+    ids = []
+    for role, words in turns:
+        ids += [IM_START, roles[role], NEWLINE, *words, IM_END, NEWLINE]
+    return ids + [IM_START, ASSISTANT, NEWLINE]
+
+
+def hf_run(model, prompt, thinker_new, talker_new, speaker="Ethan"):
+    """transformers' answer, greedy everywhere: the text, the codes [groups, frames] and the audio."""
+    torch.manual_seed(1)
+    codes = []
+    decode = model.code2wav.chunked_decode
+
+    def keep(c, *a, **k):
+        codes.append(c.clone())
+        return decode(c, *a, **k)
+
+    model.code2wav.chunked_decode = keep
+    try:
+        with torch.no_grad():
+            text, wav = model.generate(
+                input_ids=torch.tensor([prompt]), speaker=speaker, thinker_max_new_tokens=thinker_new,
+                talker_max_new_tokens=talker_new, talker_do_sample=False, thinker_do_sample=False,
+            )
+    finally:
+        model.code2wav.chunked_decode = decode
+    return text[0, len(prompt):].tolist(), codes[0][0], wav.reshape(-1)
+
+
+def omni_run(path, prompt, thinker_new, talker_new, speaker="ethan", context=1 << 16, chunk=25, first=1, tpp=4):
+    """Run the plan, greedy everywhere: the text, the codes [groups, frames] and the audio."""
+    from omni import plan
+    from omni.engine import Engine, chunk_for
+    from omni.models.qwen3_omni import Code2Wav, Talker, Thinker
+
+    steppers = [Thinker(str(path), dtype=torch.float32, tokens_per_page=tpp),
+                Talker(str(path), dtype=torch.float32, tokens_per_page=tpp), Code2Wav(str(path))]
+    engine = Engine("cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
+    for s in steppers:
+        engine.add(s)
+    p = plan.qwen3_omni(chunk=chunk, context=context, first=first)
+    p.outputs.append(p.node("talker"))
+    t, k, w = p.node("thinker"), p.node("talker"), p.node("wav")
+    users = user_spans(prompt)
+    events = []
+    engine.submit(
+        p,
+        {t: ("tokens", prompt), k: ("tokens", [-1] * (sum(e - s for s, e in zip(users[::2], users[1::2])) + 9))},
+        {t: {"max_new": thinker_new, "eos": [IM_END], "temperature": 0.0},
+         k: {"max_new": talker_new, "eos": [EOS], "temperature": 0.0, "repetition_penalty": 1.05}},
+        conds={t: ("tokens", [*prompt[-3:], *users]), k: ("tokens", [SPEAKERS[speaker]])},
+        on_event=events.append,
+    )
+    torch.manual_seed(1)
+    while engine.step():
+        pass
+    assert events[-1][0] == "finished", events[-1]
+    text = [e[5][1][0] for e in events if e[0] == "output" and e[2] == t]
+    frames = [e[5][1] for e in events if e[0] == "output" and e[2] == k and len(e[5][1]) == GROUPS]
+    pcm = b"".join(e[5][1] for e in events if e[0] == "output" and e[2] == w)
+    return text, torch.tensor(frames).t(), torch.frombuffer(bytearray(pcm), dtype=torch.int16).float() / 32767
+
+
+def user_spans(prompt):
+    """The prompt spans of user turns, as transformers finds them: from a turn's <|im_start|> to the next one."""
+    starts = [i for i, t in enumerate(prompt) if t == IM_START] + [len(prompt)]
+    spans = []
+    for a, b in zip(starts, starts[1:]):
+        if prompt[a + 1] == USER:
+            spans += [a, b]
+    return spans
+
+
+PROMPT = chat(("system", [5, 6]), ("user", [17, 42, 9]))
+
+
+def test_text_codes_and_audio_match_transformers(tmp_path):
+    model = make(tmp_path)
+    hf_text, hf_codes, hf_wav = hf_run(model, PROMPT, thinker_new=6, talker_new=9)
+    text, codes, wav = omni_run(tmp_path, PROMPT, thinker_new=6, talker_new=9)
+    assert text == hf_text
+    assert codes.tolist() == hf_codes.tolist()
+    torch.testing.assert_close(wav, hf_wav.clamp(-1, 1), atol=2e-3, rtol=0)
+
+
+@pytest.mark.parametrize("chunk, first", [(2, 1), (4, 2), (3, 3)])
+def test_chunks_are_the_whole_decode(tmp_path, chunk, first):
+    """Frames decoded a few at a time, with all the frames before them as context, are the whole decode: the
+    decoder is causal, so a chunk's samples are final up to its right edge."""
+    model = make(tmp_path)
+    _, _, hf_wav = hf_run(model, PROMPT, thinker_new=6, talker_new=12)
+    _, _, wav = omni_run(tmp_path, PROMPT, thinker_new=6, talker_new=12, chunk=chunk, first=first)
+    torch.testing.assert_close(wav, hf_wav.clamp(-1, 1), atol=2e-3, rtol=0)
+
+
+def test_a_conversation_is_heard_in_its_user_turns(tmp_path):
+    """The talker reads the user turns only: the system turn and earlier answers are not its to hear."""
+    model = make(tmp_path)
+    earlier = [IM_START, ASSISTANT, NEWLINE, 8, 8, 3, IM_END, NEWLINE]  # an answer already given
+    prompt = chat(("system", [5, 6]), ("user", [17, 42]))[:-3] + earlier + chat(("user", [61, 2, 9]))
+    hf_text, hf_codes, hf_wav = hf_run(model, prompt, thinker_new=5, talker_new=8, speaker="Chelsie")
+    text, codes, wav = omni_run(tmp_path, prompt, thinker_new=5, talker_new=8, speaker="chelsie")
+    assert text == hf_text and codes.tolist() == hf_codes.tolist()
+    torch.testing.assert_close(wav, hf_wav.clamp(-1, 1), atol=2e-3, rtol=0)
