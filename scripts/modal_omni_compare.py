@@ -1,4 +1,4 @@
-"""Qwen3-Omni head to head on one Modal GPU: vLLM-Omni, then omni, measured by both engines' clients.
+"""Qwen3-Omni head to head on a Modal machine: vLLM-Omni, then omni, measured by both engines' clients.
 
     modal run --detach scripts/modal_omni_compare.py --levels 1,4,8,16
     modal volume get omni-hf-cache omni/compare/H200.json bench/results/qwen3-omni/   # when it is done
@@ -25,7 +25,15 @@ MODEL = "Qwen/Qwen3-Omni-30B-A3B-Instruct"
 VLLM = "/root/vllm-venv"
 image = (
     # Its thinker imports OpenCV, which needs libGL; its audio paths need ffmpeg.
-    omni_image.apt_install("libgl1", "libglib2.0-0", "ffmpeg")
+    omni_image.apt_install("libgl1", "libglib2.0-0", "ffmpeg", "wget")
+    # Its two-GPU deploy compiles kernels when it sizes the KV cache: nvcc and the CUDA 13 headers.
+    .run_commands(
+        "wget -q https://developer.download.nvidia.com/compute/cuda/repos/debian12/x86_64/cuda-keyring_1.1-1_all.deb",
+        "export PATH=/usr/sbin:/sbin:$PATH && dpkg -i cuda-keyring_1.1-1_all.deb && apt-get update -q"
+        " && apt-get install -y -q cuda-toolkit-13-0",
+    )
+    .env({"CUDA_HOME": "/usr/local/cuda",
+          "PATH": "/usr/local/cuda/bin:/root/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"})
     .run_commands(
         "pip install uv",
         f"uv venv --python 3.12 --seed {VLLM}",
@@ -109,6 +117,7 @@ def _theirs(levels: list[int], out: str, save) -> list[dict]:
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode:
             results.append({"concurrency": c, "error": (r.stdout + r.stderr)[-3000:]})
+            save(results)
             continue
         data = json.loads((Path(out) / name).read_text())
         results.append({"concurrency": c, **{k: v for k, v in data.items() if any(m in k for m in (
@@ -147,9 +156,10 @@ def compare(levels: list[int], engines: list[str]) -> dict:
         log = f"/tmp/{engine}.log"
         env = dict(os.environ)
         if engine == "omni":
-            # One GPU, whatever the machine has.
-            env["CUDA_VISIBLE_DEVICES"] = "0"
-            cmd = ["omni", "serve", MODEL, "--pipeline", "qwen3-omni", "--host", "127.0.0.1", "--port", str(PORT)]
+            # The GPUs vLLM-Omni's deploy has: the thinker on cuda:0, the talker and code2wav on cuda:1.
+            device = "cuda:0,cuda:1" if out["gpus"] > 1 else "cuda"
+            cmd = ["omni", "serve", MODEL, "--pipeline", "qwen3-omni", "--device", device, "--host", "127.0.0.1",
+                   "--port", str(PORT)]
         elif engine == "vllm-omni-official":
             # Its default deploy, qwen3_omni_moe.yaml, as its recipe serves it: the thinker on cuda:0, the talker
             # and code2wav on cuda:1 ("verified on 2x H100").
