@@ -524,27 +524,32 @@ def saturate(model: str, streams: int, prompt_len: int, text_len: int) -> dict:
     parts = collections.defaultdict(lambda: collections.defaultdict(float))  # rows -> part -> ms
     steps = collections.Counter()
 
+    here = threading.local()  # the talker's rows, on the talker's thread only (the thinker shares the samplers)
+
     def timed(name, f):
         def g(*a, **k):
+            rows = getattr(here, "rows", 0)
+            if not rows:
+                return f(*a, **k)
             torch.cuda.synchronize(dev)
             t = time.perf_counter()
             out = f(*a, **k)
             torch.cuda.synchronize(dev)
-            rows = len(a[0]) if a and isinstance(a[0], list) else 0
-            parts[current[0]][name] += (time.perf_counter() - t) * 1e3
+            parts[rows][name] += (time.perf_counter() - t) * 1e3
             return out
         return g
 
-    current = [0]
     step = talker.step
 
     def whole(rows):
-        current[0] = len(rows)
+        here.rows = len(rows)
         steps[len(rows)] += 1
         t = time.perf_counter()
-        out = step(rows)
-        parts[len(rows)]["whole step"] += (time.perf_counter() - t) * 1e3
-        return out
+        try:
+            return step(rows)
+        finally:
+            parts[len(rows)]["whole step"] += (time.perf_counter() - t) * 1e3
+            here.rows = 0
 
     talker._next = timed("inputs", talker._next)
     talker.graphs.run = timed("talker graph", talker.graphs.run)
