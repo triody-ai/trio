@@ -15,10 +15,13 @@ Text in only: the audio and vision encoders are not loaded yet.
 from __future__ import annotations
 
 import contextlib
+import json
 import math
-from dataclasses import replace
+import struct
+from dataclasses import dataclass, replace
 from pathlib import Path
 
+import numpy as np
 import torch
 import torch.nn.functional as F
 
@@ -67,22 +70,100 @@ def talker_text_config(t: dict) -> dict:
     }
 
 
+def positions(tokens: list[int], grids: list[tuple[int, int]], vision_start: int) -> tuple[np.ndarray, int]:
+    """TM-RoPE positions [3, n] of a prompt, and how far its decode positions then sit behind its slots.
+
+    Text and audio advance the three axes together.  An image, the run of
+    placeholders after a vision-start token, lays out on a plane: one time
+    for all its tokens, rows and columns of its merged grid (`grids`, in
+    prompt order); what follows continues from the plane's far corner.
+    """
+    tokens = np.asarray(tokens)
+    n = len(tokens)
+    pos = np.broadcast_to(np.arange(n), (3, n))
+    if not grids:
+        return pos, 0
+    starts = np.flatnonzero((tokens < 0) & (np.roll(tokens, 1) == vision_start))
+    if len(starts) != len(grids):
+        raise ValueError(f"{len(starts)} images in the prompt for {len(grids)} grids")
+    shift = np.zeros(n, dtype=np.int64)
+    for s, (h, w) in zip(starts, grids):
+        shift[s + h * w :] += max(h, w) - h * w
+    pos = pos + shift
+    for s, (h, w) in zip(starts, grids):
+        r, c = np.divmod(np.arange(h * w), w)
+        pos[1, s : s + h * w] = pos[0, s] + r
+        pos[2, s : s + h * w] = pos[0, s] + c
+        pos[0, s : s + h * w] = pos[0, s]
+    return pos, int(pos.max()) + 1 - n
+
+
 class Thinker(Llama):
-    """The thinker: text on port 0 and, for requests with a speaker, hidden-state pages for the talker on port 1."""
+    """The thinker: text on port 0 and, for requests with a speaker, hidden-state pages for the talker on port 1.
+
+    Its RoPE has three axes mixed by frequency band (mrope sections).  Text
+    and clips keep them equal; an image's tokens take a plane of positions
+    and the decode after it sits behind its slots, which `shift` remembers
+    per request.  A row's cond is `[bos, *grids]` when it speaks (the
+    speaker's text-bos token, then each image's merged rows and columns)
+    and `[*grids]` when it does not.
+    """
+
+    rope_axes = 3
 
     def __init__(self, model: str, dtype: torch.dtype | None = None, **kw):
         path = loader.resolve(model)
         thinker, talker, _ = configs(path)
         super().__init__(model, name="thinker", dtype=dtype, config=thinker["text_config"], prefix="thinker.", **kw)
         self.text_eos = talker["tts_text_end_token_id"]
+        self.vision_start = thinker["vision_start_token_id"]
+        self.sections = self.cfg.rope_scaling["mrope_section"]
+        self.shift: dict[int, int] = {}
         # One page per position: its last hidden state plus its token's embedding, for the talker.
         self.manifest = replace(self.manifest, emit=self.cfg.hidden * (4 if dtype == torch.float32 else 2))
 
     def bind(self, b: Binding) -> None:
+        # Which axis each inverse frequency rotates by; the graphs' capture reads the tables through it.
+        self.axis = torch.tensor([i for i, n in enumerate(self.sections) for _ in range(n)], device=b.device)
+        self.lane = torch.arange(len(self.axis), device=b.device)
         super().bind(b)
         self.emit_class = b.emit_class
         self.feeds = b.arena.pages(b.emit_page_bytes, (self.cfg.hidden,), self.dtype)
         self.feed_ppc = self.feeds.shape[1]
+
+    def rotary(self, positions: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        if positions.dim() == 1:
+            return super().rotary(positions)
+        cos, sin = self.cos[positions], self.sin[positions]  # [3, T, half]
+        return cos[self.axis, :, self.lane].t(), sin[self.axis, :, self.lane].t()
+
+    def end(self, request: int) -> None:
+        self.shift.pop(request, None)
+
+    @staticmethod
+    def _cond(r) -> tuple[int | None, list[tuple[int, int]]]:
+        """A row's speaker text-bos token (None when it does not speak) and its images' grids."""
+        values = r.cond[1] if r.cond else []
+        bos, dims = (values[0], values[1:]) if r.emit else (None, values)
+        return bos, list(zip(dims[::2], dims[1::2]))
+
+    def _rope(self, rows: list) -> np.ndarray | None:
+        """[3, T] positions of the batch's tokens, or None when they are the slots for every row."""
+        cols, apart = [], False
+        for r in rows:
+            n = len(r.tokens)
+            if r.generated == 0 and (grids := self._cond(r)[1]):
+                # A prompt chunk with images: lay out the prompt so far (a fed chunk carries what came before it).
+                pos, delta = positions(r.context + r.tokens, grids, self.vision_start)
+                if r.sample and delta:
+                    self.shift[r.request] = delta
+                cols.append(pos[:, r.start :])
+                apart = True
+            else:
+                delta = self.shift.get(r.request, 0)
+                cols.append(np.broadcast_to(np.arange(r.start, r.start + n) + delta, (3, n)))
+                apart |= delta != 0
+        return np.concatenate(cols, axis=1) if apart else None
 
     def _emit(self, vectors: torch.Tensor, pages: list[int]) -> tuple:
         """Fill the step's next pages with vectors [n, hidden]; the element for port 1."""
@@ -104,15 +185,18 @@ class Thinker(Llama):
     @torch.inference_mode()
     def step(self, rows: list) -> list:
         if self.graphs is not None and self.graphs.fits(rows):
-            logits, hidden = self.graphs.run(rows)
+            logits, hidden = self.graphs.run(rows, self._rope(rows))
             ids = self.graphs.input_ids[: len(rows)]
             s = Sampling.build(rows, self.device)
             cu = range(len(rows) + 1)
         else:
             batch = ArBatch.build(rows, self.tpp, self.ppc, self.device)
+            rope = self._rope(rows)
+            if rope is not None:
+                batch.rope = torch.from_numpy(rope).to(self.device)
             ids = batch.input_ids
             x = self.w["embed"][ids.clamp(min=0)]
-            # A prompt position that says -1 is an audio (or vision) token: its vector is a page.
+            # A prompt position that says -1 is an audio or image token: its vector is a page.
             given = ids < 0
             if given.any():
                 pages = [p for r in rows for p in r.embeds]
@@ -131,7 +215,8 @@ class Thinker(Llama):
         outs = []
         for i, r in enumerate(rows):
             t = sampled.get(i)
-            if r.cond is None:  # no speaker: text only
+            bos, _ = self._cond(r)
+            if bos is None:  # no speaker: text only
                 outs.append(t)
                 continue
             done = t is not None and (t in r.sampling["eos"] or r.generated + 1 >= r.sampling["max_new"])
@@ -139,23 +224,36 @@ class Thinker(Llama):
             extras = []
             # The speaker's text-bos vector goes between the prompt and the first reply vector.
             if r.generated == 1:
-                extras.append(self._emit(self._token_vector(r.cond[1][0]), pages))
+                extras.append(self._emit(self._token_vector(bos), pages))
             extras.append(self._emit(feeds[cu[i] : cu[i + 1]], pages))
             if done:
                 if r.generated == 0:
-                    extras.append(self._emit(self._token_vector(r.cond[1][0]), pages))
+                    extras.append(self._emit(self._token_vector(bos), pages))
                 extras.append(self._emit(self._token_vector(self.text_eos), pages))
             outs.append(extras if t is None else (t, extras))
         return outs
 
 
-class AudioEncoder(Stepper):
-    """The thinker's audio tower: a clip's samples in, one thinker-sized vector per audio token out.
+HEADER = struct.Struct("<III")  # what an element is (0: a clip, 1: an image) and, for an image, its height and width
 
-    A map node over the request's clips; each clip is one element whose
-    length is its token count, and the step fills that many of its pages.
-    The log-mel frames the tower takes are computed here, on the device,
-    with the checkpoint's filter bank, as its processor computes them.
+
+@dataclass
+class Element:
+    """One of a request's media for the encoder: the prompt token it opens, its bytes, its tokens, an image's merged grid."""
+
+    token: int
+    payload: bytes
+    tokens: int
+    grid: tuple[int, int] | None = None
+
+
+class Encoder(Stepper):
+    """The thinker's towers: a clip's samples or an image's pixels in, one thinker-sized vector per token out.
+
+    A map node over the request's media; each clip or image is one
+    element whose length is its token count, and the step fills that many
+    of its pages.  Log-mel frames and patches are made here, on the
+    device, as the model's processor makes them.
     """
 
     def __init__(self, model: str, dtype: torch.dtype | None = None, max_rows: int = 8):
@@ -163,41 +261,85 @@ class AudioEncoder(Stepper):
 
         self.path = loader.resolve(model)
         thinker, _, _ = configs(self.path)
-        self.cfg = thinker["audio_config"]
+        self.audio, self.vision = thinker["audio_config"], thinker["vision_config"]
+        if self.audio["output_dim"] != self.vision["out_hidden_size"]:
+            raise ValueError("the towers do not share the thinker's width")
+        self.audio_token, self.image_token = thinker["audio_token_index"], thinker["image_token_index"]
         self.dtype = dtype
         fe = WhisperFeatureExtractor.from_pretrained(self.path)
         self.rate, self.hop, self.n_fft = fe.sampling_rate, fe.hop_length, fe.n_fft
         self.seconds = fe.chunk_length  # the longest clip the processor takes
         self.filters = torch.from_numpy(fe.mel_filters).float()  # [bins, mels]
+        with open(self.path / "preprocessor_config.json") as f:
+            pp = json.load(f)
+        self.patch, self.merge, self.temporal = pp["patch_size"], pp["merge_size"], pp["temporal_patch_size"]
+        size = pp.get("size") or {}
+        self.pixels = (pp.get("min_pixels") or size["shortest_edge"], pp.get("max_pixels") or size["longest_edge"])
+        self.mean = torch.tensor(pp["image_mean"]).view(3, 1, 1)
+        self.std = torch.tensor(pp["image_std"]).view(3, 1, 1)
         self.manifest = Manifest(name="encoder", kind="map", max_tokens=1 << 20, max_rows=max_rows,
-                                 emit=self.cfg["output_dim"] * (4 if dtype == torch.float32 else 2))
+                                 emit=self.audio["output_dim"] * (4 if dtype == torch.float32 else 2))
 
-    def tokens(self, samples: int) -> int:
-        """Audio tokens for a clip: a frame per hop, then the conv stride and the pooling halve it."""
-        frames = -(-samples // self.hop)
-        return ((frames - 1) // 2 + 1 - 2) // 2 + 1
+    # ----- elements -----
+
+    def clip(self, samples: np.ndarray) -> Element:
+        """A clip at the encoder's rate: a frame per hop, then the conv stride and the pooling halve the frames."""
+        frames = -(-len(samples) // self.hop)
+        tokens = ((frames - 1) // 2 + 1 - 2) // 2 + 1
+        return Element(self.audio_token, HEADER.pack(0, 0, 0) + samples.astype(np.float32).tobytes(), tokens)
+
+    def fit(self, height: int, width: int) -> tuple[int, int]:
+        """The size an image is resized to: multiples of the merged patch, the aspect kept, within the pixel budget."""
+        f = self.patch * self.merge
+        lo, hi = self.pixels
+        if max(height, width) / min(height, width) > 200:
+            raise ValueError("an image's aspect ratio must be under 200")
+        h, w = round(height / f) * f, round(width / f) * f
+        if h * w > hi:
+            beta = math.sqrt(height * width / hi)
+            h, w = max(f, math.floor(height / beta / f) * f), max(f, math.floor(width / beta / f) * f)
+        elif h * w < lo:
+            beta = math.sqrt(lo / (height * width))
+            h, w = math.ceil(height * beta / f) * f, math.ceil(width * beta / f) * f
+        return h, w
+
+    def image(self, rgb: np.ndarray) -> Element:
+        """An image at a size `fit` gave, RGB uint8 [height, width, 3]: one token per merged patch."""
+        h, w, _ = rgb.shape
+        f = self.patch * self.merge
+        if h % f or w % f:
+            raise ValueError(f"an image of {h}x{w} is not whole {f}-pixel merged patches")
+        grid = (h // f, w // f)
+        return Element(self.image_token, HEADER.pack(1, h, w) + np.ascontiguousarray(rgb, dtype=np.uint8).tobytes(),
+                       grid[0] * grid[1], grid)
+
+    # ----- the model -----
 
     def bind(self, b: Binding) -> None:
-        from transformers import Qwen2_5OmniAudioEncoderConfig
-        from transformers.models.qwen2_5_omni.modeling_qwen2_5_omni import Qwen2_5OmniAudioEncoder
+        from transformers import Qwen2_5OmniAudioEncoderConfig, Qwen2_5OmniVisionEncoderConfig
+        from transformers.models.qwen2_5_omni.modeling_qwen2_5_omni import Qwen2_5OmniAudioEncoder, Qwen2_5OmniVisionEncoder
 
         self.device = b.device
         if self.dtype is None:
             self.dtype = torch.float32 if b.device.type == "cpu" else torch.bfloat16
         self.filters = self.filters.to(b.device)
         self.window = torch.hann_window(self.n_fft, periodic=True, device=b.device)
-        cfg = Qwen2_5OmniAudioEncoderConfig.from_dict(self.cfg)
-        self.model = Qwen2_5OmniAudioEncoder._from_config(cfg, attn_implementation="sdpa").to(self.dtype).eval()
-        self.model.requires_grad_(False)
-        prefix = "thinker.audio_tower."
+        self.mean, self.std = self.mean.to(b.device), self.std.to(b.device)
+        self.ears = self._tower(Qwen2_5OmniAudioEncoder, Qwen2_5OmniAudioEncoderConfig.from_dict(self.audio), "thinker.audio_tower.", b)
+        self.eyes = self._tower(Qwen2_5OmniVisionEncoder, Qwen2_5OmniVisionEncoderConfig.from_dict(self.vision), "thinker.visual.", b)
+        self.emit_class = b.emit_class
+        self.feeds = b.arena.pages(b.emit_page_bytes, (self.audio["output_dim"],), self.dtype)
+        self.feed_ppc = self.feeds.shape[1]
+
+    def _tower(self, cls, cfg, prefix: str, b: Binding):
+        model = cls._from_config(cfg, attn_implementation="sdpa").to(self.dtype).eval()
+        model.requires_grad_(False)
         state = {name[len(prefix):]: t for name, t in loader.tensors(self.path) if name.startswith(prefix)}
-        missing, _ = self.model.load_state_dict(state, strict=False)
+        missing, _ = model.load_state_dict(state, strict=False)
         if missing:
             raise ValueError(f"checkpoint lacks {missing[:5]}")
-        self.run = adopt(self.model, b.arena)
-        self.emit_class = b.emit_class
-        self.feeds = b.arena.pages(b.emit_page_bytes, (self.cfg["output_dim"],), self.dtype)
-        self.feed_ppc = self.feeds.shape[1]
+        model.run = adopt(model, b.arena)
+        return model
 
     def mel(self, clip: torch.Tensor) -> torch.Tensor:
         """Whisper's log-mel frames [mels, frames] of a clip, as the model's processor extracts them.
@@ -211,6 +353,17 @@ class AudioEncoder(Stepper):
         log = (self.filters.t() @ power).clamp(min=1e-10).log10()
         return (torch.maximum(log, log.max() - 8.0) + 4.0) / 4.0
 
+    def patches(self, rgb: torch.Tensor) -> torch.Tensor:
+        """An image's patches [patches, 3 * temporal * patch * patch] in merged-block order, normalized as the processor does."""
+        h, w, _ = rgb.shape
+        x = (rgb.to(self.device, torch.float32).permute(2, 0, 1) / 255 - self.mean) / self.std
+        p, m, t = self.patch, self.merge, self.temporal
+        gh, gw = h // p, w // p
+        # Block row and column, row and column within the block, channel, pixels; the frame repeated in time.
+        x = x.view(3, gh // m, m, p, gw // m, m, p).permute(1, 4, 2, 5, 0, 3, 6)
+        x = x.unsqueeze(5).expand(-1, -1, -1, -1, -1, t, -1, -1)
+        return x.reshape(gh * gw, 3 * t * p * p)
+
     @torch.inference_mode()
     def step(self, rows: list) -> list:
         outs = []
@@ -218,12 +371,18 @@ class AudioEncoder(Stepper):
             pages = list(r.emit)
             elems = []
             for _, n, (_, data) in r.elements:
-                clip = torch.frombuffer(bytearray(data), dtype=torch.float32)
-                mel = self.mel(clip).to(self.dtype)
-                lens = torch.tensor([mel.shape[1]], device=self.device)
-                out = self.model(input_features=mel, feature_lens=lens).last_hidden_state
+                kind, h, w = HEADER.unpack_from(data)
+                body = bytearray(memoryview(data)[HEADER.size :])
+                if kind == 0:
+                    mel = self.mel(torch.frombuffer(body, dtype=torch.float32)).to(self.dtype)
+                    lens = torch.tensor([mel.shape[1]], device=self.device)
+                    out = self.ears(input_features=mel, feature_lens=lens).last_hidden_state
+                else:
+                    rgb = torch.frombuffer(body, dtype=torch.uint8).view(h, w, 3)
+                    grid = torch.tensor([[1, h // self.patch, w // self.patch]], device=self.device)
+                    out = self.eyes(self.patches(rgb).to(self.dtype), grid_thw=grid).pooler_output
                 if out.shape[0] != n:
-                    raise ValueError(f"a clip of {clip.numel()} samples is {out.shape[0]} tokens, not {n}")
+                    raise ValueError(f"an element of {len(body)} bytes is {out.shape[0]} tokens, not {n}")
                 mine, pages = pages[:n], pages[n:]
                 idx = torch.tensor(mine, device=self.device)
                 self.feeds[idx // self.feed_ppc, idx % self.feed_ppc] = out.to(self.dtype)

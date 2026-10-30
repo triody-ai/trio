@@ -7,7 +7,7 @@ import torch
 
 from omni import plan
 from omni.engine import Engine, chunk_for
-from omni.models.qwen_omni import AudioEncoder, Talker, Thinker, Token2Wav, configs
+from omni.models.qwen_omni import Encoder, Talker, Thinker, Token2Wav, configs, positions
 
 transformers = pytest.importorskip("transformers")
 
@@ -15,6 +15,9 @@ MB = 1 << 20
 TEXT_BOS, TEXT_EOS, TEXT_PAD = 250, 251, 249
 CODEC_PAD, CODEC_BOS, CODEC_END, CODEC_MASK = 32, 33, 34, 36
 AUDIO, AUDIO_BOS, AUDIO_EOS = 200, 201, 202
+IMAGE, VISION_BOS, VISION_EOS = 203, 252, 253
+PIXELS = (56 * 56, 28 * 28 * 64)  # the processor's bounds on an image's pixels
+MEAN, STD = [0.48145466, 0.4578275, 0.40821073], [0.26862954, 0.26130258, 0.27577711]
 
 
 def make(path, head_dim=8):
@@ -45,7 +48,7 @@ def make(path, head_dim=8):
                    upsample_rates=[2, 2], upsample_kernel_sizes=[4, 4])
     cfg = Qwen2_5OmniConfig(
         thinker_config=dict(text_config=text, audio_config=audio, vision_config=vision,
-                            vision_start_token_id=252, vision_end_token_id=253,
+                            vision_start_token_id=VISION_BOS, vision_end_token_id=VISION_EOS, image_token_index=IMAGE,
                             audio_token_index=AUDIO, audio_start_token_id=AUDIO_BOS, audio_end_token_id=AUDIO_EOS),
         talker_config=talker,
         token2wav_config=dict(dit_config=dit, bigvgan_config=bigvgan),
@@ -56,8 +59,23 @@ def make(path, head_dim=8):
     torch.save(model.speaker_map, path / "spk_dict.pt")
     (path / "preprocessor_config.json").write_text(json.dumps(dict(
         feature_extractor_type="WhisperFeatureExtractor", feature_size=audio["num_mel_bins"], sampling_rate=16000,
-        hop_length=160, chunk_length=300, n_fft=400, padding_value=0.0, return_attention_mask=True)))
+        hop_length=160, chunk_length=300, n_fft=400, padding_value=0.0, return_attention_mask=True,
+        image_processor_type="Qwen2VLImageProcessor", patch_size=vision["patch_size"], merge_size=vision["spatial_merge_size"],
+        temporal_patch_size=vision["temporal_patch_size"], min_pixels=PIXELS[0], max_pixels=PIXELS[1], image_mean=MEAN, image_std=STD)))
     return model
+
+
+def picture(path, rgb):
+    """The patches and grid transformers' processor makes of an RGB uint8 image."""
+    from PIL import Image
+    from transformers.models.qwen2_vl.image_processing_pil_qwen2_vl import Qwen2VLImageProcessorPil
+
+    pp = json.loads((path / "preprocessor_config.json").read_text())
+    proc = Qwen2VLImageProcessorPil(size={"shortest_edge": pp["min_pixels"], "longest_edge": pp["max_pixels"]},
+                                    patch_size=pp["patch_size"], merge_size=pp["merge_size"],
+                                    temporal_patch_size=pp["temporal_patch_size"], image_mean=pp["image_mean"], image_std=pp["image_std"])
+    out = proc(images=[Image.fromarray(rgb)], return_tensors="pt")
+    return out["pixel_values"], out["image_grid_thw"]
 
 
 def features(path, clip):
@@ -74,13 +92,16 @@ def features(path, clip):
     return feats["input_features"][0, :, :frames], ((frames - 1) // 2 + 1 - 2) // 2 + 1
 
 
-def hf_run(model, prompt, thinker_new, talker_new, eos=255, audio=None):
-    """transformers' answer; `audio` is a clip's mel features [bins, frames]."""
+def hf_run(model, prompt, thinker_new, talker_new, eos=255, audio=None, image=None):
+    """transformers' answer; `audio` is a clip's mel features [bins, frames], `image` a picture's (patches, grid)."""
     torch.manual_seed(1)
     extra = {}
     if audio is not None:
         extra = {"input_features": audio[None].to(model.device),
                  "feature_attention_mask": torch.ones(1, audio.shape[1], dtype=torch.long, device=model.device)}
+    if image is not None:
+        # generate() shares plain kwargs with the talker, whose forward takes no pixels; the prefix routes them.
+        extra.update(thinker_pixel_values=image[0].to(model.device), image_grid_thw=image[1].to(model.device))
     with torch.no_grad():
         text, wav = model.generate(
             input_ids=torch.tensor([prompt], device=model.device), speaker="tiny", thinker_max_new_tokens=thinker_new,
@@ -91,30 +112,30 @@ def hf_run(model, prompt, thinker_new, talker_new, eos=255, audio=None):
 
 
 def omni_run(path, prompt, thinker_new, talker_new, max_tokens=64, device="cpu", wav=None, chunk=120, tpp=4,
-             eos=(CODEC_PAD, CODEC_END), audio=None):
-    """Run the plan; `audio` is a clip's samples at 16 kHz, whose tokens sit at AUDIO in the prompt."""
+             eos=(CODEC_PAD, CODEC_END), media=None):
+    """Run the plan; `media` are the encoder's elements for the prompt's AUDIO and IMAGE tokens, in order."""
     steppers = [Thinker(str(path), dtype=torch.float32, tokens_per_page=tpp, max_tokens=max_tokens),
                 Talker(str(path), dtype=torch.float32, tokens_per_page=tpp, max_tokens=max_tokens), wav or Token2Wav(str(path))]
-    if audio is not None:
-        encoder = AudioEncoder(str(path), dtype=torch.float32)
-        steppers.insert(0, encoder)
+    if media:
+        steppers.insert(0, Encoder(str(path), dtype=torch.float32))
     engine = Engine(device, memory=64 * MB, chunk_bytes=chunk_for(steppers))
     for s in steppers:
         engine.add(s)
-    p = plan.qwen_omni(chunk=chunk, listen="encoder" if audio is not None else None)
+    p = plan.qwen_omni(chunk=chunk, encoder="encoder" if media else None)
     p.outputs.append(p.node("talker"))
     t, k, w = p.node("thinker"), p.node("talker"), p.node("wav")
     inputs = None
-    if audio is not None:
-        prompt = [-1 if x == AUDIO else x for x in prompt]
-        inputs = {p.node("audio"): [(("bytes", audio.numpy().tobytes()), encoder.tokens(audio.numel()))]}
+    grids = [d for m in media or [] if m.grid for d in m.grid]
+    if media:
+        prompt = [-1 if x in (AUDIO, IMAGE) else x for x in prompt]
+        inputs = {p.node("media"): [(("bytes", m.payload), m.tokens) for m in media]}
     events = []
     engine.submit(
         p,
         {t: ("tokens", prompt), k: ("tokens", [-1] * (len(prompt) + 2))},
         {t: {"max_new": thinker_new, "eos": [255], "temperature": 0.0},
          k: {"max_new": talker_new, "eos": list(eos), "temperature": 0.0, "repetition_penalty": 1.05}},
-        conds={t: ("tokens", [TEXT_BOS]), w: ("tokens", [0])},
+        conds={t: ("tokens", [TEXT_BOS, *grids]), w: ("tokens", [0])},
         on_event=events.append,
         inputs=inputs,
     )
@@ -154,13 +175,62 @@ def test_audio_in_matches_transformers(tmp_path, samples, n):
     torch.manual_seed(2)
     clip = torch.rand(samples) * 2 - 1
     mel, n_hf = features(tmp_path, clip)
-    assert n == n_hf == AudioEncoder(str(tmp_path)).tokens(samples)
+    element = Encoder(str(tmp_path)).clip(clip.numpy())
+    assert n == n_hf == element.tokens
     prompt = [5, 17, AUDIO_BOS] + [AUDIO] * n + [AUDIO_EOS, 42, 9]
     hf_text, hf_wav = hf_run(model, prompt, thinker_new=5, talker_new=6, audio=mel)
-    text, wav = omni_run(tmp_path, prompt, thinker_new=5, talker_new=6, audio=clip)
+    text, wav = omni_run(tmp_path, prompt, thinker_new=5, talker_new=6, media=[element])
     assert text == hf_text
     assert wav.numel() == hf_wav.numel() > 0
     torch.testing.assert_close(wav, hf_wav.float(), atol=2e-3, rtol=0)
+
+
+def test_image_in_matches_transformers(tmp_path):
+    """A picture becomes image tokens on a plane of positions; text and speech out match transformers on its patches."""
+    model = make(tmp_path)
+    torch.manual_seed(3)
+    rgb = torch.randint(0, 256, (56, 84, 3), dtype=torch.uint8).numpy()
+    encoder = Encoder(str(tmp_path))
+    assert encoder.fit(56, 84) == (56, 84)
+    element = encoder.image(rgb)
+    patches, grid = picture(tmp_path, rgb)
+    assert grid.tolist() == [[1, 4, 6]] and (element.tokens, element.grid) == (6, (2, 3))
+    prompt = [5, 17, VISION_BOS] + [IMAGE] * 6 + [VISION_EOS, 42, 9]
+    hf_text, hf_wav = hf_run(model, prompt, thinker_new=5, talker_new=6, image=(patches, grid))
+    text, wav = omni_run(tmp_path, prompt, thinker_new=5, talker_new=6, media=[element])
+    assert text == hf_text
+    assert wav.numel() == hf_wav.numel() > 0
+    torch.testing.assert_close(wav, hf_wav.float(), atol=2e-3, rtol=0)
+
+
+def test_a_clip_and_a_picture(tmp_path):
+    """Both in one prompt, the picture after the clip: the text after it continues from the plane's edge."""
+    model = make(tmp_path)
+    torch.manual_seed(4)
+    clip = torch.rand(5920) * 2 - 1
+    rgb = torch.randint(0, 256, (56, 56, 3), dtype=torch.uint8).numpy()
+    encoder = Encoder(str(tmp_path))
+    mel, n = features(tmp_path, clip)
+    patches, grid = picture(tmp_path, rgb)
+    prompt = [5, AUDIO_BOS] + [AUDIO] * n + [AUDIO_EOS, 17, VISION_BOS] + [IMAGE] * 4 + [VISION_EOS, 42]
+    hf_text, hf_wav = hf_run(model, prompt, thinker_new=5, talker_new=6, audio=mel, image=(patches, grid))
+    text, wav = omni_run(tmp_path, prompt, thinker_new=5, talker_new=6, media=[encoder.clip(clip.numpy()), encoder.image(rgb)])
+    assert text == hf_text
+    torch.testing.assert_close(wav, hf_wav.float(), atol=2e-3, rtol=0)
+
+
+def test_positions_match_transformers(tmp_path):
+    """TM-RoPE positions of text, clips and pictures in any order, and the decode shift, are transformers' get_rope_index."""
+    model = make(tmp_path)
+    ids = [5, VISION_BOS] + [IMAGE] * 6 + [VISION_EOS, 7, AUDIO_BOS] + [AUDIO] * 9 + [AUDIO_EOS, VISION_BOS] + [IMAGE] * 2 + [VISION_EOS, 9, 11]
+    grids = torch.tensor([[1, 4, 6], [1, 2, 4]])
+    pos, delta = model.thinker.model.get_rope_index(
+        torch.tensor([ids]), grids, None, torch.ones(1, len(ids), dtype=torch.long), False, torch.tensor([37]), None)
+    ours, shift = positions([-1 if t in (AUDIO, IMAGE) else t for t in ids], [(2, 3), (1, 2)], VISION_BOS)
+    assert ours.tolist() == pos[:, 0].tolist()
+    assert shift == int(delta[0, 0]) == -3  # a 2x3 plane holds six tokens in three positions; a 1x2 one two in two
+    plain, shift = positions([5, AUDIO_BOS] + [-1] * 9 + [AUDIO_EOS], [], VISION_BOS)
+    assert plain.tolist() == [list(range(12))] * 3 and shift == 0
 
 
 @pytest.mark.parametrize("chunk", [1, 2, 3, 120])

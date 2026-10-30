@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import json
 import sys
 import threading
@@ -21,6 +22,8 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
+
+import numpy as np
 
 from . import plan
 from .audio import decode_wav, resample
@@ -39,7 +42,7 @@ class Server:
             raise ValueError(f"pipeline must be one of {PIPELINES}")
         self.model = model
         self.text_plan = self.speech_plan = self.image_plan = self.omni_plan = None
-        self.listen_plans: dict[bool, plan.Plan] = {}  # the plans taking clips, by whether the answer is spoken
+        self.media_plans: dict[bool, plan.Plan] = {}  # the plans taking clips and images, by whether the answer is spoken
         steppers = []
         if pipeline in ("llm", "orpheus", "qwen-omni"):
             self.lm = decoder(model, dtype=dtype, max_tokens=max_tokens)
@@ -53,17 +56,16 @@ class Server:
             steppers += [OrpheusCodes(), Snac()]
             self.speech_plan = plan.orpheus()
         if pipeline == "qwen-omni":
-            from .models.qwen_omni import AudioEncoder, Talker, Token2Wav, configs
+            from .models.qwen_omni import Encoder, Talker, Token2Wav
 
             self.talker = Talker(model, dtype=dtype, max_tokens=max_tokens)
             self.wav = Token2Wav(model)
-            self.encoder = AudioEncoder(model, dtype=dtype)
+            self.encoder = Encoder(model, dtype=dtype)
             steppers += [self.talker, self.wav, self.encoder]
             self.omni_plan = plan.qwen_omni(chunk=self.wav.chunk, context=self.wav.context)
-            listen = self.encoder.manifest.name
-            self.listen_plans = {False: plan.llm(self.lm.manifest.name, listen=listen),
-                                 True: plan.qwen_omni(chunk=self.wav.chunk, context=self.wav.context, listen=listen)}
-            self.audio_token = configs(self.lm.path)[0]["audio_token_index"]
+            encoder = self.encoder.manifest.name
+            self.media_plans = {False: plan.llm(self.lm.manifest.name, encoder=encoder),
+                                True: plan.qwen_omni(chunk=self.wav.chunk, context=self.wav.context, encoder=encoder)}
         if pipeline == "dit":
             from .models.dit import Dit
             from .models.vae import VaeDecoder
@@ -120,18 +122,20 @@ class Server:
             if not done:
                 self.engine.abort(rid)
 
-    def listen(self, plan_: plan.Plan, prompt: list[int], clips: list) -> tuple[list[int], dict]:
-        """The prompt with each audio token opened into its clip's placeholders, and the clips as the plan's input."""
-        if prompt.count(self.audio_token) != len(clips):
-            raise ValueError(f"{prompt.count(self.audio_token)} audio tokens in the prompt for {len(clips)} clips")
-        counts = [self.encoder.tokens(len(c)) for c in clips]
-        if min(counts) < 1:
+    def open(self, plan_: plan.Plan, prompt: list[int], media: list) -> tuple[list[int], dict, list[int]]:
+        """The prompt with each clip's and image's token opened into its placeholders; the media as the plan's input; the images' grids."""
+        tokens = {self.encoder.audio_token, self.encoder.image_token}
+        if [t for t in prompt if t in tokens] != [m.token for m in media]:
+            raise ValueError("the prompt's clips and images do not match the ones given")
+        if any(m.tokens < 1 for m in media):
             raise ValueError("a clip is too short to hear")
-        left = iter(counts)
-        opened = [x for t in prompt for x in ([-1] * next(left) if t == self.audio_token else [t])]
-        return opened, {plan_.node("audio"): [(("bytes", c.tobytes()), n) for c, n in zip(clips, counts)]}
+        left = iter(media)
+        opened = [x for t in prompt for x in ([-1] * next(left).tokens if t in tokens else [t])]
+        inputs = {plan_.node("media"): [(("bytes", m.payload), m.tokens) for m in media]}
+        return opened, inputs, [d for m in media if m.grid for d in m.grid]
 
-    def omni_request(self, plan_: plan.Plan, prompt: list[int], sampling: dict, voice: str, inputs: dict | None) -> tuple:
+    def omni_request(self, plan_: plan.Plan, prompt: list[int], sampling: dict, voice: str, inputs: dict | None,
+                     grids: list[int]) -> tuple:
         """What to submit for text and speech from one chat prompt: plan, prompts, sampling, clocks, conds, inputs."""
         speaker = self.wav.speakers[voice]
         # The talker's prompt is the thinker's plus two; its codes must fit its context too.
@@ -145,7 +149,7 @@ class Server:
             {t: ("tokens", prompt), k: ("tokens", [-1] * (len(prompt) + 2))},
             {t: sampling, k: talker},
             None,
-            {t: ("tokens", [speaker["bos_token"]]), w: ("tokens", [self.wav.names.index(voice)])},
+            {t: ("tokens", [speaker["bos_token"], *grids]), w: ("tokens", [self.wav.names.index(voice)])},
             inputs,
         )
 
@@ -210,46 +214,69 @@ class TooLong(ValueError):
     pass
 
 
-def _clips(server: Server, messages: list) -> tuple[list, list]:
-    """The messages with OpenAI's input_audio parts as the template's audio parts, and those clips at the encoder's rate."""
-    out, clips = [], []
+def _clip(server: Server, audio: dict):
+    """An input_audio part's WAV as the encoder's element."""
+    if audio.get("format", "wav") != "wav":
+        raise ValueError("input_audio.format must be wav")
+    x, rate = decode_wav(base64.b64decode(audio["data"]))
+    if len(x) > server.encoder.seconds * rate:
+        raise ValueError(f"a clip is longer than the {server.encoder.seconds} s the encoder takes")
+    return server.encoder.clip(resample(x, rate, server.encoder.rate))
+
+
+def _image(server: Server, url: str):
+    """An image_url part's data URL as the encoder's element: decoded, resized to the processor's size."""
+    from PIL import Image, UnidentifiedImageError
+
+    if not url.startswith("data:"):
+        raise ValueError("image_url must be a data URL (data:image/png;base64,...)")
+    try:
+        img = Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1]))).convert("RGB")
+    except (UnidentifiedImageError, OSError, IndexError):
+        raise ValueError("image_url does not hold an image") from None
+    h, w = server.encoder.fit(img.height, img.width)
+    return server.encoder.image(np.asarray(img.resize((w, h), Image.Resampling.BICUBIC)))
+
+
+def _media(server: Server, messages: list) -> tuple[list, list]:
+    """The messages with OpenAI's input_audio and image_url parts as the template's audio and image parts, and those as elements."""
+    out, media = [], []
     for m in messages:
         if isinstance(m.get("content"), list):
             parts = []
             for part in m["content"]:
-                if part.get("type") == "input_audio":
-                    if not server.listen_plans:
-                        raise ValueError("server takes no audio in (serve a Qwen-Omni checkpoint with --pipeline qwen-omni)")
-                    audio = part["input_audio"]
-                    if audio.get("format", "wav") != "wav":
-                        raise ValueError("input_audio.format must be wav")
-                    x, rate = decode_wav(base64.b64decode(audio["data"]))
-                    if len(x) > server.encoder.seconds * rate:
-                        raise ValueError(f"a clip is longer than the {server.encoder.seconds} s the encoder takes")
-                    clips.append(resample(x, rate, server.encoder.rate))
-                    part = {"type": "audio"}
+                kind = part.get("type")
+                if kind in ("input_audio", "image_url"):
+                    if not server.media_plans:
+                        raise ValueError("server takes no clips or images (serve a Qwen-Omni checkpoint with --pipeline qwen-omni)")
+                    if kind == "input_audio":
+                        media.append(_clip(server, part["input_audio"]))
+                        part = {"type": "audio"}
+                    else:
+                        media.append(_image(server, part["image_url"]["url"]))
+                        part = {"type": "image"}
                 parts.append(part)
             m = {**m, "content": parts}
         out.append(m)
-    return out, clips
+    return out, media
 
 
-def _request(server: Server, prompt: list[int], body: dict, voice: str | None, clips: list = ()) -> tuple:
+def _request(server: Server, prompt: list[int], body: dict, voice: str | None, media: list = ()) -> tuple:
     """What one chat or completion submits to the engine; raises ValueError before anything is sent."""
     sampling = _sampling(body, server.eos)
-    inputs = None
-    if clips:
-        plan_ = server.listen_plans[voice is not None]
-        prompt, inputs = server.listen(plan_, prompt, clips)
+    inputs, grids = None, []
+    if media:
+        plan_ = server.media_plans[voice is not None]
+        prompt, inputs, grids = server.open(plan_, prompt, media)
     else:
         plan_ = server.text_plan if voice is None else server.omni_plan
     limit = server.lm.cfg.max_position
     if len(prompt) + sampling["max_new"] > limit:
         raise TooLong(f"prompt ({len(prompt)}) plus max_tokens ({sampling['max_new']}) exceeds the context of {limit}")
     if voice is not None:
-        return server.omni_request(plan_, prompt, sampling, voice, inputs)
+        return server.omni_request(plan_, prompt, sampling, voice, inputs, grids)
     lm = plan_.outputs[0]
-    return plan_, {lm: ("tokens", prompt)}, {lm: sampling}, None, None, inputs
+    return plan_, {lm: ("tokens", prompt)}, {lm: sampling}, None, {lm: ("tokens", grids)} if grids else None, inputs
 
 
 def _lm(submission: tuple) -> int:
@@ -322,7 +349,7 @@ def create_app(server: Server) -> Starlette:
     async def models(_: Request):
         pipelines = [name for name, p in (("text", server.text_plan), ("speech", server.speech_plan), ("image", server.image_plan),
                                           ("omni", server.omni_plan)) if p]
-        inputs = [name for name, p in (("text", server.text_plan), ("audio", server.listen_plans)) if p]
+        inputs = [name for name, p in (("text", server.text_plan), ("audio", server.media_plans), ("image", server.media_plans)) if p]
         return JSONResponse({"object": "list", "data": [{"id": server.model, "object": "model", "owned_by": "omni",
                                                          "pipelines": pipelines, "inputs": inputs}]})
 
@@ -333,7 +360,7 @@ def create_app(server: Server) -> Starlette:
         messages = body["messages"]
         voice = fmt = None
         try:
-            messages, clips = _clips(server, messages)
+            messages, media = _media(server, messages)
         except ValueError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         if "audio" in (body.get("modalities") or []):
@@ -357,10 +384,10 @@ def create_app(server: Server) -> Starlette:
         text = server.tok.chat(messages, add_generation_prompt=True)
         prompt = server.tok.encode(text)
         try:
-            submission = _request(server, prompt, body, voice, clips)
+            submission = _request(server, prompt, body, voice, media)
         except ValueError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
-        n_prompt = len(submission[1][_lm(submission)][1])  # with the clips' positions
+        n_prompt = len(submission[1][_lm(submission)][1])  # with the clips' and images' positions
         rid = f"chatcmpl-{uuid.uuid4().hex[:24]}"
         aid = f"audio_{uuid.uuid4().hex[:24]}"
         created = int(time.time())

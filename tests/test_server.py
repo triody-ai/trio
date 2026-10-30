@@ -98,4 +98,4 @@ def test_a_text_server_takes_no_clips(served):
     client = served[0]
     part = {"type": "input_audio", "input_audio": {"data": "AAAA", "format": "wav"}}
     r = client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": [part]}]})
-    assert r.status_code == 400 and "no audio in" in r.json()["error"]
+    assert r.status_code == 400 and "no clips or images" in r.json()["error"]

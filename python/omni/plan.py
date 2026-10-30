@@ -59,15 +59,15 @@ class Plan:
         return "\n".join(lines)
 
 
-def llm(stepper: str, listen: str | None = None) -> Plan:
-    """One autoregressive model, tokens in, tokens out; with `listen` (an audio encoder), clips in too."""
+def llm(stepper: str, encoder: str | None = None) -> Plan:
+    """One autoregressive model, tokens in, tokens out; with `encoder` (the model's towers), clips and images in too."""
     p = Plan()
-    if listen:
-        a = p.add("audio", "", ("source",))
-        e = p.add("encoder", listen, ("map", 1 << 20, 0))
-        p.connect(a, e, 1 << 20)
-    n = p.add("lm", stepper, ("fed",) if listen else ("ar",))
-    if listen:
+    if encoder:
+        m = p.add("media", "", ("source",))
+        e = p.add("encoder", encoder, ("map", 1 << 20, 0))
+        p.connect(m, e, 1 << 20)
+    n = p.add("lm", stepper, ("fed",) if encoder else ("ar",))
+    if encoder:
         p.connect(e, n, 1 << 20)
     p.outputs.append(n)
     return p
@@ -96,7 +96,7 @@ def orpheus(lm: str = "lm", codes: str = "codes", codec: str = "snac", window: i
 
 
 def qwen_omni(thinker: str = "thinker", talker: str = "talker", wav: str = "token2wav", chunk: int = 120,
-              context: int = 84, listen: str | None = None) -> Plan:
+              context: int = 84, encoder: str | None = None) -> Plan:
     """Thinker text on port 0; its hidden states on port 1 feed the talker, whose codec tokens become audio.
 
     Audio is synthesized `chunk` codes at a time with `context` codes of
@@ -104,17 +104,17 @@ def qwen_omni(thinker: str = "thinker", talker: str = "talker", wav: str = "toke
     talker's prompt is the whole thinker prompt, so that edge's window must
     hold one; the vectors are small and the windows are not a knob here.
 
-    With `listen` (the audio encoder's stepper), the request's audio is a
-    source node the encoder turns into one page per audio token, and the
-    thinker's prompt takes those pages where it says -1.
+    With `encoder` (the stepper of the thinker's towers), the request's
+    clips and images are a source node the encoder turns into one page per
+    token, and the thinker's prompt takes those pages where it says -1.
     """
     p = Plan()
-    if listen:
-        a = p.add("audio", "", ("source",))
-        e = p.add("encoder", listen, ("map", 1 << 20, 0))  # a whole clip at once
-        p.connect(a, e, 1 << 20)
-    t = p.add("thinker", thinker, ("fed",) if listen else ("ar",), ports=2)
-    if listen:
+    if encoder:
+        m = p.add("media", "", ("source",))
+        e = p.add("encoder", encoder, ("map", 1 << 20, 0))  # a whole clip or image at once
+        p.connect(m, e, 1 << 20)
+    t = p.add("thinker", thinker, ("fed",) if encoder else ("ar",), ports=2)
+    if encoder:
         p.connect(e, t, 1 << 20)
     k = p.add("talker", talker, ("fed",))
     w = p.add("wav", wav, ("map", chunk, context))

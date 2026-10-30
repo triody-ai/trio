@@ -13,7 +13,7 @@ from tokenizers import Tokenizer, models, pre_tokenizers
 from omni.models.qwen_omni import SYSTEM_PROMPT
 from omni.server import Server, create_app
 
-from test_qwen_omni import AUDIO, AUDIO_BOS, AUDIO_EOS, features, hf_run, make
+from test_qwen_omni import AUDIO, AUDIO_BOS, AUDIO_EOS, IMAGE, VISION_BOS, VISION_EOS, features, hf_run, make, picture
 
 transformers = pytest.importorskip("transformers")
 
@@ -22,15 +22,18 @@ MB = 1 << 20
 
 PROMPT = f"{SYSTEM_PROMPT} t5 t17 t42"
 HEARD = f"{SYSTEM_PROMPT} <|audio_bos|><|AUDIO|><|audio_eos|> t5 t17 t42"
-# A clip's part in a message renders as the real template renders it.
+SEEN = f"{SYSTEM_PROMPT} <|vision_bos|><|IMAGE|><|vision_eos|> t5 t17 t42"
+# A clip's or a picture's part in a message renders as the real template renders it.
 TEMPLATE = ("{% for m in messages %}{% if m['content'] is string %}{{ m['content'] }} {% else %}{% for c in m['content'] %}"
-            "{% if c['type'] == 'audio' %}<|audio_bos|><|AUDIO|><|audio_eos|> {% else %}{{ c['text'] }} {% endif %}"
+            "{% if c['type'] == 'audio' %}<|audio_bos|><|AUDIO|><|audio_eos|> {% elif c['type'] == 'image' %}"
+            "<|vision_bos|><|IMAGE|><|vision_eos|> {% else %}{{ c['text'] }} {% endif %}"
             "{% endfor %}{% endif %}{% endfor %}")
 
 
 def make_tokenizer(path, eos):
     vocab = {f"t{i}": i for i in range(256)}
-    special = {"<|AUDIO|>": AUDIO, "<|audio_bos|>": AUDIO_BOS, "<|audio_eos|>": AUDIO_EOS}
+    special = {"<|AUDIO|>": AUDIO, "<|audio_bos|>": AUDIO_BOS, "<|audio_eos|>": AUDIO_EOS,
+               "<|IMAGE|>": IMAGE, "<|vision_bos|>": VISION_BOS, "<|vision_eos|>": VISION_EOS}
     for name, i in special.items():
         del vocab[f"t{i}"]
         vocab[name] = i
@@ -137,7 +140,7 @@ def test_text_only_and_errors(served):
     r = client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": "t5 t17"}], "max_tokens": 3, "temperature": 0})
     assert r.status_code == 200 and isinstance(r.json()["choices"][0]["message"]["content"], str)
     model_ = client.get("/v1/models").json()["data"][0]
-    assert (model_["pipelines"], model_["inputs"]) == (["text", "omni"], ["text", "audio"])
+    assert (model_["pipelines"], model_["inputs"]) == (["text", "omni"], ["text", "audio", "image"])
     bad = {"messages": [{"role": "user", "content": "t5"}], "modalities": ["text", "audio"], "audio": {"voice": "nobody"}}
     assert client.post("/v1/chat/completions", json=bad).status_code == 400
     bad = {"messages": [{"role": "user", "content": "t5"}], "modalities": ["text", "audio"], "stop": "t9"}
@@ -165,7 +168,7 @@ def test_chat_hears(served, speak):
     assert ids.count(AUDIO) == 1
     i = ids.index(AUDIO)
     hf_text, hf_wav = hf_run(model, ids[:i] + [AUDIO] * n + ids[i + 1:], thinker_new=5, talker_new=6, eos=eos, audio=mel)
-    words = [f"t{t}" for t in hf_text if t not in (eos, AUDIO, AUDIO_BOS, AUDIO_EOS)]  # the random model says those too
+    words = [f"t{t}" for t in hf_text if t not in (eos, AUDIO, AUDIO_BOS, AUDIO_EOS, IMAGE, VISION_BOS, VISION_EOS)]  # a random model says those too
     part = {"type": "input_audio", "input_audio": {"data": base64.b64encode(wav_bytes(clip, 16000)).decode(), "format": "wav"}}
     body = {"messages": [{"role": "system", "content": SYSTEM_PROMPT},
                          {"role": "user", "content": [part, {"type": "text", "text": "t5 t17 t42"}]}],
@@ -191,3 +194,41 @@ def test_a_clip_must_be_wav(served):
     part["input_audio"]["format"] = "mp3"
     r = client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": [part]}]})
     assert r.status_code == 400 and "wav" in r.json()["error"]
+
+
+def png_bytes(rgb) -> bytes:
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.fromarray(rgb).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def test_chat_sees(served):
+    """A picture in the user's message, as OpenAI's image_url data URL, is seen: the answer is transformers' on its patches."""
+    client, model, tok, eos, path = served
+    torch.manual_seed(3)
+    rgb = torch.randint(0, 256, (56, 84, 3), dtype=torch.uint8).numpy()
+    patches, grid = picture(path, rgb)
+    ids = tok.encode(SEEN).ids
+    i = ids.index(IMAGE)
+    hf_text, _ = hf_run(model, ids[:i] + [IMAGE] * 6 + ids[i + 1:], thinker_new=5, talker_new=6, eos=eos, image=(patches, grid))
+    words = [f"t{t}" for t in hf_text if t not in (eos, AUDIO, AUDIO_BOS, AUDIO_EOS, IMAGE, VISION_BOS, VISION_EOS)]
+    url = "data:image/png;base64," + base64.b64encode(png_bytes(rgb)).decode()
+    body = {"messages": [{"role": "system", "content": SYSTEM_PROMPT},
+                         {"role": "user", "content": [{"type": "image_url", "image_url": {"url": url}}, {"type": "text", "text": "t5 t17 t42"}]}],
+            "max_tokens": 5, "temperature": 0}
+    r = client.post("/v1/chat/completions", json=body)
+    assert r.status_code == 200, r.text
+    assert r.json()["choices"][0]["message"]["content"].split() == words
+    assert r.json()["usage"]["prompt_tokens"] == len(ids) - 1 + 6
+
+
+def test_a_picture_must_be_an_image(served):
+    client = served[0]
+    part = {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(b"not a png").decode()}}
+    r = client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": [part]}]})
+    assert r.status_code == 400 and "image" in r.json()["error"]
+    part["image_url"]["url"] = "https://example.com/a.png"
+    r = client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": [part]}]})
+    assert r.status_code == 400 and "data URL" in r.json()["error"]
