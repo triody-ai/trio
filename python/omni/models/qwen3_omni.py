@@ -482,8 +482,11 @@ class Code2Wav(Stepper):
 
     manifest = Manifest(name="code2wav", kind="map", max_tokens=1 << 20, max_rows=16, apart=True)
 
-    def __init__(self, model: str):
+    def __init__(self, model: str, chunk: int = 25, context: int = 25):
         self.path = loader.resolve(model)
+        # The windows the growing chunks take (Kind::Map: steps 1, 1, 2, 4, ... up to chunk, each with up to
+        # `context` frames before it): on CUDA each length, for every batch bucket, replays a captured decode.
+        self.lengths = sorted({min(n, chunk) + min(n, context) for n in (1, 2, 4, 8, 16, 32, 64) if n <= chunk} | {1, chunk + context})
         c = config(self.path)
         self.cfg = c["code2wav_config"]
         self.eos = c["talker_config"]["codec_eos_token_id"]
@@ -506,6 +509,37 @@ class Code2Wav(Stepper):
         with torch.inference_mode():
             n = model(torch.zeros(1, self.cfg["num_quantizers"], 2, dtype=torch.long, device=b.device)).shape[-1]
         self.delay = 2 * self.samples_per_frame - n
+        self.buckets = [n for n in (1, 2, 4, 8, 16) if n <= self.manifest.max_rows]
+        self.graphs: dict[tuple[int, int], tuple] = {}
+        if b.device.type == "cuda":
+            self._capture()
+
+    @torch.inference_mode()
+    def _capture(self) -> None:
+        pool = torch.cuda.graph_pool_handle()
+        for n in reversed(self.buckets):
+            for length in reversed(self.lengths):
+                codes = torch.zeros(n, self.cfg["num_quantizers"], length, dtype=torch.long, device=self.device)
+                self.model(codes)  # warm up outside the capture
+                torch.cuda.synchronize(self.device)
+                graph = torch.cuda.CUDAGraph()
+                with torch.cuda.graph(graph, pool=pool):
+                    out = self.model(codes)
+                self.graphs[(n, length)] = (graph, codes, out)
+
+    def decode(self, codes: torch.Tensor) -> torch.Tensor:
+        """Audio [B, samples] of codes [B, groups, frames]: on CUDA a captured decode for the bucket, the codes
+        padded on the right to its length, which the causal decoder's earlier samples never see."""
+        B, _, L = codes.shape
+        n = next((b for b in self.buckets if b >= B), None) if self.graphs else None
+        length = next((x for x in self.lengths if x >= L), None) if n else None
+        if length is None:
+            return self.model(codes).reshape(B, -1)
+        graph, buf, out = self.graphs[(n, length)]
+        buf.zero_()
+        buf[:B, :, :L] = codes
+        graph.replay()
+        return out.reshape(n, -1)[:B, : L * self.samples_per_frame - self.delay].clone()
 
     @torch.inference_mode()
     def step(self, rows: list) -> list:
@@ -522,7 +556,7 @@ class Code2Wav(Stepper):
                 groups.setdefault(end - lo, []).append((i, frames[: end - lo], start - lo))
         for length, members in groups.items():
             codes = torch.tensor([f for _, f, _ in members], device=self.device).transpose(1, 2)  # [B, groups, frames]
-            wavs = self.model(codes).reshape(len(members), -1)
+            wavs = self.decode(codes)
             for (i, _, new), wav in zip(members, wavs):
                 keep = wav[new * self.samples_per_frame - self.delay if new else 0 :]
                 pcm = (keep.clamp(-1, 1) * 32767).to(torch.int16).cpu().numpy().tobytes()

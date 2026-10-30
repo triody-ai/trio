@@ -246,3 +246,22 @@ def test_requests_together_sound_as_alone(tmp_path):
         assert [e[5][1][0] for e in events if e[0] == "output" and e[1] == rid and e[2] == t] == text
         pcm = b"".join(e[5][1] for e in events if e[0] == "output" and e[1] == rid and e[2] == w)
         torch.testing.assert_close(torch.frombuffer(bytearray(pcm), dtype=torch.int16).float() / 32767, wav, atol=1e-4, rtol=0)
+
+
+@pytest.mark.gpu
+@torch.inference_mode()
+def test_code2wav_graphs_are_the_eager_decode(tmp_path):
+    """Captured decodes, the codes padded on the right to the graph's length, give the eager decode's samples."""
+    from omni.engine import Engine, chunk_for
+    from omni.models.qwen3_omni import Code2Wav
+
+    make(tmp_path, head_dim=16)
+    wav = Code2Wav(str(tmp_path))
+    Engine("cuda", memory=64 * MB, chunk_bytes=chunk_for([wav])).add(wav)
+    assert wav.graphs
+    g = torch.Generator(device="cuda").manual_seed(0)
+    for B, L in [(1, 1), (3, 7), (16, 50), (5, 33)]:
+        codes = torch.randint(0, CODES, (B, GROUPS, L), device="cuda", generator=g)
+        eager = wav.model(codes).reshape(B, -1)
+        torch.testing.assert_close(wav.decode(codes), eager, atol=1e-4, rtol=0)
+
