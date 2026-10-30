@@ -73,8 +73,14 @@ def _serve(model: str, pipeline: str, memory: float = 0.9, **kw):
     import uvicorn
     from omni.server import Server, create_app
 
-    server = Server(model, device="cuda", memory=memory, pipeline=pipeline, **kw)
+    import torch
+
+    # Two GPUs or more: the thinker on the first, the rest on the second, as omni serve --device puts them.
+    two = torch.cuda.device_count() > 1
+    server = Server(model, device="cuda:0,cuda:1" if two else "cuda", memory=(0.9, 0.6) if two else memory,
+                    pipeline=pipeline, **kw)
     server.start()
+    server.warm()
     http = uvicorn.Server(uvicorn.Config(create_app(server), host="127.0.0.1", port=8000, log_level="warning"))
     threading.Thread(target=http.run, daemon=True).start()
     client = httpx.AsyncClient(base_url="http://127.0.0.1:8000", timeout=600)
@@ -410,12 +416,90 @@ def probe3(model: str, question: str) -> dict:
             "seconds": round(time.perf_counter() - t0, 1)}
 
 
+@app.function(gpu="H100:2", **common)
+def costs(model: str) -> dict:
+    """Where a Qwen3-Omni step's time goes: the thinker's cold prefill by prompt length, and the talker's
+    decode step by part (each part synchronized, so the parts add up to a little more than a step)."""
+    import collections
+    import logging
+    import random
+    import time
+
+    import torch
+    from omni.models import qwen3_omni
+    from omni.server import Server, _sampling
+
+    import threading
+
+    server = Server(model, device="cuda:0,cuda:1", memory=(0.9, 0.6), pipeline="qwen3-omni")
+    server.start()
+    server.warm()
+    ms = collections.defaultdict(list)
+
+    class Record(logging.Handler):
+        def emit(self, r):
+            if r.msg.startswith("%s: %d rows"):
+                ms[r.args[0]].append(r.args[2])  # already ms
+
+    log = logging.getLogger("omni")
+    log.setLevel(logging.DEBUG)
+    log.addHandler(Record())
+
+    def run(sub):
+        done = threading.Event()
+        server.engine.submit(*sub[:3], clocks=sub[3], conds=sub[4], on_event=lambda e: e[0] != "output" and done.set())
+        assert done.wait(300)
+
+    rng = random.Random(0)
+    prefill = {}
+    for n in (16, 40, 128, 512, 2500):
+        for _ in range(3):  # random tokens: nothing in the prefix cache
+            prompt = [rng.randrange(1000, 100000) for _ in range(n)]
+            ms.clear()
+            run((server.text_plan, {0: ("tokens", prompt)}, {0: {**_sampling({"max_tokens": 1}, []), "max_new": 1}}, None, None))
+            prefill.setdefault(n, []).append(round(ms["thinker"][0], 1))
+
+    talker = server.talker
+    dev = talker.device
+    parts = collections.defaultdict(float)
+    counts = collections.Counter()
+
+    def timed(name, f):
+        def g(*a, **k):
+            torch.cuda.synchronize(dev)
+            t = time.perf_counter()
+            out = f(*a, **k)
+            torch.cuda.synchronize(dev)
+            parts[name] += (time.perf_counter() - t) * 1e3
+            counts[name] += 1
+            return out
+        return g
+
+    talker._next = timed("inputs", talker._next)
+    talker.graphs.run = timed("talker graph", talker.graphs.run)
+    talker._predict = timed("code predictor", talker._predict)
+    qwen3_omni.penalize = timed("penalty", qwen3_omni.penalize)
+    qwen3_omni.sample = timed("sample", qwen3_omni.sample)
+    talker.step = timed("whole step", talker.step)
+    question = "Tell me a short story about a lighthouse keeper who finds a message in a bottle."
+    prompt = server.tok.encode(server.tok.chat([{"role": "user", "content": question}], add_generation_prompt=True))
+    ms.clear()
+    run(server.omni_request(server.omni_plan, prompt, _sampling({"max_tokens": 128, "temperature": 0}, server.eos), "Ethan", None, []))
+    steps = max(counts["whole step"], 1)
+    return {"gpu": torch.cuda.get_device_name(), "thinker_prefill_ms": prefill,
+            "talker_ms_per_step": {k: round(v / steps, 2) for k, v in parts.items()}, "talker_steps": steps,
+            "thinker_decode_ms": round(sorted(ms["thinker"])[len(ms["thinker"]) // 2], 2),
+            "code2wav_ms": round(sorted(ms["code2wav"])[len(ms["code2wav"]) // 2], 2)}
+
+
 @app.local_entrypoint()
 def main(gen: bool = False, speech: bool = False, image: bool = False, hear: bool = False, see: bool = False,
          voices: bool = False, trace: bool = False, streams: int = 1, dit: bool = False, probe: bool = False, gpu: str = "", levels: str = "1,2,4,8", model: str = "Qwen/Qwen2.5-0.5B-Instruct", args: str = "tests -m gpu",
-         steps: int = 50):
+         steps: int = 50, cost: bool = False):
     opts = {"gpu": gpu} if gpu else {}
-    if gen:
+    if cost:
+        print(json.dumps(costs.with_options(**opts).remote(model), indent=2))
+    elif gen:
         generate.with_options(**opts).remote(model, "Explain what a page table is in two sentences.", 128)
     elif hear:
         print(json.dumps(listen.with_options(**opts).remote(model), indent=2))
