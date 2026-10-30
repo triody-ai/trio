@@ -7,7 +7,7 @@ suite, exercise each pipeline with real weights, report numbers.
     modal run scripts/modal_gpu.py --image               # DiT-XL/2 class-conditional PNGs
     modal run scripts/modal_gpu.py --hear --model Qwen/Qwen2.5-Omni-3B   # speak, then hear it back
     modal run scripts/modal_gpu.py --see --model Qwen/Qwen2.5-Omni-3B    # a drawn picture in a message
-    modal run scripts/modal_gpu.py --voices --model Qwen/Qwen2.5-Omni-3B # spoken answers at concurrency 1, 2, 4
+    modal run scripts/modal_gpu.py --voices --model Qwen/Qwen2.5-Omni-3B # spoken answers at concurrency 1, 2, 4, 8
     modal run scripts/modal_gpu.py --gen --gpu H100 --model Qwen/Qwen3.8-27B
 """
 
@@ -263,7 +263,7 @@ def main(gen: bool = False, speech: bool = False, image: bool = False, hear: boo
     elif see:
         print(json.dumps(look.with_options(**opts).remote(model), indent=2))
     elif voices:
-        print(json.dumps(chorus.with_options(**opts).remote(model, [1, 2, 4]), indent=2))
+        print(json.dumps(chorus.with_options(**opts).remote(model, [1, 2, 4, 8]), indent=2))
     elif speech:
         print(speak.with_options(**opts).remote("canopylabs/orpheus-3b-0.1-ft", "Pages, streams and plans: an engine that treats a model as a graph."))
     elif image:
