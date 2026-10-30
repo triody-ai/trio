@@ -25,8 +25,8 @@ MODEL = "Qwen/Qwen3-Omni-30B-A3B-Instruct"
 VLLM = "/root/vllm-venv"
 image = (
     # Its thinker imports OpenCV, which needs libGL; its audio paths need ffmpeg.
-    omni_image.apt_install("libgl1", "libglib2.0-0", "ffmpeg", "wget")
-    # Its two-GPU deploy compiles kernels when it sizes the KV cache: nvcc and the CUDA 13 headers.
+    omni_image.apt_install("libgl1", "libglib2.0-0", "ffmpeg", "wget", "ninja-build")
+    # Its two-GPU deploy compiles kernels when it sizes the KV cache: nvcc, the CUDA 13 headers, ninja.
     .run_commands(
         "wget -q https://developer.download.nvidia.com/compute/cuda/repos/debian12/x86_64/cuda-keyring_1.1-1_all.deb",
         "export PATH=/usr/sbin:/sbin:$PATH && dpkg -i cuda-keyring_1.1-1_all.deb && apt-get update -q"
