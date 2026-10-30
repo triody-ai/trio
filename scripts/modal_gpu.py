@@ -6,6 +6,7 @@ suite, exercise each pipeline with real weights, report numbers.
     modal run scripts/modal_gpu.py --speech              # Orpheus -> SNAC, first-audio latency
     modal run scripts/modal_gpu.py --image               # DiT-XL/2 class-conditional PNGs
     modal run scripts/modal_gpu.py --hear --model Qwen/Qwen2.5-Omni-3B   # speak, then hear it back
+    modal run scripts/modal_gpu.py --see --model Qwen/Qwen2.5-Omni-3B    # a drawn picture in a message
     modal run scripts/modal_gpu.py --gen --gpu H100 --model Qwen/Qwen3.8-27B
 """
 
@@ -180,14 +181,66 @@ async def listen(model: str) -> dict:
         server.close()
 
 
+@app.function(gpu=GPUS, **common)
+async def see(model: str) -> dict:
+    """Qwen2.5-Omni: a drawn picture in a chat message; what the model says is in it is the check."""
+    import base64
+    import io
+    import json
+    import time
+
+    import torch
+    from PIL import Image, ImageDraw
+
+    img = Image.new("RGB", (448, 448), "white")
+    draw = ImageDraw.Draw(img)
+    draw.ellipse((60, 60, 220, 220), fill="red")
+    draw.rectangle((250, 250, 400, 400), fill="blue")
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    picture = {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()}}
+    server, client = _serve(model, "qwen-omni", memory=0.8)
+    try:
+        t0 = time.perf_counter()
+        r = await client.post("/v1/chat/completions", json={
+            "messages": [{"role": "user", "content": [picture, {"type": "text", "text": "What shapes are in this picture, what color is each, and where is it?"}]}],
+            "max_tokens": 96, "temperature": 0})
+        r.raise_for_status()
+        seen = r.json()
+        see_s = time.perf_counter() - t0
+        t0 = time.perf_counter()
+        first, transcript, pcm = None, "", 0
+        async with client.stream("POST", "/v1/chat/completions", json={
+                "messages": [{"role": "user", "content": [picture, {"type": "text", "text": "Describe this picture in one sentence."}]}],
+                "modalities": ["text", "audio"], "audio": {"voice": "Chelsie", "format": "pcm16"}, "max_tokens": 64,
+                "temperature": 0, "stream": True}) as r:
+            r.raise_for_status()
+            async for line in r.aiter_lines():
+                if not line.startswith("data: ") or line == "data: [DONE]":
+                    continue
+                audio = json.loads(line[6:])["choices"][0]["delta"].get("audio") or {}
+                transcript += audio.get("transcript", "")
+                if "data" in audio:
+                    first = first or time.perf_counter() - t0
+                    pcm += len(base64.b64decode(audio["data"]))
+        answer_s = time.perf_counter() - t0
+        return {"gpu": torch.cuda.get_device_name(), "seen": seen["choices"][0]["message"]["content"],
+                "seen_prompt_tokens": seen["usage"]["prompt_tokens"], "see_s": see_s, "spoken": transcript,
+                "first_audio_s": first, "answer_s": answer_s, "audio_s": pcm / 2 / 24000}
+    finally:
+        server.close()
+
+
 @app.local_entrypoint()
-def main(gen: bool = False, speech_: bool = False, image_: bool = False, hear: bool = False, gpu: str = "",
+def main(gen: bool = False, speech_: bool = False, image_: bool = False, hear: bool = False, see_: bool = False, gpu: str = "",
          model: str = "Qwen/Qwen2.5-0.5B-Instruct", args: str = "tests -m gpu", steps: int = 50):
     opts = {"gpu": gpu} if gpu else {}
     if gen:
         generate.with_options(**opts).remote(model, "Explain what a page table is in two sentences.", 128)
     elif hear:
         print(json.dumps(listen.with_options(**opts).remote(model), indent=2))
+    elif see_:
+        print(json.dumps(see.with_options(**opts).remote(model), indent=2))
     elif speech_:
         print(speech.with_options(**opts).remote("canopylabs/orpheus-3b-0.1-ft", "Pages, streams and plans: an engine that treats a model as a graph."))
     elif image_:
