@@ -66,6 +66,7 @@ class Engine:
         self.overlap = self.device.type == "cuda" if overlap is None else overlap
         self.apart: dict[int, Apart] = {}
         self.flying = 0  # launches out on an Apart
+        self.landed = False  # one came back since the last tick: there may be work it made runnable
         nbytes = _arena_bytes(self.device, memory)
         self.core = PyScheduler(nbytes, chunk_bytes)
         self.arena = Arena(self.core, self.device, nbytes, chunk_bytes)
@@ -153,8 +154,9 @@ class Engine:
     # ----- the loop -----
 
     def step(self) -> bool:
-        """One tick.  Returns whether anything ran or is still running apart."""
+        """One tick.  Returns whether anything ran, is still running apart, or came back and may have left work."""
         with self.lock:
+            self.landed = False
             launches = self.core.tick(time.monotonic_ns())
             for launch in launches:
                 if launch.stepper in self.apart:
@@ -166,10 +168,10 @@ class Engine:
         if launches:
             return True
         with self.wake:
-            if self.flying:
+            if self.flying and not self.landed:
                 # Nothing runs until one comes back (or a request comes in): both notify.
                 self.wake.wait(timeout=0.05)
-            return self.flying > 0
+            return self.flying > 0 or self.landed
 
     def _run(self, launch, stream: torch.cuda.Stream | None = None) -> None:
         """Run one launch and report it; on an Apart's thread, on its stream."""
@@ -192,6 +194,7 @@ class Engine:
             self._dispatch(self.core.events())
             if launch.stepper in self.apart:
                 self.flying -= 1
+                self.landed = True
                 self.wake.notify()
 
     def run(self, stop: threading.Event) -> None:

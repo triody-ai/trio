@@ -402,7 +402,8 @@ class Talker(Stepper):
         else:
             graph.replay()
             codes, total = out
-        return codes[:B], total[:B]
+        # The graph's outputs are its static buffers: the next replay overwrites them.
+        return codes[:B].clone(), total[:B].clone()
 
     def end(self, request: int) -> None:
         self.last.pop(request, None)

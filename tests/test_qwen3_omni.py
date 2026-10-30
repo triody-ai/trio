@@ -16,13 +16,15 @@ PAD, BOS, EOS, NOTHINK, THINK_BOS, THINK_EOS = 1032, 1033, 1034, 1035, 1036, 103
 SPEAKERS = {"ethan": 1040, "chelsie": 1041}
 
 
-def make(path):
+def make(path, head_dim=8):
     from transformers import Qwen3OmniMoeConfig, Qwen3OmniMoeForConditionalGeneration
 
     torch.manual_seed(0)
-    mrope = {"mrope_section": [2, 1, 1], "interleaved": True, "mrope_interleaved": True, "rope_type": "default"}
+    # The Triton attention needs heads of 16 or more; the sections split the rotary half (interleaved, text: equal).
+    mrope = {"mrope_section": [head_dim // 4, head_dim // 8, head_dim // 8], "interleaved": True, "mrope_interleaved": True,
+             "rope_type": "default"}
     text = dict(vocab_size=256, hidden_size=32, intermediate_size=48, num_hidden_layers=2, num_attention_heads=4,
-                num_key_value_heads=2, head_dim=8, max_position_embeddings=512, rope_theta=10000.0, rope_scaling=mrope,
+                num_key_value_heads=2, head_dim=head_dim, max_position_embeddings=512, rope_theta=10000.0, rope_scaling=mrope,
                 num_experts=8, num_experts_per_tok=2, moe_intermediate_size=16, norm_topk_prob=True,
                 decoder_sparse_step=1, mlp_only_layers=[])
     audio = dict(num_mel_bins=8, encoder_layers=1, encoder_attention_heads=2, encoder_ffn_dim=16, d_model=16,
@@ -31,7 +33,7 @@ def make(path):
                   spatial_merge_size=2, temporal_patch_size=2, in_channels=3, deepstack_visual_indexes=[0],
                   num_position_embeddings=16)
     talker_text = dict(vocab_size=TALKER_VOCAB, hidden_size=16, intermediate_size=24, num_hidden_layers=2,
-                       num_attention_heads=2, num_key_value_heads=1, head_dim=8, max_position_embeddings=512,
+                       num_attention_heads=2, num_key_value_heads=1, head_dim=head_dim, max_position_embeddings=512,
                        rope_theta=10000.0, rope_scaling=mrope, num_experts=8, num_experts_per_tok=2,
                        moe_intermediate_size=8, norm_topk_prob=True, shared_expert_intermediate_size=12)
     predictor = dict(vocab_size=CODES, hidden_size=16, intermediate_size=24, num_hidden_layers=2, num_attention_heads=2,
@@ -55,6 +57,15 @@ def make(path):
         tts_eos_token_id=TTS_EOS, system_token_id=SYSTEM, user_token_id=USER, assistant_token_id=ASSISTANT,
     )
     model = Qwen3OmniMoeForConditionalGeneration(cfg).eval()
+    with torch.no_grad():
+        # transformers leaves some weights as the allocator found them (NaN, at times): every one is drawn here.
+        torch.manual_seed(0)
+        for name, w in model.named_parameters():
+            w.fill_(1.0) if "norm" in name and w.dim() == 1 else w.normal_(0, 0.1)
+        # A random model's logits are nearly flat, and argmax then turns on rounding (CPU against CUDA, one
+        # kernel against another).  Sharper heads keep greedy choices clear of ties, so comparisons stay exact.
+        for head in [model.thinker.lm_head, model.talker.codec_head, *model.talker.code_predictor.lm_head]:
+            head.weight.mul_(8)
     model.save_pretrained(path, safe_serialization=True)
     return model
 
@@ -169,12 +180,37 @@ def test_a_conversation_is_heard_in_its_user_turns(tmp_path):
 
 
 @pytest.mark.gpu
-def test_graphs_match_transformers_on_cuda(tmp_path):
+@pytest.mark.parametrize("again", [0, 1])  # a second engine in the same process
+def test_graphs_match_transformers_on_cuda(tmp_path, again):
     """The thinker, the talker and the code predictor through their CUDA graphs: transformers' text, codes, audio."""
     torch.backends.cuda.matmul.allow_tf32 = False
-    model = make(tmp_path)
+    model = make(tmp_path, head_dim=16)
     hf_text, hf_codes, hf_wav = hf_run(model, PROMPT, thinker_new=6, talker_new=12)
     text, codes, wav = omni_run(tmp_path, PROMPT, thinker_new=6, talker_new=12, tpp=16, device="cuda")
-    assert text == hf_text and codes.tolist() == hf_codes.tolist()
+    assert text == hf_text
+    assert codes.tolist() == hf_codes.tolist(), (codes[:, :4].tolist(), hf_codes[:, :4].tolist())
     torch.testing.assert_close(wav, hf_wav.clamp(-1, 1), atol=2e-3, rtol=0)
 
+
+
+@pytest.mark.gpu
+@torch.inference_mode()
+def test_predictor_graph_matches_eager(tmp_path):
+    """The code predictor replayed from its graph gives the codes its eager run gives, for a partly filled bucket."""
+    from omni.engine import Engine, chunk_for
+    from omni.models.qwen3_omni import Talker, Thinker
+
+    make(tmp_path, head_dim=16)
+    thinker, talker = Thinker(str(tmp_path), dtype=torch.float32, tokens_per_page=16), Talker(str(tmp_path), dtype=torch.float32, tokens_per_page=16)
+    engine = Engine("cuda", memory=64 * MB, chunk_bytes=chunk_for([thinker, talker]))
+    engine.add(thinker)
+    engine.add(talker)
+    g = torch.Generator(device="cuda").manual_seed(0)
+    hidden = torch.randn(3, 16, device="cuda", generator=g)
+    first = torch.randn(3, 16, device="cuda", generator=g)
+    graphed = talker._predict(hidden, first, [True] * 3)
+    eager = talker.predictor.buffers(3, torch.float32)
+    eager["hidden"][:], eager["first"][:] = hidden, first
+    codes, total = talker.predictor.predict(eager)
+    assert graphed[0].tolist() == codes.tolist()
+    torch.testing.assert_close(graphed[1], total)
