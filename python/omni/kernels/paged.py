@@ -15,7 +15,9 @@ import triton.language as tl
 from . import cuda, register
 
 
-@triton.jit
+# Sizes that change with the batch are not specialized on: Triton would compile anew for each new
+# remainder mod 16 (a request's first launch at a new size paid 0.4 s for it).
+@triton.jit(do_not_specialize=["stride_tb", "NUM_QBLOCKS"])
 def _attention(
     Q, K, V, O, CU, LENS, TABLES, scale,
     stride_qt, stride_qh,
@@ -177,7 +179,7 @@ def rope(q, k, cos, sin):
     return q, k
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["n"])
 def _silu_mul(G, U, Y, n, BLOCK: tl.constexpr):
     i = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     ok = i < n

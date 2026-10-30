@@ -17,7 +17,7 @@ from . import cuda, register
 from .routing import route
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["n_pairs"])  # it changes with the batch; see paged._attention
 def _gemm(A, B, C, PAIRS, EXPERT, WEIGHTS, n_pairs, n_experts, N, K, top_k,
           stride_am, stride_be, stride_bn, stride_cm,
           BY_PAIR: tl.constexpr, WEIGH: tl.constexpr, IEEE: tl.constexpr, BLOCK_M: tl.constexpr,

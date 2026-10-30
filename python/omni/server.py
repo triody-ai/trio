@@ -116,11 +116,11 @@ class Server:
         self._thread.start()
 
     def warm(self, words: int = 1500) -> None:
-        """Before the first request: long prompts through the plan the server answers with, so the kernels a
-        long prompt needs (Triton's, compiled per shape class) are compiled now and not on someone's time."""
+        """Before the first request: a short prompt and a long one through the plan the server answers with, so
+        the kernels each needs (Triton compiles one per block size) are compiled now and not on someone's time."""
         if self.text_plan is None:
             return
-        for n in (words, words + 1):  # Triton specializes a size on whether 16 divides it
+        for n in (8, words):  # the MoE kernel takes bigger blocks past 512 tokens
             text = self.tok.chat([{"role": "user", "content": " ".join(["page"] * n)}], add_generation_prompt=True)
             prompt = self.tok.encode(text)[: self.lm.cfg.max_position // 2]
             plan_, prompts, sampling, clocks, conds, inputs = _request(
