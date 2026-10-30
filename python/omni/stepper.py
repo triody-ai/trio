@@ -34,6 +34,11 @@ class Manifest:
     #: Bytes per page of what the stepper emits on port 1, one page per
     #: position.  The scheduler hands every step its pages (`row.emit`).
     emit: int = 0
+    #: Steps run beside the others, on a thread and a CUDA stream of their
+    #: own, so a long step (a vocoder chunk) does not hold up the decoders.
+    #: Only for steppers whose rows hold no arena pages: a page can be freed
+    #: under a step in flight (an abort), and another stream could have it.
+    apart: bool = False
 
 
 @dataclass

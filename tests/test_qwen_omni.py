@@ -149,14 +149,14 @@ def omni_run(path, prompt, thinker_new, talker_new, max_tokens=64, device="cpu",
     return text, torch.frombuffer(bytearray(pcm), dtype=torch.int16).float() / 32767
 
 
-def omni_runs(path, prompts, thinker_new, talker_new, device="cpu", tpp=4):
+def omni_runs(path, prompts, thinker_new, talker_new, device="cpu", tpp=4, overlap=False, first=0):
     """Several requests through one engine at once; (text, wav) per request, in order."""
     steppers = [Thinker(str(path), dtype=torch.float32, tokens_per_page=tpp),
                 Talker(str(path), dtype=torch.float32, tokens_per_page=tpp), Token2Wav(str(path))]
-    engine = Engine(device, memory=64 * MB, chunk_bytes=chunk_for(steppers))
+    engine = Engine(device, memory=64 * MB, chunk_bytes=chunk_for(steppers), overlap=overlap)
     for s in steppers:
         engine.add(s)
-    p = plan.qwen_omni()
+    p = plan.qwen_omni(chunk=48, first=first)
     t, k, w = p.node("thinker"), p.node("talker"), p.node("wav")
     events = []
     for prompt in prompts:
@@ -294,12 +294,14 @@ def test_chunks_cover_the_codes_once(tmp_path, chunk):
     assert (wav * 32767).round().int().tolist() == [c for c in spoken for _ in range(STAMP)]
 
 
-def test_requests_together_sound_as_alone(tmp_path):
-    """Two requests at once: the talker and token2wav batch their rows, and each stream is what it is alone."""
+@pytest.mark.parametrize("overlap, first", [(False, 0), (True, 0), (True, 40)])
+def test_requests_together_sound_as_alone(tmp_path, overlap, first):
+    """Two requests at once: the talker and token2wav batch their rows, and each stream is what it is alone,
+    with token2wav on a thread of its own and its chunks growing from a short first one too."""
     make(tmp_path)
     prompts = [[5, 17, 42, 9, 77, 3, 100], [7, 7, 1, 90, 12]]
     alone = [omni_run(tmp_path, p, thinker_new=5, talker_new=6) for p in prompts]
-    together = omni_runs(tmp_path, prompts, thinker_new=5, talker_new=6)
+    together = omni_runs(tmp_path, prompts, thinker_new=5, talker_new=6, overlap=overlap, first=first)
     for (text, wav), (text2, wav2) in zip(alone, together):
         assert text == text2
         torch.testing.assert_close(wav2, wav, atol=1e-4, rtol=0)

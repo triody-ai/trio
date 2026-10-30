@@ -237,6 +237,8 @@ struct Request {
 struct StepperState {
     spec: StepperSpec,
     cost: CostModel,
+    /// A launch of this stepper is in flight: it gets no other until that one is back.
+    busy: bool,
 }
 
 pub struct Scheduler {
@@ -274,6 +276,7 @@ impl Scheduler {
         self.steppers.push(StepperState {
             spec,
             cost: CostModel::new(0.995),
+            busy: false,
         });
         id
     }
@@ -556,6 +559,9 @@ impl Scheduler {
     }
 
     fn pack(&mut self, stepper: StepperId, now_ns: u64) -> Option<Launch> {
+        if self.steppers[stepper].busy {
+            return None;
+        }
         let spec = self.steppers[stepper].spec.clone();
         // Candidates: (deadline, arrival, request, node)
         let mut cands: Vec<(u64, u64, RequestId, usize)> = Vec::new();
@@ -647,6 +653,7 @@ impl Scheduler {
             resource: total,
         };
         self.next_launch += 1;
+        self.steppers[stepper].busy = true;
         self.launches.insert(launch.id, launch.clone());
         Some(launch)
     }
@@ -976,6 +983,7 @@ impl Scheduler {
         elapsed_s: f64,
     ) -> Result<(), String> {
         let l = self.launches.remove(&launch).ok_or("unknown launch")?;
+        self.steppers[l.stepper].busy = false;
         if outputs.len() != l.rows.len() {
             return Err(format!(
                 "launch {launch}: {} rows, {} outputs",
@@ -1261,6 +1269,7 @@ impl Scheduler {
     /// A launch that could not be executed: every request in it fails.
     pub fn fail_launch(&mut self, launch: u64, reason: &str) -> Result<(), String> {
         let l = self.launches.remove(&launch).ok_or("unknown launch")?;
+        self.steppers[l.stepper].busy = false;
         let mut seen = Vec::new();
         for row in &l.rows {
             if let Some(class) = self.steppers[l.stepper].spec.emit {
@@ -2014,6 +2023,70 @@ mod tests {
         assert_eq!(seen, vec![(0, 2, 2), (0, 4, 4), (2, 5, 3)]);
         assert_eq!(outputs, 3);
         assert!(s.is_empty());
+    }
+
+    #[test]
+    fn a_stepper_in_flight_gets_no_second_launch_while_others_run_on() {
+        let mut s = tts_sched();
+        let mut p = tts_plan();
+        p.edges[0].window = 64;
+        let mut prompts = HashMap::new();
+        prompts.insert(0, Payload::Tokens(vec![1]));
+        let mut sampling = HashMap::new();
+        sampling.insert(
+            0,
+            SamplingParams {
+                max_new: 8,
+                eos: vec![],
+                ..Default::default()
+            },
+        );
+        s.submit(
+            1,
+            p,
+            prompts,
+            sampling,
+            HashMap::new(),
+            HashMap::new(),
+            0,
+            HashMap::new(),
+        )
+        .unwrap();
+        // The codec takes its first two tokens and stays out; the lm goes on without it.
+        let mut held = None;
+        for _ in 0..8 {
+            for l in s.tick(0) {
+                match &l.rows[0].kind {
+                    RowKind::Ar { .. } => {
+                        s.complete(l.id, vec![RowOutput::Token(3)], 0.001).unwrap()
+                    }
+                    RowKind::Map { .. } => {
+                        assert!(
+                            held.is_none(),
+                            "a second codec launch while the first is in flight"
+                        );
+                        held = Some(l.id);
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        }
+        let held = held.expect("the codec ran");
+        s.complete(
+            held,
+            vec![RowOutput::Elements(vec![(Payload::Bytes(vec![0]), 1)])],
+            0.001,
+        )
+        .unwrap();
+        // Back from flight, it takes everything the lm made meanwhile.
+        let l = s
+            .tick(0)
+            .into_iter()
+            .find(|l| matches!(l.rows[0].kind, RowKind::Map { .. }));
+        let Some(RowKind::Map { from, to, .. }) = l.map(|l| l.rows[0].kind.clone()) else {
+            panic!("the codec runs again")
+        };
+        assert_eq!((from, to), (0, 4));
     }
 
     #[test]

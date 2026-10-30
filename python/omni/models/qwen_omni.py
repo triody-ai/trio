@@ -553,7 +553,7 @@ class Token2Wav(Stepper):
     shape: the pad sits beyond the chunk's lookahead and changes nothing it keeps.
     """
 
-    manifest = Manifest(name="token2wav", kind="map", max_tokens=1 << 20, max_rows=4)
+    manifest = Manifest(name="token2wav", kind="map", max_tokens=1 << 20, max_rows=4, apart=True)
     context = LEFT + RIGHT
 
     def __init__(self, model: str, chunk: int = 120, first: int = 24, steps: int = 10, guidance: float = 0.5,
