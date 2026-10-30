@@ -493,7 +493,8 @@ def costs(model: str) -> dict:
 
 
 @app.function(gpu="H100:2", **common)
-def saturate(model: str, streams: int, prompt_len: int, text_len: int, placement: list[int] | None = None) -> dict:
+def saturate(model: str, streams: int, prompt_len: int, text_len: int, placement: list[int] | None = None,
+             max_tokens: int = 8192) -> dict:
     """`streams` spoken answers at once, shaped as vllm bench serve shapes them (random prompts of `prompt_len`,
     `text_len` text tokens past the end): every launch's rows and time, and the talker's step by part."""
     import collections
@@ -507,7 +508,8 @@ def saturate(model: str, streams: int, prompt_len: int, text_len: int, placement
     from omni.models import qwen3_omni
     from omni.server import Server, _sampling
 
-    server = Server(model, device="cuda:0,cuda:1", memory=(0.9, 0.6), pipeline="qwen3-omni", placement=placement)
+    server = Server(model, device="cuda:0,cuda:1", memory=(0.9, 0.6), pipeline="qwen3-omni", placement=placement,
+                    max_tokens=max_tokens)
     server.start()
     server.warm()
     launches = []
@@ -584,6 +586,55 @@ def saturate(model: str, streams: int, prompt_len: int, text_len: int, placement
     return {"seconds": round(total, 1), "first_audio_s": sorted(round(v, 3) for v in firsts.values()),
             "launches": {f"{n}x{r}": [c, round(ms / c, 1)] for (n, r), (c, ms) in sorted(by.items())},
             "talker_parts_ms": {r: {k: round(v / steps[r], 2) for k, v in p.items()} for r, p in sorted(parts.items())}}
+
+
+@app.function(gpu="H100", **common)
+def predbench(model: str) -> dict:
+    """Qwen3-Omni's code predictor at its real shapes (random weights): one frame's prediction replayed from a
+    CUDA graph, with the registry's fused kernels and with torch.compile over plain torch; ms by rows."""
+    import time
+
+    import torch
+    from omni.kernels import reference
+    from omni.models import loader
+    from omni.models.qwen3_omni import CodePredictor, config
+
+    t = config(loader.resolve(model))["talker_config"]
+    out = {}
+    for name in ("fused", "compiled"):
+        cp = CodePredictor(t["code_predictor_config"], t["num_code_groups"])
+        g = torch.Generator(device="cuda").manual_seed(0)
+        w = {k: torch.randn(*shape, device="cuda", dtype=torch.bfloat16, generator=g) * 0.02 for k, shape in cp.shapes()}
+        for k in w:
+            if k.endswith(("ln1", "ln2", "norm", "q_norm", "k_norm")):
+                w[k] = torch.ones_like(w[k])
+        cp.bind(w, torch.device("cuda"))
+        predict = cp.predict
+        t0 = time.perf_counter()
+        if name == "compiled":
+            cp.rms_norm, cp.rope = reference.rms_norm, reference.rope
+            predict = torch.compile(cp.predict, fullgraph=True)
+        times = {}
+        with torch.inference_mode():
+            for rows in (1, 4, 16):
+                buf = cp.buffers(rows, torch.bfloat16)
+                buf["hidden"].normal_(generator=g)
+                buf["first"].normal_(generator=g)
+                predict(buf)
+                predict(buf)
+                torch.cuda.synchronize()
+                graph = torch.cuda.CUDAGraph()
+                with torch.cuda.graph(graph):
+                    predict(buf)
+                start, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+                start.record()
+                for _ in range(50):
+                    graph.replay()
+                end.record()
+                torch.cuda.synchronize()
+                times[rows] = round(start.elapsed_time(end) / 50, 3)
+        out[name] = {"ms_per_frame": times, "setup_s": round(time.perf_counter() - t0, 1)}
+    return out
 
 
 @app.function(gpu="H100", **common)
@@ -664,15 +715,18 @@ def prefill_profile(model: str) -> dict:
 @app.local_entrypoint()
 def main(gen: bool = False, speech: bool = False, image: bool = False, hear: bool = False, see: bool = False,
          voices: bool = False, trace: bool = False, streams: int = 1, dit: bool = False, probe: bool = False, gpu: str = "", levels: str = "1,2,4,8", model: str = "Qwen/Qwen2.5-0.5B-Instruct", args: str = "tests -m gpu",
-         steps: int = 50, cost: bool = False, saturation: int = 0, prefill: bool = False, placement: str = ""):
+         steps: int = 50, cost: bool = False, saturation: int = 0, prefill: bool = False, placement: str = "",
+         tokens: int = 8192):
     opts = {"gpu": gpu} if gpu else {}
-    if args == "moe":
+    if args == "predictor":
+        print(json.dumps(predbench.with_options(**opts).remote(model), indent=2))
+    elif args == "moe":
         print(json.dumps(moebench.with_options(**opts).remote(), indent=2, default=str))
     elif prefill:
         print(json.dumps(prefill_profile.with_options(**opts).remote(model), indent=2))
     elif saturation:
         where = [int(d) for d in placement.split(",")] if placement else None
-        print(json.dumps(saturate.with_options(**opts).remote(model, saturation, 2500, 900, where), indent=2))
+        print(json.dumps(saturate.with_options(**opts).remote(model, saturation, 2500, 900, where, tokens), indent=2))
     elif cost:
         print(json.dumps(costs.with_options(**opts).remote(model), indent=2))
     elif gen:

@@ -67,8 +67,14 @@ sixteen rows (22 ms: forward 7 to 9.5, code predictor 6, input assembly
 - The talker's step at many rows: its inputs assembled on its own GPU
   (the thinker writing its vectors into the talker's arena), the code
   predictor's fifteen passes fused further.
-- Admission under a burst of long prompts: prefill chunks sized against
-  the decoders' deadlines rather than the launch's token limit.
+- Admission under a burst of long prompts.  Sixteen 2500-token prompts at once are admitted in waves of
+  three, 0.5 s apart, and a wave is the thinker's launch: about 490 ms in the server for three prompts
+  against 208 ms for the same launch alone.  The difference is in the step around the replay (the
+  talker's prompt is built a vector at a time) and is the next thing to profile.  A launch limit of
+  16384 tokens instead of 8192 made waves bigger and slower, not the tail shorter.
+- The talker's step at sixteen rows is 16 ms since the thinker writes into the talker's arena (input
+  assembly 4.0 ms to 0.75); the code predictor is 6 of it.  torch.compile over it saves under a
+  millisecond a frame for three minutes of compiling at start, so it stays on the fused kernels.
 - The HTTP server and tokenizer in a process of their own: the engine's
   lanes and the event loop share one interpreter lock.
 - code2wav on the thinker's GPU (`Server(placement=[0, 1, 0])`) stalled ten of sixteen long answers for
