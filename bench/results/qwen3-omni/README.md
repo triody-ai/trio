@@ -10,7 +10,8 @@ async chunks of 4 then 25 frames). omni runs
 Two clients, both against each server:
 
 - **ours** (`bench/pipelines.py omni`): two real prompts (a two-sentence answer,
-  a short story), each sent N times at once, greedy text, Ethan's voice.
+  a short story), each sent N times at once (so 2N answers in flight; the tables' "streams" is N),
+  greedy text, Ethan's voice.
   First audio, real-time factor (generation time / audio length) and
   *silence*: what a listener who starts playing at the first chunk hears
   as gaps.
@@ -44,11 +45,11 @@ streams and up are noise, and audio per wall second follows how long the answers
 Every first-audio figure goes to omni, on both clients and at every level: one scheduler over the three
 models, deadlines from each answer's playback clock, and stages joined by streams (the talker prefills as
 the thinker's vectors arrive, code2wav's first chunk is one frame).  With real prompts first audio grows
-from 0.10 s to 0.36 s between one and sixteen answers, against 0.16 s to 1.49 s, and a listener hears
-almost no gap, where vLLM-Omni leaves 0.54 s at sixteen.  With 2500-token prompts the mean is 1.6x to
+from 0.10 s to 0.36 s between two and thirty-two answers at once, against 0.16 s to 1.49 s, and a listener hears
+almost no gap, where vLLM-Omni leaves 0.54 s at thirty-two.  With 2500-token prompts (N streams) the mean is 1.6x to
 3.9x lower, the median 1.5x to 4.3x, the p99 10.9x at one stream and level at sixteen.  Generation keeps
-up: omni's RTF is the lower from four answers up on real prompts and at one and four on long ones, within
-3% at eight and 9% at sixteen.
+up: omni's RTF is the lower from eight answers up on real prompts and at one and four streams on long
+ones, within 3% at eight and 9% at sixteen.
 
 How it got there, largest first: the thinker built the talker's prompt a vector per token in Python
 (one gather now; the long-prompt tail went from 3-5 s to 1.3 s); prompt launches replay from CUDA graphs;

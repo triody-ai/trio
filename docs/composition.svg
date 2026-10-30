@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 560" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#0969da"/></marker>
+    <marker id="k" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#57606a"/></marker>
+  </defs>
+  <rect width="1040" height="560" rx="16" fill="#ffffff"/>
+
+  <!-- ================= left: knobs tied inside stages ================= -->
+  <text x="40" y="50" font-size="20" font-weight="700" fill="#8c959f">Stage engines: knobs tied together</text>
+
+  <g font-size="11" fill="#57606a" text-anchor="middle">
+    <!-- three stages, each with its own copy of every knob -->
+    <rect x="40" y="76" width="110" height="250" rx="12" fill="#f6f8fa" stroke="#d0d7de"/>
+    <text x="95" y="98" font-size="12.5" font-weight="600" fill="#57606a">thinker</text>
+    <rect x="160" y="76" width="110" height="250" rx="12" fill="#f6f8fa" stroke="#d0d7de"/>
+    <text x="215" y="98" font-size="12.5" font-weight="600" fill="#57606a">talker</text>
+    <rect x="280" y="76" width="110" height="250" rx="12" fill="#f6f8fa" stroke="#d0d7de"/>
+    <text x="335" y="98" font-size="12.5" font-weight="600" fill="#57606a">vocoder</text>
+  </g>
+  <!-- one change has to run through several of them (drawn under the knobs: it shows between them) -->
+  <path d="M136 167 C 150 167, 155 147, 174 135 M256 127 C 272 127, 280 150, 294 160 M376 167 C 392 175, 394 230, 376 247" fill="none" stroke="#1f2328" stroke-width="2.4"/>
+  <g font-size="11" fill="#57606a" text-anchor="middle">
+    <!-- knob rows, repeated per stage -->
+    <g>
+      <rect x="54" y="112" width="82" height="30" rx="6" fill="#ffffff" stroke="#d0d7de"/><text x="95" y="131">scheduler</text>
+      <rect x="54" y="152" width="82" height="30" rx="6" fill="#ffffff" stroke="#1f2328" stroke-width="2"/><text x="95" y="171" fill="#1f2328">memory</text>
+      <rect x="54" y="192" width="82" height="30" rx="6" fill="#ffffff" stroke="#d0d7de"/><text x="95" y="211">execution</text>
+      <rect x="54" y="232" width="82" height="30" rx="6" fill="#ffffff" stroke="#d0d7de"/><text x="95" y="251">kernels</text>
+      <rect x="54" y="272" width="82" height="30" rx="6" fill="#ffffff" stroke="#d0d7de"/><text x="95" y="291">model</text>
+    </g>
+    <g>
+      <rect x="174" y="112" width="82" height="30" rx="6" fill="#ffffff" stroke="#1f2328" stroke-width="2"/><text x="215" y="131" fill="#1f2328">scheduler</text>
+      <rect x="174" y="152" width="82" height="30" rx="6" fill="#ffffff" stroke="#d0d7de"/><text x="215" y="171">memory</text>
+      <rect x="174" y="192" width="82" height="30" rx="6" fill="#ffffff" stroke="#d0d7de"/><text x="215" y="211">execution</text>
+      <rect x="174" y="232" width="82" height="30" rx="6" fill="#ffffff" stroke="#d0d7de"/><text x="215" y="251">kernels</text>
+      <rect x="174" y="272" width="82" height="30" rx="6" fill="#ffffff" stroke="#d0d7de"/><text x="215" y="291">model</text>
+    </g>
+    <g>
+      <rect x="294" y="112" width="82" height="30" rx="6" fill="#ffffff" stroke="#d0d7de"/><text x="335" y="131">scheduler</text>
+      <rect x="294" y="152" width="82" height="30" rx="6" fill="#ffffff" stroke="#1f2328" stroke-width="2"/><text x="335" y="171" fill="#1f2328">memory</text>
+      <rect x="294" y="192" width="82" height="30" rx="6" fill="#ffffff" stroke="#d0d7de"/><text x="335" y="211">execution</text>
+      <rect x="294" y="232" width="82" height="30" rx="6" fill="#ffffff" stroke="#1f2328" stroke-width="2"/><text x="335" y="251" fill="#1f2328">kernels</text>
+      <rect x="294" y="272" width="82" height="30" rx="6" fill="#ffffff" stroke="#d0d7de"/><text x="335" y="291">model</text>
+    </g>
+  </g>
+  <text x="215" y="350" text-anchor="middle" font-size="12.5" fill="#1f2328">one change → several stages, connectors, orchestrator</text>
+
+  <!-- slow loop -->
+  <rect x="40" y="376" width="350" height="66" rx="12" fill="#f6f8fa" stroke="#d0d7de"/>
+  <text x="215" y="402" text-anchor="middle" font-size="13" fill="#1f2328">check it: redeploy every stage,</text>
+  <text x="215" y="422" text-anchor="middle" font-size="13" fill="#1f2328">run the end-to-end benchmark · ~1 hour</text>
+
+  <text x="40" y="490" font-size="15" fill="#57606a">A smaller space,</text>
+  <text x="40" y="512" font-size="15" fill="#57606a">and every step through it is slow.</text>
+
+  <line x1="430" y1="36" x2="430" y2="524" stroke="#eaeef2" stroke-width="2"/>
+
+  <!-- ================= right: orthogonal axes ================= -->
+  <text x="470" y="50" font-size="20" font-weight="700" fill="#0969da">omni: knobs on orthogonal axes</text>
+
+  <!-- five axes at x = 500, 610, 720, 830, 940 ; y from 110 to 330 -->
+  <g stroke="#1f2328" stroke-width="2">
+    <line x1="500" y1="110" x2="500" y2="330"/>
+    <line x1="610" y1="110" x2="610" y2="330"/>
+    <line x1="720" y1="110" x2="720" y2="330"/>
+    <line x1="830" y1="110" x2="830" y2="330"/>
+    <line x1="940" y1="110" x2="940" y2="330"/>
+  </g>
+  <g font-size="13" font-weight="700" fill="#1f2328" text-anchor="middle">
+    <text x="500" y="96">Scheduler</text><text x="610" y="96">Memory</text><text x="720" y="96">Execution</text>
+    <text x="830" y="96">Kernels</text><text x="940" y="96">Models</text>
+  </g>
+
+  <!-- options on each axis (ticks) -->
+  <g fill="#ffffff" stroke="#1f2328" stroke-width="1.5">
+    <circle cx="500" cy="140" r="5"/><circle cx="500" cy="220" r="5"/><circle cx="500" cy="300" r="5"/>
+    <circle cx="610" cy="140" r="5"/><circle cx="610" cy="220" r="5"/><circle cx="610" cy="300" r="5"/>
+    <circle cx="720" cy="140" r="5"/><circle cx="720" cy="220" r="5"/><circle cx="720" cy="300" r="5"/>
+    <circle cx="830" cy="130" r="5"/><circle cx="830" cy="190" r="5"/><circle cx="830" cy="250" r="5"/><circle cx="830" cy="310" r="5"/>
+    <circle cx="940" cy="160" r="5"/><circle cx="940" cy="280" r="5"/>
+  </g>
+
+  <!-- the combination space: many paths, all valid -->
+  <g fill="none" stroke="#8c959f" stroke-width="1" opacity="0.55">
+    <path d="M500 140 L610 300 L720 140 L830 310 L940 160"/>
+    <path d="M500 300 L610 140 L720 300 L830 130 L940 280"/>
+    <path d="M500 220 L610 300 L720 220 L830 250 L940 160"/>
+    <path d="M500 140 L610 140 L720 300 L830 190 L940 280"/>
+    <path d="M500 300 L610 220 L720 140 L830 250 L940 280"/>
+    <path d="M500 220 L610 140 L720 140 L830 310 L940 280"/>
+    <path d="M500 300 L610 300 L720 220 L830 130 L940 160"/>
+    <path d="M500 140 L610 220 L720 300 L830 250 L940 160"/>
+  </g>
+  <!-- the one found -->
+  <path d="M500 220 L610 220 L720 220 L830 130 L940 160" fill="none" stroke="#0969da" stroke-width="3"/>
+  <g fill="#0969da">
+    <circle cx="500" cy="220" r="6"/><circle cx="610" cy="220" r="6"/><circle cx="720" cy="220" r="6"/><circle cx="830" cy="130" r="6"/><circle cx="940" cy="160" r="6"/>
+  </g>
+
+  <g font-size="10.5" fill="#57606a" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round">
+    <text x="508" y="136">deadlines</text><text x="508" y="216">multi-step</text><text x="508" y="296">packing</text>
+    <text x="618" y="136">pools</text><text x="618" y="216">page hand-off</text><text x="618" y="296">prefix cache</text>
+    <text x="728" y="136">decode graphs</text><text x="728" y="216">prefill graphs</text><text x="728" y="296">lanes</text>
+    <text x="838" y="126">split-KV</text><text x="838" y="186">MoE tiles</text><text x="838" y="246">fused norms</text><text x="838" y="306">64-key attn</text>
+    <text x="948" y="156">one gather</text><text x="948" y="276">predictor</text>
+  </g>
+
+  <!-- each axis: its own oracle -->
+  <g font-size="11" text-anchor="middle" fill="#1f2328">
+    <rect x="455" y="350" width="90" height="44" rx="8" fill="#ddf4ff"/><text x="500" y="368">unit tests</text><text x="500" y="384" fill="#0969da" font-weight="700">ms</text>
+    <rect x="565" y="350" width="90" height="44" rx="8" fill="#ddf4ff"/><text x="610" y="368">unit tests</text><text x="610" y="384" fill="#0969da" font-weight="700">ms</text>
+    <rect x="675" y="350" width="90" height="44" rx="8" fill="#ddf4ff"/><text x="720" y="368">graph = eager</text><text x="720" y="384" fill="#0969da" font-weight="700">seconds</text>
+    <rect x="785" y="350" width="90" height="44" rx="8" fill="#ddf4ff"/><text x="830" y="368">torch reference</text><text x="830" y="384" fill="#0969da" font-weight="700">seconds</text>
+    <rect x="895" y="350" width="90" height="44" rx="8" fill="#ddf4ff"/><text x="940" y="368">transformers</text><text x="940" y="384" fill="#0969da" font-weight="700">minutes</text>
+  </g>
+
+  <g font-size="14" fill="#1f2328">
+    <text x="470" y="436"><tspan font-weight="700" fill="#0969da">Bigger space.</tspan> Every path through the axes is a valid engine:</text>
+    <text x="470" y="456">the choices multiply instead of fighting.</text>
+    <text x="470" y="490"><tspan font-weight="700" fill="#0969da">Found faster.</tspan> Move one knob, check it on its own axis in</text>
+    <text x="470" y="510">seconds, keep the rest. An agent can walk the space.</text>
+  </g>
+</svg>

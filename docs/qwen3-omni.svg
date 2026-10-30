@@ -1,0 +1,127 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 650" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="k" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#1f2328"/></marker>
+    <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#0969da"/></marker>
+    <g id="badge"><circle r="11" fill="#1f2328"/></g>
+  </defs>
+  <rect width="1040" height="650" rx="16" fill="#ffffff"/>
+
+  <!-- ================= Qwen3-Omni on omni ================= -->
+  <rect x="40" y="36" width="900" height="40" rx="20" fill="#0969da"/>
+  <text x="490" y="61" text-anchor="middle" font-size="14" fill="#ffffff"><tspan font-weight="700">one scheduler</tspan> · thinker, talker and code2wav of every request in one tick · earliest deadline first</text>
+
+  <!-- GPU 0 -->
+  <rect x="40" y="96" width="290" height="150" rx="12" fill="#f6f8fa" stroke="#d0d7de"/>
+  <text x="56" y="116" font-size="11" font-weight="700" fill="#8c959f" letter-spacing="1.2">GPU 0</text>
+  <rect x="70" y="128" width="230" height="78" rx="10" fill="#ffffff" stroke="#1f2328" stroke-width="1.5"/>
+  <text x="185" y="160" text-anchor="middle" font-size="16" font-weight="700" fill="#1f2328">thinker</text>
+  <text x="185" y="182" text-anchor="middle" font-size="12" fill="#57606a">MoE · 48 layers · 30B</text>
+
+  <!-- GPU 1 -->
+  <rect x="380" y="96" width="500" height="150" rx="12" fill="#f6f8fa" stroke="#d0d7de"/>
+  <text x="396" y="116" font-size="11" font-weight="700" fill="#8c959f" letter-spacing="1.2">GPU 1</text>
+  <rect x="400" y="128" width="134" height="78" rx="10" fill="#ffffff" stroke="#1f2328" stroke-width="1.5"/>
+  <text x="467" y="160" text-anchor="middle" font-size="16" font-weight="700" fill="#1f2328">talker</text>
+  <text x="467" y="182" text-anchor="middle" font-size="12" fill="#57606a">MoE · 20 layers</text>
+  <rect x="556" y="128" width="148" height="78" rx="10" fill="#ffffff" stroke="#1f2328" stroke-width="1.5"/>
+  <text x="630" y="160" text-anchor="middle" font-size="15" font-weight="700" fill="#1f2328">code predictor</text>
+  <text x="630" y="182" text-anchor="middle" font-size="12" fill="#57606a">15 passes a frame</text>
+  <rect x="726" y="128" width="136" height="78" rx="10" fill="#ffffff" stroke="#1f2328" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <text x="794" y="160" text-anchor="middle" font-size="15" font-weight="700" fill="#1f2328">code2wav</text>
+  <text x="794" y="182" text-anchor="middle" font-size="12" fill="#57606a">its own lane</text>
+
+  <!-- listener -->
+  <circle cx="950" cy="167" r="24" fill="#ffffff" stroke="#0969da" stroke-width="2"/>
+  <path d="M938 160 h7 l9 -8 v30 l-9 -8 h-7 z" fill="#0969da"/>
+  <path d="M959 158 q6 9 0 18" fill="none" stroke="#0969da" stroke-width="2"/>
+
+  <!-- streams -->
+  <path d="M300 167 H396" stroke="#1f2328" stroke-width="2" marker-end="url(#k)"/>
+  <text x="348" y="158" text-anchor="middle" font-size="11" fill="#57606a">text vectors</text>
+  <path d="M534 167 H552" stroke="#1f2328" stroke-width="2" marker-end="url(#k)"/>
+  <path d="M704 167 H722" stroke="#1f2328" stroke-width="2" marker-end="url(#k)"/>
+  <path d="M862 167 H922" stroke="#1f2328" stroke-width="2" marker-end="url(#k)"/>
+  <text x="892" y="158" text-anchor="middle" font-size="11" fill="#57606a">audio</text>
+  <!-- deadline back from the listener -->
+  <path d="M950 191 V228 H185 V210" fill="none" stroke="#0969da" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#b)"/>
+  <text x="560" y="222" text-anchor="middle" font-size="11.5" fill="#0969da">the listener's clock sets every deadline upstream</text>
+
+  <!-- where each round landed -->
+  <g font-size="12" font-weight="700" fill="#ffffff" text-anchor="middle">
+    <use href="#badge" x="355" y="96"/><text x="355" y="100">1</text>
+    <use href="#badge" x="704" y="128"/><text x="704" y="132">2</text>
+    <use href="#badge" x="96" y="128"/><text x="96" y="132">3</text>
+    <use href="#badge" x="124" y="128"/><text x="124" y="132">4</text>
+    <use href="#badge" x="348" y="180"/><text x="348" y="184">5</text>
+    <use href="#badge" x="580" y="128"/><text x="580" y="132">6</text>
+    <use href="#badge" x="900" y="36"/><text x="900" y="40">7</text>
+    <use href="#badge" x="534" y="128"/><text x="534" y="132">8</text>
+  </g>
+
+  <!-- legend of rounds -->
+  <g font-size="11.5" fill="#1f2328">
+    <text x="40" y="276"><tspan font-weight="700">1</tspan> a memory pool per GPU</text>
+    <text x="285" y="276"><tspan font-weight="700">2</tspan> predictor on registry kernels</text>
+    <text x="530" y="276"><tspan font-weight="700">3</tspan> prompts replay CUDA graphs</text>
+    <text x="775" y="276"><tspan font-weight="700">4</tspan> attention and MoE tiles</text>
+    <text x="40" y="296"><tspan font-weight="700">5</tspan> one gather to the talker</text>
+    <text x="285" y="296"><tspan font-weight="700">6</tspan> predictor: 19 → 9 launches a layer</text>
+    <text x="530" y="296"><tspan font-weight="700">7</tspan> several decode steps a launch</text>
+    <text x="775" y="296"><tspan font-weight="700">8</tspan> split-KV decode attention</text>
+  </g>
+
+  <line x1="40" y1="320" x2="1000" y2="320" stroke="#eaeef2" stroke-width="2"/>
+
+  <!-- ================= chart 1: p99 first audio, 16 streams ================= -->
+  <text x="40" y="350" font-size="15" font-weight="700" fill="#1f2328">p99 time to first audio, 16 streams</text>
+  <text x="40" y="368" font-size="11.5" fill="#57606a">vLLM-Omni's own benchmark, 2500 tokens in</text>
+  <line x1="60" y1="560" x2="480" y2="560" stroke="#d0d7de" stroke-width="1.5"/>
+  <!-- 30.8 px per second; vLLM-Omni 1.24 s at y 522 -->
+  <g fill="#afb8c1">
+    <rect x="70" y="424" width="34" height="136" rx="4"/>
+    <rect x="122" y="418" width="34" height="142" rx="4"/>
+    <rect x="174" y="406" width="34" height="154" rx="4"/>
+    <rect x="226" y="481" width="34" height="79" rx="4"/>
+    <rect x="278" y="519" width="34" height="41" rx="4"/>
+    <rect x="330" y="520" width="34" height="40" rx="4"/>
+    <rect x="382" y="519" width="34" height="41" rx="4"/>
+  </g>
+  <rect x="434" y="522" width="34" height="38" rx="4" fill="#0969da"/>
+  <line x1="60" y1="522" x2="480" y2="522" stroke="#1f2328" stroke-width="1.3" stroke-dasharray="6 5"/>
+  <text x="480" y="508" text-anchor="end" font-weight="700" stroke="#ffffff" stroke-width="4" paint-order="stroke" font-size="11.5" fill="#1f2328">vLLM-Omni 1.24 s</text>
+  <text x="87" y="417" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1f2328">4.4 s</text>
+  <text x="451" y="545" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">1.23</text>
+  <g font-size="11.5" font-weight="700" fill="#1f2328" text-anchor="middle">
+    <text x="87" y="578">1</text><text x="139" y="578">2</text><text x="191" y="578">3</text><text x="243" y="578">4</text>
+    <text x="295" y="578">5</text><text x="347" y="578">6</text><text x="399" y="578">7</text><text x="451" y="578">8</text>
+  </g>
+
+  <!-- ================= chart 2: real-time factor, 16 streams ================= -->
+  <text x="560" y="350" font-size="15" font-weight="700" fill="#1f2328">real-time factor, 16 streams</text>
+  <text x="560" y="368" font-size="11.5" fill="#57606a">time to generate / length of the audio, long answers</text>
+  <line x1="580" y1="560" x2="1000" y2="560" stroke="#d0d7de" stroke-width="1.5"/>
+  <!-- 320 px per unit; vLLM-Omni 0.229 at y 487 -->
+  <g fill="#afb8c1">
+    <rect x="590" y="413" width="34" height="147" rx="4"/>
+    <rect x="642" y="428" width="34" height="132" rx="4"/>
+    <rect x="694" y="440" width="34" height="120" rx="4"/>
+    <rect x="746" y="464" width="34" height="96" rx="4"/>
+    <rect x="798" y="461" width="34" height="99" rx="4"/>
+    <rect x="850" y="463" width="34" height="97" rx="4"/>
+    <rect x="902" y="471" width="34" height="89" rx="4"/>
+  </g>
+  <rect x="954" y="480" width="34" height="80" rx="4" fill="#0969da"/>
+  <line x1="580" y1="487" x2="1000" y2="487" stroke="#1f2328" stroke-width="1.3" stroke-dasharray="6 5"/>
+  <text x="1000" y="458" text-anchor="end" font-weight="700" stroke="#ffffff" stroke-width="4" paint-order="stroke" font-size="11.5" fill="#1f2328">vLLM-Omni 0.229</text>
+  <text x="607" y="406" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1f2328">0.46</text>
+  <text x="971" y="505" text-anchor="middle" font-size="11" font-weight="700" fill="#ffffff">0.25</text>
+  <g font-size="11.5" font-weight="700" fill="#1f2328" text-anchor="middle">
+    <text x="607" y="578">1</text><text x="659" y="578">2</text><text x="711" y="578">3</text><text x="763" y="578">4</text>
+    <text x="815" y="578">5</text><text x="867" y="578">6</text><text x="919" y="578">7</text><text x="971" y="578">8</text>
+  </g>
+
+  <g font-size="13" fill="#57606a">
+    <text x="40" y="608">Eight rounds across five layers, each checked by its own layer's oracle, and no round undid another: the gains stack.</text>
+    <text x="40" y="628">p99 first audio from 4.4 s to 1.23 s, below vLLM-Omni; real-time factor from 0.46 to 0.25, nearly level with it.</text>
+  </g>
+</svg>

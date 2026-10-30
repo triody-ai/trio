@@ -4,12 +4,12 @@
 
 Qwen3-Omni speaks, on two GPUs, and against vLLM-Omni's own two-GPU
 deploy on two H100s it reaches first audio sooner at every load and on
-both clients: 0.10 s against 0.16 s for one real prompt, 0.36 s against
-1.49 s for sixteen, and with 2500-token prompts a lower mean, median and
-p99 at every level from one to sixteen.  A listener hears almost no gap
-(0.03 s at sixteen answers, vLLM-Omni 0.54 s), and the real-time factor
-is the lower from four answers up on real prompts, within 9% on long
-ones.  `bench/results/qwen3-omni/` has every number and how to get them.
+both clients: 0.10 s against 0.16 s for two real prompts at once, 0.36 s
+against 1.49 s for thirty-two, and with 2500-token prompts a lower mean,
+median and p99 at every level from one stream to sixteen.  A listener
+hears almost no gap (0.03 s at thirty-two answers, vLLM-Omni 0.54 s),
+and the real-time factor is the lower from eight answers up on real
+prompts, within 9% on long ones.  `bench/results/qwen3-omni/` has every number and how to get them.
 
 `--pipeline qwen3-omni` serves Qwen3-Omni-30B-A3B-Instruct: the MoE
 thinker, the talker with its code predictor (a frame is sixteen
