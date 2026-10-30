@@ -40,7 +40,7 @@ class Sampling:
             top_p=to(top_p, torch.float32),
             penalty=to(penalties, torch.float32),
             penalties=penalties,
-            seen=[rows[i].context + rows[i].tokens if rows[i].context else [] for i in idx],
+            seen=[rows[i].context + rows[i].tokens if p != 1.0 else [] for i, p in zip(idx, penalties)],
             all_greedy=all(t <= 0 for t in temperature),
             any_top_k=any(k > 0 for k in top_k),
             max_top_k=max((k for k in top_k if k > 0), default=0),
@@ -62,6 +62,8 @@ class ArBatch:
     max_seqlen_k: int
     #: Fed decode rows: the page holding each row's input vector.
     feed: torch.Tensor | None = None
+    #: RoPE positions when they are not the slots: [axes, T], one row per axis of a multi-axis RoPE.
+    rope: torch.Tensor | None = None
 
     @classmethod
     def build(cls, rows: list, tokens_per_page: int, pages_per_chunk: int, device: torch.device) -> ArBatch:

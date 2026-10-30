@@ -65,3 +65,6 @@ class Stepper:
         list of (payload, length) for produced elements.
         """
         raise NotImplementedError
+
+    def end(self, request: int) -> None:
+        """The request is over (finished, failed or aborted): drop anything kept for it."""

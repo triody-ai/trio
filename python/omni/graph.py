@@ -19,11 +19,12 @@ BUCKETS = (1, 2, 4, 8, 16, 24, 32, 48, 64, 96, 128, 192, 256)
 
 class DecodeGraphs:
     def __init__(self, forward, device: torch.device, max_rows: int, max_pages: int, tokens_per_page: int,
-                 pages_per_chunk: int, scratch_page: int, pad_page: int | None = None):
+                 pages_per_chunk: int, scratch_page: int, pad_page: int | None = None, rope_axes: int = 0):
         """`forward` returns a tensor or a tuple of tensors with one row per batch row.
 
         With `pad_page`, rows are fed: each carries the page of its input
-        vector, and rows without one get the pad page.
+        vector, and rows without one get the pad page.  With `rope_axes`,
+        a row's RoPE positions are given apart from its slot, one per axis.
         """
         self.forward = forward
         self.device = device
@@ -40,6 +41,7 @@ class DecodeGraphs:
         self.slots = torch.tensor([[scratch_page // pages_per_chunk, scratch_page % pages_per_chunk, 0]] * n, dtype=torch.int64, device=device)
         self.pad = pad_page
         self.feed = None if pad_page is None else torch.full((n,), pad_page, dtype=torch.int64, device=device)
+        self.rope = None if not rope_axes else torch.zeros((rope_axes, n), dtype=torch.int64, device=device)
         # (graph, its outputs, its batch): the batch's index tensors must outlive the capture.
         self.graphs: dict[int, tuple[torch.cuda.CUDAGraph, tuple[torch.Tensor, ...], ArBatch]] = {}
         self.tuple = False
@@ -54,6 +56,7 @@ class DecodeGraphs:
             logits_idx=torch.arange(n, device=self.device),
             sampling=Sampling(list(range(n)), empty, empty, empty, empty, [], [], True, False, 0, False),
             max_seqlen_q=1, max_seqlen_k=1, feed=None if self.feed is None else self.feed[:n],
+            rope=None if self.rope is None else self.rope[:, :n],
         )
 
     @torch.inference_mode()
@@ -77,8 +80,8 @@ class DecodeGraphs:
         )
 
     @torch.inference_mode()
-    def run(self, rows: list):
-        """The forward's outputs for a decode launch, cut to len(rows) rows."""
+    def run(self, rows: list, rope: np.ndarray | None = None):
+        """The forward's outputs for a decode launch, cut to len(rows) rows; `rope` [axes, B] when positions are not slots."""
         B = len(rows)
         n = next(b for b in self.buckets if b >= B)
         ids = np.zeros(n, dtype=np.int64)
@@ -100,6 +103,11 @@ class DecodeGraphs:
         if self.feed is not None:
             feed = np.array([r.embeds[0] if r.embeds else self.pad for r in rows] + [self.pad] * (n - B), dtype=np.int64)
             self.feed[:n].copy_(torch.from_numpy(feed), non_blocking=True)
+        if self.rope is not None:
+            axes = np.broadcast_to(pos, (self.rope.shape[0], n)).copy()
+            if rope is not None:
+                axes[:, :B] = rope
+            self.rope[:, :n].copy_(torch.from_numpy(axes), non_blocking=True)
         g, outs, _ = self.graphs[n]
         g.replay()
         outs = tuple(o[:B] for o in outs)

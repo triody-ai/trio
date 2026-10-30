@@ -93,7 +93,8 @@ pub enum RowKind {
         warmup: u64,
         /// Pages for what this step emits on port 1: its positions plus two.
         emit: Vec<PageId>,
-        /// Every token before `start`, only when sampling penalizes repeats.
+        /// Every token before `start`, when the stepper needs them: sampling
+        /// penalizes repeats, or a fed prompt lays out positions from what came before.
         context: Vec<i32>,
         cond: Option<Payload>,
     },
@@ -882,7 +883,8 @@ impl Scheduler {
                     tokens_ctx: (n_tok * end) as u64,
                     state_bytes: spec.state_bytes_per_token * *computed as u64,
                 };
-                let context = if sample && sampling.repetition_penalty != 1.0 {
+                let prompt_chunk = feed.is_some() && *computed < tokens.len() - *generated as usize;
+                let context = if (sample && sampling.repetition_penalty != 1.0) || prompt_chunk {
                     tokens[..*computed].to_vec()
                 } else {
                     Vec::new()
@@ -2828,7 +2830,7 @@ mod fed_tests {
             kv: Some((kv, 4)),
             state_bytes_per_token: 0,
             state_pages: None,
-            max_tokens: 64,
+            max_tokens: 3, // the prompt takes two chunks
             max_rows: 8,
             reservation: None,
             emit: None,
@@ -2902,7 +2904,9 @@ mod fed_tests {
             0.001,
         )
         .unwrap();
-        // Now the thinker's prefill: the chunk carries the three pages for its three placeholders.
+        // Now the thinker's prefill, in two chunks: each carries the pages of its own
+        // placeholders, and the second the tokens before it, since where a fed prompt's
+        // positions go depends on what came before.
         let l = s.tick(0).into_iter().next().unwrap();
         assert_eq!(l.stepper, 1);
         let RowKind::Ar {
@@ -2910,14 +2914,42 @@ mod fed_tests {
             embeds,
             warmup,
             sample,
+            context,
             ..
         } = &l.rows[0].kind
         else {
             panic!()
         };
         assert_eq!(
-            (tokens.as_slice(), embeds.as_slice(), *warmup, *sample),
-            (&[10, -1, -1, -1, 11][..], pages.as_slice(), 3, true)
+            (
+                tokens.as_slice(),
+                embeds.as_slice(),
+                *warmup,
+                *sample,
+                context.as_slice()
+            ),
+            (&[10, -1, -1][..], &pages[..2], 3, false, &[][..])
+        );
+        s.complete(l.id, vec![RowOutput::Nothing], 0.001).unwrap();
+        let l = s.tick(0).into_iter().next().unwrap();
+        let RowKind::Ar {
+            tokens,
+            embeds,
+            sample,
+            context,
+            ..
+        } = &l.rows[0].kind
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (
+                tokens.as_slice(),
+                embeds.as_slice(),
+                *sample,
+                context.as_slice()
+            ),
+            (&[-1, 11][..], &pages[2..], true, &[10, -1, -1][..])
         );
         s.complete(l.id, vec![RowOutput::Token(7)], 0.001).unwrap();
         // Decode: the input is finished, so steps get no page and the thinker goes on alone.

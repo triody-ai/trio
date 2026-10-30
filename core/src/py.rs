@@ -209,6 +209,7 @@ pub struct Row {
     pub warmup: u64,
     /// Pages for what this step emits on port 1 (nodes with one).
     pub emit: Vec<u32>,
+    /// Every token before `start`, for the repetition penalty or a fed prompt's positions.
     pub context: Vec<i32>,
     // map: elements are (pos, len, payload)
     pub elements: Vec<(u64, u64, Py<PyAny>)>,

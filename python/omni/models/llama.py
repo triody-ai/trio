@@ -212,17 +212,24 @@ class Llama(Stepper):
         if b.device.type == "cuda" and self.use_graphs:
             scratch = b.arena.core.alloc(b.kv_class, 1)[0]
             max_pages = min(-(-c.max_position // self.tpp), 8192)
-            self.graphs = DecodeGraphs(self.decode_forward, b.device, self.manifest.max_rows, max_pages, self.tpp, self.ppc, scratch)
+            self.graphs = DecodeGraphs(self.decode_forward, b.device, self.manifest.max_rows, max_pages, self.tpp, self.ppc, scratch,
+                                       rope_axes=self.rope_axes)
             self.graphs.capture()
 
     # ----- the step -----
 
     #: Subclasses whose inputs are not token embeddings turn this off.
     use_graphs = True
+    #: Axes of the RoPE positions a decode row gives apart from its slot (0: the slot is the position).
+    rope_axes = 0
 
     def decode_forward(self, batch: ArBatch):
         """What the decode graphs capture; subclasses that need more than logits widen it."""
         return self.forward(batch)
+
+    def rotary(self, positions: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """cos and sin [T, head_dim/2] of the tokens at `positions` [T]."""
+        return self.cos[positions], self.sin[positions]
 
     def forward(self, batch: ArBatch, hidden: bool = False, embeds: torch.Tensor | None = None):
         """Logits [S, vocab] for the sampling rows; with `hidden`, also the normed residual of every position.
@@ -234,7 +241,7 @@ class Llama(Stepper):
         x = embeds if embeds is not None else w["embed"][batch.input_ids]
         if self.trace is not None:
             self.trace.append(x.clone())
-        cos, sin = self.cos[batch.positions], self.sin[batch.positions]
+        cos, sin = self.rotary(batch.positions if batch.rope is None else batch.rope)
         q_dim, kv_dim = c.heads * c.head_dim, c.kv_heads * c.head_dim
         for i in range(c.layers):
             h = self.rms_norm(x, w[f"{i}.ln1"], c.eps)

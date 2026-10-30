@@ -108,6 +108,11 @@ class Engine:
         with self.lock:
             self.core.abort(rid)
             self.callbacks.pop(rid, None)
+        self._end(rid)
+
+    def _end(self, rid: int) -> None:
+        for s in self.steppers:
+            s.end(rid)
 
     def truncate(self, rid: int, node: int, pos: int) -> None:
         with self.wake:
@@ -174,3 +179,4 @@ class Engine:
                 cb(e)
             if e[0] != "output":
                 self.callbacks.pop(rid, None)
+                self._end(rid)
