@@ -185,20 +185,99 @@ def rope(q, k, cos, sin):
     return q, k
 
 
-@triton.jit(do_not_specialize=["n"])
-def _silu_mul(G, U, Y, n, BLOCK: tl.constexpr):
+@triton.jit
+def _silu_mul(G, U, Y, stride_g, stride_u, n, BLOCK: tl.constexpr):
+    row = tl.program_id(1)
     i = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     ok = i < n
-    g = tl.load(G + i, mask=ok, other=0.0).to(tl.float32)
-    u = tl.load(U + i, mask=ok, other=0.0).to(tl.float32)
-    tl.store(Y + i, (g * tl.sigmoid(g) * u).to(Y.dtype.element_ty), mask=ok)
+    g = tl.load(G + row * stride_g + i, mask=ok, other=0.0).to(tl.float32)
+    u = tl.load(U + row * stride_u + i, mask=ok, other=0.0).to(tl.float32)
+    tl.store(Y + row * n + i, (g * tl.sigmoid(g) * u).to(Y.dtype.element_ty), mask=ok)
 
 
 @register("silu_mul", cuda)
 def silu_mul(gate, up):
-    gate = gate.contiguous()
-    up = up.contiguous()
-    y = torch.empty_like(gate)
-    n = gate.numel()
-    _silu_mul[(triton.cdiv(n, 1024),)](gate, up, y, n, BLOCK=1024)
-    return y
+    """gate and up [..., n] may be the halves of one projection: rows are read where they are."""
+    shape, n = gate.shape, gate.shape[-1]
+    gate, up = gate.reshape(-1, n), up.reshape(-1, n)  # views when the rows are evenly strided
+    if gate.stride(-1) != 1 or up.stride(-1) != 1:
+        gate, up = gate.contiguous(), up.contiguous()
+    y = torch.empty(gate.shape, dtype=gate.dtype, device=gate.device)
+    _silu_mul[(triton.cdiv(n, 1024), gate.shape[0])](gate, up, y, gate.stride(0), up.stride(0), n, BLOCK=1024)
+    return y.view(shape)
+
+
+@triton.jit
+def _add_rms_norm(X, DELTA, W, Y, eps, stride_x, stride_d, N: tl.constexpr, BLOCK: tl.constexpr):
+    row = tl.program_id(0)
+    i = tl.arange(0, BLOCK)
+    ok = i < N
+    x = tl.load(X + row * stride_x + i, mask=ok, other=0.0) + tl.load(DELTA + row * stride_d + i, mask=ok, other=0.0)
+    tl.store(X + row * stride_x + i, x, mask=ok)
+    xf = x.to(tl.float32)
+    inv = tl.rsqrt(tl.sum(xf * xf, 0) / N + eps)
+    w = tl.load(W + i, mask=ok, other=0.0).to(tl.float32)
+    tl.store(Y + row * N + i, (xf * inv * w).to(Y.dtype.element_ty), mask=ok)
+
+
+@register("add_rms_norm", cuda)
+def add_rms_norm(x, delta, weight, eps):
+    """x [rows, n] (written in place) and delta [rows, n], rows evenly strided."""
+    n = x.shape[-1]
+    assert x.dim() == 2 and x.stride(-1) == 1 and delta.stride(-1) == 1
+    y = torch.empty(x.shape, dtype=x.dtype, device=x.device)
+    _add_rms_norm[(x.shape[0],)](x, delta, weight, y, eps, x.stride(0), delta.stride(0), N=n,
+                                 BLOCK=triton.next_power_of_2(n), num_warps=4 if n <= 1024 else 8)
+    return x, y
+
+
+@triton.jit(do_not_specialize=["lo", "T"])
+def _qk_norm_rope_kv(QKV, QW, KW, COS, SIN, Q, KC, VC, stride_row, lo, T, P, eps,
+                     H: tl.constexpr, KVH: tl.constexpr, D: tl.constexpr):
+    """One (token, head): a query head is normed, rotated and stored; a KV head's key is normed, rotated and
+    written to the cache with its value."""
+    i = tl.program_id(0)
+    h = tl.program_id(1)
+    HALF: tl.constexpr = D // 2
+    d = tl.arange(0, HALF)
+    pos = lo + i % T
+    is_q = h < H
+    if is_q:
+        col = h * D
+        w = QW
+    else:
+        col = H * D + (h - H) * D
+        w = KW
+    x1 = tl.load(QKV + i * stride_row + col + d).to(tl.float32)
+    x2 = tl.load(QKV + i * stride_row + col + HALF + d).to(tl.float32)
+    inv = tl.rsqrt((tl.sum(x1 * x1, 0) + tl.sum(x2 * x2, 0)) / D + eps)
+    # Rounded between the norm and the rotation, as the two separate kernels (and transformers) round.
+    x1 = (x1 * inv * tl.load(w + d).to(tl.float32)).to(Q.dtype.element_ty).to(tl.float32)
+    x2 = (x2 * inv * tl.load(w + HALF + d).to(tl.float32)).to(Q.dtype.element_ty).to(tl.float32)
+    c = tl.load(COS + pos * HALF + d)
+    sn = tl.load(SIN + pos * HALF + d)
+    y1 = (x1 * c - x2 * sn).to(Q.dtype.element_ty)
+    y2 = (x2 * c + x1 * sn).to(Q.dtype.element_ty)
+    if is_q:
+        out = Q + (i * H + h) * D
+        tl.store(out + d, y1)
+        tl.store(out + HALF + d, y2)
+    else:
+        j = h - H
+        slot = ((i // T) * P + pos) * KVH + j
+        tl.store(KC + slot * D + d, y1)
+        tl.store(KC + slot * D + HALF + d, y2)
+        v = QKV + i * stride_row + (H + KVH) * D + j * D
+        tl.store(VC + slot * D + d, tl.load(v + d))
+        tl.store(VC + slot * D + HALF + d, tl.load(v + HALF + d))
+
+
+@register("qk_norm_rope_kv", cuda)
+def qk_norm_rope_kv(qkv, q_norm, k_norm, cos, sin, eps, heads, k_cache, v_cache, lo, T):
+    BT = qkv.shape[0]
+    _, P, kvh, D = k_cache.shape
+    assert qkv.stride(-1) == 1 and k_cache.is_contiguous() and v_cache.is_contiguous()
+    q = torch.empty(BT, heads, D, dtype=qkv.dtype, device=qkv.device)
+    _qk_norm_rope_kv[(BT, heads + kvh)](qkv, q_norm, k_norm, cos, sin, q, k_cache, v_cache, qkv.stride(0), lo, T, P,
+                                        eps, H=heads, KVH=kvh, D=D)
+    return q

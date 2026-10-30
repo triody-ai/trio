@@ -116,6 +116,33 @@ def test_rms_norm_rope_silu_match_reference():
     torch.testing.assert_close(paged.silu_mul(a, b), reference.silu_mul(a, b), atol=1e-2, rtol=1e-2)
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_fused_layer_ops_match_reference(dtype):
+    """The code predictor's fused ops: silu_mul over a projection's halves, add_rms_norm, qk_norm_rope_kv."""
+    g = torch.Generator(device="cuda").manual_seed(3)
+    tol = dict(atol=1e-5, rtol=1e-5) if dtype == torch.float32 else dict(atol=2e-2, rtol=2e-2)
+    gate, up = torch.randn(6, 2 * 96, device="cuda", dtype=dtype, generator=g).chunk(2, dim=-1)
+    torch.testing.assert_close(paged.silu_mul(gate, up), reference.silu_mul(gate, up), **tol)
+    x = torch.randn(6, 96, device="cuda", dtype=dtype, generator=g)
+    delta = torch.randn(6, 96, device="cuda", dtype=dtype, generator=g)
+    w = torch.randn(96, device="cuda", dtype=dtype, generator=g)
+    got = paged.add_rms_norm(x.clone(), delta, w, 1e-6)
+    want = reference.add_rms_norm(x.clone(), delta, w, 1e-6)
+    for a, b in zip(got, want):
+        torch.testing.assert_close(a, b, **tol)
+    B, T, H, kvh, D, P, lo = 3, 2, 8, 2, 64, 17, 5
+    qkv = torch.randn(B * T, (H + 2 * kvh) * D, device="cuda", dtype=dtype, generator=g)
+    qn, kn = torch.rand(D, device="cuda", dtype=dtype, generator=g), torch.rand(D, device="cuda", dtype=dtype, generator=g)
+    angles = torch.arange(P, device="cuda", dtype=torch.float32)[:, None] * torch.rand(D // 2, device="cuda", generator=g)
+    cos, sin = angles.cos(), angles.sin()
+    caches = [torch.zeros(B, P, kvh, D, device="cuda", dtype=dtype) for _ in range(4)]
+    q = paged.qk_norm_rope_kv(qkv, qn, kn, cos, sin, 1e-6, H, caches[0], caches[1], lo, T)
+    want = reference.qk_norm_rope_kv(qkv, qn, kn, cos, sin, 1e-6, H, caches[2], caches[3], lo, T)
+    torch.testing.assert_close(q, want, **tol)
+    torch.testing.assert_close(caches[0], caches[2], **tol)
+    torch.testing.assert_close(caches[1], caches[3], **tol)
+
+
 def test_gated_delta_rule_fla_matches_reference():
     fla = pytest.importorskip("fla")
     from omni.kernels import gdn

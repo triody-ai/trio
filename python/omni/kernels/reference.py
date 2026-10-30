@@ -92,6 +92,31 @@ def silu_mul(gate: torch.Tensor, up: torch.Tensor) -> torch.Tensor:
     return torch.nn.functional.silu(gate) * up
 
 
+@register("add_rms_norm", always)
+def add_rms_norm(x: torch.Tensor, delta: torch.Tensor, weight: torch.Tensor, eps: float) -> tuple[torch.Tensor, torch.Tensor]:
+    """The residual x + delta (written into x) and its norm."""
+    x += delta
+    return x, rms_norm(x, weight, eps)
+
+
+@register("qk_norm_rope_kv", always)
+def qk_norm_rope_kv(qkv: torch.Tensor, q_norm: torch.Tensor, k_norm: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor,
+                    eps: float, heads: int, k_cache: torch.Tensor, v_cache: torch.Tensor, lo: int, T: int) -> torch.Tensor:
+    """From a projection qkv [B*T, (H + 2 KVH) * D] of T tokens a row at positions lo.. : q [B*T, H, D] normed
+    and rotated, returned; k normed and rotated, and v, written to the caches [B, positions, KVH, D] at lo.. .
+    cos and sin [positions, D/2] are by position."""
+    BT = qkv.shape[0]
+    B, _, kvh, D = k_cache.shape
+    q, k, v = qkv.split([heads * D, kvh * D, kvh * D], dim=-1)
+    q = rms_norm(q.reshape(BT, heads, D), q_norm, eps)
+    k = rms_norm(k.reshape(BT, kvh, D), k_norm, eps)
+    c, s = cos[lo : lo + T].repeat(B, 1), sin[lo : lo + T].repeat(B, 1)
+    q, k = rope(q, k, c, s)
+    k_cache[:, lo : lo + T] = k.view(B, T, kvh, D)
+    v_cache[:, lo : lo + T] = v.reshape(B, T, kvh, D)
+    return q
+
+
 @register("moe", always)
 def moe(x: torch.Tensor, router: torch.Tensor, gate_up: torch.Tensor, down: torch.Tensor, top_k: int,
         renorm: bool) -> torch.Tensor:
