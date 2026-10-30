@@ -20,7 +20,11 @@ positions are apart from KV slots in a batch and in the decode graphs,
 and `Llama.rotary` is the one place the tables are read.
 
 A picture, and a clip then a picture, match transformers' text and
-speech on the tiny model; the server sees a PNG.
+speech on the tiny model; the server sees a PNG.  Qwen2.5-Omni-3B on an
+A10G, shown a 448×448 drawing, says there is a red circle at the top
+left and a blue square at the bottom right on white (294 prompt tokens,
+1.9 s to the answer); describing it aloud, its first audio comes after
+2.7 s.
 
 ## 0.3.0
 

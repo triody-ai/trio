@@ -90,6 +90,10 @@ asked to repeat a sentence and then given its own 12 s recording back
 transcribes it (320 prompt tokens, 0.85 s to the whole answer; one of
 two runs heard "chips" for "ships") and, asked what was said with a
 spoken answer, starts speaking after 1.8 s and says 12.3 s in 7.8 s.
+Shown a 448×448 drawing (`--see`), it answers that there is a red circle
+at the top left and a blue square at the bottom right on white (294
+prompt tokens, 1.9 s to the whole answer); describing it aloud, its
+first audio comes after 2.7 s.
 
 Engine features: continuous batching across steppers, chunked prefill,
 block-level prefix caching, LIFO preemption with cache recovery, EDF
