@@ -146,6 +146,9 @@ impl Plan {
                 return Err(format!("output references a missing node {o}"));
             }
         }
+        if self.nodes.iter().all(|n| n.kind == Kind::Source) {
+            return Err("plan has nothing to run".into());
+        }
         self.topological().map(|_| ())
     }
 

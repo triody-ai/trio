@@ -444,11 +444,11 @@ impl Scheduler {
         close: bool,
     ) -> Result<(), String> {
         let req = self.requests.get_mut(&id).ok_or("unknown request")?;
-        let tpp = self.steppers[self.stepper_by_name[&req.plan.nodes[node].stepper]]
-            .spec
-            .kv
-            .map(|k| k.1)
-            .unwrap_or(1);
+        let stepper = self
+            .stepper_by_name
+            .get(&req.plan.nodes[node].stepper)
+            .ok_or("node does not accept input")?;
+        let tpp = self.steppers[*stepper].spec.kv.map(|k| k.1).unwrap_or(1);
         match &mut req.nodes[node] {
             NodeState::Ar {
                 tokens: t,
@@ -1393,7 +1393,15 @@ impl Scheduler {
     /// consumers.  Autoregressive nodes keep their tokens before `pos` and
     /// resume generating from there.
     pub fn truncate(&mut self, id: RequestId, n: usize, pos: u64) -> Result<(), String> {
-        let req = self.requests.get_mut(&id).ok_or("unknown request")?;
+        let req = self.requests.get(&id).ok_or("unknown request")?;
+        // Everything downstream is rewound too: refuse before touching anything.
+        Self::rewindable(req, n)?;
+        self.rewind(id, n, pos);
+        Ok(())
+    }
+
+    /// Whether node `n` and everything it feeds can be rewound.
+    fn rewindable(req: &Request, n: usize) -> Result<(), String> {
         if req.streams[n].len() > 1 {
             return Err("cannot truncate a node with more than one output port".into());
         }
@@ -1403,6 +1411,14 @@ impl Scheduler {
             NodeState::Source => return Err("cannot truncate a source".into()),
             _ => {}
         }
+        req.plan
+            .consumers(n)
+            .try_for_each(|(_, e)| Self::rewindable(req, e.to))
+    }
+
+    /// Rewind node `n` to output position `pos`, and its consumers to what that leaves them.
+    fn rewind(&mut self, id: RequestId, n: usize, pos: u64) {
+        let req = self.requests.get_mut(&id).unwrap();
         let dropped = req.streams[n][0].truncate(pos);
         let head = req.streams[n][0].head();
         self.release_elements(dropped);
@@ -1449,7 +1465,9 @@ impl Scheduler {
                 *consumed = (*consumed).min(head);
                 *done = false;
             }
-            NodeState::Diffusion { .. } | NodeState::Source => unreachable!("refused above"),
+            NodeState::Diffusion { .. } | NodeState::Source => {
+                unreachable!("refused by rewindable")
+            }
         }
         let consumers: Vec<(usize, u64)> = req
             .plan
@@ -1466,9 +1484,8 @@ impl Scheduler {
             })
             .collect();
         for (m, out) in consumers {
-            self.truncate(id, m, out)?;
+            self.rewind(id, m, out);
         }
-        Ok(())
     }
 }
 
@@ -2967,6 +2984,100 @@ mod fed_tests {
             before - 32,
             "the pages came back; one chunk is a KV slab"
         );
+    }
+
+    #[test]
+    fn truncating_into_a_fed_node_refuses_before_rewinding_anything() {
+        let mut arena = Arena::new(16 * MB, 2 * MB);
+        let kv = arena.class("kv", 512 * 1024);
+        let feed = arena.class("feed", 64 * 1024);
+        let mut s = Scheduler::new(arena);
+        for (name, kv, emit) in [
+            ("encoder", None, Some(feed)),
+            ("thinker", Some((kv, 4)), None),
+        ] {
+            s.register(StepperSpec {
+                name: name.into(),
+                kv,
+                state_bytes_per_token: 0,
+                state_pages: None,
+                max_tokens: 64,
+                max_rows: 8,
+                reservation: None,
+                emit,
+            });
+        }
+        let mut p = Plan::default();
+        let a = p.add("media", "", Kind::Source);
+        let e = p.add(
+            "encoder",
+            "encoder",
+            Kind::Map {
+                stride: 1 << 20,
+                lookback: 0,
+            },
+        );
+        let t = p.add("thinker", "thinker", Kind::Fed);
+        p.connect(a, e, 8);
+        p.connect(e, t, 8);
+        p.outputs = vec![t];
+        let mut prompts = HashMap::new();
+        prompts.insert(t, Payload::Tokens(vec![10, -1, -1, 11]));
+        let mut inputs = HashMap::new();
+        inputs.insert(a, vec![(Payload::Bytes(vec![1, 2]), 2)]);
+        s.submit(
+            1,
+            p,
+            prompts,
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            0,
+            inputs,
+        )
+        .unwrap();
+        let l = s.tick(0).into_iter().next().unwrap();
+        let RowKind::Map { emit, .. } = &l.rows[0].kind else {
+            panic!()
+        };
+        let pages = emit.clone();
+        s.complete(
+            l.id,
+            vec![RowOutput::Elements(vec![(
+                Payload::Pages { class: feed, pages },
+                2,
+            )])],
+            0.001,
+        )
+        .unwrap();
+        assert_eq!(
+            s.truncate(1, e, 0),
+            Err("cannot truncate a fed node".into())
+        );
+        assert_eq!(
+            s.feed(1, a, &[1], true),
+            Err("node does not accept input".into())
+        );
+        // The encoder is as it was: done, its output whole; the thinker still runs.
+        let req = &s.requests[&1];
+        assert!(matches!(
+            req.nodes[e],
+            NodeState::Map {
+                consumed: 2,
+                done: true,
+                ..
+            }
+        ));
+        assert_eq!(req.streams[e][0].head(), 2);
+        assert_eq!(s.tick(0).len(), 1);
+    }
+
+    #[test]
+    fn a_plan_of_sources_alone_is_refused() {
+        let mut p = Plan::default();
+        let a = p.add("media", "", Kind::Source);
+        p.outputs = vec![a];
+        assert_eq!(p.validate(), Err("plan has nothing to run".into()));
     }
 
     #[test]
