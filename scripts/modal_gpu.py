@@ -638,7 +638,7 @@ def predbench(model: str) -> dict:
 
 
 @app.function(gpu="H100", **common)
-def moebench() -> dict:
+def moebench(sizes: tuple = (512, 2500, 7500)) -> dict:
     """The MoE kernel at Qwen3-Omni thinker shapes (128 experts, top 8, 2048 -> 768) for prompt-sized batches:
     milliseconds and TFLOPS for each tile, the fastest first."""
     import itertools
@@ -652,12 +652,15 @@ def moebench() -> dict:
     gate_up = torch.randn(E, 2 * I, H, device="cuda", dtype=torch.bfloat16, generator=g) / 32
     down = torch.randn(E, H, I, device="cuda", dtype=torch.bfloat16, generator=g) / 32
     out = {}
-    for T in (512, 2500, 7500):
+    for T in sizes:
         x = torch.randn(T, H, device="cuda", dtype=torch.bfloat16, generator=g)
         flops = 2 * T * k * (H * 2 * I + I * H)
         ref = moe.moe(x, router, gate_up, down, k, True)
         rows = []
-        for tile in itertools.product((16, 32, 64, 128), (64, 128), (64, 128), (4, 8), (2, 3, 4)):
+        decode = T * k <= 32 * E  # an expert gets a pair or two: BLOCK_M 16, and the rest are the choice
+        grid = (itertools.product((16,), (32, 64, 128), (64, 128, 256), (2, 4, 8), (2, 3, 4, 5)) if decode else
+                itertools.product((16, 32, 64, 128), (64, 128), (64, 128), (4, 8), (2, 3, 4)))
+        for tile in grid:
             try:
                 y = moe.moe(x, router, gate_up, down, k, True, tile)
                 torch.cuda.synchronize()
@@ -694,7 +697,7 @@ def prefill_profile(model: str) -> dict:
     engine.add(thinker)
     rng = random.Random(0)
     out = {}
-    for n in (1, 2, 3, 1, 2, 3):
+    for n in (1,):
         for _ in range(n):
             prompt = [rng.randrange(1000, 100000) for _ in range(2500)]
             engine.submit(plan.llm("thinker"), {0: ("tokens", prompt)}, {0: {"max_new": 1, "eos": []}})
@@ -709,6 +712,25 @@ def prefill_profile(model: str) -> dict:
         top = sorted(prof.key_averages(), key=lambda e: -e.device_time_total)[:8]
         out[f"{n}x2500"] = {"launch_ms": round(ms, 1),
                             "kernels_ms": {e.key[:60]: round(e.device_time_total / 1e3, 1) for e in top}}
+    # Decode: one row, twenty steps from the graph, by kernel.
+    engine.submit(plan.llm("thinker"), {0: ("tokens", [rng.randrange(1000, 100000) for _ in range(200)])},
+                  {0: {"max_new": 60, "eos": []}})
+    for _ in range(10):
+        engine.step()
+    torch.cuda.synchronize()
+    with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CUDA]) as prof:
+        t = time.perf_counter()
+        for _ in range(20):
+            engine.step()
+        torch.cuda.synchronize()
+        ms = (time.perf_counter() - t) * 1e3 / 20
+    events = sorted(prof.key_averages(), key=lambda e: -e.device_time_total)
+    gpu = sum(e.device_time_total for e in events) / 1e3 / 20
+    out["decode"] = {"step_ms": round(ms, 2), "gpu_busy_ms": round(gpu, 2),
+                     "kernels_ms_per_step": {e.key[:60]: [round(e.device_time_total / 1e3 / 20, 3), e.count // 20]
+                                             for e in events[:14]}}
+    while engine.step():
+        pass
     return out
 
 
@@ -718,7 +740,9 @@ def main(gen: bool = False, speech: bool = False, image: bool = False, hear: boo
          steps: int = 50, cost: bool = False, saturation: int = 0, prefill: bool = False, placement: str = "",
          tokens: int = 8192):
     opts = {"gpu": gpu} if gpu else {}
-    if args == "predictor":
+    if args == "moe-decode":
+        print(json.dumps(moebench.with_options(**opts).remote((1, 4, 16, 64)), indent=2, default=str))
+    elif args == "predictor":
         print(json.dumps(predbench.with_options(**opts).remote(model), indent=2))
     elif args == "moe":
         print(json.dumps(moebench.with_options(**opts).remote(), indent=2, default=str))
