@@ -24,7 +24,9 @@ from modal_gpu import image as omni_image
 MODEL = "Qwen/Qwen3-Omni-30B-A3B-Instruct"
 VLLM = "/root/vllm-venv"
 image = (
-    omni_image.run_commands(
+    # Its thinker imports OpenCV, which needs libGL; its audio paths need ffmpeg.
+    omni_image.apt_install("libgl1", "libglib2.0-0", "ffmpeg")
+    .run_commands(
         "pip install uv",
         f"uv venv --python 3.12 --seed {VLLM}",
         f"{VLLM}/bin/python -m pip install -q uv",
@@ -128,6 +130,10 @@ def compare(levels: list[int], engines: list[str]) -> dict:
     out = {"gpu": torch.cuda.get_device_name()}
     where = Path("/root/.cache/huggingface/omni/compare") / f"{out['gpu'].split()[-1]}.json"
     where.parent.mkdir(parents=True, exist_ok=True)
+    if where.exists():  # what earlier runs measured stays; the engines run now replace theirs
+        out = {**json.loads(where.read_text()), **{k: v for k, v in out.items()}}
+        for engine in engines:
+            out.pop(engine, None)
 
     def keep(engine: str, part: str):
         def save(results):
