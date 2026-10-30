@@ -624,11 +624,13 @@ impl Scheduler {
             let (kind, res) = row;
             let next = total + res;
             if !rows.is_empty() {
-                if let Some(t) = self.steppers[stepper].cost.predict(next) {
+                let cost = &self.steppers[stepper].cost;
+                if let (Some(t), Some(before)) = (cost.predict(next), cost.predict(total)) {
                     let slack = earliest.min(deadline).saturating_sub(now_ns) as f64 / 1e9;
-                    if budget.is_some_and(|b| t > b)
-                        || (earliest.min(deadline) != u64::MAX && t > slack)
-                    {
+                    // A row that would make an on-time batch late waits; a batch that is late
+                    // anyway takes it, since splitting it would only make the rest later still.
+                    let dated = earliest.min(deadline) != u64::MAX;
+                    if budget.is_some_and(|b| t > b) || (dated && t > slack && before <= slack) {
                         self.unmake_row(id, n, &kind);
                         break;
                     }
@@ -1815,6 +1817,56 @@ mod tests {
         let l = s.tick(0);
         assert_eq!(l[0].rows[0].request, 2);
         assert_eq!(l[0].rows[1].request, 1);
+    }
+
+    /// Two prompts of two tokens due at `due_ns`, on a stepper that has learned a row costs 10 ms.
+    fn two_dated_prompts(due_ns: u64) -> Scheduler {
+        let (mut s, _, _) = sched(8, 64);
+        for k in 1..=12u64 {
+            let r = Resource {
+                tokens: 2 * k,
+                tokens_ctx: 4 * k,
+                state_bytes: 0,
+            };
+            s.steppers[0].cost.update(r, 0.01 * k as f64);
+        }
+        for id in 1..=2 {
+            let mut prompts = HashMap::new();
+            prompts.insert(0, Payload::Tokens(vec![3, 4]));
+            let mut clocks = HashMap::new();
+            clocks.insert(
+                0,
+                Clock {
+                    start_ns: due_ns,
+                    rate: 10.0,
+                    lead_ns: 0,
+                },
+            );
+            s.submit(
+                id,
+                lm_plan(),
+                prompts,
+                HashMap::new(),
+                clocks,
+                HashMap::new(),
+                0,
+                HashMap::new(),
+            )
+            .unwrap();
+        }
+        s
+    }
+
+    #[test]
+    fn a_row_that_would_make_an_on_time_batch_late_waits() {
+        let mut s = two_dated_prompts(1_000_000_000 + 15_000_000); // 15 ms of slack: room for one row
+        assert_eq!(s.tick(1_000_000_000)[0].rows.len(), 1);
+    }
+
+    #[test]
+    fn a_batch_late_anyway_still_batches() {
+        let mut s = two_dated_prompts(0); // due long ago: splitting would make the second later still
+        assert_eq!(s.tick(1_000_000_000)[0].rows.len(), 2);
     }
 
     #[test]

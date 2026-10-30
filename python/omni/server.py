@@ -34,6 +34,11 @@ from .tokenizer import Detokenizer, Tokenizer
 
 PIPELINES = ("llm", "orpheus", "dit", "qwen-omni")
 
+#: When a spoken answer's playback is taken to start, after its request; every sample is due
+#: then plus its place in the speech, and the deadline is inherited up the graph.  The scheduler
+#: then serves first the stream about to run dry, and a new request's first words.
+PLAYBACK_S = 0.3
+
 
 class Server:
     def __init__(self, model: str, device: str = "cuda", memory: int | float = 0.9, max_tokens: int = 8192, dtype=None,
@@ -145,11 +150,14 @@ class Server:
             raise TooLong(f"prompt ({len(prompt)}) leaves the talker no room in its context of {self.talker.lm.cfg.max_position}")
         talker = {**self.talker.sampling, "max_new": min(self.talker.sampling["max_new"], room)}
         t, k, w = plan_.node("thinker"), plan_.node("talker"), plan_.node("wav")
+        from .models.qwen_omni import SAMPLE_RATE
+
+        clock = (time.monotonic_ns() + int(PLAYBACK_S * 1e9), float(SAMPLE_RATE), 50_000_000)
         return (
             plan_,
             {t: ("tokens", prompt), k: ("tokens", [-1] * (len(prompt) + 2))},
             {t: sampling, k: talker},
-            None,
+            {w: clock},
             {t: ("tokens", [speaker["bos_token"], *grids]), w: ("tokens", [self.wav.names.index(voice)])},
             inputs,
         )
