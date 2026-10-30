@@ -173,7 +173,7 @@ class Dit(Stepper):
         if missing:
             raise ValueError(f"checkpoint lacks {sorted(missing)[:5]}")
 
-        self.latents = b.arena.pages(b.state_page_bytes, (c.in_channels, c.sample, c.sample), torch.float32)
+        self.latents = b.arena.pages(b.state_class, (c.in_channels, c.sample, c.sample), torch.float32)
         self.ppc = self.latents.shape[1]
         self.pos = sincos_2d(c.dim, c.sample // c.patch).to(b.device, self.dtype)
         betas = torch.linspace(c.beta_start, c.beta_end, c.train_steps, dtype=torch.float64)

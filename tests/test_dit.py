@@ -76,7 +76,7 @@ class LatentStats(Stepper):
         outs = []
         for r in rows:
             (_, _, (_, cls, pages)), = r.elements
-            view = self.arena.pages(self.arena.page_bytes(cls), (4, 8, 8), torch.float32)
+            view = self.arena.pages(cls, (4, 8, 8), torch.float32)
             z = view[pages[0] // view.shape[1], pages[0] % view.shape[1]]
             outs.append([(("bytes", f"{z.abs().mean():.3f}".encode()), 1)])
         return outs

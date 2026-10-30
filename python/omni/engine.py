@@ -1,4 +1,4 @@
-"""The engine: one device, one arena, one scheduler, many steppers.
+"""The engine: one scheduler, an arena per device, many steppers.
 
 Python here does three things per tick: ask the scheduler what to run,
 run it, report what came out.  Everything else is the scheduler's.
@@ -43,33 +43,52 @@ def chunk_for(steppers: list[Stepper], minimum: int = 2 << 20) -> int:
     return 1 << (largest - 1).bit_length()
 
 
-class Apart:
-    """A stepper whose launches run on a thread and a CUDA stream of their own."""
+def _on(device: torch.device):
+    """Make `device` current: kernels that are not torch's (Triton, graphs) launch on the current device."""
+    return torch.cuda.device(device) if device.type == "cuda" else contextlib.nullcontext()
 
-    def __init__(self, engine: Engine, stepper: Stepper):
+
+class Lane:
+    """A thread with a CUDA stream on every device: the launches of the steppers it serves run there, in order.
+
+    The steppers of a device share its lane, so a page freed under a step in flight is not reused before
+    the step is done; a stepper whose rows hold no pages may have a lane of its own (`Manifest.apart`).
+    """
+
+    def __init__(self, engine: Engine, name: str):
         self.engine = engine
-        self.stream = torch.cuda.Stream(engine.device) if engine.device.type == "cuda" else None
+        self.streams = [torch.cuda.Stream(d) for d in engine.devices if d.type == "cuda"]
         self.launches: queue.SimpleQueue = queue.SimpleQueue()
-        threading.Thread(target=self._loop, name=f"omni-{stepper.manifest.name}", daemon=True).start()
+        threading.Thread(target=self._loop, name=f"omni-{name}", daemon=True).start()
 
     def _loop(self) -> None:
-        with torch.cuda.stream(self.stream) if self.stream is not None else contextlib.nullcontext():
+        with contextlib.ExitStack() as streams:
+            for s in self.streams:
+                streams.enter_context(torch.cuda.stream(s))
             while True:
-                self.engine._run(self.launches.get(), self.stream)
+                self.engine._run(self.launches.get(), self.streams)
 
 
 class Engine:
-    def __init__(self, device: str = "cuda", memory: int | float = 0.9, chunk_bytes: int = 2 << 20,
+    def __init__(self, device: str | list[str] = "cuda", memory: int | float = 0.9, chunk_bytes: int = 2 << 20,
                  overlap: bool | None = None):
-        """`overlap`: run the steppers that ask for it (`Manifest.apart`) beside the others; on CUDA by default."""
-        self.device = torch.device(device)
+        """`device`: one device, or several ("cuda:0,cuda:1"), each with an arena of `memory`.
+        `overlap`: run each device's steppers on a thread of their own, and the steppers that ask for it
+        (`Manifest.apart`) beside them; on CUDA by default.  Without it everything runs on the caller's thread."""
+        self.devices = [torch.device(d) for d in (device.split(",") if isinstance(device, str) else device)]
+        self.device = self.devices[0]
         self.overlap = self.device.type == "cuda" if overlap is None else overlap
-        self.apart: dict[int, Apart] = {}
-        self.flying = 0  # launches out on an Apart
-        self.landed = False  # one came back since the last tick: there may be work it made runnable
+        self.lanes: dict[int, Lane] = {}  # stepper -> its lane, when overlapping
+        self.device_lanes: dict[torch.device, Lane] = {}
+        self.flying = 0  # launches out on a lane
         nbytes = _arena_bytes(self.device, memory)
         self.core = PyScheduler(nbytes, chunk_bytes)
         self.arena = Arena(self.core, self.device, nbytes, chunk_bytes)
+        self.arenas = [self.arena] + [self.arena.beside(d, _arena_bytes(d, memory)) for d in self.devices[1:]]
+        self.where: list[torch.device] = []  # stepper -> its device
+        #: Per stepper: requests over since its last step.  It drops them on its own thread, before its next
+        #: step, so `end` never runs under a step that still has the request.
+        self.ended: list[set[int]] = []
         self.steppers: list[Stepper] = []
         self.lock = threading.Lock()
         self.wake = threading.Condition(self.lock)
@@ -78,19 +97,21 @@ class Engine:
         self.on_events: Callable[[list[Event]], None] | None = None
         self.next_id = 1
 
-    def add(self, stepper: Stepper) -> int:
+    def add(self, stepper: Stepper, device: int = 0) -> int:
+        """Register a stepper on `self.devices[device]`: its weights and pages come from that device's arena."""
         m = stepper.manifest
+        arena = self.arenas[device]
         kv = kv_class = kv_bytes = None
         if m.kv is not None:
             kv_bytes, tpp = m.kv
-            kv_class = self.arena.page_class(f"{m.name}.kv", kv_bytes)
+            kv_class = arena.page_class(f"{m.name}.kv", kv_bytes)
             kv = (kv_class, tpp)
         state = state_class = state_bytes = None
         if m.state_pages is not None:
             state_bytes, n = m.state_pages
-            state_class = self.arena.page_class(f"{m.name}.state", state_bytes)
+            state_class = arena.page_class(f"{m.name}.state", state_bytes)
             state = (state_class, n)
-        emit_class = self.arena.page_class(f"{m.name}.emit", m.emit) if m.emit else None
+        emit_class = arena.page_class(f"{m.name}.emit", m.emit) if m.emit else None
         sid = self.core.register(
             m.name,
             m.max_tokens,
@@ -104,11 +125,19 @@ class Engine:
         )
         assert sid == len(self.steppers)
         self.steppers.append(stepper)
-        stepper.bind(Binding(self.device, self.arena, kv_class, kv_bytes, state_class, state_bytes, emit_class, m.emit or None))
-        if m.apart and self.overlap:
-            if m.kv or m.state_pages or m.emit:
-                raise ValueError(f"{m.name} holds arena pages in its rows and cannot run apart")
-            self.apart[sid] = Apart(self, stepper)
+        self.where.append(arena.device)
+        self.ended.append(set())
+        with _on(arena.device):
+            stepper.bind(Binding(arena.device, arena, kv_class, kv_bytes, state_class, state_bytes, emit_class, m.emit or None))
+        if self.overlap:
+            if m.apart:
+                if m.kv or m.state_pages or m.emit:
+                    raise ValueError(f"{m.name} holds arena pages in its rows and cannot run apart")
+                self.lanes[sid] = Lane(self, m.name)
+            else:
+                if arena.device not in self.device_lanes:
+                    self.device_lanes[arena.device] = Lane(self, str(arena.device))
+                self.lanes[sid] = self.device_lanes[arena.device]
         return sid
 
     # ----- requests -----
@@ -136,11 +165,12 @@ class Engine:
         with self.lock:
             self.core.abort(rid)
             self.callbacks.pop(rid, None)
-        self._end(rid)
+            self._end(rid)
 
     def _end(self, rid: int) -> None:
-        for s in self.steppers:
-            s.end(rid)
+        """With the lock held."""
+        for ended in self.ended:
+            ended.add(rid)
 
     def truncate(self, rid: int, node: int, pos: int) -> None:
         with self.wake:
@@ -154,32 +184,48 @@ class Engine:
     # ----- the loop -----
 
     def step(self) -> bool:
-        """One tick.  Returns whether anything ran, is still running apart, or came back and may have left work."""
-        with self.lock:
-            self.landed = False
-            launches = self.core.tick(time.monotonic_ns())
-            for launch in launches:
-                if launch.stepper in self.apart:
-                    self.flying += 1
-                    self.apart[launch.stepper].launches.put(launch)
-        for launch in launches:
-            if launch.stepper not in self.apart:
-                self._run(launch)
-        if launches:
-            return True
+        """One tick.  Returns whether anything ran or is still running on a lane."""
         with self.wake:
-            if self.flying and not self.landed:
-                # Nothing runs until one comes back (or a request comes in): both notify.
-                self.wake.wait(timeout=0.05)
-            return self.flying > 0 or self.landed
+            launches = self._launch()
+            if self.lanes:
+                if not launches and self.flying:
+                    # A lane that lands ticks for itself; a request coming in wakes this thread too.
+                    self.wake.wait(timeout=0.05)
+                if launches or self.flying:
+                    return True
+        if not launches:
+            self._drop_ended()
+        for launch in launches:
+            self._run(launch)
+        return bool(launches)
 
-    def _run(self, launch, stream: torch.cuda.Stream | None = None) -> None:
-        """Run one launch and report it; on an Apart's thread, on its stream."""
+    def _drop_ended(self, sid: int | None = None) -> None:
+        """Let steppers drop the requests that are over: one before its step, or all when nothing is in flight
+        (only the thread that ticks launches, so nothing starts meanwhile)."""
+        for i in range(len(self.steppers)) if sid is None else (sid,):
+            with self.lock:
+                ended, self.ended[i] = self.ended[i], set()
+            for rid in ended:
+                self.steppers[i].end(rid)
+
+    def _launch(self) -> list:
+        """With the lock held: what the scheduler would run now, handed to the lanes when there are lanes."""
+        launches = self.core.tick(time.monotonic_ns())
+        if self.lanes:
+            self.flying += len(launches)
+            for launch in launches:
+                self.lanes[launch.stepper].launches.put(launch)
+        return launches
+
+    def _run(self, launch, streams: list | None = None) -> None:
+        """Run one launch and report it; on a lane's thread, on its streams, and then tick for what it freed."""
         stepper = self.steppers[launch.stepper]
+        self._drop_ended(launch.stepper)
         t0 = time.perf_counter()
         try:
-            outputs = stepper.step(launch.rows)
-            self._sync(stream)
+            with _on(self.where[launch.stepper]):
+                outputs = stepper.step(launch.rows)
+            self._sync(streams)
         except Exception as e:  # noqa: BLE001  (a model bug must not take the engine down)
             log.exception("%s failed on %d rows", stepper.manifest.name, len(launch.rows))
             outputs = e
@@ -192,10 +238,11 @@ class Engine:
                 self.core.complete(launch.id, outputs, elapsed)
             # Under the lock, so two threads' events reach a request in the order the core made them.
             self._dispatch(self.core.events())
-            if launch.stepper in self.apart:
+            if streams is not None:
                 self.flying -= 1
-                self.landed = True
-                self.wake.notify()
+                self._launch()
+                if not self.flying:
+                    self.wake.notify()
 
     def run(self, stop: threading.Event) -> None:
         try:
@@ -203,15 +250,20 @@ class Engine:
                 if self.step():
                     continue
                 with self.wake:
-                    self.wake.wait(timeout=0.05 if len(self.core) == 0 else 0.001)
+                    # Lanes tick when they land, and only an event (a request, input, a landing) makes work.
+                    self.wake.wait(timeout=0.05 if len(self.core) == 0 or self.lanes else 0.001)
         except BaseException:
             log.exception("engine loop died")
             raise
 
-    def _sync(self, stream=None) -> None:
-        """Wait for what this thread's stream has queued; the other streams run on."""
-        if self.device.type == "cuda":
-            (stream or torch.cuda.current_stream(self.device)).synchronize()
+    def _sync(self, streams: list | None = None) -> None:
+        """Wait for what this thread has queued; the other lanes run on."""
+        if streams:
+            for s in streams:
+                s.synchronize()
+        elif self.device.type == "cuda":
+            for d in self.devices:
+                torch.cuda.current_stream(d).synchronize()
         elif self.device.type == "mps":
             torch.mps.synchronize()
 

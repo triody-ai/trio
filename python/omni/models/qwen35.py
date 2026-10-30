@@ -219,11 +219,11 @@ class Qwen35(Stepper):
         for i in c.linear_layers:
             self.w[f"{i}.A"] = -self.w[f"{i}.A_log"].float().exp()
 
-        kv = b.arena.pages(b.kv_page_bytes, (len(c.full_layers), 2, self.tpp, c.kv_heads, c.head_dim), self.dtype)
+        kv = b.arena.pages(b.kv_class, (len(c.full_layers), 2, self.tpp, c.kv_heads, c.head_dim), self.dtype)
         self.ppc = kv.shape[1]
         self.k_cache = {layer: kv[:, :, j, 0] for j, layer in enumerate(c.full_layers)}
         self.v_cache = {layer: kv[:, :, j, 1] for j, layer in enumerate(c.full_layers)}
-        self.states = b.arena.pages(b.state_page_bytes, (b.state_page_bytes,), torch.uint8)
+        self.states = b.arena.pages(b.state_class, (b.state_page_bytes,), torch.uint8)
         self.state_ppc = self.states.shape[1]
 
         inv = 1.0 / c.rope_theta ** (torch.arange(0, c.rotary_dim, 2, dtype=torch.float32) / c.rotary_dim)

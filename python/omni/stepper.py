@@ -36,10 +36,11 @@ class Manifest:
     emit: int = 0
     #: Pages an autoregressive step may emit on port 1 beyond its positions.
     emit_extra: int = 2
-    #: Steps run beside the others, on a thread and a CUDA stream of their
-    #: own, so a long step (a vocoder chunk) does not hold up the decoders.
-    #: Only for steppers whose rows hold no arena pages: a page can be freed
-    #: under a step in flight (an abort), and another stream could have it.
+    #: Steps run beside the others of its device, on a lane (a thread and
+    #: CUDA streams) of their own, so a long step (a vocoder chunk) does not
+    #: hold up the decoders.  Only for steppers whose rows hold no arena
+    #: pages: a page can be freed under a step in flight (an abort), and the
+    #: device's other lane could have it.
     apart: bool = False
 
 

@@ -234,7 +234,7 @@ class Llama(Stepper):
         if c.tie_embeddings:
             self.w["lm_head"] = self.w["embed"]
 
-        kv = b.arena.pages(b.kv_page_bytes, (c.layers, 2, self.tpp, c.kv_heads, c.head_dim), self.dtype)
+        kv = b.arena.pages(b.kv_class, (c.layers, 2, self.tpp, c.kv_heads, c.head_dim), self.dtype)
         self.ppc = kv.shape[1]
         self.k_cache = [kv[:, :, i, 0] for i in range(c.layers)]
         self.v_cache = [kv[:, :, i, 1] for i in range(c.layers)]

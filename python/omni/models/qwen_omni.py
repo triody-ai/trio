@@ -26,7 +26,7 @@ import torch
 import torch.nn.functional as F
 
 from ..batch import ArBatch, Sampling
-from ..graph import DecodeGraphs
+from ..graph import DecodeGraphs, capturing
 from ..kernels.sample import penalize, sample
 from ..stepper import Binding, Manifest, Stepper
 from . import loader
@@ -135,7 +135,7 @@ class Thinker(Llama):
         self.lane = torch.arange(len(self.axis), device=b.device)
         super().bind(b)
         self.emit_class = b.emit_class
-        self.feeds = b.arena.pages(b.emit_page_bytes, (self.cfg.hidden,), self.dtype)
+        self.feeds = b.arena.pages(b.emit_class, (self.cfg.hidden,), self.dtype)
         self.feed_ppc = self.feeds.shape[1]
 
     def rotary(self, positions: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -334,7 +334,7 @@ class Encoder(Stepper):
         self.ears = self._tower(Qwen2_5OmniAudioEncoder, Qwen2_5OmniAudioEncoderConfig.from_dict(self.audio), "thinker.audio_tower.", b)
         self.eyes = self._tower(Qwen2_5OmniVisionEncoder, Qwen2_5OmniVisionEncoderConfig.from_dict(self.vision), "thinker.visual.", b)
         self.emit_class = b.emit_class
-        self.feeds = b.arena.pages(b.emit_page_bytes, (self.audio["output_dim"],), self.dtype)
+        self.feeds = b.arena.pages(b.emit_class, (self.audio["output_dim"],), self.dtype)
         self.feed_ppc = self.feeds.shape[1]
 
     def _tower(self, cls, cfg, prefix: str, b: Binding):
@@ -450,12 +450,15 @@ class Talker(Stepper):
         lm.bind(b)
         self.device = b.device
         self.dtype = lm.dtype
-        # The thinker's pages: the same bytes per page, so the same (chunk, slot) view reaches them.
+        # The thinker's pages.  Its decode graphs read them in place: the talker shares the thinker's device.
         bytes_per_vector = lm.embedding_size * lm.w["embed"].element_size()
-        theirs = b.arena.page_bytes(b.arena.named[f"{self.thinker}.emit"])
+        emit = b.arena.named[f"{self.thinker}.emit"]
+        theirs = b.arena.page_bytes(emit)
         if theirs != bytes_per_vector:
             raise ValueError(f"{self.thinker} emits {theirs}-byte pages, the talker reads {bytes_per_vector}-byte ones")
-        self.feeds = b.arena.pages(bytes_per_vector, (lm.embedding_size,), self.dtype)
+        if b.arena.of(emit) is not b.arena:
+            raise ValueError(f"the talker runs on {self.thinker}'s device")
+        self.feeds = b.arena.pages(emit, (lm.embedding_size,), self.dtype)
         self.feed_ppc = self.feeds.shape[1]
         # One page holds the thinker's embedding of its text-pad token: rows past the reply point at it,
         # so every decode row has a page.
@@ -850,6 +853,6 @@ class Token2Wav(Stepper):
             self.velocity(x, t, codes, spk)  # warm up outside the capture
             torch.cuda.synchronize(self.device)
             graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(graph, pool=self.pool):
+            with capturing(graph, self.device, self.pool):
                 out = self.velocity(x, t, codes, spk)
         self.graphs[(name, bucket, pad_to)] = (graph, codes, x, t, out)

@@ -15,6 +15,17 @@ import torch
 from .batch import ArBatch, Sampling
 
 BUCKETS = (1, 2, 4, 8, 16, 24, 32, 48, 64, 96, 128, 192, 256)
+_capture_streams: dict[int, torch.cuda.Stream] = {}
+
+
+def capturing(graph: torch.cuda.CUDAGraph, device: torch.device, pool=None):
+    """`torch.cuda.graph` on a capture stream of `device`'s own: torch's default one is made once, on whichever
+    device asks first, and capturing on it makes that device current."""
+    index = torch.device(device).index
+    index = torch.cuda.current_device() if index is None else index
+    if index not in _capture_streams:
+        _capture_streams[index] = torch.cuda.Stream(index)
+    return torch.cuda.graph(graph, pool=pool, stream=_capture_streams[index])
 
 
 class DecodeGraphs:
@@ -67,7 +78,7 @@ class DecodeGraphs:
             self.forward(batch)  # warm up kernels and autotuning outside capture
             torch.cuda.synchronize(self.device)
             g = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(g, pool=pool):
+            with capturing(g, self.device, pool):
                 out = self.forward(batch)
             self.tuple = isinstance(out, tuple)
             self.graphs[n] = (g, out if self.tuple else (out,), batch)

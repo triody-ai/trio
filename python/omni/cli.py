@@ -33,6 +33,7 @@ def serve(a: argparse.Namespace) -> None:
     server = Server(a.model, _device(a.device), _memory(a.memory), a.max_tokens, pipeline=a.pipeline, steps=a.steps,
                     guidance=a.guidance)
     server.start()
+    server.warm()
     try:
         uvicorn.run(create_app(server), host=a.host, port=a.port, log_level="info")
     finally:
@@ -119,8 +120,8 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("model")
     s.add_argument("--host", default="0.0.0.0")
     s.add_argument("--port", type=int, default=8000)
-    s.add_argument("--device")
-    s.add_argument("--memory", default="0.9", help="fraction of device memory, or bytes like 8G")
+    s.add_argument("--device", help="cuda, cpu, mps; or several, like cuda:0,cuda:1: the thinker on the first, the rest on the last")
+    s.add_argument("--memory", default="0.9", help="fraction of each device's memory, or bytes like 8G")
     s.add_argument("--max-tokens", type=int, default=8192, help="tokens per step")
     s.add_argument("--pipeline", default="llm", choices=["llm", "orpheus", "dit", "qwen-omni", "qwen3-omni"],
                    help="orpheus adds /v1/audio/speech; qwen-omni adds speech to chat (modalities: [text, audio]); "

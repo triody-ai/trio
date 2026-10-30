@@ -15,7 +15,7 @@ omni starts from the graph. Four data structures, nothing else:
 | | |
 |---|---|
 | **Step** | Every network is a stepper: AR decode, a denoising step, an encoder pass, a vocoder chunk. One scheduler batches steps across requests, whatever the network. |
-| **Page** | One arena per device. Weights, KV cache, latents and recurrent state are pages in it, with reference counts, copy-on-write and a content index. Memory flows between models instead of being carved up. |
+| **Page** | One arena per device, one allocator over them all. Weights, KV cache, latents and recurrent state are pages in it, with reference counts, copy-on-write and a content index. Memory flows between models instead of being carved up. |
 | **Stream** | Nodes are joined by bounded, position-stamped channels. Backpressure is the window; barge-in is truncation; deadlines come from the sink's clock and inherit upstream. |
 | **Plan** | A request is a DAG of steppers and streams. It is data: printable, diffable, transformed by passes. |
 
@@ -114,6 +114,8 @@ omni serve Qwen/Qwen2.5-1.5B-Instruct                      # /v1/chat/completion
 omni serve canopylabs/orpheus-3b-0.1-ft --pipeline orpheus # + /v1/audio/speech (wav or pcm, streamed)
 omni serve Qwen/Qwen2.5-Omni-3B --pipeline qwen-omni       # chat with "modalities": ["text", "audio"] answers in text and speech;
                                                            # input_audio (WAV) and image_url (data URL) parts in a message are heard and seen
+omni serve Qwen/Qwen3-Omni-30B-A3B-Instruct --pipeline qwen3-omni --device cuda:0,cuda:1
+                                                           # the thinker on one GPU, the talker and code2wav on the other
 omni serve path/to/dit-xl-2-256 --pipeline dit             # /v1/images/generations (prompt = ImageNet class)
 ```
 

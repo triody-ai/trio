@@ -40,9 +40,12 @@ scheduler's choice of n, not a model feature.
 
 ### Page
 
-One arena per device. Weights are pinned runs of chunks; KV, latents and
-codec state are pages of slab classes carved from chunks. A page is
-addressed as (chunk, slot) so any model's page size fits one arena.
+One arena per device, each a pool of one allocator. Weights are pinned
+runs of chunks; KV, latents and codec state are pages of slab classes
+carved from chunks. A page is addressed as (chunk, slot) so any model's
+page size fits one arena; a class lives in one pool, and a stepper reads
+another device's pages by their class (the talker gathers the thinker's
+vectors where the thinker wrote them).
 Reference counts give copy-on-write and sharing; a content index gives
 prefix caching for free, with LRU eviction when the arena is full.
 
@@ -113,10 +116,15 @@ the batch".
 
 ## Process model
 
-One engine process per device. Everything on a device shares one address
-space: handing a tensor from the LLM to the codec is a page reference.
-Python runs the math (model code, kernels) and nothing else; what runs
-next is decided in Rust.
+One engine process, one scheduler, whatever the devices. Everything on a
+device shares one address space: handing a tensor from the LLM to the
+codec is a page reference; across devices it is one copy, made by the
+consumer. Each device's steppers run in order on a lane (a thread with a
+CUDA stream on every device), so a page is never reused under a step in
+flight; a stepper whose rows hold no pages may have a lane of its own. A
+lane that finishes a step ticks the scheduler itself, so the devices keep
+each other busy without a thread in between. Python runs the math (model
+code, kernels) and nothing else; what runs next is decided in Rust.
 
 ## What is deliberately not here
 

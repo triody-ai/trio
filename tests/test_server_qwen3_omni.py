@@ -40,6 +40,7 @@ def served(tmp_path_factory):
     server = Server(str(path), device="cpu", memory=64 * MB, dtype=torch.float32, pipeline="qwen3-omni")
     server.talker.sampling.update(temperature=0.0, max_new=8)  # the model is random: greedy keeps it comparable
     server.start()
+    server.warm(words=20)
     with TestClient(create_app(server)) as client:
         yield client, model
     server.close()

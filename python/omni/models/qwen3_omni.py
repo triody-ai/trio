@@ -19,7 +19,7 @@ import torch
 import torch.nn.functional as F
 
 from ..batch import ArBatch, Sampling
-from ..graph import BUCKETS, DecodeGraphs
+from ..graph import BUCKETS, DecodeGraphs, capturing
 from ..kernels.sample import penalize, sample
 from ..stepper import Binding, Manifest, Stepper
 from . import loader
@@ -81,7 +81,7 @@ class Thinker(Llama):
     def bind(self, b: Binding) -> None:
         super().bind(b)
         self.emit_class = b.emit_class
-        self.feeds = b.arena.pages(b.emit_page_bytes, (self.talker_hidden,), self.dtype)
+        self.feeds = b.arena.pages(b.emit_class, (self.talker_hidden,), self.dtype)
         self.feed_ppc = self.feeds.shape[1]
         with torch.inference_mode():
             self.bos, self.eos, self.pad = self.text(torch.tensor(self.markers, device=b.device))
@@ -340,10 +340,12 @@ class Talker(Stepper):
         self.device, self.dtype = b.device, lm.dtype
         hidden = lm.cfg.hidden
         bytes_per_vector = hidden * lm.w["embed"].element_size()
-        theirs = b.arena.page_bytes(b.arena.named[f"{self.thinker}.emit"])
+        emit = b.arena.named[f"{self.thinker}.emit"]
+        theirs = b.arena.page_bytes(emit)
         if theirs != bytes_per_vector:
             raise ValueError(f"{self.thinker} emits {theirs}-byte pages, the talker reads {bytes_per_vector}-byte ones")
-        self.feeds = b.arena.pages(bytes_per_vector, (hidden,), self.dtype)
+        # The thinker's pages, on the thinker's device: rows' vectors are gathered there and brought here.
+        self.feeds = b.arena.pages(emit, (hidden,), self.dtype)
         self.feed_ppc = self.feeds.shape[1]
         # One page holds the pad marker (the thinker's tts_pad through the text projection): rows past the
         # text read it, so every decode row has a page.
@@ -354,8 +356,8 @@ class Talker(Stepper):
              "p.w2": got["talker.text_projection.linear_fc2.weight"], "p.b2": got["talker.text_projection.linear_fc2.bias"]}
         with torch.inference_mode():
             pad = project(got["thinker.model.embed_tokens.weight"][self.text_pad], w, "p")
-        self.pad_page = b.arena.core.alloc(b.arena.page_class("talker.pad", bytes_per_vector), 1)[0]
-        self.feeds[self.pad_page // self.feed_ppc, self.pad_page % self.feed_ppc] = pad
+        self.pad_page = b.arena.core.alloc(b.arena.of(emit).page_class("talker.pad", bytes_per_vector), 1)[0]
+        self.feeds[self.pad_page // self.feed_ppc, self.pad_page % self.feed_ppc] = pad.to(self.feeds.device)
         self.generator = lm.generator
         # Decode steps on CUDA replay graphs: the talker's forward over a static input buffer, and the code
         # predictor's fifteen steps; the inputs are assembled outside them.
@@ -382,7 +384,7 @@ class Talker(Stepper):
             self.predictor.predict(buf)  # warm up outside the capture
             torch.cuda.synchronize(self.device)
             graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(graph, pool=pool):
+            with capturing(graph, self.device, pool):
                 out = self.predictor.predict(buf)
             self.predictions[n] = (graph, buf, out)
 
@@ -409,8 +411,8 @@ class Talker(Stepper):
         self.last.pop(request, None)
 
     def _vectors(self, pages) -> torch.Tensor:
-        idx = torch.as_tensor(pages, device=self.device)
-        return self.feeds[idx // self.feed_ppc, idx % self.feed_ppc]
+        idx = torch.as_tensor(pages, device=self.feeds.device)
+        return self.feeds[idx // self.feed_ppc, idx % self.feed_ppc].to(self.device)
 
     def _next(self, rows: list) -> torch.Tensor:
         """Decode rows' inputs [B, H]: the last frame (its first code is the row's token, the rest summed in
@@ -523,7 +525,7 @@ class Code2Wav(Stepper):
                 self.model(codes)  # warm up outside the capture
                 torch.cuda.synchronize(self.device)
                 graph = torch.cuda.CUDAGraph()
-                with torch.cuda.graph(graph, pool=pool):
+                with capturing(graph, self.device, pool):
                     out = self.model(codes)
                 self.graphs[(n, length)] = (graph, codes, out)
 

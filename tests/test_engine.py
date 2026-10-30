@@ -1,5 +1,8 @@
 """The engine loop on CPU with steppers that do no math."""
 
+import threading
+import time
+
 import torch
 
 from omni import plan
@@ -15,7 +18,7 @@ class Counter(Stepper):
     manifest = Manifest(name="count", kind="ar", max_tokens=8, max_rows=4, kv=(1024, 4), state_bytes_per_token=256)
 
     def bind(self, binding: Binding) -> None:
-        self.kv = binding.arena.pages(binding.kv_page_bytes, (4, 256), torch.uint8)
+        self.kv = binding.arena.pages(binding.kv_class, (4, 256), torch.uint8)
         self.binding = binding
 
     def step(self, rows):
@@ -118,3 +121,38 @@ def test_explain_is_readable():
     text = plan.orpheus().explain()
     assert "codes -> codec window=56" in text
     assert "codec: snac map(7, 21)" in text
+
+
+class Keeper(Counter):
+    """Keeps something per request, as the Qwen3-Omni talker does, and checks it is never dropped under a step."""
+
+    def __init__(self):
+        self.kept: dict[int, int] = {}
+        self.stepping = threading.Event()
+        self.ended: list[int] = []
+
+    def step(self, rows):
+        self.stepping.set()
+        time.sleep(0.05)  # long enough for an abort to come in
+        for r in rows:
+            assert self.kept.setdefault(r.request, r.request) == r.request
+        self.stepping.clear()
+        return super().step(rows)
+
+    def end(self, request):
+        assert not self.stepping.is_set(), "end() ran under a step"
+        self.kept.pop(request, None)
+        self.ended.append(request)
+
+
+def test_an_abort_does_not_end_a_request_under_its_step():
+    engine = Engine("cpu", memory=8 * MB, overlap=True)
+    keeper = Keeper()
+    engine.add(keeper)
+    rid = engine.submit(plan.llm("count"), {0: ("tokens", [1, 2, 3])}, {0: {"max_new": 50, "eos": []}})
+    engine.step()
+    assert keeper.stepping.wait(1)
+    engine.abort(rid)
+    other = engine.submit(plan.llm("count"), {0: ("tokens", [1])}, {0: {"max_new": 2, "eos": []}})
+    drive(engine)
+    assert rid in keeper.ended and other in keeper.ended

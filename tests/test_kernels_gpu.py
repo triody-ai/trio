@@ -151,6 +151,7 @@ def test_moe_matches_reference(tokens, experts, top_k, dtype):
     torch.testing.assert_close(got.float(), expected.float(), atol=tol, rtol=tol)
 
 
+@torch.inference_mode()  # as the engine captures
 def test_moe_captures_into_a_graph():
     """Static shapes, no host sync: a decode step's experts replay from a CUDA graph."""
     from omni.kernels import moe

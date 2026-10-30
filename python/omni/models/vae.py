@@ -44,10 +44,10 @@ class VaeDecoder(Stepper):
             page_bytes = self.arena.page_bytes(cls)
             ch = self.vae.config.latent_channels
             side = int(round((page_bytes / (4 * ch)) ** 0.5))
-            self.latents = self.arena.pages(page_bytes, (ch, side, side), torch.float32)
+            self.latents = self.arena.pages(cls, (ch, side, side), torch.float32)
         ppc = self.latents.shape[1]
-        idx = torch.tensor(pages, device=self.device)
-        z = self.latents[idx // ppc, idx % ppc].to(self.vae.dtype) / self.scale
+        idx = torch.tensor(pages, device=self.latents.device)  # the diffusion's pages, perhaps on another device
+        z = self.latents[idx // ppc, idx % ppc].to(self.device, self.vae.dtype) / self.scale
         images = self.vae.decode(z).sample
         images = ((images.float().clamp(-1, 1) + 1) * 127.5).round().to(torch.uint8).permute(0, 2, 3, 1).cpu()
         return [[(("bytes", png.encode(img.numpy())), 1)] for img in images]

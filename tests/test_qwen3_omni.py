@@ -102,17 +102,18 @@ def hf_run(model, prompt, thinker_new, talker_new, speaker="Ethan"):
 
 
 def omni_run(path, prompt, thinker_new, talker_new, speaker="ethan", context=1 << 16, chunk=25, first=1, tpp=4,
-             device="cpu"):
-    """Run the plan, greedy everywhere: the text, the codes [groups, frames] and the audio."""
+             device="cpu", overlap=None):
+    """Run the plan, greedy everywhere: the text, the codes [groups, frames] and the audio.  On several
+    devices the thinker has the first, the talker and code2wav the last."""
     from omni import plan
     from omni.engine import Engine, chunk_for
     from omni.models.qwen3_omni import Code2Wav, Talker, Thinker
 
     steppers = [Thinker(str(path), dtype=torch.float32, tokens_per_page=tpp),
                 Talker(str(path), dtype=torch.float32, tokens_per_page=tpp), Code2Wav(str(path))]
-    engine = Engine(device, memory=64 * MB, chunk_bytes=chunk_for(steppers))
-    for s in steppers:
-        engine.add(s)
+    engine = Engine(device, memory=64 * MB, chunk_bytes=chunk_for(steppers), overlap=overlap)
+    for i, s in enumerate(steppers):
+        engine.add(s, device=0 if i == 0 else len(engine.devices) - 1)
     p = plan.qwen3_omni(chunk=chunk, context=context, first=first)
     p.outputs.append(p.node("talker"))
     t, k, w = p.node("thinker"), p.node("talker"), p.node("wav")
@@ -168,6 +169,17 @@ def test_chunks_are_the_whole_decode(tmp_path, chunk, first):
     torch.testing.assert_close(wav, hf_wav.clamp(-1, 1), atol=2e-3, rtol=0)
 
 
+@pytest.mark.parametrize("overlap", [False, True])
+def test_two_devices_answer_as_one(tmp_path, overlap):
+    """The thinker in one arena, the talker and code2wav in another (two pools of one allocator), with and
+    without a lane per device: the answer one device gives."""
+    model = make(tmp_path)
+    hf_text, hf_codes, hf_wav = hf_run(model, PROMPT, thinker_new=6, talker_new=9)
+    text, codes, wav = omni_run(tmp_path, PROMPT, thinker_new=6, talker_new=9, device="cpu,cpu", overlap=overlap)
+    assert text == hf_text and codes.tolist() == hf_codes.tolist()
+    torch.testing.assert_close(wav, hf_wav.clamp(-1, 1), atol=2e-3, rtol=0)
+
+
 def test_a_conversation_is_heard_in_its_user_turns(tmp_path):
     """The talker reads the user turns only: the system turn and earlier answers are not its to hear."""
     model = make(tmp_path)
@@ -187,6 +199,19 @@ def test_graphs_match_transformers_on_cuda(tmp_path, again):
     model = make(tmp_path, head_dim=16)
     hf_text, hf_codes, hf_wav = hf_run(model, PROMPT, thinker_new=6, talker_new=12)
     text, codes, wav = omni_run(tmp_path, PROMPT, thinker_new=6, talker_new=12, tpp=16, device="cuda")
+    assert text == hf_text
+    assert codes.tolist() == hf_codes.tolist(), (codes[:, :4].tolist(), hf_codes[:, :4].tolist())
+    torch.testing.assert_close(wav, hf_wav.clamp(-1, 1), atol=2e-3, rtol=0)
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="needs two GPUs")
+def test_two_gpus_match_transformers(tmp_path):
+    """The thinker on one GPU, the talker and code2wav on the other, each device on a lane of its own."""
+    torch.backends.cuda.matmul.allow_tf32 = False
+    model = make(tmp_path, head_dim=16)
+    hf_text, hf_codes, hf_wav = hf_run(model, PROMPT, thinker_new=6, talker_new=12)
+    text, codes, wav = omni_run(tmp_path, PROMPT, thinker_new=6, talker_new=12, tpp=16, device="cuda:0,cuda:1")
     assert text == hf_text
     assert codes.tolist() == hf_codes.tolist(), (codes[:, :4].tolist(), hf_codes[:, :4].tolist())
     torch.testing.assert_close(wav, hf_wav.clamp(-1, 1), atol=2e-3, rtol=0)

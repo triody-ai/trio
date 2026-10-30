@@ -98,9 +98,11 @@ class Server:
 
             steppers += [Dit(model, dtype=dtype, steps=steps, guidance=guidance), VaeDecoder(model, dtype=dtype)]
             self.image_plan = plan.diffusion("dit", steps, decoder="vae")
+        # On several devices the first stepper (the thinker, the language model) has the first to itself and
+        # the others share the last.
         self.engine = Engine(device, memory, chunk_for(steppers))
-        for s in steppers:
-            self.engine.add(s)
+        for i, s in enumerate(steppers):
+            self.engine.add(s, device=0 if i == 0 else len(self.engine.devices) - 1)
         self.queues: dict[int, asyncio.Queue] = {}
         self.loop: asyncio.AbstractEventLoop | None = None
         self._stop = threading.Event()
@@ -112,6 +114,22 @@ class Server:
         sys.setswitchinterval(0.0005)
         self.engine.on_events = self._events_from_engine
         self._thread.start()
+
+    def warm(self, words: int = 1500) -> None:
+        """Before the first request: long prompts through the plan the server answers with, so the kernels a
+        long prompt needs (Triton's, compiled per shape class) are compiled now and not on someone's time."""
+        if self.text_plan is None:
+            return
+        for n in (words, words + 1):  # Triton specializes a size on whether 16 divides it
+            text = self.tok.chat([{"role": "user", "content": " ".join(["page"] * n)}], add_generation_prompt=True)
+            prompt = self.tok.encode(text)[: self.lm.cfg.max_position // 2]
+            plan_, prompts, sampling, clocks, conds, inputs = _request(
+                self, prompt, {"max_tokens": 4, "temperature": 0}, self.voices[0] if self.omni_plan else None)
+            sampling = {node: {**s, "max_new": min(s["max_new"], 8)} for node, s in sampling.items()}
+            done = threading.Event()
+            self.engine.submit(plan_, prompts, sampling, clocks, conds=conds, inputs=inputs,
+                               on_event=lambda e: e[0] != "output" and done.set())
+            done.wait()
 
     def _events_from_engine(self, events: list[tuple]) -> None:
         """Engine thread: one wake-up of the loop per tick, not one per token."""
