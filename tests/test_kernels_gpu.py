@@ -64,6 +64,16 @@ def test_attention_long_prompts(rows):
     torch.testing.assert_close(got, want, atol=2e-2, rtol=2e-2)
 
 
+@pytest.mark.parametrize("G, D", [(1, 64), (4, 128), (8, 128), (16, 64)])
+def test_decode_attention_splits_long_contexts(G, D):
+    """A query a row over contexts from one key to thousands: the keys split over programs and merged."""
+    rows = [(1, 3000), (1, 1), (1, 70), (1, 1025)]
+    q, kc, vc, cu, lens, tables = paged_case(9, rows, kvh=2, G=G, D=D, chunks=128, ppc=4)
+    got = paged.attention(q, kc, vc, cu, lens, tables, 16, D**-0.5, 1)
+    want = reference.attention(q, kc, vc, cu, lens, tables, 16, D**-0.5, 1)
+    torch.testing.assert_close(got, want, atol=2e-2, rtol=2e-2)
+
+
 @pytest.mark.parametrize("D", [256, 32])
 def test_attention_other_head_dims(D):
     q, kc, vc, cu, lens, tables = paged_case(5, [(1, 40), (9, 9), (1, 130)], kvh=4, G=4, D=D)

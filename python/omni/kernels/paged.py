@@ -79,6 +79,113 @@ def _attention(
     tl.store(O + q_rows[:, None] * stride_ot + head[:, None] * stride_oh + d[None, :], out.to(O.dtype.element_ty), mask=row_ok[:, None])
 
 
+@triton.jit(do_not_specialize=["stride_tb"])
+def _decode_split(
+    Q, K, V, PO, PL, CU, LENS, TABLES, scale,
+    stride_qt, stride_qh,
+    stride_kc, stride_kp, stride_kt, stride_kh,
+    stride_vc, stride_vp, stride_vt, stride_vh,
+    stride_tb,
+    PPC: tl.constexpr, TPP: tl.constexpr, G: tl.constexpr, GP: tl.constexpr, D: tl.constexpr, S: tl.constexpr,
+    BLOCK_N: tl.constexpr,
+):
+    """One query a row (decode): split `sp` of S over the row's keys, for the G heads of a KV head.  Writes
+    the split's normalized output and log-sum-exp; _decode_merge weighs the splits together."""
+    b = tl.program_id(0)
+    kvh = tl.program_id(1)
+    sp = tl.program_id(2)
+    n_kv = tl.num_programs(1)
+    L = tl.load(LENS + b)
+    tok = tl.load(CU + b).to(tl.int64)
+    g = tl.arange(0, GP)
+    g_ok = g < G
+    d = tl.arange(0, D)
+    q = tl.load(Q + tok * stride_qt + (kvh * G + g)[:, None] * stride_qh + d[None, :], mask=g_ok[:, None], other=0.0)
+    per = tl.cdiv(tl.cdiv(L, S), BLOCK_N) * BLOCK_N
+    lo = sp * per
+    hi = tl.minimum(L, lo + per)
+    m_i = tl.full([GP], float("-inf"), tl.float32)
+    l_i = tl.zeros([GP], tl.float32)
+    acc = tl.zeros([GP, D], tl.float32)
+    kn = tl.arange(0, BLOCK_N)
+    for start in range(lo, hi, BLOCK_N):
+        kpos = start + kn
+        k_ok = kpos < hi
+        page = tl.load(TABLES + b * stride_tb + kpos // TPP, mask=k_ok, other=0)
+        kbase = (page // PPC).to(tl.int64) * stride_kc + (page % PPC) * stride_kp + (kpos % TPP) * stride_kt
+        k = tl.load(K + kbase[:, None] + kvh * stride_kh + d[None, :], mask=k_ok[:, None], other=0.0)
+        s = tl.dot(q, tl.trans(k)) * scale
+        s = tl.where(k_ok[None, :], s, float("-inf"))
+        m_new = tl.maximum(m_i, tl.max(s, 1))
+        alpha = tl.exp(m_i - m_new)
+        p = tl.exp(s - m_new[:, None])
+        l_i = l_i * alpha + tl.sum(p, 1)
+        acc = acc * alpha[:, None]
+        vbase = (page // PPC).to(tl.int64) * stride_vc + (page % PPC) * stride_vp + (kpos % TPP) * stride_vt
+        v = tl.load(V + vbase[:, None] + kvh * stride_vh + d[None, :], mask=k_ok[:, None], other=0.0)
+        acc += tl.dot(p.to(v.dtype), v)
+        m_i = m_new
+    some = l_i > 0
+    out = acc / tl.where(some, l_i, 1.0)[:, None]
+    lse = tl.where(some, m_i + tl.log(tl.where(some, l_i, 1.0)), float("-inf"))
+    at = ((b * n_kv + kvh) * S + sp) * GP + g
+    tl.store(PO + at[:, None] * D + d[None, :], out)
+    tl.store(PL + at, lse)
+
+
+@triton.jit
+def _decode_merge(PO, PL, O, CU, stride_ot, stride_oh, G: tl.constexpr, GP: tl.constexpr, D: tl.constexpr,
+                  S: tl.constexpr):
+    b = tl.program_id(0)
+    kvh = tl.program_id(1)
+    n_kv = tl.num_programs(1)
+    g = tl.arange(0, GP)
+    d = tl.arange(0, D)
+    first = (b * n_kv + kvh) * S * GP
+    m = tl.full([GP], float("-inf"), tl.float32)
+    for sp in range(S):
+        m = tl.maximum(m, tl.load(PL + first + sp * GP + g))
+    total = tl.zeros([GP], tl.float32)
+    acc = tl.zeros([GP, D], tl.float32)
+    for sp in range(S):
+        w = tl.exp(tl.load(PL + first + sp * GP + g) - m)
+        total += w
+        acc += w[:, None] * tl.load(PO + (first + sp * GP + g)[:, None] * D + d[None, :])
+    tok = tl.load(CU + b).to(tl.int64)
+    out = acc / total[:, None]
+    tl.store(O + tok * stride_ot + (kvh * G + g)[:, None] * stride_oh + d[None, :], out.to(O.dtype.element_ty),
+             mask=(g < G)[:, None])
+
+
+#: Splits of a decode row's keys: a decode launch is rows x KV heads programs, a handful on a GPU of a hundred
+#: and more multiprocessors, each walking the whole context alone.  Split, a long context fills the GPU.
+DECODE_SPLITS = 16
+
+
+def _decode(q, k_cache, v_cache, cu_seqlens_q, seq_lens, block_tables, tokens_per_page, scale):
+    T, H, D = q.shape
+    kvh = k_cache.shape[3]
+    G = H // kvh
+    B = seq_lens.shape[0]
+    GP = max(16, triton.next_power_of_2(G))
+    S = DECODE_SPLITS
+    parts = torch.empty(B * kvh * S * GP, D, dtype=torch.float32, device=q.device)
+    lse = torch.empty(B * kvh * S * GP, dtype=torch.float32, device=q.device)
+    out = torch.empty_like(q)
+    _decode_split[(B, kvh, S)](
+        q, k_cache, v_cache, parts, lse, cu_seqlens_q, seq_lens, block_tables, scale,
+        q.stride(0), q.stride(1),
+        k_cache.stride(0), k_cache.stride(1), k_cache.stride(2), k_cache.stride(3),
+        v_cache.stride(0), v_cache.stride(1), v_cache.stride(2), v_cache.stride(3),
+        block_tables.stride(0),
+        PPC=k_cache.shape[1], TPP=tokens_per_page, G=G, GP=GP, D=D, S=S, BLOCK_N=64 if D <= 128 else 32,
+        num_warps=4,
+    )
+    _decode_merge[(B, kvh)](parts, lse, out, cu_seqlens_q, out.stride(0), out.stride(1), G=G, GP=GP, D=D, S=S,
+                            num_warps=4)
+    return out
+
+
 @register("attention", cuda)
 def attention(q, k_cache, v_cache, cu_seqlens_q, seq_lens, block_tables, tokens_per_page, scale, max_seqlen_q):
     T, H, D = q.shape
@@ -86,6 +193,8 @@ def attention(q, k_cache, v_cache, cu_seqlens_q, seq_lens, block_tables, tokens_
     G = H // kvh
     B = seq_lens.shape[0]
     max_q = max_seqlen_q
+    if max_q == 1 and T == B:  # decode: a query a row
+        return _decode(q, k_cache, v_cache, cu_seqlens_q, seq_lens, block_tables, tokens_per_page, scale)
     # Query rows per program (tokens x the group's heads): more for long prompts, so each block of keys
     # read is used by more queries; 128 rows of a large head would not fit the registers.
     block_m = 16 if max_q * G <= 16 else 64 if max_q * G <= 512 or D > 128 else 128
