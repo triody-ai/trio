@@ -20,3 +20,7 @@ uv pip install --python "$VENV/bin/python" \
 # GPU work goes to Modal (scripts/modal_*.py); the client reads
 # MODAL_TOKEN_ID / MODAL_TOKEN_SECRET from the environment's variables.
 uv pip install --python "$VENV/bin/python" "modal>=1.6"
+# Outbound traffic goes through the session's HTTPS_PROXY, and the Modal client
+# refuses to connect through a proxy without python-socks ("Could not connect
+# to the Modal server").
+uv pip install --python "$VENV/bin/python" 'python-socks[asyncio]'
