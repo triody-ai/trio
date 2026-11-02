@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "omni-engine"
-version = "0.5.0"
+version = "0.6.0"
 description = "An inference engine for models that are graphs: LLMs, diffusion, codecs, in one scheduler"
 readme = "README.md"
 license = { file = "LICENSE" }

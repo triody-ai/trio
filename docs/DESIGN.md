@@ -20,80 +20,98 @@ the graph.
 
 ## Four data structures
 
-### Step
+The real world is streams with clocks: speech that must play on time,
+text a reader waits for, frames a screen shows. The four data structures
+follow from that sentence, and every other name follows from them
+([NAMING.md](NAMING.md)).
 
-Every network is a stepper: a function that advances a batch of rows by
-one step over resident state. AR decode, a denoising step, an encoder
-pass, a codec frame. One scheduler batches steps across requests whatever
-the network is, because batching is the only thing it does.
+### Stream
 
-The contract is small on purpose: `manifest` (what the stepper needs),
-`bind` (take memory once), `step` (advance a batch). A stepper never
-decides which rows to run, and never allocates device memory of its own:
-a row arrives with its KV pages, its resident state and the pages for
-what the step emits on a second port, and the scheduler takes back
-whatever the step did not fill. Memory is admission, and admission is
-the scheduler's.
+The world itself: bounded, position-stamped, with a clock. A stream is
+written by one node, or given by the client, and read by any number of
+nodes and the client. The window is the only flow control: a writer whose
+slowest reader lags stops being scheduled. Lookback is retention. A
+stream closes when nothing more comes. Truncation at a position rolls the
+writer back (for an AR node: fewer tokens, its last kept token re-run for
+logits) and everything downstream with it, which is how barge-in and
+rejected speculation work without special machinery.
+
+A clock tells time: position p of its stream is due at `start + p /
+rate`. The deadline is the scheduler's reading of it, that time less the
+clock's lead, and it inherits upstream through the graph, minus each
+reader's period, so the LLM feeding a vocoder knows when each token is
+needed.
+
+### Stepper
+
+How a model keeps up with the world, one step at a time: a function that
+advances a batch of rows by one step over resident state. AR decode, a
+denoising step, an encoder pass, a vocoder window. One scheduler batches
+steps across requests whatever the network is, because batching is the
+only thing it does. Like a stepper motor, a stepper never decides when to
+move; the scheduler pulses it.
+
+The contract is small on purpose: `manifest` (what the stepper needs, and
+how it advances), `bind` (take memory once), `step` (advance a batch). A
+manifest says one of three ways to advance: autoregressive (one position
+a step, each sampled token the next one's input), a window (`stride` new
+positions a step with `lookback` before them, the first step `first`
+long), or `steps` of denoising over resident state. It says so once; a
+plan never repeats it. A stepper never decides which rows to run, and
+never allocates device memory of its own: a row arrives with its KV
+pages, its resident state and the pages for what the step emits on its
+node's second output, and the scheduler takes back whatever the step did
+not fill. Memory is admission, and admission is the scheduler's.
 
 Prefill is not special: it is a step over n tokens. Chunking is the
 scheduler's choice of n, not a model feature.
 
 ### Page
 
-One arena per device, each a pool of one allocator. Weights are pinned
-runs of chunks; KV, latents and codec state are pages of slab classes
-carved from chunks. A page is addressed as (chunk, slot) so any model's
-page size fits one arena; a class lives in one pool, and a stepper reads
-another device's pages by their class (the talker gathers the thinker's
-vectors where the thinker wrote them).
-Reference counts give copy-on-write and sharing; a content index gives
-prefix caching for free, with LRU eviction when the arena is full.
+The state a stepper keeps between steps. One arena per device, each a
+pool of one allocator. Weights are pinned runs of chunks; KV, latents and
+codec state are pages of slab classes carved from chunks. A page is
+addressed as (chunk, slot) so any model's page size fits one arena; a
+class lives in one pool, and a stepper reads another device's pages by
+their class (the talker gathers the thinker's vectors where the thinker
+wrote them). Reference counts give copy-on-write and sharing; a content
+index gives prefix caching for free, with LRU eviction when the arena is
+full.
 
 Memory flows between models instead of being carved up at startup.
 Preemption is generic: state is pages, so a victim is just freed and
 recomputed later, with the content index getting most of it back.
 
-### Stream
-
-Nodes are joined by bounded, position-stamped channels. The window is the
-only flow control: a producer whose consumer lags stops being scheduled.
-Lookback is retention. Truncation at a position rolls the producer back
-(for an AR node: fewer tokens, its last kept token re-run for logits)
-and propagates to consumers, which is how barge-in and rejected
-speculation work without special machinery.
-
-A stream with a clock has deadlines: position p is due at
-`start + p / rate`. Those deadlines inherit upstream through the graph,
-minus each consumer's period, so the LLM feeding a vocoder knows when
-each token is needed.
-
 ### Plan
 
-A request is a DAG of nodes and edges. It is plain data: it can be
-printed (`explain`), compared, and rewritten by passes. Node kinds say how
-steps consume input: `ar` (prompt then its own output), `fed` (an
-autoregressive node whose prompt and decode inputs are pages from an
-upstream stream, one per position), `map` (stride and lookback),
-`diffusion` (a fixed number of steps over resident state), `source` (what
-the request brought: given at submit, finished from the start).
+Which streams a request joins, and through which steppers. A plan is
+nodes and streams, and plain data: it can be printed (`explain`),
+compared, and rewritten by passes. A node names its stepper, the stream
+it reads, if any, and the streams it writes, called `node.output`; a
+stream no node writes is one the client gives. The plan names steppers,
+it does not hold them, so how a node advances is read from its stepper
+when a request is submitted.
 
-A request's media are nodes like the rest: a source holds the clips and
-images in prompt order, an encoder is a map node over it that emits one
-page per token, and the thinker is a fed node whose prompt says where
-those pages go. The scheduler hands the encoder its pages with the row
-and takes back what a step did not fill; nothing about clips or images
-is in it. Where an image's tokens sit in the thinker's positions is the
-thinker's business: a prompt chunk of a fed node carries the tokens
-before it, and the batch can give RoPE positions apart from KV slots.
+A request's media are a stream like the rest: the client gives the clips
+and images in prompt order on `media`, an encoder is a window over it
+that emits one page per token, and the thinker is an autoregressive node
+that reads those pages where its prompt says -1. The scheduler hands the
+encoder its pages with the row and takes back what a step did not fill;
+nothing about clips or images is in it. Where an image's tokens sit in
+the thinker's positions is the thinker's business: a prompt chunk that
+reads pages carries the tokens before it, and the batch can give RoPE
+positions apart from KV slots.
 
-A node can have more than one output port. Port 0 is what it is for; the
-others carry what its stepper adds. The thinker of an omni model emits
-text on port 0 and one page per position on port 1, the hidden state the
-talker consumes. The talker is a fed node on that port: its prompt is
-assembled once the thinker's prompt positions have arrived, and every
-later step takes the next page, or pads once the thinker is done. Nothing
-about thinkers or talkers is in the scheduler; it sees ports, pages and a
-node that waits for positions.
+A node can write more than one stream. The first is what it is for; the
+others carry what its stepper adds. The thinker of an omni model writes
+`thinker.text` and `thinker.hidden`, one page per position, which the
+talker reads: its prompt is assembled once the thinker's prompt positions
+have arrived, and every later step takes the next page, or pads once the
+thinker is done. Nothing about thinkers or talkers is in the scheduler;
+it sees streams, pages and a node that waits for positions.
+
+A request says what it means by name: prompts, sampling and conds by
+node; clocks and the client's inputs by stream.
 
 ## Scheduling
 
