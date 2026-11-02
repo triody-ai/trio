@@ -494,10 +494,14 @@ impl PyScheduler {
             .map_err(PyValueError::new_err)
     }
 
-    fn feed(&mut self, id: u64, node: usize, tokens: Vec<i32>, close: bool) -> PyResult<()> {
+    fn append(&mut self, id: u64, node: usize, tokens: Vec<i32>) -> PyResult<()> {
         self.inner
-            .feed(id, node, &tokens, close)
+            .append(id, node, &tokens)
             .map_err(PyValueError::new_err)
+    }
+
+    fn close(&mut self, id: u64, node: usize) -> PyResult<()> {
+        self.inner.close(id, node).map_err(PyValueError::new_err)
     }
 
     fn abort(&mut self, id: u64) {

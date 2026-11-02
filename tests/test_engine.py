@@ -67,6 +67,22 @@ def test_llm_plan_round_trip():
     assert len(engine) == 0
 
 
+def test_a_prompt_streams_in_and_is_closed():
+    engine = Engine("cpu", memory=8 * MB)
+    engine.add(Counter())
+    events = []
+    rid = engine.submit(plan.llm("count"), {}, {0: {"max_new": 2, "eos": []}}, on_event=events.append)
+    drive(engine)
+    assert events == []
+    engine.append(rid, 0, [1, 2])
+    drive(engine)
+    engine.append(rid, 0, [3])
+    engine.close(rid, 0)
+    drive(engine)
+    assert [e[5][1][0] for e in events if e[0] == "output"] == [4, 5]
+    assert events[-1] == ("finished", rid)
+
+
 def test_requests_batch_within_the_token_budget():
     engine = Engine("cpu", memory=8 * MB)
     engine.add(Counter())

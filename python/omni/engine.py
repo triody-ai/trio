@@ -164,9 +164,16 @@ class Engine:
             self.wake.notify()
         return rid
 
-    def feed(self, rid: int, node: int, tokens: list[int], close: bool) -> None:
+    def append(self, rid: int, node: int, tokens: list[int]) -> None:
+        """More of a prompt that streams in: the node was submitted without one."""
         with self.wake:
-            self.core.feed(rid, node, tokens, close)
+            self.core.append(rid, node, tokens)
+            self.wake.notify()
+
+    def close(self, rid: int, node: int) -> None:
+        """The node's prompt is whole: it may sample."""
+        with self.wake:
+            self.core.close(rid, node)
             self.wake.notify()
 
     def abort(self, rid: int) -> None:
