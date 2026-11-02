@@ -53,6 +53,8 @@ class Plan:
             window: int = WINDOW) -> Stream | tuple[Stream, ...]:
         """A node `name` (the stepper's, unless said) that reads `input` and writes a stream per name in `outputs`,
         at most `window` positions ahead of its readers.  Returns the stream it writes, or a tuple of them."""
+        if isinstance(outputs, str):
+            raise TypeError(f"outputs is a tuple of names: outputs=({outputs!r},)")
         name = name or stepper
         made = tuple(Stream(f"{name}.{o}", window) for o in outputs)
         self.streams += made
