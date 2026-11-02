@@ -407,12 +407,12 @@ def probe3(model: str, question: str) -> dict:
     server.engine.submit(*sub[:3], clocks=sub[3], conds=sub[4], on_event=events.append)
     while server.engine.step() and time.perf_counter() - t0 < 120:
         pass
-    by_node = collections.Counter(e[2] for e in events if e[0] == "output")
-    talker = [e[5][1] for e in events if e[0] == "output" and e[2] == 1]
-    return {"gpu": torch.cuda.get_device_name(), "prompt_len": len(prompt), "talker_prompt": len(sub[1][1][1]),
-            "outputs_by_node": dict(by_node), "launches": dict(launches), "first_frames": talker[:4],
+    by_stream = collections.Counter(e[2] for e in events if e[0] == "output")
+    talker = [e[5][1] for e in events if e[0] == "output" and e[2] == "talker.codes"]
+    return {"gpu": torch.cuda.get_device_name(), "prompt_len": len(prompt), "talker_prompt": len(sub[1]["talker"][1]),
+            "outputs_by_stream": dict(by_stream), "launches": dict(launches), "first_frames": talker[:4],
             "last_frames": talker[-2:], "end": [e for e in events if e[0] != "output"][:3],
-            "text": server.tok.decode([e[5][1][0] for e in events if e[0] == "output" and e[2] == 0]),
+            "text": server.tok.decode([e[5][1][0] for e in events if e[0] == "output" and e[2] == "thinker.text"]),
             "seconds": round(time.perf_counter() - t0, 1)}
 
 
@@ -456,7 +456,7 @@ def costs(model: str) -> dict:
         for _ in range(3):  # random tokens: nothing in the prefix cache
             prompt = [rng.randrange(1000, 100000) for _ in range(n)]
             ms.clear()
-            run((server.text_plan, {0: ("tokens", prompt)}, {0: {**_sampling({"max_tokens": 1}, []), "max_new": 1}}, None, None))
+            run((server.text_plan, {"thinker": ("tokens", prompt)}, {"thinker": {**_sampling({"max_tokens": 1}, []), "max_new": 1}}, None, None))
             prefill.setdefault(n, []).append(round(ms["thinker"][0], 1))
 
     talker = server.talker
@@ -571,7 +571,7 @@ def saturate(model: str, streams: int, prompt_len: int, text_len: int, placement
                                   "Ethan", None, [])
 
         def on(e, at=time.perf_counter()):
-            if e[0] == "output" and e[2] == 2 and e[1] not in firsts:
+            if e[0] == "output" and e[2] == "code2wav.audio" and e[1] not in firsts:
                 firsts[e[1]] = time.perf_counter() - at
             if e[0] != "output":
                 done.release()
@@ -760,7 +760,7 @@ def prefill_profile(model: str) -> dict:
     for n in (1,):
         for _ in range(n):
             prompt = [rng.randrange(1000, 100000) for _ in range(2500)]
-            engine.submit(plan.llm("thinker"), {0: ("tokens", prompt)}, {0: {"max_new": 1, "eos": []}})
+            engine.submit(plan.llm("thinker"), {"thinker": ("tokens", prompt)}, {"thinker": {"max_new": 1, "eos": []}})
         torch.cuda.synchronize()
         with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CUDA]) as prof:
             t = time.perf_counter()
@@ -773,8 +773,8 @@ def prefill_profile(model: str) -> dict:
         out[f"{n}x2500"] = {"launch_ms": round(ms, 1),
                             "kernels_ms": {e.key[:60]: round(e.device_time_total / 1e3, 1) for e in top}}
     # Decode: one row, twenty steps from the graph, by kernel.
-    engine.submit(plan.llm("thinker"), {0: ("tokens", [rng.randrange(1000, 100000) for _ in range(200)])},
-                  {0: {"max_new": 60, "eos": []}})
+    engine.submit(plan.llm("thinker"), {"thinker": ("tokens", [rng.randrange(1000, 100000) for _ in range(200)])},
+                  {"thinker": {"max_new": 60, "eos": []}})
     for _ in range(10):
         engine.step()
     torch.cuda.synchronize()

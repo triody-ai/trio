@@ -6,7 +6,7 @@ import time
 import torch
 
 from omni import plan
-from omni.engine import Engine
+from omni.engine import Clock, Engine
 from omni.stepper import Binding, Manifest, Stepper
 
 MB = 1 << 20
@@ -59,7 +59,8 @@ def test_llm_plan_round_trip():
     engine = Engine("cpu", memory=8 * MB)
     engine.add(Counter())
     events = []
-    rid = engine.submit(plan.llm("count"), {0: ("tokens", [1, 2, 3])}, {0: {"max_new": 3, "eos": []}}, on_event=events.append)
+    rid = engine.submit(plan.llm("count"), {"count": ("tokens", [1, 2, 3])}, {"count": {"max_new": 3, "eos": []}},
+                        on_event=events.append)
     drive(engine)
     tokens = [e[5][1][0] for e in events if e[0] == "output"]
     assert tokens == [4, 5, 6]
@@ -71,13 +72,13 @@ def test_a_prompt_streams_in_and_is_closed():
     engine = Engine("cpu", memory=8 * MB)
     engine.add(Counter())
     events = []
-    rid = engine.submit(plan.llm("count"), {}, {0: {"max_new": 2, "eos": []}}, on_event=events.append)
+    rid = engine.submit(plan.llm("count"), {}, {"count": {"max_new": 2, "eos": []}}, on_event=events.append)
     drive(engine)
     assert events == []
-    engine.append(rid, 0, [1, 2])
+    engine.append(rid, "count", [1, 2])
     drive(engine)
-    engine.append(rid, 0, [3])
-    engine.close(rid, 0)
+    engine.append(rid, "count", [3])
+    engine.close(rid, "count")
     drive(engine)
     assert [e[5][1][0] for e in events if e[0] == "output"] == [4, 5]
     assert events[-1] == ("finished", rid)
@@ -88,7 +89,7 @@ def test_requests_batch_within_the_token_budget():
     engine.add(Counter())
     done = []
     for i in range(3):
-        engine.submit(plan.llm("count"), {0: ("tokens", [i] * 5)}, {0: {"max_new": 8, "eos": []}}, on_event=done.append)
+        engine.submit(plan.llm("count"), {"count": ("tokens", [i] * 5)}, {"count": {"max_new": 8, "eos": []}}, on_event=done.append)
     drive(engine)
     assert sum(e[0] == "finished" for e in done) == 3
     # Enough launches went by for the cost model to have an opinion.
@@ -101,10 +102,11 @@ def test_speech_plan_streams_through_the_codec():
     engine.add(Tenfold())
     events = []
     p = plan.speech("count", "tenfold", stride=2, lookback=0, window=4)
-    engine.submit(p, {0: ("tokens", [7])}, {0: {"max_new": 5, "eos": []}}, clocks={1: (0, 1.0, 0)}, on_event=events.append)
+    engine.submit(p, {"count": ("tokens", [7])}, {"count": {"max_new": 5, "eos": []}}, clocks={"tenfold.audio": Clock(0, 1.0)},
+                  on_event=events.append)
     drive(engine)
     out = [e for e in events if e[0] == "output"]
-    assert [e[2] for e in out] == [1, 1, 1]
+    assert [e[2] for e in out] == ["tenfold.audio"] * 3
     assert [e[5][1] for e in out] == [[80, 90], [100, 110], [120]]
     assert events[-1][0] == "finished"
 
@@ -124,8 +126,8 @@ def test_a_failing_stepper_fails_only_its_requests():
     engine.add(Counter())
     engine.add(Broken())
     events = []
-    engine.submit(plan.llm("broken"), {0: ("tokens", [1, 2])}, {0: {"max_new": 2, "eos": []}}, on_event=events.append)
-    engine.submit(plan.llm("count"), {0: ("tokens", [1, 2])}, {0: {"max_new": 2, "eos": []}}, on_event=events.append)
+    engine.submit(plan.llm("broken"), {"broken": ("tokens", [1, 2])}, {"broken": {"max_new": 2, "eos": []}}, on_event=events.append)
+    engine.submit(plan.llm("count"), {"count": ("tokens", [1, 2])}, {"count": {"max_new": 2, "eos": []}}, on_event=events.append)
     drive(engine)
     kinds = sorted(e[0] for e in events)
     assert kinds == ["failed", "finished", "output", "output"]
@@ -134,9 +136,12 @@ def test_a_failing_stepper_fails_only_its_requests():
 
 
 def test_explain_is_readable():
-    text = plan.orpheus().explain()
-    assert "codes -> codec window=56" in text
-    assert "codec: snac map(7, 21)" in text
+    assert plan.orpheus().explain() == "\n".join([
+        "lm       autoregressive                          -> lm.text",
+        "filter   stride 1, lookback 0   <- lm.text       -> filter.codes",
+        "snac     stride 7, lookback 21  <- filter.codes  -> snac.audio",
+        "outputs  snac.audio",
+    ])
 
 
 class Keeper(Counter):
@@ -165,10 +170,10 @@ def test_an_abort_does_not_end_a_request_under_its_step():
     engine = Engine("cpu", memory=8 * MB, overlap=True)
     keeper = Keeper()
     engine.add(keeper)
-    rid = engine.submit(plan.llm("count"), {0: ("tokens", [1, 2, 3])}, {0: {"max_new": 50, "eos": []}})
+    rid = engine.submit(plan.llm("count"), {"count": ("tokens", [1, 2, 3])}, {"count": {"max_new": 50, "eos": []}})
     engine.step()
     assert keeper.stepping.wait(1)
     engine.abort(rid)
-    other = engine.submit(plan.llm("count"), {0: ("tokens", [1])}, {0: {"max_new": 2, "eos": []}})
+    other = engine.submit(plan.llm("count"), {"count": ("tokens", [1])}, {"count": {"max_new": 2, "eos": []}})
     drive(engine)
     assert rid in keeper.ended and other in keeper.ended

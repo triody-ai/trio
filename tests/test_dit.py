@@ -89,8 +89,8 @@ def test_diffusion_plan_hands_the_latent_on(tmp_path):
     events = []
     p = plan.diffusion("dit", steps=3, decoder="stats")
     before = engine.core.available(dit.binding.state_class)
-    engine.submit(p, {0: ("tokens", [7, 123])}, on_event=events.append)
-    engine.submit(p, {0: ("tokens", [3])}, on_event=events.append)
+    engine.submit(p, {"dit": ("tokens", [7, 123])}, on_event=events.append)
+    engine.submit(p, {"dit": ("tokens", [3])}, on_event=events.append)
     while engine.step():
         pass
     out = [e for e in events if e[0] == "output"]

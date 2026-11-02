@@ -27,7 +27,7 @@ import numpy as np
 
 from . import plan
 from .audio import decode_wav, resample
-from .engine import Engine, chunk_for
+from .engine import Clock, Engine, chunk_for
 from .models import decoder
 from .tokenizer import Detokenizer, Tokenizer
 
@@ -66,7 +66,7 @@ class Server:
             from .models.snac import OrpheusCodes, Snac
 
             steppers += [OrpheusCodes(), Snac()]
-            self.speech_plan = plan.orpheus()
+            self.speech_plan = plan.orpheus(lm=self.lm.manifest.name)
         if pipeline == "qwen-omni":
             from .models.qwen_omni import Encoder, Talker, Token2Wav
 
@@ -178,7 +178,7 @@ class Server:
             raise ValueError("a clip is too short to hear")
         left = iter(media)
         opened = [x for t in prompt for x in ([-1] * next(left).tokens if t in tokens else [t])]
-        inputs = {plan_.node("media"): [(("bytes", m.payload), m.tokens) for m in media]}
+        inputs = {"media": [(("bytes", m.payload), m.tokens) for m in media]}
         return opened, inputs, [d for m in media if m.grid for d in m.grid]
 
     def omni_request(self, plan_: plan.Plan, prompt: list[int], sampling: dict, voice: str, inputs: dict | None,
@@ -192,19 +192,19 @@ class Server:
         if room < 1:
             raise TooLong(f"prompt ({len(prompt)}) leaves the talker no room in its context of {self.talker.lm.cfg.max_position}")
         talker = {**self.talker.sampling, "max_new": min(self.talker.sampling["max_new"], room)}
-        t, k, w = plan_.node("thinker"), plan_.node("talker"), plan_.node("wav")
-        from .models.qwen_omni import SAMPLE_RATE
-
-        clock = (time.monotonic_ns() + int(PLAYBACK_S * 1e9), float(SAMPLE_RATE), 50_000_000)
+        t, k, w = self.lm.manifest.name, self.talker.manifest.name, self.wav.manifest.name
         return (
             plan_,
             {t: ("tokens", prompt), k: ("tokens", [-1] * (len(prompt) + 2))},
             {t: sampling, k: talker},
-            {w: clock},
+            {f"{w}.audio": self.playback()},
             {t: ("tokens", [speaker["bos_token"], *grids]), w: ("tokens", [self.wav.names.index(voice)])},
             inputs,
         )
 
+    def playback(self) -> Clock:
+        """The clock of speech asked for now: it starts playing PLAYBACK_S from now."""
+        return Clock(start=time.monotonic() + PLAYBACK_S, rate=self.sample_rate, lead=0.05)
 
     def _omni3_request(self, prompt: list[int], sampling: dict, voice: str) -> tuple:
         """Qwen3-Omni: the talker hears the user turns (each from its <|im_start|> to the next) and then the
@@ -217,14 +217,12 @@ class Server:
         if room < 1:
             raise TooLong(f"the user turns ({heard - 9}) leave the talker no room in its context of {self.talker.lm.cfg.max_position}")
         talker = {**self.talker.sampling, "max_new": min(self.talker.sampling["max_new"], room)}
-        p = self.omni_plan
-        t, k, w = p.node("thinker"), p.node("talker"), p.node("wav")
-        clock = (time.monotonic_ns() + int(PLAYBACK_S * 1e9), float(self.sample_rate), 50_000_000)
+        t, k, w = self.lm.manifest.name, self.talker.manifest.name, self.wav.manifest.name
         return (
-            p,
+            self.omni_plan,
             {t: ("tokens", prompt), k: ("tokens", [-1] * heard)},
             {t: {**sampling, "max_new": max(2, sampling["max_new"])}, k: talker},
-            {w: clock},
+            {f"{w}.audio": self.playback()},
             {t: ("tokens", [*prompt[-3:], *spans]), k: ("tokens", [self.talker.speakers[voice.lower()]])},
             None,
         )
@@ -362,13 +360,13 @@ def _request(server: Server, prompt: list[int], body: dict, voice: str | None, m
         raise TooLong(f"prompt ({len(prompt)}) plus max_tokens ({sampling['max_new']}) exceeds the context of {limit}")
     if voice is not None:
         return server.omni_request(plan_, prompt, sampling, voice, inputs, grids)
-    lm = plan_.outputs[0]
+    lm = _lm(plan_)
     return plan_, {lm: ("tokens", prompt)}, {lm: sampling}, None, {lm: ("tokens", grids)} if grids else None, inputs
 
 
-def _lm(submission: tuple) -> int:
-    """The language model's node in a submission: its plan's first output."""
-    return submission[0].outputs[0]
+def _lm(plan_: plan.Plan) -> str:
+    """The language model's node: the writer of the plan's first output, its text."""
+    return plan_.writer(plan_.outputs[0]).name
 
 
 async def _run(server: Server, request: Request, submission: tuple, body: dict):
@@ -378,13 +376,13 @@ async def _run(server: Server, request: Request, submission: tuple, body: dict):
     chunks of its own, each a little behind the text, the last one possibly
     after the text's finish.
     """
-    lm = _lm(submission)
-    sampling = submission[2][lm]
+    text = submission[0].outputs[0].name
+    sampling = submission[2][_lm(submission[0])]
     speaking = len(submission[1]) > 1  # a talker node has a prompt too
     c = Completion(server, _stops(body))
     text_done = False
     async for e in server.generate(*submission):
-        if e[0] == "output" and e[2] != lm:
+        if e[0] == "output" and e[2] != text:
             yield "", None, c.tokens, e[5][1]
             if await request.is_disconnected():
                 return
@@ -472,7 +470,7 @@ def create_app(server: Server) -> Starlette:
             submission = _request(server, prompt, body, voice, media)
         except ValueError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
-        n_prompt = len(submission[1][_lm(submission)][1])  # with the clips' and images' positions
+        n_prompt = len(submission[1][_lm(submission[0])][1])  # with the clips' and images' positions
         rid = f"chatcmpl-{uuid.uuid4().hex[:24]}"
         aid = f"audio_{uuid.uuid4().hex[:24]}"
         created = int(time.time())
@@ -565,14 +563,14 @@ def create_app(server: Server) -> Starlette:
         fmt = body.get("response_format", "wav")
         if fmt not in ("wav", "pcm"):
             return JSONResponse({"error": "response_format must be wav or pcm"}, status_code=400)
-        codec = server.speech_plan.node("codec")
-        # Playback is expected to start 300 ms from now; every sample inherits a deadline from that.
-        clocks = {codec: (time.monotonic_ns() + 300_000_000, float(SAMPLE_RATE), 50_000_000)}
+        # Every sample inherits a deadline from when playback starts.
+        clocks = {server.speech_plan.outputs[0].name: server.playback()}
+        lm = server.lm.manifest.name
 
         async def stream():
             if fmt == "wav":
                 yield wav_header(SAMPLE_RATE)
-            async for e in server.generate(server.speech_plan, {0: ("tokens", prompt)}, {0: sampling}, clocks):
+            async for e in server.generate(server.speech_plan, {lm: ("tokens", prompt)}, {lm: sampling}, clocks):
                 if e[0] == "output":
                     yield e[5][1]
                 elif e[0] == "failed":
@@ -595,7 +593,7 @@ def create_app(server: Server) -> Starlette:
 
         async def one(i: int):
             cond = [label] if seed is None else [label, int(seed) + i]
-            async for e in server.generate(server.image_plan, {0: ("tokens", cond)}, {}):
+            async for e in server.generate(server.image_plan, {"dit": ("tokens", cond)}, {}):
                 if e[0] == "output":
                     results[i] = base64.b64encode(e[5][1]).decode()
                 elif e[0] == "failed":

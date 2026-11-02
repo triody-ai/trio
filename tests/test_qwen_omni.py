@@ -123,13 +123,13 @@ def omni_run(path, prompt, thinker_new, talker_new, max_tokens=64, device="cpu",
     for s in steppers:
         engine.add(s)
     p = plan.qwen_omni(chunk=chunk, encoder="encoder" if media else None, first=first)
-    p.outputs.append(p.node("talker"))
-    t, k, w = p.node("thinker"), p.node("talker"), p.node("wav")
+    p.output(p.stream("talker.codes"))
+    t, k, w = "thinker", "talker", "token2wav"
     inputs = None
     grids = [d for m in media or [] if m.grid for d in m.grid]
     if media:
         prompt = [-1 if x in (AUDIO, IMAGE) else x for x in prompt]
-        inputs = {p.node("media"): [(("bytes", m.payload), m.tokens) for m in media]}
+        inputs = {"media": [(("bytes", m.payload), m.tokens) for m in media]}
     events = []
     engine.submit(
         p,
@@ -143,10 +143,10 @@ def omni_run(path, prompt, thinker_new, talker_new, max_tokens=64, device="cpu",
     torch.manual_seed(1)
     while engine.step():
         pass
-    text = [e[5][1][0] for e in events if e[0] == "output" and e[2] == t]
-    pcm = b"".join(e[5][1] for e in events if e[0] == "output" and e[2] == w)
+    text = [e[5][1][0] for e in events if e[0] == "output" and e[2] == "thinker.text"]
+    pcm = b"".join(e[5][1] for e in events if e[0] == "output" and e[2] == "token2wav.audio")
     assert events[-1][0] == "finished", events[-1]
-    omni_run.codes = [e[5][1][0] for e in events if e[0] == "output" and e[2] == k]
+    omni_run.codes = [e[5][1][0] for e in events if e[0] == "output" and e[2] == "talker.codes"]
     return text, torch.frombuffer(bytearray(pcm), dtype=torch.int16).float() / 32767
 
 
@@ -158,7 +158,7 @@ def omni_runs(path, prompts, thinker_new, talker_new, device="cpu", tpp=4, overl
     for s in steppers:
         engine.add(s)
     p = plan.qwen_omni(chunk=48, first=first)
-    t, k, w = p.node("thinker"), p.node("talker"), p.node("wav")
+    t, k, w = "thinker", "talker", "token2wav"
     events = []
     for prompt in prompts:
         engine.submit(
@@ -174,8 +174,8 @@ def omni_runs(path, prompts, thinker_new, talker_new, device="cpu", tpp=4, overl
         pass
     out = []
     for rid in sorted({e[1] for e in events}):
-        text = [e[5][1][0] for e in events if e[0] == "output" and e[1] == rid and e[2] == t]
-        pcm = b"".join(e[5][1] for e in events if e[0] == "output" and e[1] == rid and e[2] == w)
+        text = [e[5][1][0] for e in events if e[0] == "output" and e[1] == rid and e[2] == "thinker.text"]
+        pcm = b"".join(e[5][1] for e in events if e[0] == "output" and e[1] == rid and e[2] == "token2wav.audio")
         out.append((text, torch.frombuffer(bytearray(pcm), dtype=torch.int16).float() / 32767))
     return out
 

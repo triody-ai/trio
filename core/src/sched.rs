@@ -64,7 +64,7 @@ pub struct StepperSpec {
     /// Reservation: (period, budget) in seconds.  A step is promised every
     /// period and must fit the budget.
     pub reservation: Option<(f64, f64)>,
-    /// Page class of what the stepper emits on port 1: one page per position
+    /// Page class of what the stepper emits on its second output: one page per position
     /// it computes, plus `emit_extra` per autoregressive step.  The scheduler
     /// hands a step its pages; the stepper only fills them.
     pub emit: Option<ClassId>,
@@ -96,7 +96,7 @@ pub enum RowKind {
         generated: u32,
         /// Fed nodes: positions of the prompt the input stream supplies (0 otherwise).
         warmup: u64,
-        /// Pages for what this step emits on port 1: its positions plus two.
+        /// Pages for what this step emits on the node's second output: its positions plus two.
         emit: Vec<PageId>,
         /// Tokens the row may sample this launch (more than one only for decode; see `decode_steps`).
         steps: u32,
@@ -150,13 +150,13 @@ pub enum RowOutput {
     /// A sampled token and what else its position carries downstream: an audio frame's codebooks,
     /// the first of which is the token the node itself continues from.
     Frame(Vec<i32>),
-    /// A sampled token plus elements for the node's second port.
+    /// A sampled token plus elements for the node's second output.
     TokenAnd(i32, Vec<(Payload, u64)>),
     /// Tokens sampled one after another in a launch of several steps (at most the row's `steps`, the
-    /// last perhaps the end), plus elements for the second port.
+    /// last perhaps the end), plus elements for the second output.
     Tokens(Vec<i32>, Vec<(Payload, u64)>),
     /// Produced elements, each with the positions it covers.  For an
-    /// autoregressive row that does not sample they go to the second port.
+    /// autoregressive row that does not sample they go to the second output.
     Elements(Vec<(Payload, u64)>),
     /// Nothing produced (prefill chunk, intermediate diffusion step).
     Nothing,
@@ -164,9 +164,10 @@ pub enum RowOutput {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
+    /// An element of a stream the client reads.
     Output {
         request: RequestId,
-        node: usize,
+        stream: String,
         element: ElementOut,
     },
     Finished {
@@ -223,8 +224,6 @@ enum NodeState {
         cond: Option<Payload>,
         done: bool,
     },
-    /// Given at submit; nothing to run.
-    Source,
 }
 
 impl NodeState {
@@ -233,7 +232,6 @@ impl NodeState {
             NodeState::Ar { done, .. }
             | NodeState::Map { done, .. }
             | NodeState::Diffusion { done, .. } => *done,
-            NodeState::Source => true,
         }
     }
 }
@@ -241,10 +239,10 @@ impl NodeState {
 struct Request {
     plan: Plan,
     nodes: Vec<NodeState>,
-    /// Output streams per node and port.  Consumer `i` of a stream is the
-    /// `i`-th edge leaving that port in plan order; on port 0 the client,
-    /// if any, comes last.
-    streams: Vec<Vec<Stream>>,
+    /// One per stream of the plan.  Reader `i` of a stream is the `i`-th node
+    /// that reads it, in plan order; the client, if it reads the stream, comes
+    /// last.
+    streams: Vec<Stream>,
     arrival: u64,
     /// Order of admission into running state, for preemption.
     seq: u64,
@@ -309,9 +307,11 @@ impl Scheduler {
     // ----- admission ---------------------------------------------------------
 
     #[allow(clippy::too_many_arguments)]
-    /// Admit a request.  `prompts[n]` is the input of source node `n` (for a
-    /// fed node: how many input positions form its prompt); `conds[n]` is
-    /// handed to every row of node `n` untouched.
+    /// Admit a request.  `prompts[n]` is node `n`'s prompt (for a node that
+    /// reads pages: tokens, with -1 where its input supplies the position);
+    /// `conds[n]` is handed to every row of node `n` untouched.  `clocks[s]`
+    /// dates stream `s`, the first output of its writer; `inputs[s]` is what
+    /// the client gives on stream `s`, which no node writes.
     pub fn submit(
         &mut self,
         id: RequestId,
@@ -328,113 +328,111 @@ impl Scheduler {
             return Err(format!("request {id} already exists"));
         }
         let mut nodes = Vec::with_capacity(plan.nodes.len());
-        let mut streams = Vec::with_capacity(plan.nodes.len());
         for (n, node) in plan.nodes.iter().enumerate() {
             let cond = conds.get(&n).cloned();
-            let state = if node.kind == Kind::Source {
-                if inputs.get(&n).is_none_or(|e| e.is_empty()) {
-                    return Err(format!("source node {} was given no input", node.name));
-                }
-                NodeState::Source
-            } else {
-                let stepper = self
-                    .stepper_by_name
-                    .get(&node.stepper)
-                    .ok_or_else(|| format!("unknown stepper {}", node.stepper))?;
-                let spec = &self.steppers[*stepper].spec;
-                match node.kind {
-                    Kind::Ar | Kind::Fed => {
-                        if spec.kv.is_none() {
-                            return Err(format!("stepper {} has no KV class", node.stepper));
-                        }
-                        let tpp = spec.kv.unwrap().1 as usize;
-                        let fed = node.kind == Kind::Fed;
-                        let (tokens, feed) = match (fed, prompts.get(&n)) {
-                            (false, Some(Payload::Tokens(t))) => (t.clone(), None),
-                            // No prompt at submit: it streams in (append, then close).
-                            (false, None) => (Vec::new(), None),
-                            // A fed node's prompt: tokens, with -1 where its input supplies the position.
-                            (true, Some(Payload::Tokens(t))) if t.iter().any(|&x| x < 0) => (
-                                t.clone(),
-                                Some(Feed {
-                                    warmup: t.iter().filter(|&&x| x < 0).count() as u64,
-                                    consumed: 0,
-                                }),
-                            ),
-                            (true, _) => {
-                                return Err(format!(
-                                    "fed node {} needs a prompt with -1 at the positions its input supplies",
-                                    node.name
-                                ))
-                            }
-                            (false, Some(_)) => {
-                                return Err(format!("node {} expects token input", node.name))
-                            }
-                        };
-                        let hashes = if fed {
-                            Vec::new()
-                        } else {
-                            block_hashes(&tokens, tpp, 0, &[])
-                        };
-                        NodeState::Ar {
-                            tokens,
-                            computed: 0,
-                            pages: Vec::new(),
-                            state: Vec::new(),
-                            indexed: 0,
-                            hashes,
-                            generated: 0,
-                            prompt_closed: fed || prompts.contains_key(&n),
-                            sampling: sampling.get(&n).cloned().unwrap_or_default(),
-                            feed,
-                            cond,
-                            done: false,
-                        }
+            let stepper = self
+                .stepper_by_name
+                .get(&node.stepper)
+                .ok_or_else(|| format!("unknown stepper {}", node.stepper))?;
+            let spec = &self.steppers[*stepper].spec;
+            let state = match node.kind {
+                Kind::Ar | Kind::Fed => {
+                    if spec.kv.is_none() {
+                        return Err(format!("stepper {} has no KV class", node.stepper));
                     }
-                    Kind::Map { .. } => NodeState::Map {
-                        consumed: 0,
+                    let tpp = spec.kv.unwrap().1 as usize;
+                    let fed = node.kind == Kind::Fed;
+                    let (tokens, feed) = match (fed, prompts.get(&n)) {
+                        (false, Some(Payload::Tokens(t))) => (t.clone(), None),
+                        // No prompt at submit: it streams in (append, then close).
+                        (false, None) => (Vec::new(), None),
+                        // A fed node's prompt: tokens, with -1 where its input supplies the position.
+                        (true, Some(Payload::Tokens(t))) if t.iter().any(|&x| x < 0) => (
+                            t.clone(),
+                            Some(Feed {
+                                warmup: t.iter().filter(|&&x| x < 0).count() as u64,
+                                consumed: 0,
+                            }),
+                        ),
+                        (true, _) => {
+                            return Err(format!(
+                                "fed node {} needs a prompt with -1 at the positions its input supplies",
+                                node.name
+                            ))
+                        }
+                        (false, Some(_)) => {
+                            return Err(format!("node {} expects token input", node.name))
+                        }
+                    };
+                    let hashes = if fed {
+                        Vec::new()
+                    } else {
+                        block_hashes(&tokens, tpp, 0, &[])
+                    };
+                    NodeState::Ar {
+                        tokens,
+                        computed: 0,
+                        pages: Vec::new(),
+                        state: Vec::new(),
+                        indexed: 0,
+                        hashes,
+                        generated: 0,
+                        prompt_closed: fed || prompts.contains_key(&n),
+                        sampling: sampling.get(&n).cloned().unwrap_or_default(),
+                        feed,
                         cond,
                         done: false,
-                    },
-                    Kind::Diffusion { .. } => NodeState::Diffusion {
-                        step: 0,
-                        pages: Vec::new(),
-                        cond: cond.or_else(|| prompts.get(&n).cloned()),
-                        done: false,
-                    },
-                    Kind::Source => unreachable!(),
+                    }
                 }
+                Kind::Map { .. } => NodeState::Map {
+                    consumed: 0,
+                    cond,
+                    done: false,
+                },
+                Kind::Diffusion { .. } => NodeState::Diffusion {
+                    step: 0,
+                    pages: Vec::new(),
+                    cond: cond.or_else(|| prompts.get(&n).cloned()),
+                    done: false,
+                },
             };
             nodes.push(state);
-            let mut ports: Vec<Stream> = (0..node.ports)
-                .map(|port| {
-                    let edges = plan.consumers_of(n, port).count();
-                    let client = (port == 0 && plan.outputs.contains(&n)) as usize;
-                    let window = plan
-                        .consumers_of(n, port)
-                        .map(|(_, e)| e.window)
-                        .min()
-                        .unwrap_or(u64::MAX / 4);
-                    let clock = if port == 0 {
-                        clocks.get(&n).copied()
-                    } else {
-                        None
-                    };
-                    Stream::new(window, (edges + client).max(1), clock)
-                })
-                .collect();
-            if node.kind == Kind::Source {
-                // The whole input is there from the start, whatever the edge's window says.
-                let given = &inputs[&n];
+        }
+        if let Some(s) = clocks
+            .keys()
+            .find(|&&s| plan.nodes.iter().all(|n| n.outputs[0] != s))
+        {
+            return Err(format!(
+                "a clock dates {}, which is no node's first output",
+                plan.streams[*s].name
+            ));
+        }
+        if let Some(s) = inputs.keys().find(|&&s| plan.writer(s).is_some()) {
+            return Err(format!(
+                "the client cannot give {}, which a node writes",
+                plan.streams[*s].name
+            ));
+        }
+        let mut streams = Vec::with_capacity(plan.streams.len());
+        for (s, spec) in plan.streams.iter().enumerate() {
+            let readers = plan.readers(s).count() + plan.outputs.contains(&s) as usize;
+            let stream = if plan.writer(s).is_some() {
+                Stream::new(spec.window, readers.max(1), clocks.get(&s).copied())
+            } else {
+                // Given, not computed: the whole input is there from the start, whatever its window says.
+                let given = inputs
+                    .get(&s)
+                    .filter(|e| !e.is_empty())
+                    .ok_or_else(|| format!("stream {} was given no input", spec.name))?;
                 let total: u64 = given.iter().map(|(_, len)| len).sum();
-                let consumers = ports[0].consumers();
-                ports[0] = Stream::new(total.max(1), consumers, None);
+                let mut stream = Stream::new(total.max(1), readers.max(1), None);
                 for (payload, len) in given {
-                    ports[0].push(payload.clone(), *len).expect("sized for it");
+                    stream.push(payload.clone(), *len).expect("sized for it");
                 }
-                ports[0].close();
-            }
-            streams.push(ports);
+                stream.close();
+                stream
+            };
+            streams.push(stream);
         }
         self.requests.insert(
             id,
@@ -450,6 +448,11 @@ impl Scheduler {
         self.next_seq += 1;
         self.order.push_back(id);
         Ok(())
+    }
+
+    /// The plan request `id` runs on.
+    pub fn plan(&self, id: RequestId) -> Option<&Plan> {
+        self.requests.get(&id).map(|r| &r.plan)
     }
 
     /// Append tokens to the prompt of an autoregressive node that is still open (a prompt that streams in).
@@ -528,17 +531,17 @@ impl Scheduler {
             .unwrap_or(0.0)
     }
 
-    /// Deadline for producing position `pos` on node `n`, inherited through
-    /// the consumers of its output.
+    /// Deadline for producing position `pos` of node `n`'s first output,
+    /// inherited through the nodes that read what it writes.
     fn deadline(&self, req: &Request, n: usize, pos: u64) -> Option<u64> {
-        let mut d = deadline_of(&req.streams[n][0], pos);
-        for (_, e) in req.plan.consumers(n) {
-            let m = e.to;
+        let mut d = deadline_of(&req.streams[req.plan.nodes[n].outputs[0]], pos);
+        for m in req.plan.downstream(n) {
             let stepper = self.stepper_by_name[&req.plan.nodes[m].stepper];
             let period = (self.period(stepper) * 1e9) as u64;
             let dm = match req.plan.nodes[m].kind {
                 Kind::Map { stride, .. } => {
-                    let out = map_out(&req.nodes[m], &req.streams[m][0], stride, pos);
+                    let main = &req.streams[req.plan.nodes[m].outputs[0]];
+                    let out = map_out(&req.nodes[m], main, stride, pos);
                     self.deadline(req, m, out)
                 }
                 Kind::Fed => {
@@ -593,13 +596,10 @@ impl Scheduler {
                 continue;
             }
             for (n, node) in req.plan.nodes.iter().enumerate() {
-                if node.kind == Kind::Source
-                    || self.stepper_by_name[&node.stepper] != stepper
-                    || !self.runnable(req, n)
-                {
+                if self.stepper_by_name[&node.stepper] != stepper || !self.runnable(req, n) {
                     continue;
                 }
-                let pos = req.streams[n][0].head();
+                let pos = req.streams[node.outputs[0]].head();
                 let d = self.deadline(req, n, pos).unwrap_or(u64::MAX);
                 cands.push((d, req.arrival, id, n));
             }
@@ -706,7 +706,8 @@ impl Scheduler {
     }
 
     fn runnable(&self, req: &Request, n: usize) -> bool {
-        let ports = &req.streams[n];
+        let outputs = &req.plan.nodes[n].outputs;
+        let main = &req.streams[outputs[0]];
         match &req.nodes[n] {
             NodeState::Ar {
                 tokens,
@@ -720,12 +721,14 @@ impl Scheduler {
                 if *done || *computed >= tokens.len() {
                     return false;
                 }
-                // A second port must have room for everything one step can push: its
+                // Further outputs must have room for everything one step can push: its
                 // positions and two more.
                 let spec = &self.steppers[self.stepper_by_name[&req.plan.nodes[n].stepper]].spec;
                 let step = (tokens.len() - *computed).min(spec.max_tokens as usize) as u64
                     + spec.emit_extra as u64;
-                let room = ports[1..].iter().all(|s| s.credit() >= step);
+                let room = outputs[1..]
+                    .iter()
+                    .all(|&s| req.streams[s].credit() >= step);
                 if let Some(feed) = feed {
                     let (_, input) = input_of(req, n);
                     let prompt = tokens.len() - *generated as usize;
@@ -736,32 +739,31 @@ impl Scheduler {
                         // Decode: needs the next input position, or a closed input (the stepper pads).
                         input.head() > feed.consumed || input.closed().is_some()
                     };
-                    return ready && ports[0].credit() >= 1 && room;
+                    return ready && main.credit() >= 1 && room;
                 }
                 // Prefill, or decode of the last sampled token.
                 let will_sample = *prompt_closed;
-                (!will_sample || ports[0].credit() >= 1) && room
+                (!will_sample || main.credit() >= 1) && room
             }
             NodeState::Map { done, .. } => {
                 if *done {
                     return false;
                 }
-                let (edge, input) = input_of(req, n);
+                let (reader, input) = input_of(req, n);
                 let Kind::Map { stride, first, .. } = req.plan.nodes[n].kind else {
                     unreachable!()
                 };
                 let NodeState::Map { consumed, .. } = &req.nodes[n] else {
                     unreachable!()
                 };
-                let pending = input.pending(edge);
+                let pending = input.pending(reader);
                 // A closed input always gets one last step, so the node can flush and complete.
                 (pending >= map_step(stride, first, *consumed) || input.closed().is_some())
-                    && ports[0].credit() >= 1
+                    && main.credit() >= 1
             }
             NodeState::Diffusion { cond, done, .. } => {
-                !*done && cond.is_some() && ports[0].credit() >= 1
+                !*done && cond.is_some() && main.credit() >= 1
             }
-            NodeState::Source => false,
         }
     }
 
@@ -783,8 +785,10 @@ impl Scheduler {
             let NodeState::Map { consumed, cond, .. } = &req.nodes[n] else {
                 unreachable!()
             };
-            let (edge, input) = input_of(req, n);
-            let n_pos = input.pending(edge).min(map_step(stride, first, *consumed));
+            let (reader, input) = input_of(req, n);
+            let n_pos = input
+                .pending(reader)
+                .min(map_step(stride, first, *consumed));
             let from = consumed.saturating_sub(lookback).max(input.oldest());
             let to = consumed + n_pos;
             let last = input.closed() == Some(to);
@@ -855,7 +859,7 @@ impl Scheduler {
             }
         };
         let req = self.requests.get_mut(&id).unwrap();
-        let ports = req.plan.nodes[n].ports;
+        let outputs = &req.plan.nodes[n].outputs;
         match &mut req.nodes[n] {
             NodeState::Ar {
                 tokens,
@@ -881,12 +885,12 @@ impl Scheduler {
                 }
                 let embeds = fed_pages.unwrap_or_default();
                 // Cached KV cannot rebuild recurrent state, nor the hidden states a
-                // second port carries, so such nodes skip the index.
+                // second output carries, so such nodes skip the index.
                 if *computed == 0
                     && pages.is_empty()
                     && spec.state_pages.is_none()
                     && feed.is_none()
-                    && ports == 1
+                    && outputs.len() == 1
                 {
                     // First step: reuse any cached prefix.
                     let mut cached = 0;
@@ -918,13 +922,13 @@ impl Scheduler {
                     && *prompt_closed;
                 let steps = if decode && sampling.repetition_penalty == 1.0 {
                     let mut k = spec.decode_steps.min(sampling.max_new - *generated).max(1);
-                    if ports > 1 {
-                        let credit = req.streams[n][1]
+                    if let Some(&second) = outputs.get(1) {
+                        let credit = req.streams[second]
                             .credit()
                             .saturating_sub(spec.emit_extra as u64);
                         k = k.min(credit.max(1) as u32);
                     }
-                    k.min(req.streams[n][0].credit().max(1) as u32)
+                    k.min(req.streams[outputs[0]].credit().max(1) as u32)
                 } else {
                     1
                 };
@@ -936,7 +940,7 @@ impl Scheduler {
                         Err(OutOfMemory) => return None,
                     }
                 }
-                let emit = match (ports > 1, spec.emit) {
+                let emit = match (outputs.len() > 1, spec.emit) {
                     (true, Some(class)) => match self.arena.alloc_or_evict(
                         class,
                         n_tok + steps as usize - 1 + spec.emit_extra as usize,
@@ -979,7 +983,7 @@ impl Scheduler {
                 };
                 Some((kind, res))
             }
-            NodeState::Map { .. } | NodeState::Source => unreachable!("handled above"),
+            NodeState::Map { .. } => unreachable!("handled above"),
             NodeState::Diffusion {
                 step, pages, cond, ..
             } => {
@@ -1075,6 +1079,8 @@ impl Scheduler {
         };
         let spec = self.steppers[stepper].spec.clone();
         let req = self.requests.get_mut(&id).unwrap();
+        let main = req.plan.nodes[n].outputs[0];
+        let second = req.plan.nodes[n].outputs.get(1).copied();
         let mut consumed_input: Option<u64> = None;
         let mut finished = false;
         match (&row.kind, &mut req.nodes[n]) {
@@ -1127,15 +1133,18 @@ impl Scheduler {
                     if frames.len() > *steps as usize {
                         return Err("more tokens than the row's steps");
                     }
-                    if frames.len() as u64 > req.streams[n][0].credit() {
+                    if frames.len() as u64 > req.streams[main].credit() {
                         return Err("output window full");
                     }
-                    if !extras.is_empty() && req.streams[n].len() < 2 {
-                        return Err("node has no second port for extra output");
-                    }
                     let total: u64 = extras.iter().map(|(_, len)| len).sum();
-                    if total > 0 && total > req.streams[n][1].credit() {
-                        return Err("second port window full");
+                    match second {
+                        None if !extras.is_empty() => {
+                            return Err("node has no second output for extra elements")
+                        }
+                        Some(s) if total > req.streams[s].credit() => {
+                            return Err("second output window full")
+                        }
+                        _ => {}
                     }
                     Ok(())
                 })();
@@ -1157,7 +1166,7 @@ impl Scheduler {
                 }
                 checked?;
                 for (payload, len) in extras {
-                    req.streams[n][1]
+                    req.streams[second.unwrap()]
                         .push(payload, len)
                         .expect("credit was checked");
                 }
@@ -1170,14 +1179,14 @@ impl Scheduler {
                         let more = block_hashes(tokens, tpp as usize, tokens.len() - 1, hashes);
                         hashes.extend(more);
                     }
-                    req.streams[n][0]
+                    req.streams[main]
                         .push(Payload::Tokens(frame), 1)
                         .map_err(|_| "output window full")?;
                     if sampling.eos.contains(&t) || *generated >= sampling.max_new {
                         *done = true;
                         finished = true;
-                        for s in &mut req.streams[n] {
-                            s.close();
+                        for &s in &req.plan.nodes[n].outputs {
+                            req.streams[s].close();
                         }
                         break; // what a launch of several steps sampled past the end is not the answer's
                     }
@@ -1216,7 +1225,7 @@ impl Scheduler {
                     .as_ref()
                     .map_or(0, |e| e.iter().map(|(_, len)| len).sum());
                 let checked = elems.and_then(|e| {
-                    if total > req.streams[n][0].credit() {
+                    if total > req.streams[main].credit() {
                         Err("output window full")
                     } else {
                         Ok(e)
@@ -1240,14 +1249,14 @@ impl Scheduler {
                     self.arena.free_all(class, &back);
                 }
                 for (payload, len) in checked? {
-                    req.streams[n][0]
+                    req.streams[main]
                         .push(payload, len)
                         .expect("credit was checked");
                 }
                 if *last {
                     *done = true;
                     finished = true;
-                    req.streams[n][0].close();
+                    req.streams[main].close();
                 }
                 consumed_input = Some(*to);
             }
@@ -1266,7 +1275,7 @@ impl Scheduler {
                 };
                 if let RowOutput::Elements(elems) = out {
                     for (payload, len) in elems {
-                        req.streams[n][0]
+                        req.streams[main]
                             .push(payload, len)
                             .map_err(|_| "output window full")?;
                     }
@@ -1274,7 +1283,7 @@ impl Scheduler {
                 if *step >= steps {
                     *done = true;
                     *cond = None;
-                    req.streams[n][0].close();
+                    req.streams[main].close();
                     if let Some((class, _)) = spec.state_pages {
                         for p in pages.drain(..) {
                             self.arena.free(class, p);
@@ -1290,13 +1299,13 @@ impl Scheduler {
                 Kind::Map { lookback, .. } => lookback,
                 _ => 0,
             };
-            let (edge, from, port) = input_edge(req, n);
-            dropped = req.streams[from][port].advance(edge, to, lookback);
+            let (reader, input) = input_reader(req, n);
+            dropped = req.streams[input].advance(reader, to, lookback);
         }
-        if finished && req.plan.inputs(n).next().is_some() {
-            // A done node reads no more: its cursor must not hold its producer back.
-            let (edge, from, port) = input_edge(req, n);
-            dropped.extend(req.streams[from][port].release(edge));
+        if finished && req.plan.nodes[n].input.is_some() {
+            // A done node reads no more: its cursor must not hold its writer back.
+            let (reader, input) = input_reader(req, n);
+            dropped.extend(req.streams[input].release(reader));
         }
         self.release_elements(dropped);
         self.emit(id);
@@ -1307,9 +1316,9 @@ impl Scheduler {
     fn emit(&mut self, id: RequestId) {
         let req = self.requests.get_mut(&id).unwrap();
         let mut dropped = Vec::new();
-        for &n in &req.plan.outputs {
-            let client = req.plan.consumers_of(n, 0).count();
-            let s = &mut req.streams[n][0];
+        for &o in &req.plan.outputs {
+            let client = req.plan.readers(o).count();
+            let s = &mut req.streams[o];
             let elems: Vec<ElementOut> = s
                 .read(client)
                 .map(|e| ElementOut {
@@ -1325,7 +1334,7 @@ impl Scheduler {
             for element in elems {
                 self.events.push(Event::Output {
                     request: id,
-                    node: n,
+                    stream: req.plan.streams[o].name.clone(),
                     element,
                 });
             }
@@ -1378,9 +1387,6 @@ impl Scheduler {
 
     fn release_all(&mut self, req: &mut Request) {
         for (n, state) in req.nodes.iter_mut().enumerate() {
-            if let NodeState::Source = state {
-                continue;
-            }
             let spec = &self.steppers[self.stepper_by_name[&req.plan.nodes[n].stepper]].spec;
             match state {
                 NodeState::Ar { pages, state, .. } => {
@@ -1401,14 +1407,12 @@ impl Scheduler {
                         }
                     }
                 }
-                NodeState::Map { .. } | NodeState::Source => {}
+                NodeState::Map { .. } => {}
             }
         }
-        for ports in &mut req.streams {
-            for s in ports {
-                let dropped = s.truncate(0);
-                self.release_elements(dropped);
-            }
+        for s in &mut req.streams {
+            let dropped = s.truncate(0);
+            self.release_elements(dropped);
         }
     }
 
@@ -1481,38 +1485,42 @@ impl Scheduler {
         true
     }
 
-    /// Drop node `n`'s output from `pos` on and roll back the node and its
-    /// consumers.  Autoregressive nodes keep their tokens before `pos` and
-    /// resume generating from there.
-    pub fn truncate(&mut self, id: RequestId, n: usize, pos: u64) -> Result<(), String> {
+    /// Drop stream `s` from `pos` on and roll back its writer and the nodes
+    /// downstream of it.  Autoregressive nodes keep their tokens before `pos`
+    /// and resume generating from there.
+    pub fn truncate(&mut self, id: RequestId, s: usize, pos: u64) -> Result<(), String> {
         let req = self.requests.get(&id).ok_or("unknown request")?;
+        let n = req
+            .plan
+            .writer(s)
+            .ok_or("cannot truncate a stream the client gives")?;
         // Everything downstream is rewound too: refuse before touching anything.
         Self::rewindable(req, n)?;
         self.rewind(id, n, pos);
         Ok(())
     }
 
-    /// Whether node `n` and everything it feeds can be rewound.
+    /// Whether node `n` and everything downstream of it can be rewound.
     fn rewindable(req: &Request, n: usize) -> Result<(), String> {
-        if req.streams[n].len() > 1 {
-            return Err("cannot truncate a node with more than one output port".into());
+        if req.plan.nodes[n].outputs.len() > 1 {
+            return Err("cannot truncate a node that writes more than one stream".into());
         }
         match &req.nodes[n] {
             NodeState::Ar { feed: Some(_), .. } => return Err("cannot truncate a fed node".into()),
             NodeState::Diffusion { .. } => return Err("cannot truncate a diffusion node".into()),
-            NodeState::Source => return Err("cannot truncate a source".into()),
             _ => {}
         }
         req.plan
-            .consumers(n)
-            .try_for_each(|(_, e)| Self::rewindable(req, e.to))
+            .downstream(n)
+            .try_for_each(|m| Self::rewindable(req, m))
     }
 
-    /// Rewind node `n` to output position `pos`, and its consumers to what that leaves them.
+    /// Rewind node `n` to output position `pos`, and the nodes downstream to what that leaves them.
     fn rewind(&mut self, id: RequestId, n: usize, pos: u64) {
         let req = self.requests.get_mut(&id).unwrap();
-        let dropped = req.streams[n][0].truncate(pos);
-        let head = req.streams[n][0].head();
+        let main = req.plan.nodes[n].outputs[0];
+        let dropped = req.streams[main].truncate(pos);
+        let head = req.streams[main].head();
         self.release_elements(dropped);
         let req = self.requests.get_mut(&id).unwrap();
         let spec = self.steppers[self.stepper_by_name[&req.plan.nodes[n].stepper]]
@@ -1557,39 +1565,33 @@ impl Scheduler {
                 *consumed = (*consumed).min(head);
                 *done = false;
             }
-            NodeState::Diffusion { .. } | NodeState::Source => {
-                unreachable!("refused by rewindable")
-            }
+            NodeState::Diffusion { .. } => unreachable!("refused by rewindable"),
         }
-        let consumers: Vec<(usize, u64)> = req
+        let downstream: Vec<(usize, u64)> = req
             .plan
-            .consumers(n)
-            .map(|(_, e)| {
-                let m = e.to;
+            .downstream(n)
+            .map(|m| {
                 let out = match req.plan.nodes[m].kind {
                     Kind::Map { stride, .. } => {
-                        map_out(&req.nodes[m], &req.streams[m][0], stride, head)
+                        let main = &req.streams[req.plan.nodes[m].outputs[0]];
+                        map_out(&req.nodes[m], main, stride, head)
                     }
                     _ => 0,
                 };
                 (m, out)
             })
             .collect();
-        for (m, out) in consumers {
+        for (m, out) in downstream {
             self.rewind(id, m, out);
         }
     }
 }
 
-/// The edge feeding node `n`: (consumer index on its stream, source node, source port).
-fn input_edge(req: &Request, n: usize) -> (usize, usize, usize) {
-    let (_, e) = req.plan.inputs(n).next().expect("node has an input");
-    let idx = req
-        .plan
-        .consumers_of(e.from, e.from_port)
-        .position(|(_, c)| c.to == n)
-        .unwrap();
-    (idx, e.from, e.from_port as usize)
+/// Node `n`'s input: (its reader index on the stream, the stream).
+fn input_reader(req: &Request, n: usize) -> (usize, usize) {
+    let s = req.plan.nodes[n].input.expect("node has an input");
+    let reader = req.plan.readers(s).position(|m| m == n).unwrap();
+    (reader, s)
 }
 
 /// The pages a row was given for what its step emits.
@@ -1600,10 +1602,10 @@ fn emit_pages(kind: &RowKind) -> &[PageId] {
     }
 }
 
-/// The input stream of node `n` and the consumer index `n` has on it.
+/// Node `n`'s reader index on its input stream, and the stream.
 fn input_of(req: &Request, n: usize) -> (usize, &Stream) {
-    let (idx, from, port) = input_edge(req, n);
-    (idx, &req.streams[from][port])
+    let (reader, s) = input_reader(req, n);
+    (reader, &req.streams[s])
 }
 
 /// When position `pos` of `stream` must be ready: its clock's time, less the clock's lead.
@@ -1712,8 +1714,8 @@ mod tests {
 
     fn lm_plan() -> Plan {
         let mut p = Plan::default();
-        let n = p.add("lm", "lm", Kind::Ar);
-        p.outputs.push(n);
+        let text = p.add("lm", "lm", Kind::Ar, None, &["text"], 1 << 20);
+        p.outputs = text;
         p
     }
 
@@ -1853,7 +1855,7 @@ mod tests {
             vec![
                 Event::Output {
                     request: 1,
-                    node: 0,
+                    stream: "lm.text".into(),
                     element: ElementOut {
                         pos: 0,
                         len: 1,
@@ -2288,18 +2290,13 @@ mod tests {
 
     fn tts_plan() -> Plan {
         let mut p = Plan::default();
-        let lm = p.add("lm", "lm", Kind::Ar);
-        let codec = p.add(
-            "codec",
-            "codec",
-            Kind::Map {
-                stride: 2,
-                lookback: 2,
-                first: 0,
-            },
-        );
-        p.connect(lm, codec, 4);
-        p.outputs.push(codec);
+        let text = p.add("lm", "lm", Kind::Ar, None, &["text"], 4);
+        let codec = Kind::Map {
+            stride: 2,
+            lookback: 2,
+            first: 0,
+        };
+        p.outputs = p.add("codec", "codec", codec, Some(text[0]), &["audio"], 1 << 20);
         p
     }
 
@@ -2370,7 +2367,7 @@ mod tests {
                 s.complete(l.id, outs, 0.001).unwrap();
             }
             for e in s.drain_events() {
-                if let Event::Output { node: 1, .. } = e {
+                if matches!(e, Event::Output { stream, .. } if stream == "codec.audio") {
                     outputs += 1;
                 }
             }
@@ -2384,7 +2381,7 @@ mod tests {
     fn a_stepper_in_flight_gets_no_second_launch_while_others_run_on() {
         let mut s = tts_sched();
         let mut p = tts_plan();
-        p.edges[0].window = 64;
+        p.streams[0].window = 64;
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(vec![1]));
         let mut sampling = HashMap::new();
@@ -2448,18 +2445,13 @@ mod tests {
     fn a_map_nodes_steps_grow_from_its_first() {
         let mut s = tts_sched();
         let mut p = Plan::default();
-        let lm = p.add("lm", "lm", Kind::Ar);
-        let codec = p.add(
-            "codec",
-            "codec",
-            Kind::Map {
-                stride: 8,
-                lookback: 0,
-                first: 2,
-            },
-        );
-        p.connect(lm, codec, 16);
-        p.outputs.push(codec);
+        let text = p.add("lm", "lm", Kind::Ar, None, &["text"], 16);
+        let codec = Kind::Map {
+            stride: 8,
+            lookback: 0,
+            first: 2,
+        };
+        p.outputs = p.add("codec", "codec", codec, Some(text[0]), &["audio"], 1 << 20);
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(vec![1]));
         let mut sampling = HashMap::new();
@@ -2528,28 +2520,21 @@ mod tests {
             decode_steps: 1,
         });
         let mut p = Plan::default();
-        let lm = p.add("lm", "lm", Kind::Ar);
-        let f = p.add(
-            "filter",
-            "filter",
-            Kind::Map {
-                stride: 1,
-                lookback: 0,
-                first: 0,
-            },
-        );
-        let codec = p.add(
+        let window = |stride| Kind::Map {
+            stride,
+            lookback: 0,
+            first: 0,
+        };
+        let text = p.add("lm", "lm", Kind::Ar, None, &["text"], 8);
+        let codes = p.add("filter", "filter", window(1), Some(text[0]), &["codes"], 8);
+        p.outputs = p.add(
             "codec",
             "codec",
-            Kind::Map {
-                stride: 2,
-                lookback: 0,
-                first: 0,
-            },
+            window(2),
+            Some(codes[0]),
+            &["audio"],
+            1 << 20,
         );
-        p.connect(lm, f, 8);
-        p.connect(f, codec, 8);
-        p.outputs.push(codec);
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(vec![1]));
         let mut sampling = HashMap::new();
@@ -2644,8 +2629,8 @@ mod tests {
                 },
             ],
             streams: vec![
-                vec![Stream::new(4, 1, None)],
-                vec![Stream::new(
+                Stream::new(4, 1, None),
+                Stream::new(
                     100,
                     1,
                     Some(Clock {
@@ -2653,16 +2638,14 @@ mod tests {
                         rate: 1.0,
                         lead_ns: 0,
                     }),
-                )],
+                ),
             ],
             arrival: 0,
             seq: 0,
             failed: false,
         };
         // Codec produces 2 positions per step; its period is 10 ms.
-        req.streams[1][0]
-            .push(Payload::Bytes(vec![0, 0]), 2)
-            .unwrap();
+        req.streams[1].push(Payload::Bytes(vec![0, 0]), 2).unwrap();
         if let NodeState::Map { consumed, .. } = &mut req.nodes[1] {
             *consumed = 2;
         }
@@ -2737,12 +2720,12 @@ mod tests {
             ([1, 2, 3, 5].as_slice(), 1, false)
         );
         assert!(*computed <= 4);
-        assert_eq!(req.streams[0][0].head(), 1);
+        assert_eq!(req.streams[0].head(), 1);
         let NodeState::Map { consumed, .. } = &req.nodes[1] else {
             panic!()
         };
         assert_eq!(*consumed, 0);
-        assert_eq!(req.streams[1][0].head(), 0);
+        assert_eq!(req.streams[1].head(), 0);
         // Generation resumes from the kept token.
         let l = s.tick(0);
         let RowKind::Ar { tokens, start, .. } = &l[0].rows[0].kind else {
@@ -2769,8 +2752,14 @@ mod tests {
             decode_steps: 1,
         });
         let mut p = Plan::default();
-        let n = p.add("dit", "dit", Kind::Diffusion { steps: 3 });
-        p.outputs.push(n);
+        p.outputs = p.add(
+            "dit",
+            "dit",
+            Kind::Diffusion { steps: 3 },
+            None,
+            &["image"],
+            4,
+        );
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(vec![207]));
         s.submit(
@@ -2883,8 +2872,7 @@ mod stateful_tests {
 
     fn plan() -> Plan {
         let mut p = Plan::default();
-        let n = p.add("lm", "hybrid", Kind::Ar);
-        p.outputs.push(n);
+        p.outputs = p.add("lm", "hybrid", Kind::Ar, None, &["text"], 1 << 20);
         p
     }
 
@@ -2975,8 +2963,8 @@ mod fed_tests {
 
     const MB: usize = 1 << 20;
 
-    /// thinker (tokens on port 0, hidden-state pages on port 1) -> talker (fed), the
-    /// feed edge with `window` positions of room.
+    /// thinker (writes text, and hidden-state pages with `window` positions of room) -> talker
+    /// (fed by the hidden states).
     fn setup(window: u64) -> (Scheduler, ClassId, Plan) {
         let mut arena = Arena::new(16 * MB, 2 * MB);
         let kv = arena.class("kv", 512 * 1024);
@@ -2997,11 +2985,24 @@ mod fed_tests {
             });
         }
         let mut p = Plan::default();
-        let t = p.add("thinker", "thinker", Kind::Ar);
-        p.nodes[t].ports = 2;
-        let k = p.add("talker", "talker", Kind::Fed);
-        p.connect_port(t, 1, k, window);
-        p.outputs = vec![t, k];
+        let thinker = p.add(
+            "thinker",
+            "thinker",
+            Kind::Ar,
+            None,
+            &["text", "hidden"],
+            window,
+        );
+        p.streams[thinker[0]].window = 1 << 20;
+        let codes = p.add(
+            "talker",
+            "talker",
+            Kind::Fed,
+            Some(thinker[1]),
+            &["codes"],
+            1 << 20,
+        );
+        p.outputs = vec![thinker[0], codes[0]];
         (s, feed, p)
     }
 
@@ -3099,11 +3100,11 @@ mod fed_tests {
         assert!(talker_rows[2..].iter().all(|r| r.2 && r.3 == vec![9]));
         let thinker_out = events
             .iter()
-            .filter(|e| matches!(e, Event::Output { node: 0, .. }))
+            .filter(|e| matches!(e, Event::Output { stream, .. } if stream == "thinker.text"))
             .count();
         let talker_out = events
             .iter()
-            .filter(|e| matches!(e, Event::Output { node: 1, .. }))
+            .filter(|e| matches!(e, Event::Output { stream, .. } if stream == "talker.codes"))
             .count();
         assert_eq!((thinker_out, talker_out), (3, 5));
         assert_eq!(events.last(), Some(&Event::Finished { request: 1 }));
@@ -3269,7 +3270,7 @@ mod fed_tests {
         // On a live request: the talker is fed, so it cannot be rewound, and its stream stays put.
         let (mut s, feed, p) = setup(16);
         submit(&mut s, p, 1, &[1, 2, 3, 4, 5], 8);
-        while s.requests[&1].streams[1][0].head() == 0 {
+        while s.requests[&1].streams[2].head() == 0 {
             let launches = s.tick(0);
             assert!(!launches.is_empty());
             for l in launches {
@@ -3306,13 +3307,17 @@ mod fed_tests {
                 s.complete(l.id, outs, 0.001).unwrap();
             }
         }
-        let head = s.requests[&1].streams[1][0].head();
+        let head = s.requests[&1].streams[2].head();
         assert!(head > 0);
         assert_eq!(
-            s.truncate(1, 1, 0),
+            s.truncate(1, 2, 0),
             Err("cannot truncate a fed node".into())
         );
-        assert_eq!(s.requests[&1].streams[1][0].head(), head);
+        assert_eq!(s.requests[&1].streams[2].head(), head);
+        assert_eq!(
+            s.truncate(1, 0, 0),
+            Err("cannot truncate a node that writes more than one stream".into())
+        );
     }
 
     #[test]
@@ -3337,11 +3342,23 @@ mod fed_tests {
             });
         }
         let mut p = Plan::default();
-        let t = p.add("thinker", "thinker", Kind::Ar);
-        p.nodes[t].ports = 2;
-        let k = p.add("talker", "talker", Kind::Fed);
-        p.connect_port(t, 1, k, 1 << 20);
-        p.outputs = vec![t, k];
+        let thinker = p.add(
+            "thinker",
+            "thinker",
+            Kind::Ar,
+            None,
+            &["text", "hidden"],
+            1 << 20,
+        );
+        let codes = p.add(
+            "talker",
+            "talker",
+            Kind::Fed,
+            Some(thinker[1]),
+            &["codes"],
+            1 << 20,
+        );
+        p.outputs = vec![thinker[0], codes[0]];
         submit(&mut s, p.clone(), 1, &[1, 2, 3, 4, 5], 30);
         submit(&mut s, p, 2, &[1, 2, 3, 4, 5], 30);
         let events = drive(&mut s, feed, true);
@@ -3354,10 +3371,10 @@ mod fed_tests {
         assert!(s.is_empty(), "every request ended, none spins");
     }
 
-    /// audio (source) -> encoder (map, emits one page per position) -> thinker (fed: tokens
-    /// with -1 where the encoder's pages go).
+    /// audio (the client gives it) -> encoder (map, emits one page per position) -> thinker (fed:
+    /// tokens with -1 where the encoder's pages go).
     #[test]
-    fn a_source_feeds_an_encoder_whose_pages_fill_a_prompts_placeholders() {
+    fn a_given_stream_feeds_an_encoder_whose_pages_fill_a_prompts_placeholders() {
         let mut arena = Arena::new(16 * MB, 2 * MB);
         let kv = arena.class("kv", 512 * 1024);
         let feed = arena.class("feed", 64 * 1024);
@@ -3387,21 +3404,23 @@ mod fed_tests {
             decode_steps: 1,
         });
         let mut p = Plan::default();
-        let a = p.add("audio", "", Kind::Source);
-        let e = p.add(
-            "encoder",
-            "encoder",
-            // The encoder takes a whole clip at once: a stride beyond any clip.
-            Kind::Map {
-                stride: 1 << 20,
-                lookback: 0,
-                first: 0,
-            },
+        let audio = p.input("audio");
+        // The encoder takes a whole clip at once: a stride beyond any clip.
+        let encoder = Kind::Map {
+            stride: 1 << 20,
+            lookback: 0,
+            first: 0,
+        };
+        let embeds = p.add("encoder", "encoder", encoder, Some(audio), &["embeds"], 8);
+        p.outputs = p.add(
+            "thinker",
+            "thinker",
+            Kind::Fed,
+            Some(embeds[0]),
+            &["text"],
+            1 << 20,
         );
-        let t = p.add("thinker", "thinker", Kind::Fed);
-        p.connect(a, e, 8);
-        p.connect(e, t, 8);
-        p.outputs = vec![t];
+        let t = 1;
         let mut prompts = HashMap::new();
         prompts.insert(t, Payload::Tokens(vec![10, -1, -1, -1, 11]));
         let mut sampling = HashMap::new();
@@ -3414,7 +3433,7 @@ mod fed_tests {
             },
         );
         let mut inputs = HashMap::new();
-        inputs.insert(a, vec![(Payload::Bytes(vec![1, 2, 3]), 3)]); // one clip, three positions
+        inputs.insert(audio, vec![(Payload::Bytes(vec![1, 2, 3]), 3)]); // one clip, three positions
         let before = s.arena.available(feed);
         s.submit(
             1,
@@ -3561,24 +3580,26 @@ mod fed_tests {
             });
         }
         let mut p = Plan::default();
-        let a = p.add("media", "", Kind::Source);
-        let e = p.add(
-            "encoder",
-            "encoder",
-            Kind::Map {
-                stride: 1 << 20,
-                lookback: 0,
-                first: 0,
-            },
+        let media = p.input("media");
+        let encoder = Kind::Map {
+            stride: 1 << 20,
+            lookback: 0,
+            first: 0,
+        };
+        let embeds = p.add("encoder", "encoder", encoder, Some(media), &["embeds"], 8)[0];
+        p.outputs = p.add(
+            "thinker",
+            "thinker",
+            Kind::Fed,
+            Some(embeds),
+            &["text"],
+            1 << 20,
         );
-        let t = p.add("thinker", "thinker", Kind::Fed);
-        p.connect(a, e, 8);
-        p.connect(e, t, 8);
-        p.outputs = vec![t];
+        let (e, t) = (0, 1);
         let mut prompts = HashMap::new();
         prompts.insert(t, Payload::Tokens(vec![10, -1, -1, 11]));
         let mut inputs = HashMap::new();
-        inputs.insert(a, vec![(Payload::Bytes(vec![1, 2]), 2)]);
+        inputs.insert(media, vec![(Payload::Bytes(vec![1, 2]), 2)]);
         s.submit(
             1,
             p,
@@ -3610,10 +3631,10 @@ mod fed_tests {
         )
         .unwrap();
         assert_eq!(
-            s.truncate(1, e, 0),
+            s.truncate(1, embeds, 0),
             Err("cannot truncate a fed node".into())
         );
-        assert_eq!(s.append(1, a, &[1]), Err("node takes no prompt".into()));
+        assert_eq!(s.append(1, e, &[1]), Err("node takes no prompt".into()));
         assert_eq!(s.close(1, t), Err("node takes no prompt".into()));
         // The encoder is as it was: done, its output whole; the thinker still runs.
         let req = &s.requests[&1];
@@ -3625,20 +3646,12 @@ mod fed_tests {
                 ..
             }
         ));
-        assert_eq!(req.streams[e][0].head(), 2);
+        assert_eq!(req.streams[embeds].head(), 2);
         assert_eq!(s.tick(0).len(), 1);
     }
 
     #[test]
-    fn a_plan_of_sources_alone_is_refused() {
-        let mut p = Plan::default();
-        let a = p.add("media", "", Kind::Source);
-        p.outputs = vec![a];
-        assert_eq!(p.validate(), Err("plan has nothing to run".into()));
-    }
-
-    #[test]
-    fn a_source_needs_its_input_and_cannot_be_truncated() {
+    fn a_given_stream_needs_its_input_and_cannot_be_truncated() {
         let mut arena = Arena::new(16 * MB, 2 * MB);
         let feed = arena.class("feed", 64 * 1024);
         let mut s = Scheduler::new(arena);
@@ -3655,18 +3668,13 @@ mod fed_tests {
             decode_steps: 1,
         });
         let mut p = Plan::default();
-        let a = p.add("audio", "", Kind::Source);
-        let e = p.add(
-            "encoder",
-            "encoder",
-            Kind::Map {
-                stride: 1,
-                lookback: 0,
-                first: 0,
-            },
-        );
-        p.connect(a, e, 8);
-        p.outputs = vec![e];
+        let audio = p.input("audio");
+        let encoder = Kind::Map {
+            stride: 1,
+            lookback: 0,
+            first: 0,
+        };
+        p.outputs = p.add("encoder", "encoder", encoder, Some(audio), &["embeds"], 8);
         let err = s
             .submit(
                 1,
@@ -3679,9 +3687,27 @@ mod fed_tests {
                 HashMap::new(),
             )
             .unwrap_err();
-        assert_eq!(err, "source node audio was given no input");
+        assert_eq!(err, "stream audio was given no input");
+        let mut given = HashMap::new();
+        given.insert(1, vec![(Payload::Bytes(vec![0]), 2)]);
+        let err = s
+            .submit(
+                1,
+                p.clone(),
+                HashMap::new(),
+                HashMap::new(),
+                HashMap::new(),
+                HashMap::new(),
+                0,
+                given,
+            )
+            .unwrap_err();
+        assert_eq!(
+            err,
+            "the client cannot give encoder.embeds, which a node writes"
+        );
         let mut inputs = HashMap::new();
-        inputs.insert(a, vec![(Payload::Bytes(vec![0]), 2)]);
+        inputs.insert(audio, vec![(Payload::Bytes(vec![0]), 2)]);
         s.submit(
             1,
             p,
@@ -3693,7 +3719,10 @@ mod fed_tests {
             inputs,
         )
         .unwrap();
-        assert_eq!(s.truncate(1, a, 0), Err("cannot truncate a source".into()));
+        assert_eq!(
+            s.truncate(1, audio, 0),
+            Err("cannot truncate a stream the client gives".into())
+        );
     }
 
     #[test]
@@ -3704,7 +3733,7 @@ mod fed_tests {
         prompts.insert(1, Payload::Tokens(vec![-1; 6]));
         let mut clocks = HashMap::new();
         clocks.insert(
-            1,
+            2,
             Clock {
                 start_ns: 0,
                 rate: 1.0,

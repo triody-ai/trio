@@ -1,7 +1,7 @@
 """Qwen3-Omni: thinker -> talker (with its code predictor) -> code2wav, as steppers in one plan.
 
 The thinker is a sparse Llama-family decoder.  Besides its text it emits,
-on port 1, what the talker reads: the user turns' tokens and then each
+on `thinker.hidden`, what the talker reads: the user turns' tokens and then each
 generated token through the talker's text projection, framed by the
 markers transformers puts around them (see Thinker.step).  The talker is
 a sparse decoder fed one such vector per 80 ms frame; a step samples the
@@ -52,7 +52,7 @@ def projection_targets(w: dict, p: str, name: str) -> dict:
 
 
 class Thinker(Llama):
-    """The thinker: text on port 0; with a talker in the plan, the talker's input on port 1.
+    """The thinker: its text; with a talker in the plan, the talker's input (`hidden`).
 
     A speaking row's cond is `[a0, a1, a2, s0, e0, s1, e1, ...]`: the three tokens
     that open the assistant's turn, then the prompt spans of the user turns

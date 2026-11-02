@@ -41,7 +41,7 @@ def omni_generate(path, prompts, n, max_tokens=64):
     accs = []
     for p in prompts:
         acc = []
-        engine.submit(plan.llm("lm"), {0: ("tokens", p)}, {0: {"max_new": n, "eos": [], "temperature": 0.0}}, on_event=acc.append)
+        engine.submit(plan.llm("lm"), {"lm": ("tokens", p)}, {"lm": {"max_new": n, "eos": [], "temperature": 0.0}}, on_event=acc.append)
         accs.append(acc)
     while engine.step():
         pass

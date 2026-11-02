@@ -31,10 +31,10 @@ class Manifest:
     #: (period, budget) in seconds: a step is promised every period and
     #: must fit the budget.  Gives the stepper a real-time reservation.
     reservation: tuple[float, float] | None = None
-    #: Bytes per page of what the stepper emits on port 1, one page per
+    #: Bytes per page of what the stepper emits on its second output, one page per
     #: position.  The scheduler hands every step its pages (`row.emit`).
     emit: int = 0
-    #: Pages an autoregressive step may emit on port 1 beyond its positions.
+    #: Pages an autoregressive step may emit on its second output beyond its positions.
     emit_extra: int = 2
     #: Tokens a decode row may sample in one launch, each fed back as the
     #: next step's input on the device (`row.steps` says how many it may).

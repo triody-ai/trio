@@ -1,8 +1,8 @@
 """Qwen2.5-Omni: thinker -> talker -> token2wav.
 
 The thinker is a Qwen2 decoder that, besides its text, emits one page per
-position holding its last hidden state plus the token's embedding (port
-1).  The talker is a Qwen2 decoder over codec tokens fed by those pages:
+position holding its last hidden state plus the token's embedding
+(`thinker.hidden`).  The talker is a Qwen2 decoder over codec tokens fed by those pages:
 its prompt is the thinker's prompt vectors, the speaker's text-bos vector
 and the first reply vector; every later step adds its codec token's
 embedding to the next reply vector, then to the text-eos vector, then to
@@ -107,7 +107,7 @@ def behind(grids: list[tuple[int, int]]) -> int:
 
 
 class Thinker(Llama):
-    """The thinker: text on port 0 and, for requests with a speaker, hidden-state pages for the talker on port 1.
+    """The thinker: its text and, for requests with a speaker, hidden-state pages for the talker (`hidden`).
 
     Its RoPE has three axes mixed by frequency band (mrope sections).  Text
     and clips keep them equal; an image's tokens take a plane of positions
@@ -170,7 +170,7 @@ class Thinker(Llama):
         return np.concatenate(cols, axis=1) if apart else None
 
     def _emit(self, vectors: torch.Tensor, pages: list[int]) -> tuple:
-        """Fill the step's next pages with vectors [n, hidden]; the element for port 1."""
+        """Fill the step's next pages with vectors [n, hidden]; the element for `hidden`."""
         mine, pages[:] = pages[: vectors.shape[0]], pages[vectors.shape[0] :]
         idx = torch.tensor(mine, device=self.device)
         self.feeds[idx // self.feed_ppc, idx % self.feed_ppc] = vectors.to(self.dtype)

@@ -116,8 +116,8 @@ def omni_run(path, prompt, thinker_new, talker_new, speaker="ethan", context=1 <
     for i, s in enumerate(steppers):
         engine.add(s, device=0 if i == 0 else last, emit_device=last if i == 0 else None)
     p = plan.qwen3_omni(chunk=chunk, context=context, first=first)
-    p.outputs.append(p.node("talker"))
-    t, k, w = p.node("thinker"), p.node("talker"), p.node("wav")
+    p.output(p.stream("talker.codes"))
+    t, k = "thinker", "talker"
     users = user_spans(prompt)
     events = []
     engine.submit(
@@ -132,9 +132,9 @@ def omni_run(path, prompt, thinker_new, talker_new, speaker="ethan", context=1 <
     while engine.step():
         pass
     assert events[-1][0] == "finished", events[-1]
-    text = [e[5][1][0] for e in events if e[0] == "output" and e[2] == t]
-    frames = [e[5][1] for e in events if e[0] == "output" and e[2] == k and len(e[5][1]) == GROUPS]
-    pcm = b"".join(e[5][1] for e in events if e[0] == "output" and e[2] == w)
+    text = [e[5][1][0] for e in events if e[0] == "output" and e[2] == "thinker.text"]
+    frames = [e[5][1] for e in events if e[0] == "output" and e[2] == "talker.codes" and len(e[5][1]) == GROUPS]
+    pcm = b"".join(e[5][1] for e in events if e[0] == "output" and e[2] == "code2wav.audio")
     return text, torch.tensor(frames).t(), torch.frombuffer(bytearray(pcm), dtype=torch.int16).float() / 32767
 
 
@@ -257,7 +257,7 @@ def test_requests_together_sound_as_alone(tmp_path):
     for s in steppers:
         engine.add(s)
     p = plan.qwen3_omni(chunk=4, context=4, first=1)
-    t, k, w = p.node("thinker"), p.node("talker"), p.node("wav")
+    t, k = "thinker", "talker"
     events = []
     for prompt in prompts:
         users = user_spans(prompt)
@@ -269,8 +269,8 @@ def test_requests_together_sound_as_alone(tmp_path):
     while engine.step():
         pass
     for rid, (text, _, wav) in zip(sorted({e[1] for e in events}), alone):
-        assert [e[5][1][0] for e in events if e[0] == "output" and e[1] == rid and e[2] == t] == text
-        pcm = b"".join(e[5][1] for e in events if e[0] == "output" and e[1] == rid and e[2] == w)
+        assert [e[5][1][0] for e in events if e[0] == "output" and e[1] == rid and e[2] == "thinker.text"] == text
+        pcm = b"".join(e[5][1] for e in events if e[0] == "output" and e[1] == rid and e[2] == "code2wav.audio")
         torch.testing.assert_close(torch.frombuffer(bytearray(pcm), dtype=torch.int16).float() / 32767, wav, atol=1e-4, rtol=0)
 
 

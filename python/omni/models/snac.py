@@ -44,7 +44,7 @@ ORPHEUS_SAMPLING = {"temperature": 0.6, "top_p": 0.8, "repetition_penalty": 1.3,
 class OrpheusCodes(Stepper):
     """Pass audio tokens through, drop everything else."""
 
-    manifest = Manifest(name="codes", kind="map", max_tokens=4096, max_rows=256)
+    manifest = Manifest(name="filter", kind="map", max_tokens=4096, max_rows=256)
 
     def bind(self, b: Binding) -> None:
         pass

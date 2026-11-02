@@ -1,22 +1,20 @@
-//! Plan: the graph a request runs on.
+//! Plan: which streams a request joins, and through which steppers.
 //!
-//! Nodes are steppers, edges are streams.  A plan is data: it can be
-//! printed, compared and transformed by passes.  Model math never appears
-//! here; a node only names the stepper that does the math and says how its
-//! steps consume input.
+//! A plan is nodes and streams.  A node names the stepper that advances it,
+//! the stream it reads, if any, and the streams it writes; a stream no node
+//! writes is one the client gives.  A plan is data: it can be printed,
+//! compared and transformed by passes.  Model math never appears here.
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
     /// Autoregressive: consumes its prompt, then feeds its own output back.
     Ar,
     /// Autoregressive over embeddings: its prompt and every later input
-    /// position arrive as pages on its input edge (a talker fed by a
-    /// thinker's hidden states).
+    /// position arrive as pages on its input stream.
     Fed,
-    /// Each step consumes `stride` new positions and may look back `lookback`.
     /// Every step takes up to `stride` new positions with `lookback` before them.  With `first`, the
     /// steps start at `first` and grow with what came before (first, first, 2 first, ...) up to
-    /// `stride`: a short first step for a sink that wants its first output soon.
+    /// `stride`: a short first step for a reader that wants its first output soon.
     Map {
         stride: u64,
         lookback: u64,
@@ -24,9 +22,6 @@ pub enum Kind {
     },
     /// Iterates `steps` times over resident state, then emits once.
     Diffusion { steps: u32 },
-    /// Given, not computed: its output is the request's input (elements
-    /// handed over at submit), finished from the start.
-    Source,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -35,102 +30,116 @@ pub struct Node {
     pub stepper: String,
     pub kind: Kind,
     pub device: u32,
-    /// Output streams.  Port 0 carries the node's main output (tokens for
-    /// an autoregressive node); further ports carry what the stepper adds.
-    pub ports: u8,
+    /// The stream it reads, if any.
+    pub input: Option<usize>,
+    /// The streams it writes.  The first carries its main output (tokens for
+    /// an autoregressive node); the others what its stepper adds.
+    pub outputs: Vec<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Edge {
-    pub from: usize,
-    pub from_port: u8,
-    pub to: usize,
+pub struct Stream {
+    /// `node.output` for a stream a node writes; the client's name for one it gives.
+    pub name: String,
+    /// Positions its writer may run ahead of its slowest reader.
     pub window: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Plan {
     pub nodes: Vec<Node>,
-    pub edges: Vec<Edge>,
-    /// Nodes whose output stream goes back to the client.
+    pub streams: Vec<Stream>,
+    /// Streams the client reads.
     pub outputs: Vec<usize>,
 }
 
 impl Plan {
-    pub fn add(&mut self, name: &str, stepper: &str, kind: Kind) -> usize {
+    /// A stream the client gives.
+    pub fn input(&mut self, name: &str) -> usize {
+        self.stream(name, 1)
+    }
+
+    /// A node reading `input` and writing a new stream, `window` wide, per name in `outputs`.  Returns those streams.
+    pub fn add(
+        &mut self,
+        name: &str,
+        stepper: &str,
+        kind: Kind,
+        input: Option<usize>,
+        outputs: &[&str],
+        window: u64,
+    ) -> Vec<usize> {
+        let outputs: Vec<usize> = outputs
+            .iter()
+            .map(|o| self.stream(&format!("{name}.{o}"), window))
+            .collect();
         self.nodes.push(Node {
             name: name.into(),
             stepper: stepper.into(),
             kind,
             device: 0,
-            ports: 1,
+            input,
+            outputs: outputs.clone(),
         });
-        self.nodes.len() - 1
+        outputs
     }
 
-    pub fn connect(&mut self, from: usize, to: usize, window: u64) {
-        self.edges.push(Edge {
-            from,
-            from_port: 0,
-            to,
+    fn stream(&mut self, name: &str, window: u64) -> usize {
+        self.streams.push(Stream {
+            name: name.into(),
             window,
         });
+        self.streams.len() - 1
     }
 
-    pub fn connect_port(&mut self, from: usize, from_port: u8, to: usize, window: u64) {
-        self.edges.push(Edge {
-            from,
-            from_port,
-            to,
-            window,
-        });
+    /// The stream called `name`.
+    pub fn find(&self, name: &str) -> Option<usize> {
+        self.streams.iter().position(|s| s.name == name)
     }
 
-    /// Edges leaving `node` on `port`, in plan order.
-    pub fn consumers_of(&self, node: usize, port: u8) -> impl Iterator<Item = (usize, &Edge)> {
-        self.edges
+    /// The node that writes stream `s`, if any.
+    pub fn writer(&self, s: usize) -> Option<usize> {
+        self.nodes.iter().position(|n| n.outputs.contains(&s))
+    }
+
+    /// The nodes that read stream `s`, in plan order.
+    pub fn readers(&self, s: usize) -> impl Iterator<Item = usize> + '_ {
+        (0..self.nodes.len()).filter(move |&n| self.nodes[n].input == Some(s))
+    }
+
+    /// The nodes that read what node `n` writes.
+    pub fn downstream(&self, n: usize) -> impl Iterator<Item = usize> + '_ {
+        self.nodes[n]
+            .outputs
             .iter()
-            .enumerate()
-            .filter(move |(_, e)| e.from == node && e.from_port == port)
-    }
-
-    pub fn inputs(&self, node: usize) -> impl Iterator<Item = (usize, &Edge)> {
-        self.edges
-            .iter()
-            .enumerate()
-            .filter(move |(_, e)| e.to == node)
-    }
-
-    pub fn consumers(&self, node: usize) -> impl Iterator<Item = (usize, &Edge)> {
-        self.edges
-            .iter()
-            .enumerate()
-            .filter(move |(_, e)| e.from == node)
-    }
-
-    /// Nodes with no input edge: they consume the request's own input.
-    pub fn sources(&self) -> impl Iterator<Item = usize> + '_ {
-        (0..self.nodes.len()).filter(|&n| self.inputs(n).next().is_none())
+            .flat_map(move |&s| self.readers(s))
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        for (i, e) in self.edges.iter().enumerate() {
-            if e.from >= self.nodes.len() || e.to >= self.nodes.len() {
-                return Err(format!("edge {i} references a missing node"));
+        if self.nodes.is_empty() {
+            return Err("plan has nothing to run".into());
+        }
+        let missing = |s: usize| s >= self.streams.len();
+        for (i, s) in self.streams.iter().enumerate() {
+            if s.window == 0 {
+                return Err(format!("stream {} has a zero window", s.name));
             }
-            if e.window == 0 {
-                return Err(format!("edge {i} has a zero window"));
+            if self.streams[..i].iter().any(|t| t.name == s.name) {
+                return Err(format!("two streams are called {}", s.name));
             }
-            if e.from_port >= self.nodes[e.from].ports {
-                return Err(format!("edge {i} leaves a port the node does not have"));
+            if self.nodes.iter().filter(|n| n.outputs.contains(&i)).count() > 1 {
+                return Err(format!("stream {} has more than one writer", s.name));
             }
         }
-        for (i, n) in self.nodes.iter().enumerate() {
-            if self.inputs(i).count() > 1 {
-                return Err(format!("node {} has more than one input", n.name));
+        for n in &self.nodes {
+            if n.input.is_some_and(missing) || n.outputs.iter().any(|&s| missing(s)) {
+                return Err(format!("node {} references a missing stream", n.name));
             }
-            if n.ports == 0 {
-                return Err(format!("node {} has no output port", n.name));
+            if n.outputs.is_empty() {
+                return Err(format!("node {} writes nothing", n.name));
+            }
+            if (1..n.outputs.len()).any(|i| n.outputs[..i].contains(&n.outputs[i])) {
+                return Err(format!("node {} writes one stream twice", n.name));
             }
             match n.kind {
                 Kind::Map { stride: 0, .. } => {
@@ -142,25 +151,14 @@ impl Plan {
                         n.name
                     ))
                 }
-                Kind::Map { .. } | Kind::Fed if self.inputs(i).next().is_none() => {
-                    return Err(format!("node {} needs an input edge", n.name))
-                }
-                Kind::Source if self.inputs(i).next().is_some() || n.ports != 1 => {
-                    return Err(format!(
-                        "source node {} has an input or extra ports",
-                        n.name
-                    ))
+                Kind::Map { .. } | Kind::Fed if n.input.is_none() => {
+                    return Err(format!("node {} needs an input stream", n.name))
                 }
                 _ => {}
             }
         }
-        for &o in &self.outputs {
-            if o >= self.nodes.len() {
-                return Err(format!("output references a missing node {o}"));
-            }
-        }
-        if self.nodes.iter().all(|n| n.kind == Kind::Source) {
-            return Err("plan has nothing to run".into());
+        if let Some(&o) = self.outputs.iter().find(|&&o| missing(o)) {
+            return Err(format!("output references a missing stream {o}"));
         }
         self.topological().map(|_| ())
     }
@@ -168,15 +166,19 @@ impl Plan {
     /// Nodes in dependency order; fails on a cycle.
     pub fn topological(&self) -> Result<Vec<usize>, String> {
         let n = self.nodes.len();
-        let mut indeg: Vec<usize> = (0..n).map(|i| self.inputs(i).count()).collect();
-        let mut ready: Vec<usize> = (0..n).filter(|&i| indeg[i] == 0).collect();
+        let mut waiting: Vec<bool> = self
+            .nodes
+            .iter()
+            .map(|node| node.input.is_some_and(|s| self.writer(s).is_some()))
+            .collect();
+        let mut ready: Vec<usize> = (0..n).filter(|&i| !waiting[i]).collect();
         let mut order = Vec::with_capacity(n);
         while let Some(i) = ready.pop() {
             order.push(i);
-            for (_, e) in self.consumers(i) {
-                indeg[e.to] -= 1;
-                if indeg[e.to] == 0 {
-                    ready.push(e.to);
+            for m in self.downstream(i) {
+                if waiting[m] {
+                    waiting[m] = false;
+                    ready.push(m);
                 }
             }
         }
@@ -234,18 +236,14 @@ mod tests {
 
     fn tts() -> Plan {
         let mut p = Plan::default();
-        let lm = p.add("lm", "llama", Kind::Ar);
-        let codec = p.add(
-            "codec",
-            "snac",
-            Kind::Map {
-                stride: 7,
-                lookback: 21,
-                first: 0,
-            },
-        );
-        p.connect(lm, codec, 64);
-        p.outputs.push(codec);
+        let text = p.add("lm", "llama", Kind::Ar, None, &["text"], 64)[0];
+        let codec = Kind::Map {
+            stride: 7,
+            lookback: 21,
+            first: 0,
+        };
+        let audio = p.add("codec", "snac", codec, Some(text), &["audio"], 64)[0];
+        p.outputs.push(audio);
         p
     }
 
@@ -264,22 +262,33 @@ mod tests {
         let p = tts();
         p.validate().unwrap();
         assert_eq!(p.topological().unwrap(), vec![0, 1]);
-        assert_eq!(p.sources().collect::<Vec<_>>(), vec![0]);
+        assert_eq!(p.find("codec.audio"), Some(1));
+        assert_eq!(p.writer(1), Some(1));
+        assert_eq!(p.readers(0).collect::<Vec<_>>(), vec![1]);
     }
 
     #[test]
-    fn rejects_cycles_fan_in_and_dangling_edges() {
+    fn rejects_cycles_two_writers_and_missing_streams() {
         let mut p = tts();
-        p.connect(1, 0, 8);
+        p.nodes[0].input = Some(1);
         assert!(p.validate().unwrap_err().contains("cycle"));
         let mut q = tts();
-        let other = q.add("other", "x", Kind::Ar);
-        q.connect(other, 1, 8);
-        assert!(q.validate().unwrap_err().contains("more than one input"));
-        let mut r = Plan::default();
-        let a = r.add("a", "x", Kind::Ar);
-        r.connect(a, 5, 1);
-        assert!(r.validate().unwrap_err().contains("missing node"));
+        q.nodes[1].outputs.push(0);
+        assert!(q.validate().unwrap_err().contains("more than one writer"));
+        let mut r = tts();
+        r.nodes[1].input = Some(5);
+        assert!(r.validate().unwrap_err().contains("missing stream"));
+        let mut m = Plan::default();
+        m.add("codec", "snac", tts().nodes[1].kind, None, &["audio"], 8);
+        assert!(m.validate().unwrap_err().contains("needs an input"));
+    }
+
+    #[test]
+    fn a_plan_of_inputs_alone_is_refused() {
+        let mut p = Plan::default();
+        let media = p.input("media");
+        p.outputs.push(media);
+        assert_eq!(p.validate(), Err("plan has nothing to run".into()));
     }
 
     #[test]
