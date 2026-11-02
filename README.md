@@ -42,15 +42,19 @@ that no amount of tuning removes:
   <img alt="A pipeline of stage engines against omni's one graph and one scheduler" src="docs/architecture.svg" width="100%">
 </p>
 
-omni does not orchestrate engines. It describes the graph, with four data
-structures and nothing else:
+omni does not orchestrate engines. It starts from one sentence: the real
+world is streams with clocks. Four data structures follow, and nothing
+else:
 
 | | |
 |---|---|
-| **Step** | Every network is a stepper: AR decode, a denoising step, an encoder pass, a vocoder chunk. One scheduler batches steps across requests, whatever the network. |
-| **Page** | One arena per device, one allocator over them all. Weights, KV cache, latents and recurrent state are pages in it. Memory flows between models instead of being carved up. |
-| **Stream** | Nodes are joined by bounded, position-stamped channels. Deadlines come from the sink's clock (when the listener plays it) and inherit upstream. |
-| **Plan** | A request is a DAG of steppers and streams. It is data: printable, diffable, transformed by passes. |
+| **Stream** | The world itself: bounded, position-stamped, with a clock. A clock tells when each position is due (when the listener plays it); deadlines are read from it and inherit upstream. |
+| **Stepper** | How a model keeps up with the world, one step at a time: AR decode, a denoising step, an encoder pass, a vocoder window. One scheduler batches steps across requests, whatever the network. |
+| **Page** | The state a stepper keeps between steps. One arena per device, one allocator over them all; weights, KV cache, latents and recurrent state are pages in it. Memory flows between models instead of being carved up. |
+| **Plan** | Which streams a request joins, and through which steppers. It is data: printable, diffable, transformed by passes. |
+
+The scheduler does one thing: it keeps every clock on time.
+[docs/NAMING.md](docs/NAMING.md) has the vocabulary that follows.
 
 That buys three things:
 
@@ -149,11 +153,16 @@ from omni.engine import Engine
 from omni.models import decoder
 
 engine = Engine("cuda")
-engine.add(decoder("Qwen/Qwen2.5-0.5B-Instruct"))
-engine.submit(plan.llm("lm"), {0: ("tokens", prompt_ids)}, {0: {"max_new": 64, "temperature": 0.0}}, on_event=print)
+engine.add(decoder("Qwen/Qwen2.5-0.5B-Instruct"))  # a stepper called "lm"
+engine.submit(plan.llm("lm"), {"lm": ("tokens", prompt_ids)}, {"lm": {"max_new": 64, "temperature": 0.0}},
+              on_event=print)  # ("output", request, "lm.text", position, length, ("tokens", [id])) ...
 while engine.step():
     pass
 ```
+
+A request names nodes (prompts, sampling) and streams (clocks, the
+client's inputs); `omni explain qwen3-omni` prints a plan, what each node
+reads and writes.
 
 Not yet: tensor parallelism, multi-node, speculative decoding,
 quantization, video input. See [docs/ROADMAP.md](docs/ROADMAP.md).

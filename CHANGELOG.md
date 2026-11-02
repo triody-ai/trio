@@ -1,5 +1,55 @@
 # Changelog
 
+## 0.6.0
+
+omni is named after what it is: the real world is streams with clocks.
+Every name follows from that sentence ([docs/NAMING.md](docs/NAMING.md)),
+and what could not be said in its words is gone rather than renamed.
+Nothing a model computes changes, and neither does the HTTP API.
+
+A plan is nodes and streams. A node reads at most one stream and writes
+named ones, `node.output`; a stream no node writes is one the client
+gives. Edges, ports and source nodes are gone: they were streams under
+other names. A request says what it means by name: prompts, sampling and
+conds by node, clocks and inputs by stream; an output event names its
+stream.
+
+A stepper says how it advances, once, in its manifest: autoregressive, a
+window (`stride`, `lookback`, `first`) or `steps` of denoising. Plans no
+longer repeat it, so the plan builders take no chunk, context, first or
+steps, and a vocoder's windows cannot disagree with its plan's. `fed` is
+gone: an autoregressive node that reads a stream. Each node's stepper is
+resolved once at submit, so the tick no longer looks stepper names up for
+every node of every request.
+
+Streams close; clocks tell time, and the deadline is the scheduler's
+reading of one; a prompt is appended and closed, and a node submitted
+without one takes it that way. `Engine.explain(plan)` prints a plan a node
+a line, what each reads and writes and how it advances, and `omni explain`
+prints the wiring without a model loaded.
+
+For anyone upgrading:
+
+| 0.5 | 0.6 |
+|---|---|
+| `Stream::finish()`, `eos()` | `close()`, `closed()` |
+| `Scheduler::feed(id, node, tokens, close)`, `Engine.feed` | `append(...)` and `close(...)` |
+| `Clock::deadline_ns(pos)` | `Clock::time_ns(pos)`; the deadline is the time less the lead |
+| clocks as `(start_ns, rate, lead_ns)` | `Clock(start, rate, lead)` in seconds, on `time.monotonic()` |
+| `reservation=(period, budget)` | `period=`, `budget=` |
+| `Manifest(kind="ar" / "fed" / "map" / "diffusion")` | `autoregressive=True` / `stride=, lookback=, first=` / `steps=` |
+| `Plan.add(name, stepper, kind, ports=)`, `connect`, `from_port`, `Edge` | `p.add(stepper, input, outputs=(...))` returns the streams it writes |
+| a source node, `("source",)` | `p.input("media")`: a stream the client gives |
+| port 0, port 1 | named outputs: `text`, `hidden`, `codes`, `audio` |
+| `{0: ...}` keyed by node index | keyed by name: `{"thinker": ...}`, `{"code2wav.audio": Clock(...)}` |
+| events `("output", request, node, ...)` | `("output", request, "thinker.text", ...)` |
+| `Engine.truncate(rid, node, pos)` | `Engine.truncate(rid, "thinker.text", at=pos)` |
+| `plan.qwen_omni(chunk=, context=, first=)`, `plan.diffusion(stepper, steps)` | the steppers say it: `Token2Wav(chunk=, first=)`, `Code2Wav(chunk=, context=, first=)`, `Dit(steps=)` |
+| `Lane.streams` | `Lane.cuda_streams` |
+| token2wav's `lead` | its manifest's `first` |
+| Orpheus's `codes` stepper | `filter`: `lm.text -> filter.codes -> snac.audio` |
+| row kinds `"ar"`, `"map"`, `"diffusion"` | `"autoregressive"`, `"window"`, `"denoise"` |
+
 ## 0.5.0
 
 Qwen3-Omni speaks, on two GPUs, and against vLLM-Omni's own two-GPU

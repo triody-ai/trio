@@ -9,9 +9,9 @@ CPU behind the GPU. Since 0.5 a decode row may take several steps a
 launch, each sampled token the next one's input on the device, which
 takes the host off all but one step in k. The rest of it: pack the next
 launch while the current one runs (the scheduler only needs to know that
-a request continues, not which token it sampled), and the same for fed
-rows such as the Qwen3-Omni talker, whose next text vectors are usually
-there already.
+a request continues, not which token it sampled), and the same for rows
+that read pages, such as the Qwen3-Omni talker, whose next text vectors
+are usually there already.
 
 ## Qwen-Omni, the rest of it
 
@@ -35,8 +35,8 @@ speech out. What is left:
   gather, and lets sampling join the decode graph.
 - A growing stride for token2wav: a short first chunk for the first
   audio, long ones after it, since every chunk recomputes 84 codes of
-  context (1.7x the DiT work at 120 codes, 1.35x at 240). The map node's
-  stride is one number in the plan today.
+  context (1.7x the DiT work at 120 codes, 1.35x at 240). The window's
+  stride is one number in token2wav's manifest today.
 
 Qwen3-Omni runs since 0.5, on one GPU or two. At sixteen long answers the
 thinker's MoE reads nearly every expert a step at about half an H100's
@@ -63,5 +63,5 @@ makes the cache work for them too.
 
 ## Vision for the text models
 
-Qwen3.5's vision encoder is a map stepper with its own layout of
+Qwen3.5's vision encoder is a window stepper with its own layout of
 positions (interleaved mrope); the mechanism is the omni encoder's.
