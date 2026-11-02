@@ -100,7 +100,7 @@ pub struct StepperSpec {
     pub kv: Option<(ClassId, u32)>,
     /// Bytes of state read per token of context (cost model input).
     pub state_bytes_per_token: u64,
-    /// Pages of resident state per request (latents, recurrent state).
+    /// Pages of resident state per request (what a denoiser or recurrent layers keep).
     pub state_pages: Option<(ClassId, u32)>,
     pub max_tokens: u32,
     pub max_rows: u32,
@@ -190,9 +190,9 @@ pub struct Launch {
 pub enum RowOutput {
     /// A sampled token (autoregressive rows with `sample`).
     Token(i32),
-    /// A sampled token and what else its position carries downstream: an audio frame's codebooks,
-    /// the first of which is the token the node itself continues from.
-    Frame(Vec<i32>),
+    /// A sampled position that carries more than its token: the token the node continues from, then
+    /// the values that ride with it downstream.
+    Position(Vec<i32>),
     /// A sampled token plus elements for the node's second output.
     TokenAnd(i32, Vec<(Payload, u64)>),
     /// Tokens sampled one after another in a launch of several steps (at most the row's `steps`, the
@@ -936,8 +936,8 @@ impl Scheduler {
                     }
                 }
                 let embeds = read_pages.unwrap_or_default();
-                // Cached KV cannot rebuild recurrent state, nor the hidden states a
-                // second output carries, so such nodes skip the index.
+                // Cached KV cannot rebuild recurrent state, nor what a second output
+                // carries, so such nodes skip the index.
                 if *computed == 0
                     && pages.is_empty()
                     && spec.state_pages.is_none()
@@ -1156,11 +1156,11 @@ impl Scheduler {
                     ..
                 },
             ) => {
-                // What each sampled position carries: its token first (a frame's other codebooks after it).
-                let (frames, extras): (Vec<Vec<i32>>, _) = match out {
+                // What each sampled position carries: its token first, then what rides with it.
+                let (sampled, extras): (Vec<Vec<i32>>, _) = match out {
                     RowOutput::Token(t) => (vec![vec![t]], Vec::new()),
-                    RowOutput::Frame(codes) if !codes.is_empty() => (vec![codes], Vec::new()),
-                    RowOutput::Frame(_) => return Err("an empty frame".into()),
+                    RowOutput::Position(values) if !values.is_empty() => (vec![values], Vec::new()),
+                    RowOutput::Position(_) => return Err("an empty position".into()),
                     RowOutput::TokenAnd(t, extras) => (vec![vec![t]], extras),
                     RowOutput::Tokens(ts, extras) => {
                         (ts.into_iter().map(|t| vec![t]).collect(), extras)
@@ -1168,21 +1168,21 @@ impl Scheduler {
                     RowOutput::Elements(extras) => (Vec::new(), extras),
                     RowOutput::Nothing => (Vec::new(), Vec::new()),
                 };
-                // The step computed the chunk and fed each sampled token but the last.
-                *computed += chunk.len() + frames.len().saturating_sub(1);
+                // The step computed the chunk and each sampled token but the last, as the next one's input.
+                *computed += chunk.len() + sampled.len().saturating_sub(1);
                 // Until the extras are pushed, the step's emit pages are ours to give back.
                 let checked = (|| -> Result<(), &'static str> {
-                    if *sample == frames.is_empty() {
+                    if *sample == sampled.is_empty() {
                         return Err(if *sample {
                             "expected a token"
                         } else {
                             "unexpected token"
                         });
                     }
-                    if frames.len() > *steps as usize {
+                    if sampled.len() > *steps as usize {
                         return Err("more tokens than the row's steps");
                     }
-                    if frames.len() as u64 > req.streams[main].credit() {
+                    if sampled.len() as u64 > req.streams[main].credit() {
                         return Err("output window full");
                     }
                     let total: u64 = extras.iter().map(|(_, len)| len).sum();
@@ -1219,8 +1219,8 @@ impl Scheduler {
                         .push(payload, len)
                         .expect("credit was checked");
                 }
-                for frame in frames {
-                    let t = frame[0];
+                for values in sampled {
+                    let t = values[0];
                     tokens.push(t);
                     *generated += 1;
                     let (_, tpp) = spec.kv.unwrap();
@@ -1229,7 +1229,7 @@ impl Scheduler {
                         hashes.extend(more);
                     }
                     req.streams[main]
-                        .push(Payload::Tokens(frame), 1)
+                        .push(Payload::Tokens(values), 1)
                         .map_err(|_| "output window full")?;
                     if sampling.eos.contains(&t) || *generated >= sampling.max_new {
                         *done = true;
@@ -1747,7 +1747,7 @@ mod tests {
         let kv = arena.class("kv", 512 * 1024);
         let mut s = Scheduler::new(arena);
         let id = s.register(StepperSpec {
-            name: "lm".into(),
+            name: "ar".into(),
             advance: Advance::Autoregressive,
             kv: Some((kv, 4)),
             state_bytes_per_token: 1000,
@@ -1764,8 +1764,7 @@ mod tests {
 
     fn lm_plan() -> Plan {
         let mut p = Plan::default();
-        let text = p.add("lm", "lm", None, &["text"], 1 << 20);
-        p.outputs = text;
+        p.outputs = p.add("ar", "ar", None, &["tokens"], 1 << 20);
         p
     }
 
@@ -1838,9 +1837,9 @@ mod tests {
 
     #[test]
     fn a_node_advances_as_its_stepper_says_and_reads_what_that_needs() {
-        let mut s = tts_sched();
+        let mut s = window_sched();
         let mut p = Plan::default();
-        p.outputs = p.add("codec", "codec", None, &["audio"], 8);
+        p.outputs = p.add("window", "window", None, &["out"], 8);
         let err = s.submit(
             1,
             p,
@@ -1851,9 +1850,9 @@ mod tests {
             0,
             HashMap::new(),
         );
-        assert_eq!(err, Err("node codec has no stream to step over".into()));
+        assert_eq!(err, Err("node window has no stream to step over".into()));
         let mut p = lm_plan();
-        p.add("talker", "lm", Some(0), &["codes"], 8);
+        p.add("downstream", "ar", Some(0), &["tokens"], 8);
         let err = s.submit(
             1,
             p,
@@ -1866,7 +1865,7 @@ mod tests {
         );
         assert_eq!(
             err,
-            Err("node talker reads lm.text: its prompt needs -1 where the pages go".into())
+            Err("node downstream reads ar.tokens: its prompt needs -1 where the pages go".into())
         );
         let bad = Advance::Window {
             stride: 2,
@@ -1955,7 +1954,7 @@ mod tests {
             vec![
                 Event::Output {
                     request: 1,
-                    stream: "lm.text".into(),
+                    stream: "ar.tokens".into(),
                     element: ElementOut {
                         pos: 0,
                         len: 1,
@@ -2045,11 +2044,11 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_is_one_position_carrying_its_codebooks() {
+    fn a_position_may_carry_several_tokens() {
         let (mut s, _, _) = sched(8, 64);
         submit(&mut s, 1, &[1, 2], 2);
         let l = s.tick(0);
-        s.complete(l[0].id, vec![RowOutput::Frame(vec![7, 30, 31])], 0.001)
+        s.complete(l[0].id, vec![RowOutput::Position(vec![7, 30, 31])], 0.001)
             .unwrap();
         let l = s.tick(0);
         let RowKind::Autoregressive { tokens, .. } = &l[0].rows[0].kind else {
@@ -2058,11 +2057,11 @@ mod tests {
         assert_eq!(
             tokens,
             &vec![7],
-            "the node continues from the frame's first code"
+            "the node continues from the position's first token"
         );
-        s.complete(l[0].id, vec![RowOutput::Frame(vec![8, 40, 41])], 0.001)
+        s.complete(l[0].id, vec![RowOutput::Position(vec![8, 40, 41])], 0.001)
             .unwrap();
-        let frames: Vec<Payload> = s
+        let positions: Vec<Payload> = s
             .drain_events()
             .into_iter()
             .filter_map(|e| match e {
@@ -2071,7 +2070,7 @@ mod tests {
             })
             .collect();
         assert_eq!(
-            frames,
+            positions,
             vec![
                 Payload::Tokens(vec![7, 30, 31]),
                 Payload::Tokens(vec![8, 40, 41])
@@ -2388,17 +2387,17 @@ mod tests {
         assert_eq!((tokens.as_slice(), *start), ([8].as_slice(), 7));
     }
 
-    fn tts_plan() -> Plan {
+    fn window_plan() -> Plan {
         let mut p = Plan::default();
-        let text = p.add("lm", "lm", None, &["text"], 4);
-        p.outputs = p.add("codec", "codec", Some(text[0]), &["audio"], 1 << 20);
+        let ar = p.add("ar", "ar", None, &["tokens"], 4);
+        p.outputs = p.add("window", "window", Some(ar[0]), &["out"], 1 << 20);
         p
     }
 
-    fn tts_sched() -> Scheduler {
+    fn window_sched() -> Scheduler {
         let (mut s, _, _) = sched(8, 64);
         s.register(StepperSpec {
-            name: "codec".into(),
+            name: "window".into(),
             advance: Advance::Window {
                 stride: 2,
                 lookback: 2,
@@ -2418,8 +2417,8 @@ mod tests {
     }
 
     #[test]
-    fn map_node_consumes_in_strides_with_lookback_and_backpressure() {
-        let mut s = tts_sched();
+    fn a_window_consumes_in_strides_with_lookback_and_backpressure() {
+        let mut s = window_sched();
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(vec![1]));
         let mut sampling = HashMap::new();
@@ -2433,7 +2432,7 @@ mod tests {
         );
         s.submit(
             1,
-            tts_plan(),
+            window_plan(),
             prompts,
             sampling,
             HashMap::new(),
@@ -2467,7 +2466,7 @@ mod tests {
                 s.complete(l.id, outs, 0.001).unwrap();
             }
             for e in s.drain_events() {
-                if matches!(e, Event::Output { stream, .. } if stream == "codec.audio") {
+                if matches!(e, Event::Output { stream, .. } if stream == "window.out") {
                     outputs += 1;
                 }
             }
@@ -2479,8 +2478,8 @@ mod tests {
 
     #[test]
     fn a_stepper_in_flight_gets_no_second_launch_while_others_run_on() {
-        let mut s = tts_sched();
-        let mut p = tts_plan();
+        let mut s = window_sched();
+        let mut p = window_plan();
         p.streams[0].window = 64;
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(vec![1]));
@@ -2504,7 +2503,7 @@ mod tests {
             HashMap::new(),
         )
         .unwrap();
-        // The codec takes its first two tokens and stays out; the lm goes on without it.
+        // The window takes its first two tokens and stays out; the ar node goes on without it.
         let mut held = None;
         for _ in 0..8 {
             for l in s.tick(0) {
@@ -2515,7 +2514,7 @@ mod tests {
                     RowKind::Window { .. } => {
                         assert!(
                             held.is_none(),
-                            "a second codec launch while the first is in flight"
+                            "a second window launch while the first is in flight"
                         );
                         held = Some(l.id);
                     }
@@ -2523,35 +2522,35 @@ mod tests {
                 }
             }
         }
-        let held = held.expect("the codec ran");
+        let held = held.expect("the window ran");
         s.complete(
             held,
             vec![RowOutput::Elements(vec![(Payload::Bytes(vec![0]), 1)])],
             0.001,
         )
         .unwrap();
-        // Back from flight, it takes everything the lm made meanwhile.
+        // Back from flight, it takes everything the ar node made meanwhile.
         let l = s
             .tick(0)
             .into_iter()
             .find(|l| matches!(l.rows[0].kind, RowKind::Window { .. }));
         let Some(RowKind::Window { from, to, .. }) = l.map(|l| l.rows[0].kind.clone()) else {
-            panic!("the codec runs again")
+            panic!("the window runs again")
         };
         assert_eq!((from, to), (0, 4));
     }
 
     #[test]
-    fn a_map_nodes_steps_grow_from_its_first() {
-        let mut s = tts_sched();
+    fn a_windows_steps_grow_from_its_first() {
+        let mut s = window_sched();
         s.steppers[1].spec.advance = Advance::Window {
             stride: 8,
             lookback: 0,
             first: 2,
         };
         let mut p = Plan::default();
-        let text = p.add("lm", "lm", None, &["text"], 16);
-        p.outputs = p.add("codec", "codec", Some(text[0]), &["audio"], 1 << 20);
+        let ar = p.add("ar", "ar", None, &["tokens"], 16);
+        p.outputs = p.add("window", "window", Some(ar[0]), &["out"], 1 << 20);
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(vec![1]));
         let mut sampling = HashMap::new();
@@ -2603,10 +2602,10 @@ mod tests {
     }
 
     #[test]
-    fn map_node_flushes_when_its_input_ends_on_a_boundary() {
-        // lm -> filter (stride 1) -> codec (stride 2).  The filter drops the
-        // final token, so the codec's input finishes with nothing pending.
-        let mut s = tts_sched();
+    fn a_window_flushes_when_its_input_ends_on_a_boundary() {
+        // ar -> filter (stride 1) -> window (stride 2).  The filter drops the
+        // final token, so the window's input closes with nothing pending.
+        let mut s = window_sched();
         s.register(StepperSpec {
             name: "filter".into(),
             advance: Advance::Window {
@@ -2630,9 +2629,9 @@ mod tests {
             first: 0,
         };
         let mut p = Plan::default();
-        let text = p.add("lm", "lm", None, &["text"], 8);
-        let codes = p.add("filter", "filter", Some(text[0]), &["codes"], 8);
-        p.outputs = p.add("codec", "codec", Some(codes[0]), &["audio"], 1 << 20);
+        let ar = p.add("ar", "ar", None, &["tokens"], 8);
+        let kept = p.add("filter", "filter", Some(ar[0]), &["tokens"], 8);
+        p.outputs = p.add("window", "window", Some(kept[0]), &["out"], 1 << 20);
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(vec![1]));
         let mut sampling = HashMap::new();
@@ -2656,7 +2655,7 @@ mod tests {
         )
         .unwrap();
         let mut produced = 0;
-        let mut codec_launches = Vec::new();
+        let mut window_launches = Vec::new();
         for _ in 0..30 {
             let ls = s.tick(0);
             if ls.is_empty() {
@@ -2679,7 +2678,7 @@ mod tests {
                                 .collect(),
                         ),
                         (_, RowKind::Window { fresh, last, .. }) => {
-                            codec_launches.push((*fresh, *last));
+                            window_launches.push((*fresh, *last));
                             RowOutput::Elements(if *fresh > 0 {
                                 vec![(Payload::Bytes(vec![0, 0]), 2)]
                             } else {
@@ -2692,7 +2691,7 @@ mod tests {
                 s.complete(l.id, outs, 0.001).unwrap();
             }
         }
-        assert_eq!(codec_launches, vec![(2, false), (2, false), (0, true)]);
+        assert_eq!(window_launches, vec![(2, false), (2, false), (0, true)]);
         assert!(matches!(
             s.drain_events().last(),
             Some(Event::Finished { request: 1 })
@@ -2702,9 +2701,9 @@ mod tests {
 
     #[test]
     fn deadline_propagates_upstream() {
-        let s = tts_sched();
+        let s = window_sched();
         let mut req = Request {
-            plan: tts_plan(),
+            plan: window_plan(),
             steppers: vec![0, 1],
             nodes: vec![
                 NodeState::Autoregressive {
@@ -2743,12 +2742,12 @@ mod tests {
             seq: 0,
             failed: false,
         };
-        // Codec produces 2 positions per step; its period is 10 ms.
+        // The window produces 2 positions per step; its period is 10 ms.
         req.streams[1].push(Payload::Bytes(vec![0, 0]), 2).unwrap();
         if let NodeState::Window { consumed, .. } = &mut req.nodes[1] {
             *consumed = 2;
         }
-        // Token 2 feeds codec step 1 whose output starts at position 2 -> 2 s.
+        // Token 2 goes to the window's step 1, whose output starts at position 2 -> 2 s.
         assert_eq!(s.deadline(&req, 0, 2), Some(2_000_000_000 - 10_000_000));
         assert_eq!(s.deadline(&req, 0, 3), Some(2_000_000_000 - 10_000_000));
         assert_eq!(s.deadline(&req, 0, 4), Some(4_000_000_000 - 10_000_000));
@@ -2756,7 +2755,7 @@ mod tests {
 
     #[test]
     fn truncate_rolls_back_generation_and_consumers() {
-        let mut s = tts_sched();
+        let mut s = window_sched();
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(vec![1, 2, 3]));
         let mut sampling = HashMap::new();
@@ -2770,7 +2769,7 @@ mod tests {
         );
         s.submit(
             1,
-            tts_plan(),
+            window_plan(),
             prompts,
             sampling,
             HashMap::new(),
@@ -2779,7 +2778,7 @@ mod tests {
             HashMap::new(),
         )
         .unwrap();
-        // Prefill + 4 decodes; codec consumes the first 2 tokens.
+        // Prefill + 4 decodes; the window consumes the first 2 tokens.
         for _ in 0..6 {
             for l in s.tick(0) {
                 let outs = l
@@ -2834,16 +2833,16 @@ mod tests {
     }
 
     #[test]
-    fn diffusion_runs_fixed_steps_then_emits() {
+    fn denoising_runs_fixed_steps_then_emits() {
         let mut arena = Arena::new(8 * MB, 2 * MB);
-        let latent = arena.class("latent", MB);
+        let resident = arena.class("resident", MB);
         let mut s = Scheduler::new(arena);
         s.register(StepperSpec {
-            name: "dit".into(),
+            name: "denoise".into(),
             advance: Advance::Denoise { steps: 3 },
             kv: None,
             state_bytes_per_token: 0,
-            state_pages: Some((latent, 2)),
+            state_pages: Some((resident, 2)),
             max_tokens: 8,
             max_rows: 8,
             reservation: None,
@@ -2852,7 +2851,7 @@ mod tests {
             decode_steps: 1,
         });
         let mut p = Plan::default();
-        p.outputs = p.add("dit", "dit", None, &["image"], 4);
+        p.outputs = p.add("denoise", "denoise", None, &["out"], 4);
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(vec![207]));
         s.submit(
@@ -2903,7 +2902,7 @@ mod tests {
         assert_eq!(steps, vec![0, 1, 2]);
         assert_eq!(events.len(), 2);
         assert_eq!(events[1], Event::Finished { request: 1 });
-        assert_eq!(s.arena.available(latent), 8);
+        assert_eq!(s.arena.available(resident), 8);
     }
 
     #[test]
@@ -2965,7 +2964,7 @@ mod stateful_tests {
 
     fn plan() -> Plan {
         let mut p = Plan::default();
-        p.outputs = p.add("lm", "hybrid", None, &["text"], 1 << 20);
+        p.outputs = p.add("ar", "recurrent", None, &["tokens"], 1 << 20);
         p
     }
 
@@ -2976,7 +2975,7 @@ mod stateful_tests {
         let state = arena.class("state", MB);
         let mut s = Scheduler::new(arena);
         s.register(StepperSpec {
-            name: "hybrid".into(),
+            name: "recurrent".into(),
             advance: Advance::Autoregressive,
             kv: Some((kv, 4)),
             state_bytes_per_token: 0,
@@ -3057,14 +3056,14 @@ mod fed_tests {
 
     const MB: usize = 1 << 20;
 
-    /// thinker (writes text, and hidden-state pages with `window` positions of room) -> talker
-    /// (fed by the hidden states).
+    /// upstream (writes tokens, and pages with `window` positions of room) -> downstream (reads the
+    /// pages).
     fn setup(window: u64) -> (Scheduler, ClassId, Plan) {
         let mut arena = Arena::new(16 * MB, 2 * MB);
         let kv = arena.class("kv", 512 * 1024);
-        let feed = arena.class("feed", 64 * 1024);
+        let page_class = arena.class("pages", 64 * 1024);
         let mut s = Scheduler::new(arena);
-        for name in ["thinker", "talker"] {
+        for name in ["upstream", "downstream"] {
             s.register(StepperSpec {
                 name: name.into(),
                 advance: Advance::Autoregressive,
@@ -3074,25 +3073,31 @@ mod fed_tests {
                 max_tokens: 64,
                 max_rows: 8,
                 reservation: None,
-                emit: (name == "thinker").then_some(feed),
+                emit: (name == "upstream").then_some(page_class),
                 emit_extra: 2,
                 decode_steps: 1,
             });
         }
         let mut p = Plan::default();
-        let thinker = p.add("thinker", "thinker", None, &["text", "hidden"], window);
-        p.streams[thinker[0]].window = 1 << 20;
-        let codes = p.add("talker", "talker", Some(thinker[1]), &["codes"], 1 << 20);
-        p.outputs = vec![thinker[0], codes[0]];
-        (s, feed, p)
+        let upstream = p.add("upstream", "upstream", None, &["tokens", "pages"], window);
+        p.streams[upstream[0]].window = 1 << 20;
+        let codes = p.add(
+            "downstream",
+            "downstream",
+            Some(upstream[1]),
+            &["tokens"],
+            1 << 20,
+        );
+        p.outputs = vec![upstream[0], codes[0]];
+        (s, page_class, p)
     }
 
     #[test]
-    fn talker_prompt_comes_from_the_thinker_then_one_feed_per_step() {
-        let (mut s, feed, p) = setup(16);
+    fn a_prompt_of_pages_comes_from_upstream_then_one_page_per_step() {
+        let (mut s, page_class, p) = setup(16);
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(vec![1, 2, 3, 4, 5])); // 5 prompt tokens
-        prompts.insert(1, Payload::Tokens(vec![-1; 6])); // talker prompt: 5 prompt vectors + the first reply vector
+        prompts.insert(1, Payload::Tokens(vec![-1; 6])); // downstream prompt: 5 prompt vectors + the first reply vector
         let mut sampling = HashMap::new();
         sampling.insert(
             0,
@@ -3124,7 +3129,7 @@ mod fed_tests {
         )
         .unwrap();
 
-        let mut talker_rows: Vec<(usize, usize, bool, Vec<i32>)> = Vec::new(); // (start, embeds, sample, tokens)
+        let mut downstream_rows: Vec<(usize, usize, bool, Vec<i32>)> = Vec::new(); // (start, embeds, sample, tokens)
         let mut events = Vec::new();
         for _ in 0..40 {
             let launches = s.tick(0);
@@ -3147,10 +3152,16 @@ mod fed_tests {
                         panic!()
                     };
                     if l.stepper == 0 {
-                        // The thinker fills one of its pages per position; the two spare ones go back.
+                        // The upstream fills one of its pages per position; the two spare ones go back.
                         assert_eq!(emit.len(), tokens.len() + 2);
                         let pages = emit[..tokens.len()].to_vec();
-                        let extra = (Payload::Pages { class: feed, pages }, tokens.len() as u64);
+                        let extra = (
+                            Payload::Pages {
+                                class: page_class,
+                                pages,
+                            },
+                            tokens.len() as u64,
+                        );
                         outs.push(if *sample {
                             RowOutput::TokenAnd(7, vec![extra])
                         } else {
@@ -3158,7 +3169,12 @@ mod fed_tests {
                         });
                     } else {
                         assert_eq!(cond, &Some(Payload::Tokens(vec![42])));
-                        talker_rows.push((*start as usize, embeds.len(), *sample, tokens.clone()));
+                        downstream_rows.push((
+                            *start as usize,
+                            embeds.len(),
+                            *sample,
+                            tokens.clone(),
+                        ));
                         outs.push(if *sample {
                             RowOutput::Token(9)
                         } else {
@@ -3170,36 +3186,36 @@ mod fed_tests {
             }
             events.extend(s.drain_events());
         }
-        // Prefill as the thinker's pages come: its 5 prompt positions as soon as they are
-        // there, then the first feed, sampling at the end.
-        assert_eq!(talker_rows[0], (0, 5, false, vec![-1; 5]));
-        assert_eq!(talker_rows[1], (5, 1, true, vec![-1]));
-        // The thinker computed 7 positions (5 prompt, 2 decode inputs); after the
-        // 6 the prompt took, one feed remains, then the talker runs on nothing.
-        let decode: Vec<(usize, usize)> = talker_rows[2..].iter().map(|r| (r.0, r.1)).collect();
+        // Prefill as the upstream's pages come: its 5 prompt positions as soon as they are
+        // there, then the first page after it, sampling at the end.
+        assert_eq!(downstream_rows[0], (0, 5, false, vec![-1; 5]));
+        assert_eq!(downstream_rows[1], (5, 1, true, vec![-1]));
+        // The upstream computed 7 positions (5 prompt, 2 decode inputs); after the
+        // 6 the prompt took, one page remains, then the downstream runs on nothing.
+        let decode: Vec<(usize, usize)> = downstream_rows[2..].iter().map(|r| (r.0, r.1)).collect();
         assert_eq!(decode, vec![(6, 1), (7, 0), (8, 0), (9, 0)]);
-        assert!(talker_rows[2..].iter().all(|r| r.2 && r.3 == vec![9]));
-        let thinker_out = events
+        assert!(downstream_rows[2..].iter().all(|r| r.2 && r.3 == vec![9]));
+        let upstream_out = events
             .iter()
-            .filter(|e| matches!(e, Event::Output { stream, .. } if stream == "thinker.text"))
+            .filter(|e| matches!(e, Event::Output { stream, .. } if stream == "upstream.tokens"))
             .count();
-        let talker_out = events
+        let downstream_out = events
             .iter()
-            .filter(|e| matches!(e, Event::Output { stream, .. } if stream == "talker.codes"))
+            .filter(|e| matches!(e, Event::Output { stream, .. } if stream == "downstream.tokens"))
             .count();
-        assert_eq!((thinker_out, talker_out), (3, 5));
+        assert_eq!((upstream_out, downstream_out), (3, 5));
         assert_eq!(events.last(), Some(&Event::Finished { request: 1 }));
         assert!(s.is_empty());
-        // Every hidden-state page was consumed and freed; one chunk stays a KV slab.
-        assert_eq!(s.arena.available(feed), 16 * MB / (64 * 1024) - 32);
+        // Every page was consumed and freed; one chunk stays a KV slab.
+        assert_eq!(s.arena.available(page_class), 16 * MB / (64 * 1024) - 32);
     }
 
-    fn submit(s: &mut Scheduler, p: Plan, id: RequestId, prompt: &[i32], thinker_new: u32) {
+    fn submit(s: &mut Scheduler, p: Plan, id: RequestId, prompt: &[i32], upstream_new: u32) {
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(prompt.to_vec()));
         prompts.insert(1, Payload::Tokens(vec![-1; prompt.len() + 1]));
         let mut sampling = HashMap::new();
-        for (n, max_new) in [(0, thinker_new), (1, 2)] {
+        for (n, max_new) in [(0, upstream_new), (1, 2)] {
             sampling.insert(
                 n,
                 SamplingParams {
@@ -3222,8 +3238,8 @@ mod fed_tests {
         .unwrap();
     }
 
-    /// Tick until nothing launches.  Thinker rows emit one page per position when `pages`.
-    fn drive(s: &mut Scheduler, feed: ClassId, pages: bool) -> Vec<Event> {
+    /// Tick until nothing launches.  Upstream rows emit one page per position when `pages`.
+    fn drive(s: &mut Scheduler, page_class: ClassId, pages: bool) -> Vec<Event> {
         let mut events = Vec::new();
         for _ in 0..40 {
             let launches = s.tick(0);
@@ -3250,11 +3266,17 @@ mod fed_tests {
                                 RowOutput::Token(9)
                             } else {
                                 RowOutput::Nothing
-                            }; // a talker chunk before its last samples nothing
+                            }; // a downstream chunk before its last samples nothing
                         }
                         let extras = if pages {
                             let pages = emit[..tokens.len()].to_vec();
-                            vec![(Payload::Pages { class: feed, pages }, tokens.len() as u64)]
+                            vec![(
+                                Payload::Pages {
+                                    class: page_class,
+                                    pages,
+                                },
+                                tokens.len() as u64,
+                            )]
                         } else {
                             vec![]
                         };
@@ -3273,12 +3295,12 @@ mod fed_tests {
     }
 
     #[test]
-    fn a_cached_prompt_is_recomputed_for_the_talker() {
-        let (mut s, feed, p) = setup(16);
+    fn a_cached_prompt_is_recomputed_for_the_node_downstream() {
+        let (mut s, page_class, p) = setup(16);
         submit(&mut s, p.clone(), 1, &[1, 2, 3, 4, 5], 2);
-        let events = drive(&mut s, feed, true);
+        let events = drive(&mut s, page_class, true);
         assert_eq!(events.last(), Some(&Event::Finished { request: 1 }));
-        // The same prompt again: its KV is in the index, but the talker needs every hidden state.
+        // The same prompt again: its KV is in the index, but the downstream needs every page.
         submit(&mut s, p, 2, &[1, 2, 3, 4, 5], 2);
         let l = s.tick(0);
         let RowKind::Autoregressive { tokens, start, .. } = &l[0].rows[0].kind else {
@@ -3288,24 +3310,24 @@ mod fed_tests {
     }
 
     #[test]
-    fn a_feed_that_ends_short_fails_the_request() {
-        let (mut s, feed, p) = setup(16);
-        let before = s.arena.available(feed);
+    fn pages_that_end_short_fail_the_request() {
+        let (mut s, page_class, p) = setup(16);
+        let before = s.arena.available(page_class);
         submit(&mut s, p, 1, &[1, 2, 3, 4, 5], 1);
-        let events = drive(&mut s, feed, false);
+        let events = drive(&mut s, page_class, false);
         assert!(matches!(
             events.last(),
-            Some(Event::Failed { request: 1, reason }) if reason == "node talker got 0 of its 6 prompt positions"
+            Some(Event::Failed { request: 1, reason }) if reason == "node downstream got 0 of its 6 prompt positions"
         ));
         assert!(s.is_empty());
-        // The pages the thinker did not use went back; one chunk stays a KV slab.
-        assert_eq!(s.arena.available(feed), before - 32);
+        // The pages the upstream did not use went back; one chunk stays a KV slab.
+        assert_eq!(s.arena.available(page_class), before - 32);
     }
 
     #[test]
     fn an_abort_in_flight_gives_the_emit_pages_back() {
-        let (mut s, feed, p) = setup(16);
-        let before = s.arena.available(feed);
+        let (mut s, page_class, p) = setup(16);
+        let before = s.arena.available(page_class);
         submit(&mut s, p, 1, &[1, 2, 3, 4, 5], 2);
         let l = s.tick(0).remove(0);
         let RowKind::Autoregressive { tokens, emit, .. } = &l.rows[0].kind else {
@@ -3316,12 +3338,18 @@ mod fed_tests {
         s.abort(1);
         let out = RowOutput::TokenAnd(
             7,
-            vec![(Payload::Pages { class: feed, pages }, tokens.len() as u64)],
+            vec![(
+                Payload::Pages {
+                    class: page_class,
+                    pages,
+                },
+                tokens.len() as u64,
+            )],
         );
         s.complete(l.id, vec![out], 0.001).unwrap();
         assert!(s.is_empty());
         assert_eq!(
-            s.arena.available(feed),
+            s.arena.available(page_class),
             before - 32,
             "one chunk stays a KV slab"
         );
@@ -3329,14 +3357,14 @@ mod fed_tests {
 
     #[test]
     fn a_failed_launch_gives_the_emit_pages_back() {
-        let (mut s, feed, p) = setup(16);
-        let before = s.arena.available(feed);
+        let (mut s, page_class, p) = setup(16);
+        let before = s.arena.available(page_class);
         submit(&mut s, p, 1, &[1, 2, 3, 4, 5], 2);
         let l = s.tick(0).remove(0);
         s.fail_launch(l.id, "kernel exploded").unwrap();
         assert!(s.is_empty());
         assert_eq!(
-            s.arena.available(feed),
+            s.arena.available(page_class),
             before - 32,
             "one chunk stays a KV slab"
         );
@@ -3344,12 +3372,12 @@ mod fed_tests {
 
     #[test]
     fn a_refused_truncate_changes_nothing() {
-        let (mut s, feed, p) = setup(16);
+        let (mut s, page_class, p) = setup(16);
         submit(&mut s, p, 1, &[1, 2, 3, 4, 5], 3);
-        let events = drive(&mut s, feed, true);
+        let events = drive(&mut s, page_class, true);
         assert_eq!(events.last(), Some(&Event::Finished { request: 1 }));
-        // On a live request: the talker is fed, so it cannot be rewound, and its stream stays put.
-        let (mut s, feed, p) = setup(16);
+        // On a live request: the downstream reads pages, so it cannot be rewound, and its stream stays put.
+        let (mut s, page_class, p) = setup(16);
         submit(&mut s, p, 1, &[1, 2, 3, 4, 5], 8);
         while s.requests[&1].streams[2].head() == 0 {
             let launches = s.tick(0);
@@ -3376,8 +3404,13 @@ mod fed_tests {
                             };
                         }
                         let pages = emit[..tokens.len()].to_vec();
-                        let extras =
-                            vec![(Payload::Pages { class: feed, pages }, tokens.len() as u64)];
+                        let extras = vec![(
+                            Payload::Pages {
+                                class: page_class,
+                                pages,
+                            },
+                            tokens.len() as u64,
+                        )];
                         if *sample {
                             RowOutput::TokenAnd(7, extras)
                         } else {
@@ -3403,12 +3436,12 @@ mod fed_tests {
 
     #[test]
     fn out_of_memory_with_nothing_to_preempt_fails_instead_of_spinning() {
-        // Two chunks: one holds the feed pages, the other four KV pages of four tokens.
+        // Two chunks: one holds the pages upstream writes, the other four KV pages of four tokens.
         let mut arena = Arena::new(4 * MB, 2 * MB);
         let kv = arena.class("kv", 512 * 1024);
-        let feed = arena.class("feed", 64 * 1024);
+        let page_class = arena.class("pages", 64 * 1024);
         let mut s = Scheduler::new(arena);
-        for name in ["thinker", "talker"] {
+        for name in ["upstream", "downstream"] {
             s.register(StepperSpec {
                 name: name.into(),
                 advance: Advance::Autoregressive,
@@ -3418,18 +3451,24 @@ mod fed_tests {
                 max_tokens: 64,
                 max_rows: 8,
                 reservation: None,
-                emit: (name == "thinker").then_some(feed),
+                emit: (name == "upstream").then_some(page_class),
                 emit_extra: 2,
                 decode_steps: 1,
             });
         }
         let mut p = Plan::default();
-        let thinker = p.add("thinker", "thinker", None, &["text", "hidden"], 1 << 20);
-        let codes = p.add("talker", "talker", Some(thinker[1]), &["codes"], 1 << 20);
-        p.outputs = vec![thinker[0], codes[0]];
+        let upstream = p.add("upstream", "upstream", None, &["tokens", "pages"], 1 << 20);
+        let codes = p.add(
+            "downstream",
+            "downstream",
+            Some(upstream[1]),
+            &["tokens"],
+            1 << 20,
+        );
+        p.outputs = vec![upstream[0], codes[0]];
         submit(&mut s, p.clone(), 1, &[1, 2, 3, 4, 5], 30);
         submit(&mut s, p, 2, &[1, 2, 3, 4, 5], 30);
-        let events = drive(&mut s, feed, true);
+        let events = drive(&mut s, page_class, true);
         assert!(
             events
                 .iter()
@@ -3439,13 +3478,13 @@ mod fed_tests {
         assert!(s.is_empty(), "every request ended, none spins");
     }
 
-    /// audio (the client gives it) -> encoder (map, emits one page per position) -> thinker (fed:
+    /// bytes (the client gives them) -> encoder (a window, emits one page per position) -> upstream (reads:
     /// tokens with -1 where the encoder's pages go).
     #[test]
-    fn a_given_stream_feeds_an_encoder_whose_pages_fill_a_prompts_placeholders() {
+    fn a_given_stream_reaches_an_encoder_whose_pages_fill_a_prompts_placeholders() {
         let mut arena = Arena::new(16 * MB, 2 * MB);
         let kv = arena.class("kv", 512 * 1024);
-        let feed = arena.class("feed", 64 * 1024);
+        let page_class = arena.class("pages", 64 * 1024);
         let mut s = Scheduler::new(arena);
         s.register(StepperSpec {
             name: "encoder".into(),
@@ -3460,12 +3499,12 @@ mod fed_tests {
             max_tokens: 64,
             max_rows: 8,
             reservation: None,
-            emit: Some(feed),
+            emit: Some(page_class),
             emit_extra: 2,
             decode_steps: 1,
         });
         s.register(StepperSpec {
-            name: "thinker".into(),
+            name: "upstream".into(),
             advance: Advance::Autoregressive,
             kv: Some((kv, 4)),
             state_bytes_per_token: 0,
@@ -3478,9 +3517,15 @@ mod fed_tests {
             decode_steps: 1,
         });
         let mut p = Plan::default();
-        let audio = p.input("audio");
-        let embeds = p.add("encoder", "encoder", Some(audio), &["embeds"], 8);
-        p.outputs = p.add("thinker", "thinker", Some(embeds[0]), &["text"], 1 << 20);
+        let given = p.input("bytes");
+        let embeds = p.add("encoder", "encoder", Some(given), &["pages"], 8);
+        p.outputs = p.add(
+            "upstream",
+            "upstream",
+            Some(embeds[0]),
+            &["tokens"],
+            1 << 20,
+        );
         let t = 1;
         let mut prompts = HashMap::new();
         prompts.insert(t, Payload::Tokens(vec![10, -1, -1, -1, 11]));
@@ -3494,8 +3539,8 @@ mod fed_tests {
             },
         );
         let mut inputs = HashMap::new();
-        inputs.insert(audio, vec![(Payload::Bytes(vec![1, 2, 3]), 3)]); // one clip, three positions
-        let before = s.arena.available(feed);
+        inputs.insert(given, vec![(Payload::Bytes(vec![1, 2, 3]), 3)]); // one element, three positions
+        let before = s.arena.available(page_class);
         s.submit(
             1,
             p,
@@ -3507,16 +3552,16 @@ mod fed_tests {
             inputs,
         )
         .unwrap();
-        // The encoder runs once over the whole clip; meanwhile the thinker runs the text before it.
+        // The encoder runs once over the whole element; meanwhile upstream runs the tokens before it.
         let mut launches = s.tick(0);
         assert_eq!(launches.len(), 2);
-        let text = launches.pop().unwrap();
+        let prompt = launches.pop().unwrap();
         let RowKind::Autoregressive {
             tokens,
             embeds,
             sample,
             ..
-        } = &text.rows[0].kind
+        } = &prompt.rows[0].kind
         else {
             panic!()
         };
@@ -3524,7 +3569,7 @@ mod fed_tests {
             (tokens.as_slice(), embeds.len(), *sample),
             (&[10][..], 0, false)
         );
-        s.complete(text.id, vec![RowOutput::Nothing], 0.001)
+        s.complete(prompt.id, vec![RowOutput::Nothing], 0.001)
             .unwrap();
         let l = launches.pop().unwrap();
         assert_eq!(l.stepper, 0);
@@ -3544,7 +3589,7 @@ mod fed_tests {
             l.id,
             vec![RowOutput::Elements(vec![(
                 Payload::Pages {
-                    class: feed,
+                    class: page_class,
                     pages: pages.clone(),
                 },
                 3,
@@ -3552,8 +3597,8 @@ mod fed_tests {
             0.001,
         )
         .unwrap();
-        // Now the rest of the thinker's prefill, in chunks of three: each carries the pages of
-        // its own placeholders and the tokens before it, since where a fed prompt's positions
+        // Now the rest of the upstream's prefill, in chunks of three: each carries the pages of
+        // its own placeholders and the tokens before it, since where a prompt's positions
         // go depends on what came before.
         let l = s.tick(0).into_iter().next().unwrap();
         assert_eq!(l.stepper, 1);
@@ -3600,7 +3645,7 @@ mod fed_tests {
             (&[11][..], &[][..], true, &[10, -1, -1, -1][..])
         );
         s.complete(l.id, vec![RowOutput::Token(7)], 0.001).unwrap();
-        // Decode: the input is finished, so steps get no page and the thinker goes on alone.
+        // Decode: the input is finished, so steps get no page and the upstream goes on alone.
         let l = s.tick(0).into_iter().next().unwrap();
         let RowKind::Autoregressive { tokens, embeds, .. } = &l.rows[0].kind else {
             panic!()
@@ -3611,21 +3656,21 @@ mod fed_tests {
         assert_eq!(events.last(), Some(&Event::Finished { request: 1 }));
         assert!(s.is_empty());
         assert_eq!(
-            s.arena.available(feed),
+            s.arena.available(page_class),
             before - 32,
             "the pages came back; one chunk is a KV slab"
         );
     }
 
     #[test]
-    fn truncating_into_a_fed_node_refuses_before_rewinding_anything() {
+    fn truncating_into_a_node_that_reads_pages_refuses_before_rewinding_anything() {
         let mut arena = Arena::new(16 * MB, 2 * MB);
         let kv = arena.class("kv", 512 * 1024);
-        let feed = arena.class("feed", 64 * 1024);
+        let page_class = arena.class("pages", 64 * 1024);
         let mut s = Scheduler::new(arena);
         for (name, kv, emit) in [
-            ("encoder", None, Some(feed)),
-            ("thinker", Some((kv, 4)), None),
+            ("encoder", None, Some(page_class)),
+            ("upstream", Some((kv, 4)), None),
         ] {
             s.register(StepperSpec {
                 name: name.into(),
@@ -3650,14 +3695,14 @@ mod fed_tests {
             });
         }
         let mut p = Plan::default();
-        let media = p.input("media");
-        let embeds = p.add("encoder", "encoder", Some(media), &["embeds"], 8)[0];
-        p.outputs = p.add("thinker", "thinker", Some(embeds), &["text"], 1 << 20);
+        let given = p.input("bytes");
+        let embeds = p.add("encoder", "encoder", Some(given), &["pages"], 8)[0];
+        p.outputs = p.add("upstream", "upstream", Some(embeds), &["tokens"], 1 << 20);
         let (e, t) = (0, 1);
         let mut prompts = HashMap::new();
         prompts.insert(t, Payload::Tokens(vec![10, -1, -1, 11]));
         let mut inputs = HashMap::new();
-        inputs.insert(media, vec![(Payload::Bytes(vec![1, 2]), 2)]);
+        inputs.insert(given, vec![(Payload::Bytes(vec![1, 2]), 2)]);
         s.submit(
             1,
             p,
@@ -3669,10 +3714,10 @@ mod fed_tests {
             inputs,
         )
         .unwrap();
-        // The encoder, and the thinker's text before the clip, which samples nothing.
+        // The encoder, and upstream's tokens before the element, which sample nothing.
         let mut launches = s.tick(0);
-        let text = launches.pop().unwrap();
-        s.complete(text.id, vec![RowOutput::Nothing], 0.001)
+        let prompt = launches.pop().unwrap();
+        s.complete(prompt.id, vec![RowOutput::Nothing], 0.001)
             .unwrap();
         let l = launches.pop().unwrap();
         let RowKind::Window { emit, .. } = &l.rows[0].kind else {
@@ -3682,7 +3727,10 @@ mod fed_tests {
         s.complete(
             l.id,
             vec![RowOutput::Elements(vec![(
-                Payload::Pages { class: feed, pages },
+                Payload::Pages {
+                    class: page_class,
+                    pages,
+                },
                 2,
             )])],
             0.001,
@@ -3694,7 +3742,7 @@ mod fed_tests {
         );
         assert_eq!(s.append(1, e, &[1]), Err("node takes no prompt".into()));
         assert_eq!(s.close(1, t), Err("node takes no prompt".into()));
-        // The encoder is as it was: done, its output whole; the thinker still runs.
+        // The encoder is as it was: done, its output whole; the upstream still runs.
         let req = &s.requests[&1];
         assert!(matches!(
             req.nodes[e],
@@ -3711,7 +3759,7 @@ mod fed_tests {
     #[test]
     fn a_given_stream_needs_its_input_and_cannot_be_truncated() {
         let mut arena = Arena::new(16 * MB, 2 * MB);
-        let feed = arena.class("feed", 64 * 1024);
+        let page_class = arena.class("pages", 64 * 1024);
         let mut s = Scheduler::new(arena);
         s.register(StepperSpec {
             name: "encoder".into(),
@@ -3726,13 +3774,13 @@ mod fed_tests {
             max_tokens: 64,
             max_rows: 8,
             reservation: None,
-            emit: Some(feed),
+            emit: Some(page_class),
             emit_extra: 2,
             decode_steps: 1,
         });
         let mut p = Plan::default();
-        let audio = p.input("audio");
-        p.outputs = p.add("encoder", "encoder", Some(audio), &["embeds"], 8);
+        let given = p.input("bytes");
+        p.outputs = p.add("encoder", "encoder", Some(given), &["pages"], 8);
         let err = s
             .submit(
                 1,
@@ -3745,9 +3793,9 @@ mod fed_tests {
                 HashMap::new(),
             )
             .unwrap_err();
-        assert_eq!(err, "stream audio was given no input");
-        let mut given = HashMap::new();
-        given.insert(1, vec![(Payload::Bytes(vec![0]), 2)]);
+        assert_eq!(err, "stream bytes was given no input");
+        let mut written = HashMap::new();
+        written.insert(1, vec![(Payload::Bytes(vec![0]), 2)]);
         let err = s
             .submit(
                 1,
@@ -3757,15 +3805,15 @@ mod fed_tests {
                 HashMap::new(),
                 HashMap::new(),
                 0,
-                given,
+                written,
             )
             .unwrap_err();
         assert_eq!(
             err,
-            "the client cannot give encoder.embeds, which a node writes"
+            "the client cannot give encoder.pages, which a node writes"
         );
         let mut inputs = HashMap::new();
-        inputs.insert(audio, vec![(Payload::Bytes(vec![0]), 2)]);
+        inputs.insert(given, vec![(Payload::Bytes(vec![0]), 2)]);
         s.submit(
             1,
             p,
@@ -3778,13 +3826,13 @@ mod fed_tests {
         )
         .unwrap();
         assert_eq!(
-            s.truncate(1, audio, 0),
+            s.truncate(1, given, 0),
             Err("cannot truncate a stream the client gives".into())
         );
     }
 
     #[test]
-    fn deadlines_inherit_through_a_fed_edge_by_position() {
+    fn deadlines_inherit_through_pages_by_position() {
         let (mut s, _feed, p) = setup(16);
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(vec![1, 2, 3, 4, 5]));
@@ -3811,7 +3859,7 @@ mod fed_tests {
         .unwrap();
         let req = &s.requests[&1];
         let period = (s.period(1) * 1e9) as u64;
-        // Input position 8 on the talker's feed is its output 3 (6 prompt positions yield output 0).
+        // Position 8 of what the downstream reads is its output 3 (6 prompt positions yield output 0).
         assert_eq!(
             s.deadline(req, 0, 8),
             Some(3_000_000_000u64.saturating_sub(period))
@@ -3820,8 +3868,8 @@ mod fed_tests {
     }
 
     #[test]
-    fn second_port_window_holds_the_thinker_back() {
-        let (mut s, feed, p) = setup(6);
+    fn a_second_outputs_window_holds_its_writer_back() {
+        let (mut s, page_class, p) = setup(6);
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(vec![1, 2, 3]));
         prompts.insert(1, Payload::Tokens(vec![-1; 4]));
@@ -3845,14 +3893,14 @@ mod fed_tests {
             HashMap::new(),
         )
         .unwrap();
-        // Run only the thinker: 3 prompt positions + 3 decode feeds fill the window of 6.
-        let mut thinker_launches = 0;
+        // Run only the upstream: 3 prompt positions + 3 decode feeds fill the window of 6.
+        let mut upstream_launches = 0;
         for _ in 0..10 {
             let launches = s.tick(0);
             let Some(l) = launches.into_iter().find(|l| l.stepper == 0) else {
                 break;
             };
-            thinker_launches += 1;
+            upstream_launches += 1;
             let outs = l
                 .rows
                 .iter()
@@ -3867,7 +3915,13 @@ mod fed_tests {
                         panic!()
                     };
                     let pages = emit[..tokens.len()].to_vec();
-                    let extra = (Payload::Pages { class: feed, pages }, tokens.len() as u64);
+                    let extra = (
+                        Payload::Pages {
+                            class: page_class,
+                            pages,
+                        },
+                        tokens.len() as u64,
+                    );
                     if *sample {
                         RowOutput::TokenAnd(7, vec![extra])
                     } else {
@@ -3877,10 +3931,10 @@ mod fed_tests {
                 .collect();
             s.complete(l.id, outs, 0.001).unwrap();
         }
-        // The prefill pushes 3 of the window's 6; one decode fits its three (feed, bos, eos);
+        // The prefill pushes 3 of the window's 6; one decode fits its three (page, bos, eos);
         // the next must wait for room for three more.
         assert_eq!(
-            thinker_launches, 2,
+            upstream_launches, 2,
             "prefill plus one decode fill the window"
         );
     }

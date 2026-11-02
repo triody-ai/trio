@@ -571,7 +571,7 @@ impl PyScheduler {
     /// `outputs[i]` is an int (sampled token), None, a list of
     /// (payload, len) for produced elements, (int, list) for a token
     /// with elements for the node's second output, or a list of ints for a
-    /// frame (its first is the node's token).
+    /// position that carries several (its first is the node's token).
     fn complete(
         &mut self,
         launch: u64,
@@ -586,12 +586,12 @@ impl PyScheduler {
             } else if let Ok(t) = o.extract::<i32>() {
                 RowOutput::Token(t)
             } else if let Some(codes) = o.extract::<Vec<i32>>().ok().filter(|c| !c.is_empty()) {
-                // An empty list is no elements, not an empty frame.
-                RowOutput::Frame(codes)
+                // An empty list is no elements, not an empty position.
+                RowOutput::Position(codes)
             } else if let Ok((t, extras)) = o.extract::<(i32, Bound<'_, PyAny>)>() {
                 RowOutput::TokenAnd(t, elements_from_py(&extras)?)
             } else if let Ok((ts, extras)) = o.extract::<(Vec<i32>, Bound<'_, PyAny>)>() {
-                // Several steps' tokens, in a tuple: a bare list of ints is a frame.
+                // Several steps' tokens, in a tuple: a bare list of ints is one position.
                 RowOutput::Tokens(ts, elements_from_py(&extras)?)
             } else {
                 RowOutput::Elements(elements_from_py(&o)?)
