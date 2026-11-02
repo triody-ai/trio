@@ -205,7 +205,8 @@ enum NodeState {
         indexed: usize,
         hashes: Vec<u64>,
         generated: u32,
-        input_closed: bool,
+        /// The prompt is whole: nothing more is appended, and the node samples.
+        prompt_closed: bool,
         sampling: SamplingParams,
         feed: Option<Feed>,
         cond: Option<Payload>,
@@ -329,7 +330,6 @@ impl Scheduler {
         let mut nodes = Vec::with_capacity(plan.nodes.len());
         let mut streams = Vec::with_capacity(plan.nodes.len());
         for (n, node) in plan.nodes.iter().enumerate() {
-            let is_source = plan.inputs(n).next().is_none();
             let cond = conds.get(&n).cloned();
             let state = if node.kind == Kind::Source {
                 if inputs.get(&n).is_none_or(|e| e.is_empty()) {
@@ -351,9 +351,7 @@ impl Scheduler {
                         let fed = node.kind == Kind::Fed;
                         let (tokens, feed) = match (fed, prompts.get(&n)) {
                             (false, Some(Payload::Tokens(t))) => (t.clone(), None),
-                            (false, None) if is_source => {
-                                return Err(format!("node {} has no prompt", node.name))
-                            }
+                            // No prompt at submit: it streams in (append, then close).
                             (false, None) => (Vec::new(), None),
                             // A fed node's prompt: tokens, with -1 where its input supplies the position.
                             (true, Some(Payload::Tokens(t))) if t.iter().any(|&x| x < 0) => (
@@ -386,7 +384,7 @@ impl Scheduler {
                             indexed: 0,
                             hashes,
                             generated: 0,
-                            input_closed: is_source || fed,
+                            prompt_closed: fed || prompts.contains_key(&n),
                             sampling: sampling.get(&n).cloned().unwrap_or_default(),
                             feed,
                             cond,
@@ -434,7 +432,7 @@ impl Scheduler {
                 for (payload, len) in given {
                     ports[0].push(payload.clone(), *len).expect("sized for it");
                 }
-                ports[0].finish();
+                ports[0].close();
             }
             streams.push(ports);
         }
@@ -454,36 +452,44 @@ impl Scheduler {
         Ok(())
     }
 
-    /// Append input to an autoregressive source node (streamed prompts).
-    pub fn feed(
-        &mut self,
-        id: RequestId,
-        node: usize,
-        tokens: &[i32],
-        close: bool,
-    ) -> Result<(), String> {
+    /// Append tokens to the prompt of an autoregressive node that is still open (a prompt that streams in).
+    pub fn append(&mut self, id: RequestId, node: usize, tokens: &[i32]) -> Result<(), String> {
         let req = self.requests.get_mut(&id).ok_or("unknown request")?;
         let stepper = self
             .stepper_by_name
             .get(&req.plan.nodes[node].stepper)
-            .ok_or("node does not accept input")?;
+            .ok_or("node takes no prompt")?;
         let tpp = self.steppers[*stepper].spec.kv.map(|k| k.1).unwrap_or(1);
         match &mut req.nodes[node] {
             NodeState::Ar {
                 tokens: t,
-                input_closed,
+                prompt_closed: false,
                 hashes,
-                feed: None,
                 ..
-            } if !*input_closed => {
+            } => {
                 let old = t.len();
                 t.extend_from_slice(tokens);
                 let more = block_hashes(t, tpp as usize, old, hashes);
                 hashes.extend(more);
-                *input_closed = close;
                 Ok(())
             }
-            _ => Err("node does not accept input".into()),
+            _ => Err("node takes no prompt".into()),
+        }
+    }
+
+    /// The prompt of an autoregressive node is whole: the node may sample.
+    pub fn close(&mut self, id: RequestId, node: usize) -> Result<(), String> {
+        let req = self.requests.get_mut(&id).ok_or("unknown request")?;
+        match &mut req.nodes[node] {
+            NodeState::Ar { tokens, .. } if tokens.is_empty() => Err("an empty prompt".into()),
+            NodeState::Ar {
+                prompt_closed: closed @ false,
+                ..
+            } => {
+                *closed = true;
+                Ok(())
+            }
+            _ => Err("node takes no prompt".into()),
         }
     }
 
@@ -525,7 +531,7 @@ impl Scheduler {
     /// Deadline for producing position `pos` on node `n`, inherited through
     /// the consumers of its output.
     fn deadline(&self, req: &Request, n: usize, pos: u64) -> Option<u64> {
-        let mut d = req.streams[n][0].deadline_ns(pos);
+        let mut d = deadline_of(&req.streams[n][0], pos);
         for (_, e) in req.plan.consumers(n) {
             let m = e.to;
             let stepper = self.stepper_by_name[&req.plan.nodes[m].stepper];
@@ -686,7 +692,7 @@ impl Scheduler {
             } = node
             {
                 let (_, input) = input_of(req, n);
-                if input.eos().is_some() && input.head() < feed.warmup {
+                if input.closed().is_some() && input.head() < feed.warmup {
                     return Some(format!(
                         "fed node {} got {} of its {} prompt positions",
                         req.plan.nodes[n].name,
@@ -705,7 +711,7 @@ impl Scheduler {
             NodeState::Ar {
                 tokens,
                 computed,
-                input_closed,
+                prompt_closed,
                 feed,
                 done,
                 generated,
@@ -727,13 +733,13 @@ impl Scheduler {
                         // The prompt runs as far as its input has come, a chunk at a time.
                         arrived(&tokens[..prompt], *computed, input.head()) > *computed
                     } else {
-                        // Decode: needs the next input position, or a finished input (the stepper pads).
-                        input.head() > feed.consumed || input.eos().is_some()
+                        // Decode: needs the next input position, or a closed input (the stepper pads).
+                        input.head() > feed.consumed || input.closed().is_some()
                     };
                     return ready && ports[0].credit() >= 1 && room;
                 }
                 // Prefill, or decode of the last sampled token.
-                let will_sample = *input_closed;
+                let will_sample = *prompt_closed;
                 (!will_sample || ports[0].credit() >= 1) && room
             }
             NodeState::Map { done, .. } => {
@@ -748,8 +754,8 @@ impl Scheduler {
                     unreachable!()
                 };
                 let pending = input.pending(edge);
-                // A finished input always gets one last step, so the node can flush and complete.
-                (pending >= map_step(stride, first, *consumed) || input.eos().is_some())
+                // A closed input always gets one last step, so the node can flush and complete.
+                (pending >= map_step(stride, first, *consumed) || input.closed().is_some())
                     && ports[0].credit() >= 1
             }
             NodeState::Diffusion { cond, done, .. } => {
@@ -781,7 +787,7 @@ impl Scheduler {
             let n_pos = input.pending(edge).min(map_step(stride, first, *consumed));
             let from = consumed.saturating_sub(lookback).max(input.oldest());
             let to = consumed + n_pos;
-            let last = input.eos() == Some(to);
+            let last = input.closed() == Some(to);
             let elements: Vec<Element> = input.range(from, to).cloned().collect();
             let cond = cond.clone();
             // A stepper that emits pages gets one per fresh position.
@@ -857,7 +863,7 @@ impl Scheduler {
                 pages,
                 state,
                 hashes,
-                input_closed,
+                prompt_closed,
                 sampling,
                 generated,
                 feed,
@@ -909,7 +915,7 @@ impl Scheduler {
                     && *generated > 0
                     && end == tokens.len()
                     && feed.is_none()
-                    && *input_closed;
+                    && *prompt_closed;
                 let steps = if decode && sampling.repetition_penalty == 1.0 {
                     let mut k = spec.decode_steps.min(sampling.max_new - *generated).max(1);
                     if ports > 1 {
@@ -940,7 +946,7 @@ impl Scheduler {
                     },
                     _ => Vec::new(),
                 };
-                let sample = *input_closed && end == tokens.len();
+                let sample = *prompt_closed && end == tokens.len();
                 let chunk = tokens[*computed..end].to_vec();
                 let positions = n_tok + steps as usize - 1;
                 let res = Resource {
@@ -1171,7 +1177,7 @@ impl Scheduler {
                         *done = true;
                         finished = true;
                         for s in &mut req.streams[n] {
-                            s.finish();
+                            s.close();
                         }
                         break; // what a launch of several steps sampled past the end is not the answer's
                     }
@@ -1241,7 +1247,7 @@ impl Scheduler {
                 if *last {
                     *done = true;
                     finished = true;
-                    req.streams[n][0].finish();
+                    req.streams[n][0].close();
                 }
                 consumed_input = Some(*to);
             }
@@ -1268,7 +1274,7 @@ impl Scheduler {
                 if *step >= steps {
                     *done = true;
                     *cond = None;
-                    req.streams[n][0].finish();
+                    req.streams[n][0].close();
                     if let Some((class, _)) = spec.state_pages {
                         for p in pages.drain(..) {
                             self.arena.free(class, p);
@@ -1586,7 +1592,6 @@ fn input_edge(req: &Request, n: usize) -> (usize, usize, usize) {
     (idx, e.from, e.from_port as usize)
 }
 
-/// The input stream of node `n` and the consumer index `n` has on it.
 /// The pages a row was given for what its step emits.
 fn emit_pages(kind: &RowKind) -> &[PageId] {
     match kind {
@@ -1595,9 +1600,17 @@ fn emit_pages(kind: &RowKind) -> &[PageId] {
     }
 }
 
+/// The input stream of node `n` and the consumer index `n` has on it.
 fn input_of(req: &Request, n: usize) -> (usize, &Stream) {
     let (idx, from, port) = input_edge(req, n);
     (idx, &req.streams[from][port])
+}
+
+/// When position `pos` of `stream` must be ready: its clock's time, less the clock's lead.
+fn deadline_of(stream: &Stream, pos: u64) -> Option<u64> {
+    stream
+        .clock
+        .map(|c| c.time_ns(pos).saturating_sub(c.lead_ns))
 }
 
 /// One page per position for `[from, from + n)` of a stream of page elements.
@@ -1859,6 +1872,56 @@ mod tests {
             4
         );
         assert_eq!(ev.last(), Some(&Event::Finished { request: 2 }));
+    }
+
+    #[test]
+    fn a_prompt_given_at_submit_is_whole_and_one_given_later_streams_in() {
+        let (mut s, _, _) = sched(8, 64);
+        submit(&mut s, 1, &[1, 2], 1);
+        assert_eq!(s.append(1, 0, &[3]), Err("node takes no prompt".into()));
+        s.abort(1);
+        let mut sampling = HashMap::new();
+        sampling.insert(
+            0,
+            SamplingParams {
+                max_new: 1,
+                eos: vec![-1],
+                ..Default::default()
+            },
+        );
+        s.submit(
+            2,
+            lm_plan(),
+            HashMap::new(),
+            sampling,
+            HashMap::new(),
+            HashMap::new(),
+            0,
+            HashMap::new(),
+        )
+        .unwrap();
+        assert!(s.tick(0).is_empty(), "nothing to run before the prompt");
+        assert_eq!(s.close(2, 0), Err("an empty prompt".into()));
+        s.append(2, 0, &[1, 2, 3]).unwrap();
+        // What has come runs, but an open prompt samples nothing.
+        let l = s.tick(0).remove(0);
+        let RowKind::Ar { tokens, sample, .. } = &l.rows[0].kind else {
+            panic!()
+        };
+        assert_eq!((tokens.as_slice(), *sample), ([1, 2, 3].as_slice(), false));
+        s.complete(l.id, vec![RowOutput::Nothing], 0.001).unwrap();
+        s.append(2, 0, &[4]).unwrap();
+        s.close(2, 0).unwrap();
+        let l = s.tick(0).remove(0);
+        let RowKind::Ar { tokens, sample, .. } = &l.rows[0].kind else {
+            panic!()
+        };
+        assert_eq!((tokens.as_slice(), *sample), ([4].as_slice(), true));
+        s.complete(l.id, vec![RowOutput::Token(9)], 0.001).unwrap();
+        assert_eq!(
+            s.drain_events().last(),
+            Some(&Event::Finished { request: 2 })
+        );
     }
 
     #[test]
@@ -2568,7 +2631,7 @@ mod tests {
                     indexed: 0,
                     hashes: vec![],
                     generated: 0,
-                    input_closed: true,
+                    prompt_closed: true,
                     sampling: Default::default(),
                     feed: None,
                     cond: None,
@@ -3550,10 +3613,8 @@ mod fed_tests {
             s.truncate(1, e, 0),
             Err("cannot truncate a fed node".into())
         );
-        assert_eq!(
-            s.feed(1, a, &[1], true),
-            Err("node does not accept input".into())
-        );
+        assert_eq!(s.append(1, a, &[1]), Err("node takes no prompt".into()));
+        assert_eq!(s.close(1, t), Err("node takes no prompt".into()));
         // The encoder is as it was: done, its output whole; the thinker still runs.
         let req = &s.requests[&1];
         assert!(matches!(

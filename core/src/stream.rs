@@ -6,8 +6,9 @@
 //! drops everything from a position on, so a consumer that changes its mind
 //! (barge-in, rejected speculation) needs no special machinery.
 //!
-//! A stream with a clock has deadlines: position `p` must be delivered by
-//! `start + p / rate`.  Those deadlines are what the scheduler orders by.
+//! A stream with a clock tells time: position `p` is due at `start + p /
+//! rate`.  The scheduler reads its deadlines from that time, less the
+//! clock's lead, and orders by them.
 
 use std::collections::VecDeque;
 
@@ -19,14 +20,14 @@ pub struct Clock {
     pub start_ns: u64,
     /// Positions per second consumed by the sink.
     pub rate: f64,
-    /// Safety margin subtracted from every deadline.
+    /// How long before its time a position should be ready: the scheduler's margin.
     pub lead_ns: u64,
 }
 
 impl Clock {
-    pub fn deadline_ns(&self, pos: u64) -> u64 {
-        let t = self.start_ns + (pos as f64 / self.rate * 1e9) as u64;
-        t.saturating_sub(self.lead_ns)
+    /// Wall clock at which position `pos` is due.
+    pub fn time_ns(&self, pos: u64) -> u64 {
+        self.start_ns + (pos as f64 / self.rate * 1e9) as u64
     }
 }
 
@@ -64,7 +65,8 @@ pub struct Stream {
     keeps: Vec<u64>,
     /// Per consumer: done reading; it no longer holds anything back.
     released: Vec<bool>,
-    eos: Option<u64>,
+    /// Where the stream closed: nothing more is appended.
+    closed: Option<u64>,
     pub clock: Option<Clock>,
 }
 
@@ -78,7 +80,7 @@ impl Stream {
             cursors: vec![0; consumers],
             keeps: vec![0; consumers],
             released: vec![false; consumers],
-            eos: None,
+            closed: None,
             clock,
         }
     }
@@ -109,7 +111,7 @@ impl Stream {
     }
 
     pub fn push(&mut self, payload: Payload, len: u64) -> Result<u64, Full> {
-        if self.eos.is_some() || len > self.credit() {
+        if self.closed.is_some() || len > self.credit() {
             return Err(Full);
         }
         let pos = self.head;
@@ -118,12 +120,14 @@ impl Stream {
         Ok(pos)
     }
 
-    pub fn finish(&mut self) {
-        self.eos = Some(self.head);
+    /// Nothing more comes: the stream ends at its head.
+    pub fn close(&mut self) {
+        self.closed = Some(self.head);
     }
 
-    pub fn eos(&self) -> Option<u64> {
-        self.eos
+    /// Where the stream ended, once it is closed.
+    pub fn closed(&self) -> Option<u64> {
+        self.closed
     }
 
     pub fn cursor(&self, consumer: usize) -> u64 {
@@ -135,9 +139,9 @@ impl Stream {
         self.head - self.cursors[consumer]
     }
 
-    /// Whether `consumer` has seen everything and the stream is finished.
+    /// Whether `consumer` has seen everything and the stream is closed.
     pub fn drained(&self, consumer: usize) -> bool {
-        self.eos == Some(self.cursors[consumer])
+        self.closed == Some(self.cursors[consumer])
     }
 
     /// Elements that end after the consumer's cursor, oldest first.
@@ -210,16 +214,12 @@ impl Stream {
         self.head = dropped
             .last()
             .map_or(self.head.min(pos), |e| e.pos.min(pos));
-        self.eos = None;
+        self.closed = None;
         for c in &mut self.cursors {
             *c = (*c).min(self.head);
         }
         dropped.reverse();
         dropped
-    }
-
-    pub fn deadline_ns(&self, pos: u64) -> Option<u64> {
-        self.clock.map(|c| c.deadline_ns(pos))
     }
 }
 
@@ -304,7 +304,7 @@ mod tests {
         s.push(tokens(&[3, 4]), 2).unwrap();
         s.push(tokens(&[5]), 1).unwrap();
         s.advance(0, 5, 0);
-        s.finish();
+        s.close();
         let dropped = s.truncate(3);
         assert_eq!(
             dropped.iter().map(|e| e.pos).collect::<Vec<_>>(),
@@ -313,7 +313,7 @@ mod tests {
         assert_eq!(s.head(), 2);
         assert_eq!(s.cursor(0), 2);
         assert_eq!(s.cursor(1), 0);
-        assert_eq!(s.eos(), None);
+        assert_eq!(s.closed(), None);
         assert_eq!(s.push(tokens(&[9]), 1), Ok(2));
     }
 
@@ -343,10 +343,10 @@ mod tests {
     }
 
     #[test]
-    fn finish_blocks_pushes_and_reports_drained() {
+    fn close_blocks_pushes_and_reports_drained() {
         let mut s = Stream::new(8, 1, None);
         s.push(tokens(&[1]), 1).unwrap();
-        s.finish();
+        s.close();
         assert_eq!(s.push(tokens(&[2]), 1), Err(Full));
         assert!(!s.drained(0));
         s.advance(0, 1, 0);
@@ -354,18 +354,13 @@ mod tests {
     }
 
     #[test]
-    fn clock_gives_deadlines() {
-        let s = Stream::new(
-            8,
-            1,
-            Some(Clock {
-                start_ns: 1_000_000_000,
-                rate: 24_000.0,
-                lead_ns: 10_000_000,
-            }),
-        );
-        assert_eq!(s.deadline_ns(0), Some(990_000_000));
-        assert_eq!(s.deadline_ns(24_000), Some(1_990_000_000));
-        assert_eq!(Stream::new(8, 1, None).deadline_ns(5), None);
+    fn a_clock_tells_time() {
+        let c = Clock {
+            start_ns: 1_000_000_000,
+            rate: 24_000.0,
+            lead_ns: 10_000_000,
+        };
+        assert_eq!(c.time_ns(0), 1_000_000_000);
+        assert_eq!(c.time_ns(24_000), 2_000_000_000);
     }
 }
