@@ -721,9 +721,9 @@ def decode_gap(model: str) -> dict:
     t_total = 0.0
     import types
     orig_run = engine._run
-    def run(self, launch, streams=None):
+    def run(self, launch, cuda_streams=None):
         t = time.perf_counter()
-        orig_run(launch, streams)
+        orig_run(launch, cuda_streams)
         parts[f"{self.steppers[launch.stepper].manifest.name} launch (all of it)"] += (time.perf_counter() - t) * 1e3
     engine._run = types.MethodType(run, engine)
     tick = engine.core.tick
