@@ -13,8 +13,8 @@ use pyo3::types::{PyBytes, PyDict, PyTuple};
 
 use crate::cost::Resource;
 use crate::page::Arena;
-use crate::plan::{Kind, Node, Plan, Stream};
-use crate::sched::{Event, RowKind, RowOutput, SamplingParams, Scheduler, StepperSpec};
+use crate::plan::{Node, Plan, Stream};
+use crate::sched::{Advance, Event, RowKind, RowOutput, SamplingParams, Scheduler, StepperSpec};
 use crate::stream::{Clock, Element, Payload};
 
 fn payload_to_py(py: Python<'_>, p: &Payload) -> PyResult<Py<PyAny>> {
@@ -148,31 +148,11 @@ fn plan_from_py(d: &Bound<'_, PyDict>) -> PyResult<Plan> {
     for n in item(d, "nodes")?.try_iter()? {
         let n = n?;
         let n = n.downcast::<PyDict>()?;
-        let kind = item(n, "kind")?;
-        let kind = kind.downcast::<PyTuple>()?;
-        let tag: String = kind.get_item(0)?.extract()?;
-        let kind = match tag.as_str() {
-            "ar" => Kind::Ar,
-            "fed" => Kind::Fed,
-            "map" => Kind::Map {
-                stride: kind.get_item(1)?.extract()?,
-                lookback: kind.get_item(2)?.extract()?,
-                first: match kind.len() {
-                    4 => kind.get_item(3)?.extract()?,
-                    _ => 0,
-                },
-            },
-            "diffusion" => Kind::Diffusion {
-                steps: kind.get_item(1)?.extract()?,
-            },
-            other => return Err(PyValueError::new_err(format!("unknown node kind {other}"))),
-        };
         let input: Option<String> = n.get_item("input")?.map_or(Ok(None), |v| v.extract())?;
         let outputs: Vec<String> = item(n, "outputs")?.extract()?;
         nodes.push(Node {
             name: item(n, "name")?.extract()?,
             stepper: item(n, "stepper")?.extract()?,
-            kind,
             device: n.get_item("device")?.map_or(Ok(0), |v| v.extract())?,
             input: input.map(find).transpose()?,
             outputs: outputs.into_iter().map(find).collect::<PyResult<_>>()?,
@@ -208,14 +188,14 @@ fn by_index<T>(
 pub struct Row {
     pub request: u64,
     pub node: usize,
-    /// "ar" | "map" | "diffusion"
+    /// How its node advances: "autoregressive" | "window" | "denoise"
     pub kind: String,
-    // ar
+    // autoregressive
     pub tokens: Vec<i32>,
     pub start: u64,
     pub pages: Vec<u32>,
     pub state: Vec<u32>,
-    /// Fed nodes: one embedding page per position of this step.
+    /// A node that reads pages: one per position of this step.
     pub embeds: Vec<u32>,
     pub sample: bool,
     pub sampling: Option<Py<PyAny>>,
@@ -223,15 +203,15 @@ pub struct Row {
     pub warmup: u64,
     /// Pages for what this step emits on its node's second output (nodes with one).
     pub emit: Vec<u32>,
-    /// Every token before `start`, for the repetition penalty or a fed prompt's positions.
+    /// Every token before `start`, for the repetition penalty or the positions of a prompt that reads pages.
     pub context: Vec<i32>,
-    // map: elements are (pos, len, payload)
+    // window: elements are (pos, len, payload)
     pub elements: Vec<(u64, u64, Py<PyAny>)>,
     pub from_pos: u64,
     pub to_pos: u64,
     pub fresh: u64,
     pub last: bool,
-    // diffusion
+    // denoise
     pub step: u32,
     pub steps: u32,
     pub cond: Option<Py<PyAny>>,
@@ -271,7 +251,7 @@ fn row_to_py(py: Python<'_>, r: &crate::sched::Row) -> PyResult<Py<Row>> {
         cond: None,
     };
     match &r.kind {
-        RowKind::Ar {
+        RowKind::Autoregressive {
             tokens,
             start,
             pages,
@@ -290,7 +270,7 @@ fn row_to_py(py: Python<'_>, r: &crate::sched::Row) -> PyResult<Py<Row>> {
             row.generated = *generated;
             row.warmup = *warmup;
             row.emit = emit.clone();
-            row.kind = "ar".into();
+            row.kind = "autoregressive".into();
             row.tokens = tokens.clone();
             row.start = *start;
             row.pages = pages.clone();
@@ -301,7 +281,7 @@ fn row_to_py(py: Python<'_>, r: &crate::sched::Row) -> PyResult<Py<Row>> {
             row.sampling = Some(sampling_to_py(py, sampling)?);
             row.context = context.clone();
         }
-        RowKind::Map {
+        RowKind::Window {
             elements,
             from,
             to,
@@ -310,7 +290,7 @@ fn row_to_py(py: Python<'_>, r: &crate::sched::Row) -> PyResult<Py<Row>> {
             emit,
             cond,
         } => {
-            row.kind = "map".into();
+            row.kind = "window".into();
             row.fresh = *fresh;
             row.emit = emit.clone();
             row.cond = cond.as_ref().map(|c| payload_to_py(py, c)).transpose()?;
@@ -322,13 +302,13 @@ fn row_to_py(py: Python<'_>, r: &crate::sched::Row) -> PyResult<Py<Row>> {
             row.to_pos = *to;
             row.last = *last;
         }
-        RowKind::Diffusion {
+        RowKind::Denoise {
             step,
             steps,
             pages,
             cond,
         } => {
-            row.kind = "diffusion".into();
+            row.kind = "denoise".into();
             row.step = *step;
             row.steps = *steps;
             row.pages = pages.clone();
@@ -416,13 +396,22 @@ impl PyScheduler {
 
     // ----- steppers -----
 
-    #[pyo3(signature = (name, max_tokens, max_rows, kv=None, state_bytes_per_token=0, state_pages=None, reservation=None, emit=None, emit_extra=2, decode_steps=1))]
+    /// A stepper, and how it advances: `autoregressive`; or a window, `stride` positions a step with
+    /// `lookback` before them and a first step of `first`; or `steps` steps of denoising.  Exactly one.
+    #[pyo3(signature = (name, max_tokens, max_rows, autoregressive=false, stride=0, lookback=0, first=0, steps=0,
+                        kv=None, state_bytes_per_token=0, state_pages=None, reservation=None, emit=None,
+                        emit_extra=2, decode_steps=1))]
     #[allow(clippy::too_many_arguments)]
     fn register(
         &mut self,
         name: &str,
         max_tokens: u32,
         max_rows: u32,
+        autoregressive: bool,
+        stride: u64,
+        lookback: u64,
+        first: u64,
+        steps: u32,
         kv: Option<(usize, u32)>,
         state_bytes_per_token: u64,
         state_pages: Option<(usize, u32)>,
@@ -430,9 +419,32 @@ impl PyScheduler {
         emit: Option<usize>,
         emit_extra: u32,
         decode_steps: u32,
-    ) -> usize {
-        self.inner.register(StepperSpec {
+    ) -> PyResult<usize> {
+        let advance = match (autoregressive, stride, steps) {
+            (true, 0, 0) => Advance::Autoregressive,
+            (false, 1.., 0) => Advance::Window {
+                stride,
+                lookback,
+                first,
+            },
+            (false, 0, 1..) => Advance::Denoise { steps },
+            _ => {
+                return Err(PyValueError::new_err(format!(
+                    "stepper {name} must advance one way: autoregressive, a stride or steps"
+                )))
+            }
+        };
+        if !matches!(advance, Advance::Window { .. }) && (lookback > 0 || first > 0) {
+            return Err(PyValueError::new_err(format!(
+                "stepper {name} has a lookback or a first step but no stride"
+            )));
+        }
+        advance
+            .check()
+            .map_err(|e| PyValueError::new_err(format!("stepper {name}: {e}")))?;
+        Ok(self.inner.register(StepperSpec {
             name: name.to_string(),
+            advance,
             kv,
             state_bytes_per_token,
             state_pages,
@@ -442,7 +454,7 @@ impl PyScheduler {
             emit,
             emit_extra,
             decode_steps,
-        })
+        }))
     }
 
     fn stepper(&self, name: &str) -> Option<usize> {

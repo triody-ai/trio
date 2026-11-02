@@ -15,9 +15,24 @@ import torch
 
 @dataclass(frozen=True)
 class Manifest:
+    """What a stepper needs, and how it advances a node: exactly one of
+
+    - `autoregressive`: one position a step, each sampled token the next one's
+      input.  A node that reads a stream takes a page from it for every -1 of
+      its prompt, then one a step.
+    - a window: every step takes up to `stride` new positions of the node's
+      input with `lookback` before them.  With `first`, the steps start at
+      `first` and grow with what came before (first, first, 2 first, ...) up
+      to `stride`: a short first step for a reader that wants output soon.
+    - `steps` steps of denoising over resident state, then one output.
+    """
+
     name: str
-    #: "ar" | "fed" | "map" | "diffusion"
-    kind: str
+    autoregressive: bool = False
+    stride: int = 0
+    lookback: int = 0
+    first: int = 0
+    steps: int = 0
     #: Tokens one launch may process.
     max_tokens: int = 4096
     #: Rows one launch may hold.
@@ -46,6 +61,36 @@ class Manifest:
     #: pages: a page can be freed under a step in flight (an abort), and the
     #: device's other lane could have it.
     apart: bool = False
+
+    def __post_init__(self) -> None:
+        if [self.autoregressive, self.stride > 0, self.steps > 0].count(True) != 1:
+            raise ValueError(f"{self.name} must advance one way: autoregressive, a stride or steps")
+        if (self.lookback or self.first) and not self.stride:
+            raise ValueError(f"{self.name} has a lookback or a first step but no stride")
+        if self.first > self.stride:
+            raise ValueError(f"{self.name}'s first step ({self.first}) is longer than its stride ({self.stride})")
+
+    @property
+    def advance(self) -> str:
+        """How it advances, in words."""
+        if self.autoregressive:
+            return "autoregressive"
+        if self.steps:
+            return f"steps {self.steps}"
+        first = f", first {self.first}" if self.first else ""
+        return f"stride {self.stride}, lookback {self.lookback}{first}"
+
+    def windows(self) -> list[int]:
+        """A window stepper's lengths, new positions and the lookback before them, as its steps grow from `first`
+        to `stride`, up to a whole stride and its lookback: what a stepper that captures one graph per length
+        captures.  A step cut short by its input's end is none of these."""
+        out, consumed = set(), 0
+        while True:
+            step = min(max(consumed, self.first), self.stride) if self.first else self.stride
+            out.add(step + min(consumed, self.lookback))
+            if step == self.stride:
+                return sorted(out | {self.stride + self.lookback})
+            consumed += step
 
 
 @dataclass

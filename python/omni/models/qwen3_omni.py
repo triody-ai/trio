@@ -6,8 +6,8 @@ generated token through the talker's text projection, framed by the
 markers transformers puts around them (see Thinker.step).  The talker is
 a sparse decoder fed one such vector per 80 ms frame; a step samples the
 frame's first codebook and its code predictor the other fifteen, one
-after another, and the step emits the whole frame.  code2wav is a map
-node over frames: a causal decoder, so a chunk's audio is final at its
+after another, and the step emits the whole frame.  code2wav is a window
+over frames: a causal decoder, so a chunk's audio is final at its
 right edge and the first chunk can be one frame.
 """
 
@@ -345,7 +345,7 @@ class Talker(Stepper):
         self.predictor = CodePredictor(t["code_predictor_config"], self.groups)
         self.sampling = {**TALKER_SAMPLING, "eos": [self.eos]}
         m = self.lm.manifest
-        self.manifest = Manifest(name=m.name, kind="fed", max_tokens=m.max_tokens, max_rows=m.max_rows, kv=m.kv,
+        self.manifest = Manifest(name=m.name, autoregressive=True, max_tokens=m.max_tokens, max_rows=m.max_rows, kv=m.kv,
                                  state_bytes_per_token=m.state_bytes_per_token)
         #: Per request: the sum of the residual codebooks' embeddings of the last frame, for the next step.
         self.last: dict[int, torch.Tensor] = {}
@@ -509,19 +509,19 @@ class Talker(Stepper):
 class Code2Wav(Stepper):
     """Frames of codes to 24 kHz PCM16: transformers' causal code2wav over a chunk with left context.
 
-    A map node: every step decodes the frames that arrived with `lookback`
-    frames before them and keeps the new ones' samples.  The decoder is
+    A window: every step decodes the frames that arrived with `context`
+    frames before them and keeps the new ones' samples; the first step takes
+    `first` frames and the next ones grow to `chunk`.  The decoder is
     causal, so a chunk's samples are final up to its right edge; the left
     context stands in for the long history the sliding attention chains back.
     """
 
-    manifest = Manifest(name="code2wav", kind="map", max_tokens=1 << 20, max_rows=16, apart=True)
-
-    def __init__(self, model: str, chunk: int = 25, context: int = 25):
+    def __init__(self, model: str, chunk: int = 25, context: int = 25, first: int = 1):
         self.path = loader.resolve(model)
-        # The windows the growing chunks take (Kind::Map: steps 1, 1, 2, 4, ... up to chunk, each with up to
-        # `context` frames before it): on CUDA each length, for every batch bucket, replays a captured decode.
-        self.lengths = sorted({min(n, chunk) + min(n, context) for n in (1, 2, 4, 8, 16, 32, 64) if n <= chunk} | {1, chunk + context})
+        self.manifest = Manifest(name="code2wav", stride=chunk, lookback=context, first=first, max_tokens=1 << 20,
+                                 max_rows=16, apart=True)
+        # On CUDA each window's length, for every batch bucket, replays a captured decode; so does a lone frame.
+        self.lengths = sorted({1, *self.manifest.windows()})
         c = config(self.path)
         self.cfg = c["code2wav_config"]
         self.eos = c["talker_config"]["codec_eos_token_id"]

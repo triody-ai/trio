@@ -101,21 +101,24 @@ def hf_run(model, prompt, thinker_new, talker_new, speaker="Ethan"):
     return text[0, len(prompt):].tolist(), codes[0][0], wav.reshape(-1)
 
 
-def omni_run(path, prompt, thinker_new, talker_new, speaker="ethan", context=1 << 16, chunk=25, first=1, tpp=4,
+def omni_run(path, prompt, thinker_new, talker_new, speaker="ethan", context=64, chunk=25, first=1, tpp=4,
              device="cpu", overlap=None):
-    """Run the plan, greedy everywhere: the text, the codes [groups, frames] and the audio.  On several
+    """Run the plan, greedy everywhere: the text, the codes [groups, frames] and the audio.  code2wav decodes
+    `chunk` frames a step, the first `first`, each with `context` frames before it (by default more than any
+    test's answer: every chunk sees all that came before, as transformers' one decode does).  On several
     devices the thinker has the first, the talker and code2wav the last."""
     from omni import plan
     from omni.engine import Engine, chunk_for
     from omni.models.qwen3_omni import Code2Wav, Talker, Thinker
 
     steppers = [Thinker(str(path), dtype=torch.float32, tokens_per_page=tpp),
-                Talker(str(path), dtype=torch.float32, tokens_per_page=tpp), Code2Wav(str(path))]
+                Talker(str(path), dtype=torch.float32, tokens_per_page=tpp),
+                Code2Wav(str(path), chunk=chunk, context=context, first=first)]
     engine = Engine(device, memory=64 * MB, chunk_bytes=chunk_for(steppers), overlap=overlap)
     last = len(engine.devices) - 1
     for i, s in enumerate(steppers):
         engine.add(s, device=0 if i == 0 else last, emit_device=last if i == 0 else None)
-    p = plan.qwen3_omni(chunk=chunk, context=context, first=first)
+    p = plan.qwen3_omni()
     p.output(p.stream("talker.codes"))
     t, k = "thinker", "talker"
     users = user_spans(prompt)
@@ -252,11 +255,11 @@ def test_requests_together_sound_as_alone(tmp_path):
     prompts = [PROMPT, chat(("user", [61, 2, 9, 9]))]
     alone = [omni_run(tmp_path, p, thinker_new=6, talker_new=10, context=4, chunk=4) for p in prompts]
     steppers = [Thinker(str(tmp_path), dtype=torch.float32, tokens_per_page=4),
-                Talker(str(tmp_path), dtype=torch.float32, tokens_per_page=4), Code2Wav(str(tmp_path))]
+                Talker(str(tmp_path), dtype=torch.float32, tokens_per_page=4), Code2Wav(str(tmp_path), chunk=4, context=4)]
     engine = Engine("cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
     for s in steppers:
         engine.add(s)
-    p = plan.qwen3_omni(chunk=4, context=4, first=1)
+    p = plan.qwen3_omni()
     t, k = "thinker", "talker"
     events = []
     for prompt in prompts:

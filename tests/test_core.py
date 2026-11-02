@@ -8,11 +8,11 @@ MB = 1 << 20
 def lm_scheduler(max_tokens=64):
     s = PyScheduler(8 * MB, 2 * MB)
     kv = s.page_class("kv", 512 * 1024)
-    s.register("lm", max_tokens=max_tokens, max_rows=8, kv=(kv, 4), state_bytes_per_token=1000)
+    s.register("lm", max_tokens=max_tokens, max_rows=8, autoregressive=True, kv=(kv, 4), state_bytes_per_token=1000)
     return s, kv
 
 
-LM_PLAN = {"nodes": [{"name": "lm", "stepper": "lm", "kind": ("ar",), "outputs": ["lm.text"]}],
+LM_PLAN = {"nodes": [{"name": "lm", "stepper": "lm", "outputs": ["lm.text"]}],
            "streams": [{"name": "lm.text"}], "outputs": ["lm.text"]}
 
 
@@ -25,9 +25,9 @@ def run(s, token, max_ticks=50):
         for l in launches:
             outs = []
             for r in l.rows:
-                if r.kind == "ar":
+                if r.kind == "autoregressive":
                     outs.append(token if r.sample else None)
-                elif r.kind == "map":
+                elif r.kind == "window":
                     outs.append([(("bytes", b"\0\0"), 2)])
                 else:
                     outs.append([(("bytes", b"\1"), 1)] if r.step + 1 == r.steps else None)
@@ -42,7 +42,7 @@ def test_generation_round_trip():
     launches = s.tick(0)
     assert len(launches) == 1
     (row,) = launches[0].rows
-    assert (row.kind, row.tokens, row.start, row.sample) == ("ar", [1, 2, 3, 4, 5], 0, False)
+    assert (row.kind, row.tokens, row.start, row.sample) == ("autoregressive", [1, 2, 3, 4, 5], 0, False)
     assert len(row.pages) == 2
     assert row.sampling["max_new"] == 3
     s.complete(launches[0].id, [None], 0.001)
@@ -66,11 +66,11 @@ def test_eos_finishes_and_cost_model_learns():
 
 def test_map_pipeline_and_truncate():
     s, _ = lm_scheduler()
-    s.register("codec", max_tokens=64, max_rows=8, reservation=(0.01, 0.005))
+    s.register("codec", max_tokens=64, max_rows=8, stride=2, lookback=2, reservation=(0.01, 0.005))
     plan = {
         "nodes": [
-            {"name": "lm", "stepper": "lm", "kind": ("ar",), "outputs": ["lm.text"]},
-            {"name": "codec", "stepper": "codec", "kind": ("map", 2, 2), "input": "lm.text", "outputs": ["codec.audio"]},
+            {"name": "lm", "stepper": "lm", "outputs": ["lm.text"]},
+            {"name": "codec", "stepper": "codec", "input": "lm.text", "outputs": ["codec.audio"]},
         ],
         "streams": [{"name": "lm.text", "window": 4}, {"name": "codec.audio"}],
         "outputs": ["codec.audio"],
@@ -84,19 +84,19 @@ def test_map_pipeline_and_truncate():
     s.submit(2, plan, {"lm": ("tokens", [1, 2, 3])}, {"lm": {"max_new": 8, "eos": []}})
     for _ in range(4):
         for l in s.tick(0):
-            s.complete(l.id, [5 if r.kind == "ar" else [(("bytes", b"\0\0"), 2)] for r in l.rows], 0.001)
+            s.complete(l.id, [5 if r.kind == "autoregressive" else [(("bytes", b"\0\0"), 2)] for r in l.rows], 0.001)
     s.events()
     s.truncate(2, "lm.text", 1)
     (launch,) = s.tick(0)
     (row,) = launch.rows
-    assert row.kind == "ar" and row.start + len(row.tokens) == 4
+    assert row.kind == "autoregressive" and row.start + len(row.tokens) == 4
 
 
 def test_diffusion_node():
     s = PyScheduler(8 * MB, 2 * MB)
     latent = s.page_class("latent", MB)
-    s.register("dit", max_tokens=8, max_rows=8, state_pages=(latent, 2))
-    plan = {"nodes": [{"name": "dit", "stepper": "dit", "kind": ("diffusion", 3), "outputs": ["dit.latents"]}],
+    s.register("dit", max_tokens=8, max_rows=8, steps=3, state_pages=(latent, 2))
+    plan = {"nodes": [{"name": "dit", "stepper": "dit", "outputs": ["dit.latents"]}],
             "streams": [{"name": "dit.latents"}], "outputs": ["dit.latents"]}
     s.submit(1, plan, {"dit": ("tokens", [207])})
     steps = []
@@ -106,7 +106,7 @@ def test_diffusion_node():
             break
         for l in launches:
             (r,) = l.rows
-            assert r.kind == "diffusion" and r.cond == ("tokens", [207]) and len(r.pages) == 2
+            assert r.kind == "denoise" and r.cond == ("tokens", [207]) and len(r.pages) == 2
             steps.append(r.step)
             s.complete(l.id, [[(("bytes", b"\1"), 1)] if r.step + 1 == r.steps else None], 0.001)
     assert steps == [0, 1, 2]
@@ -118,11 +118,20 @@ def test_bad_plan_is_rejected():
     s, _ = lm_scheduler()
     import pytest
 
-    a = {"name": "a", "stepper": "lm", "kind": ("ar",), "input": "b.out", "outputs": ["a.out"]}
-    b = {"name": "b", "stepper": "lm", "kind": ("ar",), "input": "a.out", "outputs": ["b.out"]}
+    a = {"name": "a", "stepper": "lm", "input": "b.out", "outputs": ["a.out"]}
+    b = {"name": "b", "stepper": "lm", "input": "a.out", "outputs": ["b.out"]}
     with pytest.raises(ValueError, match="cycle"):
         s.submit(1, {"nodes": [a, b], "streams": [{"name": "a.out"}, {"name": "b.out"}]}, {})
     with pytest.raises(KeyError, match="no stream"):
         s.submit(1, {"nodes": [a], "streams": [{"name": "a.out"}]}, {})
     with pytest.raises(KeyError, match="no node"):
         s.submit(1, LM_PLAN, {"talker": ("tokens", [1])})
+
+
+def test_a_stepper_advances_one_way():
+    import pytest
+
+    s, _ = lm_scheduler()
+    for bad in ({}, {"autoregressive": True, "stride": 2}, {"steps": 3, "lookback": 1}, {"stride": 2, "first": 3}):
+        with pytest.raises(ValueError):
+            s.register("x", max_tokens=8, max_rows=8, **bad)

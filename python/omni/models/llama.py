@@ -131,7 +131,7 @@ class Llama(Stepper):
         self.kv_token_bytes = c.layers * 2 * c.kv_heads * c.head_dim * (2 if dtype != torch.float32 else 4)
         self.manifest = Manifest(
             name=name,
-            kind="ar",
+            autoregressive=True,
             max_tokens=max_tokens,
             max_rows=max_rows,
             kv=(self.kv_token_bytes * tokens_per_page, tokens_per_page),

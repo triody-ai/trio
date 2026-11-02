@@ -138,6 +138,11 @@ class Engine:
             m.name,
             m.max_tokens,
             m.max_rows,
+            autoregressive=m.autoregressive,
+            stride=m.stride,
+            lookback=m.lookback,
+            first=m.first,
+            steps=m.steps,
             kv=kv,
             state_bytes_per_token=m.state_bytes_per_token,
             state_pages=state,
@@ -162,6 +167,10 @@ class Engine:
                     self.device_lanes[arena.device] = Lane(self, str(arena.device))
                 self.lanes[sid] = self.device_lanes[arena.device]
         return sid
+
+    def explain(self, plan: Plan) -> str:
+        """`plan`, with how each of its steppers advances."""
+        return plan.explain({s.manifest.name: s.manifest.advance for s in self.steppers})
 
     # ----- requests -----
 

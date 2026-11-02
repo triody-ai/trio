@@ -25,8 +25,8 @@ class Stream:
 @dataclass
 class Node:
     name: str
+    #: The stepper that advances it, and says how.
     stepper: str
-    kind: tuple
     #: The stream it reads, if any.
     input: Stream | None
     #: The streams it writes: the first its main output, the others what its stepper adds.
@@ -35,6 +35,9 @@ class Node:
 
 @dataclass
 class Plan:
+    """Nodes and streams.  The plan names steppers, it does not hold them: it prints without a model loaded
+    (`explain`), and how each node advances is its stepper's to say (`Engine.explain`)."""
+
     nodes: list[Node] = field(default_factory=list)
     streams: list[Stream] = field(default_factory=list)
     #: Streams the client reads.
@@ -46,14 +49,14 @@ class Plan:
         self.streams.append(s)
         return s
 
-    def add(self, stepper: str, input: Stream | None = None, *, outputs: tuple[str, ...], kind: tuple,
-            name: str | None = None, window: int = WINDOW) -> Stream | tuple[Stream, ...]:
+    def add(self, stepper: str, input: Stream | None = None, *, outputs: tuple[str, ...], name: str | None = None,
+            window: int = WINDOW) -> Stream | tuple[Stream, ...]:
         """A node `name` (the stepper's, unless said) that reads `input` and writes a stream per name in `outputs`,
         at most `window` positions ahead of its readers.  Returns the stream it writes, or a tuple of them."""
         name = name or stepper
         made = tuple(Stream(f"{name}.{o}", window) for o in outputs)
         self.streams += made
-        self.nodes.append(Node(name, stepper, kind, input, made))
+        self.nodes.append(Node(name, stepper, input, made))
         return made[0] if len(made) == 1 else made
 
     def output(self, *streams: Stream) -> None:
@@ -69,105 +72,85 @@ class Plan:
 
     def to_dict(self) -> dict:
         return {
-            "nodes": [{"name": n.name, "stepper": n.stepper, "kind": n.kind, "input": n.input and n.input.name,
+            "nodes": [{"name": n.name, "stepper": n.stepper, "input": n.input and n.input.name,
                        "outputs": [s.name for s in n.outputs]} for n in self.nodes],
             "streams": [{"name": s.name, "window": s.window} for s in self.streams],
             "outputs": [s.name for s in self.outputs],
         }
 
-    def explain(self) -> str:
-        """The plan, a node a line: how it advances, what it reads, what it writes."""
+    def explain(self, advance: dict[str, str] | None = None) -> str:
+        """The plan, a node a line: what it reads and what it writes; with `advance` (stepper: how it advances,
+        as `Engine.explain` gives it), how it advances too."""
         given = [s.name for s in self.streams if self.writer(s) is None]
-        rows = [("inputs", ", ".join(given), "", "")] if given else []
+        nodes = []
         for n in self.nodes:
             name = n.name if n.name == n.stepper else f"{n.name} ({n.stepper})"
-            rows.append((name, _advance(n.kind), f"<- {n.input.name}" if n.input else "",
-                         "-> " + ", ".join(s.name for s in n.outputs)))
-        rows.append(("outputs", ", ".join(s.name for s in self.outputs), "", ""))
-        nodes = rows[bool(given):-1]
-        width = [max(len(r[0]) for r in rows)] + [max(len(r[i]) for r in nodes) for i in (1, 2)]
-        lines = []
-        for r in rows:
-            if r[0] in ("inputs", "outputs") and not r[2]:
-                lines.append(f"{r[0].ljust(width[0])}  {r[1]}")
-            else:
-                lines.append("  ".join(c.ljust(w) for c, w in zip(r, width)) + "  " + r[3])
+            nodes.append((name, (advance or {}).get(n.stepper, ""), f"<- {n.input.name}" if n.input else "",
+                          "-> " + ", ".join(s.name for s in n.outputs)))
+        ends = [("inputs", ", ".join(given))] if given else []
+        ends.append(("outputs", ", ".join(s.name for s in self.outputs)))
+        label = max(len(r[0]) for r in nodes + ends)
+        width = [max(len(r[i]) for r in nodes) for i in (1, 2)]
+        lines = [f"{ends[0][0].ljust(label)}  {ends[0][1]}"] if given else []
+        for r in nodes:
+            middle = "".join(c.ljust(w) + "  " for c, w in zip(r[1:3], width) if w)
+            lines.append(f"{r[0].ljust(label)}  {middle}{r[3]}")
+        lines.append(f"{ends[-1][0].ljust(label)}  {ends[-1][1]}")
         return "\n".join(line.rstrip() for line in lines)
-
-
-def _advance(kind: tuple) -> str:
-    """How a node advances, in words."""
-    if kind[0] in ("ar", "fed"):
-        return "autoregressive"
-    if kind[0] == "diffusion":
-        return f"steps {kind[1]}"
-    first = f", first {kind[3]}" if len(kind) > 3 and kind[3] else ""
-    return f"stride {kind[1]}, lookback {kind[2]}{first}"
 
 
 def llm(stepper: str, encoder: str | None = None) -> Plan:
     """One autoregressive model, tokens in, tokens out; with `encoder` (the model's towers), clips and images in too."""
     p = Plan()
-    embeds = p.add(encoder, p.input("media"), outputs=("embeds",), kind=("map", 1 << 20, 0)) if encoder else None
-    p.output(p.add(stepper, embeds, outputs=("text",), kind=("fed",) if encoder else ("ar",)))
+    embeds = p.add(encoder, p.input("media"), outputs=("embeds",)) if encoder else None
+    p.output(p.add(stepper, embeds, outputs=("text",)))
     return p
 
 
-def speech(lm: str, codec: str, stride: int, lookback: int, window: int) -> Plan:
+def speech(lm: str, codec: str, window: int) -> Plan:
     """An autoregressive model producing codec tokens, decoded to audio."""
     p = Plan()
-    text = p.add(lm, outputs=("text",), kind=("ar",), window=window)
-    p.output(p.add(codec, text, outputs=("audio",), kind=("map", stride, lookback)))
+    p.output(p.add(codec, p.add(lm, outputs=("text",), window=window), outputs=("audio",)))
     return p
 
 
 def orpheus(lm: str = "lm", codes: str = "filter", codec: str = "snac", window: int = 7 * 8) -> Plan:
-    """Orpheus: LLM -> audio-token filter -> SNAC, seven tokens per frame, three frames of lookback."""
+    """Orpheus: LLM -> audio-token filter -> SNAC."""
     p = Plan()
-    text = p.add(lm, outputs=("text",), kind=("ar",), window=window)
-    picked = p.add(codes, text, outputs=("codes",), kind=("map", 1, 0), window=window)
-    p.output(p.add(codec, picked, outputs=("audio",), kind=("map", 7, 21)))
+    text = p.add(lm, outputs=("text",), window=window)
+    p.output(p.add(codec, p.add(codes, text, outputs=("codes",), window=window), outputs=("audio",)))
     return p
 
 
-def qwen_omni(thinker: str = "thinker", talker: str = "talker", wav: str = "token2wav", chunk: int = 120,
-              context: int = 84, encoder: str | None = None, first: int = 0) -> Plan:
+def qwen_omni(thinker: str = "thinker", talker: str = "talker", wav: str = "token2wav", encoder: str | None = None) -> Plan:
     """Thinker text, and its hidden states read by the talker, whose codec tokens become audio.
 
-    Audio is synthesized `chunk` codes at a time with `context` codes of
-    lookback (what the token2wav stepper needs around a chunk), the first
-    step after `first` codes and the next ones growing to `chunk`.  The
-    talker's prompt is the whole thinker prompt, so the hidden states'
+    The talker's prompt is the whole thinker prompt, so the hidden states'
     window must hold one; the vectors are small and the windows are not a
-    knob here.
-
-    With `encoder` (the stepper of the thinker's towers), the request's
-    clips and images are the `media` stream, which the encoder turns into one
-    page per token, and the thinker's prompt takes those pages where it says -1.
+    knob here.  With `encoder` (the stepper of the thinker's towers), the
+    request's clips and images are the `media` stream, which the encoder
+    turns into one page per token, and the thinker's prompt takes those
+    pages where it says -1.
     """
     p = Plan()
-    embeds = p.add(encoder, p.input("media"), outputs=("embeds",), kind=("map", 1 << 20, 0)) if encoder else None
-    text, hidden = p.add(thinker, embeds, outputs=("text", "hidden"), kind=("fed",) if encoder else ("ar",))
-    codes = p.add(talker, hidden, outputs=("codes",), kind=("fed",))
-    p.output(text, p.add(wav, codes, outputs=("audio",), kind=("map", chunk, context, first)))
+    embeds = p.add(encoder, p.input("media"), outputs=("embeds",)) if encoder else None
+    text, hidden = p.add(thinker, embeds, outputs=("text", "hidden"))
+    p.output(text, p.add(wav, p.add(talker, hidden, outputs=("codes",)), outputs=("audio",)))
     return p
 
 
-def qwen3_omni(thinker: str = "thinker", talker: str = "talker", wav: str = "code2wav", chunk: int = 25,
-               context: int = 25, first: int = 1) -> Plan:
+def qwen3_omni(thinker: str = "thinker", talker: str = "talker", wav: str = "code2wav") -> Plan:
     """Qwen3-Omni: thinker text, and what the talker reads of the thinker, one frame of codes per step, which
-    code2wav turns into audio `chunk` frames at a time with `context` frames before them, the first step after
-    `first` frames and the next ones growing to `chunk`."""
+    code2wav turns into audio."""
     p = Plan()
-    text, hidden = p.add(thinker, outputs=("text", "hidden"), kind=("ar",))
-    codes = p.add(talker, hidden, outputs=("codes",), kind=("fed",))
-    p.output(text, p.add(wav, codes, outputs=("audio",), kind=("map", chunk, context, first)))
+    text, hidden = p.add(thinker, outputs=("text", "hidden"))
+    p.output(text, p.add(wav, p.add(talker, hidden, outputs=("codes",)), outputs=("audio",)))
     return p
 
 
-def diffusion(stepper: str, steps: int, decoder: str | None = None) -> Plan:
+def diffusion(stepper: str, decoder: str | None = None) -> Plan:
     """Iterative denoising, optionally followed by a one-shot decoder (VAE)."""
     p = Plan()
-    latents = p.add(stepper, outputs=("latents",), kind=("diffusion", steps), window=4)
-    p.output(latents if decoder is None else p.add(decoder, latents, outputs=("image",), kind=("map", 1, 0)))
+    latents = p.add(stepper, outputs=("latents",), window=4)
+    p.output(latents if decoder is None else p.add(decoder, latents, outputs=("image",)))
     return p

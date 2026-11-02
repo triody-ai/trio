@@ -74,14 +74,13 @@ class Server:
             self.wav = Token2Wav(model)
             self.encoder = Encoder(model, dtype=dtype)
             steppers += [self.talker, self.wav, self.encoder]
-            self.omni_plan = plan.qwen_omni(chunk=self.wav.chunk, context=self.wav.context, first=self.wav.lead)
+            self.omni_plan = plan.qwen_omni()
             from .models.qwen_omni import SAMPLE_RATE, SYSTEM_PROMPT
 
             self.voices, self.sample_rate, self.system_prompt = self.wav.names, SAMPLE_RATE, SYSTEM_PROMPT
             encoder = self.encoder.manifest.name
             self.media_plans = {False: plan.llm(self.lm.manifest.name, encoder=encoder),
-                                True: plan.qwen_omni(chunk=self.wav.chunk, context=self.wav.context, encoder=encoder,
-                                                     first=self.wav.lead)}
+                                True: plan.qwen_omni(encoder=encoder)}
         if pipeline == "qwen3-omni":
             from .models import qwen3_omni
 
@@ -99,7 +98,7 @@ class Server:
             from .models.vae import VaeDecoder
 
             steppers += [Dit(model, dtype=dtype, steps=steps, guidance=guidance), VaeDecoder(model, dtype=dtype)]
-            self.image_plan = plan.diffusion("dit", steps, decoder="vae")
+            self.image_plan = plan.diffusion("dit", decoder="vae")
         self.engine = Engine(device, memory, chunk_for(steppers))
         last = len(self.engine.devices) - 1
         where = [p % (last + 1) for p in placement] if placement else [min(i, 1) * last for i in range(len(steppers))]

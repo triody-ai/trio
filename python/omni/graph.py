@@ -33,7 +33,7 @@ class DecodeGraphs:
                  pages_per_chunk: int, scratch_page: int, pad_page: int | None = None, rope_axes: int = 0):
         """`forward` returns a tensor or a tuple of tensors with one row per batch row.
 
-        With `pad_page`, rows are fed: each carries the page of its input
+        With `pad_page`, rows read pages: each carries the page of its input
         vector, and rows without one get the pad page.  With `rope_axes`,
         a row's RoPE positions are given apart from its slot, one per axis.
         """
