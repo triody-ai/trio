@@ -57,16 +57,16 @@ class Lane:
 
     def __init__(self, engine: Engine, name: str):
         self.engine = engine
-        self.streams = [torch.cuda.Stream(d) for d in engine.devices if d.type == "cuda"]
+        self.cuda_streams = [torch.cuda.Stream(d) for d in engine.devices if d.type == "cuda"]
         self.launches: queue.SimpleQueue = queue.SimpleQueue()
         threading.Thread(target=self._loop, name=f"omni-{name}", daemon=True).start()
 
     def _loop(self) -> None:
-        with contextlib.ExitStack() as streams:
-            for s in self.streams:
-                streams.enter_context(torch.cuda.stream(s))
+        with contextlib.ExitStack() as current:
+            for s in self.cuda_streams:
+                current.enter_context(torch.cuda.stream(s))
             while True:
-                self.engine._run(self.launches.get(), self.streams)
+                self.engine._run(self.launches.get(), self.cuda_streams)
 
 
 class Engine:
@@ -232,15 +232,15 @@ class Engine:
                 self.lanes[launch.stepper].launches.put(launch)
         return launches
 
-    def _run(self, launch, streams: list | None = None) -> None:
-        """Run one launch and report it; on a lane's thread, on its streams, and then tick for what it freed."""
+    def _run(self, launch, cuda_streams: list | None = None) -> None:
+        """Run one launch and report it; on a lane's thread, on its CUDA streams, and then tick for what it freed."""
         stepper = self.steppers[launch.stepper]
         self._drop_ended(launch.stepper)
         t0 = time.perf_counter()
         try:
             with _on(self.where[launch.stepper]):
                 outputs = stepper.step(launch.rows)
-            self._sync(streams)
+            self._sync(cuda_streams)
         except Exception as e:  # noqa: BLE001  (a model bug must not take the engine down)
             log.exception("%s failed on %d rows", stepper.manifest.name, len(launch.rows))
             outputs = e
@@ -253,7 +253,7 @@ class Engine:
                 self.core.complete(launch.id, outputs, elapsed)
             # Under the lock, so two threads' events reach a request in the order the core made them.
             self._dispatch(self.core.events())
-            if streams is not None:
+            if cuda_streams is not None:
                 self.flying -= 1
                 self._launch()
                 if not self.flying:
@@ -271,10 +271,10 @@ class Engine:
             log.exception("engine loop died")
             raise
 
-    def _sync(self, streams: list | None = None) -> None:
+    def _sync(self, cuda_streams: list | None = None) -> None:
         """Wait for what this thread has queued; the other lanes run on."""
-        if streams:
-            for s in streams:
+        if cuda_streams:
+            for s in cuda_streams:
                 s.synchronize()
         elif self.device.type == "cuda":
             for d in self.devices:
