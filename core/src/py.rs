@@ -13,7 +13,7 @@ use pyo3::types::{PyBytes, PyDict, PyTuple};
 
 use crate::cost::Resource;
 use crate::page::Arena;
-use crate::plan::{Edge, Kind, Node, Plan};
+use crate::plan::{Kind, Node, Plan, Stream};
 use crate::sched::{Event, RowKind, RowOutput, SamplingParams, Scheduler, StepperSpec};
 use crate::stream::{Clock, Element, Payload};
 
@@ -123,24 +123,37 @@ fn sampling_to_py(py: Python<'_>, s: &SamplingParams) -> PyResult<Py<PyAny>> {
     Ok(d.into_any().unbind())
 }
 
+fn item<'py>(d: &Bound<'py, PyDict>, key: &str) -> PyResult<Bound<'py, PyAny>> {
+    d.get_item(key)?
+        .ok_or_else(|| PyKeyError::new_err(key.to_string()))
+}
+
+/// A plan as Python writes it: nodes and streams, a node's input and outputs and the plan's outputs
+/// named by their streams.
 fn plan_from_py(d: &Bound<'_, PyDict>) -> PyResult<Plan> {
     let mut plan = Plan::default();
-    for n in d
-        .get_item("nodes")?
-        .ok_or_else(|| PyKeyError::new_err("nodes"))?
-        .try_iter()?
-    {
+    for s in item(d, "streams")?.try_iter()? {
+        let s = s?;
+        let s = s.downcast::<PyDict>()?;
+        plan.streams.push(Stream {
+            name: item(s, "name")?.extract()?,
+            window: s.get_item("window")?.map_or(Ok(1 << 20), |v| v.extract())?,
+        });
+    }
+    let find = |name: String| {
+        plan.find(&name)
+            .ok_or_else(|| PyKeyError::new_err(format!("no stream {name}")))
+    };
+    let mut nodes = Vec::new();
+    for n in item(d, "nodes")?.try_iter()? {
         let n = n?;
         let n = n.downcast::<PyDict>()?;
-        let kind = n
-            .get_item("kind")?
-            .ok_or_else(|| PyKeyError::new_err("kind"))?;
+        let kind = item(n, "kind")?;
         let kind = kind.downcast::<PyTuple>()?;
         let tag: String = kind.get_item(0)?.extract()?;
         let kind = match tag.as_str() {
             "ar" => Kind::Ar,
             "fed" => Kind::Fed,
-            "source" => Kind::Source,
             "map" => Kind::Map {
                 stride: kind.get_item(1)?.extract()?,
                 lookback: kind.get_item(2)?.extract()?,
@@ -154,43 +167,40 @@ fn plan_from_py(d: &Bound<'_, PyDict>) -> PyResult<Plan> {
             },
             other => return Err(PyValueError::new_err(format!("unknown node kind {other}"))),
         };
-        plan.nodes.push(Node {
-            name: n
-                .get_item("name")?
-                .ok_or_else(|| PyKeyError::new_err("name"))?
-                .extract()?,
-            stepper: n
-                .get_item("stepper")?
-                .ok_or_else(|| PyKeyError::new_err("stepper"))?
-                .extract()?,
+        let input: Option<String> = n.get_item("input")?.map_or(Ok(None), |v| v.extract())?;
+        let outputs: Vec<String> = item(n, "outputs")?.extract()?;
+        nodes.push(Node {
+            name: item(n, "name")?.extract()?,
+            stepper: item(n, "stepper")?.extract()?,
             kind,
             device: n.get_item("device")?.map_or(Ok(0), |v| v.extract())?,
-            ports: n.get_item("ports")?.map_or(Ok(1), |v| v.extract())?,
+            input: input.map(find).transpose()?,
+            outputs: outputs.into_iter().map(find).collect::<PyResult<_>>()?,
         });
     }
-    if let Some(edges) = d.get_item("edges")? {
-        for e in edges.try_iter()? {
-            let e = e?;
-            let e = e.downcast::<PyDict>()?;
-            plan.edges.push(Edge {
-                from: e
-                    .get_item("from")?
-                    .ok_or_else(|| PyKeyError::new_err("from"))?
-                    .extract()?,
-                from_port: e.get_item("from_port")?.map_or(Ok(0), |v| v.extract())?,
-                to: e
-                    .get_item("to")?
-                    .ok_or_else(|| PyKeyError::new_err("to"))?
-                    .extract()?,
-                window: e.get_item("window")?.map_or(Ok(1 << 20), |v| v.extract())?,
-            });
-        }
-    }
-    if let Some(outs) = d.get_item("outputs")? {
-        plan.outputs = outs.extract()?;
-    }
+    let outputs: Vec<String> = d
+        .get_item("outputs")?
+        .map_or(Ok(Vec::new()), |v| v.extract())?;
+    plan.outputs = outputs.into_iter().map(find).collect::<PyResult<_>>()?;
+    plan.nodes = nodes;
     plan.validate().map_err(PyValueError::new_err)?;
     Ok(plan)
+}
+
+/// `d`, keyed by name, keyed by index instead: `index` finds a name's.
+fn by_index<T>(
+    d: Option<&Bound<'_, PyDict>>,
+    index: impl Fn(&str) -> Option<usize>,
+    what: &str,
+    value: impl Fn(&Bound<'_, PyAny>) -> PyResult<T>,
+) -> PyResult<HashMap<usize, T>> {
+    let mut out = HashMap::new();
+    for (k, v) in d.into_iter().flat_map(|d| d.iter()) {
+        let name: String = k.extract()?;
+        let i = index(&name).ok_or_else(|| PyKeyError::new_err(format!("no {what} {name}")))?;
+        out.insert(i, value(&v)?);
+    }
+    Ok(out)
 }
 
 /// One row of a launch.  Only the fields of its `kind` are set.
@@ -211,7 +221,7 @@ pub struct Row {
     pub sampling: Option<Py<PyAny>>,
     pub generated: u32,
     pub warmup: u64,
-    /// Pages for what this step emits on port 1 (nodes with one).
+    /// Pages for what this step emits on its node's second output (nodes with one).
     pub emit: Vec<u32>,
     /// Every token before `start`, for the repetition penalty or a fed prompt's positions.
     pub context: Vec<i32>,
@@ -333,6 +343,20 @@ pub struct PyScheduler {
     inner: Scheduler,
 }
 
+impl PyScheduler {
+    /// Node `name` of request `id`'s plan.
+    fn node(&self, id: u64, name: &str) -> PyResult<usize> {
+        let plan = self
+            .inner
+            .plan(id)
+            .ok_or_else(|| PyValueError::new_err("unknown request"))?;
+        plan.nodes
+            .iter()
+            .position(|n| n.name == name)
+            .ok_or_else(|| PyKeyError::new_err(format!("no node {name}")))
+    }
+}
+
 #[pymethods]
 impl PyScheduler {
     #[new]
@@ -441,6 +465,7 @@ impl PyScheduler {
 
     // ----- requests -----
 
+    /// `prompts`, `sampling` and `conds` are keyed by node, `clocks` and `inputs` by stream: by name.
     #[pyo3(signature = (id, plan, prompts, sampling=None, clocks=None, conds=None, now_ns=0, inputs=None))]
     #[allow(clippy::too_many_arguments)]
     fn submit(
@@ -455,62 +480,50 @@ impl PyScheduler {
         inputs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<()> {
         let plan = plan_from_py(plan)?;
-        let mut p = HashMap::new();
-        for (k, v) in prompts.iter() {
-            p.insert(k.extract::<usize>()?, payload_from_py(&v)?);
-        }
-        // Source nodes: the elements (payload, positions) their stream holds.
-        let mut given = HashMap::new();
-        if let Some(inputs) = inputs {
-            for (k, v) in inputs.iter() {
-                given.insert(k.extract::<usize>()?, elements_from_py(&v)?);
-            }
-        }
-        let mut s = HashMap::new();
-        if let Some(sampling) = sampling {
-            for (k, v) in sampling.iter() {
-                s.insert(
-                    k.extract::<usize>()?,
-                    sampling_from_py(v.downcast::<PyDict>()?)?,
-                );
-            }
-        }
-        let mut c = HashMap::new();
-        if let Some(clocks) = clocks {
-            for (k, v) in clocks.iter() {
-                if let Some(clock) = clock_from_py(&v)? {
-                    c.insert(k.extract::<usize>()?, clock);
-                }
-            }
-        }
-        let mut k = HashMap::new();
-        if let Some(conds) = conds {
-            for (key, v) in conds.iter() {
-                k.insert(key.extract::<usize>()?, payload_from_py(&v)?);
-            }
-        }
+        let node = |name: &str| plan.nodes.iter().position(|n| n.name == name);
+        let stream = |name: &str| plan.find(name);
+        let prompts = by_index(Some(prompts), node, "node", payload_from_py)?;
+        let sampling = by_index(sampling, node, "node", |v| {
+            sampling_from_py(v.downcast::<PyDict>()?)
+        })?;
+        let conds = by_index(conds, node, "node", payload_from_py)?;
+        // A clock is (start_ns, rate, lead_ns); None dates nothing.
+        let clocks = by_index(clocks, stream, "stream", clock_from_py)?
+            .into_iter()
+            .filter_map(|(s, c)| c.map(|c| (s, c)))
+            .collect();
+        // What the client gives on a stream: its elements, (payload, positions).
+        let inputs = by_index(inputs, stream, "stream", elements_from_py)?;
         self.inner
-            .submit(id, plan, p, s, c, k, now_ns, given)
+            .submit(id, plan, prompts, sampling, clocks, conds, now_ns, inputs)
             .map_err(PyValueError::new_err)
     }
 
-    fn append(&mut self, id: u64, node: usize, tokens: Vec<i32>) -> PyResult<()> {
+    fn append(&mut self, id: u64, node: &str, tokens: Vec<i32>) -> PyResult<()> {
+        let n = self.node(id, node)?;
         self.inner
-            .append(id, node, &tokens)
+            .append(id, n, &tokens)
             .map_err(PyValueError::new_err)
     }
 
-    fn close(&mut self, id: u64, node: usize) -> PyResult<()> {
-        self.inner.close(id, node).map_err(PyValueError::new_err)
+    fn close(&mut self, id: u64, node: &str) -> PyResult<()> {
+        let n = self.node(id, node)?;
+        self.inner.close(id, n).map_err(PyValueError::new_err)
     }
 
     fn abort(&mut self, id: u64) {
         self.inner.abort(id)
     }
 
-    fn truncate(&mut self, id: u64, node: usize, pos: u64) -> PyResult<()> {
+    fn truncate(&mut self, id: u64, stream: &str, pos: u64) -> PyResult<()> {
+        let s = self
+            .inner
+            .plan(id)
+            .ok_or_else(|| PyValueError::new_err("unknown request"))?
+            .find(stream)
+            .ok_or_else(|| PyKeyError::new_err(format!("no stream {stream}")))?;
         self.inner
-            .truncate(id, node, pos)
+            .truncate(id, s, pos)
             .map_err(PyValueError::new_err)
     }
 
@@ -545,7 +558,7 @@ impl PyScheduler {
 
     /// `outputs[i]` is an int (sampled token), None, a list of
     /// (payload, len) for produced elements, (int, list) for a token
-    /// with elements for the node's second port, or a list of ints for a
+    /// with elements for the node's second output, or a list of ints for a
     /// frame (its first is the node's token).
     fn complete(
         &mut self,
@@ -585,7 +598,7 @@ impl PyScheduler {
     }
 
     /// Events since the last call:
-    ///   ("output", request, node, pos, len, payload)
+    ///   ("output", request, stream, pos, len, payload)
     ///   ("finished", request)
     ///   ("failed", request, reason)
     fn events(&mut self, py: Python<'_>) -> PyResult<Vec<Py<PyAny>>> {
@@ -596,14 +609,14 @@ impl PyScheduler {
                 let t = match e {
                     Event::Output {
                         request,
-                        node,
+                        stream,
                         element,
                     } => PyTuple::new(
                         py,
                         [
                             "output".into_pyobject(py)?.into_any(),
                             request.into_pyobject(py)?.into_any(),
-                            node.into_pyobject(py)?.into_any(),
+                            stream.as_str().into_pyobject(py)?.into_any(),
                             element.pos.into_pyobject(py)?.into_any(),
                             element.len.into_pyobject(py)?.into_any(),
                             payload_to_py(py, &element.payload)?.into_bound(py),

@@ -50,7 +50,7 @@ def omni_trace(model_id: str, ids: list[int]) -> tuple[list[torch.Tensor], torch
         return logits
 
     lm.forward = forward
-    engine.submit(plan.llm("lm"), {0: ("tokens", ids)}, {0: {"max_new": 1, "eos": [], "temperature": 0.0}})
+    engine.submit(plan.llm("lm"), {"lm": ("tokens", ids)}, {"lm": {"max_new": 1, "eos": [], "temperature": 0.0}})
     engine.step()
     return [t.float().cpu() for t in trace], captured["logits"]
 

@@ -65,7 +65,8 @@ def generate(a: argparse.Namespace) -> None:
             sys.stdout.flush()
 
     sampling = {"max_new": a.max_new, "temperature": a.temperature, "eos": sorted(tok.eos | set(lm.cfg.eos))}
-    engine.submit(plan.llm("lm"), {0: ("tokens", prompt)}, {0: sampling}, on_event=on_event)
+    node = lm.manifest.name  # an omni checkpoint's thinker, too
+    engine.submit(plan.llm(node), {node: ("tokens", prompt)}, {node: sampling}, on_event=on_event)
     while engine.step():
         pass
     dt = time.perf_counter() - t0

@@ -12,6 +12,7 @@ import queue
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 
 import torch
 
@@ -20,8 +21,22 @@ from .arena import Arena
 from .plan import Plan
 from .stepper import Binding, Stepper
 
+#: ("output", request, stream, pos, len, payload) | ("finished", request) | ("failed", request, reason)
 Event = tuple
 log = logging.getLogger("omni")
+
+
+@dataclass(frozen=True)
+class Clock:
+    """A stream's clock: position p is due at `start + p / rate`, on `time.monotonic()`'s clock.  `lead`: how long
+    before its time a position should be ready."""
+
+    start: float
+    rate: float
+    lead: float = 0.0
+
+    def ns(self) -> tuple[int, float, int]:
+        return int(self.start * 1e9), float(self.rate), int(self.lead * 1e9)
 
 
 def _arena_bytes(device: torch.device, memory: int | float) -> int:
@@ -150,27 +165,31 @@ class Engine:
 
     # ----- requests -----
 
-    def submit(self, plan: Plan, prompts: dict, sampling: dict | None = None, clocks: dict | None = None,
+    def submit(self, plan: Plan, prompts: dict, sampling: dict | None = None, clocks: dict[str, Clock] | None = None,
                on_event: Callable[[Event], None] | None = None, conds: dict | None = None,
                inputs: dict | None = None) -> int:
-        """`inputs`: for each source node, its elements [(payload, positions), ...]."""
+        """A request on `plan`.  By node name: `prompts` (a node given none takes its prompt by `append` and
+        `close`), `sampling` and `conds`, handed to every row of the node.  By stream name: `clocks`, which date a
+        node's first output, and `inputs`, what the client gives on a stream no node writes: its elements
+        [(payload, positions), ...]."""
+        clocks = {s: c.ns() for s, c in (clocks or {}).items()}
         with self.wake:
             rid = self.next_id
             self.next_id += 1
-            self.core.submit(rid, plan.to_dict(), prompts, sampling or {}, clocks or {}, conds or {}, time.monotonic_ns(),
+            self.core.submit(rid, plan.to_dict(), prompts, sampling or {}, clocks, conds or {}, time.monotonic_ns(),
                              inputs or {})
             if on_event is not None:
                 self.callbacks[rid] = on_event
             self.wake.notify()
         return rid
 
-    def append(self, rid: int, node: int, tokens: list[int]) -> None:
+    def append(self, rid: int, node: str, tokens: list[int]) -> None:
         """More of a prompt that streams in: the node was submitted without one."""
         with self.wake:
             self.core.append(rid, node, tokens)
             self.wake.notify()
 
-    def close(self, rid: int, node: int) -> None:
+    def close(self, rid: int, node: str) -> None:
         """The node's prompt is whole: it may sample."""
         with self.wake:
             self.core.close(rid, node)
@@ -187,9 +206,10 @@ class Engine:
         for ended in self.ended:
             ended.add(rid)
 
-    def truncate(self, rid: int, node: int, pos: int) -> None:
+    def truncate(self, rid: int, stream: str, at: int) -> None:
+        """Drop `stream` from position `at` on: its writer, and every node downstream of it, roll back with it."""
         with self.wake:
-            self.core.truncate(rid, node, pos)
+            self.core.truncate(rid, stream, at)
             self.wake.notify()
 
     def __len__(self) -> int:
