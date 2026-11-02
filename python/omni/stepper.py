@@ -43,9 +43,11 @@ class Manifest:
     state_bytes_per_token: int = 0
     #: (bytes per page, pages per request) of resident state (latents).
     state_pages: tuple[int, int] | None = None
-    #: (period, budget) in seconds: a step is promised every period and
-    #: must fit the budget.  Gives the stepper a real-time reservation.
-    reservation: tuple[float, float] | None = None
+    #: Seconds between the steps it is promised: a real-time reservation.
+    #: Deadlines inherit through it in place of the measured step time.
+    period: float | None = None
+    #: Seconds a launch must fit.
+    budget: float | None = None
     #: Bytes per page of what the stepper emits on its second output, one page per
     #: position.  The scheduler hands every step its pages (`row.emit`).
     emit: int = 0

@@ -66,7 +66,7 @@ def test_eos_finishes_and_cost_model_learns():
 
 def test_map_pipeline_and_truncate():
     s, _ = lm_scheduler()
-    s.register("codec", max_tokens=64, max_rows=8, stride=2, lookback=2, reservation=(0.01, 0.005))
+    s.register("codec", max_tokens=64, max_rows=8, stride=2, lookback=2, period=0.01, budget=0.005)
     plan = {
         "nodes": [
             {"name": "lm", "stepper": "lm", "outputs": ["lm.text"]},

@@ -104,9 +104,11 @@ pub struct StepperSpec {
     pub state_pages: Option<(ClassId, u32)>,
     pub max_tokens: u32,
     pub max_rows: u32,
-    /// Reservation: (period, budget) in seconds.  A step is promised every
-    /// period and must fit the budget.
-    pub reservation: Option<(f64, f64)>,
+    /// Seconds between the steps it is promised: a real-time reservation.
+    /// Deadlines inherit through it in place of the measured step time.
+    pub period: Option<f64>,
+    /// Seconds a launch must fit.
+    pub budget: Option<f64>,
     /// Page class of what the stepper emits on its second output: one page per position
     /// it computes, plus `emit_extra` per autoregressive step.  The scheduler
     /// hands a step its pages; the stepper only fills them.
@@ -572,8 +574,7 @@ impl Scheduler {
     fn period(&self, stepper: StepperId) -> f64 {
         let s = &self.steppers[stepper];
         s.spec
-            .reservation
-            .map(|r| r.0)
+            .period
             .or_else(|| {
                 s.cost.predict(Resource {
                     tokens: 1,
@@ -666,7 +667,7 @@ impl Scheduler {
         let mut total = Resource::default();
         let mut used_tokens: u32 = 0;
         let mut earliest: u64 = u64::MAX;
-        let budget = spec.reservation.map(|r| r.1);
+        let budget = spec.budget;
         for (deadline, _, id, n) in cands {
             if !self.requests.contains_key(&id) {
                 continue; // failed earlier in this loop
@@ -1754,7 +1755,8 @@ mod tests {
             state_pages: None,
             max_tokens,
             max_rows: 8,
-            reservation: None,
+            period: None,
+            budget: None,
             emit: None,
             emit_extra: 2,
             decode_steps: 1,
@@ -2408,7 +2410,8 @@ mod tests {
             state_pages: None,
             max_tokens: 64,
             max_rows: 8,
-            reservation: Some((0.01, 0.005)),
+            period: Some(0.01),
+            budget: Some(0.005),
             emit: None,
             emit_extra: 2,
             decode_steps: 1,
@@ -2618,7 +2621,8 @@ mod tests {
             state_pages: None,
             max_tokens: 64,
             max_rows: 8,
-            reservation: None,
+            period: None,
+            budget: None,
             emit: None,
             emit_extra: 2,
             decode_steps: 1,
@@ -2845,7 +2849,8 @@ mod tests {
             state_pages: Some((resident, 2)),
             max_tokens: 8,
             max_rows: 8,
-            reservation: None,
+            period: None,
+            budget: None,
             emit: None,
             emit_extra: 2,
             decode_steps: 1,
@@ -2982,7 +2987,8 @@ mod stateful_tests {
             state_pages: Some((state, 2)),
             max_tokens: 64,
             max_rows: 8,
-            reservation: None,
+            period: None,
+            budget: None,
             emit: None,
             emit_extra: 2,
             decode_steps: 1,
@@ -3072,7 +3078,8 @@ mod fed_tests {
                 state_pages: None,
                 max_tokens: 64,
                 max_rows: 8,
-                reservation: None,
+                period: None,
+                budget: None,
                 emit: (name == "upstream").then_some(page_class),
                 emit_extra: 2,
                 decode_steps: 1,
@@ -3450,7 +3457,8 @@ mod fed_tests {
                 state_pages: None,
                 max_tokens: 64,
                 max_rows: 8,
-                reservation: None,
+                period: None,
+                budget: None,
                 emit: (name == "upstream").then_some(page_class),
                 emit_extra: 2,
                 decode_steps: 1,
@@ -3498,7 +3506,8 @@ mod fed_tests {
             state_pages: None,
             max_tokens: 64,
             max_rows: 8,
-            reservation: None,
+            period: None,
+            budget: None,
             emit: Some(page_class),
             emit_extra: 2,
             decode_steps: 1,
@@ -3511,7 +3520,8 @@ mod fed_tests {
             state_pages: None,
             max_tokens: 3, // the prompt takes two chunks
             max_rows: 8,
-            reservation: None,
+            period: None,
+            budget: None,
             emit: None,
             emit_extra: 2,
             decode_steps: 1,
@@ -3688,7 +3698,8 @@ mod fed_tests {
                 state_pages: None,
                 max_tokens: 64,
                 max_rows: 8,
-                reservation: None,
+                period: None,
+                budget: None,
                 emit,
                 emit_extra: 2,
                 decode_steps: 1,
@@ -3773,7 +3784,8 @@ mod fed_tests {
             state_pages: None,
             max_tokens: 64,
             max_rows: 8,
-            reservation: None,
+            period: None,
+            budget: None,
             emit: Some(page_class),
             emit_extra: 2,
             decode_steps: 1,
