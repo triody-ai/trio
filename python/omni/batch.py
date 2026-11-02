@@ -60,7 +60,7 @@ class ArBatch:
     sampling: Sampling
     max_seqlen_q: int
     max_seqlen_k: int
-    #: Fed decode rows: the page holding each row's input vector.
+    #: Decode rows of a node that reads pages: the page holding each row's input vector.
     feed: torch.Tensor | None = None
     #: RoPE positions when they are not the slots: [axes, T], one row per axis of a multi-axis RoPE.
     rope: torch.Tensor | None = None

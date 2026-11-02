@@ -5,30 +5,11 @@
 //! writes is one the client gives.  A plan is data: it can be printed,
 //! compared and transformed by passes.  Model math never appears here.
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Kind {
-    /// Autoregressive: consumes its prompt, then feeds its own output back.
-    Ar,
-    /// Autoregressive over embeddings: its prompt and every later input
-    /// position arrive as pages on its input stream.
-    Fed,
-    /// Every step takes up to `stride` new positions with `lookback` before them.  With `first`, the
-    /// steps start at `first` and grow with what came before (first, first, 2 first, ...) up to
-    /// `stride`: a short first step for a reader that wants its first output soon.
-    Map {
-        stride: u64,
-        lookback: u64,
-        first: u64,
-    },
-    /// Iterates `steps` times over resident state, then emits once.
-    Diffusion { steps: u32 },
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
     pub name: String,
+    /// The stepper that advances it, and says how.
     pub stepper: String,
-    pub kind: Kind,
     pub device: u32,
     /// The stream it reads, if any.
     pub input: Option<usize>,
@@ -64,7 +45,6 @@ impl Plan {
         &mut self,
         name: &str,
         stepper: &str,
-        kind: Kind,
         input: Option<usize>,
         outputs: &[&str],
         window: u64,
@@ -76,7 +56,6 @@ impl Plan {
         self.nodes.push(Node {
             name: name.into(),
             stepper: stepper.into(),
-            kind,
             device: 0,
             input,
             outputs: outputs.clone(),
@@ -141,21 +120,6 @@ impl Plan {
             if (1..n.outputs.len()).any(|i| n.outputs[..i].contains(&n.outputs[i])) {
                 return Err(format!("node {} writes one stream twice", n.name));
             }
-            match n.kind {
-                Kind::Map { stride: 0, .. } => {
-                    return Err(format!("node {} has a zero stride", n.name))
-                }
-                Kind::Map { stride, first, .. } if first > stride => {
-                    return Err(format!(
-                        "node {} has a first step longer than its stride",
-                        n.name
-                    ))
-                }
-                Kind::Map { .. } | Kind::Fed if n.input.is_none() => {
-                    return Err(format!("node {} needs an input stream", n.name))
-                }
-                _ => {}
-            }
         }
         if let Some(&o) = self.outputs.iter().find(|&&o| missing(o)) {
             return Err(format!("output references a missing stream {o}"));
@@ -196,15 +160,6 @@ pub trait Pass {
     fn run(&self, plan: &mut Plan) -> Result<(), String>;
 }
 
-/// Positions a map node takes in its next step, having consumed `consumed` (see `Kind::Map`).
-pub fn map_step(stride: u64, first: u64, consumed: u64) -> u64 {
-    if first == 0 {
-        stride
-    } else {
-        consumed.max(first).min(stride)
-    }
-}
-
 /// Put every node on one device.
 pub struct Place(pub u32);
 
@@ -236,25 +191,9 @@ mod tests {
 
     fn tts() -> Plan {
         let mut p = Plan::default();
-        let text = p.add("lm", "llama", Kind::Ar, None, &["text"], 64)[0];
-        let codec = Kind::Map {
-            stride: 7,
-            lookback: 21,
-            first: 0,
-        };
-        let audio = p.add("codec", "snac", codec, Some(text), &["audio"], 64)[0];
-        p.outputs.push(audio);
+        let text = p.add("lm", "llama", None, &["text"], 64)[0];
+        p.outputs = p.add("codec", "snac", Some(text), &["audio"], 64);
         p
-    }
-
-    #[test]
-    fn map_steps_grow_from_first_to_stride() {
-        let steps: Vec<u64> = [0, 24, 48, 96, 192, 312]
-            .iter()
-            .map(|&c| map_step(120, 24, c))
-            .collect();
-        assert_eq!(steps, vec![24, 24, 48, 96, 120, 120]);
-        assert_eq!(map_step(120, 0, 0), 120);
     }
 
     #[test]
@@ -278,9 +217,6 @@ mod tests {
         let mut r = tts();
         r.nodes[1].input = Some(5);
         assert!(r.validate().unwrap_err().contains("missing stream"));
-        let mut m = Plan::default();
-        m.add("codec", "snac", tts().nodes[1].kind, None, &["audio"], 8);
-        assert!(m.validate().unwrap_err().contains("needs an input"));
     }
 
     #[test]

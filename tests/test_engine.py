@@ -15,7 +15,7 @@ MB = 1 << 20
 class Counter(Stepper):
     """Autoregressive: the next token is the last token plus one."""
 
-    manifest = Manifest(name="count", kind="ar", max_tokens=8, max_rows=4, kv=(1024, 4), state_bytes_per_token=256)
+    manifest = Manifest(name="count", autoregressive=True, max_tokens=8, max_rows=4, kv=(1024, 4), state_bytes_per_token=256)
 
     def bind(self, binding: Binding) -> None:
         self.kv = binding.arena.pages(binding.kv_class, (4, 256), torch.uint8)
@@ -24,7 +24,7 @@ class Counter(Stepper):
     def step(self, rows):
         outs = []
         for r in rows:
-            assert r.kind == "ar"
+            assert r.kind == "autoregressive"
             # Touch the KV pages the scheduler gave us, as a model would.
             ppc = self.kv.shape[1]
             for p in r.pages:
@@ -34,9 +34,9 @@ class Counter(Stepper):
 
 
 class Tenfold(Stepper):
-    """Map: emits each consumed token times ten, two positions at a time."""
+    """A window: emits each consumed token times ten, two positions at a time."""
 
-    manifest = Manifest(name="tenfold", kind="map", max_tokens=64, max_rows=4)
+    manifest = Manifest(name="tenfold", stride=2, max_tokens=64, max_rows=4)
 
     def bind(self, binding: Binding) -> None:
         pass
@@ -44,7 +44,7 @@ class Tenfold(Stepper):
     def step(self, rows):
         outs = []
         for r in rows:
-            assert r.kind == "map"
+            assert r.kind == "window"
             toks = [t for pos, n, (tag, v) in r.elements for t in v if pos >= r.from_pos]
             outs.append([(("tokens", [10 * t for t in toks]), r.to_pos - r.from_pos)])
         return outs
@@ -101,7 +101,7 @@ def test_speech_plan_streams_through_the_codec():
     engine.add(Counter())
     engine.add(Tenfold())
     events = []
-    p = plan.speech("count", "tenfold", stride=2, lookback=0, window=4)
+    p = plan.speech("count", "tenfold", window=4)
     engine.submit(p, {"count": ("tokens", [7])}, {"count": {"max_new": 5, "eos": []}}, clocks={"tenfold.audio": Clock(0, 1.0)},
                   on_event=events.append)
     drive(engine)
@@ -112,7 +112,7 @@ def test_speech_plan_streams_through_the_codec():
 
 
 class Broken(Stepper):
-    manifest = Manifest(name="broken", kind="ar", max_tokens=8, max_rows=4, kv=(1024, 4))
+    manifest = Manifest(name="broken", autoregressive=True, max_tokens=8, max_rows=4, kv=(1024, 4))
 
     def bind(self, binding: Binding) -> None:
         pass
@@ -136,11 +136,20 @@ def test_a_failing_stepper_fails_only_its_requests():
 
 
 def test_explain_is_readable():
+    """A plan prints what each node reads and writes; the engine adds how its stepper advances it."""
     assert plan.orpheus().explain() == "\n".join([
-        "lm       autoregressive                          -> lm.text",
-        "filter   stride 1, lookback 0   <- lm.text       -> filter.codes",
-        "snac     stride 7, lookback 21  <- filter.codes  -> snac.audio",
+        "lm                        -> lm.text",
+        "filter   <- lm.text       -> filter.codes",
+        "snac     <- filter.codes  -> snac.audio",
         "outputs  snac.audio",
+    ])
+    engine = Engine("cpu", memory=8 * MB)
+    engine.add(Counter())
+    engine.add(Tenfold())
+    assert engine.explain(plan.speech("count", "tenfold", window=4)) == "\n".join([
+        "count    autoregressive                       -> count.text",
+        "tenfold  stride 2, lookback 0  <- count.text  -> tenfold.audio",
+        "outputs  tenfold.audio",
     ])
 
 

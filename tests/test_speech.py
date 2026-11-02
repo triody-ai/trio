@@ -17,7 +17,7 @@ MB = 1 << 20
 class FakeOrpheus(Stepper):
     """Emits a start marker, then a deterministic stream of audio tokens."""
 
-    manifest = Manifest(name="lm", kind="ar", max_tokens=64, max_rows=4, kv=(1024, 4))
+    manifest = Manifest(name="lm", autoregressive=True, max_tokens=64, max_rows=4, kv=(1024, 4))
 
     def bind(self, b: Binding) -> None:
         pass

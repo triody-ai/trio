@@ -160,7 +160,7 @@ class Thinker(Llama):
             n = len(r.tokens)
             grids = self._cond(r)[1]
             if r.generated == 0 and grids:
-                # A prompt chunk with images: lay out the prompt so far (a fed chunk carries what came before it).
+                # A prompt chunk with images: lay out the prompt so far (a chunk that reads pages carries what came before it).
                 cols.append(positions(r.context + r.tokens, grids, self.vision_start)[:, r.start :])
                 apart = True
             else:
@@ -254,7 +254,7 @@ class Element:
 class Encoder(Stepper):
     """The thinker's towers: a clip's samples or an image's pixels in, one thinker-sized vector per token out.
 
-    A map node over the request's media; each clip or image is one
+    A window over the request's media, a whole clip or image a step; each is one
     element whose length is its token count, and the step fills that many
     of its pages.  Log-mel frames and patches are made here, on the
     device, as the model's processor makes them.
@@ -281,7 +281,8 @@ class Encoder(Stepper):
         self.pixels = (pp.get("min_pixels") or size["shortest_edge"], pp.get("max_pixels") or size["longest_edge"])
         self.mean = torch.tensor(pp["image_mean"]).view(3, 1, 1)
         self.std = torch.tensor(pp["image_std"]).view(3, 1, 1)
-        self.manifest = Manifest(name="encoder", kind="map", max_tokens=1 << 20, max_rows=max_rows,
+        # A whole clip or image a step: a stride beyond any.
+        self.manifest = Manifest(name="encoder", stride=1 << 20, max_tokens=1 << 20, max_rows=max_rows,
                                  emit=self.audio["output_dim"] * (4 if dtype == torch.float32 else 2))
 
     # ----- elements -----
@@ -442,7 +443,7 @@ class Talker(Stepper):
         self.lm = TalkerLM(model, talker["embedding_size"], name="talker", dtype=dtype, tokens_per_page=tokens_per_page,
                            max_tokens=max_tokens, max_rows=max_rows, config=talker_text_config(talker), prefix="talker.")
         m = self.lm.manifest
-        self.manifest = Manifest(name=m.name, kind="fed", max_tokens=m.max_tokens, max_rows=m.max_rows, kv=m.kv,
+        self.manifest = Manifest(name=m.name, autoregressive=True, max_tokens=m.max_tokens, max_rows=m.max_rows, kv=m.kv,
                                  state_bytes_per_token=m.state_bytes_per_token)
 
     def bind(self, b: Binding) -> None:
@@ -549,14 +550,13 @@ class Chunk:
 class Token2Wav(Stepper):
     """Codec tokens to 24 kHz PCM16 in chunks, through transformers' flow-matching DiT and BigVGAN.
 
-    A map node of stride `chunk` codes and lookback LEFT + RIGHT: each step turns the codes that arrived
-    since the last one into audio, held back by RIGHT codes so their context exists; the final step takes
-    the tail.  The sampling loop is ours (same math as transformers' `sample`), so on CUDA the whole chunks
+    A window of `chunk` codes and LEFT + RIGHT before them: each step turns the codes that arrived since
+    the last one into audio, held back by RIGHT codes so their context exists; the final step takes the
+    tail.  The first chunk voices `first` codes, for the first audio; the next ones grow to `chunk`.  The sampling loop is ours (same math as transformers' `sample`), so on CUDA the whole chunks
     of one voice in a step run through one captured graph for their number, their codes padded to one
     shape: the pad sits beyond the chunk's lookahead and changes nothing it keeps.
     """
 
-    manifest = Manifest(name="token2wav", kind="map", max_tokens=1 << 20, max_rows=4, apart=True)
     context = LEFT + RIGHT
 
     def __init__(self, model: str, chunk: int = 120, first: int = 24, steps: int = 10, guidance: float = 0.5,
@@ -566,10 +566,10 @@ class Token2Wav(Stepper):
         self.path = loader.resolve(model)
         self.dit_dtype = dit_dtype
         self.chunk = chunk
-        # The first chunk is short, for the first audio; the next ones grow to `chunk` (see Kind::Map).
-        # The map node's first step waits for it and the RIGHT codes held back for its context.
         self.first = first
-        self.lead = first + RIGHT if first else 0
+        # The first step waits for the first chunk and the RIGHT codes held back for its context.
+        self.manifest = Manifest(name="token2wav", stride=chunk, lookback=self.context,
+                                 first=first + RIGHT if first else 0, max_tokens=1 << 20, max_rows=4, apart=True)
         self.steps = steps
         self.guidance = guidance
         self.sway = sway
@@ -622,24 +622,13 @@ class Token2Wav(Stepper):
         # together.  The lengths are those the growing chunks take, so a short first chunk costs what it is.
         self.graphs: dict[tuple[str, int, int], tuple] = {}
         self.buckets = [n for n in (1, 2, 4, 8) if n <= self.manifest.max_rows]
-        self.lengths = self.spans()
+        self.lengths = self.manifest.windows()
         if b.device.type == "cuda":
             self.pool = torch.cuda.graph_pool_handle()
             for name in self.names:
                 for bucket in self.buckets:
                     for length in self.lengths:
                         self._capture(name, bucket, length)
-
-    def spans(self) -> list[int]:
-        """The code lengths (span plus context) of whole chunks as the map node's steps grow (Kind::Map)."""
-        out, consumed, longest = set(), 0, self.chunk + self.context
-        while True:
-            step = min(max(consumed, self.lead), self.chunk) if self.lead else self.chunk
-            to = consumed + step
-            out.add(min(to - max(0, consumed - RIGHT - LEFT), longest))
-            if step == self.chunk:
-                return sorted(out | {longest})
-            consumed = to
 
     @contextlib.contextmanager
     def precision(self):

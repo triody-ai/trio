@@ -125,7 +125,7 @@ class Qwen35(Stepper):
         self.conv_bytes = c.conv_dim * (c.conv_kernel - 1) * 4
         state_bytes = n_lin * (self.recurrent_bytes + self.conv_bytes)
         self.manifest = Manifest(
-            name=name, kind="ar", max_tokens=max_tokens, max_rows=max_rows,
+            name=name, autoregressive=True, max_tokens=max_tokens, max_rows=max_rows,
             kv=(self.kv_token_bytes * tokens_per_page, tokens_per_page),
             state_bytes_per_token=self.kv_token_bytes,
             state_pages=(state_bytes, 1),

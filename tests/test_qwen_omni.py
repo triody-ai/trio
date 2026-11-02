@@ -113,16 +113,17 @@ def hf_run(model, prompt, thinker_new, talker_new, eos=255, audio=None, image=No
 
 def omni_run(path, prompt, thinker_new, talker_new, max_tokens=64, device="cpu", wav=None, chunk=120, tpp=4,
              eos=(CODEC_PAD, CODEC_END), media=None, first=0):
-    """Run the plan; `media` are the encoder's elements for the prompt's AUDIO and IMAGE tokens, in order."""
+    """Run the plan; `media` are the encoder's elements for the prompt's AUDIO and IMAGE tokens, in order.  The
+    vocoder is `wav`, or token2wav in chunks of `chunk` codes, the first of `first`."""
     steppers = [Thinker(str(path), dtype=torch.float32, tokens_per_page=tpp, max_tokens=max_tokens),
                 Talker(str(path), dtype=torch.float32, tokens_per_page=tpp, max_tokens=max_tokens),
-                wav or Token2Wav(str(path), dit_dtype=torch.float32)]  # float32 throughout, to compare with transformers
+                wav or Token2Wav(str(path), chunk=chunk, first=first, dit_dtype=torch.float32)]  # float32 throughout, as transformers
     if media:
         steppers.insert(0, Encoder(str(path), dtype=torch.float32))
     engine = Engine(device, memory=64 * MB, chunk_bytes=chunk_for(steppers))
     for s in steppers:
         engine.add(s)
-    p = plan.qwen_omni(chunk=chunk, encoder="encoder" if media else None, first=first)
+    p = plan.qwen_omni(encoder="encoder" if media else None)
     p.output(p.stream("talker.codes"))
     t, k, w = "thinker", "talker", "token2wav"
     inputs = None
@@ -153,11 +154,11 @@ def omni_run(path, prompt, thinker_new, talker_new, max_tokens=64, device="cpu",
 def omni_runs(path, prompts, thinker_new, talker_new, device="cpu", tpp=4, overlap=False, first=0):
     """Several requests through one engine at once; (text, wav) per request, in order."""
     steppers = [Thinker(str(path), dtype=torch.float32, tokens_per_page=tpp),
-                Talker(str(path), dtype=torch.float32, tokens_per_page=tpp), Token2Wav(str(path))]
+                Talker(str(path), dtype=torch.float32, tokens_per_page=tpp), Token2Wav(str(path), chunk=48, first=first)]
     engine = Engine(device, memory=64 * MB, chunk_bytes=chunk_for(steppers), overlap=overlap)
     for s in steppers:
         engine.add(s)
-    p = plan.qwen_omni(chunk=48, first=first)
+    p = plan.qwen_omni()
     t, k, w = "thinker", "talker", "token2wav"
     events = []
     for prompt in prompts:
@@ -288,14 +289,14 @@ def test_positions_match_transformers(tmp_path):
 def test_chunks_cover_the_codes_once(tmp_path, chunk):
     make(tmp_path)
     prompt = [5, 17, 42, 9, 77, 3, 100]
-    _, wav = omni_run(tmp_path, prompt, thinker_new=5, talker_new=9, wav=CodeStamp(str(tmp_path)), chunk=chunk)
+    _, wav = omni_run(tmp_path, prompt, thinker_new=5, talker_new=9, wav=CodeStamp(str(tmp_path), chunk=chunk, first=0))
     codes = omni_run.codes
     spoken = codes[: next((i for i, t in enumerate(codes) if t in (CODEC_PAD, CODEC_END)), len(codes))]
     assert len(spoken) >= 3
     assert (wav * 32767).round().int().tolist() == [c for c in spoken for _ in range(STAMP)]
 
 
-@pytest.mark.parametrize("overlap, first", [(False, 0), (True, 0), (True, 40)])
+@pytest.mark.parametrize("overlap, first", [(False, 0), (True, 0), (True, 4)])
 def test_requests_together_sound_as_alone(tmp_path, overlap, first):
     """Two requests at once: the talker and token2wav batch their rows, and each stream is what it is alone,
     with token2wav on a thread of its own and its chunks growing from a short first one too."""
@@ -335,15 +336,15 @@ class NoEos(Token2Wav):
         self.eos = set()
 
 
-@pytest.mark.parametrize("chunk, first", [(2, 0), (48, 4 + 36)])  # many seams; a short first chunk growing to 48
+@pytest.mark.parametrize("chunk, first", [(2, 0), (48, 4)])  # many seams; a short first chunk growing to 48
 @torch.inference_mode()
 def test_chunks_are_the_whole_sequence(tmp_path, chunk, first):
     """Chunk by chunk, with context and position-stamped noise, the audio is what one pass over all the codes gives."""
     make(tmp_path)
     prompt = [5, 17, 42, 9, 77, 3, 100]
     # The tiny DiT's block is two codes; small chunks with 84 codes of context exercise many seams.
-    chunked = omni_run(tmp_path, prompt, thinker_new=4, talker_new=60, chunk=chunk, eos=[], wav=NoEos(str(tmp_path)),
-                       first=first)[1]
+    chunked = omni_run(tmp_path, prompt, thinker_new=4, talker_new=60, eos=[],
+                       wav=NoEos(str(tmp_path), chunk=chunk, first=first))[1]
     codes = omni_run.codes
     wav = vocoder(tmp_path)
     mel = wav.mel([Chunk(codes, 0, len(codes), "tiny", False, wav.noise(1, 0, len(codes)))])[0]

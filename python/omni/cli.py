@@ -97,8 +97,8 @@ def convert_dit(a: argparse.Namespace) -> None:
 def explain(a: argparse.Namespace) -> None:
     from . import plan
 
-    plans = {"llm": plan.llm("lm"), "orpheus": plan.orpheus(), "dit": plan.diffusion("dit", a.steps, decoder="vae"),
-             "qwen-omni": plan.qwen_omni()}
+    plans = {"llm": plan.llm("lm"), "orpheus": plan.orpheus(), "dit": plan.diffusion("dit", decoder="vae"),
+             "qwen-omni": plan.qwen_omni(), "qwen3-omni": plan.qwen3_omni()}
     print(plans[a.pipeline].explain())
 
 
@@ -111,9 +111,8 @@ def main(argv: list[str] | None = None) -> None:
     c.add_argument("--out", required=True)
     c.set_defaults(fn=convert_dit)
 
-    e = sub.add_parser("explain", help="print the plan a pipeline runs")
-    e.add_argument("pipeline", choices=["llm", "orpheus", "dit", "qwen-omni"])
-    e.add_argument("--steps", type=int, default=50)
+    e = sub.add_parser("explain", help="print the plan a pipeline runs: what each node reads and writes")
+    e.add_argument("pipeline", choices=["llm", "orpheus", "dit", "qwen-omni", "qwen3-omni"])
     e.set_defaults(fn=explain)
 
     s = sub.add_parser("serve", help="serve a model over an OpenAI-compatible API")

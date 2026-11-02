@@ -1,6 +1,6 @@
 """SNAC codec decoding for Orpheus-style speech models.
 
-Orpheus emits seven codec tokens per 85 ms frame.  Two map steppers turn
+Orpheus emits seven codec tokens per 85 ms frame.  Two window steppers turn
 the LLM's token stream into audio: `OrpheusCodes` keeps only audio tokens,
 `Snac` decodes a window of frames and emits the one that now has a frame
 of right context.  Both are stateless; the scheduler re-sends lookback.
@@ -44,7 +44,7 @@ ORPHEUS_SAMPLING = {"temperature": 0.6, "top_p": 0.8, "repetition_penalty": 1.3,
 class OrpheusCodes(Stepper):
     """Pass audio tokens through, drop everything else."""
 
-    manifest = Manifest(name="filter", kind="map", max_tokens=4096, max_rows=256)
+    manifest = Manifest(name="filter", stride=1, max_tokens=4096, max_rows=256)
 
     def bind(self, b: Binding) -> None:
         pass
@@ -58,9 +58,9 @@ class OrpheusCodes(Stepper):
 
 
 class Snac(Stepper):
-    """Decode frames of seven codes to 24 kHz PCM16, one frame per step."""
+    """Decode frames of seven codes to 24 kHz PCM16, a frame a step with three frames before it."""
 
-    manifest = Manifest(name="snac", kind="map", max_tokens=4096, max_rows=64)
+    manifest = Manifest(name="snac", stride=FRAME_TOKENS, lookback=3 * FRAME_TOKENS, max_tokens=4096, max_rows=64)
 
     def __init__(self, repo: str = "hubertsiuzdak/snac_24khz"):
         self.repo = repo

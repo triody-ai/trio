@@ -1,4 +1,4 @@
-"""Latent decoding with a Stable Diffusion VAE, as a one-shot map stepper.
+"""Latent decoding with a Stable Diffusion VAE, a latent a step.
 
 The decoder is diffusers' AutoencoderKL; its weights move into the arena
 like any other stepper's.  Input is a latent page, output a PNG.
@@ -15,7 +15,7 @@ from .snac import adopt
 
 
 class VaeDecoder(Stepper):
-    manifest = Manifest(name="vae", kind="map", max_tokens=16, max_rows=16)
+    manifest = Manifest(name="vae", stride=1, max_tokens=16, max_rows=16)
 
     def __init__(self, model: str, scale: float = 0.18215, dtype: torch.dtype | None = None):
         self.path = loader.resolve(model) / "vae"
