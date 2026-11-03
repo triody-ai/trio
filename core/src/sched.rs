@@ -1346,14 +1346,45 @@ impl Scheduler {
                 let Advance::Denoise { steps } = spec.advance else {
                     unreachable!()
                 };
-                if let RowOutput::Elements(elems) = out {
-                    for (payload, len) in elems {
-                        req.streams[main]
-                            .push(payload, len)
-                            .map_err(|_| "output window full")?;
-                    }
+                let last = *step >= steps;
+                let elems = match out {
+                    RowOutput::Elements(elems) => elems,
+                    _ => Vec::new(),
+                };
+                // The state is the output: on its last step a denoiser hands its state pages to the stream
+                // rather than copying them into new ones.  Before that they are still being denoised.
+                let handed: Vec<PageId> = match spec.state_pages {
+                    Some((class, _)) => elems
+                        .iter()
+                        .filter_map(|(p, _)| match p {
+                            Payload::Pages {
+                                class: c,
+                                pages: ps,
+                            } if *c == class => Some(ps),
+                            _ => None,
+                        })
+                        .flatten()
+                        .copied()
+                        .collect(),
+                    None => Vec::new(),
+                };
+                if handed.iter().any(|p| !pages.contains(p)) {
+                    return Err("a denoiser can hand on only its own state".into());
                 }
-                if *step >= steps {
+                if !handed.is_empty() && !last {
+                    return Err("a denoiser hands its state on only at its last step".into());
+                }
+                if elems.iter().map(|(_, len)| len).sum::<u64>() > req.streams[main].credit() {
+                    return Err("output window full".into());
+                }
+                // From here the stream owns what was handed: the node must not free it too.
+                pages.retain(|p| !handed.contains(p));
+                for (payload, len) in elems {
+                    req.streams[main]
+                        .push(payload, len)
+                        .expect("credit was checked");
+                }
+                if last {
                     *done = true;
                     finished = true;
                     *cond = None;
@@ -4058,9 +4089,18 @@ mod denoise_reads_tests {
         .unwrap();
     }
 
-    /// The encoder fills a page per position (sampling 7 when asked); the denoiser emits on its last step.
-    /// Returns the launches as (stepper, rows) and the events.
-    fn run(s: &mut Scheduler, hidden: ClassId) -> (Vec<(StepperId, Vec<RowKind>)>, Vec<Event>) {
+    /// The denoiser's output on its last step: a byte.
+    fn a_byte(_: &RowKind) -> RowOutput {
+        RowOutput::Elements(vec![(Payload::Bytes(vec![1]), 1)])
+    }
+
+    /// The encoder fills a page per position (sampling 7 when asked); the denoiser gives `last` on its last
+    /// step.  Returns the launches as (stepper, rows) and the events.
+    fn run(
+        s: &mut Scheduler,
+        hidden: ClassId,
+        last: impl Fn(&RowKind) -> RowOutput,
+    ) -> (Vec<(StepperId, Vec<RowKind>)>, Vec<Event>) {
         let (mut launches, mut events) = (Vec::new(), Vec::new());
         for _ in 0..20 {
             let ls = s.tick(0);
@@ -4091,9 +4131,7 @@ mod denoise_reads_tests {
                                 RowOutput::Elements(vec![extra])
                             }
                         }
-                        RowKind::Denoise { step, steps, .. } if step + 1 == *steps => {
-                            RowOutput::Elements(vec![(Payload::Bytes(vec![1]), 1)])
-                        }
+                        RowKind::Denoise { step, steps, .. } if step + 1 == *steps => last(&r.kind),
                         RowKind::Denoise { .. } => RowOutput::Nothing,
                         RowKind::Window { .. } => unreachable!(),
                     })
@@ -4124,7 +4162,7 @@ mod denoise_reads_tests {
     fn a_denoiser_waits_for_its_stream_to_close_then_sees_all_of_it_every_step() {
         let (mut s, hidden, latent, p) = setup();
         submit(&mut s, p, &[1, 2, 3, 4, 5, 6], 1);
-        let (launches, events) = run(&mut s, hidden);
+        let (launches, events) = run(&mut s, hidden, a_byte);
         let steppers: Vec<StepperId> = launches.iter().map(|l| l.0).collect();
         // Two prefill chunks of four and two (the second samples, and the answer is over), then three steps.
         assert_eq!(steppers, vec![0, 0, 1, 1, 1]);
@@ -4150,7 +4188,7 @@ mod denoise_reads_tests {
     fn a_node_asked_for_no_tokens_stops_after_its_prompt() {
         let (mut s, hidden, _, p) = setup();
         submit(&mut s, p, &[1, 2, 3, 4, 5, 6], 0);
-        let (launches, events) = run(&mut s, hidden);
+        let (launches, events) = run(&mut s, hidden, a_byte);
         // Its prompt in two chunks, neither of which samples, and it is done: the denoiser has all six positions.
         let encoder: Vec<(usize, bool)> = launches
             .iter()
@@ -4168,5 +4206,108 @@ mod denoise_reads_tests {
             Some(&Event::Finished { request: 1 }),
             "{events:?}"
         );
+    }
+
+    #[test]
+    fn a_denoiser_hands_its_state_to_its_output() {
+        let (mut s, hidden, latent, p) = setup();
+        submit(&mut s, p, &[1, 2, 3, 4, 5, 6], 0);
+        let own = |kind: &RowKind| {
+            let RowKind::Denoise { pages, .. } = kind else {
+                unreachable!()
+            };
+            RowOutput::Elements(vec![(
+                Payload::Pages {
+                    class: latent,
+                    pages: pages.clone(),
+                },
+                1,
+            )])
+        };
+        let (launches, events) = run(&mut s, hidden, own);
+        let RowKind::Denoise { pages, .. } = &launches.last().unwrap().1[0] else {
+            unreachable!()
+        };
+        // The client gets the very page that was denoised, and once it has read it the page goes back.
+        let Event::Output { element, .. } = &events[0] else {
+            panic!("{events:?}")
+        };
+        assert_eq!(
+            element.payload,
+            Payload::Pages {
+                class: latent,
+                pages: pages.clone()
+            }
+        );
+        assert_eq!(events[1], Event::Finished { request: 1 });
+        assert!(pages.iter().all(|&p| s.arena.refcount(latent, p) == 0));
+    }
+
+    #[test]
+    fn a_denoiser_hands_on_only_its_own_state_and_only_at_the_end() {
+        for early in [false, true] {
+            let (mut s, hidden, latent, p) = setup();
+            submit(&mut s, p, &[1, 2, 3, 4, 5, 6], 0);
+            let other = s.arena.alloc(latent, 1).unwrap();
+            let mut events = Vec::new();
+            for _ in 0..20 {
+                let ls = s.tick(0);
+                if ls.is_empty() {
+                    break;
+                }
+                for l in ls {
+                    let outs = l
+                        .rows
+                        .iter()
+                        .map(|r| match &r.kind {
+                            RowKind::Autoregressive { tokens, emit, .. } => {
+                                RowOutput::Elements(vec![(
+                                    Payload::Pages {
+                                        class: hidden,
+                                        pages: emit[..tokens.len()].to_vec(),
+                                    },
+                                    tokens.len() as u64,
+                                )])
+                            }
+                            RowKind::Denoise { step, pages, .. } if early && *step == 0 => {
+                                RowOutput::Elements(vec![(
+                                    Payload::Pages {
+                                        class: latent,
+                                        pages: pages.clone(),
+                                    },
+                                    1,
+                                )])
+                            }
+                            RowKind::Denoise { step, steps, .. } if step + 1 == *steps => {
+                                RowOutput::Elements(vec![(
+                                    Payload::Pages {
+                                        class: latent,
+                                        pages: other.clone(),
+                                    },
+                                    1,
+                                )])
+                            }
+                            _ => RowOutput::Nothing,
+                        })
+                        .collect();
+                    s.complete(l.id, outs, 0.001).unwrap();
+                }
+                events.extend(s.drain_events());
+            }
+            let why = if early {
+                "a denoiser hands its state on only at its last step"
+            } else {
+                "a denoiser can hand on only its own state"
+            };
+            assert_eq!(
+                events,
+                vec![Event::Failed {
+                    request: 1,
+                    reason: why.into()
+                }]
+            );
+            // The page it did not own is untouched; its own went back with the request.
+            assert_eq!(s.arena.refcount(latent, other[0]), 1);
+        }
     }
 }

@@ -3,7 +3,7 @@
 A diffusion stepper's state is its latent, one page per request.  Each
 step denoises every row in the launch by one timestep; rows may be at
 different timesteps, and classifier-free guidance doubles the batch.  On
-the last step the latent is handed on as a fresh page for the decoder.
+the last step the latent's page itself is handed on to the decoder.
 """
 
 from __future__ import annotations
@@ -242,8 +242,6 @@ class Dit(Stepper):
         self.latents[pages // self.ppc, pages % self.ppc] = x
         outs: list = [None] * B
         for i, r in enumerate(rows):
-            if r.step + 1 == r.steps:
-                page = self.binding.arena.core.alloc(self.binding.state_class, 1)[0]
-                self.latents[page // self.ppc, page % self.ppc] = x[i]
-                outs[i] = [(("pages", self.binding.state_class, [page]), 1)]
+            if r.step + 1 == r.steps:  # the state is the output: the decoder reads the latent where it is
+                outs[i] = [(("pages", self.binding.state_class, list(r.pages)), 1)]
         return outs

@@ -495,12 +495,9 @@ class H3(Stepper):
             v_video, v_audio = self.forward(self.text(r.elements), video, audio, tv.to(self.device), ta.to(self.device))
             video.copy_(euler(video, v_video, *(s.to(self.device) for s in (tv, sv[i], sv[i + 1]))))
             audio.copy_(euler(audio, v_audio, *(s.to(self.device) for s in (ta, sa[i], sa[i + 1]))))
-            if r.step + 1 < r.steps:
-                outs.append(None)
-                continue
-            out = self.binding.arena.core.alloc(self.binding.state_class, 1)[0]
-            self.latents[out // ppc, out % ppc] = page
-            outs.append([(("pages", self.binding.state_class, [out]), 1)])
+            # The state is the output: the last step hands the page itself to the decoder.
+            last = r.step + 1 == r.steps
+            outs.append([(("pages", self.binding.state_class, list(r.pages)), 1)] if last else None)
         return outs
 
 
