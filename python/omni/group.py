@@ -47,28 +47,40 @@ class Group:
             dist.broadcast(x, src=self.ranks[0], group=self.handle)
         return x
 
-    def rows_to_heads(self, x: torch.Tensor, sizes: list[int]) -> torch.Tensor:
-        """[this rank's rows, ..., heads, d] -> [all rows, ..., heads / size, d]: every rank's rows of its share of
-        the heads, ranks in order.  What sequence parallel does before attention; `sizes` is every rank's rows."""
+    def attend(self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, sizes: list[int], attention) -> torch.Tensor:
+        """Attention over every rank's rows, a share of the heads a rank (sequence parallel, Ulysses).  q, k and v
+        are this rank's rows [parts, size, n, h, d]: the heads in `size` shares, each in `parts` parts of h, part p
+        of rank i's share at [p, i] (`qkv_heads` lays them out so).  Each rank attends with its share a part at a
+        time, `attention(q, k, v)` over every row [sum(sizes), h, d] -> [sum(sizes), h, d], and gets back its own
+        rows with every head, [n, heads, d] in order.  The parts are a pipeline: every part's rows set off at once,
+        and while one part attends, the next one's are coming in and the one before's going back."""
+        parts = q.shape[0]
         if self.size == 1:
-            return x
-        h = x.shape[-2] // self.size
-        send = torch.cat([x[..., i * h : (i + 1) * h, :] for i in range(self.size)])
-        out = x.new_empty((sum(sizes), *x.shape[1:-2], h, x.shape[-1]))
-        dist.all_to_all_single(out, send, output_split_sizes=sizes, input_split_sizes=[x.shape[0]] * self.size,
-                               group=self.handle)
-        return out
+            o = [attention(q[p, 0], k[p, 0], v[p, 0]) for p in range(parts)]
+            return o[0] if parts == 1 else torch.cat(o, dim=1)
+        n, mine = q.shape[2], [q.shape[2]] * self.size
+        coming = []
+        for p in range(parts):
+            rows = [x.new_empty((sum(sizes), *x.shape[3:])) for x in (q, k, v)]
+            coming.append((rows, [self._trade(r, x[p].flatten(0, 1), sizes, mine) for r, x in zip(rows, (q, k, v))]))
+        going = []
+        for rows, trades in coming:
+            for t in trades:
+                t.wait()  # the compute stream waits for the rows, not this thread
+            o = attention(*rows).contiguous()
+            back = o.new_empty((self.size * n, *o.shape[1:]))
+            going.append((back, self._trade(back, o, mine, sizes)))
+        out = q.new_empty((n, self.size, parts, *q.shape[3:]))  # [row, rank, part, head, d]: the heads in order
+        for p, (back, trade) in enumerate(going):
+            trade.wait()
+            out[:, :, p] = back.view(self.size, n, *back.shape[1:]).transpose(0, 1)
+        return out.view(n, -1, q.shape[-1])
 
-    def heads_to_rows(self, x: torch.Tensor, sizes: list[int]) -> torch.Tensor:
-        """The inverse of `rows_to_heads`: [all rows, ..., heads / size, d] -> [this rank's rows, ..., heads, d]."""
-        if self.size == 1:
-            return x
-        n = sizes[self.rank]
-        out = x.new_empty((self.size * n, *x.shape[1:]))
-        dist.all_to_all_single(out, x.contiguous(), output_split_sizes=[n] * self.size, input_split_sizes=sizes,
-                               group=self.handle)
-        # Rank i sent its share of the heads, the i-th block of them.
-        return torch.cat(out.view(self.size, n, *x.shape[1:]).unbind(0), dim=-2)
+    def _trade(self, out: torch.Tensor, x: torch.Tensor, receive: list[int], send: list[int]):
+        """All-to-all, under way: runs of x's rows [send[i] for rank i] out, runs of out's [receive[i] from rank i]
+        in.  The work to wait on."""
+        return dist.all_to_all_single(out, x, output_split_sizes=receive, input_split_sizes=send, group=self.handle,
+                                      async_op=True)
 
     def all_gather(self, x: torch.Tensor, sizes: list[int]) -> torch.Tensor:
         """Every rank's x [its rows, ...] on every rank, ranks in order: [sum(sizes), ...]."""

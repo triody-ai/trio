@@ -375,6 +375,9 @@ class H3(Stepper):
         self.group = b.group
         if c.heads % b.group.size:
             raise ValueError(f"{c.heads} heads do not split over {b.group.size} devices")
+        # A device's share of the heads attends in two parts where it halves, so that one part's rows travel
+        # while the other's attend (`Group.attend`): 14 heads of 56 on four devices, two parts of 7.
+        self.parts = 2 if c.heads // b.group.size % 2 == 0 else 1
         shapes = self._shapes()
         self.run = b.arena.reserve(weight_bytes([(s, self._dtype(n)) for n, s in shapes]))
         self.w = {n: self.run.tensor(s, self._dtype(n)) for n, s in shapes}
@@ -385,9 +388,13 @@ class H3(Stepper):
         loader.load(self.path / "transformer", targets, b.group)  # read once, on the leader
         # The pages are the leader's: the others get what a step needs from it.
         self.latents = b.arena.pages(b.state_class, (self.canvas.page_floats,), torch.float32) if b.group.leader else None
-        self.rms_norm = select("rms_norm", b.device)
-        self.silu_mul = select("silu_mul", b.device)
+        self.rms_norm, self.silu_mul, self.qkv_heads, self.modulated_norm, self.gated_add = (
+            select(op, b.device) for op in ("rms_norm", "silu_mul", "qkv_heads", "modulated_norm", "gated_add"))
         self.full_attention = select("full_attention", b.device)  # half of every step
+        # The row of a block's AdaLN projection [time, modality] each span of the packed rows takes (text, audio,
+        # video): the text and the video at the video's time, the audio at its own.
+        self.spans = torch.tensor([TEXT, MODALITIES + AUDIO, VIDEO], device=b.device)
+        self.sigmas = tuple(s.to(b.device) for s in self.sigmas)  # a step reads them where it runs
         # The rotary frequencies, computed as diffusers does (on the CPU, in float32), shared by the three axes.
         n = c.rope_freq_dim
         self.inv_freq = (1.0 / c.rope_theta ** (torch.arange(0, 2 * n, 2, dtype=torch.float32) / (2 * n))).to(b.device)
@@ -417,16 +424,15 @@ class H3(Stepper):
                   group: Group = Group(), sizes: list[int] | None = None) -> torch.Tensor:
         """Full self-attention of block `p` over the rows h [n, hidden]; per-head RMS-normed queries and keys, and
         with `rope`, their first 2 * len(cos) channels rotated (rotate-half).  On a `group`, h is this device's run
-        of the rows, `sizes` every device's: rows are traded for heads before attention and back after it."""
+        of the rows, `sizes` every device's: rows are traded for heads before attention and back after it, a
+        part of the heads at a time."""
         c, w = self.cfg, self.w
         n = h.shape[0]
-        q, k, v = F.linear(h, w[f"{p}.qkv"]).view(n, 3, c.heads, c.head_dim).unbind(1)
-        q = self.rms_norm(q, w[f"{p}.q_norm"], c.qk_eps)
-        k = self.rms_norm(k, w[f"{p}.k_norm"], c.qk_eps)
-        if rope is not None:
-            q, k = rotate(q, *rope), rotate(k, *rope)
-        q, k, v = (group.rows_to_heads(x, sizes) for x in (q, k, v))  # every row, this device's heads
-        o = group.heads_to_rows(self.full_attention(q, k, v), sizes)  # this device's rows, every head
+        # Normed, rotated and laid out as the devices' shares of the heads, in one pass.
+        parts = self.parts if group.size > 1 else 1
+        q, k, v = self.qkv_heads(F.linear(h, w[f"{p}.qkv"]), w[f"{p}.q_norm"], w[f"{p}.k_norm"], c.qk_eps, rope,
+                                 group.size, parts)
+        o = group.attend(q, k, v, sizes, self.full_attention)  # this device's rows, every head
         return F.linear(o.reshape(n, -1), w[f"{p}.o"])
 
     def ff(self, h: torch.Tensor, p: str) -> torch.Tensor:
@@ -461,8 +467,7 @@ class H3(Stepper):
         sizes = [len(t) + len(a) + len(v) for t, a, v in runs]
         lo = sum(sizes[: g.rank])
         nt, na = len(tr), len(ar)
-        spans = [(rows, j, m) for rows, j, m in ((slice(0, nt), 0, TEXT), (slice(nt, nt + na), 1, AUDIO),
-                                                 (slice(nt + na, sizes[g.rank]), 0, VIDEO)) if rows.start < rows.stop]
+        starts = nt, nt + na  # of this device's audio and video rows
 
         # The text refiner attends over the whole text, which is short: every device runs it and keeps its rows.
         txt = F.linear(text.to(self.dtype), w["context.w"], w["context.b"])
@@ -483,22 +488,13 @@ class H3(Stepper):
         cos, sin = self.rope(T)
         rope = cos[lo : lo + sizes[g.rank]], sin[lo : lo + sizes[g.rank]]
 
-        # In place, a pass an operation, rounding where diffusers rounds: the video span is 38k rows of 5376.
-        def modulate(h: torch.Tensor, mod: torch.Tensor) -> torch.Tensor:
-            for rows, j, m in spans:
-                h[rows].mul_(1.0 + mod[j, m, 1]).add_(mod[j, m, 0])
-            return h
-
-        def gated(x: torch.Tensor, mod: torch.Tensor, h: torch.Tensor) -> None:
-            for rows, j, m in spans:
-                x[rows].add_(h[rows].mul_(mod[j, m, 2]))
-
         for i in range(c.layers):
-            # [time, modality, (shift, scale, gate) for attention then the MLP, hidden]
-            mod = F.linear(act, w[f"{i}.ada.w"], w[f"{i}.ada.b"]).view(2, MODALITIES, 6, c.hidden)
-            gated(x, mod[:, :, :3], self.attention(modulate(self.rms_norm(x, w[f"{i}.norm1"], c.eps), mod[:, :, :3]),
-                                                   f"{i}", rope, g, sizes))
-            gated(x, mod[:, :, 3:], self.ff(modulate(self.rms_norm(x, w[f"{i}.norm2"], c.eps), mod[:, :, 3:]), f"{i}"))
+            # [span, (shift, scale, gate) for attention then the MLP, hidden]
+            mod = F.linear(act, w[f"{i}.ada.w"], w[f"{i}.ada.b"]).view(2 * MODALITIES, 6, c.hidden)[self.spans]
+            h = self.modulated_norm(x, w[f"{i}.norm1"], c.eps, mod[:, 0], mod[:, 1], starts)
+            self.gated_add(x, self.attention(h, f"{i}", rope, g, sizes), mod[:, 2], starts)
+            h = self.modulated_norm(x, w[f"{i}.norm2"], c.eps, mod[:, 3], mod[:, 4], starts)
+            self.gated_add(x, self.ff(h, f"{i}"), mod[:, 5], starts)
 
         shift, scale = F.linear(act, w["out.ada.w"], w["out.ada.b"]).chunk(2, dim=-1)
         h = self.rms_norm(x, w["out.norm"], c.final_eps)
@@ -549,12 +545,12 @@ class H3(Stepper):
             video, audio = self.canvas.split(page)
             (sv, sa), i = self.sigmas, r.step
             tv, ta = 1 - sv[i], 1 - sa[i]
-            v_video, v_audio = self.forward(text, video, audio, tv.to(self.device), ta.to(self.device))
+            v_video, v_audio = self.forward(text, video, audio, tv, ta)
             # Each device steps its own rows; the leader gathers them back into the page.
             runs = self.runs(T)
             _, ar, vr = runs[g.rank]
-            v = euler(video[vr.start : vr.stop], v_video, *(s.to(self.device) for s in (tv, sv[i], sv[i + 1])))
-            a = euler(audio[ar.start : ar.stop], v_audio, *(s.to(self.device) for s in (ta, sa[i], sa[i + 1])))
+            v = euler(video[vr.start : vr.stop], v_video, tv, sv[i], sv[i + 1])
+            a = euler(audio[ar.start : ar.stop], v_audio, ta, sa[i], sa[i + 1])
             v, a = g.gather(v, [len(run[2]) for run in runs]), g.gather(a, [len(run[1]) for run in runs])
             if g.leader:
                 video.copy_(v)
@@ -563,18 +559,6 @@ class H3(Stepper):
             last = r.step + 1 == r.steps
             outs.append([(("pages", self.binding.state_class, list(r.pages)), 1)] if last else None)
         return outs if g.leader else None
-
-
-def rotate(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
-    """Rotate-half RoPE of x [S, H, D] over its first 2 n channels by cos and sin [S, n]; the rest pass through."""
-    n = cos.shape[-1]
-    x1, x2 = x[..., :n], x[..., n : 2 * n]
-    c, s = cos[:, None], sin[:, None]
-    out = torch.empty_like(x)
-    torch.mul(x1, c, out=out[..., :n]).sub_(x2 * s)
-    torch.mul(x2, c, out=out[..., n : 2 * n]).add_(x1 * s)
-    out[..., 2 * n :] = x[..., 2 * n :]
-    return out
 
 
 # ----- the decoder ---------------------------------------------------------------------------------------------------
