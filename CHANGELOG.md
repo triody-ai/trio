@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+MiniMax-H3 makes a video with sound from text, on one H200: 1344x768,
+124 frames at 24 fps and 32 kHz stereo, 49 steps, 330 s from prompt to
+mp4 (`omni generate MODEL --pipeline h3`, [docs/H3.md](docs/H3.md)).
+It is three nodes: Qwen3-VL cut after layer 50, the transformer, and
+both VAEs.
+
+Two changes to the core, both to data: a denoising node may read a
+stream (it runs once the stream closes, and every step sees all of it),
+and an autoregressive node asked for no tokens (`max_new` 0) runs its
+prompt and stops, so an encoder is no node kind of its own. The Llama
+stepper reads Qwen3-VL's text and can be cut after a layer, and
+`loader.tensors` reads only the tensors asked for.
+
 ## 0.6.0
 
 omni is named after what it is: the real world is streams with clocks.
