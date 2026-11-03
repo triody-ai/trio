@@ -70,6 +70,15 @@ class Group:
         # Rank i sent its share of the heads, the i-th block of them.
         return torch.cat(out.view(self.size, n, *x.shape[1:]).unbind(0), dim=-2)
 
+    def all_gather(self, x: torch.Tensor, sizes: list[int]) -> torch.Tensor:
+        """Every rank's x [its rows, ...] on every rank, ranks in order: [sum(sizes), ...]."""
+        if self.size == 1:
+            return x
+        out = x.new_empty((sum(sizes), *x.shape[1:]))
+        dist.all_to_all_single(out, torch.cat([x] * self.size), output_split_sizes=sizes,
+                               input_split_sizes=[x.shape[0]] * self.size, group=self.handle)
+        return out
+
     def gather(self, x: torch.Tensor, sizes: list[int]) -> torch.Tensor | None:
         """Every rank's x [its rows, ...] on the leader, ranks in order: [sum(sizes), ...]; None elsewhere."""
         if self.size == 1:

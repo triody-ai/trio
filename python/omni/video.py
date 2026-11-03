@@ -7,9 +7,10 @@ import io
 import numpy as np
 
 
-def encode(frames: np.ndarray, fps: int, audio: np.ndarray, rate: int, crf: int = 18, preset: str = "medium") -> bytes:
+def encode(frames: np.ndarray, fps: int, audio: np.ndarray, rate: int, crf: int = 18, preset: str = "veryfast") -> bytes:
     """frames [F, H, W, 3] uint8 RGB at `fps`, and audio [channels, samples] float in [-1, 1] at `rate` Hz, as an
-    mp4: H.264 (yuv420p, so H and W even) and AAC.  `preset`: x264's, how hard it works for the same quality."""
+    mp4: H.264 (yuv420p, so H and W even) and AAC.  `preset`: x264's, how hard it works for the same quality; on
+    H3's 124 frames of 1344x768, veryfast writes the same 18 MiB as medium in half the time (1.65 s, 3.1)."""
     import av
 
     F, H, W, _ = frames.shape

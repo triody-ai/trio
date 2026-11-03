@@ -27,9 +27,10 @@ def _rank(rank: int, size: int, port: int, out) -> None:
     heads = g.rows_to_heads(mine, sizes)
     back = g.heads_to_rows(heads, sizes)
     gathered = g.gather(mine * 2, sizes)
+    everyone = g.all_gather(mine * 3, sizes)
     b = torch.full((3,), float(rank))
     g.broadcast(b)
-    out.put((rank, sizes, heads, back, mine, gathered, b))
+    out.put((rank, sizes, heads, back, mine, gathered, b, everyone))
     dist.destroy_process_group()
 
 
@@ -69,7 +70,7 @@ def spmd(size: int, fn=_rank, *args) -> list:
 def test_rows_and_heads_trade_places_and_back(size):
     results = spmd(size)
     h = HEADS // size
-    for rank, sizes, heads, back, mine, gathered, b in results:
+    for rank, sizes, heads, back, mine, gathered, b, everyone in results:
         assert sizes == Group(0, size).split(ROWS) and sum(sizes) == ROWS
         # Every row, this rank's share of the heads; and back to this rank's rows with every head.
         assert torch.equal(heads, full()[:, rank * h : (rank + 1) * h])
@@ -77,6 +78,7 @@ def test_rows_and_heads_trade_places_and_back(size):
         # The leader has every rank's rows in order; the others nothing.
         assert torch.equal(gathered, full() * 2) if rank == 0 else gathered is None
         assert torch.equal(b, torch.zeros(3))
+        assert torch.equal(everyone, full() * 3)
 
 
 def test_a_group_of_one_is_the_identity():
@@ -86,6 +88,7 @@ def test_a_group_of_one_is_the_identity():
     assert g.rows_to_heads(x, [ROWS]) is x
     assert g.heads_to_rows(x, [ROWS]) is x
     assert g.gather(x, [ROWS]) is x
+    assert g.all_gather(x, [ROWS]) is x
     assert g.broadcast(x) is x
 
 

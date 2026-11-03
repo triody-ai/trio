@@ -6,12 +6,14 @@ whole denoising loop against diffusers' modular blocks, the decoder against its 
 command line, prompt to mp4.
 """
 
+import functools
 import io
 import json
 
 import pytest
 import torch
 
+from omni import plan
 from omni.engine import Engine
 from omni.models import h3
 from omni.plan import Plan
@@ -248,7 +250,7 @@ def test_the_decoder_matches_diffusers(checkpoint):
     engine.add(decoder)
     torch.manual_seed(2)
     page = torch.randn(c.page_floats)
-    frames, sound = decoder.decode(page)
+    frames, sound = (x.numpy() for x in decoder.decode(page))
     video, audio = c.split(page)
 
     pipe = MiniMaxH3DecodeStep().init_pipeline()
@@ -308,6 +310,44 @@ def test_the_sequence_split_over_devices_denoises_as_one_does(checkpoint, device
     rows = len(tokens(root)) + canvas(root).audio_rows + canvas(root).video_rows
     assert rows % devices, "the runs should not divide evenly"
     torch.testing.assert_close(denoised(root, devices), denoised(root, 1), rtol=1e-5, atol=1e-5)
+
+
+class Frames(h3.Decoder):
+    """The decoder with tiles small enough that a test canvas has several (three of 32 pixels over its 64), writing
+    its raw frames and sound rather than an mp4."""
+
+    def bind(self, b: Binding) -> None:
+        super().bind(b)
+        self.vae.enable_tiling(tile_sample_min_height=32, tile_sample_min_width=32, tile_sample_min_overlap_height=16,
+                               tile_sample_min_overlap_width=16)
+
+    def write(self, frames: torch.Tensor, sound: torch.Tensor) -> bytes:
+        return frames.cpu().numpy().tobytes() + sound.cpu().numpy().tobytes()
+
+
+@functools.cache
+def decoded(root, devices: int) -> bytes:
+    """What the decoder makes of three steps' latents, split over `devices` CPU worker processes; on one, in this
+    one.  The transformer is on the first device either way, so the latents are the same."""
+    c = canvas(root)
+    with Engine(",".join(["cpu"] * devices), memory=256 * MB, processes=devices > 1) as engine:
+        engine.add(h3.H3(str(root), c, steps=4, dtype=torch.float32))
+        engine.add(h3.Encoder(str(root), torch.float32, tokens_per_page=4))
+        engine.add(Frames(str(root), c, torch.float32), device=tuple(range(devices)))
+        events = []
+        engine.submit(plan.h3(), {"encoder": ("tokens", tokens(root))}, {"encoder": {"max_new": 0}},
+                      conds={"h3": ("tokens", [7])}, on_event=events.append)
+        while engine.step():
+            pass
+    (out,) = [e for e in events if e[0] == "output"]
+    return out[5][1]
+
+
+@pytest.mark.parametrize("devices", [2, 3])
+def test_the_decoder_split_over_devices_decodes_as_one_does(checkpoint, devices):
+    """Three tiles a clip over two devices (two and one) and over three: the same bytes as one device."""
+    root, _ = checkpoint
+    assert decoded(root, devices) == decoded(root, 1)
 
 
 def test_heads_that_do_not_divide_over_the_devices_are_refused(checkpoint):

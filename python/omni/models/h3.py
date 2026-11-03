@@ -560,23 +560,36 @@ def rotate(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tenso
 
 
 class Decoder(Stepper):
-    """Both VAEs, diffusers' modules moved into the arena: a latent page in, an mp4 out."""
+    """Both VAEs, diffusers' modules moved into the arena: a latent page in, an mp4 out.  On a group of devices the
+    video VAE's tiles are shared out over it (`tiles_over`); the leader writes the mp4."""
 
     def __init__(self, model: str, canvas: Canvas, dtype: torch.dtype = torch.bfloat16, name: str = "decoder"):
         self.path = loader.resolve(model)
         self.canvas = canvas
         self.dtype = dtype
-        self.manifest = Manifest(name=name, stride=1, max_tokens=1, max_rows=1)
+        self.manifest = Manifest(name=name, stride=1, max_tokens=1, max_rows=1, parallel="tiles")
 
     def bind(self, b: Binding) -> None:
         from diffusers import AutoencoderKLMiniMaxH3, AutoencoderKLMiniMaxH3Audio
 
         self.device = b.device
         self.arena = b.arena
+        self.group = b.group
         self.vae = AutoencoderKLMiniMaxH3.from_pretrained(self.path / "vae", torch_dtype=self.dtype).eval()
         self.audio_vae = AutoencoderKLMiniMaxH3Audio.from_pretrained(self.path / "audio_vae", torch_dtype=self.dtype).eval()
         self.runs = [adopt(self.vae, b.arena), adopt(self.audio_vae, b.arena)]
+        tiles_over(self.vae, b.group)
         self.views: dict[int, torch.Tensor] = {}  # page class -> its pages, as latents
+        self.warm()
+
+    @torch.inference_mode()
+    def warm(self) -> None:
+        """Decode one tile of one clip, and a little sound: the kernels are chosen now, not under the first video."""
+        vae, cv = self.vae, self.canvas
+        side = vae.tile_sample_min_height // vae.spatial_compression_ratio
+        z = torch.zeros(1, cv.channels, vae.tokens_chunk_size + vae.token_overlap, side, side, device=self.device)
+        vae.decoder(vae.post_quant_conv(z.to(vae.post_quant_conv.weight.dtype)))
+        self.audio_vae.decode(torch.zeros(STEREO, cv.audio_channels, 8, device=self.device), return_dict=False)
 
     def latents(self, element) -> torch.Tensor:
         """The page an element carries, as float32 latents on this device."""
@@ -587,9 +600,9 @@ class Decoder(Stepper):
         return view[page // view.shape[1], page % view.shape[1]].to(self.device)
 
     @torch.inference_mode()
-    def decode(self, page: torch.Tensor) -> tuple[np.ndarray, np.ndarray]:
-        """A latent page as frames [F, H, W, 3] (uint8 RGB) and sound [2, samples] (float32): diffusers'
-        MiniMaxH3AfterDenoiseStep, then its video and audio decode steps."""
+    def decode(self, page: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """A latent page as frames [F, H, W, 3] (uint8 RGB) and sound [2, samples] (float32), on this device:
+        diffusers' MiniMaxH3AfterDenoiseStep, then its video and audio decode steps."""
         cv = self.canvas
         video_rows, audio_rows = cv.split(page)
         mean, std = self.stats(self.vae)
@@ -597,21 +610,58 @@ class Decoder(Stepper):
         pixels = self.vae.decode(z, return_dict=False)[0][0].float()  # [3, F, H, W], ImageNet-normalized
         mean_px, std_px = (torch.tensor(v, device=self.device).view(-1, 1, 1, 1) for v in (PIXEL_MEAN, PIXEL_STD))
         pixels = (pixels * std_px + mean_px).clamp(0, 1)
-        frames = (pixels * 255).round().to(torch.uint8).permute(1, 2, 3, 0).cpu().numpy()
+        frames = (pixels * 255).round().to(torch.uint8).permute(1, 2, 3, 0)
         mean, std = self.stats(self.audio_vae)
         a = audio_rows.view(STEREO, cv.audio_latents, cv.audio_channels).transpose(1, 2)  # a batch item a channel
         sound = self.audio_vae.decode(a * std.view(-1, 1) + mean.view(-1, 1), return_dict=False)[0]
-        return frames, sound.float()[:, 0].cpu().numpy()
+        return frames, sound.float()[:, 0]
 
     def stats(self, vae) -> tuple[torch.Tensor, torch.Tensor]:
         """The mean and std a VAE's latents were normalized by, per channel."""
         return tuple(torch.tensor(vae.config[k], device=self.device) for k in ("latents_mean", "latents_std"))
 
-    def step(self, rows: list) -> list:
+    def write(self, frames: torch.Tensor, sound: torch.Tensor) -> bytes:
+        """The video as the client gets it: an mp4."""
+        return video.encode(frames.cpu().numpy(), FPS, sound.clamp(-1, 1).cpu().numpy(),
+                            self.audio_vae.config.sampling_rate)
+
+    def step(self, rows: list) -> list | None:
+        g = self.group
         outs = []
         for r in rows:
-            (element,) = r.elements
-            frames, sound = self.decode(self.latents(element))
-            mp4 = video.encode(frames, FPS, sound.clip(-1, 1), self.audio_vae.config.sampling_rate)
-            outs.append([(("bytes", mp4), 1)])
-        return outs
+            if g.leader:
+                (element,) = r.elements
+                page = self.latents(element)
+            else:
+                page = torch.empty(self.canvas.page_floats, dtype=torch.float32, device=self.device)
+            frames, sound = self.decode(g.broadcast(page))
+            outs.append([(("bytes", self.write(frames, sound)), 1)] if g.leader else None)
+        return outs if g.leader else None
+
+
+def tiles_over(vae, group: Group) -> None:
+    """Share the video VAE's tiles out over `group`: of every clip, each device decodes every size-th tile and every
+    device gets them all back, so each runs diffusers' decode loop as it is, its tile layout and its blending, and
+    the frames are the ones it decodes on one device.  A clip of fewer tiles than devices is decoded whole on each."""
+    whole = vae._decode_clip
+    if group.size == 1:
+        return
+
+    def decode_clip(z: torch.Tensor) -> torch.Tensor:
+        r = vae.spatial_compression_ratio
+        ys, heights, y_overlaps = vae._split_tiles(z.shape[-2] * r, vae.tile_sample_min_height,
+                                                   vae.tile_sample_min_overlap_height)
+        xs, widths, x_overlaps = vae._split_tiles(z.shape[-1] * r, vae.tile_sample_min_width,
+                                                  vae.tile_sample_min_overlap_width)
+        tiles = [(y // r, y // r + h // r, x // r, x // r + w // r) for y, h in zip(ys, heights) for x, w in zip(xs, widths)]
+        if not vae.use_tiling or len(tiles) < group.size:
+            return whole(z)
+        mine = torch.cat([vae.decoder(vae.post_quant_conv(z[..., a:b, c:d])) for a, b, c, d in tiles[group.rank :: group.size]])
+        counts = [len(tiles[i :: group.size]) for i in range(group.size)]
+        every = group.all_gather(mine, counts)
+        # Tile t was the (t // size)-th of rank t % size, and ranks come in order.
+        first = [sum(counts[:i]) for i in range(group.size)]
+        decoded = [every[first[t % group.size] + t // group.size][None] for t in range(len(tiles))]
+        return vae._stitch_tiles([decoded[i * len(xs) : (i + 1) * len(xs)] for i in range(len(ys))], y_overlaps, x_overlaps)
+
+    vae._decode_clip = decode_clip
