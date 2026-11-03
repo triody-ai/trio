@@ -434,14 +434,15 @@ class H3(Stepper):
         act = F.silu(temb).to(self.dtype)
         rope = self.rope(T)
 
+        # In place, a pass an operation, rounding where diffusers rounds: the video span is 38k rows of 5376.
         def modulate(h: torch.Tensor, mod: torch.Tensor) -> torch.Tensor:
             for rows, j, m in spans:
-                h[rows] = h[rows] * (1.0 + mod[j, m, 1]) + mod[j, m, 0]
+                h[rows].mul_(1.0 + mod[j, m, 1]).add_(mod[j, m, 0])
             return h
 
         def gated(x: torch.Tensor, mod: torch.Tensor, h: torch.Tensor) -> None:
             for rows, j, m in spans:
-                x[rows] = x[rows] + mod[j, m, 2] * h[rows]
+                x[rows].add_(h[rows].mul_(mod[j, m, 2]))
 
         for i in range(c.layers):
             # [time, modality, (shift, scale, gate) for attention then the MLP, hidden]
@@ -506,9 +507,13 @@ class H3(Stepper):
 def rotate(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
     """Rotate-half RoPE of x [S, H, D] over its first 2 n channels by cos and sin [S, n]; the rest pass through."""
     n = cos.shape[-1]
-    x1, x2, rest = x[..., :n], x[..., n : 2 * n], x[..., 2 * n :]
+    x1, x2 = x[..., :n], x[..., n : 2 * n]
     c, s = cos[:, None], sin[:, None]
-    return torch.cat([x1 * c - x2 * s, x2 * c + x1 * s, rest], dim=-1)
+    out = torch.empty_like(x)
+    torch.mul(x1, c, out=out[..., :n]).sub_(x2 * s)
+    torch.mul(x2, c, out=out[..., n : 2 * n]).add_(x1 * s)
+    out[..., 2 * n :] = x[..., 2 * n :]
+    return out
 
 
 # ----- the decoder ---------------------------------------------------------------------------------------------------
