@@ -230,3 +230,55 @@ def test_full_attention_on_hopper_matches_reference(rows):
     g = torch.Generator(device="cuda").manual_seed(rows)
     q, k, v = (torch.randn(rows, 14, 128, device="cuda", dtype=torch.bfloat16, generator=g) for _ in range(3))
     torch.testing.assert_close(flash.full_attention(q, k, v), reference.full_attention(q, k, v), atol=2e-2, rtol=2e-2)
+
+
+def dit_case(n=301, hidden=640, starts=(7, 40), seed=0):
+    """Residual rows in three spans (text, audio, video), and a block's modulations, as an H3 forward has them."""
+    g = torch.Generator(device="cuda").manual_seed(seed)
+    x = torch.randn(n, hidden, device="cuda", generator=g).bfloat16()
+    w = (1 + 0.1 * torch.randn(hidden, device="cuda", generator=g)).bfloat16()
+    mod = (0.5 * torch.randn(3, 6, hidden, device="cuda", generator=g)).bfloat16()
+    return x, w, mod, starts
+
+
+@pytest.mark.parametrize("starts", [(7, 40), (0, 0), (0, 301), (301, 301)])  # every span, and empty ones
+def test_dit_passes_fused_make_what_the_unfused_ones_do(starts):
+    from omni.kernels import dit
+
+    x, w, mod, starts = dit_case(starts=starts)
+    spans = [(0, starts[0]), (starts[0], starts[1]), (starts[1], len(x))]
+    want = paged.rms_norm(x, w, 1e-5)  # the norm the model ran before, then a pass an operation
+    for i, (lo, hi) in enumerate(spans):
+        want[lo:hi].mul_(1.0 + mod[i, 1]).add_(mod[i, 0])
+    got = dit.modulated_norm(x, w, 1e-5, mod[:, 0], mod[:, 1], starts)
+    # An ulp apart, where the norm's sum adds in another order and lands the other side of a rounding.
+    torch.testing.assert_close(got, want, atol=2**-6, rtol=2**-7)
+    assert (got != want).float().mean() < 0.02
+    torch.testing.assert_close(got, reference.modulated_norm(x, w, 1e-5, mod[:, 0], mod[:, 1], starts))
+
+    h = torch.randn_like(x)
+    want = x.clone()
+    for i, (lo, hi) in enumerate(spans):
+        want[lo:hi].add_(h[lo:hi].clone().mul_(mod[i, 2]))
+    dit.gated_add(x, h, mod[:, 2], starts)
+    assert torch.equal(x, want)
+
+
+@pytest.mark.parametrize("size,parts,rope", [(1, 1, False), (1, 1, True), (4, 1, True), (4, 7, True), (7, 2, True),
+                                             (2, 7, True)])
+def test_qkv_heads_lays_out_the_shares_normed_and_rotated(size, parts, rope):
+    from omni.kernels import dit
+
+    g = torch.Generator(device="cuda").manual_seed(size)
+    n, heads, d, r = 77, 28, 128, 48  # H3's heads are 128 wide, the first 96 channels rotated
+    qkv = torch.randn(n, 3 * heads * d, device="cuda", generator=g).bfloat16()
+    q_norm, k_norm = ((1 + 0.1 * torch.randn(d, device="cuda", generator=g)).bfloat16() for _ in range(2))
+    angles = torch.rand(n, r, device="cuda", generator=g) * 6.28
+    cs = (angles.cos().bfloat16(), angles.sin().bfloat16()) if rope else None
+    got = dit.qkv_heads(qkv, q_norm, k_norm, 1e-6, cs, size, parts)
+    want = reference.qkv_heads(qkv, q_norm, k_norm, 1e-6, cs, size, parts)
+    for a, b in zip(got, want):
+        assert a.shape == (parts, size, n, heads // size // parts, d) and a.is_contiguous()
+        # The head's norm sums in another order: an ulp apart, at most, where a rotation nearly cancels.
+        torch.testing.assert_close(a, b, atol=2**-7, rtol=2**-7)
+    assert torch.equal(got[2], want[2])  # v is moved, not touched

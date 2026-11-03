@@ -132,6 +132,57 @@ def qk_norm_rope_kv(qkv: torch.Tensor, q_norm: torch.Tensor, k_norm: torch.Tenso
     return q
 
 
+# ----- a diffusion transformer's passes, as diffusers makes them: one operation a pass, rounding after each -----
+
+
+def _spans(n: int, starts: tuple[int, int]) -> list[tuple[int, int]]:
+    """Rows [0, n) as three contiguous spans, the second and third beginning at `starts`."""
+    return [(0, starts[0]), (starts[0], starts[1]), (starts[1], n)]
+
+
+@register("modulated_norm", always)
+def modulated_norm(x: torch.Tensor, weight: torch.Tensor, eps: float, shift: torch.Tensor, scale: torch.Tensor,
+                   starts: tuple[int, int]) -> torch.Tensor:
+    """AdaLN: rms_norm(x [n, hidden]) * (1 + scale) + shift, span i of the rows by row i of shift and scale [3, hidden]."""
+    h = rms_norm(x, weight, eps)
+    for i, (lo, hi) in enumerate(_spans(len(x), starts)):
+        h[lo:hi].mul_(1.0 + scale[i]).add_(shift[i])
+    return h
+
+
+@register("gated_add", always)
+def gated_add(x: torch.Tensor, h: torch.Tensor, gate: torch.Tensor, starts: tuple[int, int]) -> None:
+    """The gated residual, into x [n, hidden]: x += h * gate, span i of the rows by row i of gate [3, hidden]."""
+    for i, (lo, hi) in enumerate(_spans(len(x), starts)):
+        x[lo:hi].add_(h[lo:hi] * gate[i])
+
+
+def rotate(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
+    """Rotate-half RoPE of x [S, H, D] over its first 2 r channels by cos and sin [S, r]; the rest pass through."""
+    r = cos.shape[-1]
+    x1, x2 = x[..., :r], x[..., r : 2 * r]
+    c, s = cos[:, None], sin[:, None]
+    out = torch.empty_like(x)
+    torch.mul(x1, c, out=out[..., :r]).sub_(x2 * s)
+    torch.mul(x2, c, out=out[..., r : 2 * r]).add_(x1 * s)
+    out[..., 2 * r :] = x[..., 2 * r :]
+    return out
+
+
+@register("qkv_heads", always)
+def qkv_heads(qkv: torch.Tensor, q_norm: torch.Tensor, k_norm: torch.Tensor, eps: float,
+              rope: tuple[torch.Tensor, torch.Tensor] | None, size: int, parts: int = 1) -> tuple[torch.Tensor, ...]:
+    """From a projection qkv [n, 3 heads d] of n rows: q and k RMS-normed over each head and, with rope (cos and
+    sin [n, r]), rotated; v as it is.  Each as `Group.attend` takes it, [parts, size, n, heads / size / parts, d]:
+    the heads in `size` shares, each in `parts` parts, part p of share i at [p, i]."""
+    n, d = qkv.shape[0], q_norm.shape[0]
+    q, k, v = qkv.view(n, 3, -1, d).unbind(1)
+    q, k = rms_norm(q, q_norm, eps), rms_norm(k, k_norm, eps)
+    if rope is not None:
+        q, k = rotate(q, *rope), rotate(k, *rope)
+    return tuple(x.unflatten(1, (size, parts, -1)).permute(2, 1, 0, 3, 4).contiguous() for x in (q, k, v))
+
+
 @register("moe", always)
 def moe(x: torch.Tensor, router: torch.Tensor, gate_up: torch.Tensor, down: torch.Tensor, top_k: int,
         renorm: bool) -> torch.Tensor:
