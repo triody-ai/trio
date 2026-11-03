@@ -24,8 +24,7 @@ from pathlib import Path
 
 from omni import cli, plan
 from omni.engine import Clock
-from omni.models import loader
-from omni.tokenizer import Tokenizer
+from omni.models import h3
 
 
 class Launches(logging.Handler):
@@ -41,18 +40,20 @@ class Launches(logging.Handler):
             self.seen.append((round(time.monotonic() - self.t0, 3), name, requests, round(ms / 1e3, 4)))
 
 
-def videos(engine, tokens: list[int], arrivals: list[tuple[str, float, int, float | None]], out: Path) -> dict:
-    """Videos coming in at (name, seconds from now, seed, seconds they are wanted within or None); run until every
-    one is out.  When each came in, when its mp4's first bytes and its last were out, by name."""
+def videos(engine, arrivals: list[tuple[str, float, object, float | None]], out: Path) -> dict:
+    """Videos coming in at (name, seconds from now, its `h3.Request`, seconds it is wanted within or None); run
+    until every one is out, its mp4 in `out`.  When each came in, when each of its clips' bytes were out (a video
+    wanted within W has a clock: its first clip due W after it came in, each next one a second later), by name."""
+    out.mkdir(parents=True, exist_ok=True)
     t0 = time.monotonic()
-    came, rids, done, chunks, first, lock = {}, {}, {}, {}, {}, threading.Lock()
+    came, rids, done, chunks, clips, lock = {}, {}, {}, {}, {}, threading.Lock()
 
-    def submit(name: str, seed: int, within: float | None) -> None:
-        chunks[name] = []
+    def submit(name: str, request, within: float | None) -> None:
+        chunks[name], clips[name] = [], []
 
         def on_event(e) -> None:
             if e[0] == "output":
-                first.setdefault(name, time.monotonic() - t0)
+                clips[name].append(round(time.monotonic() - t0, 2))
                 chunks[name].append(e[5][1])
             elif e[0] in ("finished", "failed"):
                 done[name] = time.monotonic() - t0, e
@@ -60,10 +61,9 @@ def videos(engine, tokens: list[int], arrivals: list[tuple[str, float, int, floa
         clocks = {"decoder.av": Clock(time.monotonic() + within, 1.0)} if within is not None else None
         with lock:
             came[name] = time.monotonic() - t0
-            rids[name] = engine.submit(plan.h3(), {"encoder": ("tokens", tokens)}, {"encoder": {"max_new": 0}},
-                                       clocks=clocks, conds={"h3": ("tokens", [seed])}, on_event=on_event)
+            rids[name] = request.submit(engine, clocks=clocks, on_event=on_event)
 
-    timers = [threading.Timer(at, submit, (name, seed, within)) for name, at, seed, within in arrivals]
+    timers = [threading.Timer(at, submit, (name, request, within)) for name, at, request, within in arrivals]
     for t in timers:
         t.start()
     while len(done) < len(arrivals):
@@ -72,14 +72,15 @@ def videos(engine, tokens: list[int], arrivals: list[tuple[str, float, int, floa
     for t in timers:
         t.join()
 
-    report = {}
+    report, arrivals_of = {}, {name: request for name, _, request, _ in arrivals}
     for name, _, _, within in arrivals:
         t, event = done[name]
         if event[0] == "failed":
             sys.exit(f"{name} failed: {event[2]}")
         (out / f"{name}.mp4").write_bytes(b"".join(chunks[name]))
-        report[name] = {"request": rids[name], "came": round(came[name], 2), "first_bytes": round(first[name], 2),
-                        "out": round(t, 2), "latency": round(t - came[name], 2), "within": within}
+        report[name] = {"request": rids[name], "seconds": round(arrivals_of[name].canvas.seconds, 3),
+                        "came": round(came[name], 2), "first_bytes": clips[name][0], "out": round(t, 2),
+                        "latency": round(t - came[name], 2), "within": within, "clips": clips[name]}
     return report
 
 
@@ -100,11 +101,11 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--json", help="write every number here")
     a = p.parse_args(argv)
     out = Path(a.out)
-    out.mkdir(parents=True, exist_ok=True)
 
     t0 = time.perf_counter()
-    with cli.h3_engine(a) as (engine, steppers):
-        tokens = Tokenizer(loader.resolve(a.model) / "tokenizer").encode(a.prompt)
+    with cli.h3_engine(a) as (engine, _):
+        requests = h3.Requests(a.model)
+        make = lambda seed: requests.make(a.prompt, seed, a.seconds, a.frames, (a.height, a.width))  # noqa: E731
         loaded = time.perf_counter() - t0
         print(f"loaded in {loaded:.1f}s\n{engine.explain(plan.h3())}", file=sys.stderr)
         log = logging.getLogger("omni")
@@ -112,7 +113,7 @@ def main(argv: list[str] | None = None) -> None:
         launches = Launches()
         log.addHandler(launches)
 
-        alone = videos(engine, tokens, [("alone", 0.0, 0, None)], out)["alone"]
+        alone = videos(engine, [("alone", 0.0, make(0), None)], out)["alone"]
         ran = [(name, s) for _, name, _, s in launches.seen]
         steps = [s for name, s in ran if name == "h3"]
         stages = {"encoder": sum(s for name, s in ran if name == "encoder"), "h3 step": sum(steps) / len(steps),
@@ -121,11 +122,11 @@ def main(argv: list[str] | None = None) -> None:
               f"decoder {stages['decoder']:.2f}s · {alone['latency']:.1f}s from prompt to mp4", file=sys.stderr)
 
         first = len(launches.seen)
-        both = videos(engine, tokens, [("long", 0.0, 1, None), ("urgent", a.after, 2, a.within)], out)
+        both = videos(engine, [("long", 0.0, make(1), None), ("urgent", a.after, make(2), a.within)], out)
         timeline = launches.seen[first:]
         start = timeline[0][0] - timeline[0][3]  # the long video's first launch began then
         timeline = [(round(t - start, 3), name, requests, s) for t, name, requests, s in timeline]
-        urgent, long = both["urgent"], both["long"]
+        urgent = both["urgent"]
         first_step = next(t - s for t, name, requests, s in timeline if name == "h3" and urgent["request"] in requests)
         urgent["waited"] = round(first_step - urgent["came"], 2)
         # A server that runs a request to its end starts the urgent video when the long one is out: one video's

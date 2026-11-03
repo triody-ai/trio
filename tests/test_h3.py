@@ -1034,6 +1034,28 @@ def test_omni_generate_on_cuda(checkpoint, tmp_path, capsys):
     assert "h3 2 steps" in capsys.readouterr().err
 
 
+def test_short_videos_with_deadlines_go_ahead_of_a_long_one(checkpoint, tmp_path):
+    """bench/h3/mixed.py on two CPU workers: a 10 s video, then two of 5 s.  One at a time, the short ones wait out
+    the long one; with deadlines, theirs come first, and the long one's is met too."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("mixed", Path(__file__).parent.parent / "bench/h3/mixed.py")
+    mixed = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mixed)
+    root, _ = checkpoint
+    mixed.main([str(root), "--prompt", PROMPT, "--height", "32", "--width", "64", "--steps", "6", "--device",
+                "cpu,cpu", "--memory", "1G", "--every", "0.01", "--within", "60", "--out", str(tmp_path),
+                "--json", str(tmp_path / "mixed.json")])
+    r = json.loads((tmp_path / "mixed.json").read_text())
+    fifo, edf = r["one at a time"], r["deadlines"]
+    assert edf["short_waited"] < fifo["short_waited"] and edf["short_latency"] < fifo["short_latency"]
+    assert edf["on_time"] == 3 and all(len(v["clips"]) == 7 for k, v in edf["videos"].items() if k != "long")
+    # One at a time, the long video is out before either short one; with deadlines, after both.
+    assert fifo["videos"]["long"]["out"] < min(fifo["videos"][s]["out"] for s in ("short1", "short2"))
+    assert edf["videos"]["long"]["out"] > max(edf["videos"][s]["out"] for s in ("short1", "short2"))
+    assert {v["seconds"] for v in edf["videos"].values()} == {10.125, 5.167}
+
+
 @pytest.mark.gpu
 @pytest.mark.skipif(torch.cuda.device_count() < 2, reason="needs two GPUs")
 @pytest.mark.parametrize("task", ["fl2va", "ref2va"])

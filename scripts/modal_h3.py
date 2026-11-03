@@ -6,6 +6,7 @@
     modal run scripts/modal_h3.py::main --prompt "A cat ..."     # -> h3.mp4, and a line of timings
     modal run scripts/modal_h3.py::main --prompt "..." --gpus 4  # the transformer split over four H200s
     modal run scripts/modal_h3.py::urgent --prompt "..."         # an urgent video behind a long one, four H200s
+    modal run scripts/modal_h3.py::mixed --prompt "..."          # short videos behind a long one, then 15 s
     modal run scripts/modal_h3.py::tasks                         # fl2va and ref2va (--long: 15 s of t2va)
 
 All share the Volume `omni-hf-cache` (the Hugging Face cache). `download`
@@ -374,6 +375,68 @@ def tasks4(prompt: str, keyframes: list[bytes], picture: bytes, ref_prompt: str,
         video("ref2va", engine, requests.make(ref_prompt, 0, references=refs))
     print(json.dumps(results, indent=1))
     return {"tasks.json": json.dumps(results, indent=1).encode(), **files}
+
+
+#: Four cards, or two B200s: what holds a leader's share beside 15 seconds' activations.
+MIXED_GPUS = ["H200:4", "B200:4", "B200:2"]
+
+
+@app.function(gpu=MIXED_GPUS, **{**GENERATE, "timeout": 390})  # a cap on what it may cost
+def mixed4(prompt: str, steps: int) -> dict:
+    """On one engine, at `steps` steps: bench/h3/mixed.py (a 10 s video and two of 5 s behind it, one at a time,
+    then by deadline), then 15 seconds of t2va, MiniMax-H3's longest.  Every number, kept as it is made."""
+    import json
+    import subprocess
+    import sys
+    import time
+    import traceback
+
+    sys.path.insert(0, "/root/omni/bench/h3")
+    import mixed
+
+    from omni import cli
+    from omni.models import h3
+
+    gpus = subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True,
+                          check=True).stdout.strip().splitlines()
+    model, out = _snapshot(), Path(HF) / "omni" / "mixed"
+    a = mixed.args([model, "--prompt", prompt, "--steps", str(steps), "--out", str(out),
+                    "--device", ",".join(f"cuda:{i}" for i in range(len(gpus))),
+                    "--memory", "125G" if "B200" in gpus[0] else "0.9"])
+    g = h3.Geometry.load(model)
+    results: dict = {"gpus": gpus, "steps": steps}
+
+    def keep() -> None:
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "mixed.json").write_text(json.dumps(results, indent=1))
+        hf_cache.commit()
+
+    t0 = time.perf_counter()
+    with cli.h3_engine(a, g.canvas(g.frames(a.short), a.height, a.width), largest=g.largest()) as (engine, _):
+        results["load_s"] = round(time.perf_counter() - t0, 1)
+        results.update(mixed.bench(engine, h3.Requests(model, g.largest()), a, out))
+        keep()
+        try:  # the longest video's activations beside a whole transformer: if they do not fit, say so
+            done = {}
+            results["t2va-15s"] = _video(engine, h3.Requests(model, g.largest()).make(prompt, 0, seconds=15), done)
+            (out / "t2va-15s.mp4").write_bytes(done["mp4"])
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            results["t2va-15s"] = {"error": f"{type(e).__name__}: {e}"}
+        print(f"t2va-15s: {results['t2va-15s']}", file=sys.stderr)
+        keep()
+    return {"mixed.json": json.dumps(results, indent=1).encode(),
+            **{f"{d.name}-{f.name}" if d != out else f.name: f.read_bytes()
+               for d in (out, out / "one-at-a-time", out / "deadlines") if d.exists() for f in d.glob("*.mp4")}}
+
+
+@app.local_entrypoint()
+def mixed(prompt: str, steps: int = 6, out: str = "bench/results/h3/mixed"):
+    """Short videos behind a long one, one at a time and by deadline, then 15 s of t2va, at `steps` steps."""
+    Path(out).mkdir(parents=True, exist_ok=True)
+    for name, data in mixed4.remote(prompt, steps).items():
+        (Path(out) / name).write_bytes(data)
+        print(f"{out}/{name}: {len(data) / 2**20:.1f} MiB")
 
 
 @app.local_entrypoint()
