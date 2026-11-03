@@ -278,6 +278,70 @@ def test_omni_generate_writes_a_video_with_sound(checkpoint, tmp_path, capsys):
     assert "h3 2 steps" in err and "decoder" in err, err
 
 
+def close(got: torch.Tensor, want: torch.Tensor) -> float:
+    """The error of `got` relative to `want`, over the whole tensor."""
+    return ((got.float().cpu() - want.float()).norm() / want.float().norm()).item()
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_on_cuda_in_bfloat16_the_encoder_and_transformer_stay_close(checkpoint):
+    """The CUDA paths (Triton kernels, paged attention, fused SDPA) in bfloat16, against the float32 references."""
+    from diffusers import MiniMaxH3Transformer3DModel
+
+    root, text_model = checkpoint
+    c = canvas(root)
+    engine = Engine("cuda", memory=256 * MB)
+    encoder = h3.Encoder(str(root), torch.bfloat16, tokens_per_page=4)
+    model = h3.H3(str(root), c, steps=4, dtype=torch.bfloat16)
+    engine.add(encoder)
+    engine.add(model)
+    p = Plan()
+    _, hidden = p.add("encoder", outputs=("text", "hidden"))
+    p.output(hidden)
+    ids, got = tokens(root), []
+
+    def read(e):
+        if e[0] == "output":
+            pages = torch.tensor(e[5][2], device=encoder.hidden.device)
+            got.append(encoder.hidden[pages // encoder.hidden.shape[1], pages % encoder.hidden.shape[1]].clone())
+
+    engine.submit(p, {"encoder": ("tokens", ids)}, {"encoder": {"max_new": 0}}, on_event=read)
+    while engine.step():
+        pass
+    assert close(torch.cat(got), reference_hidden(text_model, ids)) < 0.05
+
+    reference = MiniMaxH3Transformer3DModel.from_pretrained(root / "transformer").eval()
+    torch.manual_seed(1)
+    T = 5
+    text, video, audio = torch.randn(T, 64), torch.randn(c.video_rows, c.row_width), torch.randn(c.audio_rows, 32)
+    pos, tags, vidx, aidx, widx, _, _ = MiniMaxH3PrepareLayoutStep.build_packed_sequence(
+        torch.ones(T, dtype=torch.long), c.latent_frames, c.latent_height, c.latent_width, c.audio_latents, c.patch,
+        h3.STEREO, h3.AUDIO, h3.VIDEO)
+    times, which = MiniMaxH3SetTimestepsStep.build_row_timesteps(vidx, aidx, 0, 0, T, 0.3, 0.6, 1.0, 1.0)
+    with torch.no_grad():
+        want = reference(hidden_states=video[None], audio_hidden_states=audio[None], encoder_hidden_states=text[None],
+                         timestep=times, timestep_indices=which, token_tags=tags, position_ids=pos, video_indices=vidx,
+                         audio_indices=aidx, text_indices=widx, return_dict=False)
+        cuda = lambda x: x.cuda()  # noqa: E731
+        ours = model.forward(*map(cuda, (text, video, audio, torch.tensor(0.3), torch.tensor(0.6))))
+    assert close(ours[0], want[0][0]) < 0.05 and close(ours[1], want[1][0]) < 0.05
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_omni_generate_on_cuda(checkpoint, tmp_path, capsys):
+    from omni import cli
+
+    root, _ = checkpoint
+    out = tmp_path / "h3.mp4"
+    cli.main(["generate", str(root), "--pipeline", "h3", "--prompt", PROMPT, "--frames", "124", "--height", "32",
+              "--width", "64", "--steps", "3", "--device", "cuda", "--memory", "2G", "--out", str(out)])
+    with av.open(io.BytesIO(out.read_bytes())) as box:
+        assert sum(1 for _ in box.decode(video=0)) == 124
+    assert "h3 2 steps" in capsys.readouterr().err
+
+
 def test_explain_prints_three_nodes(capsys):
     from omni import cli
 
