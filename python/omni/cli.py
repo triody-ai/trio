@@ -29,6 +29,8 @@ def _memory(arg: str) -> list[int | float]:
 def serve(a: argparse.Namespace) -> None:
     import uvicorn
 
+    if a.pipeline == "h3":
+        return serve_h3(a)
     from .server import Server, create_app
 
     server = Server(a.model, _device(a.device), _memory(a.memory), a.max_tokens, pipeline=a.pipeline, steps=a.steps,
@@ -39,6 +41,24 @@ def serve(a: argparse.Namespace) -> None:
         uvicorn.run(create_app(server), host=a.host, port=a.port, log_level="info")
     finally:
         server.close()
+
+
+def serve_h3(a: argparse.Namespace) -> None:
+    """MiniMax-H3 behind /v1/videos: t2va and fl2va, 5 to 15 seconds at any aspect the model takes.  Its pages
+    are sized for the largest video; it warms at the most common one, five seconds of 16:9."""
+    import uvicorn
+
+    from .models import h3
+    from .videos import Videos, app
+
+    g = h3.Geometry.load(a.model)
+    canvas, largest = g.canvas(), g.largest()
+    with h3_engine(a, canvas, keyframes=True, largest=largest) as (engine, steppers):
+        videos = Videos(engine, h3.Requests(a.model, largest), steppers[1].manifest.steps)
+        try:
+            uvicorn.run(app(videos), host=a.host, port=a.port, log_level="info")
+        finally:
+            videos.close()
 
 
 def generate(a: argparse.Namespace) -> None:
@@ -210,9 +230,9 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--memory", default="0.9,0.6", help="each device's arena: a fraction of it or bytes like 8G; "
                    "the last for the rest")
     s.add_argument("--max-tokens", type=int, default=8192, help="tokens per step")
-    s.add_argument("--pipeline", default="llm", choices=["llm", "orpheus", "dit", "qwen-omni", "qwen3-omni"],
+    s.add_argument("--pipeline", default="llm", choices=["llm", "orpheus", "dit", "qwen-omni", "qwen3-omni", "h3"],
                    help="orpheus adds /v1/audio/speech; qwen-omni adds speech to chat (modalities: [text, audio]); "
-                        "dit serves /v1/images/generations instead of text")
+                        "dit serves /v1/images/generations instead of text; h3 serves /v1/videos")
     s.add_argument("--steps", type=int, default=50, help="diffusion steps (dit)")
     s.add_argument("--guidance", type=float, default=4.0, help="classifier-free guidance scale (dit)")
     s.set_defaults(fn=serve)

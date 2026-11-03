@@ -1,6 +1,6 @@
 """MiniMax-H3 on Modal: one video with sound, end to end, on one H200.
 
-    modal run --detach scripts/modal_h3.py::download             # once: the t2va weights into the Volume, on CPU
+    modal run --detach scripts/modal_h3.py::download             # once: the weights into the Volume, on CPU
     modal run scripts/modal_h3.py::check                         # the CPU tests in this image, on CPU
     modal run scripts/modal_h3.py::smoke                         # the GPU tests on tiny models, on two small GPUs
     modal run scripts/modal_h3.py::main --prompt "A cat ..."     # -> h3.mp4, and a line of timings
@@ -39,7 +39,7 @@ image = (
     .env({"PATH": "/root/.cargo/bin:/usr/local/bin:/usr/bin:/bin"})
     .pip_install("torch==2.8.0", "maturin>=1.7", "pytest", "numpy", "safetensors", "tokenizers", "huggingface_hub",
                  "jinja2", "pillow", "starlette", "uvicorn", "httpx", "diffusers==0.42.1", "accelerate",
-                 "transformers>=5", "av")
+                 "transformers>=5", "av", "python-multipart")
     .add_local_dir(ROOT / "core", "/root/omni/core", copy=True)
     .add_local_dir(ROOT / "python", "/root/omni/python", copy=True, ignore=["**/__pycache__", "**/*.so"])
     .add_local_file(ROOT / "Cargo.toml", "/root/omni/Cargo.toml", copy=True)
@@ -52,12 +52,13 @@ image = (
 )
 
 
-def t2va_files(index: dict) -> list[str]:
-    """The text encoder's shards that hold its embedding and its first ENCODER_LAYER layers."""
+def encoder_files(index: dict) -> list[str]:
+    """The text encoder's shards that hold what H3 reads of it: the embedding, the first ENCODER_LAYER layers, and
+    the vision tower (fl2va's keyframes and ref2va's images and videos)."""
     keep = set()
     for name, shard in index["weight_map"].items():
         parts = name.split(".")
-        if name == "model.language_model.embed_tokens.weight" or (
+        if name == "model.language_model.embed_tokens.weight" or parts[:2] == ["model", "visual"] or (
                 parts[:3] == ["model", "language_model", "layers"] and int(parts[3]) < ENCODER_LAYER):
             keep.add(f"text_encoder/{shard}")
     return sorted(keep)
@@ -65,7 +66,8 @@ def t2va_files(index: dict) -> list[str]:
 
 @app.function(image=fetch, volumes={HF: hf_cache}, cpu=8, memory=8192, timeout=3 * 3600)
 def download() -> None:
-    """Write the t2va weights (about 131 GB) into the Volume.  Safe to rerun: what is there is kept."""
+    """Write what the three tasks read (about 200 GB) into the Volume: both transformers, both VAEs, the text
+    encoder's shards, the tokenizer and the processor.  Safe to rerun: what is there is kept."""
     import os
     import time
 
@@ -74,8 +76,9 @@ def download() -> None:
 
     t0 = time.time()
     index = json.loads(Path(hf_hub_download(REPO, "text_encoder/model.safetensors.index.json")).read_text())
-    shards = t2va_files(index)
-    patterns = ["*.json", "tokenizer/*", "transformer/*", "vae/*", "audio_vae/*", *shards]
+    shards = encoder_files(index)
+    patterns = ["*.json", "tokenizer/*", "processor/*", "transformer/*", "transformer_ref/*", "vae/*", "audio_vae/*",
+                *shards]
     path = snapshot_download(REPO, allow_patterns=patterns, max_workers=16)
     hf_cache.commit()
     size = sum(f.stat().st_size for f in Path(path).rglob("*") if f.is_file())

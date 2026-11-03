@@ -1,0 +1,189 @@
+"""Videos over HTTP: MiniMax-H3 behind OpenAI's Videos API.
+
+    POST   /v1/videos               a video: prompt, seconds, size, seed, and perhaps image and last_image (fl2va)
+                                    and a deadline; multipart or JSON (pictures as base64).  Returns the video.
+    GET    /v1/videos/{id}          the video: its status and progress, a step at a time.
+    GET    /v1/videos/{id}/content  its mp4, once it is made; asked for before, it waits for it.
+    DELETE /v1/videos/{id}          cancels it: its steps stop at the next one.
+
+Everything a request may get wrong is refused when it is posted, before anything runs.  A video with a deadline
+(seconds from now) is scheduled earliest deadline first, a step at a time, ahead of the ones without: it waits a
+step behind the others, not a video.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import logging
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
+
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
+from starlette.routing import Route
+
+log = logging.getLogger("omni")
+
+
+@dataclass
+class Video:
+    id: str
+    prompt: str
+    seconds: float
+    size: str
+    task: str
+    steps: int
+    created_at: int = field(default_factory=lambda: int(time.time()))
+    status: str = "queued"  # queued | in_progress | completed | failed | cancelled
+    done_steps: int = 0
+    error: str | None = None
+    mp4: bytes | None = None
+    request: int | None = None
+    finished: threading.Event = field(default_factory=threading.Event)
+
+    def json(self) -> dict:
+        out = {"id": self.id, "object": "video", "model": "MiniMaxAI/MiniMax-H3", "status": self.status,
+               "progress": round(100 * self.done_steps / self.steps), "created_at": self.created_at,
+               "seconds": f"{self.seconds:.3f}", "size": self.size, "task": self.task}
+        if self.error:
+            out["error"] = {"message": self.error}
+        return out
+
+
+class Videos:
+    """An engine making MiniMax-H3 videos on its own thread, and the videos asked of it."""
+
+    def __init__(self, engine, requests, steps: int, transformer: str = "h3"):
+        from .engine import Clock
+
+        self.engine, self.requests, self.steps, self.transformer = engine, requests, steps, transformer
+        self.Clock = Clock
+        self.videos: dict[str, Video] = {}
+        self.by_request: dict[int, Video] = {}
+        self.lock = threading.Lock()
+        log.setLevel(logging.DEBUG)
+        log.addHandler(_Steps(self))
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=engine.run, args=(self._stop,), name="omni-videos", daemon=True)
+        self._thread.start()
+
+    def close(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=10)
+
+    def make(self, prompt: str, seconds: float | None = None, size: str | None = None, seed: int = 0,
+             image=None, last_image=None, deadline: float | None = None) -> Video:
+        """A video asked for: resolved and checked (a ValueError says what is wrong), then submitted."""
+        hw = None
+        if size:
+            w, _, h = size.lower().partition("x")
+            hw = (int(h), int(w))
+        r = self.requests.make(prompt, seed, seconds, None, hw, image, last_image)
+        cv = r.canvas
+        video = Video(uuid.uuid4().hex, prompt, cv.seconds, f"{cv.width}x{cv.height}",
+                      "fl2va" if image is not None or last_image is not None else "t2va", self.steps)
+        clocks = {"decoder.av": self.Clock(time.monotonic() + deadline, 1.0)} if deadline is not None else None
+        with self.lock:
+            video.request = r.submit(self.engine, clocks=clocks, on_event=lambda e, v=video: self._event(v, e))
+            self.videos[video.id] = video
+            self.by_request[video.request] = video
+        return video
+
+    def cancel(self, video: Video) -> None:
+        if not video.finished.is_set():
+            self.engine.abort(video.request)
+            video.status = "cancelled"
+            video.finished.set()
+
+    def _event(self, video: Video, e) -> None:
+        if e[0] == "output":
+            video.mp4, video.status = e[5][1], "completed"
+            video.finished.set()
+        elif e[0] == "failed":
+            video.error, video.status = str(e[2]), "failed"
+            video.finished.set()
+
+    def _stepped(self, requests: list[int]) -> None:
+        with self.lock:
+            for rid in requests:
+                v = self.by_request.get(rid)
+                if v is not None and v.status in ("queued", "in_progress"):
+                    v.status, v.done_steps = "in_progress", min(v.done_steps + 1, v.steps)
+
+
+class _Steps(logging.Handler):
+    """A video's progress: its transformer's launches, as the engine logs them."""
+
+    def __init__(self, videos: Videos):
+        super().__init__()
+        self.videos = videos
+
+    def emit(self, r: logging.LogRecord) -> None:
+        if r.msg.startswith("%s: %d rows") and len(r.args) > 3 and r.args[0] == self.videos.transformer:
+            self.videos._stepped(r.args[3])
+
+
+async def _picture(value):
+    """A picture a client sent: an uploaded file, or base64 (a data URL or bare); None for none."""
+    from PIL import Image
+
+    if not value:
+        return None
+    if hasattr(value, "read"):
+        return Image.open(io.BytesIO(await value.read()))
+    return Image.open(io.BytesIO(base64.b64decode(value.split(",", 1)[-1])))
+
+
+def app(videos: Videos) -> Starlette:
+    def missing(vid: str):
+        return JSONResponse({"error": {"message": f"no video {vid}"}}, status_code=404)
+
+    async def create(request: Request):
+        try:
+            form = request.headers.get("content-type", "").startswith(("multipart/", "application/x-www-form"))
+            body = dict(await request.form()) if form else await request.json()
+            images = {k: await _picture(body.get(k)) for k in ("image", "last_image")}
+            if not body.get("prompt"):
+                raise ValueError("a video needs a prompt")
+            video = videos.make(str(body["prompt"]), float(body["seconds"]) if body.get("seconds") else None,
+                                body.get("size") or None, int(body.get("seed", 0)), images["image"],
+                                images["last_image"], float(body["deadline"]) if body.get("deadline") else None)
+        except (ValueError, KeyError, OSError) as e:
+            return JSONResponse({"error": {"message": str(e)}}, status_code=400)
+        return JSONResponse(video.json())
+
+    async def retrieve(request: Request):
+        video = videos.videos.get(request.path_params["id"])
+        return missing(request.path_params["id"]) if video is None else JSONResponse(video.json())
+
+    async def content(request: Request):
+        video = videos.videos.get(request.path_params["id"])
+        if video is None:
+            return missing(request.path_params["id"])
+        await asyncio.get_running_loop().run_in_executor(None, video.finished.wait)
+        if video.status != "completed":
+            return JSONResponse({"error": {"message": f"video {video.id} is {video.status}"}}, status_code=409)
+        return Response(video.mp4, media_type="video/mp4")
+
+    async def delete(request: Request):
+        video = videos.videos.get(request.path_params["id"])
+        if video is None:
+            return missing(request.path_params["id"])
+        videos.cancel(video)
+        return JSONResponse(video.json())
+
+    async def health(_: Request):
+        return JSONResponse({"status": "ok", "videos": sum(not v.finished.is_set() for v in videos.videos.values())})
+
+    return Starlette(routes=[
+        Route("/health", health),
+        Route("/v1/videos", create, methods=["POST"]),
+        Route("/v1/videos/{id}", retrieve, methods=["GET"]),
+        Route("/v1/videos/{id}", delete, methods=["DELETE"]),
+        Route("/v1/videos/{id}/content", content, methods=["GET"]),
+    ])
