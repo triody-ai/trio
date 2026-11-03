@@ -100,53 +100,29 @@ def smoke() -> None:
     _pytest("-m", "gpu", "tests/test_h3.py")
 
 
-def _attention(S: int, heads: int = 56, head_dim: int = 128) -> None:
-    """How long one H3 attention takes with each fused SDPA backend at this sequence length: half a step's FLOPs."""
-    import sys
-    import time
-
-    import torch
-    import torch.nn.functional as F
-    from torch.nn.attention import SDPBackend, sdpa_kernel
-
-    q, k, v = (torch.randn(1, heads, S, head_dim, device="cuda", dtype=torch.bfloat16) for _ in range(3))
-    flops = 4 * S * S * heads * head_dim
-    for backend in (SDPBackend.FLASH_ATTENTION, SDPBackend.CUDNN_ATTENTION, SDPBackend.EFFICIENT_ATTENTION):
-        try:
-            with sdpa_kernel([backend]):
-                F.scaled_dot_product_attention(q, k, v)
-                torch.cuda.synchronize()
-                t0 = time.perf_counter()
-                for _ in range(3):
-                    F.scaled_dot_product_attention(q, k, v)
-                torch.cuda.synchronize()
-            dt = (time.perf_counter() - t0) / 3
-            print(f"attention {backend.name}: {dt * 1e3:.0f} ms, {flops / dt / 1e12:.0f} TFLOP/s", file=sys.stderr)
-        except RuntimeError as e:
-            print(f"attention {backend.name}: {str(e).splitlines()[0]}", file=sys.stderr)
-    del q, k, v
-    torch.cuda.empty_cache()
+def _snapshot() -> str:
+    """The checkpoint's directory in the Volume.  Not by repo id: it holds what t2va reads and nothing else, which
+    the hub calls an incomplete snapshot."""
+    repo = Path(HF) / "hub" / f"models--{REPO.replace('/', '--')}"
+    return str(repo / "snapshots" / (repo / "refs" / "main").read_text().strip())
 
 
 def _generate(prompt: str, frames: int, height: int, width: int, steps: int, seed: int) -> bytes:
-    import os
     import sys
     import time
 
     import torch
 
-    os.environ["HF_HUB_OFFLINE"] = "1"  # the Volume has what t2va reads, and only that
     from omni import cli
 
     devices = ",".join(f"cuda:{i}" for i in range(torch.cuda.device_count()))
     for i in range(torch.cuda.device_count()):
         free, total = torch.cuda.mem_get_info(i)
         print(f"{torch.cuda.get_device_name(i)}: {free / 2**30:.1f} of {total / 2**30:.1f} GiB free", file=sys.stderr)
-    _attention(37_296 + 414 + 200)
     t0 = time.time()
-    cli.main(["generate", REPO, "--pipeline", "h3", "--prompt", prompt, "--frames", str(frames), "--height", str(height),
-              "--width", str(width), "--steps", str(steps), "--seed", str(seed), "--device", devices,
-              "--memory", "0.9", "--out", "/tmp/h3.mp4"])
+    cli.main(["generate", _snapshot(), "--pipeline", "h3", "--prompt", prompt, "--frames", str(frames),
+              "--height", str(height), "--width", str(width), "--steps", str(steps), "--seed", str(seed),
+              "--device", devices, "--memory", "0.9", "--out", "/tmp/h3.mp4"])
     peak = [torch.cuda.max_memory_allocated(i) / 2**30 for i in range(torch.cuda.device_count())]
     print(f"{time.time() - t0:.0f}s in the container; peak allocated {', '.join(f'{p:.1f}' for p in peak)} GiB",
           file=sys.stderr)
