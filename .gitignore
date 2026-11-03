@@ -13,3 +13,4 @@ __pycache__/
 *.wav
 *.png
 /bench/results/*.json
+*.mp4
