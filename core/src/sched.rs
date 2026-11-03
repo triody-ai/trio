@@ -767,6 +767,7 @@ impl Scheduler {
                 tokens,
                 computed,
                 prompt_closed,
+                sampling,
                 reading,
                 done,
                 generated,
@@ -796,7 +797,7 @@ impl Scheduler {
                     return ready && main.credit() >= 1 && room;
                 }
                 // Prefill, or decode of the last sampled token.
-                let will_sample = *prompt_closed;
+                let will_sample = *prompt_closed && sampling.max_new > 0;
                 (!will_sample || main.credit() >= 1) && room
             }
             NodeState::Window { done, .. } => {
@@ -1045,7 +1046,8 @@ impl Scheduler {
                     },
                     _ => Vec::new(),
                 };
-                let sample = *prompt_closed && end == tokens.len();
+                // A node asked for no tokens (`max_new` 0) runs its prompt and samples nothing.
+                let sample = *prompt_closed && end == tokens.len() && sampling.max_new > 0;
                 let chunk = tokens[*computed..end].to_vec();
                 let positions = n_tok + steps as usize - 1;
                 let res = Resource {
@@ -1165,6 +1167,7 @@ impl Scheduler {
                     indexed,
                     hashes,
                     generated,
+                    prompt_closed,
                     sampling,
                     reading,
                     done,
@@ -1234,6 +1237,7 @@ impl Scheduler {
                         .push(payload, len)
                         .expect("credit was checked");
                 }
+                let mut over = false;
                 for values in sampled {
                     let t = values[0];
                     tokens.push(t);
@@ -1247,12 +1251,17 @@ impl Scheduler {
                         .push(Payload::Tokens(values), 1)
                         .map_err(|_| "output window full")?;
                     if sampling.eos.contains(&t) || *generated >= sampling.max_new {
-                        *done = true;
-                        finished = true;
-                        for &s in &req.plan.nodes[n].outputs {
-                            req.streams[s].close();
-                        }
+                        over = true;
                         break; // what a launch of several steps sampled past the end is not the answer's
+                    }
+                }
+                // A node asked for no tokens is over once its whole prompt has run.
+                over |= sampling.max_new == 0 && *prompt_closed && *computed == tokens.len();
+                if over {
+                    *done = true;
+                    finished = true;
+                    for &s in &req.plan.nodes[n].outputs {
+                        req.streams[s].close();
                     }
                 }
                 if let Some(f) = reading {
@@ -4135,5 +4144,29 @@ mod denoise_reads_tests {
             unreachable!()
         };
         assert!(pages.iter().all(|&p| s.arena.refcount(latent, p) == 0));
+    }
+
+    #[test]
+    fn a_node_asked_for_no_tokens_stops_after_its_prompt() {
+        let (mut s, hidden, _, p) = setup();
+        submit(&mut s, p, &[1, 2, 3, 4, 5, 6], 0);
+        let (launches, events) = run(&mut s, hidden);
+        // Its prompt in two chunks, neither of which samples, and it is done: the denoiser has all six positions.
+        let encoder: Vec<(usize, bool)> = launches
+            .iter()
+            .filter(|l| l.0 == 0)
+            .map(|l| match &l.1[0] {
+                RowKind::Autoregressive { tokens, sample, .. } => (tokens.len(), *sample),
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(encoder, vec![(4, false), (2, false)]);
+        assert_eq!(launches.len(), 2 + 3);
+        assert_eq!(input_pages(&launches[2].1[0]).len(), 6);
+        assert_eq!(
+            events.last(),
+            Some(&Event::Finished { request: 1 }),
+            "{events:?}"
+        );
     }
 }
