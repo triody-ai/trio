@@ -339,6 +339,19 @@ def close(got: torch.Tensor, want: torch.Tensor) -> float:
     return ((got.float().cpu() - want.float()).norm() / want.float().norm()).item()
 
 
+def test_omni_generate_splits_the_transformer_over_two_devices(checkpoint, tmp_path, capsys):
+    from omni import cli
+
+    root, _ = checkpoint
+    out = tmp_path / "h3.mp4"
+    cli.main(["generate", str(root), "--pipeline", "h3", "--prompt", PROMPT, "--frames", "124", "--height", "32",
+              "--width", "64", "--steps", "3", "--device", "cpu,cpu", "--memory", "1G", "--out", str(out)])
+    with av.open(io.BytesIO(out.read_bytes())) as box:
+        assert sum(1 for _ in box.decode(video=0)) == 124
+    err = capsys.readouterr().err
+    assert "h3       steps 2, sequence over cpu,cpu" in err and "h3 2 steps" in err, err
+
+
 @pytest.mark.gpu
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 def test_on_cuda_in_bfloat16_the_encoder_and_transformer_stay_close(checkpoint):

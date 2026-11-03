@@ -77,9 +77,6 @@ def generate(a: argparse.Namespace) -> None:
 
 def generate_h3(a: argparse.Namespace) -> None:
     """One MiniMax-H3 video with sound, written to `a.out`, and a line of where the time went."""
-    import logging
-    from collections import defaultdict
-
     from . import plan
     from .engine import Engine, chunk_for
     from .models import h3, loader
@@ -91,18 +88,29 @@ def generate_h3(a: argparse.Namespace) -> None:
     canvas = h3.Canvas.load(a.model, a.frames, a.height, a.width)
     encoder, transformer, decoder = (h3.Encoder(a.model, dtype), h3.H3(a.model, canvas, a.steps, dtype),
                                      h3.Decoder(a.model, canvas, dtype))
-    engine = Engine(device, _memory(a.memory), chunk_for([encoder, transformer, decoder]))
-    # On two devices the transformer has the second to itself, and the encoder writes its pages there.
-    far = len(engine.devices) - 1
-    engine.add(transformer, far)
-    engine.add(encoder, 0, emit_device=far)
-    engine.add(decoder, 0)
-    tokens = Tokenizer(loader.resolve(a.model) / "tokenizer").encode(a.prompt)  # verbatim: no template, no specials
-    loaded = time.perf_counter() - t0
-    print(f"loaded in {loaded:.1f}s on {', '.join(map(str, engine.devices))}: {canvas.frames} frames at "
-          f"{canvas.width}x{canvas.height}, {len(tokens)} prompt tokens, {transformer.manifest.steps} steps",
-          file=sys.stderr)
+    # On several devices the transformer is split over all of them, a worker process each; the encoder and the
+    # decoder run once a video, on the first, where the transformer's pages are.
+    devices = len(device.split(","))
+    with Engine(device, _memory(a.memory), chunk_for([encoder, transformer, decoder]), processes=devices > 1) as engine:
+        engine.add(transformer, tuple(range(devices)))
+        engine.add(encoder, 0)
+        engine.add(decoder, 0)
+        tokens = Tokenizer(loader.resolve(a.model) / "tokenizer").encode(a.prompt)  # verbatim: no template, no specials
+        loaded = time.perf_counter() - t0
+        print(f"loaded in {loaded:.1f}s: {canvas.frames} frames at {canvas.width}x{canvas.height}, "
+              f"{len(tokens)} prompt tokens, {transformer.manifest.steps} steps\n{engine.explain(plan.h3())}",
+              file=sys.stderr)
+        _run_h3(a, engine, tokens, loaded, [encoder, transformer, decoder])
 
+
+def _run_h3(a: argparse.Namespace, engine, tokens: list[int], loaded: float, steppers: list) -> None:
+    """Submit one request, run it to its mp4, and say where the time went, stage by stage."""
+    import logging
+    from collections import defaultdict
+
+    from . import plan
+
+    encoder, transformer, decoder = (s.manifest.name for s in steppers)
     launches: dict[str, list[float]] = defaultdict(list)
 
     class Launches(logging.Handler):
@@ -125,10 +133,10 @@ def generate_h3(a: argparse.Namespace) -> None:
         sys.exit(f"failed: {events[-1][2] if events else 'no output'}")
     with open(a.out, "wb") as f:
         f.write(out[0][5][1])
-    steps = launches[transformer.manifest.name]
-    print(f"load {loaded:.1f}s · encoder {sum(launches[encoder.manifest.name]):.2f}s · "
+    steps = launches[transformer]
+    print(f"load {loaded:.1f}s · encoder {sum(launches[encoder]):.2f}s · "
           f"h3 {len(steps)} steps × {sum(steps) / len(steps):.2f}s (the first {steps[0]:.2f}s) · "
-          f"decoder {sum(launches[decoder.manifest.name]):.1f}s · {total:.1f}s from prompt to {a.out}", file=sys.stderr)
+          f"decoder {sum(launches[decoder]):.1f}s · {total:.1f}s from prompt to {a.out}", file=sys.stderr)
 
 
 def convert_dit(a: argparse.Namespace) -> None:
