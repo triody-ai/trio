@@ -14,12 +14,12 @@ from __future__ import annotations
 
 import logging
 import multiprocessing
+import pickle
 import queue
 import socket
 import threading
 import time
 import traceback
-from multiprocessing.reduction import ForkingPickler
 from types import SimpleNamespace
 
 import torch
@@ -168,8 +168,9 @@ class Workers:
             threading.Thread(target=self._hear, args=(i,), name=f"omni-hear-{self.devices[i]}", daemon=True).start()
 
     def send(self, devices, msg) -> None:
-        """With the engine's lock held: the same message to each of `devices`, pickled once."""
-        blob = ForkingPickler.dumps(msg)
+        """With the engine's lock held: the same message to each of `devices`, pickled once.  By value: a tensor
+        pickled for multiprocessing is a file descriptor that only one worker could take."""
+        blob = pickle.dumps(msg, protocol=pickle.HIGHEST_PROTOCOL)
         for i in devices:
             self.conns[i].send_bytes(blob)
 
@@ -198,7 +199,9 @@ class Workers:
                 msg = conn.recv()
             except (EOFError, OSError):
                 if not self.closing:
-                    engine._break(f"the worker on {self.devices[i]} died (exit code {self.procs[i].exitcode})")
+                    why = f"the worker on {self.devices[i]} died (exit code {self.procs[i].exitcode})"
+                    self.bound[i].put(("bound", None, 0.0, why))  # a bind waiting for it hears it too
+                    engine._break(why)
                 return
             kind = msg[0]
             if kind == "core":

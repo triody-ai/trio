@@ -25,6 +25,8 @@ class Echo(Stepper):
         self.how = how
 
     def bind(self, b: Binding) -> None:
+        if self.how == "die binding":
+            os._exit(4)
         self.binding = b
 
     def step(self, rows):
@@ -45,6 +47,8 @@ class Ranks(Stepper):
 
     def __init__(self, fail: bool = False):
         self.fail = fail
+        #: A tensor in the stepper's description: it reaches every worker of the group, by value.
+        self.weights = torch.arange(1, 9)
 
     def bind(self, b: Binding) -> None:
         self.group = b.group
@@ -53,7 +57,7 @@ class Ranks(Stepper):
         g = self.group
         if self.fail and g.rank == g.size - 1:
             raise ValueError("the last device fails")
-        mine = torch.tensor([[(g.rank + 1) * r.tokens[-1] for r in rows]])
+        mine = torch.tensor([[int(self.weights[g.rank]) * r.tokens[-1] for r in rows]])
         every = g.gather(mine, [1] * g.size)
         return [int(every[:, i].sum()) if r.sample else None for i, r in enumerate(rows)] if g.leader else None
 
@@ -123,3 +127,9 @@ def test_a_device_of_a_group_that_fails_stops_the_engine():
         engine.add(Ranks(fail=True), device=(0, 1))
         with pytest.raises(RuntimeError, match="ranks failed: ValueError: the last device fails"):
             run(engine, [1, 2], 3, "ranks")
+
+
+def test_a_worker_that_dies_binding_fails_the_add():
+    with Engine("cpu", memory=8 * MB, processes=True) as engine:
+        with pytest.raises(RuntimeError, match="the worker on cpu died"):
+            engine.add(Echo("die binding"))
