@@ -64,7 +64,8 @@ pub enum Advance {
         lookback: u64,
         first: u64,
     },
-    /// `steps` steps over resident state, then one output.
+    /// `steps` steps over resident state, then one output.  A node that reads
+    /// a stream runs once it has closed, and every step sees all of it.
     Denoise { steps: u32 },
 }
 
@@ -168,6 +169,8 @@ pub enum RowKind {
         step: u32,
         steps: u32,
         pages: Vec<PageId>,
+        /// The whole of the stream the node reads, if it reads one.
+        elements: Vec<Element>,
         cond: Option<Payload>,
     },
 }
@@ -440,9 +443,6 @@ impl Scheduler {
                     cond,
                     done: false,
                 },
-                Advance::Denoise { .. } if reads => {
-                    return Err(format!("node {} denoises: it reads no stream", node.name))
-                }
                 Advance::Denoise { .. } => NodeState::Denoise {
                     step: 0,
                     pages: Vec::new(),
@@ -817,7 +817,12 @@ impl Scheduler {
                 (pending >= window_step(stride, first, *consumed) || input.closed().is_some())
                     && main.credit() >= 1
             }
-            NodeState::Denoise { cond, done, .. } => !*done && cond.is_some() && main.credit() >= 1,
+            NodeState::Denoise { cond, done, .. } => {
+                // A node that reads a stream sees all of it at every step: it waits for the stream to close.
+                let whole =
+                    req.plan.nodes[n].input.is_none() || input_of(req, n).1.closed().is_some();
+                !*done && cond.is_some() && whole && main.credit() >= 1
+            }
         }
     }
 
@@ -873,6 +878,43 @@ impl Scheduler {
                 },
                 res,
             ));
+        }
+        if let Advance::Denoise { steps } = spec.advance {
+            let req = &self.requests[&id];
+            let elements: Vec<Element> = match req.plan.nodes[n].input {
+                Some(_) => {
+                    let (_, input) = input_of(req, n);
+                    input.range(input.oldest(), input.head()).cloned().collect()
+                }
+                None => Vec::new(),
+            };
+            let req = self.requests.get_mut(&id).unwrap();
+            let NodeState::Denoise {
+                step, pages, cond, ..
+            } = &mut req.nodes[n]
+            else {
+                unreachable!()
+            };
+            if let Some((class, n_pages)) = spec.state_pages {
+                if pages.is_empty() {
+                    match self.arena.alloc_or_evict(class, n_pages as usize) {
+                        Ok(p) => *pages = p,
+                        Err(OutOfMemory) => return None,
+                    }
+                }
+            }
+            let kind = RowKind::Denoise {
+                step: *step,
+                steps,
+                pages: pages.clone(),
+                elements,
+                cond: cond.clone(),
+            };
+            let res = Resource {
+                tokens: 1,
+                ..Default::default()
+            };
+            return Some((kind, res));
         }
         // A node that reads pages takes its positions' from its input before anything is borrowed mutably.
         // With the pages, where a prompt chunk ends: as far as the input has come.
@@ -1037,35 +1079,7 @@ impl Scheduler {
                 };
                 Some((kind, res))
             }
-            NodeState::Window { .. } => unreachable!("handled above"),
-            NodeState::Denoise {
-                step, pages, cond, ..
-            } => {
-                let Advance::Denoise { steps } = spec.advance else {
-                    unreachable!()
-                };
-                if let Some((class, n_pages)) = spec.state_pages {
-                    if pages.is_empty() {
-                        match self.arena.alloc_or_evict(class, n_pages as usize) {
-                            Ok(p) => *pages = p,
-                            Err(OutOfMemory) => return None,
-                        }
-                    }
-                }
-                let kind = RowKind::Denoise {
-                    step: *step,
-                    steps,
-                    pages: pages.clone(),
-                    cond: cond.clone(),
-                };
-                Some((
-                    kind,
-                    Resource {
-                        tokens: 1,
-                        ..Default::default()
-                    },
-                ))
-            }
+            NodeState::Window { .. } | NodeState::Denoise { .. } => unreachable!("handled above"),
         }
     }
 
@@ -1332,6 +1346,7 @@ impl Scheduler {
                 }
                 if *step >= steps {
                     *done = true;
+                    finished = true;
                     *cond = None;
                     req.streams[main].close();
                     if let Some((class, _)) = spec.state_pages {
@@ -2886,8 +2901,10 @@ mod tests {
                             step,
                             steps: total,
                             pages,
+                            elements,
                             cond,
                         } => {
+                            assert!(elements.is_empty());
                             assert_eq!(pages.len(), 2);
                             assert_eq!(cond, &Some(Payload::Tokens(vec![207])));
                             steps.push(*step);
@@ -3949,5 +3966,174 @@ mod fed_tests {
             upstream_launches, 2,
             "prefill plus one decode fill the window"
         );
+    }
+}
+
+#[cfg(test)]
+mod denoise_reads_tests {
+    use super::*;
+    use crate::page::Arena;
+
+    const MB: usize = 1 << 20;
+
+    /// encoder (autoregressive, writes text and a page per position) -> denoiser (3 steps, reads the pages).
+    fn setup() -> (Scheduler, ClassId, ClassId, Plan) {
+        let mut arena = Arena::new(16 * MB, 2 * MB);
+        let kv = arena.class("kv", 512 * 1024);
+        let hidden = arena.class("hidden", 64 * 1024);
+        let latent = arena.class("latent", MB);
+        let mut s = Scheduler::new(arena);
+        s.register(StepperSpec {
+            name: "encoder".into(),
+            advance: Advance::Autoregressive,
+            kv: Some((kv, 4)),
+            state_bytes_per_token: 0,
+            state_pages: None,
+            max_tokens: 4,
+            max_rows: 8,
+            period: None,
+            budget: None,
+            emit: Some(hidden),
+            emit_extra: 0,
+            decode_steps: 1,
+        });
+        s.register(StepperSpec {
+            name: "denoiser".into(),
+            advance: Advance::Denoise { steps: 3 },
+            kv: None,
+            state_bytes_per_token: 0,
+            state_pages: Some((latent, 1)),
+            max_tokens: 8,
+            max_rows: 8,
+            period: None,
+            budget: None,
+            emit: None,
+            emit_extra: 2,
+            decode_steps: 1,
+        });
+        let mut p = Plan::default();
+        let encoder = p.add("encoder", "encoder", None, &["text", "hidden"], 1 << 20);
+        p.outputs = p.add(
+            "denoiser",
+            "denoiser",
+            Some(encoder[1]),
+            &["latents"],
+            1 << 20,
+        );
+        (s, hidden, latent, p)
+    }
+
+    fn submit(s: &mut Scheduler, p: Plan, prompt: &[i32], max_new: u32) {
+        let mut prompts = HashMap::new();
+        prompts.insert(0, Payload::Tokens(prompt.to_vec()));
+        let mut sampling = HashMap::new();
+        sampling.insert(
+            0,
+            SamplingParams {
+                max_new,
+                ..Default::default()
+            },
+        );
+        let mut conds = HashMap::new();
+        conds.insert(1, Payload::Tokens(vec![42]));
+        s.submit(
+            1,
+            p,
+            prompts,
+            sampling,
+            HashMap::new(),
+            conds,
+            0,
+            HashMap::new(),
+        )
+        .unwrap();
+    }
+
+    /// The encoder fills a page per position (sampling 7 when asked); the denoiser emits on its last step.
+    /// Returns the launches as (stepper, rows) and the events.
+    fn run(s: &mut Scheduler, hidden: ClassId) -> (Vec<(StepperId, Vec<RowKind>)>, Vec<Event>) {
+        let (mut launches, mut events) = (Vec::new(), Vec::new());
+        for _ in 0..20 {
+            let ls = s.tick(0);
+            if ls.is_empty() {
+                break;
+            }
+            for l in ls {
+                let outs = l
+                    .rows
+                    .iter()
+                    .map(|r| match &r.kind {
+                        RowKind::Autoregressive {
+                            tokens,
+                            sample,
+                            emit,
+                            ..
+                        } => {
+                            let extra = (
+                                Payload::Pages {
+                                    class: hidden,
+                                    pages: emit[..tokens.len()].to_vec(),
+                                },
+                                tokens.len() as u64,
+                            );
+                            if *sample {
+                                RowOutput::TokenAnd(7, vec![extra])
+                            } else {
+                                RowOutput::Elements(vec![extra])
+                            }
+                        }
+                        RowKind::Denoise { step, steps, .. } if step + 1 == *steps => {
+                            RowOutput::Elements(vec![(Payload::Bytes(vec![1]), 1)])
+                        }
+                        RowKind::Denoise { .. } => RowOutput::Nothing,
+                        RowKind::Window { .. } => unreachable!(),
+                    })
+                    .collect();
+                launches.push((l.stepper, l.rows.iter().map(|r| r.kind.clone()).collect()));
+                s.complete(l.id, outs, 0.001).unwrap();
+            }
+            events.extend(s.drain_events());
+        }
+        (launches, events)
+    }
+
+    /// The pages of every element of a denoising row's input, in order.
+    fn input_pages(kind: &RowKind) -> Vec<PageId> {
+        let RowKind::Denoise { elements, .. } = kind else {
+            panic!("not a denoising row")
+        };
+        elements
+            .iter()
+            .flat_map(|e| match &e.payload {
+                Payload::Pages { pages, .. } => pages.clone(),
+                _ => panic!("not pages"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_denoiser_waits_for_its_stream_to_close_then_sees_all_of_it_every_step() {
+        let (mut s, hidden, latent, p) = setup();
+        submit(&mut s, p, &[1, 2, 3, 4, 5, 6], 1);
+        let (launches, events) = run(&mut s, hidden);
+        let steppers: Vec<StepperId> = launches.iter().map(|l| l.0).collect();
+        // Two prefill chunks of four and two (the second samples, and the answer is over), then three steps.
+        assert_eq!(steppers, vec![0, 0, 1, 1, 1]);
+        let first = input_pages(&launches[2].1[0]);
+        assert_eq!(first.len(), 6);
+        for (_, rows) in &launches[3..] {
+            assert_eq!(input_pages(&rows[0]), first);
+        }
+        assert_eq!(
+            events.last(),
+            Some(&Event::Finished { request: 1 }),
+            "{events:?}"
+        );
+        // What it read goes back once it is done, and so do its latents.
+        assert!(first.iter().all(|&p| s.arena.refcount(hidden, p) == 0));
+        let RowKind::Denoise { pages, .. } = &launches[2].1[0] else {
+            unreachable!()
+        };
+        assert!(pages.iter().all(|&p| s.arena.refcount(latent, p) == 0));
     }
 }

@@ -205,7 +205,7 @@ pub struct Row {
     pub emit: Vec<u32>,
     /// Every token before `start`, for the repetition penalty or the positions of a prompt that reads pages.
     pub context: Vec<i32>,
-    // window: elements are (pos, len, payload)
+    /// A window's elements, or the whole stream a denoising node reads: (pos, len, payload).
     pub elements: Vec<(u64, u64, Py<PyAny>)>,
     pub from_pos: u64,
     pub to_pos: u64,
@@ -223,6 +223,13 @@ pub struct Launch {
     pub stepper: usize,
     pub rows: Vec<Py<Row>>,
     pub tokens: u64,
+}
+
+fn elements_to_py(py: Python<'_>, elements: &[Element]) -> PyResult<Vec<(u64, u64, Py<PyAny>)>> {
+    elements
+        .iter()
+        .map(|e| Ok((e.pos, e.len, payload_to_py(py, &e.payload)?)))
+        .collect()
 }
 
 fn row_to_py(py: Python<'_>, r: &crate::sched::Row) -> PyResult<Py<Row>> {
@@ -294,10 +301,7 @@ fn row_to_py(py: Python<'_>, r: &crate::sched::Row) -> PyResult<Py<Row>> {
             row.fresh = *fresh;
             row.emit = emit.clone();
             row.cond = cond.as_ref().map(|c| payload_to_py(py, c)).transpose()?;
-            row.elements = elements
-                .iter()
-                .map(|e: &Element| Ok((e.pos, e.len, payload_to_py(py, &e.payload)?)))
-                .collect::<PyResult<_>>()?;
+            row.elements = elements_to_py(py, elements)?;
             row.from_pos = *from;
             row.to_pos = *to;
             row.last = *last;
@@ -306,12 +310,14 @@ fn row_to_py(py: Python<'_>, r: &crate::sched::Row) -> PyResult<Py<Row>> {
             step,
             steps,
             pages,
+            elements,
             cond,
         } => {
             row.kind = "denoise".into();
             row.step = *step;
             row.steps = *steps;
             row.pages = pages.clone();
+            row.elements = elements_to_py(py, elements)?;
             row.cond = cond.as_ref().map(|c| payload_to_py(py, c)).transpose()?;
         }
     }
