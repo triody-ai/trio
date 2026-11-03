@@ -1,0 +1,25 @@
+{
+ "gpus": [
+  "NVIDIA H200",
+  "NVIDIA H200",
+  "NVIDIA H200",
+  "NVIDIA H200"
+ ],
+ "steps": 6,
+ "load_s": 97.1,
+ "fl2va": {
+  "frames": 124,
+  "seconds": 5.167,
+  "size": "1344x768",
+  "prompt_tokens": 2239,
+  "vision_s": 0.18,
+  "encoder_s": 0.22,
+  "steps": 5,
+  "step_s": 1.699,
+  "first_step_s": 1.74,
+  "conditioner_s": 0.44,
+  "decoder_s": 3.39,
+  "first_bytes_s": 10.0,
+  "prompt_to_mp4_s": 12.8
+ }
+}

@@ -153,6 +153,16 @@ it (no FlashAttention-3 there, cuDNN's attention): `tasks/tasks.json`.
 | fl2va, a first and a last keyframe | 2,239 | 0.11 s | 0.13 s | 1.82 s | 3.8 s | 93.8 s |
 | ref2va, a picture and a sound | 7,218 | 0.52 s | 0.47 s | 2.60 s | 4.6 s | 134.1 s |
 
+Later four H200s were free for fl2va alone, at six steps to fit the budget (`tasks/fl2va-h200.json`):
+
+| fl2va | a step | vision | encoder | conditioner | decoder | first bytes | whole, 6 steps |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| two B200s, cuDNN | 1.82 s | 0.11 s | 0.13 s | | | | |
+| four H200s, FlashAttention-3 | **1.70 s** | 0.18 s | 0.22 s | 0.44 s | 3.4 s | 10.0 s | 12.8 s |
+
+At 50 steps that would be about 87 s from prompt to mp4 against the B200s' 93.8 (from the step times; not run).
+The six-step video's first and last frames are still its keyframes, to 4.9/255 and 3.4/255. $0.50.
+
 fl2va's first and last frames are its keyframes to 4.2/255 and 3.3/255 on average. ref2va's man is the one in
 the picture, on the same rain-wet street, a new shot. A reference picture is read at a 2048 short edge, 7,168
 tokens and as many condition rows, so ref2va's sequence is 53k rows to fl2va's 43k and t2va's 38k.
