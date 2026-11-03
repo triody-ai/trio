@@ -18,12 +18,13 @@ def full() -> torch.Tensor:
     return torch.arange(ROWS * HEADS * D, dtype=torch.float32).view(ROWS, HEADS, D)
 
 
-def shares(x: torch.Tensor, size: int, parts: int) -> torch.Tensor:
-    """x [rows, heads, d] as `Group.attend` takes it: [parts, size, rows, heads / size / parts, d]."""
-    return x.unflatten(-2, (size, parts, -1)).permute(2, 1, 0, 3, 4).contiguous()
+def parts(x: torch.Tensor, size: int, n: int) -> list[torch.Tensor]:
+    """x [rows, heads, d] as `Group.attend` takes it: n parts, each [size, rows, heads / size / n, d], part p of
+    rank i's share of the heads at [i]."""
+    return list(x.unflatten(-2, (size, n, -1)).permute(2, 1, 0, 3, 4).contiguous())
 
 
-def _rank(rank: int, size: int, port: int, out, parts: int) -> None:
+def _rank(rank: int, size: int, port: int, out, n: int) -> None:
     dist.init_process_group("gloo", init_method=f"tcp://127.0.0.1:{port}", rank=rank, world_size=size)
     g = Group(rank, size, tuple(range(size)), dist.new_group(list(range(size))))
     sizes = g.split(ROWS)
@@ -35,7 +36,7 @@ def _rank(rank: int, size: int, port: int, out, parts: int) -> None:
         seen.append(q.clone())
         return q * 2 + v
 
-    back = g.attend(*(shares(x, size, parts) for x in (mine, mine + 1, mine * 3)), sizes, attention)
+    back = g.attend(zip(*(parts(x, size, n) for x in (mine, mine + 1, mine * 3))), sizes, attention)
     gathered = g.gather(mine * 2, sizes)
     everyone = g.all_gather(mine * 3, sizes)
     b = torch.full((3,), float(rank))
@@ -76,15 +77,15 @@ def spmd(size: int, fn=_rank, *args) -> list:
     return results
 
 
-@pytest.mark.parametrize("size,parts", [(2, 1), (2, 3), (3, 2)])
-def test_rows_and_heads_trade_places_and_back(size, parts):
-    results = spmd(size, _rank, parts)
-    h = HEADS // size // parts
+@pytest.mark.parametrize("size,n", [(2, 1), (2, 3), (3, 2)])
+def test_rows_and_heads_trade_places_and_back(size, n):
+    results = spmd(size, _rank, n)
+    h = HEADS // size // n
     for rank, sizes, seen, back, mine, gathered, b, everyone in results:
         assert sizes == Group(0, size).split(ROWS) and sum(sizes) == ROWS
         # Each part of this rank's share of the heads attends over every row; back come this rank's rows, every head.
-        heads = rank * parts * h
-        assert [x.shape for x in seen] == [(ROWS, h, D)] * parts
+        heads = rank * n * h
+        assert [x.shape for x in seen] == [(ROWS, h, D)] * n
         for p, q in enumerate(seen):
             assert torch.equal(q, full()[:, heads + p * h : heads + (p + 1) * h])
         assert torch.equal(back, mine * 5)
@@ -98,7 +99,7 @@ def test_a_group_of_one_is_the_identity():
     g = Group()
     x = full()
     assert g.leader and g.split(ROWS) == [ROWS] and g.rows(ROWS) == (0, ROWS)
-    assert g.attend(x[None, None], x[None, None], x[None, None], [ROWS], lambda q, k, v: q).data_ptr() == x.data_ptr()
+    assert g.attend([(x[None],) * 3], [ROWS], lambda q, k, v: q).data_ptr() == x.data_ptr()
     assert g.gather(x, [ROWS]) is x
     assert g.all_gather(x, [ROWS]) is x
     assert g.broadcast(x) is x

@@ -47,22 +47,24 @@ class Group:
             dist.broadcast(x, src=self.ranks[0], group=self.handle)
         return x
 
-    def attend(self, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, sizes: list[int], attention) -> torch.Tensor:
-        """Attention over every rank's rows, a share of the heads a rank (sequence parallel, Ulysses).  q, k and v
-        are this rank's rows [parts, size, n, h, d]: the heads in `size` shares, each in `parts` parts of h, part p
-        of rank i's share at [p, i] (`qkv_heads` lays them out so).  Each rank attends with its share a part at a
-        time, `attention(q, k, v)` over every row [sum(sizes), h, d] -> [sum(sizes), h, d], and gets back its own
-        rows with every head, [n, heads, d] in order.  The parts are a pipeline: every part's rows set off at once,
-        and while one part attends, the next one's are coming in and the one before's going back."""
-        parts = q.shape[0]
+    def attend(self, parts, sizes: list[int], attention) -> torch.Tensor:
+        """Attention over every rank's rows, a share of the heads a rank (sequence parallel, Ulysses), a part of
+        the heads at a time.  `parts` yields each part's q, k and v [size, n, h, d]: this rank's rows of each
+        rank's share of the part's heads, rank i's at [i] (`qkv_heads` lays them out so).  Each rank attends with
+        its share, `attention(q, k, v)` over every row [sum(sizes), h, d] -> [sum(sizes), h, d], and gets back its
+        own rows with every head, [n, heads, d]: heads in order, part p of rank i's share the p-th h of them.
+
+        The parts are a pipeline.  A part's rows set off as soon as it is made, while the next one is (`parts` is
+        asked for one at a time); a part attends as soon as its rows are in, while the next one's come in and the
+        last one's go back."""
         if self.size == 1:
-            o = [attention(q[p, 0], k[p, 0], v[p, 0]) for p in range(parts)]
-            return o[0] if parts == 1 else torch.cat(o, dim=1)
-        n, mine = q.shape[2], [q.shape[2]] * self.size
+            o = [attention(q[0], k[0], v[0]) for q, k, v in parts]
+            return o[0] if len(o) == 1 else torch.cat(o, dim=1)
         coming = []
-        for p in range(parts):
-            rows = [x.new_empty((sum(sizes), *x.shape[3:])) for x in (q, k, v)]
-            coming.append((rows, [self._trade(r, x[p].flatten(0, 1), sizes, mine) for r, x in zip(rows, (q, k, v))]))
+        for q, k, v in parts:
+            n, mine = q.shape[1], [q.shape[1]] * self.size
+            rows = [x.new_empty((sum(sizes), *x.shape[2:])) for x in (q, k, v)]
+            coming.append((rows, [self._trade(r, x.flatten(0, 1), sizes, mine) for r, x in zip(rows, (q, k, v))]))
         going = []
         for rows, trades in coming:
             for t in trades:
@@ -70,7 +72,7 @@ class Group:
             o = attention(*rows).contiguous()
             back = o.new_empty((self.size * n, *o.shape[1:]))
             going.append((back, self._trade(back, o, mine, sizes)))
-        out = q.new_empty((n, self.size, parts, *q.shape[3:]))  # [row, rank, part, head, d]: the heads in order
+        out = q.new_empty((n, self.size, len(going), *q.shape[2:]))  # [row, rank, part, head, d]: heads in order
         for p, (back, trade) in enumerate(going):
             trade.wait()
             out[:, :, p] = back.view(self.size, n, *back.shape[1:]).transpose(0, 1)

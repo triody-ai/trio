@@ -264,9 +264,8 @@ def test_dit_passes_fused_make_what_the_unfused_ones_do(starts):
     assert torch.equal(x, want)
 
 
-@pytest.mark.parametrize("size,parts,rope", [(1, 1, False), (1, 1, True), (4, 1, True), (4, 7, True), (7, 2, True),
-                                             (2, 7, True)])
-def test_qkv_heads_lays_out_the_shares_normed_and_rotated(size, parts, rope):
+@pytest.mark.parametrize("size,rope", [(1, False), (1, True), (2, True), (4, True), (7, True)])
+def test_qkv_heads_lays_out_the_shares_normed_and_rotated(size, rope):
     from omni.kernels import dit
 
     g = torch.Generator(device="cuda").manual_seed(size)
@@ -275,10 +274,10 @@ def test_qkv_heads_lays_out_the_shares_normed_and_rotated(size, parts, rope):
     q_norm, k_norm = ((1 + 0.1 * torch.randn(d, device="cuda", generator=g)).bfloat16() for _ in range(2))
     angles = torch.rand(n, r, device="cuda", generator=g) * 6.28
     cs = (angles.cos().bfloat16(), angles.sin().bfloat16()) if rope else None
-    got = dit.qkv_heads(qkv, q_norm, k_norm, 1e-6, cs, size, parts)
-    want = reference.qkv_heads(qkv, q_norm, k_norm, 1e-6, cs, size, parts)
+    got = dit.qkv_heads(qkv, q_norm, k_norm, 1e-6, cs, size)
+    want = reference.qkv_heads(qkv, q_norm, k_norm, 1e-6, cs, size)
     for a, b in zip(got, want):
-        assert a.shape == (parts, size, n, heads // size // parts, d) and a.is_contiguous()
+        assert a.shape == (size, n, heads // size, d) and a.is_contiguous()
         # The head's norm sums in another order: an ulp apart, at most, where a rotation nearly cancels.
         torch.testing.assert_close(a, b, atol=2**-7, rtol=2**-7)
     assert torch.equal(got[2], want[2])  # v is moved, not touched

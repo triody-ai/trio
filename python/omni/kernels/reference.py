@@ -171,16 +171,16 @@ def rotate(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tenso
 
 @register("qkv_heads", always)
 def qkv_heads(qkv: torch.Tensor, q_norm: torch.Tensor, k_norm: torch.Tensor, eps: float,
-              rope: tuple[torch.Tensor, torch.Tensor] | None, size: int, parts: int = 1) -> tuple[torch.Tensor, ...]:
+              rope: tuple[torch.Tensor, torch.Tensor] | None, size: int) -> tuple[torch.Tensor, ...]:
     """From a projection qkv [n, 3 heads d] of n rows: q and k RMS-normed over each head and, with rope (cos and
-    sin [n, r]), rotated; v as it is.  Each as `Group.attend` takes it, [parts, size, n, heads / size / parts, d]:
-    the heads in `size` shares, each in `parts` parts, part p of share i at [p, i]."""
+    sin [n, r]), rotated; v as it is.  Each as `Group.attend` takes it, [size, n, heads / size, d]: the heads in
+    `size` shares, share i at [i]."""
     n, d = qkv.shape[0], q_norm.shape[0]
     q, k, v = qkv.view(n, 3, -1, d).unbind(1)
     q, k = rms_norm(q, q_norm, eps), rms_norm(k, k_norm, eps)
     if rope is not None:
         q, k = rotate(q, *rope), rotate(k, *rope)
-    return tuple(x.unflatten(1, (size, parts, -1)).permute(2, 1, 0, 3, 4).contiguous() for x in (q, k, v))
+    return tuple(x.unflatten(1, (size, -1)).transpose(0, 1).contiguous() for x in (q, k, v))
 
 
 @register("moe", always)

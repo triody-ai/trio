@@ -78,8 +78,7 @@ def gated_add(x, h, gate, starts):
 
 @triton.jit
 def _qkv_heads(QKV, QN, KN, COS, SIN, OUT, eps, n, stride_row, stride_rope, HEADS: tl.constexpr,
-               SHARE: tl.constexpr, PART: tl.constexpr, D: tl.constexpr, ROT: tl.constexpr, BLOCK_R: tl.constexpr,
-               BLOCK_D: tl.constexpr):
+               SHARE: tl.constexpr, D: tl.constexpr, ROT: tl.constexpr, BLOCK_R: tl.constexpr, BLOCK_D: tl.constexpr):
     """Rows [BLOCK_R] of one head of q, k or v (program axis 1: which * HEADS + head), to where they are sent."""
     j = tl.program_id(1)
     which, head = j // HEADS, j % HEADS
@@ -111,23 +110,20 @@ def _qkv_heads(QKV, QN, KN, COS, SIN, OUT, eps, n, stride_row, stride_rope, HEAD
             b = _rounded(yo * s, dt)
             y = tl.where(turned[None, :], _rounded(tl.where(first[None, :], a - b, a + b), dt), y)
         x = y
-    # out [3, SHARE / PART, HEADS / SHARE, n, PART, D]: device head // SHARE attends with this head, in the
-    # (head % SHARE) // PART -th part of its share.
-    device, part, j = head // SHARE, (head % SHARE) // PART, head % PART
-    dst = OUT + which * (n * HEADS * D) + part * (HEADS // SHARE * n * PART * D) + device * (n * PART * D) + \
-        rows[:, None] * (PART * D) + j * D
+    # out [3, HEADS / SHARE, n, SHARE, D]: block (which, head // SHARE) is what that device attends with.
+    dst = OUT + which * (n * HEADS * D) + (head // SHARE) * (n * SHARE * D) + rows[:, None] * (SHARE * D) + \
+        (head % SHARE) * D
     tl.store(dst + i[None, :], x.to(dt), mask=ok)
 
 
 @register("qkv_heads", cuda)
-def qkv_heads(qkv, q_norm, k_norm, eps, rope, size, parts=1):
+def qkv_heads(qkv, q_norm, k_norm, eps, rope, size):
     n, d = qkv.shape[0], q_norm.shape[0]
     heads = qkv.shape[1] // (3 * d)
-    out = torch.empty(3, parts, size, n, heads // size // parts, d, dtype=qkv.dtype, device=qkv.device)
+    out = torch.empty(3, size, n, heads // size, d, dtype=qkv.dtype, device=qkv.device)
     cos, sin = rope if rope is not None else (qkv, qkv)
     rot = cos.shape[-1] if rope is not None else 0
     _qkv_heads[(triton.cdiv(n, 16), 3 * heads)](qkv, q_norm, k_norm, cos, sin, out, eps, n, qkv.stride(0),
-                                                cos.stride(0), HEADS=heads, SHARE=heads // size,
-                                                PART=heads // size // parts, D=d, ROT=rot,
+                                                cos.stride(0), HEADS=heads, SHARE=heads // size, D=d, ROT=rot,
                                                 BLOCK_R=16, BLOCK_D=triton.next_power_of_2(d), num_warps=4)
     return out.unbind(0)

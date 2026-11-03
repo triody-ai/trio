@@ -375,9 +375,9 @@ class H3(Stepper):
         self.group = b.group
         if c.heads % b.group.size:
             raise ValueError(f"{c.heads} heads do not split over {b.group.size} devices")
-        # A device's share of the heads attends in two parts where it halves, so that one part's rows travel
-        # while the other's attend (`Group.attend`): 14 heads of 56 on four devices, two parts of 7.
-        self.parts = 2 if c.heads // b.group.size % 2 == 0 else 1
+        # A device's share of the heads attends in two parts where it halves (on four, 14 of the 56 heads in two
+        # of 7), so that one part's rows travel while the other part is projected, or attends (`Group.attend`).
+        self.parts = 2 if b.group.size > 1 and c.heads // b.group.size % 2 == 0 else 1
         shapes = self._shapes()
         self.run = b.arena.reserve(weight_bytes([(s, self._dtype(n)) for n, s in shapes]))
         self.w = {n: self.run.tensor(s, self._dtype(n)) for n, s in shapes}
@@ -386,6 +386,13 @@ class H3(Stepper):
         if names != set(targets):  # a tensor left unread is a model that is not this one
             raise ValueError(f"checkpoint lacks {sorted(set(targets) - names)[:5]}, has unknown {sorted(names - set(targets))[:5]}")
         loader.load(self.path / "transformer", targets, b.group)  # read once, on the leader
+        if self.parts > 1:
+            # A block's q, k and v rows in the order a step projects them, a part at a time: [part, q|k|v, device,
+            # head, d], so that a part's projection is one GEMM over its rows.  The refiner's run whole.
+            for i in range(c.layers):
+                qkv = self.w[f"{i}.qkv"]
+                parts = qkv.view(3, b.group.size, self.parts, -1, c.head_dim, c.hidden).permute(2, 0, 1, 3, 4, 5)
+                qkv.copy_(parts.reshape(qkv.shape))
         # The pages are the leader's: the others get what a step needs from it.
         self.latents = b.arena.pages(b.state_class, (self.canvas.page_floats,), torch.float32) if b.group.leader else None
         self.rms_norm, self.silu_mul, self.qkv_heads, self.modulated_norm, self.gated_add = (
@@ -428,11 +435,12 @@ class H3(Stepper):
         part of the heads at a time."""
         c, w = self.cfg, self.w
         n = h.shape[0]
-        # Normed, rotated and laid out as the devices' shares of the heads, in one pass.
-        parts = self.parts if group.size > 1 else 1
-        q, k, v = self.qkv_heads(F.linear(h, w[f"{p}.qkv"]), w[f"{p}.q_norm"], w[f"{p}.k_norm"], c.qk_eps, rope,
-                                 group.size, parts)
-        o = group.attend(q, k, v, sizes, self.full_attention)  # this device's rows, every head
+        # A part of the heads at a time (`bind` laid their rows out so): projected, then normed, rotated and laid out
+        # as the devices' shares in one pass, as `group.attend` asks for it.
+        qkv = w[f"{p}.qkv"].chunk(self.parts if group.size > 1 else 1)
+        parts = (self.qkv_heads(F.linear(h, x), w[f"{p}.q_norm"], w[f"{p}.k_norm"], c.qk_eps, rope, group.size)
+                 for x in qkv)
+        o = group.attend(parts, sizes, self.full_attention)  # this device's rows, every head
         return F.linear(o.reshape(n, -1), w[f"{p}.o"])
 
     def ff(self, h: torch.Tensor, p: str) -> torch.Tensor:
