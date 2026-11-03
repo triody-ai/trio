@@ -6,6 +6,7 @@ whole denoising loop against diffusers' modular blocks, the decoder against its 
 command line, prompt to mp4.
 """
 
+import io
 import json
 
 import pytest
@@ -258,7 +259,35 @@ def test_the_decoder_matches_diffusers(checkpoint):
     torch.testing.assert_close(torch.from_numpy(sound), want["audio"][0])
 
 
-# ----- what is refused -------------------------------------------------------------------------------------------
+# ----- end to end ------------------------------------------------------------------------------------------------
+
+
+def test_omni_generate_writes_a_video_with_sound(checkpoint, tmp_path, capsys):
+    from omni import cli
+
+    root, _ = checkpoint
+    out = tmp_path / "h3.mp4"
+    cli.main(["generate", str(root), "--pipeline", "h3", "--prompt", PROMPT, "--frames", "124", "--height", "32",
+              "--width", "64", "--steps", "3", "--device", "cpu", "--memory", "1G", "--out", str(out)])
+    with av.open(io.BytesIO(out.read_bytes())) as box:
+        v, a = box.streams.video[0], box.streams.audio[0]
+        assert (v.width, v.height, v.average_rate) == (64, 32, 24)
+        assert (a.rate, a.channels) == (32000, 2)
+        assert sum(1 for _ in box.decode(video=0)) == 124
+    err = capsys.readouterr().err
+    assert "h3 2 steps" in err and "decoder" in err, err
+
+
+def test_explain_prints_three_nodes(capsys):
+    from omni import cli
+
+    cli.main(["explain", "h3"])
+    assert capsys.readouterr().out.splitlines() == [
+        "encoder                     -> encoder.text, encoder.hidden",
+        "h3       <- encoder.hidden  -> h3.latents",
+        "decoder  <- h3.latents      -> decoder.av",
+        "outputs  decoder.av",
+    ]
 
 
 def test_a_layer_past_the_end_is_refused(checkpoint):

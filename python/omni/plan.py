@@ -156,3 +156,12 @@ def diffusion(stepper: str, decoder: str | None = None) -> Plan:
     latents = p.add(stepper, outputs=("latents",), window=4)
     p.output(latents if decoder is None else p.add(decoder, latents, outputs=("image",)))
     return p
+
+
+def h3(encoder: str = "encoder", transformer: str = "h3", decoder: str = "decoder") -> Plan:
+    """MiniMax-H3: the prompt's hidden states, denoised into video and audio latents, decoded into an mp4."""
+    p = Plan()
+    _, hidden = p.add(encoder, outputs=("text", "hidden"))
+    latents = p.add(transformer, hidden, outputs=("latents",))
+    p.output(p.add(decoder, latents, outputs=("av",)))
+    return p

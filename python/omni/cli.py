@@ -40,6 +40,8 @@ def serve(a: argparse.Namespace) -> None:
 
 
 def generate(a: argparse.Namespace) -> None:
+    if a.pipeline == "h3":
+        return generate_h3(a)
     from . import plan
     from .engine import Engine, chunk_for
     from .models import decoder
@@ -73,6 +75,62 @@ def generate(a: argparse.Namespace) -> None:
     print(f"\n{n} tokens in {dt:.2f}s ({n / dt:.1f} tok/s)", file=sys.stderr)
 
 
+def generate_h3(a: argparse.Namespace) -> None:
+    """One MiniMax-H3 video with sound, written to `a.out`, and a line of where the time went."""
+    import logging
+    from collections import defaultdict
+
+    from . import plan
+    from .engine import Engine, chunk_for
+    from .models import h3, loader
+    from .tokenizer import Tokenizer
+
+    t0 = time.perf_counter()
+    device = _device(a.device)
+    dtype = torch.float32 if device.startswith("cpu") else torch.bfloat16
+    canvas = h3.Canvas.load(a.model, a.frames, a.height, a.width)
+    encoder, transformer, decoder = (h3.Encoder(a.model, dtype), h3.H3(a.model, canvas, a.steps, dtype),
+                                     h3.Decoder(a.model, canvas, dtype))
+    engine = Engine(device, _memory(a.memory), chunk_for([encoder, transformer, decoder]))
+    # On two devices the transformer has the second to itself, and the encoder writes its pages there.
+    far = len(engine.devices) - 1
+    engine.add(transformer, far)
+    engine.add(encoder, 0, emit_device=far)
+    engine.add(decoder, 0)
+    tokens = Tokenizer(loader.resolve(a.model) / "tokenizer").encode(a.prompt)  # verbatim: no template, no specials
+    loaded = time.perf_counter() - t0
+    print(f"loaded in {loaded:.1f}s on {', '.join(map(str, engine.devices))}: {canvas.frames} frames at "
+          f"{canvas.width}x{canvas.height}, {len(tokens)} prompt tokens, {transformer.manifest.steps} steps",
+          file=sys.stderr)
+
+    launches: dict[str, list[float]] = defaultdict(list)
+
+    class Launches(logging.Handler):
+        def emit(self, r: logging.LogRecord) -> None:
+            if r.msg.startswith("%s: %d rows"):
+                launches[r.args[0]].append(r.args[2] / 1e3)
+
+    log = logging.getLogger("omni")
+    log.setLevel(logging.DEBUG)
+    log.addHandler(Launches())
+    events = []
+    t0 = time.perf_counter()
+    engine.submit(plan.h3(), {"encoder": ("tokens", tokens)}, {"encoder": {"max_new": 0}},
+                  conds={"h3": ("tokens", [a.seed])}, on_event=events.append)
+    while engine.step():
+        pass
+    total = time.perf_counter() - t0
+    out = [e for e in events if e[0] == "output"]
+    if not out:
+        sys.exit(f"failed: {events[-1][2] if events else 'no output'}")
+    with open(a.out, "wb") as f:
+        f.write(out[0][5][1])
+    steps = launches[transformer.manifest.name]
+    print(f"load {loaded:.1f}s · encoder {sum(launches[encoder.manifest.name]):.2f}s · "
+          f"h3 {len(steps)} steps × {sum(steps) / max(len(steps), 1):.2f}s · decoder {sum(launches[decoder.manifest.name]):.1f}s"
+          f" · {total:.1f}s from prompt to {a.out}", file=sys.stderr)
+
+
 def convert_dit(a: argparse.Namespace) -> None:
     """facebook/DiT-XL-2-* ships pickled .bin weights; write the safetensors layout the dit pipeline loads."""
     import json
@@ -98,7 +156,7 @@ def explain(a: argparse.Namespace) -> None:
     from . import plan
 
     plans = {"llm": plan.llm("lm"), "orpheus": plan.orpheus(), "dit": plan.diffusion("dit", decoder="vae"),
-             "qwen-omni": plan.qwen_omni(), "qwen3-omni": plan.qwen3_omni()}
+             "qwen-omni": plan.qwen_omni(), "qwen3-omni": plan.qwen3_omni(), "h3": plan.h3()}
     print(plans[a.pipeline].explain())
 
 
@@ -112,7 +170,7 @@ def main(argv: list[str] | None = None) -> None:
     c.set_defaults(fn=convert_dit)
 
     e = sub.add_parser("explain", help="print the plan a pipeline runs: what each node reads and writes")
-    e.add_argument("pipeline", choices=["llm", "orpheus", "dit", "qwen-omni", "qwen3-omni"])
+    e.add_argument("pipeline", choices=["llm", "orpheus", "dit", "qwen-omni", "qwen3-omni", "h3"])
     e.set_defaults(fn=explain)
 
     s = sub.add_parser("serve", help="serve a model over an OpenAI-compatible API")
@@ -133,12 +191,21 @@ def main(argv: list[str] | None = None) -> None:
     g = sub.add_parser("generate", help="generate once from the command line")
     g.add_argument("model")
     g.add_argument("--prompt", required=True)
+    g.add_argument("--pipeline", default="llm", choices=["llm", "h3"],
+                   help="h3: a MiniMax-H3 video with sound (text to video and audio), written to --out")
     g.add_argument("--chat", action="store_true", help="wrap the prompt in the chat template")
     g.add_argument("--max-new", type=int, default=128)
     g.add_argument("--temperature", type=float, default=0.0)
     g.add_argument("--device")
     g.add_argument("--memory", default="0.9")
     g.add_argument("--max-tokens", type=int, default=8192)
+    h = g.add_argument_group("h3")
+    h.add_argument("--out", default="h3.mp4")
+    h.add_argument("--frames", type=int, default=124, help="at 24 fps, rounded up to 17 n + 5")
+    h.add_argument("--height", type=int, default=768)
+    h.add_argument("--width", type=int, default=1344)
+    h.add_argument("--steps", type=int, default=50, help="sigma points, the final 0 among them: a forward fewer")
+    h.add_argument("--seed", type=int, default=0)
     g.set_defaults(fn=generate)
 
     a = p.parse_args(argv)

@@ -15,7 +15,8 @@ uv pip install --python "$VENV/bin/python" torch --index-url https://download.py
 uv pip install --python "$VENV/bin/python" \
     "numpy>=1.24" "safetensors>=0.4" "tokenizers>=0.19" "huggingface_hub>=0.23" \
     "jinja2>=3.1" "pillow>=10" "starlette>=0.37" "uvicorn>=0.29" \
-    "pytest>=8" "httpx>=0.27" "transformers>=4.45" "maturin>=1.7,<2"
+    "pytest>=8" "httpx>=0.27" "transformers>=4.45" "maturin>=1.7,<2" \
+    "diffusers>=0.42.1" accelerate av
 
 # GPU work goes to Modal (scripts/modal_*.py); the client reads
 # MODAL_TOKEN_ID / MODAL_TOKEN_SECRET from the environment's variables.
