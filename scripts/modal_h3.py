@@ -126,7 +126,12 @@ def _generate(prompt: str, frames: int, height: int, width: int, steps: int, see
     peak = [torch.cuda.max_memory_allocated(i) / 2**30 for i in range(torch.cuda.device_count())]
     print(f"{time.time() - t0:.0f}s in the container; peak allocated {', '.join(f'{p:.1f}' for p in peak)} GiB",
           file=sys.stderr)
-    return Path("/tmp/h3.mp4").read_bytes()
+    mp4 = Path("/tmp/h3.mp4").read_bytes()
+    # Kept in the Volume too, so a video is never lost on its way back: `modal volume get omni-hf-cache omni/h3.mp4`.
+    (Path(HF) / "omni").mkdir(exist_ok=True)
+    (Path(HF) / "omni" / "h3.mp4").write_bytes(mp4)
+    hf_cache.commit()
+    return mp4
 
 
 GENERATE = dict(image=image, volumes={HF: hf_cache}, memory=65536, timeout=3600)
