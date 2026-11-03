@@ -1,9 +1,13 @@
-"""Llama-family decoders: Llama 1/2/3, Mistral, Qwen2/2.5, Qwen3, Qwen3-MoE.
+"""Llama-family decoders: Llama 1/2/3, Mistral, Qwen2/2.5, Qwen3, Qwen3-MoE, and Qwen3-VL's text.
 
 One stepper covers them; the differences are a few config bits (qkv bias,
 per-head qk norm, rope scaling) and whether the MLP is sparse (experts,
 top k, an optional shared expert).  Weights live in one pinned run of the
 arena; KV lives in pages of it.
+
+A decoder may be cut after a layer: it keeps no final norm and no head,
+and what it is for is its residual stream there (an encoder that
+conditions another model, as Qwen3-VL's layer 50 conditions MiniMax-H3).
 """
 
 from __future__ import annotations
@@ -51,7 +55,7 @@ class LlamaConfig:
     @classmethod
     def from_hf(cls, c: dict) -> LlamaConfig:
         kind = c["model_type"]
-        qwen3 = ("qwen3", "qwen3_moe", "qwen3_omni_moe_text", "qwen3_omni_moe_talker_text",
+        qwen3 = ("qwen3", "qwen3_moe", "qwen3_vl_text", "qwen3_omni_moe_text", "qwen3_omni_moe_talker_text",
                  "qwen3_omni_moe_talker_code_predictor")
         if kind not in ("llama", "mistral", "qwen2", "qwen2_5_omni_text", *qwen3):
             raise ValueError(f"not a llama-family model: {kind}")
@@ -97,7 +101,8 @@ def inv_freq(cfg: LlamaConfig) -> torch.Tensor:
         smooth = (old / wavelen - low) / (high - low)
         f = torch.where(wavelen > old / low, f / factor, torch.where(wavelen < old / high, f, (1 - smooth) * f / factor + smooth * f))
     elif kind not in ("default", "mrope"):
-        # mrope with one position per axis, which is all text needs, is plain RoPE (interleaved or not).
+        # mrope with one position per axis, which is all text needs, is plain RoPE (interleaved or not, and
+        # Qwen3-VL's says "default" with its sections beside it).
         raise NotImplementedError(f"rope scaling {kind}")
     return f
 
@@ -116,13 +121,24 @@ class Llama(Stepper):
         max_rows: int = 256,
         config: dict | None = None,
         prefix: str = "",
+        layers: int | None = None,
     ):
+        """`layers`: cut the decoder after that many: it keeps no final norm and no head, and does not sample."""
         self.path = loader.resolve(model)
         #: Checkpoint tensor names start with this (a sub-model of a larger checkpoint).
         self.prefix = prefix
-        cfg = LlamaConfig.from_hf(config or loader.config(self.path))
+        #: Where the decoder stack's tensors sit: `model.` in a plain checkpoint, deeper in a multimodal one.
+        self.trunk = "model."
+        c = config or loader.config(self.path)
+        if c["model_type"] == "qwen3_vl":
+            c, self.trunk = c["text_config"], "model.language_model."
+        cfg = LlamaConfig.from_hf(c)
+        if layers is not None and not 0 < layers <= cfg.layers:
+            raise ValueError(f"cannot cut {cfg.layers} layers at {layers}")
+        self.cut = layers is not None
         # The checkpoint decides whether the head is tied: a tied head is saved once, as the embedding.
-        self.cfg = replace(cfg, tie_embeddings=prefix + self.head not in loader.names(self.path))
+        self.cfg = replace(cfg, layers=layers or cfg.layers,
+                           tie_embeddings=not self.cut and prefix + self.head not in loader.names(self.path))
         self.dtype = dtype
         self.tpp = tokens_per_page
         #: When a list, the residual stream after the embedding and every layer is appended to it.
@@ -143,8 +159,10 @@ class Llama(Stepper):
     def _shapes(self) -> list[tuple[str, tuple[int, ...]]]:
         c = self.cfg
         qkv = (c.heads + 2 * c.kv_heads) * c.head_dim
-        shapes = [("embed", (c.vocab, c.hidden)), ("norm", (c.hidden,))]
-        if not c.tie_embeddings:
+        shapes = [("embed", (c.vocab, c.hidden))]
+        if not self.cut:
+            shapes.append(("norm", (c.hidden,)))
+        if not self.cut and not c.tie_embeddings:
             shapes.append(("lm_head", (c.vocab, c.hidden)))
         for i in range(c.layers):
             shapes += [
@@ -177,8 +195,10 @@ class Llama(Stepper):
         """Checkpoint tensor name -> slice of our fused weights."""
         c = self.cfg
         q, k = c.heads * c.head_dim, c.kv_heads * c.head_dim
-        t = {"model.embed_tokens.weight": self.w["embed"], "model.norm.weight": self.w["norm"]}
-        if not c.tie_embeddings:
+        t = {"model.embed_tokens.weight": self.w["embed"]}
+        if not self.cut:
+            t["model.norm.weight"] = self.w["norm"]
+        if not self.cut and not c.tie_embeddings:
             t[self.head] = self.w["lm_head"]
         for i in range(c.layers):
             p = f"model.layers.{i}."
@@ -212,6 +232,7 @@ class Llama(Stepper):
             if c.qk_norm:
                 t[p + "self_attn.q_norm.weight"] = self.w[f"{i}.q_norm"]
                 t[p + "self_attn.k_norm.weight"] = self.w[f"{i}.k_norm"]
+        t = {self.trunk + k.removeprefix("model.") if k.startswith("model.") else k: v for k, v in t.items()}
         return {self.prefix + k: v for k, v in t.items()}
 
     def bind(self, b: Binding) -> None:
@@ -231,7 +252,7 @@ class Llama(Stepper):
         missing = set(targets) - seen
         if missing:
             raise ValueError(f"checkpoint lacks {sorted(missing)[:5]}")
-        if c.tie_embeddings:
+        if c.tie_embeddings and not self.cut:
             self.w["lm_head"] = self.w["embed"]
 
         kv = b.arena.pages(b.kv_class, (c.layers, 2, self.tpp, c.kv_heads, c.head_dim), self.dtype)
@@ -254,7 +275,7 @@ class Llama(Stepper):
 
         self.binding = b
         self.graphs = self.prefill = None
-        if b.device.type == "cuda" and self.use_graphs:
+        if b.device.type == "cuda" and self.use_graphs and not self.cut:  # what the graphs capture ends in logits
             scratch = b.arena.core.alloc(b.kv_class, 1)[0]
             max_pages = min(-(-c.max_position // self.tpp), 8192)
             self.graphs = DecodeGraphs(self.decode_forward, b.device, self.manifest.max_rows, max_pages, self.tpp, self.ppc, scratch,
@@ -286,6 +307,18 @@ class Llama(Stepper):
         `embeds` [T, hidden] replaces the token embeddings of the batch.
         """
         c, w = self.cfg, self.w
+        x = self.residual(batch, embeds)
+        if hidden:
+            # The normed residual of every position, as the last hidden state transformers reports.
+            h = self.rms_norm(x, w["norm"], c.eps)
+            return F.linear(h[batch.logits_idx], w["lm_head"]).float(), h
+        h = self.rms_norm(x[batch.logits_idx], w["norm"], c.eps)
+        return F.linear(h, w["lm_head"]).float()
+
+    def residual(self, batch: ArBatch, embeds: torch.Tensor | None = None) -> torch.Tensor:
+        """The residual stream [T, hidden] after the last layer, before the final norm: what transformers reports
+        as `hidden_states[layers]` of a decoder that has more."""
+        c, w = self.cfg, self.w
         T = batch.input_ids.shape[0]
         x = embeds if embeds is not None else w["embed"][batch.input_ids]
         if self.trace is not None:
@@ -310,12 +343,7 @@ class Llama(Stepper):
             x = x + self.mlp(i, h)
             if self.trace is not None:
                 self.trace.append(x.clone())
-        if hidden:
-            # The normed residual of every position, as the last hidden state transformers reports.
-            h = self.rms_norm(x, w["norm"], c.eps)
-            return F.linear(h[batch.logits_idx], w["lm_head"]).float(), h
-        h = self.rms_norm(x[batch.logits_idx], w["norm"], c.eps)
-        return F.linear(h, w["lm_head"]).float()
+        return x
 
     def mlp(self, i: int, h: torch.Tensor) -> torch.Tensor:
         """Layer i's MLP: dense SwiGLU, or experts with an optional gated shared one."""

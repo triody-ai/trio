@@ -1,9 +1,12 @@
 """The Llama stepper against transformers on tiny random models."""
 
+from types import SimpleNamespace
+
 import pytest
 import torch
 
 from omni import plan
+from omni.batch import ArBatch
 from omni.engine import Engine
 from omni.models.llama import Llama
 
@@ -35,6 +38,16 @@ def make(kind: str, path):
         cfg = transformers.Qwen3MoeConfig(**COMMON, head_dim=16, tie_word_embeddings=False, num_experts=8,
                                           num_experts_per_tok=3, moe_intermediate_size=24, norm_topk_prob=True)
         model = transformers.Qwen3MoeForCausalLM(cfg)
+    elif kind == "qwen3_vl":
+        # Text through Qwen3-VL: the decoder nested in a multimodal checkpoint, with an interleaved mrope.
+        text = {k: v for k, v in COMMON.items() if k != "rope_theta"}
+        cfg = transformers.Qwen3VLConfig(
+            text_config=dict(**text, head_dim=16, rope_theta=5e6,
+                             rope_scaling={"rope_type": "default", "mrope_section": [2, 3, 3], "mrope_interleaved": True}),
+            vision_config=dict(depth=1, hidden_size=32, intermediate_size=64, num_heads=2, out_hidden_size=64,
+                               deepstack_visual_indexes=[0]),
+            tie_word_embeddings=False)
+        model = transformers.Qwen3VLForConditionalGeneration(cfg)
     model.eval()
     model.save_pretrained(path, safe_serialization=True)
     return model
@@ -60,11 +73,25 @@ def hf_generate(model, prompt, n):
     return out[0, len(prompt):].tolist()
 
 
-@pytest.mark.parametrize("kind", ["llama", "llama3", "qwen2", "qwen3", "qwen3_moe"])
+@pytest.mark.parametrize("kind", ["llama", "llama3", "qwen2", "qwen3", "qwen3_moe", "qwen3_vl"])
 def test_matches_transformers(kind, tmp_path):
     model = make(kind, tmp_path)
     prompt = [5, 17, 42, 9, 77, 3, 100]
     assert omni_generate(tmp_path, [prompt], 8) == [hf_generate(model, prompt, 8)]
+
+
+def test_a_cut_decoder_leaves_the_hidden_state_of_its_last_layer(tmp_path):
+    model = make("qwen3_vl", tmp_path)
+    prompt = [5, 17, 42, 9, 77, 3, 100]
+    engine = Engine("cpu", memory=32 * MB)
+    lm = Llama(str(tmp_path), dtype=torch.float32, tokens_per_page=4, layers=1)
+    engine.add(lm)
+    assert "lm_head" not in lm.w and "norm" not in lm.w and "1.qkv" not in lm.w
+    row = SimpleNamespace(tokens=prompt, start=0, pages=engine.core.alloc(lm.binding.kv_class, 2), sample=False)
+    with torch.no_grad():
+        got = lm.residual(ArBatch.build([row], lm.tpp, lm.ppc, lm.device))
+        want = model.model(input_ids=torch.tensor([prompt]), output_hidden_states=True).hidden_states[1][0]
+    torch.testing.assert_close(got, want)
 
 
 def test_batching_and_chunked_prefill_do_not_change_results(tmp_path):

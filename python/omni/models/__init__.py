@@ -10,6 +10,7 @@ DECODERS = {
     "qwen2": "llama.Llama",
     "qwen3": "llama.Llama",
     "qwen3_moe": "llama.Llama",
+    "qwen3_vl": "llama.Llama",
     "qwen3_5": "qwen35.Qwen35",
     "qwen3_5_text": "qwen35.Qwen35",
     "qwen2_5_omni": "qwen_omni.Thinker",
