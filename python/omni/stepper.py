@@ -8,9 +8,11 @@ of its own for weights or per-request state.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import torch
+
+from .group import Group
 
 
 @dataclass(frozen=True)
@@ -107,6 +109,8 @@ class Binding:
     state_page_bytes: int | None
     emit_class: int | None = None
     emit_page_bytes: int | None = None
+    #: The devices the stepper runs on, as this one sees them; one device is a group of one.
+    group: Group = field(default_factory=Group)
 
 
 class Stepper:

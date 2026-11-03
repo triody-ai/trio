@@ -62,6 +62,9 @@ class Arena:
         Page `p` of the class is `view[p // pages_per_chunk, p % pages_per_chunk]`.
         """
         arena, page_bytes = self.classes[cls]
+        if arena is None:
+            raise ValueError(f"page class {cls} lives on a device another process holds: a page is read in the "
+                             "process of its device")
         item = torch.tensor([], dtype=dtype).element_size()
         assert math.prod(shape) * item == page_bytes, (shape, dtype, page_bytes)
         assert self.chunk_bytes % item == 0 and page_bytes % item == 0

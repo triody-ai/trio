@@ -1,0 +1,246 @@
+"""Workers: a process per device, running the steppers placed there.
+
+The scheduler decides and the workers execute.  A worker binds the steppers it is sent, their weights in
+its device's memory, which the scheduler accounts; then it runs every launch it is sent, in the order
+sent, and the leader of a launch's devices reports what came out.  It never decides what runs next, and
+it asks the scheduler for nothing during a step: what a step needs comes in its rows.  While it binds a
+stepper it may ask for memory, which is all `CORE` allows.
+
+Launches reach every worker in one order, the engine's: the devices of a group enter their collectives
+in the same order, and none waits forever on another.
+"""
+
+from __future__ import annotations
+
+import logging
+import multiprocessing
+import queue
+import socket
+import threading
+import time
+import traceback
+from multiprocessing.reduction import ForkingPickler
+from types import SimpleNamespace
+
+import torch
+
+log = logging.getLogger("omni")
+
+#: What a stepper may ask the scheduler while it binds: memory for its weights and pages it keeps.
+CORE = ("reserve", "release", "alloc")
+
+
+class Core:
+    """The scheduler as a binding stepper sees it from a worker: `CORE`, over the worker's pipe."""
+
+    def __init__(self, conn, pool: int, base: int):
+        self.conn = conn
+        self.pool_id = pool
+        self.first = base
+        #: Open while a stepper binds.  A step that asks the scheduler for anything is a bug, not a wait.
+        self.open = False
+
+    def base(self, pool: int) -> int:
+        assert pool == self.pool_id, "a worker's arena is its own device's pool"
+        return self.first
+
+    def __getattr__(self, name: str):
+        if name not in CORE:
+            raise AttributeError(f"a worker asks the scheduler for {', '.join(CORE)} only, not {name}")
+
+        def call(*args):
+            if not self.open:
+                raise RuntimeError(f"{name} during a step: a step never asks the scheduler, its rows bring what it needs")
+            self.conn.send(("core", name, args))
+            ok, value = self.conn.recv()
+            if not ok:
+                raise ValueError(value)
+            return value
+
+        return call
+
+
+def serve(rank: int, device: str, memory: int | float, chunk_bytes: int, port: int, world: int, conn) -> None:
+    """A worker's life: join the world of workers, measure its memory, bind what it is sent, run what it is sent."""
+    import torch.distributed as dist
+
+    from .arena import Arena
+    from .engine import _arena_bytes
+    from .group import Group
+    from .stepper import Binding
+
+    dev = torch.device(device)
+    if dev.type == "cuda":
+        torch.cuda.set_device(dev)
+    dist.init_process_group("nccl" if dev.type == "cuda" else "gloo", init_method=f"tcp://127.0.0.1:{port}",
+                            rank=rank, world_size=world)
+    nbytes = _arena_bytes(dev, memory)
+    conn.send(("ready", nbytes - nbytes % chunk_bytes))
+    _, pool, base = conn.recv()
+    core = Core(conn, pool, base)
+    arena = Arena(core, dev, nbytes, chunk_bytes, pool)
+    steppers, handles = {}, {}
+    while True:
+        msg = conn.recv()
+        kind = msg[0]
+        if kind == "stop":
+            break
+        if kind == "classes":  # every page class, wherever it lives: a stepper may read one of another node
+            for cls, (p, page_bytes) in msg[1].items():
+                arena.classes[cls] = (arena if p == pool else None, page_bytes)
+        elif kind == "group":  # torch.distributed asks every worker to make every group, in one order
+            handles[msg[1]] = dist.new_group(list(msg[1]))
+        elif kind == "bind":
+            _, sid, stepper, spec, ranks = msg
+            t0 = time.perf_counter()
+            group = Group(ranks.index(rank), len(ranks), ranks, handles.get(ranks))
+            core.open = True
+            try:
+                stepper.bind(Binding(dev, arena, *spec, group=group))
+                steppers[sid] = stepper
+                conn.send(("bound", sid, time.perf_counter() - t0, None))
+            except Exception as e:  # noqa: BLE001  (the engine says which device, and why)
+                conn.send(("bound", sid, 0.0, f"{type(e).__name__}: {e}\n{traceback.format_exc()}"))
+            finally:
+                core.open = False
+        elif kind == "launch":
+            _, sid, lid, rows, ended, report = msg
+            stepper = steppers[sid]
+            try:
+                for rid in ended:
+                    stepper.end(rid)
+                t0 = time.perf_counter()
+                outputs = stepper.step(rows)
+                if dev.type == "cuda":
+                    torch.cuda.synchronize(dev)
+                if report:
+                    conn.send(("done", lid, outputs, time.perf_counter() - t0))
+            except Exception as e:  # noqa: BLE001
+                conn.send(("failed", lid, f"{type(e).__name__}: {e}", traceback.format_exc()))
+    dist.destroy_process_group()
+
+
+def _row(r) -> SimpleNamespace:
+    """A launch's row as plain data a pipe carries: the same fields, read the same way."""
+    return SimpleNamespace(**{k: getattr(r, k) for k in dir(r) if not k.startswith("_")})
+
+
+class Workers:
+    """The engine's side of the workers: a pipe each, a thread each that hears what comes back, in one order."""
+
+    def __init__(self, devices: list[torch.device], memory: list, chunk_bytes: int):
+        """Start a worker per device and hear how much memory each has: `memory` as Engine takes it."""
+        ctx = multiprocessing.get_context("spawn")  # nothing of this process's CUDA reaches a worker
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        self.devices = devices
+        self.conns, self.procs = [], []
+        for i, d in enumerate(devices):
+            ours, theirs = ctx.Pipe()
+            p = ctx.Process(target=serve, name=f"omni-{d}", daemon=True,
+                            args=(i, str(d), memory[min(i, len(memory) - 1)], chunk_bytes, port, len(devices), theirs))
+            p.start()
+            theirs.close()  # the worker's end lives in the worker: its death ends our recv
+            self.conns.append(ours)
+            self.procs.append(p)
+        self.sizes = [self._first(i, "ready")[1] for i in range(len(devices))]
+        self.engine = None
+        self.classes: dict[int, tuple[int, int]] = {}  # page class -> (pool, page bytes)
+        self.launches: dict[int, object] = {}  # launch id -> launch, until its leader reports
+        self.bound: list[queue.SimpleQueue] = [queue.SimpleQueue() for _ in devices]
+        self.closing = False
+
+    def _first(self, i: int, kind: str) -> tuple:
+        try:
+            msg = self.conns[i].recv()
+        except EOFError:
+            raise RuntimeError(f"the worker on {self.devices[i]} died starting (exit code {self.procs[i].exitcode})") from None
+        assert msg[0] == kind, msg
+        return msg
+
+    def attach(self, engine, pools: list[int]) -> None:
+        """Give each worker its pool of the engine's allocator, and start hearing them."""
+        self.engine = engine
+        for i, pool in enumerate(pools):
+            self.conns[i].send(("pool", pool, engine.core.base(pool)))
+            threading.Thread(target=self._hear, args=(i,), name=f"omni-hear-{self.devices[i]}", daemon=True).start()
+
+    def send(self, devices, msg) -> None:
+        """With the engine's lock held: the same message to each of `devices`, pickled once."""
+        blob = ForkingPickler.dumps(msg)
+        for i in devices:
+            self.conns[i].send_bytes(blob)
+
+    def bind(self, sid: int, stepper, devices: tuple[int, ...], spec: tuple) -> float:
+        """Bind `stepper` on the workers of `devices`; the slowest one's seconds.  Every page class goes first, so
+        what the stepper reads, its own or another node's, is known where it runs."""
+        with self.engine.lock:
+            self.send(range(len(self.devices)), ("classes", dict(self.classes)))
+            self.send(devices, ("bind", sid, stepper, spec, devices))
+        took = 0.0
+        for i in devices:
+            _, _, seconds, error = self.bound[i].get()
+            if error:
+                raise RuntimeError(f"{stepper.manifest.name} did not bind on {self.devices[i]}: {error}")
+            took = max(took, seconds)
+        return took
+
+    def _hear(self, i: int) -> None:
+        conn, engine = self.conns[i], self.engine
+        while True:
+            try:
+                msg = conn.recv()
+            except (EOFError, OSError):
+                if not self.closing:
+                    engine._break(f"the worker on {self.devices[i]} died (exit code {self.procs[i].exitcode})")
+                return
+            kind = msg[0]
+            if kind == "core":
+                _, name, args = msg
+                with engine.lock:
+                    try:
+                        reply = (True, getattr(engine.core, name)(*args))
+                    except Exception as e:  # noqa: BLE001  (out of memory: the binding stepper hears it)
+                        reply = (False, str(e))
+                    conn.send(reply)
+            elif kind == "bound":
+                self.bound[i].put(msg)
+            elif kind == "done":
+                _, lid, outputs, elapsed = msg
+                engine._report(self.launches.pop(lid), outputs, elapsed)
+            elif kind == "failed":
+                _, lid, reason, trace = msg
+                log.error("a launch failed on %s:\n%s", self.devices[i], trace)
+                engine._report(self.launches.pop(lid), RuntimeError(f"{reason} (on {self.devices[i]})"), 0.0)
+
+    def stop(self) -> None:
+        self.closing = True
+        for i, p in enumerate(self.procs):
+            if p.is_alive():
+                try:
+                    self.conns[i].send(("stop",))
+                except OSError:
+                    pass
+        for p in self.procs:
+            p.join(timeout=10)
+            if p.is_alive():
+                p.terminate()
+
+
+class ProcessLane:
+    """A stepper's devices as a lane: a launch put here goes to the worker of each, and the first one reports."""
+
+    def __init__(self, workers: Workers, devices: tuple[int, ...]):
+        self.workers = workers
+        self.devices = devices
+
+    def put(self, launch) -> None:
+        """With the engine's lock held.  The requests over since the stepper's last launch go with it: the worker
+        drops them before the step, so `end` never runs under a step that still has the request."""
+        engine = self.workers.engine
+        ended, engine.ended[launch.stepper] = sorted(engine.ended[launch.stepper]), set()
+        self.workers.launches[launch.id] = launch
+        rows = [_row(r) for r in launch.rows]
+        self.workers.send(self.devices[:1], ("launch", launch.stepper, launch.id, rows, ended, True))
+        self.workers.send(self.devices[1:], ("launch", launch.stepper, launch.id, rows, ended, False))
