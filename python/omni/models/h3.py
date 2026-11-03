@@ -18,7 +18,9 @@ from __future__ import annotations
 import json
 import math
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import torch
@@ -223,6 +225,16 @@ class Encoder(Llama):
         super().bind(b)
         self.emit_class = b.emit_class
         self.hidden = b.arena.pages(b.emit_class, (self.cfg.hidden,), self.dtype)
+        self.warm(b)
+
+    @torch.inference_mode()
+    def warm(self, b: Binding) -> None:
+        """A token through every layer, on a page borrowed for it: the kernels compile now, not under the first
+        prompt."""
+        (page,) = b.arena.core.alloc(b.kv_class, 1)
+        row = SimpleNamespace(tokens=[0], start=0, pages=[page], sample=False)
+        self.residual(ArBatch.build([row], self.tpp, self.ppc, self.device))
+        b.arena.core.free(b.kv_class, [page])
 
     @torch.inference_mode()
     def step(self, rows: list) -> list:
@@ -381,6 +393,15 @@ class H3(Stepper):
         self.inv_freq = (1.0 / c.rope_theta ** (torch.arange(0, 2 * n, 2, dtype=torch.float32) / (2 * n))).to(b.device)
         self.texts: dict[int, torch.Tensor] = {}  # page class -> its pages, viewed as text rows
         self.rope_for: tuple[int, tuple[torch.Tensor, torch.Tensor]] | None = None
+        self.warm()
+
+    @torch.inference_mode()
+    def warm(self) -> None:
+        """A step's forward on a stand-in text, at the canvas' full size: the kernels compile, the devices of a group
+        connect and the memory a step takes is held now, so the first request runs as every later one."""
+        cv, zeros = self.canvas, partial(torch.zeros, device=self.device)
+        self.forward(zeros(16, self.cfg.text_dim, dtype=self.dtype), zeros(cv.video_rows, cv.row_width),
+                     zeros(cv.audio_rows, cv.audio_channels), zeros(()), zeros(()))
 
     # ----- the model, over one packed sequence -----
 

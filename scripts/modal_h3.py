@@ -183,11 +183,14 @@ def _snapshot() -> str:
     return str(repo / "snapshots" / (repo / "refs" / "main").read_text().strip())
 
 
-def _generate(prompt: str, frames: int, height: int, width: int, steps: int, seed: int) -> bytes:
+def _generate(prompt: str, frames: int, height: int, width: int, steps: int, seed: int, profile: str) -> bytes:
+    import os
     import subprocess
     import sys
     import time
 
+    if profile:
+        os.environ["OMNI_PROFILE"] = profile  # the workers inherit it
     from omni import cli
 
     # This process schedules: on several devices it never touches one, so it asks nvidia-smi what there is.
@@ -212,19 +215,20 @@ GENERATE = dict(image=image, volumes={HF: hf_cache}, memory=131072, timeout=3600
 
 
 @app.function(gpu="H200", **GENERATE)
-def generate(prompt: str, frames: int, height: int, width: int, steps: int, seed: int) -> bytes:
-    return _generate(prompt, frames, height, width, steps, seed)
+def generate(prompt: str, frames: int, height: int, width: int, steps: int, seed: int, profile: str) -> bytes:
+    return _generate(prompt, frames, height, width, steps, seed, profile)
 
 
 @app.function(gpu="H200:4", **GENERATE)
-def generate4(prompt: str, frames: int, height: int, width: int, steps: int, seed: int) -> bytes:
-    return _generate(prompt, frames, height, width, steps, seed)
+def generate4(prompt: str, frames: int, height: int, width: int, steps: int, seed: int, profile: str) -> bytes:
+    return _generate(prompt, frames, height, width, steps, seed, profile)
 
 
 @app.local_entrypoint()
 def main(prompt: str, frames: int = 124, height: int = 768, width: int = 1344, steps: int = 50, seed: int = 0,
-         gpus: int = 1, out: str = "h3.mp4"):
+         gpus: int = 1, out: str = "h3.mp4", profile: str = ""):
+    """`profile`: "h3:3" times the fourth step kernel by kernel on each device (OMNI_PROFILE)."""
     run = {1: generate, 4: generate4}[gpus]
-    mp4 = run.remote(prompt, frames, height, width, steps, seed)
+    mp4 = run.remote(prompt, frames, height, width, steps, seed, profile)
     Path(out).write_bytes(mp4)
     print(f"{out}: {len(mp4) / 2**20:.1f} MiB")

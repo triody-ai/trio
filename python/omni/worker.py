@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import multiprocessing
+import os
 import pickle
 import queue
 import socket
@@ -27,8 +28,8 @@ import torch
 
 log = logging.getLogger("omni")
 
-#: What a stepper may ask the scheduler while it binds: memory for its weights and pages it keeps.
-CORE = ("reserve", "release", "alloc")
+#: What a stepper may ask the scheduler while it binds: memory for its weights, and pages it keeps or borrows.
+CORE = ("reserve", "release", "alloc", "free")
 
 
 class Core:
@@ -61,6 +62,33 @@ class Core:
         return call
 
 
+#: Kernels by what they are: the first category whose words a kernel's name has.
+KINDS = (("collectives", ("nccl",)), ("attention", ("flash", "fmha", "attn")),
+         ("gemm", ("gemm", "nvjet", "cutlass", "xmma", "cublas")))
+
+
+def profiled(stepper, rows, device: torch.device) -> list:
+    """A step, kernel by kernel: its time on the device by kind of kernel, and the kernels that took most of it."""
+    from torch.profiler import ProfilerActivity, profile
+
+    t0 = time.perf_counter()
+    with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as prof:
+        outputs = stepper.step(rows)
+        torch.cuda.synchronize(device)
+    wall = time.perf_counter() - t0
+    kernels = [(e.key, getattr(e, "device_time_total", 0) or e.cuda_time_total) for e in prof.key_averages()
+               if e.device_type == torch.autograd.DeviceType.CUDA]
+    kinds: dict[str, float] = {}
+    for name, us in kernels:
+        kind = next((k for k, words in KINDS if any(w in name.lower() for w in words)), "other")
+        kinds[kind] = kinds.get(kind, 0.0) + us / 1e6
+    lines = [f"{device}: {stepper.manifest.name} step in {wall:.3f} s; on the device "
+             + ", ".join(f"{k} {v:.3f} s" for k, v in sorted(kinds.items(), key=lambda kv: -kv[1]))]
+    lines += [f"  {us / 1e3:9.1f} ms  {name[:110]}" for name, us in sorted(kernels, key=lambda k: -k[1])[:15]]
+    print("\n".join(lines), file=sys.stderr, flush=True)
+    return outputs
+
+
 def serve(rank: int, device: str, memory: int | float, chunk_bytes: int, port: int, world: int, conn) -> None:
     """A worker's life: join the world of workers, measure its memory, bind what it is sent, run what it is sent."""
     import torch.distributed as dist
@@ -80,7 +108,9 @@ def serve(rank: int, device: str, memory: int | float, chunk_bytes: int, port: i
     _, pool, base = conn.recv()
     core = Core(conn, pool, base)
     arena = Arena(core, dev, nbytes, chunk_bytes, pool)
-    steppers, handles = {}, {}
+    steppers, handles, launched = {}, {}, {}
+    #: OMNI_PROFILE="h3:3": the fourth launch of the stepper named h3, kernel by kernel, on each of its devices.
+    watch = os.environ.get("OMNI_PROFILE", "")
     while True:
         msg = conn.recv()
         kind = msg[0]
@@ -107,11 +137,15 @@ def serve(rank: int, device: str, memory: int | float, chunk_bytes: int, port: i
         elif kind == "launch":
             _, sid, lid, rows, ended, report = msg
             stepper = steppers[sid]
+            launched[sid] = launched.get(sid, -1) + 1
             try:
                 for rid in ended:
                     stepper.end(rid)
                 t0 = time.perf_counter()
-                outputs = stepper.step(rows)
+                if watch == f"{stepper.manifest.name}:{launched[sid]}" and dev.type == "cuda":
+                    outputs = profiled(stepper, rows, dev)
+                else:
+                    outputs = stepper.step(rows)
                 if dev.type == "cuda":
                     torch.cuda.synchronize(dev)
                 if report:
