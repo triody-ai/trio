@@ -52,14 +52,27 @@ step for step against diffusers' own blocks on CPU; on two B200s fl2va
 took 93.8 s and ref2va 134.1 s from prompt to mp4. A denoising node may
 read several streams, one after another (`Node::inputs`); a request
 brings its canvas; Qwen3-VL's vision tower is a stepper, and the VAEs
-one stepper both ways.
+are two, the conditioner (their encoders) and the decoder (their
+decoders).
+
+The mp4 comes a clip at a time: the decoder decodes a clip a step and
+hands on the bytes of the fragmented mp4 it completed, so
+`GET /v1/videos/{id}/content` plays from its first bytes. Fifteen
+seconds, the longest (345 frames), runs on four H200s at 7.71 s a step
+and plays 7.9 s before it is whole. With a 10 s video in and two of 5 s
+behind it, deadlines make the short ones play 1.77 times sooner (20.4 s
+against 36.1) and all three on time, the last mp4 out when it was
+(`bench/h3/mixed.py`).
 
 For anyone upgrading: `Engine.shutdown()` stops an engine's workers;
 `Engine.close(rid, node)` is still a prompt's. `Group.rows_to_heads` and
 `Group.heads_to_rows` are gone; `Group.attend(parts, sizes, attention)`
-does both, a part of the heads at a time. `h3.Decoder` is `h3.Vae`, named
-`vae`; `plan.h3(task)` takes the task; a plan's dict names a node's
-`inputs`; the fused kernels take `which`, a modulation row a row.
+does both, a part of the heads at a time. `h3.Decoder` holds the VAEs'
+decoders only and `h3.Conditioner` their encoders; `decoder.av` is the
+mp4's bytes in order, a chunk a clip, to be joined; `video.Writer` writes
+a fragmented mp4 a piece at a time and `video.encode` is it used once;
+`plan.h3(task)` takes the task; a plan's dict names a node's `inputs`;
+the fused kernels take `which`, a modulation row a row.
 
 ## 0.6.0
 

@@ -1,4 +1,4 @@
-# MiniMax-H3: one H200, four, an urgent video, and the three tasks
+# MiniMax-H3: one H200, four, and videos of every length
 
 One t2va video, 1344×768, 124 frames at 24 fps with 32 kHz stereo, the
 full 50 steps (49 forwards), the same prompt (`bench/h3/violinist.txt`,
@@ -8,10 +8,12 @@ full 50 steps (49 forwards), the same prompt (`bench/h3/violinist.txt`,
 modal run scripts/modal_h3.py::main --prompt "$(cat bench/h3/violinist.txt)"            # one H200
 modal run scripts/modal_h3.py::main --prompt "$(cat bench/h3/violinist.txt)" --gpus 4   # four
 modal run scripts/modal_h3.py::urgent --prompt "$(cat bench/h3/violinist.txt)"          # an urgent one behind a long one
+modal run scripts/modal_h3.py::mixed --prompt "$(cat bench/h3/violinist.txt)"           # short ones behind a long one, then 15 s
 ```
 
 `runs.json` holds every number below, `urgent.json` every launch of the
-last one.
+urgent run, `mixed.json` every clip and launch of the mixed-length runs
+and the fifteen-second video.
 
 ## 73.9 s on four H200s, against SGLang's 75.10
 
@@ -82,6 +84,59 @@ start and 1.76 times sooner out, inside its 90 s; the cards are never
 idle, so the long one is out when it would have been had it run second.
 "One request at a time" is this build's video alone (76.1 s, before
 the warm-ups) twice over. Measured at commit 28a3433, $1.65.
+
+## Short videos behind a long one
+
+A 10 s video comes in, then a 5 s one 5 s later and another 10 s later
+(`bench/h3/mixed.py`), on four H200s. Each is wanted within six times
+its length: its first clip that long after it came in, each next one a
+second later, the clock a deadline gives it. Two runs on one engine:
+without deadlines, each stage takes the oldest request's step first, as
+a server that serves requests in the order they came does; then with
+them. Six steps instead of 50, to fit the budget; a step takes what it
+takes at 50, 1.42 s at 5 s and 4.19 s at 10 s.
+
+| | short ones: playing after | short ones: whole after | long: whole after | on time | last mp4 out |
+|---|---:|---:|---:|---:|---:|
+| in the order they came | 36.1 s | 38.7 s | 41.5 s | 1 of 3 | 47.7 s |
+| by deadline, a step at a time | **20.4 s** | 33.0 s | 47.8 s | **3 of 3** | 47.8 s |
+
+- **The short ones play 1.77 times sooner, and on time.** Their
+  transformer steps go ahead of the long one's from its next step on
+  (4.2 s is the wait). The long one gives up 6.3 s and is still on
+  time. The cards are never idle, so the last mp4 is out when it was.
+- **Not as soon as they could be.** Each stage keeps its own order:
+  once the short ones' steps were done, the transformer took the long
+  one's next step (4.2 s) while the first short one's last two clips
+  waited behind it on the same cards. They had slack on their clock
+  and were on time, but a scheduler that ordered a card's work across
+  its stages would have had that video whole 9 s sooner. That is next.
+
+## Fifteen seconds
+
+MiniMax-H3's longest video, as its official default makes it: 345
+frames (14.4 s) at 1344×768 with 32 kHz stereo, on the same engine,
+six steps, beside the 5 s and 10 s videos of the runs above:
+
+| | 5 s | 10 s | 15 s |
+|---|---:|---:|---:|
+| frames | 124 | 243 | 345 |
+| a step | 1.42 s | 4.19 s | 7.71 s |
+| decoder, every clip | 3.1 s | 6.2 s | 8.7 s |
+| first bytes of the mp4, alone | | | 39.5 s |
+| the whole mp4, alone | | | 47.4 s |
+
+- A step is 5.4 times the 5 s one's for 2.8 times the frames: half of
+  the 5 s step is attention, which grows with the square.
+- It fits beside a whole transformer and, on the first card, the
+  encoder: the arena at 0.9 of each card, the activations in the rest.
+- The mp4 plays 7.9 s before it is whole. At 50 steps its first bytes
+  would be out at about 379 s and the whole mp4 at about 387 (from these
+  step times; not run).
+
+Measured on the engine of commit 67560e7, about $1.5. Its clip times
+come from the run's launches; the bench as of e77bdc8 records them
+itself.
 
 ## The three tasks
 
