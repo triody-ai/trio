@@ -1,0 +1,3 @@
+integrated_multimodal_description: [Shot 1] Cinematic, wide aerial shot tracking alongside the train. A black steam locomotive pulling four red passenger cars crosses a tall stone viaduct over a snowy mountain valley at sunrise. Thick white steam billows from its chimney and drifts across the pink sky. Pine forests covered in fresh snow line the slopes, and a frozen river winds far below. As the locomotive reaches the middle of the viaduct, a sharp jet of white steam bursts from its whistle.
+overall_soundscape: The rhythmic chugging of the engine and the clatter of steel wheels on the rails, echoing off the valley walls; a long, piercing steam whistle as the jet of steam bursts; wind gusting over the snow.
+non_diegetic_music: None.
