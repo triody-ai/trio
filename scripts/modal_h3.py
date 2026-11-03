@@ -1,11 +1,11 @@
 """MiniMax-H3 on Modal: one video with sound, end to end, on one H200.
 
-    modal run --detach scripts/modal_h3.py::download          # once: the t2va weights into the Volume, on CPU
-    modal run scripts/modal_h3.py::check                      # the CPU tests in this image, on CPU
-    modal run scripts/modal_h3.py::smoke                      # the GPU tests on tiny models, on two small GPUs
-    modal run scripts/modal_h3.py --prompt "A cat ..."        # -> h3.mp4, and a line of timings
-    modal run scripts/modal_h3.py --prompt "..." --gpus 4     # the transformer split over four H200s
-    modal run scripts/modal_h3.py::urgent --prompt "..."      # an urgent video behind a long one, four H200s
+    modal run --detach scripts/modal_h3.py::download             # once: the t2va weights into the Volume, on CPU
+    modal run scripts/modal_h3.py::check                         # the CPU tests in this image, on CPU
+    modal run scripts/modal_h3.py::smoke                         # the GPU tests on tiny models, on two small GPUs
+    modal run scripts/modal_h3.py::main --prompt "A cat ..."     # -> h3.mp4, and a line of timings
+    modal run scripts/modal_h3.py::main --prompt "..." --gpus 4  # the transformer split over four H200s
+    modal run scripts/modal_h3.py::urgent --prompt "..."         # an urgent video behind a long one, four H200s
 
 All share the Volume `omni-hf-cache` (the Hugging Face cache). `download`
 writes only what t2va reads: the transformer, both VAEs, the tokenizer,

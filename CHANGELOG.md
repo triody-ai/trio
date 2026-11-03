@@ -26,8 +26,27 @@ step and the engine sends it to the group. A denoiser's state is its
 output, handed to the stream on the last step instead of copied, and a
 group reads its weights once.
 
+Then faster than SGLang on the same four cards: 73.9 s from prompt to
+mp4 against its official 75.10 (bench/results/h3). Attention is
+FlashAttention-3 on Hopper, through the kernel registry. Three Triton
+kernels (`modulated_norm`, `gated_add`, `qkv_heads`) do the step's
+elementwise passes in one read and one write each, rounding where
+diffusers' passes write out. `Group.attend` replaces `rows_to_heads`
+and `heads_to_rows`: a card's heads go in parts, each projected, sent,
+attended and sent back while the next is, so the all-to-all runs under
+the attention. The decoder is split over every card, and the encoder
+and decoder warm at bind on the shapes a request runs.
+
+With two videos in, the scheduler shows what a step at a time is for:
+an urgent video 15 s behind a long one starts its first step 1.8 s
+after it comes in, not 61 s, and is out in 77.8 s instead of 137.2,
+while the long one is out when it would have been anyway
+(`bench/h3/urgent.py`).
+
 For anyone upgrading: `Engine.shutdown()` stops an engine's workers;
-`Engine.close(rid, node)` is still a prompt's.
+`Engine.close(rid, node)` is still a prompt's. `Group.rows_to_heads` and
+`Group.heads_to_rows` are gone; `Group.attend(parts, sizes, attention)`
+does both, a part of the heads at a time.
 
 ## 0.6.0
 

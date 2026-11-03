@@ -1,36 +1,84 @@
-# MiniMax-H3: one H200 and four
+# MiniMax-H3: one H200, four, and an urgent video
 
 One t2va video, 1344×768, 124 frames at 24 fps with 32 kHz stereo, the
 full 50 steps (49 forwards), the same prompt (`bench/h3/violinist.txt`,
-207 tokens) and seed on both, on Modal:
+207 tokens) and seed throughout, on Modal:
 
 ```bash
-modal run scripts/modal_h3.py --prompt "$(cat bench/h3/violinist.txt)"            # one H200
-modal run scripts/modal_h3.py --prompt "$(cat bench/h3/violinist.txt)" --gpus 4   # four
+modal run scripts/modal_h3.py::main --prompt "$(cat bench/h3/violinist.txt)"            # one H200
+modal run scripts/modal_h3.py::main --prompt "$(cat bench/h3/violinist.txt)" --gpus 4   # four
+modal run scripts/modal_h3.py::urgent --prompt "$(cat bench/h3/violinist.txt)"          # an urgent one behind a long one
 ```
 
-On four, the transformer is split over all of them (Ulysses: each card a
-run of the 38k rows, heads traded around attention); the encoder and the
-decoder run once a video, on the first card. `runs.json` holds every
-number below.
+`runs.json` holds every number below, `urgent.json` every launch of the
+last one.
 
-| | one H200 | four H200s | |
-|---|---:|---:|---|
-| load | 40.0 s | 53.4 s | four workers and NCCL; the transformer still read from disk once |
-| encoder | 3.6 s | 3.2 s | almost all Triton compiling |
-| a step, after the first | 6.46 s | 1.76 s | 3.67x, 92% of four |
-| the first step | 7.8 s | 5.6 s | cuDNN plans, NCCL communicators |
-| decoder | 9.5 s | 9.6 s | on the first card, not split |
-| prompt to mp4 | 331 s | 103 s | 3.2x |
-| cost of the run | $0.54 | $0.91 | |
+## 73.9 s on four H200s, against SGLang's 75.10
 
-The video is the one card's: frames differ by 1.41/255 on average (one
-card against itself differs by 1.30, the video VAE's decode is not
-deterministic), 0.01% of pixels by more than 16, and the audio's
-correlation is 1.0.
+SGLang's official figure for the same video on the same four cards
+(t2va, 1344×768, 124 frames, 50 steps, exact mode) is 75.10 s
+([cookbook](https://docs.sglang.io/cookbook/diffusion/MiniMax/MiniMax-H3)).
+omni's, from the prompt in to the mp4 out, is 73.9 s:
 
-A quarter of a one-card step is 1.62 s; the other 0.14 s are the
-all-to-all before and after every attention (about 20 GB a card a step
-over NVLink) and the broadcast and gather around each step. What is left
-of the whole is the decoder, now 9% of it, then overlapping the
-all-to-all with compute, then the attention kernel on one card.
+| | one H200 | four, at first | four, now | |
+|---|---:|---:|---:|---|
+| encoder | 3.6 s | 3.2 s | 0.07 s | warmed at bind on a prompt of each length the attention kernel tells apart |
+| a step | 6.46 s | 1.76 s | 1.44 s | FlashAttention-3; fused passes; all-to-all under attention |
+| the first step | 7.8 s | 5.6 s | 1.61 s | the transformer warms at bind |
+| decoder | 9.5 s | 9.6 s | 3.5 s | its tiles shared over the four; warmed on a whole video |
+| prompt to mp4 | 331 s | 103 s | **73.9 s** | |
+| load | 40.0 s | 53.4 s | 76.7 s | the warm-ups moved here |
+| cost of the run | $0.54 | $0.91 | $0.94 | |
+
+Where a four-card step went, kernel time on one card, a profiled step
+(about 0.2 s slower than the others):
+
+| | before | after |
+|---|---:|---:|
+| attention (FlashAttention-3) | 0.739 s | 0.787 s |
+| GEMMs | 0.491 s | 0.519 s |
+| elementwise passes | 0.216 s | 0.061 s |
+| all-to-all (with waiting on the other cards) | 0.118 s | 0.144 s, mostly under attention |
+| the step | 1.783 s | 1.683 s |
+
+- **Elementwise, 0.216 → 0.061 s.** Three Triton kernels do in one read
+  and one write what diffusers does in a pass an operation: the AdaLN
+  norm and modulation, the gated residual, and q and k normed and
+  rotated, written with v where NCCL sends them from. They round where
+  diffusers' passes write out, on the bits.
+- **The all-to-all, under the attention.** A card's 14 heads go in two
+  parts of 7. Each block's q, k and v rows are laid out at bind a part
+  at a time, so part 1 is projected while part 0's rows travel, part 0
+  attends while part 1's do, part 1 attends while part 0's output goes
+  back.
+- **The decoder, 9.6 → 3.5 s.** Its tiles were already shared out over a
+  group; the command bound it to one card.
+- Attention and GEMMs came out 6% slower together on the second
+  machine, the same 6% on both: another node's clocks, not the work.
+
+The video is the same scene and camera, but not the same pixels: the
+four-card cuDNN video and this one differ by 7.81/255 on average (12% of
+pixels by more than 16, the audio correlates at 0.93). FlashAttention-3
+alone made it 9.52; the fused passes kept it there. Another order of
+adding, carried through 49 bfloat16 steps, moves the motion details;
+the last two changes moved it by 0.76, less than the video VAE's own
+nondeterminism.
+
+## An urgent video behind a long one
+
+A long video comes in; 15 s later an urgent one that wants its mp4
+within 90 s (`bench/h3/urgent.py`). omni's scheduler picks a step at a
+time, earliest deadline first, so the urgent video's steps go ahead of
+the long one's from the next step on. A server that runs each request
+to its end makes it wait out the first:
+
+| | urgent: first step | urgent: mp4 out | urgent: latency | long: mp4 out |
+|---|---:|---:|---:|---:|
+| omni, a step at a time | +1.8 s | 92.8 s | **77.8 s** | 151.3 s |
+| one request at a time | +61.1 s | 152.2 s | 137.2 s | 76.1 s |
+
+The urgent video waits a step instead of a video, 34 times sooner to
+start and 1.76 times sooner out, inside its 90 s; the cards are never
+idle, so the long one is out when it would have been had it run second.
+"One request at a time" is this build's video alone (76.1 s, before
+the warm-ups) twice over. Measured at commit 28a3433, $1.65.

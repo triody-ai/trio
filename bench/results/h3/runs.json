@@ -34,6 +34,22 @@
       "container_s": 158,
       "peak_allocated_gib": [129.8, 126.7, 126.7, 126.6],
       "cost_usd": 0.91
+    },
+    {
+      "gpus": 4,
+      "commit": "714f8ca",
+      "placement": {"encoder": "cuda:0", "h3": "cuda:0,1,2,3 (sequence, two parts of the heads pipelined)",
+                    "decoder": "cuda:0,1,2,3 (tiles)"},
+      "attention": "FlashAttention-3",
+      "load_s": 76.7,
+      "encoder_s": 0.07,
+      "step_s": 1.44,
+      "first_step_s": 1.61,
+      "decoder_s": 3.5,
+      "prompt_to_mp4_s": 73.9,
+      "container_s": 153,
+      "peak_allocated_gib": [130.0, 127.5, 127.5, 127.5],
+      "cost_usd": 0.94
     }
   ],
   "four_against_one": {
@@ -41,5 +57,34 @@
     "pixels_off_by_more_than_16": 0.0001,
     "one_against_itself_frame_mean_abs_diff": 1.30,
     "audio_correlation": 1.0
+  },
+  "against_sglang": {
+    "source": "https://docs.sglang.io/cookbook/diffusion/MiniMax/MiniMax-H3",
+    "setup": "official, 4xH200, t2va, 1344x768, 124 frames, 50 steps, exact",
+    "sglang_s": 75.10,
+    "omni_s": 73.9
+  },
+  "a_four_h200_step_profiled": {
+    "note": "kernel time on a card; a profiled step runs about 0.2 s slower than the others; all-to-all includes waiting on the other cards",
+    "before": {"wall_s": 1.783, "attention_s": 0.739, "gemm_s": 0.491, "elementwise_s": 0.216, "all_to_all_s": 0.118},
+    "fused": {"wall_s": 1.683, "attention_s": 0.787, "gemm_s": 0.519, "elementwise_s": 0.061, "all_to_all_s": 0.144}
+  },
+  "final_against_the_cudnn_four": {
+    "note": "the same scene and camera; FlashAttention-3 and the fused passes add in another order, and 49 bfloat16 steps carry it into motion details",
+    "frame_mean_abs_diff": 7.81,
+    "pixels_off_by_more_than_16": 0.1232,
+    "audio_correlation": 0.929,
+    "flashattention3_alone_frame_mean_abs_diff": 9.52,
+    "final_against_the_run_before_it_frame_mean_abs_diff": 0.76
+  },
+  "urgent": {
+    "file": "urgent.json",
+    "commit": "28a3433",
+    "cost_usd": 1.65,
+    "urgent_comes_in_s": 15.0,
+    "urgent_wanted_within_s": 90.0,
+    "omni": {"urgent_first_step_after_s": 1.75, "urgent_out_s": 92.8, "urgent_latency_s": 77.8, "long_out_s": 151.3},
+    "one_at_a_time": {"urgent_first_step_after_s": 61.1, "urgent_out_s": 152.2, "urgent_latency_s": 137.2,
+                      "long_out_s": 76.1}
   }
 }
