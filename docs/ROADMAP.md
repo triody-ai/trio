@@ -1,6 +1,63 @@
 # Roadmap
 
-What comes after 0.1, roughly in order of leverage.
+What comes after 0.6. The direction is in [STREAMS.md](STREAMS.md):
+every modality is a stream with a clock, and the engine runs across
+machines. Each item names the model that forces it, so that the first
+user of a structure is also its test.
+
+## Live audio and video in
+
+The world does not arrive at submit. Qwen2.5-Omni and Qwen3-Omni take
+video with its sound; serving that live is the first step and forces
+three changes to the data structures (STREAMS.md 1–3):
+
+- Arrival times and a budget: input elements carry their arrival, and
+  deadlines flow downstream from them as well as upstream from clocks.
+- Open input streams: the client appends frames and audio until it
+  closes.
+- Merged reads: the thinker reads audio and video by time, in Qwen-Omni's
+  chunks of two seconds.
+
+What the models need on top of that: frames through the vision tower with
+a time axis per frame (`position_id_per_seconds`), and audio-in-video
+interleaved as transformers' get_rope_index lays it out.
+
+## Across machines
+
+Production is many machines. Two layers, one set of concepts: a control
+plane that places nodes and admits requests over seconds, and each
+machine's scheduler every tick, with deadlines on streams as what crosses
+between them. A page's address gains a machine; a stream's transport
+becomes RDMA where its writer and reader are apart.
+
+- First: the thinker on one machine, the talker and the vocoder on
+  another, Qwen3-Omni end to end.
+- Then: a machine pulled out mid-answer. Its requests are preempted and
+  replayed elsewhere from their readers' cursors.
+- Before either: the HTTP server and the tokenizer in a process of their
+  own. The engine's lanes and the event loop share one interpreter lock
+  today.
+
+## Goodput at a latency target
+
+First audio is won (bench/results/qwen3-omni). What decides adoption is
+how many streams a GPU holds at the same target: p99 first audio and
+silence under fixed bounds, streams per GPU as the number. Against
+vLLM-Omni and SGLang-Omni, each tuned to its best, on one machine and
+then on several. Deadlines are what should win it: slack is a reason to
+batch larger.
+
+At sixteen long answers the thinker's MoE reads nearly every expert a
+step at about half an H100's bandwidth: a decode MoE kernel nearer the
+bandwidth, and several steps a launch for the talker too, are what is
+left of RTF there.
+
+## Video out
+
+A generator that denoises a chunk of frames, then the next conditioned on
+the ones before, cannot be said with today's three ways to advance. It
+forces advance as three free fields (STREAMS.md 4): input, steps per
+output, whether the node's own output is fed back.
 
 ## Overlapped scheduling
 
@@ -15,12 +72,6 @@ are usually there already.
 
 ## Qwen-Omni, the rest of it
 
-Thinker → talker → token2wav runs; text, clips and pictures in, text and
-speech out. What is left:
-
-- Video: frames through the vision tower with a time axis per frame
-  (`position_id_per_seconds`), and audio-in-video interleaved by chunks
-  of two seconds, as transformers' get_rope_index lays them out.
 - The encoder batches nothing: one tower pass per clip or image.  Rows
   with several images could share a pass through the processor's packed
   layout (cu_seqlens), as could clips through feature_lens.
@@ -37,11 +88,14 @@ speech out. What is left:
   audio, long ones after it, since every chunk recomputes 84 codes of
   context (1.7x the DiT work at 120 codes, 1.35x at 240). The window's
   stride is one number in token2wav's manifest today.
+- code2wav on the thinker's GPU (`Server(placement=[0, 1, 0])`) stalled
+  ten of sixteen long answers for half an hour once; it stays with the
+  talker until that is understood.
 
-Qwen3-Omni runs since 0.5, on one GPU or two. At sixteen long answers the
-thinker's MoE reads nearly every expert a step at about half an H100's
-bandwidth: a decode MoE kernel nearer the bandwidth is the next step
-there.
+## Any-to-any
+
+A model that decides mid-answer to draw or to speak needs a plan that
+grows: nodes appended to a running request (STREAMS.md 5).
 
 ## Tensor parallel
 
