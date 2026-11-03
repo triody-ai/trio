@@ -15,6 +15,20 @@ prompt and stops, so an encoder is no node kind of its own. The Llama
 stepper reads Qwen3-VL's text and can be cut after a layer, and
 `loader.tensors` reads only the tensors asked for.
 
+On four H200s the same video takes 103 s: the transformer is split over
+them (Ulysses), 1.76 s a step against 6.46 s on one, and the video is
+the one card's. A lane may now be a worker process
+(`Engine(processes=True)`), one a device, and a stepper may run on a
+group of devices (`engine.add(stepper, device=(0, 1, 2, 3))`), written
+as one rank's program over `Binding.group`'s collectives; a group of one
+is the identity. The scheduler did not change: it makes one launch a
+step and the engine sends it to the group. A denoiser's state is its
+output, handed to the stream on the last step instead of copied, and a
+group reads its weights once.
+
+For anyone upgrading: `Engine.shutdown()` stops an engine's workers;
+`Engine.close(rid, node)` is still a prompt's.
+
 ## 0.6.0
 
 omni is named after what it is: the real world is streams with clocks.

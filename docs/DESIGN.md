@@ -135,15 +135,40 @@ the batch".
 
 ## Process model
 
-One engine process, one scheduler, whatever the devices. Everything on a
-device shares one address space: handing a tensor from the LLM to the
-codec is a page reference; across devices it is one copy, made by the
-consumer. Each device's steppers run in order on a lane (a thread with a
-CUDA stream on every device), so a page is never reused under a step in
-flight; a stepper whose rows hold no pages may have a lane of its own. A
-lane that finishes a step ticks the scheduler itself, so the devices keep
-each other busy without a thread in between. Python runs the math (model
-code, kernels) and nothing else; what runs next is decided in Rust.
+One scheduler, whatever the devices. Each device's steppers run in order
+on a lane, so a page is never reused under a step in flight; a stepper
+whose rows hold no pages may have a lane of its own. A lane that finishes
+a step ticks the scheduler itself, so the devices keep each other busy
+without a thread in between. Python runs the math (model code, kernels)
+and nothing else; what runs next is decided in Rust.
+
+A lane is a thread of the engine's process, or a worker process of its
+own (`Engine(processes=True)`). With threads, everything shares one
+address space: handing a tensor from the LLM to the codec is a page
+reference; across devices it is one copy, made by the consumer. With
+workers, each device has a process, and the scheduler's process never
+touches a device. This changes nothing in the scheduler, because it
+never touched bytes: the arena keeps the accounts and the worker holds
+the memory. What crosses to a worker is a launch, a few hundred bytes of
+rows; what comes back is tokens and page numbers. A stepper is built
+where it is described and bound where it runs; while it binds it may ask
+the scheduler for memory, and during a step it asks for nothing.
+
+A stepper may run on a group of devices: `engine.add(h3, device=(0, 1, 2,
+3))`. The scheduler does not see the group. It makes one launch a step,
+as for any stepper; the engine sends that launch to each device of the
+group, where the stepper runs as one rank's program, its share of the
+step, exchanging what the others need through collectives; the leader
+holds the node's pages and reports. A group of one is the identity, so
+the same code runs on one device. Every launch reaches the workers in
+one order, the engine's, so a group's devices enter their collectives in
+the same order and none waits on another forever. Within a step a group
+is in lockstep; between steps it is the scheduler's again, and the next
+step may be another request's.
+
+A page is read in the process of its device. Pages across worker
+processes (each device's arena exported once, CUDA IPC) are next; then
+workers become the default and threads stay for one device.
 
 ## What is deliberately not here
 
