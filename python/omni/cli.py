@@ -78,52 +78,59 @@ def generate(a: argparse.Namespace) -> None:
 
 
 @contextmanager
-def h3_engine(a: argparse.Namespace) -> Iterator[tuple]:
-    """An engine with MiniMax-H3's three steppers bound, as `omni generate --pipeline h3` runs it: (engine,
-    (encoder, transformer, decoder)).  On several devices the transformer and the decoder are split over all of
-    them, a worker process each; the encoder, a prefill of the prompt, runs on the first, where the transformer's
-    pages are."""
+def h3_engine(a: argparse.Namespace, canvas=None, keyframes: bool = False, largest=None) -> Iterator[tuple]:
+    """An engine with MiniMax-H3's steppers bound, as `omni generate --pipeline h3` runs it: (engine, (encoder,
+    transformer, vae, vision)), vision None without `keyframes`.  On several devices the transformer and the VAEs
+    are split over all of them, a worker process each; the encoder and the vision tower, a prefill of the prompt
+    and its pictures, run on the first, where the transformer's pages are.  `canvas`: a request's that names none,
+    `a`'s unless said; `largest`: the largest one a request may name, `canvas` unless said."""
     from .engine import Engine, chunk_for
     from .models import h3
 
     device = _device(a.device)
     dtype = torch.float32 if device.startswith("cpu") else torch.bfloat16
-    geometry = h3.Geometry.load(a.model)
-    canvas = geometry.canvas(geometry.frames(a.seconds) if a.seconds else a.frames, a.height, a.width)
-    steppers = encoder, transformer, decoder = (h3.Encoder(a.model, dtype), h3.H3(a.model, canvas, a.steps, dtype),
-                                                h3.Decoder(a.model, canvas, dtype))
+    if canvas is None:
+        geometry = h3.Geometry.load(a.model)
+        canvas = geometry.canvas(geometry.frames(a.seconds) if a.seconds else a.frames, a.height or 768,
+                                 a.width or 1344)
+    vision = h3.Vision(a.model, dtype) if keyframes else None
+    encoder, transformer, vae = (h3.Encoder(a.model, dtype), h3.H3(a.model, canvas, a.steps, dtype, largest=largest),
+                                 h3.Vae(a.model, canvas, dtype, largest=largest))
+    steppers = [s for s in (encoder, transformer, vae, vision) if s is not None]
     everyone = tuple(range(len(device.split(","))))
-    with Engine(device, _memory(a.memory), chunk_for(list(steppers)), processes=len(everyone) > 1) as engine:
+    with Engine(device, _memory(a.memory), chunk_for(steppers), processes=len(everyone) > 1) as engine:
         engine.add(transformer, everyone)
+        if vision is not None:
+            engine.add(vision, 0)  # before the encoder, which reads its pages
         engine.add(encoder, 0)
-        engine.add(decoder, everyone)
-        yield engine, steppers
+        engine.add(vae, everyone)
+        yield engine, (encoder, transformer, vae, vision)
 
 
 def generate_h3(a: argparse.Namespace) -> None:
     """One MiniMax-H3 video with sound, written to `a.out`, and a line of where the time went."""
-    from . import plan
-    from .models import loader
-    from .tokenizer import Tokenizer
+    from PIL import Image
+
+    from .models import h3
 
     t0 = time.perf_counter()
-    with h3_engine(a) as (engine, steppers):
-        tokens = Tokenizer(loader.resolve(a.model) / "tokenizer").encode(a.prompt)  # verbatim: no template, no specials
+    images = [Image.open(f) if f else None for f in (a.image, a.last_image)]
+    size = (a.height or 768, a.width or 1344) if a.height or a.width or not any(images) else None
+    request = h3.Requests(a.model).make(a.prompt, a.seed, a.seconds, a.frames, size, *images)
+    with h3_engine(a, request.canvas, keyframes=any(images)) as (engine, steppers):
         loaded = time.perf_counter() - t0
-        canvas, steps = steppers[1].canvas, steppers[1].manifest.steps
-        print(f"loaded in {loaded:.1f}s: {canvas.frames} frames at {canvas.width}x{canvas.height}, "
-              f"{len(tokens)} prompt tokens, {steps} steps\n{engine.explain(plan.h3())}", file=sys.stderr)
-        _run_h3(a, engine, tokens, loaded, steppers)
+        cv, tokens = request.canvas, request.prompts["encoder"][1]
+        print(f"loaded in {loaded:.1f}s: {cv.frames} frames at {cv.width}x{cv.height}, {len(tokens)} prompt tokens, "
+              f"{steppers[1].manifest.steps} steps\n{engine.explain(request.plan)}", file=sys.stderr)
+        _run_h3(a, engine, request, loaded, steppers)
 
 
-def _run_h3(a: argparse.Namespace, engine, tokens: list[int], loaded: float, steppers: list) -> None:
+def _run_h3(a: argparse.Namespace, engine, request, loaded: float, steppers: list) -> None:
     """Submit one request, run it to its mp4, and say where the time went, stage by stage."""
     import logging
     from collections import defaultdict
 
-    from . import plan
-
-    encoder, transformer, decoder = (s.manifest.name for s in steppers)
+    encoder, transformer, vae = (s.manifest.name for s in steppers[:3])
     launches: dict[str, list[float]] = defaultdict(list)
 
     class Launches(logging.Handler):
@@ -136,8 +143,7 @@ def _run_h3(a: argparse.Namespace, engine, tokens: list[int], loaded: float, ste
     log.addHandler(Launches())
     events = []
     t0 = time.perf_counter()
-    engine.submit(plan.h3(), {"encoder": ("tokens", tokens)}, {"encoder": {"max_new": 0}},
-                  conds={"h3": ("tokens", [a.seed])}, on_event=events.append)
+    request.submit(engine, on_event=events.append)
     while engine.step():
         pass
     total = time.perf_counter() - t0
@@ -147,9 +153,10 @@ def _run_h3(a: argparse.Namespace, engine, tokens: list[int], loaded: float, ste
     with open(a.out, "wb") as f:
         f.write(out[0][5][1])
     steps = launches[transformer]
-    print(f"load {loaded:.1f}s · encoder {sum(launches[encoder]):.2f}s · "
+    seen = f" · vision {sum(launches[steppers[3].manifest.name]):.2f}s" if steppers[3] is not None else ""
+    print(f"load {loaded:.1f}s{seen} · encoder {sum(launches[encoder]):.2f}s · "
           f"h3 {len(steps)} steps × {sum(steps) / len(steps):.2f}s (the first {steps[0]:.2f}s) · "
-          f"decoder {sum(launches[decoder]):.1f}s · {total:.1f}s from prompt to {a.out}", file=sys.stderr)
+          f"vae {sum(launches[vae]):.1f}s · {total:.1f}s from prompt to {a.out}", file=sys.stderr)
 
 
 def convert_dit(a: argparse.Namespace) -> None:
@@ -177,7 +184,8 @@ def explain(a: argparse.Namespace) -> None:
     from . import plan
 
     plans = {"llm": plan.llm("lm"), "orpheus": plan.orpheus(), "dit": plan.diffusion("dit", decoder="vae"),
-             "qwen-omni": plan.qwen_omni(), "qwen3-omni": plan.qwen3_omni(), "h3": plan.h3()}
+             "qwen-omni": plan.qwen_omni(), "qwen3-omni": plan.qwen3_omni(), "h3": plan.h3(),
+             "h3-fl2va": plan.h3(keyframes=True)}
     print(plans[a.pipeline].explain())
 
 
@@ -191,7 +199,7 @@ def main(argv: list[str] | None = None) -> None:
     c.set_defaults(fn=convert_dit)
 
     e = sub.add_parser("explain", help="print the plan a pipeline runs: what each node reads and writes")
-    e.add_argument("pipeline", choices=["llm", "orpheus", "dit", "qwen-omni", "qwen3-omni", "h3"])
+    e.add_argument("pipeline", choices=["llm", "orpheus", "dit", "qwen-omni", "qwen3-omni", "h3", "h3-fl2va"])
     e.set_defaults(fn=explain)
 
     s = sub.add_parser("serve", help="serve a model over an OpenAI-compatible API")
@@ -224,8 +232,10 @@ def main(argv: list[str] | None = None) -> None:
     h.add_argument("--out", default="h3.mp4")
     h.add_argument("--frames", type=int, default=124, help="at 24 fps, rounded up to 17 n + 5")
     h.add_argument("--seconds", type=float, help="5 to 15, in place of --frames: 15 is the longest, 345 frames")
-    h.add_argument("--height", type=int, default=768)
-    h.add_argument("--width", type=int, default=1344)
+    h.add_argument("--image", help="fl2va: the first keyframe; the canvas takes its aspect unless --height/--width")
+    h.add_argument("--last-image", help="fl2va: the last keyframe")
+    h.add_argument("--height", type=int, help="768 by default, or what the first keyframe's aspect gives")
+    h.add_argument("--width", type=int, help="1344 by default, or what the first keyframe's aspect gives")
     h.add_argument("--steps", type=int, default=50, help="sigma points, the final 0 among them: a forward fewer")
     h.add_argument("--seed", type=int, default=0)
     g.set_defaults(fn=generate)

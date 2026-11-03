@@ -314,9 +314,10 @@ class Llama(Stepper):
         h = self.rms_norm(x[batch.logits_idx], w["norm"], c.eps)
         return F.linear(h, w["lm_head"]).float()
 
-    def residual(self, batch: ArBatch, embeds: torch.Tensor | None = None) -> torch.Tensor:
+    def residual(self, batch: ArBatch, embeds: torch.Tensor | None = None, after=None) -> torch.Tensor:
         """The residual stream [T, hidden] after the last layer, before the final norm: what transformers reports
-        as `hidden_states[layers]` of a decoder that has more."""
+        as `hidden_states[layers]` of a decoder that has more.  `after(i, x)`, if given, is called with the residual
+        after layer i and may change it in place (Qwen3-VL adds its DeepStack features so)."""
         c, w = self.cfg, self.w
         T = batch.input_ids.shape[0]
         x = embeds if embeds is not None else w["embed"][batch.input_ids]
@@ -340,6 +341,8 @@ class Llama(Stepper):
             x = x + F.linear(o.reshape(T, q_dim), w[f"{i}.o"])
             h = self.rms_norm(x, w[f"{i}.ln2"], c.eps)
             x = x + self.mlp(i, h)
+            if after is not None:
+                after(i, x)
             if self.trace is not None:
                 self.trace.append(x.clone())
         return x

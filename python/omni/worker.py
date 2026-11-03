@@ -117,8 +117,10 @@ def serve(rank: int, device: str, memory: int | float, chunk_bytes: int, port: i
         if kind == "stop":
             break
         if kind == "classes":  # every page class, wherever it lives: a stepper may read one of another node
-            for cls, (p, page_bytes) in msg[1].items():
+            for cls, (p, page_bytes, name) in msg[1].items():
                 arena.classes[cls] = (arena if p == pool else None, page_bytes)
+                if p == pool:
+                    arena.named[name] = cls
         elif kind == "group":  # torch.distributed asks every worker to make every group, in one order
             handles[msg[1]] = dist.new_group(list(msg[1]))
         elif kind == "bind":
@@ -183,7 +185,7 @@ class Workers:
             self.procs.append(p)
         self.sizes = [self._first(i, "ready")[1] for i in range(len(devices))]
         self.engine = None
-        self.classes: dict[int, tuple[int, int]] = {}  # page class -> (pool, page bytes)
+        self.classes: dict[int, tuple[int, int, str]] = {}  # page class -> (pool, page bytes, name)
         self.launches: dict[int, tuple] = {}  # launch id -> (launch, its devices), until its leader reports
         self.groups: set[tuple[int, ...]] = set()  # the groups every worker has made
         self.bound: list[queue.SimpleQueue] = [queue.SimpleQueue() for _ in devices]

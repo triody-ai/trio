@@ -9,8 +9,10 @@ command line, prompt to mp4.
 import functools
 import io
 import json
+import re
 from pathlib import Path
 
+import numpy as np
 import pytest
 import torch
 
@@ -41,6 +43,7 @@ TRANSFORMER = dict(num_attention_heads=4, attention_head_dim=16, hidden_size=24,
                    time_embed_dim=10, rope_freq_dim=2)
 PROMPT = "a red fox runs through deep snow at dawn"  # 9 words: 497 rows, which 2 and 4 do not divide
 LAYER = h3.ENCODER_LAYER  # of the text encoder's 51: the real cut
+IMAGE = 120  # the tiny vocabulary's image token; then its video, vision start and vision end tokens
 
 
 @pytest.fixture(scope="module")
@@ -70,8 +73,13 @@ def checkpoint(tmp_path_factory):
                          rope_scaling={"rope_type": "default", "mrope_section": [2, 3, 3], "mrope_interleaved": True}),
         vision_config=dict(depth=1, hidden_size=32, intermediate_size=64, num_heads=2, out_hidden_size=64,
                            deepstack_visual_indexes=[0]),
+        image_token_id=IMAGE, video_token_id=IMAGE + 1, vision_start_token_id=IMAGE + 2, vision_end_token_id=IMAGE + 3,
         tie_word_embeddings=False)).eval()
     text.save_pretrained(root / "text_encoder")
+    # The real processor's, but for its least picture: a test canvas is smaller than the real one's 256x256.
+    transformers.Qwen2VLImageProcessor(patch_size=16, merge_size=2, temporal_patch_size=2, image_mean=[0.5] * 3,
+                                       image_std=[0.5] * 3, size={"shortest_edge": 1024, "longest_edge": 1 << 24},
+                                       ).save_pretrained(root / "processor")
     words = sorted(set(PROMPT.split()))
     tok = Tokenizer(models.WordLevel({w: i + 3 for i, w in enumerate(words)} | {"[UNK]": 1}, unk_token="[UNK]"))
     tok.pre_tokenizer = pre_tokenizers.Whitespace()
@@ -270,7 +278,7 @@ def test_the_decoder_matches_diffusers(checkpoint):
     root, _ = checkpoint
     c = canvas(root)
     engine = Engine("cpu", memory=64 * MB)
-    decoder = h3.Decoder(str(root), c, torch.float32)
+    decoder = h3.Vae(str(root), c, torch.float32)
     engine.add(decoder)
     torch.manual_seed(2)
     page = torch.randn(c.page_floats)
@@ -324,6 +332,212 @@ def denoised(root, devices: int, kind: str = "cpu", dtype: torch.dtype = torch.f
             pass
     (out,) = [e for e in events if e[0] == "output"]
     return torch.frombuffer(bytearray(out[5][1]), dtype=torch.float32)
+
+
+# ----- fl2va: keyframes ------------------------------------------------------------------------------------------
+
+
+def keyframe_pair() -> list:
+    """Two pictures neither of the canvas' size: the first is stretched onto it, the last cropped to cover it."""
+    from PIL import Image
+
+    g = np.random.default_rng(0)
+    return [Image.fromarray(g.integers(0, 256, (h, w, 3), dtype=np.uint8)) for h, w in ((40, 70), (50, 90))]
+
+
+def fl2va(root, **kw) -> h3.Request:
+    first, last = keyframe_pair()
+    return h3.Requests(root).make(PROMPT, 7, frames=124, size=(32, 64), image=first, last_image=last, **kw)
+
+
+def qwen3_vl_hidden(root, text_model, request: h3.Request) -> tuple[torch.Tensor, list[int]]:
+    """What transformers' Qwen3-VL makes of the request's prompt and pictures, and its text's tags as diffusers
+    tags them: the vision blocks' rows video, the rest text."""
+    ids = request.prompts["encoder"][1]
+    processor = transformers.Qwen2VLImageProcessor.from_pretrained(root / "processor")
+    vision = processor(images=h3.keyframes(keyframe_pair(), 32, 64), return_tensors="pt")
+    with torch.no_grad():
+        out = text_model.model(input_ids=torch.tensor([[IMAGE if t < 0 else t for t in ids]]),
+                               mm_token_type_ids=torch.tensor([[int(t < 0) for t in ids]]),
+                               pixel_values=vision["pixel_values"], image_grid_thw=vision["image_grid_thw"],
+                               output_hidden_states=True)
+    tags = [1] * len(ids)
+    for start, n in h3.Conditions.parse(request.conds["h3"][1]).vision:
+        tags[start : start + n] = [0] * n
+    return out.hidden_states[LAYER][0], tags
+
+
+def test_pictures_are_patched_as_qwen3_vl_s_processor_patches_them(checkpoint):
+    root, _ = checkpoint
+    engine = Engine("cpu", memory=64 * MB)
+    vision = h3.Vision(str(root), torch.float32)
+    engine.add(vision)
+    processor = transformers.Qwen2VLImageProcessor.from_pretrained(root / "processor")
+    for rgb in h3.keyframes(keyframe_pair(), 32, 64):
+        want = processor(images=[rgb], return_tensors="pt")
+        assert want["image_grid_thw"].tolist() == [[1, 2, 4]] and vision.grid(32, 64) == (1, 2)
+        torch.testing.assert_close(vision.patches(torch.from_numpy(rgb)), want["pixel_values"], rtol=0, atol=1e-6)
+
+
+def test_the_encoder_sees_pictures_as_qwen3_vl_does(checkpoint):
+    """Keyframes through the vision tower into the prompt where it says -1, DeepStack after the first layer, and
+    Qwen3-VL's positions: the hidden state at layer 50, against transformers' Qwen3VLModel on the same prompt."""
+    root, text_model = checkpoint
+    request = fl2va(root)
+    engine = Engine("cpu", memory=64 * MB)
+    engine.add(h3.Vision(str(root), torch.float32))
+    encoder = h3.Encoder(str(root), torch.float32, tokens_per_page=4)
+    engine.add(encoder)
+    p = Plan()
+    seen = p.add("vision", p.input("pictures"), outputs=("tokens",))
+    _, hidden = p.add("encoder", seen, outputs=("text", "hidden"))
+    p.output(hidden)
+    rows = []
+
+    def read(e):  # a page the client has read goes back: copy it now
+        if e[0] == "output":
+            ppc = encoder.hidden.shape[1]
+            rows.extend(encoder.hidden[q // ppc, q % ppc].clone() for q in e[5][2])
+
+    engine.submit(p, request.prompts, request.sampling, conds={"encoder": request.conds["encoder"]},
+                  inputs={"pictures": request.inputs["pictures"]}, on_event=read)
+    while engine.step():
+        pass
+    got = torch.stack(rows)
+    want, _ = qwen3_vl_hidden(root, text_model, request)
+    assert got.shape == want.shape
+    torch.testing.assert_close(got, want, rtol=1e-4, atol=1e-4)
+
+
+def test_fl2va_denoising_matches_diffusers_step_for_step(checkpoint):
+    """A first and a last keyframe, all the way through: the conditioner's latents, their rows in the sequence
+    and their time, the noise drawn for them first, every forward; against diffusers' fl2va blocks."""
+    from diffusers import AutoencoderKLMiniMaxH3, MiniMaxH3Scheduler, MiniMaxH3Transformer3DModel
+    from diffusers.modular_pipelines.minimax_h3.encoders import encode_vae_condition
+    from diffusers.modular_pipelines.minimax_h3.modular_blocks_minimax_h3 import MiniMaxH3FL2VACoreDenoiseStep
+
+    root, text_model = checkpoint
+    request = fl2va(root)
+    c = request.canvas
+    engine = Engine("cpu", memory=128 * MB)
+    transformer = h3.H3(str(root), c, steps=4, dtype=torch.float32)
+    engine.add(transformer)
+    engine.add(h3.Vision(str(root), torch.float32))
+    engine.add(h3.Encoder(str(root), torch.float32, tokens_per_page=4))
+    engine.add(h3.Vae(str(root), c, torch.float32))
+    p = Plan()
+    seen = p.add("vision", p.input("pictures"), outputs=("tokens",))
+    _, hidden = p.add("encoder", seen, outputs=("text", "hidden"))
+    rows = p.add("vae", p.input("conditions"), outputs=("rows",), name="conditioner")
+    p.output(p.add("h3", hidden, rows, outputs=("latents",)))
+    got = []
+
+    def read(e):
+        if e[0] == "output":
+            (page,) = e[5][2]
+            got.append(transformer.latents[page // transformer.latents.shape[1], page % transformer.latents.shape[1]].clone())
+        assert e[0] != "failed", e
+
+    engine.submit(p, request.prompts, request.sampling, conds={k: request.conds[k] for k in ("encoder", "h3")},
+                  inputs=request.inputs, on_event=read)
+    while engine.step():
+        pass
+    (page,) = got
+    video, audio = c.split(page[: c.page_floats])
+
+    vae = AutoencoderKLMiniMaxH3.from_pretrained(root / "vae").eval()
+    conditions = [encode_vae_condition(vae, torch.from_numpy(k).permute(2, 0, 1)[None, :, None], h3.PIXEL_MEAN,
+                                       h3.PIXEL_STD) for k in h3.keyframes(keyframe_pair(), 32, 64)]
+    embeds, tags = qwen3_vl_hidden(root, text_model, request)
+    pipe = MiniMaxH3FL2VACoreDenoiseStep().init_pipeline()
+    pipe.update_components(transformer=MiniMaxH3Transformer3DModel.from_pretrained(root / "transformer").eval(),
+                           scheduler=MiniMaxH3Scheduler(shift=12.0), audio_scheduler=MiniMaxH3Scheduler(shift=3.0))
+    want = pipe(prompt_embeds=embeds[None], text_token_tags=torch.tensor(tags), keyframe_anchors=("first", "last"),
+                condition_latents=conditions, num_frames=c.frames, height=c.height, width=c.width,
+                num_inference_steps=4, generator=torch.Generator().manual_seed(7), output=["latents", "audio_latents"])
+    torch.testing.assert_close(c.unpatchify(video), want["latents"][0], rtol=1e-4, atol=1e-4)
+    torch.testing.assert_close(audio.view(2, c.audio_latents, 32).transpose(1, 2), want["audio_latents"],
+                               rtol=1e-4, atol=1e-4)
+
+
+def fl2va_latents(root, devices: int) -> torch.Tensor:
+    """The latents three fl2va steps make, the transformer and the VAEs on `devices` CPU worker processes."""
+    request = fl2va(root)
+    c = request.canvas
+    with Engine(",".join(["cpu"] * devices), memory=256 * MB, processes=devices > 1) as engine:
+        everyone = tuple(range(devices))
+        engine.add(h3.H3(str(root), c, steps=4, dtype=torch.float32), device=everyone)
+        engine.add(h3.Vision(str(root), torch.float32))
+        engine.add(h3.Encoder(str(root), torch.float32, tokens_per_page=4))
+        engine.add(h3.Vae(str(root), c, torch.float32), device=everyone)
+        engine.add(Latents(c.page_floats))
+        p = Plan()
+        seen = p.add("vision", p.input("pictures"), outputs=("tokens",))
+        _, hidden = p.add("encoder", seen, outputs=("text", "hidden"))
+        rows = p.add("vae", p.input("conditions"), outputs=("rows",), name="conditioner")
+        p.output(p.add("latents", p.add("h3", hidden, rows, outputs=("latents",)), outputs=("bytes",)))
+        events = []
+        engine.submit(p, request.prompts, request.sampling, conds={k: request.conds[k] for k in ("encoder", "h3")},
+                      inputs=request.inputs, on_event=events.append)
+        while engine.step():
+            pass
+    (out,) = [e for e in events if e[0] == "output"]
+    return torch.frombuffer(bytearray(out[5][1]), dtype=torch.float32)
+
+
+def test_fl2va_split_over_two_devices_denoises_as_one_does(checkpoint):
+    """The condition rows, which only the leader reads, broadcast to the group with the text every step."""
+    root, _ = checkpoint
+    torch.testing.assert_close(fl2va_latents(root, 2), fl2va_latents(root, 1), rtol=1e-5, atol=1e-5)
+
+
+def test_omni_generate_makes_a_video_between_two_keyframes(checkpoint, tmp_path, capsys):
+    from omni import cli
+
+    root, _ = checkpoint
+    first, last = keyframe_pair()
+    first.save(tmp_path / "first.png")
+    last.save(tmp_path / "last.png")
+    out = tmp_path / "fl2va.mp4"
+    cli.main(["generate", str(root), "--pipeline", "h3", "--prompt", PROMPT, "--height", "32", "--width", "64",
+              "--image", str(tmp_path / "first.png"), "--last-image", str(tmp_path / "last.png"), "--steps", "3",
+              "--device", "cpu,cpu", "--memory", "1G", "--out", str(out)])
+    with av.open(io.BytesIO(out.read_bytes())) as box:
+        v = box.streams.video[0]
+        assert (v.width, v.height) == (64, 32) and sum(1 for _ in box.decode(video=0)) == 124
+    err = capsys.readouterr().err
+    assert "conditioner (vae)" in err and "vision" in err and "h3 2 steps" in err, err
+
+
+def test_the_conditioner_encodes_a_keyframe_as_diffusers_does(checkpoint):
+    from diffusers import AutoencoderKLMiniMaxH3
+    from diffusers.modular_pipelines.minimax_h3.encoders import encode_vae_condition
+
+    root, _ = checkpoint
+    engine = Engine("cpu", memory=64 * MB)
+    vae = h3.Vae(str(root), canvas(root), torch.float32)
+    engine.add(vae)
+    reference = AutoencoderKLMiniMaxH3.from_pretrained(root / "vae").eval()
+    for rgb in h3.keyframes(keyframe_pair(), 32, 64):
+        want = encode_vae_condition(reference, torch.from_numpy(rgb).permute(2, 0, 1)[None, :, None], h3.PIXEL_MEAN,
+                                    h3.PIXEL_STD)
+        torch.testing.assert_close(vae.condition(torch.from_numpy(rgb)), want, rtol=1e-5, atol=1e-5)
+
+
+def test_fl2va_positions_and_tags_are_diffusers_layout(checkpoint):
+    root, _ = checkpoint
+    request = fl2va(root)
+    c, want_ = request.canvas, h3.Conditions.parse(request.conds["h3"][1])
+    text = len(request.prompts["encoder"][1])
+    layout = h3.Layout.fl2va(text, c, want_.keyframes, want_.vision)
+    tags = torch.ones(text, dtype=torch.long)
+    for start, n in want_.vision:
+        tags[start : start + n] = 0
+    pos, row_tags, *_ = MiniMaxH3PrepareLayoutStep.build_packed_sequence(
+        tags, c.latent_frames, c.latent_height, c.latent_width, c.audio_latents, c.patch, h3.STEREO, h3.AUDIO,
+        h3.VIDEO, keyframe_anchors=("first", "last"))
+    assert torch.equal(layout.positions, pos)
+    assert [t for s in layout.segments for t in [s.tag] * s.rows] == row_tags.tolist()
 
 
 def denoised_each(root, default: h3.Canvas, conds: list[list[int]], largest: h3.Canvas | None = None,
@@ -385,7 +599,7 @@ def test_the_sequence_split_over_devices_denoises_as_one_does(checkpoint, device
     torch.testing.assert_close(denoised(root, devices), denoised(root, 1), rtol=1e-5, atol=1e-5)
 
 
-class Frames(h3.Decoder):
+class Frames(h3.Vae):
     """The decoder with tiles small enough that a test canvas has several (three of 32 pixels over its 64), writing
     its raw frames and sound rather than an mp4."""
 
@@ -463,7 +677,7 @@ def test_omni_generate_splits_the_transformer_over_two_devices(checkpoint, tmp_p
     with av.open(io.BytesIO(out.read_bytes())) as box:
         assert sum(1 for _ in box.decode(video=0)) == 124
     err = capsys.readouterr().err
-    assert "h3       steps 2, sequence over cpu,cpu" in err and "h3 2 steps" in err, err
+    assert re.search(r"h3 +steps 2, sequence over cpu,cpu", err) and "h3 2 steps" in err, err
 
 
 def test_an_urgent_video_overtakes_a_long_one(checkpoint, tmp_path):
@@ -563,15 +777,25 @@ def test_on_two_gpus_the_split_transformer_stays_close(checkpoint, tmp_path, cap
     assert "sequence over cuda:0,1" in capsys.readouterr().err
 
 
-def test_explain_prints_three_nodes(capsys):
+def test_explain_prints_three_nodes_and_fl2va_five(capsys):
     from omni import cli
 
     cli.main(["explain", "h3"])
     assert capsys.readouterr().out.splitlines() == [
-        "encoder                     -> encoder.text, encoder.hidden",
-        "h3       <- encoder.hidden  -> h3.latents",
-        "decoder  <- h3.latents      -> decoder.av",
-        "outputs  decoder.av",
+        "encoder                           -> encoder.text, encoder.hidden",
+        "h3             <- encoder.hidden  -> h3.latents",
+        "decoder (vae)  <- h3.latents      -> decoder.av",
+        "outputs        decoder.av",
+    ]
+    cli.main(["explain", "h3-fl2va"])
+    assert capsys.readouterr().out.splitlines() == [
+        "inputs             pictures, conditions",
+        "vision             <- pictures                          -> vision.tokens",
+        "encoder            <- vision.tokens                     -> encoder.text, encoder.hidden",
+        "conditioner (vae)  <- conditions                        -> conditioner.rows",
+        "h3                 <- encoder.hidden, conditioner.rows  -> h3.latents",
+        "decoder (vae)      <- h3.latents                        -> decoder.av",
+        "outputs            decoder.av",
     ]
 
 

@@ -159,10 +159,21 @@ def diffusion(stepper: str, decoder: str | None = None) -> Plan:
     return p
 
 
-def h3(encoder: str = "encoder", transformer: str = "h3", decoder: str = "decoder") -> Plan:
-    """MiniMax-H3: the prompt's hidden states, denoised into video and audio latents, decoded into an mp4."""
+def h3(keyframes: bool = False, encoder: str = "encoder", transformer: str = "h3", vae: str = "vae",
+       vision: str = "vision") -> Plan:
+    """MiniMax-H3: the prompt's hidden states, denoised into video and audio latents, decoded into an mp4.
+
+    With `keyframes` (fl2va), the request's keyframes come in twice, as the vision tower sees them (`pictures`,
+    whose tokens the prompt reads where it says -1) and as the VAE encodes them (`conditions`, into rows of
+    condition latents); the transformer reads the hidden states, then the rows."""
     p = Plan()
-    _, hidden = p.add(encoder, outputs=("text", "hidden"))
-    latents = p.add(transformer, hidden, outputs=("latents",))
-    p.output(p.add(decoder, latents, outputs=("av",)))
+    if keyframes:
+        seen = p.add(vision, p.input("pictures"), outputs=("tokens",))
+        _, hidden = p.add(encoder, seen, outputs=("text", "hidden"))
+        rows = p.add(vae, p.input("conditions"), outputs=("rows",), name="conditioner")
+        latents = p.add(transformer, hidden, rows, outputs=("latents",))
+    else:
+        _, hidden = p.add(encoder, outputs=("text", "hidden"))
+        latents = p.add(transformer, hidden, outputs=("latents",))
+    p.output(p.add(vae, latents, outputs=("av",), name="decoder"))
     return p

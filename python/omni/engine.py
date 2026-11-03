@@ -211,7 +211,7 @@ class Engine:
         if self.workers is None:
             return self.arenas[device].page_class(name, page_bytes)
         cls = self.core.page_class(name, page_bytes, self.pools[device])
-        self.workers.classes[cls] = (self.pools[device], page_bytes)
+        self.workers.classes[cls] = (self.pools[device], page_bytes, name)
         return cls
 
     def shutdown(self) -> None:
