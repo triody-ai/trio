@@ -1002,6 +1002,29 @@ def test_omni_generate_on_cuda(checkpoint, tmp_path, capsys):
 
 
 @pytest.mark.gpu
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="needs two GPUs")
+@pytest.mark.parametrize("task", ["fl2va", "ref2va"])
+def test_keyframes_and_references_on_two_gpus(checkpoint, tmp_path, task):
+    """The CUDA paths of what conditions a video: the vision tower and the VAEs' encoders in bfloat16, the
+    condition rows broadcast over NCCL, ref2va's clean audio with them."""
+    from PIL import Image
+
+    from omni import cli
+
+    root, _ = checkpoint
+    g = np.random.default_rng(3)
+    for name in ("a", "b"):
+        Image.fromarray(g.integers(0, 256, (40, 70, 3), dtype=np.uint8)).save(tmp_path / f"{name}.png")
+    media = (["--image", str(tmp_path / "a.png"), "--last-image", str(tmp_path / "b.png")] if task == "fl2va" else
+             ["--ref", str(tmp_path / "a.png")])
+    out = tmp_path / f"{task}.mp4"
+    cli.main(["generate", str(root), "--pipeline", "h3", "--prompt", PROMPT, "--height", "32", "--width", "64",
+              *media, "--steps", "3", "--device", "cuda:0,cuda:1", "--memory", "2G", "--out", str(out)])
+    with av.open(io.BytesIO(out.read_bytes())) as box:
+        assert sum(1 for _ in box.decode(video=0)) == 124
+
+
+@pytest.mark.gpu
 @pytest.mark.skipif(torch.cuda.device_count() < 2, reason="needs two CUDA devices")
 def test_on_two_gpus_the_split_transformer_stays_close(checkpoint, tmp_path, capsys):
     """NCCL, bfloat16 and the CUDA kernels under the split, against one CPU device in float32; then the whole

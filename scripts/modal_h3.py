@@ -6,6 +6,7 @@
     modal run scripts/modal_h3.py::main --prompt "A cat ..."     # -> h3.mp4, and a line of timings
     modal run scripts/modal_h3.py::main --prompt "..." --gpus 4  # the transformer split over four H200s
     modal run scripts/modal_h3.py::urgent --prompt "..."         # an urgent video behind a long one, four H200s
+    modal run scripts/modal_h3.py::tasks                         # fl2va, 15 s of t2va and ref2va, four H200s
 
 All share the Volume `omni-hf-cache` (the Hugging Face cache). `download`
 writes only what t2va reads: the transformer, both VAEs, the tokenizer,
@@ -251,6 +252,143 @@ def urgent4(prompt: str, after: float, within: float, profile: str) -> dict[str,
         (Path(HF) / "omni" / "urgent" / name).write_bytes(data)
     hf_cache.commit()
     return files
+
+
+def _video(engine, request, done: dict) -> dict:
+    """One request run to its mp4, and where its time went, stage by stage, from the engine's launch log."""
+    import logging
+    import time
+    from collections import defaultdict
+
+    launches: dict[str, list[float]] = defaultdict(list)
+
+    class Launches(logging.Handler):
+        def emit(self, r: logging.LogRecord) -> None:
+            if r.msg.startswith("%s: %d rows"):
+                launches[r.args[0]].append(r.args[2] / 1e3)
+
+    log = logging.getLogger("omni")
+    log.setLevel(logging.DEBUG)
+    handler = Launches()
+    log.addHandler(handler)
+    events, t0 = [], time.perf_counter()
+    try:
+        request.submit(engine, on_event=events.append)
+        while engine.step():
+            pass
+    finally:
+        log.removeHandler(handler)
+    total = time.perf_counter() - t0
+    out = [e for e in events if e[0] == "output"]
+    if not out:
+        raise RuntimeError(events[-1][2] if events else "no output")
+    cv = request.canvas
+    steps = launches.get("h3") or launches.get("h3_ref")
+    done["mp4"] = out[0][5][1]
+    return {"frames": cv.frames, "seconds": round(cv.seconds, 3), "size": f"{cv.width}x{cv.height}",
+            "prompt_tokens": len(request.prompts["encoder"][1]), "vision_s": round(sum(launches["vision"]), 2),
+            "encoder_s": round(sum(launches["encoder"]), 2), "steps": len(steps),
+            "step_s": round(sum(steps[1:]) / max(1, len(steps) - 1), 3), "first_step_s": round(steps[0], 2),
+            "vae_s": round(sum(launches["vae"]), 2), "prompt_to_mp4_s": round(total, 1)}
+
+
+@app.function(gpu="H200:4", **GENERATE)
+def tasks4(prompt: str, keyframes: list[bytes], picture: bytes, ref_prompt: str, sound: bytes) -> dict:
+    """The three tasks on four H200s, one container: fl2va between two keyframes and t2va at the longest, on
+    `transformer`; then ref2va from a picture and a sound, on `transformer_ref`.  Every number and every mp4."""
+    import argparse
+    import io
+    import json
+    import subprocess
+    import sys
+    import time
+    import traceback
+
+    import numpy as np
+    import torch
+    from diffusers.modular_pipelines.minimax_h3.references import MiniMaxH3AudioReference, MiniMaxH3ImageReference
+    from PIL import Image
+
+    from omni import cli
+    from omni.models import h3
+
+    gpus = subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True,
+                          check=True).stdout.strip().splitlines()
+    model = _snapshot()
+    a = argparse.Namespace(model=model, device=",".join(f"cuda:{i}" for i in range(len(gpus))), memory="0.9",
+                           steps=50, seconds=None, frames=124, height=None, width=None)
+    g = h3.Geometry.load(model)
+    requests, largest = h3.Requests(model, g.largest()), g.largest()
+    results, files = {"gpus": gpus}, {}
+    out = Path(HF) / "omni" / "tasks"
+    out.mkdir(parents=True, exist_ok=True)
+
+    def keep(name: str, what) -> None:  # every result as it is made, in the Volume too
+        if isinstance(what, bytes):
+            files[name] = what
+            (out / name).write_bytes(what)
+        (out / "tasks.json").write_text(json.dumps(results, indent=1))
+        hf_cache.commit()
+
+    def video(name: str, engine, request) -> None:
+        print(f"--- {name}: {request.canvas.frames} frames at {request.canvas.width}x{request.canvas.height}",
+              file=sys.stderr)
+        try:
+            done = {}
+            results[name] = _video(engine, request, done)
+            keep(f"{name}.mp4", done["mp4"])
+        except Exception as e:  # noqa: BLE001  (record it, and go on to the next)
+            traceback.print_exc()
+            results[name] = {"error": f"{type(e).__name__}: {e}"}
+        print(f"{name}: {results[name]}", file=sys.stderr)
+        keep("tasks.json", None)
+
+    first, last = (Image.open(io.BytesIO(k)) for k in keyframes)
+    t0 = time.perf_counter()
+    with cli.h3_engine(a, g.canvas(), keyframes=True, largest=largest) as (engine, _):
+        results["load_s"] = round(time.perf_counter() - t0, 1)
+        video("fl2va", engine, requests.make(prompt, 0, image=first, last_image=last))
+        video("t2va-15s", engine, requests.make(prompt, 0, seconds=15))
+    t0 = time.perf_counter()
+    with cli.h3_engine(a, g.canvas(), ref2va=True, largest=largest) as (engine, _):
+        results["ref2va_load_s"] = round(time.perf_counter() - t0, 1)
+        wave = torch.from_numpy(np.frombuffer(sound, dtype=np.float32).reshape(2, -1).copy())
+        refs = [MiniMaxH3ImageReference(image=Image.open(io.BytesIO(picture))),
+                MiniMaxH3AudioReference(audio=wave, sample_rate=32000)]
+        video("ref2va", engine, requests.make(ref_prompt, 0, references=refs))
+    print(json.dumps(results, indent=1))
+    return {"tasks.json": json.dumps(results, indent=1).encode(), **files}
+
+
+@app.local_entrypoint()
+def tasks(video: str = "h3-final.mp4", out: str = "bench/results/h3/tasks"):
+    """fl2va, a 15-second t2va and ref2va on four H200s, conditioned on `video`: its first and last frames are the
+    keyframes, its middle frame the picture, its sound the sound."""
+    import io
+
+    import av
+    import numpy as np
+    from PIL import Image
+
+    prompt = (ROOT / "bench" / "h3" / "violinist.txt").read_text().strip()
+    with av.open(video) as box:
+        frames = [f.to_ndarray(format="rgb24") for f in box.decode(video=0)]
+    with av.open(video) as box:
+        wave = np.concatenate([f.to_ndarray() for f in box.decode(audio=0)], axis=-1).astype(np.float32)
+
+    def png(rgb) -> bytes:
+        buf = io.BytesIO()
+        Image.fromarray(rgb).save(buf, "PNG")
+        return buf.getvalue()
+
+    ref_prompt = ("The man in Picture 1 keeps playing his violin under the lamp of the same rain-wet street at "
+                  "night, the melody of Audio 1 rising as the camera circles him slowly.")
+    files = tasks4.remote(prompt, [png(frames[0]), png(frames[-1])], png(frames[len(frames) // 2]), ref_prompt,
+                          wave[:2, : 32000 * 4].tobytes())
+    Path(out).mkdir(parents=True, exist_ok=True)
+    for name, data in files.items():
+        (Path(out) / name).write_bytes(data)
+        print(f"{out}/{name}: {len(data) / 2**20:.1f} MiB")
 
 
 @app.local_entrypoint()
