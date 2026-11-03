@@ -85,6 +85,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--device", default="cuda:0,cuda:1,cuda:2,cuda:3")
     p.add_argument("--memory", default="0.9")
     p.add_argument("--frames", type=int, default=124)
+    p.add_argument("--seconds", type=float, help="5 to 15, in place of --frames")
     p.add_argument("--height", type=int, default=768)
     p.add_argument("--width", type=int, default=1344)
     p.add_argument("--steps", type=int, default=50)

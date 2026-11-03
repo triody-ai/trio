@@ -3,8 +3,8 @@
 Each fuses what diffusers does in several elementwise passes into one read and one write, and rounds where
 diffusers' passes round, as they write out each result (`reference.py` has the same ops written as those
 passes): an elementwise one makes their bytes, one with a norm their bytes to an ulp, as its sum adds in its
-own order.  Rows come in up to three contiguous spans (a packed sequence's text, audio and video) and a span
-takes its own row of a modulation table [3, hidden].
+own order.  Every row takes its own row of a modulation table [K, hidden], `which[row]`: a packed sequence's
+text, its audio, its video and its conditions are modulated each by their time and their modality.
 """
 
 from __future__ import annotations
@@ -28,8 +28,8 @@ def _rounded(x, dt: tl.constexpr):
         return x.to(dt).to(tl.float32)
 
 
-@triton.jit(do_not_specialize=["b1", "b2"])
-def _modulated_norm(X, W, SHIFT, SCALE, Y, eps, b1, b2, stride_x, stride_m, N: tl.constexpr, BLOCK: tl.constexpr):
+@triton.jit
+def _modulated_norm(X, W, SHIFT, SCALE, WHICH, Y, eps, stride_x, stride_m, N: tl.constexpr, BLOCK: tl.constexpr):
     row = tl.program_id(0)
     i = tl.arange(0, BLOCK)
     ok = i < N
@@ -38,45 +38,45 @@ def _modulated_norm(X, W, SHIFT, SCALE, Y, eps, b1, b2, stride_x, stride_m, N: t
     inv = tl.rsqrt(tl.sum(x * x, 0) / N + eps)
     w = tl.load(W + i, mask=ok, other=0.0).to(tl.float32)
     h = _rounded(x * inv * w, dt)
-    span = (row >= b1).to(tl.int32) + (row >= b2).to(tl.int32)
-    scale = tl.load(SCALE + span * stride_m + i, mask=ok, other=0.0).to(tl.float32)
-    shift = tl.load(SHIFT + span * stride_m + i, mask=ok, other=0.0).to(tl.float32)
+    m = tl.load(WHICH + row)
+    scale = tl.load(SCALE + m * stride_m + i, mask=ok, other=0.0).to(tl.float32)
+    shift = tl.load(SHIFT + m * stride_m + i, mask=ok, other=0.0).to(tl.float32)
     h = _rounded(h * _rounded(1.0 + scale, dt), dt)
     tl.store(Y + row * N + i, _rounded(h + shift, dt).to(dt), mask=ok)
 
 
 @register("modulated_norm", cuda)
-def modulated_norm(x, weight, eps, shift, scale, starts):
+def modulated_norm(x, weight, eps, shift, scale, which):
     n, hidden = x.shape
     if x.stride(1) != 1:
         x = x.contiguous()
     y = torch.empty(n, hidden, dtype=x.dtype, device=x.device)
-    _modulated_norm[(n,)](x, weight, shift, scale, y, eps, *starts, x.stride(0), shift.stride(0), N=hidden,
+    _modulated_norm[(n,)](x, weight, shift, scale, which, y, eps, x.stride(0), shift.stride(0), N=hidden,
                           BLOCK=triton.next_power_of_2(hidden), num_warps=4 if hidden <= 1024 else 8)  # as rms_norm
     return y
 
 
-@triton.jit(do_not_specialize=["b1", "b2"])
-def _gated_add(X, H, GATE, b1, b2, stride_x, stride_h, stride_m, n, BLOCK: tl.constexpr):
+@triton.jit
+def _gated_add(X, H, GATE, WHICH, stride_x, stride_h, stride_m, n, BLOCK: tl.constexpr):
     row = tl.program_id(1).to(tl.int64)
     i = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     ok = i < n
     dt = X.dtype.element_ty
-    span = (row >= b1).to(tl.int64) + (row >= b2).to(tl.int64)
+    m = tl.load(WHICH + row).to(tl.int64)
     h = tl.load(H + row * stride_h + i, mask=ok, other=0.0).to(tl.float32)
-    g = tl.load(GATE + span * stride_m + i, mask=ok, other=0.0).to(tl.float32)
+    g = tl.load(GATE + m * stride_m + i, mask=ok, other=0.0).to(tl.float32)
     x = tl.load(X + row * stride_x + i, mask=ok, other=0.0).to(tl.float32)
     tl.store(X + row * stride_x + i, _rounded(x + _rounded(h * g, dt), dt).to(dt), mask=ok)
 
 
 @register("gated_add", cuda)
-def gated_add(x, h, gate, starts):
+def gated_add(x, h, gate, which):
     n, hidden = x.shape
-    _gated_add[(triton.cdiv(hidden, 1024), n)](x, h, gate, *starts, x.stride(0), h.stride(0), gate.stride(0), hidden,
+    _gated_add[(triton.cdiv(hidden, 1024), n)](x, h, gate, which, x.stride(0), h.stride(0), gate.stride(0), hidden,
                                                BLOCK=1024)
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["n"])
 def _qkv_heads(QKV, QN, KN, COS, SIN, OUT, eps, n, stride_row, stride_rope, HEADS: tl.constexpr,
                SHARE: tl.constexpr, D: tl.constexpr, ROT: tl.constexpr, BLOCK_R: tl.constexpr, BLOCK_D: tl.constexpr):
     """Rows [BLOCK_R] of one head of q, k or v (program axis 1: which * HEADS + head), to where they are sent."""

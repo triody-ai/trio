@@ -88,7 +88,8 @@ def h3_engine(a: argparse.Namespace) -> Iterator[tuple]:
 
     device = _device(a.device)
     dtype = torch.float32 if device.startswith("cpu") else torch.bfloat16
-    canvas = h3.Canvas.load(a.model, a.frames, a.height, a.width)
+    geometry = h3.Geometry.load(a.model)
+    canvas = geometry.canvas(geometry.frames(a.seconds) if a.seconds else a.frames, a.height, a.width)
     steppers = encoder, transformer, decoder = (h3.Encoder(a.model, dtype), h3.H3(a.model, canvas, a.steps, dtype),
                                                 h3.Decoder(a.model, canvas, dtype))
     everyone = tuple(range(len(device.split(","))))
@@ -222,6 +223,7 @@ def main(argv: list[str] | None = None) -> None:
     h = g.add_argument_group("h3")
     h.add_argument("--out", default="h3.mp4")
     h.add_argument("--frames", type=int, default=124, help="at 24 fps, rounded up to 17 n + 5")
+    h.add_argument("--seconds", type=float, help="5 to 15, in place of --frames: 15 is the longest, 345 frames")
     h.add_argument("--height", type=int, default=768)
     h.add_argument("--width", type=int, default=1344)
     h.add_argument("--steps", type=int, default=50, help="sigma points, the final 0 among them: a forward fewer")

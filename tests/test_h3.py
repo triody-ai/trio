@@ -98,7 +98,7 @@ def reference_hidden(text_model, ids) -> torch.Tensor:
 # ----- the geometry and what is ported ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("frames,height,width", [(124, 768, 1344), (124, 32, 64), (360, 1344, 768), (130, 512, 512)])
+@pytest.mark.parametrize("frames,height,width", [(124, 768, 1344), (124, 32, 64), (345, 1344, 768), (130, 512, 512)])
 def test_canvas_and_positions_match_diffusers(checkpoint, frames, height, width):
     root, _ = checkpoint
     c = canvas(root, frames, height, width)
@@ -117,6 +117,29 @@ def test_canvas_and_positions_match_diffusers(checkpoint, frames, height, width)
         assert torch.equal(video, torch.arange(text + c.audio_rows, S))
         assert S == text + c.audio_rows + c.video_rows
         assert torch.equal(h3.positions(text, c), pos)
+
+
+@pytest.mark.parametrize("seconds,frames", [(5, 124), (10, 243), (12.5, 311), (15, 345)])
+def test_seconds_are_the_frames_diffusers_aligns_to_and_fifteen_is_its_longest(checkpoint, seconds, frames):
+    g = h3.Geometry.load(checkpoint[0])
+    assert g.frames(seconds) == frames
+    assert mp.align_num_frames(frames, 17, 5) == frames and frames / 24 <= 15
+    with pytest.raises(ValueError, match="5 to 15 seconds"):
+        g.canvas(360, 768, 1344)  # aligned to 362, 15.08 s: diffusers refuses it too
+    with pytest.raises(ValueError, match="5 to 15 seconds"):
+        g.frames(4)
+
+
+@pytest.mark.parametrize("aspect", [(16, 9), (9, 16), (1, 1), (4, 3), (1, 4), (4, 1), (1920, 1080), (1000, 777)])
+def test_a_canvas_is_resolved_from_an_aspect_as_diffusers_resolves_it(checkpoint, aspect):
+    g = h3.Geometry.load(checkpoint[0])
+    assert g.size(*aspect) == mp.resolve_canvas_size(*aspect, 32, 768, 768 * 1344)
+    assert g.largest().page_floats >= g.canvas(345, *g.size(*aspect)).page_floats
+
+
+def test_aspects_beyond_four_to_one_are_refused(checkpoint):
+    with pytest.raises(ValueError, match="1:4 to 4:1"):
+        h3.Geometry.load(checkpoint[0]).size(5, 1)
 
 
 def test_patchify_is_diffusers_and_unpatchify_undoes_it(checkpoint):
@@ -172,7 +195,7 @@ def test_the_transformer_matches_diffusers(checkpoint):
         want = reference(hidden_states=video[None], audio_hidden_states=audio[None], encoder_hidden_states=text[None],
                          timestep=times, timestep_indices=which, token_tags=tags, position_ids=pos, video_indices=vidx,
                          audio_indices=aidx, text_indices=widx, return_dict=False)
-        got = model.forward(text, video, audio, tv, ta)
+        got = model.forward(text, video, audio, torch.stack([tv, ta]), model.ready(h3.Layout.t2va(T, c)))
     torch.testing.assert_close(got[0], want[0][0], rtol=1e-5, atol=1e-5)
     torch.testing.assert_close(got[1], want[1][0], rtol=1e-5, atol=1e-5)
 
@@ -251,7 +274,7 @@ def test_the_decoder_matches_diffusers(checkpoint):
     engine.add(decoder)
     torch.manual_seed(2)
     page = torch.randn(c.page_floats)
-    frames, sound = (x.numpy() for x in decoder.decode(page))
+    frames, sound = (x.numpy() for x in decoder.decode(page, c))
     video, audio = c.split(page)
 
     pipe = MiniMaxH3DecodeStep().init_pipeline()
@@ -301,6 +324,55 @@ def denoised(root, devices: int, kind: str = "cpu", dtype: torch.dtype = torch.f
             pass
     (out,) = [e for e in events if e[0] == "output"]
     return torch.frombuffer(bytearray(out[5][1]), dtype=torch.float32)
+
+
+def denoised_each(root, default: h3.Canvas, conds: list[list[int]], largest: h3.Canvas | None = None,
+                  devices: int = 1) -> list[torch.Tensor]:
+    """The latents three steps make of each request, all in one engine: cond [seed] or [seed, frames, h, w]."""
+    big = largest or default
+    with Engine(",".join(["cpu"] * devices), memory=256 * MB, processes=devices > 1) as engine:
+        engine.add(h3.H3(str(root), default, steps=4, dtype=torch.float32, largest=largest),
+                   device=tuple(range(devices)))
+        engine.add(h3.Encoder(str(root), torch.float32, tokens_per_page=4))
+        engine.add(Latents(big.page_floats))
+        p = Plan()
+        _, hidden = p.add("encoder", outputs=("text", "hidden"))
+        p.output(p.add("latents", p.add("h3", hidden, outputs=("latents",)), outputs=("bytes",)))
+        events = {i: [] for i in range(len(conds))}
+        for i, cond in enumerate(conds):
+            engine.submit(p, {"encoder": ("tokens", tokens(root))}, {"encoder": {"max_new": 0}},
+                          conds={"h3": ("tokens", cond)}, on_event=events[i].append)
+        while engine.step():
+            pass
+    out = []
+    for i in range(len(conds)):
+        failed = [e[2] for e in events[i] if e[0] == "failed"]
+        if failed:
+            raise RuntimeError(failed[0])
+        out.append(torch.frombuffer(bytearray(next(e for e in events[i] if e[0] == "output")[5][1]), dtype=torch.float32))
+    return out
+
+
+def test_each_request_brings_its_canvas(checkpoint):
+    """Two videos of different lengths and shapes in one engine, interleaved a step at a time: each the latents a
+    stepper made for its canvas alone makes."""
+    root, _ = checkpoint
+    small, tall = canvas(root), canvas(root, 141, 64, 32)
+    largest = canvas(root, 141, 64, 64)
+    both = denoised_each(root, small, [[7], [7, *tall.tokens]], largest=largest)
+    (alone,) = denoised_each(root, tall, [[7]])
+    torch.testing.assert_close(both[1][: tall.page_floats], alone, rtol=0, atol=0)
+    (first,) = denoised_each(root, small, [[7]])
+    torch.testing.assert_close(both[0][: small.page_floats], first, rtol=0, atol=0)
+    # Split over two devices, the same.
+    two = denoised_each(root, small, [[7, *tall.tokens]], largest=largest, devices=2)
+    torch.testing.assert_close(two[0][: tall.page_floats], alone, rtol=1e-5, atol=1e-5)
+
+
+def test_a_canvas_larger_than_the_pages_is_refused(checkpoint):
+    root, _ = checkpoint
+    with pytest.raises(RuntimeError, match="larger than the 124-frame 64x32 this serves"):
+        denoised_each(root, canvas(root), [[7, 141, 64, 64]])
 
 
 @pytest.mark.parametrize("devices", [2, 4])
@@ -456,7 +528,7 @@ def test_on_cuda_in_bfloat16_the_encoder_and_transformer_stay_close(checkpoint):
                          timestep=times, timestep_indices=which, token_tags=tags, position_ids=pos, video_indices=vidx,
                          audio_indices=aidx, text_indices=widx, return_dict=False)
         cuda = lambda x: x.cuda()  # noqa: E731
-        ours = model.forward(*map(cuda, (text, video, audio, torch.tensor(0.3), torch.tensor(0.6))))
+        ours = model.forward(*map(cuda, (text, video, audio, torch.tensor([0.3, 0.6]))), model.ready(h3.Layout.t2va(T, c)))
     assert close(ours[0], want[0][0]) < 0.05 and close(ours[1], want[1][0]) < 0.05
 
 

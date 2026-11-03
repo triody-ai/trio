@@ -232,35 +232,39 @@ def test_full_attention_on_hopper_matches_reference(rows):
     torch.testing.assert_close(flash.full_attention(q, k, v), reference.full_attention(q, k, v), atol=2e-2, rtol=2e-2)
 
 
-def dit_case(n=301, hidden=640, starts=(7, 40), seed=0):
-    """Residual rows in three spans (text, audio, video), and a block's modulations, as an H3 forward has them."""
+def dit_case(n=301, hidden=640, seed=0):
+    """Residual rows and a block's modulations, as an H3 forward has them: rows in runs, each run its own row of the
+    table, as [text | audio | video] lay them out or a request's conditions interleave them."""
     g = torch.Generator(device="cuda").manual_seed(seed)
     x = torch.randn(n, hidden, device="cuda", generator=g).bfloat16()
     w = (1 + 0.1 * torch.randn(hidden, device="cuda", generator=g)).bfloat16()
-    mod = (0.5 * torch.randn(3, 6, hidden, device="cuda", generator=g)).bfloat16()
-    return x, w, mod, starts
+    mod = (0.5 * torch.randn(5, 6, hidden, device="cuda", generator=g)).bfloat16()
+    which = torch.tensor([0] * 7 + [1] * 33 + [2] * 200 + [3] * 3 + [4] * 4 + [0] * 54, device="cuda",
+                         dtype=torch.int32)
+    return x, w, mod, which
 
 
-@pytest.mark.parametrize("starts", [(7, 40), (0, 0), (0, 301), (301, 301)])  # every span, and empty ones
-def test_dit_passes_fused_make_what_the_unfused_ones_do(starts):
+def test_dit_passes_fused_make_what_the_unfused_ones_do():
     from omni.kernels import dit
 
-    x, w, mod, starts = dit_case(starts=starts)
-    spans = [(0, starts[0]), (starts[0], starts[1]), (starts[1], len(x))]
-    want = paged.rms_norm(x, w, 1e-5)  # the norm the model ran before, then a pass an operation
-    for i, (lo, hi) in enumerate(spans):
-        want[lo:hi].mul_(1.0 + mod[i, 1]).add_(mod[i, 0])
-    got = dit.modulated_norm(x, w, 1e-5, mod[:, 0], mod[:, 1], starts)
+    x, w, mod, which = dit_case()
+    runs, counts = torch.unique_consecutive(which, return_counts=True)
+    bounds = [0, *torch.cumsum(counts, 0).tolist()]
+    want = paged.rms_norm(x, w, 1e-5)  # the norm the model ran before, then a pass an operation, run by run
+    for m, lo, hi in zip(runs.tolist(), bounds, bounds[1:]):
+        want[lo:hi].mul_(1.0 + mod[m, 1]).add_(mod[m, 0])
+    got = dit.modulated_norm(x, w, 1e-5, mod[:, 0], mod[:, 1], which)
     # An ulp apart, where the norm's sum adds in another order and lands the other side of a rounding.
     torch.testing.assert_close(got, want, atol=2**-6, rtol=2**-7)
     assert (got != want).float().mean() < 0.02
-    torch.testing.assert_close(got, reference.modulated_norm(x, w, 1e-5, mod[:, 0], mod[:, 1], starts))
+    torch.testing.assert_close(got, reference.modulated_norm(x, w, 1e-5, mod[:, 0], mod[:, 1], which.long()),
+                               atol=2**-6, rtol=2**-7)
 
     h = torch.randn_like(x)
     want = x.clone()
-    for i, (lo, hi) in enumerate(spans):
-        want[lo:hi].add_(h[lo:hi].clone().mul_(mod[i, 2]))
-    dit.gated_add(x, h, mod[:, 2], starts)
+    for m, lo, hi in zip(runs.tolist(), bounds, bounds[1:]):
+        want[lo:hi].add_(h[lo:hi].clone().mul_(mod[m, 2]))
+    dit.gated_add(x, h, mod[:, 2], which)
     assert torch.equal(x, want)
 
 
