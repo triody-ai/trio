@@ -127,8 +127,8 @@ def generate_h3(a: argparse.Namespace) -> None:
         f.write(out[0][5][1])
     steps = launches[transformer.manifest.name]
     print(f"load {loaded:.1f}s · encoder {sum(launches[encoder.manifest.name]):.2f}s · "
-          f"h3 {len(steps)} steps × {sum(steps) / max(len(steps), 1):.2f}s · decoder {sum(launches[decoder.manifest.name]):.1f}s"
-          f" · {total:.1f}s from prompt to {a.out}", file=sys.stderr)
+          f"h3 {len(steps)} steps × {sum(steps) / len(steps):.2f}s (the first {steps[0]:.2f}s) · "
+          f"decoder {sum(launches[decoder.manifest.name]):.1f}s · {total:.1f}s from prompt to {a.out}", file=sys.stderr)
 
 
 def convert_dit(a: argparse.Namespace) -> None:

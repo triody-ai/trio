@@ -108,9 +108,12 @@ def _snapshot() -> str:
 
 
 def _generate(prompt: str, frames: int, height: int, width: int, steps: int, seed: int) -> bytes:
+    import os
     import sys
     import time
 
+    # Triton's compiled kernels, kept in the Volume: a run after the first compiles nothing.
+    os.environ.setdefault("TRITON_CACHE_DIR", f"{HF}/omni/triton")
     import torch
 
     from omni import cli
