@@ -9,6 +9,7 @@ command line, prompt to mp4.
 import functools
 import io
 import json
+from pathlib import Path
 
 import pytest
 import torch
@@ -391,6 +392,27 @@ def test_omni_generate_splits_the_transformer_over_two_devices(checkpoint, tmp_p
         assert sum(1 for _ in box.decode(video=0)) == 124
     err = capsys.readouterr().err
     assert "h3       steps 2, sequence over cpu,cpu" in err and "h3 2 steps" in err, err
+
+
+def test_an_urgent_video_overtakes_a_long_one(checkpoint, tmp_path):
+    """bench/h3/urgent.py on two CPU workers: the urgent video, in as the long one starts, is out first."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("urgent", Path(__file__).parent.parent / "bench/h3/urgent.py")
+    urgent = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(urgent)
+    root, _ = checkpoint
+    urgent.main([str(root), "--prompt", PROMPT, "--frames", "124", "--height", "32", "--width", "64", "--steps", "6",
+                 "--device", "cpu,cpu", "--memory", "1G", "--after", "0", "--within", "60", "--out", str(tmp_path),
+                 "--json", str(tmp_path / "urgent.json")])
+    r = json.loads((tmp_path / "urgent.json").read_text())
+    assert r["urgent"]["out"] < r["long"]["out"], r
+    assert r["stages"]["h3 steps"] == 5 and {p.name for p in tmp_path.glob("*.mp4")} == {"alone.mp4", "long.mp4", "urgent.mp4"}
+    # The long video's steps wait while the urgent one's run: none of its after the urgent one's first, until its last.
+    steps = [requests[0] for _, name, requests, _ in r["timeline"] if name == "h3"]
+    first = steps.index(r["urgent"]["request"])
+    last = len(steps) - 1 - steps[::-1].index(r["urgent"]["request"])
+    assert set(steps[first : last + 1]) == {r["urgent"]["request"]}, steps
 
 
 @pytest.mark.gpu

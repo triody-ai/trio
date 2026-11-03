@@ -362,7 +362,8 @@ class Engine:
 
     def _report(self, launch, outputs, elapsed: float, lane: bool = True) -> None:
         """What a launch made, or the exception it raised, to the scheduler; and, from a lane, the next tick."""
-        log.debug("%s: %d rows in %.1f ms", self.steppers[launch.stepper].manifest.name, len(launch.rows), elapsed * 1e3)
+        log.debug("%s: %d rows in %.1f ms, of requests %s", self.steppers[launch.stepper].manifest.name,
+                  len(launch.rows), elapsed * 1e3, [r.request for r in launch.rows])
         with self.wake:
             if isinstance(outputs, Exception):
                 self.core.fail_launch(launch.id, f"{type(outputs).__name__}: {outputs}")

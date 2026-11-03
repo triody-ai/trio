@@ -5,6 +5,7 @@
     modal run scripts/modal_h3.py::smoke                      # the GPU tests on tiny models, on two small GPUs
     modal run scripts/modal_h3.py --prompt "A cat ..."        # -> h3.mp4, and a line of timings
     modal run scripts/modal_h3.py --prompt "..." --gpus 4     # the transformer split over four H200s
+    modal run scripts/modal_h3.py::urgent --prompt "..."      # an urgent video behind a long one, four H200s
 
 All share the Volume `omni-hf-cache` (the Hugging Face cache). `download`
 writes only what t2va reads: the transformer, both VAEs, the tokenizer,
@@ -47,6 +48,7 @@ image = (
     .add_local_file(ROOT / "LICENSE", "/root/omni/LICENSE", copy=True)
     .run_commands("cd /root/omni && pip install --no-build-isolation -e .")
     .add_local_dir(ROOT / "tests", "/root/omni/tests", ignore=["**/__pycache__"])
+    .add_local_dir(ROOT / "bench" / "h3", "/root/omni/bench/h3", ignore=["**/__pycache__"])
 )
 
 
@@ -98,8 +100,9 @@ def check() -> None:
 @app.function(image=image, gpu=["L4:2", "A10G:2", "L40S:2", "A100-80GB:2", "H100:2"], timeout=1800)
 def smoke() -> None:
     """The CUDA paths on tiny models: bfloat16, Triton kernels, fused attention, lanes, and the transformer split
-    over two devices with NCCL."""
+    over two devices with NCCL; and the transformer's fused passes against the unfused ones."""
     _pytest("-m", "gpu", "tests/test_h3.py")
+    _pytest("tests/test_kernels_gpu.py", "-k", "dit or qkv_heads or rms_norm")
 
 
 @app.function(image=image, gpu="H200", volumes={HF: hf_cache}, memory=65536, timeout=1800)
@@ -211,7 +214,8 @@ def _generate(prompt: str, frames: int, height: int, width: int, steps: int, see
     return mp4
 
 
-GENERATE = dict(image=image, volumes={HF: hf_cache}, memory=131072, timeout=3600)
+#: Sixteen cores: x264 writes the mp4 on them while nothing else runs.
+GENERATE = dict(image=image, volumes={HF: hf_cache}, cpu=16, memory=131072, timeout=3600)
 
 
 @app.function(gpu="H200", **GENERATE)
@@ -222,6 +226,37 @@ def generate(prompt: str, frames: int, height: int, width: int, steps: int, seed
 @app.function(gpu="H200:4", **GENERATE)
 def generate4(prompt: str, frames: int, height: int, width: int, steps: int, seed: int, profile: str) -> bytes:
     return _generate(prompt, frames, height, width, steps, seed, profile)
+
+
+@app.function(gpu="H200:4", **GENERATE)
+def urgent4(prompt: str, after: float, within: float, profile: str) -> dict[str, bytes]:
+    """bench/h3/urgent.py on four H200s: a video alone, then a long one and an urgent one behind it."""
+    import os
+    import sys
+
+    if profile:
+        os.environ["OMNI_PROFILE"] = profile
+    sys.path.insert(0, "/root/omni/bench/h3")
+    import urgent
+
+    out = Path("/tmp/urgent")
+    urgent.main([_snapshot(), "--prompt", prompt, "--after", str(after), "--within", str(within), "--memory", "0.9",
+                 "--out", str(out), "--json", str(out / "urgent.json")])
+    files = {f.name: f.read_bytes() for f in out.iterdir()}
+    (Path(HF) / "omni" / "urgent").mkdir(parents=True, exist_ok=True)  # kept in the Volume too
+    for name, data in files.items():
+        (Path(HF) / "omni" / "urgent" / name).write_bytes(data)
+    hf_cache.commit()
+    return files
+
+
+@app.local_entrypoint()
+def urgent(prompt: str, after: float = 15.0, within: float = 90.0, out: str = "urgent", profile: str = ""):
+    """A video alone, then a long one and an urgent one `after` seconds behind it, on four H200s -> `out`/."""
+    Path(out).mkdir(parents=True, exist_ok=True)
+    for name, data in urgent4.remote(prompt, after, within, profile).items():
+        (Path(out) / name).write_bytes(data)
+        print(f"{out}/{name}: {len(data) / 2**20:.1f} MiB")
 
 
 @app.local_entrypoint()
