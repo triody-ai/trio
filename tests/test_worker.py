@@ -37,6 +37,27 @@ class Echo(Stepper):
         return [r.tokens[-1] + 1 if r.sample else None for r in rows]
 
 
+class Ranks(Stepper):
+    """Autoregressive on a group: every device gives (its rank + 1) times the last token, the leader sums them.
+    On two devices each token is three times the last; `fail` makes the last device fail its step."""
+
+    manifest = Manifest(name="ranks", autoregressive=True, max_tokens=8, max_rows=4, kv=(1024, 4), parallel="sequence")
+
+    def __init__(self, fail: bool = False):
+        self.fail = fail
+
+    def bind(self, b: Binding) -> None:
+        self.group = b.group
+
+    def step(self, rows):
+        g = self.group
+        if self.fail and g.rank == g.size - 1:
+            raise ValueError("the last device fails")
+        mine = torch.tensor([[(g.rank + 1) * r.tokens[-1] for r in rows]])
+        every = g.gather(mine, [1] * g.size)
+        return [int(every[:, i].sum()) if r.sample else None for i, r in enumerate(rows)] if g.leader else None
+
+
 def run(engine, prompt, n=3, node="echo"):
     events = []
     engine.submit(plan.llm(node), {node: ("tokens", prompt)}, {node: {"max_new": n, "eos": [], "temperature": 0.0}},
@@ -79,3 +100,26 @@ def test_a_dead_worker_stops_the_engine_and_says_which():
         engine.add(Echo("die"))
         with pytest.raises(RuntimeError, match="the worker on cpu died"):
             run(engine, [1, 2])
+
+
+def test_a_stepper_on_a_group_is_one_rank_s_program_and_its_leader_reports():
+    with Engine("cpu,cpu", memory=8 * MB, processes=True) as engine:
+        engine.add(Ranks(), device=(0, 1))
+        assert engine.explain(plan.llm("ranks")) == "ranks    autoregressive, sequence over cpu,cpu  -> ranks.text\noutputs  ranks.text"
+        tokens, last = run(engine, [1, 2], 3, "ranks")
+    assert tokens == [6, 18, 54] and last[0] == "finished"
+
+
+def test_a_group_needs_a_stepper_that_splits_and_workers_to_run_on():
+    with pytest.raises(ValueError, match="does not say how to split"):
+        Engine("cpu,cpu", memory=8 * MB).add(Echo(), device=(0, 1))
+    with pytest.raises(ValueError, match="runs in worker processes"):
+        Engine("cpu,cpu", memory=8 * MB).add(Ranks(), device=(0, 1))
+
+
+def test_a_device_of_a_group_that_fails_stops_the_engine():
+    """The other devices may be waiting for it in a collective: no request can go on."""
+    with Engine("cpu,cpu", memory=8 * MB, processes=True) as engine:
+        engine.add(Ranks(fail=True), device=(0, 1))
+        with pytest.raises(RuntimeError, match="ranks failed: ValueError: the last device fails"):
+            run(engine, [1, 2], 3, "ranks")

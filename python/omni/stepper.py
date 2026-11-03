@@ -65,6 +65,9 @@ class Manifest:
     #: pages: a page can be freed under a step in flight (an abort), and the
     #: device's other lane could have it.
     apart: bool = False
+    #: How a step splits over a group of devices, if it does: "sequence" (each device a run of the rows, all
+    #: the heads exchanged around attention).  A stepper that says nothing runs on one device.
+    parallel: str = ""
 
     def __post_init__(self) -> None:
         if [self.autoregressive, self.stride > 0, self.steps > 0].count(True) != 1:

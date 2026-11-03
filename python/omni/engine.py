@@ -125,7 +125,8 @@ class Engine:
             self.core = PyScheduler(sizes[0], chunk_bytes)
             self.arena = Arena(self.core, self.device, sizes[0], chunk_bytes)
             self.arenas = [self.arena] + [self.arena.beside(d, n) for d, n in zip(self.devices[1:], sizes[1:])]
-        self.where: list[torch.device] = []  # stepper -> its device
+        self.where: list[torch.device] = []  # stepper -> its device (a group's leader)
+        self.groups: list[tuple[int, ...]] = []  # stepper -> its devices, by index
         #: Per stepper: requests over since its last step.  It drops them on its own thread, before its next
         #: step, so `end` never runs under a step that still has the request.
         self.ended: list[set[int]] = []
@@ -137,11 +138,20 @@ class Engine:
         self.on_events: Callable[[list[Event]], None] | None = None
         self.next_id = 1
 
-    def add(self, stepper: Stepper, device: int = 0, emit_device: int | None = None) -> int:
+    def add(self, stepper: Stepper, device: int | tuple[int, ...] = 0, emit_device: int | None = None) -> int:
         """Register a stepper on `self.devices[device]`: its weights and pages come from that device's arena.
-        `emit_device`: where the pages it emits live, when its consumer is elsewhere (written once there,
-        rather than gathered across devices at every step of the consumer)."""
+        `device` may be a group, (0, 1, 2, 3): the stepper runs on all of them, each a share of every step
+        (`Manifest.parallel` says how), and its pages live on the first, the leader.  `emit_device`: where the
+        pages it emits live, when its consumer is elsewhere (written once there, rather than gathered across
+        devices at every step of the consumer)."""
         m = stepper.manifest
+        group = device if isinstance(device, tuple) else (device,)
+        device = group[0]
+        if len(group) > 1:
+            if not m.parallel:
+                raise ValueError(f"{m.name} does not say how to split over devices (Manifest.parallel)")
+            if self.workers is None:
+                raise ValueError(f"{m.name} on a group of devices runs in worker processes: Engine(processes=True)")
         kv = kv_class = kv_bytes = None
         if m.kv is not None:
             kv_bytes, tpp = m.kv
@@ -174,12 +184,13 @@ class Engine:
         assert sid == len(self.steppers)
         self.steppers.append(stepper)
         self.where.append(self.devices[device])
+        self.groups.append(group)
         self.ended.append(set())
         spec = (kv_class, kv_bytes, state_class, state_bytes, emit_class, m.emit or None)
         if self.workers is not None:
-            took = self.workers.bind(sid, stepper, (device,), spec)
-            log.info("%s bound on %s in %.1fs", m.name, self.devices[device], took)
-            self.lanes[sid] = ProcessLane(self.workers, (device,))
+            took = self.workers.bind(sid, stepper, group, spec)
+            log.info("%s bound on %s in %.1fs", m.name, self.on(sid), took)
+            self.lanes[sid] = ProcessLane(self.workers, group)
             return sid
         arena = self.arenas[device]
         with _on(arena.device):
@@ -220,9 +231,26 @@ class Engine:
             self.broken = why
             self.wake.notify_all()
 
+    def on(self, sid: int) -> str:
+        """Where a stepper runs, in words: "cuda:0", or a group, "cuda:0,1,2,3"."""
+        names = [str(self.devices[i]) for i in self.groups[sid]]
+        if len(names) > 1 and all(n.startswith("cuda:") for n in names):
+            return "cuda:" + ",".join(n.removeprefix("cuda:") for n in names)
+        return ",".join(names)
+
     def explain(self, plan: Plan) -> str:
-        """`plan`, with how each of its steppers advances."""
-        return plan.explain({s.manifest.name: s.manifest.advance for s in self.steppers})
+        """`plan`, with how each of its steppers advances; on several devices, where too: on one, or split over
+        a group."""
+        how = {}
+        for sid, s in enumerate(self.steppers):
+            m = s.manifest
+            if len(self.devices) == 1:
+                how[m.name] = m.advance
+            elif len(self.groups[sid]) > 1:
+                how[m.name] = f"{m.advance}, {m.parallel} over {self.on(sid)}"
+            else:
+                how[m.name] = f"{m.advance} on {self.on(sid)}"
+        return plan.explain(how)
 
     # ----- requests -----
 

@@ -147,7 +147,8 @@ class Workers:
         self.sizes = [self._first(i, "ready")[1] for i in range(len(devices))]
         self.engine = None
         self.classes: dict[int, tuple[int, int]] = {}  # page class -> (pool, page bytes)
-        self.launches: dict[int, object] = {}  # launch id -> launch, until its leader reports
+        self.launches: dict[int, tuple] = {}  # launch id -> (launch, its devices), until its leader reports
+        self.groups: set[tuple[int, ...]] = set()  # the groups every worker has made
         self.bound: list[queue.SimpleQueue] = [queue.SimpleQueue() for _ in devices]
         self.closing = False
 
@@ -176,7 +177,11 @@ class Workers:
         """Bind `stepper` on the workers of `devices`; the slowest one's seconds.  Every page class goes first, so
         what the stepper reads, its own or another node's, is known where it runs."""
         with self.engine.lock:
-            self.send(range(len(self.devices)), ("classes", dict(self.classes)))
+            everyone = range(len(self.devices))
+            self.send(everyone, ("classes", dict(self.classes)))
+            if len(devices) > 1 and devices not in self.groups:
+                self.groups.add(devices)
+                self.send(everyone, ("group", devices))
             self.send(devices, ("bind", sid, stepper, spec, devices))
         took = 0.0
         for i in devices:
@@ -208,14 +213,23 @@ class Workers:
                 self.bound[i].put(msg)
             elif kind == "done":
                 _, lid, outputs, elapsed = msg
-                engine._report(self.launches.pop(lid), outputs, elapsed)
+                engine._report(self.launches.pop(lid)[0], outputs, elapsed)
             elif kind == "failed":
                 _, lid, reason, trace = msg
                 log.error("a launch failed on %s:\n%s", self.devices[i], trace)
-                engine._report(self.launches.pop(lid), RuntimeError(f"{reason} (on {self.devices[i]})"), 0.0)
+                launch, devices = self.launches.pop(lid, (None, ()))
+                why = f"{reason} (on {self.devices[i]})"
+                if len(devices) > 1 or launch is None:
+                    # The rest of its group may be waiting in a collective for this device: nothing can go on.
+                    engine._break(f"{engine.steppers[launch.stepper].manifest.name if launch else 'a step'} failed: {why}")
+                else:
+                    engine._report(launch, RuntimeError(why), 0.0)
 
     def stop(self) -> None:
         self.closing = True
+        if self.engine is not None and self.engine.broken:  # its workers may be waiting in a collective forever
+            for p in self.procs:
+                p.terminate()
         for i, p in enumerate(self.procs):
             if p.is_alive():
                 try:
@@ -240,7 +254,7 @@ class ProcessLane:
         drops them before the step, so `end` never runs under a step that still has the request."""
         engine = self.workers.engine
         ended, engine.ended[launch.stepper] = sorted(engine.ended[launch.stepper]), set()
-        self.workers.launches[launch.id] = launch
+        self.workers.launches[launch.id] = (launch, self.devices)
         rows = [_row(r) for r in launch.rows]
         self.workers.send(self.devices[:1], ("launch", launch.stepper, launch.id, rows, ended, True))
         self.workers.send(self.devices[1:], ("launch", launch.stepper, launch.id, rows, ended, False))
