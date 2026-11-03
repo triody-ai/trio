@@ -605,14 +605,17 @@ class Decoder(Stepper):
         return view[page // view.shape[1], page % view.shape[1]].to(self.device)
 
     @torch.inference_mode()
-    def decode(self, page: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    def decode(self, page: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor] | None:
         """A latent page as frames [F, H, W, 3] (uint8 RGB) and sound [2, samples] (float32), on this device:
-        diffusers' MiniMaxH3AfterDenoiseStep, then its video and audio decode steps."""
+        diffusers' MiniMaxH3AfterDenoiseStep, then its video and audio decode steps.  On a group every device
+        decodes its share of the video's tiles; the leader alone makes the frames and the sound, None elsewhere."""
         cv = self.canvas
         video_rows, audio_rows = cv.split(page)
         mean, std = self.stats(self.vae)
         z = cv.unpatchify(video_rows)[None] * std.view(-1, 1, 1, 1) + mean.view(-1, 1, 1, 1)
         pixels = self.vae.decode(z, return_dict=False)[0][0].float()  # [3, F, H, W], ImageNet-normalized
+        if not self.group.leader:
+            return None
         mean_px, std_px = (torch.tensor(v, device=self.device).view(-1, 1, 1, 1) for v in (PIXEL_MEAN, PIXEL_STD))
         pixels = (pixels * std_px + mean_px).clamp(0, 1)
         frames = (pixels * 255).round().to(torch.uint8).permute(1, 2, 3, 0)
@@ -639,8 +642,8 @@ class Decoder(Stepper):
                 page = self.latents(element)
             else:
                 page = torch.empty(self.canvas.page_floats, dtype=torch.float32, device=self.device)
-            frames, sound = self.decode(g.broadcast(page))
-            outs.append([(("bytes", self.write(frames, sound)), 1)] if g.leader else None)
+            decoded = self.decode(g.broadcast(page))
+            outs.append([(("bytes", self.write(*decoded)), 1)] if g.leader else None)
         return outs if g.leader else None
 
 

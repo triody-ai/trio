@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import sys
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 import torch
 
@@ -75,32 +77,42 @@ def generate(a: argparse.Namespace) -> None:
     print(f"\n{n} tokens in {dt:.2f}s ({n / dt:.1f} tok/s)", file=sys.stderr)
 
 
-def generate_h3(a: argparse.Namespace) -> None:
-    """One MiniMax-H3 video with sound, written to `a.out`, and a line of where the time went."""
-    from . import plan
+@contextmanager
+def h3_engine(a: argparse.Namespace) -> Iterator[tuple]:
+    """An engine with MiniMax-H3's three steppers bound, as `omni generate --pipeline h3` runs it: (engine,
+    (encoder, transformer, decoder)).  On several devices the transformer and the decoder are split over all of
+    them, a worker process each; the encoder, a prefill of the prompt, runs on the first, where the transformer's
+    pages are."""
     from .engine import Engine, chunk_for
-    from .models import h3, loader
-    from .tokenizer import Tokenizer
+    from .models import h3
 
-    t0 = time.perf_counter()
     device = _device(a.device)
     dtype = torch.float32 if device.startswith("cpu") else torch.bfloat16
     canvas = h3.Canvas.load(a.model, a.frames, a.height, a.width)
-    encoder, transformer, decoder = (h3.Encoder(a.model, dtype), h3.H3(a.model, canvas, a.steps, dtype),
-                                     h3.Decoder(a.model, canvas, dtype))
-    # On several devices the transformer is split over all of them, a worker process each; the encoder and the
-    # decoder run once a video, on the first, where the transformer's pages are.
-    devices = len(device.split(","))
-    with Engine(device, _memory(a.memory), chunk_for([encoder, transformer, decoder]), processes=devices > 1) as engine:
-        engine.add(transformer, tuple(range(devices)))
+    steppers = encoder, transformer, decoder = (h3.Encoder(a.model, dtype), h3.H3(a.model, canvas, a.steps, dtype),
+                                                h3.Decoder(a.model, canvas, dtype))
+    everyone = tuple(range(len(device.split(","))))
+    with Engine(device, _memory(a.memory), chunk_for(list(steppers)), processes=len(everyone) > 1) as engine:
+        engine.add(transformer, everyone)
         engine.add(encoder, 0)
-        engine.add(decoder, 0)
+        engine.add(decoder, everyone)
+        yield engine, steppers
+
+
+def generate_h3(a: argparse.Namespace) -> None:
+    """One MiniMax-H3 video with sound, written to `a.out`, and a line of where the time went."""
+    from . import plan
+    from .models import loader
+    from .tokenizer import Tokenizer
+
+    t0 = time.perf_counter()
+    with h3_engine(a) as (engine, steppers):
         tokens = Tokenizer(loader.resolve(a.model) / "tokenizer").encode(a.prompt)  # verbatim: no template, no specials
         loaded = time.perf_counter() - t0
+        canvas, steps = steppers[1].canvas, steppers[1].manifest.steps
         print(f"loaded in {loaded:.1f}s: {canvas.frames} frames at {canvas.width}x{canvas.height}, "
-              f"{len(tokens)} prompt tokens, {transformer.manifest.steps} steps\n{engine.explain(plan.h3())}",
-              file=sys.stderr)
-        _run_h3(a, engine, tokens, loaded, [encoder, transformer, decoder])
+              f"{len(tokens)} prompt tokens, {steps} steps\n{engine.explain(plan.h3())}", file=sys.stderr)
+        _run_h3(a, engine, tokens, loaded, steppers)
 
 
 def _run_h3(a: argparse.Namespace, engine, tokens: list[int], loaded: float, steppers: list) -> None:
