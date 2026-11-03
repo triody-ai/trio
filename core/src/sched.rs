@@ -386,7 +386,14 @@ impl Scheduler {
                 .stepper(&node.stepper)
                 .ok_or_else(|| format!("unknown stepper {}", node.stepper))?;
             let spec = &self.steppers[stepper].spec;
-            let reads = node.input.is_some();
+            let reads = !node.inputs.is_empty();
+            if node.inputs.len() > 1 && !matches!(spec.advance, Advance::Denoise { .. }) {
+                return Err(format!(
+                    "node {} reads {} streams: only a denoising node reads more than one",
+                    node.name,
+                    node.inputs.len()
+                ));
+            }
             let state = match spec.advance {
                 Advance::Autoregressive => {
                     let Some((_, tpp)) = spec.kv else {
@@ -407,8 +414,7 @@ impl Scheduler {
                         (true, _) => {
                             return Err(format!(
                                 "node {} reads {}: its prompt needs -1 where the pages go",
-                                node.name,
-                                plan.streams[node.input.unwrap()].name
+                                node.name, plan.streams[node.inputs[0]].name
                             ))
                         }
                         (false, Some(_)) => {
@@ -819,9 +825,11 @@ impl Scheduler {
                     && main.credit() >= 1
             }
             NodeState::Denoise { cond, done, .. } => {
-                // A node that reads a stream sees all of it at every step: it waits for the stream to close.
-                let whole =
-                    req.plan.nodes[n].input.is_none() || input_of(req, n).1.closed().is_some();
+                // A node that reads streams sees all of them at every step: it waits for every one to close.
+                let whole = req.plan.nodes[n]
+                    .inputs
+                    .iter()
+                    .all(|&s| req.streams[s].closed().is_some());
                 !*done && cond.is_some() && whole && main.credit() >= 1
             }
         }
@@ -882,13 +890,15 @@ impl Scheduler {
         }
         if let Advance::Denoise { steps } = spec.advance {
             let req = &self.requests[&id];
-            let elements: Vec<Element> = match req.plan.nodes[n].input {
-                Some(_) => {
-                    let (_, input) = input_of(req, n);
-                    input.range(input.oldest(), input.head()).cloned().collect()
-                }
-                None => Vec::new(),
-            };
+            // Every stream it reads, whole, one after another.
+            let elements: Vec<Element> = req.plan.nodes[n]
+                .inputs
+                .iter()
+                .flat_map(|&s| {
+                    let input = &req.streams[s];
+                    input.range(input.oldest(), input.head()).cloned()
+                })
+                .collect();
             let req = self.requests.get_mut(&id).unwrap();
             let NodeState::Denoise {
                 step, pages, cond, ..
@@ -1407,10 +1417,12 @@ impl Scheduler {
             let (reader, input) = input_reader(req, n);
             dropped = req.streams[input].advance(reader, to, lookback);
         }
-        if finished && req.plan.nodes[n].input.is_some() {
-            // A done node reads no more: its cursor must not hold its writer back.
-            let (reader, input) = input_reader(req, n);
-            dropped.extend(req.streams[input].release(reader));
+        if finished {
+            // A done node reads no more: its cursors must not hold their writers back.
+            for s in req.plan.nodes[n].inputs.clone() {
+                let reader = req.plan.readers(s).position(|m| m == n).unwrap();
+                dropped.extend(req.streams[s].release(reader));
+            }
         }
         self.release_elements(dropped);
         self.emit(id);
@@ -1692,9 +1704,9 @@ impl Scheduler {
     }
 }
 
-/// Node `n`'s input: (its reader index on the stream, the stream).
+/// Node `n`'s input, the one stream it advances over: (its reader index on the stream, the stream).
 fn input_reader(req: &Request, n: usize) -> (usize, usize) {
-    let s = req.plan.nodes[n].input.expect("node has an input");
+    let s = req.plan.nodes[n].inputs[0];
     let reader = req.plan.readers(s).position(|m| m == n).unwrap();
     (reader, s)
 }
@@ -4182,6 +4194,79 @@ mod denoise_reads_tests {
             unreachable!()
         };
         assert!(pages.iter().all(|&p| s.arena.refcount(latent, p) == 0));
+    }
+
+    #[test]
+    fn a_denoiser_reads_several_streams_whole_one_after_another() {
+        let (mut s, hidden, _, mut p) = setup();
+        // The denoiser reads the encoder's hidden states, then what the client gives: say, a keyframe's bytes.
+        let given = p.input("keyframes");
+        p.nodes[1].inputs.push(given);
+        let mut prompts = HashMap::new();
+        prompts.insert(0, Payload::Tokens(vec![1, 2, 3, 4, 5, 6]));
+        let mut conds = HashMap::new();
+        conds.insert(1, Payload::Tokens(vec![42]));
+        let mut inputs = HashMap::new();
+        inputs.insert(given, vec![(Payload::Bytes(vec![9, 9]), 1)]);
+        let sampling = HashMap::from([(
+            0,
+            SamplingParams {
+                max_new: 1,
+                ..Default::default()
+            },
+        )]);
+        s.submit(1, p, prompts, sampling, HashMap::new(), conds, 0, inputs)
+            .unwrap();
+        let (launches, events) = run(&mut s, hidden, a_byte);
+        assert_eq!(
+            launches.iter().map(|l| l.0).collect::<Vec<_>>(),
+            vec![0, 0, 1, 1, 1]
+        );
+        for (_, rows) in &launches[2..] {
+            let RowKind::Denoise { elements, .. } = &rows[0] else {
+                unreachable!()
+            };
+            // Every hidden state (an element a prefill chunk, a page a position), then the bytes.
+            let (bytes, hidden) = elements.split_last().unwrap();
+            let pages: usize = hidden
+                .iter()
+                .map(|e| match &e.payload {
+                    Payload::Pages { pages, .. } => pages.len(),
+                    _ => panic!("the hidden states come first"),
+                })
+                .sum();
+            assert_eq!(pages, 6);
+            assert_eq!(bytes.payload, Payload::Bytes(vec![9, 9]));
+        }
+        assert_eq!(
+            events.last(),
+            Some(&Event::Finished { request: 1 }),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn only_a_denoiser_reads_more_than_one_stream() {
+        let (mut s, _, _, mut p) = setup();
+        let given = p.input("more");
+        p.nodes[0].inputs = vec![given, p.find("denoiser.latents").unwrap()];
+        p.nodes[1].inputs.clear();
+        let err = s
+            .submit(
+                1,
+                p,
+                HashMap::new(),
+                HashMap::new(),
+                HashMap::new(),
+                HashMap::new(),
+                0,
+                HashMap::new(),
+            )
+            .unwrap_err();
+        assert!(
+            err.contains("only a denoising node reads more than one"),
+            "{err}"
+        );
     }
 
     #[test]

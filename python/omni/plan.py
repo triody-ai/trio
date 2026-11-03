@@ -1,7 +1,7 @@
 """Plans: which streams a request joins, and through which steppers, as plain data.
 
 A plan is nodes and streams.  A node names the stepper that advances it, the
-stream it reads, if any, and the streams it writes, `node.output`; a stream no
+streams it reads, if any, and the streams it writes, `node.output`; a stream no
 node writes is one the client gives.  A request names both: its prompts,
 sampling and conds by node, its clocks and inputs by stream.
 """
@@ -27,8 +27,9 @@ class Node:
     name: str
     #: The stepper that advances it, and says how.
     stepper: str
-    #: The stream it reads, if any.
-    input: Stream | None
+    #: The streams it reads: at most one, which it advances over; a denoising node reads any number, each whole,
+    #: one after another.
+    inputs: tuple[Stream, ...]
     #: The streams it writes: the first its main output, the others what its stepper adds.
     outputs: tuple[Stream, ...]
 
@@ -49,16 +50,16 @@ class Plan:
         self.streams.append(s)
         return s
 
-    def add(self, stepper: str, input: Stream | None = None, *, outputs: tuple[str, ...], name: str | None = None,
+    def add(self, stepper: str, *inputs: Stream | None, outputs: tuple[str, ...], name: str | None = None,
             window: int = WINDOW) -> Stream | tuple[Stream, ...]:
-        """A node `name` (the stepper's, unless said) that reads `input` and writes a stream per name in `outputs`,
+        """A node `name` (the stepper's, unless said) that reads `inputs` and writes a stream per name in `outputs`,
         at most `window` positions ahead of its readers.  Returns the stream it writes, or a tuple of them."""
         if isinstance(outputs, str):
             raise TypeError(f"outputs is a tuple of names: outputs=({outputs!r},)")
         name = name or stepper
         made = tuple(Stream(f"{name}.{o}", window) for o in outputs)
         self.streams += made
-        self.nodes.append(Node(name, stepper, input, made))
+        self.nodes.append(Node(name, stepper, tuple(s for s in inputs if s is not None), made))
         return made[0] if len(made) == 1 else made
 
     def output(self, *streams: Stream) -> None:
@@ -74,7 +75,7 @@ class Plan:
 
     def to_dict(self) -> dict:
         return {
-            "nodes": [{"name": n.name, "stepper": n.stepper, "input": n.input and n.input.name,
+            "nodes": [{"name": n.name, "stepper": n.stepper, "inputs": [s.name for s in n.inputs],
                        "outputs": [s.name for s in n.outputs]} for n in self.nodes],
             "streams": [{"name": s.name, "window": s.window} for s in self.streams],
             "outputs": [s.name for s in self.outputs],
@@ -87,7 +88,7 @@ class Plan:
         nodes = []
         for n in self.nodes:
             name = n.name if n.name == n.stepper else f"{n.name} ({n.stepper})"
-            nodes.append((name, (advance or {}).get(n.stepper, ""), f"<- {n.input.name}" if n.input else "",
+            nodes.append((name, (advance or {}).get(n.stepper, ""), f"<- {', '.join(s.name for s in n.inputs)}" if n.inputs else "",
                           "-> " + ", ".join(s.name for s in n.outputs)))
         ends = [("inputs", ", ".join(given))] if given else []
         ends.append(("outputs", ", ".join(s.name for s in self.outputs)))

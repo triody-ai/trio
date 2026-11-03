@@ -128,7 +128,7 @@ fn item<'py>(d: &Bound<'py, PyDict>, key: &str) -> PyResult<Bound<'py, PyAny>> {
         .ok_or_else(|| PyKeyError::new_err(key.to_string()))
 }
 
-/// A plan as Python writes it: nodes and streams, a node's input and outputs and the plan's outputs
+/// A plan as Python writes it: nodes and streams, a node's inputs and outputs and the plan's outputs
 /// named by their streams.
 fn plan_from_py(d: &Bound<'_, PyDict>) -> PyResult<Plan> {
     let mut plan = Plan::default();
@@ -148,13 +148,15 @@ fn plan_from_py(d: &Bound<'_, PyDict>) -> PyResult<Plan> {
     for n in item(d, "nodes")?.try_iter()? {
         let n = n?;
         let n = n.downcast::<PyDict>()?;
-        let input: Option<String> = n.get_item("input")?.map_or(Ok(None), |v| v.extract())?;
+        let inputs: Vec<String> = n
+            .get_item("inputs")?
+            .map_or(Ok(Vec::new()), |v| v.extract())?;
         let outputs: Vec<String> = item(n, "outputs")?.extract()?;
         nodes.push(Node {
             name: item(n, "name")?.extract()?,
             stepper: item(n, "stepper")?.extract()?,
             device: n.get_item("device")?.map_or(Ok(0), |v| v.extract())?,
-            input: input.map(find).transpose()?,
+            inputs: inputs.into_iter().map(find).collect::<PyResult<_>>()?,
             outputs: outputs.into_iter().map(find).collect::<PyResult<_>>()?,
         });
     }

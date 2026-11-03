@@ -70,7 +70,7 @@ def test_map_pipeline_and_truncate():
     plan = {
         "nodes": [
             {"name": "lm", "stepper": "lm", "outputs": ["lm.text"]},
-            {"name": "codec", "stepper": "codec", "input": "lm.text", "outputs": ["codec.audio"]},
+            {"name": "codec", "stepper": "codec", "inputs": ["lm.text"], "outputs": ["codec.audio"]},
         ],
         "streams": [{"name": "lm.text", "window": 4}, {"name": "codec.audio"}],
         "outputs": ["codec.audio"],
@@ -118,8 +118,8 @@ def test_bad_plan_is_rejected():
     s, _ = lm_scheduler()
     import pytest
 
-    a = {"name": "a", "stepper": "lm", "input": "b.out", "outputs": ["a.out"]}
-    b = {"name": "b", "stepper": "lm", "input": "a.out", "outputs": ["b.out"]}
+    a = {"name": "a", "stepper": "lm", "inputs": ["b.out"], "outputs": ["a.out"]}
+    b = {"name": "b", "stepper": "lm", "inputs": ["a.out"], "outputs": ["b.out"]}
     with pytest.raises(ValueError, match="cycle"):
         s.submit(1, {"nodes": [a, b], "streams": [{"name": "a.out"}, {"name": "b.out"}]}, {})
     with pytest.raises(KeyError, match="no stream"):

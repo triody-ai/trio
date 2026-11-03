@@ -1,7 +1,7 @@
 //! Plan: which streams a request joins, and through which steppers.
 //!
 //! A plan is nodes and streams.  A node names the stepper that advances it,
-//! the stream it reads, if any, and the streams it writes; a stream no node
+//! the streams it reads, if any, and the streams it writes; a stream no node
 //! writes is one the client gives.  A plan is data: it can be printed,
 //! compared and transformed by passes.  Model math never appears here.
 
@@ -11,8 +11,9 @@ pub struct Node {
     /// The stepper that advances it, and says how.
     pub stepper: String,
     pub device: u32,
-    /// The stream it reads, if any.
-    pub input: Option<usize>,
+    /// The streams it reads.  At most one, which it advances over; a denoising
+    /// node reads any number, each whole, one after another (`concat`).
+    pub inputs: Vec<usize>,
     /// The streams it writes.  The first carries its main output (tokens for
     /// an autoregressive node); the others what its stepper adds.
     pub outputs: Vec<usize>,
@@ -49,6 +50,24 @@ impl Plan {
         outputs: &[&str],
         window: u64,
     ) -> Vec<usize> {
+        self.add_reading(
+            name,
+            stepper,
+            &input.into_iter().collect::<Vec<_>>(),
+            outputs,
+            window,
+        )
+    }
+
+    /// `add`, for a node that reads several streams, in order.
+    pub fn add_reading(
+        &mut self,
+        name: &str,
+        stepper: &str,
+        inputs: &[usize],
+        outputs: &[&str],
+        window: u64,
+    ) -> Vec<usize> {
         let outputs: Vec<usize> = outputs
             .iter()
             .map(|o| self.stream(&format!("{name}.{o}"), window))
@@ -57,7 +76,7 @@ impl Plan {
             name: name.into(),
             stepper: stepper.into(),
             device: 0,
-            input,
+            inputs: inputs.to_vec(),
             outputs: outputs.clone(),
         });
         outputs
@@ -83,7 +102,7 @@ impl Plan {
 
     /// The nodes that read stream `s`, in plan order.
     pub fn readers(&self, s: usize) -> impl Iterator<Item = usize> + '_ {
-        (0..self.nodes.len()).filter(move |&n| self.nodes[n].input == Some(s))
+        (0..self.nodes.len()).filter(move |&n| self.nodes[n].inputs.contains(&s))
     }
 
     /// The nodes that read what node `n` writes.
@@ -111,8 +130,11 @@ impl Plan {
             }
         }
         for n in &self.nodes {
-            if n.input.is_some_and(missing) || n.outputs.iter().any(|&s| missing(s)) {
+            if n.inputs.iter().any(|&s| missing(s)) || n.outputs.iter().any(|&s| missing(s)) {
                 return Err(format!("node {} references a missing stream", n.name));
+            }
+            if (1..n.inputs.len()).any(|i| n.inputs[..i].contains(&n.inputs[i])) {
+                return Err(format!("node {} reads one stream twice", n.name));
             }
             if n.outputs.is_empty() {
                 return Err(format!("node {} writes nothing", n.name));
@@ -130,18 +152,24 @@ impl Plan {
     /// Nodes in dependency order; fails on a cycle.
     pub fn topological(&self) -> Result<Vec<usize>, String> {
         let n = self.nodes.len();
-        let mut waiting: Vec<bool> = self
+        // How many of its inputs a node still waits on a writer for.
+        let mut waiting: Vec<usize> = self
             .nodes
             .iter()
-            .map(|node| node.input.is_some_and(|s| self.writer(s).is_some()))
+            .map(|node| {
+                node.inputs
+                    .iter()
+                    .filter(|&&s| self.writer(s).is_some())
+                    .count()
+            })
             .collect();
-        let mut ready: Vec<usize> = (0..n).filter(|&i| !waiting[i]).collect();
+        let mut ready: Vec<usize> = (0..n).filter(|&i| waiting[i] == 0).collect();
         let mut order = Vec::with_capacity(n);
         while let Some(i) = ready.pop() {
             order.push(i);
             for m in self.downstream(i) {
-                if waiting[m] {
-                    waiting[m] = false;
+                waiting[m] -= 1;
+                if waiting[m] == 0 {
                     ready.push(m);
                 }
             }
@@ -209,14 +237,30 @@ mod tests {
     #[test]
     fn rejects_cycles_two_writers_and_missing_streams() {
         let mut p = tts();
-        p.nodes[0].input = Some(1);
+        p.nodes[0].inputs = vec![1];
         assert!(p.validate().unwrap_err().contains("cycle"));
         let mut q = tts();
         q.nodes[1].outputs.push(0);
         assert!(q.validate().unwrap_err().contains("more than one writer"));
         let mut r = tts();
-        r.nodes[1].input = Some(5);
+        r.nodes[1].inputs = vec![5];
         assert!(r.validate().unwrap_err().contains("missing stream"));
+    }
+
+    #[test]
+    fn a_node_reading_two_streams_waits_for_both_writers() {
+        let mut p = Plan::default();
+        let text = p.add("encoder", "llama", None, &["hidden"], 64)[0];
+        let rows = p.add("conditioner", "vae", None, &["rows"], 64)[0];
+        p.outputs = p.add_reading("dit", "dit", &[text, rows], &["latents"], 64);
+        p.validate().unwrap();
+        assert_eq!(*p.topological().unwrap().last().unwrap(), 2);
+        assert_eq!(
+            p.downstream(0).chain(p.downstream(1)).collect::<Vec<_>>(),
+            vec![2, 2]
+        );
+        p.nodes[2].inputs = vec![text, text];
+        assert!(p.validate().unwrap_err().contains("reads one stream twice"));
     }
 
     #[test]

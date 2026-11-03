@@ -34,7 +34,7 @@ The scheduler does one thing: it keeps every clock on time.
 | clock | A stream's: `start`, `rate`, `lead`. Position p is due at its time, `start + p / rate`. |
 | deadline | The scheduler's reading of a clock: the time, less the lead, inherited upstream through each reader's period. |
 | period, budget | A stepper's reservation: the seconds between the steps it is promised, and the seconds a launch must fit. |
-| node | A stepper's place in a plan: the stream it reads, if any, and the streams it writes. Named for its stepper. |
+| node | A stepper's place in a plan: the streams it reads, if any, and the streams it writes. Named for its stepper. |
 | input, output | `p.input("media")` is a stream the client gives; `p.output(...)` the streams the client reads. |
 | autoregressive | A stepper that advances one position a step, each sampled token the next one's input. A node of one that reads a stream takes a page from it for every -1 of its prompt, then one a step. |
 | stride, lookback, first | A window stepper: every step takes `stride` new positions with `lookback` before them, starting at `first` and growing to `stride`. |

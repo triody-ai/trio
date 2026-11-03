@@ -95,7 +95,7 @@ becomes `open`.
 
 ### 3. A node may read several streams
 
-`Node::input` is one stream at most. Qwen-Omni gets by because every clip
+A node advances over one stream at most. Qwen-Omni gets by because every clip
 and image is known at submit: one input stream holds them in prompt
 order. Live audio and video arrive side by side, each at its own rate,
 and the thinker has to take them in time order. Qwen-Omni's own layout
@@ -107,6 +107,12 @@ window (each stream's elements up to the window's end, in a fixed order,
 then the next window). A merge window is ready when every open stream
 covers it or has closed. Each stream keeps its own window for flow
 control, and deadlines flow back through every one of them the same way.
+
+`concat` has a first user where it is simplest: a denoising node, which
+waits for what it reads to close and sees all of it every step, reads
+any number of streams, one after another (`Node::inputs`). MiniMax-H3's
+transformer reads the prompt's hidden states and then the rows its
+keyframes and references were encoded into. `time` waits for live input.
 
 ### 4. Advance becomes free fields
 
