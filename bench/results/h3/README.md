@@ -134,7 +134,7 @@ six steps, beside the 5 s and 10 s videos of the runs above:
   would be out at about 379 s and the whole mp4 at about 387 (from these
   step times; not run).
 
-Measured on the engine of commit 67560e7, about $1.5. Its clip times
+Measured on the engine of commit 67560e7, $1.29. Its clip times
 come from the run's launches; the bench as of e77bdc8 records them
 itself.
 
