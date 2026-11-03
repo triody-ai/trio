@@ -4,7 +4,8 @@
              a page per position.  An autoregressive node asked for no tokens.
     h3       the transformer: 50 blocks of full self-attention over one packed sequence [text | audio | video],
              which denoises the video and the audio together, each down its own sigma grid.  A denoising node
-             that reads the encoder's pages; a request's latents, video and audio, are one page.
+             that reads the encoder's pages; a request's latents, video and audio, are one page.  On a group of
+             devices each takes a run of the rows and the heads are exchanged around attention (Ulysses).
     decoder  both VAEs: that page in, an mp4 out (frames at 24 fps, 32 kHz stereo).
 
 Two things are ported from diffusers as they are, not rewritten: where every row sits in the rotary
@@ -27,6 +28,7 @@ from torch.nn.attention import SDPBackend, sdpa_kernel
 from .. import video
 from ..arena import weight_bytes
 from ..batch import ArBatch
+from ..group import Group
 from ..kernels import select
 from ..stepper import Binding, Manifest, Stepper
 from . import loader
@@ -277,7 +279,12 @@ class H3Config:
 class H3(Stepper):
     """The MiniMax-H3 transformer, `steps` sigma points (diffusers' num_inference_steps: the terminal 0 is one of
     them, so a request takes a forward fewer).  A request's cond is its seed, ("tokens", [seed]); its row brings
-    the encoder's pages, all of them, at every step."""
+    the encoder's pages, all of them, at every step.
+
+    On a group of devices (sequence parallel, Ulysses), every step: the leader, which holds the pages, broadcasts
+    the latents and the text; each device embeds its run of the rows and carries it through the blocks, trading
+    rows for heads around attention, so that each attends over every row with its share of the heads; each
+    steps its own rows down the sigma grids, and the leader gathers them back into the page."""
 
     def __init__(self, model: str, canvas: Canvas, steps: int = 50, dtype: torch.dtype = torch.bfloat16,
                  name: str = "h3"):
@@ -290,7 +297,7 @@ class H3(Stepper):
         # The two grids step together; a shorter one (a shift that collapsed points) ends the loop, as diffusers' zip.
         forwards = min(len(s) for s in self.sigmas) - 1
         self.manifest = Manifest(name=name, steps=forwards, max_tokens=1, max_rows=1,
-                                 state_pages=(canvas.page_floats * 4, 1))
+                                 state_pages=(canvas.page_floats * 4, 1), parallel="sequence")
 
     # ----- weights -----
 
@@ -357,6 +364,9 @@ class H3(Stepper):
         c = self.cfg
         self.device = b.device
         self.binding = b
+        self.group = b.group
+        if c.heads % b.group.size:
+            raise ValueError(f"{c.heads} heads do not split over {b.group.size} devices")
         shapes = self._shapes()
         self.run = b.arena.reserve(weight_bytes([(s, self._dtype(n)) for n, s in shapes]))
         self.w = {n: self.run.tensor(s, self._dtype(n)) for n, s in shapes}
@@ -366,7 +376,8 @@ class H3(Stepper):
             raise ValueError(f"checkpoint lacks {sorted(set(targets) - names)[:5]}, has unknown {sorted(names - set(targets))[:5]}")
         for name, tensor in loader.tensors(self.path / "transformer"):
             targets[name].copy_(tensor)
-        self.latents = b.arena.pages(b.state_class, (self.canvas.page_floats,), torch.float32)
+        # The pages are the leader's: the others get what a step needs from it.
+        self.latents = b.arena.pages(b.state_class, (self.canvas.page_floats,), torch.float32) if b.group.leader else None
         self.rms_norm = select("rms_norm", b.device)
         self.silu_mul = select("silu_mul", b.device)
         # The rotary frequencies, computed as diffusers does (on the CPU, in float32), shared by the three axes.
@@ -385,54 +396,80 @@ class H3(Stepper):
             self.rope_for = text, (freqs.cos().to(self.dtype), freqs.sin().to(self.dtype))
         return self.rope_for[1]
 
-    def attention(self, h: torch.Tensor, p: str, rope: tuple[torch.Tensor, torch.Tensor] | None = None) -> torch.Tensor:
-        """Full self-attention of block `p` over the rows h [S, hidden]; per-head RMS-normed queries and keys, and
-        with `rope`, their first 2 * len(cos) channels rotated (rotate-half)."""
+    def attention(self, h: torch.Tensor, p: str, rope: tuple[torch.Tensor, torch.Tensor] | None = None,
+                  group: Group = Group(), sizes: list[int] | None = None) -> torch.Tensor:
+        """Full self-attention of block `p` over the rows h [n, hidden]; per-head RMS-normed queries and keys, and
+        with `rope`, their first 2 * len(cos) channels rotated (rotate-half).  On a `group`, h is this device's run
+        of the rows, `sizes` every device's: rows are traded for heads before attention and back after it."""
         c, w = self.cfg, self.w
-        S = h.shape[0]
-        q, k, v = F.linear(h, w[f"{p}.qkv"]).view(S, 3, c.heads, c.head_dim).unbind(1)
+        n = h.shape[0]
+        q, k, v = F.linear(h, w[f"{p}.qkv"]).view(n, 3, c.heads, c.head_dim).unbind(1)
         q = self.rms_norm(q, w[f"{p}.q_norm"], c.qk_eps)
         k = self.rms_norm(k, w[f"{p}.k_norm"], c.qk_eps)
         if rope is not None:
             q, k = rotate(q, *rope), rotate(k, *rope)
+        q, k, v = (group.rows_to_heads(x, sizes) for x in (q, k, v))  # every row, this device's heads
         # Four dimensions, [1, heads, S, head_dim]: with three the fused kernels refuse and the math one would need
         # the whole S x S score matrix.
         q, k, v = (x.transpose(0, 1)[None] for x in (q, k, v))
         with sdpa_kernel(ATTENTION, set_priority=True):
             o = F.scaled_dot_product_attention(q, k, v)[0]
-        return F.linear(o.transpose(0, 1).reshape(S, -1), w[f"{p}.o"])
+        o = group.heads_to_rows(o.transpose(0, 1), sizes)  # this device's rows, every head
+        return F.linear(o.reshape(n, -1), w[f"{p}.o"])
 
     def ff(self, h: torch.Tensor, p: str) -> torch.Tensor:
         """SwiGLU: the projection's first half is the value, its second the gate."""
         value, gate = F.linear(h, self.w[f"{p}.ff1"]).chunk(2, dim=-1)
         return F.linear(self.silu_mul(gate, value), self.w[f"{p}.ff2"])
 
+    def runs(self, text: int) -> list[tuple[range, range, range]]:
+        """Each device's run of the rows of a sequence with `text` text rows, as its rows of each modality: text,
+        audio and video, each numbered within its modality.  One device's run is the whole sequence."""
+        A, V = self.canvas.audio_rows, self.canvas.video_rows
+        blocks = ((0, text), (text, text + A), (text + A, text + A + V))
+        out, lo = [], 0
+        for n in self.group.split(text + A + V):
+            hi = lo + n
+            # A block before the run is empty at its end, one after it empty at 0: never a negative stop.
+            out.append(tuple(range(max(a, lo) - a, max(min(b, hi), a, lo) - a) for a, b in blocks))
+            lo = hi
+        return out
+
     def forward(self, text: torch.Tensor, video: torch.Tensor, audio: torch.Tensor, t_video: torch.Tensor,
                 t_audio: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """The velocities [V, row_width] and [A, audio_channels] (float32) of one request's rows: text [T, text_dim]
-        (the encoder's hidden states), video rows [V, row_width] and audio rows [A, audio_channels] at times t_video
-        and t_audio (0-d float32, 1 is clean).  The sequence is [text | audio | video]; text rows take the video's
-        time.  Written over contiguous spans of rows, so a split of the sequence is a split of the spans."""
-        c, w = self.cfg, self.w
-        T, A = text.shape[0], audio.shape[0]
-        spans = ((slice(0, T), 0, TEXT), (slice(T, T + A), 1, AUDIO), (slice(T + A, None), 0, VIDEO))
+        """The velocities (float32) of this device's video and audio rows (`runs`; on one device all of them,
+        [V, row_width] and [A, audio_channels]): text [T, text_dim] (the encoder's hidden states), video rows
+        [V, row_width] and audio rows [A, audio_channels] at times t_video and t_audio (0-d float32, 1 is clean).
+        The sequence is [text | audio | video]; text rows take the video's time.  Written over contiguous spans
+        of rows, so a device's run of the sequence is a run of each span."""
+        c, w, g = self.cfg, self.w, self.group
+        T = text.shape[0]
+        runs = self.runs(T)
+        tr, ar, vr = runs[g.rank]
+        sizes = [len(t) + len(a) + len(v) for t, a, v in runs]
+        lo = sum(sizes[: g.rank])
+        nt, na = len(tr), len(ar)
+        spans = [(rows, j, m) for rows, j, m in ((slice(0, nt), 0, TEXT), (slice(nt, nt + na), 1, AUDIO),
+                                                 (slice(nt + na, sizes[g.rank]), 0, VIDEO)) if rows.start < rows.stop]
 
+        # The text refiner attends over the whole text, which is short: every device runs it and keeps its rows.
         txt = F.linear(text.to(self.dtype), w["context.w"], w["context.b"])
         for i in range(c.refiner_layers):
             p = f"refiner.{i}"
             txt = txt + self.attention(self.rms_norm(txt, w[f"{p}.norm1"], c.eps), p)
             txt = txt + self.ff(self.rms_norm(txt, w[f"{p}.norm2"], c.eps), p)
         txt = self.rms_norm(txt, w["refiner.norm"], c.final_eps)
-        x = torch.cat([txt,
-                       F.linear(audio.float(), w["audio_in.w"], w["audio_in.b"]).to(self.dtype),
-                       F.linear(video.float(), w["video_in.w"], w["video_in.b"]).to(self.dtype)])
+        x = torch.cat([txt[tr.start : tr.stop],
+                       F.linear(audio[ar.start : ar.stop].float(), w["audio_in.w"], w["audio_in.b"]).to(self.dtype),
+                       F.linear(video[vr.start : vr.stop].float(), w["video_in.w"], w["video_in.b"]).to(self.dtype)])
 
         # One embedding per time: row 0 the video's (and the text's), row 1 the audio's.  The AdaLN projections take
         # its activation at float32, cast to their own precision after.
         temb = timestep_embedding(torch.stack([t_video, t_audio]), c.freq_dim)
         temb = F.linear(F.silu(F.linear(temb, w["time.w1"], w["time.b1"])), w["time.w2"], w["time.b2"])
         act = F.silu(temb).to(self.dtype)
-        rope = self.rope(T)
+        cos, sin = self.rope(T)
+        rope = cos[lo : lo + sizes[g.rank]], sin[lo : lo + sizes[g.rank]]
 
         # In place, a pass an operation, rounding where diffusers rounds: the video span is 38k rows of 5376.
         def modulate(h: torch.Tensor, mod: torch.Tensor) -> torch.Tensor:
@@ -448,13 +485,13 @@ class H3(Stepper):
             # [time, modality, (shift, scale, gate) for attention then the MLP, hidden]
             mod = F.linear(act, w[f"{i}.ada.w"], w[f"{i}.ada.b"]).view(2, MODALITIES, 6, c.hidden)
             gated(x, mod[:, :, :3], self.attention(modulate(self.rms_norm(x, w[f"{i}.norm1"], c.eps), mod[:, :, :3]),
-                                                   f"{i}", rope))
+                                                   f"{i}", rope, g, sizes))
             gated(x, mod[:, :, 3:], self.ff(modulate(self.rms_norm(x, w[f"{i}.norm2"], c.eps), mod[:, :, 3:]), f"{i}"))
 
         shift, scale = F.linear(act, w["out.ada.w"], w["out.ada.b"]).chunk(2, dim=-1)
         h = self.rms_norm(x, w["out.norm"], c.final_eps)
-        a = (h[T : T + A] * (1.0 + scale[1]) + shift[1]).float()
-        v = (h[T + A :] * (1.0 + scale[0]) + shift[0]).float()
+        a = (h[nt : nt + na] * (1.0 + scale[1]) + shift[1]).float()
+        v = (h[nt + na :] * (1.0 + scale[0]) + shift[0]).float()
         return F.linear(v, w["video_out.w"], w["video_out.b"]), F.linear(a, w["audio_out.w"], w["audio_out.b"])
 
     # ----- the step -----
@@ -481,24 +518,39 @@ class H3(Stepper):
         audio.copy_(torch.randn(cv.audio_rows, cv.audio_channels, generator=g))
 
     @torch.inference_mode()
-    def step(self, rows: list) -> list:
+    def step(self, rows: list) -> list | None:
+        g = self.group
         outs = []
-        ppc = self.latents.shape[1]
         for r in rows:
-            page = self.latents[r.pages[0] // ppc, r.pages[0] % ppc]
+            T = sum(len(ps) for _, _, (_, _, ps) in r.elements)
+            if g.leader:
+                ppc = self.latents.shape[1]
+                page, text = self.latents[r.pages[0] // ppc, r.pages[0] % ppc], self.text(r.elements)
+                if r.step == 0:
+                    (_, (seed,)) = r.cond
+                    self.noise(*self.canvas.split(page), seed)
+            else:
+                page = torch.empty(self.canvas.page_floats, dtype=torch.float32, device=self.device)
+                text = torch.empty(T, self.cfg.text_dim, dtype=self.dtype, device=self.device)
+            g.broadcast(page)
+            g.broadcast(text)
             video, audio = self.canvas.split(page)
-            if r.step == 0:
-                (_, (seed,)) = r.cond
-                self.noise(video, audio, seed)
             (sv, sa), i = self.sigmas, r.step
             tv, ta = 1 - sv[i], 1 - sa[i]
-            v_video, v_audio = self.forward(self.text(r.elements), video, audio, tv.to(self.device), ta.to(self.device))
-            video.copy_(euler(video, v_video, *(s.to(self.device) for s in (tv, sv[i], sv[i + 1]))))
-            audio.copy_(euler(audio, v_audio, *(s.to(self.device) for s in (ta, sa[i], sa[i + 1]))))
+            v_video, v_audio = self.forward(text, video, audio, tv.to(self.device), ta.to(self.device))
+            # Each device steps its own rows; the leader gathers them back into the page.
+            runs = self.runs(T)
+            _, ar, vr = runs[g.rank]
+            v = euler(video[vr.start : vr.stop], v_video, *(s.to(self.device) for s in (tv, sv[i], sv[i + 1])))
+            a = euler(audio[ar.start : ar.stop], v_audio, *(s.to(self.device) for s in (ta, sa[i], sa[i + 1])))
+            v, a = g.gather(v, [len(run[2]) for run in runs]), g.gather(a, [len(run[1]) for run in runs])
+            if g.leader:
+                video.copy_(v)
+                audio.copy_(a)
             # The state is the output: the last step hands the page itself to the decoder.
             last = r.step + 1 == r.steps
             outs.append([(("pages", self.binding.state_class, list(r.pages)), 1)] if last else None)
-        return outs
+        return outs if g.leader else None
 
 
 def rotate(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:

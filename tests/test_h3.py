@@ -15,6 +15,7 @@ import torch
 from omni.engine import Engine
 from omni.models import h3
 from omni.plan import Plan
+from omni.stepper import Binding, Manifest, Stepper
 
 diffusers = pytest.importorskip("diffusers")
 transformers = pytest.importorskip("transformers")
@@ -32,10 +33,10 @@ from diffusers.modular_pipelines.minimax_h3.modular_blocks_minimax_h3 import (  
 
 MB = 1 << 20
 #: The real geometry (24 video and 32 audio latent channels, a 16x VAE, (1, 2, 2) patches) at toy widths.
-TRANSFORMER = dict(num_attention_heads=2, attention_head_dim=16, hidden_size=24, num_layers=2, num_refiner_layers=1,
+TRANSFORMER = dict(num_attention_heads=4, attention_head_dim=16, hidden_size=24, num_layers=2, num_refiner_layers=1,
                    ffn_dim=40, in_channels=24, audio_in_channels=32, text_dim=64, freq_dim=8, time_embed_hidden_dim=20,
                    time_embed_dim=10, rope_freq_dim=2)
-PROMPT = "a red fox runs through snow at dawn"
+PROMPT = "a red fox runs through deep snow at dawn"  # 9 words: 497 rows, which 2 and 4 do not divide
 LAYER = h3.ENCODER_LAYER  # of the text encoder's 51: the real cut
 
 
@@ -257,6 +258,61 @@ def test_the_decoder_matches_diffusers(checkpoint):
     assert frames.shape == (c.frames, c.height, c.width, 3)
     assert abs(frames.astype(int) - (want["videos"][0] * 255).round().astype(int)).max() <= 1
     torch.testing.assert_close(torch.from_numpy(sound), want["audio"][0])
+
+
+class Latents(Stepper):
+    """A latent page as bytes the client can read, from whichever process holds it."""
+
+    manifest = Manifest(name="latents", stride=1, max_tokens=1, max_rows=1)
+
+    def __init__(self, floats: int):
+        self.floats = floats
+
+    def bind(self, b: Binding) -> None:
+        self.arena = b.arena
+
+    def step(self, rows):
+        outs = []
+        for r in rows:
+            (_, _, (_, cls, (page,))), = r.elements
+            view = self.arena.pages(cls, (self.floats,), torch.float32)
+            outs.append([(("bytes", view[page // view.shape[1], page % view.shape[1]].numpy().tobytes()), 1)])
+        return outs
+
+
+def denoised(root, devices: int) -> torch.Tensor:
+    """The latents three steps make, with the transformer on `devices` CPU worker processes; on one, in this one."""
+    c = canvas(root)
+    with Engine(",".join(["cpu"] * devices), memory=64 * MB, processes=devices > 1) as engine:
+        engine.add(h3.H3(str(root), c, steps=4, dtype=torch.float32), device=tuple(range(devices)))
+        engine.add(h3.Encoder(str(root), torch.float32, tokens_per_page=4))
+        engine.add(Latents(c.page_floats))
+        p = Plan()
+        _, hidden = p.add("encoder", outputs=("text", "hidden"))
+        p.output(p.add("latents", p.add("h3", hidden, outputs=("latents",)), outputs=("bytes",)))
+        events = []
+        engine.submit(p, {"encoder": ("tokens", tokens(root))}, {"encoder": {"max_new": 0}},
+                      conds={"h3": ("tokens", [7])}, on_event=events.append)
+        while engine.step():
+            pass
+    (out,) = [e for e in events if e[0] == "output"]
+    return torch.frombuffer(bytearray(out[5][1]), dtype=torch.float32)
+
+
+@pytest.mark.parametrize("devices", [2, 4])
+def test_the_sequence_split_over_devices_denoises_as_one_does(checkpoint, devices):
+    """Ulysses on CPU worker processes: each a run of rows that do not divide evenly, heads traded around
+    attention, the leader gathering the steps back; against the transformer on one device."""
+    root, _ = checkpoint
+    rows = len(tokens(root)) + canvas(root).audio_rows + canvas(root).video_rows
+    assert rows % devices, "the runs should not divide evenly"
+    torch.testing.assert_close(denoised(root, devices), denoised(root, 1), rtol=1e-5, atol=1e-5)
+
+
+def test_heads_that_do_not_divide_over_the_devices_are_refused(checkpoint):
+    with Engine("cpu,cpu,cpu", memory=64 * MB, processes=True) as engine:
+        with pytest.raises(RuntimeError, match="4 heads do not split over 3 devices"):
+            engine.add(h3.H3(str(checkpoint[0]), canvas(checkpoint[0]), steps=4, dtype=torch.float32), device=(0, 1, 2))
 
 
 # ----- end to end ------------------------------------------------------------------------------------------------
