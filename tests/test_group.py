@@ -1,0 +1,80 @@
+"""Collectives over a group of devices, on CPU processes (gloo), against what they mean in plain torch."""
+
+import multiprocessing
+import socket
+
+import pytest
+import torch
+import torch.distributed as dist
+
+from omni.group import Group
+
+ROWS, HEADS, D = 7, 6, 4  # 7 rows split over 2 or 3 ranks do not divide
+
+
+def full() -> torch.Tensor:
+    """The tensor every rank holds a run of rows of."""
+    return torch.arange(ROWS * HEADS * D, dtype=torch.float32).view(ROWS, HEADS, D)
+
+
+def _rank(rank: int, size: int, port: int, out) -> None:
+    dist.init_process_group("gloo", init_method=f"tcp://127.0.0.1:{port}", rank=rank, world_size=size)
+    g = Group(rank, size, tuple(range(size)), dist.new_group(list(range(size))))
+    sizes = g.split(ROWS)
+    lo, hi = g.rows(ROWS)
+    mine = full()[lo:hi]
+    heads = g.rows_to_heads(mine, sizes)
+    back = g.heads_to_rows(heads, sizes)
+    gathered = g.gather(mine * 2, sizes)
+    b = torch.full((3,), float(rank))
+    g.broadcast(b)
+    out.put((rank, sizes, heads, back, mine, gathered, b))
+    dist.destroy_process_group()
+
+
+def spmd(size: int) -> list:
+    """Run `_rank` on `size` processes; their results by rank."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    ctx = multiprocessing.get_context("spawn")
+    out = ctx.Queue()
+    procs = [ctx.Process(target=_rank, args=(r, size, port, out)) for r in range(size)]
+    for p in procs:
+        p.start()
+    results = sorted((out.get(timeout=120) for _ in procs), key=lambda r: r[0])
+    for p in procs:
+        p.join(timeout=60)
+        assert p.exitcode == 0
+    return results
+
+
+@pytest.mark.parametrize("size", [2, 3])
+def test_rows_and_heads_trade_places_and_back(size):
+    results = spmd(size)
+    h = HEADS // size
+    for rank, sizes, heads, back, mine, gathered, b in results:
+        assert sizes == Group(0, size).split(ROWS) and sum(sizes) == ROWS
+        # Every row, this rank's share of the heads; and back to this rank's rows with every head.
+        assert torch.equal(heads, full()[:, rank * h : (rank + 1) * h])
+        assert torch.equal(back, mine)
+        # The leader has every rank's rows in order; the others nothing.
+        assert torch.equal(gathered, full() * 2) if rank == 0 else gathered is None
+        assert torch.equal(b, torch.zeros(3))
+
+
+def test_a_group_of_one_is_the_identity():
+    g = Group()
+    x = full()
+    assert g.leader and g.split(ROWS) == [ROWS] and g.rows(ROWS) == (0, ROWS)
+    assert g.rows_to_heads(x, [ROWS]) is x
+    assert g.heads_to_rows(x, [ROWS]) is x
+    assert g.gather(x, [ROWS]) is x
+    assert g.broadcast(x) is x
+
+
+def test_runs_are_contiguous_and_the_first_are_longer():
+    g = [Group(r, 3) for r in range(3)]
+    assert g[0].split(7) == [3, 2, 2]
+    assert [x.rows(7) for x in g] == [(0, 3), (3, 5), (5, 7)]
+    assert [x.rows(2) for x in g] == [(0, 1), (1, 2), (2, 2)]
