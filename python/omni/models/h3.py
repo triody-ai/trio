@@ -374,8 +374,7 @@ class H3(Stepper):
         names = loader.names(self.path / "transformer")
         if names != set(targets):  # a tensor left unread is a model that is not this one
             raise ValueError(f"checkpoint lacks {sorted(set(targets) - names)[:5]}, has unknown {sorted(names - set(targets))[:5]}")
-        for name, tensor in loader.tensors(self.path / "transformer"):
-            targets[name].copy_(tensor)
+        loader.load(self.path / "transformer", targets, b.group)  # read once, on the leader
         # The pages are the leader's: the others get what a step needs from it.
         self.latents = b.arena.pages(b.state_class, (self.canvas.page_floats,), torch.float32) if b.group.leader else None
         self.rms_norm = select("rms_norm", b.device)

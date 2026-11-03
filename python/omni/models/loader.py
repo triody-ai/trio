@@ -62,6 +62,26 @@ def tensors(path: Path, wanted: Container[str] | None = None) -> Iterator[tuple[
                         yield name, sf.get_tensor(name)
 
 
+def order(path: Path, wanted: Container[str] | None = None) -> list[str]:
+    """The names `tensors` yields, in the order it yields them, from the headers alone."""
+    out = []
+    for f in _files(path):
+        with safe_open(f, framework="pt", device="cpu") as sf:
+            out += [name for name in sf.keys() if wanted is None or name in wanted]
+    return out
+
+
+def load(path: Path, targets: dict[str, torch.Tensor], group) -> None:
+    """The checkpoint's tensors into `targets`, on every device of `group`.  The leader reads them, once; the others
+    receive each from it as it is read, over the links between the devices rather than from the disk again."""
+    if group.leader:
+        for name, tensor in tensors(path, targets):
+            group.broadcast(targets[name].copy_(tensor))
+    else:
+        for name in order(path, targets):
+            group.broadcast(targets[name])
+
+
 def _warm(path: Path, chunk: int = 64 << 20) -> None:
     """Read a file once and drop what was read: it is in the page cache when it is parsed."""
     buf = bytearray(chunk)

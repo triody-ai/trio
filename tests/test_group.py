@@ -2,6 +2,7 @@
 
 import multiprocessing
 import socket
+from pathlib import Path
 
 import pytest
 import torch
@@ -32,14 +33,29 @@ def _rank(rank: int, size: int, port: int, out) -> None:
     dist.destroy_process_group()
 
 
-def spmd(size: int) -> list:
-    """Run `_rank` on `size` processes; their results by rank."""
+def _load(rank: int, size: int, port: int, out, path: str) -> None:
+    from omni.models import loader
+
+    dist.init_process_group("gloo", init_method=f"tcp://127.0.0.1:{port}", rank=rank, world_size=size)
+    g = Group(rank, size, tuple(range(size)), dist.new_group(list(range(size))))
+    if not g.leader:
+        def never(*_):
+            raise AssertionError("only the leader reads the checkpoint")
+        loader.tensors = never
+    targets = {"a": torch.zeros(3, 2), "b": torch.zeros(5)}
+    loader.load(Path(path), targets, g)
+    out.put((rank, targets))
+    dist.destroy_process_group()
+
+
+def spmd(size: int, fn=_rank, *args) -> list:
+    """Run `fn` on `size` processes; their results by rank."""
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     ctx = multiprocessing.get_context("spawn")
     out = ctx.Queue()
-    procs = [ctx.Process(target=_rank, args=(r, size, port, out)) for r in range(size)]
+    procs = [ctx.Process(target=fn, args=(r, size, port, out, *args)) for r in range(size)]
     for p in procs:
         p.start()
     results = sorted((out.get(timeout=120) for _ in procs), key=lambda r: r[0])
@@ -78,3 +94,12 @@ def test_runs_are_contiguous_and_the_first_are_longer():
     assert g[0].split(7) == [3, 2, 2]
     assert [x.rows(7) for x in g] == [(0, 3), (3, 5), (5, 7)]
     assert [x.rows(2) for x in g] == [(0, 1), (1, 2), (2, 2)]
+
+
+def test_a_group_reads_its_weights_once(tmp_path):
+    from safetensors.torch import save_file
+
+    weights = {"a": torch.randn(3, 2), "b": torch.randn(5), "unwanted": torch.randn(4)}
+    save_file(weights, tmp_path / "model.safetensors")
+    for rank, targets in spmd(3, _load, str(tmp_path)):
+        assert torch.equal(targets["a"], weights["a"]) and torch.equal(targets["b"], weights["b"]), rank
