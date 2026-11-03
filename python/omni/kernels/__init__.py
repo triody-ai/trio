@@ -49,4 +49,5 @@ try:
     from . import moe, paged  # noqa: E402,F401  (Triton, registers first)
 except ImportError:
     pass
+from . import flash  # noqa: E402,F401  (FlashAttention-3 on Hopper, before torch's)
 from . import gdn, reference  # noqa: E402,F401  (references register last)

@@ -102,6 +102,80 @@ def smoke() -> None:
     _pytest("-m", "gpu", "tests/test_h3.py")
 
 
+@app.function(image=image, gpu="H200", volumes={HF: hf_cache}, memory=65536, timeout=1800)
+def probe() -> None:
+    """Where a four-card H3 step and its decoder spend their time, kernel by kernel, on one H200: attention per
+    backend at a card's share of the heads, the four GEMMs at a card's share of the rows, the two VAEs, mp4."""
+    import time
+
+    import numpy as np
+    import torch
+    import torch.nn.functional as F
+    from torch.nn.attention import SDPBackend, sdpa_kernel
+
+    def timed(fn, n=3) -> float:
+        fn()
+        torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        for _ in range(n):
+            fn()
+        torch.cuda.synchronize()
+        return (time.perf_counter() - t0) / n
+
+    S, D, layers = 37_296 + 414 + 207, 5376, 50
+    for heads in (14, 56):  # a card's share on four, and one card's
+        q, k, v = (torch.randn(1, S, heads, 128, device="cuda", dtype=torch.bfloat16) for _ in range(3))
+        flops = 4 * S * S * heads * 128
+        runs = {}
+        for b in (SDPBackend.CUDNN_ATTENTION, SDPBackend.FLASH_ATTENTION):
+            def sdpa(b=b):
+                with sdpa_kernel([b]):
+                    return F.scaled_dot_product_attention(q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2))
+            runs[b.name] = timed(sdpa)
+        from omni.kernels.flash import full_attention
+
+        runs["FA3"] = timed(lambda: full_attention(q[0], k[0], v[0]))
+        ref = F.scaled_dot_product_attention(q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)).transpose(1, 2)
+        out = full_attention(q[0], k[0], v[0])[None]
+        err = ((out.float() - ref.float()).norm() / ref.float().norm()).item()
+        print(f"attention, {heads} heads of {S} rows: " + ", ".join(
+            f"{n} {t * 1e3:.0f} ms ({flops / t / 1e12:.0f} TFLOP/s, {t * layers:.2f} s a step)" for n, t in runs.items())
+            + f"; FA3 against SDPA {err:.1e}")
+        del q, k, v, ref, out
+    rows = -(-S // 4)
+    total = 0.0
+    for name, n, kk in (("qkv", 3 * 7168, D), ("o", D, 7168), ("ff1", 2 * 14336, D), ("ff2", D, 14336)):
+        x, w = torch.randn(rows, kk, device="cuda", dtype=torch.bfloat16), torch.randn(n, kk, device="cuda", dtype=torch.bfloat16)
+        t = timed(lambda: F.linear(x, w), 5)
+        total += t * layers
+        print(f"gemm {name} [{rows} x {kk}] x [{kk} x {n}]: {t * 1e3:.2f} ms, {2 * rows * n * kk / t / 1e12:.0f} TFLOP/s")
+    print(f"gemms: {total:.2f} s a step on each of four cards")
+    torch.cuda.empty_cache()
+
+    from diffusers import AutoencoderKLMiniMaxH3, AutoencoderKLMiniMaxH3Audio
+
+    root = Path(_snapshot())
+    vae = AutoencoderKLMiniMaxH3.from_pretrained(root / "vae", torch_dtype=torch.bfloat16).cuda().eval()
+    audio = AutoencoderKLMiniMaxH3Audio.from_pretrained(root / "audio_vae", torch_dtype=torch.bfloat16).cuda().eval()
+    with torch.inference_mode():
+        z = torch.randn(1, 24, 37, 48, 84, device="cuda")
+        t0 = time.perf_counter()
+        frames = vae.decode(z, return_dict=False)[0]
+        torch.cuda.synchronize()
+        print(f"video VAE, 37 latent frames: {time.perf_counter() - t0:.2f} s cold, "
+              f"{timed(lambda: vae.decode(z, return_dict=False), 1):.2f} s warm, peak {torch.cuda.max_memory_allocated() / 2**30:.1f} GiB")
+        a = torch.randn(2, 32, 207, device="cuda")
+        print(f"audio VAE: {timed(lambda: audio.decode(a, return_dict=False), 2):.2f} s")
+    from omni import video
+
+    pixels = ((frames[0].float().clamp(-1, 1) + 1) * 127.5).to(torch.uint8).permute(1, 2, 3, 0).cpu().numpy()
+    sound = np.zeros((2, 165_600), dtype=np.float32)
+    for preset in ("medium", "veryfast"):
+        t0 = time.perf_counter()
+        n = len(video.encode(pixels, 24, sound, 32000, preset=preset))
+        print(f"mp4, {preset}: {time.perf_counter() - t0:.2f} s, {n / 2**20:.1f} MiB")
+
+
 def _snapshot() -> str:
     """The checkpoint's directory in the Volume.  Not by repo id: it holds what t2va reads and nothing else, which
     the hub calls an incomplete snapshot."""

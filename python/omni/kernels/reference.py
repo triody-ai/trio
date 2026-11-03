@@ -8,9 +8,24 @@ from __future__ import annotations
 import math
 
 import torch
+import torch.nn.functional as F
+from torch.nn.attention import SDPBackend, sdpa_kernel
 
 from . import always, register
 from .routing import route
+
+#: torch's fused attention, fastest first.  At 38k rows of 128-wide heads on an H200, cuDNN's takes 73 ms where
+#: FlashAttention-2 takes 116; a device without one falls through to the next.
+SDPA = [SDPBackend.CUDNN_ATTENTION, SDPBackend.FLASH_ATTENTION, SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH]
+
+
+@register("full_attention", always)
+def full_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
+    """Every query over every key, no mask: q, k, v [S, H, D] -> [S, H, D]."""
+    # Four dimensions, [1, H, S, D]: with three the fused kernels refuse, and the math one would need S x S scores.
+    q, k, v = (x.transpose(0, 1)[None] for x in (q, k, v))
+    with sdpa_kernel(SDPA, set_priority=True):
+        return F.scaled_dot_product_attention(q, k, v)[0].transpose(0, 1)
 
 
 @register("write_kv", always)

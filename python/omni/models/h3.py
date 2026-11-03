@@ -23,7 +23,6 @@ from pathlib import Path
 import numpy as np
 import torch
 import torch.nn.functional as F
-from torch.nn.attention import SDPBackend, sdpa_kernel
 
 from .. import video
 from ..arena import weight_bytes
@@ -43,9 +42,6 @@ VIDEO, TEXT, AUDIO = 0, 1, 2
 MODALITIES = 3
 #: Stereo, as two channel-major blocks of audio rows.
 STEREO = 2
-#: Fused attention, fastest first.  At H3's 38k rows on an H200, cuDNN's takes 73 ms an attention where
-#: FlashAttention-2 takes 116: half of every step is attention.  A device without one falls through to the next.
-ATTENTION = [SDPBackend.CUDNN_ATTENTION, SDPBackend.FLASH_ATTENTION, SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH]
 #: ImageNet's: what the video VAE's pixels are normalized by.
 PIXEL_MEAN, PIXEL_STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
 
@@ -379,6 +375,7 @@ class H3(Stepper):
         self.latents = b.arena.pages(b.state_class, (self.canvas.page_floats,), torch.float32) if b.group.leader else None
         self.rms_norm = select("rms_norm", b.device)
         self.silu_mul = select("silu_mul", b.device)
+        self.full_attention = select("full_attention", b.device)  # half of every step
         # The rotary frequencies, computed as diffusers does (on the CPU, in float32), shared by the three axes.
         n = c.rope_freq_dim
         self.inv_freq = (1.0 / c.rope_theta ** (torch.arange(0, 2 * n, 2, dtype=torch.float32) / (2 * n))).to(b.device)
@@ -408,12 +405,7 @@ class H3(Stepper):
         if rope is not None:
             q, k = rotate(q, *rope), rotate(k, *rope)
         q, k, v = (group.rows_to_heads(x, sizes) for x in (q, k, v))  # every row, this device's heads
-        # Four dimensions, [1, heads, S, head_dim]: with three the fused kernels refuse and the math one would need
-        # the whole S x S score matrix.
-        q, k, v = (x.transpose(0, 1)[None] for x in (q, k, v))
-        with sdpa_kernel(ATTENTION, set_priority=True):
-            o = F.scaled_dot_product_attention(q, k, v)[0]
-        o = group.heads_to_rows(o.transpose(0, 1), sizes)  # this device's rows, every head
+        o = group.heads_to_rows(self.full_attention(q, k, v), sizes)  # this device's rows, every head
         return F.linear(o.reshape(n, -1), w[f"{p}.o"])
 
     def ff(self, h: torch.Tensor, p: str) -> torch.Tensor:

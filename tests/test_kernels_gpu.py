@@ -218,3 +218,15 @@ def test_moe_captures_into_a_graph():
     x.copy_(torch.randn(8, 128, device="cuda", dtype=torch.bfloat16, generator=g))
     graph.replay()
     torch.testing.assert_close(out.float(), reference.moe(x, router, gate_up, down, 4, True).float(), atol=2e-2, rtol=2e-2)
+
+
+@pytest.mark.skipif(torch.cuda.get_device_capability() != (9, 0), reason="FlashAttention-3 is Hopper's")
+@pytest.mark.parametrize("rows", [1, 517, 4096])
+def test_full_attention_on_hopper_matches_reference(rows):
+    from omni.kernels import flash
+
+    assert flash.fa3() is not None, "the build for this torch and CUDA should be on the hub"
+    assert select("full_attention", torch.device("cuda")) is flash.full_attention
+    g = torch.Generator(device="cuda").manual_seed(rows)
+    q, k, v = (torch.randn(rows, 14, 128, device="cuda", dtype=torch.bfloat16, generator=g) for _ in range(3))
+    torch.testing.assert_close(flash.full_attention(q, k, v), reference.full_attention(q, k, v), atol=2e-2, rtol=2e-2)
