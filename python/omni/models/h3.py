@@ -229,12 +229,17 @@ class Encoder(Llama):
 
     @torch.inference_mode()
     def warm(self, b: Binding) -> None:
-        """A token through every layer, on a page borrowed for it: the kernels compile now, not under the first
-        prompt."""
-        (page,) = b.arena.core.alloc(b.kv_class, 1)
-        row = SimpleNamespace(tokens=[0], start=0, pages=[page], sample=False)
-        self.residual(ArBatch.build([row], self.tpp, self.ppc, self.device))
-        b.arena.core.free(b.kv_class, [page])
+        """A prompt through every layer, on pages borrowed for it, of each length the attention kernel tells apart
+        (a token; a block of 16 query rows, of 64, of 128, its group's heads a token): the kernels compile now, not
+        under the first prompt.  A 207-token prompt's first took 0.75 s, the ones after it 0.024 s."""
+        group = self.cfg.heads // self.cfg.kv_heads
+        for n in (1, max(2, 16 // group), 512 // group, 512 // group + 1):
+            if n > min(self.cfg.max_position, self.manifest.max_tokens):  # longer prompts come a step at a time
+                break
+            pages = b.arena.core.alloc(b.kv_class, -(-n // self.tpp))
+            row = SimpleNamespace(tokens=[0] * n, start=0, pages=pages, sample=False)
+            self.residual(ArBatch.build([row], self.tpp, self.ppc, self.device))
+            b.arena.core.free(b.kv_class, pages)
 
     @torch.inference_mode()
     def step(self, rows: list) -> list:
@@ -597,12 +602,11 @@ class Decoder(Stepper):
 
     @torch.inference_mode()
     def warm(self) -> None:
-        """Decode one tile of one clip, and a little sound: the kernels are chosen now, not under the first video."""
-        vae, cv = self.vae, self.canvas
-        side = vae.tile_sample_min_height // vae.spatial_compression_ratio
-        z = torch.zeros(1, cv.channels, vae.tokens_chunk_size + vae.token_overlap, side, side, device=self.device)
-        vae.decoder(vae.post_quant_conv(z.to(vae.post_quant_conv.weight.dtype)))
-        self.audio_vae.decode(torch.zeros(STEREO, cv.audio_channels, 8, device=self.device), return_dict=False)
+        """A video of zeros decoded and written, every tile of it: the kernels are chosen for every tile's shape now,
+        and the encoder opened, not under the first video (whose decoder took 3.79 s, the ones after it 3.2)."""
+        decoded = self.decode(torch.zeros(self.canvas.page_floats, device=self.device))
+        if decoded is not None:
+            self.write(*decoded)
 
     def latents(self, element) -> torch.Tensor:
         """The page an element carries, as float32 latents on this device."""
