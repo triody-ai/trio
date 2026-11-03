@@ -102,9 +102,10 @@ def generate(a: argparse.Namespace) -> None:
 def h3_engine(a: argparse.Namespace, canvas=None, keyframes: bool = False, largest=None,
               ref2va: bool = False) -> Iterator[tuple]:
     """An engine with MiniMax-H3's steppers bound, as `omni generate --pipeline h3` runs it: (engine, (encoder,
-    transformer, vae, vision)), vision None without `keyframes`.  On several devices the transformer and the VAEs
-    are split over all of them, a worker process each; the encoder and the vision tower, a prefill of the prompt
-    and its pictures, run on the first, where the transformer's pages are.  `canvas`: a request's that names none,
+    transformer, decoder, vision, conditioner)), the last two None without media (`keyframes` or `ref2va`).  On
+    several devices the transformer and the decoder are split over all of them, a worker process each; the
+    encoder, the vision tower and the conditioner, which see a request once, run on the first, where the
+    transformer's pages are.  `canvas`: a request's that names none,
     `a`'s unless said; `largest`: the largest one a request may name, `canvas` unless said.  `ref2va`: the
     transformer is ref2va's own, `transformer_ref`, which takes references in place of keyframes."""
     from .engine import Engine, chunk_for
@@ -116,19 +117,22 @@ def h3_engine(a: argparse.Namespace, canvas=None, keyframes: bool = False, large
         geometry = h3.Geometry.load(a.model)
         canvas = geometry.canvas(geometry.frames(a.seconds) if a.seconds else a.frames, a.height or 768,
                                  a.width or 1344)
-    vision = h3.Vision(a.model, dtype) if keyframes or ref2va else None
+    media = keyframes or ref2va
+    vision, conditioner = (h3.Vision(a.model, dtype), h3.Conditioner(a.model, canvas, dtype)) if media else (None, None)
     which = dict(name=h3.REF2VA, weights=h3.REF2VA_WEIGHTS) if ref2va else {}
-    encoder, transformer, vae = (h3.Encoder(a.model, dtype), h3.H3(a.model, canvas, a.steps, dtype, largest=largest, **which),
-                                 h3.Vae(a.model, canvas, dtype, largest=largest))
-    steppers = [s for s in (encoder, transformer, vae, vision) if s is not None]
+    encoder, transformer, decoder = (h3.Encoder(a.model, dtype),
+                                     h3.H3(a.model, canvas, a.steps, dtype, largest=largest, **which),
+                                     h3.Decoder(a.model, canvas, dtype, largest=largest))
+    steppers = [s for s in (encoder, transformer, decoder, vision, conditioner) if s is not None]
     everyone = tuple(range(len(device.split(","))))
     with Engine(device, _memory(a.memory), chunk_for(steppers), processes=len(everyone) > 1) as engine:
         engine.add(transformer, everyone)
-        if vision is not None:
+        if media:
             engine.add(vision, 0)  # before the encoder, which reads its pages
+            engine.add(conditioner, 0)  # beside the transformer's leader, which reads its rows
         engine.add(encoder, 0)
-        engine.add(vae, everyone)
-        yield engine, (encoder, transformer, vae, vision)
+        engine.add(decoder, everyone)
+        yield engine, (encoder, transformer, decoder, vision, conditioner)
 
 
 def generate_h3(a: argparse.Namespace) -> None:
@@ -155,7 +159,7 @@ def _run_h3(a: argparse.Namespace, engine, request, loaded: float, steppers: lis
     import logging
     from collections import defaultdict
 
-    encoder, transformer, vae = (s.manifest.name for s in steppers[:3])
+    encoder, transformer, decoder = (s.manifest.name for s in steppers[:3])
     launches: dict[str, list[float]] = defaultdict(list)
 
     class Launches(logging.Handler):
@@ -166,22 +170,23 @@ def _run_h3(a: argparse.Namespace, engine, request, loaded: float, steppers: lis
     log = logging.getLogger("omni")
     log.setLevel(logging.DEBUG)
     log.addHandler(Launches())
-    events = []
+    events, first = [], []
     t0 = time.perf_counter()
-    request.submit(engine, on_event=events.append)
+    request.submit(engine, on_event=lambda e: (events.append(e), e[0] == "output" and not first and
+                                               first.append(time.perf_counter() - t0)))
     while engine.step():
         pass
     total = time.perf_counter() - t0
-    out = [e for e in events if e[0] == "output"]
-    if not out:
+    if any(e[0] == "failed" for e in events) or not first:
         sys.exit(f"failed: {events[-1][2] if events else 'no output'}")
     with open(a.out, "wb") as f:
-        f.write(out[0][5][1])
+        f.write(b"".join(e[5][1] for e in events if e[0] == "output"))  # the mp4, a clip's bytes at a time
     steps = launches[transformer]
-    seen = f" · vision {sum(launches[steppers[3].manifest.name]):.2f}s" if steppers[3] is not None else ""
+    seen = "".join(f" · {s.manifest.name} {sum(launches[s.manifest.name]):.2f}s" for s in steppers[3:] if s)
     print(f"load {loaded:.1f}s{seen} · encoder {sum(launches[encoder]):.2f}s · "
           f"h3 {len(steps)} steps × {sum(steps) / len(steps):.2f}s (the first {steps[0]:.2f}s) · "
-          f"vae {sum(launches[vae]):.1f}s · {total:.1f}s from prompt to {a.out}", file=sys.stderr)
+          f"decoder {sum(launches[decoder]):.1f}s · first bytes at {first[0]:.1f}s · {total:.1f}s from prompt to "
+          f"{a.out}", file=sys.stderr)
 
 
 def convert_dit(a: argparse.Namespace) -> None:

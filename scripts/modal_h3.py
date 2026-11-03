@@ -271,25 +271,31 @@ def _video(engine, request, done: dict) -> dict:
     log.setLevel(logging.DEBUG)
     handler = Launches()
     log.addHandler(handler)
-    events, t0 = [], time.perf_counter()
+    events, first, t0 = [], [], time.perf_counter()
+
+    def heard(e) -> None:
+        events.append(e)
+        if e[0] == "output" and not first:
+            first.append(time.perf_counter() - t0)
+
     try:
-        request.submit(engine, on_event=events.append)
+        request.submit(engine, on_event=heard)
         while engine.step():
             pass
     finally:
         log.removeHandler(handler)
     total = time.perf_counter() - t0
-    out = [e for e in events if e[0] == "output"]
-    if not out:
+    if any(e[0] == "failed" for e in events) or not first:
         raise RuntimeError(events[-1][2] if events else "no output")
     cv = request.canvas
     steps = launches.get("h3") or launches.get("h3_ref")
-    done["mp4"] = out[0][5][1]
+    done["mp4"] = b"".join(e[5][1] for e in events if e[0] == "output")
     return {"frames": cv.frames, "seconds": round(cv.seconds, 3), "size": f"{cv.width}x{cv.height}",
             "prompt_tokens": len(request.prompts["encoder"][1]), "vision_s": round(sum(launches["vision"]), 2),
             "encoder_s": round(sum(launches["encoder"]), 2), "steps": len(steps),
             "step_s": round(sum(steps[1:]) / max(1, len(steps) - 1), 3), "first_step_s": round(steps[0], 2),
-            "vae_s": round(sum(launches["vae"]), 2), "prompt_to_mp4_s": round(total, 1)}
+            "conditioner_s": round(sum(launches["conditioner"]), 2), "decoder_s": round(sum(launches["decoder"]), 2),
+            "first_bytes_s": round(first[0], 1), "prompt_to_mp4_s": round(total, 1)}
 
 
 #: Whichever are free first, of the cards that hold a leader's share (the encoder and a whole transformer).

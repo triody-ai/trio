@@ -279,7 +279,7 @@ def test_the_decoder_matches_diffusers(checkpoint):
     root, _ = checkpoint
     c = canvas(root)
     engine = Engine("cpu", memory=64 * MB)
-    decoder = h3.Vae(str(root), c, torch.float32)
+    decoder = h3.Decoder(str(root), c, torch.float32)
     engine.add(decoder)
     torch.manual_seed(2)
     page = torch.randn(c.page_floats)
@@ -298,7 +298,7 @@ def test_the_decoder_matches_diffusers(checkpoint):
 class Latents(Stepper):
     """A latent page as bytes the client can read, from whichever process holds it."""
 
-    manifest = Manifest(name="latents", stride=1, max_tokens=1, max_rows=1)
+    manifest = Manifest(name="latents", stride=1 << 20, max_tokens=1 << 20, max_rows=1)  # the latents, whole
 
     def __init__(self, floats: int):
         self.floats = floats
@@ -425,11 +425,11 @@ def test_fl2va_denoising_matches_diffusers_step_for_step(checkpoint):
     engine.add(transformer)
     engine.add(h3.Vision(str(root), torch.float32))
     engine.add(h3.Encoder(str(root), torch.float32, tokens_per_page=4))
-    engine.add(h3.Vae(str(root), c, torch.float32))
+    engine.add(h3.Conditioner(str(root), c, torch.float32))
     p = Plan()
     seen = p.add("vision", p.input("pictures"), outputs=("tokens",))
     _, hidden = p.add("encoder", seen, outputs=("text", "hidden"))
-    rows = p.add("vae", p.input("conditions"), outputs=("rows",), name="conditioner")
+    rows = p.add("conditioner", p.input("conditions"), outputs=("rows",))
     p.output(p.add("h3", hidden, rows, outputs=("latents",)))
     got = []
 
@@ -470,12 +470,12 @@ def fl2va_latents(root, devices: int) -> torch.Tensor:
         engine.add(h3.H3(str(root), c, steps=4, dtype=torch.float32), device=everyone)
         engine.add(h3.Vision(str(root), torch.float32))
         engine.add(h3.Encoder(str(root), torch.float32, tokens_per_page=4))
-        engine.add(h3.Vae(str(root), c, torch.float32), device=everyone)
+        engine.add(h3.Conditioner(str(root), c, torch.float32))
         engine.add(Latents(c.page_floats))
         p = Plan()
         seen = p.add("vision", p.input("pictures"), outputs=("tokens",))
         _, hidden = p.add("encoder", seen, outputs=("text", "hidden"))
-        rows = p.add("vae", p.input("conditions"), outputs=("rows",), name="conditioner")
+        rows = p.add("conditioner", p.input("conditions"), outputs=("rows",))
         p.output(p.add("latents", p.add("h3", hidden, rows, outputs=("latents",)), outputs=("bytes",)))
         events = []
         engine.submit(p, request.prompts, request.sampling, conds={k: request.conds[k] for k in ("encoder", "h3")},
@@ -507,7 +507,7 @@ def test_omni_generate_makes_a_video_between_two_keyframes(checkpoint, tmp_path,
         v = box.streams.video[0]
         assert (v.width, v.height) == (64, 32) and sum(1 for _ in box.decode(video=0)) == 124
     err = capsys.readouterr().err
-    assert "conditioner (vae)" in err and "vision" in err and "h3 2 steps" in err, err
+    assert "conditioner" in err and "vision" in err and "h3 2 steps" in err, err
 
 
 # ----- ref2va: references -----------------------------------------------------------------------------------------
@@ -592,11 +592,11 @@ def test_ref2va_denoising_matches_diffusers_step_for_step(checkpoint):
     engine.add(h3.Vision(str(root), torch.float32))
     encoder = h3.Encoder(str(root), torch.float32, tokens_per_page=4)
     engine.add(encoder)
-    engine.add(h3.Vae(str(root), c, torch.float32))
+    engine.add(h3.Conditioner(str(root), c, torch.float32))
     p = Plan()
     seen = p.add("vision", p.input("pictures"), outputs=("tokens",))
     _, hidden = p.add("encoder", seen, outputs=("text", "hidden"))
-    rows = p.add("vae", p.input("conditions"), outputs=("rows",), name="conditioner")
+    rows = p.add("conditioner", p.input("conditions"), outputs=("rows",))
     p.output(p.add(h3.REF2VA, hidden, rows, outputs=("latents",)))
     got = []
 
@@ -677,7 +677,7 @@ def test_omni_generate_makes_a_video_of_its_references(checkpoint, tmp_path, cap
     with av.open(io.BytesIO(out.read_bytes())) as box:
         assert sum(1 for _ in box.decode(video=0)) == 124
     err = capsys.readouterr().err
-    assert "h3_ref" in err and "conditioner (vae)" in err, err
+    assert "h3_ref" in err and "conditioner" in err, err
 
 
 # ----- /v1/videos ------------------------------------------------------------------------------------------------
@@ -756,7 +756,7 @@ def test_the_conditioner_encodes_a_keyframe_as_diffusers_does(checkpoint):
 
     root, _ = checkpoint
     engine = Engine("cpu", memory=64 * MB)
-    vae = h3.Vae(str(root), canvas(root), torch.float32)
+    vae = h3.Conditioner(str(root), canvas(root), torch.float32)
     engine.add(vae)
     reference = AutoencoderKLMiniMaxH3.from_pretrained(root / "vae").eval()
     for rgb in h3.keyframes(keyframe_pair(), 32, 64):
@@ -840,7 +840,20 @@ def test_the_sequence_split_over_devices_denoises_as_one_does(checkpoint, device
     torch.testing.assert_close(denoised(root, devices), denoised(root, 1), rtol=1e-5, atol=1e-5)
 
 
-class Frames(h3.Vae):
+class Raw:
+    """A writer of raw frames, a clip at a time, and the sound after them."""
+
+    def __init__(self, sound):
+        self.sound = sound
+
+    def frames(self, frames):
+        return frames.tobytes()
+
+    def close(self):
+        return self.sound.cpu().numpy().tobytes()
+
+
+class Frames(h3.Decoder):
     """The decoder with tiles small enough that a test canvas has several (three of 32 pixels over its 64), writing
     its raw frames and sound rather than an mp4."""
 
@@ -849,8 +862,8 @@ class Frames(h3.Vae):
         self.vae.enable_tiling(tile_sample_min_height=32, tile_sample_min_width=32, tile_sample_min_overlap_height=16,
                                tile_sample_min_overlap_width=16)
 
-    def write(self, frames: torch.Tensor, sound: torch.Tensor) -> bytes:
-        return frames.cpu().numpy().tobytes() + sound.cpu().numpy().tobytes()
+    def open(self, cv, sound):
+        return Raw(sound)
 
 
 @functools.cache
@@ -867,8 +880,28 @@ def decoded(root, devices: int) -> bytes:
                       conds={"h3": ("tokens", [7])}, on_event=events.append)
         while engine.step():
             pass
-    (out,) = [e for e in events if e[0] == "output"]
-    return out[5][1]
+    return b"".join(e[5][1] for e in events if e[0] == "output")  # a clip's frames at a time, the sound last
+
+
+def test_the_mp4_comes_a_clip_at_a_time(checkpoint):
+    """The latents are a position a clip; the decoder decodes one a step and hands on the mp4's bytes it completed:
+    as many chunks as clips, the file their concatenation, and its first chunks already play."""
+    root, _ = checkpoint
+    c = canvas(root)
+    engine = Engine("cpu", memory=256 * MB)
+    engine.add(h3.H3(str(root), c, steps=3, dtype=torch.float32))
+    engine.add(h3.Encoder(str(root), torch.float32, tokens_per_page=4))
+    engine.add(h3.Decoder(str(root), c, torch.float32))
+    chunks = []
+    engine.submit(plan.h3(), {"encoder": ("tokens", tokens(root))}, {"encoder": {"max_new": 0}},
+                  conds={"h3": ("tokens", [7])}, on_event=lambda e: e[0] == "output" and chunks.append(e[5][1]))
+    while engine.step():
+        pass
+    assert c.clips > 2 and len(chunks) == c.clips
+    with av.open(io.BytesIO(b"".join(chunks))) as box:
+        assert sum(1 for _ in box.decode(video=0)) == c.frames
+    with av.open(io.BytesIO(b"".join(chunks[:3]))) as box:
+        assert 0 < sum(1 for _ in box.decode(video=0)) < c.frames
 
 
 @pytest.mark.parametrize("devices", [2, 3])
@@ -1046,20 +1079,20 @@ def test_explain_prints_three_nodes_and_fl2va_five(capsys):
 
     cli.main(["explain", "h3"])
     assert capsys.readouterr().out.splitlines() == [
-        "encoder                           -> encoder.text, encoder.hidden",
-        "h3             <- encoder.hidden  -> h3.latents",
-        "decoder (vae)  <- h3.latents      -> decoder.av",
-        "outputs        decoder.av",
+        'encoder                     -> encoder.text, encoder.hidden',
+        'h3       <- encoder.hidden  -> h3.latents',
+        'decoder  <- h3.latents      -> decoder.av',
+        'outputs  decoder.av',
     ]
     cli.main(["explain", "h3-fl2va"])
     assert capsys.readouterr().out.splitlines() == [
-        "inputs             pictures, conditions",
-        "vision             <- pictures                          -> vision.tokens",
-        "encoder            <- vision.tokens                     -> encoder.text, encoder.hidden",
-        "conditioner (vae)  <- conditions                        -> conditioner.rows",
-        "h3                 <- encoder.hidden, conditioner.rows  -> h3.latents",
-        "decoder (vae)      <- h3.latents                        -> decoder.av",
-        "outputs            decoder.av",
+        'inputs       pictures, conditions',
+        'vision       <- pictures                          -> vision.tokens',
+        'encoder      <- vision.tokens                     -> encoder.text, encoder.hidden',
+        'conditioner  <- conditions                        -> conditioner.rows',
+        'h3           <- encoder.hidden, conditioner.rows  -> h3.latents',
+        'decoder      <- h3.latents                        -> decoder.av',
+        'outputs      decoder.av',
     ]
 
 

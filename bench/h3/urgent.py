@@ -43,13 +43,18 @@ class Launches(logging.Handler):
 
 def videos(engine, tokens: list[int], arrivals: list[tuple[str, float, int, float | None]], out: Path) -> dict:
     """Videos coming in at (name, seconds from now, seed, seconds they are wanted within or None); run until every
-    one is out.  When each came in, when its first step ran, when its mp4 was out, by name."""
+    one is out.  When each came in, when its mp4's first bytes and its last were out, by name."""
     t0 = time.monotonic()
-    came, rids, done, lock = {}, {}, {}, threading.Lock()
+    came, rids, done, chunks, first, lock = {}, {}, {}, {}, {}, threading.Lock()
 
     def submit(name: str, seed: int, within: float | None) -> None:
+        chunks[name] = []
+
         def on_event(e) -> None:
-            if e[0] in ("output", "failed"):
+            if e[0] == "output":
+                first.setdefault(name, time.monotonic() - t0)
+                chunks[name].append(e[5][1])
+            elif e[0] in ("finished", "failed"):
                 done[name] = time.monotonic() - t0, e
 
         clocks = {"decoder.av": Clock(time.monotonic() + within, 1.0)} if within is not None else None
@@ -72,9 +77,9 @@ def videos(engine, tokens: list[int], arrivals: list[tuple[str, float, int, floa
         t, event = done[name]
         if event[0] == "failed":
             sys.exit(f"{name} failed: {event[2]}")
-        (out / f"{name}.mp4").write_bytes(event[5][1])
-        report[name] = {"request": rids[name], "came": round(came[name], 2), "out": round(t, 2),
-                        "latency": round(t - came[name], 2), "within": within}
+        (out / f"{name}.mp4").write_bytes(b"".join(chunks[name]))
+        report[name] = {"request": rids[name], "came": round(came[name], 2), "first_bytes": round(first[name], 2),
+                        "out": round(t, 2), "latency": round(t - came[name], 2), "within": within}
     return report
 
 
@@ -111,7 +116,7 @@ def main(argv: list[str] | None = None) -> None:
         ran = [(name, s) for _, name, _, s in launches.seen]
         steps = [s for name, s in ran if name == "h3"]
         stages = {"encoder": sum(s for name, s in ran if name == "encoder"), "h3 step": sum(steps) / len(steps),
-                  "h3 steps": len(steps), "decoder": sum(s for name, s in ran if name == "decoder")}
+                  "h3 steps": len(steps), "decoder": sum(s for name, s in ran if name == "decoder")}  # every clip
         print(f"alone:  encoder {stages['encoder']:.2f}s · h3 {len(steps)} steps × {stages['h3 step']:.3f}s · "
               f"decoder {stages['decoder']:.2f}s · {alone['latency']:.1f}s from prompt to mp4", file=sys.stderr)
 

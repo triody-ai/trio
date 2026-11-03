@@ -80,7 +80,7 @@ class Geometry:
     patch: tuple[int, int, int]  # the transformer's (t, h, w) patch over them
     audio_per_second: int  # audio latents a second: 40
     audio_channels: int
-
+    drop: int = 3  # latent frames the video VAE's encoder drops a chunk, which its decoder's clips overlap by
     @classmethod
     def load(cls, model: str | Path) -> Geometry:
         path = loader.resolve(str(model))
@@ -90,7 +90,7 @@ class Geometry:
                    chunk=math.ceil(vae["clip_length"] / temporal), channels=vae["latent_channels"],
                    patch=tuple(dit["patch_size"]),
                    audio_per_second=audio["sampling_rate"] // math.prod(audio["encoder_rates"]),
-                   audio_channels=audio["latent_channels"])
+                   audio_channels=audio["latent_channels"], drop=vae.get("token_drop", 3))
 
     @property
     def multiple(self) -> int:
@@ -128,8 +128,10 @@ class Geometry:
         if not SECONDS[0] <= frames / FPS <= SECONDS[1]:
             raise ValueError(f"{frames} frames are {frames / FPS:.3f} s: MiniMax-H3 makes {SECONDS[0]:g} to "
                              f"{SECONDS[1]:g} seconds")
-        return Canvas(frames=frames, height=height, width=width,
-                      latent_frames=(frames - self.chunk) // self.clip * self.chunk + 2,
+        latent_frames = (frames - self.chunk) // self.clip * self.chunk + 2
+        tokens = latent_frames + self.drop
+        return Canvas(frames=frames, height=height, width=width, latent_frames=latent_frames,
+                      clips=(tokens + (-tokens) % self.chunk) // self.chunk - int(self.drop > 0),
                       latent_height=height // self.spatial, latent_width=width // self.spatial,
                       channels=self.channels, patch=self.patch,
                       audio_latents=round(frames / FPS * self.audio_per_second), audio_channels=self.audio_channels)
@@ -156,6 +158,8 @@ class Canvas:
     height: int
     width: int
     latent_frames: int
+    #: The clips the video VAE decodes the latents in, which the latents are a position each of.
+    clips: int
     latent_height: int
     latent_width: int
     #: Video latent channels, and the transformer's (t, h, w) patch over them.
@@ -1122,7 +1126,8 @@ class H3(Stepper):
                 audio.copy_(a)
             # The state is the output: the last step hands the page itself to the decoder.
             last = r.step + 1 == r.steps
-            outs.append([(("pages", self.binding.state_class, list(r.pages)), 1)] if last else None)
+            # A position a clip, for the decoder to decode a step each.
+            outs.append([(("pages", self.binding.state_class, list(r.pages)), cv.clips)] if last else None)
         return outs if g.leader else None
 
 
@@ -1395,83 +1400,32 @@ class Requests:
 # ----- the decoder ---------------------------------------------------------------------------------------------------
 
 
-class Vae(Stepper):
-    """Both VAEs, diffusers' modules moved into the arena, both ways, for two nodes: the decoder, a latent page in
-    and an mp4 out; and the conditioner, a picture in (a keyframe at the canvas' size) and its rows of condition
-    latents out, a page a row.  A row's elements say which: pages are latents, bytes are pictures.  On a group of
-    devices the video VAE's tiles are shared out over it (`tiles_over`); the leader encodes, and writes the mp4."""
+class Conditioner(Stepper):
+    """The VAEs' encoders, diffusers' modules moved into the arena (their decoders dropped): a request's keyframes
+    or references in, their rows of condition latents out, a page a row, in the order they came.  Frames go
+    through the video VAE, a sound through the audio VAE; a row's elements say which.  A whole element a step."""
 
-    def __init__(self, model: str, canvas: Canvas, dtype: torch.dtype = torch.bfloat16, name: str = "vae",
-                 largest: Canvas | None = None):
-        """`canvas` and `largest` as H3's: a request names its canvas in its cond, [frames, height, width], or
-        takes `canvas`."""
+    def __init__(self, model: str, canvas: Canvas, dtype: torch.dtype = torch.bfloat16, name: str = "conditioner"):
         self.path = loader.resolve(model)
         self.geometry = Geometry.load(self.path)
-        self.canvas, self.largest = canvas, largest or canvas
         self.dtype = dtype
-        # A whole element a step: a latent page, or a picture whose rows it emits.
-        self.manifest = Manifest(name=name, stride=1 << 20, max_tokens=1 << 20, max_rows=1, parallel="tiles",
-                                 emit=canvas.row_width * 4)
+        self.row_width = canvas.row_width
+        self.manifest = Manifest(name=name, stride=1 << 20, max_tokens=1 << 20, max_rows=1, emit=self.row_width * 4)
 
     def bind(self, b: Binding) -> None:
         from diffusers import AutoencoderKLMiniMaxH3, AutoencoderKLMiniMaxH3Audio
 
         self.device = b.device
-        self.arena = b.arena
-        self.group = b.group
         self.vae = AutoencoderKLMiniMaxH3.from_pretrained(self.path / "vae", torch_dtype=self.dtype).eval()
         self.audio_vae = AutoencoderKLMiniMaxH3Audio.from_pretrained(self.path / "audio_vae", torch_dtype=self.dtype).eval()
+        del self.vae.decoder, self.vae.post_quant_conv, self.audio_vae.decoder  # the decoder's
         self.runs = [adopt(self.vae, b.arena), adopt(self.audio_vae, b.arena)]
-        tiles_over(self.vae, b.group)
-        self.views: dict[int, torch.Tensor] = {}  # page class -> its pages, as latents
-        # The condition rows it writes are on the leader, which encodes; the others decode their tiles only.
         self.emit_class = b.emit_class
-        self.rows = b.arena.pages(b.emit_class, (self.canvas.row_width,), torch.float32) if b.group.leader else None
-        self.warm()
-
-    @torch.inference_mode()
-    def warm(self) -> None:
-        """A video of zeros decoded and written, every tile of it: the kernels are chosen for every tile's shape now,
-        and the encoder opened, not under the first video (whose decoder took 3.79 s, the ones after it 3.2)."""
-        decoded = self.decode(torch.zeros(self.canvas.page_floats, device=self.device), self.canvas)
-        if decoded is not None:
-            self.write(*decoded)
-
-    def latents(self, element) -> torch.Tensor:
-        """The page an element carries, as float32 latents on this device."""
-        _, _, (_, cls, (page,)) = element
-        if cls not in self.views:
-            self.views[cls] = self.arena.pages(cls, (self.largest.page_floats,), torch.float32)
-        view = self.views[cls]  # the transformer's arena, perhaps another GPU
-        return view[page // view.shape[1], page % view.shape[1]].to(self.device)
-
-    @torch.inference_mode()
-    def decode(self, page: torch.Tensor, cv: Canvas) -> tuple[torch.Tensor, torch.Tensor] | None:
-        """A latent page as frames [F, H, W, 3] (uint8 RGB) and sound [2, samples] (float32), on this device:
-        diffusers' MiniMaxH3AfterDenoiseStep, then its video and audio decode steps.  On a group every device
-        decodes its share of the video's tiles; the leader alone makes the frames and the sound, None elsewhere."""
-        video_rows, audio_rows = cv.split(page)
-        mean, std = self.stats(self.vae)
-        z = cv.unpatchify(video_rows)[None] * std.view(-1, 1, 1, 1) + mean.view(-1, 1, 1, 1)
-        pixels = self.vae.decode(z, return_dict=False)[0][0].float()  # [3, F, H, W], ImageNet-normalized
-        if not self.group.leader:
-            return None
-        mean_px, std_px = (torch.tensor(v, device=self.device).view(-1, 1, 1, 1) for v in (PIXEL_MEAN, PIXEL_STD))
-        pixels = (pixels * std_px + mean_px).clamp(0, 1)
-        frames = (pixels * 255).round().to(torch.uint8).permute(1, 2, 3, 0)
-        mean, std = self.stats(self.audio_vae)
-        a = audio_rows.view(STEREO, cv.audio_latents, cv.audio_channels).transpose(1, 2)  # a batch item a channel
-        sound = self.audio_vae.decode(a * std.view(-1, 1) + mean.view(-1, 1), return_dict=False)[0]
-        return frames, sound.float()[:, 0]
+        self.rows = b.arena.pages(b.emit_class, (self.row_width,), torch.float32)
 
     def stats(self, vae) -> tuple[torch.Tensor, torch.Tensor]:
         """The mean and std a VAE's latents were normalized by, per channel."""
         return tuple(torch.tensor(vae.config[k], device=self.device) for k in ("latents_mean", "latents_std"))
-
-    def write(self, frames: torch.Tensor, sound: torch.Tensor) -> bytes:
-        """The video as the client gets it: an mp4."""
-        return video.encode(frames.cpu().numpy(), FPS, sound.clamp(-1, 1).cpu().numpy(),
-                            self.audio_vae.config.sampling_rate)
 
     @torch.inference_mode()
     def condition(self, frames: torch.Tensor) -> torch.Tensor:
@@ -1497,38 +1451,181 @@ class Vae(Stepper):
         mean, std = self.stats(self.audio_vae)
         return ((z - mean.view(1, 1, -1)) / std.view(1, 1, -1)).reshape(-1, z.shape[-1])
 
-    def encode(self, r) -> list:
-        """A conditioner's row: each element's rows into pages, a row a page: frames' condition latents, patchified
-        as the video's rows are; a sound's audio rows, the front of their pages."""
-        pages, elems = list(r.emit), []
+    def step(self, rows: list) -> list:
+        """Each element's rows into pages, a row a page: frames' condition latents, patchified as the video's rows
+        are; a sound's audio rows, the front of their pages."""
+        outs = []
         ppc = self.rows.shape[1]
-        for _, n, (_, data) in r.elements:
-            kind, x = unpack(data)
-            rows = patchify(self.condition(x)[0], self.geometry.patch) if kind == "frames" else self.hear(x)
-            if rows.shape[0] != n:
-                raise ValueError(f"{kind} of {rows.shape[0]} rows, not {n}")
-            rows = F.pad(rows, (0, self.rows.shape[-1] - rows.shape[1]))
-            mine, pages = pages[:n], pages[n:]
-            idx = torch.tensor(mine, device=self.device)
-            self.rows[idx // ppc, idx % ppc] = rows
-            elems.append((("pages", self.emit_class, mine), n))
-        return elems
+        for r in rows:
+            pages, elems = list(r.emit), []
+            for _, n, (_, data) in r.elements:
+                kind, x = unpack(data)
+                got = patchify(self.condition(x)[0], self.geometry.patch) if kind == "frames" else self.hear(x)
+                if got.shape[0] != n:
+                    raise ValueError(f"{kind} of {got.shape[0]} rows, not {n}")
+                mine, pages = pages[:n], pages[n:]
+                idx = torch.tensor(mine, device=self.device)
+                self.rows[idx // ppc, idx % ppc] = F.pad(got, (0, self.row_width - got.shape[1]))
+                elems.append((("pages", self.emit_class, mine), n))
+            outs.append(elems)
+        return outs
+
+
+@dataclass
+class Clips:
+    """A request's video as it is decoded, a clip a step: its latents, the frames the clip before left to blend
+    into, the frames made so far, and the mp4 being written of them."""
+
+    canvas: Canvas
+    z: torch.Tensor  # [1, C, frames (padded to whole clips), h, w], the VAE's dtype
+    overlap: torch.Tensor | None = None
+    made: int = 0
+    sound: torch.Tensor | None = None  # [2, samples], the leader's
+    writer: object = None
+
+
+class Decoder(Stepper):
+    """The VAEs' decoders, diffusers' modules moved into the arena (their encoders dropped): a request's latent
+    page in, its mp4 out a clip at a time.  The latents are a position a clip (`Canvas.clips`); each step decodes
+    the next clip, blends it into the one before as diffusers' `_decode` does, and hands on the bytes of the mp4
+    it completed: the first carry the sound, whole, and the last close the file.  On a group of devices the
+    video VAE's tiles are shared out over it (`tiles_over`); the leader writes the mp4."""
+
+    def __init__(self, model: str, canvas: Canvas, dtype: torch.dtype = torch.bfloat16, name: str = "decoder",
+                 largest: Canvas | None = None):
+        """`canvas` and `largest` as H3's: a request names its canvas in its cond, [frames, height, width], or
+        takes `canvas`."""
+        self.path = loader.resolve(model)
+        self.geometry = Geometry.load(self.path)
+        self.canvas, self.largest = canvas, largest or canvas
+        self.dtype = dtype
+        self.manifest = Manifest(name=name, stride=1, max_tokens=1, max_rows=1, parallel="tiles")
+
+    def bind(self, b: Binding) -> None:
+        from diffusers import AutoencoderKLMiniMaxH3, AutoencoderKLMiniMaxH3Audio
+
+        self.device = b.device
+        self.arena = b.arena
+        self.group = b.group
+        self.vae = AutoencoderKLMiniMaxH3.from_pretrained(self.path / "vae", torch_dtype=self.dtype).eval()
+        self.audio_vae = AutoencoderKLMiniMaxH3Audio.from_pretrained(self.path / "audio_vae", torch_dtype=self.dtype).eval()
+        del self.vae.encoder, self.vae.quant_conv, self.audio_vae.encoder  # the conditioner's
+        self.runs = [adopt(self.vae, b.arena), adopt(self.audio_vae, b.arena)]
+        tiles_over(self.vae, b.group)
+        self.views: dict[int, torch.Tensor] = {}  # page class -> its pages, as latents
+        self.videos: dict[int, Clips] = {}  # request -> its video, until its last clip
+        self.warm()
+
+    @torch.inference_mode()
+    def warm(self) -> None:
+        """A video of zeros decoded and written, every clip and tile of it: the kernels are chosen for every tile's
+        shape now, and the encoder opened, not under the first video (whose decoder took 3.79 s, the ones after it
+        3.2)."""
+        video = self.start(torch.zeros(self.canvas.page_floats, device=self.device), self.canvas)
+        for i in range(self.canvas.clips):
+            frames = self.clip(video, i)
+            if frames is not None:  # the leader's
+                self.write(video, frames, i)
+
+    def latents(self, element) -> torch.Tensor:
+        """The page an element carries, as float32 latents on this device."""
+        _, _, (_, cls, (page,)) = element
+        if cls not in self.views:
+            self.views[cls] = self.arena.pages(cls, (self.largest.page_floats,), torch.float32)
+        view = self.views[cls]  # the transformer's arena, perhaps another GPU
+        return view[page // view.shape[1], page % view.shape[1]].to(self.device)
+
+    def stats(self, vae) -> tuple[torch.Tensor, torch.Tensor]:
+        """The mean and std a VAE's latents were normalized by, per channel."""
+        return tuple(torch.tensor(vae.config[k], device=self.device) for k in ("latents_mean", "latents_std"))
+
+    @torch.inference_mode()
+    def start(self, page: torch.Tensor, cv: Canvas) -> Clips:
+        """A request's video before its first clip: its latents denormalized (diffusers' MiniMaxH3AfterDenoiseStep)
+        and padded to whole clips as `_decode` pads them; on the leader its sound decoded, whole, and its mp4
+        opened."""
+        video_rows, audio_rows = cv.split(page)
+        mean, std = self.stats(self.vae)
+        z = cv.unpatchify(video_rows)[None] * std.view(-1, 1, 1, 1) + mean.view(-1, 1, 1, 1)
+        z = z.to(next(self.vae.post_quant_conv.parameters()).dtype)
+        pad = (-(z.shape[2] + self.vae.config.token_drop)) % self.vae.tokens_chunk_size
+        if pad:
+            z = torch.cat([z, z[:, :, -1:].repeat(1, 1, pad, 1, 1)], dim=2)
+        video = Clips(cv, z)
+        if self.group.leader:
+            mean, std = self.stats(self.audio_vae)
+            a = audio_rows.view(STEREO, cv.audio_latents, cv.audio_channels).transpose(1, 2)  # a batch item a channel
+            video.sound = self.audio_vae.decode(a * std.view(-1, 1) + mean.view(-1, 1), return_dict=False)[0].float()[:, 0]
+            video.writer = self.open(cv, video.sound)
+        return video
+
+    @torch.inference_mode()
+    def decode(self, page: torch.Tensor, cv: Canvas) -> tuple[torch.Tensor, torch.Tensor]:
+        """A latent page as frames [F, H, W, 3] (uint8 RGB) and sound [2, samples] (float32), every clip, no mp4:
+        on the leader, what the client's mp4 is made of."""
+        video = self.start(page, cv)
+        return torch.cat([self.clip(video, i) for i in range(cv.clips)]), video.sound
+
+    def open(self, cv: Canvas, sound: torch.Tensor):
+        """The mp4 a video is written into, its sound in it: a keyframe a clip, so a fragment can end on each."""
+        return video.Writer(cv.width, cv.height, FPS, sound.clamp(-1, 1).cpu().numpy(),
+                            self.audio_vae.config.sampling_rate,
+                            gop=self.vae.tokens_chunk_size * self.vae.temporal_compression_ratio)
+
+    @torch.inference_mode()
+    def clip(self, video: Clips, i: int) -> torch.Tensor | None:
+        """Clip i of a video decoded and blended into the one before: the frames it finished [f, H, W, 3] (uint8
+        RGB), on the leader; None elsewhere.  `_decode`, a clip at a time: a clip's frames are final but for the
+        overlap the next one blends into, and the last clip's take that overlap too."""
+        vae, cv = self.vae, video.canvas
+        n = vae.tokens_chunk_size
+        frames_a_chunk = n * vae.temporal_compression_ratio
+        clip = vae._decode_clip(video.z[:, :, i * n : i * n + n + vae.token_overlap])
+        done = []
+        for j in range(int(vae.config.token_drop > 0) + 1):
+            chunk = clip[:, :, j * frames_a_chunk : (j + 1) * frames_a_chunk][:, :, vae.frame_pre_padding :]
+            if j == 0:
+                if video.overlap is not None:
+                    chunk = vae._blend(video.overlap, chunk, vae.frame_overlap, dim=-3)
+                done.append(chunk)
+            else:
+                video.overlap = chunk
+        last = i + 1 == cv.clips
+        if last and video.overlap is not None:
+            done.append(video.overlap)
+        pixels = torch.cat(done, dim=2)[0][:, : cv.frames - video.made].float()  # [3, f, H, W]; past the end, padding
+        video.made += pixels.shape[1]
+        if not self.group.leader:
+            return None
+        mean_px, std_px = (torch.tensor(v, device=self.device).view(-1, 1, 1, 1) for v in (PIXEL_MEAN, PIXEL_STD))
+        return ((pixels * std_px + mean_px).clamp(0, 1) * 255).round().to(torch.uint8).permute(1, 2, 3, 0)
+
+    @staticmethod
+    def write(video: Clips, frames: torch.Tensor, i: int) -> bytes:
+        """A clip's frames into the video's mp4: the bytes they completed, and after the last clip the rest."""
+        data = video.writer.frames(frames.cpu().numpy())
+        return data + video.writer.close() if i + 1 == video.canvas.clips else data
+
+    def end(self, request: int) -> None:
+        self.videos.pop(request, None)
 
     def step(self, rows: list) -> list | None:
         g = self.group
         outs = []
         for r in rows:
-            if r.elements and r.elements[0][2][0] == "bytes":  # pictures: the conditioner's
-                outs.append(self.encode(r) if g.leader else None)
-                continue
-            cv = self.geometry.canvas(*r.cond[1]) if r.cond else self.canvas
-            if g.leader:
-                (element,) = r.elements
-                page = self.latents(element)[: cv.page_floats]
-            else:
-                page = torch.empty(cv.page_floats, dtype=torch.float32, device=self.device)
-            decoded = self.decode(g.broadcast(page), cv)
-            outs.append([(("bytes", self.write(*decoded)), 1)] if g.leader else None)
+            if r.request not in self.videos:
+                cv = self.geometry.canvas(*r.cond[1]) if r.cond else self.canvas
+                if g.leader:
+                    (element,) = r.elements
+                    page = self.latents(element)[: cv.page_floats]
+                else:
+                    page = torch.empty(cv.page_floats, dtype=torch.float32, device=self.device)
+                self.videos[r.request] = self.start(g.broadcast(page), cv)
+            video = self.videos[r.request]
+            frames = self.clip(video, r.from_pos)
+            if r.from_pos + 1 == video.canvas.clips:
+                del self.videos[r.request]
+            outs.append([(("bytes", self.write(video, frames, r.from_pos)), 1)] if g.leader else None)
         return outs if g.leader else None
 
 

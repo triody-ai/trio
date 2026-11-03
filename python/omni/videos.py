@@ -4,7 +4,8 @@
                                     or references (ref2va: files, in the order the prompt names them), and a
                                     deadline; a form, or JSON with pictures in base64.  Returns the video.
     GET    /v1/videos/{id}          the video: its status and progress, a step at a time.
-    GET    /v1/videos/{id}/content  its mp4, once it is made; asked for before, it waits for it.
+    GET    /v1/videos/{id}/content  its mp4, as it is made: a fragmented mp4, a clip at a time, that plays from its
+                                    first bytes on.
     DELETE /v1/videos/{id}          cancels it: its steps stop at the next one.
 
 Everything a request may get wrong is refused when it is posted, before anything runs.  A video with a deadline
@@ -25,7 +26,7 @@ from dataclasses import dataclass, field
 
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
 log = logging.getLogger("omni")
@@ -44,9 +45,16 @@ class Video:
     status: str = "queued"  # queued | in_progress | completed | failed | cancelled
     done_steps: int = 0
     error: str | None = None
-    mp4: bytes | None = None
+    chunks: list = field(default_factory=list)  # the mp4 so far, a clip's bytes each
     request: int | None = None
     finished: threading.Event = field(default_factory=threading.Event)
+    more: threading.Condition = field(default_factory=threading.Condition)
+
+    def chunk(self, i: int) -> bytes | None:
+        """The mp4's i-th chunk, waiting for it; None once there will be none."""
+        with self.more:
+            self.more.wait_for(lambda: len(self.chunks) > i or self.finished.is_set())
+            return self.chunks[i] if len(self.chunks) > i else None
 
     def json(self) -> dict:
         out = {"id": self.id, "object": "video", "model": "MiniMaxAI/MiniMax-H3", "status": self.status,
@@ -102,16 +110,25 @@ class Videos:
     def cancel(self, video: Video) -> None:
         if not video.finished.is_set():
             self.engine.abort(video.request)
-            video.status = "cancelled"
-            video.finished.set()
+            self._end(video, "cancelled")
 
     def _event(self, video: Video, e) -> None:
         if e[0] == "output":
-            video.mp4, video.status = e[5][1], "completed"
-            video.finished.set()
+            with video.more:
+                video.chunks.append(e[5][1])
+                video.more.notify_all()
+        elif e[0] == "finished":
+            self._end(video, "completed")
         elif e[0] == "failed":
-            video.error, video.status = str(e[2]), "failed"
+            video.error = str(e[2])
+            self._end(video, "failed")
+
+    @staticmethod
+    def _end(video: Video, status: str) -> None:
+        with video.more:
+            video.status = status
             video.finished.set()
+            video.more.notify_all()
 
     def _stepped(self, requests: list[int]) -> None:
         with self.lock:
@@ -186,10 +203,19 @@ def app(videos: Videos) -> Starlette:
         video = videos.videos.get(request.path_params["id"])
         if video is None:
             return missing(request.path_params["id"])
-        await asyncio.get_running_loop().run_in_executor(None, video.finished.wait)
-        if video.status != "completed":
+        loop = asyncio.get_running_loop()
+        first = await loop.run_in_executor(None, video.chunk, 0)
+        if first is None or video.status in ("failed", "cancelled"):
             return JSONResponse({"error": {"message": f"video {video.id} is {video.status}"}}, status_code=409)
-        return Response(video.mp4, media_type="video/mp4")
+
+        async def chunks():
+            yield first
+            i = 1
+            while (data := await loop.run_in_executor(None, video.chunk, i)) is not None:
+                yield data
+                i += 1
+
+        return StreamingResponse(chunks(), media_type="video/mp4")
 
     async def delete(request: Request):
         video = videos.videos.get(request.path_params["id"])

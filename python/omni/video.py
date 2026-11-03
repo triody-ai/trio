@@ -1,4 +1,9 @@
-"""MP4: frames and a soundtrack, muxed into one file in memory."""
+"""MP4: frames and a soundtrack, muxed into one file in memory, a piece at a time.
+
+The file is fragmented (an empty moov, then a moof and mdat a fragment): every chunk `Writer` hands back plays
+after the ones before it, so a client can start before the last frame is made.  Its sound goes in with the first
+frames, whole.
+"""
 
 from __future__ import annotations
 
@@ -7,25 +12,53 @@ import io
 import numpy as np
 
 
+class Writer:
+    """An mp4 written as its frames come: `frames` takes the next frames and gives the bytes they completed,
+    `close` the rest.  H.264 (yuv420p, so height and width even) and AAC; a keyframe every `gop` frames, which is
+    where a fragment may end.  `preset`: x264's, how hard it works for the same quality; on H3's 124 frames of
+    1344x768, veryfast writes the same 18 MiB as medium in half the time (1.65 s, 3.1)."""
+
+    def __init__(self, width: int, height: int, fps: int, audio: np.ndarray, rate: int, gop: int = 24, crf: int = 18,
+                 preset: str = "veryfast"):
+        import av
+
+        self.out = io.BytesIO()
+        self.sent = 0
+        self.box = av.open(self.out, "w", format="mp4",
+                           options={"movflags": "frag_keyframe+empty_moov+default_base_moof"})
+        self.v = self.box.add_stream("libx264", rate=fps)
+        self.v.width, self.v.height, self.v.pix_fmt = width, height, "yuv420p"
+        self.v.codec_context.gop_size = gop
+        self.v.options = {"crf": str(crf), "preset": preset}
+        self.a = self.box.add_stream("aac", rate=rate, layout={1: "mono", 2: "stereo"}[audio.shape[0]])
+        sound = av.AudioFrame.from_ndarray(np.ascontiguousarray(audio, dtype=np.float32), format="fltp",
+                                           layout=self.a.layout.name)
+        sound.sample_rate = rate
+        self.box.mux(self.a.encode(sound))
+        self.box.mux(self.a.encode())
+
+    def frames(self, frames: np.ndarray) -> bytes:
+        """frames [F, H, W, 3] uint8 RGB: the bytes of the file they completed, perhaps none yet."""
+        import av
+
+        for f in frames:
+            self.box.mux(self.v.encode(av.VideoFrame.from_ndarray(np.ascontiguousarray(f), format="rgb24")))
+        return self._new()
+
+    def close(self) -> bytes:
+        self.box.mux(self.v.encode())
+        self.box.close()
+        return self._new()
+
+    def _new(self) -> bytes:
+        data = self.out.getbuffer()[self.sent :].tobytes()
+        self.sent += len(data)
+        return data
+
+
 def encode(frames: np.ndarray, fps: int, audio: np.ndarray, rate: int, crf: int = 18, preset: str = "veryfast") -> bytes:
     """frames [F, H, W, 3] uint8 RGB at `fps`, and audio [channels, samples] float in [-1, 1] at `rate` Hz, as an
-    mp4: H.264 (yuv420p, so H and W even) and AAC.  `preset`: x264's, how hard it works for the same quality; on
-    H3's 124 frames of 1344x768, veryfast writes the same 18 MiB as medium in half the time (1.65 s, 3.1)."""
-    import av
-
+    mp4, whole."""
     F, H, W, _ = frames.shape
-    out = io.BytesIO()
-    with av.open(out, "w", format="mp4") as box:
-        v = box.add_stream("libx264", rate=fps)
-        v.width, v.height, v.pix_fmt = W, H, "yuv420p"
-        v.options = {"crf": str(crf), "preset": preset}
-        a = box.add_stream("aac", rate=rate, layout={1: "mono", 2: "stereo"}[audio.shape[0]])
-        for f in frames:
-            box.mux(v.encode(av.VideoFrame.from_ndarray(np.ascontiguousarray(f), format="rgb24")))
-        box.mux(v.encode())
-        sound = av.AudioFrame.from_ndarray(np.ascontiguousarray(audio, dtype=np.float32), format="fltp",
-                                           layout=a.layout.name)
-        sound.sample_rate = rate
-        box.mux(a.encode(sound))
-        box.mux(a.encode())
-    return out.getvalue()
+    w = Writer(W, H, fps, audio, rate, crf=crf, preset=preset)
+    return w.frames(frames) + w.close()
