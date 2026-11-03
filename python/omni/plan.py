@@ -159,21 +159,25 @@ def diffusion(stepper: str, decoder: str | None = None) -> Plan:
     return p
 
 
-def h3(keyframes: bool = False, encoder: str = "encoder", transformer: str = "h3", vae: str = "vae",
+def h3(task: str = "t2va", encoder: str = "encoder", transformer: str | None = None, vae: str = "vae",
        vision: str = "vision") -> Plan:
     """MiniMax-H3: the prompt's hidden states, denoised into video and audio latents, decoded into an mp4.
 
-    With `keyframes` (fl2va), the request's keyframes come in twice, as the vision tower sees them (`pictures`,
-    whose tokens the prompt reads where it says -1) and as the VAE encodes them (`conditions`, into rows of
-    condition latents); the transformer reads the hidden states, then the rows."""
+    fl2va (keyframes) and ref2va (references) bring media, which come in twice: as the vision tower sees them
+    (`pictures`, whose tokens the prompt reads where it says -1) and as the VAEs encode them (`conditions`, into
+    rows of condition latents); the transformer reads the hidden states, then the rows.  ref2va's transformer is
+    its own, `h3_ref`."""
+    if task not in ("t2va", "fl2va", "ref2va"):
+        raise ValueError(f"MiniMax-H3's tasks are t2va, fl2va and ref2va, not {task}")
+    transformer = transformer or ("h3_ref" if task == "ref2va" else "h3")
     p = Plan()
-    if keyframes:
+    if task == "t2va":
+        _, hidden = p.add(encoder, outputs=("text", "hidden"))
+        latents = p.add(transformer, hidden, outputs=("latents",))
+    else:
         seen = p.add(vision, p.input("pictures"), outputs=("tokens",))
         _, hidden = p.add(encoder, seen, outputs=("text", "hidden"))
         rows = p.add(vae, p.input("conditions"), outputs=("rows",), name="conditioner")
         latents = p.add(transformer, hidden, rows, outputs=("latents",))
-    else:
-        _, hidden = p.add(encoder, outputs=("text", "hidden"))
-        latents = p.add(transformer, hidden, outputs=("latents",))
     p.output(p.add(vae, latents, outputs=("av",), name="decoder"))
     return p

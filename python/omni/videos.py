@@ -1,7 +1,8 @@
 """Videos over HTTP: MiniMax-H3 behind OpenAI's Videos API.
 
     POST   /v1/videos               a video: prompt, seconds, size, seed, and perhaps image and last_image (fl2va)
-                                    and a deadline; multipart or JSON (pictures as base64).  Returns the video.
+                                    or references (ref2va: files, in the order the prompt names them), and a
+                                    deadline; a form, or JSON with pictures in base64.  Returns the video.
     GET    /v1/videos/{id}          the video: its status and progress, a step at a time.
     GET    /v1/videos/{id}/content  its mp4, once it is made; asked for before, it waits for it.
     DELETE /v1/videos/{id}          cancels it: its steps stop at the next one.
@@ -28,6 +29,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 log = logging.getLogger("omni")
+REF2VA = "h3_ref"  # ref2va's transformer, as omni.models.h3 names it
 
 
 @dataclass
@@ -77,16 +79,19 @@ class Videos:
         self._thread.join(timeout=10)
 
     def make(self, prompt: str, seconds: float | None = None, size: str | None = None, seed: int = 0,
-             image=None, last_image=None, deadline: float | None = None) -> Video:
+             image=None, last_image=None, deadline: float | None = None, references: list | None = None) -> Video:
         """A video asked for: resolved and checked (a ValueError says what is wrong), then submitted."""
         hw = None
         if size:
             w, _, h = size.lower().partition("x")
             hw = (int(h), int(w))
-        r = self.requests.make(prompt, seed, seconds, None, hw, image, last_image)
+        task = "ref2va" if references else "fl2va" if image is not None or last_image is not None else "t2va"
+        if (task == "ref2va") != (self.transformer == REF2VA):
+            raise ValueError("this server makes ref2va: give references" if task != "ref2va" else
+                             "this server makes t2va and fl2va; ref2va is served by `omni serve --ref2va`")
+        r = self.requests.make(prompt, seed, seconds, None, hw, image, last_image, references)
         cv = r.canvas
-        video = Video(uuid.uuid4().hex, prompt, cv.seconds, f"{cv.width}x{cv.height}",
-                      "fl2va" if image is not None or last_image is not None else "t2va", self.steps)
+        video = Video(uuid.uuid4().hex, prompt, cv.seconds, f"{cv.width}x{cv.height}", task, self.steps)
         clocks = {"decoder.av": self.Clock(time.monotonic() + deadline, 1.0)} if deadline is not None else None
         with self.lock:
             video.request = r.submit(self.engine, clocks=clocks, on_event=lambda e, v=video: self._event(v, e))
@@ -139,6 +144,20 @@ async def _picture(value):
     return Image.open(io.BytesIO(base64.b64decode(value.split(",", 1)[-1])))
 
 
+async def _reference(upload):
+    """An uploaded reference file as diffusers' MiniMaxH3*Reference, its kind told by its name's extension."""
+    import os
+    import tempfile
+
+    from .models import h3
+
+    suffix = os.path.splitext(upload.filename or "")[1] or ".mp4"
+    with tempfile.NamedTemporaryFile(suffix=suffix) as f:
+        f.write(await upload.read())
+        f.flush()
+        return h3.reference(f.name)
+
+
 def app(videos: Videos) -> Starlette:
     def missing(vid: str):
         return JSONResponse({"error": {"message": f"no video {vid}"}}, status_code=404)
@@ -146,13 +165,15 @@ def app(videos: Videos) -> Starlette:
     async def create(request: Request):
         try:
             form = request.headers.get("content-type", "").startswith(("multipart/", "application/x-www-form"))
-            body = dict(await request.form()) if form else await request.json()
+            data = await request.form() if form else None
+            body = dict(data) if form else await request.json()
             images = {k: await _picture(body.get(k)) for k in ("image", "last_image")}
+            refs = [await _reference(f) for f in data.getlist("references")] if form else []
             if not body.get("prompt"):
                 raise ValueError("a video needs a prompt")
             video = videos.make(str(body["prompt"]), float(body["seconds"]) if body.get("seconds") else None,
                                 body.get("size") or None, int(body.get("seed", 0)), images["image"],
-                                images["last_image"], float(body["deadline"]) if body.get("deadline") else None)
+                                images["last_image"], float(body["deadline"]) if body.get("deadline") else None, refs)
         except (ValueError, KeyError, OSError) as e:
             return JSONResponse({"error": {"message": str(e)}}, status_code=400)
         return JSONResponse(video.json())

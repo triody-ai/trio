@@ -284,11 +284,66 @@ def positions(text: int, canvas: Canvas, keyframes: tuple[str, ...] = ()) -> tor
     return out
 
 
+def ref_positions(text: int, canvas: Canvas, references: tuple) -> torch.Tensor:
+    """The (t, h, w) rotary coordinates [S, 3] (float64) of a ref2va sequence: `text` rows, then each reference in
+    order, then the audio and the video.  The references move a rotary clock on from the text: an image takes one
+    unit at its own grid; an audio clip its latents, pinned to the target's width ends; a video its soundtrack
+    then its frames, both from where the clock is, pinned to and laid on its own grid, and the clock moves on by
+    the longer.  The target starts where the clock ends.  MiniMaxH3Ref2VAPrepareLayoutStep."""
+    c, ph, pw = canvas, canvas.patch[1], canvas.patch[2]
+
+    def grid(lh: int, lw: int) -> tuple[torch.Tensor, torch.Tensor]:
+        sqrt_area = np.sqrt(lh * lw)
+        hg, wg = _spatial_grid(lh, ph, sqrt_area), _spatial_grid(lw, pw, sqrt_area)
+        return torch.stack([g.reshape(-1) for g in torch.meshgrid(hg, wg, indexing="ij")], dim=-1), wg
+
+    def temporal(frames: int, origin: float) -> torch.Tensor:
+        spans = torch.tensor([_FRAME_RESCALE * _FRAMES_PER_LATENT[i % len(_FRAMES_PER_LATENT)] for i in range(frames)],
+                             dtype=torch.float64)
+        return origin + torch.cat([torch.zeros(1, dtype=torch.float64), spans[:-1].cumsum(0)])
+
+    def audio(rows: list, latents: int, t: float, wg: torch.Tensor) -> None:
+        rows.append(torch.stack([(t + torch.arange(latents, dtype=torch.float64)).repeat(STEREO),
+                                 torch.zeros(STEREO * latents, dtype=torch.float64),
+                                 torch.cat([torch.full((latents,), float(wg[0]), dtype=torch.float64),
+                                            torch.full((latents,), float(wg[-1]), dtype=torch.float64)])], dim=-1))
+
+    target, target_w = grid(c.latent_height, c.latent_width)
+    out = [torch.stack([torch.arange(text, dtype=torch.float64), torch.zeros(text, dtype=torch.float64),
+                        torch.zeros(text, dtype=torch.float64)], dim=-1)]
+    clock = float(text)
+    for kind, frames, lh, lw, latents in references:
+        if kind == "image":
+            g, _ = grid(lh, lw)
+            out.append(torch.cat([torch.full((len(g), 1), clock, dtype=torch.float64), g], dim=-1))
+            clock += 1.0
+        elif kind == "audio":
+            audio(out, latents, clock, target_w)
+            clock += float(latents)
+        else:
+            g, wg = grid(lh, lw)
+            if latents:
+                audio(out, latents, clock, wg)
+            t = temporal(frames, clock).repeat_interleave(len(g))
+            out.append(torch.cat([t[:, None], g.repeat(frames, 1)], dim=-1))
+            span = sum(_FRAME_RESCALE * _FRAMES_PER_LATENT[i % len(_FRAMES_PER_LATENT)] for i in range(frames))
+            clock += max(float(latents), span)
+    audio(out, c.audio_latents, clock, target_w)
+    t = temporal(c.latent_frames, clock).repeat_interleave(len(target))
+    out.append(torch.cat([t[:, None], target.repeat(c.latent_frames, 1)], dim=-1))
+    return torch.cat(out)
+
+
 #: Which of a step's times a row is at: the video's (its rows and the text's), the audio's, and a visual
 #: condition's, held just short of clean (`CONDITION`, or the video's if that is later).
-VIDEO_TIME, AUDIO_TIME, CONDITION_TIME = 0, 1, 2
+VIDEO_TIME, AUDIO_TIME, CONDITION_TIME, CLEAN_TIME = 0, 1, 2, 3
 CONDITION = 0.999
 ANCHORS = ("first", "last")
+#: ref2va's transformer: H3(model, canvas, name=REF2VA, weights=REF2VA_WEIGHTS).
+REF2VA, REF2VA_WEIGHTS = "h3_ref", "transformer_ref"
+#: What a ref2va reference is; and how it is described to h3: (kind, latent frames, latent height, latent width,
+#: audio latents a channel), an image one latent frame of its own size, a video its frames and its soundtrack's.
+KINDS = ("image", "video", "audio")
 
 
 @dataclass(frozen=True)
@@ -302,15 +357,18 @@ class Conditions:
     canvas: tuple[int, int, int] | None = None
     keyframes: tuple[str, ...] = ()
     vision: tuple[tuple[int, int], ...] = ()
+    #: ref2va's references in packed order: (kind, latent frames, latent height, latent width, audio latents).
+    references: tuple[tuple[str, int, int, int, int], ...] = ()
 
     @property
     def tokens(self) -> list[int]:
         if self.canvas is None:
-            if self.keyframes or self.vision:
-                raise ValueError("keyframes need a canvas")
+            if self.keyframes or self.vision or self.references:
+                raise ValueError("conditions need a canvas")
             return [self.seed]
         return [self.seed, *self.canvas, len(self.keyframes), *(ANCHORS.index(a) for a in self.keyframes),
-                len(self.vision), *(x for run in self.vision for x in run)]
+                len(self.vision), *(x for run in self.vision for x in run),
+                len(self.references), *(x for k, *rest in self.references for x in (KINDS.index(k), *rest))]
 
     @classmethod
     def parse(cls, tokens: list[int]) -> Conditions:
@@ -321,7 +379,10 @@ class Conditions:
         k, rest = (rest[0], rest[1:]) if rest else (0, [])
         keyframes, rest = tuple(ANCHORS[a] for a in rest[:k]), rest[k:]
         r, rest = (rest[0], rest[1:]) if rest else (0, [])
-        return cls(seed, canvas, keyframes, tuple(zip(rest[: 2 * r : 2], rest[1 : 2 * r : 2])))
+        vision, rest = tuple(zip(rest[: 2 * r : 2], rest[1 : 2 * r : 2])), rest[2 * r :]
+        n, rest = (rest[0], rest[1:]) if rest else (0, [])
+        refs = tuple((KINDS[rest[5 * i]], *rest[5 * i + 1 : 5 * i + 5]) for i in range(n))
+        return cls(seed, canvas, keyframes, vision, refs)
 
 
 @dataclass(frozen=True)
@@ -371,10 +432,11 @@ class Layout:
         return cls.fl2va(text, canvas, group=group)
 
     @classmethod
-    def fl2va(cls, text: int, canvas: Canvas, keyframes: tuple[str, ...] = (), vision=(),
-              group: Group = Group()) -> Layout:
-        """[text | keyframes | audio | video]: the text at the video's time, its vision runs modulated as video; a
-        frame of condition rows per keyframe, held at the condition's time; the audio at its own time."""
+    def fl2va(cls, text: int, canvas: Canvas, keyframes: tuple[str, ...] = (), vision=(), group: Group = Group(),
+              references: tuple = ()) -> Layout:
+        """[text | keyframes or references | audio | video]: the text at the video's time, its vision runs modulated
+        as video; a frame of condition rows per keyframe, held at the condition's time; or each reference's rows
+        (`ref_positions`), the visual ones held there and the audio ones clean; the audio at its own time."""
         segments, at = [], 0
         for start, n in (*vision, (text, 0)):
             if start > at:
@@ -382,18 +444,37 @@ class Layout:
             if n:
                 segments.append(Segment("text", start, n, VIDEO, VIDEO_TIME))
             at = start + n
+        visual, sounds = [], []  # the condition latents' shapes, (frames, latent height, latent width), and audio rows
         if keyframes:
             segments.append(Segment("cond", 0, len(keyframes) * canvas.rows_per_frame, VIDEO, CONDITION_TIME))
+            visual = [(1, canvas.latent_height, canvas.latent_width)] * len(keyframes)
+        at = {"cond": 0, "cond_audio": 0}
+        for kind, frames, lh, lw, latents in references:
+            if latents:
+                segments.append(Segment("cond_audio", at["cond_audio"], STEREO * latents, AUDIO, CLEAN_TIME))
+                at["cond_audio"] += STEREO * latents
+                sounds.append(STEREO * latents)
+            if kind != "audio":
+                n = frames * (lh // canvas.patch[1]) * (lw // canvas.patch[2])
+                segments.append(Segment("cond", at["cond"], n, VIDEO, CONDITION_TIME))
+                at["cond"] += n
+                visual.append((frames, lh, lw))
         segments += [Segment("audio", 0, canvas.audio_rows, AUDIO, AUDIO_TIME),
                      Segment("video", 0, canvas.video_rows, VIDEO, VIDEO_TIME)]
-        layout = cls(canvas, segments, positions(text, canvas, keyframes), group)
-        layout.keyframes = keyframes
+        where = ref_positions(text, canvas, references) if references else positions(text, canvas, keyframes)
+        layout = cls(canvas, segments, where, group)
+        layout.keyframes, layout.references, layout.visual, layout.sounds = keyframes, references, visual, sounds
         return layout
 
     @property
     def conditions(self) -> int:
-        """Rows of condition latents the sequence holds."""
+        """Rows of visual condition latents the sequence holds: keyframes, image and video references."""
         return sum(s.rows for s in self.segments if s.source == "cond")
+
+    @property
+    def audio_conditions(self) -> int:
+        """Rows of reference audio the sequence holds, clean."""
+        return sum(s.rows for s in self.segments if s.source == "cond_audio")
 
     def _pieces(self, lo: int, hi: int) -> list[tuple[Segment, int, int]]:
         """The segments' rows in [lo, hi) of the sequence: (segment, its first row there, how many)."""
@@ -441,19 +522,29 @@ def timestep_embedding(t: torch.Tensor, dim: int, max_period: int = 10000) -> to
 # ----- the text encoder ----------------------------------------------------------------------------------------------
 
 
-#: A picture as the vision tower takes it: its height and width, then RGB uint8 [height, width, 3].
-PICTURE = struct.Struct("<II")
+#: An element's payload for the vision tower or the VAE, as a kind byte says: b"p", frames (frames, height, width,
+#: then RGB uint8 [frames, height, width, 3]); b"s", a sound (channels, samples, then float32 [channels, samples]).
+FRAMES, SOUND = struct.Struct("<cIII"), struct.Struct("<cII")
 
 
 def picture(rgb: np.ndarray) -> bytes:
-    """An element's payload for the vision tower or the VAE: RGB uint8 [height, width, 3]."""
-    h, w, _ = rgb.shape
-    return PICTURE.pack(h, w) + np.ascontiguousarray(rgb, dtype=np.uint8).tobytes()
+    """Frames as an element's payload: RGB uint8 [height, width, 3], or [frames, height, width, 3]."""
+    rgb = rgb[None] if rgb.ndim == 3 else rgb
+    return FRAMES.pack(b"p", *rgb.shape[:3]) + np.ascontiguousarray(rgb, dtype=np.uint8).tobytes()
 
 
-def unpicture(data: bytes) -> torch.Tensor:
-    h, w = PICTURE.unpack_from(data)
-    return torch.frombuffer(bytearray(memoryview(data)[PICTURE.size :]), dtype=torch.uint8).view(h, w, 3)
+def sound(wave: np.ndarray) -> bytes:
+    """A sound as an element's payload: float32 [channels, samples]."""
+    return SOUND.pack(b"s", *wave.shape) + np.ascontiguousarray(wave, dtype=np.float32).tobytes()
+
+
+def unpack(data: bytes) -> tuple[str, torch.Tensor]:
+    """("frames", uint8 [frames, height, width, 3]) or ("sound", float32 [channels, samples])."""
+    if data[:1] == b"p":
+        _, f, h, w = FRAMES.unpack_from(data)
+        return "frames", torch.frombuffer(bytearray(memoryview(data)[FRAMES.size :]), dtype=torch.uint8).view(f, h, w, 3)
+    _, c, n = SOUND.unpack_from(data)
+    return "sound", torch.frombuffer(bytearray(memoryview(data)[SOUND.size :]), dtype=torch.float32).view(c, n)
 
 
 class Vision(Stepper):
@@ -503,15 +594,18 @@ class Vision(Stepper):
         self.view = b.arena.pages(b.emit_class, (self.layers, self.width), self.dtype)
         self.mean, self.std = self.mean.to(b.device), self.std.to(b.device)
 
-    def patches(self, rgb: torch.Tensor) -> torch.Tensor:
-        """A picture's patches [patches, 3 * temporal * patch * patch] in merged-block order, normalized, the frame
-        repeated in time: as Qwen2VLImageProcessor makes them of a picture it need not resize."""
-        h, w, _ = rgb.shape
-        x = (rgb.to(self.device, torch.float32).permute(2, 0, 1) / 255 - self.mean) / self.std
+    def patches(self, frames: torch.Tensor) -> torch.Tensor:
+        """A picture's patches [patches, 3 * temporal * patch * patch] in merged-block order, normalized, as Qwen3-VL's
+        processors make them of frames they need not resize: a picture [h, w, 3] or [1, h, w, 3] repeated in time,
+        or a video's merged pair of frames [2, h, w, 3]."""
+        frames = frames[None] if frames.dim() == 3 else frames
         p, m, t = self.patch, self.merge, self.temporal
+        frames = frames.expand(t, -1, -1, -1) if frames.shape[0] == 1 else frames
+        _, h, w, _ = frames.shape
+        x = (frames.to(self.device, torch.float32).permute(3, 0, 1, 2) / 255 - self.mean[:, None]) / self.std[:, None]
         gh, gw = h // p, w // p
-        x = x.view(3, gh // m, m, p, gw // m, m, p).permute(1, 4, 2, 5, 0, 3, 6)
-        x = x.unsqueeze(5).expand(-1, -1, -1, -1, -1, t, -1, -1)
+        # [channel, time, block row, row in block, pixel row, block column, column in block, pixel column]
+        x = x.view(3, t, gh // m, m, p, gw // m, m, p).permute(2, 5, 3, 6, 0, 1, 4, 7)
         return x.reshape(gh * gw, 3 * t * p * p)
 
     @torch.inference_mode()
@@ -521,13 +615,14 @@ class Vision(Stepper):
         for r in rows:
             pages, elems = list(r.emit), []
             for _, n, (_, data) in r.elements:
-                rgb = unpicture(data)
-                gh, gw = self.grid(*rgb.shape[:2])
+                _, frames = unpack(data)
+                gh, gw = self.grid(*frames.shape[1:3])
                 grid = torch.tensor([[1, gh * self.merge, gw * self.merge]], device=self.device)
-                out = self.tower(self.patches(rgb).to(self.dtype), grid_thw=grid)
+                out = self.tower(self.patches(frames).to(self.dtype), grid_thw=grid)
                 vectors = torch.stack([out.pooler_output, *out.deepstack_features], dim=1)
                 if vectors.shape[0] != n:
-                    raise ValueError(f"a {rgb.shape[0]}x{rgb.shape[1]} picture is {vectors.shape[0]} tokens, not {n}")
+                    raise ValueError(f"a {frames.shape[1]}x{frames.shape[2]} picture is {vectors.shape[0]} tokens, "
+                                     f"not {n}")
                 mine, pages = pages[:n], pages[n:]
                 idx = torch.tensor(mine, device=self.device)
                 self.view[idx // ppc, idx % ppc] = vectors.to(self.dtype)
@@ -678,8 +773,8 @@ class H3Config:
     final_eps: float
 
     @classmethod
-    def load(cls, path: Path) -> H3Config:
-        c = _config(path, "transformer/config.json")
+    def load(cls, path: Path, weights: str = "transformer") -> H3Config:
+        c = _config(path, f"{weights}/config.json")
         return cls(hidden=c["hidden_size"], heads=c["num_attention_heads"], head_dim=c["attention_head_dim"],
                    layers=c["num_layers"], refiner_layers=c["num_refiner_layers"], ffn=c["ffn_dim"],
                    text_dim=c["text_dim"], freq_dim=c["freq_dim"], time_hidden=c["time_embed_hidden_dim"],
@@ -698,12 +793,14 @@ class H3(Stepper):
     steps its own rows down the sigma grids, and the leader gathers them back into the page."""
 
     def __init__(self, model: str, canvas: Canvas, steps: int = 50, dtype: torch.dtype = torch.bfloat16,
-                 name: str = "h3", largest: Canvas | None = None):
+                 name: str = "h3", largest: Canvas | None = None, weights: str = "transformer"):
         """`canvas`: a request's that names none (its cond is just its seed), and the one it warms at.  `largest`:
         the largest a request may name (its cond [seed, frames, height, width]), which a latent page is sized for;
-        `canvas` unless said."""
+        `canvas` unless said.  `weights`: the checkpoint's transformer, `transformer` for t2va and fl2va and
+        `transformer_ref` for ref2va (`REF2VA`), the same model trained apart."""
         self.path = loader.resolve(model)
-        self.cfg = H3Config.load(self.path)
+        self.weights = weights
+        self.cfg = H3Config.load(self.path, weights)
         self.geometry = Geometry.load(self.path)
         self.canvas, self.largest = canvas, largest or canvas
         self.dtype = dtype
@@ -789,10 +886,10 @@ class H3(Stepper):
         self.run = b.arena.reserve(weight_bytes([(s, self._dtype(n)) for n, s in shapes]))
         self.w = {n: self.run.tensor(s, self._dtype(n)) for n, s in shapes}
         targets = self._targets()
-        names = loader.names(self.path / "transformer")
+        names = loader.names(self.path / self.weights)
         if names != set(targets):  # a tensor left unread is a model that is not this one
             raise ValueError(f"checkpoint lacks {sorted(set(targets) - names)[:5]}, has unknown {sorted(names - set(targets))[:5]}")
-        loader.load(self.path / "transformer", targets, b.group)  # read once, on the leader
+        loader.load(self.path / self.weights, targets, b.group)  # read once, on the leader
         if self.parts > 1:
             # A block's q, k and v rows in the order a step projects them, a part at a time: [part, q|k|v, device,
             # head, d], so that a part's projection is one GEMM over its rows.  The refiner's run whole.
@@ -844,9 +941,10 @@ class H3(Stepper):
                 raise ValueError(f"a {canvas.frames}-frame {canvas.width}x{canvas.height} video is larger than the "
                                  f"{self.largest.frames}-frame {self.largest.width}x{self.largest.height} this serves")
             text, rows = (sum(len(ps) for _, _, ps in pages) for pages in self.inputs(r.elements))
-            layout = Layout.fl2va(text, canvas, want.keyframes, want.vision, self.group)
-            if rows != layout.conditions:
-                raise ValueError(f"{rows} condition rows for {len(want.keyframes)} keyframes of {canvas.rows_per_frame}")
+            layout = Layout.fl2va(text, canvas, want.keyframes, want.vision, self.group, want.references)
+            if rows != layout.conditions + layout.audio_conditions:
+                raise ValueError(f"{rows} condition rows, not the {layout.conditions + layout.audio_conditions} its "
+                                 f"keyframes and references make")
             layout.seed = want.seed
             self.layouts[r.request] = self.ready(layout)
         return self.layouts[r.request]
@@ -884,7 +982,8 @@ class H3(Stepper):
         return F.linear(self.silu_mul(gate, value), self.w[f"{p}.ff2"])
 
     def forward(self, text: torch.Tensor, video: torch.Tensor, audio: torch.Tensor, times: torch.Tensor,
-                layout: Layout, cond: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+                layout: Layout, cond: torch.Tensor | None = None,
+                cond_audio: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
         """The velocities (float32) of this device's rows of the request's video and audio (`layout.mine`; on one
         device all of them): text [T, text_dim] (the encoder's hidden states), video rows [V, row_width] and audio
         rows [A, audio_channels], and the step's times [layout.times] (float32, 1 is clean): the video's, the
@@ -900,7 +999,8 @@ class H3(Stepper):
             txt = txt + self.attention(self.rms_norm(txt, w[f"{p}.norm1"], c.eps), p)
             txt = txt + self.ff(self.rms_norm(txt, w[f"{p}.norm2"], c.eps), p)
         txt = self.rms_norm(txt, w["refiner.norm"], c.final_eps)
-        media = {"audio": (audio, "audio_in"), "video": (video, "video_in"), "cond": (cond, "video_in")}
+        media = {"audio": (audio, "audio_in"), "video": (video, "video_in"), "cond": (cond, "video_in"),
+                 "cond_audio": (cond_audio, "audio_in")}
 
         def embed(source: str, a: int, n: int) -> torch.Tensor:
             if source == "text":
@@ -947,15 +1047,27 @@ class H3(Stepper):
         idx = torch.tensor(pages, device=view.device)
         return view[idx // view.shape[1], idx % view.shape[1]].to(self.device)
 
-    def conditioned(self, layout: Layout, rows: torch.Tensor, g: torch.Generator) -> torch.Tensor:
-        """The condition rows as a step sees them: each keyframe noised just short of clean, 0.999 z + 0.001 noise,
-        the noise drawn from the request's generator first, a keyframe at a time in packed order, as diffusers
-        draws it (MiniMaxH3PrepareConditionLatentsStep)."""
+    def conditioned(self, layout: Layout, rows: torch.Tensor, g: torch.Generator) -> tuple[torch.Tensor, torch.Tensor]:
+        """The condition rows as a step sees them, from the conditioner's in packed order (a reference's soundtrack
+        before its frames): the visual ones [layout.conditions, row_width], each noised just short of clean,
+        0.999 z + 0.001 noise, the noise drawn from the request's generator first, a condition at a time, as
+        diffusers draws it (MiniMaxH3PrepareConditionLatentsStep); and the audio ones [layout.audio_conditions,
+        audio_channels], clean."""
         cv = layout.canvas
+        video, audio, at = [], [], 0
+        for s in layout.segments:
+            if s.source == "cond":
+                video.append(rows[at : at + s.rows])
+            elif s.source == "cond_audio":
+                audio.append(rows[at : at + s.rows, : cv.audio_channels])
+            else:
+                continue
+            at += s.rows
         t = torch.tensor(CONDITION, dtype=torch.float32)
-        noise = torch.cat([cv.patchify(torch.randn(1, cv.channels, 1, cv.latent_height, cv.latent_width, generator=g)[0])
-                           for _ in layout.keyframes])
-        return t * rows + (1.0 - t) * noise.to(rows.device)
+        noise = torch.cat([patchify(torch.randn(1, cv.channels, f, lh, lw, generator=g)[0], cv.patch)
+                           for f, lh, lw in layout.visual]).to(rows.device) if layout.visual else None
+        video = t * torch.cat(video) + (1.0 - t) * noise if video else None
+        return video, torch.cat(audio) if audio else None
 
     @staticmethod
     def noise(cv: Canvas, video: torch.Tensor, audio: torch.Tensor, g: torch.Generator) -> None:
@@ -971,33 +1083,35 @@ class H3(Stepper):
         for r in rows:
             layout = self.layout(r)
             cv = layout.canvas
-            cond = None
+            empty = partial(torch.empty, dtype=torch.float32, device=self.device)
+            cond = cond_audio = None
             if g.leader:
                 ppc = self.latents.shape[1]
                 page = self.latents[r.pages[0] // ppc, r.pages[0] % ppc][: cv.page_floats]
                 hidden, rows_ = self.inputs(r.elements)
                 text = self.read(hidden, self.cfg.text_dim, self.dtype)
-                # The request's generator draws the keyframes' noise first, every step the same, and then, at the
+                # The request's generator draws the conditions' noise first, every step the same, and then, at the
                 # first step, the latents'.
                 rng = torch.Generator().manual_seed(layout.seed)
-                if layout.keyframes:
-                    cond = self.conditioned(layout, self.read(rows_, cv.row_width, torch.float32), rng)
+                if rows_:
+                    cond, cond_audio = self.conditioned(layout, self.read(rows_, cv.row_width, torch.float32), rng)
                 if r.step == 0:
                     self.noise(cv, *cv.split(page), rng)
             else:
-                page = torch.empty(cv.page_floats, dtype=torch.float32, device=self.device)
+                page = empty(cv.page_floats)
                 text = torch.empty(layout.text, self.cfg.text_dim, dtype=self.dtype, device=self.device)
-                if layout.keyframes:
-                    cond = torch.empty(layout.conditions, cv.row_width, dtype=torch.float32, device=self.device)
-            g.broadcast(page)
-            g.broadcast(text)
-            if cond is not None:
-                g.broadcast(cond)
+                if layout.conditions:
+                    cond = empty(layout.conditions, cv.row_width)
+                if layout.audio_conditions:
+                    cond_audio = empty(layout.audio_conditions, cv.audio_channels)
+            for x in (page, text, cond, cond_audio):
+                if x is not None:
+                    g.broadcast(x)
             video, audio = cv.split(page)
             (sv, sa), i = self.sigmas, r.step
             tv, ta = 1 - sv[i], 1 - sa[i]
-            times = torch.stack([tv, ta, torch.clamp(tv, min=CONDITION)])[: layout.times]
-            v_video, v_audio = self.forward(text, video, audio, times, layout, cond)
+            times = torch.stack([tv, ta, torch.clamp(tv, min=CONDITION), torch.ones_like(tv)])[: layout.times]
+            v_video, v_audio = self.forward(text, video, audio, times, layout, cond, cond_audio)
             # Each device steps its own rows; the leader gathers them back into the page.
             (vs, vn, _), (as_, an, _) = layout.mine["video"], layout.mine["audio"]
             v = euler(video[vs : vs + vn], v_video, tv, sv[i], sv[i + 1])
@@ -1036,6 +1150,117 @@ def keyframes(images: list, height: int, width: int) -> list[np.ndarray]:
     return out
 
 
+#: ref2va's limits, as its pipeline sets them: images, videos, audio clips, in all.
+LIMITS = {"image": 9, "video": 3, "audio": 3, "all": 12}
+#: A reference image's short edge; a reference video is read at 2 frames a second for the vision tower.
+REFERENCE_EDGE, VIDEO_SAMPLE_FPS = 2048, 2.0
+
+
+@dataclass
+class Reference:
+    """A ref2va reference as the models take it (MiniMaxH3Ref2VASetupStep): an image at a 2048 short edge; a
+    video at 24 fps, cut to the length being made, on the canvas its own aspect gives; a sound in stereo at the
+    audio VAE's rate, cut so.  `pixels`: uint8 [h, w, 3] or [frames, h, w, 3]; `wave`: float32 [2, samples]."""
+
+    kind: str
+    pixels: np.ndarray | None = None
+    wave: np.ndarray | None = None
+
+
+def references(given: list, frames: int, geometry: Geometry, rate: int) -> list[Reference]:
+    """diffusers' MiniMaxH3ImageReference, MiniMaxH3VideoReference and MiniMaxH3AudioReference, as `Reference`s:
+    checked against ref2va's limits and normalized as its setup step normalizes them."""
+    from PIL import Image
+
+    kinds = [r.kind for r in given]
+    if not given:
+        raise ValueError("ref2va needs a reference")
+    for kind in KINDS:
+        if kinds.count(kind) > LIMITS[kind]:
+            raise ValueError(f"MiniMax-H3 takes at most {LIMITS[kind]} {kind} references, not {kinds.count(kind)}")
+    if len(kinds) > LIMITS["all"]:
+        raise ValueError(f"MiniMax-H3 takes at most {LIMITS['all']} references, not {len(kinds)}")
+    if set(kinds) == {"audio"}:
+        raise ValueError("an audio reference needs an image or a video beside it")
+
+    def sound(r) -> np.ndarray:
+        wave = torch.as_tensor(r.audio).to(torch.float32)[:, : int(frames / FPS * (r.sample_rate or rate))]
+        wave = wave.expand(STEREO, -1).contiguous() if wave.shape[0] != STEREO else wave
+        if (r.sample_rate or rate) != rate:
+            import torchaudio
+
+            wave = torchaudio.transforms.Resample(r.sample_rate, rate)(wave)
+        return wave.numpy()
+
+    out = []
+    for r in given:
+        wave = sound(r) if r.has_audio else None
+        if r.kind == "image":
+            image = r.image if isinstance(r.image, Image.Image) else Image.fromarray(np.asarray(r.image))
+            image = image.convert("RGB")
+            w, h = image.size
+            if w > 4 * h or h > 4 * w:
+                raise ValueError(f"a reference image is within 1:4 and 4:1, not {w}x{h}")
+            m, scale = geometry.multiple, REFERENCE_EDGE / min(w, h)
+            size = max(m, round(w * scale / m) * m), max(m, round(h * scale / m) * m)
+            out.append(Reference("image", np.asarray(image if image.size == size else
+                                                     image.resize(size, Image.Resampling.LANCZOS))))
+        elif r.kind == "video":
+            v = r.frames
+            if isinstance(v, list):
+                v = np.stack([np.asarray(f.convert("RGB")) for f in v])
+            if isinstance(v, torch.Tensor):
+                v = v.movedim(-3, -1).cpu().numpy()
+            v = np.asarray(v)
+            if v.dtype != np.uint8:
+                v = (v * 255.0).round().clip(0, 255).astype(np.uint8)
+            if r.fps != FPS:
+                scale = FPS / r.fps
+                slots = np.floor(np.arange(v.shape[0]) * scale + 0.5).astype(np.int64)
+                v = np.repeat(v, np.diff(slots, append=math.floor(v.shape[0] * scale + 0.5)), axis=0)
+            v = v[:frames]
+            h, w = geometry.size(v.shape[2], v.shape[1])
+            if v.shape[1:3] != (h, w):
+                v = np.stack([np.asarray(Image.fromarray(f).resize((w, h), Image.Resampling.LANCZOS)) for f in v])
+            out.append(Reference("video", v, wave))
+        else:
+            out.append(Reference("audio", wave=wave))
+    return out
+
+
+def sampled(frames: np.ndarray, temporal: int) -> tuple[list[np.ndarray], list[float]]:
+    """The frames of a reference video the vision tower sees, read at 2 fps, and the time each merged pair is
+    labelled with (MiniMaxH3Ref2VATextEncoderStep._sample_video_condition_frames)."""
+    stride, indices, cursor = FPS / VIDEO_SAMPLE_FPS, [], 0.0
+    while round(cursor) < frames.shape[0]:
+        if not indices or round(cursor) > indices[-1]:
+            indices.append(round(cursor))
+        cursor += stride
+    if len(indices) < temporal:
+        raise ValueError(f"a reference video is read at 2 fps in pairs: it needs {round((temporal - 1) * stride) + 1} "
+                         f"frames at 24 fps, not {frames.shape[0]}")
+    times = [i / VIDEO_SAMPLE_FPS for i in range(len(indices))]
+    times += [times[-1]] * (-len(times) % temporal)
+    picked = [frames[i] for i in indices]
+    picked += [picked[-1]] * (-len(picked) % temporal)
+    return picked, [(times[i] + times[i + temporal - 1]) / 2 for i in range(0, len(times), temporal)]
+
+
+#: What a reference file is, by its extension; anything else is a video.
+PICTURE_FILES, SOUND_FILES = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"), (".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac")
+
+
+def reference(path) -> object:
+    """A reference file as diffusers' MiniMaxH3*Reference: an image, a sound, or a video and its soundtrack."""
+    from diffusers.modular_pipelines.minimax_h3.references import (MiniMaxH3AudioReference, MiniMaxH3ImageReference,
+                                                                   MiniMaxH3VideoReference)
+
+    suffix = Path(str(path)).suffix.lower()
+    kind = MiniMaxH3ImageReference if suffix in PICTURE_FILES else MiniMaxH3AudioReference if suffix in SOUND_FILES \
+        else MiniMaxH3VideoReference
+    return kind.from_file(str(path))
+
+
 @dataclass
 class Request:
     """One video as the engine runs it: its plan, and what `Engine.submit` takes with it."""
@@ -1066,22 +1291,27 @@ class Requests:
         cfg = _config(path, "text_encoder/config.json")
         self.vision_start, self.vision_end = cfg.get("vision_start_token_id"), cfg.get("vision_end_token_id")
         pp = path / "processor/preprocessor_config.json"
-        self.merged = (lambda c: c["patch_size"] * c["merge_size"])(json.loads(pp.read_text())) if pp.exists() else None
+        pp = json.loads(pp.read_text()) if pp.exists() else {}
+        self.merged, self.temporal = pp.get("patch_size", 16) * pp.get("merge_size", 2), pp.get("temporal_patch_size", 2)
+        self.rate = _config(path, "audio_vae/config.json")["sampling_rate"]
+        self.hop = math.prod(_config(path, "audio_vae/config.json")["encoder_rates"])
 
     def make(self, prompt: str, seed: int = 0, seconds: float | None = None, frames: int | None = None,
-             size: tuple[int, int] | None = None, image=None, last_image=None) -> Request:
+             size: tuple[int, int] | None = None, image=None, last_image=None, references: list | None = None) -> Request:
         """`size` (height, width) in pixels; by default the first keyframe's aspect, or 16:9.  `seconds` (5 to 15) or
-        `frames`; by default 124 frames.  `image` and `last_image`: the first and last keyframes (PIL images)."""
+        `frames`; by default 124 frames.  `image` and `last_image`: the first and last keyframes (PIL images), fl2va;
+        `references`: diffusers' MiniMaxH3*Reference, in the order they are presented, ref2va."""
         from .. import plan
 
+        if references:
+            if image is not None or last_image is not None:
+                raise ValueError("a video has keyframes (fl2va) or references (ref2va), not both")
+            return self._ref2va(prompt, seed, seconds, frames, size, references)
         anchors = tuple(a for a, k in zip(ANCHORS, (image, last_image)) if k is not None)
         given = [k for k in (image, last_image) if k is not None]
         g = self.geometry
         height, width = size or (g.size(*given[0].size) if given else g.size(16, 9))
-        cv = g.canvas(g.frames(seconds) if seconds is not None else frames or 124, height, width)
-        if self.largest is not None and cv.page_floats > self.largest.page_floats:
-            raise ValueError(f"a {cv.frames}-frame {cv.width}x{cv.height} video is larger than the "
-                             f"{self.largest.frames}-frame {self.largest.width}x{self.largest.height} this serves")
+        cv = self._canvas(seconds, frames, (height, width))
         ids, vision, pictures, rows, grids = [], [], [], [], []
         for i, rgb in enumerate(keyframes(given, height, width)):
             gh, gw = height // self.merged, width // self.merged
@@ -1096,8 +1326,70 @@ class Requests:
                  "decoder": ("tokens", cv.tokens)}
         if given:
             conds["encoder"] = ("tokens", grids)
-        return Request(plan.h3(keyframes=bool(given)), {"encoder": ("tokens", ids)}, {"encoder": {"max_new": 0}},
-                       conds, {"pictures": pictures, "conditions": rows} if given else {}, cv)
+        return Request(plan.h3("fl2va" if given else "t2va"), {"encoder": ("tokens", ids)},
+                       {"encoder": {"max_new": 0}}, conds, {"pictures": pictures, "conditions": rows} if given else {},
+                       cv)
+
+    def _canvas(self, seconds, frames, size) -> Canvas:
+        g = self.geometry
+        cv = g.canvas(g.frames(seconds) if seconds is not None else frames or 124, *(size or g.size(16, 9)))
+        if self.largest is not None and cv.page_floats > self.largest.page_floats:
+            raise ValueError(f"a {cv.frames}-frame {cv.width}x{cv.height} video is larger than the "
+                             f"{self.largest.frames}-frame {self.largest.width}x{self.largest.height} this serves")
+        return cv
+
+    def _ref2va(self, prompt: str, seed: int, seconds, frames, size, given: list) -> Request:
+        """ref2va's presentation (MiniMaxH3Ref2VATextEncoderStep): a label a reference, numbered by modality ("<Audio
+        j>: " before a video's own); an image's vision block; a video's blocks, a merged pair of 2 fps frames each,
+        each after its time; then the prompt.  And its conditions, in packed order: a soundtrack's rows before its
+        video's, an image one latent frame of its own size, a video cut to 17 n + 5 frames."""
+        from .. import plan
+
+        g = self.geometry
+        cv = self._canvas(seconds, frames, size)
+        refs = references(given, cv.frames, g, self.rate)
+        ids, vision, pictures, rows, grids, described = [], [], [], [], [], []
+        counts = dict.fromkeys(KINDS, 0)
+
+        def block(frames: np.ndarray) -> None:
+            gh, gw = frames.shape[-3] // self.merged, frames.shape[-2] // self.merged
+            vision.append((len(ids), gh * gw + 2))
+            ids.extend([self.vision_start] + [-1] * (gh * gw) + [self.vision_end])
+            pictures.append((("bytes", picture(frames)), gh * gw))
+            grids.extend([gh, gw])
+
+        for r in refs:
+            latents = 0
+            if r.wave is not None:
+                counts["audio"] += 1
+                ids += self.tokenizer.encode(f"<Audio {counts['audio']}>: ")
+                latents = -(-r.wave.shape[1] // self.hop)
+                rows.append((("bytes", sound(r.wave)), STEREO * latents))
+            if r.kind == "image":
+                counts["image"] += 1
+                ids += self.tokenizer.encode(f"<Picture {counts['image']}>: ")
+                block(r.pixels)
+                h, w = r.pixels.shape[:2]
+                rows.append((("bytes", picture(r.pixels)), (h // g.multiple) * (w // g.multiple)))
+                described.append(("image", 1, h // g.spatial, w // g.spatial, 0))
+            elif r.kind == "video":
+                counts["video"] += 1
+                ids += self.tokenizer.encode(f"<Video {counts['video']}>: ")
+                picked, times = sampled(r.pixels, self.temporal)
+                for i, t in enumerate(times):
+                    ids += self.tokenizer.encode(f"<{t:.1f} seconds>")
+                    block(np.stack(picked[i * self.temporal : (i + 1) * self.temporal]))
+                n = max(1, (r.pixels.shape[0] - g.chunk) // g.clip) * g.clip + g.chunk
+                f, (h, w) = (n - g.chunk) // g.clip * g.chunk + 2, r.pixels.shape[1:3]
+                rows.append((("bytes", picture(r.pixels[:n])), f * (h // g.multiple) * (w // g.multiple)))
+                described.append(("video", f, h // g.spatial, w // g.spatial, latents))
+            else:
+                described.append(("audio", 0, 0, 0, latents))
+        ids += self.tokenizer.encode(prompt)
+        conds = {REF2VA: ("tokens", Conditions(seed, tuple(cv.tokens), (), tuple(vision), tuple(described)).tokens),
+                 "decoder": ("tokens", cv.tokens), "encoder": ("tokens", grids)}
+        return Request(plan.h3("ref2va"), {"encoder": ("tokens", ids)}, {"encoder": {"max_new": 0}}, conds,
+                       {"pictures": pictures, "conditions": rows}, cv)
 
 
 # ----- the decoder ---------------------------------------------------------------------------------------------------
@@ -1182,26 +1474,40 @@ class Vae(Stepper):
                             self.audio_vae.config.sampling_rate)
 
     @torch.inference_mode()
-    def condition(self, rgb: torch.Tensor) -> torch.Tensor:
-        """A picture's condition latents [1, C, 1, h, w], float32: ImageNet-normalized pixels through the video VAE's
-        encoder, its posterior sampled under a generator of its own seeded 42, rounded to float16, normalized.
-        diffusers' encode_vae_condition, of one frame."""
+    def condition(self, frames: torch.Tensor) -> torch.Tensor:
+        """Frames' condition latents [1, C, F', h, w], float32: ImageNet-normalized pixels through the video VAE's
+        encoder (one frame through the spatial encoder alone, 17 n + 5 into 5 n + 2), its posterior sampled under a
+        generator of its own seeded 42, rounded to float16, normalized.  diffusers' encode_vae_condition.  `frames`:
+        RGB uint8 [h, w, 3] or [F, h, w, 3]."""
+        frames = frames[None] if frames.dim() == 3 else frames
         mean_px, std_px = (torch.tensor(v, device=self.device).view(1, -1, 1, 1, 1) for v in (PIXEL_MEAN, PIXEL_STD))
-        x = (rgb.to(self.device).permute(2, 0, 1)[None, :, None].to(torch.float32).div(255.0) - mean_px) / std_px
+        x = (frames.to(self.device).permute(3, 0, 1, 2)[None].to(torch.float32).div(255.0) - mean_px) / std_px
         posterior = self.vae.encode(x, return_dict=False)[0]
         z = posterior.sample(generator=torch.Generator().manual_seed(42)).to(torch.float16).float()
         mean, std = self.stats(self.vae)
         return (z - mean.view(1, -1, 1, 1, 1)) / std.view(1, -1, 1, 1, 1)
 
+    @torch.inference_mode()
+    def hear(self, wave: torch.Tensor) -> torch.Tensor:
+        """A sound's rows of audio latents [2 A, channels], clean: stereo float32 [2, samples] at the audio VAE's
+        rate through its encoder, the posterior's mode, normalized per channel, channel-major (diffusers'
+        MiniMaxH3Ref2VAReferenceEncoderStep)."""
+        posterior = self.audio_vae.encode(wave.to(self.device)[:, None], return_dict=False)[0]
+        z = posterior.mode().float().transpose(1, 2)  # [2, A, channels]
+        mean, std = self.stats(self.audio_vae)
+        return ((z - mean.view(1, 1, -1)) / std.view(1, 1, -1)).reshape(-1, z.shape[-1])
+
     def encode(self, r) -> list:
-        """A conditioner's row: each picture's condition latents, patchified as the video's rows are, into pages."""
+        """A conditioner's row: each element's rows into pages, a row a page: frames' condition latents, patchified
+        as the video's rows are; a sound's audio rows, the front of their pages."""
         pages, elems = list(r.emit), []
         ppc = self.rows.shape[1]
         for _, n, (_, data) in r.elements:
-            z = self.condition(unpicture(data))[0]
-            rows = patchify(z, self.geometry.patch)
+            kind, x = unpack(data)
+            rows = patchify(self.condition(x)[0], self.geometry.patch) if kind == "frames" else self.hear(x)
             if rows.shape[0] != n:
-                raise ValueError(f"a picture of {rows.shape[0]} rows, not {n}")
+                raise ValueError(f"{kind} of {rows.shape[0]} rows, not {n}")
+            rows = F.pad(rows, (0, self.rows.shape[-1] - rows.shape[1]))
             mine, pages = pages[:n], pages[n:]
             idx = torch.tensor(mine, device=self.device)
             self.rows[idx // ppc, idx % ppc] = rows

@@ -39,7 +39,7 @@ image = (
     .env({"PATH": "/root/.cargo/bin:/usr/local/bin:/usr/bin:/bin"})
     .pip_install("torch==2.8.0", "maturin>=1.7", "pytest", "numpy", "safetensors", "tokenizers", "huggingface_hub",
                  "jinja2", "pillow", "starlette", "uvicorn", "httpx", "diffusers==0.42.1", "accelerate",
-                 "transformers>=5", "av", "python-multipart")
+                 "transformers>=5", "av", "python-multipart", "torchvision==0.23.0", "torchaudio==2.8.0")
     .add_local_dir(ROOT / "core", "/root/omni/core", copy=True)
     .add_local_dir(ROOT / "python", "/root/omni/python", copy=True, ignore=["**/__pycache__", "**/*.so"])
     .add_local_file(ROOT / "Cargo.toml", "/root/omni/Cargo.toml", copy=True)

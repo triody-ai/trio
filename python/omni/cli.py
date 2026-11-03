@@ -44,8 +44,9 @@ def serve(a: argparse.Namespace) -> None:
 
 
 def serve_h3(a: argparse.Namespace) -> None:
-    """MiniMax-H3 behind /v1/videos: t2va and fl2va, 5 to 15 seconds at any aspect the model takes.  Its pages
-    are sized for the largest video; it warms at the most common one, five seconds of 16:9."""
+    """MiniMax-H3 behind /v1/videos: t2va and fl2va, or with --ref2va ref2va, its own transformer; 5 to 15 seconds
+    at any aspect the model takes.  Its pages are sized for the largest video; it warms at the most common one,
+    five seconds of 16:9."""
     import uvicorn
 
     from .models import h3
@@ -53,8 +54,8 @@ def serve_h3(a: argparse.Namespace) -> None:
 
     g = h3.Geometry.load(a.model)
     canvas, largest = g.canvas(), g.largest()
-    with h3_engine(a, canvas, keyframes=True, largest=largest) as (engine, steppers):
-        videos = Videos(engine, h3.Requests(a.model, largest), steppers[1].manifest.steps)
+    with h3_engine(a, canvas, keyframes=True, largest=largest, ref2va=a.ref2va) as (engine, steppers):
+        videos = Videos(engine, h3.Requests(a.model, largest), steppers[1].manifest.steps, steppers[1].manifest.name)
         try:
             uvicorn.run(app(videos), host=a.host, port=a.port, log_level="info")
         finally:
@@ -98,12 +99,14 @@ def generate(a: argparse.Namespace) -> None:
 
 
 @contextmanager
-def h3_engine(a: argparse.Namespace, canvas=None, keyframes: bool = False, largest=None) -> Iterator[tuple]:
+def h3_engine(a: argparse.Namespace, canvas=None, keyframes: bool = False, largest=None,
+              ref2va: bool = False) -> Iterator[tuple]:
     """An engine with MiniMax-H3's steppers bound, as `omni generate --pipeline h3` runs it: (engine, (encoder,
     transformer, vae, vision)), vision None without `keyframes`.  On several devices the transformer and the VAEs
     are split over all of them, a worker process each; the encoder and the vision tower, a prefill of the prompt
     and its pictures, run on the first, where the transformer's pages are.  `canvas`: a request's that names none,
-    `a`'s unless said; `largest`: the largest one a request may name, `canvas` unless said."""
+    `a`'s unless said; `largest`: the largest one a request may name, `canvas` unless said.  `ref2va`: the
+    transformer is ref2va's own, `transformer_ref`, which takes references in place of keyframes."""
     from .engine import Engine, chunk_for
     from .models import h3
 
@@ -113,8 +116,9 @@ def h3_engine(a: argparse.Namespace, canvas=None, keyframes: bool = False, large
         geometry = h3.Geometry.load(a.model)
         canvas = geometry.canvas(geometry.frames(a.seconds) if a.seconds else a.frames, a.height or 768,
                                  a.width or 1344)
-    vision = h3.Vision(a.model, dtype) if keyframes else None
-    encoder, transformer, vae = (h3.Encoder(a.model, dtype), h3.H3(a.model, canvas, a.steps, dtype, largest=largest),
+    vision = h3.Vision(a.model, dtype) if keyframes or ref2va else None
+    which = dict(name=h3.REF2VA, weights=h3.REF2VA_WEIGHTS) if ref2va else {}
+    encoder, transformer, vae = (h3.Encoder(a.model, dtype), h3.H3(a.model, canvas, a.steps, dtype, largest=largest, **which),
                                  h3.Vae(a.model, canvas, dtype, largest=largest))
     steppers = [s for s in (encoder, transformer, vae, vision) if s is not None]
     everyone = tuple(range(len(device.split(","))))
@@ -136,8 +140,9 @@ def generate_h3(a: argparse.Namespace) -> None:
     t0 = time.perf_counter()
     images = [Image.open(f) if f else None for f in (a.image, a.last_image)]
     size = (a.height or 768, a.width or 1344) if a.height or a.width or not any(images) else None
-    request = h3.Requests(a.model).make(a.prompt, a.seed, a.seconds, a.frames, size, *images)
-    with h3_engine(a, request.canvas, keyframes=any(images)) as (engine, steppers):
+    refs = [h3.reference(f) for f in a.ref or ()]
+    request = h3.Requests(a.model).make(a.prompt, a.seed, a.seconds, a.frames, size, *images, references=refs)
+    with h3_engine(a, request.canvas, keyframes=any(images), ref2va=bool(refs)) as (engine, steppers):
         loaded = time.perf_counter() - t0
         cv, tokens = request.canvas, request.prompts["encoder"][1]
         print(f"loaded in {loaded:.1f}s: {cv.frames} frames at {cv.width}x{cv.height}, {len(tokens)} prompt tokens, "
@@ -205,7 +210,7 @@ def explain(a: argparse.Namespace) -> None:
 
     plans = {"llm": plan.llm("lm"), "orpheus": plan.orpheus(), "dit": plan.diffusion("dit", decoder="vae"),
              "qwen-omni": plan.qwen_omni(), "qwen3-omni": plan.qwen3_omni(), "h3": plan.h3(),
-             "h3-fl2va": plan.h3(keyframes=True)}
+             "h3-fl2va": plan.h3("fl2va"), "h3-ref2va": plan.h3("ref2va")}
     print(plans[a.pipeline].explain())
 
 
@@ -219,7 +224,7 @@ def main(argv: list[str] | None = None) -> None:
     c.set_defaults(fn=convert_dit)
 
     e = sub.add_parser("explain", help="print the plan a pipeline runs: what each node reads and writes")
-    e.add_argument("pipeline", choices=["llm", "orpheus", "dit", "qwen-omni", "qwen3-omni", "h3", "h3-fl2va"])
+    e.add_argument("pipeline", choices=["llm", "orpheus", "dit", "qwen-omni", "qwen3-omni", "h3", "h3-fl2va", "h3-ref2va"])
     e.set_defaults(fn=explain)
 
     s = sub.add_parser("serve", help="serve a model over an OpenAI-compatible API")
@@ -233,7 +238,9 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--pipeline", default="llm", choices=["llm", "orpheus", "dit", "qwen-omni", "qwen3-omni", "h3"],
                    help="orpheus adds /v1/audio/speech; qwen-omni adds speech to chat (modalities: [text, audio]); "
                         "dit serves /v1/images/generations instead of text; h3 serves /v1/videos")
-    s.add_argument("--steps", type=int, default=50, help="diffusion steps (dit)")
+    s.add_argument("--steps", type=int, default=50, help="diffusion steps (dit, h3)")
+    s.add_argument("--ref2va", action="store_true", help="h3: serve ref2va, on its own transformer, in place of "
+                                                         "t2va and fl2va")
     s.add_argument("--guidance", type=float, default=4.0, help="classifier-free guidance scale (dit)")
     s.set_defaults(fn=serve)
 
@@ -254,6 +261,8 @@ def main(argv: list[str] | None = None) -> None:
     h.add_argument("--seconds", type=float, help="5 to 15, in place of --frames: 15 is the longest, 345 frames")
     h.add_argument("--image", help="fl2va: the first keyframe; the canvas takes its aspect unless --height/--width")
     h.add_argument("--last-image", help="fl2va: the last keyframe")
+    h.add_argument("--ref", action="append", help="ref2va: a reference, an image, a video or a sound; again for more, "
+                                                  "in the order the prompt names them")
     h.add_argument("--height", type=int, help="768 by default, or what the first keyframe's aspect gives")
     h.add_argument("--width", type=int, help="1344 by default, or what the first keyframe's aspect gives")
     h.add_argument("--steps", type=int, default=50, help="sigma points, the final 0 among them: a forward fewer")
