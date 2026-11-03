@@ -1,0 +1,45 @@
+{
+  "model": "MiniMaxAI/MiniMax-H3",
+  "task": "t2va",
+  "canvas": {"width": 1344, "height": 768, "frames": 124, "fps": 24, "audio": "32 kHz stereo"},
+  "prompt": "bench/h3/violinist.txt",
+  "prompt_tokens": 207,
+  "seed": 0,
+  "steps": 50,
+  "forwards": 49,
+  "gpu": "NVIDIA H200 (143771 MiB)",
+  "runs": [
+    {
+      "gpus": 1,
+      "placement": {"encoder": "cuda:0", "h3": "cuda:0", "decoder": "cuda:0"},
+      "load_s": 40.0,
+      "encoder_s": 3.55,
+      "step_s": 6.49,
+      "first_step_s": 7.79,
+      "decoder_s": 9.5,
+      "prompt_to_mp4_s": 331.2,
+      "container_s": 371,
+      "peak_allocated_gib": [129.8],
+      "cost_usd": 0.54
+    },
+    {
+      "gpus": 4,
+      "placement": {"encoder": "cuda:0", "h3": "cuda:0,1,2,3 (sequence)", "decoder": "cuda:0"},
+      "load_s": 53.4,
+      "encoder_s": 3.22,
+      "step_s": 1.84,
+      "first_step_s": 5.59,
+      "decoder_s": 9.6,
+      "prompt_to_mp4_s": 102.9,
+      "container_s": 158,
+      "peak_allocated_gib": [129.8, 126.7, 126.7, 126.6],
+      "cost_usd": 0.91
+    }
+  ],
+  "four_against_one": {
+    "frame_mean_abs_diff": 1.41,
+    "pixels_off_by_more_than_16": 0.0001,
+    "one_against_itself_frame_mean_abs_diff": 1.30,
+    "audio_correlation": 1.0
+  }
+}
