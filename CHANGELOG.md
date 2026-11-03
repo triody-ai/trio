@@ -43,10 +43,23 @@ after it comes in, not 61 s, and is out in 77.8 s instead of 137.2,
 while the long one is out when it would have been anyway
 (`bench/h3/urgent.py`).
 
+All three of MiniMax-H3's tasks now: t2va, fl2va (a first and a last
+keyframe) and ref2va (up to twelve images, videos with sound and sounds,
+on its own transformer), 5 to 15 seconds at any aspect from 1:4 to 4:1,
+behind `/v1/videos` (`omni serve --pipeline h3`, `--ref2va`) and
+`omni generate --seconds --image --last-image --ref`. Each is checked
+step for step against diffusers' own blocks on CPU; on two B200s fl2va
+took 93.8 s and ref2va 134.1 s from prompt to mp4. A denoising node may
+read several streams, one after another (`Node::inputs`); a request
+brings its canvas; Qwen3-VL's vision tower is a stepper, and the VAEs
+one stepper both ways.
+
 For anyone upgrading: `Engine.shutdown()` stops an engine's workers;
 `Engine.close(rid, node)` is still a prompt's. `Group.rows_to_heads` and
 `Group.heads_to_rows` are gone; `Group.attend(parts, sizes, attention)`
-does both, a part of the heads at a time.
+does both, a part of the heads at a time. `h3.Decoder` is `h3.Vae`, named
+`vae`; `plan.h3(task)` takes the task; a plan's dict names a node's
+`inputs`; the fused kernels take `which`, a modulation row a row.
 
 ## 0.6.0
 

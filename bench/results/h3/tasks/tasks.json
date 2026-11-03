@@ -1,0 +1,34 @@
+{
+ "gpus": [
+  "NVIDIA B200",
+  "NVIDIA B200"
+ ],
+ "load_s": 40.4,
+ "fl2va": {
+  "frames": 124,
+  "seconds": 5.167,
+  "size": "1344x768",
+  "prompt_tokens": 2239,
+  "vision_s": 0.11,
+  "encoder_s": 0.13,
+  "steps": 49,
+  "step_s": 1.816,
+  "first_step_s": 2.58,
+  "vae_s": 3.76,
+  "prompt_to_mp4_s": 93.8
+ },
+ "ref2va_load_s": 34.7,
+ "ref2va": {
+  "frames": 124,
+  "seconds": 5.167,
+  "size": "1344x768",
+  "prompt_tokens": 7218,
+  "vision_s": 0.52,
+  "encoder_s": 0.47,
+  "steps": 49,
+  "step_s": 2.604,
+  "first_step_s": 3.36,
+  "vae_s": 4.64,
+  "prompt_to_mp4_s": 134.1
+ }
+}

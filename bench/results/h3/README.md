@@ -1,4 +1,4 @@
-# MiniMax-H3: one H200, four, and an urgent video
+# MiniMax-H3: one H200, four, an urgent video, and the three tasks
 
 One t2va video, 1344×768, 124 frames at 24 fps with 32 kHz stereo, the
 full 50 steps (49 forwards), the same prompt (`bench/h3/violinist.txt`,
@@ -82,3 +82,23 @@ start and 1.76 times sooner out, inside its 90 s; the cards are never
 idle, so the long one is out when it would have been had it run second.
 "One request at a time" is this build's video alone (76.1 s, before
 the warm-ups) twice over. Measured at commit 28a3433, $1.65.
+
+## The three tasks
+
+```bash
+modal run scripts/modal_h3.py::tasks --video h3-final.mp4   # fl2va and ref2va, conditioned on that video
+```
+
+fl2va takes the video's first and last frames as its keyframes; ref2va takes its middle frame as Picture 1 and
+its first four seconds of sound as Audio 1, on `transformer_ref`. Four H200s were not free, so two B200s ran
+it (no FlashAttention-3 there, cuDNN's attention): `tasks/tasks.json`.
+
+| | prompt tokens | vision | encoder | a step | VAEs, both ways | prompt to mp4 |
+|---|---:|---:|---:|---:|---:|---:|
+| fl2va, a first and a last keyframe | 2,239 | 0.11 s | 0.13 s | 1.82 s | 3.8 s | 93.8 s |
+| ref2va, a picture and a sound | 7,218 | 0.52 s | 0.47 s | 2.60 s | 4.6 s | 134.1 s |
+
+fl2va's first and last frames are its keyframes to 4.2/255 and 3.3/255 on average. ref2va's man is the one in
+the picture, on the same rain-wet street, a new shot. A reference picture is read at a 2048 short edge, 7,168
+tokens and as many condition rows, so ref2va's sequence is 53k rows to fl2va's 43k and t2va's 38k.
+

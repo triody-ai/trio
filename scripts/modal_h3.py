@@ -6,7 +6,7 @@
     modal run scripts/modal_h3.py::main --prompt "A cat ..."     # -> h3.mp4, and a line of timings
     modal run scripts/modal_h3.py::main --prompt "..." --gpus 4  # the transformer split over four H200s
     modal run scripts/modal_h3.py::urgent --prompt "..."         # an urgent video behind a long one, four H200s
-    modal run scripts/modal_h3.py::tasks                         # fl2va, 15 s of t2va and ref2va, four H200s
+    modal run scripts/modal_h3.py::tasks                         # fl2va and ref2va (--long: 15 s of t2va)
 
 All share the Volume `omni-hf-cache` (the Hugging Face cache). `download`
 writes only what t2va reads: the transformer, both VAEs, the tokenizer,
@@ -292,10 +292,16 @@ def _video(engine, request, done: dict) -> dict:
             "vae_s": round(sum(launches["vae"]), 2), "prompt_to_mp4_s": round(total, 1)}
 
 
-@app.function(gpu="H200:4", **GENERATE)
-def tasks4(prompt: str, keyframes: list[bytes], picture: bytes, ref_prompt: str, sound: bytes) -> dict:
-    """The three tasks on four H200s, one container: fl2va between two keyframes and t2va at the longest, on
-    `transformer`; then ref2va from a picture and a sound, on `transformer_ref`.  Every number and every mp4."""
+#: Whichever are free first, of the cards that hold a leader's share (the encoder and a whole transformer).
+TASK_GPUS = ["H200:4", "B200:4", "B200:2", "H200:2", "H200"]
+
+
+@app.function(gpu=TASK_GPUS, **GENERATE)
+def tasks4(prompt: str, keyframes: list[bytes], picture: bytes, ref_prompt: str, sound: bytes,
+           long: bool = False) -> dict:
+    """The tasks on what cards are free, one container: fl2va between two keyframes (and with `long`, on four
+    cards, t2va at the longest) on `transformer`; then ref2va from a picture and a sound, on `transformer_ref`.
+    Every number and every mp4."""
     import argparse
     import io
     import json
@@ -315,7 +321,10 @@ def tasks4(prompt: str, keyframes: list[bytes], picture: bytes, ref_prompt: str,
     gpus = subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True,
                           check=True).stdout.strip().splitlines()
     model = _snapshot()
-    a = argparse.Namespace(model=model, device=",".join(f"cuda:{i}" for i in range(len(gpus))), memory="0.9",
+    # An H200's arena at 0.9 of it, as every run before; a B200's at what the leader's share takes, the rest to
+    # the activations.
+    memory = "125G" if "B200" in gpus[0] else "0.9"
+    a = argparse.Namespace(model=model, device=",".join(f"cuda:{i}" for i in range(len(gpus))), memory=memory,
                            steps=50, seconds=None, frames=124, height=None, width=None)
     g = h3.Geometry.load(model)
     requests, largest = h3.Requests(model, g.largest()), g.largest()
@@ -348,7 +357,8 @@ def tasks4(prompt: str, keyframes: list[bytes], picture: bytes, ref_prompt: str,
     with cli.h3_engine(a, g.canvas(), keyframes=True, largest=largest) as (engine, _):
         results["load_s"] = round(time.perf_counter() - t0, 1)
         video("fl2va", engine, requests.make(prompt, 0, image=first, last_image=last))
-        video("t2va-15s", engine, requests.make(prompt, 0, seconds=15))
+        if long and len(gpus) >= 4:  # the longest video's activations beside a whole transformer: four cards' share
+            video("t2va-15s", engine, requests.make(prompt, 0, seconds=15))
     t0 = time.perf_counter()
     with cli.h3_engine(a, g.canvas(), ref2va=True, largest=largest) as (engine, _):
         results["ref2va_load_s"] = round(time.perf_counter() - t0, 1)
@@ -361,9 +371,9 @@ def tasks4(prompt: str, keyframes: list[bytes], picture: bytes, ref_prompt: str,
 
 
 @app.local_entrypoint()
-def tasks(video: str = "h3-final.mp4", out: str = "bench/results/h3/tasks"):
-    """fl2va, a 15-second t2va and ref2va on four H200s, conditioned on `video`: its first and last frames are the
-    keyframes, its middle frame the picture, its sound the sound."""
+def tasks(video: str = "h3-final.mp4", out: str = "bench/results/h3/tasks", long: bool = False):
+    """fl2va and ref2va (and with `long`, 15 seconds of t2va) on what cards are free, conditioned on `video`: its
+    first and last frames are the keyframes, its middle frame the picture, its sound the sound."""
     import io
 
     import av
@@ -384,7 +394,7 @@ def tasks(video: str = "h3-final.mp4", out: str = "bench/results/h3/tasks"):
     ref_prompt = ("The man in Picture 1 keeps playing his violin under the lamp of the same rain-wet street at "
                   "night, the melody of Audio 1 rising as the camera circles him slowly.")
     files = tasks4.remote(prompt, [png(frames[0]), png(frames[-1])], png(frames[len(frames) // 2]), ref_prompt,
-                          wave[:2, : 32000 * 4].tobytes())
+                          wave[:2, : 32000 * 4].tobytes(), long)
     Path(out).mkdir(parents=True, exist_ok=True)
     for name, data in files.items():
         (Path(out) / name).write_bytes(data)
