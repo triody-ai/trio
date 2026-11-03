@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import json
 from collections.abc import Container, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import torch
 from safetensors import safe_open
 
 PATTERNS = ["*.json", "*.safetensors", "*.txt", "*.model", "*.tiktoken", "*.jinja", "spk_dict.pt"]
+#: Files read ahead of the one being parsed.  A network filesystem gives one reader a fraction of what it gives four.
+AHEAD = 4
 
 
 def resolve(model: str) -> Path:
@@ -44,9 +47,24 @@ def names(path: Path) -> set[str]:
 
 
 def tensors(path: Path, wanted: Container[str] | None = None) -> Iterator[tuple[str, torch.Tensor]]:
-    """Every tensor of the checkpoint, or only those `wanted`: the others are never read."""
-    for f in _files(path):
-        with safe_open(f, framework="pt", device="cpu") as sf:
-            for name in sf.keys():
-                if wanted is None or name in wanted:
-                    yield name, sf.get_tensor(name)
+    """Every tensor of the checkpoint, or only those `wanted`: the others are never parsed.  The next files are
+    read into the page cache meanwhile, at most AHEAD of the one being parsed, so they are not evicted first."""
+    files = _files(path)
+    with ThreadPoolExecutor(AHEAD) as pool:
+        for f in files[:AHEAD]:
+            pool.submit(_warm, f)
+        for i, f in enumerate(files):
+            if i + AHEAD < len(files):
+                pool.submit(_warm, files[i + AHEAD])
+            with safe_open(f, framework="pt", device="cpu") as sf:
+                for name in sf.keys():
+                    if wanted is None or name in wanted:
+                        yield name, sf.get_tensor(name)
+
+
+def _warm(path: Path, chunk: int = 64 << 20) -> None:
+    """Read a file once and drop what was read: it is in the page cache when it is parsed."""
+    buf = bytearray(chunk)
+    with open(path, "rb", buffering=0) as f:
+        while f.readinto(buf):
+            pass
