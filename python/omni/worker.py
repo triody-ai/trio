@@ -17,6 +17,7 @@ import multiprocessing
 import pickle
 import queue
 import socket
+import sys
 import threading
 import time
 import traceback
@@ -117,6 +118,8 @@ def serve(rank: int, device: str, memory: int | float, chunk_bytes: int, port: i
                     conn.send(("done", lid, outputs, time.perf_counter() - t0))
             except Exception as e:  # noqa: BLE001
                 conn.send(("failed", lid, f"{type(e).__name__}: {e}", traceback.format_exc()))
+    if dev.type == "cuda":
+        print(f"{dev}: peak allocated {torch.cuda.max_memory_allocated(dev) / 2**30:.1f} GiB", file=sys.stderr)
     dist.destroy_process_group()
 
 

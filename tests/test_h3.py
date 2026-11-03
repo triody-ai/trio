@@ -276,16 +276,17 @@ class Latents(Stepper):
         for r in rows:
             (_, _, (_, cls, (page,))), = r.elements
             view = self.arena.pages(cls, (self.floats,), torch.float32)
-            outs.append([(("bytes", view[page // view.shape[1], page % view.shape[1]].numpy().tobytes()), 1)])
+            outs.append([(("bytes", view[page // view.shape[1], page % view.shape[1]].cpu().numpy().tobytes()), 1)])
         return outs
 
 
-def denoised(root, devices: int) -> torch.Tensor:
-    """The latents three steps make, with the transformer on `devices` CPU worker processes; on one, in this one."""
+def denoised(root, devices: int, kind: str = "cpu", dtype: torch.dtype = torch.float32) -> torch.Tensor:
+    """The latents three steps make, with the transformer on `devices` worker processes; on one, in this one."""
     c = canvas(root)
-    with Engine(",".join(["cpu"] * devices), memory=64 * MB, processes=devices > 1) as engine:
-        engine.add(h3.H3(str(root), c, steps=4, dtype=torch.float32), device=tuple(range(devices)))
-        engine.add(h3.Encoder(str(root), torch.float32, tokens_per_page=4))
+    names = ",".join(f"{kind}:{i}" if kind == "cuda" else kind for i in range(devices))
+    with Engine(names, memory=256 * MB, processes=devices > 1) as engine:
+        engine.add(h3.H3(str(root), c, steps=4, dtype=dtype), device=tuple(range(devices)))
+        engine.add(h3.Encoder(str(root), dtype, tokens_per_page=4))
         engine.add(Latents(c.page_floats))
         p = Plan()
         _, hidden = p.add("encoder", outputs=("text", "hidden"))
@@ -409,6 +410,23 @@ def test_omni_generate_on_cuda(checkpoint, tmp_path, capsys):
     with av.open(io.BytesIO(out.read_bytes())) as box:
         assert sum(1 for _ in box.decode(video=0)) == 124
     assert "h3 2 steps" in capsys.readouterr().err
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="needs two CUDA devices")
+def test_on_two_gpus_the_split_transformer_stays_close(checkpoint, tmp_path, capsys):
+    """NCCL, bfloat16 and the CUDA kernels under the split, against one CPU device in float32; then the whole
+    command line on two GPUs."""
+    from omni import cli
+
+    root, _ = checkpoint
+    assert close(denoised(root, 2, "cuda", torch.bfloat16), denoised(root, 1)) < 0.05
+    out = tmp_path / "h3.mp4"
+    cli.main(["generate", str(root), "--pipeline", "h3", "--prompt", PROMPT, "--frames", "124", "--height", "32",
+              "--width", "64", "--steps", "3", "--device", "cuda:0,cuda:1", "--memory", "2G", "--out", str(out)])
+    with av.open(io.BytesIO(out.read_bytes())) as box:
+        assert sum(1 for _ in box.decode(video=0)) == 124
+    assert "sequence over cuda:0,1" in capsys.readouterr().err
 
 
 def test_explain_prints_three_nodes(capsys):

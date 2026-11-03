@@ -2,9 +2,9 @@
 
     modal run --detach scripts/modal_h3.py::download          # once: the t2va weights into the Volume, on CPU
     modal run scripts/modal_h3.py::check                      # the CPU tests in this image, on CPU
-    modal run scripts/modal_h3.py::smoke                      # the GPU tests on tiny models, on an L4
+    modal run scripts/modal_h3.py::smoke                      # the GPU tests on tiny models, on two small GPUs
     modal run scripts/modal_h3.py --prompt "A cat ..."        # -> h3.mp4, and a line of timings
-    modal run scripts/modal_h3.py --prompt "..." --gpus 2     # the transformer on a second H200
+    modal run scripts/modal_h3.py --prompt "..." --gpus 4     # the transformer split over four H200s
 
 All share the Volume `omni-hf-cache` (the Hugging Face cache). `download`
 writes only what t2va reads: the transformer, both VAEs, the tokenizer,
@@ -94,9 +94,11 @@ def check() -> None:
     _pytest("-m", "not gpu and not model", "tests/test_h3.py", "tests/test_llama.py", "tests/test_core.py")
 
 
-@app.function(image=image, gpu="L4", timeout=1800)
+# Whichever pair is free first: the test needs two devices, not a kind.
+@app.function(image=image, gpu=["L4:2", "A10G:2", "L40S:2", "A100-80GB:2", "H100:2"], timeout=1800)
 def smoke() -> None:
-    """The CUDA paths on tiny models: bfloat16, Triton kernels, fused attention, lanes."""
+    """The CUDA paths on tiny models: bfloat16, Triton kernels, fused attention, lanes, and the transformer split
+    over two devices with NCCL."""
     _pytest("-m", "gpu", "tests/test_h3.py")
 
 
@@ -108,24 +110,22 @@ def _snapshot() -> str:
 
 
 def _generate(prompt: str, frames: int, height: int, width: int, steps: int, seed: int) -> bytes:
+    import subprocess
     import sys
     import time
 
-    import torch
-
     from omni import cli
 
-    devices = ",".join(f"cuda:{i}" for i in range(torch.cuda.device_count()))
-    for i in range(torch.cuda.device_count()):
-        free, total = torch.cuda.mem_get_info(i)
-        print(f"{torch.cuda.get_device_name(i)}: {free / 2**30:.1f} of {total / 2**30:.1f} GiB free", file=sys.stderr)
+    # This process schedules: on several devices it never touches one, so it asks nvidia-smi what there is.
+    gpus = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
+                          capture_output=True, text=True, check=True).stdout.strip().splitlines()
+    print("\n".join(gpus), file=sys.stderr)
+    devices = ",".join(f"cuda:{i}" for i in range(len(gpus)))
     t0 = time.time()
     cli.main(["generate", _snapshot(), "--pipeline", "h3", "--prompt", prompt, "--frames", str(frames),
               "--height", str(height), "--width", str(width), "--steps", str(steps), "--seed", str(seed),
               "--device", devices, "--memory", "0.9", "--out", "/tmp/h3.mp4"])
-    peak = [torch.cuda.max_memory_allocated(i) / 2**30 for i in range(torch.cuda.device_count())]
-    print(f"{time.time() - t0:.0f}s in the container; peak allocated {', '.join(f'{p:.1f}' for p in peak)} GiB",
-          file=sys.stderr)
+    print(f"{time.time() - t0:.0f}s in the container", file=sys.stderr)
     mp4 = Path("/tmp/h3.mp4").read_bytes()
     # Kept in the Volume too, so a video is never lost on its way back: `modal volume get omni-hf-cache omni/h3.mp4`.
     (Path(HF) / "omni").mkdir(exist_ok=True)
@@ -134,7 +134,7 @@ def _generate(prompt: str, frames: int, height: int, width: int, steps: int, see
     return mp4
 
 
-GENERATE = dict(image=image, volumes={HF: hf_cache}, memory=65536, timeout=3600)
+GENERATE = dict(image=image, volumes={HF: hf_cache}, memory=131072, timeout=3600)
 
 
 @app.function(gpu="H200", **GENERATE)
@@ -142,15 +142,15 @@ def generate(prompt: str, frames: int, height: int, width: int, steps: int, seed
     return _generate(prompt, frames, height, width, steps, seed)
 
 
-@app.function(gpu="H200:2", **GENERATE)
-def generate2(prompt: str, frames: int, height: int, width: int, steps: int, seed: int) -> bytes:
+@app.function(gpu="H200:4", **GENERATE)
+def generate4(prompt: str, frames: int, height: int, width: int, steps: int, seed: int) -> bytes:
     return _generate(prompt, frames, height, width, steps, seed)
 
 
 @app.local_entrypoint()
 def main(prompt: str, frames: int = 124, height: int = 768, width: int = 1344, steps: int = 50, seed: int = 0,
          gpus: int = 1, out: str = "h3.mp4"):
-    run = {1: generate, 2: generate2}[gpus]
+    run = {1: generate, 4: generate4}[gpus]
     mp4 = run.remote(prompt, frames, height, width, steps, seed)
     Path(out).write_bytes(mp4)
     print(f"{out}: {len(mp4) / 2**20:.1f} MiB")
