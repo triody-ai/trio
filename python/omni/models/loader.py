@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator
+from collections.abc import Container, Iterator
 from pathlib import Path
 
 import torch
@@ -43,8 +43,10 @@ def names(path: Path) -> set[str]:
     return out
 
 
-def tensors(path: Path) -> Iterator[tuple[str, torch.Tensor]]:
+def tensors(path: Path, wanted: Container[str] | None = None) -> Iterator[tuple[str, torch.Tensor]]:
+    """Every tensor of the checkpoint, or only those `wanted`: the others are never read."""
     for f in _files(path):
         with safe_open(f, framework="pt", device="cpu") as sf:
             for name in sf.keys():
-                yield name, sf.get_tensor(name)
+                if wanted is None or name in wanted:
+                    yield name, sf.get_tensor(name)

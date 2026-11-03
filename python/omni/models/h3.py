@@ -357,14 +357,11 @@ class H3(Stepper):
         self.run = b.arena.reserve(weight_bytes([(s, self._dtype(n)) for n, s in shapes]))
         self.w = {n: self.run.tensor(s, self._dtype(n)) for n, s in shapes}
         targets = self._targets()
-        seen = set()
+        names = loader.names(self.path / "transformer")
+        if names != set(targets):  # a tensor left unread is a model that is not this one
+            raise ValueError(f"checkpoint lacks {sorted(set(targets) - names)[:5]}, has unknown {sorted(names - set(targets))[:5]}")
         for name, tensor in loader.tensors(self.path / "transformer"):
-            if name in targets:
-                targets[name].copy_(tensor)
-                seen.add(name)
-        missing = set(targets) - seen
-        if missing:
-            raise ValueError(f"checkpoint lacks {sorted(missing)[:5]}")
+            targets[name].copy_(tensor)
         self.latents = b.arena.pages(b.state_class, (self.canvas.page_floats,), torch.float32)
         self.rms_norm = select("rms_norm", b.device)
         self.silu_mul = select("silu_mul", b.device)

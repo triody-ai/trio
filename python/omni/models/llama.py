@@ -245,10 +245,9 @@ class Llama(Stepper):
         self.w = {name: self.run.tensor(shape, self.dtype) for name, shape in shapes}
         targets = self._targets()
         seen = set()
-        for name, tensor in loader.tensors(self.path):
-            if name in targets:
-                targets[name].copy_(tensor.to(self.dtype))
-                seen.add(name)
+        for name, tensor in loader.tensors(self.path, targets):
+            targets[name].copy_(tensor.to(self.dtype))
+            seen.add(name)
         missing = set(targets) - seen
         if missing:
             raise ValueError(f"checkpoint lacks {sorted(missing)[:5]}")
