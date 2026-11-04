@@ -1005,7 +1005,7 @@ class Raw:
 
 
 class Frames(h3.Decoder):
-    """The decoder with tiles small enough that a test canvas has several (three of 32 pixels over its 64), writing
+    """The decoder with tiles small enough that a test canvas has several (three of 32 pixels over 64), writing
     its raw frames and sound rather than an mp4."""
 
     def bind(self, b: Binding) -> None:
@@ -1020,8 +1020,9 @@ class Frames(h3.Decoder):
 @functools.cache
 def decoded(root, devices: int) -> bytes:
     """What the decoder makes of three steps' latents, split over `devices` CPU worker processes; on one, in this
-    one.  The transformer is on the first device either way, so the latents are the same."""
-    c = canvas(root)
+    one.  The transformer is on the first device either way, so the latents are the same.  A portrait canvas, so
+    that a clip is three rows of tiles."""
+    c = canvas(root, height=64, width=32)
     with Engine(",".join(["cpu"] * devices), memory=256 * MB, processes=devices > 1) as engine:
         engine.add(h3.H3(str(root), c, steps=4, dtype=torch.float32))
         engine.add(h3.Encoder(str(root), torch.float32, tokens_per_page=4))
@@ -1097,9 +1098,27 @@ def test_draws_read_the_prompt_once_and_each_is_the_video_of_its_seed(checkpoint
     assert [draws[f"decoder.{i}.av"] for i in range(3)] == alone and len(set(alone)) == 3
 
 
+def test_a_clip_decoded_a_row_of_tiles_at_a_time_is_diffusers_tile_by_tile(checkpoint):
+    """Three rows of three tiles, each row one batch: the frames diffusers' loop makes a tile at a time."""
+    from diffusers import AutoencoderKLMiniMaxH3
+
+    from omni.group import Group
+
+    root, _ = checkpoint
+    vae = AutoencoderKLMiniMaxH3.from_pretrained(root / "vae").eval()
+    vae.enable_tiling(tile_sample_min_height=32, tile_sample_min_width=32, tile_sample_min_overlap_height=16,
+                      tile_sample_min_overlap_width=16)
+    z = torch.randn(1, 24, vae.tokens_chunk_size + vae.token_overlap, 4, 4, generator=torch.Generator().manual_seed(0))
+    with torch.inference_mode():
+        want = vae._decode_clip(z)
+        h3.tiled(vae, Group())
+        got = vae._decode_clip(z)
+    torch.testing.assert_close(got, want, rtol=1e-5, atol=1e-5)
+
+
 @pytest.mark.parametrize("devices", [2, 3])
 def test_the_decoder_split_over_devices_decodes_as_one_does(checkpoint, devices):
-    """Three tiles a clip over two devices (two and one) and over three: the same bytes as one device."""
+    """Three rows of tiles a clip over two devices (two and one) and over three: the same bytes as one device."""
     root, _ = checkpoint
     assert decoded(root, devices) == decoded(root, 1)
 

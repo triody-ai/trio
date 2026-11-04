@@ -34,6 +34,7 @@ import torch
 import torch.nn.functional as F
 
 from .. import video
+from ..video import Behind
 from ..arena import weight_bytes
 from ..batch import ArBatch
 from ..group import Group
@@ -1560,7 +1561,7 @@ class Decoder(Stepper):
     page in, its mp4 out a clip at a time.  The latents are a position a clip (`Canvas.clips`); each step decodes
     the next clip, blends it into the one before as diffusers' `_decode` does, and hands on the bytes of the mp4
     it completed: the first carry the sound, whole, and the last close the file.  On a group of devices the
-    video VAE's tiles are shared out over it (`tiles_over`); the leader writes the mp4."""
+    video VAE's tiles are shared out over it (`tiled`); the leader writes the mp4."""
 
     def __init__(self, model: str, canvas: Canvas, dtype: torch.dtype = torch.bfloat16, name: str = "decoder",
                  largest: Canvas | None = None):
@@ -1582,7 +1583,7 @@ class Decoder(Stepper):
         self.audio_vae = AutoencoderKLMiniMaxH3Audio.from_pretrained(self.path / "audio_vae", torch_dtype=self.dtype).eval()
         del self.vae.encoder, self.vae.quant_conv, self.audio_vae.encoder  # the conditioner's
         self.runs = [adopt(self.vae, b.arena), adopt(self.audio_vae, b.arena)]
-        tiles_over(self.vae, b.group)
+        tiled(self.vae, b.group)
         self.views: dict[int, torch.Tensor] = {}  # page class -> its pages, as latents
         self.videos: dict[tuple[int, int], Clips] = {}  # (request, node) -> its video, until its last clip
         self.warm()
@@ -1627,7 +1628,7 @@ class Decoder(Stepper):
             mean, std = self.stats(self.audio_vae)
             a = audio_rows.view(STEREO, cv.audio_latents, cv.audio_channels).transpose(1, 2)  # a batch item a channel
             video.sound = self.audio_vae.decode(a * std.view(-1, 1) + mean.view(-1, 1), return_dict=False)[0].float()[:, 0]
-            video.writer = self.open(cv, video.sound)
+            video.writer = Behind(self.open(cv, video.sound))  # x264 a clip behind, beside the next decode
         return video
 
     @torch.inference_mode()
@@ -1673,8 +1674,16 @@ class Decoder(Stepper):
 
     @staticmethod
     def write(video: Clips, frames: torch.Tensor, i: int) -> bytes:
-        """A clip's frames into the video's mp4: the bytes they completed, and after the last clip the rest."""
-        data = video.writer.frames(frames.cpu().numpy())
+        """A clip's frames into the video's mp4, behind the decode: copied to pinned host memory without waiting, and
+        written on the video's own thread once the copy is done, while the next clip decodes.  The bytes the clip
+        before completed; after the last clip, the rest."""
+        if frames.is_cuda:
+            host = torch.empty(frames.shape, dtype=frames.dtype, pin_memory=True).copy_(frames, non_blocking=True)
+            copied = torch.cuda.Event()
+            copied.record()
+            data = video.writer.frames(lambda: (copied.synchronize(), host.numpy())[1])
+        else:
+            data = video.writer.frames(frames.numpy())
         return data + video.writer.close() if i + 1 == video.canvas.clips else data
 
     def end(self, request: int) -> None:
@@ -1702,29 +1711,34 @@ class Decoder(Stepper):
         return outs if g.leader else None
 
 
-def tiles_over(vae, group: Group) -> None:
-    """Share the video VAE's tiles out over `group`: of every clip, each device decodes every size-th tile and every
-    device gets them all back, so each runs diffusers' decode loop as it is, its tile layout and its blending, and
-    the frames are the ones it decodes on one device.  A clip of fewer tiles than devices is decoded whole on each."""
-    whole = vae._decode_clip
-    if group.size == 1:
-        return
+def tiled(vae, group: Group) -> None:
+    """The video VAE's clip decode a row of tiles at a time: diffusers' tile layout and blending, but a row's tiles
+    go through the decoder together, as one batch (at 1344x768, 4 rows of 7 tiles of 1,285 tokens each: 4 passes
+    of its 36 layers in place of 28).  A tile is decoded in the same batch whatever the group, so the frames are
+    the ones one device makes.  On a group of devices each decodes every size-th row and every device gets them
+    all back; a clip of fewer rows than devices is decoded whole on each."""
+    def batch(tiles: list[torch.Tensor]) -> torch.Tensor:
+        return vae.decoder(vae.post_quant_conv(torch.cat(tiles)))
 
     def decode_clip(z: torch.Tensor) -> torch.Tensor:
+        if not vae.use_tiling:
+            return vae.decoder(vae.post_quant_conv(z))
         r = vae.spatial_compression_ratio
         ys, heights, y_overlaps = vae._split_tiles(z.shape[-2] * r, vae.tile_sample_min_height,
                                                    vae.tile_sample_min_overlap_height)
         xs, widths, x_overlaps = vae._split_tiles(z.shape[-1] * r, vae.tile_sample_min_width,
                                                   vae.tile_sample_min_overlap_width)
-        tiles = [(y // r, y // r + h // r, x // r, x // r + w // r) for y, h in zip(ys, heights) for x, w in zip(xs, widths)]
-        if not vae.use_tiling or len(tiles) < group.size:
-            return whole(z)
-        mine = torch.cat([vae.decoder(vae.post_quant_conv(z[..., a:b, c:d])) for a, b, c, d in tiles[group.rank :: group.size]])
-        counts = [len(tiles[i :: group.size]) for i in range(group.size)]
-        every = group.all_gather(mine, counts)
-        # Tile t was the (t // size)-th of rank t % size, and ranks come in order.
-        first = [sum(counts[:i]) for i in range(group.size)]
-        decoded = [every[first[t % group.size] + t // group.size][None] for t in range(len(tiles))]
-        return vae._stitch_tiles([decoded[i * len(xs) : (i + 1) * len(xs)] for i in range(len(ys))], y_overlaps, x_overlaps)
+        rows = [[z[..., y // r : (y + h) // r, x // r : (x + w) // r] for x, w in zip(xs, widths)]
+                for y, h in zip(ys, heights)]
+        if group.size == 1 or len(rows) < group.size:
+            decoded = [batch(row) for row in rows]
+        else:
+            mine = torch.cat([batch(row) for row in rows[group.rank :: group.size]])
+            counts = [len(xs) * len(rows[i :: group.size]) for i in range(group.size)]
+            every = group.all_gather(mine, counts).split(len(xs))  # rank 0's rows, then rank 1's, ...
+            # Row i was the (i // size)-th of rank i % size.
+            first = [sum(c // len(xs) for c in counts[:i]) for i in range(group.size)]
+            decoded = [every[first[i % group.size] + i // group.size] for i in range(len(rows))]
+        return vae._stitch_tiles([list(row.split(1)) for row in decoded], y_overlaps, x_overlaps)
 
     vae._decode_clip = decode_clip
