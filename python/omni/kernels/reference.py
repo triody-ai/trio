@@ -174,6 +174,25 @@ def qkv_heads(qkv: torch.Tensor, q_norm: torch.Tensor, k_norm: torch.Tensor, eps
     return tuple(x.unflatten(1, (size, -1)).transpose(0, 1).contiguous() for x in (q, k, v))
 
 
+#: float8_e4m3fn's largest finite value: a row is scaled so that its largest magnitude lands on it.
+FP8_MAX = 448.0
+
+
+def quantize_rows(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """x [m, k] as float8_e4m3fn, a scale a row: x ~= q * scale, scale [m, 1] float32, each row's largest
+    magnitude at FP8_MAX."""
+    scale = (x.abs().amax(dim=-1, keepdim=True).float() / FP8_MAX).clamp_min(1e-12)
+    return (x.float() / scale).clamp(-FP8_MAX, FP8_MAX).to(torch.float8_e4m3fn), scale
+
+
+@register("fp8_linear", always)
+def fp8_linear(x: torch.Tensor, w: torch.Tensor, w_scale: torch.Tensor) -> torch.Tensor:
+    """x [m, k] @ W.T, with W [n, k] given as float8_e4m3fn and its scale a row [n, 1], and x quantized a row at a
+    time: in float32 from the dequantized operands, rounded to x's dtype."""
+    q, scale = quantize_rows(x)
+    return ((q.float() * scale) @ (w.float() * w_scale).T).to(x.dtype)
+
+
 @register("moe", always)
 def moe(x: torch.Tensor, router: torch.Tensor, gate_up: torch.Tensor, down: torch.Tensor, top_k: int,
         renorm: bool) -> torch.Tensor:

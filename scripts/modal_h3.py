@@ -42,6 +42,7 @@ image = (
     .pip_install("torch==2.8.0", "maturin>=1.7", "pytest", "numpy", "safetensors", "tokenizers", "huggingface_hub",
                  "jinja2", "pillow", "starlette", "uvicorn", "httpx", "diffusers==0.42.1", "accelerate",
                  "transformers>=5", "av", "python-multipart", "torchvision==0.23.0", "torchaudio==2.8.0")
+    .pip_install("flash-attn-4==4.0.0b38")  # FlashAttention-4 (CuTe DSL) on Blackwell; a layer of its own
     .add_local_dir(ROOT / "core", "/root/omni/core", copy=True)
     .add_local_dir(ROOT / "python", "/root/omni/python", copy=True, ignore=["**/__pycache__", "**/*.so"])
     .add_local_file(ROOT / "Cargo.toml", "/root/omni/Cargo.toml", copy=True)
@@ -677,7 +678,7 @@ def probe_decoder() -> dict:
         out["diffusers_tile_by_tile"] = timed(lambda: original(z))
         h3.tiled(vae, Group())
         out["rows"] = timed(lambda: vae._decode_clip(z))
-        h3.fuse_attention(vae, torch.device("cuda"))
+        h3.fuse(vae, torch.device("cuda"))
         got = vae._decode_clip(z).float()
         out["rows_fused"] = timed(lambda: vae._decode_clip(z))
         out["fused_vs_diffusers"] = {"mean_abs": round((got - want).abs().mean().item(), 6),
@@ -696,6 +697,170 @@ def probe_decoder() -> dict:
         out["x264_clip_s"] = round(time.perf_counter() - t0, 3)
     print({k: v for k, v in out.items() if k != "profile"})
     return out
+
+
+def _timed(fn, reps: int = 3) -> float:
+    import time
+
+    import torch
+
+    fn()
+    torch.cuda.synchronize()
+    t0 = time.perf_counter()
+    for _ in range(reps):
+        fn()
+    torch.cuda.synchronize()
+    return round((time.perf_counter() - t0) / reps, 4)
+
+
+def _step_profile(t, cv) -> dict:
+    """One forward of a bound H3 over a 5 s 1344x768 video and a 207-token prompt: its time, kernel by kernel and
+    by kind; and attention alone at that sequence, under the attention it selected and each SDPA backend, with
+    how far each is from cuDNN's."""
+    import torch
+    import torch.nn.functional as F
+    from torch.nn.attention import SDPBackend, sdpa_kernel
+
+    from omni.group import Group
+    from omni.models import h3
+    from omni.worker import KINDS
+
+    out: dict = {"attention_kernel": f"{t.full_attention.__module__}.{t.full_attention.__name__}"}
+    layout = t.ready(h3.Layout.t2va(207, cv, Group()))
+    text = torch.randn(207, t.cfg.text_dim, device="cuda", dtype=torch.bfloat16)
+    video = torch.randn(cv.video_rows, cv.row_width, device="cuda")
+    audio = torch.randn(cv.audio_rows, cv.audio_channels, device="cuda")
+    times = torch.tensor([0.08, 0.25], device="cuda")
+
+    def forward():
+        return t.forward(text, video, audio, times, layout)
+
+    with torch.inference_mode():
+        out["forward_s"] = _timed(forward)
+        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CUDA]) as prof:
+            forward()
+            torch.cuda.synchronize()
+        kernels = [(e.key, getattr(e, "device_time_total", 0) or e.cuda_time_total) for e in prof.key_averages()
+                   if e.device_type == torch.autograd.DeviceType.CUDA]
+        kinds: dict[str, float] = {}
+        for name, us in kernels:
+            kind = next((k for k, words in KINDS if any(w in name.lower() for w in words)), "other")
+            kinds[kind] = round(kinds.get(kind, 0.0) + us / 1e6, 4)
+        out["kinds_s"] = dict(sorted(kinds.items(), key=lambda kv: -kv[1]))
+        out["top"] = [f"{us / 1e3:8.1f} ms  {name[:100]}" for name, us in sorted(kernels, key=lambda k: -k[1])[:10]]
+        S, H, D = layout.sizes[0], t.cfg.heads, t.cfg.head_dim
+        q, k, v = (torch.randn(S, H, D, device="cuda", dtype=torch.bfloat16) for _ in range(3))
+        flops = 4 * S * S * H * D
+        with sdpa_kernel([SDPBackend.CUDNN_ATTENTION]):
+            want = F.scaled_dot_product_attention(*(x.transpose(0, 1)[None] for x in (q, k, v)))[0].transpose(0, 1)
+            s = _timed(lambda: F.scaled_dot_product_attention(*(x.transpose(0, 1)[None] for x in (q, k, v))))
+        out["attention_cudnn"] = {"s": s, "tflops": round(flops / s / 1e12)}
+        got = t.full_attention(q, k, v)
+        s = _timed(lambda: t.full_attention(q, k, v))
+        out["attention_selected"] = {"s": s, "tflops": round(flops / s / 1e12),
+                                     "mean_abs_vs_cudnn": round((got.float() - want.float()).abs().mean().item(), 6)}
+        a, w = torch.randn(S, t.cfg.hidden, device="cuda", dtype=torch.bfloat16), t.w["0.ff1"]
+        s = _timed(lambda: F.linear(a, w))
+        out["gemm_ff1"] = {"s": s, "tflops": round(2 * S * w.shape[0] * w.shape[1] / s / 1e12)}
+    out["S"] = S
+    return out
+
+
+@app.function(gpu="B200", **{**GENERATE, "timeout": 420})
+def probe_step() -> dict:
+    """Where one FastH3 step goes on one B200: the transformer alone (the student's weights), `_step_profile`."""
+    import time
+
+    from omni.engine import Engine, chunk_for
+    from omni.models import h3
+
+    model = _snapshot()
+    cv = h3.Geometry.load(model).canvas()
+    t = h3.H3(model, cv, student=h3.Student.load(_fasth3(), whole=_whole()))
+    engine = Engine("cuda:0", memory=90 << 30, chunk_bytes=chunk_for([t]))
+    t0 = time.perf_counter()
+    engine.add(t)
+    out = {"bind_s": round(time.perf_counter() - t0, 1), **_step_profile(t, cv)}
+    print(out)
+    return out
+
+
+def _frames_apart(a: bytes, b: bytes) -> dict:
+    """Two mp4s of the same seed, frame for frame: the mean absolute difference (of 255) and the PSNR."""
+    import io
+
+    import av
+    import numpy as np
+
+    def frames(mp4: bytes) -> np.ndarray:
+        with av.open(io.BytesIO(mp4)) as box:
+            return np.stack([f.to_ndarray(format="rgb24") for f in box.decode(video=0)]).astype(np.float32)
+
+    x, y = frames(a), frames(b)
+    mse = float(((x - y) ** 2).mean())
+    return {"mean_abs": round(float(np.abs(x - y).mean()), 3), "psnr_db": round(10 * np.log10(255 ** 2 / mse), 2)}
+
+
+@app.function(gpu="B200", **{**GENERATE, "timeout": 480})
+def single_b200(prompt: str, fp8: bool = False) -> dict:
+    """One FastH3 draft at a time on one B200, as a viewer waits for it: the whole pipeline, warmed once and then
+    timed (when its first bytes and its last were out); then `_step_profile` of its transformer as it is bound.
+    With `fp8`, the same seed twice, the GEMMs in bfloat16 and then in float8: how much faster, and how far."""
+    import argparse
+    import json
+    import time
+
+    from omni import cli
+    from omni.models import h3
+
+    model, out = _snapshot(), Path(HF) / "omni" / "fasth3-single"
+    out.mkdir(parents=True, exist_ok=True)
+    a = argparse.Namespace(model=model, device="cuda:0", memory="140G", steps=50, seconds=None, frames=124,
+                           height=None, width=None, fasth3=_fasth3(), variant="dense-datafree", student=_whole(),
+                           fp8=fp8)
+    results: dict = {"fp8": fp8}
+    files: dict[str, bytes] = {}
+    g = h3.Geometry.load(model)
+
+    def keep() -> None:
+        (out / "single.json").write_text(json.dumps(results, indent=1))
+        hf_cache.commit()
+
+    t0 = time.perf_counter()
+    with cli.h3_engine(a, g.canvas()) as (engine, steppers):
+        results["load_s"] = round(time.perf_counter() - t0, 1)
+        t, requests = steppers[1], h3.Requests(model)
+        _draws(engine, requests.make(prompt, 0))  # once, as every later one
+        for name, eight in (("bf16", False), ("fp8", True)) if fp8 else (("bf16", False),):
+            t.fp8 = eight
+            report, mp4s = _draws(engine, requests.make(prompt, 1))
+            results[name] = report
+            files[f"{name}.mp4"] = mp4s["decoder.av"]
+            (out / f"{name}.mp4").write_bytes(mp4s["decoder.av"])
+            results[f"step_{name}"] = _step_profile(t, g.canvas())
+            print(f"{name}: {json.dumps(report)}")
+            keep()
+        if fp8:
+            results["fp8_vs_bf16"] = _frames_apart(files["bf16.mp4"], files["fp8.mp4"])
+        keep()
+    print(json.dumps(results, indent=1))
+    return {"single.json": json.dumps(results, indent=1).encode(), **files}
+
+
+@app.local_entrypoint()
+def single(prompt: str, out: str = "fasth3-single", fp8: bool = False):
+    """One FastH3 draft at a time on one B200 (with `fp8`, bfloat16 and float8 GEMMs side by side) -> `out`/."""
+    Path(out).mkdir(parents=True, exist_ok=True)
+    for name, data in single_b200.remote(prompt, fp8).items():
+        (Path(out) / name).write_bytes(data)
+        print(f"{out}/{name}: {len(data) / 2**20:.1f} MiB")
+
+
+@app.local_entrypoint()
+def step_probe():
+    import json
+
+    print(json.dumps(probe_step.remote(), indent=1))
 
 
 @app.local_entrypoint()

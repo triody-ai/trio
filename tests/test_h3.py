@@ -426,6 +426,37 @@ def test_fasth3_denoising_matches_diffusers_step_for_step(checkpoint, fasth3):
                                rtol=1e-4, atol=1e-4)
 
 
+def test_fp8_gemms_stay_near_their_weights_and_off_are_the_weights_themselves(checkpoint, fasth3):
+    """`fp8`: the blocks' GEMMs in float8 a row scaled at a time, near the full-precision ones; with it off, the
+    same model gives exactly what one bound without it does."""
+    from omni.group import Group
+    from omni.kernels.reference import fp8_linear, quantize_rows
+
+    g = torch.Generator().manual_seed(0)
+    x, w = torch.randn(37, 64, generator=g), torch.randn(48, 64, generator=g)
+    q, scale = quantize_rows(w)
+    assert q.dtype == torch.float8_e4m3fn and scale.shape == (48, 1)
+    exact = x @ w.T
+    assert ((fp8_linear(x, q, scale) - exact).norm() / exact.norm()).item() < 0.06
+
+    root, _ = checkpoint
+    bundle, _ = fasth3
+    c = canvas(root)
+    plain, eight = (h3.H3(str(root), c, dtype=torch.float32, student=h3.Student.load(bundle), fp8=f) for f in (False, True))
+    for t in (plain, eight):
+        Engine("cpu", memory=64 * MB).add(t)
+    layout = plain.ready(h3.Layout.t2va(9, c, Group()))
+    args = (torch.randn(9, plain.cfg.text_dim, generator=g), torch.randn(c.video_rows, c.row_width, generator=g),
+            torch.randn(c.audio_rows, c.audio_channels, generator=g), torch.tensor([0.3, 0.5]), layout)
+    with torch.inference_mode():
+        want, got = plain.forward(*args), eight.forward(*args)
+        for a, b in zip(got, want):
+            assert ((a - b).norm() / b.norm()).item() < 0.1
+        eight.fp8 = False
+        for a, b in zip(eight.forward(*args), want):
+            assert torch.equal(a, b)
+
+
 def test_the_decoder_matches_diffusers(checkpoint):
     root, _ = checkpoint
     c = canvas(root)
@@ -1117,9 +1148,9 @@ def test_draws_read_the_prompt_once_and_each_is_the_video_of_its_seed(checkpoint
     assert [draws[f"decoder.{i}.av"] for i in range(3)] == alone and len(set(alone)) == 3
 
 
-def test_the_vae_s_attention_on_omni_s_kernels_is_diffusers(checkpoint):
-    """The decoder's blocks on `FusedAttention` (one projection, the norms and rotation in one pass): the clip
-    diffusers' own processor makes."""
+def test_the_vae_s_blocks_on_omni_s_kernels_are_diffusers(checkpoint):
+    """The decoder's blocks on omni's kernels (`FusedAttention`: one projection, the norms and rotation in one
+    pass; the block's norms, SwiGLU and residual updates fused): the clip diffusers' own blocks make."""
     from diffusers import AutoencoderKLMiniMaxH3
 
     root, _ = checkpoint
@@ -1127,7 +1158,7 @@ def test_the_vae_s_attention_on_omni_s_kernels_is_diffusers(checkpoint):
     z = torch.randn(1, 24, vae.tokens_chunk_size + vae.token_overlap, 2, 4, generator=torch.Generator().manual_seed(0))
     with torch.inference_mode():
         want = vae._decode_clip(z)
-        h3.fuse_attention(vae, torch.device("cpu"))
+        h3.fuse(vae, torch.device("cpu"))
         got = vae._decode_clip(z)
     assert isinstance(vae.decoder.transformer_blocks[0].attn.processor, h3.FusedAttention)
     torch.testing.assert_close(got, want, rtol=1e-5, atol=1e-5)

@@ -847,14 +847,16 @@ class H3(Stepper):
 
     def __init__(self, model: str, canvas: Canvas, steps: int = 50, dtype: torch.dtype = torch.bfloat16,
                  name: str = "h3", largest: Canvas | None = None, weights: str = "transformer",
-                 student: Student | None = None, split: str = "sequence"):
+                 student: Student | None = None, split: str = "sequence", fp8: bool = False):
         """`canvas`: a request's that names none (its cond is just its seed), and the one it warms at.  `largest`:
         the largest a request may name (its cond [seed, frames, height, width]), which a latent page is sized for;
         `canvas` unless said.  `weights`: the checkpoint's transformer, `transformer` for t2va and fl2va and
         `transformer_ref` for ref2va (`REF2VA`), the same model trained apart.  `student`: a few-step student of
         `transformer` (FastH3), which steps between its own positions in place of `steps` evenly spaced ones.
         `split`: how a group of devices shares a step, "sequence" (Ulysses: every row over every device) or "rows"
-        (each device whole rows of its own: draws side by side, a device each, nothing exchanged in a forward)."""
+        (each device whole rows of its own: draws side by side, a device each, nothing exchanged in a forward).
+        `fp8`: the blocks' four GEMMs in float8 (`fp8_linear`: weights quantized at bind a row at a time, each
+        activation row on the fly), their weights kept as they were too (`self.fp8` turns it off)."""
         self.path = loader.resolve(model)
         self.weights = weights
         self.cfg = H3Config.load(self.path, weights)
@@ -864,6 +866,7 @@ class H3(Stepper):
         if student is not None and weights != "transformer":
             raise ValueError(f"FastH3 is a student of the t2va transformer, not of {weights}")
         self.student = student
+        self.fp8 = fp8
         grid = student.positions if student is not None else steps
         shift = {p: _config(self.path, f"{p}/scheduler_config.json")["shift"] for p in ("scheduler", "audio_scheduler")}
         self.sigmas = sigmas(grid, shift["scheduler"]), sigmas(grid, shift["audio_scheduler"])
@@ -969,6 +972,15 @@ class H3(Stepper):
                 qkv = self.w[f"{i}.qkv"]
                 parts = qkv.view(3, self.seq.size, self.parts, -1, c.head_dim, c.hidden).permute(2, 0, 1, 3, 4, 5)
                 qkv.copy_(parts.reshape(qkv.shape))
+        # Float8 copies of the blocks' GEMM weights, a scale a row, quantized once (after the parts' layout).
+        self.w8 = {}
+        if self.fp8:
+            from ..kernels.reference import quantize_rows
+
+            self.fp8_linear = select("fp8_linear", b.device)
+            for i in range(c.layers):
+                for name in ("qkv", "o", "ff1", "ff2"):
+                    self.w8[f"{i}.{name}"] = quantize_rows(self.w[f"{i}.{name}"])
         # The pages are the leader's: the others get what a step needs from it.
         self.latents = b.arena.pages(b.state_class, (self.largest.page_floats,), torch.float32) if b.group.leader else None
         self.rms_norm, self.silu_mul, self.qkv_heads, self.modulated_norm, self.gated_add = (
@@ -1044,16 +1056,24 @@ class H3(Stepper):
         n = h.shape[0]
         # A part of the heads at a time (`bind` laid their rows out so): projected, then normed, rotated and laid out
         # as the devices' shares in one pass, as `group.attend` asks for it.
-        qkv = w[f"{p}.qkv"].chunk(self.parts if group.size > 1 else 1)
-        parts = (self.qkv_heads(F.linear(h, x), w[f"{p}.q_norm"], w[f"{p}.k_norm"], c.qk_eps, rope, group.size)
-                 for x in qkv)
+        k = self.parts if group.size > 1 else 1
+        parts = (self.qkv_heads(self.linear(h, f"{p}.qkv", j, k), w[f"{p}.q_norm"], w[f"{p}.k_norm"], c.qk_eps, rope,
+                                group.size) for j in range(k))
         o = group.attend(parts, sizes, self.full_attention)  # this device's rows, every head
-        return F.linear(o.reshape(n, -1), w[f"{p}.o"])
+        return self.linear(o.reshape(n, -1), f"{p}.o")
 
     def ff(self, h: torch.Tensor, p: str) -> torch.Tensor:
         """SwiGLU: the projection's first half is the value, its second the gate."""
-        value, gate = F.linear(h, self.w[f"{p}.ff1"]).chunk(2, dim=-1)
-        return F.linear(self.silu_mul(gate, value), self.w[f"{p}.ff2"])
+        value, gate = self.linear(h, f"{p}.ff1").chunk(2, dim=-1)
+        return self.linear(self.silu_mul(gate, value), f"{p}.ff2")
+
+    def linear(self, x: torch.Tensor, name: str, part: int = 0, parts: int = 1) -> torch.Tensor:
+        """x @ W.T for weight `name`, or of its rows' `part`-th of `parts`: in float8 where it has a float8 copy
+        and `self.fp8` is on, in its own dtype otherwise."""
+        if self.fp8 and name in self.w8:
+            q, scale = self.w8[name]
+            return self.fp8_linear(x, q.chunk(parts)[part], scale.chunk(parts)[part])
+        return F.linear(x, self.w[name].chunk(parts)[part])
 
     def forward(self, text: torch.Tensor, video: torch.Tensor, audio: torch.Tensor, times: torch.Tensor,
                 layout: Layout, cond: torch.Tensor | None = None,
@@ -1630,7 +1650,7 @@ class Decoder(Stepper):
         del self.vae.encoder, self.vae.quant_conv, self.audio_vae.encoder  # the conditioner's
         self.runs = [adopt(self.vae, b.arena), adopt(self.audio_vae, b.arena)]
         tiled(self.vae, b.group if self.split == "tiles" else Group())
-        fuse_attention(self.vae, b.device)
+        fuse(self.vae, b.device)
         self.views: dict[int, torch.Tensor] = {}  # page class -> its pages, as latents
         self.owners: dict[tuple[int, int], int] = {}  # split by rows, (request, node) -> the device it is decoded on
         self.videos: dict[tuple[int, int], Clips] = {}  # (request, node) -> its video, until its last clip
@@ -1843,10 +1863,27 @@ class FusedAttention:
         return attn.to_out[0](o.transpose(1, 2).reshape(b, s, self.heads * self.d))
 
 
-def fuse_attention(vae, device: torch.device) -> None:
-    """Every block of the video VAE's decoder on `FusedAttention`."""
+def fuse(vae, device: torch.device) -> None:
+    """Every block of the video VAE's decoder on omni's kernels: its attention on `FusedAttention`, and the rest
+    of it (MiniMaxH3VideoTransformerBlock.forward) on the RMS norm and SwiGLU passes, each residual update one
+    `addcmul`.  The residual stream, the norms and the scales stay in float32, as diffusers keeps them."""
+    rms_norm, silu_mul = select("rms_norm", device), select("silu_mul", device)
     for block in vae.decoder.transformer_blocks:
         block.attn.set_processor(FusedAttention(block.attn, device))
+        block.forward = _block(block, rms_norm, silu_mul)
+
+
+def _block(block, rms_norm, silu_mul):
+    proj, out, dtype = block.ff.net[0].proj, block.ff.net[2], block.attn.to_q.weight.dtype
+
+    def forward(hidden_states: torch.Tensor, rotary_emb=None) -> torch.Tensor:
+        h = torch.addcmul(hidden_states, block.attn(rms_norm(hidden_states, block.norm1.weight, block.norm1.eps)
+                                                     .to(dtype), rotary_emb), block.scale1)
+        value, gate = F.linear(rms_norm(h, block.norm2.weight, block.norm2.eps).to(dtype), proj.weight,
+                               proj.bias).chunk(2, dim=-1)
+        return torch.addcmul(h, out(silu_mul(gate, value)), block.scale2)
+
+    return forward
 
 
 def tiled(vae, group: Group) -> None:

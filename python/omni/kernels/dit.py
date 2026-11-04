@@ -127,3 +127,13 @@ def qkv_heads(qkv, q_norm, k_norm, eps, rope, size):
                                                 cos.stride(0), HEADS=heads, SHARE=heads // size, D=d, ROT=rot,
                                                 BLOCK_R=16, BLOCK_D=triton.next_power_of_2(d), num_warps=4)
     return out.unbind(0)
+
+
+@register("fp8_linear", cuda)
+def fp8_linear(x: torch.Tensor, w: torch.Tensor, w_scale: torch.Tensor) -> torch.Tensor:
+    """`reference.fp8_linear` on the tensor cores: torch._scaled_mm with a scale a row of x and of W."""
+    from .reference import quantize_rows
+
+    q, scale = quantize_rows(x)
+    return torch._scaled_mm(q, w.T, scale_a=scale, scale_b=w_scale.T, out_dtype=x.dtype)
+

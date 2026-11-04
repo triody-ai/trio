@@ -59,16 +59,21 @@ class Writer:
 class Behind:
     """A writer kept a clip behind, on a thread of its own: `frames` starts writing a clip and returns the bytes of
     the clip before it, waiting for them only if they are not done; `close` returns the rest.  Whoever makes the
-    frames makes the next clip meanwhile.  The file is the writer's, byte for byte, a step later.  `frames` may be
-    a callable that gives them, called on that thread (to wait there for a copy from the device)."""
+    frames makes the next clip meanwhile.  The first clip is the exception, written at once: its bytes are what a
+    viewer waits on to start, so they go now, not a clip later.  The file is the writer's, byte for byte.
+    `frames` may be a callable that gives them, called on that thread (to wait there for a copy from the
+    device)."""
 
     def __init__(self, writer):
         from concurrent.futures import ThreadPoolExecutor
 
-        self.writer, self.pending = writer, None
+        self.writer, self.pending, self.started = writer, None, False
         self.pool = ThreadPoolExecutor(1, thread_name_prefix="mp4")
 
     def frames(self, frames) -> bytes:
+        if not self.started:  # the first clip: now
+            self.started = True
+            return self.pool.submit(self._write, frames).result()
         before, self.pending = self.pending, self.pool.submit(self._write, frames)
         return before.result() if before is not None else b""
 
