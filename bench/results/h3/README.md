@@ -115,28 +115,33 @@ takes at 50, 1.42 s at 5 s and 4.19 s at 10 s.
 ## Fifteen seconds
 
 MiniMax-H3's longest video, as its official default makes it: 345
-frames (14.4 s) at 1344×768 with 32 kHz stereo, on the same engine,
-six steps, beside the 5 s and 10 s videos of the runs above:
+frames (14.4 s) at 1344×768 with 32 kHz stereo. Twice on four H200s:
+first at six steps on the engine above, beside its 5 s and 10 s
+videos, then alone at its 50 steps (`tasks/h200-15s-ref2va.json`):
 
-| | 5 s | 10 s | 15 s |
-|---|---:|---:|---:|
-| frames | 124 | 243 | 345 |
-| a step | 1.42 s | 4.19 s | 7.71 s |
-| decoder, every clip | 3.1 s | 6.2 s | 8.7 s |
-| first bytes of the mp4, alone | | | 39.5 s |
-| the whole mp4, alone | | | 47.4 s |
+| | 5 s | 10 s | 15 s | 15 s, 50 steps |
+|---|---:|---:|---:|---:|
+| frames | 124 | 243 | 345 | 345 |
+| a step | 1.42 s | 4.19 s | 7.71 s | 7.93 s |
+| decoder, every clip | 3.1 s | 6.2 s | 8.7 s | 9.0 s |
+| first bytes of the mp4 | | | 39.5 s | **389.6 s** |
+| the whole mp4 | | | 47.4 s | **397.8 s** |
 
 - A step is 5.4 times the 5 s one's for 2.8 times the frames: half of
   the 5 s step is attention, which grows with the square.
 - It fits beside a whole transformer and, on the first card, the
   encoder: the arena at 0.9 of each card, the activations in the rest.
-- The mp4 plays 7.9 s before it is whole. At 50 steps its first bytes
-  would be out at about 379 s and the whole mp4 at about 387 (from these
-  step times; not run).
+- The mp4 plays 8.2 s before it is whole.
+- Six steps' times said 387 s for fifty; it took 397.8. The later
+  machine's steps were 3% slower, the same work: another node's clocks.
 
-Measured on the engine of commit 67560e7, $1.29. Its clip times
-come from the run's launches; the bench as of e77bdc8 records them
-itself.
+The six-step run was measured on the engine of commit 67560e7, $1.29;
+its clip times come from the run's launches, which the bench as of
+e77bdc8 records itself. The fifty-step run used the same engine code,
+started from `modal run scripts/modal_h3.py::tasks --which
+t2va-15s,ref2va --steps 50 --ref-steps 6 --gpu H200:4`, with ref2va
+below in the same container: about $3.3, from container time; $0.92 of it
+billed so far, the rest not yet.
 
 ## The three tasks
 
@@ -153,15 +158,20 @@ it (no FlashAttention-3 there, cuDNN's attention): `tasks/tasks.json`.
 | fl2va, a first and a last keyframe | 2,239 | 0.11 s | 0.13 s | 1.82 s | 3.8 s | 93.8 s |
 | ref2va, a picture and a sound | 7,218 | 0.52 s | 0.47 s | 2.60 s | 4.6 s | 134.1 s |
 
-Later four H200s were free for fl2va alone, at six steps to fit the budget (`tasks/fl2va-h200.json`):
+Later four H200s were free, and fl2va and ref2va ran on them at six steps, to fit the budget
+(`tasks/fl2va-h200.json`, `tasks/h200-15s-ref2va.json`):
 
-| fl2va | a step | vision | encoder | conditioner | decoder | first bytes | whole, 6 steps |
+| | a step | vision | encoder | conditioner | decoder | first bytes | whole, 6 steps |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| two B200s, cuDNN | 1.82 s | 0.11 s | 0.13 s | | | | |
-| four H200s, FlashAttention-3 | **1.70 s** | 0.18 s | 0.22 s | 0.44 s | 3.4 s | 10.0 s | 12.8 s |
+| fl2va, two B200s, cuDNN | 1.82 s | 0.11 s | 0.13 s | | | | |
+| fl2va, four H200s, FlashAttention-3 | **1.70 s** | 0.18 s | 0.22 s | 0.44 s | 3.4 s | 10.0 s | 12.8 s |
+| ref2va, two B200s, cuDNN | 2.60 s | 0.52 s | 0.47 s | | | | |
+| ref2va, four H200s, FlashAttention-3 | **2.46 s** | 0.74 s | 0.78 s | 1.63 s | 3.6 s | 16.2 s | 19.3 s |
 
-At 50 steps that would be about 87 s from prompt to mp4 against the B200s' 93.8 (from the step times; not run).
-The six-step video's first and last frames are still its keyframes, to 4.9/255 and 3.4/255. $0.50.
+At 50 steps that would be about 87 s from prompt to mp4 for fl2va and 128 s for ref2va, against the B200s'
+93.8 and 134.1 (from the step times; not run). The vision tower, the encoder and the conditioner run on one card,
+where a B200 is faster than an H200. The six-step fl2va video's first and last frames are still its keyframes, to
+4.9/255 and 3.4/255; ref2va's is the same man on the same street. fl2va's run cost $0.74.
 
 fl2va's first and last frames are its keyframes to 4.2/255 and 3.3/255 on average. ref2va's man is the one in
 the picture, on the same rain-wet street, a new shot. A reference picture is read at a 2048 short edge, 7,168

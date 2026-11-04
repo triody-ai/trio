@@ -58,8 +58,9 @@ decoders).
 The mp4 comes a clip at a time: the decoder decodes a clip a step and
 hands on the bytes of the fragmented mp4 it completed, so
 `GET /v1/videos/{id}/content` plays from its first bytes. Fifteen
-seconds, the longest (345 frames), runs on four H200s at 7.71 s a step
-and plays 7.9 s before it is whole. With a 10 s video in and two of 5 s
+seconds, the longest (345 frames), takes 397.8 s from prompt to mp4 on
+four H200s at its 50 steps, 7.93 s a step, and plays 8.2 s before it is
+whole. With a 10 s video in and two of 5 s
 behind it, deadlines make the short ones play 1.77 times sooner (20.4 s
 against 36.1) and all three on time, the last mp4 out when it was
 (`bench/h3/mixed.py`).

@@ -1,0 +1,42 @@
+{
+ "gpus": [
+  "NVIDIA H200",
+  "NVIDIA H200",
+  "NVIDIA H200",
+  "NVIDIA H200"
+ ],
+ "steps": 50,
+ "load_s": 72.6,
+ "t2va-15s": {
+  "frames": 345,
+  "seconds": 14.375,
+  "size": "1344x768",
+  "prompt_tokens": 207,
+  "vision_s": 0,
+  "encoder_s": 0.06,
+  "steps": 49,
+  "step_s": 7.934,
+  "first_step_s": 7.89,
+  "conditioner_s": 0,
+  "decoder_s": 8.96,
+  "first_bytes_s": 389.6,
+  "prompt_to_mp4_s": 397.8
+ },
+ "ref2va_load_s": 85.9,
+ "ref2va_steps": 6,
+ "ref2va": {
+  "frames": 124,
+  "seconds": 5.167,
+  "size": "1344x768",
+  "prompt_tokens": 7218,
+  "vision_s": 0.74,
+  "encoder_s": 0.78,
+  "steps": 5,
+  "step_s": 2.464,
+  "first_step_s": 2.52,
+  "conditioner_s": 1.63,
+  "decoder_s": 3.56,
+  "first_bytes_s": 16.2,
+  "prompt_to_mp4_s": 19.3
+ }
+}
