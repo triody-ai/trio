@@ -823,6 +823,8 @@ def _step_profile(t, cv) -> dict:
         s = _timed(lambda: t.full_attention(q, k, v))
         out["attention_selected"] = {"s": s, "tflops": round(flops / s / 1e12),
                                      "mean_abs_vs_cudnn": round((got.float() - want.float()).abs().mean().item(), 6)}
+        del q, k, v, want, got  # room for the GEMM's 2 GiB out, beside the layouts' native slots
+        torch.cuda.empty_cache()
         a, w = torch.randn(S, t.cfg.hidden, device="cuda", dtype=torch.bfloat16), t.w["0.ff1"]
         s = _timed(lambda: F.linear(a, w))
         out["gemm_ff1"] = {"s": s, "tflops": round(2 * S * w.shape[0] * w.shape[1] / s / 1e12)}
@@ -917,8 +919,9 @@ def single_b200(prompt: str, fp8: bool = False, vsa: bool = False, fp4: bool = F
             results[name] = report
             files[f"{name}.mp4"] = mp4s["decoder.av"]
             (out / f"{name}.mp4").write_bytes(mp4s["decoder.av"])
-            results[f"step_{name}"] = _step_profile(t, g.canvas())
             print(f"{name}: {json.dumps(report)}")
+            keep()
+            results[f"step_{name}"] = _step_profile(t, g.canvas())
             keep()
         if fp4:
             results["fp4_vs_fp8"] = _frames_apart(files["fp8.mp4"], files["fp4.mp4"])
@@ -932,23 +935,24 @@ def single_b200(prompt: str, fp8: bool = False, vsa: bool = False, fp4: bool = F
 
 
 def _pair_union(engine, request, t) -> dict:
-    """One request with VSA's fine pass watched: for each pair of neighbouring video query tiles, how many tiles
+    """One request with VSA's picks watched: for each pair of neighbouring video query tiles, how many tiles
     their picks are between them (of 2 x keep), averaged over heads and pairs, a value a layer of each step."""
     import torch
 
-    seen, real = [], t.tile_attention
+    seen, real = [], t.tile_topk
 
-    def watched(q, k, v, starts, top, *rest):
+    def watched(*args):
+        top = real(*args)
         even = top[:, : top.shape[1] // 2 * 2]
         ids = torch.cat([even[:, 0::2], even[:, 1::2]], -1).sort(-1).values
         seen.append((ids.shape[-1] - (ids[..., 1:] == ids[..., :-1]).sum(-1)).float().mean().item())
-        return real(q, k, v, starts, top, *rest)
+        return top
 
-    t.tile_attention = watched
+    t.tile_topk = watched
     try:
         _draws(engine, request)
     finally:
-        t.tile_attention = real
+        t.tile_topk = real
     layers = t.cfg.layers
     steps = [seen[i : i + layers] for i in range(0, len(seen), layers)]
     return {"of": 2 * top_keep(t), "mean": round(sum(seen) / len(seen), 1), "min": round(min(seen), 1),

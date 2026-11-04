@@ -259,8 +259,10 @@ one plays (`modal_h3.py::single`, `single-b200-*.json`):
 | the next block's QK under this one's softmax, the dense queries on FA4, MX written by the passes before the GEMMs | 1.62 s | 2.5 s | 7.01 s | 9.04 s |
 | and VSA's top-k in Triton | 1.58 s | 2.5 s | 6.83 s | 8.85 s |
 | the MLP's GEMMs in NVFP4 (`--fp4`, a draft's choice) | 1.44 s | 2.5 s | 6.26 s | 8.29 s |
-| **and the VAE's residuals in one pass: MXFP8** | **1.56 s** | 2.4 s | **6.78 s** | **8.70 s** |
-| **and the VAE's residuals in one pass: NVFP4 MLP** | **1.41 s** | 2.5 s | **6.23 s** | **8.14 s** |
+| and the VAE's residuals in one pass: MXFP8 | 1.56 s | 2.4 s | 6.78 s | 8.70 s |
+| and the VAE's residuals in one pass: NVFP4 MLP | 1.41 s | 2.5 s | 6.23 s | 8.14 s |
+| **the fine pass on FastVideo's native sm_100a kernel: MXFP8** | **1.34 s** | 2.55 s | **5.93 s** | **7.92 s** |
+| **the fine pass on FastVideo's native sm_100a kernel: NVFP4 MLP** | **1.20 s** | 2.55 s | **5.41 s** | **7.37 s** |
 
 - **Where a step goes.** A step is 2.83 s in bfloat16: attention
   1.62 s, GEMMs 1.04 s, our fused passes 0.18 s. Attention is 64% of
@@ -371,20 +373,42 @@ one plays (`modal_h3.py::single`, `single-b200-*.json`):
     quantize saved, the kernel 5% slower.
   - The VAE's GEMMs in MXFP8: slower at its shapes (0.332 s a clip),
     and 32.4 dB from bfloat16's frames.
-- **Where a step goes now** (NVFP4): sparse attention 0.68 s (with
-  FA4's dense rows), GEMMs 0.44 s, the rest 0.28 s. The floor on one
-  B200 is about 0.8 s:
+- **Where a step goes now** (NVFP4, the native fine pass): GEMMs
+  0.46 s, sparse attention 0.41 s, the rest 0.32 s, 1.19 s in all. The
+  floor on one B200 is about 0.7 s:
   - the sparse attention's 0.24 PFLOP a step at FA4's rate is 0.19 s;
-  - the GEMMs' 1.6 PFLOP is 0.36 s at FP8 peak and less in NVFP4;
+  - the GEMMs' 1.6 PFLOP is 0.36 s at FP8 peak, and less in NVFP4;
   - the passes over memory are about 0.15 s at bandwidth.
-  The gap is the fine pass: Triton's M = 64 MMAs, two CTAs an SM
-  (TMEM) and a serial QK → softmax → PV chain hold it at about
-  400 TFLOPS. What would close it is a CuTe kernel with FA4's
-  warp-specialized ping-pong on 64-row tiles. The fine pass runs at about
-  400 TFLOPS against FA4's 1,280. FA4's Blackwell kernel ties its
-  softmax threads to 128 query rows, so 64-row tiles need a kernel of
-  their own in CuTe, or neighbouring tiles paired over their picks'
-  union with a mask per row.
+
+  The fine pass no longer holds most of the gap; what is left is
+  spread out. The native kernel runs at about 590 TFLOPS against
+  FA4's 1,280: it gathers the picks, and a 64-row tile is half of
+  FA4's. The passes are twice their bandwidth time: `_qkv_slots`
+  74 ms, the norms 64 ms, SwiGLU 50 ms, the slots' means 36 ms. The
+  GEMMs are near peak.
+  Before the native kernel, Triton's M = 64 MMAs, two CTAs an SM
+  (TMEM) and a serial QK → softmax → PV chain held the fine pass at
+  about 400 TFLOPS.
+- **The native fine pass** (`single-b200-vsa-native.json`,
+  `omni.kernels.native`). FastVideo ships a Blackwell VSA forward of
+  its own (fastvideo-kernel 0.3.5, `block_sparse_sm100a.cu`,
+  Apache-2.0): a CTA takes a pair of 64-row query tiles, each over its
+  own key tiles, warp-specialized on tcgen05. `build_native_vsa`
+  builds it against torch 2.8 into the Volume.
+  - At H3's sequence it takes 6.96 ms a layer, dense queries included,
+    against 12.87 ms for the Triton pass and FA4's dense rows (mean
+    absolute difference 5.1e-5).
+  - It reads q, k and v in 64-row slots, heads first, a tile's rows
+    from the start of its slot. `qkv_heads`'s pass writes the slots
+    directly: scattering them in torch took 4 ms a layer. The tiles'
+    means come from the slots, and one pass puts the output back in
+    row order and adds the gate times the compressed attention.
+  - A step's sparse attention goes from 0.68 s to 0.41 s.
+  - The same seed on the native kernel and on Triton's: same scene,
+    framing and motion, details moved (15.2 dB). That is as far as
+    MXFP8 is from bfloat16 (13-16 dB): four steps carry a 5e-5
+    difference into a different sample of the same take.
+  - The slots cost 2 GB a layout.
 - **Tried and not kept** (on one B200, the fine pass at 90%):
   - by pointers, 64 keys a block: 17.7 ms; 128 keys a block: 26.8 ms;
   - the product transposed, for M = 128 GEMMs: 48 ms;

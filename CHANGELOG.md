@@ -46,9 +46,14 @@ pooled score ranks highest, plus a gated attention over the tiles' means
 (`--variant vsa-datafree`, `models/vsa.py`). The rows are put in tile
 order once per forward, and the fine pass is a Triton kernel reading
 tiles by TMA: 14.7 ms a layer against FlashAttention-4's 34 ms dense.
-One draft on one B200 now starts playing at 6.78 s and is whole at
-8.70 s with FP8, and at 6.23 s and 8.14 s with the MLP's GEMMs in
+One draft on one B200 now starts playing at 5.93 s and is whole at
+7.92 s with FP8, and at 5.41 s and 7.37 s with the MLP's GEMMs in
 NVFP4 (`--fp4`).
+- On a B200, the fine pass runs on FastVideo's native sm_100a VSA
+  kernel (`kernels/native.py`; `modal_h3.py::build_native_vsa` builds
+  it into the Volume, `OMNI_EXT` finds it): 6.96 ms a layer against
+  12.87 ms. A step's sparse attention goes from 0.68 s to 0.41 s.
+  Without the extension, the Triton fine pass serves.
 - `tile_means` and `tile_attention` are kernel ops with torch
   references; `H3.gate(i)` names a block's compression gate. The fine
   pass issues the next block's QK before this block's softmax, and on
