@@ -445,3 +445,51 @@ def test_a_float32_residual_update_is_addcmul_s():
     y = torch.randn(7, 1285, 2048, device="cuda", dtype=torch.bfloat16, generator=g)
     scale = torch.randn(2048, device="cuda", generator=g)
     torch.testing.assert_close(dit.scaled_add(h, y, scale), torch.addcmul(h, y, scale), rtol=1e-6, atol=1e-6)
+
+
+def test_native_vsa_s_slots_are_the_references_and_its_fine_pass_too():
+    """The native fine pass's slot passes: a block's projection into the slots as `qkv_heads` lays it out (the
+    same pass's rows, exactly; the rest zero), the tiles' means from them, and the output back as the rows are
+    plus the gate times the compressed attention (torch's addcmul).  With the extension built, on a B200, the
+    kernel over the slots against the reference: dense tiles over every tile, video tiles over the dense ones and
+    their picks, an odd count of tiles (a CTA takes a pair) and partial ones."""
+    from omni.kernels import dit, native
+    from omni.models import vsa
+
+    g = torch.Generator(device="cuda").manual_seed(0)
+    heads, d = 3, 128
+    t = vsa.Tiles.of([(0, 77), (77, 140)], (217, (9, 6, 11)), 0.75).to("cuda")
+    S = t.order.numel()
+    y = torch.randn(S, 4 * heads * d, device="cuda", dtype=torch.bfloat16, generator=g)
+    q_norm, k_norm = (torch.rand(d, device="cuda", generator=g).add(0.5).to(torch.bfloat16) for _ in range(2))
+    angle = torch.rand(S, 32, device="cuda", generator=g) * 6
+    rope = (angle.cos(), angle.sin())
+    pad = native.Padded(t, heads, d, torch.bfloat16, "cuda")
+    assert pad.slots % 2 == 0 and pad.slots == t.n + 1
+    native.qkv(y[:, : 3 * heads * d], q_norm, k_norm, 1e-6, rope, pad)
+    q, k, v = (x[:, :, 0] for x in dit.qkv_heads(y[:, : 3 * heads * d], q_norm, k_norm, 1e-6, rope, heads))
+    slot = pad.slot.long()
+    for got, want in zip(pad.qkv[:, 0], (q, k, v)):
+        assert torch.equal(got[:, slot], want)
+        rest = torch.ones(got.shape[1], dtype=torch.bool, device="cuda")
+        rest[slot] = False
+        assert not got[:, rest].any()
+    for got, want in zip(native.means(pad), reference.tile_means((q, k, v), t.starts)):
+        torch.testing.assert_close(got, want, rtol=1e-5, atol=1e-5)
+
+    gate = y[:, 3 * heads * d :].view(S, heads, d)
+    compressed = torch.randn(heads, t.n, d, device="cuda", dtype=torch.bfloat16, generator=g)
+    o = torch.randn(1, heads, pad.slots * native.SLOT, d, device="cuda", dtype=torch.bfloat16, generator=g)
+    want = torch.addcmul(o[0][:, slot].transpose(0, 1).float(), compressed.transpose(0, 1)[pad.tile.long()].float(),
+                         gate.float()).to(torch.bfloat16)
+    torch.testing.assert_close(native.unslot(o, pad, gate, compressed), want, rtol=0, atol=0)
+
+    if not native.available(torch.device("cuda")):
+        pytest.skip("the native kernel: sm_100a, built (scripts/modal_h3.py::build_native_vsa)")
+    mq, mk, _ = native.means(pad)
+    scores = mq @ mk.transpose(1, 2) / d**0.5
+    top = (scores[:, t.prefix :, t.prefix :].topk(t.keep, dim=-1).indices + t.prefix).int()
+    got = native.unslot(native.fine(pad, top), pad, gate, compressed)
+    want = reference.tile_attention(q, k, v, t.starts, top, gate, compressed)
+    torch.testing.assert_close(got.float(), want.float(), rtol=2e-2, atol=2e-2)
+    assert (got.float() - want.float()).abs().mean().item() < 2e-3

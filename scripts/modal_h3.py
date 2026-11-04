@@ -2,6 +2,7 @@
 
     modal run --detach scripts/modal_h3.py::download             # once: the weights into the Volume, on CPU
     modal run scripts/modal_h3.py::check                         # the CPU tests in this image, on CPU
+    modal run scripts/modal_h3.py::build_native_vsa              # once: the native VSA kernel into the Volume
     modal run scripts/modal_h3.py::smoke                         # the GPU tests on tiny models, on two small GPUs
     modal run scripts/modal_h3.py::main --prompt "A cat ..."     # -> h3.mp4, and a line of timings
     modal run scripts/modal_h3.py::main --prompt "..." --gpus 4  # the transformer split over four H200s
@@ -50,8 +51,44 @@ image = (
     .add_local_file(ROOT / "README.md", "/root/omni/README.md", copy=True)
     .add_local_file(ROOT / "LICENSE", "/root/omni/LICENSE", copy=True)
     .run_commands("cd /root/omni && pip install --no-build-isolation -e .")
+    .env({"OMNI_EXT": f"{HF}/omni/ext"})  # `build_native_vsa`'s extension, where the Volume is mounted
     .add_local_dir(ROOT / "tests", "/root/omni/tests", ignore=["**/__pycache__"])
     .add_local_dir(ROOT / "bench" / "h3", "/root/omni/bench/h3", ignore=["**/__pycache__"])
+)
+
+
+#: FastVideo's native sm_100a VSA forward (fastvideo-kernel 0.3.5's csrc/attention/block_sparse_sm100a.cu, Apache-2.0)
+#: and the build of it against this image's torch: `omni.kernels.native`.
+FASTVIDEO_KERNEL = ("https://files.pythonhosted.org/packages/db/5b/b4882ba5273402c1c51d87be79a19838978a7f587bf4a459"
+                    "d655ce4b5147/fastvideo_kernel-0.3.5.tar.gz")
+NATIVE_SETUP = r'''
+import glob, os
+from setuptools import setup
+from torch.utils.cpp_extension import BuildExtension, CUDAExtension
+src = "/opt/fvk/fastvideo_kernel-0.3.5"
+inc = sorted({os.path.dirname(p) for p in glob.glob(src + "/**/primitives.cuh", recursive=True)})
+setup(name="vsa_sm100a", ext_modules=[CUDAExtension(
+    "vsa_sm100a", ["/opt/fvk/vsa_ext.cu"],
+    include_dirs=[src + "/csrc/attention", src + "/csrc", src + "/include", *inc],
+    extra_compile_args={"cxx": ["-O3", "-std=c++17"],
+                        "nvcc": ["-O3", "-std=c++17", "-DVSA_BHSD=1", "-DVSA_BLK128=0",
+                                 "-gencode=arch=compute_100a,code=sm_100a", "--expt-relaxed-constexpr"]},
+    extra_link_args=["-lcuda"])], cmdclass={"build_ext": BuildExtension})
+'''
+native_build = (
+    modal.Image.from_registry("nvidia/cuda:12.8.1-devel-ubuntu22.04", add_python="3.12")
+    .apt_install("curl", "build-essential")
+    .env({"CC": "gcc", "CXX": "g++"})
+    .pip_install("torch==2.8.0", "numpy", "ninja", "setuptools", "wheel")
+    .run_commands(
+        f"mkdir -p /opt/fvk && cd /opt/fvk && curl -sL -o fvk.tar.gz {FASTVIDEO_KERNEL} && tar xzf fvk.tar.gz",
+        "cd /opt/fvk && cp fastvideo_kernel-0.3.5/csrc/attention/block_sparse_sm100a.cu vsa_ext.cu && "
+        "printf '\\nPYBIND11_MODULE(TORCH_EXTENSION_NAME, m) { m.def(\"fwd\", &block_sparse_sm100a_fwd); }\\n' "
+        ">> vsa_ext.cu",
+        f"cat > /opt/fvk/setup.py <<'EOF'\n{NATIVE_SETUP}\nEOF",
+        "cd /opt/fvk && TORCH_CUDA_ARCH_LIST=10.0a MAX_JOBS=8 pip install --no-build-isolation -v . "
+        "> build.log 2>&1 || (tail -60 build.log; exit 1)",
+    )
 )
 
 
@@ -208,6 +245,22 @@ def download_fasth3_whole(vsa: bool = False) -> None:
     hf_cache.commit()
     size = sum(f.stat().st_size for f in Path(path).rglob("*") if f.is_file())
     print(f"{path}: {size / 1e9:.1f} GB in {time.time() - t0:.0f}s")
+
+
+@app.function(image=native_build, volumes={HF: hf_cache}, cpu=4, memory=8192, timeout=1800)
+def build_native_vsa() -> str:
+    """The native VSA extension, built in the image against torch 2.8 and CUDA 12.8, into the Volume
+    (`{HF}/omni/ext`, the GPU images' OMNI_EXT).  Not imported here: it links the driver, which a CPU lacks."""
+    import glob
+    import shutil
+    import site
+
+    (so,) = [p for d in site.getsitepackages() for p in glob.glob(f"{d}/vsa_sm100a*.so")]
+    ext = Path(HF) / "omni" / "ext"
+    ext.mkdir(parents=True, exist_ok=True)
+    shutil.copy(so, ext / Path(so).name)
+    hf_cache.commit()
+    return f"{ext / Path(so).name}: {Path(so).stat().st_size / 2**20:.1f} MiB"
 
 
 def _fasth3() -> str:
@@ -841,7 +894,7 @@ def single_b200(prompt: str, fp8: bool = False, vsa: bool = False, fp4: bool = F
         hf_cache.commit()
 
     if fp8 or fp4:  # the one-pass quantizers against the references, on this card, before anything is timed
-        _pytest("tests/test_kernels_gpu.py", "-k", "tile or mx or fp8 or fp4 or nvfp4 or top_k or residual")
+        _pytest("tests/test_kernels_gpu.py", "-k", "tile or mx or fp8 or fp4 or nvfp4 or top_k or residual or native")
         import torch
 
         from omni.kernels import dit, reference
@@ -854,6 +907,7 @@ def single_b200(prompt: str, fp8: bool = False, vsa: bool = False, fp4: bool = F
     with cli.h3_engine(a, g.canvas()) as (engine, steppers):
         results["load_s"] = round(time.perf_counter() - t0, 1)
         t, requests = steppers[1], h3.Requests(model)
+        results["native"] = bool(getattr(t, "native", False))
         _draws(engine, requests.make(prompt, 0))  # once, as every later one
         modes = (("fp8", True, False), ("fp4", True, True)) if fp4 else \
             (("bf16", False, False), ("fp8", True, False)) if fp8 else (("bf16", False, False),)

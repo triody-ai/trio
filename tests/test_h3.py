@@ -551,6 +551,55 @@ def test_a_vsa_student_attends_as_fastvideo_s_backend(checkpoint, fasth3, tmp_pa
         torch.testing.assert_close(a, b, rtol=1e-4, atol=1e-4)
 
 
+class NativeVSA:
+    """The native kernel's contract in torch (`kernels.native`): q, k, v [1, heads, slots x 64, d], query tile i
+    over the key tiles idx[i, :num[i]], a key tile's rows past its size not there."""
+
+    @staticmethod
+    def fwd(q, k, v, lse, idx, num, sizes, scale, need_lse):
+        _, heads, rows, d = q.shape
+        slots, n = idx.shape[2], idx.shape[3]
+        allowed = torch.zeros((heads, slots, slots), dtype=torch.bool)
+        for h in range(heads):
+            for i in range(slots):
+                allowed[h, i, idx[0, h, i, : num[0, h, i]].long()] = True
+        tile = torch.arange(rows) // 64
+        there = (torch.arange(rows) % 64) < sizes.long()[tile]
+        mask = allowed[:, tile][:, :, tile] & there[None, None, :]
+        mask[:, :, 0] |= ~mask.any(-1)  # a query tile with no keys (the pair's spare): anything, never read
+        o = torch.nn.functional.scaled_dot_product_attention(q.float(), k.float(), v.float(), attn_mask=mask[None],
+                                                             scale=scale)
+        return [o.to(q.dtype)]
+
+
+def test_a_vsa_student_on_the_native_kernel_s_slots_is_the_same(checkpoint, fasth3, tmp_path, monkeypatch):
+    """With the native fine pass (`kernels.native`, its kernel here its contract in torch), a VSA student's forward
+    is the one on omni's own: q, k and v into 64-row slots, the means from them, every query tile's key tiles a
+    list, the output back where the rows are, gate and all."""
+    from omni.group import Group
+    from omni.kernels import native
+
+    root, _ = checkpoint
+    bundle, fused = fasth3
+    c = canvas(root, height=128, width=256)
+    student = h3.Student.load(bundle, "vsa-datafree", whole=vsa_student(root, fused, tmp_path))
+    own = h3.H3(str(root), c, dtype=torch.float32, student=student)
+    Engine("cpu", memory=64 * MB).add(own)
+    monkeypatch.setattr(native, "available", lambda device: True)
+    monkeypatch.setattr(native, "module", lambda: NativeVSA)
+    slots = h3.H3(str(root), c, dtype=torch.float32, student=student)
+    Engine("cpu", memory=64 * MB).add(slots)
+    assert slots.native
+    args = vsa_args(own, c)
+    with torch.inference_mode():
+        want = own.forward(*args, own.ready(h3.Layout.t2va(9, c, Group())))
+        layout = slots.ready(h3.Layout.t2va(9, c, Group()))
+        assert layout.tiled.padded.slots % 2 == 0
+        got = slots.forward(*args, layout)
+    for a, b in zip(got, want):
+        torch.testing.assert_close(a, b, rtol=1e-4, atol=1e-4)
+
+
 def test_a_vsa_student_keeping_every_tile_without_gates_is_the_dense_one(checkpoint, fasth3, tmp_path):
     """Sparsity 0 and zero gates: the rows in tiles and back, every tile kept, nothing compressed, is the dense
     student's forward."""

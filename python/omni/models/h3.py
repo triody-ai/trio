@@ -39,7 +39,7 @@ from ..video import Behind
 from ..arena import weight_bytes
 from ..batch import ArBatch
 from ..group import Group
-from ..kernels import select
+from ..kernels import native, select
 from ..stepper import Binding, Manifest, Stepper
 from . import loader, vsa
 from .llama import Llama
@@ -1048,6 +1048,8 @@ class H3(Stepper):
         self.full_attention = select("full_attention", b.device)  # half of every step
         self.tile_means, self.tile_attention, self.tile_topk = (
             select(op, b.device) for op in ("tile_means", "tile_attention", "tile_topk"))
+        # On a B200 with FastVideo's sm_100a VSA kernel built, VSA's fine pass is that (`kernels.native`).
+        self.native = self.sparsity is not None and native.available(b.device)
         self.sigmas = tuple(s.to(b.device) for s in self.sigmas)  # a step reads them where it runs
         # The rotary frequencies, computed as diffusers does (on the CPU, in float32), shared by the three axes.
         n = c.rope_freq_dim
@@ -1076,6 +1078,9 @@ class H3(Stepper):
         layout.tiled = None
         if self.sparsity is not None:  # the blocks see the rows in tiles: their coordinates and modulation rows too
             layout.tiled = layout.tiles(self.sparsity).to(self.device)
+            if getattr(self, "native", False):  # the slots the native kernel reads, kept for the layout's life
+                layout.tiled.padded = native.Padded(layout.tiled, self.cfg.heads, self.cfg.head_dim, self.dtype,
+                                                    self.device)
             pos, rows = pos[layout.tiled.order], rows[layout.tiled.order]
             layout.untiled = torch.argsort(layout.tiled.order)
         freqs = (pos[..., None] * self.inv_freq).flatten(1)  # (t, h, w) blocks of rope_freq_dim
@@ -1140,9 +1145,13 @@ class H3(Stepper):
         c, w = self.cfg, self.w
         n, inner = (h[0] if isinstance(h, tuple) else h).shape[0], c.heads * c.head_dim
         y = self.linear(h, f"{p}.qkv")  # [n, q | k | v | gate]
+        gate = y[:, 3 * inner :].view(n, c.heads, c.head_dim)
+        pad = getattr(tiles, "padded", None)
+        if pad is not None:  # the native fine pass: q, k and v into its slots, the output back as the rows are
+            native.qkv(y[:, : 3 * inner], w[f"{p}.q_norm"], w[f"{p}.k_norm"], c.qk_eps, rope, pad)
+            return self.linear(native.attention(pad, gate, self.tile_topk).view(n, -1), f"{p}.o")
         q, k, v = (x[:, :, 0] for x in self.qkv_heads(y[:, : 3 * inner], w[f"{p}.q_norm"], w[f"{p}.k_norm"],
                                                          c.qk_eps, rope, c.heads))  # [heads, n, d] each
-        gate = y[:, 3 * inner :].view(n, c.heads, c.head_dim)
         o = vsa.attention(q, k, v, gate, tiles, self.tile_means, self.tile_attention, self.tile_topk)
         return self.linear(o.view(n, -1), f"{p}.o")
 
