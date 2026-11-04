@@ -275,6 +275,157 @@ def test_denoising_matches_diffusers_step_for_step(checkpoint):
                                rtol=1e-4, atol=1e-4)
 
 
+# ----- FastH3 ------------------------------------------------------------------------------------------------------
+
+#: FastH3's rungs, on the 1000-step training clock over 1000: the positions it was distilled to step between.
+RUNGS = (0.999, 0.749, 0.5, 0.25, 0.0)
+
+
+@pytest.fixture(scope="module")
+def fasth3(checkpoint, tmp_path_factory):
+    """A FastH3 bundle laid out as FastVideo's, for the tiny transformer: its manifest, and a dense variant with
+    edits of every kind the real one makes (low-rank pairs on every block's attention, MLP and AdaLN projections,
+    full-rank diffs on the patch, text, time and output projections and on norms, bias diffs).  With it, the
+    fused weights by the format's rule, `W + B @ A + diff` in float32, written out here and not by omni."""
+    from diffusers import MiniMaxH3Transformer3DModel
+    from safetensors.torch import save_file
+
+    root, _ = checkpoint
+    sd = MiniMaxH3Transformer3DModel.from_pretrained(root / "transformer").state_dict()
+    g, edits, fused = torch.Generator().manual_seed(1), {}, {}
+    for name, w in sd.items():
+        module, param = name.rsplit(".", 1)
+        new = w.float()
+        if param == "weight" and module.endswith(("to_q", "to_k", "to_v", "to_out.0", "ff.net.0.proj", "ff.net.2",
+                                                   "adaln_proj.linear")):
+            a = (torch.randn(3, w.shape[1], generator=g) * 0.1).bfloat16()
+            b = (torch.randn(w.shape[0], 3, generator=g) * 0.1).bfloat16()
+            edits[f"{module}.lora_A.weight"], edits[f"{module}.lora_B.weight"] = a, b
+            new = new + b.float() @ a.float()
+        elif param == "weight" and (module in ("proj_in", "context_embedder", "time_embedder.linear_1",
+                                               "norm_out.linear", "audio_proj_out", "norm_out.norm")
+                                    or module.endswith("norm1")):
+            d = (torch.randn(w.shape, generator=g) * 0.02).bfloat16()
+            edits[f"{module}.diff"] = d
+            new = new + d.float()
+        elif param == "bias" and module.endswith(("adaln_proj.linear", "proj_in", "proj_out")):
+            d = (torch.randn(w.shape, generator=g) * 0.02).bfloat16()
+            edits[f"{module}.diff_b"] = d
+            new = new + d.float()
+        fused[name] = new
+    bundle = tmp_path_factory.mktemp("fasth3")
+    (bundle / "dense-datafree").mkdir()
+    save_file(edits, bundle / "dense-datafree" / "adapter_model.safetensors",
+              metadata={"format": "fastvideo-lora-v2", "rank": "3", "base_model": "MiniMaxAI/MiniMax-H3"})
+    (bundle / "adapter_manifest.json").write_text(json.dumps({
+        "schema_version": "fasth3-lora-bundle-v1", "base_model": "MiniMaxAI/MiniMax-H3",
+        "sampling": {"transformer_forwards": 4, "scheduler_points": 5, "base_timesteps": [999, 749, 500, 250],
+                     "guidance_scale": 1.0},
+        "variants": [{"slug": "dense-datafree", "adapter_path": "dense-datafree/adapter_model.safetensors"},
+                     {"slug": "vsa-datafree", "adapter_path": "vsa-datafree/adapter_model.safetensors",
+                      "requires_vsa": True}]}))
+    return bundle, fused
+
+
+def test_fasth3_steps_between_its_rungs_each_modality_shifted():
+    """The grids vLLM-Omni asserts (test_minimax_h3_fasth3.py): the rungs shifted by 12 for video, by 3 for audio."""
+    torch.testing.assert_close(h3.sigmas(RUNGS, 12.0), torch.tensor([0.999917, 0.972833, 0.923077, 0.8, 0.0]),
+                               rtol=0, atol=1e-6)
+    torch.testing.assert_close(h3.sigmas(RUNGS, 3.0), torch.tensor([0.999666, 0.899520, 0.75, 0.5, 0.0]),
+                               rtol=0, atol=1e-6)
+
+
+def test_a_bundle_names_its_rungs_and_what_it_cannot_be_is_refused(checkpoint, fasth3):
+    """The rungs come from the manifest; a variant trained with sparse attention, one it lacks, and a student put
+    on ref2va's transformer are refused."""
+    root, _ = checkpoint
+    bundle, _ = fasth3
+    a = h3.Student.load(bundle)
+    assert a.positions == RUNGS and a.adapter == bundle / "dense-datafree" / "adapter_model.safetensors"
+    with pytest.raises(ValueError, match="sparse attention"):
+        h3.Student.load(bundle, "vsa-datafree")
+    with pytest.raises(ValueError, match="variants"):
+        h3.Student.load(bundle, "dense")
+    with pytest.raises(ValueError, match="t2va transformer"):
+        h3.H3(str(root), canvas(root), weights=h3.REF2VA_WEIGHTS, student=a)
+
+
+def test_the_adapter_is_fused_into_the_weights_as_its_format_says(checkpoint, fasth3):
+    """Every weight after bind is the checkpoint's with its edits, by the format's rule, and the others as they were."""
+    root, _ = checkpoint
+    bundle, fused = fasth3
+    t = h3.H3(str(root), canvas(root), dtype=torch.float32, student=h3.Student.load(bundle))
+    Engine("cpu", memory=64 * MB).add(t)
+    targets = t._targets()
+    assert set(targets) == set(fused)
+    for name, want in fused.items():
+        torch.testing.assert_close(targets[name], want, rtol=0, atol=0, msg=name)
+
+
+def test_the_students_own_weights_are_read_in_place_of_the_teachers(checkpoint, fasth3, tmp_path):
+    """With `whole`, the student's transformer is read as it is, and the adapter not applied over it."""
+    from diffusers import MiniMaxH3Transformer3DModel
+
+    root, _ = checkpoint
+    bundle, fused = fasth3
+    model = MiniMaxH3Transformer3DModel.from_pretrained(root / "transformer")
+    model.load_state_dict({k: v.round(decimals=2) for k, v in fused.items()})  # unlike the teacher plus the edits
+    model.save_pretrained(tmp_path / "transformer")
+    t = h3.H3(str(root), canvas(root), dtype=torch.float32, student=h3.Student.load(bundle, whole=tmp_path))
+    Engine("cpu", memory=64 * MB).add(t)
+    targets = t._targets()
+    for name, want in model.state_dict().items():
+        torch.testing.assert_close(targets[name], want, rtol=0, atol=0, msg=name)
+
+
+def test_fasth3_denoising_matches_diffusers_step_for_step(checkpoint, fasth3):
+    """FastH3 in one engine against diffusers' t2va blocks given the fused weights and the rungs for its schedulers:
+    four forwards, the same noise, layout and Euler steps."""
+    from diffusers import MiniMaxH3Scheduler, MiniMaxH3Transformer3DModel
+
+    class Rungs(MiniMaxH3Scheduler):
+        def set_timesteps(self, num_inference_steps=None, device=None, sigmas=None):
+            u, shift = torch.tensor(RUNGS), self.config.shift
+            super().set_timesteps(device=device, sigmas=shift * u / (1 + (shift - 1) * u))
+
+    root, text_model = checkpoint
+    bundle, fused = fasth3
+    c = canvas(root)
+    engine = Engine("cpu", memory=64 * MB)
+    transformer = h3.H3(str(root), c, dtype=torch.float32, student=h3.Student.load(bundle))
+    assert transformer.manifest.steps == 4
+    engine.add(h3.Encoder(str(root), torch.float32, layer=LAYER, tokens_per_page=4))
+    engine.add(transformer)
+    p = Plan()
+    _, hidden = p.add("encoder", outputs=("text", "hidden"))
+    p.output(p.add("h3", hidden, outputs=("latents",)))
+    ids = tokens(root)
+    got = []
+
+    def read(e):
+        if e[0] == "output":
+            (page,) = e[5][2]
+            got.append(transformer.latents[page // transformer.latents.shape[1], page % transformer.latents.shape[1]].clone())
+
+    engine.submit(p, {"encoder": ("tokens", ids)}, {"encoder": {"max_new": 0}}, conds={"h3": ("tokens", [7])},
+                  on_event=read)
+    while engine.step():
+        pass
+    (page,) = got
+    video, audio = c.split(page)
+
+    model = MiniMaxH3Transformer3DModel.from_pretrained(root / "transformer").eval()
+    model.load_state_dict(fused)
+    pipe = MiniMaxH3CoreDenoiseStep().init_pipeline()
+    pipe.update_components(transformer=model, scheduler=Rungs(shift=12.0), audio_scheduler=Rungs(shift=3.0))
+    want = pipe(prompt_embeds=reference_hidden(text_model, ids)[None], text_token_tags=torch.ones(len(ids), dtype=torch.long),
+                num_frames=c.frames, height=c.height, width=c.width, num_inference_steps=5,
+                generator=torch.Generator().manual_seed(7), output=["latents", "audio_latents"])
+    torch.testing.assert_close(c.unpatchify(video), want["latents"][0], rtol=1e-4, atol=1e-4)
+    torch.testing.assert_close(audio.view(2, c.audio_latents, 32).transpose(1, 2), want["audio_latents"],
+                               rtol=1e-4, atol=1e-4)
+
+
 def test_the_decoder_matches_diffusers(checkpoint):
     root, _ = checkpoint
     c = canvas(root)
@@ -902,6 +1053,48 @@ def test_the_mp4_comes_a_clip_at_a_time(checkpoint):
         assert sum(1 for _ in box.decode(video=0)) == c.frames
     with av.open(io.BytesIO(b"".join(chunks[:3]))) as box:
         assert 0 < sum(1 for _ in box.decode(video=0)) < c.frames
+
+
+def test_draws_read_the_prompt_once_and_each_is_the_video_of_its_seed(checkpoint, fasth3):
+    """Three draws of one prompt in one request, on FastH3: the encoder runs once for them all, and draw i is, byte
+    for byte, the mp4 of a request of its own with seed + i."""
+    import logging
+
+    root, _ = checkpoint
+    bundle, _ = fasth3
+    c = canvas(root)
+    engine = Engine("cpu", memory=256 * MB)
+    engine.add(h3.H3(str(root), c, dtype=torch.float32, student=h3.Student.load(bundle)))
+    engine.add(h3.Encoder(str(root), torch.float32, tokens_per_page=4))
+    engine.add(h3.Decoder(str(root), c, torch.float32))
+    requests = h3.Requests(root)
+    launches = []
+
+    class Seen(logging.Handler):
+        def emit(self, r):
+            if r.msg.startswith("%s: %d rows"):
+                launches.append(r.args[0])
+
+    log = logging.getLogger("omni")
+    log.setLevel(logging.DEBUG)
+    log.addHandler(seen := Seen())
+
+    def run(request) -> dict[str, bytes]:
+        out = {}
+        request.submit(engine, on_event=lambda e: e[0] == "output" and out.setdefault(e[2], []).append(e[5][1]))
+        while engine.step():
+            pass
+        return {name: b"".join(chunks) for name, chunks in out.items()}
+
+    try:
+        draws = run(requests.make(PROMPT, 5, frames=c.frames, size=(c.height, c.width), draws=3))
+        assert launches.count("encoder") == 1 and launches.count("h3") == 3 * 4
+        alone = [run(requests.make(PROMPT, 5 + i, frames=c.frames, size=(c.height, c.width)))["decoder.av"]
+                 for i in range(3)]
+    finally:
+        log.removeHandler(seen)
+    assert sorted(draws) == ["decoder.0.av", "decoder.1.av", "decoder.2.av"]
+    assert [draws[f"decoder.{i}.av"] for i in range(3)] == alone and len(set(alone)) == 3
 
 
 @pytest.mark.parametrize("devices", [2, 3])

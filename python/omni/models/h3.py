@@ -500,10 +500,13 @@ class Layout:
         return out
 
 
-def sigmas(points: int, shift: float) -> torch.Tensor:
-    """MiniMaxH3Scheduler's grid: `points` sigmas from 1 to 0 (the terminal 0 among them), shifted, duplicates
-    collapsed.  A step runs from each sigma to the next: `points - 1` forwards, at t = 1 - sigma."""
-    base = torch.linspace(1.0, 0.0, points, dtype=torch.float32)
+def sigmas(positions: int | tuple[float, ...], shift: float) -> torch.Tensor:
+    """A modality's sigmas: `positions` from 1 to 0 (the terminal 0 among them), each shifted once, duplicates
+    collapsed.  MiniMaxH3Scheduler's grid is `points` evenly spaced positions; a few-step student names its own
+    (`Student.positions`).  A step runs from each sigma to the next, at t = 1 - sigma: a forward fewer than the
+    positions."""
+    base = (torch.linspace(1.0, 0.0, positions, dtype=torch.float32) if isinstance(positions, int)
+            else torch.tensor(positions, dtype=torch.float32))
     return torch.unique_consecutive(shift * base / (1 + (shift - 1) * base))
 
 
@@ -758,6 +761,49 @@ class Encoder(Llama):
 # ----- the transformer -----------------------------------------------------------------------------------------------
 
 
+#: FastH3, FastVideo's four-step student of the t2va transformer: a bundle of adapters, a variant each.
+FASTH3 = "FastVideo/FastVideo-FastH3-4-step-Preview-v1-LoRA"
+
+
+@dataclass(frozen=True)
+class Student:
+    """A few-step student of the t2va transformer, as FastVideo ships FastH3 (a `fasth3-lora-bundle-v1`): the
+    positions it was distilled to step between, which each modality shifts as the teacher's grid (`sigmas`), and
+    its weights.  They are the student's own transformer where `whole` is given; otherwise the teacher's, with
+    the variant's adapter fused at bind (`loader.adapt`), whose low-rank pairs only approximate the student (their
+    error is 0.13 to 0.65 of the edit, `check_fasth3`).  Variants trained with sparse attention (VSA) need what
+    omni has not got, and are refused."""
+
+    positions: tuple[float, ...]
+    variant: str
+    adapter: Path
+    whole: Path | None = None  # the student's transformer, a checkpoint directory
+
+    @classmethod
+    def load(cls, bundle: str | Path = FASTH3, variant: str = "dense-datafree",
+             whole: str | Path | None = None) -> Student:
+        """`whole`: the student's checkpoint (the variant's `full_checkpoint`), whose transformer is read in place
+        of the teacher's and the adapter."""
+        root = loader.resolve(str(bundle))
+        manifest = json.loads((root / "adapter_manifest.json").read_text())
+        if manifest.get("schema_version") != "fasth3-lora-bundle-v1":
+            raise ValueError(f"{root} is not a FastH3 bundle (schema {manifest.get('schema_version')!r})")
+        variants = {v["slug"]: v for v in manifest["variants"]}
+        if variant not in variants:
+            raise ValueError(f"{root} has variants {sorted(variants)}, not {variant!r}")
+        v, sampling = variants[variant], manifest["sampling"]
+        if v.get("requires_vsa"):
+            raise ValueError(f"{variant} needs video sparse attention, which omni has not got; dense-datafree does not")
+        if sampling.get("guidance_scale", 1.0) != 1.0:
+            raise ValueError(f"{variant} samples with guidance {sampling['guidance_scale']}; omni's H3 has none")
+        # The rungs are positions on the 1000-step training clock; the last one steps to 0.
+        positions = tuple(t / 1000 for t in sampling["base_timesteps"]) + (0.0,)
+        if len(positions) != sampling["scheduler_points"]:
+            raise ValueError(f"{len(sampling['base_timesteps'])} rungs are not {sampling['scheduler_points']} points")
+        return cls(positions, variant, root / v["adapter_path"],
+                   loader.resolve(str(whole)) / "transformer" if whole is not None else None)
+
+
 @dataclass(frozen=True)
 class H3Config:
     hidden: int
@@ -797,19 +843,25 @@ class H3(Stepper):
     steps its own rows down the sigma grids, and the leader gathers them back into the page."""
 
     def __init__(self, model: str, canvas: Canvas, steps: int = 50, dtype: torch.dtype = torch.bfloat16,
-                 name: str = "h3", largest: Canvas | None = None, weights: str = "transformer"):
+                 name: str = "h3", largest: Canvas | None = None, weights: str = "transformer",
+                 student: Student | None = None):
         """`canvas`: a request's that names none (its cond is just its seed), and the one it warms at.  `largest`:
         the largest a request may name (its cond [seed, frames, height, width]), which a latent page is sized for;
         `canvas` unless said.  `weights`: the checkpoint's transformer, `transformer` for t2va and fl2va and
-        `transformer_ref` for ref2va (`REF2VA`), the same model trained apart."""
+        `transformer_ref` for ref2va (`REF2VA`), the same model trained apart.  `student`: a few-step student of
+        `transformer` (FastH3), which steps between its own positions in place of `steps` evenly spaced ones."""
         self.path = loader.resolve(model)
         self.weights = weights
         self.cfg = H3Config.load(self.path, weights)
         self.geometry = Geometry.load(self.path)
         self.canvas, self.largest = canvas, largest or canvas
         self.dtype = dtype
+        if student is not None and weights != "transformer":
+            raise ValueError(f"FastH3 is a student of the t2va transformer, not of {weights}")
+        self.student = student
+        grid = student.positions if student is not None else steps
         shift = {p: _config(self.path, f"{p}/scheduler_config.json")["shift"] for p in ("scheduler", "audio_scheduler")}
-        self.sigmas = sigmas(steps, shift["scheduler"]), sigmas(steps, shift["audio_scheduler"])
+        self.sigmas = sigmas(grid, shift["scheduler"]), sigmas(grid, shift["audio_scheduler"])
         # The two grids step together; a shorter one (a shift that collapsed points) ends the loop, as diffusers' zip.
         forwards = min(len(s) for s in self.sigmas) - 1
         self.manifest = Manifest(name=name, steps=forwards, max_tokens=1, max_rows=1,
@@ -890,10 +942,14 @@ class H3(Stepper):
         self.run = b.arena.reserve(weight_bytes([(s, self._dtype(n)) for n, s in shapes]))
         self.w = {n: self.run.tensor(s, self._dtype(n)) for n, s in shapes}
         targets = self._targets()
-        names = loader.names(self.path / self.weights)
+        student = self.student
+        source = student.whole if student is not None and student.whole is not None else self.path / self.weights
+        names = loader.names(source)
         if names != set(targets):  # a tensor left unread is a model that is not this one
             raise ValueError(f"checkpoint lacks {sorted(set(targets) - names)[:5]}, has unknown {sorted(names - set(targets))[:5]}")
-        loader.load(self.path / self.weights, targets, b.group)  # read once, on the leader
+        loader.load(source, targets, b.group)  # read once, on the leader
+        if student is not None and student.whole is None:  # fused before the rows are laid out for the parts
+            loader.adapt(student.adapter, targets, b.group)
         if self.parts > 1:
             # A block's q, k and v rows in the order a step projects them, a part at a time: [part, q|k|v, device,
             # head, d], so that a part's projection is one GEMM over its rows.  The refiner's run whole.
@@ -911,7 +967,7 @@ class H3(Stepper):
         n = c.rope_freq_dim
         self.inv_freq = (1.0 / c.rope_theta ** (torch.arange(0, 2 * n, 2, dtype=torch.float32) / (2 * n))).to(b.device)
         self.texts: dict[int, torch.Tensor] = {}  # page class -> its pages, viewed as text rows
-        self.layouts: dict[int, Layout] = {}  # request -> its packed sequence, until it ends
+        self.layouts: dict[tuple[int, int], Layout] = {}  # (request, node) -> its packed sequence, until it ends
         self.warm()
 
     @torch.inference_mode()
@@ -936,9 +992,10 @@ class H3(Stepper):
         return layout
 
     def layout(self, r) -> Layout:
-        """A request's packed sequence, made at its first step and kept until it ends, from its `Conditions` (its
-        cond) and the pages it reads: the prompt's hidden states, then its condition rows, if any."""
-        if r.request not in self.layouts:
+        """A node's packed sequence, made at its first step and kept until its request ends, from its
+        `Conditions` (its cond) and the pages it reads: the prompt's hidden states, then its condition rows, if any.
+        A request's draws are nodes of it, each its own seed."""
+        if (r.request, r.node) not in self.layouts:
             want = Conditions.parse(r.cond[1])
             canvas = self.geometry.canvas(*want.canvas) if want.canvas else self.canvas
             if canvas.page_floats > self.largest.page_floats:
@@ -950,8 +1007,8 @@ class H3(Stepper):
                 raise ValueError(f"{rows} condition rows, not the {layout.conditions + layout.audio_conditions} its "
                                  f"keyframes and references make")
             layout.seed = want.seed
-            self.layouts[r.request] = self.ready(layout)
-        return self.layouts[r.request]
+            self.layouts[r.request, r.node] = self.ready(layout)
+        return self.layouts[r.request, r.node]
 
     @staticmethod
     def inputs(elements: list) -> tuple[list, list]:
@@ -962,7 +1019,8 @@ class H3(Stepper):
         return [r for r in runs if r[1] == first], [r for r in runs if r[1] != first]
 
     def end(self, request: int) -> None:
-        self.layouts.pop(request, None)
+        for key in [k for k in self.layouts if k[0] == request]:
+            del self.layouts[key]
 
     def attention(self, h: torch.Tensor, p: str, rope: tuple[torch.Tensor, torch.Tensor] | None = None,
                   group: Group = Group(), sizes: list[int] | None = None) -> torch.Tensor:
@@ -1302,16 +1360,18 @@ class Requests:
         self.hop = math.prod(_config(path, "audio_vae/config.json")["encoder_rates"])
 
     def make(self, prompt: str, seed: int = 0, seconds: float | None = None, frames: int | None = None,
-             size: tuple[int, int] | None = None, image=None, last_image=None, references: list | None = None) -> Request:
+             size: tuple[int, int] | None = None, image=None, last_image=None, references: list | None = None,
+             draws: int = 1) -> Request:
         """`size` (height, width) in pixels; by default the first keyframe's aspect, or 16:9.  `seconds` (5 to 15) or
         `frames`; by default 124 frames.  `image` and `last_image`: the first and last keyframes (PIL images), fl2va;
-        `references`: diffusers' MiniMaxH3*Reference, in the order they are presented, ref2va."""
+        `references`: diffusers' MiniMaxH3*Reference, in the order they are presented, ref2va.  `draws`: as many
+        videos of it, draw i of seed + i, which read the prompt and the media once (`plan.h3`)."""
         from .. import plan
 
         if references:
             if image is not None or last_image is not None:
                 raise ValueError("a video has keyframes (fl2va) or references (ref2va), not both")
-            return self._ref2va(prompt, seed, seconds, frames, size, references)
+            return self._ref2va(prompt, seed, seconds, frames, size, references, draws)
         anchors = tuple(a for a, k in zip(ANCHORS, (image, last_image)) if k is not None)
         given = [k for k in (image, last_image) if k is not None]
         g = self.geometry
@@ -1327,13 +1387,23 @@ class Requests:
             rows.append((("bytes", picture(rgb)), cv.rows_per_frame))
             grids += [gh, gw]
         ids += self.tokenizer.encode(prompt)
-        conds = {"h3": ("tokens", Conditions(seed, tuple(cv.tokens), anchors, tuple(vision)).tokens),
-                 "decoder": ("tokens", cv.tokens)}
+        conds = self._draws("h3", draws, lambda s: Conditions(s, tuple(cv.tokens), anchors, tuple(vision)).tokens,
+                            seed, cv)
         if given:
             conds["encoder"] = ("tokens", grids)
-        return Request(plan.h3("fl2va" if given else "t2va"), {"encoder": ("tokens", ids)},
+        return Request(plan.h3("fl2va" if given else "t2va", draws=draws), {"encoder": ("tokens", ids)},
                        {"encoder": {"max_new": 0}}, conds, {"pictures": pictures, "conditions": rows} if given else {},
                        cv)
+
+    @staticmethod
+    def _draws(transformer: str, draws: int, cond, seed: int, cv: Canvas) -> dict:
+        """Each draw's transformer cond, of its own seed, and its decoder's, the canvas."""
+        from ..plan import draw_names
+
+        out = {}
+        for i, d in enumerate(draw_names(draws)):
+            out[transformer + d], out["decoder" + d] = ("tokens", cond(seed + i)), ("tokens", cv.tokens)
+        return out
 
     def _canvas(self, seconds, frames, size) -> Canvas:
         g = self.geometry
@@ -1343,7 +1413,7 @@ class Requests:
                              f"{self.largest.frames}-frame {self.largest.width}x{self.largest.height} this serves")
         return cv
 
-    def _ref2va(self, prompt: str, seed: int, seconds, frames, size, given: list) -> Request:
+    def _ref2va(self, prompt: str, seed: int, seconds, frames, size, given: list, draws: int = 1) -> Request:
         """ref2va's presentation (MiniMaxH3Ref2VATextEncoderStep): a label a reference, numbered by modality ("<Audio
         j>: " before a video's own); an image's vision block; a video's blocks, a merged pair of 2 fps frames each,
         each after its time; then the prompt.  And its conditions, in packed order: a soundtrack's rows before its
@@ -1391,10 +1461,11 @@ class Requests:
             else:
                 described.append(("audio", 0, 0, 0, latents))
         ids += self.tokenizer.encode(prompt)
-        conds = {REF2VA: ("tokens", Conditions(seed, tuple(cv.tokens), (), tuple(vision), tuple(described)).tokens),
-                 "decoder": ("tokens", cv.tokens), "encoder": ("tokens", grids)}
-        return Request(plan.h3("ref2va"), {"encoder": ("tokens", ids)}, {"encoder": {"max_new": 0}}, conds,
-                       {"pictures": pictures, "conditions": rows}, cv)
+        conds = self._draws(REF2VA, draws, lambda s: Conditions(s, tuple(cv.tokens), (), tuple(vision),
+                                                                tuple(described)).tokens, seed, cv)
+        conds["encoder"] = ("tokens", grids)
+        return Request(plan.h3("ref2va", draws=draws), {"encoder": ("tokens", ids)}, {"encoder": {"max_new": 0}},
+                       conds, {"pictures": pictures, "conditions": rows}, cv)
 
 
 # ----- the decoder ---------------------------------------------------------------------------------------------------
@@ -1513,7 +1584,7 @@ class Decoder(Stepper):
         self.runs = [adopt(self.vae, b.arena), adopt(self.audio_vae, b.arena)]
         tiles_over(self.vae, b.group)
         self.views: dict[int, torch.Tensor] = {}  # page class -> its pages, as latents
-        self.videos: dict[int, Clips] = {}  # request -> its video, until its last clip
+        self.videos: dict[tuple[int, int], Clips] = {}  # (request, node) -> its video, until its last clip
         self.warm()
 
     @torch.inference_mode()
@@ -1607,24 +1678,26 @@ class Decoder(Stepper):
         return data + video.writer.close() if i + 1 == video.canvas.clips else data
 
     def end(self, request: int) -> None:
-        self.videos.pop(request, None)
+        for key in [k for k in self.videos if k[0] == request]:
+            del self.videos[key]
 
     def step(self, rows: list) -> list | None:
         g = self.group
         outs = []
         for r in rows:
-            if r.request not in self.videos:
+            key = r.request, r.node
+            if key not in self.videos:
                 cv = self.geometry.canvas(*r.cond[1]) if r.cond else self.canvas
                 if g.leader:
                     (element,) = r.elements
                     page = self.latents(element)[: cv.page_floats]
                 else:
                     page = torch.empty(cv.page_floats, dtype=torch.float32, device=self.device)
-                self.videos[r.request] = self.start(g.broadcast(page), cv)
-            video = self.videos[r.request]
+                self.videos[key] = self.start(g.broadcast(page), cv)
+            video = self.videos[key]
             frames = self.clip(video, r.from_pos)
             if r.from_pos + 1 == video.canvas.clips:
-                del self.videos[r.request]
+                del self.videos[key]
             outs.append([(("bytes", self.write(video, frames, r.from_pos)), 1)] if g.leader else None)
         return outs if g.leader else None
 

@@ -87,6 +87,116 @@ def download() -> None:
     print(f"{path}: {size / 1e9:.1f} GB in {time.time() - t0:.0f}s ({len(shards)} text encoder shards)")
 
 
+#: FastH3, FastVideo's four-step student of the t2va transformer: an adapter over MiniMax-H3's weights.
+FASTH3 = "FastVideo/FastVideo-FastH3-4-step-Preview-v1-LoRA"
+#: The same student fused into whole weights by FastVideo: what our fusion must reproduce, tensor for tensor.
+FASTH3_FUSED = "FastVideo/FastVideo-FastH3-4-step-Preview-v1-Dense-DataFree"
+#: Tensors read from FASTH3_FUSED to check our fusion by, one of each kind the adapter edits: a low-rank pair
+#: (q, the MLP's first projection, an AdaLN projection), a full-rank diff and a bias diff.
+FASTH3_ORACLE = ("transformer_blocks.0.attn.to_q.weight", "transformer_blocks.49.ff.net.0.proj.weight",
+                 "transformer_blocks.7.adaln_proj.linear.weight", "transformer_blocks.7.adaln_proj.linear.bias",
+                 "context_embedder.weight", "proj_out.weight", "time_embedder.linear_1.weight",
+                 "token_refiner.refiner_blocks.1.attn.to_out.0.weight")
+
+
+@app.function(image=fetch, volumes={HF: hf_cache}, cpu=4, memory=8192, timeout=3600)
+def download_fasth3() -> None:
+    """FastH3's adapters (dense and VSA) into the Volume, and from FastVideo's fused checkpoint the few tensors
+    our fusion is checked against, read by range from its shards rather than downloaded whole (66 GB)."""
+    import os
+    import struct
+    import time
+
+    os.environ["HF_XET_CACHE"] = "/tmp/xet"
+    from huggingface_hub import HfFileSystem, hf_hub_download, snapshot_download
+
+    t0 = time.time()
+    path = snapshot_download(FASTH3, allow_patterns=["*.json", "*.md", "LICENSE", "dense-datafree/*", "vsa-datafree/*"])
+    index = json.loads(Path(hf_hub_download(FASTH3_FUSED, "transformer/diffusion_pytorch_model.safetensors.index.json"))
+                       .read_text())
+    fs, out, header = HfFileSystem(), {}, {}
+    for name in FASTH3_ORACLE:
+        with fs.open(f"{FASTH3_FUSED}/transformer/{index['weight_map'][name]}", "rb") as f:
+            n = struct.unpack("<Q", f.read(8))[0]
+            meta = json.loads(f.read(n))[name]
+            lo, hi = meta["data_offsets"]
+            f.seek(8 + n + lo)
+            out[name] = f.read(hi - lo)
+            header[name] = {"dtype": meta["dtype"], "shape": meta["shape"]}
+    # One safetensors file of them, written by hand: a header, then the tensors' bytes in order.
+    at, meta = 0, {}
+    for name, data in out.items():
+        meta[name] = {**header[name], "data_offsets": [at, at + len(data)]}
+        at += len(data)
+    blob = json.dumps(meta).encode()
+    blob += b" " * (-len(blob) % 8)
+    dest = Path(HF) / "omni" / "fasth3" / "fused-oracle.safetensors"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(struct.pack("<Q", len(blob)) + blob + b"".join(out.values()))
+    hf_cache.commit()
+    size = sum(f.stat().st_size for f in Path(path).rglob("*") if f.is_file())
+    print(f"{path}: {size / 1e9:.2f} GB; {dest}: {dest.stat().st_size / 1e6:.0f} MB; {time.time() - t0:.0f}s")
+
+
+@app.function(image=image, volumes={HF: hf_cache}, cpu=8, memory=32768, timeout=1800)
+def check_fasth3() -> dict:
+    """Our fusion of FastH3's dense adapter onto MiniMax-H3's weights against FastVideo's own fused checkpoint, on
+    the tensors `download_fasth3` read of it, both in bfloat16 as it ships them: how many elements are the same,
+    and how far the rest are, against the size of the edit itself (`delta`).  Fused two ways, the edit summed in
+    float32 and rounded once (ours), and the low-rank product taken in bfloat16 first, to see which they did."""
+    import torch
+    from safetensors import safe_open
+
+    from omni.models import h3, loader
+
+    adapter = h3.Student.load(_fasth3()).adapter
+    todo = loader.edits(adapter)
+    base = dict(loader.tensors(Path(_snapshot()) / "transformer", set(FASTH3_ORACLE)))
+    out = {}
+    with safe_open(adapter, "pt") as f, \
+            safe_open(Path(HF) / "omni" / "fasth3" / "fused-oracle.safetensors", "pt") as oracle:
+        for name in FASTH3_ORACLE:
+            kinds = {k: f.get_tensor(n) for k, n in todo[name].items()}
+            theirs = oracle.get_tensor(name).float()
+            ours = loader.fuse(base[name], kinds).bfloat16().float()
+            low = dict(kinds)
+            if "A" in low:  # the product in bfloat16, added to the bfloat16 weight
+                low = {"diff": (low.pop("B") @ low.pop("A")).bfloat16(), **low}
+            bf16 = loader.fuse(base[name].bfloat16(), low).bfloat16().float()
+            delta = (theirs - base[name].float()).norm()
+            out[name] = {"edits": sorted(todo[name]), "base_dtype": str(base[name].dtype),
+                         "same_ours": round((ours == theirs).float().mean().item(), 4),
+                         "same_bf16_product": round((bf16 == theirs).float().mean().item(), 4),
+                         "unchanged": round((base[name].bfloat16().float() == theirs).float().mean().item(), 4),
+                         "err_over_delta_ours": round(((ours - theirs).norm() / delta).item(), 5),
+                         "err_over_delta_bf16_product": round(((bf16 - theirs).norm() / delta).item(), 5)}
+            print(name, out[name])
+    return out
+
+
+@app.function(image=fetch, volumes={HF: hf_cache}, cpu=8, memory=8192, timeout=3600)
+def download_fasth3_whole() -> None:
+    """FastH3 itself, the dense student's whole transformer (66 GB): its adapter's low-rank pairs only approximate
+    it (`check_fasth3`: their error is 0.13 to 0.65 of the edit), so omni loads these where they are."""
+    import os
+    import time
+
+    os.environ["HF_XET_CACHE"] = "/tmp/xet"
+    from huggingface_hub import snapshot_download
+
+    t0 = time.time()
+    path = snapshot_download(FASTH3_FUSED, allow_patterns=["*.json", "transformer/*"], max_workers=16)
+    hf_cache.commit()
+    size = sum(f.stat().st_size for f in Path(path).rglob("*") if f.is_file())
+    print(f"{path}: {size / 1e9:.1f} GB in {time.time() - t0:.0f}s")
+
+
+def _fasth3() -> str:
+    """The FastH3 bundle's directory in the Volume (as `_snapshot`, a partial snapshot passed by path)."""
+    repo = Path(HF) / "hub" / f"models--{FASTH3.replace('/', '--')}"
+    return str(repo / "snapshots" / (repo / "refs" / "main").read_text().strip())
+
+
 def _pytest(*args: str) -> None:
     import subprocess
 
