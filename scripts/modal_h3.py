@@ -7,7 +7,7 @@
     modal run scripts/modal_h3.py::main --prompt "..." --gpus 4  # the transformer split over four H200s
     modal run scripts/modal_h3.py::urgent --prompt "..."         # an urgent video behind a long one, four H200s
     modal run scripts/modal_h3.py::mixed --prompt "..."          # short videos behind a long one, then 15 s
-    modal run scripts/modal_h3.py::tasks                         # fl2va and ref2va (--long: 15 s of t2va)
+    modal run scripts/modal_h3.py::tasks                         # fl2va and ref2va (--which: t2va-15s too)
 
 All share the Volume `omni-hf-cache` (the Hugging Face cache). `download`
 writes only what t2va reads: the transformer, both VAEs, the tokenizer,
@@ -305,10 +305,10 @@ TASK_GPUS = ["H200:4", "B200:4", "B200:2", "H200:2", "H200"]
 
 @app.function(gpu=TASK_GPUS, **GENERATE)
 def tasks4(prompt: str, keyframes: list[bytes], picture: bytes, ref_prompt: str, sound: bytes,
-           long: bool = False, steps: int = 50, ref2va: bool = True) -> dict:
-    """The tasks on what cards are free, one container: fl2va between two keyframes (and with `long`, on four
-    cards, t2va at the longest) on `transformer`; then, with `ref2va`, ref2va from a picture and a sound, on
-    `transformer_ref`.  Every number and every mp4."""
+           which: str = "fl2va,ref2va", steps: int = 50, ref_steps: int = 0) -> dict:
+    """The tasks `which` names, on what cards are free, one container: fl2va between two keyframes and t2va-15s,
+    the longest t2va, on `transformer`, at `steps`; then ref2va from a picture and a sound on `transformer_ref`,
+    at `ref_steps` (`steps` unless said).  Every number and every mp4."""
     import argparse
     import io
     import json
@@ -331,8 +331,12 @@ def tasks4(prompt: str, keyframes: list[bytes], picture: bytes, ref_prompt: str,
     # An H200's arena at 0.9 of it, as every run before; a B200's at what the leader's share takes, the rest to
     # the activations.
     memory = "125G" if "B200" in gpus[0] else "0.9"
-    a = argparse.Namespace(model=model, device=",".join(f"cuda:{i}" for i in range(len(gpus))), memory=memory,
-                           steps=steps, seconds=None, frames=124, height=None, width=None)
+    which, ref_steps = which.split(","), ref_steps or steps
+
+    def args(steps: int) -> argparse.Namespace:
+        return argparse.Namespace(model=model, device=",".join(f"cuda:{i}" for i in range(len(gpus))),
+                                  memory=memory, steps=steps, seconds=None, frames=124, height=None, width=None)
+
     g = h3.Geometry.load(model)
     requests, largest = h3.Requests(model, g.largest()), g.largest()
     results, files = {"gpus": gpus, "steps": steps}, {}
@@ -359,22 +363,23 @@ def tasks4(prompt: str, keyframes: list[bytes], picture: bytes, ref_prompt: str,
         print(f"{name}: {results[name]}", file=sys.stderr)
         keep("tasks.json", None)
 
-    first, last = (Image.open(io.BytesIO(k)) for k in keyframes)
-    t0 = time.perf_counter()
-    with cli.h3_engine(a, g.canvas(), keyframes=True, largest=largest) as (engine, _):
-        results["load_s"] = round(time.perf_counter() - t0, 1)
-        video("fl2va", engine, requests.make(prompt, 0, image=first, last_image=last))
-        if long and len(gpus) >= 4:  # the longest video's activations beside a whole transformer: four cards' share
-            video("t2va-15s", engine, requests.make(prompt, 0, seconds=15))
-    if not ref2va:
-        return {"tasks.json": json.dumps(results, indent=1).encode(), **files}
-    t0 = time.perf_counter()
-    with cli.h3_engine(a, g.canvas(), ref2va=True, largest=largest) as (engine, _):
-        results["ref2va_load_s"] = round(time.perf_counter() - t0, 1)
-        wave = torch.from_numpy(np.frombuffer(sound, dtype=np.float32).reshape(2, -1).copy())
-        refs = [MiniMaxH3ImageReference(image=Image.open(io.BytesIO(picture))),
-                MiniMaxH3AudioReference(audio=wave, sample_rate=32000)]
-        video("ref2va", engine, requests.make(ref_prompt, 0, references=refs))
+    if {"fl2va", "t2va-15s"} & set(which):  # one engine on `transformer`, with the vision tower if fl2va needs it
+        first, last = (Image.open(io.BytesIO(k)) for k in keyframes)
+        t0 = time.perf_counter()
+        with cli.h3_engine(args(steps), g.canvas(), keyframes="fl2va" in which, largest=largest) as (engine, _):
+            results["load_s"] = round(time.perf_counter() - t0, 1)
+            if "fl2va" in which:
+                video("fl2va", engine, requests.make(prompt, 0, image=first, last_image=last))
+            if "t2va-15s" in which:  # the longest video's activations beside a whole transformer
+                video("t2va-15s", engine, requests.make(prompt, 0, seconds=15))
+    if "ref2va" in which:
+        t0 = time.perf_counter()
+        with cli.h3_engine(args(ref_steps), g.canvas(), ref2va=True, largest=largest) as (engine, _):
+            results["ref2va_load_s"], results["ref2va_steps"] = round(time.perf_counter() - t0, 1), ref_steps
+            wave = torch.from_numpy(np.frombuffer(sound, dtype=np.float32).reshape(2, -1).copy())
+            refs = [MiniMaxH3ImageReference(image=Image.open(io.BytesIO(picture))),
+                    MiniMaxH3AudioReference(audio=wave, sample_rate=32000)]
+            video("ref2va", engine, requests.make(ref_prompt, 0, references=refs))
     print(json.dumps(results, indent=1))
     return {"tasks.json": json.dumps(results, indent=1).encode(), **files}
 
@@ -442,9 +447,9 @@ def mixed(prompt: str, steps: int = 6, out: str = "bench/results/h3/mixed"):
 
 
 @app.local_entrypoint()
-def tasks(video: str = "h3-final.mp4", out: str = "bench/results/h3/tasks", long: bool = False, steps: int = 50,
-          ref2va: bool = True, gpu: str = "", timeout: int = 0):
-    """fl2va and ref2va (and with `long`, 15 seconds of t2va) on what cards are free, or on `gpu` alone within
+def tasks(video: str = "h3-final.mp4", out: str = "bench/results/h3/tasks", which: str = "fl2va,ref2va",
+          steps: int = 50, ref_steps: int = 0, gpu: str = "", timeout: int = 0):
+    """The tasks `which` names (fl2va, t2va-15s, ref2va) on what cards are free, or on `gpu` alone within
     `timeout` seconds, conditioned on `video`: its first and last frames are the keyframes, its middle frame the
     picture, its sound the sound."""
     import io
@@ -468,7 +473,7 @@ def tasks(video: str = "h3-final.mp4", out: str = "bench/results/h3/tasks", long
                   "night, the melody of Audio 1 rising as the camera circles him slowly.")
     run = tasks4.with_options(gpu=gpu, timeout=timeout or 3600) if gpu else tasks4
     files = run.remote(prompt, [png(frames[0]), png(frames[-1])], png(frames[len(frames) // 2]), ref_prompt,
-                       wave[:2, : 32000 * 4].tobytes(), long, steps, ref2va)
+                       wave[:2, : 32000 * 4].tobytes(), which, steps, ref_steps)
     Path(out).mkdir(parents=True, exist_ok=True)
     for name, data in files.items():
         (Path(out) / name).write_bytes(data)
