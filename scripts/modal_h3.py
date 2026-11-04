@@ -92,6 +92,8 @@ def download() -> None:
 FASTH3 = "FastVideo/FastVideo-FastH3-4-step-Preview-v1-LoRA"
 #: The same student fused into whole weights by FastVideo: what our fusion must reproduce, tensor for tensor.
 FASTH3_FUSED = "FastVideo/FastVideo-FastH3-4-step-Preview-v1-Dense-DataFree"
+#: The student trained with video sparse attention (64-token tiles, 90% of them skipped): its whole transformer.
+FASTH3_VSA = "FastVideo/FastVideo-FastH3-4-step-Preview-v1-VSA-DataFree"
 #: Tensors read from FASTH3_FUSED to check our fusion by, one of each kind the adapter edits: a low-rank pair
 #: (q, the MLP's first projection, an AdaLN projection), a full-rank diff and a bias diff.
 FASTH3_ORACLE = ("transformer_blocks.0.attn.to_q.weight", "transformer_blocks.49.ff.net.0.proj.weight",
@@ -189,9 +191,10 @@ def _whole() -> str:
 
 
 @app.function(image=fetch, volumes={HF: hf_cache}, cpu=8, memory=8192, timeout=3600)
-def download_fasth3_whole() -> None:
+def download_fasth3_whole(vsa: bool = False) -> None:
     """FastH3 itself, the dense student's whole transformer (66 GB): its adapter's low-rank pairs only approximate
-    it (`check_fasth3`: their error is 0.13 to 0.65 of the edit), so omni loads these where they are."""
+    it (`check_fasth3`: their error is 0.13 to 0.65 of the edit), so omni loads these where they are.  With
+    `vsa`, the student trained with sparse attention (70 GB: its 50 compression gates more)."""
     import os
     import time
 
@@ -199,7 +202,8 @@ def download_fasth3_whole() -> None:
     from huggingface_hub import snapshot_download
 
     t0 = time.time()
-    path = snapshot_download(FASTH3_FUSED, allow_patterns=["*.json", "transformer/*"], max_workers=16)
+    path = snapshot_download(FASTH3_VSA if vsa else FASTH3_FUSED, allow_patterns=["*.json", "transformer/*"],
+                             max_workers=16)
     hf_cache.commit()
     size = sum(f.stat().st_size for f in Path(path).rglob("*") if f.is_file())
     print(f"{path}: {size / 1e9:.1f} GB in {time.time() - t0:.0f}s")
