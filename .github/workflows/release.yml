@@ -20,6 +20,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then exit 0; fi  # published by hand, with its tag
           git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
           git tag -l --format='%(contents:body)' "$TAG" > notes.md
           gh release create "$TAG" --verify-tag --title "$(git tag -l --format='%(contents:subject)' "$TAG")" \
