@@ -11,6 +11,7 @@ A multimodal inference engine with one scheduler for the whole model graph
 
 *Latest News* 🔥
 
+- [2026/11] MiniMax-H3: video with sound, from text, keyframes or references, 5 to 15 s. It plays from its first clip, and a short video behind a long one starts playing 1.77x sooner ([bench](bench/results/h3/)).
 - [2026/10] [0.5.0](https://github.com/justkyriecai/omni/releases/tag/v0.5.0): Qwen3-Omni-30B-A3B on two GPUs. At thirty-two spoken answers at once, the first audio arrives 4x sooner than with vLLM-Omni, and with 18x less silence.
 - [2026/10] [0.4.0](https://github.com/justkyriecai/omni/releases/tag/v0.4.0): images in, for Qwen2.5-Omni.
 - [2026/10] [0.3.0](https://github.com/justkyriecai/omni/releases/tag/v0.3.0): audio in, for Qwen2.5-Omni.
@@ -115,6 +116,25 @@ omni serve Qwen/Qwen3-Omni-30B-A3B-Instruct --pipeline qwen3-omni --device cuda:
 python bench/pipelines.py omni Qwen/Qwen3-Omni-30B-A3B-Instruct --url http://127.0.0.1:8091 --format wav --temperature 0 --voice Ethan --concurrency 16 --text "In two sentences, what is a page table?" "Tell me a short story about a lighthouse keeper who finds a message in a bottle."
 ```
 
+The same engine makes video. MiniMax-H3 on four H200s
+([bench/results/h3](bench/results/h3/)):
+
+| | omni | against |
+|---|---:|---|
+| Prompt to mp4, a 5 s video, 50 steps | **73.9 s** | 75.10 s, SGLang's official figure on the same cards |
+| A 5 s video behind a 10 s one starts playing after | **20.4 s** | 36.1 s, served in the order they came |
+| On time, a 10 s video and two of 5 s | **3 of 3** | 1 of 3 |
+| A 15 s video plays after (whole at 397.8 s), 50 steps | **389.6 s** | the whole file only, in vLLM-Omni |
+
+None of it is a video feature. A denoising step is a step like any
+other, so a short video's steps go ahead of a long one's by deadline,
+and the cards are never idle: the last mp4 is out when it was (47.8 s
+against 47.7). The decoder is a window over the latents that hands on
+a clip of fragmented mp4 a step, so `GET /v1/videos/{id}/content`
+plays from the first clip. An urgent video behind a long one waits a
+step (1.8 s), not the long video (61 s). The mixed-length runs are at
+6 steps a video, to fit the budget; a step takes what it does at 50.
+
 Supported models:
 
 | | Models |
@@ -123,6 +143,7 @@ Supported models:
 | Text | Llama 1/2/3, Mistral, Qwen2/2.5, Qwen3, Qwen3-MoE, Qwen3.5 and Qwen3.8 (hybrid linear attention) |
 | Speech | Orpheus 3B → SNAC |
 | Images | DiT-XL/2 → SD VAE |
+| Video | MiniMax-H3: text, keyframes or references (pictures, videos, sounds) in; 5 to 15 s of video with sound out |
 
 Each is token-exact against transformers (or diffusers) on a tiny model
 drawn whole: text, codes and audio, on CPU, on CUDA graphs, and on two
@@ -139,6 +160,8 @@ omni serve Qwen/Qwen2.5-Omni-3B --pipeline qwen-omni       # text, clips and pic
 omni serve Qwen/Qwen2.5-1.5B-Instruct                      # /v1/chat/completions, /v1/completions
 omni serve canopylabs/orpheus-3b-0.1-ft --pipeline orpheus # + /v1/audio/speech
 omni serve path/to/dit-xl-2-256 --pipeline dit             # /v1/images/generations
+omni serve MiniMaxAI/MiniMax-H3 --pipeline h3 --device cuda:0,cuda:1,cuda:2,cuda:3
+                                                           # /v1/videos, the mp4 streamed; --ref2va for references
 ```
 
 The server speaks OpenAI's API, with text and audio streamed. A chat
@@ -165,7 +188,7 @@ client's inputs); `omni explain qwen3-omni` prints a plan, what each node
 reads and writes.
 
 Not yet: tensor parallelism, multi-node, speculative decoding,
-quantization, video input. See [docs/ROADMAP.md](docs/ROADMAP.md).
+quantization, video input to the omni models. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Contributing
 
