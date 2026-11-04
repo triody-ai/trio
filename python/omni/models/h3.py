@@ -878,8 +878,9 @@ class H3(Stepper):
         `transformer` (FastH3), which steps between its own positions in place of `steps` evenly spaced ones.
         `split`: how a group of devices shares a step, "sequence" (Ulysses: every row over every device) or "rows"
         (each device whole rows of its own: draws side by side, a device each, nothing exchanged in a forward).
-        `fp8`: the blocks' four GEMMs in float8 (`fp8_linear`: weights quantized at bind a row at a time, each
-        activation row on the fly), their weights kept as they were too (`self.fp8` turns it off)."""
+        `fp8`: the blocks' four GEMMs in float8 (`fp8_linear`: weights quantized at bind by `fp8_weights`, a
+        scale a row or on Blackwell MX, the activations as they are on the fly), their weights kept as they were
+        too (`self.fp8` turns it off)."""
         self.path = loader.resolve(model)
         self.weights = weights
         self.cfg = H3Config.load(self.path, weights)
@@ -1013,15 +1014,15 @@ class H3(Stepper):
                 qkv = self.w[f"{i}.qkv"]
                 parts = qkv.view(3, self.seq.size, self.parts, -1, c.head_dim, c.hidden).permute(2, 0, 1, 3, 4, 5)
                 qkv.copy_(parts.reshape(qkv.shape))
-        # Float8 copies of the blocks' GEMM weights, a scale a row, quantized once (after the parts' layout).
+        # Float8 copies of the blocks' GEMM weights, quantized once (after the parts' layout), a part at a time as
+        # a step projects them: a scale a row, or on Blackwell MX, a scale a block of 32 (`fp8_weights`).
         self.w8 = {}
         if self.fp8:
-            from ..kernels.reference import quantize_rows
-
-            self.fp8_linear = select("fp8_linear", b.device)
+            quantize, self.fp8_linear = select("fp8_weights", b.device), select("fp8_linear", b.device)
             for i in range(c.layers):
                 for name in ("qkv", "o", "ff1", "ff2"):
-                    self.w8[f"{i}.{name}"] = quantize_rows(self.w[f"{i}.{name}"])
+                    parts = self.parts if name == "qkv" else 1
+                    self.w8[f"{i}.{name}"] = [quantize(w) for w in self.w[f"{i}.{name}"].chunk(parts)]
         # The pages are the leader's: the others get what a step needs from it.
         self.latents = b.arena.pages(b.state_class, (self.largest.page_floats,), torch.float32) if b.group.leader else None
         self.rms_norm, self.silu_mul, self.qkv_heads, self.modulated_norm, self.gated_add = (
@@ -1135,8 +1136,7 @@ class H3(Stepper):
         """x @ W.T for weight `name`, or of its rows' `part`-th of `parts`: in float8 where it has a float8 copy
         and `self.fp8` is on, in its own dtype otherwise."""
         if self.fp8 and name in self.w8:
-            q, scale = self.w8[name]
-            return self.fp8_linear(x, q.chunk(parts)[part], scale.chunk(parts)[part])
+            return self.fp8_linear(x, *self.w8[name][part])
         return F.linear(x, self.w[name].chunk(parts)[part])
 
     def forward(self, text: torch.Tensor, video: torch.Tensor, audio: torch.Tensor, times: torch.Tensor,

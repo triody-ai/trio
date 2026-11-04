@@ -462,6 +462,11 @@ def test_fp8_gemms_stay_near_their_weights_and_off_are_the_weights_themselves(ch
     assert q.dtype == torch.float8_e4m3fn and scale.shape == (48, 1)
     exact = x @ w.T
     assert ((fp8_linear(x, q, scale) - exact).norm() / exact.norm()).item() < 0.06
+    from omni.kernels.reference import mx_blocked, quantize_mx
+
+    q, scale = quantize_mx(w)  # MX: a power of two a block of 32, as many of them blocked for cuBLAS
+    assert scale.dtype == torch.float8_e8m0fnu and scale.shape == (48, 2) and mx_blocked(scale).numel() == 128 * 4
+    assert ((fp8_linear(x, q, scale) - exact).norm() / exact.norm()).item() < 0.06
 
     root, _ = checkpoint
     bundle, _ = fasth3

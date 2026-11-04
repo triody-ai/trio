@@ -225,10 +225,62 @@ def quantize_rows(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     return (x.float() / scale).clamp(-FP8_MAX, FP8_MAX).to(torch.float8_e4m3fn), scale
 
 
+#: MX (OCP microscaling): a scale per block of this many along k, a power of two (float8_e8m0fnu).
+MX_BLOCK = 32
+
+
+def mx_exponents(amax: torch.Tensor) -> torch.Tensor:
+    """The exponent e of the least power of two at least amax / FP8_MAX, exactly (from its bits), within
+    [-126, 126], int32: a block over 2^e has its largest magnitude at most FP8_MAX."""
+    y = (amax.float() / FP8_MAX).clamp_min(2.0**-126)
+    bits = y.view(torch.int32)
+    return (((bits >> 23) & 0xFF) - 127 + ((bits & 0x7FFFFF) != 0).int()).clamp(-126, 126)
+
+
+def _power(e: torch.Tensor) -> torch.Tensor:
+    """2^e, exactly (from the bits), for int32 e within the normal range."""
+    return ((e + 127) << 23).view(torch.float32)
+
+
+@register("quantize_mx", always)
+def quantize_mx(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """x [m, k] as MXFP8: float8_e4m3fn codes [m, k] and a scale a block of 32 along k, [m, k / 32]
+    float8_e8m0fnu, the least power of two that puts the block within FP8_MAX (`mx_exponents`)."""
+    m, k = x.shape
+    blocks = x.float().view(m, k // MX_BLOCK, MX_BLOCK)
+    e = mx_exponents(blocks.abs().amax(-1))
+    q = (blocks * _power(-e)[..., None]).clamp(-FP8_MAX, FP8_MAX).to(torch.float8_e4m3fn).view(m, k)
+    return q, (e + 127).to(torch.uint8).view(torch.float8_e8m0fnu)
+
+
+def mx_blocked(scales: torch.Tensor) -> torch.Tensor:
+    """MX scales [rows, cols] as cuBLAS reads them: tiles of 128 rows by 4 columns, each 512 bytes, a row r of a
+    tile at (r % 32) * 16 + (r // 32) * 4 (torchao's `to_blocked`), rows and columns padded with zeros.  1-D."""
+    rows, cols = scales.shape
+    nr, nc = -(-rows // 128), -(-cols // 4)
+    padded = torch.zeros((nr * 128, nc * 4), dtype=torch.uint8, device=scales.device)
+    padded[:rows, :cols] = scales.view(torch.uint8)
+    tiles = padded.view(nr, 128, nc, 4).permute(0, 2, 1, 3)
+    return tiles.reshape(-1, 4, 32, 4).transpose(1, 2).reshape(-1).view(torch.float8_e8m0fnu)
+
+
+@register("fp8_weights", always)
+def fp8_weights(w: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """A weight as `fp8_linear` takes it: a scale a row (`quantize_rows`); the Triton ones may choose MX."""
+    return quantize_rows(w)
+
+
 @register("fp8_linear", always)
 def fp8_linear(x: torch.Tensor, w: torch.Tensor, w_scale: torch.Tensor) -> torch.Tensor:
-    """x [m, k] @ W.T, with W [n, k] given as float8_e4m3fn and its scale a row [n, 1], and x quantized a row at a
-    time: in float32 from the dequantized operands, rounded to x's dtype."""
+    """x [m, k] @ W.T, with W [n, k] given as float8_e4m3fn and its scales, and x quantized as W was: a scale a row
+    (w_scale [n, 1] float32, `quantize_rows`) or MX (w_scale [n, k / 32] float8_e8m0fnu, `quantize_mx`).  In
+    float32 from the dequantized operands, rounded to x's dtype."""
+    if w_scale.dtype == torch.float8_e8m0fnu:
+        def plain(q, s):
+            e = s.view(torch.uint8).int() - 127
+            return (q.float().view(q.shape[0], -1, MX_BLOCK) * _power(e)[..., None]).view(q.shape)
+
+        return (plain(*quantize_mx(x)) @ plain(w, w_scale).T).to(x.dtype)
     q, scale = quantize_rows(x)
     return ((q.float() * scale) @ (w.float() * w_scale).T).to(x.dtype)
 

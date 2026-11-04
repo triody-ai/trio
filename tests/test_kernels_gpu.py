@@ -344,3 +344,26 @@ def test_tile_attention_matches_the_reference(gated):
             sparse._tma = was
         torch.testing.assert_close(got.float(), want.float(), rtol=2e-2, atol=2e-2)
         assert (got.float() - want.float()).abs().mean().item() < 2e-3
+
+
+@pytest.mark.skipif(torch.cuda.get_device_capability()[0] != 10, reason="MXFP8 GEMMs: data-center Blackwell")
+def test_mx_quantizes_as_the_reference_does_and_its_gemm_is_near_the_product():
+    """The one-pass MX quantizer gives the reference's scales exactly, laid out as cuBLAS reads them, and its
+    codes but for a few in a thousand; torch._scaled_mm over them is near the exact product, as close as a
+    scale a row."""
+    from omni.kernels import dit, reference
+
+    x = torch.randn(1000, 5376, device="cuda", dtype=torch.bfloat16) * 3
+    x[:, :64] *= 40  # an outlier block per row, which a scale a row would spread over the whole row
+    q, scale = dit.quantize_mx(x)
+    q_ref, scale_ref = reference.quantize_mx(x)
+    assert torch.equal(scale.view(torch.uint8), reference.mx_blocked(scale_ref).view(torch.uint8))
+    apart = (q.view(torch.uint8).int() - q_ref.view(torch.uint8).int()).abs()
+    assert (apart > 0).float().mean().item() < 1e-2
+    w = torch.randn(512, 5376, device="cuda", dtype=torch.bfloat16)
+    exact = x.float() @ w.float().T
+    for wq, ws in (dit.quantize_mx(w), reference.quantize_rows(w)):
+        got = dit.fp8_linear(x, wq, ws).float()
+        assert ((got - exact).norm() / exact.norm()).item() < 0.06
+    torch.testing.assert_close(dit.fp8_linear(x, *dit.quantize_mx(w)).float(),
+                               reference.fp8_linear(x, *reference.quantize_mx(w)).float(), rtol=0.02, atol=0.5)

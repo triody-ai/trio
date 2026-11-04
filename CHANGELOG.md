@@ -46,11 +46,16 @@ pooled score ranks highest, plus a gated attention over the tiles' means
 (`--variant vsa-datafree`, `models/vsa.py`). The rows are put in tile
 order once per forward, and the fine pass is a Triton kernel reading
 tiles by TMA: 14.7 ms a layer against FlashAttention-4's 34 ms dense.
-One draft on one B200 now starts playing at 8.28 s and is whole at
-10.38 s, with FP8.
+One draft on one B200 now starts playing at 7.31 s and is whole at
+9.31 s, with FP8.
 - `tile_means` and `tile_attention` are kernel ops with torch
   references; `H3.gate(i)` names a block's compression gate.
 - A VSA student refuses a sequence-split group (split by rows).
+- On compute capability 10, `--fp8` is MXFP8: a power-of-two scale per
+  32 along K (`quantize_mx`, one Triton pass writing cuBLAS's blocked
+  layout), whose GEMMs run at 2.5-2.8 PFLOPS against 1.9-2.2 with a
+  scale a row. Weights are quantized by `fp8_weights`, which picks the
+  scheme per device; `fp8_linear` reads it from the scales' dtype.
 
 For anyone upgrading: `h3.tiles_over` is `h3.tiled`; `H3.step` is
 `take`, `advance` and `put`; `Decoder.start` takes whether it writes;

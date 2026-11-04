@@ -254,7 +254,8 @@ one plays (`modal_h3.py::single`, `single-b200-*.json`):
 | the VAE's blocks fused | 2.83 s | 2.5-2.7 s | 11.9 s | 13.8-14.1 s |
 | GEMMs in FP8 (`--fp8`) | 2.57 s | 2.7 s | 10.9 s | 13.05 s |
 | the VSA student, attending sparsely (`--variant vsa-datafree`), bfloat16 | 2.18 s | 2.65 s | 9.32 s | 11.4 s |
-| **the VSA student and FP8** | **1.91 s** | 2.7 s | **8.28 s** | **10.38 s** |
+| the VSA student and FP8 | 1.91 s | 2.7 s | 8.28 s | 10.38 s |
+| **and MXFP8** (a scale a block of 32, on Blackwell) | **1.70 s** | 2.5 s | **7.31 s** | **9.31 s** |
 
 - **Where a step goes.** A step is 2.83 s in bfloat16: attention
   1.62 s, GEMMs 1.04 s, our fused passes 0.18 s. Attention is 64% of
@@ -298,11 +299,22 @@ one plays (`modal_h3.py::single`, `single-b200-*.json`):
   case's lining and the shop signs move. Against its bfloat16 that is
   37/255 and 13.3 dB, further than the dense student's 25.9/255 and
   16 dB. The top-k is discrete, so small differences pick other tiles.
+- **MXFP8** (`single-b200-vsa-mx.json`). On compute capability 10, `--fp8` quantizes
+  weights and activations with a power-of-two scale (e8m0) per 32
+  along K, in one Triton pass that writes the scales where cuBLAS reads
+  them. cuBLAS's block-scaled GEMMs run H3's four shapes at 2.47-2.83
+  PFLOPS, against 1.94-2.22 with a scale a row, at the same error.
+  A step's GEMMs go from 0.72 s to 0.57 s. The take is the same, and
+  closer to bfloat16 than a scale a row (32.2/255, 14.1 dB).
+- **Where a step goes now**: sparse attention 0.83 s, GEMMs 0.57 s,
+  the rest 0.32 s (the MX quantizer 80 ms, qkv_heads 68 ms).
 - **Tried and not kept** (on one B200, the fine pass at 90%):
   - by pointers, 64 keys a block: 17.7 ms; 128 keys a block: 26.8 ms;
   - the product transposed, for M = 128 GEMMs: 48 ms;
   - warp-specialized: 17.8 ms;
   - a Triton top-k: 1.7 ms, against torch's 1.0 ms;
+  - two query tiles a program, the dense rows' K and V loaded once
+    for both: 20.8 ms;
   - two neighbouring query tiles in one 128-row block over their
     picks' union: 501 TFLOPS dense against 385. In a real request,
     neighbours' picks share 38 of 66 tiles (a union of 94 of 132),

@@ -838,7 +838,8 @@ def single_b200(prompt: str, fp8: bool = False, vsa: bool = False) -> dict:
         (out / "single.json").write_text(json.dumps(results, indent=1))
         hf_cache.commit()
 
-    if fp8:  # the one-pass quantizer against the reference, on this card, before anything is timed with it
+    if fp8:  # the one-pass quantizers against the references, on this card, before anything is timed with them
+        _pytest("tests/test_kernels_gpu.py", "-k", "tile or mx or fp8")
         import torch
 
         from omni.kernels import dit, reference
