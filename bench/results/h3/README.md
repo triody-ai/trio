@@ -257,8 +257,10 @@ one plays (`modal_h3.py::single`, `single-b200-*.json`):
 | the VSA student and FP8 | 1.91 s | 2.7 s | 8.28 s | 10.38 s |
 | and MXFP8 (a scale a block of 32, on Blackwell) | 1.70 s | 2.5 s | 7.31 s | 9.31 s |
 | the next block's QK under this one's softmax, the dense queries on FA4, MX written by the passes before the GEMMs | 1.62 s | 2.5 s | 7.01 s | 9.04 s |
-| **and VSA's top-k in Triton** | **1.58 s** | 2.5 s | **6.83 s** | **8.85 s** |
-| **the MLP's GEMMs in NVFP4** (`--fp4`, a draft's choice) | **1.44 s** | 2.5 s | **6.26 s** | **8.29 s** |
+| and VSA's top-k in Triton | 1.58 s | 2.5 s | 6.83 s | 8.85 s |
+| the MLP's GEMMs in NVFP4 (`--fp4`, a draft's choice) | 1.44 s | 2.5 s | 6.26 s | 8.29 s |
+| **and the VAE's residuals in one pass: MXFP8** | **1.56 s** | 2.4 s | **6.78 s** | **8.70 s** |
+| **and the VAE's residuals in one pass: NVFP4 MLP** | **1.41 s** | 2.5 s | **6.23 s** | **8.14 s** |
 
 - **Where a step goes.** A step is 2.83 s in bfloat16: attention
   1.62 s, GEMMs 1.04 s, our fused passes 0.18 s. Attention is 64% of
@@ -353,12 +355,32 @@ one plays (`modal_h3.py::single`, `single-b200-*.json`):
     two values a byte in one instruction. Seven compares a value made
     the SwiGLU 2x slower.
   - A step's GEMMs go from 0.58 s to 0.45 s.
-- **Tried and not kept**: qkv_heads a tile a program writing the
-  tiles' means as it goes (slower than the two passes it replaced);
-  gathering 128 keys an iteration by TMA gather4 (31.5 ms against
-  12.1).
-- **Where a step goes now** (NVFP4): sparse attention 0.70 s (with
-  FA4's dense rows), GEMMs 0.45 s, the rest 0.29 s. The fine pass runs at about
+- **The VAE's residuals** (`single-b200-vsa-final.json`): each
+  float32 residual update `h + y * scale` was torch's addcmul,
+  promoting a bfloat16 y element by element at a fifth of the
+  bandwidth (38.8 ms a clip). One Triton pass does it in 10.9 ms, and
+  a clip decodes in 0.299 s against 0.316.
+- **Tried and not kept**:
+  - qkv_heads a tile a program, writing the tiles' means as it goes:
+    slower than the two passes it replaced.
+  - Gathering 128 keys an iteration by TMA gather4: 31.5 ms against
+    12.1.
+  - The head dim split over two programs, so that four fit an SM's
+    TMEM: 19.9 ms, the QK twice costing more than the occupancy wins.
+  - The fine pass writing the o projection's MXFP8 itself: the
+    quantize saved, the kernel 5% slower.
+  - The VAE's GEMMs in MXFP8: slower at its shapes (0.332 s a clip),
+    and 32.4 dB from bfloat16's frames.
+- **Where a step goes now** (NVFP4): sparse attention 0.68 s (with
+  FA4's dense rows), GEMMs 0.44 s, the rest 0.28 s. The floor on one
+  B200 is about 0.8 s:
+  - the sparse attention's 0.24 PFLOP a step at FA4's rate is 0.19 s;
+  - the GEMMs' 1.6 PFLOP is 0.36 s at FP8 peak and less in NVFP4;
+  - the passes over memory are about 0.15 s at bandwidth.
+  The gap is the fine pass: Triton's M = 64 MMAs, two CTAs an SM
+  (TMEM) and a serial QK → softmax → PV chain hold it at about
+  400 TFLOPS. What would close it is a CuTe kernel with FA4's
+  warp-specialized ping-pong on 64-row tiles. The fine pass runs at about
   400 TFLOPS against FA4's 1,280. FA4's Blackwell kernel ties its
   softmax threads to 128 query rows, so 64-row tiles need a kernel of
   their own in CuTe, or neighbouring tiles paired over their picks'

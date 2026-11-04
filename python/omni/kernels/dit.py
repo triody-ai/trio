@@ -71,6 +71,30 @@ def _gated_add(X, H, GATE, WHICH, stride_x, stride_h, stride_m, n, alpha, BLOCK:
     tl.store(X + row * stride_x + i, _rounded(x + _rounded(h * g, dt), dt).to(dt), mask=ok)
 
 
+@triton.jit
+def _scaled_add(H, Y, SCALE, OUT, n, stride_h, stride_y, BLOCK: tl.constexpr):
+    row = tl.program_id(1).to(tl.int64)
+    i = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+    ok = i < n
+    h = tl.load(H + row * stride_h + i, mask=ok, other=0.0)
+    y = tl.load(Y + row * stride_y + i, mask=ok, other=0.0).to(tl.float32)
+    s = tl.load(SCALE + i, mask=ok, other=0.0)
+    tl.store(OUT + row * n + i, h + y * s, mask=ok)
+
+
+@register("scaled_add", cuda)
+def scaled_add(h, y, scale):
+    """`reference.scaled_add` in one pass: torch's addcmul promotes a bfloat16 y element by element, at a fifth of
+    the bandwidth."""
+    shape, n = h.shape, h.shape[-1]
+    h2, y2 = h.reshape(-1, n), y.reshape(-1, n)
+    if h2.stride(-1) != 1 or y2.stride(-1) != 1:
+        h2, y2 = h2.contiguous(), y2.contiguous()
+    out = torch.empty(h2.shape, dtype=torch.float32, device=h.device)
+    _scaled_add[(triton.cdiv(n, 1024), h2.shape[0])](h2, y2, scale, out, n, h2.stride(0), y2.stride(0), BLOCK=1024)
+    return out.view(shape)
+
+
 @register("gated_add", cuda)
 def gated_add(x, h, gate, which, alpha=1.0):
     n, hidden = x.shape

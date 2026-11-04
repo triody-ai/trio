@@ -1981,22 +1981,23 @@ class FusedAttention:
 def fuse(vae, device: torch.device) -> None:
     """Every block of the video VAE's decoder on omni's kernels: its attention on `FusedAttention`, and the rest
     of it (MiniMaxH3VideoTransformerBlock.forward) on the RMS norm and SwiGLU passes, each residual update one
-    `addcmul`.  The residual stream, the norms and the scales stay in float32, as diffusers keeps them."""
-    rms_norm, silu_mul = select("rms_norm", device), select("silu_mul", device)
+    pass (`scaled_add`).  The residual stream, the norms and the scales stay in float32, as diffusers keeps them.
+    (Its GEMMs in MXFP8 were measured and not kept: slower at its shapes, and 32 dB from bfloat16's frames.)"""
+    rms_norm, silu_mul, scaled_add = (select(op, device) for op in ("rms_norm", "silu_mul", "scaled_add"))
     for block in vae.decoder.transformer_blocks:
         block.attn.set_processor(FusedAttention(block.attn, device))
-        block.forward = _block(block, rms_norm, silu_mul)
+        block.forward = _block(block, rms_norm, silu_mul, scaled_add)
 
 
-def _block(block, rms_norm, silu_mul):
+def _block(block, rms_norm, silu_mul, scaled_add):
     proj, out, dtype = block.ff.net[0].proj, block.ff.net[2], block.attn.to_q.weight.dtype
 
     def forward(hidden_states: torch.Tensor, rotary_emb=None) -> torch.Tensor:
-        h = torch.addcmul(hidden_states, block.attn(rms_norm(hidden_states, block.norm1.weight, block.norm1.eps)
-                                                     .to(dtype), rotary_emb), block.scale1)
+        h = scaled_add(hidden_states, block.attn(rms_norm(hidden_states, block.norm1.weight, block.norm1.eps)
+                                                 .to(dtype), rotary_emb), block.scale1)
         value, gate = F.linear(rms_norm(h, block.norm2.weight, block.norm2.eps).to(dtype), proj.weight,
                                proj.bias).chunk(2, dim=-1)
-        return torch.addcmul(h, out(silu_mul(gate, value)), block.scale2)
+        return scaled_add(h, out(silu_mul(gate, value)), block.scale2)
 
     return forward
 

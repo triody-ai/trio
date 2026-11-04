@@ -188,6 +188,13 @@ def modulated_norm(x: torch.Tensor, weight: torch.Tensor, eps: float, shift: tor
     return (rms_norm(x, weight, eps) * (1.0 + scale)[which]) + shift[which]
 
 
+@register("scaled_add", always)
+def scaled_add(h: torch.Tensor, y: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
+    """A residual update kept in float32: h + y * scale, h and scale float32 (scale broadcast over rows), y any
+    dtype; `torch.addcmul`'s."""
+    return torch.addcmul(h, y, scale)
+
+
 @register("gated_add", always)
 def gated_add(x: torch.Tensor, h: torch.Tensor, gate: torch.Tensor, which: torch.Tensor, alpha: float = 1.0) -> None:
     """The gated residual, into x [n, hidden]: x += h * gate, row i by row which[i] of gate [K, hidden]; h

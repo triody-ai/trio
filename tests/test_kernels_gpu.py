@@ -434,3 +434,14 @@ def test_vsa_s_top_k_is_torch_s():
     got = sparse.tile_topk(scores, t.prefix, t.keep)
     want = reference.tile_topk(scores, t.prefix, t.keep)
     assert torch.equal(got.sort(-1).values, want.sort(-1).values)
+
+
+def test_a_float32_residual_update_is_addcmul_s():
+    """The video VAE's residual h + y * scale in one pass is torch's addcmul, a bfloat16 y promoted."""
+    from omni.kernels import dit
+
+    g = torch.Generator(device="cuda").manual_seed(0)
+    h = torch.randn(7, 1285, 2048, device="cuda", generator=g)
+    y = torch.randn(7, 1285, 2048, device="cuda", dtype=torch.bfloat16, generator=g)
+    scale = torch.randn(2048, device="cuda", generator=g)
+    torch.testing.assert_close(dit.scaled_add(h, y, scale), torch.addcmul(h, y, scale), rtol=1e-6, atol=1e-6)

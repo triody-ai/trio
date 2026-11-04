@@ -841,7 +841,7 @@ def single_b200(prompt: str, fp8: bool = False, vsa: bool = False, fp4: bool = F
         hf_cache.commit()
 
     if fp8 or fp4:  # the one-pass quantizers against the references, on this card, before anything is timed
-        _pytest("tests/test_kernels_gpu.py", "-k", "tile or mx or fp8 or fp4 or nvfp4 or top_k")
+        _pytest("tests/test_kernels_gpu.py", "-k", "tile or mx or fp8 or fp4 or nvfp4 or top_k or residual")
         import torch
 
         from omni.kernels import dit, reference
