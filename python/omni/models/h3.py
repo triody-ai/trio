@@ -47,6 +47,8 @@ from .snac import adopt
 #: H3 reads the text encoder's hidden state after this many layers: not the last one, which is post-norm.
 ENCODER_LAYER = 50
 FPS = 24
+#: The rows a launch of a stepper split by rows takes at most: as many draws as side by side.
+ROWS = 8
 #: Rows of the AdaLN table a row takes, by modality: a checkpoint contract.
 VIDEO, TEXT, AUDIO = 0, 1, 2
 MODALITIES = 3
@@ -845,12 +847,14 @@ class H3(Stepper):
 
     def __init__(self, model: str, canvas: Canvas, steps: int = 50, dtype: torch.dtype = torch.bfloat16,
                  name: str = "h3", largest: Canvas | None = None, weights: str = "transformer",
-                 student: Student | None = None):
+                 student: Student | None = None, split: str = "sequence"):
         """`canvas`: a request's that names none (its cond is just its seed), and the one it warms at.  `largest`:
         the largest a request may name (its cond [seed, frames, height, width]), which a latent page is sized for;
         `canvas` unless said.  `weights`: the checkpoint's transformer, `transformer` for t2va and fl2va and
         `transformer_ref` for ref2va (`REF2VA`), the same model trained apart.  `student`: a few-step student of
-        `transformer` (FastH3), which steps between its own positions in place of `steps` evenly spaced ones."""
+        `transformer` (FastH3), which steps between its own positions in place of `steps` evenly spaced ones.
+        `split`: how a group of devices shares a step, "sequence" (Ulysses: every row over every device) or "rows"
+        (each device whole rows of its own: draws side by side, a device each, nothing exchanged in a forward)."""
         self.path = loader.resolve(model)
         self.weights = weights
         self.cfg = H3Config.load(self.path, weights)
@@ -865,8 +869,11 @@ class H3(Stepper):
         self.sigmas = sigmas(grid, shift["scheduler"]), sigmas(grid, shift["audio_scheduler"])
         # The two grids step together; a shorter one (a shift that collapsed points) ends the loop, as diffusers' zip.
         forwards = min(len(s) for s in self.sigmas) - 1
-        self.manifest = Manifest(name=name, steps=forwards, max_tokens=1, max_rows=1,
-                                 state_pages=(self.largest.page_floats * 4, 1), parallel="sequence")
+        if split not in ("sequence", "rows"):
+            raise ValueError(f"a step splits by sequence or by rows, not {split!r}")
+        self.split = split
+        self.manifest = Manifest(name=name, steps=forwards, max_tokens=1, max_rows=1 if split == "sequence" else ROWS,
+                                 state_pages=(self.largest.page_floats * 4, 1), parallel=split)
 
     # ----- weights -----
 
@@ -934,11 +941,13 @@ class H3(Stepper):
         self.device = b.device
         self.binding = b
         self.group = b.group
-        if c.heads % b.group.size:
-            raise ValueError(f"{c.heads} heads do not split over {b.group.size} devices")
+        # The devices a row's sequence is split over: the group, or split by rows, this device alone.
+        self.seq = b.group if self.split == "sequence" else Group()
+        if c.heads % self.seq.size:
+            raise ValueError(f"{c.heads} heads do not split over {self.seq.size} devices")
         # A device's share of the heads attends in two parts where it halves (on four, 14 of the 56 heads in two
         # of 7), so that one part's rows travel while the other part is projected, or attends (`Group.attend`).
-        self.parts = 2 if b.group.size > 1 and c.heads // b.group.size % 2 == 0 else 1
+        self.parts = 2 if self.seq.size > 1 and c.heads // self.seq.size % 2 == 0 else 1
         shapes = self._shapes()
         self.run = b.arena.reserve(weight_bytes([(s, self._dtype(n)) for n, s in shapes]))
         self.w = {n: self.run.tensor(s, self._dtype(n)) for n, s in shapes}
@@ -956,7 +965,7 @@ class H3(Stepper):
             # head, d], so that a part's projection is one GEMM over its rows.  The refiner's run whole.
             for i in range(c.layers):
                 qkv = self.w[f"{i}.qkv"]
-                parts = qkv.view(3, b.group.size, self.parts, -1, c.head_dim, c.hidden).permute(2, 0, 1, 3, 4, 5)
+                parts = qkv.view(3, self.seq.size, self.parts, -1, c.head_dim, c.hidden).permute(2, 0, 1, 3, 4, 5)
                 qkv.copy_(parts.reshape(qkv.shape))
         # The pages are the leader's: the others get what a step needs from it.
         self.latents = b.arena.pages(b.state_class, (self.largest.page_floats,), torch.float32) if b.group.leader else None
@@ -977,7 +986,7 @@ class H3(Stepper):
         connect and the memory a step takes is held now, so the first request runs as every later one."""
         cv, zeros = self.canvas, partial(torch.zeros, device=self.device)
         self.forward(zeros(16, self.cfg.text_dim, dtype=self.dtype), zeros(cv.video_rows, cv.row_width),
-                     zeros(cv.audio_rows, cv.audio_channels), zeros(2), self.ready(Layout.t2va(16, cv, self.group)))
+                     zeros(cv.audio_rows, cv.audio_channels), zeros(2), self.ready(Layout.t2va(16, cv, self.seq)))
 
     # ----- the model, over one packed sequence -----
 
@@ -1003,7 +1012,7 @@ class H3(Stepper):
                 raise ValueError(f"a {canvas.frames}-frame {canvas.width}x{canvas.height} video is larger than the "
                                  f"{self.largest.frames}-frame {self.largest.width}x{self.largest.height} this serves")
             text, rows = (sum(len(ps) for _, _, ps in pages) for pages in self.inputs(r.elements))
-            layout = Layout.fl2va(text, canvas, want.keyframes, want.vision, self.group, want.references)
+            layout = Layout.fl2va(text, canvas, want.keyframes, want.vision, self.seq, want.references)
             if rows != layout.conditions + layout.audio_conditions:
                 raise ValueError(f"{rows} condition rows, not the {layout.conditions + layout.audio_conditions} its "
                                  f"keyframes and references make")
@@ -1053,7 +1062,7 @@ class H3(Stepper):
         audio's, a condition's; and `cond`, the condition rows [layout.conditions, row_width], which the video's
         projection embeds.  The sequence is the layout's segments; this device embeds its run of them and carries
         it through the blocks, every row modulated by its own (time, modality)."""
-        c, w, g = self.cfg, self.w, self.group
+        c, w, g = self.cfg, self.w, self.seq
 
         # The text refiner attends over the whole text, which is short: every device runs it and keeps its rows.
         txt = F.linear(text.to(self.dtype), w["context.w"], w["context.b"])
@@ -1141,53 +1150,82 @@ class H3(Stepper):
 
     @torch.inference_mode()
     def step(self, rows: list) -> list | None:
+        """A step of every row.  Split by the sequence, a row at a time: every device takes the row's inputs, carries
+        its run of the sequence through the forward and steps it, and the leader gathers the runs back.  Split by
+        rows, the i-th row is device i % size's alone: every device takes every row's inputs first, then each runs
+        its own rows' forwards, with nothing to exchange, and only then does the leader gather them, so that no
+        device waits on another's forward."""
         g = self.group
-        outs = []
-        for r in rows:
-            layout = self.layout(r)
-            cv = layout.canvas
-            empty = partial(torch.empty, dtype=torch.float32, device=self.device)
-            cond = cond_audio = None
-            if g.leader:
-                ppc = self.latents.shape[1]
-                page = self.latents[r.pages[0] // ppc, r.pages[0] % ppc][: cv.page_floats]
-                hidden, rows_ = self.inputs(r.elements)
-                text = self.read(hidden, self.cfg.text_dim, self.dtype)
-                # The request's generator draws the conditions' noise first, every step the same, and then, at the
-                # first step, the latents'.
-                rng = torch.Generator().manual_seed(layout.seed)
-                if rows_:
-                    cond, cond_audio = self.conditioned(layout, self.read(rows_, cv.row_width, torch.float32), rng)
-                if r.step == 0:
-                    self.noise(cv, *cv.split(page), rng)
-            else:
-                page = empty(cv.page_floats)
-                text = torch.empty(layout.text, self.cfg.text_dim, dtype=self.dtype, device=self.device)
-                if layout.conditions:
-                    cond = empty(layout.conditions, cv.row_width)
-                if layout.audio_conditions:
-                    cond_audio = empty(layout.audio_conditions, cv.audio_channels)
-            for x in (page, text, cond, cond_audio):
-                if x is not None:
-                    g.broadcast(x)
-            video, audio = cv.split(page)
-            (sv, sa), i = self.sigmas, r.step
-            tv, ta = 1 - sv[i], 1 - sa[i]
-            times = torch.stack([tv, ta, torch.clamp(tv, min=CONDITION), torch.ones_like(tv)])[: layout.times]
-            v_video, v_audio = self.forward(text, video, audio, times, layout, cond, cond_audio)
-            # Each device steps its own rows; the leader gathers them back into the page.
-            (vs, vn, _), (as_, an, _) = layout.mine["video"], layout.mine["audio"]
-            v = euler(video[vs : vs + vn], v_video, tv, sv[i], sv[i + 1])
-            a = euler(audio[as_ : as_ + an], v_audio, ta, sa[i], sa[i + 1])
-            v, a = g.gather(v, layout.counts["video"]), g.gather(a, layout.counts["audio"])
-            if g.leader:
-                video.copy_(v)
-                audio.copy_(a)
-            # The state is the output: the last step hands the page itself to the decoder.
-            last = r.step + 1 == r.steps
-            # A position a clip, for the decoder to decode a step each.
-            outs.append([(("pages", self.binding.state_class, list(r.pages)), cv.clips)] if last else None)
-        return outs if g.leader else None
+        if self.split == "sequence":
+            for r in rows:
+                layout, inputs = self.take(r)
+                self.put(layout, inputs[0], *self.advance(r, layout, *inputs), layout.counts)
+        else:
+            taken = [self.take(r) for r in rows]
+            mine = {i: self.advance(r, layout, *inputs) for i, (r, (layout, inputs)) in enumerate(zip(rows, taken))
+                    if i % g.size == g.rank}
+            for i, (layout, inputs) in enumerate(taken):
+                owner = i % g.size
+                v, a = mine.get(i) or (torch.empty(0, layout.canvas.row_width, device=self.device),
+                                       torch.empty(0, layout.canvas.audio_channels, device=self.device))
+                counts = {s: [layout.counts[s][0] if k == owner else 0 for k in range(g.size)] for s in ("video", "audio")}
+                self.put(layout, inputs[0], v, a, counts)
+        if not g.leader:
+            return None
+        # The state is the output: the last step hands the page itself to the decoder, a position a clip.
+        return [[(("pages", self.binding.state_class, list(r.pages)), self.layout(r).canvas.clips)]
+                if r.step + 1 == r.steps else None for r in rows]
+
+    def take(self, r) -> tuple[Layout, tuple]:
+        """A row's layout and what its step reads, on every device: its latent page, its text and its conditions,
+        read on the leader (which at the first step draws the noise into the page) and broadcast to the others."""
+        g, layout = self.group, self.layout(r)
+        cv = layout.canvas
+        empty = partial(torch.empty, dtype=torch.float32, device=self.device)
+        cond = cond_audio = None
+        if g.leader:
+            ppc = self.latents.shape[1]
+            page = self.latents[r.pages[0] // ppc, r.pages[0] % ppc][: cv.page_floats]
+            hidden, rows_ = self.inputs(r.elements)
+            text = self.read(hidden, self.cfg.text_dim, self.dtype)
+            # The request's generator draws the conditions' noise first, every step the same, and then, at the
+            # first step, the latents'.
+            rng = torch.Generator().manual_seed(layout.seed)
+            if rows_:
+                cond, cond_audio = self.conditioned(layout, self.read(rows_, cv.row_width, torch.float32), rng)
+            if r.step == 0:
+                self.noise(cv, *cv.split(page), rng)
+        else:
+            page = empty(cv.page_floats)
+            text = torch.empty(layout.text, self.cfg.text_dim, dtype=self.dtype, device=self.device)
+            if layout.conditions:
+                cond = empty(layout.conditions, cv.row_width)
+            if layout.audio_conditions:
+                cond_audio = empty(layout.audio_conditions, cv.audio_channels)
+        for x in (page, text, cond, cond_audio):
+            if x is not None:
+                g.broadcast(x)
+        return layout, (page, text, cond, cond_audio)
+
+    def advance(self, r, layout: Layout, page, text, cond, cond_audio) -> tuple[torch.Tensor, torch.Tensor]:
+        """A row's forward and Euler step on this device's run of its sequence: the run's new video and audio rows."""
+        video, audio = layout.canvas.split(page)
+        (sv, sa), i = self.sigmas, r.step
+        tv, ta = 1 - sv[i], 1 - sa[i]
+        times = torch.stack([tv, ta, torch.clamp(tv, min=CONDITION), torch.ones_like(tv)])[: layout.times]
+        v_video, v_audio = self.forward(text, video, audio, times, layout, cond, cond_audio)
+        (vs, vn, _), (as_, an, _) = layout.mine["video"], layout.mine["audio"]
+        return (euler(video[vs : vs + vn], v_video, tv, sv[i], sv[i + 1]),
+                euler(audio[as_ : as_ + an], v_audio, ta, sa[i], sa[i + 1]))
+
+    def put(self, layout: Layout, page, v, a, counts: dict) -> None:
+        """Every device's new rows of a row, `counts` of them each, gathered on the leader into its page."""
+        g = self.group
+        v, a = g.gather(v, counts["video"]), g.gather(a, counts["audio"])
+        if g.leader:
+            video, audio = layout.canvas.split(page)
+            video.copy_(v)
+            audio.copy_(a)
 
 
 # ----- a request ------------------------------------------------------------------------------------------------
@@ -1552,26 +1590,32 @@ class Clips:
     z: torch.Tensor  # [1, C, frames (padded to whole clips), h, w], the VAE's dtype
     overlap: torch.Tensor | None = None
     made: int = 0
-    sound: torch.Tensor | None = None  # [2, samples], the leader's
+    sound: torch.Tensor | None = None  # [2, samples], the writer's
     writer: object = None
+    writes: bool = False  # this device decodes the sound and writes the mp4
 
 
 class Decoder(Stepper):
     """The VAEs' decoders, diffusers' modules moved into the arena (their encoders dropped): a request's latent
     page in, its mp4 out a clip at a time.  The latents are a position a clip (`Canvas.clips`); each step decodes
     the next clip, blends it into the one before as diffusers' `_decode` does, and hands on the bytes of the mp4
-    it completed: the first carry the sound, whole, and the last close the file.  On a group of devices the
-    video VAE's tiles are shared out over it (`tiled`); the leader writes the mp4."""
+    it completed: the first carry the sound, whole, and the last close the file.  On a group of devices, split by
+    tiles, each clip's tiles are shared out over it (`tiled`) and the leader writes the mp4; split by rows, each
+    video is a device's own, from its first clip to its last, which writes it."""
 
     def __init__(self, model: str, canvas: Canvas, dtype: torch.dtype = torch.bfloat16, name: str = "decoder",
-                 largest: Canvas | None = None):
+                 largest: Canvas | None = None, split: str = "tiles"):
         """`canvas` and `largest` as H3's: a request names its canvas in its cond, [frames, height, width], or
-        takes `canvas`."""
+        takes `canvas`.  `split`: how a group of devices shares the work, "tiles" or "rows"."""
         self.path = loader.resolve(model)
         self.geometry = Geometry.load(self.path)
         self.canvas, self.largest = canvas, largest or canvas
         self.dtype = dtype
-        self.manifest = Manifest(name=name, stride=1, max_tokens=1, max_rows=1, parallel="tiles")
+        if split not in ("tiles", "rows"):
+            raise ValueError(f"a decoder splits by tiles or by rows, not {split!r}")
+        self.split = split
+        self.manifest = Manifest(name=name, stride=1, max_tokens=1, max_rows=1 if split == "tiles" else ROWS,
+                                 parallel=split)
 
     def bind(self, b: Binding) -> None:
         from diffusers import AutoencoderKLMiniMaxH3, AutoencoderKLMiniMaxH3Audio
@@ -1583,8 +1627,10 @@ class Decoder(Stepper):
         self.audio_vae = AutoencoderKLMiniMaxH3Audio.from_pretrained(self.path / "audio_vae", torch_dtype=self.dtype).eval()
         del self.vae.encoder, self.vae.quant_conv, self.audio_vae.encoder  # the conditioner's
         self.runs = [adopt(self.vae, b.arena), adopt(self.audio_vae, b.arena)]
-        tiled(self.vae, b.group)
+        tiled(self.vae, b.group if self.split == "tiles" else Group())
+        fuse_attention(self.vae, b.device)
         self.views: dict[int, torch.Tensor] = {}  # page class -> its pages, as latents
+        self.owners: dict[tuple[int, int], int] = {}  # split by rows, (request, node) -> the device it is decoded on
         self.videos: dict[tuple[int, int], Clips] = {}  # (request, node) -> its video, until its last clip
         self.warm()
 
@@ -1593,10 +1639,11 @@ class Decoder(Stepper):
         """A video of zeros decoded and written, every clip and tile of it: the kernels are chosen for every tile's
         shape now, and the encoder opened, not under the first video (whose decoder took 3.79 s, the ones after it
         3.2)."""
-        video = self.start(torch.zeros(self.canvas.page_floats, device=self.device), self.canvas)
+        writes = self.group.leader or self.split == "rows"
+        video = self.start(torch.zeros(self.canvas.page_floats, device=self.device), self.canvas, writes)
         for i in range(self.canvas.clips):
             frames = self.clip(video, i)
-            if frames is not None:  # the leader's
+            if frames is not None:  # the writer's
                 self.write(video, frames, i)
 
     def latents(self, element) -> torch.Tensor:
@@ -1612,9 +1659,9 @@ class Decoder(Stepper):
         return tuple(torch.tensor(vae.config[k], device=self.device) for k in ("latents_mean", "latents_std"))
 
     @torch.inference_mode()
-    def start(self, page: torch.Tensor, cv: Canvas) -> Clips:
+    def start(self, page: torch.Tensor, cv: Canvas, writes: bool) -> Clips:
         """A request's video before its first clip: its latents denormalized (diffusers' MiniMaxH3AfterDenoiseStep)
-        and padded to whole clips as `_decode` pads them; on the leader its sound decoded, whole, and its mp4
+        and padded to whole clips as `_decode` pads them; where it `writes`, its sound decoded, whole, and its mp4
         opened."""
         video_rows, audio_rows = cv.split(page)
         mean, std = self.stats(self.vae)
@@ -1623,8 +1670,8 @@ class Decoder(Stepper):
         pad = (-(z.shape[2] + self.vae.config.token_drop)) % self.vae.tokens_chunk_size
         if pad:
             z = torch.cat([z, z[:, :, -1:].repeat(1, 1, pad, 1, 1)], dim=2)
-        video = Clips(cv, z)
-        if self.group.leader:
+        video = Clips(cv, z, writes=writes)
+        if writes:
             mean, std = self.stats(self.audio_vae)
             a = audio_rows.view(STEREO, cv.audio_latents, cv.audio_channels).transpose(1, 2)  # a batch item a channel
             video.sound = self.audio_vae.decode(a * std.view(-1, 1) + mean.view(-1, 1), return_dict=False)[0].float()[:, 0]
@@ -1635,7 +1682,7 @@ class Decoder(Stepper):
     def decode(self, page: torch.Tensor, cv: Canvas) -> tuple[torch.Tensor, torch.Tensor]:
         """A latent page as frames [F, H, W, 3] (uint8 RGB) and sound [2, samples] (float32), every clip, no mp4:
         on the leader, what the client's mp4 is made of."""
-        video = self.start(page, cv)
+        video = self.start(page, cv, self.group.leader)
         return torch.cat([self.clip(video, i) for i in range(cv.clips)]), video.sound
 
     def open(self, cv: Canvas, sound: torch.Tensor):
@@ -1647,7 +1694,7 @@ class Decoder(Stepper):
     @torch.inference_mode()
     def clip(self, video: Clips, i: int) -> torch.Tensor | None:
         """Clip i of a video decoded and blended into the one before: the frames it finished [f, H, W, 3] (uint8
-        RGB), on the leader; None elsewhere.  `_decode`, a clip at a time: a clip's frames are final but for the
+        RGB), where the video is written; None elsewhere.  `_decode`, a clip at a time: a clip's frames are final but for the
         overlap the next one blends into, and the last clip's take that overlap too."""
         vae, cv = self.vae, video.canvas
         n = vae.tokens_chunk_size
@@ -1667,7 +1714,7 @@ class Decoder(Stepper):
             done.append(video.overlap)
         pixels = torch.cat(done, dim=2)[0][:, : cv.frames - video.made].float()  # [3, f, H, W]; past the end, padding
         video.made += pixels.shape[1]
-        if not self.group.leader:
+        if not video.writes:
             return None
         mean_px, std_px = (torch.tensor(v, device=self.device).view(-1, 1, 1, 1) for v in (PIXEL_MEAN, PIXEL_STD))
         return ((pixels * std_px + mean_px).clamp(0, 1) * 255).round().to(torch.uint8).permute(1, 2, 3, 0)
@@ -1687,28 +1734,117 @@ class Decoder(Stepper):
         return data + video.writer.close() if i + 1 == video.canvas.clips else data
 
     def end(self, request: int) -> None:
-        for key in [k for k in self.videos if k[0] == request]:
-            del self.videos[key]
+        for d in (self.videos, self.owners):
+            for key in [k for k in d if k[0] == request]:
+                del d[key]
 
     def step(self, rows: list) -> list | None:
+        if self.split == "rows":
+            return self.step_rows(rows)
         g = self.group
         outs = []
         for r in rows:
             key = r.request, r.node
             if key not in self.videos:
-                cv = self.geometry.canvas(*r.cond[1]) if r.cond else self.canvas
-                if g.leader:
-                    (element,) = r.elements
-                    page = self.latents(element)[: cv.page_floats]
-                else:
-                    page = torch.empty(cv.page_floats, dtype=torch.float32, device=self.device)
-                self.videos[key] = self.start(g.broadcast(page), cv)
+                self.videos[key] = self.start(g.broadcast(self.page(r)), self.cv(r), g.leader)
             video = self.videos[key]
             frames = self.clip(video, r.from_pos)
             if r.from_pos + 1 == video.canvas.clips:
                 del self.videos[key]
             outs.append([(("bytes", self.write(video, frames, r.from_pos)), 1)] if g.leader else None)
         return outs if g.leader else None
+
+    def step_rows(self, rows: list) -> list | None:
+        """Split by rows: each video a device's own, the least busy one's at its first clip, which every device
+        works out alike.  The leader sends a video's page at its first clip; each device decodes and writes the
+        clips of its own videos, and the leader gathers what they wrote."""
+        g = self.group
+        for r in rows:
+            key = r.request, r.node
+            if key not in self.owners:
+                busy = [sum(1 for o in self.owners.values() if o == k) for k in range(g.size)]
+                self.owners[key] = min(range(g.size), key=lambda k: (busy[k], k))
+                page = g.broadcast(self.page(r))
+                if self.owners[key] == g.rank:
+                    self.videos[key] = self.start(page, self.cv(r), True)
+        wrote = []
+        for r in rows:
+            key = r.request, r.node
+            data = b""
+            if self.owners[key] == g.rank:
+                video = self.videos[key]
+                data = self.write(video, self.clip(video, r.from_pos), r.from_pos)
+                if r.from_pos + 1 == video.canvas.clips:
+                    del self.videos[key]
+            wrote.append(data)
+        # What every device wrote of every row (only a row's own device wrote any), gathered on the leader: the
+        # lengths first, then the bytes, a device's after the one before's.
+        lengths = g.gather(torch.tensor([[len(d) for d in wrote]], device=self.device), [1] * g.size)
+        blob = b"".join(wrote)
+        mine = (torch.frombuffer(bytearray(blob), dtype=torch.uint8).to(self.device) if blob
+                else torch.empty(0, dtype=torch.uint8, device=self.device))
+        totals = lengths.sum(1).tolist() if g.leader else [0] * g.size
+        everything = g.gather(mine, totals)
+        for r in rows:
+            if r.from_pos + 1 == self.cv(r).clips:
+                del self.owners[r.request, r.node]
+        if not g.leader:
+            return None
+        lengths, data = lengths.tolist(), everything.cpu().numpy().tobytes()
+        at = [sum(totals[:k]) for k in range(g.size)]
+        return [[(("bytes", b"".join(data[at[k] + sum(lengths[k][:j]) : at[k] + sum(lengths[k][: j + 1])]
+                                     for k in range(g.size))), 1)] for j in range(len(rows))]
+
+    def cv(self, r) -> Canvas:
+        return self.geometry.canvas(*r.cond[1]) if r.cond else self.canvas
+
+    def page(self, r) -> torch.Tensor:
+        """A row's latent page, as the leader reads it; elsewhere a place to receive it."""
+        cv = self.cv(r)
+        if self.group.leader:
+            (element,) = r.elements
+            return self.latents(element)[: cv.page_floats]
+        return torch.empty(cv.page_floats, dtype=torch.float32, device=self.device)
+
+
+class FusedAttention:
+    """The video VAE's attention (MiniMaxH3VideoAttnProcessor) on omni's kernels: q, k and v one projection, then
+    `qkv_heads`, the DiT's pass that RMS-norms q and k over each head and rotates their first channels, in one read
+    and one write.  It rounds where diffusers' processor does (the norms in float32, rounded to the projections'
+    dtype; the rotation's products and sums in it), so the frames are the ones it makes; what it saves is the
+    float32 copies and the concatenations around them, half a clip's decode on a B200."""
+
+    def __init__(self, attn, device: torch.device):
+        a = attn
+        self.w = torch.cat([a.to_q.weight, a.to_k.weight, a.to_v.weight])
+        self.b = torch.cat([a.to_q.bias, a.to_k.bias, a.to_v.bias])
+        self.ones = torch.ones(a.dim_head, dtype=torch.float32, device=self.w.device)
+        self.eps = a.norm_q.eps
+        self.heads, self.d = a.heads, a.dim_head
+        self.qkv_heads = select("qkv_heads", device)
+
+    def __call__(self, attn, hidden_states: torch.Tensor, rotary_emb=None) -> torch.Tensor:
+        from torch.nn.attention import sdpa_kernel
+
+        from ..kernels.reference import SDPA
+
+        b, s, _ = hidden_states.shape
+        qkv = F.linear(hidden_states, self.w, self.b).view(b * s, -1)
+        rope = None
+        if rotary_emb is not None:  # [b, s, 1, 2 r]: the angles twice over; the pass takes them once, in the dtype
+            r = rotary_emb[0].shape[-1] // 2
+            rope = tuple(x[:, :, 0, :r].reshape(b * s, r).to(qkv.dtype) for x in rotary_emb)
+        q, k, v = (x[0].view(b, s, self.heads, self.d).transpose(1, 2)
+                   for x in self.qkv_heads(qkv, self.ones, self.ones, self.eps, rope, 1))
+        with sdpa_kernel(SDPA, set_priority=True):
+            o = F.scaled_dot_product_attention(q, k, v)
+        return attn.to_out[0](o.transpose(1, 2).reshape(b, s, self.heads * self.d))
+
+
+def fuse_attention(vae, device: torch.device) -> None:
+    """Every block of the video VAE's decoder on `FusedAttention`."""
+    for block in vae.decoder.transformer_blocks:
+        block.attn.set_processor(FusedAttention(block.attn, device))
 
 
 def tiled(vae, group: Group) -> None:

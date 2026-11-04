@@ -1098,6 +1098,22 @@ def test_draws_read_the_prompt_once_and_each_is_the_video_of_its_seed(checkpoint
     assert [draws[f"decoder.{i}.av"] for i in range(3)] == alone and len(set(alone)) == 3
 
 
+def test_the_vae_s_attention_on_omni_s_kernels_is_diffusers(checkpoint):
+    """The decoder's blocks on `FusedAttention` (one projection, the norms and rotation in one pass): the clip
+    diffusers' own processor makes."""
+    from diffusers import AutoencoderKLMiniMaxH3
+
+    root, _ = checkpoint
+    vae = AutoencoderKLMiniMaxH3.from_pretrained(root / "vae").eval()
+    z = torch.randn(1, 24, vae.tokens_chunk_size + vae.token_overlap, 2, 4, generator=torch.Generator().manual_seed(0))
+    with torch.inference_mode():
+        want = vae._decode_clip(z)
+        h3.fuse_attention(vae, torch.device("cpu"))
+        got = vae._decode_clip(z)
+    assert isinstance(vae.decoder.transformer_blocks[0].attn.processor, h3.FusedAttention)
+    torch.testing.assert_close(got, want, rtol=1e-5, atol=1e-5)
+
+
 def test_a_clip_decoded_a_row_of_tiles_at_a_time_is_diffusers_tile_by_tile(checkpoint):
     """Three rows of three tiles, each row one batch: the frames diffusers' loop makes a tile at a time."""
     from diffusers import AutoencoderKLMiniMaxH3
@@ -1114,6 +1130,32 @@ def test_a_clip_decoded_a_row_of_tiles_at_a_time_is_diffusers_tile_by_tile(check
         h3.tiled(vae, Group())
         got = vae._decode_clip(z)
     torch.testing.assert_close(got, want, rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize("draws", [2, 3])
+def test_draws_side_by_side_a_device_each_are_the_draws_one_device_makes(checkpoint, fasth3, draws):
+    """Split by rows over two CPU worker processes, the transformer and the decoder take a draw a device (three:
+    two on one): every draw's mp4 is, byte for byte, the one a single device makes."""
+    root, _ = checkpoint
+    bundle, _ = fasth3
+    c = canvas(root)
+    request = h3.Requests(root).make(PROMPT, 5, frames=c.frames, size=(c.height, c.width), draws=draws)
+
+    def run(devices: int) -> dict[str, bytes]:
+        split = "rows" if devices > 1 else "sequence"
+        out = {}
+        with Engine(",".join(["cpu"] * devices), memory=256 * MB, processes=devices > 1) as engine:
+            every = tuple(range(devices))
+            engine.add(h3.H3(str(root), c, dtype=torch.float32, student=h3.Student.load(bundle), split=split), every)
+            engine.add(h3.Encoder(str(root), torch.float32, tokens_per_page=4))
+            engine.add(h3.Decoder(str(root), c, torch.float32, split="rows" if devices > 1 else "tiles"), every)
+            request.submit(engine, on_event=lambda e: e[0] == "output" and out.setdefault(e[2], []).append(e[5][1]))
+            while engine.step():
+                pass
+        return {name: b"".join(chunks) for name, chunks in out.items()}
+
+    apart, together = run(2), run(1)
+    assert sorted(apart) == [f"decoder.{i}.av" for i in range(draws)] and apart == together
 
 
 @pytest.mark.parametrize("devices", [2, 3])

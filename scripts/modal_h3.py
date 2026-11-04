@@ -642,6 +642,123 @@ def fasth3_b200(prompt: str, draws: int = 4) -> dict:
     return {"fasth3.json": json.dumps(results, indent=1).encode(), **files}
 
 
+@app.function(gpu="B200", **{**GENERATE, "timeout": 600})
+def probe_decoder() -> dict:
+    """Where a clip's decode goes on a B200, the video VAE alone: diffusers' loop tile by tile, ours a row of tiles
+    a batch under each attention backend diffusers can dispatch to, the kernels of the batched one, and x264 on
+    a clip's frames on this machine's CPU."""
+    import time
+
+    import numpy as np
+    import torch
+    from diffusers import AutoencoderKLMiniMaxH3
+
+    from omni import video
+    from omni.group import Group
+    from omni.models import h3
+
+    vae = AutoencoderKLMiniMaxH3.from_pretrained(Path(_snapshot()) / "vae", torch_dtype=torch.bfloat16).cuda().eval()
+    n = vae.tokens_chunk_size + vae.token_overlap
+    z = torch.randn(1, 24, n, 48, 84, device="cuda", dtype=torch.bfloat16)
+    original = vae._decode_clip
+
+    def timed(fn, reps: int = 3) -> float:
+        fn()
+        torch.cuda.synchronize()
+        t0 = time.perf_counter()
+        for _ in range(reps):
+            fn()
+        torch.cuda.synchronize()
+        return round((time.perf_counter() - t0) / reps, 4)
+
+    out: dict = {}
+    with torch.inference_mode():
+        want = original(z).float()
+        out["diffusers_tile_by_tile"] = timed(lambda: original(z))
+        h3.tiled(vae, Group())
+        out["rows"] = timed(lambda: vae._decode_clip(z))
+        h3.fuse_attention(vae, torch.device("cuda"))
+        got = vae._decode_clip(z).float()
+        out["rows_fused"] = timed(lambda: vae._decode_clip(z))
+        out["fused_vs_diffusers"] = {"mean_abs": round((got - want).abs().mean().item(), 6),
+                                     "max_abs": round((got - want).abs().max().item(), 4),
+                                     "scale": round(want.abs().mean().item(), 4)}
+        with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CUDA]) as prof:
+            vae._decode_clip(z)
+            torch.cuda.synchronize()
+        table = prof.key_averages().table(sort_by="cuda_time_total", row_limit=14, max_name_column_width=70)
+        print(table)
+        out["profile"] = table
+        frames = np.random.randint(0, 255, (17, 768, 1344, 3), dtype=np.uint8)
+        w = video.Writer(1344, 768, 24, np.zeros((2, 32000 * 5), np.float32), 32000, gop=24)
+        t0 = time.perf_counter()
+        w.frames(frames)
+        out["x264_clip_s"] = round(time.perf_counter() - t0, 3)
+    print({k: v for k, v in out.items() if k != "profile"})
+    return out
+
+
+@app.local_entrypoint()
+def decoder_probe():
+    import json
+
+    r = probe_decoder.remote()
+    print(json.dumps({k: v for k, v in r.items() if k != "profile"}, indent=1))
+
+
+@app.function(gpu="B200:4", **{**GENERATE, "timeout": 480})  # a cap on what it may cost
+def fasth3_draws4(prompt: str, rounds: int = 2) -> dict:
+    """Four FastH3 draws of one prompt on four B200s, side by side, a draw a card (`--split rows`): the prompt read
+    once, each card a draw's four steps and its decode and mp4, nothing exchanged in a forward.  `rounds` times,
+    the draws of round i of seeds 4 i + 1 to 4 i + 4.  Every number and mp4, kept as made."""
+    import argparse
+    import json
+    import subprocess
+    import time
+
+    from omni import cli
+    from omni.models import h3
+
+    gpus = subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True,
+                          check=True).stdout.strip().splitlines()
+    model, out = _snapshot(), Path(HF) / "omni" / "fasth3-draws4"
+    out.mkdir(parents=True, exist_ok=True)
+    a = argparse.Namespace(model=model, device=",".join(f"cuda:{i}" for i in range(len(gpus))), memory="140G",
+                           steps=50, seconds=None, frames=124, height=None, width=None, fasth3=_fasth3(),
+                           variant="dense-datafree", student=_whole(), split="rows")
+    results: dict = {"gpus": gpus}
+    files: dict[str, bytes] = {}
+
+    def keep() -> None:
+        (out / "draws4.json").write_text(json.dumps(results, indent=1))
+        hf_cache.commit()
+
+    g = h3.Geometry.load(model)
+    t0 = time.perf_counter()
+    with cli.h3_engine(a, g.canvas()) as (engine, _):
+        results["load_s"] = round(time.perf_counter() - t0, 1)
+        keep()
+        requests = h3.Requests(model)
+        for i in range(rounds):
+            report, mp4s = _draws(engine, requests.make(prompt, 4 * i + 1, draws=4))
+            results[f"round{i}"] = report
+            for name, data in mp4s.items():
+                files[f"round{i}-draw{name.split('.')[1]}.mp4"] = data
+                (out / f"round{i}-draw{name.split('.')[1]}.mp4").write_bytes(data)
+            keep()
+            print(f"round {i}: {json.dumps(report)}")
+    return {"draws4.json": json.dumps(results, indent=1).encode(), **files}
+
+
+@app.local_entrypoint()
+def fasth3_four(prompt: str, rounds: int = 2, out: str = "fasth3-draws4"):
+    """Four FastH3 draws of one prompt on four B200s, a draw a card -> `out`/."""
+    Path(out).mkdir(parents=True, exist_ok=True)
+    for name, data in fasth3_draws4.remote(prompt, rounds).items():
+        (Path(out) / name).write_bytes(data)
+        print(f"{out}/{name}: {len(data) / 2**20:.1f} MiB")
+
+
 @app.local_entrypoint()
 def fasth3(prompt: str, draws: int = 4, out: str = "fasth3"):
     """FastH3 on one B200: a video alone, then `draws` of the one prompt -> `out`/."""

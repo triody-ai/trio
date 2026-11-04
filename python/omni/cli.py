@@ -123,9 +123,11 @@ def h3_engine(a: argparse.Namespace, canvas=None, keyframes: bool = False, large
     which = dict(name=h3.REF2VA, weights=h3.REF2VA_WEIGHTS) if ref2va else {}
     if getattr(a, "fasth3", None):  # four steps between its rungs, in place of a.steps
         which["student"] = h3.Student.load(a.fasth3, a.variant, whole=a.student)
+    rows = getattr(a, "split", "sequence") == "rows"  # draws side by side, a device each
     encoder, transformer, decoder = (h3.Encoder(a.model, dtype),
-                                     h3.H3(a.model, canvas, a.steps, dtype, largest=largest, **which),
-                                     h3.Decoder(a.model, canvas, dtype, largest=largest))
+                                     h3.H3(a.model, canvas, a.steps, dtype, largest=largest,
+                                           split="rows" if rows else "sequence", **which),
+                                     h3.Decoder(a.model, canvas, dtype, largest=largest, split="rows" if rows else "tiles"))
     steppers = [s for s in (encoder, transformer, decoder, vision, conditioner) if s is not None]
     everyone = tuple(range(len(device.split(","))))
     with Engine(device, _memory(a.memory), chunk_for(steppers), processes=len(everyone) > 1) as engine:
@@ -213,6 +215,9 @@ def _fasth3_options(p) -> None:
     p.add_argument("--variant", default="dense-datafree", help="the bundle's variant")
     p.add_argument("--student", help="the student's own checkpoint, whose transformer is read in place of the "
                                      "teacher's with the adapter (which only approximates it)")
+    p.add_argument("--split", choices=["sequence", "rows"], default="sequence",
+                   help="how several devices share h3: every video over all of them (sequence), or each video, a "
+                        "draw, on one of them (rows), side by side with nothing exchanged")
 
 
 def convert_dit(a: argparse.Namespace) -> None:
