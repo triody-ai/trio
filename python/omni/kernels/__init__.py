@@ -46,7 +46,7 @@ def cuda(device: torch.device) -> bool:
 
 
 try:
-    from . import dit, moe, paged  # noqa: E402,F401  (Triton, registers first)
+    from . import dit, moe, paged, sparse  # noqa: E402,F401  (Triton, registers first)
 except ImportError:
     pass
 from . import flash  # noqa: E402,F401  (FlashAttention-3 on Hopper, before torch's)

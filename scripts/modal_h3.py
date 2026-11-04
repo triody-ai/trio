@@ -184,9 +184,10 @@ def check_fasth3() -> dict:
     return out
 
 
-def _whole() -> str:
-    """The student's own checkpoint in the Volume (`download_fasth3_whole`), its transformer and configs."""
-    repo = Path(HF) / "hub" / f"models--{FASTH3_FUSED.replace('/', '--')}"
+def _whole(vsa: bool = False) -> str:
+    """The student's own checkpoint in the Volume (`download_fasth3_whole`), its transformer and configs: the dense
+    student's, or with `vsa` the sparse one's."""
+    repo = Path(HF) / "hub" / f"models--{(FASTH3_VSA if vsa else FASTH3_FUSED).replace('/', '--')}"
     return str(repo / "snapshots" / (repo / "refs" / "main").read_text().strip())
 
 
@@ -812,10 +813,11 @@ def _frames_apart(a: bytes, b: bytes) -> dict:
 
 
 @app.function(gpu="B200", **{**GENERATE, "timeout": 480})
-def single_b200(prompt: str, fp8: bool = False) -> dict:
+def single_b200(prompt: str, fp8: bool = False, vsa: bool = False) -> dict:
     """One FastH3 draft at a time on one B200, as a viewer waits for it: the whole pipeline, warmed once and then
     timed (when its first bytes and its last were out); then `_step_profile` of its transformer as it is bound.
-    With `fp8`, the same seed twice, the GEMMs in bfloat16 and then in float8: how much faster, and how far."""
+    With `fp8`, the same seed twice, the GEMMs in bfloat16 and then in float8: how much faster, and how far.
+    With `vsa`, the student trained with video sparse attention, attending so."""
     import argparse
     import json
     import time
@@ -826,9 +828,9 @@ def single_b200(prompt: str, fp8: bool = False) -> dict:
     model, out = _snapshot(), Path(HF) / "omni" / "fasth3-single"
     out.mkdir(parents=True, exist_ok=True)
     a = argparse.Namespace(model=model, device="cuda:0", memory="140G", steps=50, seconds=None, frames=124,
-                           height=None, width=None, fasth3=_fasth3(), variant="dense-datafree", student=_whole(),
-                           fp8=fp8)
-    results: dict = {"fp8": fp8}
+                           height=None, width=None, fasth3=_fasth3(),
+                           variant="vsa-datafree" if vsa else "dense-datafree", student=_whole(vsa), fp8=fp8)
+    results: dict = {"fp8": fp8, "vsa": vsa}
     files: dict[str, bytes] = {}
     g = h3.Geometry.load(model)
 
@@ -867,12 +869,70 @@ def single_b200(prompt: str, fp8: bool = False) -> dict:
 
 
 @app.local_entrypoint()
-def single(prompt: str, out: str = "fasth3-single", fp8: bool = False):
-    """One FastH3 draft at a time on one B200 (with `fp8`, bfloat16 and float8 GEMMs side by side) -> `out`/."""
+def single(prompt: str, out: str = "fasth3-single", fp8: bool = False, vsa: bool = False):
+    """One FastH3 draft at a time on one B200 (with `fp8`, bfloat16 and float8 GEMMs side by side; with `vsa`, the
+    sparse student) -> `out`/."""
     Path(out).mkdir(parents=True, exist_ok=True)
-    for name, data in single_b200.remote(prompt, fp8).items():
+    for name, data in single_b200.remote(prompt, fp8, vsa).items():
         (Path(out) / name).write_bytes(data)
         print(f"{out}/{name}: {len(data) / 2**20:.1f} MiB")
+
+
+@app.function(gpu="B200", image=image, timeout=600)
+def probe_vsa() -> dict:
+    """VSA's kernels on one B200, no weights: the GPU tests, then at a 5 s 1344x768 video's sequence (207 text and
+    414 audio rows, 37 x 24 x 42 patches; 56 heads of 128) each part's time, and the fine pass's rate over the
+    work it does.  Kept at 90%, and kept whole (every tile, so the fine pass is full attention: against
+    FlashAttention-4, how close and how fast)."""
+    import json
+
+    import torch
+
+    from omni.kernels import select, sparse
+    from omni.models import vsa
+
+    _pytest("tests/test_kernels_gpu.py", "-k", "tile")
+    dev, H, D, out = torch.device("cuda:0"), 56, 128, {}
+    for sparsity in (0.9, 0.0):
+        t = vsa.Tiles.of([(0, 207), (207, 414)], (621, (37, 24, 42)), sparsity).to(dev)
+        S = t.order.numel()
+        q, k, v = (x[:, :, 0] for x in torch.randn(3, H, S, 1, D, device=dev, dtype=torch.bfloat16).unbind(0))
+        gate = torch.randn(S, 4 * H * D, device=dev, dtype=torch.bfloat16)[:, 3 * H * D :].view(S, H, D)
+        picks = {}
+
+        def fine(q, k, v, starts, p, gate, compressed):
+            picks.update(p=p, compressed=compressed)
+            return sparse.tile_attention(q, k, v, starts, p, gate, compressed)
+
+        r = {"S": S, "tiles": t.n, "prefix": t.prefix, "keep": t.keep}
+        r["vsa_s"] = _timed(lambda: vsa.attention(q, k, v, gate, t, sparse.tile_means, fine), 10)
+        r["means_s"] = _timed(lambda: sparse.tile_means(q, t.starts), 10)
+        p, c = picks["p"], picks["compressed"]
+        r["fine_s"] = _timed(lambda: sparse.tile_attention(q, k, v, t.starts, p, gate, c), 10)
+        sizes = t.starts.diff().long()
+        work = H * sizes[: t.prefix].sum().item() * S + (sizes[t.prefix :][None] * sizes[p.long()].sum(-1)).sum().item()
+        r["density"] = round(work / (H * S * S), 4)
+        r["fine_tflops"] = round(4 * D * work / r["fine_s"] / 1e12)
+        r["config"] = str(sparse._tile_attention.best_config)
+        if sparsity == 0.0:
+            fa = select("full_attention", dev)
+            qs, ks, vs = (x.transpose(0, 1) for x in (q, k, v))
+            want, got = fa(qs, ks, vs), sparse.tile_attention(q, k, v, t.starts, p)
+            r["vs_dense"] = {"mean_abs": round((got.float() - want.float()).abs().mean().item(), 6),
+                             "max_abs": round((got.float() - want.float()).abs().max().item(), 4)}
+            r["dense_s"] = _timed(lambda: fa(qs, ks, vs), 5)
+            r["dense_tflops"] = round(4 * D * H * S * S / r["dense_s"] / 1e12)
+        out[str(sparsity)] = r
+        print(sparsity, r)
+    print(json.dumps(out, indent=1))
+    return out
+
+
+@app.local_entrypoint()
+def vsa_probe():
+    import json
+
+    print(json.dumps(probe_vsa.remote(), indent=1))
 
 
 @app.local_entrypoint()

@@ -28,6 +28,41 @@ def full_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.T
         return F.scaled_dot_product_attention(q, k, v)[0].transpose(0, 1)
 
 
+def _tile_of(starts: torch.Tensor) -> torch.Tensor:
+    """Each row's tile, of tiles that start at `starts` [n + 1]."""
+    return torch.repeat_interleave(torch.arange(starts.numel() - 1, device=starts.device), starts.diff().long())
+
+
+@register("tile_means", always)
+def tile_means(x: torch.Tensor, starts: torch.Tensor) -> torch.Tensor:
+    """The mean of each tile's rows, in float32: x [heads, S, d] whose rows are tiles starting at `starts`
+    [n + 1] -> [heads, n, d]."""
+    n = starts.numel() - 1
+    sums = x.new_zeros((x.shape[0], n, x.shape[2]), dtype=torch.float32).index_add_(1, _tile_of(starts), x.float())
+    return sums / starts.diff().to(torch.float32)[None, :, None]
+
+
+@register("tile_attention", always)
+def tile_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, starts: torch.Tensor, picks: torch.Tensor,
+                   gate: torch.Tensor | None = None, compressed: torch.Tensor | None = None) -> torch.Tensor:
+    """Attention a tile at a time, over the tiles it picks: q, k, v [heads, S, d] (heads first), the rows tiles that
+    start at `starts` [n + 1].  The first n - m tiles' queries attend to every row; the last m tiles' to the rows
+    of the tiles `picks` [heads, m, l] names for each, for each head.  With a `gate` [S, heads, d], each row's
+    output (as its dtype) adds gate times `compressed` [heads, n, d], its tile's.  -> [S, heads, d]."""
+    heads, S, d = q.shape
+    n, m = starts.numel() - 1, picks.shape[1]
+    allowed = torch.zeros((heads, n, n), dtype=torch.bool, device=q.device)
+    allowed[:, : n - m] = True
+    allowed[:, n - m :].scatter_(-1, picks.long(), True)
+    tile = _tile_of(starts)
+    mask = allowed[:, tile][:, :, tile]  # [heads, S, S]
+    with sdpa_kernel(SDPA, set_priority=True):
+        o = F.scaled_dot_product_attention(q[None], k[None], v[None], attn_mask=mask[None])[0].transpose(0, 1)
+    if gate is not None:
+        o = torch.addcmul(o.float(), compressed.transpose(0, 1)[tile].float(), gate.float()).to(q.dtype)
+    return o.contiguous()
+
+
 @register("write_kv", always)
 def write_kv(k_cache: torch.Tensor, v_cache: torch.Tensor, k: torch.Tensor, v: torch.Tensor, slots: torch.Tensor) -> None:
     """Store k, v [T, KVH, D] into the caches at `slots` = (chunk, page, token) [T, 3]."""

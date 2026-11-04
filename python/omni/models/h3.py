@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import struct
 from dataclasses import dataclass, replace
 from functools import partial
@@ -40,7 +41,7 @@ from ..batch import ArBatch
 from ..group import Group
 from ..kernels import select
 from ..stepper import Binding, Manifest, Stepper
-from . import loader
+from . import loader, vsa
 from .llama import Llama
 from .snac import adopt
 
@@ -483,6 +484,23 @@ class Layout:
         """Rows of reference audio the sequence holds, clean."""
         return sum(s.rows for s in self.segments if s.source == "cond_audio")
 
+    def tiles(self, sparsity: float) -> vsa.Tiles:
+        """The sequence in VSA's tiles (FastVideo's `[text | cond | audio | video]`): each source's rows a dense
+        run (the text's vision runs part of it), then the video's patches, `sparsity` of whose tiles a video query
+        skips."""
+        runs, video, at = [], None, 0
+        for s in self.segments:
+            if s.source == "video":
+                cv = self.canvas
+                video = at, (cv.latent_frames // cv.patch[0], cv.latent_height // cv.patch[1],
+                             cv.latent_width // cv.patch[2])
+            elif runs and runs[-1][2] == s.source and sum(runs[-1][:2]) == at:
+                runs[-1][1] += s.rows
+            else:
+                runs.append([at, s.rows, s.source])
+            at += s.rows
+        return vsa.Tiles.of([(a, n) for a, n, _ in runs], video, sparsity)
+
     def _pieces(self, lo: int, hi: int) -> list[tuple[Segment, int, int]]:
         """The segments' rows in [lo, hi) of the sequence: (segment, its first row there, how many)."""
         out, at = [], 0
@@ -774,13 +792,14 @@ class Student:
     positions it was distilled to step between, which each modality shifts as the teacher's grid (`sigmas`), and
     its weights.  They are the student's own transformer where `whole` is given; otherwise the teacher's, with
     the variant's adapter fused at bind (`loader.adapt`), whose low-rank pairs only approximate the student (their
-    error is 0.13 to 0.65 of the edit, `check_fasth3`).  Variants trained with sparse attention (VSA) need what
-    omni has not got, and are refused."""
+    error is 0.13 to 0.65 of the edit, `check_fasth3`).  A variant trained with video sparse attention attends as
+    it was trained to (`sparsity`, `vsa`), its blocks' compression gates among its weights."""
 
     positions: tuple[float, ...]
     variant: str
     adapter: Path
     whole: Path | None = None  # the student's transformer, a checkpoint directory
+    sparsity: float | None = None  # of the video's tiles, those a video query skips; None: dense attention
 
     @classmethod
     def load(cls, bundle: str | Path = FASTH3, variant: str = "dense-datafree",
@@ -795,8 +814,12 @@ class Student:
         if variant not in variants:
             raise ValueError(f"{root} has variants {sorted(variants)}, not {variant!r}")
         v, sampling = variants[variant], manifest["sampling"]
-        if v.get("requires_vsa"):
-            raise ValueError(f"{variant} needs video sparse attention, which omni has not got; dense-datafree does not")
+        sparsity = None
+        if v.get("requires_vsa"):  # "vsa-h3-90pct-tile64": 90% of the video's 64-row tiles skipped
+            how = re.fullmatch(r"vsa-h3-(\d+)pct-tile(\d+)", v.get("attention", ""))
+            if how is None or int(how[2]) != vsa.ROWS:
+                raise ValueError(f"{variant} attends as {v.get('attention')!r}; omni's VSA has {vsa.ROWS}-row tiles")
+            sparsity = int(how[1]) / 100
         if sampling.get("guidance_scale", 1.0) != 1.0:
             raise ValueError(f"{variant} samples with guidance {sampling['guidance_scale']}; omni's H3 has none")
         # The rungs are positions on the 1000-step training clock; the last one steps to 0.
@@ -804,7 +827,7 @@ class Student:
         if len(positions) != sampling["scheduler_points"]:
             raise ValueError(f"{len(sampling['base_timesteps'])} rungs are not {sampling['scheduler_points']} points")
         return cls(positions, variant, root / v["adapter_path"],
-                   loader.resolve(str(whole)) / "transformer" if whole is not None else None)
+                   loader.resolve(str(whole)) / "transformer" if whole is not None else None, sparsity)
 
 
 @dataclass(frozen=True)
@@ -866,6 +889,9 @@ class H3(Stepper):
         if student is not None and weights != "transformer":
             raise ValueError(f"FastH3 is a student of the t2va transformer, not of {weights}")
         self.student = student
+        # A student trained with video sparse attention attends so; its blocks' projections have a fourth part,
+        # the compression's gate.
+        self.sparsity = student.sparsity if student is not None else None
         self.fp8 = fp8
         grid = student.positions if student is not None else steps
         shift = {p: _config(self.path, f"{p}/scheduler_config.json")["shift"] for p in ("scheduler", "audio_scheduler")}
@@ -901,7 +927,8 @@ class H3(Stepper):
         ]
         blocks = [f"refiner.{i}" for i in range(c.refiner_layers)] + [f"{i}" for i in range(c.layers)]
         for p in blocks:
-            shapes += [(f"{p}.norm1", (D,)), (f"{p}.qkv", (3 * inner, D)), (f"{p}.q_norm", (c.head_dim,)),
+            parts = 4 if self.sparsity is not None and not p.startswith("refiner") else 3  # q, k, v (and the gate)
+            shapes += [(f"{p}.norm1", (D,)), (f"{p}.qkv", (parts * inner, D)), (f"{p}.q_norm", (c.head_dim,)),
                        (f"{p}.k_norm", (c.head_dim,)), (f"{p}.o", (D, inner)), (f"{p}.norm2", (D,)),
                        (f"{p}.ff1", (2 * c.ffn, D)), (f"{p}.ff2", (D, c.ffn))]
         for i in range(c.layers):
@@ -939,7 +966,14 @@ class H3(Stepper):
         for i in range(c.layers):
             t |= {f"transformer_blocks.{i}.adaln_proj.linear.weight": w[f"{i}.ada.w"],
                   f"transformer_blocks.{i}.adaln_proj.linear.bias": w[f"{i}.ada.b"]}
+        if self.sparsity is not None:
+            t |= {self.gate(i): w[f"{i}.qkv"][3 * inner :] for i in range(c.layers)}
         return t
+
+    @staticmethod
+    def gate(i: int) -> str:
+        """Block i's compression gate, as a VSA student's checkpoint names it."""
+        return f"transformer_blocks.{i}.attn.to_gate_compress.weight"
 
     def bind(self, b: Binding) -> None:
         c = self.cfg
@@ -950,6 +984,8 @@ class H3(Stepper):
         self.seq = b.group if self.split == "sequence" else Group()
         if c.heads % self.seq.size:
             raise ValueError(f"{c.heads} heads do not split over {self.seq.size} devices")
+        if self.sparsity is not None and self.seq.size > 1:
+            raise ValueError("video sparse attention attends over a whole sequence on one device; split by rows")
         # A device's share of the heads attends in two parts where it halves (on four, 14 of the 56 heads in two
         # of 7), so that one part's rows travel while the other part is projected, or attends (`Group.attend`).
         self.parts = 2 if self.seq.size > 1 and c.heads // self.seq.size % 2 == 0 else 1
@@ -958,12 +994,17 @@ class H3(Stepper):
         self.w = {n: self.run.tensor(s, self._dtype(n)) for n, s in shapes}
         targets = self._targets()
         student = self.student
-        source = student.whole if student is not None and student.whole is not None else self.path / self.weights
-        names = loader.names(source)
-        if names != set(targets):  # a tensor left unread is a model that is not this one
-            raise ValueError(f"checkpoint lacks {sorted(set(targets) - names)[:5]}, has unknown {sorted(names - set(targets))[:5]}")
-        loader.load(source, targets, b.group)  # read once, on the leader
-        if student is not None and student.whole is None:  # fused before the rows are laid out for the parts
+        whole = student is not None and student.whole is not None
+        source = student.whole if whole else self.path / self.weights
+        # A VSA student's gates are the adapter's to set where the teacher's weights are read: it has none.
+        gates = {self.gate(i) for i in range(c.layers)} if self.sparsity is not None and not whole else set()
+        if gates and gates - set(loader.edits(student.adapter)):
+            raise ValueError(f"{student.adapter} sets none of the compression gates {sorted(gates)[:2]}")
+        names, wanted = loader.names(source), set(targets) - gates
+        if names != wanted:  # a tensor left unread is a model that is not this one
+            raise ValueError(f"checkpoint lacks {sorted(wanted - names)[:5]}, has unknown {sorted(names - wanted)[:5]}")
+        loader.load(source, {n: targets[n] for n in wanted}, b.group)  # read once, on the leader
+        if student is not None and not whole:  # fused before the rows are laid out for the parts
             loader.adapt(student.adapter, targets, b.group)
         if self.parts > 1:
             # A block's q, k and v rows in the order a step projects them, a part at a time: [part, q|k|v, device,
@@ -986,6 +1027,7 @@ class H3(Stepper):
         self.rms_norm, self.silu_mul, self.qkv_heads, self.modulated_norm, self.gated_add = (
             select(op, b.device) for op in ("rms_norm", "silu_mul", "qkv_heads", "modulated_norm", "gated_add"))
         self.full_attention = select("full_attention", b.device)  # half of every step
+        self.tile_means, self.tile_attention = (select(op, b.device) for op in ("tile_means", "tile_attention"))
         self.sigmas = tuple(s.to(b.device) for s in self.sigmas)  # a step reads them where it runs
         # The rotary frequencies, computed as diffusers does (on the CPU, in float32), shared by the three axes.
         n = c.rope_freq_dim
@@ -1007,11 +1049,18 @@ class H3(Stepper):
     def ready(self, layout: Layout) -> Layout:
         """`layout` with what its forward reads on this device: cos and sin [run, 3 rope_freq_dim] of its rotary
         coordinates, every row's modulation row, and the rows of a block's AdaLN projection [time, modality] they
-        index."""
+        index; with sparse attention, the sequence's tiles (`tiled`), in whose order the blocks see the rows and
+        these are given."""
         pos = layout.positions.to(self.device, torch.float32)
+        rows = torch.tensor(layout.which, dtype=torch.int32, device=self.device)
+        layout.tiled = None
+        if self.sparsity is not None:  # the blocks see the rows in tiles: their coordinates and modulation rows too
+            layout.tiled = layout.tiles(self.sparsity).to(self.device)
+            pos, rows = pos[layout.tiled.order], rows[layout.tiled.order]
+            layout.untiled = torch.argsort(layout.tiled.order)
         freqs = (pos[..., None] * self.inv_freq).flatten(1)  # (t, h, w) blocks of rope_freq_dim
         layout.rope = freqs.cos().to(self.dtype), freqs.sin().to(self.dtype)
-        layout.rows = torch.tensor(layout.which, dtype=torch.int32, device=self.device)
+        layout.rows = rows
         layout.pick = torch.tensor([t * MODALITIES + tag for t, tag in layout.combos], device=self.device)
         return layout
 
@@ -1047,13 +1096,15 @@ class H3(Stepper):
             del self.layouts[key]
 
     def attention(self, h: torch.Tensor, p: str, rope: tuple[torch.Tensor, torch.Tensor] | None = None,
-                  group: Group = Group(), sizes: list[int] | None = None) -> torch.Tensor:
+                  group: Group = Group(), sizes: list[int] | None = None, tiles: vsa.Tiles | None = None) -> torch.Tensor:
         """Full self-attention of block `p` over the rows h [n, hidden]; per-head RMS-normed queries and keys, and
         with `rope`, their first 2 * len(cos) channels rotated (rotate-half).  On a `group`, h is this device's run
         of the rows, `sizes` every device's: rows are traded for heads before attention and back after it, a
-        part of the heads at a time."""
+        part of the heads at a time.  With `tiles`, the rows are in them, and the block attends sparsely."""
         c, w = self.cfg, self.w
         n = h.shape[0]
+        if tiles is not None:
+            return self.sparse_attention(h, p, rope, tiles)
         # A part of the heads at a time (`bind` laid their rows out so): projected, then normed, rotated and laid out
         # as the devices' shares in one pass, as `group.attend` asks for it.
         k = self.parts if group.size > 1 else 1
@@ -1061,6 +1112,19 @@ class H3(Stepper):
                                 group.size) for j in range(k))
         o = group.attend(parts, sizes, self.full_attention)  # this device's rows, every head
         return self.linear(o.reshape(n, -1), f"{p}.o")
+
+    def sparse_attention(self, h: torch.Tensor, p: str, rope: tuple[torch.Tensor, torch.Tensor],
+                         tiles: vsa.Tiles) -> torch.Tensor:
+        """Block `p`'s video sparse attention over the rows h [n, hidden], in `tiles`: one GEMM for q, k, v and the
+        compression's gate, q, k and v laid out heads first (each head's tile a block), `vsa.attention`."""
+        c, w = self.cfg, self.w
+        n, inner = h.shape[0], c.heads * c.head_dim
+        y = self.linear(h, f"{p}.qkv")  # [n, q | k | v | gate]
+        q, k, v = (x[:, :, 0] for x in self.qkv_heads(y[:, : 3 * inner], w[f"{p}.q_norm"], w[f"{p}.k_norm"],
+                                                         c.qk_eps, rope, c.heads))  # [heads, n, d] each
+        gate = y[:, 3 * inner :].view(n, c.heads, c.head_dim)
+        o = vsa.attention(q, k, v, gate, tiles, self.tile_means, self.tile_attention)
+        return self.linear(o.view(n, -1), f"{p}.o")
 
     def ff(self, h: torch.Tensor, p: str) -> torch.Tensor:
         """SwiGLU: the projection's first half is the value, its second the gate."""
@@ -1103,6 +1167,8 @@ class H3(Stepper):
             return F.linear(rows[a : a + n].float(), w[f"{proj}.w"], w[f"{proj}.b"]).to(self.dtype)
 
         x = torch.cat([embed(seg.source, seg.start + a, n) for seg, a, n in layout.pieces])
+        if layout.tiled is not None:  # every op but attention is a row's own: the rows go in tiles once, and back
+            x = x[layout.tiled.order]
 
         # One embedding per time.  The AdaLN projections take its activation at float32, cast to their own precision
         # after.
@@ -1115,10 +1181,12 @@ class H3(Stepper):
             # [(time, modality) the sequence holds, (shift, scale, gate) for attention then the MLP, hidden]
             mod = F.linear(act, w[f"{i}.ada.w"], w[f"{i}.ada.b"]).view(-1, 6, c.hidden)[layout.pick]
             h = self.modulated_norm(x, w[f"{i}.norm1"], c.eps, mod[:, 0], mod[:, 1], rows)
-            self.gated_add(x, self.attention(h, f"{i}", layout.rope, g, layout.sizes), mod[:, 2], rows)
+            self.gated_add(x, self.attention(h, f"{i}", layout.rope, g, layout.sizes, layout.tiled), mod[:, 2], rows)
             h = self.modulated_norm(x, w[f"{i}.norm2"], c.eps, mod[:, 3], mod[:, 4], rows)
             self.gated_add(x, self.ff(h, f"{i}"), mod[:, 5], rows)
 
+        if layout.tiled is not None:
+            x = x[layout.untiled]
         # The output heads, by time alone, on the rows a step denoises.
         shift, scale = F.linear(act, w["out.ada.w"], w["out.ada.b"]).chunk(2, dim=-1)
         h = self.rms_norm(x, w["out.norm"], c.final_eps)

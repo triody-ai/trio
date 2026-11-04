@@ -314,17 +314,36 @@ def fasth3(checkpoint, tmp_path_factory):
             new = new + d.float()
         fused[name] = new
     bundle = tmp_path_factory.mktemp("fasth3")
-    (bundle / "dense-datafree").mkdir()
-    save_file(edits, bundle / "dense-datafree" / "adapter_model.safetensors",
-              metadata={"format": "fastvideo-lora-v2", "rank": "3", "base_model": "MiniMaxAI/MiniMax-H3"})
+    for variant in ("dense-datafree", "vsa-datafree"):  # the VSA one sets no gates: it is the dense one's edits
+        (bundle / variant).mkdir()
+        save_file(edits, bundle / variant / "adapter_model.safetensors",
+                  metadata={"format": "fastvideo-lora-v2", "rank": "3", "base_model": "MiniMaxAI/MiniMax-H3"})
     (bundle / "adapter_manifest.json").write_text(json.dumps({
         "schema_version": "fasth3-lora-bundle-v1", "base_model": "MiniMaxAI/MiniMax-H3",
         "sampling": {"transformer_forwards": 4, "scheduler_points": 5, "base_timesteps": [999, 749, 500, 250],
                      "guidance_scale": 1.0},
-        "variants": [{"slug": "dense-datafree", "adapter_path": "dense-datafree/adapter_model.safetensors"},
+        "variants": [{"slug": "dense-datafree", "adapter_path": "dense-datafree/adapter_model.safetensors",
+                      "attention": "dense"},
                      {"slug": "vsa-datafree", "adapter_path": "vsa-datafree/adapter_model.safetensors",
-                      "requires_vsa": True}]}))
+                      "attention": "vsa-h3-90pct-tile64", "requires_vsa": True},
+                     {"slug": "vsa-tile256", "adapter_path": "vsa-datafree/adapter_model.safetensors",
+                      "attention": "vsa-h3-90pct-tile256", "requires_vsa": True}]}))
     return bundle, fused
+
+
+def vsa_student(root, fused: dict, path: Path, gate: float = 0.1) -> Path:
+    """A VSA student's whole checkpoint: the fused weights, and every block's compression gate (random, times
+    `gate`), in a file of their own as a checkpoint may shard them."""
+    from diffusers import MiniMaxH3Transformer3DModel
+    from safetensors.torch import save_file
+
+    model = MiniMaxH3Transformer3DModel.from_pretrained(root / "transformer")
+    model.load_state_dict(fused)
+    model.save_pretrained(path / "transformer")
+    g, inner = torch.Generator().manual_seed(3), TRANSFORMER["num_attention_heads"] * TRANSFORMER["attention_head_dim"]
+    save_file({h3.H3.gate(i): torch.randn(inner, TRANSFORMER["hidden_size"], generator=g) * gate
+               for i in range(TRANSFORMER["num_layers"])}, path / "transformer" / "gates.safetensors")
+    return path
 
 
 def test_fasth3_steps_between_its_rungs_each_modality_shifted():
@@ -336,14 +355,19 @@ def test_fasth3_steps_between_its_rungs_each_modality_shifted():
 
 
 def test_a_bundle_names_its_rungs_and_what_it_cannot_be_is_refused(checkpoint, fasth3):
-    """The rungs come from the manifest; a variant trained with sparse attention, one it lacks, and a student put
-    on ref2va's transformer are refused."""
+    """The rungs come from the manifest, and how a variant attends: dense, or VSA with 90% of the video's tiles
+    skipped.  VSA in tiles other than omni's, a VSA adapter that sets no gates, a variant the bundle lacks, and a
+    student put on ref2va's transformer are refused."""
     root, _ = checkpoint
     bundle, _ = fasth3
     a = h3.Student.load(bundle)
     assert a.positions == RUNGS and a.adapter == bundle / "dense-datafree" / "adapter_model.safetensors"
-    with pytest.raises(ValueError, match="sparse attention"):
-        h3.Student.load(bundle, "vsa-datafree")
+    assert a.sparsity is None and h3.Student.load(bundle, "vsa-datafree").sparsity == 0.9
+    with pytest.raises(ValueError, match="64-row tiles"):
+        h3.Student.load(bundle, "vsa-tile256")
+    with pytest.raises(ValueError, match="compression gates"):
+        Engine("cpu", memory=64 * MB).add(h3.H3(str(root), canvas(root), dtype=torch.float32,
+                                                student=h3.Student.load(bundle, "vsa-datafree")))
     with pytest.raises(ValueError, match="variants"):
         h3.Student.load(bundle, "dense")
     with pytest.raises(ValueError, match="t2va transformer"):
@@ -455,6 +479,79 @@ def test_fp8_gemms_stay_near_their_weights_and_off_are_the_weights_themselves(ch
         eight.fp8 = False
         for a, b in zip(eight.forward(*args), want):
             assert torch.equal(a, b)
+
+
+def vsa_args(t: h3.H3, c: h3.Canvas, text: int = 9) -> tuple:
+    g = torch.Generator().manual_seed(4)
+    return (torch.randn(text, t.cfg.text_dim, generator=g), torch.randn(c.video_rows, c.row_width, generator=g),
+            torch.randn(c.audio_rows, c.audio_channels, generator=g), torch.tensor([0.3, 0.5]))
+
+
+def test_a_vsa_student_attends_as_fastvideo_s_backend(checkpoint, fasth3, tmp_path, monkeypatch):
+    """A VSA student's forward, its rows in tiles from the embedding to the output heads, against the same weights
+    on the rows as packed with every block's attention FastVideo's backend (`test_vsa.fastvideo_vsa`), gates and
+    all: a 128x256 canvas, 37 x 4 x 8 patches, 20 video tiles of which a video query keeps 2."""
+    from omni.group import Group
+    from omni.kernels import reference
+    from test_vsa import fastvideo_vsa
+
+    root, _ = checkpoint
+    bundle, fused = fasth3
+    c = canvas(root, height=128, width=256)
+    t = h3.H3(str(root), c, dtype=torch.float32,
+              student=h3.Student.load(bundle, "vsa-datafree", whole=vsa_student(root, fused, tmp_path)))
+    Engine("cpu", memory=64 * MB).add(t)
+    args = vsa_args(t, c)
+    tiled = t.ready(h3.Layout.t2va(9, c, Group()))
+    assert (tiled.tiled.n - tiled.tiled.prefix, tiled.tiled.keep) == (20, 2)
+    t.sparsity = None  # the same model, its rows as packed
+    packed = t.ready(h3.Layout.t2va(9, c, Group()))
+    t.sparsity = 0.9
+    with torch.inference_mode():
+        got = t.forward(*args, tiled)
+
+    heads, d = t.cfg.heads, t.cfg.head_dim
+    grid = (c.latent_frames, c.latent_height // 2, c.latent_width // 2)
+    dense = t.attention
+
+    def backend(h, p, rope=None, group=Group(), sizes=None, tiles=None):
+        if p.startswith("refiner"):
+            return dense(h, p, rope, group, sizes)
+        n, w = h.shape[0], t.w
+        y = h @ w[f"{p}.qkv"].T
+        q, k, v = (x[0] for x in reference.qkv_heads(y[:, : 3 * heads * d], w[f"{p}.q_norm"], w[f"{p}.k_norm"],
+                                                     t.cfg.qk_eps, rope, 1))
+        o = fastvideo_vsa(q, k, v, y[:, 3 * heads * d :].view(n, heads, d), (9, c.audio_rows, grid), 0.9)
+        return o.reshape(n, -1) @ w[f"{p}.o"].T
+
+    monkeypatch.setattr(t, "attention", backend)
+    with torch.inference_mode():
+        want = t.forward(*args, packed)
+    for a, b in zip(got, want):
+        torch.testing.assert_close(a, b, rtol=1e-4, atol=1e-4)
+
+
+def test_a_vsa_student_keeping_every_tile_without_gates_is_the_dense_one(checkpoint, fasth3, tmp_path):
+    """Sparsity 0 and zero gates: the rows in tiles and back, every tile kept, nothing compressed, is the dense
+    student's forward."""
+    from dataclasses import replace
+
+    from omni.group import Group
+
+    root, _ = checkpoint
+    bundle, fused = fasth3
+    c = canvas(root, height=128, width=256)
+    sparse = replace(h3.Student.load(bundle, "vsa-datafree", whole=vsa_student(root, fused, tmp_path, gate=0.0)),
+                     sparsity=0.0)
+    dense, tiled = (h3.H3(str(root), c, dtype=torch.float32, student=s) for s in (h3.Student.load(bundle), sparse))
+    for t in (dense, tiled):
+        Engine("cpu", memory=64 * MB).add(t)
+    args = vsa_args(dense, c)
+    with torch.inference_mode():
+        want = dense.forward(*args, dense.ready(h3.Layout.t2va(9, c, Group())))
+        got = tiled.forward(*args, tiled.ready(h3.Layout.t2va(9, c, Group())))
+    for a, b in zip(got, want):
+        torch.testing.assert_close(a, b, rtol=1e-4, atol=1e-4)
 
 
 def test_the_decoder_matches_diffusers(checkpoint):

@@ -307,3 +307,33 @@ def test_fp8_rows_quantize_as_the_reference_does(k):
     got = dit.fp8_linear(x, wq, ws).float()
     assert ((got - exact).norm() / exact.norm()).item() < 0.06
 
+
+
+@pytest.mark.parametrize("gated", [False, True])
+def test_tile_attention_matches_the_reference(gated):
+    """VSA's Triton kernels against the references at a sequence like H3's in miniature: text and audio runs (one
+    tile of 64 and partial ones), a video grid partial along every axis, 128-wide heads in bfloat16, the q, k
+    and v heads first as `qkv_heads` lays them out, the gate a strided view of a wider projection."""
+    from omni.kernels import sparse
+    from omni.models import vsa
+
+    g = torch.Generator(device="cuda").manual_seed(0)
+    heads, d = 3, 128
+    t = vsa.Tiles.of([(0, 77), (77, 140)], (217, (9, 6, 11)), 0.75).to("cuda")
+    S = t.order.numel()
+    qkv = torch.randn(3, heads, S, 1, d, device="cuda", dtype=torch.bfloat16, generator=g)
+    q, k, v = (x[:, :, 0] for x in qkv.unbind(0))
+    wide = torch.randn(S, 2 * heads * d, device="cuda", dtype=torch.bfloat16, generator=g)
+    gate = wide[:, heads * d :].view(S, heads, d) if gated else None
+    for x in (q, k, v):
+        torch.testing.assert_close(sparse.tile_means(x, t.starts), reference.tile_means(x, t.starts), rtol=1e-5,
+                                   atol=1e-5)
+    means = reference.tile_means(q, t.starts), reference.tile_means(k, t.starts)
+    scores = means[0] @ means[1].transpose(1, 2) / d**0.5
+    top = scores[:, t.prefix :, t.prefix :].topk(t.keep, dim=-1).indices + t.prefix
+    picks = torch.cat([torch.arange(t.prefix, device="cuda").expand(heads, top.shape[1], t.prefix), top], -1).int()
+    compressed = torch.randn(heads, t.n, d, device="cuda", dtype=torch.bfloat16, generator=g) if gated else None
+    got = sparse.tile_attention(q, k, v, t.starts, picks, gate, compressed)
+    want = reference.tile_attention(q, k, v, t.starts, picks, gate, compressed)
+    torch.testing.assert_close(got.float(), want.float(), rtol=2e-2, atol=2e-2)
+    assert (got.float() - want.float()).abs().mean().item() < 2e-3
