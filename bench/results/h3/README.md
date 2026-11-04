@@ -140,8 +140,7 @@ its clip times come from the run's launches, which the bench as of
 e77bdc8 records itself. The fifty-step run used the same engine code,
 started from `modal run scripts/modal_h3.py::tasks --which
 t2va-15s,ref2va --steps 50 --ref-steps 6 --gpu H200:4`, with ref2va
-below in the same container: about $3.3, from container time; $0.92 of it
-billed so far, the rest not yet.
+below in the same container: $3.33.
 
 ## The three tasks
 
