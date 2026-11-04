@@ -11,7 +11,7 @@ A multimodal inference engine with one scheduler for the whole model graph
 
 *Latest News* 🔥
 
-- [2026/11] MiniMax-H3: video with sound, from text, keyframes or references, 5 to 15 s. It plays from its first clip, and a short video behind a long one starts playing 1.77x sooner ([bench](bench/results/h3/)).
+- [2026/11] [0.7.0](https://github.com/justkyriecai/omni/releases/tag/v0.7.0): MiniMax-H3, video with sound, from text, keyframes or references, 5 to 15 s. It plays from its first clip, and a short video behind a long one starts playing 1.77x sooner ([bench](bench/results/h3/)).
 - [2026/10] [0.5.0](https://github.com/justkyriecai/omni/releases/tag/v0.5.0): Qwen3-Omni-30B-A3B on two GPUs. At thirty-two spoken answers at once, the first audio arrives 4x sooner than with vLLM-Omni, and with 18x less silence.
 - [2026/10] [0.4.0](https://github.com/justkyriecai/omni/releases/tag/v0.4.0): images in, for Qwen2.5-Omni.
 - [2026/10] [0.3.0](https://github.com/justkyriecai/omni/releases/tag/v0.3.0): audio in, for Qwen2.5-Omni.

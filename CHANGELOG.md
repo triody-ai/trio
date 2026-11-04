@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
 
 MiniMax-H3 makes a video with sound from text, on one H200: 1344x768,
 124 frames at 24 fps and 32 kHz stereo, 49 steps, 330 s from prompt to
@@ -60,10 +60,9 @@ hands on the bytes of the fragmented mp4 it completed, so
 `GET /v1/videos/{id}/content` plays from its first bytes. Fifteen
 seconds, the longest (345 frames), takes 397.8 s from prompt to mp4 on
 four H200s at its 50 steps, 7.93 s a step, and plays 8.2 s before it is
-whole. With a 10 s video in and two of 5 s
-behind it, deadlines make the short ones play 1.77 times sooner (20.4 s
-against 36.1) and all three on time, the last mp4 out when it was
-(`bench/h3/mixed.py`).
+whole. With a 10 s video in and two of 5 s behind it, deadlines make
+the short ones play 1.77 times sooner (20.4 s against 36.1) and all
+three on time, the last mp4 out when it was (`bench/h3/mixed.py`).
 
 For anyone upgrading: `Engine.shutdown()` stops an engine's workers;
 `Engine.close(rid, node)` is still a prompt's. `Group.rows_to_heads` and
