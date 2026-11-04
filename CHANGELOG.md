@@ -1,5 +1,40 @@
 # Changelog
 
+## Unreleased
+
+FastH3, MiniMax-H3's four-step student, makes drafts: four of a prompt
+on four B200s in 16.0 s, a draft a card, the first bytes of every one at
+13.2 s. One B200 makes one draft in 16.6 s and four in 66.6 s
+(bench/results/h3, `omni generate --fasth3 --draws 4`, `POST /v1/videos`
+with `n`).
+
+- `h3.Student` reads FastVideo's bundle. The rungs (0.999, 0.749, 0.5,
+  0.25, 0) are shifted per modality, which is all a fixed grid needs
+  from `sigmas`, and `euler` is unchanged. The weights are the
+  student's own; or the teacher with its fastvideo-lora-v2 adapter fused
+  at bind (`loader.adapt`), whose low-rank pairs only approximate the
+  student.
+- Draws: `plan.h3(draws=n)` reads the prompt once and gives each draw a
+  transformer and a decoder node of its own (h3.0, decoder.0, ...), draw
+  i of seed + i. H3 and the decoder keep state by (request, node).
+- A group may split a step by rows (`split="rows"`, `--split rows`):
+  each device takes whole rows, a draw each, with nothing exchanged in
+  a forward. Inputs are broadcast first and results gathered last, so no
+  device waits on another's forward. Split by rows, a launch takes every
+  draw's row.
+- The decoder decodes a clip's tiles a row at a time, as one batch, and
+  runs the VAE's attention on the DiT's fused `qkv_heads` pass: a clip
+  goes from 0.724 s to 0.421 s on a B200. x264 runs a clip behind, on
+  its own thread (`video.Behind`), fed through pinned memory.
+
+Cache-DiT was measured and not done: between FastH3's steps the
+residual it would reuse moves 57-91%.
+
+For anyone upgrading: `h3.tiles_over` is `h3.tiled`; `H3.step` is
+`take`, `advance` and `put`; `Decoder.start` takes whether it writes;
+`Videos.make` returns a list, a video a draw; `sigmas` takes positions
+as well as a number of points.
+
 ## 0.7.0
 
 MiniMax-H3 makes a video with sound from text, on one H200: 1344x768,

@@ -1,4 +1,4 @@
-# MiniMax-H3: one H200, four, and videos of every length
+# MiniMax-H3: one H200, four, videos of every length, and drafts
 
 One t2va video, 1344×768, 124 frames at 24 fps with 32 kHz stereo, the
 full 50 steps (49 forwards), the same prompt (`bench/h3/violinist.txt`,
@@ -175,4 +175,70 @@ where a B200 is faster than an H200. The six-step fl2va video's first and last f
 fl2va's first and last frames are its keyframes to 4.2/255 and 3.3/255 on average. ref2va's man is the one in
 the picture, on the same rain-wet street, a new shot. A reference picture is read at a 2048 short edge, 7,168
 tokens and as many condition rows, so ref2va's sequence is 53k rows to fl2va's 43k and t2va's 38k.
+
+## FastH3: four drafts at once
+
+FastH3 is FastVideo's four-step student of the t2va transformer. A draw
+is one request with the prompt read once, draw i of seed + i, each its
+own mp4 (`omni generate --fasth3 --draws 4`, or `POST /v1/videos` with
+`n`). On B200s, with the student's own weights, at 1344×768, 124 frames
+and 32 kHz stereo:
+
+```bash
+modal run scripts/modal_h3.py::fasth3 --prompt "$(cat bench/h3/violinist.txt)"       # one B200
+modal run scripts/modal_h3.py::fasth3_four --prompt "$(cat bench/h3/violinist.txt)"  # four, a draft a card
+```
+
+| | first bytes | every mp4 out |
+|---|---:|---:|
+| a draft alone, one B200 | 12.6 s | 16.6 s |
+| 4 drafts, one B200 | 15.5 s | 66.6 s |
+| **4 drafts, four B200s, a draft a card** | **13.2 s** | **16.0 s** |
+
+- A draft is 4 steps of 2.9-3.0 s, 3.4 s of decoding (7 clips of
+  0.48 s) and 0.02 s of encoder.
+- Four drafts come out when one does. The cards run side by side
+  (`--split rows`): each does a draft's steps, decode and mp4, and
+  nothing is exchanged in a forward. A step of the four takes 3.0 s,
+  against 2.9 s for one.
+- That is 16 card-seconds a draft, $0.11 for the four at Modal's $6.25
+  a card-hour.
+- vLLM-Omni's FastH3 makes one draft at a time, in 4.4-4.6 s on 8×B300.
+  Four take it about 18 s on twice the cards: 35 B300-seconds a draft.
+- Every seed is a take of its own (`one-b200.json` and
+  `four-b200.json` have every number).
+
+What made it:
+
+- **The student's own weights.** The adapter's rank-64 pairs
+  approximate them with an error of 0.13-0.65 of the edit; its
+  full-rank diffs match to rounding. omni loads the student where it
+  is.
+- **The decoder, 4.8 s to 3.4 s a draft** (`decoder-b200.json`). In
+  the profile, GEMMs were 23% of a clip and attention 14%; the
+  concatenations and float32 passes around the attention were 60%. Two
+  changes:
+  - A clip's tiles go a row at a time, as one batch of 7.
+  - The VAE's attention runs on the DiT's fused pass (`qkv_heads`).
+
+  A clip went from 0.724 s to 0.421 s, its frames within 0.003 of
+  diffusers' on a scale of 0.79. x264 writes a clip behind, on a thread
+  of its own: 0.12-0.2 s a clip, hidden under the decode.
+- **The prefix.** The encoder runs once for the four.
+- **A bug the bench caught.** At first a launch took one draw, because
+  H3's manifest said a launch is one token. Four cards then made four
+  drafts in 60 s on one card's worth of steps
+  (`four-b200-one-row-a-launch.json`). The fix let a launch take every
+  draw's row, and the test now counts launches.
+
+Not done:
+
+- **Cache-DiT.** Between FastH3's steps, the residual after the first
+  four blocks moves 17-24%, where DBCache reuses only below 5-12%, and
+  the residual it would reuse moves 57-91%. Four large steps leave
+  nothing to reuse.
+- **VSA** (the sparse-attention variant) and **FP8**: next.
+
+Measured at commit 7a491e2. This round's sessions cost $3.84: the downloads, two decoder probes, one
+B200, and two runs on four.
 

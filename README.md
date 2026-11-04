@@ -116,7 +116,7 @@ omni serve Qwen/Qwen3-Omni-30B-A3B-Instruct --pipeline qwen3-omni --device cuda:
 python bench/pipelines.py omni Qwen/Qwen3-Omni-30B-A3B-Instruct --url http://127.0.0.1:8091 --format wav --temperature 0 --voice Ethan --concurrency 16 --text "In two sentences, what is a page table?" "Tell me a short story about a lighthouse keeper who finds a message in a bottle."
 ```
 
-The same engine makes video. MiniMax-H3 on four H200s
+The same engine makes video. MiniMax-H3 on four H200s, and its FastH3 on four B200s
 ([bench/results/h3](bench/results/h3/)):
 
 | | omni | against |
@@ -125,6 +125,7 @@ The same engine makes video. MiniMax-H3 on four H200s
 | A 5 s video behind a 10 s one starts playing after | **20.4 s** | 36.1 s, served in the order they came |
 | On time, a 10 s video and two of 5 s | **3 of 3** | 1 of 3 |
 | A 15 s video plays after (whole at 397.8 s), 50 steps | **389.6 s** | the whole file only, in vLLM-Omni |
+| Four FastH3 drafts of a prompt, all out (four B200s) | **16.0 s** | about 18 s one at a time, vLLM-Omni on 8×B300 |
 
 None of it is a video feature. A denoising step is a step like any
 other, so a short video's steps go ahead of a long one's by deadline,

@@ -1,0 +1,23 @@
+{
+ "gpu": "NVIDIA B200",
+ "clip": "one clip of the video VAE (6 latent frames, 1344x768): seconds",
+ "first_probe": {
+  "diffusers_tile_by_tile": 0.7289,
+  "rows_native": 0.6357,
+  "rows__native_cudnn": 0.6306,
+  "rows__native_efficient": 0.7411,
+  "rows__native_flash": 0.6363,
+  "x264_clip_s": 0.123
+ },
+ "after_fused_attention": {
+  "diffusers_tile_by_tile": 0.7239,
+  "rows": 0.631,
+  "rows_fused": 0.4211,
+  "fused_vs_diffusers": {
+   "mean_abs": 0.00289,
+   "max_abs": 0.1211,
+   "scale": 0.7895
+  },
+  "x264_clip_s": 0.202
+ }
+}
