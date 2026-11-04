@@ -872,7 +872,9 @@ class H3(Stepper):
         if split not in ("sequence", "rows"):
             raise ValueError(f"a step splits by sequence or by rows, not {split!r}")
         self.split = split
-        self.manifest = Manifest(name=name, steps=forwards, max_tokens=1, max_rows=1 if split == "sequence" else ROWS,
+        # A row is a token to the scheduler: split by rows, a launch takes as many as it may, a device each.
+        side = 1 if split == "sequence" else ROWS
+        self.manifest = Manifest(name=name, steps=forwards, max_tokens=side, max_rows=side,
                                  state_pages=(self.largest.page_floats * 4, 1), parallel=split)
 
     # ----- weights -----
@@ -1614,8 +1616,8 @@ class Decoder(Stepper):
         if split not in ("tiles", "rows"):
             raise ValueError(f"a decoder splits by tiles or by rows, not {split!r}")
         self.split = split
-        self.manifest = Manifest(name=name, stride=1, max_tokens=1, max_rows=1 if split == "tiles" else ROWS,
-                                 parallel=split)
+        side = 1 if split == "tiles" else ROWS  # a clip a row, a token to the scheduler
+        self.manifest = Manifest(name=name, stride=1, max_tokens=side, max_rows=side, parallel=split)
 
     def bind(self, b: Binding) -> None:
         from diffusers import AutoencoderKLMiniMaxH3, AutoencoderKLMiniMaxH3Audio

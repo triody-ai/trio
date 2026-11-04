@@ -2,11 +2,12 @@
 
     POST   /v1/videos               a video: prompt, seconds, size, seed, and perhaps image and last_image (fl2va)
                                     or references (ref2va: files, in the order the prompt names them), and a
-                                    deadline; a form, or JSON with pictures in base64.  Returns the video.
+                                    deadline; a form, or JSON with pictures in base64.  Returns the video; with n,
+                                    n draws of it, draw i of seed + i, as a list: the prompt is read once.
     GET    /v1/videos/{id}          the video: its status and progress, a step at a time.
     GET    /v1/videos/{id}/content  its mp4, as it is made: a fragmented mp4, a clip at a time, that plays from its
                                     first bytes on.
-    DELETE /v1/videos/{id}          cancels it: its steps stop at the next one.
+    DELETE /v1/videos/{id}          cancels it (and the draws it was made with): its steps stop at the next one.
 
 Everything a request may get wrong is refused when it is posted, before anything runs.  A video with a deadline
 (seconds from now) is scheduled earliest deadline first, a step at a time, ahead of the ones without: it waits a
@@ -31,6 +32,7 @@ from starlette.routing import Route
 
 log = logging.getLogger("omni")
 REF2VA = "h3_ref"  # ref2va's transformer, as omni.models.h3 names it
+MAX_DRAWS = 8  # draws a request may ask for (omni.models.h3.ROWS: as many as a launch takes side by side)
 
 
 @dataclass
@@ -47,6 +49,8 @@ class Video:
     error: str | None = None
     chunks: list = field(default_factory=list)  # the mp4 so far, a clip's bytes each
     request: int | None = None
+    stream: str = "decoder.av"  # its mp4's stream: a draw's own
+    draws: int = 1  # how many were made with it, of one request
     finished: threading.Event = field(default_factory=threading.Event)
     more: threading.Condition = field(default_factory=threading.Condition)
 
@@ -58,7 +62,8 @@ class Video:
 
     def json(self) -> dict:
         out = {"id": self.id, "object": "video", "model": "MiniMaxAI/MiniMax-H3", "status": self.status,
-               "progress": round(100 * self.done_steps / self.steps), "created_at": self.created_at,
+               "progress": round(100 * min(1.0, self.done_steps / (self.steps * self.draws))),
+               "created_at": self.created_at,
                "seconds": f"{self.seconds:.3f}", "size": self.size, "task": self.task}
         if self.error:
             out["error"] = {"message": self.error}
@@ -74,7 +79,7 @@ class Videos:
         self.engine, self.requests, self.steps, self.transformer = engine, requests, steps, transformer
         self.Clock = Clock
         self.videos: dict[str, Video] = {}
-        self.by_request: dict[int, Video] = {}
+        self.by_request: dict[int, list[Video]] = {}  # a request's draws
         self.lock = threading.Lock()
         log.setLevel(logging.DEBUG)
         log.addHandler(_Steps(self))
@@ -87,8 +92,10 @@ class Videos:
         self._thread.join(timeout=10)
 
     def make(self, prompt: str, seconds: float | None = None, size: str | None = None, seed: int = 0,
-             image=None, last_image=None, deadline: float | None = None, references: list | None = None) -> Video:
-        """A video asked for: resolved and checked (a ValueError says what is wrong), then submitted."""
+             image=None, last_image=None, deadline: float | None = None, references: list | None = None,
+             n: int = 1) -> list[Video]:
+        """A video asked for, or `n` draws of it: resolved and checked (a ValueError says what is wrong), then
+        submitted, one request, a video a draw."""
         hw = None
         if size:
             w, _, h = size.lower().partition("x")
@@ -97,31 +104,43 @@ class Videos:
         if (task == "ref2va") != (self.transformer == REF2VA):
             raise ValueError("this server makes ref2va: give references" if task != "ref2va" else
                              "this server makes t2va and fl2va; ref2va is served by `omni serve --ref2va`")
-        r = self.requests.make(prompt, seed, seconds, None, hw, image, last_image, references)
+        if not 1 <= n <= MAX_DRAWS:
+            raise ValueError(f"n is 1 to {MAX_DRAWS} draws, not {n}")
+        from .plan import draw_names
+
+        r = self.requests.make(prompt, seed, seconds, None, hw, image, last_image, references, draws=n)
         cv = r.canvas
-        video = Video(uuid.uuid4().hex, prompt, cv.seconds, f"{cv.width}x{cv.height}", task, self.steps)
-        clocks = {"decoder.av": self.Clock(time.monotonic() + deadline, 1.0)} if deadline is not None else None
+        made = [Video(uuid.uuid4().hex, prompt, cv.seconds, f"{cv.width}x{cv.height}", task, self.steps,
+                      stream=f"decoder{d}.av", draws=n) for d in draw_names(n)]
+        clocks = ({v.stream: self.Clock(time.monotonic() + deadline, 1.0) for v in made}
+                  if deadline is not None else None)
         with self.lock:
-            video.request = r.submit(self.engine, clocks=clocks, on_event=lambda e, v=video: self._event(v, e))
-            self.videos[video.id] = video
-            self.by_request[video.request] = video
-        return video
+            rid = r.submit(self.engine, clocks=clocks, on_event=lambda e, vs=made: self._event(vs, e))
+            for v in made:
+                v.request = rid
+                self.videos[v.id] = v
+            self.by_request[rid] = made
+        return made
 
     def cancel(self, video: Video) -> None:
+        """A video's request stops, and with it every draw it was made with."""
         if not video.finished.is_set():
             self.engine.abort(video.request)
-            self._end(video, "cancelled")
+            for v in self.by_request.get(video.request, [video]):
+                if not v.finished.is_set():
+                    self._end(v, "cancelled")
 
-    def _event(self, video: Video, e) -> None:
+    def _event(self, made: list[Video], e) -> None:
         if e[0] == "output":
+            video = next(v for v in made if v.stream == e[2])
             with video.more:
                 video.chunks.append(e[5][1])
                 video.more.notify_all()
-        elif e[0] == "finished":
-            self._end(video, "completed")
-        elif e[0] == "failed":
-            video.error = str(e[2])
-            self._end(video, "failed")
+        elif e[0] in ("finished", "failed"):
+            for video in made:
+                if e[0] == "failed":
+                    video.error = str(e[2])
+                self._end(video, "completed" if e[0] == "finished" else "failed")
 
     @staticmethod
     def _end(video: Video, status: str) -> None:
@@ -131,11 +150,12 @@ class Videos:
             video.more.notify_all()
 
     def _stepped(self, requests: list[int]) -> None:
+        """A launch's rows, a request's id each: every step of every draw counts toward each of its videos."""
         with self.lock:
             for rid in requests:
-                v = self.by_request.get(rid)
-                if v is not None and v.status in ("queued", "in_progress"):
-                    v.status, v.done_steps = "in_progress", min(v.done_steps + 1, v.steps)
+                for v in self.by_request.get(rid, ()):
+                    if v.status in ("queued", "in_progress"):
+                        v.status, v.done_steps = "in_progress", min(v.done_steps + 1, v.steps * v.draws)
 
 
 class _Steps(logging.Handler):
@@ -188,12 +208,16 @@ def app(videos: Videos) -> Starlette:
             refs = [await _reference(f) for f in data.getlist("references")] if form else []
             if not body.get("prompt"):
                 raise ValueError("a video needs a prompt")
-            video = videos.make(str(body["prompt"]), float(body["seconds"]) if body.get("seconds") else None,
-                                body.get("size") or None, int(body.get("seed", 0)), images["image"],
-                                images["last_image"], float(body["deadline"]) if body.get("deadline") else None, refs)
+            n = int(body.get("n", 1))
+            made = videos.make(str(body["prompt"]), float(body["seconds"]) if body.get("seconds") else None,
+                               body.get("size") or None, int(body.get("seed", 0)), images["image"],
+                               images["last_image"], float(body["deadline"]) if body.get("deadline") else None, refs,
+                               n)
         except (ValueError, KeyError, OSError) as e:
             return JSONResponse({"error": {"message": str(e)}}, status_code=400)
-        return JSONResponse(video.json())
+        if n == 1:
+            return JSONResponse(made[0].json())
+        return JSONResponse({"object": "list", "data": [v.json() for v in made]})
 
     async def retrieve(request: Request):
         video = videos.videos.get(request.path_params["id"])

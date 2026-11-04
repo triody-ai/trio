@@ -706,7 +706,7 @@ def decoder_probe():
     print(json.dumps({k: v for k, v in r.items() if k != "profile"}, indent=1))
 
 
-@app.function(gpu="B200:4", **{**GENERATE, "timeout": 480})  # a cap on what it may cost
+@app.function(gpu="B200:4", **{**GENERATE, "timeout": 300})  # a cap on what it may cost
 def fasth3_draws4(prompt: str, rounds: int = 2) -> dict:
     """Four FastH3 draws of one prompt on four B200s, side by side, a draw a card (`--split rows`): the prompt read
     once, each card a draw's four steps and its decode and mp4, nothing exchanged in a forward.  `rounds` times,
@@ -739,6 +739,11 @@ def fasth3_draws4(prompt: str, rounds: int = 2) -> dict:
         results["load_s"] = round(time.perf_counter() - t0, 1)
         keep()
         requests = h3.Requests(model)
+        report, mp4s = _draws(engine, requests.make(prompt, 0))  # a video alone: one card of the four
+        results["alone"] = report
+        files["alone.mp4"] = mp4s["decoder.av"]
+        keep()
+        print(f"alone: {json.dumps(report)}")
         for i in range(rounds):
             report, mp4s = _draws(engine, requests.make(prompt, 4 * i + 1, draws=4))
             results[f"round{i}"] = report

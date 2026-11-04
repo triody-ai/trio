@@ -867,6 +867,25 @@ def test_a_video_is_posted_followed_and_fetched(service):
     assert done["status"] == "completed" and done["progress"] == 100
 
 
+def test_draws_are_posted_together_and_each_streams_its_own_mp4(service):
+    """n: 3 draws of one prompt, a video each, of seeds 3, 4 and 5; each fetched streams its own mp4."""
+    r = service.post("/v1/videos", json={"prompt": PROMPT, "seconds": 5, "size": "64x32", "seed": 3, "n": 3})
+    assert r.status_code == 200, r.text
+    made = r.json()
+    assert made["object"] == "list" and len(made["data"]) == 3
+    mp4s = []
+    for video in made["data"]:
+        got = service.get(f"/v1/videos/{video['id']}/content")
+        assert got.status_code == 200
+        mp4s.append(got.content)
+        with av.open(io.BytesIO(got.content)) as box:
+            assert sum(1 for _ in box.decode(video=0)) == 124
+        done = service.get(f"/v1/videos/{video['id']}").json()
+        assert done["status"] == "completed" and done["progress"] == 100
+    assert len(set(mp4s)) == 3
+    assert service.post("/v1/videos", json={"prompt": PROMPT, "n": 9}).status_code == 400
+
+
 def test_a_video_between_keyframes_is_posted_as_a_form(service):
     files = {}
     for name, image in zip(("image", "last_image"), keyframe_pair()):
@@ -1141,9 +1160,20 @@ def test_draws_side_by_side_a_device_each_are_the_draws_one_device_makes(checkpo
     c = canvas(root)
     request = h3.Requests(root).make(PROMPT, 5, frames=c.frames, size=(c.height, c.width), draws=draws)
 
+    import logging
+    from collections import Counter
+
+    launches = Counter()
+
+    class Seen(logging.Handler):
+        def emit(self, r):
+            if r.msg.startswith("%s: %d rows"):
+                launches[r.args[0]] += 1
+
     def run(devices: int) -> dict[str, bytes]:
         split = "rows" if devices > 1 else "sequence"
         out = {}
+        launches.clear()
         with Engine(",".join(["cpu"] * devices), memory=256 * MB, processes=devices > 1) as engine:
             every = tuple(range(devices))
             engine.add(h3.H3(str(root), c, dtype=torch.float32, student=h3.Student.load(bundle), split=split), every)
@@ -1154,7 +1184,16 @@ def test_draws_side_by_side_a_device_each_are_the_draws_one_device_makes(checkpo
                 pass
         return {name: b"".join(chunks) for name, chunks in out.items()}
 
-    apart, together = run(2), run(1)
+    log = logging.getLogger("omni")
+    log.setLevel(logging.DEBUG)
+    log.addHandler(seen := Seen())
+    try:
+        apart = run(2)
+        # Every step of every draw in one launch, and every draw's clip i in another: the devices side by side.
+        assert launches["h3"] == 4 and launches["decoder"] == c.clips
+        together = run(1)
+    finally:
+        log.removeHandler(seen)
     assert sorted(apart) == [f"decoder.{i}.av" for i in range(draws)] and apart == together
 
 
