@@ -389,3 +389,48 @@ def test_the_passes_before_the_gemms_write_mxfp8_as_quantizing_their_output_does
     got, want = dit.silu_mul_mx(gate, value), dit.quantize_mx(paged.silu_mul(gate, value))
     for a, b in zip(got, want):
         assert torch.equal(a.view(torch.uint8), b.view(torch.uint8))
+
+
+@pytest.mark.skipif(torch.cuda.get_device_capability()[0] != 10, reason="NVFP4 GEMMs: data-center Blackwell")
+def test_nvfp4_quantizes_as_the_reference_does_and_its_passes_write_it_alike():
+    """The one-pass NVFP4 quantizer gives the reference's scales and codes, the scales blocked as cuBLAS reads
+    them; the modulated norm writing NVFP4 gives what quantizing its output does, SwiGLU nearly; cuBLAS's GEMM
+    over them is near the exact product."""
+    from omni.kernels import dit, paged, reference
+
+    g = torch.Generator(device="cuda").manual_seed(0)
+    x = torch.randn(300, 5376, device="cuda", dtype=torch.bfloat16, generator=g) * 2
+    q, scale = dit.quantize_fp4(x)
+    q_ref, scale_ref = reference.quantize_fp4(x)
+    assert torch.equal(scale.view(torch.uint8), reference.mx_blocked(scale_ref.view(torch.uint8)).view(torch.uint8))
+    assert torch.equal(q.view(torch.uint8), q_ref.view(torch.uint8))
+    w = torch.rand(5376, device="cuda", dtype=torch.bfloat16, generator=g) + 0.5
+    shift, sc = (torch.randn(3, 5376, device="cuda", dtype=torch.bfloat16, generator=g) for _ in range(2))
+    which = torch.randint(0, 3, (300,), device="cuda", dtype=torch.int32, generator=g)
+    for a, b in zip(dit.modulated_norm_fp4(x, w, 1e-5, shift, sc, which),
+                    dit.quantize_fp4(dit.modulated_norm(x, w, 1e-5, shift, sc, which))):
+        assert torch.equal(a.view(torch.uint8), b.view(torch.uint8))
+    ff1 = torch.randn(300, 2 * 14336, device="cuda", dtype=torch.bfloat16, generator=g)
+    value, gate = ff1.chunk(2, dim=-1)
+    got = dit.silu_mul_fp4(gate, value, 0.5)
+    want = dit.quantize_fp4((torch.nn.functional.silu(gate.float() * 0.5) * (value.float() * 0.5)).to(gate.dtype))
+    assert (got[0].view(torch.uint8) != want[0].view(torch.uint8)).float().mean().item() < 1e-3
+    wt = torch.randn(512, 5376, device="cuda", dtype=torch.bfloat16, generator=g) * 0.02
+    wq, ws, wg = dit.fp4_weights(wt)
+    exact = x.float() @ wt.float().T
+    out = dit.fp4_gemm(q, scale, wq, ws, torch.bfloat16).float() * wg
+    assert ((out - exact).norm() / exact.norm()).item() < 0.2
+
+
+def test_vsa_s_top_k_is_torch_s():
+    """The binary-search top-k picks the same tiles as torch's (ties are measure zero), rows left over a
+    program's included."""
+    from omni.kernels import sparse
+    from omni.models import vsa
+
+    g = torch.Generator(device="cuda").manual_seed(0)
+    t = vsa.Tiles.of([(0, 77), (77, 140)], (217, (9, 6, 11)), 0.75).to("cuda")
+    scores = torch.randn(3, t.n, t.n, device="cuda", generator=g)
+    got = sparse.tile_topk(scores, t.prefix, t.keep)
+    want = reference.tile_topk(scores, t.prefix, t.keep)
+    assert torch.equal(got.sort(-1).values, want.sort(-1).values)

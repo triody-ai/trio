@@ -1,0 +1,29 @@
+{
+ "mx": {
+  "forward_vs_bf16": [
+   0.5382,
+   0.0979
+  ],
+  "video_vs_mx": null
+ },
+ "fp4_mlp": {
+  "forward_vs_bf16": [
+   0.5832,
+   0.2024
+  ],
+  "video_vs_mx": {
+   "mean_abs": 34.926,
+   "psnr_db": 13.77
+  }
+ },
+ "fp4_all": {
+  "forward_vs_bf16": [
+   0.6149,
+   0.2441
+  ],
+  "video_vs_mx": {
+   "mean_abs": 41.093,
+   "psnr_db": 12.6
+  }
+ }
+}

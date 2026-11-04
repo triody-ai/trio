@@ -127,6 +127,7 @@ def h3_engine(a: argparse.Namespace, canvas=None, keyframes: bool = False, large
     encoder, transformer, decoder = (h3.Encoder(a.model, dtype),
                                      h3.H3(a.model, canvas, a.steps, dtype, largest=largest,
                                            split="rows" if rows else "sequence", fp8=getattr(a, "fp8", False),
+                                           fp4=getattr(a, "fp4", False),
                                            **which),
                                      h3.Decoder(a.model, canvas, dtype, largest=largest, split="rows" if rows else "tiles"))
     steppers = [s for s in (encoder, transformer, decoder, vision, conditioner) if s is not None]
@@ -216,7 +217,10 @@ def _fasth3_options(p) -> None:
     p.add_argument("--variant", default="dense-datafree", help="the bundle's variant")
     p.add_argument("--student", help="the student's own checkpoint, whose transformer is read in place of the "
                                      "teacher's with the adapter (which only approximates it)")
-    p.add_argument("--fp8", action="store_true", help="h3: the blocks' GEMMs in float8, a scale a row (lossy)")
+    p.add_argument("--fp8", action="store_true", help="h3: the blocks' GEMMs in float8: a scale a row, or on "
+                                                       "Blackwell MXFP8, a scale per 32 (lossy)")
+    p.add_argument("--fp4", action="store_true", help="h3: with --fp8, the MLP's GEMMs in NVFP4 (Blackwell; lossier: "
+                                                       "the same scene, its details softer)")
     p.add_argument("--split", choices=["sequence", "rows"], default="sequence",
                    help="how several devices share h3: every video over all of them (sequence), or each video, a "
                         "draw, on one of them (rows), side by side with nothing exchanged")

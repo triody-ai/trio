@@ -870,7 +870,7 @@ class H3(Stepper):
 
     def __init__(self, model: str, canvas: Canvas, steps: int = 50, dtype: torch.dtype = torch.bfloat16,
                  name: str = "h3", largest: Canvas | None = None, weights: str = "transformer",
-                 student: Student | None = None, split: str = "sequence", fp8: bool = False):
+                 student: Student | None = None, split: str = "sequence", fp8: bool = False, fp4: bool = False):
         """`canvas`: a request's that names none (its cond is just its seed), and the one it warms at.  `largest`:
         the largest a request may name (its cond [seed, frames, height, width]), which a latent page is sized for;
         `canvas` unless said.  `weights`: the checkpoint's transformer, `transformer` for t2va and fl2va and
@@ -880,7 +880,9 @@ class H3(Stepper):
         (each device whole rows of its own: draws side by side, a device each, nothing exchanged in a forward).
         `fp8`: the blocks' four GEMMs in float8 (`fp8_linear`: weights quantized at bind by `fp8_weights`, a
         scale a row or on Blackwell MX, the activations as they are on the fly), their weights kept as they were
-        too (`self.fp8` turns it off)."""
+        too (`self.fp8` turns it off).  `fp4`: with `fp8`, the MLP's two GEMMs in NVFP4 instead (`fp4_weights`: E2M1
+        and an e4m3 scale a block of 16; their inputs written so by the passes before them), a draft's choice: the
+        same scene, its details softer."""
         self.path = loader.resolve(model)
         self.weights = weights
         self.cfg = H3Config.load(self.path, weights)
@@ -894,6 +896,9 @@ class H3(Stepper):
         # the compression's gate.
         self.sparsity = student.sparsity if student is not None else None
         self.fp8 = fp8
+        if fp4 and not fp8:
+            raise ValueError("NVFP4 is for the MLP's GEMMs of an FP8 transformer: fp4 needs fp8")
+        self.fp4 = fp4
         grid = student.positions if student is not None else steps
         shift = {p: _config(self.path, f"{p}/scheduler_config.json")["shift"] for p in ("scheduler", "audio_scheduler")}
         self.sigmas = sigmas(grid, shift["scheduler"]), sigmas(grid, shift["audio_scheduler"])
@@ -1023,6 +1028,15 @@ class H3(Stepper):
                 for name in ("qkv", "o", "ff1", "ff2"):
                     parts = self.parts if name == "qkv" else 1
                     self.w8[f"{i}.{name}"] = [quantize(w) for w in self.w[f"{i}.{name}"].chunk(parts)]
+            # NVFP4 for the MLP's GEMMs, beside their float8 copies (`self.fp4` turns it off).
+            self.w4 = {}
+            if self.fp4:
+                fp4_weights = select("fp4_weights", b.device)
+                for i in range(c.layers):
+                    for name in ("ff1", "ff2"):
+                        self.w4[f"{i}.{name}"] = fp4_weights(self.w[f"{i}.{name}"])
+                self.modulated_norm_fp4, self.silu_mul_fp4, self.fp4_gemm = (
+                    select(op, b.device) for op in ("modulated_norm_fp4", "silu_mul_fp4", "fp4_gemm"))
             # MX: the passes before a GEMM write its input as MXFP8 themselves, and the GEMM takes it as it is.
             self.mx = self.w8["0.qkv"][0][1].dtype == torch.float8_e8m0fnu
             self.modulated_norm_mx, self.silu_mul_mx, self.fp8_gemm = (
@@ -1032,7 +1046,8 @@ class H3(Stepper):
         self.rms_norm, self.silu_mul, self.qkv_heads, self.modulated_norm, self.gated_add = (
             select(op, b.device) for op in ("rms_norm", "silu_mul", "qkv_heads", "modulated_norm", "gated_add"))
         self.full_attention = select("full_attention", b.device)  # half of every step
-        self.tile_means, self.tile_attention = (select(op, b.device) for op in ("tile_means", "tile_attention"))
+        self.tile_means, self.tile_attention, self.tile_topk = (
+            select(op, b.device) for op in ("tile_means", "tile_attention", "tile_topk"))
         self.sigmas = tuple(s.to(b.device) for s in self.sigmas)  # a step reads them where it runs
         # The rotary frequencies, computed as diffusers does (on the CPU, in float32), shared by the three axes.
         n = c.rope_freq_dim
@@ -1128,7 +1143,7 @@ class H3(Stepper):
         q, k, v = (x[:, :, 0] for x in self.qkv_heads(y[:, : 3 * inner], w[f"{p}.q_norm"], w[f"{p}.k_norm"],
                                                          c.qk_eps, rope, c.heads))  # [heads, n, d] each
         gate = y[:, 3 * inner :].view(n, c.heads, c.head_dim)
-        o = vsa.attention(q, k, v, gate, tiles, self.tile_means, self.tile_attention)
+        o = vsa.attention(q, k, v, gate, tiles, self.tile_means, self.tile_attention, self.tile_topk)
         return self.linear(o.view(n, -1), f"{p}.o")
 
     def ff(self, h: torch.Tensor, p: str) -> torch.Tensor:
@@ -1136,6 +1151,20 @@ class H3(Stepper):
         value, gate = self.linear(h, f"{p}.ff1").chunk(2, dim=-1)
         act = self.silu_mul_mx if self.fused(f"{p}.ff2") else self.silu_mul
         return self.linear(act(gate, value), f"{p}.ff2")
+
+    def mlp(self, h, p: str) -> tuple[torch.Tensor, float]:
+        """A block's SwiGLU MLP, and the factor its output is short of: 1, or in NVFP4 its ff2 weight's scale (the
+        residual add applies it).  In NVFP4, h is already so (`modulated_norm_fp4`); ff1's weight scale is
+        applied by the SwiGLU that quantizes ff2's input."""
+        if not self.nvfp4(p):
+            return self.ff(h, p), 1.0
+        (w1, s1, g1), (w2, s2, g2) = self.w4[f"{p}.ff1"], self.w4[f"{p}.ff2"]
+        value, gate = self.fp4_gemm(*h, w1, s1, self.dtype).chunk(2, dim=-1)
+        return self.fp4_gemm(*self.silu_mul_fp4(gate, value, g1), w2, s2, self.dtype), g2
+
+    def nvfp4(self, p: str) -> bool:
+        """Whether block p's MLP runs in NVFP4."""
+        return self.fp8 and self.fp4 and f"{p}.ff1" in getattr(self, "w4", {})
 
     def fused(self, name: str) -> bool:
         """Whether the pass before weight `name`'s GEMM writes its input as MXFP8."""
@@ -1194,8 +1223,14 @@ class H3(Stepper):
             norm = self.modulated_norm_mx if self.fused(f"{i}.qkv") else self.modulated_norm
             h = norm(x, w[f"{i}.norm1"], c.eps, mod[:, 0], mod[:, 1], rows)
             self.gated_add(x, self.attention(h, f"{i}", layout.rope, g, layout.sizes, layout.tiled), mod[:, 2], rows)
+            norm = (self.modulated_norm_fp4 if self.nvfp4(f"{i}") else
+                    self.modulated_norm_mx if self.fused(f"{i}.ff1") else self.modulated_norm)
             h = norm(x, w[f"{i}.norm2"], c.eps, mod[:, 3], mod[:, 4], rows)
-            self.gated_add(x, self.ff(h, f"{i}"), mod[:, 5], rows)
+            y, alpha = self.mlp(h, f"{i}")
+            if alpha == 1.0:
+                self.gated_add(x, y, mod[:, 5], rows)
+            else:
+                self.gated_add(x, y, mod[:, 5], rows, alpha)
 
         if layout.tiled is not None:
             x = x[layout.untiled]

@@ -813,11 +813,12 @@ def _frames_apart(a: bytes, b: bytes) -> dict:
 
 
 @app.function(gpu="B200", **{**GENERATE, "timeout": 600})
-def single_b200(prompt: str, fp8: bool = False, vsa: bool = False) -> dict:
+def single_b200(prompt: str, fp8: bool = False, vsa: bool = False, fp4: bool = False) -> dict:
     """One FastH3 draft at a time on one B200, as a viewer waits for it: the whole pipeline, warmed once and then
     timed (when its first bytes and its last were out); then `_step_profile` of its transformer as it is bound.
     With `fp8`, the same seed twice, the GEMMs in bfloat16 and then in float8: how much faster, and how far.
-    With `vsa`, the student trained with video sparse attention, attending so."""
+    With `vsa`, the student trained with video sparse attention, attending so.  With `fp4`, float8 and then the
+    MLP's GEMMs in NVFP4 in place of bfloat16 and float8."""
     import argparse
     import json
     import time
@@ -829,7 +830,8 @@ def single_b200(prompt: str, fp8: bool = False, vsa: bool = False) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     a = argparse.Namespace(model=model, device="cuda:0", memory="140G", steps=50, seconds=None, frames=124,
                            height=None, width=None, fasth3=_fasth3(),
-                           variant="vsa-datafree" if vsa else "dense-datafree", student=_whole(vsa), fp8=fp8)
+                           variant="vsa-datafree" if vsa else "dense-datafree", student=_whole(vsa), fp8=fp8 or fp4,
+                           fp4=fp4)
     results: dict = {"fp8": fp8, "vsa": vsa}
     files: dict[str, bytes] = {}
     g = h3.Geometry.load(model)
@@ -838,8 +840,8 @@ def single_b200(prompt: str, fp8: bool = False, vsa: bool = False) -> dict:
         (out / "single.json").write_text(json.dumps(results, indent=1))
         hf_cache.commit()
 
-    if fp8:  # the one-pass quantizers against the references, on this card, before anything is timed with them
-        _pytest("tests/test_kernels_gpu.py", "-k", "tile or mx or fp8")
+    if fp8 or fp4:  # the one-pass quantizers against the references, on this card, before anything is timed
+        _pytest("tests/test_kernels_gpu.py", "-k", "tile or mx or fp8 or fp4 or nvfp4 or top_k")
         import torch
 
         from omni.kernels import dit, reference
@@ -853,8 +855,10 @@ def single_b200(prompt: str, fp8: bool = False, vsa: bool = False) -> dict:
         results["load_s"] = round(time.perf_counter() - t0, 1)
         t, requests = steppers[1], h3.Requests(model)
         _draws(engine, requests.make(prompt, 0))  # once, as every later one
-        for name, eight in (("bf16", False), ("fp8", True)) if fp8 else (("bf16", False),):
-            t.fp8 = eight
+        modes = (("fp8", True, False), ("fp4", True, True)) if fp4 else \
+            (("bf16", False, False), ("fp8", True, False)) if fp8 else (("bf16", False, False),)
+        for name, eight, four in modes:
+            t.fp8, t.fp4 = eight, four
             report, mp4s = _draws(engine, requests.make(prompt, 1))
             results[name] = report
             files[f"{name}.mp4"] = mp4s["decoder.av"]
@@ -862,7 +866,9 @@ def single_b200(prompt: str, fp8: bool = False, vsa: bool = False) -> dict:
             results[f"step_{name}"] = _step_profile(t, g.canvas())
             print(f"{name}: {json.dumps(report)}")
             keep()
-        if fp8:
+        if fp4:
+            results["fp4_vs_fp8"] = _frames_apart(files["fp8.mp4"], files["fp4.mp4"])
+        elif fp8:
             results["fp8_vs_bf16"] = _frames_apart(files["bf16.mp4"], files["fp8.mp4"])
         if vsa:  # how alike neighbouring query tiles pick, in a real request: their picks' union, of 2 x keep
             results["pair_union"] = _pair_union(engine, requests.make(prompt, 2), t)
@@ -901,12 +907,114 @@ def top_keep(t) -> int:
     return t.ready(h3.Layout.t2va(207, t.canvas, t.seq)).tiled.keep
 
 
+def _fp4(x):
+    """x [m, k] as NVFP4 by torch ops (a check, not a kernel): E2M1 codes two a byte, an e4m3 scale a block of 16
+    blocked for cuBLAS, and a float32 scale a tensor that puts the block scales within e4m3's range."""
+    import torch
+
+    m, k = x.shape
+    g = (x.abs().amax().float() / (448.0 * 6.0)).clamp_min(1e-12)
+    packed, scales = [], []
+    for r0 in range(0, m, 8192):  # 8192 rows at a time: a multiple of the scales' 128-row tiles
+        blocks = (x[r0 : r0 + 8192].float() / g).view(-1, k // 16, 16)
+        s = (blocks.abs().amax(-1) / 6.0).clamp_min(1e-12).to(torch.float8_e4m3fn)
+        y = blocks / s.float()[..., None]
+        a, idx = y.abs(), torch.zeros(y.shape, dtype=torch.uint8, device=x.device)
+        for t in (0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0):  # the nearest of E2M1's magnitudes, by their midpoints
+            idx += (a > t).to(torch.uint8)
+        code = (idx | ((y < 0).to(torch.uint8) << 3)).view(-1, k)
+        packed.append((code[:, 0::2] | (code[:, 1::2] << 4)).contiguous())
+        scales.append(s)
+        del blocks, y, a, idx, code
+    packed = torch.cat(packed).view(torch.float4_e2m1fn_x2)
+    s = torch.cat(scales)
+    rows, cols = s.shape
+    nr, nc = -(-rows // 128), -(-cols // 4)
+    pad = torch.zeros((nr * 128, nc * 4), dtype=torch.uint8, device=x.device)
+    pad[:rows, :cols] = s.view(torch.uint8)
+    blocked = pad.view(nr, 128, nc, 4).permute(0, 2, 1, 3).reshape(-1, 4, 32, 4).transpose(1, 2).reshape(-1)
+    return packed, blocked.view(torch.float8_e4m3fn), g
+
+
+@app.function(gpu="B200", **{**GENERATE, "timeout": 900})
+def fp4_b200(prompt: str) -> dict:
+    """What NVFP4 GEMMs (W4A4, a scale a block of 16) would do to FastH3's VSA student, before any kernel is written
+    for them: the same seed with MXFP8 everywhere, with NVFP4 for the MLP's two GEMMs, and for all four; each
+    forward against bfloat16's on one input, and each video against MXFP8's.  The NVFP4 activations are quantized
+    by torch ops here, so the times are not NVFP4's."""
+    import argparse
+    import json
+
+    import torch
+
+    from omni import cli
+    from omni.group import Group
+    from omni.models import h3
+
+    model = _snapshot()
+    a = argparse.Namespace(model=model, device="cuda:0", memory="120G", steps=50, seconds=None, frames=124,
+                           height=None, width=None, fasth3=_fasth3(), variant="vsa-datafree", student=_whole(True),
+                           fp8=True)
+    g, results, files = h3.Geometry.load(model), {}, {}
+    with cli.h3_engine(a, g.canvas()) as (engine, steppers):
+        t, requests = steppers[1], h3.Requests(model)
+        cv = g.canvas()
+        layout = t.ready(h3.Layout.t2va(207, cv, Group()))
+        gen = torch.Generator(device="cuda").manual_seed(0)
+        args = (torch.randn(207, t.cfg.text_dim, device="cuda", dtype=torch.bfloat16, generator=gen),
+                torch.randn(cv.video_rows, cv.row_width, device="cuda", generator=gen),
+                torch.randn(cv.audio_rows, cv.audio_channels, device="cuda", generator=gen),
+                torch.tensor([0.08, 0.25], device="cuda"), layout)
+        linear, fused = t.linear, t.fused
+        fp4 = {}
+
+        def four(x, name, part=0, parts=1):
+            if name in fp4 and not isinstance(x, tuple):
+                xq, xs, xg = _fp4(x)
+                wq, ws, wg = fp4[name]
+                y = torch._scaled_mm(xq, wq.T, scale_a=xs, scale_b=ws, out_dtype=torch.bfloat16)
+                return (y.float() * (xg * wg)).to(t.dtype)
+            return linear(x, name, part, parts)
+
+        t.linear, t.fused = four, (lambda name: name not in fp4 and fused(name))
+        with torch.inference_mode():
+            t.fp8 = False
+            exact = t.forward(*args)
+            t.fp8 = True
+        _draws(engine, requests.make(prompt, 0))  # warm
+        for mode, names in (("mx", ()), ("fp4_mlp", ("ff1", "ff2")), ("fp4_all", ("qkv", "o", "ff1", "ff2"))):
+            for name in [n for n in fp4 if n not in {f"{i}.{n}" for i in range(t.cfg.layers) for n in names}]:
+                del fp4[name]
+            for i in range(t.cfg.layers):  # each NVFP4 copy in place of its MX one
+                for n in names:
+                    if f"{i}.{n}" not in fp4:
+                        t.w8.pop(f"{i}.{n}", None)
+                        torch.cuda.empty_cache()
+                        fp4[f"{i}.{n}"] = _fp4(t.w[f"{i}.{n}"])
+            with torch.inference_mode():
+                got = t.forward(*args)
+            report, mp4s = _draws(engine, requests.make(prompt, 1))
+            files[f"{mode}.mp4"] = mp4s["decoder.av"]
+            results[mode] = {"forward_vs_bf16": [round(((x - y).norm() / y.norm()).item(), 4) for x, y in zip(got, exact)],
+                             "video_vs_mx": _frames_apart(files["mx.mp4"], files[f"{mode}.mp4"]) if mode != "mx" else None}
+            print(mode, json.dumps(results[mode]))
+    return {"fp4.json": json.dumps(results, indent=1).encode(), **files}
+
+
 @app.local_entrypoint()
-def single(prompt: str, out: str = "fasth3-single", fp8: bool = False, vsa: bool = False):
+def fp4_check(prompt: str, out: str = "fasth3-fp4"):
+    Path(out).mkdir(parents=True, exist_ok=True)
+    for name, data in fp4_b200.remote(prompt).items():
+        (Path(out) / name).write_bytes(data)
+        print(f"{out}/{name}: {len(data) / 2**20:.1f} MiB")
+
+
+@app.local_entrypoint()
+def single(prompt: str, out: str = "fasth3-single", fp8: bool = False, vsa: bool = False, fp4: bool = False):
     """One FastH3 draft at a time on one B200 (with `fp8`, bfloat16 and float8 GEMMs side by side; with `vsa`, the
     sparse student) -> `out`/."""
     Path(out).mkdir(parents=True, exist_ok=True)
-    for name, data in single_b200.remote(prompt, fp8, vsa).items():
+    for name, data in single_b200.remote(prompt, fp8, vsa, fp4).items():
         (Path(out) / name).write_bytes(data)
         print(f"{out}/{name}: {len(data) / 2**20:.1f} MiB")
 

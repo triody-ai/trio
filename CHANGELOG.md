@@ -46,13 +46,19 @@ pooled score ranks highest, plus a gated attention over the tiles' means
 (`--variant vsa-datafree`, `models/vsa.py`). The rows are put in tile
 order once per forward, and the fine pass is a Triton kernel reading
 tiles by TMA: 14.7 ms a layer against FlashAttention-4's 34 ms dense.
-One draft on one B200 now starts playing at 7.01 s and is whole at
-9.04 s, with FP8.
+One draft on one B200 now starts playing at 6.83 s and is whole at
+8.85 s with FP8, and at 6.26 s and 8.29 s with the MLP's GEMMs in
+NVFP4 (`--fp4`).
 - `tile_means` and `tile_attention` are kernel ops with torch
   references; `H3.gate(i)` names a block's compression gate. The fine
   pass issues the next block's QK before this block's softmax, and on
   Blackwell the dense rows' queries go to FlashAttention-4
   (`dense_rows`, which `Tiles.rows` gives).
+- `--fp4` (with `--fp8`, on Blackwell) runs the MLP's two GEMMs in
+  NVFP4: `fp4_weights`, `quantize_fp4`, `fp4_gemm`,
+  `modulated_norm_fp4`, `silu_mul_fp4`, and `gated_add` taking the
+  factor a GEMM's output is short of. `tile_topk` finds VSA's picks
+  by a binary search on the scores' bits.
 - With MX, the modulated norm and SwiGLU write MXFP8 themselves
   (`modulated_norm_mx`, `silu_mul_mx`), and `fp8_gemm` takes
   operands already quantized.

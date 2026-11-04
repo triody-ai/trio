@@ -492,6 +492,13 @@ def test_fp8_gemms_stay_near_their_weights_and_off_are_the_weights_themselves(ch
         eight.mx = True
         for a, b, c in zip(eight.forward(*args), unfused, want):
             assert torch.equal(a, b) and ((a - c).norm() / c.norm()).item() < 0.1
+    # NVFP4 for the MLP: its inputs written so, ff1's weight scale applied by the SwiGLU, ff2's by the residual add.
+    four = h3.H3(str(root), canvas(root), dtype=torch.float32, student=h3.Student.load(bundle), fp8=True, fp4=True)
+    Engine("cpu", memory=64 * MB).add(four)
+    assert set(four.w4) == {f"{i}.{n}" for i in range(four.cfg.layers) for n in ("ff1", "ff2")}
+    with torch.inference_mode():
+        for a, b in zip(four.forward(*args), want):
+            assert ((a - b).norm() / b.norm()).item() < 0.3
 
 
 def vsa_args(t: h3.H3, c: h3.Canvas, text: int = 9) -> tuple:

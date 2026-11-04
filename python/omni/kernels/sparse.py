@@ -217,3 +217,43 @@ def tile_attention(q, k, v, starts, top, gate=None, compressed=None, dense_rows=
     _tile_attention_tma[(n - first, heads)](Q, K, V, starts, top, g, c, out, first, n, m, keep, S, scale, stride_g,
                                             out.stride(0), D=d, GATED=gated)
     return out
+
+
+@triton.jit
+def _tile_topk(SCORES, OUT, n, a, m, KEEP, rows, R: tl.constexpr, BLOCK: tl.constexpr):
+    """R rows of video query tiles (program axis: block of rows over heads x m): each row's KEEP highest scores
+    among its m video columns, by a binary search on the scores' bits for the KEEP-th highest (no sort), ties
+    taken lowest column first; their columns + a, ascending."""
+    row = tl.program_id(0) * R + tl.arange(0, R)
+    ok_row = row < rows
+    h = row // m
+    qi = row % m
+    i = tl.arange(0, BLOCK)
+    x = tl.load(SCORES + ((h.to(tl.int64) * n + a + qi) * n + a)[:, None] + i[None, :],
+                mask=ok_row[:, None] & (i < m)[None, :], other=float("-inf"))
+    bits = x.to(tl.int32, bitcast=True)
+    # The scores' bits as unsigned keys ordered as the floats are; the greatest t with at least KEEP keys >= t,
+    # a bit at a time from the top.
+    key = (tl.where(bits >= 0, bits, bits ^ 0x7FFFFFFF) ^ -2147483648).to(tl.uint32, bitcast=True)
+    t = tl.zeros([R], tl.uint32)
+    for b in tl.static_range(31, -1, -1):
+        cand = t | (1 << b)
+        t = tl.where(tl.sum((key >= cand[:, None]).to(tl.int32), 1) >= KEEP, cand, t)
+    above = key > t[:, None]
+    tie = key == t[:, None]
+    room = KEEP - tl.sum(above.to(tl.int32), 1)
+    take = above | (tie & (tl.cumsum(tie.to(tl.int32), 1) <= room[:, None]))
+    at = tl.cumsum(take.to(tl.int32), 1) - 1
+    tl.store(OUT + row.to(tl.int64)[:, None] * KEEP + at, (i + a)[None, :].to(tl.int32) + tl.zeros([R, BLOCK], tl.int32),
+             mask=take & ok_row[:, None])
+
+
+@register("tile_topk", cuda)
+def tile_topk(scores: torch.Tensor, a: int, keep: int) -> torch.Tensor:
+    heads, n, _ = scores.shape
+    m = n - a
+    out = torch.empty((heads, m, keep), dtype=torch.int32, device=scores.device)
+    R = 2
+    _tile_topk[(triton.cdiv(heads * m, R),)](scores.contiguous(), out, n, a, m, keep, heads * m, R=R,
+                                             BLOCK=triton.next_power_of_2(m), num_warps=4)
+    return out

@@ -69,15 +69,19 @@ class Tiles:
 
 
 def attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, gate: torch.Tensor, tiles: Tiles,
-              tile_means: Callable, tile_attention: Callable) -> torch.Tensor:
+              tile_means: Callable, tile_attention: Callable, tile_topk: Callable | None = None,
+              means: tuple | None = None) -> torch.Tensor:
     """VSA over q, k, v [heads, S, d] (heads first, the rows in tile order) -> [S, heads, d].  Each tile's mean
     query scores each tile's mean key (in float32, over sqrt(d)); a dense tile's queries attend to every row, a
     video tile's to the dense tiles and the `keep` video tiles it scores highest; then each row adds its
     `gate` [S, heads, d] times its tile's attention over the tiles' means (softmax of the scores, over the
     mean values), as FastVideo's backend does."""
     d, a = q.shape[2], tiles.prefix
-    mq, mk, mv = tile_means((q, k, v), tiles.starts)  # [heads, n, d] float32
+    mq, mk, mv = means if means is not None else tile_means((q, k, v), tiles.starts)  # [heads, n, d] float32
     scores = mq @ mk.transpose(1, 2) / d**0.5
-    top = scores[:, a:, a:].topk(tiles.keep, dim=-1, sorted=False).indices.add_(a).to(torch.int32)
+    if tile_topk is not None:
+        top = tile_topk(scores, a, tiles.keep)
+    else:
+        top = scores[:, a:, a:].topk(tiles.keep, dim=-1, sorted=False).indices.add_(a).to(torch.int32)
     compressed = (scores.softmax(-1) @ mv).to(q.dtype)
     return tile_attention(q, k, v, tiles.starts, top, gate, compressed, tiles.rows)

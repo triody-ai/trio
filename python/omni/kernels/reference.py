@@ -67,6 +67,13 @@ def tile_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, starts: to
     return o.contiguous()
 
 
+@register("tile_topk", always)
+def tile_topk(scores: torch.Tensor, a: int, keep: int) -> torch.Tensor:
+    """The `keep` video tiles (columns a on) each video query tile (rows a on) scores highest: scores [heads, n, n]
+    float32 -> [heads, n - a, keep] int32, in any order."""
+    return (scores[:, a:, a:].topk(keep, dim=-1, sorted=False).indices + a).to(torch.int32)
+
+
 @register("write_kv", always)
 def write_kv(k_cache: torch.Tensor, v_cache: torch.Tensor, k: torch.Tensor, v: torch.Tensor, slots: torch.Tensor) -> None:
     """Store k, v [T, KVH, D] into the caches at `slots` = (chunk, page, token) [T, 3]."""
@@ -182,9 +189,10 @@ def modulated_norm(x: torch.Tensor, weight: torch.Tensor, eps: float, shift: tor
 
 
 @register("gated_add", always)
-def gated_add(x: torch.Tensor, h: torch.Tensor, gate: torch.Tensor, which: torch.Tensor) -> None:
-    """The gated residual, into x [n, hidden]: x += h * gate, row i by row which[i] of gate [K, hidden]."""
-    x += h * gate[which]
+def gated_add(x: torch.Tensor, h: torch.Tensor, gate: torch.Tensor, which: torch.Tensor, alpha: float = 1.0) -> None:
+    """The gated residual, into x [n, hidden]: x += h * gate, row i by row which[i] of gate [K, hidden]; h
+    times `alpha` first, where it is a GEMM's output short of its weight's scale (NVFP4)."""
+    x += (h if alpha == 1.0 else (h.float() * alpha).to(h.dtype)) * gate[which]
 
 
 def rotate(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
@@ -301,6 +309,70 @@ def modulated_norm_mx(x: torch.Tensor, weight: torch.Tensor, eps: float, shift: 
 def silu_mul_mx(gate: torch.Tensor, up: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """`silu_mul`, as its dtype, as MXFP8 (`quantize_mx`)."""
     return quantize_mx(silu_mul(gate, up))
+
+
+#: NVFP4: E2M1 values, two a byte (the first in the low nibble), an e4m3 scale per block of 16 along k.
+FP4_BLOCK, FP4_MAX = 16, 6.0
+E2M1 = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
+#: The magnitudes between E2M1's, and whether a tie there goes up: to the nearest, ties to the even code (as
+#: Blackwell's cvt.rn rounds).
+E2M1_MIDS = ((0.25, False), (0.75, True), (1.25, False), (1.75, True), (2.5, False), (3.5, True), (5.0, False))
+
+
+@register("quantize_fp4", always)
+def quantize_fp4(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """x [m, k] as NVFP4: E2M1 codes [m, k / 2] (float4_e2m1fn_x2) and a scale a block of 16 along k, [m, k / 16]
+    float8_e4m3fn, the block's largest magnitude over 6 (rounded to e4m3, at most 448: a block larger than
+    6 x 448 saturates)."""
+    m, k = x.shape
+    blocks = F.pad(x.float(), (0, -k % FP4_BLOCK)).view(m, -1, FP4_BLOCK)  # a last block short of 16, padded
+    scale = (blocks.abs().amax(-1) / FP4_MAX).clamp(max=448.0).to(torch.float8_e4m3fn)
+    s = scale.float()
+    y = torch.where(s[..., None] > 0, blocks / s[..., None], torch.zeros_like(blocks))
+    a = y.abs()
+    idx = sum(((a >= t) if up else (a > t)).to(torch.uint8) for t, up in E2M1_MIDS)
+    code = (idx | (torch.signbit(y).to(torch.uint8) << 3)).view(m, -1)  # a negative value rounded to 0 keeps its sign
+    return (code[:, 0::2] | (code[:, 1::2] << 4)).contiguous().view(torch.float4_e2m1fn_x2), scale
+
+
+def _fp4_plain(q: torch.Tensor, s: torch.Tensor, k: int | None = None) -> torch.Tensor:
+    """NVFP4 codes [m, k / 2] with their scales [m, k / 16], in float32 [m, k]."""
+    b = q.view(torch.uint8)
+    code = torch.stack([b & 0xF, b >> 4], -1).view(b.shape[0], -1).long()
+    table = torch.tensor(E2M1, device=b.device)
+    v = table[code & 7] * torch.where(code >= 8, -1.0, 1.0)
+    return (v.view(b.shape[0], -1, FP4_BLOCK) * s.float()[..., None]).view(b.shape[0], -1)[:, :k]
+
+
+@register("fp4_weights", always)
+def fp4_weights(w: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, float]:
+    """A weight as NVFP4 with a scale a tensor: W ~= codes x block scales x g, g its largest magnitude over
+    6 x 448, so that its block scales fill e4m3's range."""
+    g = max(w.abs().amax().float().item() / (FP4_MAX * 448.0), 1e-30)
+    return (*quantize_fp4(w.float() / g), g)
+
+
+@register("fp4_gemm", always)
+def fp4_gemm(x: torch.Tensor, x_scale: torch.Tensor, w: torch.Tensor, w_scale: torch.Tensor,
+             dtype: torch.dtype) -> torch.Tensor:
+    """x @ W.T of NVFP4 operands (codes and block scales, no tensor scales): in float32, rounded to `dtype`."""
+    k = min(x.shape[1], w.shape[1]) * 2
+    return (_fp4_plain(x, x_scale)[:, :k] @ _fp4_plain(w, w_scale)[:, :k].T).to(dtype)
+
+
+@register("modulated_norm_fp4", always)
+def modulated_norm_fp4(x: torch.Tensor, weight: torch.Tensor, eps: float, shift: torch.Tensor, scale: torch.Tensor,
+                       which: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """`modulated_norm`, as x's dtype, as NVFP4 (`quantize_fp4`)."""
+    return quantize_fp4(modulated_norm(x, weight, eps, shift, scale, which))
+
+
+@register("silu_mul_fp4", always)
+def silu_mul_fp4(gate: torch.Tensor, up: torch.Tensor, alpha: float) -> tuple[torch.Tensor, torch.Tensor]:
+    """SwiGLU of a GEMM's output short of its weight's scale `alpha`: silu(alpha gate) (alpha up), in float32,
+    as gate's dtype, as NVFP4."""
+    y = (F.silu(gate.float() * alpha) * (up.float() * alpha)).to(gate.dtype)
+    return quantize_fp4(y.reshape(-1, y.shape[-1]))
 
 
 @register("fp8_linear", always)

@@ -256,7 +256,9 @@ one plays (`modal_h3.py::single`, `single-b200-*.json`):
 | the VSA student, attending sparsely (`--variant vsa-datafree`), bfloat16 | 2.18 s | 2.65 s | 9.32 s | 11.4 s |
 | the VSA student and FP8 | 1.91 s | 2.7 s | 8.28 s | 10.38 s |
 | and MXFP8 (a scale a block of 32, on Blackwell) | 1.70 s | 2.5 s | 7.31 s | 9.31 s |
-| **the next block's QK under this one's softmax, the dense queries on FA4, MX written by the passes before the GEMMs** | **1.62 s** | 2.5 s | **7.01 s** | **9.04 s** |
+| the next block's QK under this one's softmax, the dense queries on FA4, MX written by the passes before the GEMMs | 1.62 s | 2.5 s | 7.01 s | 9.04 s |
+| **and VSA's top-k in Triton** | **1.58 s** | 2.5 s | **6.83 s** | **8.85 s** |
+| **the MLP's GEMMs in NVFP4** (`--fp4`, a draft's choice) | **1.44 s** | 2.5 s | **6.26 s** | **8.29 s** |
 
 - **Where a step goes.** A step is 2.83 s in bfloat16: attention
   1.62 s, GEMMs 1.04 s, our fused passes 0.18 s. Attention is 64% of
@@ -329,8 +331,34 @@ one plays (`modal_h3.py::single`, `single-b200-*.json`):
   and SwiGLU write MXFP8 themselves, their codes and scales exactly
   what quantizing their output gives. That saved 19 ms a step, less
   than hoped: a row a program is heavy work for them.
-- **Where a step goes now**: sparse attention 0.72 s (with FA4's dense
-  rows), GEMMs 0.55 s, the rest 0.31 s. The fine pass runs at about
+- **VSA's top-k in Triton** (`single-b200-vsa-fp4.json`): the 66th
+  highest score of each row is found by a binary search on the scores'
+  bits, 32 rounds of compare and count, with no sort. That takes
+  0.43 ms a layer against torch's 0.85 ms, and picks the same tiles.
+- **NVFP4 for the MLP** (`--fp4`; `fp4-quality-b200.json`).
+  - cuBLAS's NVFP4 GEMMs (E2M1, an e4m3 scale per 16) run H3's shapes
+    at 4.2-6.0 PFLOPS against MXFP8's 2.5-2.8, with error 0.134
+    against 0.038 on random data.
+  - The same seed with all four GEMMs in NVFP4 stays clean but drifts:
+    the coat turns green and the light changes. With only the MLP's
+    two GEMMs, the scene, framing and man are MXFP8's, details moved
+    (37.5/255 against MXFP8, as far as MXFP8 is from bfloat16), and
+    the audio is no noisier. So the MLP alone is the option.
+  - The modulated norm and SwiGLU write NVFP4 themselves.
+    Activations need no tensor scale: their block scales go to e4m3
+    directly, and blocks past 6 x 448 saturate. The weight's tensor
+    scale is applied by whoever reads the GEMM's output: ff1's by the
+    SwiGLU, ff2's by the residual add. So no pass is added.
+  - E2M1 rounding is Blackwell's own `cvt.rn.satfinite.e2m1x2.f32`,
+    two values a byte in one instruction. Seven compares a value made
+    the SwiGLU 2x slower.
+  - A step's GEMMs go from 0.58 s to 0.45 s.
+- **Tried and not kept**: qkv_heads a tile a program writing the
+  tiles' means as it goes (slower than the two passes it replaced);
+  gathering 128 keys an iteration by TMA gather4 (31.5 ms against
+  12.1).
+- **Where a step goes now** (NVFP4): sparse attention 0.70 s (with
+  FA4's dense rows), GEMMs 0.45 s, the rest 0.29 s. The fine pass runs at about
   400 TFLOPS against FA4's 1,280. FA4's Blackwell kernel ties its
   softmax threads to 128 query rows, so 64-row tiles need a kernel of
   their own in CuTe, or neighbouring tiles paired over their picks'
