@@ -1153,6 +1153,24 @@ def close(got: torch.Tensor, want: torch.Tensor) -> float:
     return ((got.float().cpu() - want.float()).norm() / want.float().norm()).item()
 
 
+def test_omni_generate_draws_fasth3_videos(checkpoint, fasth3, tmp_path, capsys):
+    """`--fasth3 --draws 2`: two videos of the prompt from four forwards each, an mp4 apiece."""
+    from omni import cli
+
+    root, _ = checkpoint
+    bundle, _ = fasth3
+    out = tmp_path / "draft.mp4"
+    cli.main(["generate", str(root), "--pipeline", "h3", "--prompt", PROMPT, "--frames", "124", "--height", "32",
+              "--width", "64", "--device", "cpu", "--memory", "1G", "--fasth3", str(bundle), "--draws", "2",
+              "--out", str(out)])
+    said = capsys.readouterr().err
+    assert "h3 8 steps" in said and "draft-0.mp4" in said and "draft-1.mp4" in said
+    for i in range(2):
+        with av.open(str(tmp_path / f"draft-{i}.mp4")) as box:
+            assert sum(1 for _ in box.decode(video=0)) == 124
+    assert (tmp_path / "draft-0.mp4").read_bytes() != (tmp_path / "draft-1.mp4").read_bytes()
+
+
 def test_omni_generate_splits_the_transformer_over_two_devices(checkpoint, tmp_path, capsys):
     from omni import cli
 

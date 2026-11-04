@@ -144,7 +144,6 @@ def check_fasth3() -> dict:
     the tensors `download_fasth3` read of it, both in bfloat16 as it ships them: how many elements are the same,
     and how far the rest are, against the size of the edit itself (`delta`).  Fused two ways, the edit summed in
     float32 and rounded once (ours), and the low-rank product taken in bfloat16 first, to see which they did."""
-    import torch
     from safetensors import safe_open
 
     from omni.models import h3, loader
@@ -171,7 +170,21 @@ def check_fasth3() -> dict:
                          "err_over_delta_ours": round(((ours - theirs).norm() / delta).item(), 5),
                          "err_over_delta_bf16_product": round(((bf16 - theirs).norm() / delta).item(), 5)}
             print(name, out[name])
+    # The student's own transformer, read in place of the teacher's: the same tensors and the same model.
+    teacher, student = Path(_snapshot()) / "transformer", Path(_whole()) / "transformer"
+    a, b = loader.names(teacher), loader.names(student)
+    ca, cb = (json.loads((p / "config.json").read_text()) for p in (teacher, student))
+    out["whole"] = {"tensors": [len(a), len(b)], "only_teacher": sorted(a - b)[:5], "only_student": sorted(b - a)[:5],
+                    "config_differs": {k: [ca.get(k), cb.get(k)] for k in sorted(set(ca) | set(cb))
+                                       if not k.startswith("_") and ca.get(k) != cb.get(k)}}
+    print("whole", out["whole"])
     return out
+
+
+def _whole() -> str:
+    """The student's own checkpoint in the Volume (`download_fasth3_whole`), its transformer and configs."""
+    repo = Path(HF) / "hub" / f"models--{FASTH3_FUSED.replace('/', '--')}"
+    return str(repo / "snapshots" / (repo / "refs" / "main").read_text().strip())
 
 
 @app.function(image=fetch, volumes={HF: hf_cache}, cpu=8, memory=8192, timeout=3600)
@@ -492,6 +505,150 @@ def tasks4(prompt: str, keyframes: list[bytes], picture: bytes, ref_prompt: str,
             video("ref2va", engine, requests.make(ref_prompt, 0, references=refs))
     print(json.dumps(results, indent=1))
     return {"tasks.json": json.dumps(results, indent=1).encode(), **files}
+
+
+def _draws(engine, request) -> tuple[dict, dict[str, bytes]]:
+    """One request run to its end, a draw or several: per draw (its output stream) when its first bytes and its
+    last were out and its mp4; per stepper what its launches took, from the engine's launch log."""
+    import logging
+    import time
+    from collections import defaultdict
+
+    launches: dict[str, list[float]] = defaultdict(list)
+
+    class Launches(logging.Handler):
+        def emit(self, r: logging.LogRecord) -> None:
+            if r.msg.startswith("%s: %d rows"):
+                launches[r.args[0]].append(r.args[2] / 1e3)
+
+    log = logging.getLogger("omni")
+    log.setLevel(logging.DEBUG)
+    handler = Launches()
+    log.addHandler(handler)
+    chunks, first, last, failed, t0 = defaultdict(list), {}, {}, [], time.perf_counter()
+
+    def heard(e) -> None:
+        if e[0] == "output":
+            first.setdefault(e[2], round(time.perf_counter() - t0, 2))
+            last[e[2]] = round(time.perf_counter() - t0, 2)
+            chunks[e[2]].append(e[5][1])
+        elif e[0] == "failed":
+            failed.append(str(e[2]))
+
+    try:
+        request.submit(engine, on_event=heard)
+        while engine.step():
+            pass
+    finally:
+        log.removeHandler(handler)
+    if failed or not chunks:
+        raise RuntimeError(failed[0] if failed else "no output")
+    stages = {name: {"launches": len(ts), "total_s": round(sum(ts), 3), "mean_s": round(sum(ts) / len(ts), 3)}
+              for name, ts in launches.items()}
+    report = {"prompt_to_last_mp4_s": round(time.perf_counter() - t0, 2), "stages": stages,
+              "draws": {s: {"first_bytes_s": first[s], "out_s": last[s]} for s in sorted(chunks)}}
+    return report, {s: b"".join(c) for s, c in chunks.items()}
+
+
+class _Residuals:
+    """How much FastH3's residual stream moves from one step to the next, the quantity Cache-DiT's DBCache gates on:
+    after the first block, after the first four (its probe), and over the rest (the residual it would reuse), each
+    the mean absolute change over the mean magnitude.  Watched from outside the model, by counting the in-place
+    residual adds a forward makes (two a block); on one device, where the engine runs in this process.  A context:
+    the transformer is as it was after it."""
+
+    def __init__(self, transformer):
+        self.t, self.prev, self.now, self.calls, self.steps = transformer, {}, {}, 0, []
+        self.last = transformer.cfg.layers - 1
+
+    def __enter__(self):
+        add, forward = self.t.gated_add, self.t.forward
+
+        def gated_add(x, *args):
+            out = add(x, *args)
+            self.calls += 1
+            block = self.calls // 2 - 1
+            if self.calls % 2 == 0 and block in (0, 3, self.last):
+                self.now[block] = x.float().clone()
+            return out
+
+        def watched(*args, **kw):
+            self.calls, self.now = 0, {}
+            out = forward(*args, **kw)
+            self.record()
+            return out
+
+        self.add = add
+        self.t.gated_add, self.t.forward = gated_add, watched
+        return self
+
+    def __exit__(self, *_) -> None:
+        self.t.gated_add = self.add
+        del self.t.forward  # the class's again
+
+    def record(self) -> None:
+        def rel(a, b) -> float:
+            return round(((a - b).abs().mean() / b.abs().mean()).item(), 4)
+
+        if self.prev:
+            n, p = self.now, self.prev
+            self.steps.append({"after_block_1": rel(n[0], p[0]), "after_block_4": rel(n[3], p[3]),
+                               "residual_of_the_rest": rel(n[self.last] - n[3], p[self.last] - p[3])})
+        self.prev = self.now
+
+
+@app.function(gpu="B200", **{**GENERATE, "timeout": 600})
+def fasth3_b200(prompt: str, draws: int = 4) -> dict:
+    """FastH3 on one B200, the student's own weights: a video alone (and how its residual stream moves between
+    steps), then `draws` of the one prompt in one request.  Every number, every mp4, kept as made."""
+    import argparse
+    import json
+    import time
+
+    from omni import cli
+    from omni.models import h3
+
+    model, out = _snapshot(), Path(HF) / "omni" / "fasth3"
+    out.mkdir(parents=True, exist_ok=True)
+    a = argparse.Namespace(model=model, device="cuda:0", memory="140G", steps=50, seconds=None, frames=124,
+                           height=None, width=None, fasth3=_fasth3(), variant="dense-datafree", student=_whole())
+    results: dict = {}
+    files: dict[str, bytes] = {}
+
+    def keep(name: str | None = None, data: bytes | None = None) -> None:
+        if name is not None:
+            files[name] = data
+            (out / name).write_bytes(data)
+        (out / "fasth3.json").write_text(json.dumps(results, indent=1))
+        hf_cache.commit()
+
+    g = h3.Geometry.load(model)
+    t0 = time.perf_counter()
+    with cli.h3_engine(a, g.canvas()) as (engine, steppers):
+        results["load_s"] = round(time.perf_counter() - t0, 1)
+        requests = h3.Requests(model)
+        with _Residuals(steppers[1]) as watch:  # watched once, then timed unwatched
+            _draws(engine, requests.make(prompt, 0))
+        results["residuals"] = watch.steps
+        report, mp4s = _draws(engine, requests.make(prompt, 0))
+        results["alone"] = report
+        keep("alone.mp4", mp4s["decoder.av"])
+        report, mp4s = _draws(engine, requests.make(prompt, 1, draws=draws))
+        results[f"draws{draws}"] = report
+        for name, data in mp4s.items():
+            keep(f"draw-{name.split('.')[1]}.mp4", data)
+        keep()
+    print(json.dumps(results, indent=1))
+    return {"fasth3.json": json.dumps(results, indent=1).encode(), **files}
+
+
+@app.local_entrypoint()
+def fasth3(prompt: str, draws: int = 4, out: str = "fasth3"):
+    """FastH3 on one B200: a video alone, then `draws` of the one prompt -> `out`/."""
+    Path(out).mkdir(parents=True, exist_ok=True)
+    for name, data in fasth3_b200.remote(prompt, draws).items():
+        (Path(out) / name).write_bytes(data)
+        print(f"{out}/{name}: {len(data) / 2**20:.1f} MiB")
 
 
 #: Four cards, or two B200s: what holds a leader's share beside 15 seconds' activations.
