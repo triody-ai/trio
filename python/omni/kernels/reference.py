@@ -178,10 +178,13 @@ def qkv_heads(qkv: torch.Tensor, q_norm: torch.Tensor, k_norm: torch.Tensor, eps
 FP8_MAX = 448.0
 
 
+@register("quantize_rows", always)
 def quantize_rows(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """x [m, k] as float8_e4m3fn, a scale a row: x ~= q * scale, scale [m, 1] float32, each row's largest
-    magnitude at FP8_MAX."""
-    scale = (x.abs().amax(dim=-1, keepdim=True).float() / FP8_MAX).clamp_min(1e-12)
+    magnitude at FP8_MAX.  The scale is the largest magnitude times 1 / FP8_MAX (as float32) and the row over it
+    an IEEE division, as the Triton pass computes them; its cast to float8 is the hardware's, a few codes in a
+    thousand a step from torch's."""
+    scale = (x.abs().amax(dim=-1, keepdim=True).float() * (1.0 / FP8_MAX)).clamp_min(1e-12)
     return (x.float() / scale).clamp(-FP8_MAX, FP8_MAX).to(torch.float8_e4m3fn), scale
 
 

@@ -242,3 +242,37 @@ Not done:
 Measured at commit 7a491e2. This round's sessions cost $3.84: the downloads, two decoder probes, one
 B200, and two runs on four.
 
+### One draft at a time, one B200
+
+A viewer watches one draft after another, so what matters is how soon
+one plays (`modal_h3.py::single`, `single-b200-*.json`):
+
+| one draft, one B200 | a step | decoder | first bytes | whole mp4 |
+|---|---:|---:|---:|---:|
+| at first | 2.94 s | 4.8 s | 12.6 s | 16.6 s |
+| decoder rows and fused attention, FlashAttention-4, the first clip at once | 2.80 s | 3.4 s | 11.9 s | 14.7 s |
+| the VAE's blocks fused | 2.83 s | 2.5-2.7 s | 11.9 s | 13.8-14.1 s |
+| **GEMMs in FP8** (`--fp8`) | **2.57 s** | 2.7 s | **10.9 s** | **13.05 s** |
+
+- **Where a step goes.** A step is 2.83 s in bfloat16: attention
+  1.62 s, GEMMs 1.04 s, our fused passes 0.18 s. Attention is 64% of
+  the FP8 step.
+- **FlashAttention-4** (`flash-attn-4`, on compute capability 10)
+  does 1,347 TFLOPS at H3's 38k rows and 56 heads, against cuDNN's
+  1,216 and PyTorch's FlashAttention path's 407. Its output is within
+  1.6e-5 of cuDNN's.
+- **FP8 GEMMs.** Weights are quantized a row at a time at bind, and
+  activations a row at a time by a one-pass Triton kernel. The first
+  attempt, quantizing with torch ops, made the step slower (2.99 s):
+  the GEMMs saved 0.39 s, and the abs, amax, divide, clamp and cast
+  passes cost 0.64 s. The fused quantizer costs 52 ms a step, and the
+  GEMMs take 0.67 s against 1.04 s.
+- **What FP8 changes.** Against bfloat16 on the same seed it is the
+  same take: the same scene, framing, camera path and man, with fine
+  details moved. That shows up as 25.9/255 mean difference and 16 dB
+  PSNR, which pixel metrics count as large. It is opt-in.
+- **Not taken: FP8 attention.** FlashAttention-4 takes float8 inputs on
+  SM100, but its own notes call that support bring-up, and post-hoc
+  FP8 attention is where vLLM measured LPIPS 0.37 for H3. The lever
+  left is VSA, the student trained with 90% sparse attention.
+

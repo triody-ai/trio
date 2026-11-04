@@ -285,3 +285,25 @@ def test_qkv_heads_lays_out_the_shares_normed_and_rotated(size, rope):
         # The head's norm sums in another order: an ulp apart, at most, where a rotation nearly cancels.
         torch.testing.assert_close(a, b, atol=2**-7, rtol=2**-7)
     assert torch.equal(got[2], want[2])  # v is moved, not touched
+
+
+@pytest.mark.skipif(torch.cuda.get_device_capability() < (8, 9), reason="float8 e4m3 needs Ada, Hopper or later")
+@pytest.mark.parametrize("k", [5376, 7168, 14336])
+def test_fp8_rows_quantize_as_the_reference_does(k):
+    """The one-pass Triton row quantizer gives the reference's scales exactly, and its float8 codes but for a few
+    in a thousand a step apart (the hardware's conversion and torch's: 0.26-0.32% on an L4); the GEMM over them
+    is near the exact product."""
+    from omni.kernels import dit, reference
+
+    x = torch.randn(1000, k, device="cuda", dtype=torch.bfloat16) * 3
+    q, scale = dit.quantize_rows(x)
+    q_ref, scale_ref = reference.quantize_rows(x)
+    assert torch.equal(scale, scale_ref)
+    apart = (q.view(torch.uint8).int() - q_ref.view(torch.uint8).int()).abs()
+    assert apart.max().item() <= 1 and (apart > 0).float().mean().item() < 1e-2
+    w = torch.randn(512, k, device="cuda", dtype=torch.bfloat16)
+    wq, ws = reference.quantize_rows(w)
+    exact = x.float() @ w.float().T
+    got = dit.fp8_linear(x, wq, ws).float()
+    assert ((got - exact).norm() / exact.norm()).item() < 0.06
+

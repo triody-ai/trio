@@ -30,6 +30,16 @@ with `n`).
 Cache-DiT was measured and not done: between FastH3's steps the
 residual it would reuse moves 57-91%.
 
+One draft at a time on one B200 now starts playing at 10.9 s and is
+whole at 13.05 s, from 12.6 s and 16.6 s:
+- `full_attention` runs FlashAttention-4 on compute capability 10.x:
+  1,347 TFLOPS at H3's sequence, against cuDNN's 1,216.
+- The VAE's blocks run on our norm, SwiGLU and fused-attention passes.
+- The first clip's mp4 bytes go at once.
+- `--fp8` runs the blocks' GEMMs in float8 (`fp8_linear`, with
+  `quantize_rows` in one Triton pass): 2.57 s a step against 2.83 s,
+  the same take with its details moved.
+
 For anyone upgrading: `h3.tiles_over` is `h3.tiled`; `H3.step` is
 `take`, `advance` and `put`; `Decoder.start` takes whether it writes;
 `Videos.make` returns a list, a video a draw; `sigmas` takes positions

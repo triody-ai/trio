@@ -1,0 +1,130 @@
+{
+ "fp8": {
+  "prompt_to_last_mp4_s": 13.05,
+  "stages": {
+   "encoder": {
+    "launches": 1,
+    "total_s": 0.022,
+    "mean_s": 0.022
+   },
+   "h3": {
+    "launches": 4,
+    "total_s": 10.275,
+    "mean_s": 2.569
+   },
+   "decoder": {
+    "launches": 7,
+    "total_s": 2.748,
+    "mean_s": 0.393
+   }
+  },
+  "draws": {
+   "decoder.av": {
+    "first_bytes_s": 10.92,
+    "out_s": 13.05
+   }
+  }
+ },
+ "quantize_rows_exact": false,
+ "load_s": 73.9,
+ "bf16": {
+  "prompt_to_last_mp4_s": 14.06,
+  "stages": {
+   "encoder": {
+    "launches": 1,
+    "total_s": 0.02,
+    "mean_s": 0.02
+   },
+   "h3": {
+    "launches": 4,
+    "total_s": 11.309,
+    "mean_s": 2.827
+   },
+   "decoder": {
+    "launches": 7,
+    "total_s": 2.723,
+    "mean_s": 0.389
+   }
+  },
+  "draws": {
+   "decoder.av": {
+    "first_bytes_s": 11.93,
+    "out_s": 14.06
+   }
+  }
+ },
+ "step_bf16": {
+  "attention_kernel": "omni.kernels.flash.full_attention_fa4",
+  "forward_s": 2.8301,
+  "kinds_s": {
+   "attention": 1.6191,
+   "gemm": 1.0408,
+   "other": 0.1813
+  },
+  "top": [
+   "  1619.1 ms  kernel_cutlass_kernel_flash_attncuteflash_fwd_sm100FlashAttentionForwardSm100_object_at__tensor0000o",
+   "   700.1 ms  nvjet_tst_256x256_64x4_2x1_2cta_v_bz_TNT",
+   "   230.1 ms  nvjet_tst_256x256_64x4_2x2_2cta_v_bz_TNT",
+   "   101.9 ms  nvjet_tst_256x248_64x3_1x2_h_bz_TNT",
+   "    80.7 ms  _qkv_heads",
+   "    41.3 ms  _modulated_norm",
+   "    28.6 ms  _silu_mul",
+   "    27.9 ms  _gated_add",
+   "     4.7 ms  nvjet_tst_64x8_64x16_2x1_v_bz_bias_TNT",
+   "     2.3 ms  cutlass3x_sm100_simt_sgemm_f32_f32_f32_f32_f32_128x128x16_1x1x1_3_tnn_align1_bias_f32_relu"
+  ],
+  "attention_cudnn": {
+   "s": 0.0353,
+   "tflops": 1168
+  },
+  "attention_selected": {
+   "s": 0.0308,
+   "tflops": 1338,
+   "mean_abs_vs_cudnn": 1.6e-05
+  },
+  "gemm_ff1": {
+   "s": 0.0076,
+   "tflops": 1538
+  },
+  "S": 37917
+ },
+ "step_fp8": {
+  "attention_kernel": "omni.kernels.flash.full_attention_fa4",
+  "forward_s": 2.562,
+  "kinds_s": {
+   "attention": 1.6477,
+   "gemm": 0.6701,
+   "other": 0.2376
+  },
+  "top": [
+   "  1647.7 ms  kernel_cutlass_kernel_flash_attncuteflash_fwd_sm100FlashAttentionForwardSm100_object_at__tensor0000o",
+   "   661.3 ms  _ZN7cutlass13device_kernelIN2at4cuda6detail34enable_3x_kernel_for_sm10_or_laterINS_4gemm6kernel13Gem",
+   "    82.5 ms  _qkv_heads",
+   "    52.1 ms  _quantize_rows",
+   "    42.1 ms  _modulated_norm",
+   "    29.1 ms  _silu_mul",
+   "    28.5 ms  _gated_add",
+   "     4.7 ms  nvjet_tst_64x8_64x16_2x1_v_bz_bias_TNT",
+   "     2.4 ms  cutlass3x_sm100_simt_sgemm_f32_f32_f32_f32_f32_128x128x16_1x1x1_3_tnn_align1_bias_f32_relu",
+   "     1.0 ms  void cublasLt::epilogue::impl::globalKernel<8, 32, float, float, float, true, true, 1>(int, int, lon"
+  ],
+  "attention_cudnn": {
+   "s": 0.0353,
+   "tflops": 1168
+  },
+  "attention_selected": {
+   "s": 0.0309,
+   "tflops": 1334,
+   "mean_abs_vs_cudnn": 1.6e-05
+  },
+  "gemm_ff1": {
+   "s": 0.0076,
+   "tflops": 1538
+  },
+  "S": 37917
+ },
+ "fp8_vs_bf16": {
+  "mean_abs": 25.876,
+  "psnr_db": 16.09
+ }
+}

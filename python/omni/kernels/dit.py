@@ -129,11 +129,43 @@ def qkv_heads(qkv, q_norm, k_norm, eps, rope, size):
     return out.unbind(0)
 
 
+@triton.jit
+def _quantize_rows(X, Q, S, stride_x, K, MAX: tl.constexpr, BLOCK: tl.constexpr):
+    """A row's largest magnitude, then the row over its scale as float8: `reference.quantize_rows`, its scales
+    exactly and its codes but for a few in a thousand a step apart (the hardware's
+    conversion)."""
+    row = tl.program_id(0)
+    i = tl.arange(0, BLOCK)
+    amax = tl.zeros([BLOCK], dtype=tl.float32)
+    for k in range(0, K, BLOCK):
+        x = tl.load(X + row * stride_x + k + i, mask=k + i < K, other=0.0).to(tl.float32)
+        amax = tl.maximum(amax, tl.abs(x))
+    # The scale times the float32 1 / MAX and the row over it an IEEE division, as `reference.quantize_rows`
+    # (Triton's default division approximates).
+    scale = tl.maximum(tl.max(amax, 0) * (1.0 / MAX), 1e-12)
+    tl.store(S + row, scale)
+    for k in range(0, K, BLOCK):
+        x = tl.load(X + row * stride_x + k + i, mask=k + i < K, other=0.0).to(tl.float32)
+        q = tl.minimum(tl.maximum(tl.div_rn(x, scale), -MAX), MAX)
+        tl.store(Q + row * K + k + i, q.to(Q.dtype.element_ty, fp_downcast_rounding="rtne"), mask=k + i < K)
+
+
+@register("quantize_rows", cuda)
+def quantize_rows(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """`reference.quantize_rows` in one pass a row: read, its largest magnitude, scaled, written as float8."""
+    from .reference import FP8_MAX
+
+    m, k = x.shape
+    q = torch.empty((m, k), dtype=torch.float8_e4m3fn, device=x.device)
+    scale = torch.empty((m, 1), dtype=torch.float32, device=x.device)
+    _quantize_rows[(m,)](x, q, scale, x.stride(0), k, MAX=FP8_MAX, BLOCK=1024, num_warps=4)
+    return q, scale
+
+
 @register("fp8_linear", cuda)
 def fp8_linear(x: torch.Tensor, w: torch.Tensor, w_scale: torch.Tensor) -> torch.Tensor:
-    """`reference.fp8_linear` on the tensor cores: torch._scaled_mm with a scale a row of x and of W."""
-    from .reference import quantize_rows
-
+    """`reference.fp8_linear` on the tensor cores: x quantized a row at a time in one pass, then torch._scaled_mm
+    with a scale a row of x and of W."""
     q, scale = quantize_rows(x)
     return torch._scaled_mm(q, w.T, scale_a=scale, scale_b=w_scale.T, out_dtype=x.dtype)
 

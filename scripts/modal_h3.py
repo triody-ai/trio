@@ -231,7 +231,13 @@ def smoke() -> None:
     """The CUDA paths on tiny models: bfloat16, Triton kernels, fused attention, lanes, and the transformer split
     over two devices with NCCL; and the transformer's fused passes against the unfused ones."""
     _pytest("-m", "gpu", "tests/test_h3.py")
-    _pytest("tests/test_kernels_gpu.py", "-k", "dit or qkv_heads or rms_norm")
+    _pytest("tests/test_kernels_gpu.py", "-k", "dit or qkv_heads or rms_norm or fp8")
+
+
+@app.function(image=image, gpu=["L4", "L40S", "H100"], timeout=900)
+def check_fp8() -> None:
+    """The float8 kernels on a card that has float8 (Ada or later)."""
+    _pytest("tests/test_kernels_gpu.py", "-k", "fp8")
 
 
 @app.function(image=image, gpu="H200", volumes={HF: hf_cache}, memory=65536, timeout=1800)
@@ -826,6 +832,15 @@ def single_b200(prompt: str, fp8: bool = False) -> dict:
         (out / "single.json").write_text(json.dumps(results, indent=1))
         hf_cache.commit()
 
+    if fp8:  # the one-pass quantizer against the reference, on this card, before anything is timed with it
+        import torch
+
+        from omni.kernels import dit, reference
+
+        x = torch.randn(4096, 14336, device="cuda", dtype=torch.bfloat16) * 3
+        (q, scale), (q_ref, scale_ref) = dit.quantize_rows(x), reference.quantize_rows(x)
+        results["quantize_rows_exact"] = bool(torch.equal(scale, scale_ref)
+                                              and torch.equal(q.view(torch.uint8), q_ref.view(torch.uint8)))
     t0 = time.perf_counter()
     with cli.h3_engine(a, g.canvas()) as (engine, steppers):
         results["load_s"] = round(time.perf_counter() - t0, 1)
