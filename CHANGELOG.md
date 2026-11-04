@@ -40,6 +40,18 @@ whole at 13.05 s, from 12.6 s and 16.6 s:
   `quantize_rows` in one Triton pass): 2.57 s a step against 2.83 s,
   the same take with its details moved.
 
+FastH3's VSA student attends as it was trained to: 64-row tiles, each
+video query tile over the dense rows and the 10% of video tiles its
+pooled score ranks highest, plus a gated attention over the tiles' means
+(`--variant vsa-datafree`, `models/vsa.py`). The rows are put in tile
+order once per forward, and the fine pass is a Triton kernel reading
+tiles by TMA: 14.7 ms a layer against FlashAttention-4's 34 ms dense.
+One draft on one B200 now starts playing at 8.28 s and is whole at
+10.38 s, with FP8.
+- `tile_means` and `tile_attention` are kernel ops with torch
+  references; `H3.gate(i)` names a block's compression gate.
+- A VSA student refuses a sequence-split group (split by rows).
+
 For anyone upgrading: `h3.tiles_over` is `h3.tiled`; `H3.step` is
 `take`, `advance` and `put`; `Decoder.start` takes whether it writes;
 `Videos.make` returns a list, a video a draw; `sigmas` takes positions

@@ -1,0 +1,143 @@
+{
+ "fp8": {
+  "prompt_to_last_mp4_s": 10.38,
+  "stages": {
+   "encoder": {
+    "launches": 1,
+    "total_s": 0.022,
+    "mean_s": 0.022
+   },
+   "h3": {
+    "launches": 4,
+    "total_s": 7.644,
+    "mean_s": 1.911
+   },
+   "decoder": {
+    "launches": 7,
+    "total_s": 2.71,
+    "mean_s": 0.387
+   }
+  },
+  "draws": {
+   "decoder.av": {
+    "first_bytes_s": 8.28,
+    "out_s": 10.38
+   }
+  }
+ },
+ "vsa": true,
+ "quantize_rows_exact": true,
+ "load_s": 88.6,
+ "bf16": {
+  "prompt_to_last_mp4_s": 11.4,
+  "stages": {
+   "encoder": {
+    "launches": 1,
+    "total_s": 0.021,
+    "mean_s": 0.021
+   },
+   "h3": {
+    "launches": 4,
+    "total_s": 8.725,
+    "mean_s": 2.181
+   },
+   "decoder": {
+    "launches": 7,
+    "total_s": 2.651,
+    "mean_s": 0.379
+   }
+  },
+  "draws": {
+   "decoder.av": {
+    "first_bytes_s": 9.32,
+    "out_s": 11.4
+   }
+  }
+ },
+ "step_bf16": {
+  "attention_kernel": "omni.kernels.flash.full_attention_fa4",
+  "forward_s": 2.1839,
+  "kinds_s": {
+   "other": 1.1498,
+   "gemm": 1.0446,
+   "attention": 0.0
+  },
+  "top": [
+   "   897.0 ms  _tile_attention_tma",
+   "   719.9 ms  nvjet_tst_256x256_64x4_2x1_2cta_v_bz_TNT",
+   "   204.0 ms  nvjet_tst_256x256_64x4_2x2_2cta_v_bz_TNT",
+   "    94.5 ms  nvjet_tst_256x248_64x3_1x2_h_bz_TNT",
+   "    72.8 ms  _qkv_heads",
+   "    36.5 ms  _modulated_norm",
+   "    33.8 ms  _tile_means",
+   "    26.3 ms  _silu_mul",
+   "    24.9 ms  _gated_add",
+   "    18.4 ms  void at::native::mbtopk::computeBlockwiseWithinKCounts<unsigned int, float>(unsigned int*, short*, u"
+  ],
+  "attention_cudnn": {
+   "s": 0.0337,
+   "tflops": 1223
+  },
+  "attention_selected": {
+   "s": 0.0307,
+   "tflops": 1343,
+   "mean_abs_vs_cudnn": 1.6e-05
+  },
+  "gemm_ff1": {
+   "s": 0.0075,
+   "tflops": 1559
+  },
+  "S": 37917
+ },
+ "step_fp8": {
+  "attention_kernel": "omni.kernels.flash.full_attention_fa4",
+  "forward_s": 1.9196,
+  "kinds_s": {
+   "other": 1.2078,
+   "gemm": 0.716,
+   "attention": 0.0
+  },
+  "top": [
+   "   892.4 ms  _tile_attention_tma",
+   "   689.2 ms  _ZN7cutlass13device_kernelIN2at4cuda6detail34enable_3x_kernel_for_sm10_or_laterINS_4gemm6kernel13Gem",
+   "    73.4 ms  _qkv_heads",
+   "    59.9 ms  _quantize_rows",
+   "    36.6 ms  _modulated_norm",
+   "    33.9 ms  _tile_means",
+   "    26.8 ms  _silu_mul",
+   "    25.7 ms  _gated_add",
+   "    18.4 ms  void at::native::mbtopk::computeBlockwiseWithinKCounts<unsigned int, float>(unsigned int*, short*, u",
+   "    18.2 ms  void at::native::mbtopk::radixFindKthValues<float, unsigned int, unsigned int, 2>(at::cuda::detail::"
+  ],
+  "attention_cudnn": {
+   "s": 0.0344,
+   "tflops": 1198
+  },
+  "attention_selected": {
+   "s": 0.0307,
+   "tflops": 1343,
+   "mean_abs_vs_cudnn": 1.6e-05
+  },
+  "gemm_ff1": {
+   "s": 0.0076,
+   "tflops": 1538
+  },
+  "S": 37917
+ },
+ "fp8_vs_bf16": {
+  "mean_abs": 37.018,
+  "psnr_db": 13.29
+ },
+ "pair_union": {
+  "of": 132,
+  "mean": 94.1,
+  "min": 87.5,
+  "max": 99.2,
+  "steps": [
+   91.9,
+   94.0,
+   95.1,
+   95.4
+  ]
+ }
+}

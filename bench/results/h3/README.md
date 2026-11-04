@@ -252,7 +252,9 @@ one plays (`modal_h3.py::single`, `single-b200-*.json`):
 | at first | 2.94 s | 4.8 s | 12.6 s | 16.6 s |
 | decoder rows and fused attention, FlashAttention-4, the first clip at once | 2.80 s | 3.4 s | 11.9 s | 14.7 s |
 | the VAE's blocks fused | 2.83 s | 2.5-2.7 s | 11.9 s | 13.8-14.1 s |
-| **GEMMs in FP8** (`--fp8`) | **2.57 s** | 2.7 s | **10.9 s** | **13.05 s** |
+| GEMMs in FP8 (`--fp8`) | 2.57 s | 2.7 s | 10.9 s | 13.05 s |
+| the VSA student, attending sparsely (`--variant vsa-datafree`), bfloat16 | 2.18 s | 2.65 s | 9.32 s | 11.4 s |
+| **the VSA student and FP8** | **1.91 s** | 2.7 s | **8.28 s** | **10.38 s** |
 
 - **Where a step goes.** A step is 2.83 s in bfloat16: attention
   1.62 s, GEMMs 1.04 s, our fused passes 0.18 s. Attention is 64% of
@@ -273,6 +275,36 @@ one plays (`modal_h3.py::single`, `single-b200-*.json`):
   PSNR, which pixel metrics count as large. It is opt-in.
 - **Not taken: FP8 attention.** FlashAttention-4 takes float8 inputs on
   SM100, but its own notes call that support bring-up, and post-hoc
-  FP8 attention is where vLLM measured LPIPS 0.37 for H3. The lever
-  left is VSA, the student trained with 90% sparse attention.
+  FP8 attention is where vLLM measured LPIPS 0.37 for H3.
+- **VSA** (`single-b200-vsa.json`). FastVideo's VSA-DataFree student
+  was trained to attend in tiles of 64 rows. A video query tile
+  attends to the text and audio rows and to the 66 of the video's 660
+  tiles that its pooled scores rank highest. A gate per row adds an
+  attention over every tile's mean. That is 11.5% of full attention's
+  work. omni puts the rows in tile order once, at the embedding, and
+  back at the output heads. Every op in between except attention is
+  per row, so nothing is padded or gathered per layer. Against
+  FastVideo's backend ported line for line, the order, the picks and a
+  whole forward match. The fine pass is Triton, reading tiles by TMA:
+  14.7 ms a layer against FlashAttention-4's 34 ms over every row.
+  Kept whole, it is full attention to a mean 1.6e-5.
+- **Where a VSA and FP8 step goes**: sparse attention 0.89 s, GEMMs
+  0.72 s (the gate is a fourth part of the qkv GEMM), everything else
+  0.3 s. The fine pass runs at 321 TFLOPS over the work it does,
+  against FlashAttention-4's 1,280 over all of it. A kernel at FA4's
+  rate would take it to about 0.25 s a step. That is the gap left.
+- **What VSA's FP8 changes**: the same take, a man playing the violin
+  on a wet street at night, the same push-in. Details such as the
+  case's lining and the shop signs move. Against its bfloat16 that is
+  37/255 and 13.3 dB, further than the dense student's 25.9/255 and
+  16 dB. The top-k is discrete, so small differences pick other tiles.
+- **Tried and not kept** (on one B200, the fine pass at 90%):
+  - by pointers, 64 keys a block: 17.7 ms; 128 keys a block: 26.8 ms;
+  - the product transposed, for M = 128 GEMMs: 48 ms;
+  - warp-specialized: 17.8 ms;
+  - a Triton top-k: 1.7 ms, against torch's 1.0 ms;
+  - two neighbouring query tiles in one 128-row block over their
+    picks' union: 501 TFLOPS dense against 385. In a real request,
+    neighbours' picks share 38 of 66 tiles (a union of 94 of 132),
+    which leaves that at break-even.
 
