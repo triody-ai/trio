@@ -812,7 +812,7 @@ def _frames_apart(a: bytes, b: bytes) -> dict:
     return {"mean_abs": round(float(np.abs(x - y).mean()), 3), "psnr_db": round(10 * np.log10(255 ** 2 / mse), 2)}
 
 
-@app.function(gpu="B200", **{**GENERATE, "timeout": 480})
+@app.function(gpu="B200", **{**GENERATE, "timeout": 600})
 def single_b200(prompt: str, fp8: bool = False, vsa: bool = False) -> dict:
     """One FastH3 draft at a time on one B200, as a viewer waits for it: the whole pipeline, warmed once and then
     timed (when its first bytes and its last were out); then `_step_profile` of its transformer as it is bound.
@@ -825,7 +825,7 @@ def single_b200(prompt: str, fp8: bool = False, vsa: bool = False) -> dict:
     from omni import cli
     from omni.models import h3
 
-    model, out = _snapshot(), Path(HF) / "omni" / "fasth3-single"
+    model, out = _snapshot(), Path(HF) / "omni" / ("fasth3-single-vsa" if vsa else "fasth3-single")
     out.mkdir(parents=True, exist_ok=True)
     a = argparse.Namespace(model=model, device="cuda:0", memory="140G", steps=50, seconds=None, frames=124,
                            height=None, width=None, fasth3=_fasth3(),
@@ -863,9 +863,41 @@ def single_b200(prompt: str, fp8: bool = False, vsa: bool = False) -> dict:
             keep()
         if fp8:
             results["fp8_vs_bf16"] = _frames_apart(files["bf16.mp4"], files["fp8.mp4"])
+        if vsa:  # how alike neighbouring query tiles pick, in a real request: their picks' union, of 2 x keep
+            results["pair_union"] = _pair_union(engine, requests.make(prompt, 2), t)
         keep()
     print(json.dumps(results, indent=1))
     return {"single.json": json.dumps(results, indent=1).encode(), **files}
+
+
+def _pair_union(engine, request, t) -> dict:
+    """One request with VSA's fine pass watched: for each pair of neighbouring video query tiles, how many tiles
+    their picks are between them (of 2 x keep), averaged over heads and pairs, a value a layer of each step."""
+    import torch
+
+    seen, real = [], t.tile_attention
+
+    def watched(q, k, v, starts, top, gate=None, compressed=None):
+        even = top[:, : top.shape[1] // 2 * 2]
+        ids = torch.cat([even[:, 0::2], even[:, 1::2]], -1).sort(-1).values
+        seen.append((ids.shape[-1] - (ids[..., 1:] == ids[..., :-1]).sum(-1)).float().mean().item())
+        return real(q, k, v, starts, top, gate, compressed)
+
+    t.tile_attention = watched
+    try:
+        _draws(engine, request)
+    finally:
+        t.tile_attention = real
+    layers = t.cfg.layers
+    steps = [seen[i : i + layers] for i in range(0, len(seen), layers)]
+    return {"of": 2 * top_keep(t), "mean": round(sum(seen) / len(seen), 1), "min": round(min(seen), 1),
+            "max": round(max(seen), 1), "steps": [round(sum(x) / len(x), 1) for x in steps]}
+
+
+def top_keep(t) -> int:
+    from omni.models import h3
+
+    return t.ready(h3.Layout.t2va(207, t.canvas, t.seq)).tiled.keep
 
 
 @app.local_entrypoint()
@@ -900,20 +932,21 @@ def probe_vsa() -> dict:
         gate = torch.randn(S, 4 * H * D, device=dev, dtype=torch.bfloat16)[:, 3 * H * D :].view(S, H, D)
         picks = {}
 
-        def fine(q, k, v, starts, p, gate, compressed):
-            picks.update(p=p, compressed=compressed)
-            return sparse.tile_attention(q, k, v, starts, p, gate, compressed)
+        def fine(q, k, v, starts, top, gate, compressed):
+            picks.update(p=top, compressed=compressed)
+            return sparse.tile_attention(q, k, v, starts, top, gate, compressed)
 
         r = {"S": S, "tiles": t.n, "prefix": t.prefix, "keep": t.keep}
         r["vsa_s"] = _timed(lambda: vsa.attention(q, k, v, gate, t, sparse.tile_means, fine), 10)
-        r["means_s"] = _timed(lambda: sparse.tile_means(q, t.starts), 10)
+        r["means_s"] = _timed(lambda: sparse.tile_means((q, k, v), t.starts), 10)
         p, c = picks["p"], picks["compressed"]
         r["fine_s"] = _timed(lambda: sparse.tile_attention(q, k, v, t.starts, p, gate, c), 10)
         sizes = t.starts.diff().long()
-        work = H * sizes[: t.prefix].sum().item() * S + (sizes[t.prefix :][None] * sizes[p.long()].sum(-1)).sum().item()
+        P = sizes[: t.prefix].sum().item()
+        work = H * P * S + (sizes[t.prefix :][None] * (P + sizes[p.long()].sum(-1))).sum().item()
         r["density"] = round(work / (H * S * S), 4)
         r["fine_tflops"] = round(4 * D * work / r["fine_s"] / 1e12)
-        r["config"] = str(sparse._tile_attention.best_config)
+        r["config"] = str(sparse._tile_attention_tma.best_config)
         if sparsity == 0.0:
             fa = select("full_attention", dev)
             qs, ks, vs = (x.transpose(0, 1) for x in (q, k, v))

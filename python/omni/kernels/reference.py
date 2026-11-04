@@ -34,26 +34,28 @@ def _tile_of(starts: torch.Tensor) -> torch.Tensor:
 
 
 @register("tile_means", always)
-def tile_means(x: torch.Tensor, starts: torch.Tensor) -> torch.Tensor:
-    """The mean of each tile's rows, in float32: x [heads, S, d] whose rows are tiles starting at `starts`
-    [n + 1] -> [heads, n, d]."""
-    n = starts.numel() - 1
-    sums = x.new_zeros((x.shape[0], n, x.shape[2]), dtype=torch.float32).index_add_(1, _tile_of(starts), x.float())
-    return sums / starts.diff().to(torch.float32)[None, :, None]
+def tile_means(xs: tuple[torch.Tensor, ...], starts: torch.Tensor) -> tuple[torch.Tensor, ...]:
+    """The mean of each tile's rows, in float32, of each of xs: x [heads, S, d] whose rows are tiles starting at
+    `starts` [n + 1] -> [heads, n, d]."""
+    n, tile, sizes = starts.numel() - 1, _tile_of(starts), starts.diff().to(torch.float32)[None, :, None]
+    return tuple(x.new_zeros((x.shape[0], n, x.shape[2]), dtype=torch.float32).index_add_(1, tile, x.float()) / sizes
+                 for x in xs)
 
 
 @register("tile_attention", always)
-def tile_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, starts: torch.Tensor, picks: torch.Tensor,
+def tile_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, starts: torch.Tensor, top: torch.Tensor,
                    gate: torch.Tensor | None = None, compressed: torch.Tensor | None = None) -> torch.Tensor:
     """Attention a tile at a time, over the tiles it picks: q, k, v [heads, S, d] (heads first), the rows tiles that
-    start at `starts` [n + 1].  The first n - m tiles' queries attend to every row; the last m tiles' to the rows
-    of the tiles `picks` [heads, m, l] names for each, for each head.  With a `gate` [S, heads, d], each row's
-    output (as its dtype) adds gate times `compressed` [heads, n, d], its tile's.  -> [S, heads, d]."""
+    start at `starts` [n + 1], the first n - m of them dense.  A dense tile's queries attend to every row; each of
+    the last m tiles' to the dense tiles' rows and those of the tiles `top` [heads, m, keep] names for it, for each
+    head.  With a `gate` [S, heads, d], each row's output (as its dtype) adds gate times `compressed`
+    [heads, n, d], its tile's.  -> [S, heads, d]."""
     heads, S, d = q.shape
-    n, m = starts.numel() - 1, picks.shape[1]
+    n, m = starts.numel() - 1, top.shape[1]
     allowed = torch.zeros((heads, n, n), dtype=torch.bool, device=q.device)
     allowed[:, : n - m] = True
-    allowed[:, n - m :].scatter_(-1, picks.long(), True)
+    allowed[:, :, : n - m] = True
+    allowed[:, n - m :].scatter_(-1, top.long(), True)
     tile = _tile_of(starts)
     mask = allowed[:, tile][:, :, tile]  # [heads, S, S]
     with sdpa_kernel(SDPA, set_priority=True):

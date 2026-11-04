@@ -74,12 +74,9 @@ def attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, gate: torch.Ten
     video tile's to the dense tiles and the `keep` video tiles it scores highest; then each row adds its
     `gate` [S, heads, d] times its tile's attention over the tiles' means (softmax of the scores, over the
     mean values), as FastVideo's backend does."""
-    heads, _, d = q.shape
-    a = tiles.prefix
-    mq, mk, mv = (tile_means(x, tiles.starts) for x in (q, k, v))  # [heads, n, d] float32
+    d, a = q.shape[2], tiles.prefix
+    mq, mk, mv = tile_means((q, k, v), tiles.starts)  # [heads, n, d] float32
     scores = mq @ mk.transpose(1, 2) / d**0.5
-    top = scores[:, a:, a:].topk(tiles.keep, dim=-1).indices.add_(a)
-    dense = torch.arange(a, device=q.device).expand(heads, top.shape[1], a)
-    picks = torch.cat([dense, top], dim=-1).to(torch.int32)
+    top = scores[:, a:, a:].topk(tiles.keep, dim=-1, sorted=False).indices.add_(a).to(torch.int32)
     compressed = (scores.softmax(-1) @ mv).to(q.dtype)
-    return tile_attention(q, k, v, tiles.starts, picks, gate, compressed)
+    return tile_attention(q, k, v, tiles.starts, top, gate, compressed)

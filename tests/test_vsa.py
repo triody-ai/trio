@@ -149,7 +149,7 @@ def test_a_tile_s_mean_is_its_rows():
     g = torch.Generator().manual_seed(2)
     t = tiles_of(SEGMENTS, 0.9)
     x = torch.randn(3, t.order.numel(), 8, generator=g)
-    means = reference.tile_means(x, t.starts)
+    (means,) = reference.tile_means((x,), t.starts)
     for i in (0, 2, t.prefix, t.n - 1):
         a, b = t.starts[i], t.starts[i + 1]
         torch.testing.assert_close(means[:, i], x[:, a:b].mean(1))

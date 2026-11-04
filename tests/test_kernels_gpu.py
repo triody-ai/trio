@@ -325,15 +325,22 @@ def test_tile_attention_matches_the_reference(gated):
     q, k, v = (x[:, :, 0] for x in qkv.unbind(0))
     wide = torch.randn(S, 2 * heads * d, device="cuda", dtype=torch.bfloat16, generator=g)
     gate = wide[:, heads * d :].view(S, heads, d) if gated else None
-    for x in (q, k, v):
-        torch.testing.assert_close(sparse.tile_means(x, t.starts), reference.tile_means(x, t.starts), rtol=1e-5,
-                                   atol=1e-5)
-    means = reference.tile_means(q, t.starts), reference.tile_means(k, t.starts)
+    means = reference.tile_means((q, k, v), t.starts)
+    for got, want in zip(sparse.tile_means((q, k, v), t.starts), means):  # one launch: views of one buffer
+        torch.testing.assert_close(got, want, rtol=1e-5, atol=1e-5)
+    (alone,) = sparse.tile_means((k,), t.starts)
+    torch.testing.assert_close(alone, means[1], rtol=1e-5, atol=1e-5)
     scores = means[0] @ means[1].transpose(1, 2) / d**0.5
-    top = scores[:, t.prefix :, t.prefix :].topk(t.keep, dim=-1).indices + t.prefix
-    picks = torch.cat([torch.arange(t.prefix, device="cuda").expand(heads, top.shape[1], t.prefix), top], -1).int()
+    top = (scores[:, t.prefix :, t.prefix :].topk(t.keep, dim=-1).indices + t.prefix).int()
     compressed = torch.randn(heads, t.n, d, device="cuda", dtype=torch.bfloat16, generator=g) if gated else None
-    got = sparse.tile_attention(q, k, v, t.starts, picks, gate, compressed)
-    want = reference.tile_attention(q, k, v, t.starts, picks, gate, compressed)
-    torch.testing.assert_close(got.float(), want.float(), rtol=2e-2, atol=2e-2)
-    assert (got.float() - want.float()).abs().mean().item() < 2e-3
+    want = reference.tile_attention(q, k, v, t.starts, top, gate, compressed)
+    for tma in (True, False):  # Hopper on: TMA; before it, by pointers
+        sparse._tma, was = (lambda _: tma) if tma else (lambda _: False), sparse._tma
+        try:
+            if tma and torch.cuda.get_device_capability()[0] < 9:
+                continue
+            got = sparse.tile_attention(q, k, v, t.starts, top, gate, compressed)
+        finally:
+            sparse._tma = was
+        torch.testing.assert_close(got.float(), want.float(), rtol=2e-2, atol=2e-2)
+        assert (got.float() - want.float()).abs().mean().item() < 2e-3
