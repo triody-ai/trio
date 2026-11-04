@@ -44,12 +44,14 @@ def tile_means(xs: tuple[torch.Tensor, ...], starts: torch.Tensor) -> tuple[torc
 
 @register("tile_attention", always)
 def tile_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, starts: torch.Tensor, top: torch.Tensor,
-                   gate: torch.Tensor | None = None, compressed: torch.Tensor | None = None) -> torch.Tensor:
+                   gate: torch.Tensor | None = None, compressed: torch.Tensor | None = None,
+                   dense_rows: int | None = None) -> torch.Tensor:
     """Attention a tile at a time, over the tiles it picks: q, k, v [heads, S, d] (heads first), the rows tiles that
     start at `starts` [n + 1], the first n - m of them dense.  A dense tile's queries attend to every row; each of
     the last m tiles' to the dense tiles' rows and those of the tiles `top` [heads, m, keep] names for it, for each
     head.  With a `gate` [S, heads, d], each row's output (as its dtype) adds gate times `compressed`
-    [heads, n, d], its tile's.  -> [S, heads, d]."""
+    [heads, n, d], its tile's.  `dense_rows`: how many rows the dense tiles hold, if the caller knows (a kernel
+    may give their queries to a dense attention).  -> [S, heads, d]."""
     heads, S, d = q.shape
     n, m = starts.numel() - 1, top.shape[1]
     allowed = torch.zeros((heads, n, n), dtype=torch.bool, device=q.device)
@@ -245,12 +247,13 @@ def _power(e: torch.Tensor) -> torch.Tensor:
 @register("quantize_mx", always)
 def quantize_mx(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """x [m, k] as MXFP8: float8_e4m3fn codes [m, k] and a scale a block of 32 along k, [m, k / 32]
-    float8_e8m0fnu, the least power of two that puts the block within FP8_MAX (`mx_exponents`)."""
+    float8_e8m0fnu, the least power of two that puts the block within FP8_MAX (`mx_exponents`).  A last block
+    short of 32 is scaled over what it has."""
     m, k = x.shape
-    blocks = x.float().view(m, k // MX_BLOCK, MX_BLOCK)
+    blocks = F.pad(x.float(), (0, -k % MX_BLOCK)).view(m, -1, MX_BLOCK)
     e = mx_exponents(blocks.abs().amax(-1))
-    q = (blocks * _power(-e)[..., None]).clamp(-FP8_MAX, FP8_MAX).to(torch.float8_e4m3fn).view(m, k)
-    return q, (e + 127).to(torch.uint8).view(torch.float8_e8m0fnu)
+    q = (blocks * _power(-e)[..., None]).clamp(-FP8_MAX, FP8_MAX).to(torch.float8_e4m3fn).view(m, -1)[:, :k]
+    return q.contiguous(), (e + 127).to(torch.uint8).view(torch.float8_e8m0fnu)
 
 
 def mx_blocked(scales: torch.Tensor) -> torch.Tensor:
@@ -270,19 +273,43 @@ def fp8_weights(w: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     return quantize_rows(w)
 
 
+def _plain(q: torch.Tensor, s: torch.Tensor) -> torch.Tensor:
+    """float8 codes [m, k] with their scales, a row's ([m, 1] float32) or MX ([m, k / 32] e8m0), in float32."""
+    if s.dtype == torch.float8_e8m0fnu:
+        e = s.view(torch.uint8).int() - 127
+        blocks = F.pad(q.float(), (0, -q.shape[1] % MX_BLOCK)).view(q.shape[0], -1, MX_BLOCK)
+        return (blocks * _power(e)[..., None]).view(q.shape[0], -1)[:, : q.shape[1]]
+    return q.float() * s
+
+
+@register("fp8_gemm", always)
+def fp8_gemm(x: torch.Tensor, x_scale: torch.Tensor, w: torch.Tensor, w_scale: torch.Tensor,
+             dtype: torch.dtype) -> torch.Tensor:
+    """x @ W.T of operands already in float8, each with its scales: in float32 from the dequantized operands,
+    rounded to `dtype`."""
+    return (_plain(x, x_scale) @ _plain(w, w_scale).T).to(dtype)
+
+
+@register("modulated_norm_mx", always)
+def modulated_norm_mx(x: torch.Tensor, weight: torch.Tensor, eps: float, shift: torch.Tensor, scale: torch.Tensor,
+                      which: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """`modulated_norm`, as x's dtype, as MXFP8 (`quantize_mx`): what a GEMM after it reads."""
+    return quantize_mx(modulated_norm(x, weight, eps, shift, scale, which))
+
+
+@register("silu_mul_mx", always)
+def silu_mul_mx(gate: torch.Tensor, up: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """`silu_mul`, as its dtype, as MXFP8 (`quantize_mx`)."""
+    return quantize_mx(silu_mul(gate, up))
+
+
 @register("fp8_linear", always)
 def fp8_linear(x: torch.Tensor, w: torch.Tensor, w_scale: torch.Tensor) -> torch.Tensor:
     """x [m, k] @ W.T, with W [n, k] given as float8_e4m3fn and its scales, and x quantized as W was: a scale a row
     (w_scale [n, 1] float32, `quantize_rows`) or MX (w_scale [n, k / 32] float8_e8m0fnu, `quantize_mx`).  In
     float32 from the dequantized operands, rounded to x's dtype."""
-    if w_scale.dtype == torch.float8_e8m0fnu:
-        def plain(q, s):
-            e = s.view(torch.uint8).int() - 127
-            return (q.float().view(q.shape[0], -1, MX_BLOCK) * _power(e)[..., None]).view(q.shape)
-
-        return (plain(*quantize_mx(x)) @ plain(w, w_scale).T).to(x.dtype)
-    q, scale = quantize_rows(x)
-    return ((q.float() * scale) @ (w.float() * w_scale).T).to(x.dtype)
+    quantize = quantize_mx if w_scale.dtype == torch.float8_e8m0fnu else quantize_rows
+    return fp8_gemm(*quantize(x), w, w_scale, x.dtype)
 
 
 @register("moe", always)

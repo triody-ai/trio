@@ -484,6 +484,14 @@ def test_fp8_gemms_stay_near_their_weights_and_off_are_the_weights_themselves(ch
         eight.fp8 = False
         for a, b in zip(eight.forward(*args), want):
             assert torch.equal(a, b)
+        # MX, as on Blackwell: the passes before the GEMMs write MXFP8 themselves, and give what quantizing their
+        # output would; with their weights' scales a block of 32 the GEMMs stay near full precision.
+        eight.fp8 = True
+        eight.w8 = {k: [quantize_mx(eight.w[k])] for k in eight.w8}
+        eight.mx, unfused = False, eight.forward(*args)
+        eight.mx = True
+        for a, b, c in zip(eight.forward(*args), unfused, want):
+            assert torch.equal(a, b) and ((a - c).norm() / c.norm()).item() < 0.1
 
 
 def vsa_args(t: h3.H3, c: h3.Canvas, text: int = 9) -> tuple:

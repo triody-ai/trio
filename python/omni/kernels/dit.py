@@ -163,14 +163,12 @@ def quantize_rows(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
 
 
 @triton.jit
-def _quantize_mx(X, Q, S, stride_x, K, tiles, MAX: tl.constexpr, BLOCK: tl.constexpr):
-    """BLOCK columns of a row (program axes: row, column block): each 32's largest magnitude, the least power of
-    two that puts it within MAX (from the bits: `reference.mx_exponents`), the 32 times its inverse as float8,
-    and the scale as e8m0 where cuBLAS reads it (`reference.mx_blocked`)."""
-    row = tl.program_id(0)
+def _mx(x, row, c0, Q, S, K, tiles, MAX: tl.constexpr, BLOCK: tl.constexpr):
+    """x [BLOCK] (float32), columns [c0, c0 + BLOCK) of a row, as MXFP8: each 32's largest magnitude, the least
+    power of two that puts it within MAX (from the bits: `reference.mx_exponents`), the 32 times its inverse as
+    float8 into Q [m, K], and the scale as e8m0 into S where cuBLAS reads it (`reference.mx_blocked`)."""
     G: tl.constexpr = BLOCK // 32
-    cols = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
-    x = tl.load(X + row.to(tl.int64) * stride_x + cols, mask=cols < K, other=0.0).to(tl.float32)
+    cols = c0 + tl.arange(0, BLOCK)
     blocks = tl.reshape(x, [G, 32])
     y = tl.maximum(tl.div_rn(tl.max(tl.abs(blocks), 1), MAX), 1.1754943508222875e-38)  # 2^-126
     bits = y.to(tl.int32, bitcast=True)
@@ -180,23 +178,71 @@ def _quantize_mx(X, Q, S, stride_x, K, tiles, MAX: tl.constexpr, BLOCK: tl.const
     q = tl.minimum(tl.maximum(blocks * inv[:, None], -MAX), MAX)
     tl.store(Q + row.to(tl.int64) * K + cols, tl.reshape(q, [BLOCK]).to(Q.dtype.element_ty, fp_downcast_rounding="rtne"),
              mask=cols < K)
-    c = tl.program_id(1) * G + tl.arange(0, G)
+    c = c0 // 32 + tl.arange(0, G)
     r = row % 128
     at = ((row // 128) * tiles + c // 4).to(tl.int64) * 512 + (r % 32) * 16 + (r // 32) * 4 + c % 4
     tl.store(S + at, (e + 127).to(tl.uint8), mask=c * 32 < K)
 
 
-def quantize_mx(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """`reference.quantize_mx` in one pass, its scales laid out as cuBLAS reads them (`reference.mx_blocked`)."""
-    from .reference import FP8_MAX, MX_BLOCK
+@triton.jit
+def _quantize_mx(X, Q, S, stride_x, K, tiles, MAX: tl.constexpr, BLOCK: tl.constexpr):
+    """BLOCK columns of a row (program axes: row, column block), as MXFP8 (`_mx`)."""
+    row = tl.program_id(0)
+    cols = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
+    x = tl.load(X + row.to(tl.int64) * stride_x + cols, mask=cols < K, other=0.0).to(tl.float32)
+    _mx(x, row, tl.program_id(1) * BLOCK, Q, S, K, tiles, MAX, BLOCK)
 
-    m, k = x.shape
+
+def _mx_out(m: int, k: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor, int]:
+    """Where an [m, k] MXFP8 operand goes: its codes, its blocked scales (zero, for the rows and columns cuBLAS
+    reads past the operand's), and how many 4-column tiles of scales a row has."""
+    from .reference import MX_BLOCK
+
     assert k % MX_BLOCK == 0
     tiles = -(-(k // MX_BLOCK) // 4)
-    q = torch.empty((m, k), dtype=torch.float8_e4m3fn, device=x.device)
-    scales = torch.zeros(-(-m // 128) * 128 * tiles * 4, dtype=torch.uint8, device=x.device)
+    return (torch.empty((m, k), dtype=torch.float8_e4m3fn, device=device),
+            torch.zeros(-(-m // 128) * 128 * tiles * 4, dtype=torch.uint8, device=device), tiles)
+
+
+def quantize_mx(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """`reference.quantize_mx` in one pass, its scales laid out as cuBLAS reads them (`reference.mx_blocked`)."""
+    from .reference import FP8_MAX
+
+    m, k = x.shape
+    q, scales, tiles = _mx_out(m, k, x.device)
     _quantize_mx[(m, triton.cdiv(k, 512))](x, q, scales, x.stride(0), k, tiles, MAX=FP8_MAX, BLOCK=512, num_warps=4)
     return q, scales.view(torch.float8_e8m0fnu)
+
+
+@triton.jit
+def _modulated_norm_mx(X, W, SHIFT, SCALE, WHICH, Q, S, eps, stride_x, stride_m, tiles, N: tl.constexpr,
+                       BLOCK: tl.constexpr, MAX: tl.constexpr):
+    """`_modulated_norm`'s row, as its dtype, then as MXFP8 (`_mx`): the GEMM after it is all that reads it."""
+    row = tl.program_id(0)
+    i = tl.arange(0, BLOCK)
+    ok = i < N
+    dt = X.dtype.element_ty
+    x = tl.load(X + row * stride_x + i, mask=ok, other=0.0).to(tl.float32)
+    inv = tl.rsqrt(tl.sum(x * x, 0) / N + eps)
+    w = tl.load(W + i, mask=ok, other=0.0).to(tl.float32)
+    h = _rounded(x * inv * w, dt)
+    m = tl.load(WHICH + row)
+    scale = tl.load(SCALE + m * stride_m + i, mask=ok, other=0.0).to(tl.float32)
+    shift = tl.load(SHIFT + m * stride_m + i, mask=ok, other=0.0).to(tl.float32)
+    h = _rounded(h * _rounded(1.0 + scale, dt), dt)
+    _mx(tl.where(ok, _rounded(h + shift, dt), 0.0), row, 0, Q, S, N, tiles, MAX, BLOCK)
+
+
+@triton.jit
+def _silu_mul_mx(G, U, Q, S, stride_g, stride_u, n, tiles, BLOCK: tl.constexpr, MAX: tl.constexpr):
+    """`silu_mul`'s BLOCK columns of a row, as its dtype, then as MXFP8 (`_mx`)."""
+    row = tl.program_id(1)
+    i = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+    ok = i < n
+    g = tl.load(G + row * stride_g + i, mask=ok, other=0.0).to(tl.float32)
+    u = tl.load(U + row * stride_u + i, mask=ok, other=0.0).to(tl.float32)
+    _mx(tl.where(ok, _rounded(g * tl.sigmoid(g) * u, G.dtype.element_ty), 0.0), row, tl.program_id(0) * BLOCK, Q,
+        S, n, tiles, MAX, BLOCK)
 
 
 def mx(device: torch.device) -> bool:
@@ -212,6 +258,42 @@ def fp8_weights_mx(w: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
 @register("fp8_weights", cuda)
 def fp8_weights(w: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     return quantize_rows(w)
+
+
+@register("modulated_norm_mx", mx)
+def modulated_norm_mx(x, weight, eps, shift, scale, which):
+    from .reference import FP8_MAX
+
+    n, hidden = x.shape
+    if x.stride(1) != 1:
+        x = x.contiguous()
+    q, scales, tiles = _mx_out(n, hidden, x.device)
+    _modulated_norm_mx[(n,)](x, weight, shift, scale, which, q, scales, eps, x.stride(0), shift.stride(0), tiles,
+                             N=hidden, BLOCK=triton.next_power_of_2(hidden), MAX=FP8_MAX, num_warps=8)
+    return q, scales.view(torch.float8_e8m0fnu)
+
+
+@register("silu_mul_mx", mx)
+def silu_mul_mx(gate, up):
+    from .reference import FP8_MAX
+
+    n = gate.shape[-1]
+    gate, up = gate.reshape(-1, n), up.reshape(-1, n)
+    if gate.stride(-1) != 1 or up.stride(-1) != 1:
+        gate, up = gate.contiguous(), up.contiguous()
+    q, scales, tiles = _mx_out(gate.shape[0], n, gate.device)
+    _silu_mul_mx[(triton.cdiv(n, 1024), gate.shape[0])](gate, up, q, scales, gate.stride(0), up.stride(0), n, tiles,
+                                                        BLOCK=1024, MAX=FP8_MAX)
+    return q, scales.view(torch.float8_e8m0fnu)
+
+
+@register("fp8_gemm", cuda)
+def fp8_gemm(x: torch.Tensor, x_scale: torch.Tensor, w: torch.Tensor, w_scale: torch.Tensor,
+             dtype: torch.dtype) -> torch.Tensor:
+    """`reference.fp8_gemm` on the tensor cores, torch._scaled_mm: MX (blocked scales, 1-D) or a scale a row."""
+    if w_scale.dtype == torch.float8_e8m0fnu:
+        return torch._scaled_mm(x, w.T, scale_a=x_scale, scale_b=w_scale, out_dtype=dtype)
+    return torch._scaled_mm(x, w.T, scale_a=x_scale, scale_b=w_scale.T, out_dtype=dtype)
 
 
 @register("fp8_linear", cuda)

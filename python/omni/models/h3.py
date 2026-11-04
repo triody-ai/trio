@@ -1023,6 +1023,10 @@ class H3(Stepper):
                 for name in ("qkv", "o", "ff1", "ff2"):
                     parts = self.parts if name == "qkv" else 1
                     self.w8[f"{i}.{name}"] = [quantize(w) for w in self.w[f"{i}.{name}"].chunk(parts)]
+            # MX: the passes before a GEMM write its input as MXFP8 themselves, and the GEMM takes it as it is.
+            self.mx = self.w8["0.qkv"][0][1].dtype == torch.float8_e8m0fnu
+            self.modulated_norm_mx, self.silu_mul_mx, self.fp8_gemm = (
+                select(op, b.device) for op in ("modulated_norm_mx", "silu_mul_mx", "fp8_gemm"))
         # The pages are the leader's: the others get what a step needs from it.
         self.latents = b.arena.pages(b.state_class, (self.largest.page_floats,), torch.float32) if b.group.leader else None
         self.rms_norm, self.silu_mul, self.qkv_heads, self.modulated_norm, self.gated_add = (
@@ -1103,7 +1107,7 @@ class H3(Stepper):
         of the rows, `sizes` every device's: rows are traded for heads before attention and back after it, a
         part of the heads at a time.  With `tiles`, the rows are in them, and the block attends sparsely."""
         c, w = self.cfg, self.w
-        n = h.shape[0]
+        n = (h[0] if isinstance(h, tuple) else h).shape[0]  # h, or its MXFP8 codes and scales
         if tiles is not None:
             return self.sparse_attention(h, p, rope, tiles)
         # A part of the heads at a time (`bind` laid their rows out so): projected, then normed, rotated and laid out
@@ -1119,7 +1123,7 @@ class H3(Stepper):
         """Block `p`'s video sparse attention over the rows h [n, hidden], in `tiles`: one GEMM for q, k, v and the
         compression's gate, q, k and v laid out heads first (each head's tile a block), `vsa.attention`."""
         c, w = self.cfg, self.w
-        n, inner = h.shape[0], c.heads * c.head_dim
+        n, inner = (h[0] if isinstance(h, tuple) else h).shape[0], c.heads * c.head_dim
         y = self.linear(h, f"{p}.qkv")  # [n, q | k | v | gate]
         q, k, v = (x[:, :, 0] for x in self.qkv_heads(y[:, : 3 * inner], w[f"{p}.q_norm"], w[f"{p}.k_norm"],
                                                          c.qk_eps, rope, c.heads))  # [heads, n, d] each
@@ -1130,11 +1134,18 @@ class H3(Stepper):
     def ff(self, h: torch.Tensor, p: str) -> torch.Tensor:
         """SwiGLU: the projection's first half is the value, its second the gate."""
         value, gate = self.linear(h, f"{p}.ff1").chunk(2, dim=-1)
-        return self.linear(self.silu_mul(gate, value), f"{p}.ff2")
+        act = self.silu_mul_mx if self.fused(f"{p}.ff2") else self.silu_mul
+        return self.linear(act(gate, value), f"{p}.ff2")
+
+    def fused(self, name: str) -> bool:
+        """Whether the pass before weight `name`'s GEMM writes its input as MXFP8."""
+        return self.fp8 and getattr(self, "mx", False) and name in self.w8
 
     def linear(self, x: torch.Tensor, name: str, part: int = 0, parts: int = 1) -> torch.Tensor:
         """x @ W.T for weight `name`, or of its rows' `part`-th of `parts`: in float8 where it has a float8 copy
         and `self.fp8` is on, in its own dtype otherwise."""
+        if isinstance(x, tuple):  # already MXFP8, from the pass before
+            return self.fp8_gemm(*x, *self.w8[name][part], self.dtype)
         if self.fp8 and name in self.w8:
             return self.fp8_linear(x, *self.w8[name][part])
         return F.linear(x, self.w[name].chunk(parts)[part])
@@ -1180,9 +1191,10 @@ class H3(Stepper):
         for i in range(c.layers):
             # [(time, modality) the sequence holds, (shift, scale, gate) for attention then the MLP, hidden]
             mod = F.linear(act, w[f"{i}.ada.w"], w[f"{i}.ada.b"]).view(-1, 6, c.hidden)[layout.pick]
-            h = self.modulated_norm(x, w[f"{i}.norm1"], c.eps, mod[:, 0], mod[:, 1], rows)
+            norm = self.modulated_norm_mx if self.fused(f"{i}.qkv") else self.modulated_norm
+            h = norm(x, w[f"{i}.norm1"], c.eps, mod[:, 0], mod[:, 1], rows)
             self.gated_add(x, self.attention(h, f"{i}", layout.rope, g, layout.sizes, layout.tiled), mod[:, 2], rows)
-            h = self.modulated_norm(x, w[f"{i}.norm2"], c.eps, mod[:, 3], mod[:, 4], rows)
+            h = norm(x, w[f"{i}.norm2"], c.eps, mod[:, 3], mod[:, 4], rows)
             self.gated_add(x, self.ff(h, f"{i}"), mod[:, 5], rows)
 
         if layout.tiled is not None:

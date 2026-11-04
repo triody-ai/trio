@@ -878,11 +878,11 @@ def _pair_union(engine, request, t) -> dict:
 
     seen, real = [], t.tile_attention
 
-    def watched(q, k, v, starts, top, gate=None, compressed=None):
+    def watched(q, k, v, starts, top, *rest):
         even = top[:, : top.shape[1] // 2 * 2]
         ids = torch.cat([even[:, 0::2], even[:, 1::2]], -1).sort(-1).values
         seen.append((ids.shape[-1] - (ids[..., 1:] == ids[..., :-1]).sum(-1)).float().mean().item())
-        return real(q, k, v, starts, top, gate, compressed)
+        return real(q, k, v, starts, top, *rest)
 
     t.tile_attention = watched
     try:

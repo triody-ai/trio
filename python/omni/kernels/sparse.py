@@ -14,6 +14,7 @@ from triton.tools.tensor_descriptor import TensorDescriptor
 
 from . import cuda, register
 from .dit import _rounded
+from .flash import blackwell, fa4
 
 #: The rows a tile holds at most, a block of the kernels (and as the kernels see it).
 BLOCK = 64
@@ -90,36 +91,58 @@ def _descriptors(nargs):
             nargs[name].block_shape = [BLOCK, nargs["D"]]
 
 
-@triton.autotune(configs=[triton.Config({}, num_warps=w, num_stages=s, pre_hook=_descriptors)
-                          for w in (4, 8) for s in (2, 3)], key=["D", "GATED"])
 @triton.jit
-def _tile_attention_tma(Q, K, V, STARTS, TOP, GATE, COMP, OUT, n, m, KEEP, S, scale, stride_g, stride_o,
+def _bounds(j, nd, end, top, STARTS):
+    """Key block j's rows [lo, hi): the dense rows', 64 at a time (j < nd), or the (j - nd)-th pick's tile."""
+    dense = j < nd
+    t = tl.load(top + j - nd, mask=j >= nd, other=0)
+    lo = tl.where(dense, j * ROWS, tl.load(STARTS + t))
+    hi = tl.where(dense, tl.minimum(j * ROWS + ROWS, end), tl.load(STARTS + t + 1))
+    return lo, hi
+
+
+@triton.autotune(configs=[triton.Config({}, num_warps=w, num_stages=s, pre_hook=_descriptors)
+                          for w in (4, 8) for s in (1, 2, 3)], key=["D", "GATED"])
+@triton.jit
+def _tile_attention_tma(Q, K, V, STARTS, TOP, GATE, COMP, OUT, first, n, m, KEEP, S, scale, stride_g, stride_o,
                         D: tl.constexpr, GATED: tl.constexpr):
-    """One tile of one head's queries (program axes: tile, head), q, k and v read by TMA as [heads * S, d]: a dense
-    tile's over every row, 64 at a time; a video tile's over the dense rows (the first n - m tiles'), then the KEEP
-    tiles TOP names for it."""
-    qt = tl.program_id(0)
+    """One tile of one head's queries (program axes: tile from `first`, head), q, k and v read by TMA as
+    [heads * S, d], over its key blocks in one loop: a dense tile's every row, 64 at a time; a video tile's the
+    dense rows (the first n - m tiles'), then the KEEP tiles TOP names for it.  The next block's QK is issued
+    before this block's softmax, so that the tensor cores run under it."""
+    qt = tl.program_id(0) + first
     h = tl.program_id(1)
+    prefix = n - m
     a = tl.load(STARTS + qt)
     b = tl.load(STARTS + qt + 1)
     r = tl.arange(0, ROWS)
-    rows = a + r
     base = h * S
     q = Q.load([base + a, 0])
     m_i = tl.full([ROWS], float("-inf"), tl.float32)
     l_i = tl.zeros([ROWS], tl.float32)
     acc = tl.zeros([ROWS, D], tl.float32)
-    picked = qt >= n - m
-    end = tl.where(picked, tl.load(STARTS + n - m), S)
-    for j in range(0, end, ROWS):
-        m_i, l_i, acc = _step(q, K.load([base + j, 0]), V.load([base + j, 0]), (j + r) < end, m_i, l_i, acc, scale)
-    if picked:
-        top = TOP + (h * m + qt - (n - m)).to(tl.int64) * KEEP
-        for j in range(0, KEEP):
-            lo = tl.load(STARTS + tl.load(top + j))
-            hi = tl.load(STARTS + tl.load(top + j) + 1)
-            m_i, l_i, acc = _step(q, K.load([base + lo, 0]), V.load([base + lo, 0]), (lo + r) < hi, m_i, l_i, acc,
-                                  scale)
+    picked = qt >= prefix
+    end = tl.where(picked, tl.load(STARTS + prefix), S)
+    nd = tl.cdiv(end, ROWS)
+    total = nd + tl.where(picked, KEEP, 0)
+    top = TOP + (h * m + tl.maximum(qt - prefix, 0)).to(tl.int64) * KEEP
+    lo, hi = _bounds(0, nd, end, top, STARTS)
+    s = tl.dot(q, tl.trans(K.load([base + lo, 0])))
+    for j in range(0, total):
+        v = V.load([base + lo, 0])
+        lo_n, hi_n = _bounds(tl.minimum(j + 1, total - 1), nd, end, top, STARTS)
+        s_n = tl.dot(q, tl.trans(K.load([base + lo_n, 0])))  # the next block's, under this one's softmax
+        x = tl.where(((lo + r) < hi)[None, :], s * scale, float("-inf"))
+        m_new = tl.maximum(m_i, tl.max(x, 1))
+        alpha = tl.math.exp2(m_i - m_new)
+        p = tl.math.exp2(x - m_new[:, None])
+        l_i = l_i * alpha + tl.sum(p, 1)
+        acc = tl.dot(p.to(v.dtype), v, acc * alpha[:, None])
+        m_i = m_new
+        s = s_n
+        lo = lo_n
+        hi = hi_n
+    rows = a + r
     _finish(acc, l_i, rows, rows < b, h, qt, n, GATE, COMP, OUT, stride_g, stride_o, D, GATED)
 
 
@@ -163,7 +186,7 @@ def _tma(device: torch.device) -> bool:
 
 
 @register("tile_attention", cuda)
-def tile_attention(q, k, v, starts, top, gate=None, compressed=None):
+def tile_attention(q, k, v, starts, top, gate=None, compressed=None, dense_rows=None):
     heads, S, d = q.shape
     n, m, keep = starts.numel() - 1, top.shape[1], top.shape[2]
     assert q.stride() == k.stride() == v.stride() and q.stride(2) == 1 and d == triton.next_power_of_2(d)
@@ -175,12 +198,22 @@ def tile_attention(q, k, v, starts, top, gate=None, compressed=None):
     scale = math.log2(math.e) / math.sqrt(d)
     stride_g = gate.stride(0) if gated else 0
     top = top.contiguous()
-    if _tma(q.device) and q.stride(1) == d and q.stride(0) == S * d:  # each a [heads * S, d] matrix
-        Q, K, V = (TensorDescriptor(x, shape=[heads * S, d], strides=[d, 1], block_shape=[BLOCK, d])
-                   for x in (q, k, v))
-        _tile_attention_tma[(n, heads)](Q, K, V, starts, top, g, c, out, n, m, keep, S, scale, stride_g,
-                                        out.stride(0), D=d, GATED=gated)
-    else:
+    if not (_tma(q.device) and q.stride(1) == d and q.stride(0) == S * d):  # each a [heads * S, d] matrix
         _tile_attention[(n, heads)](q, k, v, starts, top, g, c, out, n, m, keep, scale, q.stride(0),
                                     q.stride(1), stride_g, out.stride(0), D=d, GATED=gated)
+        return out
+    # The dense rows' queries attend to every row: FlashAttention-4's, where it runs, at its rate.
+    first = n - m if dense_rows is not None and blackwell(q.device) else 0
+    if first:
+        P = dense_rows
+        o = fa4().flash_attn_func(q[:, :P].transpose(0, 1)[None], k.transpose(0, 1)[None], v.transpose(0, 1)[None])
+        o = (o[0] if isinstance(o, tuple) else o)[0]
+        if gated:
+            tile = torch.repeat_interleave(torch.arange(first, device=q.device), starts[: first + 1].diff().long(),
+                                           output_size=P)
+            o = torch.addcmul(o.float(), compressed[:, tile].transpose(0, 1).float(), gate[:P].float()).to(q.dtype)
+        out[:P] = o
+    Q, K, V = (TensorDescriptor(x, shape=[heads * S, d], strides=[d, 1], block_shape=[BLOCK, d]) for x in (q, k, v))
+    _tile_attention_tma[(n - first, heads)](Q, K, V, starts, top, g, c, out, first, n, m, keep, S, scale, stride_g,
+                                            out.stride(0), D=d, GATED=gated)
     return out

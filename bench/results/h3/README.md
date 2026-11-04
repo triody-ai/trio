@@ -255,7 +255,8 @@ one plays (`modal_h3.py::single`, `single-b200-*.json`):
 | GEMMs in FP8 (`--fp8`) | 2.57 s | 2.7 s | 10.9 s | 13.05 s |
 | the VSA student, attending sparsely (`--variant vsa-datafree`), bfloat16 | 2.18 s | 2.65 s | 9.32 s | 11.4 s |
 | the VSA student and FP8 | 1.91 s | 2.7 s | 8.28 s | 10.38 s |
-| **and MXFP8** (a scale a block of 32, on Blackwell) | **1.70 s** | 2.5 s | **7.31 s** | **9.31 s** |
+| and MXFP8 (a scale a block of 32, on Blackwell) | 1.70 s | 2.5 s | 7.31 s | 9.31 s |
+| **the next block's QK under this one's softmax, the dense queries on FA4, MX written by the passes before the GEMMs** | **1.62 s** | 2.5 s | **7.01 s** | **9.04 s** |
 
 - **Where a step goes.** A step is 2.83 s in bfloat16: attention
   1.62 s, GEMMs 1.04 s, our fused passes 0.18 s. Attention is 64% of
@@ -306,8 +307,34 @@ one plays (`modal_h3.py::single`, `single-b200-*.json`):
   PFLOPS, against 1.94-2.22 with a scale a row, at the same error.
   A step's GEMMs go from 0.72 s to 0.57 s. The take is the same, and
   closer to bfloat16 than a scale a row (32.2/255, 14.1 dB).
-- **Where a step goes now**: sparse attention 0.83 s, GEMMs 0.57 s,
-  the rest 0.32 s (the MX quantizer 80 ms, qkv_heads 68 ms).
+- **Lookahead** (`single-b200-vsa-r3.json`). Compiled for sm100, the
+  first kernel ran each block in series: wait for QK, softmax, the
+  accumulator's TMEM round trip, PV, then the next QK. The tensor
+  cores sat idle under every softmax. Issuing the next block's QK
+  before this block's softmax, in one loop over the dense rows and
+  the picks, takes the fine pass from 14.7 ms to 12.3 ms at 90%, and
+  from 385 to 441 TFLOPS kept whole.
+  - Dropped: rescaling the accumulator only when a row's max grows by
+    2^8 (FlashAttention-4's), and fixing each row's reference max once.
+    The compiler hoists the round trip out of the branch, and without
+    the round trip it was no faster: the serial QK → softmax → PV chain
+    was what it waited on.
+  - Dropped: pipelining the pick → tile start → TMA chain two blocks
+    ahead. That came out slower (20.5 ms), because the compiler stopped
+    double-buffering K and V. Sorting the picks changed nothing.
+- **Dense queries on FlashAttention-4**: the text and audio rows'
+  queries attend to every row, and FA4 takes them, heads-first views
+  as they are: 52 ms a step.
+- **MX written by the passes before the GEMMs**: the modulated norm
+  and SwiGLU write MXFP8 themselves, their codes and scales exactly
+  what quantizing their output gives. That saved 19 ms a step, less
+  than hoped: a row a program is heavy work for them.
+- **Where a step goes now**: sparse attention 0.72 s (with FA4's dense
+  rows), GEMMs 0.55 s, the rest 0.31 s. The fine pass runs at about
+  400 TFLOPS against FA4's 1,280. FA4's Blackwell kernel ties its
+  softmax threads to 128 query rows, so 64-row tiles need a kernel of
+  their own in CuTe, or neighbouring tiles paired over their picks'
+  union with a mask per row.
 - **Tried and not kept** (on one B200, the fine pass at 90%):
   - by pointers, 64 keys a block: 17.7 ms; 128 keys a block: 26.8 ms;
   - the product transposed, for M = 128 GEMMs: 48 ms;

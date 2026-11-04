@@ -334,12 +334,12 @@ def test_tile_attention_matches_the_reference(gated):
     top = (scores[:, t.prefix :, t.prefix :].topk(t.keep, dim=-1).indices + t.prefix).int()
     compressed = torch.randn(heads, t.n, d, device="cuda", dtype=torch.bfloat16, generator=g) if gated else None
     want = reference.tile_attention(q, k, v, t.starts, top, gate, compressed)
-    for tma in (True, False):  # Hopper on: TMA; before it, by pointers
-        sparse._tma, was = (lambda _: tma) if tma else (lambda _: False), sparse._tma
+    for tma, rows in ((True, None), (True, t.rows), (False, t.rows)):  # TMA from Hopper on; FA4's dense rows
+        sparse._tma, was = (lambda _: tma), sparse._tma
         try:
             if tma and torch.cuda.get_device_capability()[0] < 9:
                 continue
-            got = sparse.tile_attention(q, k, v, t.starts, top, gate, compressed)
+            got = sparse.tile_attention(q, k, v, t.starts, top, gate, compressed, rows)
         finally:
             sparse._tma = was
         torch.testing.assert_close(got.float(), want.float(), rtol=2e-2, atol=2e-2)
@@ -367,3 +367,25 @@ def test_mx_quantizes_as_the_reference_does_and_its_gemm_is_near_the_product():
         assert ((got - exact).norm() / exact.norm()).item() < 0.06
     torch.testing.assert_close(dit.fp8_linear(x, *dit.quantize_mx(w)).float(),
                                reference.fp8_linear(x, *reference.quantize_mx(w)).float(), rtol=0.02, atol=0.5)
+
+
+@pytest.mark.skipif(torch.cuda.get_device_capability()[0] != 10, reason="MXFP8 GEMMs: data-center Blackwell")
+def test_the_passes_before_the_gemms_write_mxfp8_as_quantizing_their_output_does():
+    """The modulated norm and SwiGLU writing MXFP8 themselves give exactly the codes and scales that quantizing
+    what they write unfused does: the same roundings, in registers."""
+    from omni.kernels import dit, paged
+
+    g = torch.Generator(device="cuda").manual_seed(0)
+    x = torch.randn(300, 5376, device="cuda", dtype=torch.bfloat16, generator=g) * 2
+    w = torch.rand(5376, device="cuda", dtype=torch.bfloat16, generator=g) + 0.5
+    shift, scale = (torch.randn(3, 5376, device="cuda", dtype=torch.bfloat16, generator=g) for _ in range(2))
+    which = torch.randint(0, 3, (300,), device="cuda", dtype=torch.int32, generator=g)
+    got, want = dit.modulated_norm_mx(x, w, 1e-5, shift, scale, which), \
+        dit.quantize_mx(dit.modulated_norm(x, w, 1e-5, shift, scale, which))
+    for a, b in zip(got, want):
+        assert torch.equal(a.view(torch.uint8), b.view(torch.uint8))
+    ff1 = torch.randn(300, 2 * 14336, device="cuda", dtype=torch.bfloat16, generator=g)
+    value, gate = ff1.chunk(2, dim=-1)
+    got, want = dit.silu_mul_mx(gate, value), dit.quantize_mx(paged.silu_mul(gate, value))
+    for a, b in zip(got, want):
+        assert torch.equal(a.view(torch.uint8), b.view(torch.uint8))

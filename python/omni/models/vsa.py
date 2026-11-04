@@ -30,13 +30,14 @@ class Tiles:
     tiles of 64 and none across runs; then the video's tiles, cubes of TILE patches in raster order (frame,
     row, column), a cube's rows in raster order too, the last ones along each axis smaller where it does not
     divide.  `order` [S]: the packed row at each place of the tiled sequence; `starts` [n + 1]: where each tile
-    starts in it; `prefix`: how many of the tiles are dense, the first ones; `keep`: how many of the video's
-    tiles a video query tile attends to."""
+    starts in it; `prefix`: how many of the tiles are dense, the first ones, and `rows` how many rows they hold;
+    `keep`: how many of the video's tiles a video query tile attends to."""
 
     order: torch.Tensor
     starts: torch.Tensor
     prefix: int
     keep: int
+    rows: int
 
     @classmethod
     def of(cls, dense: list[tuple[int, int]], video: tuple[int, tuple[int, int, int]], sparsity: float) -> Tiles:
@@ -57,14 +58,14 @@ class Tiles:
         sizes = torch.cat([torch.tensor(sizes, dtype=torch.long), torch.bincount(tile, minlength=math.prod(counts))])
         starts = torch.cat([sizes.new_zeros(1), sizes.cumsum(0)]).to(torch.int32)
         prefix = len(sizes) - math.prod(counts)
-        return cls(order, starts, prefix, keep(sparsity, math.prod(counts)))
+        return cls(order, starts, prefix, keep(sparsity, math.prod(counts)), int(sizes[:prefix].sum()))
 
     @property
     def n(self) -> int:
         return self.starts.numel() - 1
 
     def to(self, device: torch.device) -> Tiles:
-        return Tiles(self.order.to(device), self.starts.to(device), self.prefix, self.keep)
+        return Tiles(self.order.to(device), self.starts.to(device), self.prefix, self.keep, self.rows)
 
 
 def attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, gate: torch.Tensor, tiles: Tiles,
@@ -79,4 +80,4 @@ def attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, gate: torch.Ten
     scores = mq @ mk.transpose(1, 2) / d**0.5
     top = scores[:, a:, a:].topk(tiles.keep, dim=-1, sorted=False).indices.add_(a).to(torch.int32)
     compressed = (scores.softmax(-1) @ mv).to(q.dtype)
-    return tile_attention(q, k, v, tiles.starts, top, gate, compressed)
+    return tile_attention(q, k, v, tiles.starts, top, gate, compressed, tiles.rows)
