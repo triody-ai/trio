@@ -880,11 +880,13 @@ impl Scheduler {
             return None;
         }
         // Sooner than the clock is worth nothing.  When every candidate has a deadline and the earliest leaves
-        // more than the launch is predicted to take, the launch waits: whatever comes meanwhile rides along, and
-        // a step is paid for once (the weights read once) rather than once per arrival.  One undated candidate
+        // more than the launch is predicted to take, the launch waits for what is still coming: the rows ride
+        // along, and a step is paid for once (the weights read once) rather than once per arrival.  It waits
+        // only for rows the world is still to feed (`world_coming`): a row behind another node the scheduler
+        // can feed now, and does, so holding for it would idle the stepper for nothing.  One undated candidate
         // and the launch goes now, as it always did.  Predicted from the rows as made (a prompt's chunk is
         // its tokens, not one), so the rows are made first and unmade if they wait.
-        if all_dated {
+        if all_dated && self.world_coming(stepper) {
             let s = &self.steppers[stepper];
             // No prediction yet (no samples, no period): nothing to wait on, the launch goes.
             if let Some(predicted) = s.cost.predict(total).or(s.spec.period) {
@@ -975,6 +977,22 @@ impl Scheduler {
                 }
             }
         }
+    }
+
+    /// Whether a launch of `stepper` has rows still to come from the world: a node of it, not done and not
+    /// runnable, behind a stream the client gives and has not closed.  Its next element comes on the world's
+    /// clock, and a launch may wait for it.
+    fn world_coming(&self, stepper: StepperId) -> bool {
+        self.order.iter().any(|id| {
+            let req = &self.requests[id];
+            !req.failed
+                && (0..req.plan.nodes.len()).any(|n| {
+                    req.steppers[n] == stepper
+                        && !req.nodes[n].done()
+                        && !self.runnable(req, n)
+                        && fed_by_world(req, n)
+                })
+        })
     }
 
     fn runnable(&self, req: &Request, n: usize) -> bool {
@@ -2056,6 +2074,18 @@ fn settled(req: &Request, n: usize) -> bool {
 }
 
 /// When position `pos` of `stream` must be ready: its clock's time, less the clock's lead.
+/// Whether node `n` is fed by the world: it, or a node before it, reads a stream the client gives and has not
+/// closed.  A node behind only closed streams and other nodes is fed by the scheduler.
+fn fed_by_world(req: &Request, n: usize) -> bool {
+    req.plan.nodes[n]
+        .inputs
+        .iter()
+        .any(|&s| match req.plan.writer(s) {
+            None => req.streams[s].closed().is_none(),
+            Some(w) => fed_by_world(req, w),
+        })
+}
+
 fn deadline_of(stream: &Stream, pos: u64) -> Option<u64> {
     stream
         .clock
@@ -2673,7 +2703,7 @@ mod tests {
     }
 
     #[test]
-    fn a_launch_with_slack_waits_for_its_deadline_and_says_when_to_wake() {
+    fn a_launch_with_slack_but_nothing_coming_goes_now() {
         let (mut s, _, _) = sched(8, 64);
         // Two dated requests: text due at 1 s and 2 s on the clock, each a token a second.
         for (id, start) in [(1u64, 1_000_000_000u64), (2, 2_000_000_000)] {
@@ -2720,15 +2750,12 @@ mod tests {
             0.01,
         )
         .unwrap();
-        // The prompts made position 0 of each.  With a period of 10 ms, position 1 (due at 2 s and 3 s) is
-        // not launched at 0: the launch waits until 2 s less the period and the guard, and the later request
-        // rides along.
+        // The prompts made position 0 of each.  With a period of 10 ms, position 1 (due at 2 s and 3 s) has
+        // slack; but no stream the client gives is open, so nothing more is coming that waiting could take
+        // along, and the launch goes now rather than idle the stepper until 2 s.
         s.steppers[0].spec.period = Some(0.01);
-        assert!(s.tick(0).is_empty());
-        assert_eq!(s.wake(), Some(2_000_000_000 - 10_000_000 - HOLD_GUARD_NS));
-        assert!(s.tick(1_500_000_000).is_empty());
-        let l = s.tick(2_000_000_000 - 10_000_000 - HOLD_GUARD_NS);
-        assert_eq!(l.len(), 1, "due: both rows go in one launch");
+        let l = s.tick(0);
+        assert_eq!(l.len(), 1, "both rows go in one launch");
         assert_eq!(l[0].rows.len(), 2);
         assert_eq!(s.wake(), None);
         s.complete(
@@ -4465,6 +4492,60 @@ mod fed_tests {
     }
 
     #[test]
+    fn a_launch_waits_for_the_frames_the_world_is_still_to_give_and_says_when_to_wake() {
+        let (mut s, _, p) = duplex_sched();
+        let (mic, text) = (0, 2);
+        s.steppers[0].spec.period = Some(0.01); // the encoder
+        for id in 1..=2 {
+            let mut prompts = HashMap::new();
+            prompts.insert(1, Payload::Tokens(vec![-1]));
+            let mut clocks = HashMap::new();
+            // The microphone's position 0 is due at 2 s; the text much later.
+            clocks.insert(
+                mic,
+                Clock {
+                    start_ns: 2_000_000_000,
+                    rate: 1.0,
+                    lead_ns: 0,
+                },
+            );
+            clocks.insert(
+                text,
+                Clock {
+                    start_ns: 100_000_000_000,
+                    rate: 1.0,
+                    lead_ns: 0,
+                },
+            );
+            s.submit(
+                id,
+                p.clone(),
+                prompts,
+                HashMap::new(),
+                clocks,
+                HashMap::new(),
+                0,
+                HashMap::new(),
+            )
+            .unwrap();
+        }
+        // Call 1's frame is here and call 2's is not: the launch waits for it, until the frame is due less
+        // the period and the guard, so that both ride in one launch.
+        s.append(1, mic, &[(Payload::Bytes(vec![0, 0]), 2)])
+            .unwrap();
+        assert!(s.tick(0).is_empty());
+        assert_eq!(s.wake(), Some(2_000_000_000 - 10_000_000 - HOLD_GUARD_NS));
+        assert!(s.tick(1_000_000_000).is_empty());
+        // Call 2's frame comes: nothing more is coming, and the launch goes now with both.
+        s.append(2, mic, &[(Payload::Bytes(vec![0, 0]), 2)])
+            .unwrap();
+        let l = s.tick(1_000_000_000);
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].rows.len(), 2);
+        assert_eq!(s.wake(), None);
+    }
+
+    #[test]
     fn deadlines_come_down_from_an_input_clock_and_up_from_an_output_clock() {
         let (mut s, page_class, p) = duplex_sched();
         let (mic, heard, text) = (0, 1, 2);
@@ -5252,6 +5333,75 @@ mod denoise_reads_tests {
                 _ => panic!("not pages"),
             })
             .collect()
+    }
+
+    #[test]
+    fn a_denoiser_behind_its_encoder_is_not_waited_for() {
+        // Two videos wanted in 100 s, on a denoiser with a period.  The first's encoder is done and its
+        // denoiser ready; the second's denoiser waits on its encoder.  The scheduler feeds that one itself,
+        // so the first's step goes now rather than wait until 100 s for the second to ride along.
+        let (mut s, hidden, _, p) = setup();
+        s.steppers[1].spec.period = Some(0.01);
+        let latents = p.nodes[1].outputs[0];
+        let video = |s: &mut Scheduler, id: RequestId| {
+            let mut prompts = HashMap::new();
+            prompts.insert(0, Payload::Tokens(vec![1, 2, 3, 4]));
+            let mut sampling = HashMap::new();
+            sampling.insert(
+                0,
+                SamplingParams {
+                    max_new: 1,
+                    ..Default::default()
+                },
+            );
+            let mut conds = HashMap::new();
+            conds.insert(1, Payload::Tokens(vec![42]));
+            let mut clocks = HashMap::new();
+            clocks.insert(
+                latents,
+                Clock {
+                    start_ns: 100_000_000_000,
+                    rate: 1.0,
+                    lead_ns: 0,
+                },
+            );
+            s.submit(
+                id,
+                p.clone(),
+                prompts,
+                sampling,
+                clocks,
+                conds,
+                0,
+                HashMap::new(),
+            )
+            .unwrap();
+        };
+        video(&mut s, 1);
+        let l = s.tick(0).remove(0);
+        assert_eq!(l.stepper, 0, "the first video's encoder");
+        let RowKind::Autoregressive { tokens, emit, .. } = &l.rows[0].kind else {
+            unreachable!()
+        };
+        let pages = (
+            Payload::Pages {
+                class: hidden,
+                pages: emit[..tokens.len()].to_vec(),
+            },
+            tokens.len() as u64,
+        );
+        s.complete(l.id, vec![RowOutput::TokenAnd(7, vec![pages])], 0.001)
+            .unwrap();
+        video(&mut s, 2);
+        let launches = s.tick(0);
+        let steppers: Vec<StepperId> = launches.iter().map(|l| l.stepper).collect();
+        assert_eq!(
+            steppers,
+            vec![0, 1],
+            "the second's encoder, and the first's denoiser, now"
+        );
+        assert_eq!(launches[1].rows[0].request, 1);
+        assert_eq!(s.wake(), None);
     }
 
     #[test]
