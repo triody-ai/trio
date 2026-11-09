@@ -132,7 +132,7 @@ def omni_run(path, prompt, thinker_new, talker_new, max_tokens=64, device="cpu",
         prompt = [-1 if x in (AUDIO, IMAGE) else x for x in prompt]
         inputs = {"media": [(("bytes", m.payload), m.tokens) for m in media]}
     events = []
-    engine.submit(
+    engine.open(
         p,
         {t: ("tokens", prompt), k: ("tokens", [-1] * (len(prompt) + 2))},
         {t: {"max_new": thinker_new, "eos": [255], "temperature": 0.0},
@@ -162,7 +162,7 @@ def omni_runs(path, prompts, thinker_new, talker_new, device="cpu", tpp=4, overl
     t, k, w = "thinker", "talker", "token2wav"
     events = []
     for prompt in prompts:
-        engine.submit(
+        engine.open(
             p,
             {t: ("tokens", prompt), k: ("tokens", [-1] * (len(prompt) + 2))},
             {t: {"max_new": thinker_new, "eos": [255], "temperature": 0.0},

@@ -248,7 +248,7 @@ def follow_the_reference(tmp_path, monkeypatch, context: int = 64, n_frames: int
     prompt, cond = stepper.prompt("TEST", tokens=text_tokens)
     assert len(prompt) == VOICE_FRAMES + 2 * pp.SILENCE_FRAMES + len(text_tokens)
     events = []
-    rid = engine.submit(p, {"moshi": ("tokens", prompt)}, {"moshi": {**stepper.sampling, "temperature": 0.0}},
+    rid = engine.open(p, {"moshi": ("tokens", prompt)}, {"moshi": {**stepper.sampling, "temperature": 0.0}},
                         conds={"moshi": cond}, on_event=events.append)
     # The microphone, a frame at a time, the way a call comes in.
     for f in frames:
@@ -317,7 +317,7 @@ def test_mimi_steppers_stream_as_kyutai_does():
     rids = []
     for i, w in enumerate(pcm16):
         codes[i] = []
-        rids.append(engine.submit(enc, {}, on_event=read(i)))
+        rids.append(engine.open(enc, {}, on_event=read(i)))
     for f in range(frames):
         for i, w in enumerate(pcm16):
             engine.append(rids[i], "mic", [(("bytes", w[f * pp.FRAME : (f + 1) * pp.FRAME].numpy().tobytes()), 1)])
@@ -335,7 +335,7 @@ def test_mimi_steppers_stream_as_kyutai_does():
     for i, (c, _) in enumerate(want):
         ev = []
         outs[i] = ev
-        rids.append(engine.submit(dec, {}, on_event=ev.append))
+        rids.append(engine.open(dec, {}, on_event=ev.append))
     for f in range(frames):
         for i, (c, _) in enumerate(want):
             engine.append(rids[i], "codes", [(("tokens", c[f]), 1)])

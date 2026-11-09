@@ -123,7 +123,7 @@ def omni_run(path, prompt, thinker_new, talker_new, speaker="ethan", context=64,
     t, k = "thinker", "talker"
     users = user_spans(prompt)
     events = []
-    engine.submit(
+    engine.open(
         p,
         {t: ("tokens", prompt), k: ("tokens", [-1] * (sum(e - s for s, e in zip(users[::2], users[1::2])) + 9))},
         {t: {"max_new": thinker_new, "eos": [IM_END], "temperature": 0.0},
@@ -264,7 +264,7 @@ def test_requests_together_sound_as_alone(tmp_path):
     events = []
     for prompt in prompts:
         users = user_spans(prompt)
-        engine.submit(
+        engine.open(
             p, {t: ("tokens", prompt), k: ("tokens", [-1] * (sum(e - s for s, e in zip(users[::2], users[1::2])) + 9))},
             {t: {"max_new": 6, "eos": [IM_END], "temperature": 0.0},
              k: {"max_new": 10, "eos": [EOS], "temperature": 0.0, "repetition_penalty": 1.05}},

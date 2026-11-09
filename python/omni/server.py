@@ -147,7 +147,7 @@ class Server:
                 self, prompt, {"max_tokens": 4, "temperature": 0}, self.voices[0] if self.omni_plan else None)
             sampling = {node: {**s, "max_new": min(s["max_new"], 8)} for node, s in sampling.items()}
             done = threading.Event()
-            self.engine.submit(plan_, prompts, sampling, clocks, conds=conds, inputs=inputs,
+            self.engine.open(plan_, prompts, sampling, clocks, conds=conds, inputs=inputs,
                                on_event=lambda e: e[0] != "output" and done.set())
             done.wait()
 
@@ -174,7 +174,7 @@ class Server:
         with self.engine.lock:
             rid = self.engine.next_id
             self.queues[rid] = queue
-        rid = self.engine.submit(plan_, prompts, sampling, clocks, conds=conds, inputs=inputs)
+        rid = self.engine.open(plan_, prompts, sampling, clocks, conds=conds, inputs=inputs)
         done = False
         try:
             while not done:
@@ -200,7 +200,7 @@ class Server:
 
     def omni_request(self, plan_: plan.Plan, prompt: list[int], sampling: dict, voice: str, inputs: dict | None,
                      grids: list[int]) -> tuple:
-        """What to submit for text and speech from one chat prompt: plan, prompts, sampling, clocks, conds, inputs."""
+        """What to open for text and speech from one chat prompt: plan, prompts, sampling, clocks, conds, inputs."""
         if self.pipeline == "qwen3-omni":
             return self._omni3_request(prompt, sampling, voice)
         speaker = self.wav.speakers[voice]
@@ -364,7 +364,7 @@ def _media(server: Server, messages: list) -> tuple[list, list]:
 
 
 def _request(server: Server, prompt: list[int], body: dict, voice: str | None, media: list = ()) -> tuple:
-    """What one chat or completion submits to the engine; raises ValueError before anything is sent."""
+    """What one chat or completion opens to the engine; raises ValueError before anything is sent."""
     sampling = _sampling(body, server.eos)
     inputs, grids = None, []
     if media:
@@ -653,7 +653,7 @@ def create_app(server: Server) -> Starlette:
                     prompt, cond = duplex.prompt(voice, session.get("instructions", ""))
                     temperature = float(session.get("temperature", duplex.sampling["temperature"]))
                     sampling = {**duplex.sampling, "temperature": temperature}
-                    rid = server.engine.submit(server.duplex_plan, {"moshi": ("tokens", prompt)}, {"moshi": sampling},
+                    rid = server.engine.open(server.duplex_plan, {"moshi": ("tokens", prompt)}, {"moshi": sampling},
                                                conds={"moshi": cond})
                     server.queues[rid] = asyncio.Queue()
                     asyncio.ensure_future(duplex_out(ws, server, rid, duplex))

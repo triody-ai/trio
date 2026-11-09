@@ -183,7 +183,7 @@ def _check(engine, moshi, wav: str) -> dict:
     p = plan.personaplex()
     prompt, cond = moshi.prompt(VOICE, TEXT)
     events: list = []
-    rid = engine.submit(p, {"moshi": ("tokens", prompt)}, {"moshi": {**moshi.sampling, "temperature": 0.0}},
+    rid = engine.open(p, {"moshi": ("tokens", prompt)}, {"moshi": {**moshi.sampling, "temperature": 0.0}},
                         conds={"moshi": cond}, on_event=events.append)
     frames = _frames(wav)
     t0 = time.perf_counter()
@@ -288,7 +288,7 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
         # step what the steps after it take.
         clock = Clock(start=start + phase[i] + period, rate=SAMPLE_RATE / FRAME)
         clocks = {"mic": clock, "mimi_dec.pcm": clock} if spread else None
-        rid = engine.submit(p, {"moshi": ("tokens", prompt)}, {"moshi": {**moshi.sampling, "temperature": 0.8}},
+        rid = engine.open(p, {"moshi": ("tokens", prompt)}, {"moshi": {**moshi.sampling, "temperature": 0.8}},
                             clocks=clocks, conds={"moshi": cond})
         sent[rid], got[rid] = [], []
         rids.append(rid)
@@ -325,7 +325,7 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
 
     moshi.trace = []
     stats0 = torch.cuda.memory_stats()
-    print(f"N={n}: {len(rids)} calls submitted, free memory {torch.cuda.mem_get_info()[0] >> 30} GiB", flush=True)
+    print(f"N={n}: {len(rids)} calls opened, free memory {torch.cuda.mem_get_info()[0] >> 30} GiB", flush=True)
     seen, since = 0, start  # nothing is expected before the clock starts
     prof = None
     for k, due in enumerate(sorted(schedule)):

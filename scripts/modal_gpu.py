@@ -404,7 +404,7 @@ def probe3(model: str, question: str) -> dict:
     sub = server.omni_request(server.omni_plan, prompt, _sampling({"max_tokens": 64, "temperature": 0}, server.eos), "Ethan", None, [])
     events = []
     t0 = time.perf_counter()
-    server.engine.submit(*sub[:3], clocks=sub[3], conds=sub[4], on_event=events.append)
+    server.engine.open(*sub[:3], clocks=sub[3], conds=sub[4], on_event=events.append)
     while server.engine.step() and time.perf_counter() - t0 < 120:
         pass
     by_stream = collections.Counter(e[2] for e in events if e[0] == "output")
@@ -447,7 +447,7 @@ def costs(model: str) -> dict:
 
     def run(sub):
         done = threading.Event()
-        server.engine.submit(*sub[:3], clocks=sub[3], conds=sub[4], on_event=lambda e: e[0] != "output" and done.set())
+        server.engine.open(*sub[:3], clocks=sub[3], conds=sub[4], on_event=lambda e: e[0] != "output" and done.set())
         assert done.wait(300)
 
     rng = random.Random(0)
@@ -575,7 +575,7 @@ def saturate(model: str, streams: int, prompt_len: int, text_len: int, placement
                 firsts[e[1]] = time.perf_counter() - at
             if e[0] != "output":
                 done.release()
-        server.engine.submit(*sub[:3], clocks=sub[3], conds=sub[4], on_event=on)
+        server.engine.open(*sub[:3], clocks=sub[3], conds=sub[4], on_event=on)
     for _ in range(streams):
         done.acquire()
     total = time.perf_counter() - t0
@@ -716,7 +716,7 @@ def decode_gap(model: str) -> dict:
     prompt = server.tok.encode(server.tok.chat([{"role": "user", "content": "Tell me a long story."}], add_generation_prompt=True))
     sub = server.omni_request(server.omni_plan, prompt, _sampling({"max_tokens": 120, "ignore_eos": True, "temperature": 0}, server.eos),
                               "Ethan", None, [])
-    engine.submit(*sub[:3], clocks=sub[3], conds=sub[4])
+    engine.open(*sub[:3], clocks=sub[3], conds=sub[4])
     steps = 0
     t_total = 0.0
     import types
@@ -760,7 +760,7 @@ def prefill_profile(model: str) -> dict:
     for n in (1,):
         for _ in range(n):
             prompt = [rng.randrange(1000, 100000) for _ in range(2500)]
-            engine.submit(plan.llm("thinker"), {"thinker": ("tokens", prompt)}, {"thinker": {"max_new": 1, "eos": []}})
+            engine.open(plan.llm("thinker"), {"thinker": ("tokens", prompt)}, {"thinker": {"max_new": 1, "eos": []}})
         torch.cuda.synchronize()
         with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CUDA]) as prof:
             t = time.perf_counter()
@@ -773,7 +773,7 @@ def prefill_profile(model: str) -> dict:
         out[f"{n}x2500"] = {"launch_ms": round(ms, 1),
                             "kernels_ms": {e.key[:60]: round(e.device_time_total / 1e3, 1) for e in top}}
     # Decode: one row, twenty steps from the graph, by kernel.
-    engine.submit(plan.llm("thinker"), {"thinker": ("tokens", [rng.randrange(1000, 100000) for _ in range(200)])},
+    engine.open(plan.llm("thinker"), {"thinker": ("tokens", [rng.randrange(1000, 100000) for _ in range(200)])},
                   {"thinker": {"max_new": 60, "eos": []}})
     for _ in range(10):
         engine.step()

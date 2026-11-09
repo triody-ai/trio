@@ -404,7 +404,7 @@ impl Scheduler {
     /// is what the client gives on stream `s`, which no node writes, and is
     /// whole; a stream given nothing stays open, and the client `append`s to
     /// it and `close`s it.
-    pub fn submit(
+    pub fn open(
         &mut self,
         id: RequestId,
         plan: Plan,
@@ -2204,7 +2204,7 @@ mod tests {
         p
     }
 
-    fn submit(s: &mut Scheduler, id: u64, prompt: &[i32], max_new: u32) {
+    fn open(s: &mut Scheduler, id: u64, prompt: &[i32], max_new: u32) {
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(prompt.to_vec()));
         let mut sampling = HashMap::new();
@@ -2216,7 +2216,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        s.submit(
+        s.open(
             id,
             lm_plan(),
             prompts,
@@ -2276,7 +2276,7 @@ mod tests {
         let mut s = window_sched();
         let mut p = Plan::default();
         p.outputs = p.add("window", "window", None, &["out"], 8);
-        let err = s.submit(
+        let err = s.open(
             1,
             p,
             HashMap::new(),
@@ -2291,7 +2291,7 @@ mod tests {
         p.add("downstream", "ar", Some(0), &["tokens"], 8);
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(vec![1]));
-        let err = s.submit(
+        let err = s.open(
             1,
             p,
             prompts,
@@ -2313,7 +2313,7 @@ mod tests {
     #[test]
     fn prefill_is_chunked_then_decodes() {
         let (mut s, _, kv) = sched(8, 5);
-        submit(&mut s, 1, &[1, 2, 3, 4, 5, 6, 7], 3);
+        open(&mut s, 1, &[1, 2, 3, 4, 5, 6, 7], 3);
         let l = s.tick(0);
         assert_eq!(l.len(), 1);
         let RowKind::Autoregressive {
@@ -2382,7 +2382,7 @@ mod tests {
     #[test]
     fn eos_and_max_new_finish_the_request() {
         let (mut s, _, _) = sched(8, 64);
-        submit(&mut s, 1, &[1, 2, 3], 100);
+        open(&mut s, 1, &[1, 2, 3], 100);
         let ev = run(&mut s, -1, 10);
         assert_eq!(
             ev,
@@ -2399,7 +2399,7 @@ mod tests {
                 Event::Finished { request: 1 }
             ]
         );
-        submit(&mut s, 2, &[1, 2, 3], 4);
+        open(&mut s, 2, &[1, 2, 3], 4);
         let ev = run(&mut s, 7, 10);
         assert_eq!(
             ev.iter()
@@ -2413,7 +2413,7 @@ mod tests {
     #[test]
     fn a_prompt_is_whole_at_submit_and_only_a_given_stream_takes_more() {
         let (mut s, _, _) = sched(8, 64);
-        submit(&mut s, 1, &[1, 2], 1);
+        open(&mut s, 1, &[1, 2], 1);
         assert_eq!(
             s.append(1, 0, &[(Payload::Tokens(vec![3]), 1)]),
             Err("the client cannot give ar.tokens, which a node writes".into())
@@ -2424,7 +2424,7 @@ mod tests {
         );
         for prompt in [None, Some(Payload::Tokens(vec![]))] {
             let prompts: HashMap<usize, Payload> = prompt.into_iter().map(|p| (0, p)).collect();
-            let err = s.submit(
+            let err = s.open(
                 2,
                 lm_plan(),
                 prompts,
@@ -2441,8 +2441,8 @@ mod tests {
     #[test]
     fn requests_share_a_launch_and_respect_the_budget() {
         let (mut s, _, _) = sched(8, 6);
-        submit(&mut s, 1, &[1, 2, 3, 4], 1);
-        submit(&mut s, 2, &[5, 6, 7, 8], 1);
+        open(&mut s, 1, &[1, 2, 3, 4], 1);
+        open(&mut s, 2, &[5, 6, 7, 8], 1);
         let l = s.tick(0);
         assert_eq!(l[0].rows.len(), 2);
         let RowKind::Autoregressive { tokens, .. } = &l[0].rows[0].kind else {
@@ -2459,7 +2459,7 @@ mod tests {
     #[test]
     fn a_position_may_carry_several_tokens() {
         let (mut s, _, _) = sched(8, 64);
-        submit(&mut s, 1, &[1, 2], 2);
+        open(&mut s, 1, &[1, 2], 2);
         let l = s.tick(0);
         s.complete(l[0].id, vec![RowOutput::Position(vec![7, 30, 31])], 0.001)
             .unwrap();
@@ -2506,7 +2506,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        s.submit(
+        s.open(
             1,
             lm_plan(),
             prompts,
@@ -2578,7 +2578,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        s.submit(
+        s.open(
             1,
             lm_plan(),
             prompts,
@@ -2606,7 +2606,7 @@ mod tests {
     #[test]
     fn deadlines_order_the_batch() {
         let (mut s, _, _) = sched(8, 64);
-        submit(&mut s, 1, &[1, 2], 1);
+        open(&mut s, 1, &[1, 2], 1);
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(vec![3, 4]));
         let mut clocks = HashMap::new();
@@ -2618,7 +2618,7 @@ mod tests {
                 lead_ns: 0,
             },
         );
-        s.submit(
+        s.open(
             2,
             lm_plan(),
             prompts,
@@ -2657,7 +2657,7 @@ mod tests {
                     lead_ns: 0,
                 },
             );
-            s.submit(
+            s.open(
                 id,
                 lm_plan(),
                 prompts,
@@ -2697,7 +2697,7 @@ mod tests {
                     lead_ns: 0,
                 },
             );
-            s.submit(
+            s.open(
                 id,
                 lm_plan(),
                 prompts,
@@ -2738,7 +2738,7 @@ mod tests {
         )
         .unwrap();
         // An undated request beside them: the launch goes now, as before, and takes the dated along.
-        submit(&mut s, 3, &[7, 8, 9], 2);
+        open(&mut s, 3, &[7, 8, 9], 2);
         let l = s.tick(2_000_000_000);
         assert_eq!(l.len(), 1);
         assert_eq!(l[0].rows.len(), 3);
@@ -2761,8 +2761,8 @@ mod tests {
     fn admission_waits_for_memory() {
         // 2 chunks of 2 MB = 8 pages of 512 KB, 4 tokens each.
         let (mut s, _, kv) = sched(4, 64);
-        submit(&mut s, 1, &(0..20).collect::<Vec<i32>>(), 50);
-        submit(&mut s, 2, &(100..120).collect::<Vec<i32>>(), 50);
+        open(&mut s, 1, &(0..20).collect::<Vec<i32>>(), 50);
+        open(&mut s, 2, &(100..120).collect::<Vec<i32>>(), 50);
         let l = s.tick(0);
         assert_eq!(l[0].rows.len(), 1, "second request does not fit");
         assert_eq!(l[0].rows[0].request, 1);
@@ -2784,7 +2784,7 @@ mod tests {
     #[test]
     fn preempted_request_recovers_from_the_cache() {
         let (mut s, _, kv) = sched(4, 64);
-        submit(&mut s, 1, &(0..20).collect::<Vec<i32>>(), 50);
+        open(&mut s, 1, &(0..20).collect::<Vec<i32>>(), 50);
         for _ in 0..4 {
             let l = s.tick(0);
             s.complete(l[0].id, vec![RowOutput::Token(1)], 0.001)
@@ -2814,8 +2814,8 @@ mod tests {
         // 8 pages.  Two 12-token requests take 3 pages each and both decode;
         // at 16 tokens each they need a 5th page and only one can have it.
         let (mut s, _, kv) = sched(4, 64);
-        submit(&mut s, 1, &(0..12).collect::<Vec<i32>>(), 50);
-        submit(&mut s, 2, &(100..112).collect::<Vec<i32>>(), 50);
+        open(&mut s, 1, &(0..12).collect::<Vec<i32>>(), 50);
+        open(&mut s, 2, &(100..112).collect::<Vec<i32>>(), 50);
         for _ in 0..5 {
             let l = s.tick(0);
             let outs = l[0].rows.iter().map(|_| RowOutput::Token(1)).collect();
@@ -2844,11 +2844,11 @@ mod tests {
     #[test]
     fn prefix_cache_skips_computed_blocks() {
         let (mut s, _, _) = sched(8, 64);
-        submit(&mut s, 1, &[1, 2, 3, 4, 5, 6, 7, 8, 9], 1);
+        open(&mut s, 1, &[1, 2, 3, 4, 5, 6, 7, 8, 9], 1);
         let ev = run(&mut s, 7, 10);
         assert_eq!(ev.last(), Some(&Event::Finished { request: 1 }));
         // Same 8-token prefix: two blocks come from the cache.
-        submit(&mut s, 2, &[1, 2, 3, 4, 5, 6, 7, 8, 42], 1);
+        open(&mut s, 2, &[1, 2, 3, 4, 5, 6, 7, 8, 42], 1);
         let l = s.tick(0);
         let RowKind::Autoregressive {
             tokens,
@@ -2865,7 +2865,7 @@ mod tests {
         s.complete(l[0].id, vec![RowOutput::Token(7)], 0.001)
             .unwrap();
         run(&mut s, 7, 10);
-        submit(&mut s, 3, &[1, 2, 3, 4, 5, 6, 7, 8], 1);
+        open(&mut s, 3, &[1, 2, 3, 4, 5, 6, 7, 8], 1);
         let l = s.tick(0);
         let RowKind::Autoregressive { tokens, start, .. } = &l[0].rows[0].kind else {
             panic!()
@@ -2919,7 +2919,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        s.submit(
+        s.open(
             1,
             window_plan(),
             prompts,
@@ -2981,7 +2981,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        s.submit(
+        s.open(
             1,
             p,
             prompts,
@@ -3051,7 +3051,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        s.submit(
+        s.open(
             1,
             p,
             prompts,
@@ -3135,7 +3135,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        s.submit(
+        s.open(
             1,
             p,
             prompts,
@@ -3259,7 +3259,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        s.submit(
+        s.open(
             1,
             window_plan(),
             prompts,
@@ -3349,7 +3349,7 @@ mod tests {
         p.outputs = p.add("denoise", "denoise", None, &["out"], 4);
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(vec![207]));
-        s.submit(
+        s.open(
             1,
             p,
             prompts,
@@ -3405,8 +3405,8 @@ mod tests {
     #[test]
     fn failed_launch_fails_its_requests_and_frees_memory() {
         let (mut s, _, kv) = sched(8, 64);
-        submit(&mut s, 1, &(0..10).collect::<Vec<i32>>(), 50);
-        submit(&mut s, 2, &(0..3).collect::<Vec<i32>>(), 50);
+        open(&mut s, 1, &(0..10).collect::<Vec<i32>>(), 50);
+        open(&mut s, 2, &(0..3).collect::<Vec<i32>>(), 50);
         let l = s.tick(0);
         assert_eq!(l[0].rows.len(), 2);
         s.fail_launch(l[0].id, "kernel exploded").unwrap();
@@ -3423,7 +3423,7 @@ mod tests {
     #[test]
     fn abort_frees_everything() {
         let (mut s, _, kv) = sched(8, 64);
-        submit(&mut s, 1, &(0..10).collect::<Vec<i32>>(), 50);
+        open(&mut s, 1, &(0..10).collect::<Vec<i32>>(), 50);
         let l = s.tick(0);
         s.complete(l[0].id, vec![RowOutput::Token(1)], 0.001)
             .unwrap();
@@ -3498,7 +3498,7 @@ mod stateful_tests {
                 ..Default::default()
             },
         );
-        s.submit(
+        s.open(
             1,
             plan(),
             prompts,
@@ -3620,7 +3620,7 @@ mod fed_tests {
         );
         let mut conds = HashMap::new();
         conds.insert(1, Payload::Tokens(vec![42]));
-        s.submit(
+        s.open(
             1,
             p,
             prompts,
@@ -3713,7 +3713,7 @@ mod fed_tests {
         assert_eq!(s.arena.available(page_class), 16 * MB / (64 * 1024) - 32);
     }
 
-    fn submit(s: &mut Scheduler, p: Plan, id: RequestId, prompt: &[i32], upstream_new: u32) {
+    fn open(s: &mut Scheduler, p: Plan, id: RequestId, prompt: &[i32], upstream_new: u32) {
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(prompt.to_vec()));
         prompts.insert(1, Payload::Tokens(vec![-1; prompt.len() + 1]));
@@ -3728,7 +3728,7 @@ mod fed_tests {
                 },
             );
         }
-        s.submit(
+        s.open(
             id,
             p,
             prompts,
@@ -3800,11 +3800,11 @@ mod fed_tests {
     #[test]
     fn a_cached_prompt_is_recomputed_for_the_node_downstream() {
         let (mut s, page_class, p) = setup(16);
-        submit(&mut s, p.clone(), 1, &[1, 2, 3, 4, 5], 2);
+        open(&mut s, p.clone(), 1, &[1, 2, 3, 4, 5], 2);
         let events = drive(&mut s, page_class, true);
         assert_eq!(events.last(), Some(&Event::Finished { request: 1 }));
         // The same prompt again: its KV is in the index, but the downstream needs every page.
-        submit(&mut s, p, 2, &[1, 2, 3, 4, 5], 2);
+        open(&mut s, p, 2, &[1, 2, 3, 4, 5], 2);
         let l = s.tick(0);
         let RowKind::Autoregressive { tokens, start, .. } = &l[0].rows[0].kind else {
             panic!()
@@ -3816,7 +3816,7 @@ mod fed_tests {
     fn pages_that_end_short_fail_the_request() {
         let (mut s, page_class, p) = setup(16);
         let before = s.arena.available(page_class);
-        submit(&mut s, p, 1, &[1, 2, 3, 4, 5], 1);
+        open(&mut s, p, 1, &[1, 2, 3, 4, 5], 1);
         let events = drive(&mut s, page_class, false);
         assert!(matches!(
             events.last(),
@@ -3831,7 +3831,7 @@ mod fed_tests {
     fn an_abort_in_flight_gives_the_emit_pages_back() {
         let (mut s, page_class, p) = setup(16);
         let before = s.arena.available(page_class);
-        submit(&mut s, p, 1, &[1, 2, 3, 4, 5], 2);
+        open(&mut s, p, 1, &[1, 2, 3, 4, 5], 2);
         let l = s.tick(0).remove(0);
         let RowKind::Autoregressive { tokens, emit, .. } = &l.rows[0].kind else {
             panic!()
@@ -3862,7 +3862,7 @@ mod fed_tests {
     fn a_failed_launch_gives_the_emit_pages_back() {
         let (mut s, page_class, p) = setup(16);
         let before = s.arena.available(page_class);
-        submit(&mut s, p, 1, &[1, 2, 3, 4, 5], 2);
+        open(&mut s, p, 1, &[1, 2, 3, 4, 5], 2);
         let l = s.tick(0).remove(0);
         s.fail_launch(l.id, "kernel exploded").unwrap();
         assert!(s.is_empty());
@@ -3876,12 +3876,12 @@ mod fed_tests {
     #[test]
     fn a_refused_truncate_changes_nothing() {
         let (mut s, page_class, p) = setup(16);
-        submit(&mut s, p, 1, &[1, 2, 3, 4, 5], 3);
+        open(&mut s, p, 1, &[1, 2, 3, 4, 5], 3);
         let events = drive(&mut s, page_class, true);
         assert_eq!(events.last(), Some(&Event::Finished { request: 1 }));
         // On a live request: the downstream reads pages, so it cannot be rewound, and its stream stays put.
         let (mut s, page_class, p) = setup(16);
-        submit(&mut s, p, 1, &[1, 2, 3, 4, 5], 8);
+        open(&mut s, p, 1, &[1, 2, 3, 4, 5], 8);
         while s.requests[&1].streams[2].head() == 0 {
             let launches = s.tick(0);
             assert!(!launches.is_empty());
@@ -3972,8 +3972,8 @@ mod fed_tests {
             1 << 20,
         );
         p.outputs = vec![upstream[0], codes[0]];
-        submit(&mut s, p.clone(), 1, &[1, 2, 3, 4, 5], 30);
-        submit(&mut s, p, 2, &[1, 2, 3, 4, 5], 30);
+        open(&mut s, p.clone(), 1, &[1, 2, 3, 4, 5], 30);
+        open(&mut s, p, 2, &[1, 2, 3, 4, 5], 30);
         let events = drive(&mut s, page_class, true);
         assert!(
             events
@@ -4053,7 +4053,7 @@ mod fed_tests {
         let mut inputs = HashMap::new();
         inputs.insert(given, vec![(Payload::Bytes(vec![1, 2, 3]), 3)]); // one element, three positions
         let before = s.arena.available(page_class);
-        s.submit(
+        s.open(
             1,
             p,
             prompts,
@@ -4218,7 +4218,7 @@ mod fed_tests {
         prompts.insert(t, Payload::Tokens(vec![10, -1, -1, 11]));
         let mut inputs = HashMap::new();
         inputs.insert(given, vec![(Payload::Bytes(vec![1, 2]), 2)]);
-        s.submit(
+        s.open(
             1,
             p,
             prompts,
@@ -4314,7 +4314,7 @@ mod fed_tests {
         let mut written = HashMap::new();
         written.insert(1, vec![(Payload::Bytes(vec![0]), 2)]);
         let err = s
-            .submit(
+            .open(
                 1,
                 p.clone(),
                 HashMap::new(),
@@ -4331,7 +4331,7 @@ mod fed_tests {
         );
         let mut inputs = HashMap::new();
         inputs.insert(given, vec![(Payload::Bytes(vec![0]), 2)]);
-        s.submit(
+        s.open(
             1,
             p,
             HashMap::new(),
@@ -4372,7 +4372,7 @@ mod fed_tests {
         let mic = p.input("mic");
         p.streams[mic].window = 4;
         p.outputs = p.add("encoder", "encoder", Some(mic), &["pages"], 8);
-        s.submit(
+        s.open(
             1,
             p,
             HashMap::new(),
@@ -4505,7 +4505,7 @@ mod fed_tests {
             },
         );
         assert_eq!(
-            s.submit(
+            s.open(
                 1,
                 two,
                 prompts.clone(),
@@ -4518,7 +4518,7 @@ mod fed_tests {
             Err("a clock dates lm.hidden, which is neither given nor a node's first output".into())
         );
         let _ = heard;
-        s.submit(
+        s.open(
             1,
             p,
             prompts,
@@ -4574,7 +4574,7 @@ mod fed_tests {
         let (mut s, _, p) = duplex_sched();
         let mut prompts = HashMap::new();
         prompts.insert(1, Payload::Tokens(vec![-1]));
-        s.submit(
+        s.open(
             2,
             p,
             prompts,
@@ -4629,7 +4629,7 @@ mod fed_tests {
                 ..Default::default()
             },
         );
-        s.submit(
+        s.open(
             1,
             p,
             prompts,
@@ -4801,7 +4801,7 @@ mod fed_tests {
                 ..Default::default()
             },
         );
-        s.submit(
+        s.open(
             1,
             p,
             prompts,
@@ -4877,7 +4877,7 @@ mod fed_tests {
                 ..Default::default()
             },
         );
-        s.submit(
+        s.open(
             1,
             p,
             prompts,
@@ -4944,7 +4944,7 @@ mod fed_tests {
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(vec![1, 2, 3, 4, 5]));
         prompts.insert(1, Payload::Tokens(vec![-1; 6]));
-        let err = s.submit(
+        let err = s.open(
             1,
             p,
             prompts,
@@ -5007,7 +5007,7 @@ mod fed_tests {
                 lead_ns: 0,
             },
         );
-        s.submit(
+        s.open(
             1,
             p,
             prompts,
@@ -5043,7 +5043,7 @@ mod fed_tests {
                 ..Default::default()
             },
         );
-        s.submit(
+        s.open(
             1,
             p,
             prompts,
@@ -5159,7 +5159,7 @@ mod denoise_reads_tests {
         (s, hidden, latent, p)
     }
 
-    fn submit(s: &mut Scheduler, p: Plan, prompt: &[i32], max_new: u32) {
+    fn open(s: &mut Scheduler, p: Plan, prompt: &[i32], max_new: u32) {
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(prompt.to_vec()));
         let mut sampling = HashMap::new();
@@ -5172,7 +5172,7 @@ mod denoise_reads_tests {
         );
         let mut conds = HashMap::new();
         conds.insert(1, Payload::Tokens(vec![42]));
-        s.submit(
+        s.open(
             1,
             p,
             prompts,
@@ -5257,7 +5257,7 @@ mod denoise_reads_tests {
     #[test]
     fn a_denoiser_waits_for_its_stream_to_close_then_sees_all_of_it_every_step() {
         let (mut s, hidden, latent, p) = setup();
-        submit(&mut s, p, &[1, 2, 3, 4, 5, 6], 1);
+        open(&mut s, p, &[1, 2, 3, 4, 5, 6], 1);
         let (launches, events) = run(&mut s, hidden, a_byte);
         let steppers: Vec<StepperId> = launches.iter().map(|l| l.0).collect();
         // Two prefill chunks of four and two (the second samples, and the answer is over), then three steps.
@@ -5299,7 +5299,7 @@ mod denoise_reads_tests {
                 ..Default::default()
             },
         )]);
-        s.submit(1, p, prompts, sampling, HashMap::new(), conds, 0, inputs)
+        s.open(1, p, prompts, sampling, HashMap::new(), conds, 0, inputs)
             .unwrap();
         let (launches, events) = run(&mut s, hidden, a_byte);
         assert_eq!(
@@ -5336,7 +5336,7 @@ mod denoise_reads_tests {
         p.nodes[0].inputs = vec![given, p.find("denoiser.latents").unwrap()];
         p.nodes[1].inputs.clear();
         let err = s
-            .submit(
+            .open(
                 1,
                 p,
                 HashMap::new(),
@@ -5356,7 +5356,7 @@ mod denoise_reads_tests {
     #[test]
     fn a_node_asked_for_no_tokens_stops_after_its_prompt() {
         let (mut s, hidden, _, p) = setup();
-        submit(&mut s, p, &[1, 2, 3, 4, 5, 6], 0);
+        open(&mut s, p, &[1, 2, 3, 4, 5, 6], 0);
         let (launches, events) = run(&mut s, hidden, a_byte);
         // Its prompt in two chunks, neither of which samples, and it is done: the denoiser has all six positions.
         let encoder: Vec<(usize, bool)> = launches
@@ -5380,7 +5380,7 @@ mod denoise_reads_tests {
     #[test]
     fn a_denoiser_hands_its_state_to_its_output() {
         let (mut s, hidden, latent, p) = setup();
-        submit(&mut s, p, &[1, 2, 3, 4, 5, 6], 0);
+        open(&mut s, p, &[1, 2, 3, 4, 5, 6], 0);
         let own = |kind: &RowKind| {
             let RowKind::Denoise { pages, .. } = kind else {
                 unreachable!()
@@ -5416,7 +5416,7 @@ mod denoise_reads_tests {
     fn a_denoiser_hands_on_only_its_own_state_and_only_at_the_end() {
         for early in [false, true] {
             let (mut s, hidden, latent, p) = setup();
-            submit(&mut s, p, &[1, 2, 3, 4, 5, 6], 0);
+            open(&mut s, p, &[1, 2, 3, 4, 5, 6], 0);
             let other = s.arena.alloc(latent, 1).unwrap();
             let mut events = Vec::new();
             for _ in 0..20 {

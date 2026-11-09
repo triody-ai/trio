@@ -29,7 +29,7 @@ The scheduler does one thing: it keeps every clock on time.
 | stream | Positions in order, written by one node (or given by the client), read by any. A node's stream is called `node.output`: `thinker.text`, `code2wav.audio`. |
 | window | How far a stream's writer may run ahead of its slowest reader. The only flow control. |
 | close, closed | A stream ends: nothing more is appended. A prompt closes too, and only then does its node sample. |
-| append | More of a prompt that streams in: a node submitted without one. |
+| append | More of a stream the client gives, as the world comes in: one `open` was given nothing on. |
 | truncate | Drop a stream from a position on; its writer and everything downstream roll back with it. |
 | clock | A stream's: `start`, `rate`, `lead`. Position p is due at its time, `start + p / rate`. |
 | deadline | The scheduler's reading of a clock: the time, less the lead, inherited upstream through each reader's period. |
@@ -75,7 +75,7 @@ def qwen3_omni(thinker="thinker", talker="talker", wav="code2wav") -> Plan:
 A request is said by name:
 
 ```python
-rid = engine.submit(
+rid = engine.open(
     plan,
     prompts={"thinker": ("tokens", ids)},
     sampling={"thinker": {"temperature": 0.0}, "talker": {"temperature": 0.9}},
@@ -99,12 +99,6 @@ outputs   thinker.text, code2wav.audio
 Each of these is a capability, not a name, and waits for the model that
 needs it:
 
-- **Prompts as input streams.** An autoregressive node's prompt is still
-  given whole at submit or appended to the node. When the client can
-  append to any input stream, `append` targets a stream and that special
-  path goes.
-- **Sessions.** `submit` becomes `open` when a request's inputs can stay
-  open.
 - **Several inputs per node**, with a merge rule.
 - **Arrival clocks**, where a deadline follows an input (a lead that is
   negative, or a budget of its own name).

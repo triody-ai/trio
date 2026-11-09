@@ -91,7 +91,7 @@ compared, and rewritten by passes. A node names its stepper, the stream
 it reads, if any, and the streams it writes, called `node.output`; a
 stream no node writes is one the client gives. The plan names steppers,
 it does not hold them, so how a node advances is read from its stepper
-when a request is submitted.
+when a request is opened.
 
 A request's media are a stream like the rest: the client gives the clips
 and images in prompt order on `media`, an encoder is a window over it

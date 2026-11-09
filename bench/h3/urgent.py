@@ -61,7 +61,7 @@ def videos(engine, arrivals: list[tuple[str, float, object, float | None]], out:
         clocks = {"decoder.av": Clock(time.monotonic() + within, 1.0)} if within is not None else None
         with lock:
             came[name] = time.monotonic() - t0
-            rids[name] = request.submit(engine, clocks=clocks, on_event=on_event)
+            rids[name] = request.open(engine, clocks=clocks, on_event=on_event)
 
     timers = [threading.Timer(at, submit, (name, request, within)) for name, at, request, within in arrivals]
     for t in timers:

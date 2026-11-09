@@ -59,7 +59,7 @@ def test_llm_plan_round_trip():
     engine = Engine("cpu", memory=8 * MB)
     engine.add(Counter())
     events = []
-    rid = engine.submit(plan.llm("count"), {"count": ("tokens", [1, 2, 3])}, {"count": {"max_new": 3, "eos": []}},
+    rid = engine.open(plan.llm("count"), {"count": ("tokens", [1, 2, 3])}, {"count": {"max_new": 3, "eos": []}},
                         on_event=events.append)
     drive(engine)
     tokens = [e[5][1][0] for e in events if e[0] == "output"]
@@ -69,14 +69,14 @@ def test_llm_plan_round_trip():
 
 
 def test_a_given_stream_streams_in_and_is_closed():
-    """A stream the client gives and leaves open at submit: it appends as the world comes in, the reader keeps
+    """A stream the client gives and leaves open at open: it appends as the world comes in, the reader keeps
     up, and closing it ends the request."""
     engine = Engine("cpu", memory=8 * MB)
     engine.add(Tenfold())
     events = []
     p = plan.Plan()
     p.output(p.add("tenfold", p.input("mic", window=4), outputs=("audio",)))
-    rid = engine.submit(p, {}, on_event=events.append)
+    rid = engine.open(p, {}, on_event=events.append)
     drive(engine)
     assert events == []
     engine.append(rid, "mic", [(("tokens", [1, 2]), 2)])
@@ -97,7 +97,7 @@ def test_requests_batch_within_the_token_budget():
     engine.add(Counter())
     done = []
     for i in range(3):
-        engine.submit(plan.llm("count"), {"count": ("tokens", [i] * 5)}, {"count": {"max_new": 8, "eos": []}}, on_event=done.append)
+        engine.open(plan.llm("count"), {"count": ("tokens", [i] * 5)}, {"count": {"max_new": 8, "eos": []}}, on_event=done.append)
     drive(engine)
     assert sum(e[0] == "finished" for e in done) == 3
     # Enough launches went by for the cost model to have an opinion.
@@ -110,7 +110,7 @@ def test_speech_plan_streams_through_the_codec():
     engine.add(Tenfold())
     events = []
     p = plan.speech("count", "tenfold", window=4)
-    engine.submit(p, {"count": ("tokens", [7])}, {"count": {"max_new": 5, "eos": []}}, clocks={"tenfold.audio": Clock(0, 1.0)},
+    engine.open(p, {"count": ("tokens", [7])}, {"count": {"max_new": 5, "eos": []}}, clocks={"tenfold.audio": Clock(0, 1.0)},
                   on_event=events.append)
     drive(engine)
     out = [e for e in events if e[0] == "output"]
@@ -134,8 +134,8 @@ def test_a_failing_stepper_fails_only_its_requests():
     engine.add(Counter())
     engine.add(Broken())
     events = []
-    engine.submit(plan.llm("broken"), {"broken": ("tokens", [1, 2])}, {"broken": {"max_new": 2, "eos": []}}, on_event=events.append)
-    engine.submit(plan.llm("count"), {"count": ("tokens", [1, 2])}, {"count": {"max_new": 2, "eos": []}}, on_event=events.append)
+    engine.open(plan.llm("broken"), {"broken": ("tokens", [1, 2])}, {"broken": {"max_new": 2, "eos": []}}, on_event=events.append)
+    engine.open(plan.llm("count"), {"count": ("tokens", [1, 2])}, {"count": {"max_new": 2, "eos": []}}, on_event=events.append)
     drive(engine)
     kinds = sorted(e[0] for e in events)
     assert kinds == ["failed", "finished", "output", "output"]
@@ -187,10 +187,10 @@ def test_an_abort_does_not_end_a_request_under_its_step():
     engine = Engine("cpu", memory=8 * MB, overlap=True)
     keeper = Keeper()
     engine.add(keeper)
-    rid = engine.submit(plan.llm("count"), {"count": ("tokens", [1, 2, 3])}, {"count": {"max_new": 50, "eos": []}})
+    rid = engine.open(plan.llm("count"), {"count": ("tokens", [1, 2, 3])}, {"count": {"max_new": 50, "eos": []}})
     engine.step()
     assert keeper.stepping.wait(1)
     engine.abort(rid)
-    other = engine.submit(plan.llm("count"), {"count": ("tokens", [1])}, {"count": {"max_new": 2, "eos": []}})
+    other = engine.open(plan.llm("count"), {"count": ("tokens", [1])}, {"count": {"max_new": 2, "eos": []}})
     drive(engine)
     assert rid in keeper.ended and other in keeper.ended

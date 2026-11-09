@@ -65,7 +65,7 @@ outputs   omni.text, flow.pcm
 
 ### 1. 输入流常开
 
-今天 `p.input()` 的流在 `submit` 时填满就关。改成：客户端在会话期间一直 `append`，
+今天 `p.input()` 的流在 `open` 时填满就关。改成：客户端在会话期间一直 `append`，
 说完了才 `close`。位置就是采样点（`mic` 的 rate 是 24000 或 16000，`cam` 的 rate 是
 帧率），一个元素带它覆盖的采样点数。`append` 和 `close` 以流为目标，
 不再以节点为目标；今天「自回归节点的 prompt 流式进来」那条特殊路径就是它的一个

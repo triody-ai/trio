@@ -58,7 +58,7 @@ def omni_generate(path, prompts, n, max_tokens=64, tokens_per_page=4):
     engine.add(Llama(str(path), dtype=torch.float32, tokens_per_page=tokens_per_page, max_tokens=max_tokens))
     out = {}
     for p in prompts:
-        rid = engine.submit(plan.llm("lm"), {"lm": ("tokens", p)}, {"lm": {"max_new": n, "eos": [], "temperature": 0.0}},
+        rid = engine.open(plan.llm("lm"), {"lm": ("tokens", p)}, {"lm": {"max_new": n, "eos": [], "temperature": 0.0}},
                             on_event=lambda e, acc=[]: acc.append(e))
         out[rid] = engine.callbacks[rid].__defaults__[0]
     while engine.step():
@@ -110,7 +110,7 @@ def test_prefix_cache_reuse_is_exact(tmp_path):
     results = []
     for prompt in (base + [1], base + [2]):
         acc = []
-        engine.submit(plan.llm("lm"), {"lm": ("tokens", prompt)}, {"lm": {"max_new": 4, "eos": [], "temperature": 0.0}}, on_event=acc.append)
+        engine.open(plan.llm("lm"), {"lm": ("tokens", prompt)}, {"lm": {"max_new": 4, "eos": [], "temperature": 0.0}}, on_event=acc.append)
         while engine.step():
             pass
         results.append([e[5][1][0] for e in acc if e[0] == "output"])

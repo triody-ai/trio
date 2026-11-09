@@ -7,7 +7,7 @@ user of a structure is also its test.
 
 ## Live audio and video in
 
-The world does not arrive at submit. Qwen2.5-Omni and Qwen3-Omni take
+The world does not arrive at open. Qwen2.5-Omni and Qwen3-Omni take
 video with its sound; serving that live is the first step and forces
 three changes to the data structures (STREAMS.md 1–3):
 

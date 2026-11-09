@@ -41,7 +41,7 @@ def test_tokens_become_audio_frames():
     events = []
     prompt = [1, 2, 3, 4, 5, 6, 7, 8]
     sampling = {"max_new": 1 + 7 * 5, "eos": [END_OF_SPEECH], "temperature": 0.0}
-    engine.submit(plan.orpheus(), {"lm": ("tokens", prompt)}, {"lm": sampling}, clocks={"snac.audio": Clock(0, 24000.0)},
+    engine.open(plan.orpheus(), {"lm": ("tokens", prompt)}, {"lm": sampling}, clocks={"snac.audio": Clock(0, 24000.0)},
                   on_event=events.append)
     while engine.step():
         pass

@@ -91,7 +91,7 @@ def generate(a: argparse.Namespace) -> None:
 
     sampling = {"max_new": a.max_new, "temperature": a.temperature, "eos": sorted(tok.eos | set(lm.cfg.eos))}
     node = lm.manifest.name  # an omni checkpoint's thinker, too
-    engine.submit(plan.llm(node), {node: ("tokens", prompt)}, {node: sampling}, on_event=on_event)
+    engine.open(plan.llm(node), {node: ("tokens", prompt)}, {node: sampling}, on_event=on_event)
     while engine.step():
         pass
     dt = time.perf_counter() - t0
@@ -172,7 +172,7 @@ def _run_h3(a: argparse.Namespace, engine, request, loaded: float, steppers: lis
     log.addHandler(Launches())
     events, first = [], []
     t0 = time.perf_counter()
-    request.submit(engine, on_event=lambda e: (events.append(e), e[0] == "output" and not first and
+    request.open(engine, on_event=lambda e: (events.append(e), e[0] == "output" and not first and
                                                first.append(time.perf_counter() - t0)))
     while engine.step():
         pass

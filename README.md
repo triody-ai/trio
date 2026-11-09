@@ -178,7 +178,7 @@ from omni.models import decoder
 
 engine = Engine("cuda")
 engine.add(decoder("Qwen/Qwen2.5-0.5B-Instruct"))  # a stepper called "lm"
-engine.submit(plan.llm("lm"), {"lm": ("tokens", prompt_ids)}, {"lm": {"max_new": 64, "temperature": 0.0}},
+engine.open(plan.llm("lm"), {"lm": ("tokens", prompt_ids)}, {"lm": {"max_new": 64, "temperature": 0.0}},
               on_event=print)  # ("output", request, "lm.text", position, length, ("tokens", [id])) ...
 while engine.step():
     pass

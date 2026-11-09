@@ -43,7 +43,7 @@ def run(s, token, max_ticks=50):
 
 def test_generation_round_trip():
     s, kv = lm_scheduler(max_tokens=5)
-    s.submit(1, LM_PLAN, {"lm": ("tokens", [1, 2, 3, 4, 5, 6, 7])}, {"lm": {"max_new": 3, "eos": [-1]}})
+    s.open(1, LM_PLAN, {"lm": ("tokens", [1, 2, 3, 4, 5, 6, 7])}, {"lm": {"max_new": 3, "eos": [-1]}})
     launches = s.tick(0)
     assert len(launches) == 1
     (row,) = launches[0].rows
@@ -63,7 +63,7 @@ def test_generation_round_trip():
 def test_eos_finishes_and_cost_model_learns():
     s, _ = lm_scheduler()
     for i in range(12):
-        s.submit(i, LM_PLAN, {"lm": ("tokens", [1, 2, 3])}, {"lm": {"max_new": 4, "eos": [-1]}})
+        s.open(i, LM_PLAN, {"lm": ("tokens", [1, 2, 3])}, {"lm": {"max_new": 4, "eos": [-1]}})
     events = run(s, 7)
     assert sum(e[0] == "finished" for e in events) == 12
     assert s.predict(0, 12, 12 * 4, 0) is not None
@@ -80,13 +80,13 @@ def test_map_pipeline_and_truncate():
         "streams": [{"name": "lm.text", "window": 4}, {"name": "codec.audio"}],
         "outputs": ["codec.audio"],
     }
-    s.submit(1, plan, {"lm": ("tokens", [1, 2, 3])}, {"lm": {"max_new": 6, "eos": []}}, {"codec.audio": (0, 1.0, 0)})
+    s.open(1, plan, {"lm": ("tokens", [1, 2, 3])}, {"lm": {"max_new": 6, "eos": []}}, {"codec.audio": (0, 1.0, 0)})
     events = run(s, 5)
     outputs = [e for e in events if e[0] == "output"]
     assert [o[3] for o in outputs] == [0, 2, 4]
     assert events[-1] == ("finished", 1)
 
-    s.submit(2, plan, {"lm": ("tokens", [1, 2, 3])}, {"lm": {"max_new": 8, "eos": []}})
+    s.open(2, plan, {"lm": ("tokens", [1, 2, 3])}, {"lm": {"max_new": 8, "eos": []}})
     for _ in range(4):
         for l in s.tick(0):
             s.complete(l.id, [5 if r.kind == "autoregressive" else [(("bytes", b"\0\0"), 2)] for r in l.rows], 0.001)
@@ -103,7 +103,7 @@ def test_diffusion_node():
     s.register("dit", max_tokens=8, max_rows=8, steps=3, state_pages=(latent, 2))
     plan = {"nodes": [{"name": "dit", "stepper": "dit", "outputs": ["dit.latents"]}],
             "streams": [{"name": "dit.latents"}], "outputs": ["dit.latents"]}
-    s.submit(1, plan, {"dit": ("tokens", [207])})
+    s.open(1, plan, {"dit": ("tokens", [207])})
     steps = []
     for _ in range(5):
         launches = s.tick(0)
@@ -126,11 +126,11 @@ def test_bad_plan_is_rejected():
     a = {"name": "a", "stepper": "lm", "inputs": ["b.out"], "outputs": ["a.out"]}
     b = {"name": "b", "stepper": "lm", "inputs": ["a.out"], "outputs": ["b.out"]}
     with pytest.raises(ValueError, match="cycle"):
-        s.submit(1, {"nodes": [a, b], "streams": [{"name": "a.out"}, {"name": "b.out"}]}, {})
+        s.open(1, {"nodes": [a, b], "streams": [{"name": "a.out"}, {"name": "b.out"}]}, {})
     with pytest.raises(KeyError, match="no stream"):
-        s.submit(1, {"nodes": [a], "streams": [{"name": "a.out"}]}, {})
+        s.open(1, {"nodes": [a], "streams": [{"name": "a.out"}]}, {})
     with pytest.raises(KeyError, match="no node"):
-        s.submit(1, LM_PLAN, {"talker": ("tokens", [1])})
+        s.open(1, LM_PLAN, {"talker": ("tokens", [1])})
 
 
 def test_a_stepper_advances_one_way():

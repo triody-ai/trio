@@ -64,7 +64,7 @@ class Ranks(Stepper):
 
 def run(engine, prompt, n=3, node="echo"):
     events = []
-    engine.submit(plan.llm(node), {node: ("tokens", prompt)}, {node: {"max_new": n, "eos": [], "temperature": 0.0}},
+    engine.open(plan.llm(node), {node: ("tokens", prompt)}, {node: {"max_new": n, "eos": [], "temperature": 0.0}},
                   on_event=events.append)
     while engine.step():
         pass

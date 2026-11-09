@@ -88,7 +88,7 @@ class Videos:
 
     def make(self, prompt: str, seconds: float | None = None, size: str | None = None, seed: int = 0,
              image=None, last_image=None, deadline: float | None = None, references: list | None = None) -> Video:
-        """A video asked for: resolved and checked (a ValueError says what is wrong), then submitted."""
+        """A video asked for: resolved and checked (a ValueError says what is wrong), then opened."""
         hw = None
         if size:
             w, _, h = size.lower().partition("x")
@@ -102,7 +102,7 @@ class Videos:
         video = Video(uuid.uuid4().hex, prompt, cv.seconds, f"{cv.width}x{cv.height}", task, self.steps)
         clocks = {"decoder.av": self.Clock(time.monotonic() + deadline, 1.0)} if deadline is not None else None
         with self.lock:
-            video.request = r.submit(self.engine, clocks=clocks, on_event=lambda e, v=video: self._event(v, e))
+            video.request = r.open(self.engine, clocks=clocks, on_event=lambda e, v=video: self._event(v, e))
             self.videos[video.id] = video
             self.by_request[video.request] = video
         return video

@@ -86,23 +86,23 @@ writers, and the earlier wins.
 
 ### 2. Input streams stay open
 
-A stream the client gives (`p.input("media")`) is filled at submit and
+A stream the client gives (`p.input("media")`) is filled at open and
 closed from the start; only an autoregressive node's prompt takes more
 later (`Engine.append`, tokens only). A camera does not hand over its
-frames at submit.
+frames at open.
 
 An input stream becomes one the client appends to until it closes:
 elements of pages or bytes, each stamped with its arrival. The encoder
 that turns frames into tokens is a window over it, as for clips today.
 The streamed prompt of an autoregressive node may then be the same thing,
 an input stream the client appends to, which removes the one input path
-that is special now: `append` targets a stream, not a node, and `submit`
+that is special now: `append` targets a stream, not a node, and `open`
 becomes `open`.
 
-*Built* ([DUPLEX.md](DUPLEX.md)): a given stream `submit` was given
+*Built* ([DUPLEX.md](DUPLEX.md)): a given stream `open` was given
 nothing on stays open, and `Engine.append(rid, stream, elements)` and
 `Engine.close(rid, stream)` are the client's; the streamed prompt is
-gone, a prompt is whole at submit. An autoregressive node reading the
+gone, a prompt is whole at open. An autoregressive node reading the
 stream takes an element whole and samples until a stop token
 (`Manifest.per_element`), the talker's page a step being the case of
 one token a position.
@@ -110,7 +110,7 @@ one token a position.
 ### 3. A node may read several streams
 
 A node advances over one stream at most. Qwen-Omni gets by because every clip
-and image is known at submit: one input stream holds them in prompt
+and image is known at open: one input stream holds them in prompt
 order. Live audio and video arrive side by side, each at its own rate,
 and the thinker has to take them in time order. Qwen-Omni's own layout
 already says how: audio-in-video interleaved by chunks of two seconds.

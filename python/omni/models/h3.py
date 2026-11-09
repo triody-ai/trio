@@ -660,7 +660,7 @@ def vision_positions(tokens: list[int], grids: list[tuple[int, int]]) -> np.ndar
 
 
 class Encoder(Llama):
-    """Qwen3-VL's text decoder cut after layer 50.  It samples nothing (submit it with `max_new` 0): every prompt
+    """Qwen3-VL's text decoder cut after layer 50.  It samples nothing (open it with `max_new` 0): every prompt
     position's hidden state goes on its second output, a page each.  Only the shards that hold what it keeps are
     read: no lm_head, no last 14 layers.
 
@@ -1268,7 +1268,7 @@ def reference(path) -> object:
 
 @dataclass
 class Request:
-    """One video as the engine runs it: its plan, and what `Engine.submit` takes with it."""
+    """One video as the engine runs it: its plan, and what `Engine.open` takes with it."""
 
     plan: object
     prompts: dict
@@ -1277,8 +1277,8 @@ class Request:
     inputs: dict
     canvas: Canvas
 
-    def submit(self, engine, **kw) -> int:
-        return engine.submit(self.plan, self.prompts, self.sampling, conds=self.conds, inputs=self.inputs, **kw)
+    def open(self, engine, **kw) -> int:
+        return engine.open(self.plan, self.prompts, self.sampling, conds=self.conds, inputs=self.inputs, **kw)
 
 
 class Requests:

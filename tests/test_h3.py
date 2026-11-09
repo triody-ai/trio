@@ -227,7 +227,7 @@ def test_the_encoder_gives_qwen3_vl_s_hidden_state_at_its_layer(checkpoint, max_
             got.append(encoder.hidden[torch.tensor(pages) // encoder.hidden.shape[1],
                                       torch.tensor(pages) % encoder.hidden.shape[1]].clone())
 
-    engine.submit(p, {"encoder": ("tokens", ids)}, {"encoder": {"max_new": 0}}, on_event=read)
+    engine.open(p, {"encoder": ("tokens", ids)}, {"encoder": {"max_new": 0}}, on_event=read)
     while engine.step():
         pass
     assert len(engine) == 0
@@ -257,7 +257,7 @@ def test_denoising_matches_diffusers_step_for_step(checkpoint):
             (page,) = e[5][2]
             got.append(transformer.latents[page // transformer.latents.shape[1], page % transformer.latents.shape[1]].clone())
 
-    engine.submit(p, {"encoder": ("tokens", ids)}, {"encoder": {"max_new": 0}}, conds={"h3": ("tokens", [7])},
+    engine.open(p, {"encoder": ("tokens", ids)}, {"encoder": {"max_new": 0}}, conds={"h3": ("tokens", [7])},
                   on_event=read)
     while engine.step():
         pass
@@ -327,7 +327,7 @@ def denoised(root, devices: int, kind: str = "cpu", dtype: torch.dtype = torch.f
         _, hidden = p.add("encoder", outputs=("text", "hidden"))
         p.output(p.add("latents", p.add("h3", hidden, outputs=("latents",)), outputs=("bytes",)))
         events = []
-        engine.submit(p, {"encoder": ("tokens", tokens(root))}, {"encoder": {"max_new": 0}},
+        engine.open(p, {"encoder": ("tokens", tokens(root))}, {"encoder": {"max_new": 0}},
                       conds={"h3": ("tokens", [7])}, on_event=events.append)
         while engine.step():
             pass
@@ -400,7 +400,7 @@ def test_the_encoder_sees_pictures_as_qwen3_vl_does(checkpoint):
             ppc = encoder.hidden.shape[1]
             rows.extend(encoder.hidden[q // ppc, q % ppc].clone() for q in e[5][2])
 
-    engine.submit(p, request.prompts, request.sampling, conds={"encoder": request.conds["encoder"]},
+    engine.open(p, request.prompts, request.sampling, conds={"encoder": request.conds["encoder"]},
                   inputs={"pictures": request.inputs["pictures"]}, on_event=read)
     while engine.step():
         pass
@@ -439,7 +439,7 @@ def test_fl2va_denoising_matches_diffusers_step_for_step(checkpoint):
             got.append(transformer.latents[page // transformer.latents.shape[1], page % transformer.latents.shape[1]].clone())
         assert e[0] != "failed", e
 
-    engine.submit(p, request.prompts, request.sampling, conds={k: request.conds[k] for k in ("encoder", "h3")},
+    engine.open(p, request.prompts, request.sampling, conds={k: request.conds[k] for k in ("encoder", "h3")},
                   inputs=request.inputs, on_event=read)
     while engine.step():
         pass
@@ -478,7 +478,7 @@ def fl2va_latents(root, devices: int) -> torch.Tensor:
         rows = p.add("conditioner", p.input("conditions"), outputs=("rows",))
         p.output(p.add("latents", p.add("h3", hidden, rows, outputs=("latents",)), outputs=("bytes",)))
         events = []
-        engine.submit(p, request.prompts, request.sampling, conds={k: request.conds[k] for k in ("encoder", "h3")},
+        engine.open(p, request.prompts, request.sampling, conds={k: request.conds[k] for k in ("encoder", "h3")},
                       inputs=request.inputs, on_event=events.append)
         while engine.step():
             pass
@@ -606,7 +606,7 @@ def test_ref2va_denoising_matches_diffusers_step_for_step(checkpoint):
             (page,) = e[5][2]
             got.append(transformer.latents[page // transformer.latents.shape[1], page % transformer.latents.shape[1]].clone())
 
-    engine.submit(p, request.prompts, request.sampling, conds={k: request.conds[k] for k in ("encoder", h3.REF2VA)},
+    engine.open(p, request.prompts, request.sampling, conds={k: request.conds[k] for k in ("encoder", h3.REF2VA)},
                   inputs=request.inputs, on_event=read)
     while engine.step():
         pass
@@ -795,7 +795,7 @@ def denoised_each(root, default: h3.Canvas, conds: list[list[int]], largest: h3.
         p.output(p.add("latents", p.add("h3", hidden, outputs=("latents",)), outputs=("bytes",)))
         events = {i: [] for i in range(len(conds))}
         for i, cond in enumerate(conds):
-            engine.submit(p, {"encoder": ("tokens", tokens(root))}, {"encoder": {"max_new": 0}},
+            engine.open(p, {"encoder": ("tokens", tokens(root))}, {"encoder": {"max_new": 0}},
                           conds={"h3": ("tokens", cond)}, on_event=events[i].append)
         while engine.step():
             pass
@@ -876,7 +876,7 @@ def decoded(root, devices: int) -> bytes:
         engine.add(h3.Encoder(str(root), torch.float32, tokens_per_page=4))
         engine.add(Frames(str(root), c, torch.float32), device=tuple(range(devices)))
         events = []
-        engine.submit(plan.h3(), {"encoder": ("tokens", tokens(root))}, {"encoder": {"max_new": 0}},
+        engine.open(plan.h3(), {"encoder": ("tokens", tokens(root))}, {"encoder": {"max_new": 0}},
                       conds={"h3": ("tokens", [7])}, on_event=events.append)
         while engine.step():
             pass
@@ -893,7 +893,7 @@ def test_the_mp4_comes_a_clip_at_a_time(checkpoint):
     engine.add(h3.Encoder(str(root), torch.float32, tokens_per_page=4))
     engine.add(h3.Decoder(str(root), c, torch.float32))
     chunks = []
-    engine.submit(plan.h3(), {"encoder": ("tokens", tokens(root))}, {"encoder": {"max_new": 0}},
+    engine.open(plan.h3(), {"encoder": ("tokens", tokens(root))}, {"encoder": {"max_new": 0}},
                   conds={"h3": ("tokens", [7])}, on_event=lambda e: e[0] == "output" and chunks.append(e[5][1]))
     while engine.step():
         pass
@@ -998,7 +998,7 @@ def test_on_cuda_in_bfloat16_the_encoder_and_transformer_stay_close(checkpoint):
             pages = torch.tensor(e[5][2], device=encoder.hidden.device)
             got.append(encoder.hidden[pages // encoder.hidden.shape[1], pages % encoder.hidden.shape[1]].clone())
 
-    engine.submit(p, {"encoder": ("tokens", ids)}, {"encoder": {"max_new": 0}}, on_event=read)
+    engine.open(p, {"encoder": ("tokens", ids)}, {"encoder": {"max_new": 0}}, on_event=read)
     while engine.step():
         pass
     assert close(torch.cat(got), reference_hidden(text_model, ids)) < 0.05

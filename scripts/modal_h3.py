@@ -280,7 +280,7 @@ def _video(engine, request, done: dict) -> dict:
             first.append(time.perf_counter() - t0)
 
     try:
-        request.submit(engine, on_event=heard)
+        request.open(engine, on_event=heard)
         while engine.step():
             pass
     finally:

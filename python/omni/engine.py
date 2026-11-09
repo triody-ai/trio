@@ -15,6 +15,7 @@ import logging
 import queue
 import threading
 import time
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -260,7 +261,7 @@ class Engine:
 
     # ----- requests -----
 
-    def submit(self, plan: Plan, prompts: dict, sampling: dict | None = None, clocks: dict[str, Clock] | None = None,
+    def open(self, plan: Plan, prompts: dict, sampling: dict | None = None, clocks: dict[str, Clock] | None = None,
                on_event: Callable[[Event], None] | None = None, conds: dict | None = None,
                inputs: dict | None = None) -> int:
         """A request on `plan`.  By node name: `prompts`, `sampling` and `conds`, handed to every row of the node.
@@ -271,15 +272,20 @@ class Engine:
         with self.wake:
             rid = self.next_id
             self.next_id += 1
-            self.core.submit(rid, plan.to_dict(), prompts, sampling or {}, clocks, conds or {}, time.monotonic_ns(),
+            self.core.open(rid, plan.to_dict(), prompts, sampling or {}, clocks, conds or {}, time.monotonic_ns(),
                              inputs or {})
             if on_event is not None:
                 self.callbacks[rid] = on_event
             self.wake.notify()
         return rid
 
+    def submit(self, *args, **kw) -> int:
+        """`open`, by the name it had while a request was whole at once."""
+        warnings.warn("Engine.submit is Engine.open", DeprecationWarning, stacklevel=2)
+        return self.open(*args, **kw)
+
     def append(self, rid: int, stream: str, elements: list) -> None:
-        """More of a stream the client gives (one `submit` was given nothing on): its elements,
+        """More of a stream the client gives (one `open` was given nothing on): its elements,
         [(payload, positions), ...], behind what is there.  The stream's window bounds how far the client may
         run ahead of the slowest reader; past it, a ValueError."""
         with self.wake:

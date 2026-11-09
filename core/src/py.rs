@@ -496,7 +496,7 @@ impl PyScheduler {
     /// `prompts`, `sampling` and `conds` are keyed by node, `clocks` and `inputs` by stream: by name.
     #[pyo3(signature = (id, plan, prompts, sampling=None, clocks=None, conds=None, now_ns=0, inputs=None))]
     #[allow(clippy::too_many_arguments)]
-    fn submit(
+    fn open(
         &mut self,
         id: u64,
         plan: &Bound<'_, PyDict>,
@@ -523,7 +523,7 @@ impl PyScheduler {
         // What the client gives on a stream: its elements, (payload, positions).
         let inputs = by_index(inputs, stream, "stream", elements_from_py)?;
         self.inner
-            .submit(id, plan, prompts, sampling, clocks, conds, now_ns, inputs)
+            .open(id, plan, prompts, sampling, clocks, conds, now_ns, inputs)
             .map_err(PyValueError::new_err)
     }
 
