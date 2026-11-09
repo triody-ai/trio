@@ -69,9 +69,9 @@ class Manifest:
     #: has stopped.
     per_element: int = 1
     #: Positions of KV an autoregressive node keeps, or 0 for all of them: the pages wholly before the last
-    #: `context` positions are freed as it goes (`row.base` is where its table starts; positions stay
+    #: `sliding_window` positions are freed as it goes (`row.base` is where its table starts; positions stay
     #: absolute), so a conversation's memory is bounded.
-    context: int = 0
+    sliding_window: int = 0
     #: Steps run beside the others of its device, on a lane (a thread and
     #: CUDA streams) of their own, so a long step (a vocoder chunk) does not
     #: hold up the decoders.  Only for steppers whose rows hold no arena

@@ -411,7 +411,7 @@ impl PyScheduler {
     /// `lookback` before them and a first step of `first`; or `steps` steps of denoising.  Exactly one.
     #[pyo3(signature = (name, max_num_batched_tokens, max_batch_size, autoregressive=false, stride=0, lookback=0, first=0, steps=0,
                         kv_class=None, tokens_per_page=16, state_bytes_per_token=0, state_pages=None, period=None, budget=None, emit=None,
-                        emit_extra=2, decode_steps=1, per_element=1, context=0))]
+                        emit_extra=2, decode_steps=1, per_element=1, sliding_window=0))]
     #[allow(clippy::too_many_arguments)]
     fn register(
         &mut self,
@@ -433,7 +433,7 @@ impl PyScheduler {
         emit_extra: u32,
         decode_steps: u32,
         per_element: u32,
-        context: u64,
+        sliding_window: u64,
     ) -> PyResult<usize> {
         let advance = match (autoregressive, stride, steps) {
             (true, 0, 0) => Advance::Autoregressive,
@@ -472,7 +472,7 @@ impl PyScheduler {
             emit_extra,
             decode_steps,
             per_element,
-            context,
+            sliding_window,
         }))
     }
 

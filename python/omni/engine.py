@@ -186,7 +186,7 @@ class Engine:
             emit_extra=m.emit_extra,
             decode_steps=m.decode_steps,
             per_element=m.per_element,
-            context=m.context,
+            sliding_window=m.sliding_window,
         )
         assert sid == len(self.steppers)
         self.steppers.append(stepper)

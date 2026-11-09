@@ -128,7 +128,7 @@ pub struct Manifest {
     /// Positions of KV an autoregressive node keeps (0: all of them): as it computes on, the pages wholly
     /// before its window are freed and `base` moves up, so a conversation's memory is bounded.  The node's
     /// step attends to its pages from `base`; positions stay absolute.
-    pub context: u64,
+    pub sliding_window: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -1529,7 +1529,7 @@ impl Scheduler {
                 while *indexed < full
                     && spec.state_pages.is_none()
                     && reading.is_none()
-                    && spec.context == 0
+                    && spec.sliding_window == 0
                 {
                     self.arena
                         .insert(hashes[*indexed], class, &pages[*indexed..*indexed + 1]);
@@ -1544,11 +1544,11 @@ impl Scheduler {
                             self.arena.free(state_class, p);
                         }
                     }
-                } else if spec.context > 0 {
+                } else if spec.sliding_window > 0 {
                     // The next step, at position `computed`, attends to the `context` positions ending
                     // with its own: the pages wholly before those go back.
                     let tpp = tpp as usize;
-                    let first = (*computed + 1).saturating_sub(spec.context as usize) / tpp;
+                    let first = (*computed + 1).saturating_sub(spec.sliding_window as usize) / tpp;
                     let have = *base / tpp;
                     for p in pages.drain(..first.saturating_sub(have)) {
                         self.arena.free(class, p);
@@ -2200,7 +2200,7 @@ mod tests {
             emit_extra: 2,
             decode_steps: 1,
             per_element: 1,
-            context: 0,
+            sliding_window: 0,
         });
         (s, id, kv)
     }
@@ -2908,7 +2908,7 @@ mod tests {
             emit_extra: 2,
             decode_steps: 1,
             per_element: 1,
-            context: 0,
+            sliding_window: 0,
         });
         s
     }
@@ -3122,7 +3122,7 @@ mod tests {
             emit_extra: 2,
             decode_steps: 1,
             per_element: 1,
-            context: 0,
+            sliding_window: 0,
         });
         s.steppers[1].spec.advance = Advance::Window {
             stride: 2,
@@ -3355,7 +3355,7 @@ mod tests {
             emit_extra: 2,
             decode_steps: 1,
             per_element: 1,
-            context: 0,
+            sliding_window: 0,
         });
         let mut p = Pipeline::default();
         p.outputs = p.add("denoise", "denoise", None, &["out"], 4);
@@ -3498,7 +3498,7 @@ mod stateful_tests {
             emit_extra: 2,
             decode_steps: 1,
             per_element: 1,
-            context: 0,
+            sliding_window: 0,
         });
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens((0..9).collect()));
@@ -3592,7 +3592,7 @@ mod fed_tests {
                 emit_extra: 2,
                 decode_steps: 1,
                 per_element: 1,
-                context: 0,
+                sliding_window: 0,
             });
         }
         let mut p = Pipeline::default();
@@ -3974,7 +3974,7 @@ mod fed_tests {
                 emit_extra: 2,
                 decode_steps: 1,
                 per_element: 1,
-                context: 0,
+                sliding_window: 0,
             });
         }
         let mut p = Pipeline::default();
@@ -4026,7 +4026,7 @@ mod fed_tests {
             emit_extra: 2,
             decode_steps: 1,
             per_element: 1,
-            context: 0,
+            sliding_window: 0,
         });
         s.register(Manifest {
             name: "upstream".into(),
@@ -4043,7 +4043,7 @@ mod fed_tests {
             emit_extra: 2,
             decode_steps: 1,
             per_element: 1,
-            context: 0,
+            sliding_window: 0,
         });
         let mut p = Pipeline::default();
         let given = p.input("bytes");
@@ -4224,7 +4224,7 @@ mod fed_tests {
                 emit_extra: 2,
                 decode_steps: 1,
                 per_element: 1,
-                context: 0,
+                sliding_window: 0,
             });
         }
         let mut p = Pipeline::default();
@@ -4319,7 +4319,7 @@ mod fed_tests {
             emit_extra: 2,
             decode_steps: 1,
             per_element: 1,
-            context: 0,
+            sliding_window: 0,
         });
         (s, page_class)
     }
@@ -4475,7 +4475,7 @@ mod fed_tests {
             emit_extra: 2,
             decode_steps: 1,
             per_element: 1,
-            context: 0,
+            sliding_window: 0,
         });
         let mut p = Pipeline::default();
         let mic = p.input("mic");
@@ -4633,7 +4633,7 @@ mod fed_tests {
             emit_extra: 2,
             decode_steps: 1,
             per_element: 0,
-            context: 0,
+            sliding_window: 0,
         });
         let mut p = Pipeline::default();
         let mic = p.input("mic");
@@ -4806,7 +4806,7 @@ mod fed_tests {
             emit_extra: 2,
             decode_steps: 1,
             per_element: 1,
-            context: 6,
+            sliding_window: 6,
         });
         let mut p = Pipeline::default();
         let mic = p.input("mic");
@@ -4883,7 +4883,7 @@ mod fed_tests {
             emit_extra: 2,
             decode_steps: 1,
             per_element: 1,
-            context: 0,
+            sliding_window: 0,
         });
         let mut p = Pipeline::default();
         let mic = p.input("mic");
@@ -5153,7 +5153,7 @@ mod denoise_reads_tests {
             emit_extra: 0,
             decode_steps: 1,
             per_element: 1,
-            context: 0,
+            sliding_window: 0,
         });
         s.register(Manifest {
             name: "denoiser".into(),
@@ -5170,7 +5170,7 @@ mod denoise_reads_tests {
             emit_extra: 2,
             decode_steps: 1,
             per_element: 1,
-            context: 0,
+            sliding_window: 0,
         });
         let mut p = Pipeline::default();
         let encoder = p.add("encoder", "encoder", None, &["text", "hidden"], 1 << 20);
