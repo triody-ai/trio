@@ -216,7 +216,7 @@ def _check(engine, moshi, wav: str) -> dict:
     result = {"frames": len(frames), "omni_text_frames": len(said), "reference_text_frames": len(ref), "agree_prefix": agree,
               "equal_total": sum(a == b for a, b in zip(said, ref[1:])),
               "pcm_frames": sum(1 for e in events if e[0] == "output" and e[2] == "mimi_dec.pcm"),
-              "seconds_for_clip": took, "omni": said[:80], "reference": ref[1:81],
+              "seconds_for_clip": took, "omni": said, "reference": ref[1:],
               "ended": events[-1][0] if events else None}
     print(json.dumps(result, ensure_ascii=False), flush=True)
     return result
