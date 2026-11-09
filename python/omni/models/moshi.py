@@ -391,7 +391,7 @@ class Moshi(Stepper):
         m = self.lm.manifest
         # The model's context: the KV pages before it go back as the call goes on, so a call of any length
         # holds `context` frames of KV (the reference's ring cache, without its pinning of the system prompt).
-        self.manifest = Manifest(name=m.name, autoregressive=True, max_num_batched_tokens=m.max_num_batched_tokens, max_batch_size=m.max_batch_size, kv=m.kv,
+        self.manifest = Manifest(name=m.name, autoregressive=True, max_num_batched_tokens=m.max_num_batched_tokens, max_batch_size=m.max_batch_size, kv_page_bytes=m.kv_page_bytes, tokens_per_page=m.tokens_per_page,
                                  state_bytes_per_token=m.state_bytes_per_token, context=self.cfg.context)
         self.trace: list | None = None  # a bench sets a list: the first steps' parts, timed
         #: The token that ends a conversation, and the text's default sampling.

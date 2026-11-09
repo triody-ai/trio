@@ -15,7 +15,7 @@ MB = 1 << 20
 class Counter(Stepper):
     """Autoregressive: the next token is the last token plus one."""
 
-    manifest = Manifest(name="count", autoregressive=True, max_num_batched_tokens=8, max_batch_size=4, kv=(1024, 4), state_bytes_per_token=256)
+    manifest = Manifest(name="count", autoregressive=True, max_num_batched_tokens=8, max_batch_size=4, kv_page_bytes=1024, tokens_per_page=4, state_bytes_per_token=256)
 
     def bind(self, binding: Binding) -> None:
         self.kv = binding.arena.pages(binding.kv_class, (4, 256), torch.uint8)
@@ -120,7 +120,7 @@ def test_speech_pipeline_streams_through_the_codec():
 
 
 class Broken(Stepper):
-    manifest = Manifest(name="broken", autoregressive=True, max_num_batched_tokens=8, max_batch_size=4, kv=(1024, 4))
+    manifest = Manifest(name="broken", autoregressive=True, max_num_batched_tokens=8, max_batch_size=4, kv_page_bytes=1024, tokens_per_page=4)
 
     def bind(self, binding: Binding) -> None:
         pass

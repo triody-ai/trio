@@ -410,7 +410,7 @@ impl PyScheduler {
     /// A stepper, and how it advances: `autoregressive`; or a window, `stride` positions a step with
     /// `lookback` before them and a first step of `first`; or `steps` steps of denoising.  Exactly one.
     #[pyo3(signature = (name, max_num_batched_tokens, max_batch_size, autoregressive=false, stride=0, lookback=0, first=0, steps=0,
-                        kv=None, state_bytes_per_token=0, state_pages=None, period=None, budget=None, emit=None,
+                        kv_class=None, tokens_per_page=16, state_bytes_per_token=0, state_pages=None, period=None, budget=None, emit=None,
                         emit_extra=2, decode_steps=1, per_element=1, context=0))]
     #[allow(clippy::too_many_arguments)]
     fn register(
@@ -423,7 +423,8 @@ impl PyScheduler {
         lookback: u64,
         first: u64,
         steps: u32,
-        kv: Option<(usize, u32)>,
+        kv_class: Option<usize>,
+        tokens_per_page: u32,
         state_bytes_per_token: u64,
         state_pages: Option<(usize, u32)>,
         period: Option<f64>,
@@ -459,7 +460,8 @@ impl PyScheduler {
         Ok(self.inner.register(Manifest {
             name: name.to_string(),
             advance,
-            kv,
+            kv_class,
+            tokens_per_page,
             state_bytes_per_token,
             state_pages,
             max_num_batched_tokens,

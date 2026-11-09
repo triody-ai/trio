@@ -39,8 +39,10 @@ class Manifest:
     max_num_batched_tokens: int = 4096
     #: Rows one batch may hold.
     max_batch_size: int = 256
-    #: (bytes per KV page, tokens per page) for autoregressive state.
-    kv: tuple[int, int] | None = None
+    #: Bytes per page of KV, for autoregressive state; None for a stepper that keeps none.
+    kv_page_bytes: int | None = None
+    #: Positions one page of KV holds.
+    tokens_per_page: int = 16
     #: Bytes of state read per token of context, for the cost model.
     state_bytes_per_token: int = 0
     #: (bytes per page, pages per session) of resident state (latents).

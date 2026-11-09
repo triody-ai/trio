@@ -8,7 +8,7 @@ MB = 1 << 20
 def lm_scheduler(max_num_batched_tokens=64):
     s = PyScheduler(8 * MB, 2 * MB)
     kv = s.page_class("kv", 512 * 1024)
-    s.register("lm", max_num_batched_tokens=max_num_batched_tokens, max_batch_size=8, autoregressive=True, kv=(kv, 4), state_bytes_per_token=1000)
+    s.register("lm", max_num_batched_tokens=max_num_batched_tokens, max_batch_size=8, autoregressive=True, kv_class=kv, tokens_per_page=4, state_bytes_per_token=1000)
     return s, kv
 
 

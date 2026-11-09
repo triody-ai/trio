@@ -58,9 +58,9 @@ def chunk_for(steppers: list[Stepper], minimum: int = 2 << 20) -> int:
     """The smallest power-of-two chunk that holds every stepper's largest page."""
     largest = minimum
     for s in steppers:
-        for spec in (s.manifest.kv, s.manifest.state_pages):
-            if spec is not None:
-                largest = max(largest, spec[0])
+        for size in (s.manifest.kv_page_bytes, s.manifest.state_pages and s.manifest.state_pages[0]):
+            if size:
+                largest = max(largest, size)
     return 1 << (largest - 1).bit_length()
 
 
@@ -157,11 +157,10 @@ class Engine:
                 raise ValueError(f"{m.name} does not say how to split over devices (Manifest.parallel)")
             if self.workers is None:
                 raise ValueError(f"{m.name} on a group of devices runs in worker processes: Engine(processes=True)")
-        kv = kv_class = kv_bytes = None
-        if m.kv is not None:
-            kv_bytes, tpp = m.kv
+        kv_class = kv_bytes = None
+        if m.kv_page_bytes is not None:
+            kv_bytes = m.kv_page_bytes
             kv_class = self._page_class(f"{m.name}.kv", kv_bytes, device)
-            kv = (kv_class, tpp)
         state = state_class = state_bytes = None
         if m.state_pages is not None:
             state_bytes, n = m.state_pages
@@ -177,7 +176,8 @@ class Engine:
             lookback=m.lookback,
             first=m.first,
             steps=m.steps,
-            kv=kv,
+            kv_class=kv_class,
+            tokens_per_page=m.tokens_per_page,
             state_bytes_per_token=m.state_bytes_per_token,
             state_pages=state,
             period=m.period,
@@ -204,7 +204,7 @@ class Engine:
             stepper.bind(Binding(arena.device, arena, *spec))
         if self.overlap:
             if m.apart:
-                if m.kv or m.state_pages or m.emit:
+                if m.kv_page_bytes or m.state_pages or m.emit:
                     raise ValueError(f"{m.name} holds arena pages in its rows and cannot run apart")
                 self.lanes[sid] = Lane(self, m.name)
             else:

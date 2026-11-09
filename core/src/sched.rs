@@ -98,7 +98,8 @@ pub struct Manifest {
     pub name: String,
     pub advance: Advance,
     /// Page class and tokens per page for autoregressive KV state.
-    pub kv: Option<(ClassId, u32)>,
+    pub kv_class: Option<ClassId>,
+    pub tokens_per_page: u32,
     /// Bytes of state read per token of context (cost model input).
     pub state_bytes_per_token: u64,
     /// Pages of resident state per session (what a denoiser or recurrent layers keep).
@@ -437,9 +438,10 @@ impl Scheduler {
             }
             let state = match spec.advance {
                 Advance::Autoregressive => {
-                    let Some((_, tpp)) = spec.kv else {
+                    if spec.kv_class.is_none() {
                         return Err(format!("stepper {} has no KV class", node.stepper));
-                    };
+                    }
+                    let tpp = spec.tokens_per_page;
                     let (tokens, reading) = match (reads, prompts.get(&n)) {
                         (false, Some(Payload::Tokens(t))) if !t.is_empty() => (t.clone(), None),
                         // Tokens, with -1 where a page of the stream it reads goes, if any: a prompt
@@ -1197,7 +1199,7 @@ impl Scheduler {
                 cond,
                 ..
             } => {
-                let (class, tpp) = spec.kv.unwrap();
+                let (class, tpp) = (spec.kv_class.unwrap(), spec.tokens_per_page);
                 if let Some((state_class, n_pages)) = spec.state_pages {
                     if state.is_empty() {
                         match self.arena.alloc_or_evict(state_class, n_pages as usize) {
@@ -1324,7 +1326,7 @@ impl Scheduler {
             self.arena.free_all(class, emit_pages(kind));
         }
         if let RowKind::Autoregressive { .. } = kind {
-            let (class, tpp) = spec.kv.unwrap();
+            let (class, tpp) = (spec.kv_class.unwrap(), spec.tokens_per_page);
             if let NodeState::Autoregressive {
                 computed,
                 pages,
@@ -1491,7 +1493,7 @@ impl Scheduler {
                     let t = values[0];
                     tokens.push(t);
                     *generated += 1;
-                    let (_, tpp) = spec.kv.unwrap();
+                    let tpp = spec.tokens_per_page;
                     if reading.is_none() {
                         let more = block_hashes(tokens, tpp as usize, tokens.len() - 1, hashes);
                         hashes.extend(more);
@@ -1522,7 +1524,7 @@ impl Scheduler {
                     }
                 }
                 // Publish newly completed blocks.
-                let (class, tpp) = spec.kv.unwrap();
+                let (class, tpp) = (spec.kv_class.unwrap(), spec.tokens_per_page);
                 let full = *computed / tpp as usize;
                 while *indexed < full
                     && spec.state_pages.is_none()
@@ -1763,7 +1765,7 @@ impl Scheduler {
                 pages, state, done, ..
             } => {
                 *done = true;
-                let (class, _) = spec.kv.unwrap();
+                let class = spec.kv_class.unwrap();
                 for p in pages.drain(..) {
                     self.arena.free(class, p);
                 }
@@ -1797,7 +1799,7 @@ impl Scheduler {
             let spec = &self.steppers[session.steppers[n]].spec;
             match state {
                 NodeState::Autoregressive { pages, state, .. } => {
-                    let (class, _) = spec.kv.unwrap();
+                    let class = spec.kv_class.unwrap();
                     for p in pages.drain(..) {
                         self.arena.free(class, p);
                     }
@@ -1877,7 +1879,7 @@ impl Scheduler {
             } = state
             {
                 let spec = &self.steppers[session.steppers[n]].spec;
-                let (class, _) = spec.kv.unwrap();
+                let class = spec.kv_class.unwrap();
                 for p in pages.drain(..) {
                     self.arena.free(class, p);
                 }
@@ -1953,7 +1955,7 @@ impl Scheduler {
                 let prompt = tokens.len() - *generated as usize;
                 let keep = prompt + head as usize;
                 tokens.truncate(keep);
-                hashes.truncate(keep / spec.kv.unwrap().1 as usize);
+                hashes.truncate(keep / spec.tokens_per_page as usize);
                 *generated = head as u32;
                 // The kept last token is re-run to regenerate its logits.
                 *computed = (*computed).min(keep - 1);
@@ -1964,7 +1966,7 @@ impl Scheduler {
                         self.arena.free(state_class, p);
                     }
                 }
-                let (class, tpp) = spec.kv.unwrap();
+                let (class, tpp) = (spec.kv_class.unwrap(), spec.tokens_per_page);
                 if *computed < *base {
                     // Before what a context bound kept: from the start again.
                     *computed = 0;
@@ -2186,7 +2188,8 @@ mod tests {
         let id = s.register(Manifest {
             name: "ar".into(),
             advance: Advance::Autoregressive,
-            kv: Some((kv, 4)),
+            kv_class: Some(kv),
+            tokens_per_page: 4,
             state_bytes_per_token: 1000,
             state_pages: None,
             max_num_batched_tokens,
@@ -2893,7 +2896,8 @@ mod tests {
                 lookback: 2,
                 first: 0,
             },
-            kv: None,
+            kv_class: None,
+            tokens_per_page: 0,
             state_bytes_per_token: 0,
             state_pages: None,
             max_num_batched_tokens: 64,
@@ -3106,7 +3110,8 @@ mod tests {
                 lookback: 0,
                 first: 0,
             },
-            kv: None,
+            kv_class: None,
+            tokens_per_page: 0,
             state_bytes_per_token: 0,
             state_pages: None,
             max_num_batched_tokens: 64,
@@ -3338,7 +3343,8 @@ mod tests {
         s.register(Manifest {
             name: "denoise".into(),
             advance: Advance::Denoise { steps: 3 },
-            kv: None,
+            kv_class: None,
+            tokens_per_page: 0,
             state_bytes_per_token: 0,
             state_pages: Some((resident, 2)),
             max_num_batched_tokens: 8,
@@ -3480,7 +3486,8 @@ mod stateful_tests {
         s.register(Manifest {
             name: "recurrent".into(),
             advance: Advance::Autoregressive,
-            kv: Some((kv, 4)),
+            kv_class: Some(kv),
+            tokens_per_page: 4,
             state_bytes_per_token: 0,
             state_pages: Some((state, 2)),
             max_num_batched_tokens: 64,
@@ -3573,7 +3580,8 @@ mod fed_tests {
             s.register(Manifest {
                 name: name.into(),
                 advance: Advance::Autoregressive,
-                kv: Some((kv, 4)),
+                kv_class: Some(kv),
+                tokens_per_page: 4,
                 state_bytes_per_token: 0,
                 state_pages: None,
                 max_num_batched_tokens: 64,
@@ -3954,7 +3962,8 @@ mod fed_tests {
             s.register(Manifest {
                 name: name.into(),
                 advance: Advance::Autoregressive,
-                kv: Some((kv, 4)),
+                kv_class: Some(kv),
+                tokens_per_page: 4,
                 state_bytes_per_token: 0,
                 state_pages: None,
                 max_num_batched_tokens: 64,
@@ -4005,7 +4014,8 @@ mod fed_tests {
                 lookback: 0,
                 first: 0,
             },
-            kv: None,
+            kv_class: None,
+            tokens_per_page: 0,
             state_bytes_per_token: 0,
             state_pages: None,
             max_num_batched_tokens: 64,
@@ -4021,7 +4031,8 @@ mod fed_tests {
         s.register(Manifest {
             name: "upstream".into(),
             advance: Advance::Autoregressive,
-            kv: Some((kv, 4)),
+            kv_class: Some(kv),
+            tokens_per_page: 4,
             state_bytes_per_token: 0,
             state_pages: None,
             max_num_batched_tokens: 3, // the prompt takes two chunks
@@ -4186,13 +4197,13 @@ mod fed_tests {
         let kv = arena.class("kv", 512 * 1024);
         let page_class = arena.class("pages", 64 * 1024);
         let mut s = Scheduler::new(arena);
-        for (name, kv, emit) in [
+        for (name, kv_class, emit) in [
             ("encoder", None, Some(page_class)),
-            ("upstream", Some((kv, 4)), None),
+            ("upstream", Some(kv), None),
         ] {
             s.register(Manifest {
                 name: name.into(),
-                advance: if kv.is_some() {
+                advance: if kv_class.is_some() {
                     Advance::Autoregressive
                 } else {
                     Advance::Window {
@@ -4201,7 +4212,8 @@ mod fed_tests {
                         first: 0,
                     }
                 },
-                kv,
+                kv_class,
+                tokens_per_page: 4,
                 state_bytes_per_token: 0,
                 state_pages: None,
                 max_num_batched_tokens: 64,
@@ -4295,7 +4307,8 @@ mod fed_tests {
                 lookback: 0,
                 first: 0,
             },
-            kv: None,
+            kv_class: None,
+            tokens_per_page: 0,
             state_bytes_per_token: 0,
             state_pages: None,
             max_num_batched_tokens: 64,
@@ -4450,7 +4463,8 @@ mod fed_tests {
         s.register(Manifest {
             name: "lm".into(),
             advance: Advance::Autoregressive,
-            kv: Some((kv, 4)),
+            kv_class: Some(kv),
+            tokens_per_page: 4,
             state_bytes_per_token: 0,
             state_pages: None,
             max_num_batched_tokens: 64,
@@ -4607,7 +4621,8 @@ mod fed_tests {
         s.register(Manifest {
             name: "lm".into(),
             advance: Advance::Autoregressive,
-            kv: Some((kv, 4)),
+            kv_class: Some(kv),
+            tokens_per_page: 4,
             state_bytes_per_token: 0,
             state_pages: None,
             max_num_batched_tokens: 64,
@@ -4779,7 +4794,8 @@ mod fed_tests {
         s.register(Manifest {
             name: "lm".into(),
             advance: Advance::Autoregressive,
-            kv: Some((kv, 2)),
+            kv_class: Some(kv),
+            tokens_per_page: 2,
             state_bytes_per_token: 0,
             state_pages: None,
             max_num_batched_tokens: 64,
@@ -4855,7 +4871,8 @@ mod fed_tests {
         s.register(Manifest {
             name: "lm".into(),
             advance: Advance::Autoregressive,
-            kv: Some((kv, 4)),
+            kv_class: Some(kv),
+            tokens_per_page: 4,
             state_bytes_per_token: 0,
             state_pages: None,
             max_num_batched_tokens: 64,
@@ -5124,7 +5141,8 @@ mod denoise_reads_tests {
         s.register(Manifest {
             name: "encoder".into(),
             advance: Advance::Autoregressive,
-            kv: Some((kv, 4)),
+            kv_class: Some(kv),
+            tokens_per_page: 4,
             state_bytes_per_token: 0,
             state_pages: None,
             max_num_batched_tokens: 4,
@@ -5140,7 +5158,8 @@ mod denoise_reads_tests {
         s.register(Manifest {
             name: "denoiser".into(),
             advance: Advance::Denoise { steps: 3 },
-            kv: None,
+            kv_class: None,
+            tokens_per_page: 0,
             state_bytes_per_token: 0,
             state_pages: Some((latent, 1)),
             max_num_batched_tokens: 8,
