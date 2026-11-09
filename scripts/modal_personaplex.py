@@ -294,7 +294,10 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
     for i in range(n):
         for f in range(frames):
             schedule.setdefault(round(start + phase[i] + f * period, 6), []).append((i, f))
-    for due in sorted(schedule):
+    import torch
+
+    print(f"N={n}: {len(rids)} calls submitted, free memory {torch.cuda.mem_get_info()[0] >> 30} GiB", flush=True)
+    for k, due in enumerate(sorted(schedule)):
         while (left := due - time.monotonic()) > 0:
             time.sleep(min(left, 0.002))
         now = time.perf_counter()
@@ -305,11 +308,15 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
                 sent[rid].append(now)
             except ValueError:
                 dropped += 1  # the window is full: the call is more than five seconds behind
+        if k % 125 == 0:
+            print(f"N={n}: {k} frame times in, {sum(len(v) for v in got.values())} pcm frames out, "
+                  f"{len(engine)} requests, {len(ended)} ended", flush=True)
     for rid in rids:
         engine.close(rid, "mic")
     t = time.perf_counter()
     while len(engine) and time.perf_counter() - t < 30:
         time.sleep(0.01)
+    print(f"N={n}: done, {len(engine)} requests left, ended {sorted(set(ended.values()))}", flush=True)
     stop.set()
     thread.join()
     engine.on_events = None
@@ -332,10 +339,15 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
     return r
 
 
-@app.function(image=omni_image, gpu="H100", timeout=3600, **common)
+@app.function(image=omni_image, gpu="H100", timeout=1500, **common)
 def evaluate(sessions: str = "1,8,16,32,64", seconds: float = 30.0, slots: int = 128, check: bool = True,
              spread: bool = False, name: str = "bench") -> str:
-    """One H100, the weights loaded once: omni against the reference's transcript, then the calls at once."""
+    """One H100, the weights loaded once: omni against the reference's transcript, then the calls at once.
+    Should anything stop, every thread's stack goes to stderr every two minutes."""
+    import faulthandler
+    import sys
+
+    faulthandler.dump_traceback_later(120, repeat=True, file=sys.stderr)
     wav = str(RUNS / f"input_{int(SECONDS)}s.wav")
     engine, moshi = _engine(slots=slots)
     out = {"check": _check(engine, moshi, wav) if check else None, "bench": []}
