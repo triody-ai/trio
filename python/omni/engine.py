@@ -171,7 +171,7 @@ class Engine:
         sid = self.core.register(
             m.name,
             m.max_num_batched_tokens,
-            m.max_rows,
+            m.max_batch_size,
             autoregressive=m.autoregressive,
             stride=m.stride,
             lookback=m.lookback,

@@ -147,7 +147,7 @@ def _engine(slots: int, dtype=None, memory: float = 0.8):
     from omni.engine import Engine, chunk_for
     from omni.models.moshi import MimiDecoder, MimiEncoder, Moshi
 
-    moshi = Moshi(str(MODEL), dtype=dtype, max_rows=slots)
+    moshi = Moshi(str(MODEL), dtype=dtype, max_batch_size=slots)
     steppers = [MimiEncoder(str(MODEL), slots=slots), moshi, MimiDecoder(str(MODEL), slots=slots)]
     engine = Engine("cuda", memory=memory, chunk_bytes=chunk_for(steppers))
     for s in steppers:

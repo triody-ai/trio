@@ -189,7 +189,7 @@ class Reference:
 class CodesEncoder(Stepper):
     """Stands in for Mimi's encoder: the microphone's elements are frames of eight codes already, one a page."""
 
-    manifest = Manifest(name="mimi_enc", stride=1, max_num_batched_tokens=1 << 20, max_rows=8, emit=pp.CODEBOOKS * 4)
+    manifest = Manifest(name="mimi_enc", stride=1, max_num_batched_tokens=1 << 20, max_batch_size=8, emit=pp.CODEBOOKS * 4)
 
     def bind(self, b: Binding) -> None:
         self.cls = b.emit_class
@@ -235,7 +235,7 @@ def follow_the_reference(tmp_path, monkeypatch, context: int = 64, n_frames: int
     ref.system_prompt(v, text_tokens)
     expected = [ref.step(f) for f in frames]
 
-    stepper = pp.Moshi(str(tmp_path), dtype=torch.float32, tokens_per_page=tokens_per_page, max_rows=4)
+    stepper = pp.Moshi(str(tmp_path), dtype=torch.float32, tokens_per_page=tokens_per_page, max_batch_size=4)
     assert stepper.manifest.context == context
     steppers = [CodesEncoder(), stepper]
     engine = Engine("cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))

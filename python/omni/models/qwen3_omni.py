@@ -327,7 +327,7 @@ class Talker(Stepper):
     """
 
     def __init__(self, model: str, dtype: torch.dtype | None = None, tokens_per_page: int = 16, max_num_batched_tokens: int = 4096,
-                 max_rows: int = 64, thinker: str = "thinker"):
+                 max_batch_size: int = 64, thinker: str = "thinker"):
         self.path = loader.resolve(model)
         c = config(self.path)
         t = c["talker_config"]
@@ -341,11 +341,11 @@ class Talker(Stepper):
         text = {**t["text_config"], "model_type": "qwen3_omni_moe_talker_text"}
         self.vocab = text["vocab_size"]
         self.lm = TalkerLM(model, name="talker", dtype=dtype, tokens_per_page=tokens_per_page, max_num_batched_tokens=max_num_batched_tokens,
-                           max_rows=max_rows, config=text, prefix="talker.")
+                           max_batch_size=max_batch_size, config=text, prefix="talker.")
         self.predictor = CodePredictor(t["code_predictor_config"], self.groups)
         self.sampling = {**TALKER_SAMPLING, "eos": [self.eos]}
         m = self.lm.manifest
-        self.manifest = Manifest(name=m.name, autoregressive=True, max_num_batched_tokens=m.max_num_batched_tokens, max_rows=m.max_rows, kv=m.kv,
+        self.manifest = Manifest(name=m.name, autoregressive=True, max_num_batched_tokens=m.max_num_batched_tokens, max_batch_size=m.max_batch_size, kv=m.kv,
                                  state_bytes_per_token=m.state_bytes_per_token)
         #: Per session: the sum of the residual codebooks' embeddings of the last frame, for the next step.
         self.last: dict[int, torch.Tensor] = {}
@@ -384,7 +384,7 @@ class Talker(Stepper):
         # Decode steps on CUDA replay graphs: the talker's forward over a static input buffer, and the code
         # predictor's fifteen steps; the inputs are assembled outside them.
         self.graphs = self.prefill = None
-        self.buckets = [n for n in BUCKETS if n <= lm.manifest.max_rows]
+        self.buckets = [n for n in BUCKETS if n <= lm.manifest.max_batch_size]
         self.inputs = torch.zeros(self.buckets[-1], hidden, dtype=self.dtype, device=b.device)
         self.predictions: dict[int, tuple] = {}
         # Only codes and the end may come first: transformers suppresses the vocabulary's last 1024 but the end.
@@ -394,9 +394,9 @@ class Talker(Stepper):
         if b.device.type == "cuda":
             scratch = b.arena.core.alloc(b.kv_class, 1)[0]
             max_pages = min(-(-lm.cfg.max_position // lm.tpp), 8192)
-            self.graphs = DecodeGraphs(self._decode, b.device, lm.manifest.max_rows, max_pages, lm.tpp, lm.ppc, scratch)
+            self.graphs = DecodeGraphs(self._decode, b.device, lm.manifest.max_batch_size, max_pages, lm.tpp, lm.ppc, scratch)
             self.graphs.capture()
-            self.prefill = PrefillGraphs(self._prompt, b.device, min(lm.manifest.max_rows, 16), lm.manifest.max_num_batched_tokens,
+            self.prefill = PrefillGraphs(self._prompt, b.device, min(lm.manifest.max_batch_size, 16), lm.manifest.max_num_batched_tokens,
                                          max_pages, lm.tpp, lm.ppc, scratch, hidden=hidden, dtype=self.dtype)
             self.prefill.capture()
             self._capture_predictor()
@@ -519,7 +519,7 @@ class Code2Wav(Stepper):
     def __init__(self, model: str, chunk: int = 25, context: int = 25, first: int = 1):
         self.path = loader.resolve(model)
         self.manifest = Manifest(name="code2wav", stride=chunk, lookback=context, first=first, max_num_batched_tokens=1 << 20,
-                                 max_rows=16, apart=True)
+                                 max_batch_size=16, apart=True)
         # On CUDA each window's length, for every batch bucket, replays a captured decode; so does a lone frame.
         self.lengths = sorted({1, *self.manifest.windows()})
         c = config(self.path)
@@ -544,7 +544,7 @@ class Code2Wav(Stepper):
         with torch.inference_mode():
             n = model(torch.zeros(1, self.cfg["num_quantizers"], 2, dtype=torch.long, device=b.device)).shape[-1]
         self.delay = 2 * self.samples_per_frame - n
-        self.buckets = [n for n in (1, 2, 4, 8, 16) if n <= self.manifest.max_rows]
+        self.buckets = [n for n in (1, 2, 4, 8, 16) if n <= self.manifest.max_batch_size]
         self.graphs: dict[tuple[int, int], tuple] = {}
         if b.device.type == "cuda":
             self._capture()

@@ -29,7 +29,7 @@ def capturing(graph: torch.cuda.CUDAGraph, device: torch.device, pool=None):
 
 
 class DecodeGraphs:
-    def __init__(self, forward, device: torch.device, max_rows: int, max_pages: int, tokens_per_page: int,
+    def __init__(self, forward, device: torch.device, max_batch_size: int, max_pages: int, tokens_per_page: int,
                  pages_per_chunk: int, scratch_page: int, pad_page: int | None = None, rope_axes: int = 0):
         """`forward` returns a tensor or a tuple of tensors with one row per batch row.
 
@@ -39,7 +39,7 @@ class DecodeGraphs:
         """
         self.forward = forward
         self.device = device
-        self.buckets = [b for b in BUCKETS if b <= max_rows]
+        self.buckets = [b for b in BUCKETS if b <= max_batch_size]
         self.tpp = tokens_per_page
         self.ppc = pages_per_chunk
         self.scratch = scratch_page
@@ -173,7 +173,7 @@ PREFILL_BUCKETS = (64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048, 3072,
 
 
 class PrefillGraphs:
-    """CUDA graphs for batches of whole prompt chunks: up to `max_rows` rows of any lengths whose tokens fit a
+    """CUDA graphs for batches of whole prompt chunks: up to `max_batch_size` rows of any lengths whose tokens fit a
     bucket of PREFILL_BUCKETS.
 
     An eager launch issues some thirty kernels a layer from Python: a floor of about 40 ms on a 48-layer MoE
@@ -181,7 +181,7 @@ class PrefillGraphs:
     batch to its bucket are a row of their own, writing to the scratch page and attending to it.
     """
 
-    def __init__(self, forward, device: torch.device, max_rows: int, max_num_batched_tokens: int, max_pages: int,
+    def __init__(self, forward, device: torch.device, max_batch_size: int, max_num_batched_tokens: int, max_pages: int,
                  tokens_per_page: int, pages_per_chunk: int, scratch_page: int, hidden: int = 0,
                  dtype: torch.dtype | None = None):
         """`forward(batch, embeds)` returns a tensor or a tuple of tensors with one row per sampling row
@@ -190,9 +190,9 @@ class PrefillGraphs:
         self.device = device
         # The padding's row holds up to a bucket of positions: a bucket fits the context's pages.
         self.buckets = [b for b in PREFILL_BUCKETS if b <= min(max_num_batched_tokens, max_pages * tokens_per_page)]
-        self.rows = max_rows
+        self.rows = max_batch_size
         self.tpp, self.ppc, self.scratch, self.max_pages = tokens_per_page, pages_per_chunk, scratch_page, max_pages
-        T, R = (self.buckets or [0])[-1], max_rows + 1  # and the padding's row
+        T, R = (self.buckets or [0])[-1], max_batch_size + 1  # and the padding's row
         self.input_ids = torch.zeros(T, dtype=torch.int64, device=device)
         self.positions = torch.zeros(T, dtype=torch.int64, device=device)
         # Capturing writes every token's KV: to the scratch page (slot zeros would be page 0, which is weights).
@@ -201,7 +201,7 @@ class PrefillGraphs:
         self.cu_seqlens_q = torch.zeros(R + 1, dtype=torch.int32, device=device)
         self.seq_lens = torch.ones(R, dtype=torch.int32, device=device)
         self.block_tables = torch.full((R, max_pages), scratch_page, dtype=torch.int32, device=device)
-        self.logits_idx = torch.zeros(max_rows, dtype=torch.int64, device=device)
+        self.logits_idx = torch.zeros(max_batch_size, dtype=torch.int64, device=device)
         self.embeds = torch.zeros(T, hidden, dtype=dtype, device=device) if hidden else None
         self.graphs: dict[int, tuple[torch.cuda.CUDAGraph, tuple[torch.Tensor, ...], ArBatch]] = {}
         self.tuple = False

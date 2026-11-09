@@ -88,7 +88,7 @@ def sincos_2d(dim: int, grid: int) -> torch.Tensor:
 
 class Dit(Stepper):
     def __init__(self, model: str, name: str = "dit", dtype: torch.dtype | None = None, steps: int = 50, guidance: float = 4.0,
-                 max_rows: int = 32):
+                 max_batch_size: int = 32):
         self.path = loader.resolve(model)
         self.cfg = DitConfig.load(self.path)
         self.dtype = dtype
@@ -96,7 +96,7 @@ class Dit(Stepper):
         self.guidance = guidance
         c = self.cfg
         self.latent_bytes = c.in_channels * c.sample * c.sample * 4
-        self.manifest = Manifest(name=name, steps=steps, max_num_batched_tokens=max_rows, max_rows=max_rows,
+        self.manifest = Manifest(name=name, steps=steps, max_num_batched_tokens=max_batch_size, max_batch_size=max_batch_size,
                                  state_pages=(self.latent_bytes, 1))
 
     # ----- weights -----

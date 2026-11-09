@@ -237,14 +237,14 @@ class Temporal(Llama):
     head = "text_linear.weight"
 
     def __init__(self, path: Path, cfg: MoshiConfig, dtype: torch.dtype | None, tokens_per_page: int,
-                 max_num_batched_tokens: int, max_rows: int):
+                 max_num_batched_tokens: int, max_batch_size: int):
         self.moshi = cfg
         hf = {"model_type": "llama", "hidden_size": cfg.dim, "num_hidden_layers": cfg.layers,
               "num_attention_heads": cfg.heads, "num_key_value_heads": cfg.heads, "head_dim": cfg.dim // cfg.heads,
               "intermediate_size": cfg.ffn, "vocab_size": cfg.text_card, "rms_norm_eps": cfg.eps,
               "rope_theta": cfg.rope_theta, "max_position_embeddings": 1 << 16, "tie_word_embeddings": False}
         super().__init__(str(path), name="moshi", dtype=dtype, tokens_per_page=tokens_per_page, max_num_batched_tokens=max_num_batched_tokens,
-                         max_rows=max_rows, config=hf)
+                         max_batch_size=max_batch_size, config=hf)
 
     def _shapes(self):
         c, m = self.cfg, self.moshi
@@ -383,22 +383,22 @@ class Moshi(Stepper):
     """
 
     def __init__(self, model: str, dtype: torch.dtype | None = None, tokens_per_page: int = 16, max_num_batched_tokens: int = 4096,
-                 max_rows: int = 64, encoder: str = "mimi_enc"):
+                 max_batch_size: int = 64, encoder: str = "mimi_enc"):
         self.path = loader.resolve(model)
         self.cfg = MoshiConfig.load(self.path)
         self.encoder = encoder
-        self.lm = Temporal(self.path, self.cfg, dtype, tokens_per_page, max_num_batched_tokens, max_rows)
+        self.lm = Temporal(self.path, self.cfg, dtype, tokens_per_page, max_num_batched_tokens, max_batch_size)
         m = self.lm.manifest
         # The model's context: the KV pages before it go back as the call goes on, so a call of any length
         # holds `context` frames of KV (the reference's ring cache, without its pinning of the system prompt).
-        self.manifest = Manifest(name=m.name, autoregressive=True, max_num_batched_tokens=m.max_num_batched_tokens, max_rows=m.max_rows, kv=m.kv,
+        self.manifest = Manifest(name=m.name, autoregressive=True, max_num_batched_tokens=m.max_num_batched_tokens, max_batch_size=m.max_batch_size, kv=m.kv,
                                  state_bytes_per_token=m.state_bytes_per_token, context=self.cfg.context)
         self.trace: list | None = None  # a bench sets a list: the first steps' parts, timed
         #: The token that ends a conversation, and the text's default sampling.
         self.end_token = self.cfg.text_initial
         self.sampling = {**SAMPLING, "eos": [self.end_token]}
         self.buffers: dict[int, DelayBuffer] = {}
-        self.table = DelayBuffers(max_rows)
+        self.table = DelayBuffers(max_batch_size)
         self.prefixes: dict[int, torch.Tensor] = {}
         self.voices: dict[str, dict] = {}
         self._tokenizer = None
@@ -496,8 +496,8 @@ class Moshi(Stepper):
         v, card = self.cfg.text_card + 1, self.cfg.card + 1
         self.bases = torch.tensor([0] + [v + k * card for k in range(2 * CODEBOOKS)], device=b.device)
         # What a step reaches for every time, made once: the bag's offsets, the greedy flags.
-        self.offsets = torch.arange(lm.manifest.max_rows, device=b.device) * STREAMS
-        self.greedy = torch.ones(lm.manifest.max_rows, dtype=torch.bool, device=b.device)
+        self.offsets = torch.arange(lm.manifest.max_batch_size, device=b.device) * STREAMS
+        self.greedy = torch.ones(lm.manifest.max_batch_size, dtype=torch.bool, device=b.device)
         self.depformer = Depformer(self.cfg, lm.w, b.device)
         emit = b.arena.named[f"{self.encoder}.emit"]
         if b.arena.page_bytes(emit) != CODEBOOKS * 4:
@@ -506,15 +506,15 @@ class Moshi(Stepper):
         self.feed_ppc = self.feeds.shape[1]
         self.generator = lm.generator
         self.graphs = self.prefill = None
-        self.buckets = [n for n in BUCKETS if n <= lm.manifest.max_rows]
+        self.buckets = [n for n in BUCKETS if n <= lm.manifest.max_batch_size]
         self.inputs = torch.zeros(self.buckets[-1], self.cfg.dim, dtype=self.dtype, device=b.device)
         self.predictions: dict[int, tuple] = {}
         if b.device.type == "cuda":
             scratch = b.arena.core.alloc(b.kv_class, 1)[0]
             max_pages = min(-(-lm.cfg.max_position // lm.tpp), 8192)
-            self.graphs = DecodeGraphs(self._decode, b.device, lm.manifest.max_rows, max_pages, lm.tpp, lm.ppc, scratch)
+            self.graphs = DecodeGraphs(self._decode, b.device, lm.manifest.max_batch_size, max_pages, lm.tpp, lm.ppc, scratch)
             self.graphs.capture()
-            self.prefill = PrefillGraphs(self._prompt, b.device, min(lm.manifest.max_rows, 16), lm.manifest.max_num_batched_tokens,
+            self.prefill = PrefillGraphs(self._prompt, b.device, min(lm.manifest.max_batch_size, 16), lm.manifest.max_num_batched_tokens,
                                          max_pages, lm.tpp, lm.ppc, scratch, hidden=self.cfg.dim, dtype=self.dtype)
             self.prefill.capture()
             self._capture_depformer()
@@ -777,11 +777,11 @@ class MimiEncoder(Stepper):
 
     def __init__(self, model: str, slots: int = 64, weights: str | None = None):
         self.path = _mimi_path(model, weights)
-        self.manifest = Manifest(name="mimi_enc", stride=1, max_num_batched_tokens=1 << 20, max_rows=slots, emit=CODEBOOKS * 4)
+        self.manifest = Manifest(name="mimi_enc", stride=1, max_num_batched_tokens=1 << 20, max_batch_size=slots, emit=CODEBOOKS * 4)
 
     def bind(self, b: Binding) -> None:
         self.device = b.device
-        self.batch = _Slots(self.path, self.manifest.max_rows, b.device, "encode")
+        self.batch = _Slots(self.path, self.manifest.max_batch_size, b.device, "encode")
         self.emit_class = b.emit_class
         self.pages = b.arena.pages(b.emit_class, (CODEBOOKS,), torch.int32)
         self.ppc = self.pages.shape[1]
@@ -826,11 +826,11 @@ class MimiDecoder(Stepper):
         # The numbers in bench/results/personaplex came so.  With the engine on a thread of its own and 128 calls
         # the device once hung with both lanes waiting on it (bench-aligned-2), and on one lane the next run
         # crawled (bench-aligned-3): what happens between the lanes' streams at that scale is not understood yet.
-        self.manifest = Manifest(name="mimi_dec", stride=1, max_num_batched_tokens=1 << 20, max_rows=slots, apart=True)
+        self.manifest = Manifest(name="mimi_dec", stride=1, max_num_batched_tokens=1 << 20, max_batch_size=slots, apart=True)
 
     def bind(self, b: Binding) -> None:
         self.device = b.device
-        self.batch = _Slots(self.path, self.manifest.max_rows, b.device, "decode")
+        self.batch = _Slots(self.path, self.manifest.max_batch_size, b.device, "decode")
 
     def end(self, session: int) -> None:
         self.batch.end(session)

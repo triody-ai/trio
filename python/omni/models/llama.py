@@ -118,7 +118,7 @@ class Llama(Stepper):
         dtype: torch.dtype | None = None,
         tokens_per_page: int = 16,
         max_num_batched_tokens: int = 8192,
-        max_rows: int = 256,
+        max_batch_size: int = 256,
         config: dict | None = None,
         prefix: str = "",
         layers: int | None = None,
@@ -149,7 +149,7 @@ class Llama(Stepper):
             name=name,
             autoregressive=True,
             max_num_batched_tokens=max_num_batched_tokens,
-            max_rows=max_rows,
+            max_batch_size=max_batch_size,
             kv=(self.kv_token_bytes * tokens_per_page, tokens_per_page),
             state_bytes_per_token=self.kv_token_bytes,
         )
@@ -281,11 +281,11 @@ class Llama(Stepper):
         if b.device.type == "cuda" and self.use_graphs and not self.cut:  # what the graphs capture ends in logits
             scratch = b.arena.core.alloc(b.kv_class, 1)[0]
             max_pages = min(-(-c.max_position // self.tpp), 8192)
-            self.graphs = DecodeGraphs(self.decode_forward, b.device, self.manifest.max_rows, max_pages, self.tpp, self.ppc, scratch,
+            self.graphs = DecodeGraphs(self.decode_forward, b.device, self.manifest.max_batch_size, max_pages, self.tpp, self.ppc, scratch,
                                        rope_axes=self.rope_axes)
             self.graphs.capture()
             if not self.rope_axes:  # positions apart from slots come from the prompt: not in a static batch yet
-                self.prefill = PrefillGraphs(lambda batch, _: self.forward(batch), b.device, min(self.manifest.max_rows, 16),
+                self.prefill = PrefillGraphs(lambda batch, _: self.forward(batch), b.device, min(self.manifest.max_batch_size, 16),
                                              self.manifest.max_num_batched_tokens, max_pages, self.tpp, self.ppc, scratch)
                 self.prefill.capture()
 

@@ -298,7 +298,7 @@ def test_the_decoder_matches_diffusers(checkpoint):
 class Latents(Stepper):
     """A latent page as bytes the client can read, from whichever process holds it."""
 
-    manifest = Manifest(name="latents", stride=1 << 20, max_num_batched_tokens=1 << 20, max_rows=1)  # the latents, whole
+    manifest = Manifest(name="latents", stride=1 << 20, max_num_batched_tokens=1 << 20, max_batch_size=1)  # the latents, whole
 
     def __init__(self, floats: int):
         self.floats = floats

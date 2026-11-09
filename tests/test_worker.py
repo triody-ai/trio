@@ -19,7 +19,7 @@ MB = 1 << 20
 class Echo(Stepper):
     """Autoregressive: the next token is the last one plus one; `how` makes its step misbehave."""
 
-    manifest = Manifest(name="echo", autoregressive=True, max_num_batched_tokens=8, max_rows=4, kv=(1024, 4))
+    manifest = Manifest(name="echo", autoregressive=True, max_num_batched_tokens=8, max_batch_size=4, kv=(1024, 4))
 
     def __init__(self, how: str = ""):
         self.how = how
@@ -43,7 +43,7 @@ class Ranks(Stepper):
     """Autoregressive on a group: every device gives (its rank + 1) times the last token, the leader sums them.
     On two devices each token is three times the last; `fail` makes the last device fail its step."""
 
-    manifest = Manifest(name="ranks", autoregressive=True, max_num_batched_tokens=8, max_rows=4, kv=(1024, 4), parallel="sequence")
+    manifest = Manifest(name="ranks", autoregressive=True, max_num_batched_tokens=8, max_batch_size=4, kv=(1024, 4), parallel="sequence")
 
     def __init__(self, fail: bool = False):
         self.fail = fail

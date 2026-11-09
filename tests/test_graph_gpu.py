@@ -20,7 +20,7 @@ def generate(path, prompts, n, graphs: bool, prefill: bool | None = None):
     """`graphs`: decode from graphs; `prefill`: prompts from graphs (by default as `graphs`)."""
     torch.backends.cuda.matmul.allow_tf32 = False
     engine = Engine("cuda", memory=64 * MB)
-    lm = Llama(str(path), dtype=torch.float32, tokens_per_page=16, max_rows=8)
+    lm = Llama(str(path), dtype=torch.float32, tokens_per_page=16, max_batch_size=8)
     engine.add(lm)
     assert lm.graphs is not None and set(lm.graphs.graphs) == {1, 2, 4, 8}
     assert lm.prefill is not None and set(lm.prefill.graphs) == {64, 96, 128, 192, 256}

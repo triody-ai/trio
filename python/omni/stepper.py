@@ -38,7 +38,7 @@ class Manifest:
     #: Tokens one batch may process.
     max_num_batched_tokens: int = 4096
     #: Rows one batch may hold.
-    max_rows: int = 256
+    max_batch_size: int = 256
     #: (bytes per KV page, tokens per page) for autoregressive state.
     kv: tuple[int, int] | None = None
     #: Bytes of state read per token of context, for the cost model.

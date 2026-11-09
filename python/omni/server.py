@@ -107,7 +107,7 @@ class Server:
         if pipeline == "personaplex":
             from .models import moshi
 
-            self.duplex = moshi.Moshi(model, dtype=dtype, max_rows=sessions)
+            self.duplex = moshi.Moshi(model, dtype=dtype, max_batch_size=sessions)
             steppers += [moshi.MimiEncoder(model, slots=sessions), self.duplex, moshi.MimiDecoder(model, slots=sessions)]
             self.duplex_pipeline = pipelines.personaplex()
             self.sample_rate = moshi.SAMPLE_RATE

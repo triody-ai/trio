@@ -260,7 +260,7 @@ class Encoder(Stepper):
     device, as the model's processor makes them.
     """
 
-    def __init__(self, model: str, dtype: torch.dtype | None = None, max_rows: int = 8):
+    def __init__(self, model: str, dtype: torch.dtype | None = None, max_batch_size: int = 8):
         from transformers import WhisperFeatureExtractor
 
         self.path = loader.resolve(model)
@@ -282,7 +282,7 @@ class Encoder(Stepper):
         self.mean = torch.tensor(pp["image_mean"]).view(3, 1, 1)
         self.std = torch.tensor(pp["image_std"]).view(3, 1, 1)
         # A whole clip or image a step: a stride beyond any.
-        self.manifest = Manifest(name="encoder", stride=1 << 20, max_num_batched_tokens=1 << 20, max_rows=max_rows,
+        self.manifest = Manifest(name="encoder", stride=1 << 20, max_num_batched_tokens=1 << 20, max_batch_size=max_batch_size,
                                  emit=self.audio["output_dim"] * (4 if dtype == torch.float32 else 2))
 
     # ----- elements -----
@@ -431,7 +431,7 @@ class Talker(Stepper):
     """Codec-token decoder fed by the thinker's vectors."""
 
     def __init__(self, model: str, dtype: torch.dtype | None = None, tokens_per_page: int = 16, max_num_batched_tokens: int = 4096,
-                 max_rows: int = 64, thinker: str = "thinker"):
+                 max_batch_size: int = 64, thinker: str = "thinker"):
         path = loader.resolve(model)
         _, talker, _ = configs(path)
         self.thinker = thinker
@@ -441,9 +441,9 @@ class Talker(Stepper):
         self.text_pad = talker["tts_text_pad_token_id"]
         self.sampling = {**TALKER_SAMPLING, "eos": [self.codec_pad, talker["tts_codec_end_token_id"]]}
         self.lm = TalkerLM(model, talker["embedding_size"], name="talker", dtype=dtype, tokens_per_page=tokens_per_page,
-                           max_num_batched_tokens=max_num_batched_tokens, max_rows=max_rows, config=talker_text_config(talker), prefix="talker.")
+                           max_num_batched_tokens=max_num_batched_tokens, max_batch_size=max_batch_size, config=talker_text_config(talker), prefix="talker.")
         m = self.lm.manifest
-        self.manifest = Manifest(name=m.name, autoregressive=True, max_num_batched_tokens=m.max_num_batched_tokens, max_rows=m.max_rows, kv=m.kv,
+        self.manifest = Manifest(name=m.name, autoregressive=True, max_num_batched_tokens=m.max_num_batched_tokens, max_batch_size=m.max_batch_size, kv=m.kv,
                                  state_bytes_per_token=m.state_bytes_per_token)
 
     def bind(self, b: Binding) -> None:
@@ -475,7 +475,7 @@ class Talker(Stepper):
         if b.device.type == "cuda":
             scratch = b.arena.core.alloc(b.kv_class, 1)[0]
             max_pages = min(-(-lm.cfg.max_position // lm.tpp), 8192)
-            self.graphs = DecodeGraphs(self._decode, b.device, lm.manifest.max_rows, max_pages, lm.tpp, lm.ppc, scratch,
+            self.graphs = DecodeGraphs(self._decode, b.device, lm.manifest.max_batch_size, max_pages, lm.tpp, lm.ppc, scratch,
                                        pad_page=self.pad_page)
             self.graphs.capture()
 
@@ -569,7 +569,7 @@ class Token2Wav(Stepper):
         self.first = first
         # The first step waits for the first chunk and the RIGHT codes held back for its context.
         self.manifest = Manifest(name="token2wav", stride=chunk, lookback=self.context,
-                                 first=first + RIGHT if first else 0, max_num_batched_tokens=1 << 20, max_rows=4, apart=True)
+                                 first=first + RIGHT if first else 0, max_num_batched_tokens=1 << 20, max_batch_size=4, apart=True)
         self.steps = steps
         self.guidance = guidance
         self.sway = sway
@@ -621,7 +621,7 @@ class Token2Wav(Stepper):
         # Captured forwards per voice, batch bucket and length; the graphs share one pool, since they never run
         # together.  The lengths are those the growing chunks take, so a short first chunk costs what it is.
         self.graphs: dict[tuple[str, int, int], tuple] = {}
-        self.buckets = [n for n in (1, 2, 4, 8) if n <= self.manifest.max_rows]
+        self.buckets = [n for n in (1, 2, 4, 8) if n <= self.manifest.max_batch_size]
         self.lengths = self.manifest.windows()
         if b.device.type == "cuda":
             self.pool = torch.cuda.graph_pool_handle()
@@ -689,8 +689,8 @@ class Token2Wav(Stepper):
             key = c.name if c.whole and len(c.codes) <= self.lengths[-1] else (c.name, i)
             groups.setdefault(key, []).append(i)
         for key, idx in groups.items():
-            for lo in range(0, len(idx), self.manifest.max_rows):
-                some = idx[lo : lo + self.manifest.max_rows]
+            for lo in range(0, len(idx), self.manifest.max_batch_size):
+                some = idx[lo : lo + self.manifest.max_batch_size]
                 for i, m in zip(some, self.mel([chunks[i] for i in some], isinstance(key, str) and bool(self.graphs))):
                     mels[i] = m
         out: list = [None] * len(chunks)

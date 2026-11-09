@@ -104,7 +104,7 @@ pub struct Manifest {
     /// Pages of resident state per session (what a denoiser or recurrent layers keep).
     pub state_pages: Option<(ClassId, u32)>,
     pub max_num_batched_tokens: u32,
-    pub max_rows: u32,
+    pub max_batch_size: u32,
     /// Seconds between the steps it is promised: a real-time reservation.
     /// Deadlines inherit through it in place of the measured step time.
     pub period: Option<f64>,
@@ -373,7 +373,7 @@ impl Scheduler {
     }
 
     pub fn register(&mut self, spec: Manifest) -> StepperId {
-        assert!(spec.max_num_batched_tokens > 0 && spec.max_rows > 0);
+        assert!(spec.max_num_batched_tokens > 0 && spec.max_batch_size > 0);
         spec.advance.check().unwrap();
         let id = self.steppers.len();
         self.stepper_by_name.insert(spec.name.clone(), id);
@@ -829,7 +829,7 @@ impl Scheduler {
             if !self.sessions.contains_key(&id) {
                 continue; // failed earlier in this loop
             }
-            if rows.len() as u32 >= spec.max_rows {
+            if rows.len() as u32 >= spec.max_batch_size {
                 break;
             }
             let room = spec.max_num_batched_tokens - used_tokens;
@@ -2190,7 +2190,7 @@ mod tests {
             state_bytes_per_token: 1000,
             state_pages: None,
             max_num_batched_tokens,
-            max_rows: 8,
+            max_batch_size: 8,
             period: None,
             budget: None,
             emit: None,
@@ -2897,7 +2897,7 @@ mod tests {
             state_bytes_per_token: 0,
             state_pages: None,
             max_num_batched_tokens: 64,
-            max_rows: 8,
+            max_batch_size: 8,
             period: Some(0.01),
             budget: Some(0.005),
             emit: None,
@@ -3110,7 +3110,7 @@ mod tests {
             state_bytes_per_token: 0,
             state_pages: None,
             max_num_batched_tokens: 64,
-            max_rows: 8,
+            max_batch_size: 8,
             period: None,
             budget: None,
             emit: None,
@@ -3342,7 +3342,7 @@ mod tests {
             state_bytes_per_token: 0,
             state_pages: Some((resident, 2)),
             max_num_batched_tokens: 8,
-            max_rows: 8,
+            max_batch_size: 8,
             period: None,
             budget: None,
             emit: None,
@@ -3484,7 +3484,7 @@ mod stateful_tests {
             state_bytes_per_token: 0,
             state_pages: Some((state, 2)),
             max_num_batched_tokens: 64,
-            max_rows: 8,
+            max_batch_size: 8,
             period: None,
             budget: None,
             emit: None,
@@ -3577,7 +3577,7 @@ mod fed_tests {
                 state_bytes_per_token: 0,
                 state_pages: None,
                 max_num_batched_tokens: 64,
-                max_rows: 8,
+                max_batch_size: 8,
                 period: None,
                 budget: None,
                 emit: (name == "upstream").then_some(page_class),
@@ -3958,7 +3958,7 @@ mod fed_tests {
                 state_bytes_per_token: 0,
                 state_pages: None,
                 max_num_batched_tokens: 64,
-                max_rows: 8,
+                max_batch_size: 8,
                 period: None,
                 budget: None,
                 emit: (name == "upstream").then_some(page_class),
@@ -4009,7 +4009,7 @@ mod fed_tests {
             state_bytes_per_token: 0,
             state_pages: None,
             max_num_batched_tokens: 64,
-            max_rows: 8,
+            max_batch_size: 8,
             period: None,
             budget: None,
             emit: Some(page_class),
@@ -4025,7 +4025,7 @@ mod fed_tests {
             state_bytes_per_token: 0,
             state_pages: None,
             max_num_batched_tokens: 3, // the prompt takes two chunks
-            max_rows: 8,
+            max_batch_size: 8,
             period: None,
             budget: None,
             emit: None,
@@ -4205,7 +4205,7 @@ mod fed_tests {
                 state_bytes_per_token: 0,
                 state_pages: None,
                 max_num_batched_tokens: 64,
-                max_rows: 8,
+                max_batch_size: 8,
                 period: None,
                 budget: None,
                 emit,
@@ -4299,7 +4299,7 @@ mod fed_tests {
             state_bytes_per_token: 0,
             state_pages: None,
             max_num_batched_tokens: 64,
-            max_rows: 8,
+            max_batch_size: 8,
             period: None,
             budget: None,
             emit: Some(page_class),
@@ -4454,7 +4454,7 @@ mod fed_tests {
             state_bytes_per_token: 0,
             state_pages: None,
             max_num_batched_tokens: 64,
-            max_rows: 8,
+            max_batch_size: 8,
             period: Some(0.01),
             budget: None,
             emit: None,
@@ -4611,7 +4611,7 @@ mod fed_tests {
             state_bytes_per_token: 0,
             state_pages: None,
             max_num_batched_tokens: 64,
-            max_rows: 8,
+            max_batch_size: 8,
             period: None,
             budget: None,
             emit: None,
@@ -4783,7 +4783,7 @@ mod fed_tests {
             state_bytes_per_token: 0,
             state_pages: None,
             max_num_batched_tokens: 64,
-            max_rows: 8,
+            max_batch_size: 8,
             period: None,
             budget: None,
             emit: None,
@@ -4859,7 +4859,7 @@ mod fed_tests {
             state_bytes_per_token: 0,
             state_pages: None,
             max_num_batched_tokens: 64,
-            max_rows: 8,
+            max_batch_size: 8,
             period: None,
             budget: None,
             emit: None,
@@ -5128,7 +5128,7 @@ mod denoise_reads_tests {
             state_bytes_per_token: 0,
             state_pages: None,
             max_num_batched_tokens: 4,
-            max_rows: 8,
+            max_batch_size: 8,
             period: None,
             budget: None,
             emit: Some(hidden),
@@ -5144,7 +5144,7 @@ mod denoise_reads_tests {
             state_bytes_per_token: 0,
             state_pages: Some((latent, 1)),
             max_num_batched_tokens: 8,
-            max_rows: 8,
+            max_batch_size: 8,
             period: None,
             budget: None,
             emit: None,

@@ -8,7 +8,7 @@ MB = 1 << 20
 def lm_scheduler(max_num_batched_tokens=64):
     s = PyScheduler(8 * MB, 2 * MB)
     kv = s.page_class("kv", 512 * 1024)
-    s.register("lm", max_num_batched_tokens=max_num_batched_tokens, max_rows=8, autoregressive=True, kv=(kv, 4), state_bytes_per_token=1000)
+    s.register("lm", max_num_batched_tokens=max_num_batched_tokens, max_batch_size=8, autoregressive=True, kv=(kv, 4), state_bytes_per_token=1000)
     return s, kv
 
 
@@ -71,7 +71,7 @@ def test_eos_finishes_and_cost_model_learns():
 
 def test_map_pipeline_and_truncate():
     s, _ = lm_scheduler()
-    s.register("codec", max_num_batched_tokens=64, max_rows=8, stride=2, lookback=2, period=0.01, budget=0.005)
+    s.register("codec", max_num_batched_tokens=64, max_batch_size=8, stride=2, lookback=2, period=0.01, budget=0.005)
     pipeline = {
         "nodes": [
             {"name": "lm", "stepper": "lm", "outputs": ["lm.text"]},
@@ -100,7 +100,7 @@ def test_map_pipeline_and_truncate():
 def test_diffusion_node():
     s = PyScheduler(8 * MB, 2 * MB)
     latent = s.page_class("latent", MB)
-    s.register("dit", max_num_batched_tokens=8, max_rows=8, steps=3, state_pages=(latent, 2))
+    s.register("dit", max_num_batched_tokens=8, max_batch_size=8, steps=3, state_pages=(latent, 2))
     pipeline = {"nodes": [{"name": "dit", "stepper": "dit", "outputs": ["dit.latents"]}],
             "streams": [{"name": "dit.latents"}], "outputs": ["dit.latents"]}
     s.open(1, pipeline, {"dit": ("tokens", [207])})
@@ -139,4 +139,4 @@ def test_a_stepper_advances_one_way():
     s, _ = lm_scheduler()
     for bad in ({}, {"autoregressive": True, "stride": 2}, {"steps": 3, "lookback": 1}, {"stride": 2, "first": 3}):
         with pytest.raises(ValueError):
-            s.register("x", max_num_batched_tokens=8, max_rows=8, **bad)
+            s.register("x", max_num_batched_tokens=8, max_batch_size=8, **bad)
