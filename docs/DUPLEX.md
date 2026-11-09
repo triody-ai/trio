@@ -267,8 +267,8 @@ stepper 有 CUDA graph 和融合 kernel，还没写；80 ms 声学延迟是模�
 | 4 | 第 4 条，lookback | 聊半小时显存不涨 |
 | 5 | MiniCPM-o 四个 stepper，对拍 | 同一个 server 换 `model`，它看着摄像头说话 |
 | 6 | 第 5 条，`response.cancel` | 点停它就停，不用新代码 |
-| 7 | 准入和等 | 两种会话同时跑，PersonaPlex 的 p99 不变；多开到拒绝为止 · **11-09 做了「等」**：每个候选都有截止日且最早的那个还有余量时不发车，`Scheduler::wake` 告诉引擎何时醒；准入没做 |
-| 8 | `bench/duplex.py` | 一张卡在零迟到下撑多少路，和 SGLang-Omni、vLLM-Omni 同卡对照 · **11-09 有了第一组数**：`scripts/modal_personaplex.py`，一张 H100、30 s 通话、相位对齐：8 路零迟到中位 24 ms，32 路 30 ms / 0.8 % 迟到，128 路 53 ms / 4.8 % 迟到，见 `bench/results/personaplex/`；相位散开（靠「等」）还没量到 |
+| 7 | 准入和等 | 两种会话同时跑，PersonaPlex 的 p99 不变；多开到拒绝为止 · **11-09 做了「等」**：每个候选都有截止日且最早的那个还有余量时不发车，余量按排好的行预测（prompt 的一块是它的 token 数，不是 1），`Scheduler::wake` 告诉引擎何时醒；64 路相位散开，第 4 帧起零迟到，每帧 1.9 次发车；准入没做 |
+| 8 | `bench/duplex.py` | 一张卡在零迟到下撑多少路，和 SGLang-Omni、vLLM-Omni 同卡对照 · **11-09 量到了**：`scripts/modal_personaplex.py`，一张 H100、30 s 通话：128 路相位对齐，48 000 帧零迟到，中位 46 ms、p99 50 ms；64 路相位散开，中位 53 ms、p99 74 ms，前三帧后零迟到。之前每次跑都有的尾巴全是第 0 帧的一次卡顿（Mimi 每路进来都重置一遍、进程第一次 sample 246 ms、图第一次回放），现在都挪到 bind 时付；见 `bench/results/personaplex/` |
 
 每一步结束查一遍：`core/src/sched.rs` 里没有任何模型的名字。
 

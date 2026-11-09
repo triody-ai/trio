@@ -36,20 +36,20 @@ the three steppers on two lanes (the decoder apart).
 
 ### 128 calls, one clock
 
-`bench-aligned-6.json`: 128 calls sharing the frame clock (as a server
+`bench-aligned-7.json`: 128 calls sharing the frame clock (as a server
 slicing PCM on one clock has them), so the scheduler gets one launch a
 stepper a frame with every call in it.
 
 | calls | p50 | p90 | p99 | max | late frames | Mimi encode | model step | Mimi decode |
 |---|---|---|---|---|---|---|---|---|
-| 128 | 47.4 ms | 50.6 | 53.1 | 132 | 256 of 48 000 (0.53 %) | 6.6 ms | 34.2 ms | 5.9 ms |
+| 128 | 46.2 ms | 49.0 | 50.2 | 74.1 | **0 of 48 000** | 6.2 ms | 33.9 ms | 5.6 ms |
 
 The last three columns are a launch's wall time on its lane, every call
-in it. The 256 late frames are the first two frame times of the run,
-every call's frame 0 and 1 (the lanes' first launches: 23 and 45 ms for
-the encoder, 58 for the decoder, against 7 and 6 after). From frame 2 on,
-373 frame times, the worst frame of each is between 44 and 53 ms: **no
-frame late**, at 128 calls, for 30 s.
+in it. 128 calls, 375 frames each, 30 s in real time, and no frame came
+back later than the next one was due: the worst frame of every frame
+time is between 42 and 51 ms, 74 for the first (the run before,
+`bench-aligned-6.json`, had its first two frame times late and nothing
+else, before the lanes touched the device at start).
 
 The model's step at 128 calls is 34 ms: 22 of the graph (the 7B
 temporal transformer, every call's 17 embeddings summed in one lookup),
@@ -88,13 +88,23 @@ earliest deadline leaves no more than the launch is predicted to take,
 plus 8 ms; the calls that arrive meanwhile ride along (`Scheduler::wake`,
 docs/DUPLEX.md).
 
-`bench-aligned-6-spread.json`, 64 calls: p50 55.6 ms, p90 72.6, 951 of
-24 000 frames late (4.0 %), of them 768 in the first 12 frame times. The
-hold had let the calls' prompts wait until frame 0, predicting a chunk
-of 89 prompt frames as one token's worth, and prefilled them all at once
-then; from frame 12 the worst frame of a frame time is 75 ms in the
-median and 108 at most. The hold now predicts from the rows as made and
-the next run measures it.
+`bench-aligned-7-spread.json`, 64 calls, phases a 1/64 of a frame apart:
+
+| calls | p50 | p90 | p99 | max | late frames | launches a frame time |
+|---|---|---|---|---|---|---|
+| 64 | 52.5 ms | 69.4 | 73.5 | 175 | 156 of 24 000 (0.65 %) | 1.9 |
+
+The 156 late frames are the first three frame times: the calls' prompts,
+held until their deadline left what a prompt chunk takes, ran into frame
+0 (the last of them, 18 prompts, took 108 ms and ended 17 ms before the
+clock started). From frame 4 on, 371 frame times, **no frame late**; the
+worst frame of each is 73 ms in the median and 76 at most, which is the
+hold doing what it is for: the earliest call of a launch lands 7 ms
+before its deadline and everyone who arrived in the meantime rides along,
+1.9 launches a frame time instead of one a call. The run before
+(`bench-aligned-6-spread.json`) predicted a prompt chunk as one token's
+worth, prefilled every prompt at frame 0 and spent 12 frame times
+catching up; the hold now predicts from the rows as made.
 
 ### Scaling, earlier code
 

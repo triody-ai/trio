@@ -44,16 +44,22 @@ transcript back, both directions at once. On a tiny random checkpoint
 the plan follows a port of NVIDIA's loop frame for frame; on the real
 weights it agrees with NVIDIA's own loop token for token through the
 first 106 of 150 frames (then the two bf16 implementations part). On one
-H100, calls of 30 s in real time: 8 at once with no frame late and a
-median of 24 ms from microphone to speaker; 32 at a median of 30 ms with
-0.8 % of frames late; 128 at 53 ms with 4.8 % late
-(`bench/results/personaplex/`). vLLM-Omni's community measurement is 8
-sessions at a p99 of 150 ms. The scheduler holds a launch whose every
-row has slack until the earliest deadline leaves what the launch takes
-(`Scheduler::wake`), and the engine naps until then. `omni serve` of
-the model also serves a page at `/`: the microphone up, the answer down,
-both at once; a frame's seventeen embeddings are one lookup over one
-table.
+H100, 128 calls of 30 s in real time, on one frame clock: no frame of
+48 000 late, a median of 46 ms from microphone to speaker and a p99 of
+50; 64 calls with frames arriving all over the 80 ms, held and batched
+by the scheduler: a median of 53 ms, a p99 of 74, no frame late after
+the first three frame times (`bench/results/personaplex/`). vLLM-Omni's
+community measurement is 8 sessions at a p99 of 150 ms. The scheduler
+holds a launch whose every row has slack until the earliest deadline
+leaves what the launch, as made, is predicted to take (`Scheduler::wake`),
+and the engine naps until then; a stepper's period for the deadlines that
+inherit through it is the cost of a step with every live request in it.
+What a call's first frame used to pay for is paid at bind: Mimi's slots
+are reset together when one is next taken, the sampler and the depformer
+run once over a full batch, every captured graph is replayed once, and a
+lane touches its device before its first launch. `omni serve` of the
+model also serves a page at `/`: the microphone up, the answer down, both
+at once; a frame's seventeen embeddings are one lookup over one table.
 
 ## 0.7.0
 
