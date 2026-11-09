@@ -281,16 +281,22 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
                             clocks=clocks, conds={"moshi": cond})
         sent[rid], got[rid] = [], []
         rids.append(rid)
-    while time.monotonic() < start - 0.5:
-        engine.step()
+    # The engine runs on its own thread, as the server runs it; this one is the calls' microphones.
+    import sys
+    import threading
+
+    sys.setswitchinterval(0.0005)
+    stop = threading.Event()
+    thread = threading.Thread(target=engine.run, args=(stop,), name="omni-engine", daemon=True)
+    thread.start()
     # Frames in time order over every call, those due together given together: (when, [(call, frame)]).
     schedule: dict[float, list] = {}
     for i in range(n):
         for f in range(frames):
             schedule.setdefault(round(start + phase[i] + f * period, 6), []).append((i, f))
     for due in sorted(schedule):
-        while time.monotonic() < due:
-            engine.step()
+        while (left := due - time.monotonic()) > 0:
+            time.sleep(min(left, 0.002))
         now = time.perf_counter()
         for i, f in schedule[due]:
             rid = rids[i]
@@ -299,12 +305,13 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
                 sent[rid].append(now)
             except ValueError:
                 dropped += 1  # the window is full: the call is more than five seconds behind
-        engine.step()
     for rid in rids:
         engine.close(rid, "mic")
     t = time.perf_counter()
     while len(engine) and time.perf_counter() - t < 30:
-        engine.step()
+        time.sleep(0.01)
+    stop.set()
+    thread.join()
     engine.on_events = None
     for s in engine.steppers:
         s.step = originals[s.manifest.name]
