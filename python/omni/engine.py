@@ -88,6 +88,10 @@ class Lane:
         with contextlib.ExitStack() as current:
             for s in self.cuda_streams:
                 current.enter_context(torch.cuda.stream(s))
+                # The thread's first touch of the device sets its context up: tens of milliseconds, paid here
+                # and not on the first launch of the run.
+                torch.zeros(1, device=s.device)
+                torch.cuda.synchronize(s.device)
             while True:
                 self.engine._run(self.launches.get(), self.cuda_streams)
 

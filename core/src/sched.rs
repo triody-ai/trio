@@ -807,27 +807,7 @@ impl Scheduler {
             return None;
         }
         cands.sort_unstable();
-        // Sooner than the clock is worth nothing.  When every candidate has a deadline and the earliest leaves
-        // more than the launch is predicted to take, the launch waits: whatever comes meanwhile rides along, and
-        // a step is paid for once (the weights read once) rather than once per arrival.  One undated candidate
-        // and the launch goes now, as it always did.
-        if cands[0].0 != u64::MAX && cands.last().unwrap().0 != u64::MAX {
-            let rough = Resource {
-                tokens: cands.len() as u64,
-                ..Default::default()
-            };
-            let s = &self.steppers[stepper];
-            // No prediction yet (no samples, no period): nothing to wait on, the launch goes.
-            if let Some(predicted) = s.cost.predict(rough).or(s.spec.period) {
-                let go = cands[0]
-                    .0
-                    .saturating_sub((predicted * 1e9) as u64 + HOLD_GUARD_NS);
-                if go > now_ns {
-                    self.held = Some(self.held.map_or(go, |h| h.min(go)));
-                    return None;
-                }
-            }
-        }
+        let all_dated = cands.last().unwrap().0 != u64::MAX;
 
         let mut rows: Vec<Row> = Vec::new();
         let mut total = Resource::default();
@@ -889,6 +869,25 @@ impl Scheduler {
         }
         if rows.is_empty() {
             return None;
+        }
+        // Sooner than the clock is worth nothing.  When every candidate has a deadline and the earliest leaves
+        // more than the launch is predicted to take, the launch waits: whatever comes meanwhile rides along, and
+        // a step is paid for once (the weights read once) rather than once per arrival.  One undated candidate
+        // and the launch goes now, as it always did.  Predicted from the rows as made (a prompt's chunk is
+        // its tokens, not one), so the rows are made first and unmade if they wait.
+        if all_dated {
+            let s = &self.steppers[stepper];
+            // No prediction yet (no samples, no period): nothing to wait on, the launch goes.
+            if let Some(predicted) = s.cost.predict(total).or(s.spec.period) {
+                let go = earliest.saturating_sub((predicted * 1e9) as u64 + HOLD_GUARD_NS);
+                if go > now_ns {
+                    for row in &rows {
+                        self.unmake_row(row.request, row.node, &row.kind);
+                    }
+                    self.held = Some(self.held.map_or(go, |h| h.min(go)));
+                    return None;
+                }
+            }
         }
         let launch = Launch {
             id: self.next_launch,
