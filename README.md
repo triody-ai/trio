@@ -167,7 +167,7 @@ omni serve MiniMaxAI/MiniMax-H3 --pipeline h3 --device cuda:0,cuda:1,cuda:2,cuda
 
 The server speaks OpenAI's API, with text and audio streamed. A chat
 session with `"modalities": ["text", "audio"]` gets speech back.
-`--memory 0.9,0.6` sizes each device's arena.
+`--gpu-memory-utilization 0.9,0.6` sizes each device's arena (`--memory` still works).
 
 The engine is a library too:
 

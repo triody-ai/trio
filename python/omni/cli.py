@@ -237,7 +237,8 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--host", default="0.0.0.0")
     s.add_argument("--port", type=int, default=8000)
     s.add_argument("--device", help="cuda, cpu, mps; or several, like cuda:0,cuda:1: the thinker on the first, the rest on the last")
-    s.add_argument("--memory", default="0.9,0.6", help="each device's arena: a fraction of it or bytes like 8G; "
+    s.add_argument("--gpu-memory-utilization", "--memory", dest="memory", default="0.9,0.6",
+                   help="each device's arena: a fraction of it or bytes like 8G; "
                    "the last for the rest")
     s.add_argument("--max-num-batched-tokens", "--max-tokens", dest="max_num_batched_tokens", type=int, default=8192,
                    help="tokens one batch may hold")
@@ -259,7 +260,7 @@ def main(argv: list[str] | None = None) -> None:
     g.add_argument("--max-new", type=int, default=128)
     g.add_argument("--temperature", type=float, default=0.0)
     g.add_argument("--device")
-    g.add_argument("--memory", default="0.9")
+    g.add_argument("--gpu-memory-utilization", "--memory", dest="memory", default="0.9")
     g.add_argument("--max-num-batched-tokens", "--max-tokens", dest="max_num_batched_tokens", type=int, default=8192)
     h = g.add_argument_group("h3")
     h.add_argument("--out", default="h3.mp4")
