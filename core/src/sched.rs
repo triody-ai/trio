@@ -273,7 +273,7 @@ impl Reading {
 enum NodeState {
     Autoregressive {
         tokens: Vec<i32>,
-        computed: usize,
+        num_computed_tokens: usize,
         pages: Vec<PageId>,
         /// Position of `pages[0]`: a multiple of tokens per page, 0 until a context bound frees pages.
         base: usize,
@@ -465,7 +465,7 @@ impl Scheduler {
                     };
                     NodeState::Autoregressive {
                         tokens,
-                        computed: 0,
+                        num_computed_tokens: 0,
                         pages: Vec::new(),
                         base: 0,
                         state: Vec::new(),
@@ -840,7 +840,7 @@ impl Scheduler {
             }
             // A running session that cannot grow its KV preempts a newer one
             // rather than stalling; admission of new work just waits.
-            let running = matches!(self.sessions[&id].nodes[n], NodeState::Autoregressive { computed, .. } if computed > 0);
+            let running = matches!(self.sessions[&id].nodes[n], NodeState::Autoregressive { num_computed_tokens, .. } if num_computed_tokens > 0);
             let row = match self.make_row(id, n, &spec, room) {
                 Some(r) => r,
                 None if running => {
@@ -918,7 +918,7 @@ impl Scheduler {
     fn starved(session: &Session) -> Option<String> {
         for (n, node) in session.nodes.iter().enumerate() {
             if let NodeState::Autoregressive {
-                computed: 0,
+                num_computed_tokens: 0,
                 reading: Some(reading),
                 ..
             } = node
@@ -949,18 +949,18 @@ impl Scheduler {
                 let input = match &session.nodes[n] {
                     NodeState::Autoregressive {
                         tokens,
-                        computed,
+                        num_computed_tokens,
                         reading: Some(_),
                         done: false,
                         ..
-                    } if per_element != 1 || *computed == tokens.len() => {
+                    } if per_element != 1 || *num_computed_tokens == tokens.len() => {
                         &session.streams[session.pipeline.nodes[n].inputs[0]]
                     }
                     _ => continue,
                 };
                 let NodeState::Autoregressive {
                     tokens,
-                    computed,
+                    num_computed_tokens,
                     reading: Some(r),
                     sampling,
                     ..
@@ -968,8 +968,11 @@ impl Scheduler {
                 else {
                     unreachable!()
                 };
-                let pending = tokens[*computed..].iter().any(|&t| t < 0);
-                if sampling.max_new == 0 || *computed < r.prompt || pending || !r.quiet(per_element)
+                let pending = tokens[*num_computed_tokens..].iter().any(|&t| t < 0);
+                if sampling.max_new == 0
+                    || *num_computed_tokens < r.prompt
+                    || pending
+                    || !r.quiet(per_element)
                 {
                     continue;
                 }
@@ -987,29 +990,30 @@ impl Scheduler {
         match &session.nodes[n] {
             NodeState::Autoregressive {
                 tokens,
-                computed,
+                num_computed_tokens,
                 sampling,
                 reading,
                 done,
                 ..
             } => {
-                if *done || *computed >= tokens.len() {
+                if *done || *num_computed_tokens >= tokens.len() {
                     return false;
                 }
                 // Further outputs must have room for everything one step can push: its
                 // positions and two more.
                 let spec = &self.steppers[session.steppers[n]].spec;
-                let step = (tokens.len() - *computed).min(spec.max_num_batched_tokens as usize)
-                    as u64
+                let step = (tokens.len() - *num_computed_tokens)
+                    .min(spec.max_num_batched_tokens as usize) as u64
                     + spec.emit_extra as u64;
                 let room = outputs[1..]
                     .iter()
                     .all(|&s| session.streams[s].credit() >= step);
                 if let Some(reading) = reading {
                     let (_, input) = input_of(session, n);
-                    let ready = if let Some(scope) = holes(tokens, *computed, reading) {
+                    let ready = if let Some(scope) = holes(tokens, *num_computed_tokens, reading) {
                         // Placeholders run as far as their positions have come, a chunk at a time.
-                        arrived(&tokens[..scope], *computed, input.head()) > *computed
+                        arrived(&tokens[..scope], *num_computed_tokens, input.head())
+                            > *num_computed_tokens
                     } else if !reading.quiet(spec.per_element) {
                         // It has more to say of what it read.
                         true
@@ -1154,23 +1158,23 @@ impl Scheduler {
             match &session.nodes[n] {
                 NodeState::Autoregressive {
                     tokens,
-                    computed,
+                    num_computed_tokens,
                     reading: Some(reading),
                     ..
                 } => {
                     let (_, input) = input_of(session, n);
-                    if let Some(scope) = holes(tokens, *computed, reading) {
+                    if let Some(scope) = holes(tokens, *num_computed_tokens, reading) {
                         // The pages of the placeholders in this chunk, in order.
-                        let end = (*computed + room as usize).min(arrived(
+                        let end = (*num_computed_tokens + room as usize).min(arrived(
                             &tokens[..scope],
-                            *computed,
+                            *num_computed_tokens,
                             input.head(),
                         ));
                         let count = |range: &[i32]| range.iter().filter(|&&t| t < 0).count() as u64;
                         let pages = pages_at(
                             input,
-                            count(&tokens[..*computed]),
-                            count(&tokens[*computed..end]),
+                            count(&tokens[..*num_computed_tokens]),
+                            count(&tokens[*num_computed_tokens..end]),
                         );
                         (Some(pages), Some(end))
                     } else if spec.per_element == 1 && input.head() > reading.consumed {
@@ -1188,7 +1192,7 @@ impl Scheduler {
         match &mut session.nodes[n] {
             NodeState::Autoregressive {
                 tokens,
-                computed,
+                num_computed_tokens,
                 pages,
                 base,
                 state,
@@ -1211,7 +1215,7 @@ impl Scheduler {
                 let embeds = read_pages.unwrap_or_default();
                 // Cached KV cannot rebuild recurrent state, nor what a second output
                 // carries, so such nodes skip the index.
-                if *computed == 0
+                if *num_computed_tokens == 0
                     && pages.is_empty()
                     && spec.state_pages.is_none()
                     && reading.is_none()
@@ -1229,14 +1233,14 @@ impl Scheduler {
                         cached = (i + 1) * tpp as usize;
                     }
                     // The last token must be recomputed to produce logits.
-                    *computed = cached.min(tokens.len().saturating_sub(1));
+                    *num_computed_tokens = cached.min(tokens.len().saturating_sub(1));
                 }
                 // Placeholders run as far as their positions have come (the pages taken above are that far).
                 let n_tok = match chunk_end {
-                    Some(end) => end - *computed,
-                    None => (tokens.len() - *computed).min(room as usize),
+                    Some(end) => end - *num_computed_tokens,
+                    None => (tokens.len() - *num_computed_tokens).min(room as usize),
                 };
-                let end = *computed + n_tok;
+                let end = *num_computed_tokens + n_tok;
                 // A decode row may run several steps, each sampled token the next one's input.
                 let decode =
                     n_tok == 1 && *generated > 0 && end == tokens.len() && reading.is_none();
@@ -1277,28 +1281,28 @@ impl Scheduler {
                     && reading
                         .as_ref()
                         .is_none_or(|r| r.consumed + embeds.len() as u64 > 0);
-                let chunk = tokens[*computed..end].to_vec();
+                let chunk = tokens[*num_computed_tokens..end].to_vec();
                 let positions = n_tok + steps as usize - 1;
                 let res = Resource {
                     tokens: positions as u64,
                     tokens_ctx: (positions * (end - *base)) as u64,
-                    state_bytes: spec.state_bytes_per_token * *computed as u64,
+                    state_bytes: spec.state_bytes_per_token * *num_computed_tokens as u64,
                 };
                 // A chunk that lays positions out from what came before: the prompt, or an element's
                 // placeholders, of a node that reads pages.
-                let prompt_chunk = reading
-                    .as_ref()
-                    .is_some_and(|r| *computed < r.prompt || chunk.iter().any(|&t| t < 0));
+                let prompt_chunk = reading.as_ref().is_some_and(|r| {
+                    *num_computed_tokens < r.prompt || chunk.iter().any(|&t| t < 0)
+                });
                 let context = if prompt_chunk {
-                    tokens[..*computed].to_vec()
+                    tokens[..*num_computed_tokens].to_vec()
                 } else if sample && sampling.repetition_penalty != 1.0 {
-                    distinct(&tokens[..*computed])
+                    distinct(&tokens[..*num_computed_tokens])
                 } else {
                     Vec::new()
                 };
                 let kind = RowKind::Autoregressive {
                     tokens: chunk,
-                    start: *computed as u64,
+                    start: *num_computed_tokens as u64,
                     pages: pages.clone(),
                     base: *base as u64,
                     state: state.clone(),
@@ -1328,13 +1332,13 @@ impl Scheduler {
         if let RowKind::Autoregressive { .. } = kind {
             let (class, tpp) = (spec.kv_class.unwrap(), spec.tokens_per_page);
             if let NodeState::Autoregressive {
-                computed,
+                num_computed_tokens,
                 pages,
                 base,
                 ..
             } = &mut session.nodes[n]
             {
-                let need = computed.div_ceil(tpp as usize) - *base / tpp as usize;
+                let need = num_computed_tokens.div_ceil(tpp as usize) - *base / tpp as usize;
                 for p in pages.drain(need..) {
                     self.arena.free(class, p);
                 }
@@ -1397,7 +1401,7 @@ impl Scheduler {
                 },
                 NodeState::Autoregressive {
                     tokens,
-                    computed,
+                    num_computed_tokens,
                     pages,
                     base,
                     state,
@@ -1422,8 +1426,8 @@ impl Scheduler {
                     RowOutput::Elements(extras) => (Vec::new(), extras),
                     RowOutput::Nothing => (Vec::new(), Vec::new()),
                 };
-                // The step computed the chunk and each sampled token but the last, as the next one's input.
-                *computed += chunk.len() + sampled.len().saturating_sub(1);
+                // The step num_computed_tokens the chunk and each sampled token but the last, as the next one's input.
+                *num_computed_tokens += chunk.len() + sampled.len().saturating_sub(1);
                 // Until the extras are pushed, the step's emit pages are ours to give back.
                 let checked = (|| -> Result<(), &'static str> {
                     if *sample == sampled.is_empty() {
@@ -1515,7 +1519,7 @@ impl Scheduler {
                     }
                 }
                 // A node asked for no tokens is over once its whole prompt has run.
-                over |= sampling.max_new == 0 && *computed == tokens.len();
+                over |= sampling.max_new == 0 && *num_computed_tokens == tokens.len();
                 if over {
                     *done = true;
                     finished = true;
@@ -1525,7 +1529,7 @@ impl Scheduler {
                 }
                 // Publish newly completed blocks.
                 let (class, tpp) = (spec.kv_class.unwrap(), spec.tokens_per_page);
-                let full = *computed / tpp as usize;
+                let full = *num_computed_tokens / tpp as usize;
                 while *indexed < full
                     && spec.state_pages.is_none()
                     && reading.is_none()
@@ -1545,10 +1549,12 @@ impl Scheduler {
                         }
                     }
                 } else if spec.sliding_window > 0 {
-                    // The next step, at position `computed`, attends to the `context` positions ending
+                    // The next step, at position `num_computed_tokens`, attends to the `context` positions ending
                     // with its own: the pages wholly before those go back.
                     let tpp = tpp as usize;
-                    let first = (*computed + 1).saturating_sub(spec.sliding_window as usize) / tpp;
+                    let first = (*num_computed_tokens + 1)
+                        .saturating_sub(spec.sliding_window as usize)
+                        / tpp;
                     let have = *base / tpp;
                     for p in pages.drain(..first.saturating_sub(have)) {
                         self.arena.free(class, p);
@@ -1862,7 +1868,7 @@ impl Scheduler {
                         .all(|s| !matches!(s, NodeState::Autoregressive { reading: Some(_), .. }))
                     && r.nodes
                         .iter()
-                        .any(|s| matches!(s, NodeState::Autoregressive { computed, .. } if *computed > 0))
+                        .any(|s| matches!(s, NodeState::Autoregressive { num_computed_tokens, .. } if *num_computed_tokens > 0))
             })
             .max_by_key(|(_, r)| r.seq)
             .map(|(&id, _)| id);
@@ -1870,7 +1876,7 @@ impl Scheduler {
         let session = self.sessions.get_mut(&id).unwrap();
         for (n, state) in session.nodes.iter_mut().enumerate() {
             if let NodeState::Autoregressive {
-                computed,
+                num_computed_tokens,
                 pages,
                 base,
                 state: resident,
@@ -1888,7 +1894,7 @@ impl Scheduler {
                         self.arena.free(state_class, p);
                     }
                 }
-                *computed = 0;
+                *num_computed_tokens = 0;
                 *base = 0;
                 *indexed = 0;
             }
@@ -1941,7 +1947,7 @@ impl Scheduler {
         match &mut session.nodes[n] {
             NodeState::Autoregressive {
                 tokens,
-                computed,
+                num_computed_tokens,
                 pages,
                 base,
                 state,
@@ -1958,24 +1964,24 @@ impl Scheduler {
                 hashes.truncate(keep / spec.tokens_per_page as usize);
                 *generated = head as u32;
                 // The kept last token is re-run to regenerate its logits.
-                *computed = (*computed).min(keep - 1);
+                *num_computed_tokens = (*num_computed_tokens).min(keep - 1);
                 if let Some((state_class, _)) = spec.state_pages {
                     // Recurrent state cannot be rewound: recompute from the start.
-                    *computed = 0;
+                    *num_computed_tokens = 0;
                     for p in state.drain(..) {
                         self.arena.free(state_class, p);
                     }
                 }
                 let (class, tpp) = (spec.kv_class.unwrap(), spec.tokens_per_page);
-                if *computed < *base {
+                if *num_computed_tokens < *base {
                     // Before what a context bound kept: from the start again.
-                    *computed = 0;
+                    *num_computed_tokens = 0;
                     *base = 0;
                     for p in pages.drain(..) {
                         self.arena.free(class, p);
                     }
                 }
-                let need = computed.div_ceil(tpp as usize) - *base / tpp as usize;
+                let need = num_computed_tokens.div_ceil(tpp as usize) - *base / tpp as usize;
                 *indexed = (*indexed).min(need);
                 for p in pages.drain(need..) {
                     self.arena.free(class, p);
@@ -2032,10 +2038,10 @@ fn input_of(session: &Session, n: usize) -> (usize, &Stream) {
 /// How far the placeholders a node that reads pages has to run reach, when it has some: its prompt, as
 /// long as that has not run; then an element it took (`feed`).  A node that samples one token a position
 /// has none pending once it has a token: the page rides with it.
-fn holes(tokens: &[i32], computed: usize, reading: &Reading) -> Option<usize> {
-    if computed < reading.prompt {
+fn holes(tokens: &[i32], num_computed_tokens: usize, reading: &Reading) -> Option<usize> {
+    if num_computed_tokens < reading.prompt {
         Some(reading.prompt)
-    } else if tokens[computed..].iter().any(|&t| t < 0) {
+    } else if tokens[num_computed_tokens..].iter().any(|&t| t < 0) {
         Some(tokens.len())
     } else {
         None
@@ -2047,7 +2053,7 @@ fn holes(tokens: &[i32], computed: usize, reading: &Reading) -> Option<usize> {
 fn settled(session: &Session, n: usize) -> bool {
     let NodeState::Autoregressive {
         tokens,
-        computed,
+        num_computed_tokens,
         reading: Some(r),
         done: false,
         ..
@@ -2057,8 +2063,8 @@ fn settled(session: &Session, n: usize) -> bool {
     };
     let (_, input) = input_of(session, n);
     input.closed() == Some(r.consumed)
-        && !tokens[*computed..].iter().any(|&t| t < 0)
-        && (r.stopped || (r.consumed == 0 && *computed >= r.prompt))
+        && !tokens[*num_computed_tokens..].iter().any(|&t| t < 0)
+        && (r.stopped || (r.consumed == 0 && *num_computed_tokens >= r.prompt))
 }
 
 /// When position `pos` of `stream` must be ready: its clock's time, less the clock's lead.
@@ -2137,14 +2143,17 @@ fn distinct(tokens: &[i32]) -> Vec<i32> {
     v
 }
 
-/// The end of the longest prefix of a prompt whose positions are all there: from `computed`, every
+/// The end of the longest prefix of a prompt whose positions are all there: from `num_computed_tokens`, every
 /// placeholder (-1) up to it has one of the `head` input positions that have arrived.
-fn arrived(prompt: &[i32], computed: usize, head: u64) -> usize {
-    let mut holes = prompt[..computed].iter().filter(|&&t| t < 0).count() as u64;
-    for (i, &t) in prompt[computed..].iter().enumerate() {
+fn arrived(prompt: &[i32], num_computed_tokens: usize, head: u64) -> usize {
+    let mut holes = prompt[..num_computed_tokens]
+        .iter()
+        .filter(|&&t| t < 0)
+        .count() as u64;
+    for (i, &t) in prompt[num_computed_tokens..].iter().enumerate() {
         if t < 0 {
             if holes == head {
-                return computed + i;
+                return num_computed_tokens + i;
             }
             holes += 1;
         }
@@ -2797,7 +2806,7 @@ mod tests {
             s.complete(l[0].id, vec![RowOutput::Token(1)], 0.001)
                 .unwrap();
         }
-        // 23 tokens computed: 5 full blocks in the index plus one partial page.
+        // 23 tokens num_computed_tokens: 5 full blocks in the index plus one partial page.
         assert_eq!(s.arena.available(kv), 2);
         assert!(s.preempt(u64::MAX));
         assert_eq!(s.arena.available(kv), 3);
@@ -2840,12 +2849,14 @@ mod tests {
         assert_eq!(pages.len(), 5);
         let session = &s.sessions[&2];
         let NodeState::Autoregressive {
-            computed, pages, ..
+            num_computed_tokens,
+            pages,
+            ..
         } = &session.nodes[0]
         else {
             panic!()
         };
-        assert_eq!((*computed, pages.len()), (0, 0));
+        assert_eq!((*num_computed_tokens, pages.len()), (0, 0));
     }
 
     #[test]
@@ -3209,7 +3220,7 @@ mod tests {
             nodes: vec![
                 NodeState::Autoregressive {
                     tokens: vec![1],
-                    computed: 1,
+                    num_computed_tokens: 1,
                     pages: vec![],
                     base: 0,
                     state: vec![],
@@ -3309,7 +3320,7 @@ mod tests {
         let NodeState::Autoregressive {
             tokens,
             generated,
-            computed,
+            num_computed_tokens,
             done,
             ..
         } = &session.nodes[0]
@@ -3320,7 +3331,7 @@ mod tests {
             (tokens.as_slice(), *generated, *done),
             ([1, 2, 3, 5].as_slice(), 1, false)
         );
-        assert!(*computed <= 4);
+        assert!(*num_computed_tokens <= 4);
         assert_eq!(session.streams[0].head(), 1);
         let NodeState::Window { consumed, .. } = &session.nodes[1] else {
             panic!()
@@ -3707,7 +3718,7 @@ mod fed_tests {
         // there, then the first page after it, sampling at the end.
         assert_eq!(downstream_rows[0], (0, 5, false, vec![-1; 5]));
         assert_eq!(downstream_rows[1], (5, 1, true, vec![-1]));
-        // The upstream computed 7 positions (5 prompt, 2 decode inputs); after the
+        // The upstream num_computed_tokens 7 positions (5 prompt, 2 decode inputs); after the
         // 6 the prompt took, one page remains, then the downstream runs on nothing.
         let decode: Vec<(usize, usize)> = downstream_rows[2..].iter().map(|r| (r.0, r.1)).collect();
         assert_eq!(decode, vec![(6, 1), (7, 0), (8, 0), (9, 0)]);
