@@ -283,10 +283,10 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
         rids.append(rid)
     # The engine runs on its own thread, as the server runs it; this one is the calls' microphones.
     import gc
-    import sys
     import threading
 
-    sys.setswitchinterval(0.0005)
+    # The interpreter's default switch interval stays: five threads handing the lock over every half millisecond
+    # (the server's setting, for one request's answer) left the lanes with a tenth of their time at 64 calls.
     gc.collect()
     gc.freeze()
     gc.set_threshold(50_000, 20, 20)
@@ -331,6 +331,9 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
     while len(engine) and time.perf_counter() - t < 30:
         time.sleep(0.01)
     print(f"N={n}: done, {len(engine)} requests left, ended {sorted(set(ended.values()))}", flush=True)
+    for rid in rids:
+        if rid not in ended:
+            engine.abort(rid)  # a call that did not end in time is hung up on, so the next run starts clean
     stop.set()
     thread.join()
     gc.callbacks.remove(on_gc)
@@ -341,7 +344,7 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
     for rid in rids:
         k = min(len(sent[rid]), len(got[rid]))
         lat.extend(g - s for s, g in zip(sent[rid][:k], got[rid][:k]))
-    lat = np.array(lat) * 1e3
+    lat = np.array(lat or [float("nan")]) * 1e3
     r = {"sessions": n, "frames_per_session": frames, "seconds": seconds, "spread": spread,
          "pcm_frames": int(sum(len(got[rid]) for rid in rids)),
          "missing_pcm_frames": int(sum(len(sent[rid]) - len(got[rid]) for rid in rids)),
