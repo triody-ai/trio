@@ -188,6 +188,48 @@ composable graph 加 Stage–Process–GPU：
 第 2 条是单卡就能演示的：两种会话同时跑，PersonaPlex 的帧 p99 不因为 MiniCPM-o
 会话加入而变。
 
+## 收益预估 [估]
+
+全部是推的，没上过机。第一个上机要验的就是它。
+
+| | vLLM-Omni 今天 | SGLang-Omni 今天 | omni 上限 [估] |
+|---|---|---|---|
+| PersonaPlex，一张 H100，零迟到 | 默认 2 路；社区 PR 测到 8 路 p99 约 150 ms；KV 分区够 11 路 | 默认 1 路，Mimi 编码一次一路 | 显存限 40 路（4 分钟上下文），2 分钟上下文 80 路；算力限约 100 路 |
+| MiniCPM-o，一张 H200 | 没公布 | 8 路，平均响应 2.59 s | 20 到 35 路 |
+| 每帧引擎路径（PersonaPlex） | 单路 26 ms，8 路 57 ms，斜率约 4.4 ms 一路 | 没公布 | 12 到 15 ms，斜率 0.5 ms 一路 |
+
+PersonaPlex 一步的时间，N 路一车：
+
+```
+T(N) ≈ 5.3 ms  读一遍 16 GB 权重，3 TB/s
+     + 0.5 N   每路读自己的 KV，3000 帧 × 0.5 MB
+     + 3       depth transformer，8 个 codebook 串行
+     + 2       Mimi 编解码、采样、杂项
+     ≈ 10 + 0.5 N  ms
+```
+
+每 80 ms 一个周期，每周期发 k 车：GPU 时间 `k × 10 + 0.5 N ≤ 80`，最坏等待
+`80 / k + T(N / k) ≤ 75`。k = 2 到 3 时 N 到 100；k 每多一，固定的 10 ms 就多付一次。
+显存 `(80 − 16 − 4) / 1.5 GB` 是 40 路，先到顶。
+
+vLLM-Omni 实测的 4.4 ms 一路，带宽只解释 0.5 ms；差的 3.9 ms 是见活就发车、
+每路一个 Mimi 编码器串行、每帧走一遍请求路径。按它推零迟到约 12 路，和它的 KV
+分区 11 路在同一个地方封顶。SGLang-Omni 的 MiniCPM-o 8 路不是显存限的（H200 有
+141 GB），是每拍串行过四级队列加 gather 窗口的延迟结构限的。
+
+四根杠杆各买到的：
+
+| 杠杆 | 买到 |
+|---|---|
+| 等：有余量不发车 | 固定成本从 N × 10 ms 到 25 ms，算力上限约 12 路到约 100 路。最大的一根，也最便宜：几十行 `tick` |
+| 一个 arena 加 lookback | 显存上限 11 到 40 到 80 |
+| 一个调度器看整图 | 没有 stage 间队列：vo 的 connector 轮询 10 ms，so 的 gather 22.5 ms，省下的全变成余量 |
+| 按 stepper 批处理 | Mimi 编码 N × 1 到 2 ms 变成 2 ms；40 路时单独这一项就是能与不能 |
+
+会错在哪里：4.4 ms 斜率来自一个社区 PR，16 路那组客户端自己卡了；以上假设 Moshi
+stepper 有 CUDA graph 和融合 kernel，还没写；80 ms 声学延迟是模型的，谁都省不掉；
+真实流量帧相位散开，对「等」有利。
+
 ## 服务
 
 `/v1/realtime`，OpenAI Realtime 协议，WebSocket。两个模型同一端点，plan 从 checkpoint
