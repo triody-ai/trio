@@ -80,6 +80,7 @@ class DecodeGraphs:
             g = torch.cuda.CUDAGraph()
             with capturing(g, self.device, pool):
                 out = self.forward(batch)
+            g.replay()  # the first replay uploads the graph: here, not on a call's first step
             self.tuple = isinstance(out, tuple)
             self.graphs[n] = (g, out if self.tuple else (out,), batch)
         torch.cuda.synchronize(self.device)
@@ -224,6 +225,7 @@ class PrefillGraphs:
             g = torch.cuda.CUDAGraph()
             with capturing(g, self.device, pool):
                 out = self.forward(batch, embeds)
+            g.replay()  # the first replay uploads the graph: here, not on a call's prompt
             self.tuple = isinstance(out, tuple)
             self.graphs[n] = (g, out if self.tuple else (out,), batch)
         torch.cuda.synchronize(self.device)

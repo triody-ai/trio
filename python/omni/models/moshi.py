@@ -31,6 +31,8 @@ import tarfile
 from dataclasses import dataclass
 from pathlib import Path
 
+import time
+
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -389,6 +391,7 @@ class Moshi(Stepper):
         m = self.lm.manifest
         self.manifest = Manifest(name=m.name, autoregressive=True, max_tokens=m.max_tokens, max_rows=m.max_rows, kv=m.kv,
                                  state_bytes_per_token=m.state_bytes_per_token)
+        self.trace: list | None = None  # a bench sets a list: the first steps' parts, timed
         #: The token that ends a conversation, and the text's default sampling.
         self.end_token = self.cfg.text_initial
         self.sampling = {**SAMPLING, "eos": [self.end_token]}
@@ -531,6 +534,7 @@ class Moshi(Stepper):
             graph = torch.cuda.CUDAGraph()
             with capturing(graph, self.device, pool):
                 out = self.depformer.predict(buf)
+            graph.replay()  # the first replay uploads the graph: here, not on a call's first frame
             self.predictions[n] = (graph, buf, out)
 
     def _predict(self, hidden: torch.Tensor, text: torch.Tensor, greedy: list[bool]) -> torch.Tensor:
@@ -586,9 +590,13 @@ class Moshi(Stepper):
         if not rows:
             return outs
         decode = all(r.sample for r in rows)
+        trace = self.trace if self.trace is not None and len(self.trace) < 8 else None
+        mark = self._mark(trace)
         if decode and self.graphs is not None and self.graphs.fits(rows):
             self.inputs[: len(rows)] = self._heard(rows)
+            mark("heard")
             logits, h = self.graphs.run(rows)
+            mark("graph")
             sm = Sampling.build(rows, self.device)
         else:
             batch = ArBatch.build(rows, lm.tpp, lm.ppc, self.device)
@@ -607,15 +615,42 @@ class Moshi(Stepper):
             sm = batch.sampling
         if not sm.rows:
             return outs
+        mark("forward")
         text = sample(logits, sm, self.generator)
+        mark("sample")
         greedy = [rows[i].sampling["temperature"] <= 0 for i in sm.rows]
         codes = self._predict(h, text, greedy).cpu().numpy()
+        mark("predict")
         said = [rows[i] for i in sm.rows]
         text = text.cpu().numpy()  # one copy for every row's token; a `text[j]` a row is a sync a row
         frames = self.table.close(self._slots(said), text, codes)
         for j, row in enumerate(sm.rows):
             outs[live[row]] = (int(text[j]), [(("tokens", frames[j, 1:].tolist()), 1)])
+        mark("close")
+        if trace is not None:
+            self.trace.append((len(rows), decode, mark.parts))
         return outs
+
+    def _mark(self, trace):
+        """A timer over the parts of a step, when `self.trace` is a list with room: `mark(name)` syncs the
+        device and records the milliseconds since the last mark in `mark.parts`."""
+        if trace is None:
+            def mark(name):
+                pass
+            mark.parts = None
+            return mark
+        last = [time.perf_counter()]
+        parts: list = []
+
+        def mark(name):
+            if self.device.type == "cuda":
+                torch.cuda.synchronize(self.device)
+            now = time.perf_counter()
+            parts.append((name, round((now - last[0]) * 1e3, 1)))
+            last[0] = now
+
+        mark.parts = parts
+        return mark
 
 
 # ----- Mimi -----
@@ -669,6 +704,7 @@ class _Slots:
         graph = torch.cuda.CUDAGraph()
         with capturing(graph, self.device):
             self.outputs = self._run()
+        graph.replay()  # the first replay uploads the graph: here, not on a call's first frame
         torch.cuda.synchronize(self.device)
         self.graph = graph
         self.mimi.reset_streaming()
@@ -686,14 +722,14 @@ class _Slots:
         """The slot of `request`: a fresh one when it is new (its state as reset at bind, or reset now with every
         other slot a call left)."""
         if request not in self.of:
-            if not self.free:
-                raise RuntimeError(f"Mimi has {self.slots} slots and all are taken")
-            if self.dirty:
+            if not self.free and self.dirty:
                 reset = torch.zeros(self.slots, dtype=torch.bool)
                 reset[self.dirty] = True
                 self.mimi.reset_streaming(reset.to(self.device))
                 self.free.extend(self.dirty)
                 self.dirty.clear()
+            if not self.free:
+                raise RuntimeError(f"Mimi has {self.slots} slots and all are taken")
             self.of[request] = self.free.pop()
         return self.of[request]
 

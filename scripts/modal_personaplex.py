@@ -323,6 +323,7 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
             schedule.setdefault(round(start + phase[i] + f * period, 6), []).append((i, f))
     import torch
 
+    moshi.trace = []
     stats0 = torch.cuda.memory_stats()
     print(f"N={n}: {len(rids)} calls submitted, free memory {torch.cuda.mem_get_info()[0] >> 30} GiB", flush=True)
     seen, since = 0, start  # nothing is expected before the clock starts
@@ -359,7 +360,10 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
             print(f"N={n}: {k} frame times in, {sum(len(v) for v in got.values())} pcm frames out, "
                   f"{len(engine)} requests, {len(ended)} ended", flush=True)
     for rid in rids:
-        engine.close(rid, "mic")
+        try:
+            engine.close(rid, "mic")
+        except ValueError:
+            pass  # a call that already failed
     t = time.perf_counter()
     while len(engine) and time.perf_counter() - t < 30:
         time.sleep(0.01)
@@ -386,7 +390,7 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
         worst = max((got[rid][f] - sent[rid][f] for rid in rids if f < min(len(sent[rid]), len(got[rid]))), default=float("nan"))
         by_frame.append(round(worst * 1e3, 1))
     lat = np.array(lat or [float("nan")]) * 1e3
-    r = {"sessions": n, "allocator": allocator, "worst_by_frame_ms": by_frame, "launches": slow, "frames_per_session": frames, "seconds": seconds, "spread": spread,
+    r = {"sessions": n, "allocator": allocator, "worst_by_frame_ms": by_frame, "launches": slow, "steps": moshi.trace, "frames_per_session": frames, "seconds": seconds, "spread": spread,
          "pcm_frames": int(sum(len(got[rid]) for rid in rids)),
          "missing_pcm_frames": int(sum(len(sent[rid]) - len(got[rid]) for rid in rids)),
          "latency_ms": {"p50": float(np.percentile(lat, 50)), "p90": float(np.percentile(lat, 90)),
