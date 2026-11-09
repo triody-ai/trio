@@ -1,5 +1,5 @@
 //! Python bindings.  One object, `Scheduler`, owns the arena, the streams
-//! and the requests; Python drives it with `tick` and `complete`.
+//! and the sessions; Python drives it with `tick` and `complete`.
 //!
 //! Values cross the boundary as plain Python data: launches and rows are
 //! small frozen objects, payloads are tuples:
@@ -189,7 +189,7 @@ fn by_index<T>(
 /// One row of a launch.  Only the fields of its `kind` are set.
 #[pyclass(frozen, get_all, module = "omni._core")]
 pub struct Row {
-    pub request: u64,
+    pub session: u64,
     pub node: usize,
     /// How its node advances: "autoregressive" | "window" | "denoise"
     pub kind: String,
@@ -239,7 +239,7 @@ fn elements_to_py(py: Python<'_>, elements: &[Element]) -> PyResult<Vec<(u64, u6
 
 fn row_to_py(py: Python<'_>, r: &crate::sched::Row) -> PyResult<Py<Row>> {
     let mut row = Row {
-        request: r.request,
+        session: r.session,
         node: r.node,
         kind: String::new(),
         tokens: Vec::new(),
@@ -338,11 +338,11 @@ pub struct PyScheduler {
 }
 
 impl PyScheduler {
-    /// Stream `name` of request `id`'s pipeline.
+    /// Stream `name` of session `id`'s pipeline.
     fn stream(&self, id: u64, name: &str) -> PyResult<usize> {
         self.inner
             .pipeline(id)
-            .ok_or_else(|| PyValueError::new_err("unknown request"))?
+            .ok_or_else(|| PyValueError::new_err("unknown session"))?
             .find(name)
             .ok_or_else(|| PyKeyError::new_err(format!("no stream {name}")))
     }
@@ -492,7 +492,7 @@ impl PyScheduler {
         })
     }
 
-    // ----- requests -----
+    // ----- sessions -----
 
     /// `prompts`, `sampling` and `conds` are keyed by node, `clocks` and `inputs` by stream: by name.
     #[pyo3(signature = (id, pipeline, prompts, sampling=None, clocks=None, conds=None, now_ns=0, inputs=None))]
@@ -632,9 +632,9 @@ impl PyScheduler {
     }
 
     /// Events since the last call:
-    ///   ("output", request, stream, pos, len, payload)
-    ///   ("finished", request)
-    ///   ("failed", request, reason)
+    ///   ("output", session, stream, pos, len, payload)
+    ///   ("finished", session)
+    ///   ("failed", session, reason)
     fn events(&mut self, py: Python<'_>) -> PyResult<Vec<Py<PyAny>>> {
         self.inner
             .drain_events()
@@ -642,32 +642,32 @@ impl PyScheduler {
             .map(|e| {
                 let t = match e {
                     Event::Output {
-                        request,
+                        session,
                         stream,
                         element,
                     } => PyTuple::new(
                         py,
                         [
                             "output".into_pyobject(py)?.into_any(),
-                            request.into_pyobject(py)?.into_any(),
+                            session.into_pyobject(py)?.into_any(),
                             stream.as_str().into_pyobject(py)?.into_any(),
                             element.pos.into_pyobject(py)?.into_any(),
                             element.len.into_pyobject(py)?.into_any(),
                             payload_to_py(py, &element.payload)?.into_bound(py),
                         ],
                     )?,
-                    Event::Finished { request } => PyTuple::new(
+                    Event::Finished { session } => PyTuple::new(
                         py,
                         [
                             "finished".into_pyobject(py)?.into_any(),
-                            request.into_pyobject(py)?.into_any(),
+                            session.into_pyobject(py)?.into_any(),
                         ],
                     )?,
-                    Event::Failed { request, reason } => PyTuple::new(
+                    Event::Failed { session, reason } => PyTuple::new(
                         py,
                         [
                             "failed".into_pyobject(py)?.into_any(),
-                            request.into_pyobject(py)?.into_any(),
+                            session.into_pyobject(py)?.into_any(),
                             reason.as_str().into_pyobject(py)?.into_any(),
                         ],
                     )?,

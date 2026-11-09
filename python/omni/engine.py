@@ -27,7 +27,7 @@ from .pipeline import Pipeline
 from .stepper import Binding, Stepper
 from .worker import ProcessLane, Workers
 
-#: ("output", request, stream, pos, len, payload) | ("finished", request) | ("failed", request, reason)
+#: ("output", session, stream, pos, len, payload) | ("finished", session) | ("failed", session, reason)
 Event = tuple
 log = logging.getLogger("omni")
 
@@ -132,14 +132,14 @@ class Engine:
             self.arenas = [self.arena] + [self.arena.beside(d, n) for d, n in zip(self.devices[1:], sizes[1:])]
         self.where: list[torch.device] = []  # stepper -> its device (a group's leader)
         self.groups: list[tuple[int, ...]] = []  # stepper -> its devices, by index
-        #: Per stepper: requests over since its last step.  It drops them on its own thread, before its next
-        #: step, so `end` never runs under a step that still has the request.
+        #: Per stepper: sessions over since its last step.  It drops them on its own thread, before its next
+        #: step, so `end` never runs under a step that still has the session.
         self.ended: list[set[int]] = []
         self.steppers: list[Stepper] = []
         self.lock = threading.Lock()
         self.wake = threading.Condition(self.lock)
         self.callbacks: dict[int, Callable[[Event], None]] = {}
-        #: Called once per tick with every event of the tick, before per-request callbacks.
+        #: Called once per tick with every event of the tick, before per-session callbacks.
         self.on_events: Callable[[list[Event]], None] | None = None
         self.next_id = 1
 
@@ -259,60 +259,60 @@ class Engine:
                 how[m.name] = f"{m.advance} on {self.on(sid)}"
         return pipeline.explain(how)
 
-    # ----- requests -----
+    # ----- sessions -----
 
     def open(self, pipeline: Pipeline, prompts: dict, sampling: dict | None = None, clocks: dict[str, Clock] | None = None,
                on_event: Callable[[Event], None] | None = None, conds: dict | None = None,
                inputs: dict | None = None) -> int:
-        """A request on `pipeline`.  By node name: `prompts`, `sampling` and `conds`, handed to every row of the node.
+        """A session on `pipeline`.  By node name: `prompts`, `sampling` and `conds`, handed to every row of the node.
         By stream name: `clocks`, which date a node's first output or a stream the client gives, and `inputs`,
         what the client gives on a stream no node writes: its elements [(payload, positions), ...], whole.  A
         given stream left out stays open: the client `append`s to it as the world comes in, and `close`s it."""
         clocks = {s: c.ns() for s, c in (clocks or {}).items()}
         with self.wake:
-            rid = self.next_id
+            session = self.next_id
             self.next_id += 1
-            self.core.open(rid, pipeline.to_dict(), prompts, sampling or {}, clocks, conds or {}, time.monotonic_ns(),
+            self.core.open(session, pipeline.to_dict(), prompts, sampling or {}, clocks, conds or {}, time.monotonic_ns(),
                              inputs or {})
             if on_event is not None:
-                self.callbacks[rid] = on_event
+                self.callbacks[session] = on_event
             self.wake.notify()
-        return rid
+        return session
 
     def submit(self, *args, **kw) -> int:
-        """`open`, by the name it had while a request was whole at once."""
+        """`open`, by the name it had while a session was whole at once."""
         warnings.warn("Engine.submit is Engine.open", DeprecationWarning, stacklevel=2)
         return self.open(*args, **kw)
 
-    def append(self, rid: int, stream: str, elements: list) -> None:
+    def append(self, session: int, stream: str, elements: list) -> None:
         """More of a stream the client gives (one `open` was given nothing on): its elements,
         [(payload, positions), ...], behind what is there.  The stream's window bounds how far the client may
         run ahead of the slowest reader; past it, a ValueError."""
         with self.wake:
-            self.core.append(rid, stream, elements)
+            self.core.append(session, stream, elements)
             self.wake.notify()
 
-    def close(self, rid: int, stream: str) -> None:
+    def close(self, session: int, stream: str) -> None:
         """Nothing more comes on a stream the client gives: its readers finish what is there and end."""
         with self.wake:
-            self.core.close(rid, stream)
+            self.core.close(session, stream)
             self.wake.notify()
 
-    def abort(self, rid: int) -> None:
+    def abort(self, session: int) -> None:
         with self.lock:
-            self.core.abort(rid)
-            self.callbacks.pop(rid, None)
-            self._end(rid)
+            self.core.abort(session)
+            self.callbacks.pop(session, None)
+            self._end(session)
 
-    def _end(self, rid: int) -> None:
+    def _end(self, session: int) -> None:
         """With the lock held."""
         for ended in self.ended:
-            ended.add(rid)
+            ended.add(session)
 
-    def truncate(self, rid: int, stream: str, at: int) -> None:
+    def truncate(self, session: int, stream: str, at: int) -> None:
         """Drop `stream` from position `at` on: its writer, and every node downstream of it, roll back with it."""
         with self.wake:
-            self.core.truncate(rid, stream, at)
+            self.core.truncate(session, stream, at)
             self.wake.notify()
 
     def __len__(self) -> int:
@@ -329,7 +329,7 @@ class Engine:
             launches = self._launch()
             if self.lanes:
                 if not launches and (self.flying or self.core.wake_ns() is not None):
-                    # A lane that lands ticks for itself; a request coming in wakes this thread too; a launch
+                    # A lane that lands ticks for itself; a session coming in wakes this thread too; a launch
                     # held for its deadline is ticked for when it is due.
                     self.wake.wait(timeout=self._nap())
                 if launches or self.flying:
@@ -348,7 +348,7 @@ class Engine:
         return min(0.05, max(0.0, (wake - time.monotonic_ns()) / 1e9))
 
     def _drop_ended(self, sid: int | None = None) -> None:
-        """Let steppers drop the requests that are over: one before its step, or all when nothing is in flight
+        """Let steppers drop the sessions that are over: one before its step, or all when nothing is in flight
         (only the thread that ticks launches, so nothing starts meanwhile).  A worker's steppers hear of them
         with their next launch instead."""
         if self.workers is not None:
@@ -356,12 +356,12 @@ class Engine:
         for i in range(len(self.steppers)) if sid is None else (sid,):
             with self.lock:
                 ended, self.ended[i] = self.ended[i], set()
-            for rid in ended:
-                self.steppers[i].end(rid)
+            for session in ended:
+                self.steppers[i].end(session)
 
     def _launch(self) -> list:
         """With the lock held: what the scheduler would run now, handed to the lanes when there are lanes; and
-        what a tick itself decided (a node over once its input closed, a request starved), to its callbacks."""
+        what a tick itself decided (a node over once its input closed, a session starved), to its callbacks."""
         launches = self.core.tick(time.monotonic_ns())
         self._dispatch(self.core.events())
         if self.lanes:
@@ -386,14 +386,14 @@ class Engine:
 
     def _report(self, launch, outputs, elapsed: float, lane: bool = True) -> None:
         """What a launch made, or the exception it raised, to the scheduler; and, from a lane, the next tick."""
-        log.debug("%s: %d rows in %.1f ms, of requests %s", self.steppers[launch.stepper].manifest.name,
-                  len(launch.rows), elapsed * 1e3, [r.request for r in launch.rows])
+        log.debug("%s: %d rows in %.1f ms, of sessions %s", self.steppers[launch.stepper].manifest.name,
+                  len(launch.rows), elapsed * 1e3, [r.session for r in launch.rows])
         with self.wake:
             if isinstance(outputs, Exception):
                 self.core.fail_launch(launch.id, f"{type(outputs).__name__}: {outputs}")
             else:
                 self.core.complete(launch.id, outputs, elapsed)
-            # Under the lock, so two threads' events reach a request in the order the core made them.
+            # Under the lock, so two threads' events reach a session in the order the core made them.
             self._dispatch(self.core.events())
             if lane:
                 self.flying -= 1
@@ -407,7 +407,7 @@ class Engine:
                 if self.step():
                     continue
                 with self.wake:
-                    # Lanes tick when they land, and only an event (a request, input, a landing, a held launch
+                    # Lanes tick when they land, and only an event (a session, input, a landing, a held launch
                     # coming due) makes work.
                     self.wake.wait(timeout=self._nap() if len(self.core) == 0 or self.lanes else min(0.001, self._nap()))
         except BaseException:
@@ -430,10 +430,10 @@ class Engine:
         if self.on_events is not None and events:
             self.on_events(events)
         for e in events:
-            rid = e[1]
-            cb = self.callbacks.get(rid)
+            session = e[1]
+            cb = self.callbacks.get(session)
             if cb is not None:
                 cb(e)
             if e[0] != "output":
-                self.callbacks.pop(rid, None)
-                self._end(rid)
+                self.callbacks.pop(session, None)
+                self._end(session)

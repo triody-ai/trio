@@ -18,7 +18,7 @@ The four data structures, in this order:
   Like a stepper motor, it never decides when to move; the scheduler
   pulses it.
 - **Page**: the state a stepper keeps between steps.
-- **Pipeline**: which streams a request joins, and through which steppers.
+- **Pipeline**: which streams a session joins, and through which steppers.
 
 The scheduler does one thing: it keeps every clock on time.
 
@@ -42,7 +42,7 @@ The scheduler does one thing: it keeps every clock on time.
 | `cuda_streams` | A lane's CUDA streams. The only other streams in omni. |
 
 How a node advances is its stepper's to say, once, in its manifest; a
-pipeline only names steppers. A request names what it means: prompts,
+pipeline only names steppers. A session names what it means: prompts,
 sampling and conds by node; clocks and inputs by stream.
 
 ## What it reads like
@@ -72,7 +72,7 @@ def qwen3_omni(thinker="thinker", talker="talker", wav="code2wav") -> Pipeline:
     return p
 ```
 
-A request is said by name:
+A session is said by name:
 
 ```python
 rid = engine.open(

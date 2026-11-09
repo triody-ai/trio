@@ -1,8 +1,8 @@
-"""Plans: which streams a request joins, and through which steppers, as plain data.
+"""Plans: which streams a session joins, and through which steppers, as plain data.
 
 A pipeline is nodes and streams.  A node names the stepper that advances it, the
 streams it reads, if any, and the streams it writes, `node.output`; a stream no
-node writes is one the client gives.  A request names both: its prompts,
+node writes is one the client gives.  A session names both: its prompts,
 sampling and conds by node, its clocks and inputs by stream.
 """
 
@@ -132,7 +132,7 @@ def qwen_omni(thinker: str = "thinker", talker: str = "talker", wav: str = "toke
     The talker's prompt is the whole thinker prompt, so the hidden states'
     window must hold one; the vectors are small and the windows are not a
     knob here.  With `encoder` (the stepper of the thinker's towers), the
-    request's clips and images are the `media` stream, which the encoder
+    session's clips and images are the `media` stream, which the encoder
     turns into one page per token, and the thinker's prompt takes those
     pages where it says -1.
     """

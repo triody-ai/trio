@@ -1,7 +1,7 @@
 """OpenAI-compatible HTTP server.
 
 The engine runs on its own thread.  Each HTTP request becomes one engine
-request; events come back through an asyncio queue.  The server owns
+session; events come back through an asyncio queue.  The server owns
 text: tokenizing, chat templates, stop strings, detokenizing.  The engine
 only ever sees tokens.
 """
@@ -36,9 +36,9 @@ from .tokenizer import Detokenizer, Tokenizer
 
 PIPELINES = ("llm", "orpheus", "dit", "qwen-omni", "qwen3-omni", "personaplex")
 
-#: When a spoken answer's playback is taken to start, after its request; every sample is due
+#: When a spoken answer's playback is taken to start, after its session; every sample is due
 #: then plus its place in the speech, and the deadline is inherited up the graph.  The scheduler
-#: then serves first the stream about to run dry, and a new request's first words.
+#: then serves first the stream about to run dry, and a new session's first words.
 PLAYBACK_S = 0.3
 
 
@@ -91,7 +91,7 @@ class Server:
             self.wav = qwen3_omni.Code2Wav(model)
             steppers += [self.talker, self.wav]
             self.omni_pipeline = pipelines.qwen3_omni()
-            # transformers speaks as Ethan unless told otherwise; so does a request that names no voice.
+            # transformers speaks as Ethan unless told otherwise; so does a session that names no voice.
             names = sorted(self.talker.speakers, key=lambda n: n != "ethan")
             self.voices, self.sample_rate = [n.capitalize() for n in names], qwen3_omni.SAMPLE_RATE
             c = qwen3_omni.config(self.lm.path)
@@ -128,7 +128,7 @@ class Server:
         # switch interval would hand each of them the lock in 5 ms slices.
         sys.setswitchinterval(0.0005)
         # Everything loaded so far stays: a full collection over the weights' and graphs' objects would stop the
-        # engine for the length of a frame, and the per-request objects die young.
+        # engine for the length of a frame, and the per-session objects die young.
         gc.collect()
         gc.freeze()
         gc.set_threshold(50_000, 20, 20)
@@ -136,7 +136,7 @@ class Server:
         self._thread.start()
 
     def warm(self, words: int = 1500) -> None:
-        """Before the first request: a short prompt and a long one through the pipeline the server answers with, so
+        """Before the first session: a short prompt and a long one through the pipeline the server answers with, so
         the kernels each needs (Triton compiles one per block size) are compiled now and not on someone's time."""
         if self.text_pipeline is None:
             return
@@ -168,13 +168,13 @@ class Server:
 
     async def generate(self, pipeline_: pipelines.Pipeline, prompts: dict, sampling: dict, clocks: dict | None = None,
                        conds: dict | None = None, inputs: dict | None = None) -> AsyncIterator[tuple]:
-        """Yield engine events for one request; abort it if the consumer goes away."""
+        """Yield engine events for one session; abort it if the consumer goes away."""
         self.loop = asyncio.get_running_loop()
         queue: asyncio.Queue = asyncio.Queue()
         with self.engine.lock:
-            rid = self.engine.next_id
-            self.queues[rid] = queue
-        rid = self.engine.open(pipeline_, prompts, sampling, clocks, conds=conds, inputs=inputs)
+            session = self.engine.next_id
+            self.queues[session] = queue
+        session = self.engine.open(pipeline_, prompts, sampling, clocks, conds=conds, inputs=inputs)
         done = False
         try:
             while not done:
@@ -182,9 +182,9 @@ class Server:
                 done = e[0] != "output"
                 yield e
         finally:
-            self.queues.pop(rid, None)
+            self.queues.pop(session, None)
             if not done:
-                self.engine.abort(rid)
+                self.engine.abort(session)
 
     def open(self, pipeline_: pipelines.Pipeline, prompt: list[int], media: list) -> tuple[list[int], dict, list[int]]:
         """The prompt with each clip's and image's token opened into its placeholders; the media as the pipeline's input; the images' grids."""
@@ -261,7 +261,7 @@ def _stops(body: dict) -> list[str]:
 
 
 class Completion:
-    """Text accumulated for one request, with stop-string handling.
+    """Text accumulated for one session, with stop-string handling.
 
     The last `hold` characters are kept back until it is clear they do
     not begin a stop string.
@@ -498,7 +498,7 @@ def create_app(server: Server) -> Starlette:
         except ValueError as e:
             return JSONResponse({"error": str(e)}, status_code=400)
         n_prompt = len(submission[1][_lm(submission[0])][1])  # with the clips' and images' positions
-        rid = f"chatcmpl-{uuid.uuid4().hex[:24]}"
+        session = f"chatcmpl-{uuid.uuid4().hex[:24]}"
         aid = f"audio_{uuid.uuid4().hex[:24]}"
         created = int(time.time())
 
@@ -507,7 +507,7 @@ def create_app(server: Server) -> Starlette:
 
         def chunk(delta: dict, finish, modality: str | None = None):
             # `modality` says what a chunk carries, as vLLM-Omni's server and benchmark client have it.
-            out = {"id": rid, "object": "chat.completion.chunk", "created": created, "model": server.model,
+            out = {"id": session, "object": "chat.completion.chunk", "created": created, "model": server.model,
                    "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
             return out if modality is None else {**out, "modality": modality}
 
@@ -539,7 +539,7 @@ def create_app(server: Server) -> Starlette:
             header = wav_header(server.sample_rate, data_bytes=len(speech)) if fmt == "wav" else b""
             message = {"role": "assistant", "content": None, "audio": {"id": aid, "data": encode(speech, header), "transcript": text}}
         return JSONResponse({
-            "id": rid, "object": "chat.completion", "created": created, "model": server.model,
+            "id": session, "object": "chat.completion", "created": created, "model": server.model,
             "choices": [{"index": 0, "message": message, "finish_reason": finish}],
             "usage": {"prompt_tokens": n_prompt, "completion_tokens": n, "total_tokens": n_prompt + n},
         })
@@ -554,11 +554,11 @@ def create_app(server: Server) -> Starlette:
             submission = _request(server, prompt, body, None)
         except TooLong as e:
             return JSONResponse({"error": str(e)}, status_code=400)
-        rid = f"cmpl-{uuid.uuid4().hex[:24]}"
+        session = f"cmpl-{uuid.uuid4().hex[:24]}"
         created = int(time.time())
 
         def obj(text, finish, kind="text_completion"):
-            return {"id": rid, "object": kind, "created": created, "model": server.model,
+            return {"id": session, "object": kind, "created": created, "model": server.model,
                     "choices": [{"index": 0, "text": text, "finish_reason": finish}]}
 
         if body.get("stream"):
@@ -640,43 +640,43 @@ def create_app(server: Server) -> Starlette:
             return
         await ws.accept()
         duplex = server.duplex
-        rid = None
+        session = None
         pcm = b""
         frame_bytes = 2 * duplex_frame()
         try:
             while True:
                 msg = json.loads(await ws.receive_text())
                 kind = msg.get("type")
-                if kind == "session.update" and rid is None:
+                if kind == "session.update" and session is None:
                     session = msg.get("session", {})
                     voice = session.get("voice") or (server.voices[0] if server.voices else "NATF2")
                     prompt, cond = duplex.prompt(voice, session.get("instructions", ""))
                     temperature = float(session.get("temperature", duplex.sampling["temperature"]))
                     sampling = {**duplex.sampling, "temperature": temperature}
-                    rid = server.engine.open(server.duplex_pipeline, {"moshi": ("tokens", prompt)}, {"moshi": sampling},
+                    session = server.engine.open(server.duplex_pipeline, {"moshi": ("tokens", prompt)}, {"moshi": sampling},
                                                conds={"moshi": cond})
-                    server.queues[rid] = asyncio.Queue()
-                    asyncio.ensure_future(duplex_out(ws, server, rid, duplex))
-                    await ws.send_text(json.dumps({"type": "session.updated", "session": {"id": str(rid), "voice": voice}}))
-                elif kind == "input_audio_buffer.append" and rid is not None:
+                    server.queues[session] = asyncio.Queue()
+                    asyncio.ensure_future(duplex_out(ws, server, session, duplex))
+                    await ws.send_text(json.dumps({"type": "session.updated", "session": {"id": str(session), "voice": voice}}))
+                elif kind == "input_audio_buffer.append" and session is not None:
                     pcm += base64.b64decode(msg["audio"])
                     frames = []
                     while len(pcm) >= frame_bytes:
                         frames.append((("bytes", pcm[:frame_bytes]), 1))
                         pcm = pcm[frame_bytes:]
                     if frames:
-                        server.engine.append(rid, "mic", frames)
-                elif kind == "input_audio_buffer.commit" and rid is not None:
-                    server.engine.close(rid, "mic")
-                    rid = None
-                elif kind == "response.cancel" and rid is not None:
+                        server.engine.append(session, "mic", frames)
+                elif kind == "input_audio_buffer.commit" and session is not None:
+                    server.engine.close(session, "mic")
+                    session = None
+                elif kind == "response.cancel" and session is not None:
                     pass  # the model yields on its own when spoken over: it was trained to
         except WebSocketDisconnect:
             pass
         finally:
-            if rid is not None:
-                server.engine.abort(rid)
-                server.queues.pop(rid, None)
+            if session is not None:
+                server.engine.abort(session)
+                server.queues.pop(session, None)
 
     return Starlette(routes=[
         Route("/health", health),
@@ -696,9 +696,9 @@ def duplex_frame() -> int:
     return FRAME
 
 
-async def duplex_out(ws: WebSocket, server: Server, rid: int, duplex) -> None:
+async def duplex_out(ws: WebSocket, server: Server, session: int, duplex) -> None:
     """What the model says on a call, to the client as it comes: its audio, and its words."""
-    q = server.queues[rid]
+    q = server.queues[session]
     names = {0, 1, 2, 3}  # EPAD, BOS, EOS, PAD: not words
     try:
         while True:
@@ -720,4 +720,4 @@ async def duplex_out(ws: WebSocket, server: Server, rid: int, duplex) -> None:
     except Exception:  # noqa: BLE001  (the client went away)
         pass
     finally:
-        server.queues.pop(rid, None)
+        server.queues.pop(session, None)

@@ -248,17 +248,17 @@ def follow_the_reference(tmp_path, monkeypatch, context: int = 64, n_frames: int
     prompt, cond = stepper.prompt("TEST", tokens=text_tokens)
     assert len(prompt) == VOICE_FRAMES + 2 * pp.SILENCE_FRAMES + len(text_tokens)
     events = []
-    rid = engine.open(p, {"moshi": ("tokens", prompt)}, {"moshi": {**stepper.sampling, "temperature": 0.0}},
+    session = engine.open(p, {"moshi": ("tokens", prompt)}, {"moshi": {**stepper.sampling, "temperature": 0.0}},
                         conds={"moshi": cond}, on_event=events.append)
     # The microphone, a frame at a time, the way a call comes in.
     for f in frames:
-        engine.append(rid, "mic", [(("tokens", f), 1)])
+        engine.append(session, "mic", [(("tokens", f), 1)])
         while engine.step():
             pass
-    engine.close(rid, "mic")
+    engine.close(session, "mic")
     while engine.step():
         pass
-    assert events[-1] == ("finished", rid), events[-3:]
+    assert events[-1] == ("finished", session), events[-3:]
 
     text = [e[5][1][0] for e in events if e[0] == "output" and e[2] == "moshi.text"]
     codes = [e[5][1] for e in events if e[0] == "output" and e[2] == "moshi.codes"]
@@ -314,35 +314,35 @@ def test_mimi_steppers_stream_as_kyutai_does():
                 codes[i].append(pages[p // ppc, p % ppc].tolist())
         return on
 
-    rids = []
+    sessions = []
     for i, w in enumerate(pcm16):
         codes[i] = []
-        rids.append(engine.open(enc, {}, on_event=read(i)))
+        sessions.append(engine.open(enc, {}, on_event=read(i)))
     for f in range(frames):
         for i, w in enumerate(pcm16):
-            engine.append(rids[i], "mic", [(("bytes", w[f * pp.FRAME : (f + 1) * pp.FRAME].numpy().tobytes()), 1)])
+            engine.append(sessions[i], "mic", [(("bytes", w[f * pp.FRAME : (f + 1) * pp.FRAME].numpy().tobytes()), 1)])
         while engine.step():
             pass
-    for rid in rids:
-        engine.close(rid, "mic")
+    for session in sessions:
+        engine.close(session, "mic")
     while engine.step():
         pass
     for i, (c, _) in enumerate(want):
         assert codes[i] == c, f"session {i}: codes differ"
     # Decode the codes back, two sessions side by side again.
     outs = {}
-    rids = []
+    sessions = []
     for i, (c, _) in enumerate(want):
         ev = []
         outs[i] = ev
-        rids.append(engine.open(dec, {}, on_event=ev.append))
+        sessions.append(engine.open(dec, {}, on_event=ev.append))
     for f in range(frames):
         for i, (c, _) in enumerate(want):
-            engine.append(rids[i], "codes", [(("tokens", c[f]), 1)])
+            engine.append(sessions[i], "codes", [(("tokens", c[f]), 1)])
         while engine.step():
             pass
-    for rid in rids:
-        engine.close(rid, "codes")
+    for session in sessions:
+        engine.close(session, "codes")
     while engine.step():
         pass
     for i, (_, pcm) in enumerate(want):

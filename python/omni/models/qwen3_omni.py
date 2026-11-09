@@ -347,7 +347,7 @@ class Talker(Stepper):
         m = self.lm.manifest
         self.manifest = Manifest(name=m.name, autoregressive=True, max_tokens=m.max_tokens, max_rows=m.max_rows, kv=m.kv,
                                  state_bytes_per_token=m.state_bytes_per_token)
-        #: Per request: the sum of the residual codebooks' embeddings of the last frame, for the next step.
+        #: Per session: the sum of the residual codebooks' embeddings of the last frame, for the next step.
         self.last: dict[int, torch.Tensor] = {}
 
     def bind(self, b: Binding) -> None:
@@ -441,8 +441,8 @@ class Talker(Stepper):
         # The graph's outputs are its static buffers: the next replay overwrites them.
         return codes[:B].clone(), total[:B].clone()
 
-    def end(self, request: int) -> None:
-        self.last.pop(request, None)
+    def end(self, session: int) -> None:
+        self.last.pop(session, None)
 
     def _vectors(self, pages) -> torch.Tensor:
         idx = torch.as_tensor(pages, device=self.feeds.device)
@@ -452,7 +452,7 @@ class Talker(Stepper):
         """Decode rows' inputs [B, H]: the last frame (its first code is the row's token, the rest summed in
         self.last) and the next text vector, or the pad once the text is spoken."""
         ids = torch.tensor([r.tokens[0] for r in rows], device=self.device)
-        last = torch.stack([self.last[r.request] for r in rows])
+        last = torch.stack([self.last[r.session] for r in rows])
         return self.lm.w["embed"][ids] + last + self._vectors([r.embeds[0] if r.embeds else self.pad_page for r in rows])
 
     @torch.inference_mode()
@@ -501,7 +501,7 @@ class Talker(Stepper):
             if frame[0] == self.eos or r.generated + 1 >= r.sampling["max_new"]:
                 outs[row] = frame[0]
                 continue
-            self.last[r.request] = total[j]
+            self.last[r.session] = total[j]
             outs[row] = frame
         return outs
 

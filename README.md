@@ -30,7 +30,7 @@ its own scheduler and its own share of GPU memory, connectors carry data
 between them, and an orchestrator sits in front. That shape has limits
 that no amount of tuning removes:
 
-- **No one sees the whole request.** Each stage schedules only itself, so
+- **No one sees the whole session.** Each stage schedules only itself, so
   nothing schedules for the moment a user hears the answer, and every
   stage adds its own queue as load grows.
 - **Resources are split up front.** Each stage's memory is fixed at start,
@@ -51,9 +51,9 @@ else:
 | | |
 |---|---|
 | **Stream** | The world itself: bounded, position-stamped, with a clock. A clock tells when each position is due (when the listener plays it); deadlines are read from it and inherit upstream. |
-| **Stepper** | How a model keeps up with the world, one step at a time: AR decode, a denoising step, an encoder pass, a vocoder window. One scheduler batches steps across requests, whatever the network. |
+| **Stepper** | How a model keeps up with the world, one step at a time: AR decode, a denoising step, an encoder pass, a vocoder window. One scheduler batches steps across sessions, whatever the network. |
 | **Page** | The state a stepper keeps between steps. One arena per device, one allocator over them all; weights, KV cache, latents and recurrent state are pages in it. Memory flows between models instead of being carved up. |
-| **Pipeline** | Which streams a request joins, and through which steppers. It is data: printable, diffable, transformed by passes. |
+| **Pipeline** | Which streams a session joins, and through which steppers. It is data: printable, diffable, transformed by passes. |
 
 The scheduler does one thing: it keeps every clock on time.
 [docs/NAMING.md](docs/NAMING.md) has the vocabulary that follows.
@@ -61,7 +61,7 @@ The scheduler does one thing: it keeps every clock on time.
 That buys three things:
 
 1. **Scheduling with the whole graph in view.** One scheduler sees every
-   model of every request and packs each tick earliest deadline first,
+   model of every session and packs each tick earliest deadline first,
    with each deadline set by when a listener will play the result. That is
    one dimension higher than scheduling each stage on its own.
 2. **A larger space of optimizations that compose.** The scheduler (Rust),
@@ -166,7 +166,7 @@ omni serve MiniMaxAI/MiniMax-H3 --pipeline h3 --device cuda:0,cuda:1,cuda:2,cuda
 ```
 
 The server speaks OpenAI's API, with text and audio streamed. A chat
-request with `"modalities": ["text", "audio"]` gets speech back.
+session with `"modalities": ["text", "audio"]` gets speech back.
 `--memory 0.9,0.6` sizes each device's arena.
 
 The engine is a library too:
@@ -179,12 +179,12 @@ from omni.models import decoder
 engine = Engine("cuda")
 engine.add(decoder("Qwen/Qwen2.5-0.5B-Instruct"))  # a stepper called "lm"
 engine.open(pipeline.llm("lm"), {"lm": ("tokens", prompt_ids)}, {"lm": {"max_new": 64, "temperature": 0.0}},
-              on_event=print)  # ("output", request, "lm.text", position, length, ("tokens", [id])) ...
+              on_event=print)  # ("output", session, "lm.text", position, length, ("tokens", [id])) ...
 while engine.step():
     pass
 ```
 
-A request names nodes (prompts, sampling) and streams (clocks, the
+A session names nodes (prompts, sampling) and streams (clocks, the
 client's inputs); `omni explain qwen3-omni` prints a pipeline, what each node
 reads and writes.
 

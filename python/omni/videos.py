@@ -46,7 +46,7 @@ class Video:
     done_steps: int = 0
     error: str | None = None
     chunks: list = field(default_factory=list)  # the mp4 so far, a clip's bytes each
-    request: int | None = None
+    session: int | None = None
     finished: threading.Event = field(default_factory=threading.Event)
     more: threading.Condition = field(default_factory=threading.Condition)
 
@@ -74,7 +74,7 @@ class Videos:
         self.engine, self.requests, self.steps, self.transformer = engine, requests, steps, transformer
         self.Clock = Clock
         self.videos: dict[str, Video] = {}
-        self.by_request: dict[int, Video] = {}
+        self.by_session: dict[int, Video] = {}
         self.lock = threading.Lock()
         log.setLevel(logging.DEBUG)
         log.addHandler(_Steps(self))
@@ -102,14 +102,14 @@ class Videos:
         video = Video(uuid.uuid4().hex, prompt, cv.seconds, f"{cv.width}x{cv.height}", task, self.steps)
         clocks = {"decoder.av": self.Clock(time.monotonic() + deadline, 1.0)} if deadline is not None else None
         with self.lock:
-            video.request = r.open(self.engine, clocks=clocks, on_event=lambda e, v=video: self._event(v, e))
+            video.session = r.open(self.engine, clocks=clocks, on_event=lambda e, v=video: self._event(v, e))
             self.videos[video.id] = video
-            self.by_request[video.request] = video
+            self.by_session[video.session] = video
         return video
 
     def cancel(self, video: Video) -> None:
         if not video.finished.is_set():
-            self.engine.abort(video.request)
+            self.engine.abort(video.session)
             self._end(video, "cancelled")
 
     def _event(self, video: Video, e) -> None:
@@ -130,10 +130,10 @@ class Videos:
             video.finished.set()
             video.more.notify_all()
 
-    def _stepped(self, requests: list[int]) -> None:
+    def _stepped(self, sessions: list[int]) -> None:
         with self.lock:
-            for rid in requests:
-                v = self.by_request.get(rid)
+            for session in sessions:
+                v = self.by_session.get(session)
                 if v is not None and v.status in ("queued", "in_progress"):
                     v.status, v.done_steps = "in_progress", min(v.done_steps + 1, v.steps)
 

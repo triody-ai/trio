@@ -25,14 +25,14 @@ interleaved as transformers' get_rope_index lays it out.
 ## Across machines
 
 Production is many machines. Two layers, one set of concepts: a control
-plane that places nodes and admits requests over seconds, and each
+plane that places nodes and admits sessions over seconds, and each
 machine's scheduler every tick, with deadlines on streams as what crosses
 between them. A page's address gains a machine; a stream's transport
 becomes RDMA where its writer and reader are apart.
 
 - First: the thinker on one machine, the talker and the vocoder on
   another, Qwen3-Omni end to end.
-- Then: a machine pulled out mid-answer. Its requests are preempted and
+- Then: a machine pulled out mid-answer. Its sessions are preempted and
   replayed elsewhere from their readers' cursors.
 - Before either: the HTTP server and the tokenizer in a process of their
   own. The engine's lanes and the event loop share one interpreter lock
@@ -66,7 +66,7 @@ CPU behind the GPU. Since 0.5 a decode row may take several steps a
 launch, each sampled token the next one's input on the device, which
 takes the host off all but one step in k. The rest of it: pack the next
 launch while the current one runs (the scheduler only needs to know that
-a request continues, not which token it sampled), and the same for rows
+a session continues, not which token it sampled), and the same for rows
 that read pages, such as the Qwen3-Omni talker, whose next text vectors
 are usually there already.
 
@@ -82,7 +82,7 @@ are usually there already.
   decoder: kernel count, not math. Fused decode kernels (norm + residual,
   RoPE + KV write) would halve it, for every model.
 - Repetition state as a page: the penalty gathers each row's whole
-  context every step; a per-request count page in the arena makes it one
+  context every step; a per-session count page in the arena makes it one
   gather, and lets sampling join the decode graph.
 - A growing stride for token2wav: a short first chunk for the first
   audio, long ones after it, since every chunk recomputes 84 codes of
@@ -95,7 +95,7 @@ are usually there already.
 ## Any-to-any
 
 A model that decides mid-answer to draw or to speak needs a pipeline that
-grows: nodes appended to a running request (STREAMS.md 5).
+grows: nodes appended to a running session (STREAMS.md 5).
 
 ## Tensor parallel
 

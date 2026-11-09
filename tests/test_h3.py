@@ -783,7 +783,7 @@ def test_fl2va_positions_and_tags_are_diffusers_layout(checkpoint):
 
 def denoised_each(root, default: h3.Canvas, conds: list[list[int]], largest: h3.Canvas | None = None,
                   devices: int = 1) -> list[torch.Tensor]:
-    """The latents three steps make of each request, all in one engine: cond [seed] or [seed, frames, h, w]."""
+    """The latents three steps make of each session, all in one engine: cond [seed] or [seed, frames, h, w]."""
     big = largest or default
     with Engine(",".join(["cpu"] * devices), memory=256 * MB, processes=devices > 1) as engine:
         engine.add(h3.H3(str(root), default, steps=4, dtype=torch.float32, largest=largest),
@@ -969,10 +969,10 @@ def test_an_urgent_video_overtakes_a_long_one(checkpoint, tmp_path):
     assert r["urgent"]["out"] < r["long"]["out"], r
     assert r["stages"]["h3 steps"] == 5 and {p.name for p in tmp_path.glob("*.mp4")} == {"alone.mp4", "long.mp4", "urgent.mp4"}
     # The long video's steps wait while the urgent one's run: none of its after the urgent one's first, until its last.
-    steps = [requests[0] for _, name, requests, _ in r["timeline"] if name == "h3"]
-    first = steps.index(r["urgent"]["request"])
-    last = len(steps) - 1 - steps[::-1].index(r["urgent"]["request"])
-    assert set(steps[first : last + 1]) == {r["urgent"]["request"]}, steps
+    steps = [sessions[0] for _, name, sessions, _ in r["timeline"] if name == "h3"]
+    first = steps.index(r["urgent"]["session"])
+    last = len(steps) - 1 - steps[::-1].index(r["urgent"]["session"])
+    assert set(steps[first : last + 1]) == {r["urgent"]["session"]}, steps
 
 
 @pytest.mark.gpu

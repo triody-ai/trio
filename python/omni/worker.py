@@ -141,8 +141,8 @@ def serve(rank: int, device: str, memory: int | float, chunk_bytes: int, port: i
             stepper = steppers[sid]
             launched[sid] = launched.get(sid, -1) + 1
             try:
-                for rid in ended:
-                    stepper.end(rid)
+                for session in ended:
+                    stepper.end(session)
                 t0 = time.perf_counter()
                 if watch == f"{stepper.manifest.name}:{launched[sid]}" and dev.type == "cuda":
                     outputs = profiled(stepper, rows, dev)
@@ -292,8 +292,8 @@ class ProcessLane:
         self.devices = devices
 
     def put(self, launch) -> None:
-        """With the engine's lock held.  The requests over since the stepper's last launch go with it: the worker
-        drops them before the step, so `end` never runs under a step that still has the request."""
+        """With the engine's lock held.  The sessions over since the stepper's last launch go with it: the worker
+        drops them before the step, so `end` never runs under a step that still has the session."""
         engine = self.workers.engine
         ended, engine.ended[launch.stepper] = sorted(engine.ended[launch.stepper]), set()
         self.workers.launches[launch.id] = (launch, self.devices)

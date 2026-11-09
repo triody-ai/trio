@@ -10,7 +10,7 @@ spelling the codes out; `MimiDecoder` turns the codes back into PCM.
 What the model is fed is never the frame that just came in: every stream
 runs `DELAYS` frames late, so a step sees the user's last frame and its
 own, which is why it can keep talking while it listens.  That bookkeeping
-is a `Session`, one per request, the model's delay buffer; the reference
+is a `DelayBuffer`, one per session, the model's delay buffer; the reference
 implementation's cache, a column a frame.
 
 A conversation opens with a system prompt the model never samples over:
@@ -20,8 +20,8 @@ The prompt is the node's prompt, prefilled in one launch; its tokens are
 indices into those embeddings.
 
 Mimi runs as kyutai ships it (the `moshi` package), on a batch of slots
-with a slot a request, so one call encodes every live microphone: a
-request's state stays its own through the package's execution masks.
+with a slot a session, so one call encodes every live microphone: a
+session's state stays its own through the package's execution masks.
 """
 
 from __future__ import annotations
@@ -107,10 +107,10 @@ class MoshiConfig:
         return self.card
 
 
-class Session:
-    """A request's delay buffer: the column of tokens the model is fed next, from what it and the user last said,
+class DelayBuffer:
+    """A session's delay buffer: the column of tokens the model is fed next, from what it and the user last said,
     each stream `DELAYS` frames late.  A frame is a column; `frame` writes what is given and reads the column
-    before, `close` writes what was sampled.  The reference's `cache` and `provided`, a request's own."""
+    before, `close` writes what was sampled.  The reference's `cache` and `provided`, a session's own."""
 
     COLUMNS = max(DELAYS) + 3
 
@@ -170,13 +170,13 @@ class Session:
         return out
 
 
-class Sessions:
-    """Every session's delay buffer in one table, so a step's rows are fed and closed in a handful of array
+class DelayBuffers:
+    """Every delay's delay buffer in one table, so a step's rows are fed and closed in a handful of array
     operations rather than a loop: `cache` [slots, STREAMS, COLUMNS], `provided` and `offset` beside it.  A
-    `Session` runs the prompt on its own and `joins` the table for the conversation."""
+    `DelayBuffer` runs the prompt on its own and `joins` the table for the conversation."""
 
     def __init__(self, slots: int):
-        c = Session.COLUMNS
+        c = DelayBuffer.COLUMNS
         self.cache = np.full((slots, STREAMS, c), -2, dtype=np.int64)
         self.provided = np.zeros((slots, STREAMS, c), dtype=bool)
         self.offset = np.zeros(slots, dtype=np.int64)
@@ -186,24 +186,24 @@ class Sessions:
         self.read = np.zeros(slots, dtype=np.int64)
         self.target = np.zeros(slots, dtype=np.int64)
 
-    def join(self, request: int, session: Session) -> int:
+    def join(self, session: int, delay: DelayBuffer) -> int:
         if not self.free:
-            raise RuntimeError(f"{len(self.of)} sessions is all the table holds")
+            raise RuntimeError(f"{len(self.of)} delays is all the table holds")
         s = self.free.pop()
-        self.cache[s] = session.cache
-        self.provided[s] = session.provided
-        self.offset[s] = session.offset
-        self.of[request] = s
+        self.cache[s] = delay.cache
+        self.provided[s] = delay.provided
+        self.offset[s] = delay.offset
+        self.of[session] = s
         return s
 
-    def leave(self, request: int) -> None:
-        s = self.of.pop(request, None)
+    def leave(self, session: int) -> None:
+        s = self.of.pop(session, None)
         if s is not None:
             self.free.append(s)
 
     def frame(self, slots: np.ndarray, user: np.ndarray) -> np.ndarray:
         """Give the rows at `slots` their user codes [B, CODEBOOKS] and read their model inputs [B, STREAMS]."""
-        c = Session.COLUMNS
+        c = DelayBuffer.COLUMNS
         off = self.offset[slots]
         for q in range(CODEBOOKS):
             k = 1 + CODEBOOKS + q
@@ -216,7 +216,7 @@ class Sessions:
 
     def close(self, slots: np.ndarray, text: np.ndarray, codes: np.ndarray) -> np.ndarray:
         """The rows said `text` [B] and `codes` [B, CODEBOOKS]; the frames complete now, [B, 1 + CODEBOOKS]."""
-        c = Session.COLUMNS
+        c = DelayBuffer.COLUMNS
         read, target = self.read[slots], self.target[slots]
         self.provided[slots, :, read] = False
         said = np.concatenate((text[:, None], codes), axis=1)
@@ -375,11 +375,11 @@ class Depformer:
 class Moshi(Stepper):
     """The conversation: one page of the user's codes a step, a text token and a frame of codes back.
 
-    A request's prompt is its system prompt, `prompt(voice, text)`: the
+    A session's prompt is its system prompt, `prompt(voice, text)`: the
     voice's frames, silence, the text a token a frame, silence, as indices
     into the embeddings they become (`cond` names the voice and the text).
     Every later step takes the next page of the microphone; when the
-    microphone has closed the stepper says `end`, and the request is over.
+    microphone has closed the stepper says `end`, and the session is over.
     """
 
     def __init__(self, model: str, dtype: torch.dtype | None = None, tokens_per_page: int = 16, max_tokens: int = 4096,
@@ -397,8 +397,8 @@ class Moshi(Stepper):
         #: The token that ends a conversation, and the text's default sampling.
         self.end_token = self.cfg.text_initial
         self.sampling = {**SAMPLING, "eos": [self.end_token]}
-        self.sessions: dict[int, Session] = {}
-        self.table = Sessions(max_rows)
+        self.buffers: dict[int, DelayBuffer] = {}
+        self.table = DelayBuffers(max_rows)
         self.prefixes: dict[int, torch.Tensor] = {}
         self.voices: dict[str, dict] = {}
         self._tokenizer = None
@@ -439,7 +439,7 @@ class Moshi(Stepper):
         return self._tokenizer.id_to_piece(token).replace("\u2581", " ")
 
     def prompt(self, voice: str, text: str = "", tokens: list[int] | None = None) -> tuple[list[int], tuple]:
-        """A request's prompt and cond for `voice` and `text` (or its `tokens`): indices of the system prompt's
+        """A session's prompt and cond for `voice` and `text` (or its `tokens`): indices of the system prompt's
         frames as the model is fed them (the voice's embeddings, then a frame for every forced one but the
         first, which only seeds the delays), and what the stepper rebuilds them from."""
         if tokens is None:
@@ -447,24 +447,24 @@ class Moshi(Stepper):
         frames = len(self.voice(voice)["embeddings"]) + 2 * SILENCE_FRAMES + len(tokens)
         return list(range(frames)), ("bytes", json.dumps({"voice": voice, "text": tokens}).encode())
 
-    def _open(self, request: int, cond) -> Session:
-        """A request's session: its delay buffer run through the system prompt, and the prompt's embeddings."""
+    def _open(self, session: int, cond) -> DelayBuffer:
+        """A session's delay: its delay buffer run through the system prompt, and the prompt's embeddings."""
         spec = json.loads(bytes(cond[1]))
         voice = self.voice(spec["voice"])
-        session = Session(self.cfg)
+        delay = DelayBuffer(self.cfg)
         initial = [self.cfg.audio_initial] * CODEBOOKS
         embeddings: list[torch.Tensor] = []
         for e in voice["embeddings"]:
-            while session.frame(user=initial, moshi=initial, text=TEXT_PAD) is None:
+            while delay.frame(user=initial, moshi=initial, text=TEXT_PAD) is None:
                 pass
-            session.advance()
+            delay.advance()
             embeddings.append(e.reshape(1, -1).to(self.device, self.dtype))
-        session.cache[:] = voice["cache"].reshape(STREAMS, Session.COLUMNS).numpy()
+        delay.cache[:] = voice["cache"].reshape(STREAMS, DelayBuffer.COLUMNS).numpy()
 
         def forced(text: int) -> None:
-            column = session.frame(user=SINE, moshi=SILENCE, text=text)
+            column = delay.frame(user=SINE, moshi=SILENCE, text=text)
             if column is not None:
-                session.advance()
+                delay.advance()
                 embeddings.append(self.embed(torch.from_numpy(column[None]).to(self.device)))
 
         for _ in range(SILENCE_FRAMES):
@@ -473,19 +473,19 @@ class Moshi(Stepper):
             forced(t)
         for _ in range(SILENCE_FRAMES):
             forced(TEXT_PAD)
-        self.prefixes[request] = torch.cat(embeddings)
-        self.sessions[request] = session
-        return session
+        self.prefixes[session] = torch.cat(embeddings)
+        self.buffers[session] = delay
+        return delay
 
-    def end(self, request: int) -> None:
-        self.sessions.pop(request, None)
-        self.prefixes.pop(request, None)
-        self.table.leave(request)
+    def end(self, session: int) -> None:
+        self.buffers.pop(session, None)
+        self.prefixes.pop(session, None)
+        self.table.leave(session)
 
     def _slots(self, rows: list) -> np.ndarray:
-        """The rows' slots in the table; a row's first conversation step brings its session over."""
+        """The rows' slots in the table; a row's first conversation step brings its delay over."""
         of = self.table.of
-        return np.array([of[r.request] if r.request in of else self.table.join(r.request, self.sessions[r.request]) for r in rows])
+        return np.array([of[r.session] if r.session in of else self.table.join(r.session, self.buffers[r.session]) for r in rows])
 
     # ----- binding -----
 
@@ -591,7 +591,7 @@ class Moshi(Stepper):
         return torch.where((columns >= 0).all(dim=1, keepdim=True), x, torch.zeros_like(x))
 
     def _heard(self, rows: list) -> torch.Tensor:
-        """Decode rows' inputs [B, dim]: each session fed its page of the user's codes, and read."""
+        """Decode rows' inputs [B, dim]: each delay fed its page of the user's codes, and read."""
         idx = torch.as_tensor([r.embeds[0] for r in rows], device=self.feeds.device)
         codes = self.feeds[idx // self.feed_ppc, idx % self.feed_ppc].cpu().numpy().astype(np.int64)
         columns = self.table.frame(self._slots(rows), codes)
@@ -603,8 +603,8 @@ class Moshi(Stepper):
         outs: list = [None] * len(rows)
         live = []
         for i, r in enumerate(rows):
-            if r.request not in self.sessions:
-                self._open(r.request, r.cond)
+            if r.session not in self.buffers:
+                self._open(r.session, r.cond)
             if r.sample and not r.embeds:
                 outs[i] = self.end_token  # the microphone has closed: the conversation is over
             else:
@@ -630,7 +630,7 @@ class Moshi(Stepper):
                 if r.sample:
                     x[s:e] = self._heard([r])
                 else:
-                    x[s:e] = self.prefixes[r.request][r.tokens]  # a prompt chunk: the system prompt's frames
+                    x[s:e] = self.prefixes[r.session][r.tokens]  # a prompt chunk: the system prompt's frames
             if self.prefill is not None and self.prefill.fits(rows):
                 logits, h = self.prefill.run(rows, embeds=x)
             else:
@@ -680,7 +680,7 @@ class Moshi(Stepper):
 
 
 class _Slots:
-    """A batch of kyutai's streaming Mimi, a slot a request: one call runs every live request, and the package's
+    """A batch of kyutai's streaming Mimi, a slot a session: one call runs every live session, and the package's
     execution mask keeps a slot's state its own.  On CUDA the whole of `encode` or `decode` over the batch is one
     graph, captured once at bind: the batch is always every slot, so the shapes never change, and the state the
     package keeps (convolution pasts, ring caches, offsets, the mask) is written in place."""
@@ -741,10 +741,10 @@ class _Slots:
         self.graph.replay()
         return self.outputs
 
-    def slot(self, request: int) -> int:
-        """The slot of `request`: a fresh one when it is new (its state as reset at bind, or reset now with every
+    def slot(self, session: int) -> int:
+        """The slot of `session`: a fresh one when it is new (its state as reset at bind, or reset now with every
         other slot a call left)."""
-        if request not in self.of:
+        if session not in self.of:
             if not self.free and self.dirty:
                 reset = torch.zeros(self.slots, dtype=torch.bool)
                 reset[self.dirty] = True
@@ -753,11 +753,11 @@ class _Slots:
                 self.dirty.clear()
             if not self.free:
                 raise RuntimeError(f"Mimi has {self.slots} slots and all are taken")
-            self.of[request] = self.free.pop()
-        return self.of[request]
+            self.of[session] = self.free.pop()
+        return self.of[session]
 
-    def end(self, request: int) -> None:
-        s = self.of.pop(request, None)
+    def end(self, session: int) -> None:
+        s = self.of.pop(session, None)
         if s is not None:
             self.dirty.append(s)
 
@@ -773,7 +773,7 @@ def _mimi_path(model: str, weights: str | None) -> Path:
 
 class MimiEncoder(Stepper):
     """The microphone's frames of PCM16 (one element a frame of 1920 samples at 24 kHz) to a page of eight codes
-    each.  A window of one frame; its state, Mimi's, lives in the slot of the request."""
+    each.  A window of one frame; its state, Mimi's, lives in the slot of the session."""
 
     def __init__(self, model: str, slots: int = 64, weights: str | None = None):
         self.path = _mimi_path(model, weights)
@@ -786,8 +786,8 @@ class MimiEncoder(Stepper):
         self.pages = b.arena.pages(b.emit_class, (CODEBOOKS,), torch.int32)
         self.ppc = self.pages.shape[1]
 
-    def end(self, request: int) -> None:
-        self.batch.end(request)
+    def end(self, session: int) -> None:
+        self.batch.end(session)
 
     @torch.inference_mode()
     def step(self, rows: list) -> list:
@@ -799,7 +799,7 @@ class MimiEncoder(Stepper):
                 continue  # the flush of a closed microphone: nothing to encode
             pcm = b"".join(bytes(v) for pos, _, (_, v) in r.elements if pos >= r.to_pos - r.fresh)
             samples = np.frombuffer(pcm, dtype=np.int16)[:FRAME]
-            s = self.batch.slot(r.request)
+            s = self.batch.slot(r.session)
             x[s, 0, : len(samples)] = samples
             live.append((i, s))
         if not live:
@@ -817,7 +817,7 @@ class MimiEncoder(Stepper):
 
 
 class MimiDecoder(Stepper):
-    """Frames of eight codes (elements of tokens) to PCM16 at 24 kHz, a frame of 1920 samples each, on the request's
+    """Frames of eight codes (elements of tokens) to PCM16 at 24 kHz, a frame of 1920 samples each, on the session's
     slot of a streaming Mimi."""
 
     def __init__(self, model: str, slots: int = 64, weights: str | None = None):
@@ -832,8 +832,8 @@ class MimiDecoder(Stepper):
         self.device = b.device
         self.batch = _Slots(self.path, self.manifest.max_rows, b.device, "decode")
 
-    def end(self, request: int) -> None:
-        self.batch.end(request)
+    def end(self, session: int) -> None:
+        self.batch.end(session)
 
     @torch.inference_mode()
     def step(self, rows: list) -> list:
@@ -844,7 +844,7 @@ class MimiDecoder(Stepper):
             frames = [v for pos, _, (tag, v) in r.elements if pos >= r.to_pos - r.fresh and tag == "tokens" and len(v) == CODEBOOKS]
             if not frames:
                 continue
-            s = self.batch.slot(r.request)
+            s = self.batch.slot(r.session)
             codes[s, :, 0] = frames[0]
             live.append((i, s))
         if not live:

@@ -59,36 +59,36 @@ def test_llm_pipeline_round_trip():
     engine = Engine("cpu", memory=8 * MB)
     engine.add(Counter())
     events = []
-    rid = engine.open(pipeline.llm("count"), {"count": ("tokens", [1, 2, 3])}, {"count": {"max_new": 3, "eos": []}},
+    session = engine.open(pipeline.llm("count"), {"count": ("tokens", [1, 2, 3])}, {"count": {"max_new": 3, "eos": []}},
                         on_event=events.append)
     drive(engine)
     tokens = [e[5][1][0] for e in events if e[0] == "output"]
     assert tokens == [4, 5, 6]
-    assert events[-1] == ("finished", rid)
+    assert events[-1] == ("finished", session)
     assert len(engine) == 0
 
 
 def test_a_given_stream_streams_in_and_is_closed():
     """A stream the client gives and leaves open at open: it appends as the world comes in, the reader keeps
-    up, and closing it ends the request."""
+    up, and closing it ends the session."""
     engine = Engine("cpu", memory=8 * MB)
     engine.add(Tenfold())
     events = []
     p = pipeline.Pipeline()
     p.output(p.add("tenfold", p.input("mic", window=4), outputs=("audio",)))
-    rid = engine.open(p, {}, on_event=events.append)
+    session = engine.open(p, {}, on_event=events.append)
     drive(engine)
     assert events == []
-    engine.append(rid, "mic", [(("tokens", [1, 2]), 2)])
+    engine.append(session, "mic", [(("tokens", [1, 2]), 2)])
     drive(engine)
     assert [e[5][1] for e in events if e[0] == "output"] == [[10, 20]]
-    engine.append(rid, "mic", [(("tokens", [3]), 1)])
+    engine.append(session, "mic", [(("tokens", [3]), 1)])
     drive(engine)
     assert len(events) == 1, "a stride of two waits for a second position"
-    engine.close(rid, "mic")
+    engine.close(session, "mic")
     drive(engine)
     assert [e[5][1] for e in events if e[0] == "output"] == [[10, 20], [30]]
-    assert events[-1] == ("finished", rid)
+    assert events[-1] == ("finished", session)
     assert len(engine) == 0
 
 
@@ -162,7 +162,7 @@ def test_explain_is_readable():
 
 
 class Keeper(Counter):
-    """Keeps something per request, as the Qwen3-Omni talker does, and checks it is never dropped under a step."""
+    """Keeps something per session, as the Qwen3-Omni talker does, and checks it is never dropped under a step."""
 
     def __init__(self):
         self.kept: dict[int, int] = {}
@@ -173,24 +173,24 @@ class Keeper(Counter):
         self.stepping.set()
         time.sleep(0.05)  # long enough for an abort to come in
         for r in rows:
-            assert self.kept.setdefault(r.request, r.request) == r.request
+            assert self.kept.setdefault(r.session, r.session) == r.session
         self.stepping.clear()
         return super().step(rows)
 
-    def end(self, request):
+    def end(self, session):
         assert not self.stepping.is_set(), "end() ran under a step"
-        self.kept.pop(request, None)
-        self.ended.append(request)
+        self.kept.pop(session, None)
+        self.ended.append(session)
 
 
 def test_an_abort_does_not_end_a_request_under_its_step():
     engine = Engine("cpu", memory=8 * MB, overlap=True)
     keeper = Keeper()
     engine.add(keeper)
-    rid = engine.open(pipeline.llm("count"), {"count": ("tokens", [1, 2, 3])}, {"count": {"max_new": 50, "eos": []}})
+    session = engine.open(pipeline.llm("count"), {"count": ("tokens", [1, 2, 3])}, {"count": {"max_new": 50, "eos": []}})
     engine.step()
     assert keeper.stepping.wait(1)
-    engine.abort(rid)
+    engine.abort(session)
     other = engine.open(pipeline.llm("count"), {"count": ("tokens", [1])}, {"count": {"max_new": 2, "eos": []}})
     drive(engine)
-    assert rid in keeper.ended and other in keeper.ended
+    assert session in keeper.ended and other in keeper.ended

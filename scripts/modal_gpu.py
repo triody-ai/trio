@@ -118,7 +118,7 @@ async def speak(model: str, text: str) -> dict:
 
 @app.function(gpu=GPUS, **common)
 async def draw(labels: list[int], steps: int) -> dict:
-    """DiT-XL/2 through /v1/images/generations, one request per label."""
+    """DiT-XL/2 through /v1/images/generations, one session per label."""
     import base64
     import time
 

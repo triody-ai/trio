@@ -152,7 +152,7 @@ def omni_run(path, prompt, thinker_new, talker_new, max_tokens=64, device="cpu",
 
 
 def omni_runs(path, prompts, thinker_new, talker_new, device="cpu", tpp=4, overlap=False, first=0):
-    """Several requests through one engine at once; (text, wav) per request, in order."""
+    """Several sessions through one engine at once; (text, wav) per session, in order."""
     steppers = [Thinker(str(path), dtype=torch.float32, tokens_per_page=tpp),
                 Talker(str(path), dtype=torch.float32, tokens_per_page=tpp), Token2Wav(str(path), chunk=48, first=first)]
     engine = Engine(device, memory=64 * MB, chunk_bytes=chunk_for(steppers), overlap=overlap)
@@ -174,9 +174,9 @@ def omni_runs(path, prompts, thinker_new, talker_new, device="cpu", tpp=4, overl
     while engine.step():
         pass
     out = []
-    for rid in sorted({e[1] for e in events}):
-        text = [e[5][1][0] for e in events if e[0] == "output" and e[1] == rid and e[2] == "thinker.text"]
-        pcm = b"".join(e[5][1] for e in events if e[0] == "output" and e[1] == rid and e[2] == "token2wav.audio")
+    for session in sorted({e[1] for e in events}):
+        text = [e[5][1][0] for e in events if e[0] == "output" and e[1] == session and e[2] == "thinker.text"]
+        pcm = b"".join(e[5][1] for e in events if e[0] == "output" and e[1] == session and e[2] == "token2wav.audio")
         out.append((text, torch.frombuffer(bytearray(pcm), dtype=torch.int16).float() / 32767))
     return out
 
@@ -193,7 +193,7 @@ class CodeStamp(Token2Wav):
         self.samples_per_code = STAMP
         self.graphs = {}
 
-    def noise(self, request, lo, n):
+    def noise(self, session, lo, n):
         return None
 
     def synthesize(self, chunks):
@@ -298,7 +298,7 @@ def test_chunks_cover_the_codes_once(tmp_path, chunk):
 
 @pytest.mark.parametrize("overlap, first", [(False, 0), (True, 0), (True, 4)])
 def test_requests_together_sound_as_alone(tmp_path, overlap, first):
-    """Two requests at once: the talker and token2wav batch their rows, and each stream is what it is alone,
+    """Two sessions at once: the talker and token2wav batch their rows, and each stream is what it is alone,
     with token2wav on a thread of its own and its chunks growing from a short first one too."""
     make(tmp_path)
     prompts = [[5, 17, 42, 9, 77, 3, 100], [7, 7, 1, 90, 12]]

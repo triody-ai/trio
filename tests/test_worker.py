@@ -122,7 +122,7 @@ def test_a_group_needs_a_stepper_that_splits_and_workers_to_run_on():
 
 
 def test_a_device_of_a_group_that_fails_stops_the_engine():
-    """The other devices may be waiting for it in a collective: no request can go on."""
+    """The other devices may be waiting for it in a collective: no session can go on."""
     with Engine("cpu,cpu", memory=8 * MB, processes=True) as engine:
         engine.add(Ranks(fail=True), device=(0, 1))
         with pytest.raises(RuntimeError, match="ranks failed: ValueError: the last device fails"):

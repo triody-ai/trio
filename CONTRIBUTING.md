@@ -9,7 +9,7 @@
 
 ## Rules
 
-- A stepper never allocates device memory for weights or per-request
+- A stepper never allocates device memory for weights or per-session
   state; it takes pages from the arena at bind time.
 - The scheduler contains no model-specific code. If a model needs
   something the scheduler cannot express, change the data structures, do

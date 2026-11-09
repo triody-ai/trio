@@ -107,7 +107,7 @@ def behind(grids: list[tuple[int, int]]) -> int:
 
 
 class Thinker(Llama):
-    """The thinker: its text and, for requests with a speaker, hidden-state pages for the talker (`hidden`).
+    """The thinker: its text and, for sessions with a speaker, hidden-state pages for the talker (`hidden`).
 
     Its RoPE has three axes mixed by frequency band (mrope sections).  Text
     and clips keep them equal; an image's tokens take a plane of positions
@@ -243,7 +243,7 @@ HEADER = struct.Struct("<III")  # what an element is (0: a clip, 1: an image) an
 
 @dataclass
 class Element:
-    """One of a request's media for the encoder: the prompt token it opens, its bytes, its tokens, an image's merged grid."""
+    """One of a session's media for the encoder: the prompt token it opens, its bytes, its tokens, an image's merged grid."""
 
     token: int
     payload: bytes
@@ -254,7 +254,7 @@ class Element:
 class Encoder(Stepper):
     """The thinker's towers: a clip's samples or an image's pixels in, one thinker-sized vector per token out.
 
-    A window over the request's media, a whole clip or image a step; each is one
+    A window over the session's media, a whole clip or image a step; each is one
     element whose length is its token count, and the step fills that many
     of its pages.  Log-mel frames and patches are made here, on the
     device, as the model's processor makes them.
@@ -645,11 +645,11 @@ class Token2Wav(Stepper):
         finally:
             torch.backends.cuda.matmul.allow_tf32 = was
 
-    def noise(self, request: int, lo: int, n: int) -> torch.Tensor:
-        """The starting noise of codes [lo, lo + n): a function of the request and the position, so a
+    def noise(self, session: int, lo: int, n: int) -> torch.Tensor:
+        """The starting noise of codes [lo, lo + n): a function of the session and the position, so a
         chunk starts from what the whole sequence would, whatever came before it."""
         dit = self.model.code2wav_dit_model
-        g = torch.Generator(device=self.device).manual_seed(request)
+        g = torch.Generator(device=self.device).manual_seed(session)
         z = torch.randn(1, (lo + n) * dit.repeats, dit.mel_dim, generator=g, device=self.device)
         return z[0, lo * dit.repeats :]
 
@@ -669,7 +669,7 @@ class Token2Wav(Stepper):
             lo, hi = max(base, start - LEFT), min(stop, end + RIGHT)
             name = self.names[r.cond[1][0] if r.cond else 0]
             chunks.append(Chunk(codes[lo - base : hi - base], start - lo, end - lo, name, hi == end + RIGHT,
-                                self.noise(r.request, lo, hi - lo)))
+                                self.noise(r.session, lo, hi - lo)))
             owners.append(i)
         for i, c, pcm in zip(owners, chunks, self.synthesize(chunks)):
             outs[i] = [(("bytes", pcm), (c.end - c.start) * self.samples_per_code)]

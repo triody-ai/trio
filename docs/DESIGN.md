@@ -7,7 +7,7 @@ go next.
 ## The problem
 
 Serving engines were built for one autoregressive model. Their core data
-structures say so: a request is a token sequence with a KV block table, a
+structures say so: a session is a token sequence with a KV block table, a
 scheduler batches one model, a worker process owns one model. Every
 "omni" model breaks that assumption: encoders feed a thinker, a thinker
 feeds a talker, a talker feeds a vocoder; a text encoder feeds a diffusion
@@ -48,7 +48,7 @@ needed.
 How a model keeps up with the world, one step at a time: a function that
 advances a batch of rows by one step over resident state. AR decode, a
 denoising step, an encoder pass, a vocoder window. One scheduler batches
-steps across requests whatever the network is, because batching is the
+steps across sessions whatever the network is, because batching is the
 only thing it does. Like a stepper motor, a stepper never decides when to
 move; the scheduler pulses it.
 
@@ -85,15 +85,15 @@ recomputed later, with the content index getting most of it back.
 
 ### Pipeline
 
-Which streams a request joins, and through which steppers. A pipeline is
+Which streams a session joins, and through which steppers. A pipeline is
 nodes and streams, and plain data: it can be printed (`explain`),
 compared, and rewritten by passes. A node names its stepper, the stream
 it reads, if any, and the streams it writes, called `node.output`; a
 stream no node writes is one the client gives. The pipeline names steppers,
 it does not hold them, so how a node advances is read from its stepper
-when a request is opened.
+when a session is opened.
 
-A request's media are a stream like the rest: the client gives the clips
+A session's media are a stream like the rest: the client gives the clips
 and images in prompt order on `media`, an encoder is a window over it
 that emits one page per token, and the thinker is an autoregressive node
 that reads those pages where its prompt says -1. The scheduler hands the
@@ -111,7 +111,7 @@ have arrived, and every later step takes the next page, or pads once the
 thinker is done. Nothing about thinkers or talkers is in the scheduler;
 it sees streams, pages and a node that waits for positions.
 
-A request says what it means by name: prompts, sampling and conds by
+A session says what it means by name: prompts, sampling and conds by
 node; clocks and the client's inputs by stream.
 
 ## Scheduling
@@ -119,7 +119,7 @@ node; clocks and the client's inputs by stream.
 Every tick, per stepper: collect runnable nodes, order by the deadline of
 what they produce next (earliest first, undated last), pack rows until the
 token budget, the time budget or the earliest deadline would be violated.
-Memory is taken as rows are packed; a running request that cannot grow
+Memory is taken as rows are packed; a running session that cannot grow
 preempts the most recently admitted one rather than stalling, while new
 work simply waits.
 
@@ -164,7 +164,7 @@ the same code runs on one device. Every launch reaches the workers in
 one order, the engine's, so a group's devices enter their collectives in
 the same order and none waits on another forever. Within a step a group
 is in lockstep; between steps it is the scheduler's again, and the next
-step may be another request's.
+step may be another session's.
 
 A page is read in the process of its device. Pages across worker
 processes (each device's arena exported once, CUDA IPC) are next; then

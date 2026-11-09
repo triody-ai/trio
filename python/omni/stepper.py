@@ -3,7 +3,7 @@
 A stepper declares what it needs (manifest), takes its memory from the
 engine once (bind) and advances a batch of rows by one step (step).  It
 never decides which rows to run or when; it never allocates device memory
-of its own for weights or per-request state.
+of its own for weights or per-session state.
 """
 
 from __future__ import annotations
@@ -43,7 +43,7 @@ class Manifest:
     kv: tuple[int, int] | None = None
     #: Bytes of state read per token of context, for the cost model.
     state_bytes_per_token: int = 0
-    #: (bytes per page, pages per request) of resident state (latents).
+    #: (bytes per page, pages per session) of resident state (latents).
     state_pages: tuple[int, int] | None = None
     #: Seconds between the steps it is promised: a real-time reservation.
     #: Deadlines inherit through it in place of the measured step time.
@@ -143,5 +143,5 @@ class Stepper:
         """
         raise NotImplementedError
 
-    def end(self, request: int) -> None:
-        """The request is over (finished, failed or aborted): drop anything kept for it."""
+    def end(self, session: int) -> None:
+        """The session is over (finished, failed or aborted): drop anything kept for it."""

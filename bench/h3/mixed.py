@@ -2,8 +2,8 @@
 
 A long video comes in, then short ones, one every `--every` seconds.  Run twice on the same engine:
 
-  one at a time   no deadlines: each stage takes the oldest request's step first, so a short video's steps wait
-                  for the long one's, as on a server that runs requests in the order they came;
+  one at a time   no deadlines: each stage takes the oldest session's step first, so a short video's steps wait
+                  for the long one's, as on a server that runs sessions in the order they came;
   deadlines       each video is wanted within `--within` times its own length: the scheduler takes the step of
                   the one due first, so a short video goes ahead of the long one, a step at a time.
 
@@ -37,11 +37,11 @@ def on_time(v: dict) -> bool:
     return all(t <= v["came"] + v["wanted_within"] + k for k, t in enumerate(v["clips"]))
 
 
-def run(engine, requests, a, deadlines: bool, out: Path) -> dict:
+def run(engine, sessions, a, deadlines: bool, out: Path) -> dict:
     """The long video, then the short ones, with or without deadlines: every video's numbers and the run's.  Without
     deadlines each is still held to the clock it would have had, so the two runs are judged alike."""
-    long = ("long", 0.0, requests.make(a.prompt, 1, a.long, size=(a.height, a.width)), a.within * a.long)
-    shorts = [(f"short{i + 1}", a.every * (i + 1), requests.make(a.prompt, 2 + i, a.short, size=(a.height, a.width)),
+    long = ("long", 0.0, sessions.make(a.prompt, 1, a.long, size=(a.height, a.width)), a.within * a.long)
+    shorts = [(f"short{i + 1}", a.every * (i + 1), sessions.make(a.prompt, 2 + i, a.short, size=(a.height, a.width)),
                a.within * a.short) for i in range(a.count)]
     arrivals = [(name, at, r, within if deadlines else None) for name, at, r, within in [long, *shorts]]
     got = videos(engine, arrivals, out / ("deadlines" if deadlines else "one-at-a-time"))
@@ -62,7 +62,7 @@ def summary(got: dict, wanted: dict) -> dict:
             "last_out": max(v["out"] for v in got.values())}
 
 
-def bench(engine, requests, a, out: Path) -> dict:
+def bench(engine, sessions, a, out: Path) -> dict:
     """Both runs on `engine`, a line a video and one a run as they finish: their numbers, and every launch."""
     log = logging.getLogger("omni")
     log.setLevel(logging.DEBUG)
@@ -72,7 +72,7 @@ def bench(engine, requests, a, out: Path) -> dict:
         launches = Launches()
         log.addHandler(launches)
         try:
-            r = results[name] = run(engine, requests, a, deadlines, out)
+            r = results[name] = run(engine, sessions, a, deadlines, out)
         finally:
             log.removeHandler(launches)
         r["timeline"] = launches.seen

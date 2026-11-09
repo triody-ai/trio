@@ -271,9 +271,9 @@ def test_requests_together_sound_as_alone(tmp_path):
             conds={t: ("tokens", [*prompt[-3:], *users]), k: ("tokens", [SPEAKERS["ethan"]])}, on_event=events.append)
     while engine.step():
         pass
-    for rid, (text, _, wav) in zip(sorted({e[1] for e in events}), alone):
-        assert [e[5][1][0] for e in events if e[0] == "output" and e[1] == rid and e[2] == "thinker.text"] == text
-        pcm = b"".join(e[5][1] for e in events if e[0] == "output" and e[1] == rid and e[2] == "code2wav.audio")
+    for session, (text, _, wav) in zip(sorted({e[1] for e in events}), alone):
+        assert [e[5][1][0] for e in events if e[0] == "output" and e[1] == session and e[2] == "thinker.text"] == text
+        pcm = b"".join(e[5][1] for e in events if e[0] == "output" and e[1] == session and e[2] == "code2wav.audio")
         torch.testing.assert_close(torch.frombuffer(bytearray(pcm), dtype=torch.int16).float() / 32767, wav, atol=1e-4, rtol=0)
 
 

@@ -255,8 +255,8 @@ def urgent4(prompt: str, after: float, within: float, profile: str) -> dict[str,
     return files
 
 
-def _video(engine, request, done: dict) -> dict:
-    """One request run to its mp4, and where its time went, stage by stage, from the engine's launch log."""
+def _video(engine, session, done: dict) -> dict:
+    """One session run to its mp4, and where its time went, stage by stage, from the engine's launch log."""
     import logging
     import time
     from collections import defaultdict
@@ -280,7 +280,7 @@ def _video(engine, request, done: dict) -> dict:
             first.append(time.perf_counter() - t0)
 
     try:
-        request.open(engine, on_event=heard)
+        session.open(engine, on_event=heard)
         while engine.step():
             pass
     finally:
@@ -288,11 +288,11 @@ def _video(engine, request, done: dict) -> dict:
     total = time.perf_counter() - t0
     if any(e[0] == "failed" for e in events) or not first:
         raise RuntimeError(events[-1][2] if events else "no output")
-    cv = request.canvas
+    cv = session.canvas
     steps = launches.get("h3") or launches.get("h3_ref")
     done["mp4"] = b"".join(e[5][1] for e in events if e[0] == "output")
     return {"frames": cv.frames, "seconds": round(cv.seconds, 3), "size": f"{cv.width}x{cv.height}",
-            "prompt_tokens": len(request.prompts["encoder"][1]), "vision_s": round(sum(launches["vision"]), 2),
+            "prompt_tokens": len(session.prompts["encoder"][1]), "vision_s": round(sum(launches["vision"]), 2),
             "encoder_s": round(sum(launches["encoder"]), 2), "steps": len(steps),
             "step_s": round(sum(steps[1:]) / max(1, len(steps) - 1), 3), "first_step_s": round(steps[0], 2),
             "conditioner_s": round(sum(launches["conditioner"]), 2), "decoder_s": round(sum(launches["decoder"]), 2),
@@ -338,7 +338,7 @@ def tasks4(prompt: str, keyframes: list[bytes], picture: bytes, ref_prompt: str,
                                   memory=memory, steps=steps, seconds=None, frames=124, height=None, width=None)
 
     g = h3.Geometry.load(model)
-    requests, largest = h3.Requests(model, g.largest()), g.largest()
+    sessions, largest = h3.Requests(model, g.largest()), g.largest()
     results, files = {"gpus": gpus, "steps": steps}, {}
     out = Path(HF) / "omni" / "tasks"
     out.mkdir(parents=True, exist_ok=True)
@@ -350,12 +350,12 @@ def tasks4(prompt: str, keyframes: list[bytes], picture: bytes, ref_prompt: str,
         (out / "tasks.json").write_text(json.dumps(results, indent=1))
         hf_cache.commit()
 
-    def video(name: str, engine, request) -> None:
-        print(f"--- {name}: {request.canvas.frames} frames at {request.canvas.width}x{request.canvas.height}",
+    def video(name: str, engine, session) -> None:
+        print(f"--- {name}: {session.canvas.frames} frames at {session.canvas.width}x{session.canvas.height}",
               file=sys.stderr)
         try:
             done = {}
-            results[name] = _video(engine, request, done)
+            results[name] = _video(engine, session, done)
             keep(f"{name}.mp4", done["mp4"])
         except Exception as e:  # noqa: BLE001  (record it, and go on to the next)
             traceback.print_exc()
@@ -369,9 +369,9 @@ def tasks4(prompt: str, keyframes: list[bytes], picture: bytes, ref_prompt: str,
         with cli.h3_engine(args(steps), g.canvas(), keyframes="fl2va" in which, largest=largest) as (engine, _):
             results["load_s"] = round(time.perf_counter() - t0, 1)
             if "fl2va" in which:
-                video("fl2va", engine, requests.make(prompt, 0, image=first, last_image=last))
+                video("fl2va", engine, sessions.make(prompt, 0, image=first, last_image=last))
             if "t2va-15s" in which:  # the longest video's activations beside a whole transformer
-                video("t2va-15s", engine, requests.make(prompt, 0, seconds=15))
+                video("t2va-15s", engine, sessions.make(prompt, 0, seconds=15))
     if "ref2va" in which:
         t0 = time.perf_counter()
         with cli.h3_engine(args(ref_steps), g.canvas(), ref2va=True, largest=largest) as (engine, _):
@@ -379,7 +379,7 @@ def tasks4(prompt: str, keyframes: list[bytes], picture: bytes, ref_prompt: str,
             wave = torch.from_numpy(np.frombuffer(sound, dtype=np.float32).reshape(2, -1).copy())
             refs = [MiniMaxH3ImageReference(image=Image.open(io.BytesIO(picture))),
                     MiniMaxH3AudioReference(audio=wave, sample_rate=32000)]
-            video("ref2va", engine, requests.make(ref_prompt, 0, references=refs))
+            video("ref2va", engine, sessions.make(ref_prompt, 0, references=refs))
     print(json.dumps(results, indent=1))
     return {"tasks.json": json.dumps(results, indent=1).encode(), **files}
 

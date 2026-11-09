@@ -1,9 +1,9 @@
 """Qwen3.5 / Qwen3.8 text decoders: hybrid Gated DeltaNet and gated attention.
 
-Three of every four layers are linear attention with a per-request
+Three of every four layers are linear attention with a per-session
 recurrent state; the fourth is full attention over paged KV with an
 output gate and partial RoPE.  The recurrent states and the convolution
-tails of every linear layer live in one state page per request.
+tails of every linear layer live in one state page per session.
 
 Text only: the vision encoder and the MTP head are not loaded.
 """
@@ -241,7 +241,7 @@ class Qwen35(Stepper):
         self.gdn_chunk = select("gdn_chunk", b.device)
         self.gdn_recurrent = select("gdn_recurrent", b.device)
 
-    # ----- per-request state views -----
+    # ----- per-session state views -----
 
     def _state(self, page: int, j: int) -> tuple[torch.Tensor, torch.Tensor]:
         """(recurrent [Hv, Dk, Dv] fp32, conv [C, K-1] fp32) of linear layer index j on a page."""

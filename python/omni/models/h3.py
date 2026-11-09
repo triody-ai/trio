@@ -8,7 +8,7 @@
     h3       the transformer: 50 blocks of full self-attention over one packed sequence [text | keyframes | audio |
              video], which denoises the video and the audio together, each down its own sigma grid, the keyframes
              held just short of clean.  A denoising node that reads the encoder's pages and the keyframes' rows;
-             a request's latents, video and audio, are one page.  On a group of devices each takes a run of the
+             a session's latents, video and audio, are one page.  On a group of devices each takes a run of the
              rows and the heads are exchanged around attention (Ulysses).
     vae      both VAEs, both ways: a keyframe in and its rows of condition latents out (the conditioner), and
              that page in and an mp4 out (the decoder), frames at 24 fps and 32 kHz stereo.
@@ -70,7 +70,7 @@ SHORT_EDGE, MAX_PIXELS = 768, 768 * 1344
 
 @dataclass(frozen=True)
 class Geometry:
-    """What the checkpoint fixes about every video, and the rules a request's canvas is resolved by: diffusers'
+    """What the checkpoint fixes about every video, and the rules a session's canvas is resolved by: diffusers'
     `resolve_canvas_size` and `align_num_frames`, and its 5-to-15-second bound on the aligned duration."""
 
     spatial: int  # pixels a latent spans, each axis
@@ -98,7 +98,7 @@ class Geometry:
         return self.spatial * self.patch[2]
 
     def frames(self, seconds: float) -> int:
-        """The frames a request for `seconds` gets: aligned up to the 17 n + 5 the video VAE takes, and no more
+        """The frames a session for `seconds` gets: aligned up to the 17 n + 5 the video VAE takes, and no more
         than the longest the pipeline makes (345 frames, 14.4 s), which is what 15 seconds asks for."""
         lo, hi = SECONDS
         if not lo <= seconds <= hi:
@@ -175,7 +175,7 @@ class Canvas:
 
     @property
     def tokens(self) -> list[int]:
-        """As a request's cond carries it: [frames, height, width]."""
+        """As a session's cond carries it: [frames, height, width]."""
         return [self.frames, self.height, self.width]
 
     @property
@@ -200,7 +200,7 @@ class Canvas:
 
     @property
     def page_floats(self) -> int:
-        """A request's latents: its video rows, then its audio rows, in float32."""
+        """A session's latents: its video rows, then its audio rows, in float32."""
         return self.video_rows * self.row_width + self.audio_rows * self.audio_channels
 
     def split(self, page: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -352,7 +352,7 @@ KINDS = ("image", "video", "audio")
 
 @dataclass(frozen=True)
 class Conditions:
-    """What a request asks of h3 beyond its prompt's hidden states: its seed, its canvas (frames, height, width;
+    """What a session asks of h3 beyond its prompt's hidden states: its seed, its canvas (frames, height, width;
     None for the stepper's), its keyframes' anchors in packed order, and the runs of its text that are a vision
     block's rows (start, length), which are modulated as video.  As its cond carries them, a list of ints:
     [seed] or [seed, frames, height, width, keyframes, *anchors, runs, *(start, length)]."""
@@ -402,11 +402,11 @@ class Segment:
 
 
 class Layout:
-    """A request's packed sequence, as segments with their rotary coordinates, and this device's run of it: what
+    """A session's packed sequence, as segments with their rotary coordinates, and this device's run of it: what
     the forward embeds (`pieces`), which modulation row every row takes (`combos`, `which`), and which of the
-    request's own latents it steps (`mine`, and every device's count of them, `counts`)."""
+    session's own latents it steps (`mine`, and every device's count of them, `counts`)."""
 
-    #: The sources a step denoises: the request's own latents.
+    #: The sources a step denoises: the session's own latents.
     TARGETS = ("video", "audio")
 
     def __init__(self, canvas: Canvas, segments: list[Segment], positions: torch.Tensor, group: Group):
@@ -554,7 +554,7 @@ def unpack(data: bytes) -> tuple[str, torch.Tensor]:
 class Vision(Stepper):
     """Qwen3-VL's vision tower: a picture in, its size a multiple of 32 (the processor's merged patch, which a
     canvas always is), and a page a token out: the token's embedding and its DeepStack features, [1 + 3, 5120].
-    A window over the request's pictures, a whole one a step; an element is a picture, its length its tokens."""
+    A window over the session's pictures, a whole one a step; an element is a picture, its length its tokens."""
 
     def __init__(self, model: str, dtype: torch.dtype = torch.bfloat16, max_rows: int = 4, name: str = "vision"):
         self.path = loader.resolve(model)
@@ -788,7 +788,7 @@ class H3Config:
 
 class H3(Stepper):
     """The MiniMax-H3 transformer, `steps` sigma points (diffusers' num_inference_steps: the terminal 0 is one of
-    them, so a request takes a forward fewer).  A request's cond is its seed, ("tokens", [seed]); its row brings
+    them, so a session takes a forward fewer).  A session's cond is its seed, ("tokens", [seed]); its row brings
     the encoder's pages, all of them, at every step.
 
     On a group of devices (sequence parallel, Ulysses), every step: the leader, which holds the pages, broadcasts
@@ -798,8 +798,8 @@ class H3(Stepper):
 
     def __init__(self, model: str, canvas: Canvas, steps: int = 50, dtype: torch.dtype = torch.bfloat16,
                  name: str = "h3", largest: Canvas | None = None, weights: str = "transformer"):
-        """`canvas`: a request's that names none (its cond is just its seed), and the one it warms at.  `largest`:
-        the largest a request may name (its cond [seed, frames, height, width]), which a latent page is sized for;
+        """`canvas`: a session's that names none (its cond is just its seed), and the one it warms at.  `largest`:
+        the largest a session may name (its cond [seed, frames, height, width]), which a latent page is sized for;
         `canvas` unless said.  `weights`: the checkpoint's transformer, `transformer` for t2va and fl2va and
         `transformer_ref` for ref2va (`REF2VA`), the same model trained apart."""
         self.path = loader.resolve(model)
@@ -911,13 +911,13 @@ class H3(Stepper):
         n = c.rope_freq_dim
         self.inv_freq = (1.0 / c.rope_theta ** (torch.arange(0, 2 * n, 2, dtype=torch.float32) / (2 * n))).to(b.device)
         self.texts: dict[int, torch.Tensor] = {}  # page class -> its pages, viewed as text rows
-        self.layouts: dict[int, Layout] = {}  # request -> its packed sequence, until it ends
+        self.layouts: dict[int, Layout] = {}  # session -> its packed sequence, until it ends
         self.warm()
 
     @torch.inference_mode()
     def warm(self) -> None:
         """A step's forward on a stand-in text, at the canvas' full size: the kernels compile, the devices of a group
-        connect and the memory a step takes is held now, so the first request runs as every later one."""
+        connect and the memory a step takes is held now, so the first session runs as every later one."""
         cv, zeros = self.canvas, partial(torch.zeros, device=self.device)
         self.forward(zeros(16, self.cfg.text_dim, dtype=self.dtype), zeros(cv.video_rows, cv.row_width),
                      zeros(cv.audio_rows, cv.audio_channels), zeros(2), self.ready(Layout.t2va(16, cv, self.group)))
@@ -936,9 +936,9 @@ class H3(Stepper):
         return layout
 
     def layout(self, r) -> Layout:
-        """A request's packed sequence, made at its first step and kept until it ends, from its `Conditions` (its
+        """A session's packed sequence, made at its first step and kept until it ends, from its `Conditions` (its
         cond) and the pages it reads: the prompt's hidden states, then its condition rows, if any."""
-        if r.request not in self.layouts:
+        if r.session not in self.layouts:
             want = Conditions.parse(r.cond[1])
             canvas = self.geometry.canvas(*want.canvas) if want.canvas else self.canvas
             if canvas.page_floats > self.largest.page_floats:
@@ -950,19 +950,19 @@ class H3(Stepper):
                 raise ValueError(f"{rows} condition rows, not the {layout.conditions + layout.audio_conditions} its "
                                  f"keyframes and references make")
             layout.seed = want.seed
-            self.layouts[r.request] = self.ready(layout)
-        return self.layouts[r.request]
+            self.layouts[r.session] = self.ready(layout)
+        return self.layouts[r.session]
 
     @staticmethod
     def inputs(elements: list) -> tuple[list, list]:
-        """What a request's row reads, as (class, pages) runs: the prompt's hidden states, which come first, and
+        """What a session's row reads, as (class, pages) runs: the prompt's hidden states, which come first, and
         the condition rows after them, by their own page class."""
         runs = [(pos, cls, ps) for pos, _, (_, cls, ps) in elements]
         first = runs[0][1] if runs else None
         return [r for r in runs if r[1] == first], [r for r in runs if r[1] != first]
 
-    def end(self, request: int) -> None:
-        self.layouts.pop(request, None)
+    def end(self, session: int) -> None:
+        self.layouts.pop(session, None)
 
     def attention(self, h: torch.Tensor, p: str, rope: tuple[torch.Tensor, torch.Tensor] | None = None,
                   group: Group = Group(), sizes: list[int] | None = None) -> torch.Tensor:
@@ -988,7 +988,7 @@ class H3(Stepper):
     def forward(self, text: torch.Tensor, video: torch.Tensor, audio: torch.Tensor, times: torch.Tensor,
                 layout: Layout, cond: torch.Tensor | None = None,
                 cond_audio: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
-        """The velocities (float32) of this device's rows of the request's video and audio (`layout.mine`; on one
+        """The velocities (float32) of this device's rows of the session's video and audio (`layout.mine`; on one
         device all of them): text [T, text_dim] (the encoder's hidden states), video rows [V, row_width] and audio
         rows [A, audio_channels], and the step's times [layout.times] (float32, 1 is clean): the video's, the
         audio's, a condition's; and `cond`, the condition rows [layout.conditions, row_width], which the video's
@@ -1054,7 +1054,7 @@ class H3(Stepper):
     def conditioned(self, layout: Layout, rows: torch.Tensor, g: torch.Generator) -> tuple[torch.Tensor, torch.Tensor]:
         """The condition rows as a step sees them, from the conditioner's in packed order (a reference's soundtrack
         before its frames): the visual ones [layout.conditions, row_width], each noised just short of clean,
-        0.999 z + 0.001 noise, the noise drawn from the request's generator first, a condition at a time, as
+        0.999 z + 0.001 noise, the noise drawn from the session's generator first, a condition at a time, as
         diffusers draws it (MiniMaxH3PrepareConditionLatentsStep); and the audio ones [layout.audio_conditions,
         audio_channels], clean."""
         cv = layout.canvas
@@ -1075,7 +1075,7 @@ class H3(Stepper):
 
     @staticmethod
     def noise(cv: Canvas, video: torch.Tensor, audio: torch.Tensor, g: torch.Generator) -> None:
-        """A request's first latents, drawn as diffusers draws them from a CPU generator: the video as latents
+        """A session's first latents, drawn as diffusers draws them from a CPU generator: the video as latents
         [C, F, H, W] then patchified, then the audio as rows."""
         video.copy_(cv.patchify(torch.randn(cv.channels, cv.latent_frames, cv.latent_height, cv.latent_width, generator=g)))
         audio.copy_(torch.randn(cv.audio_rows, cv.audio_channels, generator=g))
@@ -1094,7 +1094,7 @@ class H3(Stepper):
                 page = self.latents[r.pages[0] // ppc, r.pages[0] % ppc][: cv.page_floats]
                 hidden, rows_ = self.inputs(r.elements)
                 text = self.read(hidden, self.cfg.text_dim, self.dtype)
-                # The request's generator draws the conditions' noise first, every step the same, and then, at the
+                # The session's generator draws the conditions' noise first, every step the same, and then, at the
                 # first step, the latents'.
                 rng = torch.Generator().manual_seed(layout.seed)
                 if rows_:
@@ -1131,7 +1131,7 @@ class H3(Stepper):
         return outs if g.leader else None
 
 
-# ----- a request ------------------------------------------------------------------------------------------------
+# ----- a session ------------------------------------------------------------------------------------------------
 
 
 def keyframes(images: list, height: int, width: int) -> list[np.ndarray]:
@@ -1401,7 +1401,7 @@ class Requests:
 
 
 class Conditioner(Stepper):
-    """The VAEs' encoders, diffusers' modules moved into the arena (their decoders dropped): a request's keyframes
+    """The VAEs' encoders, diffusers' modules moved into the arena (their decoders dropped): a session's keyframes
     or references in, their rows of condition latents out, a page a row, in the order they came.  Frames go
     through the video VAE, a sound through the audio VAE; a row's elements say which.  A whole element a step."""
 
@@ -1473,7 +1473,7 @@ class Conditioner(Stepper):
 
 @dataclass
 class Clips:
-    """A request's video as it is decoded, a clip a step: its latents, the frames the clip before left to blend
+    """A session's video as it is decoded, a clip a step: its latents, the frames the clip before left to blend
     into, the frames made so far, and the mp4 being written of them."""
 
     canvas: Canvas
@@ -1485,7 +1485,7 @@ class Clips:
 
 
 class Decoder(Stepper):
-    """The VAEs' decoders, diffusers' modules moved into the arena (their encoders dropped): a request's latent
+    """The VAEs' decoders, diffusers' modules moved into the arena (their encoders dropped): a session's latent
     page in, its mp4 out a clip at a time.  The latents are a position a clip (`Canvas.clips`); each step decodes
     the next clip, blends it into the one before as diffusers' `_decode` does, and hands on the bytes of the mp4
     it completed: the first carry the sound, whole, and the last close the file.  On a group of devices the
@@ -1493,7 +1493,7 @@ class Decoder(Stepper):
 
     def __init__(self, model: str, canvas: Canvas, dtype: torch.dtype = torch.bfloat16, name: str = "decoder",
                  largest: Canvas | None = None):
-        """`canvas` and `largest` as H3's: a request names its canvas in its cond, [frames, height, width], or
+        """`canvas` and `largest` as H3's: a session names its canvas in its cond, [frames, height, width], or
         takes `canvas`."""
         self.path = loader.resolve(model)
         self.geometry = Geometry.load(self.path)
@@ -1513,7 +1513,7 @@ class Decoder(Stepper):
         self.runs = [adopt(self.vae, b.arena), adopt(self.audio_vae, b.arena)]
         tiles_over(self.vae, b.group)
         self.views: dict[int, torch.Tensor] = {}  # page class -> its pages, as latents
-        self.videos: dict[int, Clips] = {}  # request -> its video, until its last clip
+        self.videos: dict[int, Clips] = {}  # session -> its video, until its last clip
         self.warm()
 
     @torch.inference_mode()
@@ -1541,7 +1541,7 @@ class Decoder(Stepper):
 
     @torch.inference_mode()
     def start(self, page: torch.Tensor, cv: Canvas) -> Clips:
-        """A request's video before its first clip: its latents denormalized (diffusers' MiniMaxH3AfterDenoiseStep)
+        """A session's video before its first clip: its latents denormalized (diffusers' MiniMaxH3AfterDenoiseStep)
         and padded to whole clips as `_decode` pads them; on the leader its sound decoded, whole, and its mp4
         opened."""
         video_rows, audio_rows = cv.split(page)
@@ -1606,25 +1606,25 @@ class Decoder(Stepper):
         data = video.writer.frames(frames.cpu().numpy())
         return data + video.writer.close() if i + 1 == video.canvas.clips else data
 
-    def end(self, request: int) -> None:
-        self.videos.pop(request, None)
+    def end(self, session: int) -> None:
+        self.videos.pop(session, None)
 
     def step(self, rows: list) -> list | None:
         g = self.group
         outs = []
         for r in rows:
-            if r.request not in self.videos:
+            if r.session not in self.videos:
                 cv = self.geometry.canvas(*r.cond[1]) if r.cond else self.canvas
                 if g.leader:
                     (element,) = r.elements
                     page = self.latents(element)[: cv.page_floats]
                 else:
                     page = torch.empty(cv.page_floats, dtype=torch.float32, device=self.device)
-                self.videos[r.request] = self.start(g.broadcast(page), cv)
-            video = self.videos[r.request]
+                self.videos[r.session] = self.start(g.broadcast(page), cv)
+            video = self.videos[r.session]
             frames = self.clip(video, r.from_pos)
             if r.from_pos + 1 == video.canvas.clips:
-                del self.videos[r.request]
+                del self.videos[r.session]
             outs.append([(("bytes", self.write(video, frames, r.from_pos)), 1)] if g.leader else None)
         return outs if g.leader else None
 

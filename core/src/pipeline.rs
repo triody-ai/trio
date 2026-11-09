@@ -1,4 +1,4 @@
-//! Pipeline: which streams a request joins, and through which steppers.
+//! Pipeline: which streams a session joins, and through which steppers.
 //!
 //! A pipeline is nodes and streams.  A node names the stepper that advances it,
 //! the streams it reads, if any, and the streams it writes; a stream no node

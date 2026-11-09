@@ -131,7 +131,7 @@ keyframes and references were encoded into. `time` waits for live input.
 ### 4. Advance becomes free fields
 
 `Advance` is `Autoregressive | Window | Denoise`. `Denoise` iterates over
-resident state and emits once per request, so it cannot say what video
+resident state and emits once per session, so it cannot say what video
 models now do: denoise a chunk of frames in k steps, then the next chunk
 conditioned on the ones before. Adding a fourth mode for it would be the
 special case DESIGN.md forbids. The modes are points in a space of three
@@ -154,7 +154,7 @@ of the three.
 
 An any-to-any model decides mid-answer to draw a picture or to start
 speaking. A pipeline is data, so growing it is one operation: append nodes
-to a running request, reading streams it already has, and recompute
+to a running session, reading streams it already has, and recompute
 deadlines. This waits until a model needs it.
 
 ## Across machines
@@ -169,13 +169,13 @@ them without a second set of concepts.
   truncation and clocks mean the same thing when writer and reader are on
   different machines.
 - **Two time scales, two layers.** A control plane places nodes and
-  admits requests over seconds, with the whole cluster's pipelines and costs
+  admits sessions over seconds, with the whole cluster's pipelines and costs
   in view. Each machine runs its own scheduler every tick. What crosses
   between machines is deadlines: the only part of the global picture a
   local decision needs is when each position is due, and that is already
   a number on a stream.
 - **A lost machine is preemption.** State is pages and streams are
-  positions, so the requests on a lost machine are what preemption
+  positions, so the sessions on a lost machine are what preemption
   already handles: replayed elsewhere from their readers' cursors, with
   the content index getting most of the prefix back.
 

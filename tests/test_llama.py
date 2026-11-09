@@ -58,9 +58,9 @@ def omni_generate(path, prompts, n, max_tokens=64, tokens_per_page=4):
     engine.add(Llama(str(path), dtype=torch.float32, tokens_per_page=tokens_per_page, max_tokens=max_tokens))
     out = {}
     for p in prompts:
-        rid = engine.open(pipeline.llm("lm"), {"lm": ("tokens", p)}, {"lm": {"max_new": n, "eos": [], "temperature": 0.0}},
+        session = engine.open(pipeline.llm("lm"), {"lm": ("tokens", p)}, {"lm": {"max_new": n, "eos": [], "temperature": 0.0}},
                             on_event=lambda e, acc=[]: acc.append(e))
-        out[rid] = engine.callbacks[rid].__defaults__[0]
+        out[session] = engine.callbacks[session].__defaults__[0]
     while engine.step():
         pass
     return [[e[5][1][0] for e in acc if e[0] == "output"] for acc in out.values()]
