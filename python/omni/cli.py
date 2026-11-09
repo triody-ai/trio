@@ -160,12 +160,12 @@ def _run_h3(a: argparse.Namespace, engine, request, loaded: float, steppers: lis
     from collections import defaultdict
 
     encoder, transformer, decoder = (s.manifest.name for s in steppers[:3])
-    launches: dict[str, list[float]] = defaultdict(list)
+    batches: dict[str, list[float]] = defaultdict(list)
 
     class Launches(logging.Handler):
         def emit(self, r: logging.LogRecord) -> None:
             if r.msg.startswith("%s: %d rows"):
-                launches[r.args[0]].append(r.args[2] / 1e3)
+                batches[r.args[0]].append(r.args[2] / 1e3)
 
     log = logging.getLogger("omni")
     log.setLevel(logging.DEBUG)
@@ -181,11 +181,11 @@ def _run_h3(a: argparse.Namespace, engine, request, loaded: float, steppers: lis
         sys.exit(f"failed: {events[-1][2] if events else 'no output'}")
     with open(a.out, "wb") as f:
         f.write(b"".join(e[5][1] for e in events if e[0] == "output"))  # the mp4, a clip's bytes at a time
-    steps = launches[transformer]
-    seen = "".join(f" · {s.manifest.name} {sum(launches[s.manifest.name]):.2f}s" for s in steppers[3:] if s)
-    print(f"load {loaded:.1f}s{seen} · encoder {sum(launches[encoder]):.2f}s · "
+    steps = batches[transformer]
+    seen = "".join(f" · {s.manifest.name} {sum(batches[s.manifest.name]):.2f}s" for s in steppers[3:] if s)
+    print(f"load {loaded:.1f}s{seen} · encoder {sum(batches[encoder]):.2f}s · "
           f"h3 {len(steps)} steps × {sum(steps) / len(steps):.2f}s (the first {steps[0]:.2f}s) · "
-          f"decoder {sum(launches[decoder]):.1f}s · first bytes at {first[0]:.1f}s · {total:.1f}s from prompt to "
+          f"decoder {sum(batches[decoder]):.1f}s · first bytes at {first[0]:.1f}s · {total:.1f}s from prompt to "
           f"{a.out}", file=sys.stderr)
 
 

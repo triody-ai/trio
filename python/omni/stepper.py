@@ -35,9 +35,9 @@ class Manifest:
     lookback: int = 0
     first: int = 0
     steps: int = 0
-    #: Tokens one launch may process.
+    #: Tokens one batch may process.
     max_tokens: int = 4096
-    #: Rows one launch may hold.
+    #: Rows one batch may hold.
     max_rows: int = 256
     #: (bytes per KV page, tokens per page) for autoregressive state.
     kv: tuple[int, int] | None = None
@@ -48,16 +48,16 @@ class Manifest:
     #: Seconds between the steps it is promised: a real-time reservation.
     #: Deadlines inherit through it in place of the measured step time.
     period: float | None = None
-    #: Seconds a launch must fit.
+    #: Seconds a batch must fit.
     budget: float | None = None
     #: Bytes per page of what the stepper emits on its second output, one page per
     #: position.  The scheduler hands every step its pages (`row.emit`).
     emit: int = 0
     #: Pages an autoregressive step may emit on its second output beyond its positions.
     emit_extra: int = 2
-    #: Tokens a decode row may sample in one launch, each fed back as the
+    #: Tokens a decode row may sample in one batch, each fed back as the
     #: next step's input on the device (`row.steps` says how many it may).
-    #: The host reads them once a launch, not once a token.
+    #: The host reads them once a batch, not once a token.
     decode_steps: int = 1
     #: An autoregressive node that reads a stream: tokens it samples per element it reads before it takes the
     #: next, or 0 to sample until a stop token (`eos`) and then wait for the next element.  With 1 the page

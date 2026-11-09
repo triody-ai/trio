@@ -40,7 +40,7 @@ def generate(path, prompts, n, graphs: bool, prefill: bool | None = None):
 
 @pytest.mark.parametrize("decode, prefill", [(False, False), (True, False), (False, True), (True, True)])
 def test_graphs_match_transformers(tmp_path, decode, prefill):
-    """Decode graphs, prefill graphs (which take any launch that fits, decode rows too), both, neither."""
+    """Decode graphs, prefill graphs (which take any batch that fits, decode rows too), both, neither."""
     model = make("qwen2", tmp_path)
     prompts = [[5, 17, 42, 9, 77, 3, 100, 11, 12], [1, 2, 3], [90, 91, 92, 93, 94, 95]]
     assert generate(tmp_path, prompts, 20, graphs=decode, prefill=prefill) == [hf_generate(model, p, 20) for p in prompts]

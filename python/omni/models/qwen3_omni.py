@@ -69,7 +69,7 @@ class Thinker(Llama):
         self.markers = [c["tts_bos_token_id"], c["tts_eos_token_id"], c["tts_pad_token_id"]]
         size = 4 if dtype == torch.float32 else 2
         # A turn's start adds nine vectors around its first token (the assistant's opening and the markers).
-        # Four decode steps a launch: the host is back once every four tokens, not between each.
+        # Four decode steps a batch: the host is back once every four tokens, not between each.
         self.manifest = replace(self.manifest, emit=self.talker_hidden * size, emit_extra=9, decode_steps=4)
 
     def _shapes(self):
@@ -100,7 +100,7 @@ class Thinker(Llama):
 
     @torch.inference_mode()
     def step(self, rows: list) -> list:
-        # Each sampling row's tokens: one, or several from a launch of decode steps on the device.
+        # Each sampling row's tokens: one, or several from a batch of decode steps on the device.
         several = (any(r.steps > 1 for r in rows) and all(r.sample for r in rows) and self.graphs is not None
                    and self.graphs.fits(rows))
         if several:
@@ -113,7 +113,7 @@ class Thinker(Llama):
             if s.rows:
                 penalize(logits, s)
                 sampled = {i: [t] for i, t in zip(s.rows, sample(logits, s, self.generator).tolist())}
-        # What each speaking row sends the talker, as rows of one table: every text token of the launch
+        # What each speaking row sends the talker, as rows of one table: every text token of the batch
         # projected together, then the markers.  A text token is its place in `tokens`, a marker -1 - k.
         bos, eos, pad = -1, -2, -3
         pipelines, tokens = [], []
@@ -167,7 +167,7 @@ def ends(tokens: list[int], row) -> bool:
 
 
 def kept(tokens: list[int], row) -> list[int]:
-    """A row's tokens from a launch of several steps, up to and with the one that ends the answer."""
+    """A row's tokens from a batch of several steps, up to and with the one that ends the answer."""
     for j, t in enumerate(tokens):
         if t in row.sampling["eos"] or row.generated + j + 1 >= row.sampling["max_new"]:
             return tokens[: j + 1]

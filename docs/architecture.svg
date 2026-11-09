@@ -76,7 +76,7 @@
   <g font-size="12.5" fill="#ddf4ff" text-anchor="middle">
     <text x="356" y="334">sees every node of every request</text>
     <text x="356" y="353">earliest deadline first · online cost model</text>
-    <text x="356" y="372">packs one launch per stepper each tick</text>
+    <text x="356" y="372">packs one batch per stepper each tick</text>
   </g>
   <rect x="560" y="284" width="140" height="102" rx="10" fill="#ffffff" stroke="#d0d7de"/>
   <text x="630" y="308" text-anchor="middle" font-size="14" font-weight="700" fill="#1f2328">Streams</text>
@@ -89,13 +89,13 @@
     <text x="779" y="328">one allocator</text><text x="779" y="345">refcount · COW</text><text x="779" y="362">prefix cache</text>
   </g>
 
-  <!-- launches -->
+  <!-- batches -->
   <g stroke="#0969da" stroke-width="1.8">
     <path d="M300 400 V438" marker-end="url(#b)"/>
     <path d="M505 400 V438" marker-end="url(#b)"/>
     <path d="M710 400 V438" marker-end="url(#b)"/>
   </g>
-  <text x="868" y="425" font-size="11.5" fill="#0969da">launches</text>
+  <text x="868" y="425" font-size="11.5" fill="#0969da">batches</text>
 
   <!-- ===== lanes ===== -->
   <g font-size="13" text-anchor="middle" fill="#1f2328">

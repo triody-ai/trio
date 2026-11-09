@@ -139,7 +139,7 @@ class Videos:
 
 
 class _Steps(logging.Handler):
-    """A video's progress: its transformer's launches, as the engine logs them."""
+    """A video's progress: its transformer's batches, as the engine logs them."""
 
     def __init__(self, videos: Videos):
         super().__init__()

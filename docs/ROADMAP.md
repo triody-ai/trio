@@ -49,7 +49,7 @@ batch larger.
 
 At sixteen long answers the thinker's MoE reads nearly every expert a
 step at about half an H100's bandwidth: a decode MoE kernel nearer the
-bandwidth, and several steps a launch for the talker too, are what is
+bandwidth, and several steps a batch for the talker too, are what is
 left of RTF there.
 
 ## Video out
@@ -61,11 +61,11 @@ output, whether the node's own output is fed back.
 
 ## Overlapped scheduling
 
-A tick is: schedule, launch, wait, report, and the wait serializes the
+A tick is: schedule, batch, wait, report, and the wait serializes the
 CPU behind the GPU. Since 0.5 a decode row may take several steps a
-launch, each sampled token the next one's input on the device, which
+batch, each sampled token the next one's input on the device, which
 takes the host off all but one step in k. The rest of it: pack the next
-launch while the current one runs (the scheduler only needs to know that
+batch while the current one runs (the scheduler only needs to know that
 a session continues, not which token it sampled), and the same for rows
 that read pages, such as the Qwen3-Omni talker, whose next text vectors
 are usually there already.

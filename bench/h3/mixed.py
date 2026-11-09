@@ -11,7 +11,7 @@ A long video comes in, then short ones, one every `--every` seconds.  Run twice 
 
 A video wanted within W has a clock: its first clip due W after it came in, each next one a second later.  Without
 deadlines each is held to the clock it would have had.  A line a video (how long until it plays, until it is whole,
-on time or late) and one a run; with --json, every number, every clip and every launch.
+on time or late) and one a run; with --json, every number, every clip and every batch.
 """
 
 from __future__ import annotations
@@ -63,19 +63,19 @@ def summary(got: dict, wanted: dict) -> dict:
 
 
 def bench(engine, sessions, a, out: Path) -> dict:
-    """Both runs on `engine`, a line a video and one a run as they finish: their numbers, and every launch."""
+    """Both runs on `engine`, a line a video and one a run as they finish: their numbers, and every batch."""
     log = logging.getLogger("omni")
     log.setLevel(logging.DEBUG)
     results = {}
     for deadlines in (False, True):
         name = "deadlines" if deadlines else "one at a time"
-        launches = Launches()
-        log.addHandler(launches)
+        batches = Launches()
+        log.addHandler(batches)
         try:
             r = results[name] = run(engine, sessions, a, deadlines, out)
         finally:
-            log.removeHandler(launches)
-        r["timeline"] = launches.seen
+            log.removeHandler(batches)
+        r["timeline"] = batches.seen
         for who, v in r["videos"].items():
             print(f"{name}: {who:7} {v['seconds']:4.1f} s, came at {v['came']:4.1f} s: playing after {v['waited']:4.1f} s, "
                   f"whole after {v['latency']:4.1f} s, {'on time' if v['on_time'] else 'late'} (wanted within "

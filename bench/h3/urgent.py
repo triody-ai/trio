@@ -9,7 +9,7 @@ starts the next makes it wait out the first.
     python bench/h3/urgent.py MODEL --prompt "$(cat bench/h3/violinist.txt)" --device cuda:0,cuda:1,cuda:2,cuda:3
 
 First one video alone (prompt to mp4 with nothing else to do, and where its time went), then the two.  A line a
-video; with --json, every number and every launch: which stepper, which sessions, when, how long.
+video; with --json, every number and every batch: which stepper, which sessions, when, how long.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from omni.models import h3
 
 
 class Launches(logging.Handler):
-    """Every launch the engine reports: (seconds since `t0`, stepper, sessions, seconds it took)."""
+    """Every batch the engine reports: (seconds since `t0`, stepper, sessions, seconds it took)."""
 
     def __init__(self):
         super().__init__()
@@ -110,21 +110,21 @@ def main(argv: list[str] | None = None) -> None:
         print(f"loaded in {loaded:.1f}s\n{engine.explain(pipeline.h3())}", file=sys.stderr)
         log = logging.getLogger("omni")
         log.setLevel(logging.DEBUG)
-        launches = Launches()
-        log.addHandler(launches)
+        batches = Launches()
+        log.addHandler(batches)
 
         alone = videos(engine, [("alone", 0.0, make(0), None)], out)["alone"]
-        ran = [(name, s) for _, name, _, s in launches.seen]
+        ran = [(name, s) for _, name, _, s in batches.seen]
         steps = [s for name, s in ran if name == "h3"]
         stages = {"encoder": sum(s for name, s in ran if name == "encoder"), "h3 step": sum(steps) / len(steps),
                   "h3 steps": len(steps), "decoder": sum(s for name, s in ran if name == "decoder")}  # every clip
         print(f"alone:  encoder {stages['encoder']:.2f}s · h3 {len(steps)} steps × {stages['h3 step']:.3f}s · "
               f"decoder {stages['decoder']:.2f}s · {alone['latency']:.1f}s from prompt to mp4", file=sys.stderr)
 
-        first = len(launches.seen)
+        first = len(batches.seen)
         both = videos(engine, [("long", 0.0, make(1), None), ("urgent", a.after, make(2), a.within)], out)
-        timeline = launches.seen[first:]
-        start = timeline[0][0] - timeline[0][3]  # the long video's first launch began then
+        timeline = batches.seen[first:]
+        start = timeline[0][0] - timeline[0][3]  # the long video's first batch began then
         timeline = [(round(t - start, 3), name, sessions, s) for t, name, sessions, s in timeline]
         urgent = both["urgent"]
         first_step = next(t - s for t, name, sessions, s in timeline if name == "h3" and urgent["session"] in sessions)

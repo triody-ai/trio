@@ -17,17 +17,17 @@ LM_PLAN = {"nodes": [{"name": "lm", "stepper": "lm", "outputs": ["lm.text"]}],
 
 
 def run(s, token, max_ticks=50):
-    """Tick until nothing launches, the clock jumping to when a held launch is due, as the engine's does."""
+    """Tick until nothing batches, the clock jumping to when a held batch is due, as the engine's does."""
     events = []
     now = 0
     for _ in range(max_ticks):
         now = max(now, s.wake_ns() or 0)
-        launches = s.tick(now)
-        if not launches:
+        batches = s.tick(now)
+        if not batches:
             if s.wake_ns() is None:
                 break
             continue  # held: the clock jumps to when it is due
-        for l in launches:
+        for l in batches:
             outs = []
             for r in l.rows:
                 if r.kind == "autoregressive":
@@ -44,13 +44,13 @@ def run(s, token, max_ticks=50):
 def test_generation_round_trip():
     s, kv = lm_scheduler(max_tokens=5)
     s.open(1, LM_PLAN, {"lm": ("tokens", [1, 2, 3, 4, 5, 6, 7])}, {"lm": {"max_new": 3, "eos": [-1]}})
-    launches = s.tick(0)
-    assert len(launches) == 1
-    (row,) = launches[0].rows
+    batches = s.tick(0)
+    assert len(batches) == 1
+    (row,) = batches[0].rows
     assert (row.kind, row.tokens, row.start, row.sample) == ("autoregressive", [1, 2, 3, 4, 5], 0, False)
     assert len(row.pages) == 2
     assert row.sampling["max_new"] == 3
-    s.complete(launches[0].id, [None], 0.001)
+    s.complete(batches[0].id, [None], 0.001)
     events = run(s, 9)
     outputs = [e for e in events if e[0] == "output"]
     assert len(outputs) == 3
@@ -92,8 +92,8 @@ def test_map_pipeline_and_truncate():
             s.complete(l.id, [5 if r.kind == "autoregressive" else [(("bytes", b"\0\0"), 2)] for r in l.rows], 0.001)
     s.events()
     s.truncate(2, "lm.text", 1)
-    (launch,) = s.tick(0)
-    (row,) = launch.rows
+    (batch,) = s.tick(0)
+    (row,) = batch.rows
     assert row.kind == "autoregressive" and row.start + len(row.tokens) == 4
 
 
@@ -106,10 +106,10 @@ def test_diffusion_node():
     s.open(1, pipeline, {"dit": ("tokens", [207])})
     steps = []
     for _ in range(5):
-        launches = s.tick(0)
-        if not launches:
+        batches = s.tick(0)
+        if not batches:
             break
-        for l in launches:
+        for l in batches:
             (r,) = l.rows
             assert r.kind == "denoise" and r.cond == ("tokens", [207]) and len(r.pages) == 2
             steps.append(r.step)

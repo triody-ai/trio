@@ -1,7 +1,7 @@
 """DiT: class-conditional diffusion transformers (Peebles & Xie), DDIM sampling.
 
 A diffusion stepper's state is its latent, one page per session.  Each
-step denoises every row in the launch by one timestep; rows may be at
+step denoises every row in the batch by one timestep; rows may be at
 different timesteps, and classifier-free guidance doubles the batch.  On
 the last step the latent's page itself is handed on to the decoder.
 """

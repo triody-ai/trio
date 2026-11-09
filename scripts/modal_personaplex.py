@@ -229,7 +229,7 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
     A frame is late when its PCM arrives more than a frame after the microphone gave it (the next frame is
     already there).  Sessions share the frame clock, as a server slicing PCM on one clock would have them; with
     `spread`, each call's clock is offset by its share of a frame, as calls that began at random moments are,
-    and the microphone carries its clock, so the scheduler holds a launch for the earliest deadline and the
+    and the microphone carries its clock, so the scheduler holds a batch for the earliest deadline and the
     calls that arrive meanwhile ride along.
     """
     import numpy as np
@@ -257,9 +257,9 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
                 ended[e[1]] = e[0] if e[0] == "finished" else f"{e[0]}: {e[2]}"
 
     engine.on_events = on_events
-    # Where the time goes: every stepper's launches, their rows and their seconds, over the run.
+    # Where the time goes: every stepper's batches, their rows and their seconds, over the run.
     spent = {s.manifest.name: [0, 0, 0.0] for s in engine.steppers}
-    # The launches that matter one by one: a stepper's first twelve, and any over 100 ms, as (seconds from the
+    # The batches that matter one by one: a stepper's first twelve, and any over 100 ms, as (seconds from the
     # clock's start, rows, ms).
     slow: dict[str, list] = {s.manifest.name: [] for s in engine.steppers}
     originals = {}
@@ -390,7 +390,7 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
         worst = max((got[session][f] - sent[session][f] for session in sessions if f < min(len(sent[session]), len(got[session]))), default=float("nan"))
         by_frame.append(round(worst * 1e3, 1))
     lat = np.array(lat or [float("nan")]) * 1e3
-    r = {"sessions": n, "allocator": allocator, "worst_by_frame_ms": by_frame, "launches": slow, "steps": moshi.trace, "frames_per_session": frames, "seconds": seconds, "spread": spread,
+    r = {"sessions": n, "allocator": allocator, "worst_by_frame_ms": by_frame, "batches": slow, "steps": moshi.trace, "frames_per_session": frames, "seconds": seconds, "spread": spread,
          "pcm_frames": int(sum(len(got[session]) for session in sessions)),
          "missing_pcm_frames": int(sum(len(sent[session]) - len(got[session]) for session in sessions)),
          "latency_ms": {"p50": float(np.percentile(lat, 50)), "p90": float(np.percentile(lat, 90)),
@@ -398,7 +398,7 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
          "late": int((lat > period * 1e3).sum()), "late_fraction": float((lat > period * 1e3).mean()),
          "dropped_frames": dropped, "ended": sorted(set(ended.values())),
          "gc": {"collections": len(pauses), "max_pause_ms": 1e3 * max(pauses, default=0.0)},
-         "steppers": {k: {"launches": v[0], "rows": v[1], "ms_per_launch": 1e3 * v[2] / max(v[0], 1)} for k, v in spent.items()}}
+         "steppers": {k: {"batches": v[0], "rows": v[1], "ms_per_launch": 1e3 * v[2] / max(v[0], 1)} for k, v in spent.items()}}
     print(json.dumps(r), flush=True)
     return r
 

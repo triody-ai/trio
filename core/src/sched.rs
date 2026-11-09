@@ -1,15 +1,15 @@
-//! Scheduler: turns sessions on pipelines into launches on one device.
+//! Scheduler: turns sessions on pipelines into batches on one device.
 //!
 //! The unit of scheduling is a step, never a session.  Every tick, for each
 //! stepper, the runnable nodes are ordered by the deadline of what they will
-//! produce next (earliest first, undated last) and packed into one launch
+//! produce next (earliest first, undated last) and packed into one batch
 //! until the stepper's token budget, its time budget or the earliest
 //! deadline would be violated.  Memory is taken from the arena as rows are
 //! packed; when it runs out, the most recently admitted running session is
 //! preempted and recomputed later.
 //!
 //! The scheduler owns the arena and the streams.  Python owns the bytes and
-//! the math; it receives launches, executes them and reports outputs back.
+//! the math; it receives batches, executes them and reports outputs back.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, VecDeque};
@@ -108,7 +108,7 @@ pub struct StepperSpec {
     /// Seconds between the steps it is promised: a real-time reservation.
     /// Deadlines inherit through it in place of the measured step time.
     pub period: Option<f64>,
-    /// Seconds a launch must fit.
+    /// Seconds a batch must fit.
     pub budget: Option<f64>,
     /// Page class of what the stepper emits on its second output: one page per position
     /// it computes, plus `emit_extra` per autoregressive step.  The scheduler
@@ -116,7 +116,7 @@ pub struct StepperSpec {
     pub emit: Option<ClassId>,
     /// Pages an autoregressive step may emit beyond its positions (what it adds around them).
     pub emit_extra: u32,
-    /// Tokens a decode row may sample in one launch, each the next one's input on the device: the
+    /// Tokens a decode row may sample in one batch, each the next one's input on the device: the
     /// host reads them back once, not once a token.  Rows that penalize repeats or read pages take one.
     pub decode_steps: u32,
     /// An autoregressive node that reads a stream: tokens it samples per element it reads before it
@@ -155,7 +155,7 @@ pub enum RowKind {
         warmup: u64,
         /// Pages for what this step emits on the node's second output: its positions plus two.
         emit: Vec<PageId>,
-        /// Tokens the row may sample this launch (more than one only for decode; see `decode_steps`).
+        /// Tokens the row may sample this batch (more than one only for decode; see `decode_steps`).
         steps: u32,
         /// What the stepper needs of the tokens before `start`: all of them for
         /// a prompt chunk that reads pages (it lays out positions from what came before);
@@ -194,7 +194,7 @@ pub struct Row {
 }
 
 #[derive(Clone, Debug)]
-pub struct Launch {
+pub struct Batch {
     pub id: u64,
     pub stepper: StepperId,
     pub rows: Vec<Row>,
@@ -211,7 +211,7 @@ pub enum RowOutput {
     Position(Vec<i32>),
     /// A sampled token plus elements for the node's second output.
     TokenAnd(i32, Vec<(Payload, u64)>),
-    /// Tokens sampled one after another in a launch of several steps (at most the row's `steps`, the
+    /// Tokens sampled one after another in a batch of several steps (at most the row's `steps`, the
     /// last perhaps the end), plus elements for the second output.
     Tokens(Vec<i32>, Vec<(Payload, u64)>),
     /// Produced elements, each with the positions it covers.  For an
@@ -327,7 +327,7 @@ struct Session {
 struct StepperState {
     spec: StepperSpec,
     cost: CostModel,
-    /// A launch of this stepper is in flight: it gets no other until that one is back.
+    /// A batch of this stepper is in flight: it gets no other until that one is back.
     busy: bool,
 }
 
@@ -338,16 +338,16 @@ pub struct Scheduler {
     sessions: HashMap<SessionId, Session>,
     /// Admission order, oldest first.
     order: VecDeque<SessionId>,
-    launches: HashMap<u64, Launch>,
-    next_launch: u64,
+    batches: HashMap<u64, Batch>,
+    next_batch: u64,
     next_seq: u64,
     events: Vec<Event>,
-    /// When a launch the last tick held back should go: the earliest deadline among its rows, less the time
-    /// the launch is predicted to take.  None when nothing was held.
+    /// When a batch the last tick held back should go: the earliest deadline among its rows, less the time
+    /// the batch is predicted to take.  None when nothing was held.
     held: Option<u64>,
 }
 
-/// What a held launch leaves itself over its prediction: the cost model's error, and the engine's.
+/// What a held batch leaves itself over its prediction: the cost model's error, and the engine's.
 const HOLD_GUARD_NS: u64 = 8_000_000;
 
 impl Scheduler {
@@ -358,15 +358,15 @@ impl Scheduler {
             stepper_by_name: HashMap::new(),
             sessions: HashMap::new(),
             order: VecDeque::new(),
-            launches: HashMap::new(),
-            next_launch: 0,
+            batches: HashMap::new(),
+            next_batch: 0,
             next_seq: 0,
             events: Vec::new(),
             held: None,
         }
     }
 
-    /// When the launch the last `tick` held back is due to go, if it held one: the moment to tick again, unless
+    /// When the batch the last `tick` held back is due to go, if it held one: the moment to tick again, unless
     /// something comes in first.
     pub fn wake(&self) -> Option<u64> {
         self.held
@@ -757,7 +757,7 @@ impl Scheduler {
 
     // ----- tick --------------------------------------------------------------
 
-    pub fn tick(&mut self, now_ns: u64) -> Vec<Launch> {
+    pub fn tick(&mut self, now_ns: u64) -> Vec<Batch> {
         let starved: Vec<(SessionId, String)> = self
             .sessions
             .iter()
@@ -783,16 +783,16 @@ impl Scheduler {
         }
         self.feed();
         self.held = None;
-        let mut launches = Vec::new();
+        let mut batches = Vec::new();
         for stepper in 0..self.steppers.len() {
             if let Some(l) = self.pack(stepper, now_ns) {
-                launches.push(l);
+                batches.push(l);
             }
         }
-        launches
+        batches
     }
 
-    fn pack(&mut self, stepper: StepperId, now_ns: u64) -> Option<Launch> {
+    fn pack(&mut self, stepper: StepperId, now_ns: u64) -> Option<Batch> {
         if self.steppers[stepper].busy {
             return None;
         }
@@ -881,13 +881,13 @@ impl Scheduler {
             return None;
         }
         // Sooner than the clock is worth nothing.  When every candidate has a deadline and the earliest leaves
-        // more than the launch is predicted to take, the launch waits: whatever comes meanwhile rides along, and
+        // more than the batch is predicted to take, the batch waits: whatever comes meanwhile rides along, and
         // a step is paid for once (the weights read once) rather than once per arrival.  One undated candidate
-        // and the launch goes now, as it always did.  Predicted from the rows as made (a prompt's chunk is
+        // and the batch goes now, as it always did.  Predicted from the rows as made (a prompt's chunk is
         // its tokens, not one), so the rows are made first and unmade if they wait.
         if all_dated {
             let s = &self.steppers[stepper];
-            // No prediction yet (no samples, no period): nothing to wait on, the launch goes.
+            // No prediction yet (no samples, no period): nothing to wait on, the batch goes.
             if let Some(predicted) = s.cost.predict(total).or(s.spec.period) {
                 let go = earliest.saturating_sub((predicted * 1e9) as u64 + HOLD_GUARD_NS);
                 if go > now_ns {
@@ -899,16 +899,16 @@ impl Scheduler {
                 }
             }
         }
-        let launch = Launch {
-            id: self.next_launch,
+        let batch = Batch {
+            id: self.next_batch,
             stepper,
             rows,
             resource: total,
         };
-        self.next_launch += 1;
+        self.next_batch += 1;
         self.steppers[stepper].busy = true;
-        self.launches.insert(launch.id, launch.clone());
-        Some(launch)
+        self.batches.insert(batch.id, batch.clone());
+        Some(batch)
     }
 
     /// A node whose input closed before its prompt was whole can never run.
@@ -1314,7 +1314,7 @@ impl Scheduler {
         }
     }
 
-    /// Undo page allocation of a row that did not make it into the launch.
+    /// Undo page allocation of a row that did not make it into the batch.
     fn unmake_row(&mut self, id: SessionId, n: usize, kind: &RowKind) {
         let session = self.sessions.get_mut(&id).unwrap();
         let spec = &self.steppers[session.steppers[n]].spec;
@@ -1342,15 +1342,15 @@ impl Scheduler {
 
     pub fn complete(
         &mut self,
-        launch: u64,
+        batch: u64,
         outputs: Vec<RowOutput>,
         elapsed_s: f64,
     ) -> Result<(), String> {
-        let l = self.launches.remove(&launch).ok_or("unknown launch")?;
+        let l = self.batches.remove(&batch).ok_or("unknown batch")?;
         self.steppers[l.stepper].busy = false;
         if outputs.len() != l.rows.len() {
             return Err(format!(
-                "launch {launch}: {} rows, {} outputs",
+                "batch {batch}: {} rows, {} outputs",
                 l.rows.len(),
                 outputs.len()
             ));
@@ -1504,10 +1504,10 @@ impl Scheduler {
                     }
                     if (stop && drained) || *generated >= sampling.max_new {
                         over = true;
-                        break; // what a launch of several steps sampled past the end is not the answer's
+                        break; // what a batch of several steps sampled past the end is not the answer's
                     }
                     if stop {
-                        break; // its piece is said: a launch of several steps may not go on past it
+                        break; // its piece is said: a batch of several steps may not go on past it
                     }
                 }
                 // A node asked for no tokens is over once its whole prompt has run.
@@ -1720,9 +1720,9 @@ impl Scheduler {
         }
     }
 
-    /// A launch that could not be executed: every session in it fails.
-    pub fn fail_launch(&mut self, launch: u64, reason: &str) -> Result<(), String> {
-        let l = self.launches.remove(&launch).ok_or("unknown launch")?;
+    /// A batch that could not be executed: every session in it fails.
+    pub fn fail_batch(&mut self, batch: u64, reason: &str) -> Result<(), String> {
+        let l = self.batches.remove(&batch).ok_or("unknown batch")?;
         self.steppers[l.stepper].busy = false;
         let mut seen = Vec::new();
         for row in &l.rows {
@@ -2235,11 +2235,11 @@ mod tests {
     fn run(s: &mut Scheduler, tok: i32, max_ticks: usize) -> Vec<Event> {
         let mut events = Vec::new();
         for _ in 0..max_ticks {
-            let launches = s.tick(0);
-            if launches.is_empty() {
+            let batches = s.tick(0);
+            if batches.is_empty() {
                 break;
             }
-            for l in launches {
+            for l in batches {
                 let outs = l
                     .rows
                     .iter()
@@ -2519,7 +2519,7 @@ mod tests {
             HashMap::new(),
         )
         .unwrap();
-        let steps = |l: &Launch| match &l.rows[0].kind {
+        let steps = |l: &Batch| match &l.rows[0].kind {
             RowKind::Autoregressive {
                 steps,
                 start,
@@ -2528,7 +2528,7 @@ mod tests {
             } => (*steps, *start, pages.len()),
             _ => panic!(),
         };
-        // The prompt samples one token; decode then takes four a launch, with pages for all four.
+        // The prompt samples one token; decode then takes four a batch, with pages for all four.
         let l = s.tick(0).remove(0);
         assert_eq!(steps(&l).0, 1);
         s.complete(l.id, vec![RowOutput::Token(10)], 0.001).unwrap();
@@ -2540,7 +2540,7 @@ mod tests {
             0.001,
         )
         .unwrap();
-        // Four tokens in: the next launch starts after them; nine at most, so four left.
+        // Four tokens in: the next batch starts after them; nine at most, so four left.
         let l = s.tick(0).remove(0);
         assert_eq!(steps(&l), (4, 7, 3));
         // The end in the middle finishes the answer; what came after it is dropped.
@@ -2723,14 +2723,14 @@ mod tests {
         )
         .unwrap();
         // The prompts made position 0 of each.  With a period of 10 ms, position 1 (due at 2 s and 3 s) is
-        // not launched at 0: the launch waits until 2 s less the period and the guard, and the later session
+        // not run at 0: the batch waits until 2 s less the period and the guard, and the later session
         // rides along.
         s.steppers[0].spec.period = Some(0.01);
         assert!(s.tick(0).is_empty());
         assert_eq!(s.wake(), Some(2_000_000_000 - 10_000_000 - HOLD_GUARD_NS));
         assert!(s.tick(1_500_000_000).is_empty());
         let l = s.tick(2_000_000_000 - 10_000_000 - HOLD_GUARD_NS);
-        assert_eq!(l.len(), 1, "due: both rows go in one launch");
+        assert_eq!(l.len(), 1, "due: both rows go in one batch");
         assert_eq!(l[0].rows.len(), 2);
         assert_eq!(s.wake(), None);
         s.complete(
@@ -2739,7 +2739,7 @@ mod tests {
             0.01,
         )
         .unwrap();
-        // An undated session beside them: the launch goes now, as before, and takes the dated along.
+        // An undated session beside them: the batch goes now, as before, and takes the dated along.
         open(&mut s, 3, &[7, 8, 9], 2);
         let l = s.tick(2_000_000_000);
         assert_eq!(l.len(), 1);
@@ -2935,11 +2935,11 @@ mod tests {
         let mut seen: Vec<(u64, u64, u64)> = Vec::new(); // (from, to, n elements)
         let mut outputs = 0;
         for _ in 0..20 {
-            let launches = s.tick(0);
-            if launches.is_empty() {
+            let batches = s.tick(0);
+            if batches.is_empty() {
                 break;
             }
-            for l in launches {
+            for l in batches {
                 let outs = l
                     .rows
                     .iter()
@@ -3005,7 +3005,7 @@ mod tests {
                     RowKind::Window { .. } => {
                         assert!(
                             held.is_none(),
-                            "a second window launch while the first is in flight"
+                            "a second window batch while the first is in flight"
                         );
                         held = Some(l.id);
                     }
@@ -3066,11 +3066,11 @@ mod tests {
         .unwrap();
         let mut seen: Vec<(u64, u64)> = Vec::new();
         for _ in 0..40 {
-            let launches = s.tick(0);
-            if launches.is_empty() {
+            let batches = s.tick(0);
+            if batches.is_empty() {
                 break;
             }
-            for l in launches {
+            for l in batches {
                 let outs = l
                     .rows
                     .iter()
@@ -3367,11 +3367,11 @@ mod tests {
         let mut steps = Vec::new();
         let mut events = Vec::new();
         for _ in 0..10 {
-            let launches = s.tick(0);
-            if launches.is_empty() {
+            let batches = s.tick(0);
+            if batches.is_empty() {
                 break;
             }
-            for l in launches {
+            for l in batches {
                 let outs = l
                     .rows
                     .iter()
@@ -3413,7 +3413,7 @@ mod tests {
         open(&mut s, 2, &(0..3).collect::<Vec<i32>>(), 50);
         let l = s.tick(0);
         assert_eq!(l[0].rows.len(), 2);
-        s.fail_launch(l[0].id, "kernel exploded").unwrap();
+        s.fail_batch(l[0].id, "kernel exploded").unwrap();
         let ev = s.drain_events();
         assert_eq!(ev.len(), 2);
         assert!(ev
@@ -3421,7 +3421,7 @@ mod tests {
             .all(|e| matches!(e, Event::Failed { reason, .. } if reason == "kernel exploded")));
         assert!(s.is_empty());
         assert_eq!(s.arena.available(kv), 16);
-        assert!(s.fail_launch(l[0].id, "again").is_err());
+        assert!(s.fail_batch(l[0].id, "again").is_err());
     }
 
     #[test]
@@ -3639,11 +3639,11 @@ mod fed_tests {
         let mut downstream_rows: Vec<(usize, usize, bool, Vec<i32>)> = Vec::new(); // (start, embeds, sample, tokens)
         let mut events = Vec::new();
         for _ in 0..40 {
-            let launches = s.tick(0);
-            if launches.is_empty() {
+            let batches = s.tick(0);
+            if batches.is_empty() {
                 break;
             }
-            for l in launches {
+            for l in batches {
                 let mut outs = Vec::new();
                 for r in &l.rows {
                     let RowKind::Autoregressive {
@@ -3745,16 +3745,16 @@ mod fed_tests {
         .unwrap();
     }
 
-    /// Tick until nothing launches.  Upstream rows emit one page per position when `pages`.
+    /// Tick until nothing batches.  Upstream rows emit one page per position when `pages`.
     fn drive(s: &mut Scheduler, page_class: ClassId, pages: bool) -> Vec<Event> {
         let mut events = Vec::new();
         for _ in 0..40 {
-            let launches = s.tick(0);
+            let batches = s.tick(0);
             events.extend(s.drain_events());
-            if launches.is_empty() {
+            if batches.is_empty() {
                 break;
             }
-            for l in launches {
+            for l in batches {
                 let outs = l
                     .rows
                     .iter()
@@ -3868,7 +3868,7 @@ mod fed_tests {
         let before = s.arena.available(page_class);
         open(&mut s, p, 1, &[1, 2, 3, 4, 5], 2);
         let l = s.tick(0).remove(0);
-        s.fail_launch(l.id, "kernel exploded").unwrap();
+        s.fail_batch(l.id, "kernel exploded").unwrap();
         assert!(s.is_empty());
         assert_eq!(
             s.arena.available(page_class),
@@ -3887,9 +3887,9 @@ mod fed_tests {
         let (mut s, page_class, p) = setup(16);
         open(&mut s, p, 1, &[1, 2, 3, 4, 5], 8);
         while s.sessions[&1].streams[2].head() == 0 {
-            let launches = s.tick(0);
-            assert!(!launches.is_empty());
-            for l in launches {
+            let batches = s.tick(0);
+            assert!(!batches.is_empty());
+            for l in batches {
                 let outs = l
                     .rows
                     .iter()
@@ -4069,9 +4069,9 @@ mod fed_tests {
         )
         .unwrap();
         // The encoder runs once over the whole element; meanwhile upstream runs the tokens before it.
-        let mut launches = s.tick(0);
-        assert_eq!(launches.len(), 2);
-        let prompt = launches.pop().unwrap();
+        let mut batches = s.tick(0);
+        assert_eq!(batches.len(), 2);
+        let prompt = batches.pop().unwrap();
         let RowKind::Autoregressive {
             tokens,
             embeds,
@@ -4087,7 +4087,7 @@ mod fed_tests {
         );
         s.complete(prompt.id, vec![RowOutput::Nothing], 0.001)
             .unwrap();
-        let l = launches.pop().unwrap();
+        let l = batches.pop().unwrap();
         assert_eq!(l.stepper, 0);
         let RowKind::Window {
             elements,
@@ -4234,11 +4234,11 @@ mod fed_tests {
         )
         .unwrap();
         // The encoder, and upstream's tokens before the element, which sample nothing.
-        let mut launches = s.tick(0);
-        let prompt = launches.pop().unwrap();
+        let mut batches = s.tick(0);
+        let prompt = batches.pop().unwrap();
         s.complete(prompt.id, vec![RowOutput::Nothing], 0.001)
             .unwrap();
-        let l = launches.pop().unwrap();
+        let l = batches.pop().unwrap();
         let RowKind::Window { emit, .. } = &l.rows[0].kind else {
             panic!()
         };
@@ -4647,15 +4647,15 @@ mod fed_tests {
         (s, page_class, kv, mic)
     }
 
-    /// Tick, running the encoder's launches, until the lm has one; None when nothing runs.
-    fn lm_launch(s: &mut Scheduler, page_class: ClassId) -> Option<Launch> {
+    /// Tick, running the encoder's batches, until the lm has one; None when nothing runs.
+    fn lm_launch(s: &mut Scheduler, page_class: ClassId) -> Option<Batch> {
         loop {
-            let launches = s.tick(0);
-            if launches.is_empty() {
+            let batches = s.tick(0);
+            if batches.is_empty() {
                 return None;
             }
             let mut lm = None;
-            for l in launches {
+            for l in batches {
                 if l.stepper == 1 {
                     lm = Some(l);
                 } else {
@@ -5061,8 +5061,8 @@ mod fed_tests {
         // Run only the upstream: 3 prompt positions + 3 decode feeds fill the window of 6.
         let mut upstream_launches = 0;
         for _ in 0..10 {
-            let launches = s.tick(0);
-            let Some(l) = launches.into_iter().find(|l| l.stepper == 0) else {
+            let batches = s.tick(0);
+            let Some(l) = batches.into_iter().find(|l| l.stepper == 0) else {
                 break;
             };
             upstream_launches += 1;
@@ -5195,13 +5195,13 @@ mod denoise_reads_tests {
     }
 
     /// The encoder fills a page per position (sampling 7 when asked); the denoiser gives `last` on its last
-    /// step.  Returns the launches as (stepper, rows) and the events.
+    /// step.  Returns the batches as (stepper, rows) and the events.
     fn run(
         s: &mut Scheduler,
         hidden: ClassId,
         last: impl Fn(&RowKind) -> RowOutput,
     ) -> (Vec<(StepperId, Vec<RowKind>)>, Vec<Event>) {
-        let (mut launches, mut events) = (Vec::new(), Vec::new());
+        let (mut batches, mut events) = (Vec::new(), Vec::new());
         for _ in 0..20 {
             let ls = s.tick(0);
             if ls.is_empty() {
@@ -5236,12 +5236,12 @@ mod denoise_reads_tests {
                         RowKind::Window { .. } => unreachable!(),
                     })
                     .collect();
-                launches.push((l.stepper, l.rows.iter().map(|r| r.kind.clone()).collect()));
+                batches.push((l.stepper, l.rows.iter().map(|r| r.kind.clone()).collect()));
                 s.complete(l.id, outs, 0.001).unwrap();
             }
             events.extend(s.drain_events());
         }
-        (launches, events)
+        (batches, events)
     }
 
     /// The pages of every element of a denoising row's input, in order.
@@ -5262,13 +5262,13 @@ mod denoise_reads_tests {
     fn a_denoiser_waits_for_its_stream_to_close_then_sees_all_of_it_every_step() {
         let (mut s, hidden, latent, p) = setup();
         open(&mut s, p, &[1, 2, 3, 4, 5, 6], 1);
-        let (launches, events) = run(&mut s, hidden, a_byte);
-        let steppers: Vec<StepperId> = launches.iter().map(|l| l.0).collect();
+        let (batches, events) = run(&mut s, hidden, a_byte);
+        let steppers: Vec<StepperId> = batches.iter().map(|l| l.0).collect();
         // Two prefill chunks of four and two (the second samples, and the answer is over), then three steps.
         assert_eq!(steppers, vec![0, 0, 1, 1, 1]);
-        let first = input_pages(&launches[2].1[0]);
+        let first = input_pages(&batches[2].1[0]);
         assert_eq!(first.len(), 6);
-        for (_, rows) in &launches[3..] {
+        for (_, rows) in &batches[3..] {
             assert_eq!(input_pages(&rows[0]), first);
         }
         assert_eq!(
@@ -5278,7 +5278,7 @@ mod denoise_reads_tests {
         );
         // What it read goes back once it is done, and so do its latents.
         assert!(first.iter().all(|&p| s.arena.refcount(hidden, p) == 0));
-        let RowKind::Denoise { pages, .. } = &launches[2].1[0] else {
+        let RowKind::Denoise { pages, .. } = &batches[2].1[0] else {
             unreachable!()
         };
         assert!(pages.iter().all(|&p| s.arena.refcount(latent, p) == 0));
@@ -5305,12 +5305,12 @@ mod denoise_reads_tests {
         )]);
         s.open(1, p, prompts, sampling, HashMap::new(), conds, 0, inputs)
             .unwrap();
-        let (launches, events) = run(&mut s, hidden, a_byte);
+        let (batches, events) = run(&mut s, hidden, a_byte);
         assert_eq!(
-            launches.iter().map(|l| l.0).collect::<Vec<_>>(),
+            batches.iter().map(|l| l.0).collect::<Vec<_>>(),
             vec![0, 0, 1, 1, 1]
         );
-        for (_, rows) in &launches[2..] {
+        for (_, rows) in &batches[2..] {
             let RowKind::Denoise { elements, .. } = &rows[0] else {
                 unreachable!()
             };
@@ -5361,9 +5361,9 @@ mod denoise_reads_tests {
     fn a_node_asked_for_no_tokens_stops_after_its_prompt() {
         let (mut s, hidden, _, p) = setup();
         open(&mut s, p, &[1, 2, 3, 4, 5, 6], 0);
-        let (launches, events) = run(&mut s, hidden, a_byte);
+        let (batches, events) = run(&mut s, hidden, a_byte);
         // Its prompt in two chunks, neither of which samples, and it is done: the denoiser has all six positions.
-        let encoder: Vec<(usize, bool)> = launches
+        let encoder: Vec<(usize, bool)> = batches
             .iter()
             .filter(|l| l.0 == 0)
             .map(|l| match &l.1[0] {
@@ -5372,8 +5372,8 @@ mod denoise_reads_tests {
             })
             .collect();
         assert_eq!(encoder, vec![(4, false), (2, false)]);
-        assert_eq!(launches.len(), 2 + 3);
-        assert_eq!(input_pages(&launches[2].1[0]).len(), 6);
+        assert_eq!(batches.len(), 2 + 3);
+        assert_eq!(input_pages(&batches[2].1[0]).len(), 6);
         assert_eq!(
             events.last(),
             Some(&Event::Finished { session: 1 }),
@@ -5397,8 +5397,8 @@ mod denoise_reads_tests {
                 1,
             )])
         };
-        let (launches, events) = run(&mut s, hidden, own);
-        let RowKind::Denoise { pages, .. } = &launches.last().unwrap().1[0] else {
+        let (batches, events) = run(&mut s, hidden, own);
+        let RowKind::Denoise { pages, .. } = &batches.last().unwrap().1[0] else {
             unreachable!()
         };
         // The client gets the very page that was denoised, and once it has read it the page goes back.

@@ -56,19 +56,19 @@ def main() -> None:
     t0 = time.perf_counter()
     while done < a.sessions:
         with engine.lock:
-            launches = engine.core.tick(time.monotonic_ns())
-        if not launches:
+            batches = engine.core.tick(time.monotonic_ns())
+        if not batches:
             break
-        for launch in launches:
-            rows = launch.rows
+        for batch in batches:
+            rows = batch.rows
             shape = (len(rows), sum(len(r.tokens) for r in rows))
             t1 = time.perf_counter()
-            outputs = engine.steppers[launch.stepper].step(rows)
+            outputs = engine.steppers[batch.stepper].step(rows)
             engine._sync()
             dt = time.perf_counter() - t1
             steps[shape].append(dt)
             with engine.lock:
-                engine.core.complete(launch.id, outputs, dt)
+                engine.core.complete(batch.id, outputs, dt)
                 events = engine.core.events()
             engine._dispatch(events)
     wall = time.perf_counter() - t0

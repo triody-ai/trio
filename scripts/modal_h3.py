@@ -256,17 +256,17 @@ def urgent4(prompt: str, after: float, within: float, profile: str) -> dict[str,
 
 
 def _video(engine, session, done: dict) -> dict:
-    """One session run to its mp4, and where its time went, stage by stage, from the engine's launch log."""
+    """One session run to its mp4, and where its time went, stage by stage, from the engine's batch log."""
     import logging
     import time
     from collections import defaultdict
 
-    launches: dict[str, list[float]] = defaultdict(list)
+    batches: dict[str, list[float]] = defaultdict(list)
 
     class Launches(logging.Handler):
         def emit(self, r: logging.LogRecord) -> None:
             if r.msg.startswith("%s: %d rows"):
-                launches[r.args[0]].append(r.args[2] / 1e3)
+                batches[r.args[0]].append(r.args[2] / 1e3)
 
     log = logging.getLogger("omni")
     log.setLevel(logging.DEBUG)
@@ -289,13 +289,13 @@ def _video(engine, session, done: dict) -> dict:
     if any(e[0] == "failed" for e in events) or not first:
         raise RuntimeError(events[-1][2] if events else "no output")
     cv = session.canvas
-    steps = launches.get("h3") or launches.get("h3_ref")
+    steps = batches.get("h3") or batches.get("h3_ref")
     done["mp4"] = b"".join(e[5][1] for e in events if e[0] == "output")
     return {"frames": cv.frames, "seconds": round(cv.seconds, 3), "size": f"{cv.width}x{cv.height}",
-            "prompt_tokens": len(session.prompts["encoder"][1]), "vision_s": round(sum(launches["vision"]), 2),
-            "encoder_s": round(sum(launches["encoder"]), 2), "steps": len(steps),
+            "prompt_tokens": len(session.prompts["encoder"][1]), "vision_s": round(sum(batches["vision"]), 2),
+            "encoder_s": round(sum(batches["encoder"]), 2), "steps": len(steps),
             "step_s": round(sum(steps[1:]) / max(1, len(steps) - 1), 3), "first_step_s": round(steps[0], 2),
-            "conditioner_s": round(sum(launches["conditioner"]), 2), "decoder_s": round(sum(launches["decoder"]), 2),
+            "conditioner_s": round(sum(batches["conditioner"]), 2), "decoder_s": round(sum(batches["decoder"]), 2),
             "first_bytes_s": round(first[0], 1), "prompt_to_mp4_s": round(total, 1)}
 
 

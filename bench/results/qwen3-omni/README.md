@@ -52,17 +52,17 @@ up: omni's RTF is the lower from eight answers up on real prompts and at one and
 ones, within 3% at eight and 9% at sixteen.
 
 How it got there, largest first: the thinker built the talker's prompt a vector per token in Python
-(one gather now; the long-prompt tail went from 3-5 s to 1.3 s); prompt launches replay from CUDA graphs;
+(one gather now; the long-prompt tail went from 3-5 s to 1.3 s); prompt batches replay from CUDA graphs;
 decode attention splits a row's keys over sixteen programs (a long answer's frame from 11.6 ms to 9.3);
-a decode launch of the thinker takes four tokens on the device before the host reads them; the code
-predictor's layer is nine launches where it was nineteen; attention takes 64 keys a step; the MoE tile is
+a decode batch of the thinker takes four tokens on the device before the host reads them; the code
+predictor's layer is nine batches where it was nineteen; attention takes 64 keys a step; the MoE tile is
 chosen by size.
 
 ## Next
 
 - At sixteen long answers the GPUs are the limit: the thinker's MoE reads nearly every expert a step at
   about half the H100's bandwidth, and the talker's step is 16 ms.  A decode MoE kernel nearer the
-  bandwidth, and several steps a launch for the talker too, are what is left of RTF there.
+  bandwidth, and several steps a batch for the talker too, are what is left of RTF there.
 - The HTTP server and tokenizer in a process of their own: the engine's lanes and the event loop
   share one interpreter lock.
 - code2wav on the thinker's GPU (`Server(placement=[0, 1, 0])`) stalled ten of sixteen long answers for

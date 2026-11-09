@@ -1,7 +1,7 @@
 //! Python bindings.  One object, `Scheduler`, owns the arena, the streams
 //! and the sessions; Python drives it with `tick` and `complete`.
 //!
-//! Values cross the boundary as plain Python data: launches and rows are
+//! Values cross the boundary as plain Python data: batches and rows are
 //! small frozen objects, payloads are tuples:
 //!   ("tokens", [int]) | ("pages", class, [int]) | ("bytes", bytes)
 
@@ -186,7 +186,7 @@ fn by_index<T>(
     Ok(out)
 }
 
-/// One row of a launch.  Only the fields of its `kind` are set.
+/// One row of a batch.  Only the fields of its `kind` are set.
 #[pyclass(frozen, get_all, module = "omni._core")]
 pub struct Row {
     pub session: u64,
@@ -223,7 +223,7 @@ pub struct Row {
 }
 
 #[pyclass(frozen, get_all, module = "omni._core")]
-pub struct Launch {
+pub struct Batch {
     pub id: u64,
     pub stepper: usize,
     pub rows: Vec<Py<Row>>,
@@ -562,7 +562,7 @@ impl PyScheduler {
 
     // ----- the loop -----
 
-    fn tick(&mut self, py: Python<'_>, now_ns: u64) -> PyResult<Vec<Py<Launch>>> {
+    fn tick(&mut self, py: Python<'_>, now_ns: u64) -> PyResult<Vec<Py<Batch>>> {
         self.inner
             .tick(now_ns)
             .iter()
@@ -574,7 +574,7 @@ impl PyScheduler {
                     .collect::<PyResult<_>>()?;
                 Py::new(
                     py,
-                    Launch {
+                    Batch {
                         id: l.id,
                         stepper: l.stepper,
                         rows,
@@ -589,12 +589,7 @@ impl PyScheduler {
     /// (payload, len) for produced elements, (int, list) for a token
     /// with elements for the node's second output, or a list of ints for a
     /// position that carries several (its first is the node's token).
-    fn complete(
-        &mut self,
-        launch: u64,
-        outputs: &Bound<'_, PyAny>,
-        elapsed_s: f64,
-    ) -> PyResult<()> {
+    fn complete(&mut self, batch: u64, outputs: &Bound<'_, PyAny>, elapsed_s: f64) -> PyResult<()> {
         let mut outs = Vec::new();
         for o in outputs.try_iter()? {
             let o = o?;
@@ -616,18 +611,18 @@ impl PyScheduler {
             outs.push(out);
         }
         self.inner
-            .complete(launch, outs, elapsed_s)
+            .complete(batch, outs, elapsed_s)
             .map_err(PyValueError::new_err)
     }
 
-    /// When the launch the last `tick` held back is due to go (monotonic ns), if it held one.
+    /// When the batch the last `tick` held back is due to go (monotonic ns), if it held one.
     fn wake_ns(&self) -> Option<u64> {
         self.inner.wake()
     }
 
-    fn fail_launch(&mut self, launch: u64, reason: &str) -> PyResult<()> {
+    fn fail_batch(&mut self, batch: u64, reason: &str) -> PyResult<()> {
         self.inner
-            .fail_launch(launch, reason)
+            .fail_batch(batch, reason)
             .map_err(PyValueError::new_err)
     }
 
@@ -681,7 +676,7 @@ impl PyScheduler {
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyScheduler>()?;
-    m.add_class::<Launch>()?;
+    m.add_class::<Batch>()?;
     m.add_class::<Row>()?;
     Ok(())
 }

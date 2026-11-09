@@ -65,8 +65,8 @@
     <text x="530" y="276"><tspan font-weight="700">3</tspan> prompts replay CUDA graphs</text>
     <text x="775" y="276"><tspan font-weight="700">4</tspan> attention and MoE tiles</text>
     <text x="40" y="296"><tspan font-weight="700">5</tspan> one gather to the talker</text>
-    <text x="285" y="296"><tspan font-weight="700">6</tspan> predictor: 19 → 9 launches a layer</text>
-    <text x="530" y="296"><tspan font-weight="700">7</tspan> several decode steps a launch</text>
+    <text x="285" y="296"><tspan font-weight="700">6</tspan> predictor: 19 → 9 batches a layer</text>
+    <text x="530" y="296"><tspan font-weight="700">7</tspan> several decode steps a batch</text>
     <text x="775" y="296"><tspan font-weight="700">8</tspan> split-KV decode attention</text>
   </g>
 

@@ -100,7 +100,7 @@ def test_requests_batch_within_the_token_budget():
         engine.open(pipeline.llm("count"), {"count": ("tokens", [i] * 5)}, {"count": {"max_new": 8, "eos": []}}, on_event=done.append)
     drive(engine)
     assert sum(e[0] == "finished" for e in done) == 3
-    # Enough launches went by for the cost model to have an opinion.
+    # Enough batches went by for the cost model to have an opinion.
     assert engine.core.predict(0, 1, 10, 256) is not None
 
 

@@ -8,7 +8,7 @@ suite, exercise each pipeline with real weights, report numbers.
     modal run scripts/modal_gpu.py --hear --model Qwen/Qwen2.5-Omni-3B   # speak, then hear it back
     modal run scripts/modal_gpu.py --see --model Qwen/Qwen2.5-Omni-3B    # a drawn picture in a message
     modal run scripts/modal_gpu.py --voices --model Qwen/Qwen2.5-Omni-3B # spoken answers at concurrency 1, 2, 4, 8
-    modal run scripts/modal_gpu.py --trace --model Qwen/Qwen2.5-Omni-3B  # every launch of N spoken answers, timed
+    modal run scripts/modal_gpu.py --trace --model Qwen/Qwen2.5-Omni-3B  # every batch of N spoken answers, timed
     modal run scripts/modal_gpu.py --gen --gpu H100 --model Qwen/Qwen3.8-27B
 """
 
@@ -265,7 +265,7 @@ def chorus(model: str, concurrencies: list[int], pipeline: str = "qwen-omni") ->
 
 @app.function(gpu=GPUS, **common)
 async def timeline(model: str, n: int) -> dict:
-    """Every launch of `n` spoken answers at once, after a warm-up: when it started, how long, how many rows."""
+    """Every batch of `n` spoken answers at once, after a warm-up: when it started, how long, how many rows."""
     import asyncio
     import base64
     import json
@@ -276,13 +276,13 @@ async def timeline(model: str, n: int) -> dict:
 
     qwen3 = "Qwen3-Omni" in model
     server, client = _serve(model, "qwen3-omni" if qwen3 else "qwen-omni", memory=0.92 if qwen3 else 0.8)
-    launches = []
+    batches = []
 
     class Record(logging.Handler):
         def emit(self, r):
             if r.msg.startswith("%s: %d rows"):
                 name, rows, ms = r.args
-                launches.append((time.perf_counter() - ms / 1e3, name, rows, ms))
+                batches.append((time.perf_counter() - ms / 1e3, name, rows, ms))
 
     log = logging.getLogger("omni")
     log.setLevel(logging.DEBUG)
@@ -306,12 +306,12 @@ async def timeline(model: str, n: int) -> dict:
 
     try:
         await one()  # warm up
-        launches.clear()
+        batches.clear()
         runs = await asyncio.gather(*(one() for _ in range(n)))
         t0 = min(r[0] for r in runs)
         until = max(r[0] + r[2][0][0] for r in runs)  # the last stream's first audio
         steps = {}
-        for at, name, rows, ms in launches:
+        for at, name, rows, ms in batches:
             if at - t0 <= until - t0:
                 s = steps.setdefault(name, [0, 0.0, 0])
                 s[0] += 1
@@ -319,8 +319,8 @@ async def timeline(model: str, n: int) -> dict:
                 s[2] += rows
         return {"gpu": torch.cuda.get_device_name(), "streams": n,
                 "first_text_s": [round(r[1], 3) for r in runs], "chunks": [r[2] for r in runs],
-                "before_last_first_audio": {k: {"launches": v[0], "ms": round(v[1]), "rows": v[2]} for k, v in steps.items()},
-                "launches": [(round(at - t0, 3), name, rows, round(ms, 1)) for at, name, rows, ms in launches][:400]}
+                "before_last_first_audio": {k: {"batches": v[0], "ms": round(v[1]), "rows": v[2]} for k, v in steps.items()},
+                "batches": [(round(at - t0, 3), name, rows, round(ms, 1)) for at, name, rows, ms in batches][:400]}
     finally:
         server.close()
 
@@ -381,7 +381,7 @@ def _ditbench(model: str) -> dict:
 
 @app.function(gpu=GPUS, **common)
 def probe3(model: str, question: str) -> dict:
-    """One Qwen3-Omni spoken answer straight through the engine: what every node put out, every launch, any failure."""
+    """One Qwen3-Omni spoken answer straight through the engine: what every node put out, every batch, any failure."""
     import collections
     import logging
     import time
@@ -389,12 +389,12 @@ def probe3(model: str, question: str) -> dict:
     import torch
     from omni.server import Server, _sampling
 
-    launches = collections.Counter()
+    batches = collections.Counter()
 
     class Record(logging.Handler):
         def emit(self, r):
             if r.msg.startswith("%s: %d rows"):
-                launches[r.args[0]] += 1
+                batches[r.args[0]] += 1
 
     log = logging.getLogger("omni")
     log.setLevel(logging.DEBUG)
@@ -410,7 +410,7 @@ def probe3(model: str, question: str) -> dict:
     by_stream = collections.Counter(e[2] for e in events if e[0] == "output")
     talker = [e[5][1] for e in events if e[0] == "output" and e[2] == "talker.codes"]
     return {"gpu": torch.cuda.get_device_name(), "prompt_len": len(prompt), "talker_prompt": len(sub[1]["talker"][1]),
-            "outputs_by_stream": dict(by_stream), "launches": dict(launches), "first_frames": talker[:4],
+            "outputs_by_stream": dict(by_stream), "batches": dict(batches), "first_frames": talker[:4],
             "last_frames": talker[-2:], "end": [e for e in events if e[0] != "output"][:3],
             "text": server.tok.decode([e[5][1][0] for e in events if e[0] == "output" and e[2] == "thinker.text"]),
             "seconds": round(time.perf_counter() - t0, 1)}
@@ -496,7 +496,7 @@ def costs(model: str) -> dict:
 def saturate(model: str, streams: int, prompt_len: int, text_len: int, placement: list[int] | None = None,
              max_tokens: int = 8192) -> dict:
     """`streams` spoken answers at once, shaped as vllm bench serve shapes them (random prompts of `prompt_len`,
-    `text_len` text tokens past the end): every launch's rows and time, and the talker's step by part."""
+    `text_len` text tokens past the end): every batch's rows and time, and the talker's step by part."""
     import collections
     import logging
     import random
@@ -512,12 +512,12 @@ def saturate(model: str, streams: int, prompt_len: int, text_len: int, placement
                     max_tokens=max_tokens)
     server.start()
     server.warm()
-    launches = []
+    batches = []
 
     class Record(logging.Handler):
         def emit(self, r):
             if r.msg.startswith("%s: %d rows"):
-                launches.append((time.perf_counter(), *r.args))
+                batches.append((time.perf_counter(), *r.args))
 
     log = logging.getLogger("omni")
     log.setLevel(logging.DEBUG)
@@ -580,11 +580,11 @@ def saturate(model: str, streams: int, prompt_len: int, text_len: int, placement
         done.acquire()
     total = time.perf_counter() - t0
     by = collections.defaultdict(lambda: [0, 0.0])
-    for _, name, rows, ms in launches:
+    for _, name, rows, ms in batches:
         by[(name, rows)][0] += 1
         by[(name, rows)][1] += ms
     return {"seconds": round(total, 1), "first_audio_s": sorted(round(v, 3) for v in firsts.values()),
-            "launches": {f"{n}x{r}": [c, round(ms / c, 1)] for (n, r), (c, ms) in sorted(by.items())},
+            "batches": {f"{n}x{r}": [c, round(ms / c, 1)] for (n, r), (c, ms) in sorted(by.items())},
             "talker_parts_ms": {r: {k: round(v / steps[r], 2) for k, v in p.items()} for r, p in sorted(parts.items())}}
 
 
@@ -708,7 +708,7 @@ def decode_gap(model: str) -> dict:
             return out
         return g
 
-    thinker.graphs.run = timed("graph fill + replay launch", thinker.graphs.run)
+    thinker.graphs.run = timed("graph fill + replay batch", thinker.graphs.run)
     thinker._emit = timed("emit to talker", thinker._emit)
     thinker.text = timed("text projection", thinker.text)
     engine.core_tick = engine.core.tick
@@ -721,10 +721,10 @@ def decode_gap(model: str) -> dict:
     t_total = 0.0
     import types
     orig_run = engine._run
-    def run(self, launch, cuda_streams=None):
+    def run(self, batch, cuda_streams=None):
         t = time.perf_counter()
-        orig_run(launch, cuda_streams)
-        parts[f"{self.steppers[launch.stepper].manifest.name} launch (all of it)"] += (time.perf_counter() - t) * 1e3
+        orig_run(batch, cuda_streams)
+        parts[f"{self.steppers[batch.stepper].manifest.name} batch (all of it)"] += (time.perf_counter() - t) * 1e3
     engine._run = types.MethodType(run, engine)
     tick = engine.core.tick
     t0 = time.perf_counter()
@@ -742,7 +742,7 @@ def decode_gap(model: str) -> dict:
 
 @app.function(gpu="H100", **common)
 def prefill_profile(model: str) -> dict:
-    """The Qwen3-Omni thinker prefilling 1, 2 and 3 random prompts of 2500 tokens in one launch: the launch's
+    """The Qwen3-Omni thinker prefilling 1, 2 and 3 random prompts of 2500 tokens in one batch: the batch's
     time, and the kernels that take it (torch's profiler, CUDA time)."""
     import random
     import time

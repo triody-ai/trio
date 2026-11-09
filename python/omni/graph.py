@@ -133,7 +133,7 @@ class DecodeGraphs:
 
     @torch.inference_mode()
     def run(self, rows: list, rope: np.ndarray | None = None):
-        """The forward's outputs for a decode launch, cut to len(rows) rows; `rope` [axes, B] when positions are not slots."""
+        """The forward's outputs for a decode batch, cut to len(rows) rows; `rope` [axes, B] when positions are not slots."""
         B = len(rows)
         n = next(b for b in self.buckets if b >= B)
         ids = np.zeros(n, dtype=np.int64)
@@ -168,24 +168,24 @@ class DecodeGraphs:
         return outs if self.tuple else outs[0]
 
 
-#: Tokens a prompt launch may fill: each bucket at most a third more than the one below.
+#: Tokens a prompt batch may fill: each bucket at most a third more than the one below.
 PREFILL_BUCKETS = (64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096, 6144, 8192)
 
 
 class PrefillGraphs:
-    """CUDA graphs for launches of whole prompt chunks: up to `max_rows` rows of any lengths whose tokens fit a
+    """CUDA graphs for batches of whole prompt chunks: up to `max_rows` rows of any lengths whose tokens fit a
     bucket of PREFILL_BUCKETS.
 
     An eager launch issues some thirty kernels a layer from Python: a floor of about 40 ms on a 48-layer MoE
     whatever the length, held under the interpreter lock.  Replayed it is the math.  The tokens that pad a
-    launch to its bucket are a row of their own, writing to the scratch page and attending to it.
+    batch to its bucket are a row of their own, writing to the scratch page and attending to it.
     """
 
     def __init__(self, forward, device: torch.device, max_rows: int, max_tokens: int, max_pages: int,
                  tokens_per_page: int, pages_per_chunk: int, scratch_page: int, hidden: int = 0,
                  dtype: torch.dtype | None = None):
         """`forward(batch, embeds)` returns a tensor or a tuple of tensors with one row per sampling row
-        (batch.logits_idx); with `hidden`, `run` takes the launch's input vectors [T, hidden] as `embeds`."""
+        (batch.logits_idx); with `hidden`, `run` takes the batch's input vectors [T, hidden] as `embeds`."""
         self.forward = forward
         self.device = device
         # The padding's row holds up to a bucket of positions: a bucket fits the context's pages.
@@ -218,7 +218,7 @@ class PrefillGraphs:
     @torch.inference_mode()
     def capture(self) -> None:
         pool = torch.cuda.graph_pool_handle()
-        # A launch of nothing but padding: the padding's row holds every token.
+        # A batch of nothing but padding: the padding's row holds every token.
         self.cu_seqlens_q[1:] = 0
         for n in reversed(self.buckets):
             self.cu_seqlens_q[-1] = self.seq_lens[-1] = n
@@ -240,7 +240,7 @@ class PrefillGraphs:
 
     @torch.inference_mode()
     def run(self, rows: list, embeds: torch.Tensor | None = None):
-        """The forward's outputs for the launch's sampling rows, in order."""
+        """The forward's outputs for the batch's sampling rows, in order."""
         lens = np.fromiter((len(r.tokens) for r in rows), dtype=np.int64, count=len(rows))
         T = int(lens.sum())
         n = next(b for b in self.buckets if b >= T)

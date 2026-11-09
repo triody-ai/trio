@@ -65,12 +65,12 @@ def chunk_for(steppers: list[Stepper], minimum: int = 2 << 20) -> int:
 
 
 def _on(device: torch.device):
-    """Make `device` current: kernels that are not torch's (Triton, graphs) launch on the current device."""
+    """Make `device` current: kernels that are not torch's (Triton, graphs) batch on the current device."""
     return torch.cuda.device(device) if device.type == "cuda" else contextlib.nullcontext()
 
 
 class Lane:
-    """A thread with a CUDA stream on every device: the launches of the steppers it serves run there, in order.
+    """A thread with a CUDA stream on every device: the batches of the steppers it serves run there, in order.
 
     The steppers of a device share its lane, so a page freed under a step in flight is not reused before
     the step is done; a stepper whose rows hold no pages may have a lane of its own (`Manifest.apart`).
@@ -79,22 +79,22 @@ class Lane:
     def __init__(self, engine: Engine, name: str):
         self.engine = engine
         self.cuda_streams = [torch.cuda.Stream(d) for d in engine.devices if d.type == "cuda"]
-        self.launches: queue.SimpleQueue = queue.SimpleQueue()
+        self.batches: queue.SimpleQueue = queue.SimpleQueue()
         threading.Thread(target=self._loop, name=f"omni-{name}", daemon=True).start()
 
-    def put(self, launch) -> None:
-        self.launches.put(launch)
+    def put(self, batch) -> None:
+        self.batches.put(batch)
 
     def _loop(self) -> None:
         with contextlib.ExitStack() as current:
             for s in self.cuda_streams:
                 current.enter_context(torch.cuda.stream(s))
                 # The thread's first touch of the device sets its context up: tens of milliseconds, paid here
-                # and not on the first launch of the run.
+                # and not on the first batch of the run.
                 torch.zeros(1, device=s.device)
                 torch.cuda.synchronize(s.device)
             while True:
-                self.engine._run(self.launches.get(), self.cuda_streams)
+                self.engine._run(self.batches.get(), self.cuda_streams)
 
 
 class Engine:
@@ -113,7 +113,7 @@ class Engine:
         self.overlap = processes or (self.device.type == "cuda" if overlap is None else overlap)
         self.lanes: dict[int, Lane | ProcessLane] = {}  # stepper -> its lane, when overlapping
         self.device_lanes: dict[torch.device, Lane] = {}
-        self.flying = 0  # launches out on a lane
+        self.flying = 0  # batches out on a lane
         #: Why the engine cannot go on (a worker died), once it cannot.
         self.broken: str | None = None
         memory = list(memory) if isinstance(memory, (list, tuple)) else [memory]
@@ -326,22 +326,22 @@ class Engine:
         with self.wake:
             if self.broken:
                 raise RuntimeError(self.broken)
-            launches = self._launch()
+            batches = self._launch()
             if self.lanes:
-                if not launches and (self.flying or self.core.wake_ns() is not None):
-                    # A lane that lands ticks for itself; a session coming in wakes this thread too; a launch
+                if not batches and (self.flying or self.core.wake_ns() is not None):
+                    # A lane that lands ticks for itself; a session coming in wakes this thread too; a batch
                     # held for its deadline is ticked for when it is due.
                     self.wake.wait(timeout=self._nap())
-                if launches or self.flying:
+                if batches or self.flying:
                     return True
-        if not launches:
+        if not batches:
             self._drop_ended()
-        for launch in launches:
-            self._run(launch)
-        return bool(launches)
+        for batch in batches:
+            self._run(batch)
+        return bool(batches)
 
     def _nap(self) -> float:
-        """How long to wait for something to happen: until a held launch is due, at most 50 ms."""
+        """How long to wait for something to happen: until a held batch is due, at most 50 ms."""
         wake = self.core.wake_ns()
         if wake is None:
             return 0.05
@@ -349,8 +349,8 @@ class Engine:
 
     def _drop_ended(self, sid: int | None = None) -> None:
         """Let steppers drop the sessions that are over: one before its step, or all when nothing is in flight
-        (only the thread that ticks launches, so nothing starts meanwhile).  A worker's steppers hear of them
-        with their next launch instead."""
+        (only the thread that ticks batches, so nothing starts meanwhile).  A worker's steppers hear of them
+        with their next batch instead."""
         if self.workers is not None:
             return
         for i in range(len(self.steppers)) if sid is None else (sid,):
@@ -362,37 +362,37 @@ class Engine:
     def _launch(self) -> list:
         """With the lock held: what the scheduler would run now, handed to the lanes when there are lanes; and
         what a tick itself decided (a node over once its input closed, a session starved), to its callbacks."""
-        launches = self.core.tick(time.monotonic_ns())
+        batches = self.core.tick(time.monotonic_ns())
         self._dispatch(self.core.events())
         if self.lanes:
-            self.flying += len(launches)
-            for launch in launches:
-                self.lanes[launch.stepper].put(launch)
-        return launches
+            self.flying += len(batches)
+            for batch in batches:
+                self.lanes[batch.stepper].put(batch)
+        return batches
 
-    def _run(self, launch, cuda_streams: list | None = None) -> None:
-        """Run one launch and report it; on a lane's thread, on its CUDA streams, and then tick for what it freed."""
-        stepper = self.steppers[launch.stepper]
-        self._drop_ended(launch.stepper)
+    def _run(self, batch, cuda_streams: list | None = None) -> None:
+        """Run one batch and report it; on a lane's thread, on its CUDA streams, and then tick for what it freed."""
+        stepper = self.steppers[batch.stepper]
+        self._drop_ended(batch.stepper)
         t0 = time.perf_counter()
         try:
-            with _on(self.where[launch.stepper]):
-                outputs = stepper.step(launch.rows)
+            with _on(self.where[batch.stepper]):
+                outputs = stepper.step(batch.rows)
             self._sync(cuda_streams)
         except Exception as e:  # noqa: BLE001  (a model bug must not take the engine down)
-            log.exception("%s failed on %d rows", stepper.manifest.name, len(launch.rows))
+            log.exception("%s failed on %d rows", stepper.manifest.name, len(batch.rows))
             outputs = e
-        self._report(launch, outputs, time.perf_counter() - t0, lane=cuda_streams is not None)
+        self._report(batch, outputs, time.perf_counter() - t0, lane=cuda_streams is not None)
 
-    def _report(self, launch, outputs, elapsed: float, lane: bool = True) -> None:
-        """What a launch made, or the exception it raised, to the scheduler; and, from a lane, the next tick."""
-        log.debug("%s: %d rows in %.1f ms, of sessions %s", self.steppers[launch.stepper].manifest.name,
-                  len(launch.rows), elapsed * 1e3, [r.session for r in launch.rows])
+    def _report(self, batch, outputs, elapsed: float, lane: bool = True) -> None:
+        """What a batch made, or the exception it raised, to the scheduler; and, from a lane, the next tick."""
+        log.debug("%s: %d rows in %.1f ms, of sessions %s", self.steppers[batch.stepper].manifest.name,
+                  len(batch.rows), elapsed * 1e3, [r.session for r in batch.rows])
         with self.wake:
             if isinstance(outputs, Exception):
-                self.core.fail_launch(launch.id, f"{type(outputs).__name__}: {outputs}")
+                self.core.fail_batch(batch.id, f"{type(outputs).__name__}: {outputs}")
             else:
-                self.core.complete(launch.id, outputs, elapsed)
+                self.core.complete(batch.id, outputs, elapsed)
             # Under the lock, so two threads' events reach a session in the order the core made them.
             self._dispatch(self.core.events())
             if lane:
@@ -407,7 +407,7 @@ class Engine:
                 if self.step():
                     continue
                 with self.wake:
-                    # Lanes tick when they land, and only an event (a session, input, a landing, a held launch
+                    # Lanes tick when they land, and only an event (a session, input, a landing, a held batch
                     # coming due) makes work.
                     self.wake.wait(timeout=self._nap() if len(self.core) == 0 or self.lanes else min(0.001, self._nap()))
         except BaseException:

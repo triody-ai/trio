@@ -16,7 +16,7 @@ implementation's cache, a column a frame.
 A conversation opens with a system prompt the model never samples over:
 a voice (frames of a speaker, kept as the embeddings they became), half a
 second of silence, a text prompt a token a frame, and half a second more.
-The prompt is the node's prompt, prefilled in one launch; its tokens are
+The prompt is the node's prompt, prefilled in one batch; its tokens are
 indices into those embeddings.
 
 Mimi runs as kyutai ships it (the `moshi` package), on a batch of slots

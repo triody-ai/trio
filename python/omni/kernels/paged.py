@@ -16,7 +16,7 @@ from . import cuda, register
 
 
 # Sizes that change with the batch are not specialized on: Triton would compile anew for each new
-# remainder mod 16 (a session's first launch at a new size paid 0.4 s for it).
+# remainder mod 16 (a session's first batch at a new size paid 0.4 s for it).
 @triton.jit(do_not_specialize=["stride_tb", "NUM_QBLOCKS"])
 def _attention(
     Q, K, V, O, CU, LENS, TABLES, scale,
@@ -157,7 +157,7 @@ def _decode_merge(PO, PL, O, CU, stride_ot, stride_oh, G: tl.constexpr, GP: tl.c
              mask=(g < G)[:, None])
 
 
-#: Splits of a decode row's keys: a decode launch is rows x KV heads programs, a handful on a GPU of a hundred
+#: Splits of a decode row's keys: a decode batch is rows x KV heads programs, a handful on a GPU of a hundred
 #: and more multiprocessors, each walking the whole context alone.  Split, a long context fills the GPU.
 DECODE_SPLITS = 16
 

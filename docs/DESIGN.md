@@ -149,18 +149,18 @@ reference; across devices it is one copy, made by the consumer. With
 workers, each device has a process, and the scheduler's process never
 touches a device. This changes nothing in the scheduler, because it
 never touched bytes: the arena keeps the accounts and the worker holds
-the memory. What crosses to a worker is a launch, a few hundred bytes of
+the memory. What crosses to a worker is a batch, a few hundred bytes of
 rows; what comes back is tokens and page numbers. A stepper is built
 where it is described and bound where it runs; while it binds it may ask
 the scheduler for memory, and during a step it asks for nothing.
 
 A stepper may run on a group of devices: `engine.add(h3, device=(0, 1, 2,
-3))`. The scheduler does not see the group. It makes one launch a step,
-as for any stepper; the engine sends that launch to each device of the
+3))`. The scheduler does not see the group. It makes one batch a step,
+as for any stepper; the engine sends that batch to each device of the
 group, where the stepper runs as one rank's program, its share of the
 step, exchanging what the others need through collectives; the leader
 holds the node's pages and reports. A group of one is the identity, so
-the same code runs on one device. Every launch reaches the workers in
+the same code runs on one device. Every batch reaches the workers in
 one order, the engine's, so a group's devices enter their collectives in
 the same order and none waits on another forever. Within a step a group
 is in lockstep; between steps it is the scheduler's again, and the next
