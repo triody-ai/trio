@@ -282,10 +282,24 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
         sent[rid], got[rid] = [], []
         rids.append(rid)
     # The engine runs on its own thread, as the server runs it; this one is the calls' microphones.
+    import gc
     import sys
     import threading
 
     sys.setswitchinterval(0.0005)
+    gc.collect()
+    gc.freeze()
+    gc.set_threshold(50_000, 20, 20)
+    pauses: list[float] = []
+    marks: list[float] = []
+
+    def on_gc(phase, info):
+        if phase == "start":
+            marks.append(time.perf_counter())
+        elif marks:
+            pauses.append(time.perf_counter() - marks.pop())
+
+    gc.callbacks.append(on_gc)
     stop = threading.Event()
     thread = threading.Thread(target=engine.run, args=(stop,), name="omni-engine", daemon=True)
     thread.start()
@@ -319,6 +333,7 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
     print(f"N={n}: done, {len(engine)} requests left, ended {sorted(set(ended.values()))}", flush=True)
     stop.set()
     thread.join()
+    gc.callbacks.remove(on_gc)
     engine.on_events = None
     for s in engine.steppers:
         s.step = originals[s.manifest.name]
@@ -334,6 +349,7 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
                         "p99": float(np.percentile(lat, 99)), "max": float(lat.max())},
          "late": int((lat > period * 1e3).sum()), "late_fraction": float((lat > period * 1e3).mean()),
          "dropped_frames": dropped, "ended": sorted(set(ended.values())),
+         "gc": {"collections": len(pauses), "max_pause_ms": 1e3 * max(pauses, default=0.0)},
          "steppers": {k: {"launches": v[0], "rows": v[1], "ms_per_launch": 1e3 * v[2] / max(v[0], 1)} for k, v in spent.items()}}
     print(json.dumps(r), flush=True)
     return r
@@ -341,7 +357,7 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
 
 @app.function(image=omni_image, gpu="H100", timeout=1500, **common)
 def evaluate(sessions: str = "1,8,16,32,64", seconds: float = 30.0, slots: int = 128, check: bool = True,
-             spread: bool = False, name: str = "bench") -> str:
+             spread: bool = False, name: str = "bench", also_spread: str = "") -> str:
     """One H100, the weights loaded once: omni against the reference's transcript, then the calls at once.
     Should anything stop, every thread's stack goes to stderr every two minutes."""
     import faulthandler
@@ -358,6 +374,13 @@ def evaluate(sessions: str = "1,8,16,32,64", seconds: float = 30.0, slots: int =
         out["bench"].append(_bench(engine, moshi, wav, n, seconds, spread=spread))
         (RUNS / f"{name}.json").write_text(json.dumps(out["bench"], indent=1))
         volume.commit()
+    if also_spread:
+        # The same calls with their clocks a share of a frame apart, the microphone carrying its clock.
+        out["spread"] = []
+        for n in [int(x) for x in also_spread.split(",")]:
+            out["spread"].append(_bench(engine, moshi, wav, n, seconds, spread=True))
+            (RUNS / f"{name}-spread.json").write_text(json.dumps(out["spread"], indent=1))
+            volume.commit()
     return json.dumps(out, indent=1, ensure_ascii=False)
 
 

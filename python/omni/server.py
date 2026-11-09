@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import gc
 import io
 import json
 import sys
@@ -126,6 +127,11 @@ class Server:
         # The engine thread and the event loop share the interpreter; a long
         # switch interval would hand each of them the lock in 5 ms slices.
         sys.setswitchinterval(0.0005)
+        # Everything loaded so far stays: a full collection over the weights' and graphs' objects would stop the
+        # engine for the length of a frame, and the per-request objects die young.
+        gc.collect()
+        gc.freeze()
+        gc.set_threshold(50_000, 20, 20)
         self.engine.on_events = self._events_from_engine
         self._thread.start()
 

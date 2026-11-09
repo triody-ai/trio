@@ -168,6 +168,64 @@ class Session:
         return out
 
 
+class Sessions:
+    """Every session's delay buffer in one table, so a step's rows are fed and closed in a handful of array
+    operations rather than a loop: `cache` [slots, STREAMS, COLUMNS], `provided` and `offset` beside it.  A
+    `Session` runs the prompt on its own and `joins` the table for the conversation."""
+
+    def __init__(self, slots: int):
+        c = Session.COLUMNS
+        self.cache = np.full((slots, STREAMS, c), -2, dtype=np.int64)
+        self.provided = np.zeros((slots, STREAMS, c), dtype=bool)
+        self.offset = np.zeros(slots, dtype=np.int64)
+        self.free = list(range(slots))
+        self.of: dict[int, int] = {}
+        self.delays = np.array(DELAYS)
+        self.read = np.zeros(slots, dtype=np.int64)
+        self.target = np.zeros(slots, dtype=np.int64)
+
+    def join(self, request: int, session: Session) -> int:
+        if not self.free:
+            raise RuntimeError(f"{len(self.of)} sessions is all the table holds")
+        s = self.free.pop()
+        self.cache[s] = session.cache
+        self.provided[s] = session.provided
+        self.offset[s] = session.offset
+        self.of[request] = s
+        return s
+
+    def leave(self, request: int) -> None:
+        s = self.of.pop(request, None)
+        if s is not None:
+            self.free.append(s)
+
+    def frame(self, slots: np.ndarray, user: np.ndarray) -> np.ndarray:
+        """Give the rows at `slots` their user codes [B, CODEBOOKS] and read their model inputs [B, STREAMS]."""
+        c = Session.COLUMNS
+        off = self.offset[slots]
+        for q in range(CODEBOOKS):
+            k = 1 + CODEBOOKS + q
+            at = (off + DELAYS[k]) % c
+            self.cache[slots, k, at] = user[:, q]
+            self.provided[slots, k, at] = True
+        self.read[slots] = (off - 1) % c
+        self.target[slots] = off % c
+        return self.cache[slots, :, (off - 1) % c]
+
+    def close(self, slots: np.ndarray, text: np.ndarray, codes: np.ndarray) -> np.ndarray:
+        """The rows said `text` [B] and `codes` [B, CODEBOOKS]; the frames complete now, [B, 1 + CODEBOOKS]."""
+        c = Session.COLUMNS
+        read, target = self.read[slots], self.target[slots]
+        self.provided[slots, :, read] = False
+        said = np.concatenate((text[:, None], codes), axis=1)
+        given = self.provided[slots, : 1 + CODEBOOKS, target]
+        self.cache[slots, : 1 + CODEBOOKS, target] = np.where(given, self.cache[slots, : 1 + CODEBOOKS, target], said)
+        off = self.offset[slots]
+        out = np.stack([self.cache[slots, k, (off - 1 + DELAYS[k]) % c] for k in range(1 + CODEBOOKS)], axis=1)
+        self.offset[slots] = off + 1
+        return out
+
+
 class Temporal(Llama):
     """Moshi's temporal transformer: a Llama (no biases, no qk norm, RMSNorm in float32 at 1e-8) fed the sum of
     seventeen embeddings a frame, with the text head.  Its RoPE pairs neighbouring dimensions where ours halves
@@ -333,6 +391,7 @@ class Moshi(Stepper):
         self.end_token = self.cfg.text_initial
         self.sampling = {**SAMPLING, "eos": [self.end_token]}
         self.sessions: dict[int, Session] = {}
+        self.table = Sessions(max_rows)
         self.prefixes: dict[int, torch.Tensor] = {}
         self.voices: dict[str, dict] = {}
         self._tokenizer = None
@@ -414,6 +473,12 @@ class Moshi(Stepper):
     def end(self, request: int) -> None:
         self.sessions.pop(request, None)
         self.prefixes.pop(request, None)
+        self.table.leave(request)
+
+    def _slots(self, rows: list) -> np.ndarray:
+        """The rows' slots in the table; a row's first conversation step brings its session over."""
+        of = self.table.of
+        return np.array([of[r.request] if r.request in of else self.table.join(r.request, self.sessions[r.request]) for r in rows])
 
     # ----- binding -----
 
@@ -492,8 +557,8 @@ class Moshi(Stepper):
     def _heard(self, rows: list) -> torch.Tensor:
         """Decode rows' inputs [B, dim]: each session fed its page of the user's codes, and read."""
         idx = torch.as_tensor([r.embeds[0] for r in rows], device=self.feeds.device)
-        codes = self.feeds[idx // self.feed_ppc, idx % self.feed_ppc].cpu().numpy()
-        columns = np.stack([self.sessions[r.request].frame(user=c) for r, c in zip(rows, codes)])
+        codes = self.feeds[idx // self.feed_ppc, idx % self.feed_ppc].cpu().numpy().astype(np.int64)
+        columns = self.table.frame(self._slots(rows), codes)
         return self.embed(torch.from_numpy(columns).to(self.device))
 
     @torch.inference_mode()
@@ -536,11 +601,10 @@ class Moshi(Stepper):
         text = sample(logits, sm, self.generator)
         greedy = [rows[i].sampling["temperature"] <= 0 for i in sm.rows]
         codes = self._predict(h, text, greedy).cpu().numpy()
+        said = [rows[i] for i in sm.rows]
+        frames = self.table.close(self._slots(said), text.cpu().numpy(), codes)
         for j, row in enumerate(sm.rows):
-            r = rows[row]
-            t = int(text[j])
-            frame = self.sessions[r.request].close(t, codes[j])
-            outs[live[row]] = (t, [(("tokens", frame[1:].tolist()), 1)])
+            outs[live[row]] = (int(text[j]), [(("tokens", frames[j, 1:].tolist()), 1)])
         return outs
 
 
