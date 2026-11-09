@@ -14,7 +14,7 @@ use pyo3::types::{PyBytes, PyDict, PyTuple};
 use crate::cost::Resource;
 use crate::page::Arena;
 use crate::pipeline::{Node, Pipeline, Stream};
-use crate::sched::{Advance, Event, RowKind, RowOutput, SamplingParams, Scheduler, StepperSpec};
+use crate::sched::{Advance, Event, Manifest, RowKind, RowOutput, SamplingParams, Scheduler};
 use crate::stream::{Clock, Element, Payload};
 
 fn payload_to_py(py: Python<'_>, p: &Payload) -> PyResult<Py<PyAny>> {
@@ -456,7 +456,7 @@ impl PyScheduler {
         advance
             .check()
             .map_err(|e| PyValueError::new_err(format!("stepper {name}: {e}")))?;
-        Ok(self.inner.register(StepperSpec {
+        Ok(self.inner.register(Manifest {
             name: name.to_string(),
             advance,
             kv,

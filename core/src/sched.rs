@@ -94,7 +94,7 @@ pub fn window_step(stride: u64, first: u64, consumed: u64) -> u64 {
 /// What the scheduler needs to know about a stepper.  Everything else about
 /// the model stays in Python.
 #[derive(Clone, Debug)]
-pub struct StepperSpec {
+pub struct Manifest {
     pub name: String,
     pub advance: Advance,
     /// Page class and tokens per page for autoregressive KV state.
@@ -325,7 +325,7 @@ struct Session {
 }
 
 struct StepperState {
-    spec: StepperSpec,
+    spec: Manifest,
     cost: CostModel,
     /// A batch of this stepper is in flight: it gets no other until that one is back.
     busy: bool,
@@ -372,7 +372,7 @@ impl Scheduler {
         self.held
     }
 
-    pub fn register(&mut self, spec: StepperSpec) -> StepperId {
+    pub fn register(&mut self, spec: Manifest) -> StepperId {
         assert!(spec.max_tokens > 0 && spec.max_rows > 0);
         spec.advance.check().unwrap();
         let id = self.steppers.len();
@@ -1055,7 +1055,7 @@ impl Scheduler {
         &mut self,
         id: SessionId,
         n: usize,
-        spec: &StepperSpec,
+        spec: &Manifest,
         room: u32,
     ) -> Option<(RowKind, Resource)> {
         if let Advance::Window {
@@ -2181,7 +2181,7 @@ mod tests {
         let mut arena = Arena::new(arena_mb * MB, 2 * MB);
         let kv = arena.class("kv", 512 * 1024);
         let mut s = Scheduler::new(arena);
-        let id = s.register(StepperSpec {
+        let id = s.register(Manifest {
             name: "ar".into(),
             advance: Advance::Autoregressive,
             kv: Some((kv, 4)),
@@ -2884,7 +2884,7 @@ mod tests {
 
     fn window_sched() -> Scheduler {
         let (mut s, _, _) = sched(8, 64);
-        s.register(StepperSpec {
+        s.register(Manifest {
             name: "window".into(),
             advance: Advance::Window {
                 stride: 2,
@@ -3097,7 +3097,7 @@ mod tests {
         // ar -> filter (stride 1) -> window (stride 2).  The filter drops the
         // final token, so the window's input closes with nothing pending.
         let mut s = window_sched();
-        s.register(StepperSpec {
+        s.register(Manifest {
             name: "filter".into(),
             advance: Advance::Window {
                 stride: 1,
@@ -3333,7 +3333,7 @@ mod tests {
         let mut arena = Arena::new(8 * MB, 2 * MB);
         let resident = arena.class("resident", MB);
         let mut s = Scheduler::new(arena);
-        s.register(StepperSpec {
+        s.register(Manifest {
             name: "denoise".into(),
             advance: Advance::Denoise { steps: 3 },
             kv: None,
@@ -3475,7 +3475,7 @@ mod stateful_tests {
         let kv = arena.class("kv", 512 * 1024);
         let state = arena.class("state", MB);
         let mut s = Scheduler::new(arena);
-        s.register(StepperSpec {
+        s.register(Manifest {
             name: "recurrent".into(),
             advance: Advance::Autoregressive,
             kv: Some((kv, 4)),
@@ -3568,7 +3568,7 @@ mod fed_tests {
         let page_class = arena.class("pages", 64 * 1024);
         let mut s = Scheduler::new(arena);
         for name in ["upstream", "downstream"] {
-            s.register(StepperSpec {
+            s.register(Manifest {
                 name: name.into(),
                 advance: Advance::Autoregressive,
                 kv: Some((kv, 4)),
@@ -3949,7 +3949,7 @@ mod fed_tests {
         let page_class = arena.class("pages", 64 * 1024);
         let mut s = Scheduler::new(arena);
         for name in ["upstream", "downstream"] {
-            s.register(StepperSpec {
+            s.register(Manifest {
                 name: name.into(),
                 advance: Advance::Autoregressive,
                 kv: Some((kv, 4)),
@@ -3996,7 +3996,7 @@ mod fed_tests {
         let kv = arena.class("kv", 512 * 1024);
         let page_class = arena.class("pages", 64 * 1024);
         let mut s = Scheduler::new(arena);
-        s.register(StepperSpec {
+        s.register(Manifest {
             name: "encoder".into(),
             advance: Advance::Window {
                 stride: 1 << 20,
@@ -4016,7 +4016,7 @@ mod fed_tests {
             per_element: 1,
             context: 0,
         });
-        s.register(StepperSpec {
+        s.register(Manifest {
             name: "upstream".into(),
             advance: Advance::Autoregressive,
             kv: Some((kv, 4)),
@@ -4188,7 +4188,7 @@ mod fed_tests {
             ("encoder", None, Some(page_class)),
             ("upstream", Some((kv, 4)), None),
         ] {
-            s.register(StepperSpec {
+            s.register(Manifest {
                 name: name.into(),
                 advance: if kv.is_some() {
                     Advance::Autoregressive
@@ -4286,7 +4286,7 @@ mod fed_tests {
         let mut arena = Arena::new(16 * MB, 2 * MB);
         let page_class = arena.class("pages", 64 * 1024);
         let mut s = Scheduler::new(arena);
-        s.register(StepperSpec {
+        s.register(Manifest {
             name: "encoder".into(),
             advance: Advance::Window {
                 stride,
@@ -4445,7 +4445,7 @@ mod fed_tests {
     fn duplex_sched() -> (Scheduler, ClassId, Pipeline) {
         let (mut s, page_class) = encoder_sched(2);
         let kv = s.arena.class("kv", 512 * 1024);
-        s.register(StepperSpec {
+        s.register(Manifest {
             name: "lm".into(),
             advance: Advance::Autoregressive,
             kv: Some((kv, 4)),
@@ -4602,7 +4602,7 @@ mod fed_tests {
     fn talking_sched(stride: u64, prompt: &[i32]) -> (Scheduler, ClassId, ClassId, usize) {
         let (mut s, page_class) = encoder_sched(stride);
         let kv = s.arena.class("kv", 512 * 1024);
-        s.register(StepperSpec {
+        s.register(Manifest {
             name: "lm".into(),
             advance: Advance::Autoregressive,
             kv: Some((kv, 4)),
@@ -4774,7 +4774,7 @@ mod fed_tests {
     fn a_context_bound_frees_the_pages_before_the_window_and_moves_the_base() {
         let (mut s, page_class) = encoder_sched(1);
         let kv = s.arena.class("kv", 512 * 1024);
-        s.register(StepperSpec {
+        s.register(Manifest {
             name: "lm".into(),
             advance: Advance::Autoregressive,
             kv: Some((kv, 2)),
@@ -4850,7 +4850,7 @@ mod fed_tests {
     {
         let (mut s, page_class) = encoder_sched(1);
         let kv = s.arena.class("kv", 512 * 1024);
-        s.register(StepperSpec {
+        s.register(Manifest {
             name: "lm".into(),
             advance: Advance::Autoregressive,
             kv: Some((kv, 4)),
@@ -5119,7 +5119,7 @@ mod denoise_reads_tests {
         let hidden = arena.class("hidden", 64 * 1024);
         let latent = arena.class("latent", MB);
         let mut s = Scheduler::new(arena);
-        s.register(StepperSpec {
+        s.register(Manifest {
             name: "encoder".into(),
             advance: Advance::Autoregressive,
             kv: Some((kv, 4)),
@@ -5135,7 +5135,7 @@ mod denoise_reads_tests {
             per_element: 1,
             context: 0,
         });
-        s.register(StepperSpec {
+        s.register(Manifest {
             name: "denoiser".into(),
             advance: Advance::Denoise { steps: 3 },
             kv: None,
