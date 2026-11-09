@@ -636,13 +636,15 @@ impl Scheduler {
 
     // ----- deadlines ---------------------------------------------------------
 
+    /// Seconds a step of `stepper` takes, for the deadlines that inherit through it: its promised period, or
+    /// what the cost model predicts for a step with every live request in it, as a live conversation's steps are.
     fn period(&self, stepper: StepperId) -> f64 {
         let s = &self.steppers[stepper];
         s.spec
             .period
             .or_else(|| {
                 s.cost.predict(Resource {
-                    tokens: 1,
+                    tokens: self.requests.len().max(1) as u64,
                     ..Default::default()
                 })
             })

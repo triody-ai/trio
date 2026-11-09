@@ -276,8 +276,11 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
     start = time.monotonic() + 15.0
     phase = [(i * period / n if spread else 0.0) for i in range(n)]
     for i in range(n):
-        # Frame f of call i is given at start + phase + f * period and is due a frame later.
-        clocks = {"mic": Clock(start=start + phase[i] + period, rate=SAMPLE_RATE / FRAME)} if spread else None
+        # Frame f of call i is given at start + phase + f * period; it must be heard, and its answer out, a frame
+        # later: the microphone's clock reaches down the graph, the speaker's up it, and the hold leaves each
+        # step what the steps after it take.
+        clock = Clock(start=start + phase[i] + period, rate=SAMPLE_RATE / FRAME)
+        clocks = {"mic": clock, "mimi_dec.pcm": clock} if spread else None
         rid = engine.submit(p, {"moshi": ("tokens", prompt)}, {"moshi": {**moshi.sampling, "temperature": 0.8}},
                             clocks=clocks, conds={"moshi": cond})
         sent[rid], got[rid] = [], []
@@ -370,8 +373,13 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
     stats1 = torch.cuda.memory_stats()
     # The allocator's trips to the driver during the run: each cudaMalloc is a device-wide wait, a spike.
     allocator = {k: int(stats1.get(k, 0) - stats0.get(k, 0)) for k in ("num_device_alloc", "num_device_free", "num_alloc_retries")}
+    # The worst frame of every frame time, to see when the spikes come (every page? every so often? once?).
+    by_frame = []
+    for f in range(frames):
+        worst = max((got[rid][f] - sent[rid][f] for rid in rids if f < min(len(sent[rid]), len(got[rid]))), default=float("nan"))
+        by_frame.append(round(worst * 1e3, 1))
     lat = np.array(lat or [float("nan")]) * 1e3
-    r = {"sessions": n, "allocator": allocator, "frames_per_session": frames, "seconds": seconds, "spread": spread,
+    r = {"sessions": n, "allocator": allocator, "worst_by_frame_ms": by_frame, "frames_per_session": frames, "seconds": seconds, "spread": spread,
          "pcm_frames": int(sum(len(got[rid]) for rid in rids)),
          "missing_pcm_frames": int(sum(len(sent[rid]) - len(got[rid]) for rid in rids)),
          "latency_ms": {"p50": float(np.percentile(lat, 50)), "p90": float(np.percentile(lat, 90)),
