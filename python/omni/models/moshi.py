@@ -490,6 +490,9 @@ class Moshi(Stepper):
         self.device, self.dtype = b.device, lm.dtype
         v, card = self.cfg.text_card + 1, self.cfg.card + 1
         self.bases = torch.tensor([0] + [v + k * card for k in range(2 * CODEBOOKS)], device=b.device)
+        # What a step reaches for every time, made once: the bag's offsets, the greedy flags.
+        self.offsets = torch.arange(lm.manifest.max_rows, device=b.device) * STREAMS
+        self.greedy = torch.ones(lm.manifest.max_rows, dtype=torch.bool, device=b.device)
         self.depformer = Depformer(self.cfg, lm.w, b.device)
         emit = b.arena.named[f"{self.encoder}.emit"]
         if b.arena.page_bytes(emit) != CODEBOOKS * 4:
@@ -537,8 +540,10 @@ class Moshi(Stepper):
         graph, buf, out = self.predictions[n] if n is not None else (None, self.depformer.buffers(B, self.dtype), None)
         buf["hidden"][:B] = hidden
         buf["text"][:B] = text
-        buf["greedy"][:B] = torch.tensor(greedy, device=self.device)
-        if not all(greedy):
+        if all(greedy):
+            buf["greedy"][:B] = self.greedy[:B]
+        else:
+            buf["greedy"][:B] = torch.tensor(greedy, device=self.device)
             u = torch.rand(buf["noise"].shape, device=self.device, generator=self.generator).clamp_(1e-20, 1)
             buf["noise"].copy_(-torch.log(-torch.log(u)))
         if graph is None:
@@ -555,7 +560,7 @@ class Moshi(Stepper):
         lookup over the one table (none for -1)."""
         B = columns.shape[0]
         idx = (columns.clamp_min(0) + self.bases).view(-1)
-        x = F.embedding_bag(idx, self.lm.w["tables"], torch.arange(B, device=idx.device) * STREAMS, mode="sum")
+        x = F.embedding_bag(idx, self.lm.w["tables"], self.offsets[:B], mode="sum")
         return torch.where((columns >= 0).all(dim=1, keepdim=True), x, torch.zeros_like(x))
 
     def _heard(self, rows: list) -> torch.Tensor:

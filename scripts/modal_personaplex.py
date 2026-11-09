@@ -42,7 +42,8 @@ omni_image = (
     modal.Image.debian_slim(python_version="3.12")
     .apt_install("git", "curl", "build-essential", "libopus-dev")
     .run_commands("curl https://sh.rustup.rs -sSf | sh -s -- -y --profile minimal")
-    .env({"PATH": "/root/.cargo/bin:/usr/local/bin:/usr/bin:/bin", "HF_HOME": str(VOLUME_PATH / "hf")})
+    .env({"PATH": "/root/.cargo/bin:/usr/local/bin:/usr/bin:/bin", "HF_HOME": str(VOLUME_PATH / "hf"),
+          "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True"})
     .pip_install("torch==2.9.1", "numpy", "safetensors>=0.4", "tokenizers", "huggingface_hub", "jinja2", "pillow",
                  "starlette", "uvicorn", "maturin>=1.7,<2", "moshi==0.2.13", "sentencepiece", "sphn")
     .add_local_file(ROOT / "pyproject.toml", f"{REPO}/pyproject.toml", copy=True)
@@ -222,7 +223,7 @@ def _check(engine, moshi, wav: str) -> dict:
     return result
 
 
-def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False) -> dict:
+def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False, profile: bool = False) -> dict:
     """N calls at once, each a frame every 80 ms in real time: how late each frame's audio comes back.
 
     A frame is late when its PCM arrives more than a frame after the microphone gave it (the next frame is
@@ -312,9 +313,19 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
             schedule.setdefault(round(start + phase[i] + f * period, 6), []).append((i, f))
     import torch
 
+    stats0 = torch.cuda.memory_stats()
     print(f"N={n}: {len(rids)} calls submitted, free memory {torch.cuda.mem_get_info()[0] >> 30} GiB", flush=True)
     seen, since = 0, time.monotonic()
+    prof = None
     for k, due in enumerate(sorted(schedule)):
+        if profile and k == frames // 2 and prof is None:
+            prof = torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CPU, torch.profiler.ProfilerActivity.CUDA])
+            prof.__enter__()
+        if prof is not None and k == frames // 2 + 25:
+            prof.__exit__(None, None, None)
+            print(prof.key_averages().table(sort_by="self_cuda_time_total", row_limit=25), flush=True)
+            print(prof.key_averages().table(sort_by="self_cpu_time_total", row_limit=15), flush=True)
+            prof = False
         while (left := due - time.monotonic()) > 0:
             time.sleep(min(left, 0.002))
         made = sum(len(v) for v in got.values())
@@ -356,8 +367,11 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
     for rid in rids:
         k = min(len(sent[rid]), len(got[rid]))
         lat.extend(g - s for s, g in zip(sent[rid][:k], got[rid][:k]))
+    stats1 = torch.cuda.memory_stats()
+    # The allocator's trips to the driver during the run: each cudaMalloc is a device-wide wait, a spike.
+    allocator = {k: int(stats1.get(k, 0) - stats0.get(k, 0)) for k in ("num_device_alloc", "num_device_free", "num_alloc_retries")}
     lat = np.array(lat or [float("nan")]) * 1e3
-    r = {"sessions": n, "frames_per_session": frames, "seconds": seconds, "spread": spread,
+    r = {"sessions": n, "allocator": allocator, "frames_per_session": frames, "seconds": seconds, "spread": spread,
          "pcm_frames": int(sum(len(got[rid]) for rid in rids)),
          "missing_pcm_frames": int(sum(len(sent[rid]) - len(got[rid]) for rid in rids)),
          "latency_ms": {"p50": float(np.percentile(lat, 50)), "p90": float(np.percentile(lat, 90)),
@@ -372,7 +386,7 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
 
 @app.function(image=omni_image, gpu="H100", timeout=1500, **common)
 def evaluate(sessions: str = "1,8,16,32,64", seconds: float = 30.0, slots: int = 128, check: bool = True,
-             spread: bool = False, name: str = "bench", also_spread: str = "") -> str:
+             spread: bool = False, name: str = "bench", also_spread: str = "", profile_at: int = 0) -> str:
     """One H100, the weights loaded once: omni against the reference's transcript, then the calls at once.
     Should anything stop, every thread's stack goes to stderr every two minutes."""
     import faulthandler
@@ -386,7 +400,7 @@ def evaluate(sessions: str = "1,8,16,32,64", seconds: float = 30.0, slots: int =
         (RUNS / "check.json").write_text(json.dumps(out["check"], indent=1, ensure_ascii=False))
         volume.commit()
     for n in [int(x) for x in sessions.split(",")]:
-        out["bench"].append(_bench(engine, moshi, wav, n, seconds, spread=spread))
+        out["bench"].append(_bench(engine, moshi, wav, n, seconds, spread=spread, profile=(n == profile_at)))
         (RUNS / f"{name}.json").write_text(json.dumps(out["bench"], indent=1))
         volume.commit()
     if also_spread:
