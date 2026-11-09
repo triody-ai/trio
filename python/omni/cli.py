@@ -55,7 +55,7 @@ def serve_h3(a: argparse.Namespace) -> None:
     g = h3.Geometry.load(a.model)
     canvas, largest = g.canvas(), g.largest()
     with h3_engine(a, canvas, keyframes=True, largest=largest, ref2va=a.ref2va) as (engine, steppers):
-        videos = Videos(engine, h3.Requests(a.model, largest), steppers[1].manifest.steps, steppers[1].manifest.name)
+        videos = Videos(engine, h3.Requests(a.model, largest), steppers[1].manifest.num_inference_steps, steppers[1].manifest.name)
         try:
             uvicorn.run(app(videos), host=a.host, port=a.port, log_level="info")
         finally:
@@ -150,7 +150,7 @@ def generate_h3(a: argparse.Namespace) -> None:
         loaded = time.perf_counter() - t0
         cv, tokens = request.canvas, request.prompts["encoder"][1]
         print(f"loaded in {loaded:.1f}s: {cv.frames} frames at {cv.width}x{cv.height}, {len(tokens)} prompt tokens, "
-              f"{steppers[1].manifest.steps} steps\n{engine.explain(request.pipeline)}", file=sys.stderr)
+              f"{steppers[1].manifest.num_inference_steps} steps\n{engine.explain(request.pipeline)}", file=sys.stderr)
         _run_h3(a, engine, request, loaded, steppers)
 
 

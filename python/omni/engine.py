@@ -175,7 +175,7 @@ class Engine:
             stride=m.stride,
             lookback=m.lookback,
             first=m.first,
-            steps=m.steps,
+            steps=m.num_inference_steps,
             kv_class=kv_class,
             tokens_per_page=m.tokens_per_page,
             state_bytes_per_token=m.state_bytes_per_token,

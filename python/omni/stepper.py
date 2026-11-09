@@ -26,7 +26,7 @@ class Manifest:
       input with `lookback` before them.  With `first`, the steps start at
       `first` and grow with what came before (first, first, 2 first, ...) up
       to `stride`: a short first step for a reader that wants output soon.
-    - `steps` steps of denoising over resident state, then one output.
+    - `num_inference_steps` steps of denoising over resident state, then one output.
     """
 
     name: str
@@ -34,7 +34,7 @@ class Manifest:
     stride: int = 0
     lookback: int = 0
     first: int = 0
-    steps: int = 0
+    num_inference_steps: int = 0
     #: Tokens one batch may process.
     max_num_batched_tokens: int = 4096
     #: Rows one batch may hold.
@@ -83,7 +83,7 @@ class Manifest:
     parallel: str = ""
 
     def __post_init__(self) -> None:
-        if [self.autoregressive, self.stride > 0, self.steps > 0].count(True) != 1:
+        if [self.autoregressive, self.stride > 0, self.num_inference_steps > 0].count(True) != 1:
             raise ValueError(f"{self.name} must advance one way: autoregressive, a stride or steps")
         if (self.lookback or self.first) and not self.stride:
             raise ValueError(f"{self.name} has a lookback or a first step but no stride")
@@ -95,8 +95,8 @@ class Manifest:
         """How it advances, in words."""
         if self.autoregressive:
             return "autoregressive"
-        if self.steps:
-            return f"steps {self.steps}"
+        if self.num_inference_steps:
+            return f"steps {self.num_inference_steps}"
         first = f", first {self.first}" if self.first else ""
         return f"stride {self.stride}, lookback {self.lookback}{first}"
 

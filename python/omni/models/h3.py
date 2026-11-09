@@ -812,7 +812,7 @@ class H3(Stepper):
         self.sigmas = sigmas(steps, shift["scheduler"]), sigmas(steps, shift["audio_scheduler"])
         # The two grids step together; a shorter one (a shift that collapsed points) ends the loop, as diffusers' zip.
         forwards = min(len(s) for s in self.sigmas) - 1
-        self.manifest = Manifest(name=name, steps=forwards, max_num_batched_tokens=1, max_batch_size=1,
+        self.manifest = Manifest(name=name, num_inference_steps=forwards, max_num_batched_tokens=1, max_batch_size=1,
                                  state_pages=(self.largest.page_floats * 4, 1), parallel="sequence")
 
     # ----- weights -----

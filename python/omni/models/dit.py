@@ -96,7 +96,7 @@ class Dit(Stepper):
         self.guidance = guidance
         c = self.cfg
         self.latent_bytes = c.in_channels * c.sample * c.sample * 4
-        self.manifest = Manifest(name=name, steps=steps, max_num_batched_tokens=max_batch_size, max_batch_size=max_batch_size,
+        self.manifest = Manifest(name=name, num_inference_steps=steps, max_num_batched_tokens=max_batch_size, max_batch_size=max_batch_size,
                                  state_pages=(self.latent_bytes, 1))
 
     # ----- weights -----
