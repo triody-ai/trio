@@ -21,7 +21,7 @@ from collections.abc import AsyncIterator
 
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import JSONResponse, StreamingResponse
+from starlette.responses import HTMLResponse, JSONResponse, StreamingResponse
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
@@ -452,8 +452,18 @@ def create_app(server: Server) -> Starlette:
         pipelines = [name for name, p in (("text", server.text_plan), ("speech", server.speech_plan), ("image", server.image_plan),
                                           ("omni", server.omni_plan)) if p]
         inputs = [name for name, p in (("text", server.text_plan), ("audio", server.media_plans), ("image", server.media_plans)) if p]
+        if server.duplex_plan is not None:
+            pipelines.append("realtime")
         return JSONResponse({"object": "list", "data": [{"id": server.model, "object": "model", "owned_by": "omni",
-                                                         "pipelines": pipelines, "inputs": inputs}]})
+                                                         "pipelines": pipelines, "inputs": inputs, "voices": server.voices}]})
+
+    async def page(_: Request):
+        """A call from the browser: the microphone up, the answer down, both at once."""
+        if server.duplex_plan is None:
+            return no_text()
+        from pathlib import Path
+
+        return HTMLResponse((Path(__file__).parent / "static" / "realtime.html").read_text())
 
     async def chat(request: Request):
         if server.text_plan is None:
@@ -676,6 +686,7 @@ def create_app(server: Server) -> Starlette:
         Route("/v1/audio/speech", speech, methods=["POST"]),
         Route("/v1/images/generations", images, methods=["POST"]),
         WebSocketRoute("/v1/realtime", realtime),
+        Route("/", page),
     ])
 
 

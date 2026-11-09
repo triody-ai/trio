@@ -247,8 +247,8 @@ class Temporal(Llama):
     def _shapes(self):
         c, m = self.cfg, self.moshi
         d, dd = c.hidden, m.dep_dim
-        shapes = [("embed", (c.vocab + 1, d)), ("norm", (d,)), ("lm_head", (c.vocab, d))]
-        shapes += [(f"aemb.{k}", (m.card + 1, d)) for k in range(2 * CODEBOOKS)]
+        # The seventeen embedding tables as one, the text's first: a frame's input is one lookup summed over them.
+        shapes = [("tables", (c.vocab + 1 + 2 * CODEBOOKS * (m.card + 1), d)), ("norm", (d,)), ("lm_head", (c.vocab, d))]
         for i in range(c.layers):
             shapes += [(f"{i}.ln1", (d,)), (f"{i}.qkv", (3 * d, d)), (f"{i}.o", (d, d)), (f"{i}.ln2", (d,)),
                        (f"{i}.gate_up", (2 * c.intermediate, d)), (f"{i}.down", (d, c.intermediate))]
@@ -267,9 +267,11 @@ class Temporal(Llama):
     def _targets(self):
         c, m, w = self.cfg, self.moshi, self.w
         d, dd = c.hidden, m.dep_dim
-        t = {"text_emb.weight": w["embed"], "out_norm.alpha": w["norm"].view(1, 1, d), self.head: w["lm_head"]}
+        tables, v, card = w["tables"], c.vocab + 1, m.card + 1
+        w["embed"] = tables[:v]  # the text's, as the Llama knows it
+        t = {"text_emb.weight": tables[:v], "out_norm.alpha": w["norm"].view(1, 1, d), self.head: w["lm_head"]}
         for k in range(2 * CODEBOOKS):
-            t[f"emb.{k}.weight"] = w[f"aemb.{k}"]
+            t[f"emb.{k}.weight"] = tables[v + k * card : v + (k + 1) * card]
         for i in range(c.layers):
             p = f"transformer.layers.{i}."
             t[p + "norm1.alpha"] = w[f"{i}.ln1"].view(1, 1, d)
@@ -486,6 +488,8 @@ class Moshi(Stepper):
         lm = self.lm
         lm.bind(b)
         self.device, self.dtype = b.device, lm.dtype
+        v, card = self.cfg.text_card + 1, self.cfg.card + 1
+        self.bases = torch.tensor([0] + [v + k * card for k in range(2 * CODEBOOKS)], device=b.device)
         self.depformer = Depformer(self.cfg, lm.w, b.device)
         emit = b.arena.named[f"{self.encoder}.emit"]
         if b.arena.page_bytes(emit) != CODEBOOKS * 4:
@@ -547,11 +551,11 @@ class Moshi(Stepper):
     # ----- the step -----
 
     def embed(self, columns: torch.Tensor) -> torch.Tensor:
-        """The model's input for columns [B, STREAMS] of tokens: the sum of their embeddings (none for -1)."""
-        w = self.lm.w
-        x = w["embed"][columns[:, 0].clamp_min(0)]
-        for k in range(2 * CODEBOOKS):
-            x = x + w[f"aemb.{k}"][columns[:, 1 + k].clamp_min(0)]
+        """The model's input for columns [B, STREAMS] of tokens: the sum of their seventeen embeddings, one
+        lookup over the one table (none for -1)."""
+        B = columns.shape[0]
+        idx = (columns.clamp_min(0) + self.bases).view(-1)
+        x = F.embedding_bag(idx, self.lm.w["tables"], torch.arange(B, device=idx.device) * STREAMS, mode="sum")
         return torch.where((columns >= 0).all(dim=1, keepdim=True), x, torch.zeros_like(x))
 
     def _heard(self, rows: list) -> torch.Tensor:

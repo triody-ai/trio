@@ -263,7 +263,7 @@ stepper 有 CUDA graph 和融合 kernel，还没写；80 ms 声学延迟是模�
 |---|---|---|
 | 1 | 第 1、2、3 条 core 改动，带测试；新词为零 | `cargo test` 过 · **11-09 做完**：`append` / `close` 以流为目标，输入流可带时钟，`due` 两个方向各走一遍；读流的节点按元素取、采到停、输入关了才结束；manifest 多一个 `per_element`（1 = 页随 token，今天的 talker；0 = 采到停止符） |
 | 2 | PersonaPlex 三个 stepper，对拍 | 回放一段 WAV，文字流和音频流出来，和 moshi 参考一致 · **11-09 做完**：`models/moshi.py`，tiny 随机权重上和 NVIDIA 循环的移植逐帧一致（`tests/test_moshi.py`）；Mimi 用 kyutai 的包按槽位批处理，真权重对拍 codes 全等 |
-| 3 | `/v1/realtime`，浏览器页 | 对着麦克风说话，它边听边答，插嘴它会让 · **11-09 做了端点**：WebSocket，OpenAI Realtime 的事件形状；浏览器页还没有 |
+| 3 | `/v1/realtime`，浏览器页 | 对着麦克风说话，它边听边答，插嘴它会让 · **11-09 做了端点和页**：WebSocket，OpenAI Realtime 的事件形状；`/` 是一页，麦克风上行、回答下行；页面只在本机对着真模型试过的那一步还没做 |
 | 4 | 第 4 条，lookback | 聊半小时显存不涨 |
 | 5 | MiniCPM-o 四个 stepper，对拍 | 同一个 server 换 `model`，它看着摄像头说话 |
 | 6 | 第 5 条，`response.cancel` | 点停它就停，不用新代码 |

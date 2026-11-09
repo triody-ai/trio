@@ -50,7 +50,10 @@ median of 24 ms from microphone to speaker; 32 at a median of 30 ms with
 (`bench/results/personaplex/`). vLLM-Omni's community measurement is 8
 sessions at a p99 of 150 ms. The scheduler holds a launch whose every
 row has slack until the earliest deadline leaves what the launch takes
-(`Scheduler::wake`), and the engine naps until then.
+(`Scheduler::wake`), and the engine naps until then. `omni serve` of
+the model also serves a page at `/`: the microphone up, the answer down,
+both at once; a frame's seventeen embeddings are one lookup over one
+table.
 
 ## 0.7.0
 

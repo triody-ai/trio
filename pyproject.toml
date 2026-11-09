@@ -31,6 +31,7 @@ omni = "omni.cli:main"
 
 [tool.maturin]
 python-source = "python"
+include = ["python/omni/static/*"]
 module-name = "omni._core"
 manifest-path = "core/Cargo.toml"
 features = ["python"]
