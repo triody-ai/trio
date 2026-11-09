@@ -21,7 +21,8 @@ from collections.abc import AsyncIterator
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, StreamingResponse
-from starlette.routing import Route
+from starlette.routing import Route, WebSocketRoute
+from starlette.websockets import WebSocket, WebSocketDisconnect
 
 import numpy as np
 
@@ -32,7 +33,7 @@ from .models import decoder
 from .tokenizer import Detokenizer, Tokenizer
 
 
-PIPELINES = ("llm", "orpheus", "dit", "qwen-omni", "qwen3-omni")
+PIPELINES = ("llm", "orpheus", "dit", "qwen-omni", "qwen3-omni", "personaplex")
 
 #: When a spoken answer's playback is taken to start, after its request; every sample is due
 #: then plus its place in the speech, and the deadline is inherited up the graph.  The scheduler
@@ -42,9 +43,10 @@ PLAYBACK_S = 0.3
 
 class Server:
     def __init__(self, model: str, device: str = "cuda", memory: int | float | list = (0.9, 0.6), max_tokens: int = 8192, dtype=None,
-                 pipeline: str = "llm", steps: int = 50, guidance: float = 4.0, placement: list[int] | None = None):
+                 pipeline: str = "llm", steps: int = 50, guidance: float = 4.0, placement: list[int] | None = None,
+                 sessions: int = 64):
         """`placement`: each stepper's device (an index into `device`); by default the first stepper (the
-        thinker) has the first device and the rest share the last."""
+        thinker) has the first device and the rest share the last.  `sessions`: calls at once (personaplex)."""
         if pipeline not in PIPELINES:
             raise ValueError(f"pipeline must be one of {PIPELINES}")
         self.model = model
@@ -99,6 +101,16 @@ class Server:
 
             steppers += [Dit(model, dtype=dtype, steps=steps, guidance=guidance), VaeDecoder(model, dtype=dtype)]
             self.image_plan = plan.diffusion("dit", decoder="vae")
+        #: Full duplex: the plan a call runs on, and its model, behind /v1/realtime.
+        self.duplex_plan = self.duplex = None
+        if pipeline == "personaplex":
+            from .models import moshi
+
+            self.duplex = moshi.Moshi(model, dtype=dtype, max_rows=sessions)
+            steppers += [moshi.MimiEncoder(model, slots=sessions), self.duplex, moshi.MimiDecoder(model, slots=sessions)]
+            self.duplex_plan = plan.personaplex()
+            self.sample_rate = moshi.SAMPLE_RATE
+            self.voices = sorted(f.stem for f in (self.duplex.path / "voices").rglob("*.pt")) if (self.duplex.path / "voices").exists() else []
         self.engine = Engine(device, memory, chunk_for(steppers))
         last = len(self.engine.devices) - 1
         where = [p % (last + 1) for p in placement] if placement else [min(i, 1) * last for i in range(len(steppers))]
@@ -601,6 +613,55 @@ def create_app(server: Server) -> Starlette:
         await asyncio.gather(*(one(i) for i in range(n)))
         return JSONResponse({"created": int(time.time()), "data": [{"b64_json": r} for r in results]})
 
+    async def realtime(ws: WebSocket):
+        """A call, over a WebSocket, in the shape of the OpenAI Realtime protocol: the client sends
+        `session.update` {voice, instructions}, then `input_audio_buffer.append` {audio} (base64 PCM16, 24 kHz,
+        mono) as it is heard; the server sends `response.output_audio.delta` {delta} (base64 PCM16) and
+        `response.output_audio_transcript.delta` {delta} as the model speaks.  Full duplex: both flow at once.
+        `input_audio_buffer.commit` ends the call; so does hanging up."""
+        if server.duplex_plan is None:
+            await ws.close(code=1008, reason="server has no full-duplex model")
+            return
+        await ws.accept()
+        duplex = server.duplex
+        rid = None
+        pcm = b""
+        frame_bytes = 2 * duplex_frame()
+        try:
+            while True:
+                msg = json.loads(await ws.receive_text())
+                kind = msg.get("type")
+                if kind == "session.update" and rid is None:
+                    session = msg.get("session", {})
+                    voice = session.get("voice") or (server.voices[0] if server.voices else "NATF2")
+                    prompt, cond = duplex.prompt(voice, session.get("instructions", ""))
+                    temperature = float(session.get("temperature", duplex.sampling["temperature"]))
+                    sampling = {**duplex.sampling, "temperature": temperature}
+                    rid = server.engine.submit(server.duplex_plan, {"moshi": ("tokens", prompt)}, {"moshi": sampling},
+                                               conds={"moshi": cond})
+                    server.queues[rid] = asyncio.Queue()
+                    asyncio.ensure_future(duplex_out(ws, server, rid, duplex))
+                    await ws.send_text(json.dumps({"type": "session.updated", "session": {"id": str(rid), "voice": voice}}))
+                elif kind == "input_audio_buffer.append" and rid is not None:
+                    pcm += base64.b64decode(msg["audio"])
+                    frames = []
+                    while len(pcm) >= frame_bytes:
+                        frames.append((("bytes", pcm[:frame_bytes]), 1))
+                        pcm = pcm[frame_bytes:]
+                    if frames:
+                        server.engine.append(rid, "mic", frames)
+                elif kind == "input_audio_buffer.commit" and rid is not None:
+                    server.engine.close(rid, "mic")
+                    rid = None
+                elif kind == "response.cancel" and rid is not None:
+                    pass  # the model yields on its own when spoken over: it was trained to
+        except WebSocketDisconnect:
+            pass
+        finally:
+            if rid is not None:
+                server.engine.abort(rid)
+                server.queues.pop(rid, None)
+
     return Starlette(routes=[
         Route("/health", health),
         Route("/v1/models", models),
@@ -608,4 +669,38 @@ def create_app(server: Server) -> Starlette:
         Route("/v1/completions", completions, methods=["POST"]),
         Route("/v1/audio/speech", speech, methods=["POST"]),
         Route("/v1/images/generations", images, methods=["POST"]),
+        WebSocketRoute("/v1/realtime", realtime),
     ])
+
+
+def duplex_frame() -> int:
+    from .models.moshi import FRAME
+
+    return FRAME
+
+
+async def duplex_out(ws: WebSocket, server: Server, rid: int, duplex) -> None:
+    """What the model says on a call, to the client as it comes: its audio, and its words."""
+    q = server.queues[rid]
+    names = {0, 1, 2, 3}  # EPAD, BOS, EOS, PAD: not words
+    try:
+        while True:
+            e = await q.get()
+            if e[0] == "output":
+                if e[2] == "mimi_dec.pcm":
+                    await ws.send_text(json.dumps({"type": "response.output_audio.delta",
+                                                   "delta": base64.b64encode(e[5][1]).decode()}))
+                elif e[2] == "moshi.text":
+                    t = e[5][1][0]
+                    if t not in names and t != duplex.end_token:
+                        word = duplex.piece(t)
+                        await ws.send_text(json.dumps({"type": "response.output_audio_transcript.delta", "delta": word}))
+            else:
+                if e[0] == "failed":
+                    await ws.send_text(json.dumps({"type": "error", "error": {"message": e[2]}}))
+                await ws.send_text(json.dumps({"type": "response.done"}))
+                break
+    except Exception:  # noqa: BLE001  (the client went away)
+        pass
+    finally:
+        server.queues.pop(rid, None)

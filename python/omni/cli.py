@@ -215,7 +215,7 @@ def explain(a: argparse.Namespace) -> None:
 
     plans = {"llm": plan.llm("lm"), "orpheus": plan.orpheus(), "dit": plan.diffusion("dit", decoder="vae"),
              "qwen-omni": plan.qwen_omni(), "qwen3-omni": plan.qwen3_omni(), "h3": plan.h3(),
-             "h3-fl2va": plan.h3("fl2va"), "h3-ref2va": plan.h3("ref2va")}
+             "h3-fl2va": plan.h3("fl2va"), "h3-ref2va": plan.h3("ref2va"), "personaplex": plan.personaplex()}
     print(plans[a.pipeline].explain())
 
 
@@ -229,7 +229,7 @@ def main(argv: list[str] | None = None) -> None:
     c.set_defaults(fn=convert_dit)
 
     e = sub.add_parser("explain", help="print the plan a pipeline runs: what each node reads and writes")
-    e.add_argument("pipeline", choices=["llm", "orpheus", "dit", "qwen-omni", "qwen3-omni", "h3", "h3-fl2va", "h3-ref2va"])
+    e.add_argument("pipeline", choices=["llm", "orpheus", "dit", "qwen-omni", "qwen3-omni", "h3", "h3-fl2va", "h3-ref2va", "personaplex"])
     e.set_defaults(fn=explain)
 
     s = sub.add_parser("serve", help="serve a model over an OpenAI-compatible API")
@@ -240,7 +240,7 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--memory", default="0.9,0.6", help="each device's arena: a fraction of it or bytes like 8G; "
                    "the last for the rest")
     s.add_argument("--max-tokens", type=int, default=8192, help="tokens per step")
-    s.add_argument("--pipeline", default="llm", choices=["llm", "orpheus", "dit", "qwen-omni", "qwen3-omni", "h3"],
+    s.add_argument("--pipeline", default="llm", choices=["llm", "orpheus", "dit", "qwen-omni", "qwen3-omni", "h3", "personaplex"],
                    help="orpheus adds /v1/audio/speech; qwen-omni adds speech to chat (modalities: [text, audio]); "
                         "dit serves /v1/images/generations instead of text; h3 serves /v1/videos")
     s.add_argument("--steps", type=int, default=50, help="diffusion steps (dit, h3)")

@@ -359,10 +359,18 @@ class Moshi(Stepper):
             import sentencepiece
 
             self._tokenizer = sentencepiece.SentencePieceProcessor(str(self.path / TOKENIZER_NAME))
+        if not text:
+            return []
         text = text.strip()
         if not (text.startswith("<system>") and text.endswith("<system>")):
             text = f"<system> {text} <system>"
         return self._tokenizer.encode(text)
+
+    def piece(self, token: int) -> str:
+        """A text token as the word (or part) it is, a space where the tokenizer marks one."""
+        if self._tokenizer is None:
+            self.tokenize("")
+        return self._tokenizer.id_to_piece(token).replace("\u2581", " ")
 
     def prompt(self, voice: str, text: str = "", tokens: list[int] | None = None) -> tuple[list[int], tuple]:
         """A request's prompt and cond for `voice` and `text` (or its `tokens`): indices of the system prompt's
