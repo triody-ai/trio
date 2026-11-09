@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Three changes to the core for full duplex, all to data, after
+Four changes to the core for full duplex, all to data, after
 [docs/DUPLEX.md](docs/DUPLEX.md). A stream the client gives may stay
 open: `submit` given nothing on it leaves it so, and the client
 `append`s elements as the world comes in and `close`s it when done, the
@@ -18,7 +18,11 @@ run as a prompt's placeholders do); it ends once its input has closed and
 it has stopped, so what a talker did a page at a time is the case of one
 token a position. A prompt too long for a step of it to fit a second
 output's window is refused at `submit` with the numbers, where it used to
-wait forever. `core/src/sched.rs` still names no model.
+wait forever. An autoregressive node may keep a bounded context
+(`Manifest.context`): as it computes on, the KV pages wholly before its
+last `context` positions go back and `row.base` says where its table
+starts, positions staying absolute, so a call of any length holds a
+fixed number of pages. `core/src/sched.rs` still names no model.
 
 For anyone upgrading: a prompt is whole at `submit`; `Engine.append(rid,
 stream, elements)` and `Engine.close(rid, stream)` take a stream the
@@ -54,7 +58,13 @@ holds a launch whose every row has slack until the earliest deadline
 leaves what the launch, as made, is predicted to take (`Scheduler::wake`),
 and the engine naps until then; a stepper's period for the deadlines that
 inherit through it is the cost of a step with every live request in it.
-What a call's first frame used to pay for is paid at bind: Mimi's slots
+PersonaPlex keeps its 2048 frames of context as the reference's ring
+cache does, so a call's KV stops growing after 2.7 minutes (the
+reference also re-encodes the system prompt in front of the window, and
+omni does not yet); on a tiny checkpoint with a context shorter than the
+call, omni follows kyutai's windowed loop frame for frame
+(`tests/test_moshi.py`). What a call's first frame used to pay for is
+paid at bind: Mimi's slots
 are reset together when one is next taken, the sampler and the depformer
 run once over a full batch, every captured graph is replayed once, and a
 lane touches its device before its first launch. `omni serve` of the

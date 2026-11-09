@@ -264,7 +264,7 @@ stepper 有 CUDA graph 和融合 kernel，还没写；80 ms 声学延迟是模�
 | 1 | 第 1、2、3 条 core 改动，带测试；新词为零 | `cargo test` 过 · **11-09 做完**：`append` / `close` 以流为目标，输入流可带时钟，`due` 两个方向各走一遍；读流的节点按元素取、采到停、输入关了才结束；manifest 多一个 `per_element`（1 = 页随 token，今天的 talker；0 = 采到停止符） |
 | 2 | PersonaPlex 三个 stepper，对拍 | 回放一段 WAV，文字流和音频流出来，和 moshi 参考一致 · **11-09 做完**：`models/moshi.py`，tiny 随机权重上和 NVIDIA 循环的移植逐帧一致（`tests/test_moshi.py`）；Mimi 用 kyutai 的包按槽位批处理，真权重对拍 codes 全等 |
 | 3 | `/v1/realtime`，浏览器页 | 对着麦克风说话，它边听边答，插嘴它会让 · **11-09 做了端点和页**：WebSocket，OpenAI Realtime 的事件形状；`/` 是一页，麦克风上行、回答下行；页面只在本机对着真模型试过的那一步还没做 |
-| 4 | 第 4 条，lookback | 聊半小时显存不涨 |
+| 4 | 第 4 条，lookback | 聊半小时显存不涨 · **11-09 做了上界**：`Manifest.context`，节点只留最近 `context` 个位置的 KV，整页在窗前的释放、`row.base` 记表从哪起、位置仍是绝对的；PersonaPlex 取 2048 帧，和参考的环形 cache 一样，tiny 权重上 context 短于通话时逐帧仍一致（参考默认还会把系统提示重编码到窗口前面，这个没做） |
 | 5 | MiniCPM-o 四个 stepper，对拍 | 同一个 server 换 `model`，它看着摄像头说话 |
 | 6 | 第 5 条，`response.cancel` | 点停它就停，不用新代码 |
 | 7 | 准入和等 | 两种会话同时跑，PersonaPlex 的 p99 不变；多开到拒绝为止 · **11-09 做了「等」**：每个候选都有截止日且最早的那个还有余量时不发车，余量按排好的行预测（prompt 的一块是它的 token 数，不是 1），`Scheduler::wake` 告诉引擎何时醒；64 路相位散开，第 4 帧起零迟到，每帧 1.9 次发车；准入没做 |

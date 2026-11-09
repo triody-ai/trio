@@ -87,7 +87,7 @@ def test_a_cut_decoder_leaves_the_hidden_state_of_its_last_layer(tmp_path):
     lm = Llama(str(tmp_path), dtype=torch.float32, tokens_per_page=4, layers=1)
     engine.add(lm)
     assert "lm_head" not in lm.w and "norm" not in lm.w and "1.qkv" not in lm.w
-    row = SimpleNamespace(tokens=prompt, start=0, pages=engine.core.alloc(lm.binding.kv_class, 2), sample=False)
+    row = SimpleNamespace(tokens=prompt, start=0, base=0, pages=engine.core.alloc(lm.binding.kv_class, 2), sample=False)
     with torch.no_grad():
         got = lm.residual(ArBatch.build([row], lm.tpp, lm.ppc, lm.device))
         want = model.model(input_ids=torch.tensor([prompt]), output_hidden_states=True).hidden_states[1][0]

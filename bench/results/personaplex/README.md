@@ -138,10 +138,12 @@ See [docs/FIRST-DEMO.md](../../../docs/FIRST-DEMO.md) for the sources and
 
 ## What is not in these numbers
 
-- 30 s calls: the KV grows with the call (0.5 MB a frame a call) and
-  nothing is evicted yet (DUPLEX.md's fourth change); at 2.5 minutes the
-  reference starts sliding its window and pinning the prompt, omni does
-  not yet. 128 calls of 30 s fit in the arena with 8 GiB to spare.
+- 30 s calls: at that length the KV still grows with the call (0.5 MB a
+  frame a call); from 2048 frames (2.7 minutes) on it stops, the pages
+  before the window going back (`Manifest.context`, after these runs).
+  The reference also re-encodes the system prompt in front of its
+  window; omni does not yet. 128 calls of 30 s fit in the arena with
+  8 GiB to spare.
 - Admission: a call is admitted while there is memory; no prediction of
   whether everyone stays on time (the seventh step).
 - Mimi runs as kyutai ships it, a slot a call, its state in the package's

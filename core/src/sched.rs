@@ -124,6 +124,10 @@ pub struct StepperSpec {
     /// position a step (a talker); otherwise an element's positions are the node's, a page each, and
     /// what it samples follows them.
     pub per_element: u32,
+    /// Positions of KV an autoregressive node keeps (0: all of them): as it computes on, the pages wholly
+    /// before its window are freed and `base` moves up, so a conversation's memory is bounded.  The node's
+    /// step attends to its pages from `base`; positions stay absolute.
+    pub context: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -133,8 +137,10 @@ pub enum RowKind {
         tokens: Vec<i32>,
         /// Position of the first of them.
         start: u64,
-        /// Full page table after allocation.
+        /// Page table after allocation, from `base` on.
         pages: Vec<PageId>,
+        /// Position of `pages[0]`: what the step attends to starts there.
+        base: u64,
         /// Resident per-request state (recurrent layers), if the stepper has any.
         state: Vec<PageId>,
         /// A node that reads pages: one per position of this step; a decode
@@ -268,6 +274,8 @@ enum NodeState {
         tokens: Vec<i32>,
         computed: usize,
         pages: Vec<PageId>,
+        /// Position of `pages[0]`: a multiple of tokens per page, 0 until a context bound frees pages.
+        base: usize,
         state: Vec<PageId>,
         /// Full blocks already published to the content index.
         indexed: usize,
@@ -457,6 +465,7 @@ impl Scheduler {
                         tokens,
                         computed: 0,
                         pages: Vec::new(),
+                        base: 0,
                         state: Vec::new(),
                         indexed: 0,
                         hashes,
@@ -1176,6 +1185,7 @@ impl Scheduler {
                 tokens,
                 computed,
                 pages,
+                base,
                 state,
                 hashes,
                 sampling,
@@ -1237,7 +1247,7 @@ impl Scheduler {
                 } else {
                     1
                 };
-                let need = (end + steps as usize - 1).div_ceil(tpp as usize);
+                let need = (end + steps as usize - 1).div_ceil(tpp as usize) - *base / tpp as usize;
                 if pages.len() < need {
                     let want = need - pages.len();
                     match self.arena.alloc_or_evict(class, want) {
@@ -1266,7 +1276,7 @@ impl Scheduler {
                 let positions = n_tok + steps as usize - 1;
                 let res = Resource {
                     tokens: positions as u64,
-                    tokens_ctx: (positions * end) as u64,
+                    tokens_ctx: (positions * (end - *base)) as u64,
                     state_bytes: spec.state_bytes_per_token * *computed as u64,
                 };
                 // A chunk that lays positions out from what came before: the prompt, or an element's
@@ -1285,6 +1295,7 @@ impl Scheduler {
                     tokens: chunk,
                     start: *computed as u64,
                     pages: pages.clone(),
+                    base: *base as u64,
                     state: state.clone(),
                     embeds,
                     sample,
@@ -1312,10 +1323,13 @@ impl Scheduler {
         if let RowKind::Autoregressive { .. } = kind {
             let (class, tpp) = spec.kv.unwrap();
             if let NodeState::Autoregressive {
-                computed, pages, ..
+                computed,
+                pages,
+                base,
+                ..
             } = &mut req.nodes[n]
             {
-                let need = computed.div_ceil(tpp as usize);
+                let need = computed.div_ceil(tpp as usize) - *base / tpp as usize;
                 for p in pages.drain(need..) {
                     self.arena.free(class, p);
                 }
@@ -1380,6 +1394,7 @@ impl Scheduler {
                     tokens,
                     computed,
                     pages,
+                    base,
                     state,
                     indexed,
                     hashes,
@@ -1506,7 +1521,11 @@ impl Scheduler {
                 // Publish newly completed blocks.
                 let (class, tpp) = spec.kv.unwrap();
                 let full = *computed / tpp as usize;
-                while *indexed < full && spec.state_pages.is_none() && reading.is_none() {
+                while *indexed < full
+                    && spec.state_pages.is_none()
+                    && reading.is_none()
+                    && spec.context == 0
+                {
                     self.arena
                         .insert(hashes[*indexed], class, &pages[*indexed..*indexed + 1]);
                     *indexed += 1;
@@ -1520,6 +1539,16 @@ impl Scheduler {
                             self.arena.free(state_class, p);
                         }
                     }
+                } else if spec.context > 0 {
+                    // The next step, at position `computed`, attends to the `context` positions ending
+                    // with its own: the pages wholly before those go back.
+                    let tpp = tpp as usize;
+                    let first = (*computed + 1).saturating_sub(spec.context as usize) / tpp;
+                    let have = *base / tpp;
+                    for p in pages.drain(..first.saturating_sub(have)) {
+                        self.arena.free(class, p);
+                    }
+                    *base = first.max(have) * tpp;
                 }
             }
             (RowKind::Window { to, last, emit, .. }, NodeState::Window { consumed, done, .. }) => {
@@ -1838,6 +1867,7 @@ impl Scheduler {
             if let NodeState::Autoregressive {
                 computed,
                 pages,
+                base,
                 state: resident,
                 indexed,
                 ..
@@ -1854,6 +1884,7 @@ impl Scheduler {
                     }
                 }
                 *computed = 0;
+                *base = 0;
                 *indexed = 0;
             }
         }
@@ -1906,6 +1937,7 @@ impl Scheduler {
                 tokens,
                 computed,
                 pages,
+                base,
                 state,
                 indexed,
                 hashes,
@@ -1929,7 +1961,15 @@ impl Scheduler {
                     }
                 }
                 let (class, tpp) = spec.kv.unwrap();
-                let need = computed.div_ceil(tpp as usize);
+                if *computed < *base {
+                    // Before what a context bound kept: from the start again.
+                    *computed = 0;
+                    *base = 0;
+                    for p in pages.drain(..) {
+                        self.arena.free(class, p);
+                    }
+                }
+                let need = computed.div_ceil(tpp as usize) - *base / tpp as usize;
                 *indexed = (*indexed).min(need);
                 for p in pages.drain(need..) {
                     self.arena.free(class, p);
@@ -2153,6 +2193,7 @@ mod tests {
             emit_extra: 2,
             decode_steps: 1,
             per_element: 1,
+            context: 0,
         });
         (s, id, kv)
     }
@@ -2859,6 +2900,7 @@ mod tests {
             emit_extra: 2,
             decode_steps: 1,
             per_element: 1,
+            context: 0,
         });
         s
     }
@@ -3071,6 +3113,7 @@ mod tests {
             emit_extra: 2,
             decode_steps: 1,
             per_element: 1,
+            context: 0,
         });
         s.steppers[1].spec.advance = Advance::Window {
             stride: 2,
@@ -3159,6 +3202,7 @@ mod tests {
                     tokens: vec![1],
                     computed: 1,
                     pages: vec![],
+                    base: 0,
                     state: vec![],
                     indexed: 0,
                     hashes: vec![],
@@ -3299,6 +3343,7 @@ mod tests {
             emit_extra: 2,
             decode_steps: 1,
             per_element: 1,
+            context: 0,
         });
         let mut p = Plan::default();
         p.outputs = p.add("denoise", "denoise", None, &["out"], 4);
@@ -3440,6 +3485,7 @@ mod stateful_tests {
             emit_extra: 2,
             decode_steps: 1,
             per_element: 1,
+            context: 0,
         });
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens((0..9).collect()));
@@ -3532,6 +3578,7 @@ mod fed_tests {
                 emit_extra: 2,
                 decode_steps: 1,
                 per_element: 1,
+                context: 0,
             });
         }
         let mut p = Plan::default();
@@ -3912,6 +3959,7 @@ mod fed_tests {
                 emit_extra: 2,
                 decode_steps: 1,
                 per_element: 1,
+                context: 0,
             });
         }
         let mut p = Plan::default();
@@ -3962,6 +4010,7 @@ mod fed_tests {
             emit_extra: 2,
             decode_steps: 1,
             per_element: 1,
+            context: 0,
         });
         s.register(StepperSpec {
             name: "upstream".into(),
@@ -3977,6 +4026,7 @@ mod fed_tests {
             emit_extra: 2,
             decode_steps: 1,
             per_element: 1,
+            context: 0,
         });
         let mut p = Plan::default();
         let given = p.input("bytes");
@@ -4156,6 +4206,7 @@ mod fed_tests {
                 emit_extra: 2,
                 decode_steps: 1,
                 per_element: 1,
+                context: 0,
             });
         }
         let mut p = Plan::default();
@@ -4249,6 +4300,7 @@ mod fed_tests {
             emit_extra: 2,
             decode_steps: 1,
             per_element: 1,
+            context: 0,
         });
         (s, page_class)
     }
@@ -4403,6 +4455,7 @@ mod fed_tests {
             emit_extra: 2,
             decode_steps: 1,
             per_element: 1,
+            context: 0,
         });
         let mut p = Plan::default();
         let mic = p.input("mic");
@@ -4559,6 +4612,7 @@ mod fed_tests {
             emit_extra: 2,
             decode_steps: 1,
             per_element: 0,
+            context: 0,
         });
         let mut p = Plan::default();
         let mic = p.input("mic");
@@ -4713,6 +4767,81 @@ mod fed_tests {
     }
 
     #[test]
+    fn a_context_bound_frees_the_pages_before_the_window_and_moves_the_base() {
+        let (mut s, page_class) = encoder_sched(1);
+        let kv = s.arena.class("kv", 512 * 1024);
+        s.register(StepperSpec {
+            name: "lm".into(),
+            advance: Advance::Autoregressive,
+            kv: Some((kv, 2)),
+            state_bytes_per_token: 0,
+            state_pages: None,
+            max_tokens: 64,
+            max_rows: 8,
+            period: None,
+            budget: None,
+            emit: None,
+            emit_extra: 2,
+            decode_steps: 1,
+            per_element: 1,
+            context: 6,
+        });
+        let mut p = Plan::default();
+        let mic = p.input("mic");
+        let heard = p.add("encoder", "encoder", Some(mic), &["pages"], 64)[0];
+        p.outputs = p.add("lm", "lm", Some(heard), &["text"], 64);
+        let mut prompts = HashMap::new();
+        prompts.insert(1, Payload::Tokens(vec![5, 6]));
+        let mut sampling = HashMap::new();
+        sampling.insert(
+            1,
+            SamplingParams {
+                max_new: 100,
+                eos: vec![0],
+                ..Default::default()
+            },
+        );
+        s.submit(
+            1,
+            p,
+            prompts,
+            sampling,
+            HashMap::new(),
+            HashMap::new(),
+            0,
+            HashMap::new(),
+        )
+        .unwrap();
+        let l = lm_launch(&mut s, page_class).unwrap();
+        s.complete(l.id, vec![RowOutput::Nothing], 0.001).unwrap();
+        // Positions 2.. come one an element.  The step at position q attends to [q - 5, q]: pages of two,
+        // so the first page goes back before the step at 7, the second before the step at 9.
+        let mut seen = Vec::new();
+        for i in 0..9u8 {
+            s.append(1, mic, &[(Payload::Bytes(vec![i]), 1)]).unwrap();
+            let l = lm_launch(&mut s, page_class).unwrap();
+            let RowKind::Autoregressive {
+                start, base, pages, ..
+            } = &l.rows[0].kind
+            else {
+                panic!()
+            };
+            seen.push((*start, *base, pages.len() as u64));
+            assert_eq!(
+                pages.len() as u64,
+                (*start + 1).div_ceil(2) - *base / 2,
+                "the table covers base..=start"
+            );
+            assert_eq!(l.resource.tokens_ctx, start + 1 - base);
+            s.complete(l.id, vec![RowOutput::Token(7)], 0.001).unwrap();
+        }
+        let bases: Vec<u64> = seen.iter().map(|&(_, b, _)| b).collect();
+        assert_eq!(bases, vec![0, 0, 0, 0, 0, 2, 2, 4, 4]);
+        let starts: Vec<u64> = seen.iter().map(|&(s, _, _)| s).collect();
+        assert_eq!(starts, (2..11).collect::<Vec<u64>>());
+    }
+
+    #[test]
     fn a_reader_of_one_token_a_position_takes_its_first_element_as_a_position_after_a_whole_prompt()
     {
         let (mut s, page_class) = encoder_sched(1);
@@ -4731,6 +4860,7 @@ mod fed_tests {
             emit_extra: 2,
             decode_steps: 1,
             per_element: 1,
+            context: 0,
         });
         let mut p = Plan::default();
         let mic = p.input("mic");
@@ -4999,6 +5129,7 @@ mod denoise_reads_tests {
             emit_extra: 0,
             decode_steps: 1,
             per_element: 1,
+            context: 0,
         });
         s.register(StepperSpec {
             name: "denoiser".into(),
@@ -5014,6 +5145,7 @@ mod denoise_reads_tests {
             emit_extra: 2,
             decode_steps: 1,
             per_element: 1,
+            context: 0,
         });
         let mut p = Plan::default();
         let encoder = p.add("encoder", "encoder", None, &["text", "hidden"], 1 << 20);

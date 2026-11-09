@@ -713,7 +713,7 @@ class Encoder(Llama):
             if n > min(self.cfg.max_position, self.manifest.max_tokens):  # longer prompts come a step at a time
                 break
             pages = b.arena.core.alloc(b.kv_class, -(-n // self.tpp))
-            row = SimpleNamespace(tokens=[0] * n, start=0, pages=pages, sample=False)
+            row = SimpleNamespace(tokens=[0] * n, start=0, base=0, pages=pages, sample=False)
             self.residual(ArBatch.build([row], self.tpp, self.ppc, self.device))
             b.arena.core.free(b.kv_class, pages)
 

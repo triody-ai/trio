@@ -103,14 +103,16 @@ class DecodeGraphs:
         tables = np.full((n, self.max_pages), self.scratch, dtype=np.int32)
         pos = np.zeros((k, n), dtype=np.int64)
         page = np.full((k, n), self.scratch, dtype=np.int64)
+        bases = np.zeros(n, dtype=np.int64)
         for i, r in enumerate(rows):
             ids[i] = r.tokens[0]
+            bases[i] = r.base
             tables[i, : len(r.pages)] = r.pages
             for j in range(k):
                 pos[j, i] = r.start + min(j, r.steps - 1)
                 if j < r.steps:
-                    page[j, i] = r.pages[pos[j, i] // self.tpp]
-        lens = (pos + 1).astype(np.int32)
+                    page[j, i] = r.pages[(pos[j, i] - r.base) // self.tpp]
+        lens = (pos + 1 - bases).astype(np.int32)
         lens[:, B:] = 1
         slots = np.stack((page // self.ppc, page % self.ppc, np.where(page == self.scratch, 0, pos % self.tpp)), -1)
         dev = lambda a: torch.from_numpy(a).to(self.device, non_blocking=True)  # noqa: E731
@@ -138,12 +140,14 @@ class DecodeGraphs:
         pos = np.zeros(n, dtype=np.int64)
         tables = np.full((n, self.max_pages), self.scratch, dtype=np.int32)
         page = np.full(n, self.scratch, dtype=np.int64)
+        bases = np.zeros(n, dtype=np.int64)
         for i, r in enumerate(rows):
             ids[i] = r.tokens[0]
             pos[i] = r.start
+            bases[i] = r.base
             tables[i, : len(r.pages)] = r.pages
-            page[i] = r.pages[r.start // self.tpp]
-        lens = pos + 1
+            page[i] = r.pages[(r.start - r.base) // self.tpp]
+        lens = pos + 1 - bases
         lens[B:] = 1
         slots = np.stack((page // self.ppc, page % self.ppc, pos % self.tpp), 1)
         slots[B:] = (self.scratch // self.ppc, self.scratch % self.ppc, 0)

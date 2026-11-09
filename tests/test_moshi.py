@@ -25,7 +25,7 @@ CARD, TEXT_CARD = 32, 100
 VOICE_FRAMES = 3
 
 
-def tiny_lm(dep_q: int = 16) -> kyutai.LMModel:
+def tiny_lm(dep_q: int = 16, context: int = 64) -> kyutai.LMModel:
     """kyutai's Moshi, small, with PersonaPlex's depformer of sixteen codebooks."""
     torch.manual_seed(0)
     m = kyutai.LMModel(
@@ -33,7 +33,7 @@ def tiny_lm(dep_q: int = 16) -> kyutai.LMModel:
         hidden_scale=4.125, norm="rms_norm_f32", gating="silu", positional_embedding="rope", depformer_dim=DEP_DIM,
         depformer_dim_feedforward=int(4.125 * DEP_DIM), depformer_num_heads=DEP_HEADS, depformer_num_layers=DEP_LAYERS,
         depformer_multi_linear=True, depformer_weights_per_step=True, depformer_pos_emb="none", depformer_context=8,
-        context=64, causal=True, max_period=10000, num_layers=LAYERS, existing_text_padding_id=3, device="cpu",
+        context=context, causal=True, max_period=10000, num_layers=LAYERS, existing_text_padding_id=3, device="cpu",
         dtype=torch.float32,
     ).eval()
     with torch.no_grad():
@@ -49,7 +49,7 @@ def tiny_lm(dep_q: int = 16) -> kyutai.LMModel:
     return m
 
 
-def checkpoint(m: kyutai.LMModel, path: Path) -> None:
+def checkpoint(m: kyutai.LMModel, path: Path, context: int = 64) -> None:
     """The model in the layout of the released file: one `in_proj_weight` a layer, the codebooks' stacked."""
     from safetensors.torch import save_file
 
@@ -66,7 +66,7 @@ def checkpoint(m: kyutai.LMModel, path: Path) -> None:
     save_file(state, str(path / pp.MOSHI_NAME))
     (path / "moshi.json").write_text(json.dumps(dict(
         dim=DIM, layers=LAYERS, heads=HEADS, ffn=FFN, text_card=TEXT_CARD, card=CARD, dep_dim=DEP_DIM,
-        dep_layers=DEP_LAYERS, dep_heads=DEP_HEADS, dep_ffn=DEP_FFN, context=64)))
+        dep_layers=DEP_LAYERS, dep_heads=DEP_HEADS, dep_ffn=DEP_FFN, context=context)))
     (path / "config.json").write_text(json.dumps({"model_type": "personaplex"}))
 
 
@@ -210,21 +210,33 @@ class CodesEncoder(Stepper):
 
 
 def test_moshi_follows_the_reference_frame_for_frame(tmp_path, monkeypatch):
+    follow_the_reference(tmp_path, monkeypatch)
+
+
+def test_moshi_slides_its_window_as_the_reference_does(tmp_path, monkeypatch):
+    """A context shorter than the call: the model attends to the last `context` positions, the pages before
+    them go back (`Manifest.context`), and what it says is still the reference's, frame for frame.  A page a
+    token, so the window omni keeps is exactly the reference's ring."""
+    follow_the_reference(tmp_path, monkeypatch, context=24, n_frames=30, tokens_per_page=1)
+
+
+def follow_the_reference(tmp_path, monkeypatch, context: int = 64, n_frames: int = 12, tokens_per_page: int = 4):
     # The prompt's fixed frames are real Mimi codes; the tiny model's codebooks are smaller.
     monkeypatch.setattr(pp, "SINE", tuple(c % CARD for c in pp.SINE))
     monkeypatch.setattr(pp, "SILENCE", tuple(c % CARD for c in pp.SILENCE))
-    m = tiny_lm()
-    checkpoint(m, tmp_path)
+    m = tiny_lm(context=context)
+    checkpoint(m, tmp_path, context=context)
     v = voice(tmp_path)
     text_tokens = [5, 6, 7]
     g = torch.Generator().manual_seed(3)
-    frames = torch.randint(0, CARD, (12, pp.CODEBOOKS), generator=g).tolist()
+    frames = torch.randint(0, CARD, (n_frames, pp.CODEBOOKS), generator=g).tolist()
 
     ref = Reference(m)
     ref.system_prompt(v, text_tokens)
     expected = [ref.step(f) for f in frames]
 
-    stepper = pp.Moshi(str(tmp_path), dtype=torch.float32, tokens_per_page=4, max_rows=4)
+    stepper = pp.Moshi(str(tmp_path), dtype=torch.float32, tokens_per_page=tokens_per_page, max_rows=4)
+    assert stepper.manifest.context == context
     steppers = [CodesEncoder(), stepper]
     engine = Engine("cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
     for s in steppers:
