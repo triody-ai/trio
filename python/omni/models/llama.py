@@ -117,7 +117,7 @@ class Llama(Stepper):
         name: str = "lm",
         dtype: torch.dtype | None = None,
         tokens_per_page: int = 16,
-        max_tokens: int = 8192,
+        max_num_batched_tokens: int = 8192,
         max_rows: int = 256,
         config: dict | None = None,
         prefix: str = "",
@@ -148,7 +148,7 @@ class Llama(Stepper):
         self.manifest = Manifest(
             name=name,
             autoregressive=True,
-            max_tokens=max_tokens,
+            max_num_batched_tokens=max_num_batched_tokens,
             max_rows=max_rows,
             kv=(self.kv_token_bytes * tokens_per_page, tokens_per_page),
             state_bytes_per_token=self.kv_token_bytes,
@@ -286,7 +286,7 @@ class Llama(Stepper):
             self.graphs.capture()
             if not self.rope_axes:  # positions apart from slots come from the prompt: not in a static batch yet
                 self.prefill = PrefillGraphs(lambda batch, _: self.forward(batch), b.device, min(self.manifest.max_rows, 16),
-                                             self.manifest.max_tokens, max_pages, self.tpp, self.ppc, scratch)
+                                             self.manifest.max_num_batched_tokens, max_pages, self.tpp, self.ppc, scratch)
                 self.prefill.capture()
 
     # ----- the step -----

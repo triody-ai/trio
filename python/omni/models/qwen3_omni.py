@@ -326,7 +326,7 @@ class Talker(Stepper):
     the frame it made last.  A row's cond is the speaker's codec token.
     """
 
-    def __init__(self, model: str, dtype: torch.dtype | None = None, tokens_per_page: int = 16, max_tokens: int = 4096,
+    def __init__(self, model: str, dtype: torch.dtype | None = None, tokens_per_page: int = 16, max_num_batched_tokens: int = 4096,
                  max_rows: int = 64, thinker: str = "thinker"):
         self.path = loader.resolve(model)
         c = config(self.path)
@@ -340,12 +340,12 @@ class Talker(Stepper):
         self.text_pad = c["tts_pad_token_id"]
         text = {**t["text_config"], "model_type": "qwen3_omni_moe_talker_text"}
         self.vocab = text["vocab_size"]
-        self.lm = TalkerLM(model, name="talker", dtype=dtype, tokens_per_page=tokens_per_page, max_tokens=max_tokens,
+        self.lm = TalkerLM(model, name="talker", dtype=dtype, tokens_per_page=tokens_per_page, max_num_batched_tokens=max_num_batched_tokens,
                            max_rows=max_rows, config=text, prefix="talker.")
         self.predictor = CodePredictor(t["code_predictor_config"], self.groups)
         self.sampling = {**TALKER_SAMPLING, "eos": [self.eos]}
         m = self.lm.manifest
-        self.manifest = Manifest(name=m.name, autoregressive=True, max_tokens=m.max_tokens, max_rows=m.max_rows, kv=m.kv,
+        self.manifest = Manifest(name=m.name, autoregressive=True, max_num_batched_tokens=m.max_num_batched_tokens, max_rows=m.max_rows, kv=m.kv,
                                  state_bytes_per_token=m.state_bytes_per_token)
         #: Per session: the sum of the residual codebooks' embeddings of the last frame, for the next step.
         self.last: dict[int, torch.Tensor] = {}
@@ -396,7 +396,7 @@ class Talker(Stepper):
             max_pages = min(-(-lm.cfg.max_position // lm.tpp), 8192)
             self.graphs = DecodeGraphs(self._decode, b.device, lm.manifest.max_rows, max_pages, lm.tpp, lm.ppc, scratch)
             self.graphs.capture()
-            self.prefill = PrefillGraphs(self._prompt, b.device, min(lm.manifest.max_rows, 16), lm.manifest.max_tokens,
+            self.prefill = PrefillGraphs(self._prompt, b.device, min(lm.manifest.max_rows, 16), lm.manifest.max_num_batched_tokens,
                                          max_pages, lm.tpp, lm.ppc, scratch, hidden=hidden, dtype=self.dtype)
             self.prefill.capture()
             self._capture_predictor()
@@ -518,7 +518,7 @@ class Code2Wav(Stepper):
 
     def __init__(self, model: str, chunk: int = 25, context: int = 25, first: int = 1):
         self.path = loader.resolve(model)
-        self.manifest = Manifest(name="code2wav", stride=chunk, lookback=context, first=first, max_tokens=1 << 20,
+        self.manifest = Manifest(name="code2wav", stride=chunk, lookback=context, first=first, max_num_batched_tokens=1 << 20,
                                  max_rows=16, apart=True)
         # On CUDA each window's length, for every batch bucket, replays a captured decode; so does a lone frame.
         self.lengths = sorted({1, *self.manifest.windows()})

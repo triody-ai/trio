@@ -33,9 +33,9 @@ def make(path):
     return model
 
 
-def omni_generate(path, prompts, n, max_tokens=64):
+def omni_generate(path, prompts, n, max_num_batched_tokens=64):
     engine = Engine("cpu", memory=32 * MB)
-    lm = Qwen35(str(path), dtype=torch.float32, tokens_per_page=4, max_tokens=max_tokens)
+    lm = Qwen35(str(path), dtype=torch.float32, tokens_per_page=4, max_num_batched_tokens=max_num_batched_tokens)
     engine.add(lm)
     assert lm.cfg.layer_types == ("linear_attention",) * 3 + ("full_attention",)
     accs = []
@@ -54,4 +54,4 @@ def test_matches_transformers(tmp_path):
     expected = [hf_generate(model, p, 8) for p in prompts]
     assert omni_generate(tmp_path, prompts, 8) == expected
     # Chunked prefill carries the recurrent state across chunks.
-    assert omni_generate(tmp_path, prompts, 8, max_tokens=4) == expected
+    assert omni_generate(tmp_path, prompts, 8, max_num_batched_tokens=4) == expected

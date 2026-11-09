@@ -36,7 +36,7 @@ class Manifest:
     first: int = 0
     steps: int = 0
     #: Tokens one batch may process.
-    max_tokens: int = 4096
+    max_num_batched_tokens: int = 4096
     #: Rows one batch may hold.
     max_rows: int = 256
     #: (bytes per KV page, tokens per page) for autoregressive state.

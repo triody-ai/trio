@@ -209,11 +209,11 @@ def test_the_transformer_matches_diffusers(checkpoint):
     torch.testing.assert_close(got[1], want[1][0], rtol=1e-5, atol=1e-5)
 
 
-@pytest.mark.parametrize("max_tokens", [64, 3])
-def test_the_encoder_gives_qwen3_vl_s_hidden_state_at_its_layer(checkpoint, max_tokens):
+@pytest.mark.parametrize("max_num_batched_tokens", [64, 3])
+def test_the_encoder_gives_qwen3_vl_s_hidden_state_at_its_layer(checkpoint, max_num_batched_tokens):
     root, text_model = checkpoint
     engine = Engine("cpu", memory=64 * MB)
-    encoder = h3.Encoder(str(root), torch.float32, layer=LAYER, tokens_per_page=4, max_tokens=max_tokens)
+    encoder = h3.Encoder(str(root), torch.float32, layer=LAYER, tokens_per_page=4, max_num_batched_tokens=max_num_batched_tokens)
     engine.add(encoder)
     p = Pipeline()
     _, hidden = p.add("encoder", outputs=("text", "hidden"))
@@ -298,7 +298,7 @@ def test_the_decoder_matches_diffusers(checkpoint):
 class Latents(Stepper):
     """A latent page as bytes the client can read, from whichever process holds it."""
 
-    manifest = Manifest(name="latents", stride=1 << 20, max_tokens=1 << 20, max_rows=1)  # the latents, whole
+    manifest = Manifest(name="latents", stride=1 << 20, max_num_batched_tokens=1 << 20, max_rows=1)  # the latents, whole
 
     def __init__(self, floats: int):
         self.floats = floats

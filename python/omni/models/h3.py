@@ -565,7 +565,7 @@ class Vision(Stepper):
         self.dtype = dtype
         self.layers = 1 + len(self.vision["deepstack_visual_indexes"])
         self.width = self.vision["out_hidden_size"]
-        self.manifest = Manifest(name=name, stride=1 << 20, max_tokens=1 << 20, max_rows=max_rows,
+        self.manifest = Manifest(name=name, stride=1 << 20, max_num_batched_tokens=1 << 20, max_rows=max_rows,
                                  emit=self.layers * self.width * dtype.itemsize)
 
     def grid(self, height: int, width: int) -> tuple[int, int]:
@@ -710,7 +710,7 @@ class Encoder(Llama):
         under the first prompt.  A 207-token prompt's first took 0.75 s, the ones after it 0.024 s."""
         group = self.cfg.heads // self.cfg.kv_heads
         for n in (1, max(2, 16 // group), 512 // group, 512 // group + 1):
-            if n > min(self.cfg.max_position, self.manifest.max_tokens):  # longer prompts come a step at a time
+            if n > min(self.cfg.max_position, self.manifest.max_num_batched_tokens):  # longer prompts come a step at a time
                 break
             pages = b.arena.core.alloc(b.kv_class, -(-n // self.tpp))
             row = SimpleNamespace(tokens=[0] * n, start=0, base=0, pages=pages, sample=False)
@@ -812,7 +812,7 @@ class H3(Stepper):
         self.sigmas = sigmas(steps, shift["scheduler"]), sigmas(steps, shift["audio_scheduler"])
         # The two grids step together; a shorter one (a shift that collapsed points) ends the loop, as diffusers' zip.
         forwards = min(len(s) for s in self.sigmas) - 1
-        self.manifest = Manifest(name=name, steps=forwards, max_tokens=1, max_rows=1,
+        self.manifest = Manifest(name=name, steps=forwards, max_num_batched_tokens=1, max_rows=1,
                                  state_pages=(self.largest.page_floats * 4, 1), parallel="sequence")
 
     # ----- weights -----
@@ -1410,7 +1410,7 @@ class Conditioner(Stepper):
         self.geometry = Geometry.load(self.path)
         self.dtype = dtype
         self.row_width = canvas.row_width
-        self.manifest = Manifest(name=name, stride=1 << 20, max_tokens=1 << 20, max_rows=1, emit=self.row_width * 4)
+        self.manifest = Manifest(name=name, stride=1 << 20, max_num_batched_tokens=1 << 20, max_rows=1, emit=self.row_width * 4)
 
     def bind(self, b: Binding) -> None:
         from diffusers import AutoencoderKLMiniMaxH3, AutoencoderKLMiniMaxH3Audio
@@ -1499,7 +1499,7 @@ class Decoder(Stepper):
         self.geometry = Geometry.load(self.path)
         self.canvas, self.largest = canvas, largest or canvas
         self.dtype = dtype
-        self.manifest = Manifest(name=name, stride=1, max_tokens=1, max_rows=1, parallel="tiles")
+        self.manifest = Manifest(name=name, stride=1, max_num_batched_tokens=1, max_rows=1, parallel="tiles")
 
     def bind(self, b: Binding) -> None:
         from diffusers import AutoencoderKLMiniMaxH3, AutoencoderKLMiniMaxH3Audio

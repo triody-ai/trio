@@ -67,7 +67,7 @@ def test_ddim_step_matches_diffusers(tmp_path):
 class LatentStats(Stepper):
     """Stands in for a VAE: reports the latent it was handed."""
 
-    manifest = Manifest(name="stats", stride=1, max_tokens=16, max_rows=16)
+    manifest = Manifest(name="stats", stride=1, max_num_batched_tokens=16, max_rows=16)
 
     def bind(self, b: Binding) -> None:
         self.arena = b.arena

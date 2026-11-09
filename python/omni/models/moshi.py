@@ -237,13 +237,13 @@ class Temporal(Llama):
     head = "text_linear.weight"
 
     def __init__(self, path: Path, cfg: MoshiConfig, dtype: torch.dtype | None, tokens_per_page: int,
-                 max_tokens: int, max_rows: int):
+                 max_num_batched_tokens: int, max_rows: int):
         self.moshi = cfg
         hf = {"model_type": "llama", "hidden_size": cfg.dim, "num_hidden_layers": cfg.layers,
               "num_attention_heads": cfg.heads, "num_key_value_heads": cfg.heads, "head_dim": cfg.dim // cfg.heads,
               "intermediate_size": cfg.ffn, "vocab_size": cfg.text_card, "rms_norm_eps": cfg.eps,
               "rope_theta": cfg.rope_theta, "max_position_embeddings": 1 << 16, "tie_word_embeddings": False}
-        super().__init__(str(path), name="moshi", dtype=dtype, tokens_per_page=tokens_per_page, max_tokens=max_tokens,
+        super().__init__(str(path), name="moshi", dtype=dtype, tokens_per_page=tokens_per_page, max_num_batched_tokens=max_num_batched_tokens,
                          max_rows=max_rows, config=hf)
 
     def _shapes(self):
@@ -382,16 +382,16 @@ class Moshi(Stepper):
     microphone has closed the stepper says `end`, and the session is over.
     """
 
-    def __init__(self, model: str, dtype: torch.dtype | None = None, tokens_per_page: int = 16, max_tokens: int = 4096,
+    def __init__(self, model: str, dtype: torch.dtype | None = None, tokens_per_page: int = 16, max_num_batched_tokens: int = 4096,
                  max_rows: int = 64, encoder: str = "mimi_enc"):
         self.path = loader.resolve(model)
         self.cfg = MoshiConfig.load(self.path)
         self.encoder = encoder
-        self.lm = Temporal(self.path, self.cfg, dtype, tokens_per_page, max_tokens, max_rows)
+        self.lm = Temporal(self.path, self.cfg, dtype, tokens_per_page, max_num_batched_tokens, max_rows)
         m = self.lm.manifest
         # The model's context: the KV pages before it go back as the call goes on, so a call of any length
         # holds `context` frames of KV (the reference's ring cache, without its pinning of the system prompt).
-        self.manifest = Manifest(name=m.name, autoregressive=True, max_tokens=m.max_tokens, max_rows=m.max_rows, kv=m.kv,
+        self.manifest = Manifest(name=m.name, autoregressive=True, max_num_batched_tokens=m.max_num_batched_tokens, max_rows=m.max_rows, kv=m.kv,
                                  state_bytes_per_token=m.state_bytes_per_token, context=self.cfg.context)
         self.trace: list | None = None  # a bench sets a list: the first steps' parts, timed
         #: The token that ends a conversation, and the text's default sampling.
@@ -514,7 +514,7 @@ class Moshi(Stepper):
             max_pages = min(-(-lm.cfg.max_position // lm.tpp), 8192)
             self.graphs = DecodeGraphs(self._decode, b.device, lm.manifest.max_rows, max_pages, lm.tpp, lm.ppc, scratch)
             self.graphs.capture()
-            self.prefill = PrefillGraphs(self._prompt, b.device, min(lm.manifest.max_rows, 16), lm.manifest.max_tokens,
+            self.prefill = PrefillGraphs(self._prompt, b.device, min(lm.manifest.max_rows, 16), lm.manifest.max_num_batched_tokens,
                                          max_pages, lm.tpp, lm.ppc, scratch, hidden=self.cfg.dim, dtype=self.dtype)
             self.prefill.capture()
             self._capture_depformer()
@@ -777,7 +777,7 @@ class MimiEncoder(Stepper):
 
     def __init__(self, model: str, slots: int = 64, weights: str | None = None):
         self.path = _mimi_path(model, weights)
-        self.manifest = Manifest(name="mimi_enc", stride=1, max_tokens=1 << 20, max_rows=slots, emit=CODEBOOKS * 4)
+        self.manifest = Manifest(name="mimi_enc", stride=1, max_num_batched_tokens=1 << 20, max_rows=slots, emit=CODEBOOKS * 4)
 
     def bind(self, b: Binding) -> None:
         self.device = b.device
@@ -826,7 +826,7 @@ class MimiDecoder(Stepper):
         # The numbers in bench/results/personaplex came so.  With the engine on a thread of its own and 128 calls
         # the device once hung with both lanes waiting on it (bench-aligned-2), and on one lane the next run
         # crawled (bench-aligned-3): what happens between the lanes' streams at that scale is not understood yet.
-        self.manifest = Manifest(name="mimi_dec", stride=1, max_tokens=1 << 20, max_rows=slots, apart=True)
+        self.manifest = Manifest(name="mimi_dec", stride=1, max_num_batched_tokens=1 << 20, max_rows=slots, apart=True)
 
     def bind(self, b: Binding) -> None:
         self.device = b.device

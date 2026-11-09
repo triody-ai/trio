@@ -181,7 +181,7 @@ class PrefillGraphs:
     batch to its bucket are a row of their own, writing to the scratch page and attending to it.
     """
 
-    def __init__(self, forward, device: torch.device, max_rows: int, max_tokens: int, max_pages: int,
+    def __init__(self, forward, device: torch.device, max_rows: int, max_num_batched_tokens: int, max_pages: int,
                  tokens_per_page: int, pages_per_chunk: int, scratch_page: int, hidden: int = 0,
                  dtype: torch.dtype | None = None):
         """`forward(batch, embeds)` returns a tensor or a tuple of tensors with one row per sampling row
@@ -189,7 +189,7 @@ class PrefillGraphs:
         self.forward = forward
         self.device = device
         # The padding's row holds up to a bucket of positions: a bucket fits the context's pages.
-        self.buckets = [b for b in PREFILL_BUCKETS if b <= min(max_tokens, max_pages * tokens_per_page)]
+        self.buckets = [b for b in PREFILL_BUCKETS if b <= min(max_num_batched_tokens, max_pages * tokens_per_page)]
         self.rows = max_rows
         self.tpp, self.ppc, self.scratch, self.max_pages = tokens_per_page, pages_per_chunk, scratch_page, max_pages
         T, R = (self.buckets or [0])[-1], max_rows + 1  # and the padding's row

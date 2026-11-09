@@ -170,7 +170,7 @@ class Engine:
         emit_class = self._page_class(f"{m.name}.emit", m.emit, device if emit_device is None else emit_device) if m.emit else None
         sid = self.core.register(
             m.name,
-            m.max_tokens,
+            m.max_num_batched_tokens,
             m.max_rows,
             autoregressive=m.autoregressive,
             stride=m.stride,

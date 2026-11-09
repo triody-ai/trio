@@ -111,12 +111,12 @@ def hf_run(model, prompt, thinker_new, talker_new, eos=255, audio=None, image=No
     return text[0, len(prompt):].tolist(), wav.cpu()
 
 
-def omni_run(path, prompt, thinker_new, talker_new, max_tokens=64, device="cpu", wav=None, chunk=120, tpp=4,
+def omni_run(path, prompt, thinker_new, talker_new, max_num_batched_tokens=64, device="cpu", wav=None, chunk=120, tpp=4,
              eos=(CODEC_PAD, CODEC_END), media=None, first=0):
     """Run the pipeline; `media` are the encoder's elements for the prompt's AUDIO and IMAGE tokens, in order.  The
     vocoder is `wav`, or token2wav in chunks of `chunk` codes, the first of `first`."""
-    steppers = [Thinker(str(path), dtype=torch.float32, tokens_per_page=tpp, max_tokens=max_tokens),
-                Talker(str(path), dtype=torch.float32, tokens_per_page=tpp, max_tokens=max_tokens),
+    steppers = [Thinker(str(path), dtype=torch.float32, tokens_per_page=tpp, max_num_batched_tokens=max_num_batched_tokens),
+                Talker(str(path), dtype=torch.float32, tokens_per_page=tpp, max_num_batched_tokens=max_num_batched_tokens),
                 wav or Token2Wav(str(path), chunk=chunk, first=first, dit_dtype=torch.float32)]  # float32 throughout, as transformers
     if media:
         steppers.insert(0, Encoder(str(path), dtype=torch.float32))
@@ -233,8 +233,8 @@ def test_mel_at_the_edge_of_the_window(tmp_path, samples):
     torch.testing.assert_close(encoder.mel(kept), expected, atol=1e-4, rtol=0)
 
 
-@pytest.mark.parametrize("max_tokens", [64, 4])  # whole, and in chunks that cut the picture
-def test_image_in_matches_transformers(tmp_path, max_tokens):
+@pytest.mark.parametrize("max_num_batched_tokens", [64, 4])  # whole, and in chunks that cut the picture
+def test_image_in_matches_transformers(tmp_path, max_num_batched_tokens):
     """A picture becomes image tokens on a plane of positions; text and speech out match transformers on its patches."""
     model = make(tmp_path)
     torch.manual_seed(3)
@@ -246,7 +246,7 @@ def test_image_in_matches_transformers(tmp_path, max_tokens):
     assert grid.tolist() == [[1, 4, 6]] and (element.tokens, element.grid) == (6, (2, 3))
     prompt = [5, 17, VISION_BOS] + [IMAGE] * 6 + [VISION_EOS, 42, 9]
     hf_text, hf_wav = hf_run(model, prompt, thinker_new=5, talker_new=6, image=(patches, grid))
-    text, wav = omni_run(tmp_path, prompt, thinker_new=5, talker_new=6, media=[element], max_tokens=max_tokens)
+    text, wav = omni_run(tmp_path, prompt, thinker_new=5, talker_new=6, media=[element], max_num_batched_tokens=max_num_batched_tokens)
     assert text == hf_text
     assert wav.numel() == hf_wav.numel() > 0
     torch.testing.assert_close(wav, hf_wav.float(), atol=2e-3, rtol=0)
@@ -309,12 +309,12 @@ def test_requests_together_sound_as_alone(tmp_path, overlap, first):
         torch.testing.assert_close(wav2, wav, atol=1e-4, rtol=0)
 
 
-@pytest.mark.parametrize("max_tokens", [64, 3])
-def test_text_and_audio_match_transformers(tmp_path, max_tokens):
+@pytest.mark.parametrize("max_num_batched_tokens", [64, 3])
+def test_text_and_audio_match_transformers(tmp_path, max_num_batched_tokens):
     model = make(tmp_path)
     prompt = [5, 17, 42, 9, 77, 3, 100]
     hf_text, hf_wav = hf_run(model, prompt, thinker_new=5, talker_new=6)
-    text, wav = omni_run(tmp_path, prompt, thinker_new=5, talker_new=6, max_tokens=max_tokens)
+    text, wav = omni_run(tmp_path, prompt, thinker_new=5, talker_new=6, max_num_batched_tokens=max_num_batched_tokens)
     assert text == hf_text
     assert wav.numel() == hf_wav.numel() and wav.numel() > 0
     torch.testing.assert_close(wav, hf_wav.float(), atol=2e-3, rtol=0)

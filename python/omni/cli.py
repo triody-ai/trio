@@ -33,7 +33,7 @@ def serve(a: argparse.Namespace) -> None:
         return serve_h3(a)
     from .server import Server, create_app
 
-    server = Server(a.model, _device(a.device), _memory(a.memory), a.max_tokens, pipeline=a.pipeline, steps=a.steps,
+    server = Server(a.model, _device(a.device), _memory(a.memory), a.max_num_batched_tokens, pipeline=a.pipeline, steps=a.steps,
                     guidance=a.guidance)
     server.start()
     server.warm()
@@ -70,7 +70,7 @@ def generate(a: argparse.Namespace) -> None:
     from .models import decoder
     from .tokenizer import Detokenizer, Tokenizer
 
-    lm = decoder(a.model, max_tokens=a.max_tokens)
+    lm = decoder(a.model, max_num_batched_tokens=a.max_num_batched_tokens)
     engine = Engine(_device(a.device), _memory(a.memory), chunk_for([lm]))
     t0 = time.perf_counter()
     engine.add(lm)
@@ -239,7 +239,8 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--device", help="cuda, cpu, mps; or several, like cuda:0,cuda:1: the thinker on the first, the rest on the last")
     s.add_argument("--memory", default="0.9,0.6", help="each device's arena: a fraction of it or bytes like 8G; "
                    "the last for the rest")
-    s.add_argument("--max-tokens", type=int, default=8192, help="tokens per step")
+    s.add_argument("--max-num-batched-tokens", "--max-tokens", dest="max_num_batched_tokens", type=int, default=8192,
+                   help="tokens one batch may hold")
     s.add_argument("--pipeline", default="llm", choices=["llm", "orpheus", "dit", "qwen-omni", "qwen3-omni", "h3", "personaplex"],
                    help="orpheus adds /v1/audio/speech; qwen-omni adds speech to chat (modalities: [text, audio]); "
                         "dit serves /v1/images/generations instead of text; h3 serves /v1/videos")
@@ -259,7 +260,7 @@ def main(argv: list[str] | None = None) -> None:
     g.add_argument("--temperature", type=float, default=0.0)
     g.add_argument("--device")
     g.add_argument("--memory", default="0.9")
-    g.add_argument("--max-tokens", type=int, default=8192)
+    g.add_argument("--max-num-batched-tokens", "--max-tokens", dest="max_num_batched_tokens", type=int, default=8192)
     h = g.add_argument_group("h3")
     h.add_argument("--out", default="h3.mp4")
     h.add_argument("--frames", type=int, default=124, help="at 24 fps, rounded up to 17 n + 5")

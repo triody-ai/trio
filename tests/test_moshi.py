@@ -189,7 +189,7 @@ class Reference:
 class CodesEncoder(Stepper):
     """Stands in for Mimi's encoder: the microphone's elements are frames of eight codes already, one a page."""
 
-    manifest = Manifest(name="mimi_enc", stride=1, max_tokens=1 << 20, max_rows=8, emit=pp.CODEBOOKS * 4)
+    manifest = Manifest(name="mimi_enc", stride=1, max_num_batched_tokens=1 << 20, max_rows=8, emit=pp.CODEBOOKS * 4)
 
     def bind(self, b: Binding) -> None:
         self.cls = b.emit_class

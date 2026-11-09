@@ -53,9 +53,9 @@ def make(kind: str, path):
     return model
 
 
-def omni_generate(path, prompts, n, max_tokens=64, tokens_per_page=4):
+def omni_generate(path, prompts, n, max_num_batched_tokens=64, tokens_per_page=4):
     engine = Engine("cpu", memory=32 * MB)
-    engine.add(Llama(str(path), dtype=torch.float32, tokens_per_page=tokens_per_page, max_tokens=max_tokens))
+    engine.add(Llama(str(path), dtype=torch.float32, tokens_per_page=tokens_per_page, max_num_batched_tokens=max_num_batched_tokens))
     out = {}
     for p in prompts:
         session = engine.open(pipeline.llm("lm"), {"lm": ("tokens", p)}, {"lm": {"max_new": n, "eos": [], "temperature": 0.0}},
@@ -99,7 +99,7 @@ def test_batching_and_chunked_prefill_do_not_change_results(tmp_path):
     prompts = [[5, 17, 42, 9, 77, 3, 100, 11, 12], [1, 2, 3], [90, 91, 92, 93, 94, 95]]
     expected = [hf_generate(model, p, 6) for p in prompts]
     assert omni_generate(tmp_path, prompts, 6) == expected
-    assert omni_generate(tmp_path, prompts, 6, max_tokens=5) == expected
+    assert omni_generate(tmp_path, prompts, 6, max_num_batched_tokens=5) == expected
 
 
 def test_prefix_cache_reuse_is_exact(tmp_path):

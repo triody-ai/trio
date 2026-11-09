@@ -43,7 +43,7 @@ PLAYBACK_S = 0.3
 
 
 class Server:
-    def __init__(self, model: str, device: str = "cuda", memory: int | float | list = (0.9, 0.6), max_tokens: int = 8192, dtype=None,
+    def __init__(self, model: str, device: str = "cuda", memory: int | float | list = (0.9, 0.6), max_num_batched_tokens: int = 8192, dtype=None,
                  pipeline: str = "llm", steps: int = 50, guidance: float = 4.0, placement: list[int] | None = None,
                  sessions: int = 64):
         """`placement`: each stepper's device (an index into `device`); by default the first stepper (the
@@ -60,7 +60,7 @@ class Server:
         self.media_pipelines: dict[bool, pipelines.Pipeline] = {}  # the pipelines taking clips and images, by whether the answer is spoken
         steppers = []
         if pipeline in ("llm", "orpheus", "qwen-omni", "qwen3-omni"):
-            self.lm = decoder(model, dtype=dtype, max_tokens=max_tokens)
+            self.lm = decoder(model, dtype=dtype, max_num_batched_tokens=max_num_batched_tokens)
             self.tok = Tokenizer(self.lm.path)
             self.eos = sorted(self.tok.eos | set(self.lm.cfg.eos))
             self.text_pipeline = pipelines.llm(self.lm.manifest.name)
@@ -73,7 +73,7 @@ class Server:
         if pipeline == "qwen-omni":
             from .models.qwen_omni import Encoder, Talker, Token2Wav
 
-            self.talker = Talker(model, dtype=dtype, max_tokens=max_tokens)
+            self.talker = Talker(model, dtype=dtype, max_num_batched_tokens=max_num_batched_tokens)
             self.wav = Token2Wav(model)
             self.encoder = Encoder(model, dtype=dtype)
             steppers += [self.talker, self.wav, self.encoder]
@@ -87,7 +87,7 @@ class Server:
         if pipeline == "qwen3-omni":
             from .models import qwen3_omni
 
-            self.talker = qwen3_omni.Talker(model, dtype=dtype, max_tokens=max_tokens)
+            self.talker = qwen3_omni.Talker(model, dtype=dtype, max_num_batched_tokens=max_num_batched_tokens)
             self.wav = qwen3_omni.Code2Wav(model)
             steppers += [self.talker, self.wav]
             self.omni_pipeline = pipelines.qwen3_omni()

@@ -494,7 +494,7 @@ def costs(model: str) -> dict:
 
 @app.function(gpu="H100:2", **common)
 def saturate(model: str, streams: int, prompt_len: int, text_len: int, placement: list[int] | None = None,
-             max_tokens: int = 8192) -> dict:
+             max_num_batched_tokens: int = 8192) -> dict:
     """`streams` spoken answers at once, shaped as vllm bench serve shapes them (random prompts of `prompt_len`,
     `text_len` text tokens past the end): every batch's rows and time, and the talker's step by part."""
     import collections
@@ -509,7 +509,7 @@ def saturate(model: str, streams: int, prompt_len: int, text_len: int, placement
     from omni.server import Server, _sampling
 
     server = Server(model, device="cuda:0,cuda:1", memory=(0.9, 0.6), pipeline="qwen3-omni", placement=placement,
-                    max_tokens=max_tokens)
+                    max_num_batched_tokens=max_num_batched_tokens)
     server.start()
     server.warm()
     batches = []
@@ -752,7 +752,7 @@ def prefill_profile(model: str) -> dict:
     from omni.engine import Engine, chunk_for
     from omni.models.qwen3_omni import Thinker
 
-    thinker = Thinker(model, max_tokens=8192)
+    thinker = Thinker(model, max_num_batched_tokens=8192)
     engine = Engine("cuda", memory=0.9, chunk_bytes=chunk_for([thinker]), overlap=False)
     engine.add(thinker)
     rng = random.Random(0)

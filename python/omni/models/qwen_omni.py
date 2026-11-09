@@ -282,7 +282,7 @@ class Encoder(Stepper):
         self.mean = torch.tensor(pp["image_mean"]).view(3, 1, 1)
         self.std = torch.tensor(pp["image_std"]).view(3, 1, 1)
         # A whole clip or image a step: a stride beyond any.
-        self.manifest = Manifest(name="encoder", stride=1 << 20, max_tokens=1 << 20, max_rows=max_rows,
+        self.manifest = Manifest(name="encoder", stride=1 << 20, max_num_batched_tokens=1 << 20, max_rows=max_rows,
                                  emit=self.audio["output_dim"] * (4 if dtype == torch.float32 else 2))
 
     # ----- elements -----
@@ -430,7 +430,7 @@ class TalkerLM(Llama):
 class Talker(Stepper):
     """Codec-token decoder fed by the thinker's vectors."""
 
-    def __init__(self, model: str, dtype: torch.dtype | None = None, tokens_per_page: int = 16, max_tokens: int = 4096,
+    def __init__(self, model: str, dtype: torch.dtype | None = None, tokens_per_page: int = 16, max_num_batched_tokens: int = 4096,
                  max_rows: int = 64, thinker: str = "thinker"):
         path = loader.resolve(model)
         _, talker, _ = configs(path)
@@ -441,9 +441,9 @@ class Talker(Stepper):
         self.text_pad = talker["tts_text_pad_token_id"]
         self.sampling = {**TALKER_SAMPLING, "eos": [self.codec_pad, talker["tts_codec_end_token_id"]]}
         self.lm = TalkerLM(model, talker["embedding_size"], name="talker", dtype=dtype, tokens_per_page=tokens_per_page,
-                           max_tokens=max_tokens, max_rows=max_rows, config=talker_text_config(talker), prefix="talker.")
+                           max_num_batched_tokens=max_num_batched_tokens, max_rows=max_rows, config=talker_text_config(talker), prefix="talker.")
         m = self.lm.manifest
-        self.manifest = Manifest(name=m.name, autoregressive=True, max_tokens=m.max_tokens, max_rows=m.max_rows, kv=m.kv,
+        self.manifest = Manifest(name=m.name, autoregressive=True, max_num_batched_tokens=m.max_num_batched_tokens, max_rows=m.max_rows, kv=m.kv,
                                  state_bytes_per_token=m.state_bytes_per_token)
 
     def bind(self, b: Binding) -> None:
@@ -569,7 +569,7 @@ class Token2Wav(Stepper):
         self.first = first
         # The first step waits for the first chunk and the RIGHT codes held back for its context.
         self.manifest = Manifest(name="token2wav", stride=chunk, lookback=self.context,
-                                 first=first + RIGHT if first else 0, max_tokens=1 << 20, max_rows=4, apart=True)
+                                 first=first + RIGHT if first else 0, max_num_batched_tokens=1 << 20, max_rows=4, apart=True)
         self.steps = steps
         self.guidance = guidance
         self.sway = sway

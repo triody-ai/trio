@@ -103,7 +103,7 @@ pub struct Manifest {
     pub state_bytes_per_token: u64,
     /// Pages of resident state per session (what a denoiser or recurrent layers keep).
     pub state_pages: Option<(ClassId, u32)>,
-    pub max_tokens: u32,
+    pub max_num_batched_tokens: u32,
     pub max_rows: u32,
     /// Seconds between the steps it is promised: a real-time reservation.
     /// Deadlines inherit through it in place of the measured step time.
@@ -373,7 +373,7 @@ impl Scheduler {
     }
 
     pub fn register(&mut self, spec: Manifest) -> StepperId {
-        assert!(spec.max_tokens > 0 && spec.max_rows > 0);
+        assert!(spec.max_num_batched_tokens > 0 && spec.max_rows > 0);
         spec.advance.check().unwrap();
         let id = self.steppers.len();
         self.stepper_by_name.insert(spec.name.clone(), id);
@@ -501,7 +501,8 @@ impl Scheduler {
             if let (Advance::Autoregressive, Some(Payload::Tokens(t))) =
                 (spec.advance, prompts.get(&n))
             {
-                let step = (t.len() as u64).min(spec.max_tokens as u64) + spec.emit_extra as u64;
+                let step = (t.len() as u64).min(spec.max_num_batched_tokens as u64)
+                    + spec.emit_extra as u64;
                 if let Some(&s) = node.outputs[1..]
                     .iter()
                     .find(|&&s| pipeline.streams[s].window < step)
@@ -831,7 +832,7 @@ impl Scheduler {
             if rows.len() as u32 >= spec.max_rows {
                 break;
             }
-            let room = spec.max_tokens - used_tokens;
+            let room = spec.max_num_batched_tokens - used_tokens;
             if room == 0 {
                 break;
             }
@@ -996,7 +997,8 @@ impl Scheduler {
                 // Further outputs must have room for everything one step can push: its
                 // positions and two more.
                 let spec = &self.steppers[session.steppers[n]].spec;
-                let step = (tokens.len() - *computed).min(spec.max_tokens as usize) as u64
+                let step = (tokens.len() - *computed).min(spec.max_num_batched_tokens as usize)
+                    as u64
                     + spec.emit_extra as u64;
                 let room = outputs[1..]
                     .iter()
@@ -2177,7 +2179,7 @@ mod tests {
 
     const MB: usize = 1 << 20;
 
-    fn sched(arena_mb: usize, max_tokens: u32) -> (Scheduler, StepperId, ClassId) {
+    fn sched(arena_mb: usize, max_num_batched_tokens: u32) -> (Scheduler, StepperId, ClassId) {
         let mut arena = Arena::new(arena_mb * MB, 2 * MB);
         let kv = arena.class("kv", 512 * 1024);
         let mut s = Scheduler::new(arena);
@@ -2187,7 +2189,7 @@ mod tests {
             kv: Some((kv, 4)),
             state_bytes_per_token: 1000,
             state_pages: None,
-            max_tokens,
+            max_num_batched_tokens,
             max_rows: 8,
             period: None,
             budget: None,
@@ -2894,7 +2896,7 @@ mod tests {
             kv: None,
             state_bytes_per_token: 0,
             state_pages: None,
-            max_tokens: 64,
+            max_num_batched_tokens: 64,
             max_rows: 8,
             period: Some(0.01),
             budget: Some(0.005),
@@ -3107,7 +3109,7 @@ mod tests {
             kv: None,
             state_bytes_per_token: 0,
             state_pages: None,
-            max_tokens: 64,
+            max_num_batched_tokens: 64,
             max_rows: 8,
             period: None,
             budget: None,
@@ -3339,7 +3341,7 @@ mod tests {
             kv: None,
             state_bytes_per_token: 0,
             state_pages: Some((resident, 2)),
-            max_tokens: 8,
+            max_num_batched_tokens: 8,
             max_rows: 8,
             period: None,
             budget: None,
@@ -3481,7 +3483,7 @@ mod stateful_tests {
             kv: Some((kv, 4)),
             state_bytes_per_token: 0,
             state_pages: Some((state, 2)),
-            max_tokens: 64,
+            max_num_batched_tokens: 64,
             max_rows: 8,
             period: None,
             budget: None,
@@ -3574,7 +3576,7 @@ mod fed_tests {
                 kv: Some((kv, 4)),
                 state_bytes_per_token: 0,
                 state_pages: None,
-                max_tokens: 64,
+                max_num_batched_tokens: 64,
                 max_rows: 8,
                 period: None,
                 budget: None,
@@ -3955,7 +3957,7 @@ mod fed_tests {
                 kv: Some((kv, 4)),
                 state_bytes_per_token: 0,
                 state_pages: None,
-                max_tokens: 64,
+                max_num_batched_tokens: 64,
                 max_rows: 8,
                 period: None,
                 budget: None,
@@ -4006,7 +4008,7 @@ mod fed_tests {
             kv: None,
             state_bytes_per_token: 0,
             state_pages: None,
-            max_tokens: 64,
+            max_num_batched_tokens: 64,
             max_rows: 8,
             period: None,
             budget: None,
@@ -4022,7 +4024,7 @@ mod fed_tests {
             kv: Some((kv, 4)),
             state_bytes_per_token: 0,
             state_pages: None,
-            max_tokens: 3, // the prompt takes two chunks
+            max_num_batched_tokens: 3, // the prompt takes two chunks
             max_rows: 8,
             period: None,
             budget: None,
@@ -4202,7 +4204,7 @@ mod fed_tests {
                 kv,
                 state_bytes_per_token: 0,
                 state_pages: None,
-                max_tokens: 64,
+                max_num_batched_tokens: 64,
                 max_rows: 8,
                 period: None,
                 budget: None,
@@ -4296,7 +4298,7 @@ mod fed_tests {
             kv: None,
             state_bytes_per_token: 0,
             state_pages: None,
-            max_tokens: 64,
+            max_num_batched_tokens: 64,
             max_rows: 8,
             period: None,
             budget: None,
@@ -4451,7 +4453,7 @@ mod fed_tests {
             kv: Some((kv, 4)),
             state_bytes_per_token: 0,
             state_pages: None,
-            max_tokens: 64,
+            max_num_batched_tokens: 64,
             max_rows: 8,
             period: Some(0.01),
             budget: None,
@@ -4608,7 +4610,7 @@ mod fed_tests {
             kv: Some((kv, 4)),
             state_bytes_per_token: 0,
             state_pages: None,
-            max_tokens: 64,
+            max_num_batched_tokens: 64,
             max_rows: 8,
             period: None,
             budget: None,
@@ -4780,7 +4782,7 @@ mod fed_tests {
             kv: Some((kv, 2)),
             state_bytes_per_token: 0,
             state_pages: None,
-            max_tokens: 64,
+            max_num_batched_tokens: 64,
             max_rows: 8,
             period: None,
             budget: None,
@@ -4856,7 +4858,7 @@ mod fed_tests {
             kv: Some((kv, 4)),
             state_bytes_per_token: 0,
             state_pages: None,
-            max_tokens: 64,
+            max_num_batched_tokens: 64,
             max_rows: 8,
             period: None,
             budget: None,
@@ -5125,7 +5127,7 @@ mod denoise_reads_tests {
             kv: Some((kv, 4)),
             state_bytes_per_token: 0,
             state_pages: None,
-            max_tokens: 4,
+            max_num_batched_tokens: 4,
             max_rows: 8,
             period: None,
             budget: None,
@@ -5141,7 +5143,7 @@ mod denoise_reads_tests {
             kv: None,
             state_bytes_per_token: 0,
             state_pages: Some((latent, 1)),
-            max_tokens: 8,
+            max_num_batched_tokens: 8,
             max_rows: 8,
             period: None,
             budget: None,
