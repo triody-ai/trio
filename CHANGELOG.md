@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0
 
 Four changes to the core for full duplex, all to data, after
 [docs/DUPLEX.md](docs/DUPLEX.md). A stream the client gives may stay
