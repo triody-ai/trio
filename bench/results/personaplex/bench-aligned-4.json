@@ -1,0 +1,140 @@
+[
+ {
+  "sessions": 32,
+  "allocator": {
+   "num_device_alloc": 27,
+   "num_device_free": 0,
+   "num_alloc_retries": 0
+  },
+  "frames_per_session": 375,
+  "seconds": 30.0,
+  "spread": false,
+  "pcm_frames": 12000,
+  "missing_pcm_frames": 0,
+  "latency_ms": {
+   "p50": 28.32344499999806,
+   "p90": 29.066178999997305,
+   "p99": 235.58233699999676,
+   "max": 458.1159769999985
+  },
+  "late": 192,
+  "late_fraction": 0.016,
+  "dropped_frames": 0,
+  "ended": [
+   "finished"
+  ],
+  "gc": {
+   "collections": 0,
+   "max_pause_ms": 0.0
+  },
+  "steppers": {
+   "mimi_enc": {
+    "launches": 375,
+    "rows": 12000,
+    "ms_per_launch": 1.982297802666475
+   },
+   "moshi": {
+    "launches": 377,
+    "rows": 12064,
+    "ms_per_launch": 16.427765363394663
+   },
+   "mimi_dec": {
+    "launches": 376,
+    "rows": 12032,
+    "ms_per_launch": 5.862435199468506
+   }
+  }
+ },
+ {
+  "sessions": 64,
+  "allocator": {
+   "num_device_alloc": 13,
+   "num_device_free": 0,
+   "num_alloc_retries": 0
+  },
+  "frames_per_session": 375,
+  "seconds": 30.0,
+  "spread": false,
+  "pcm_frames": 24000,
+  "missing_pcm_frames": 0,
+  "latency_ms": {
+   "p50": 36.66849500000069,
+   "p90": 1417.0118610000059,
+   "p99": 2078.795888000002,
+   "max": 2883.498670999998
+  },
+  "late": 7168,
+  "late_fraction": 0.2986666666666667,
+  "dropped_frames": 0,
+  "ended": [
+   "finished"
+  ],
+  "gc": {
+   "collections": 17,
+   "max_pause_ms": 5.575018000001819
+  },
+  "steppers": {
+   "mimi_enc": {
+    "launches": 375,
+    "rows": 24000,
+    "ms_per_launch": 7.17890661066618
+   },
+   "moshi": {
+    "launches": 378,
+    "rows": 24129,
+    "ms_per_launch": 23.991359261904893
+   },
+   "mimi_dec": {
+    "launches": 376,
+    "rows": 24064,
+    "ms_per_launch": 9.091514372340129
+   }
+  }
+ },
+ {
+  "sessions": 128,
+  "allocator": {
+   "num_device_alloc": 23,
+   "num_device_free": 0,
+   "num_alloc_retries": 0
+  },
+  "frames_per_session": 375,
+  "seconds": 30.0,
+  "spread": false,
+  "pcm_frames": 48000,
+  "missing_pcm_frames": 0,
+  "latency_ms": {
+   "p50": 50.336483999984694,
+   "p90": 54.13987800000086,
+   "p99": 1118.155852000001,
+   "max": 1337.6523149999855
+  },
+  "late": 2304,
+  "late_fraction": 0.048,
+  "dropped_frames": 0,
+  "ended": [
+   "finished"
+  ],
+  "gc": {
+   "collections": 1,
+   "max_pause_ms": 3.1239869999808434
+  },
+  "steppers": {
+   "mimi_enc": {
+    "launches": 375,
+    "rows": 48000,
+    "ms_per_launch": 5.892625080000546
+   },
+   "moshi": {
+    "launches": 379,
+    "rows": 48258,
+    "ms_per_launch": 34.95102062005302
+   },
+   "mimi_dec": {
+    "launches": 376,
+    "rows": 48128,
+    "ms_per_launch": 8.68535859042614
+   }
+  }
+ }
+]
