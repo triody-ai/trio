@@ -37,7 +37,7 @@ were the first case proved. They will not be the last.
 
 ## What 0.6 did
 
-- **A plan is nodes and streams.** Source nodes, edges and ports are
+- **A pipeline is nodes and streams.** Source nodes, edges and ports are
   gone: a stream no node writes is one the client gives (`p.input`), and
   a node writes named streams, `node.output`.
 - **Streams close.** A prompt is appended and closed (`Engine.append`,
@@ -50,7 +50,7 @@ were the first case proved. They will not be the last.
 
 ## What changes
 
-Five things, all in Stream and Plan. Each is a change to data, so that
+Five things, all in Stream and Pipeline. Each is a change to data, so that
 the scheduler gains no branch for any modality.
 
 ### 1. A clock becomes a time per position and a budget
@@ -150,10 +150,10 @@ fields already (`autoregressive`, `stride`, `steps`); the core keeps the
 enum until a chunked video generator needs a combination that is not one
 of the three.
 
-### 5. A plan may grow
+### 5. A pipeline may grow
 
 An any-to-any model decides mid-answer to draw a picture or to start
-speaking. A plan is data, so growing it is one operation: append nodes
+speaking. A pipeline is data, so growing it is one operation: append nodes
 to a running request, reading streams it already has, and recompute
 deadlines. This waits until a model needs it.
 
@@ -169,7 +169,7 @@ them without a second set of concepts.
   truncation and clocks mean the same thing when writer and reader are on
   different machines.
 - **Two time scales, two layers.** A control plane places nodes and
-  admits requests over seconds, with the whole cluster's plans and costs
+  admits requests over seconds, with the whole cluster's pipelines and costs
   in view. Each machine runs its own scheduler every tick. What crosses
   between machines is deadlines: the only part of the global picture a
   local decision needs is when each position is due, and that is already

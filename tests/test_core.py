@@ -72,7 +72,7 @@ def test_eos_finishes_and_cost_model_learns():
 def test_map_pipeline_and_truncate():
     s, _ = lm_scheduler()
     s.register("codec", max_tokens=64, max_rows=8, stride=2, lookback=2, period=0.01, budget=0.005)
-    plan = {
+    pipeline = {
         "nodes": [
             {"name": "lm", "stepper": "lm", "outputs": ["lm.text"]},
             {"name": "codec", "stepper": "codec", "inputs": ["lm.text"], "outputs": ["codec.audio"]},
@@ -80,13 +80,13 @@ def test_map_pipeline_and_truncate():
         "streams": [{"name": "lm.text", "window": 4}, {"name": "codec.audio"}],
         "outputs": ["codec.audio"],
     }
-    s.open(1, plan, {"lm": ("tokens", [1, 2, 3])}, {"lm": {"max_new": 6, "eos": []}}, {"codec.audio": (0, 1.0, 0)})
+    s.open(1, pipeline, {"lm": ("tokens", [1, 2, 3])}, {"lm": {"max_new": 6, "eos": []}}, {"codec.audio": (0, 1.0, 0)})
     events = run(s, 5)
     outputs = [e for e in events if e[0] == "output"]
     assert [o[3] for o in outputs] == [0, 2, 4]
     assert events[-1] == ("finished", 1)
 
-    s.open(2, plan, {"lm": ("tokens", [1, 2, 3])}, {"lm": {"max_new": 8, "eos": []}})
+    s.open(2, pipeline, {"lm": ("tokens", [1, 2, 3])}, {"lm": {"max_new": 8, "eos": []}})
     for _ in range(4):
         for l in s.tick(0):
             s.complete(l.id, [5 if r.kind == "autoregressive" else [(("bytes", b"\0\0"), 2)] for r in l.rows], 0.001)
@@ -101,9 +101,9 @@ def test_diffusion_node():
     s = PyScheduler(8 * MB, 2 * MB)
     latent = s.page_class("latent", MB)
     s.register("dit", max_tokens=8, max_rows=8, steps=3, state_pages=(latent, 2))
-    plan = {"nodes": [{"name": "dit", "stepper": "dit", "outputs": ["dit.latents"]}],
+    pipeline = {"nodes": [{"name": "dit", "stepper": "dit", "outputs": ["dit.latents"]}],
             "streams": [{"name": "dit.latents"}], "outputs": ["dit.latents"]}
-    s.open(1, plan, {"dit": ("tokens", [207])})
+    s.open(1, pipeline, {"dit": ("tokens", [207])})
     steps = []
     for _ in range(5):
         launches = s.tick(0)
@@ -119,7 +119,7 @@ def test_diffusion_node():
     assert s.available(latent) == 8
 
 
-def test_bad_plan_is_rejected():
+def test_bad_pipeline_is_rejected():
     s, _ = lm_scheduler()
     import pytest
 

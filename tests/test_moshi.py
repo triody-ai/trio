@@ -13,7 +13,7 @@ import torch
 moshi_pkg = pytest.importorskip("moshi")
 from moshi.models import lm as kyutai  # noqa: E402
 
-from omni import plan  # noqa: E402
+from omni import pipeline  # noqa: E402
 from omni.engine import Engine, chunk_for  # noqa: E402
 from omni.models import moshi as pp  # noqa: E402
 from omni.stepper import Binding, Manifest, Stepper  # noqa: E402
@@ -241,7 +241,7 @@ def follow_the_reference(tmp_path, monkeypatch, context: int = 64, n_frames: int
     engine = Engine("cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
     for s in steppers:
         engine.add(s)
-    p = plan.personaplex()
+    p = pipeline.personaplex()
     p.nodes.pop()  # no decoder here: the codes are the output
     p.streams = [s for s in p.streams if s.name != "mimi_dec.pcm"]
     p.outputs = [p.stream("moshi.text"), p.stream("moshi.codes")]
@@ -298,9 +298,9 @@ def test_mimi_steppers_stream_as_kyutai_does():
     for s in steppers:
         engine.add(s)
     # Encode: mic -> codes pages; the pages are read back here, as Moshi would.
-    enc = plan.Plan()
+    enc = pipeline.Pipeline()
     enc.output(enc.add("mimi_enc", enc.input("mic"), outputs=("codes",)))
-    dec = plan.Plan()
+    dec = pipeline.Pipeline()
     dec.output(dec.add("mimi_dec", dec.input("codes"), outputs=("pcm",)))
     pages = steppers[0].pages
     ppc = steppers[0].ppc

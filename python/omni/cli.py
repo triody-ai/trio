@@ -65,7 +65,7 @@ def serve_h3(a: argparse.Namespace) -> None:
 def generate(a: argparse.Namespace) -> None:
     if a.pipeline == "h3":
         return generate_h3(a)
-    from . import plan
+    from . import pipeline
     from .engine import Engine, chunk_for
     from .models import decoder
     from .tokenizer import Detokenizer, Tokenizer
@@ -91,7 +91,7 @@ def generate(a: argparse.Namespace) -> None:
 
     sampling = {"max_new": a.max_new, "temperature": a.temperature, "eos": sorted(tok.eos | set(lm.cfg.eos))}
     node = lm.manifest.name  # an omni checkpoint's thinker, too
-    engine.open(plan.llm(node), {node: ("tokens", prompt)}, {node: sampling}, on_event=on_event)
+    engine.open(pipeline.llm(node), {node: ("tokens", prompt)}, {node: sampling}, on_event=on_event)
     while engine.step():
         pass
     dt = time.perf_counter() - t0
@@ -150,7 +150,7 @@ def generate_h3(a: argparse.Namespace) -> None:
         loaded = time.perf_counter() - t0
         cv, tokens = request.canvas, request.prompts["encoder"][1]
         print(f"loaded in {loaded:.1f}s: {cv.frames} frames at {cv.width}x{cv.height}, {len(tokens)} prompt tokens, "
-              f"{steppers[1].manifest.steps} steps\n{engine.explain(request.plan)}", file=sys.stderr)
+              f"{steppers[1].manifest.steps} steps\n{engine.explain(request.pipeline)}", file=sys.stderr)
         _run_h3(a, engine, request, loaded, steppers)
 
 
@@ -211,12 +211,12 @@ def convert_dit(a: argparse.Namespace) -> None:
 
 
 def explain(a: argparse.Namespace) -> None:
-    from . import plan
+    from . import pipeline
 
-    plans = {"llm": plan.llm("lm"), "orpheus": plan.orpheus(), "dit": plan.diffusion("dit", decoder="vae"),
-             "qwen-omni": plan.qwen_omni(), "qwen3-omni": plan.qwen3_omni(), "h3": plan.h3(),
-             "h3-fl2va": plan.h3("fl2va"), "h3-ref2va": plan.h3("ref2va"), "personaplex": plan.personaplex()}
-    print(plans[a.pipeline].explain())
+    pipelines = {"llm": pipeline.llm("lm"), "orpheus": pipeline.orpheus(), "dit": pipeline.diffusion("dit", decoder="vae"),
+             "qwen-omni": pipeline.qwen_omni(), "qwen3-omni": pipeline.qwen3_omni(), "h3": pipeline.h3(),
+             "h3-fl2va": pipeline.h3("fl2va"), "h3-ref2va": pipeline.h3("ref2va"), "personaplex": pipeline.personaplex()}
+    print(pipelines[a.pipeline].explain())
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -228,7 +228,7 @@ def main(argv: list[str] | None = None) -> None:
     c.add_argument("--out", required=True)
     c.set_defaults(fn=convert_dit)
 
-    e = sub.add_parser("explain", help="print the plan a pipeline runs: what each node reads and writes")
+    e = sub.add_parser("explain", help="print a pipeline: what each node reads and writes")
     e.add_argument("pipeline", choices=["llm", "orpheus", "dit", "qwen-omni", "qwen3-omni", "h3", "h3-fl2va", "h3-ref2va", "personaplex"])
     e.set_defaults(fn=explain)
 

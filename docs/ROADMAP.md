@@ -94,12 +94,12 @@ are usually there already.
 
 ## Any-to-any
 
-A model that decides mid-answer to draw or to speak needs a plan that
+A model that decides mid-answer to draw or to speak needs a pipeline that
 grows: nodes appended to a running request (STREAMS.md 5).
 
 ## Tensor parallel
 
-Steppers declare sharding at layer boundaries; a pass splits the plan's
+Steppers declare sharding at layer boundaries; a pass splits the pipeline's
 nodes across devices and inserts collectives. One scheduler decision per
 tick, broadcast to the group.
 

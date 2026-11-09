@@ -21,7 +21,7 @@ import httpx
 
 def prompt_text(words: int, seed: int) -> str:
     rng = random.Random(seed)
-    vocab = ["page", "table", "stream", "kernel", "memory", "device", "batch", "token", "window", "clock", "arena", "plan"]
+    vocab = ["page", "table", "stream", "kernel", "memory", "device", "batch", "token", "window", "clock", "arena", "pipeline"]
     return " ".join(rng.choice(vocab) for _ in range(words))
 
 

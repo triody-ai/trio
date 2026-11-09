@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from omni import plan
+from omni import pipeline
 from omni.engine import Clock, Engine
 from omni.models.snac import AUDIO_BASE, CODEBOOK, END_OF_SPEECH, FRAME_SAMPLES, OrpheusCodes, Snac
 from omni.stepper import Binding, Manifest, Stepper
@@ -41,7 +41,7 @@ def test_tokens_become_audio_frames():
     events = []
     prompt = [1, 2, 3, 4, 5, 6, 7, 8]
     sampling = {"max_new": 1 + 7 * 5, "eos": [END_OF_SPEECH], "temperature": 0.0}
-    engine.open(plan.orpheus(), {"lm": ("tokens", prompt)}, {"lm": sampling}, clocks={"snac.audio": Clock(0, 24000.0)},
+    engine.open(pipeline.orpheus(), {"lm": ("tokens", prompt)}, {"lm": sampling}, clocks={"snac.audio": Clock(0, 24000.0)},
                   on_event=events.append)
     while engine.step():
         pass

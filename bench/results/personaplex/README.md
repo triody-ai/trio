@@ -20,7 +20,7 @@ The first 106 frames agree token for token: the model listens (PAD)
 while the user speaks and opens with the same word. From there the two
 part, as two bf16 implementations do once they sample over a long
 context; both answer the question about rice. On a tiny random checkpoint
-in the release's layout the plan follows a port of the reference's loop
+in the release's layout the pipeline follows a port of the reference's loop
 frame for frame, text and codes (`tests/test_moshi.py`).
 
 ## Calls at once
@@ -30,7 +30,7 @@ Every call: a frame of 1920 samples every 80 ms, in real time, for 30 s
 microphone appended as the frame comes; the frame's audio back through
 Mimi, the model and Mimi. A frame is **late** when its audio comes more
 than a frame (80 ms) after the microphone gave it: the next frame is
-already there. Latency is microphone in to speaker out, the whole plan.
+already there. Latency is microphone in to speaker out, the whole pipeline.
 The engine runs on a thread of its own, as the server runs it, with
 the three steppers on two lanes (the decoder apart).
 

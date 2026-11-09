@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from omni import plan
+from omni import pipeline
 from omni.engine import Engine
 from omni.models.llama import Llama
 
@@ -31,7 +31,7 @@ def generate(path, prompts, n, graphs: bool, prefill: bool | None = None):
     results = []
     for p in prompts:
         acc = []
-        engine.open(plan.llm("lm"), {"lm": ("tokens", p)}, {"lm": {"max_new": n, "eos": [], "temperature": 0.0}}, on_event=acc.append)
+        engine.open(pipeline.llm("lm"), {"lm": ("tokens", p)}, {"lm": {"max_new": n, "eos": [], "temperature": 0.0}}, on_event=acc.append)
         results.append(acc)
     while engine.step():
         pass

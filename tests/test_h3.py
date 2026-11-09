@@ -16,10 +16,10 @@ import numpy as np
 import pytest
 import torch
 
-from omni import plan
+from omni import pipeline
 from omni.engine import Engine
 from omni.models import h3
-from omni.plan import Plan
+from omni.pipeline import Pipeline
 from omni.stepper import Binding, Manifest, Stepper
 
 diffusers = pytest.importorskip("diffusers")
@@ -215,7 +215,7 @@ def test_the_encoder_gives_qwen3_vl_s_hidden_state_at_its_layer(checkpoint, max_
     engine = Engine("cpu", memory=64 * MB)
     encoder = h3.Encoder(str(root), torch.float32, layer=LAYER, tokens_per_page=4, max_tokens=max_tokens)
     engine.add(encoder)
-    p = Plan()
+    p = Pipeline()
     _, hidden = p.add("encoder", outputs=("text", "hidden"))
     p.output(hidden)
     ids = tokens(root)
@@ -246,7 +246,7 @@ def test_denoising_matches_diffusers_step_for_step(checkpoint):
     transformer = h3.H3(str(root), c, steps=4, dtype=torch.float32)
     engine.add(encoder)
     engine.add(transformer)
-    p = Plan()
+    p = Pipeline()
     _, hidden = p.add("encoder", outputs=("text", "hidden"))
     p.output(p.add("h3", hidden, outputs=("latents",)))
     ids = tokens(root)
@@ -323,7 +323,7 @@ def denoised(root, devices: int, kind: str = "cpu", dtype: torch.dtype = torch.f
         engine.add(h3.H3(str(root), c, steps=4, dtype=dtype), device=tuple(range(devices)))
         engine.add(h3.Encoder(str(root), dtype, tokens_per_page=4))
         engine.add(Latents(c.page_floats))
-        p = Plan()
+        p = Pipeline()
         _, hidden = p.add("encoder", outputs=("text", "hidden"))
         p.output(p.add("latents", p.add("h3", hidden, outputs=("latents",)), outputs=("bytes",)))
         events = []
@@ -389,7 +389,7 @@ def test_the_encoder_sees_pictures_as_qwen3_vl_does(checkpoint):
     engine.add(h3.Vision(str(root), torch.float32))
     encoder = h3.Encoder(str(root), torch.float32, tokens_per_page=4)
     engine.add(encoder)
-    p = Plan()
+    p = Pipeline()
     seen = p.add("vision", p.input("pictures"), outputs=("tokens",))
     _, hidden = p.add("encoder", seen, outputs=("text", "hidden"))
     p.output(hidden)
@@ -426,7 +426,7 @@ def test_fl2va_denoising_matches_diffusers_step_for_step(checkpoint):
     engine.add(h3.Vision(str(root), torch.float32))
     engine.add(h3.Encoder(str(root), torch.float32, tokens_per_page=4))
     engine.add(h3.Conditioner(str(root), c, torch.float32))
-    p = Plan()
+    p = Pipeline()
     seen = p.add("vision", p.input("pictures"), outputs=("tokens",))
     _, hidden = p.add("encoder", seen, outputs=("text", "hidden"))
     rows = p.add("conditioner", p.input("conditions"), outputs=("rows",))
@@ -472,7 +472,7 @@ def fl2va_latents(root, devices: int) -> torch.Tensor:
         engine.add(h3.Encoder(str(root), torch.float32, tokens_per_page=4))
         engine.add(h3.Conditioner(str(root), c, torch.float32))
         engine.add(Latents(c.page_floats))
-        p = Plan()
+        p = Pipeline()
         seen = p.add("vision", p.input("pictures"), outputs=("tokens",))
         _, hidden = p.add("encoder", seen, outputs=("text", "hidden"))
         rows = p.add("conditioner", p.input("conditions"), outputs=("rows",))
@@ -593,7 +593,7 @@ def test_ref2va_denoising_matches_diffusers_step_for_step(checkpoint):
     encoder = h3.Encoder(str(root), torch.float32, tokens_per_page=4)
     engine.add(encoder)
     engine.add(h3.Conditioner(str(root), c, torch.float32))
-    p = Plan()
+    p = Pipeline()
     seen = p.add("vision", p.input("pictures"), outputs=("tokens",))
     _, hidden = p.add("encoder", seen, outputs=("text", "hidden"))
     rows = p.add("conditioner", p.input("conditions"), outputs=("rows",))
@@ -790,7 +790,7 @@ def denoised_each(root, default: h3.Canvas, conds: list[list[int]], largest: h3.
                    device=tuple(range(devices)))
         engine.add(h3.Encoder(str(root), torch.float32, tokens_per_page=4))
         engine.add(Latents(big.page_floats))
-        p = Plan()
+        p = Pipeline()
         _, hidden = p.add("encoder", outputs=("text", "hidden"))
         p.output(p.add("latents", p.add("h3", hidden, outputs=("latents",)), outputs=("bytes",)))
         events = {i: [] for i in range(len(conds))}
@@ -876,7 +876,7 @@ def decoded(root, devices: int) -> bytes:
         engine.add(h3.Encoder(str(root), torch.float32, tokens_per_page=4))
         engine.add(Frames(str(root), c, torch.float32), device=tuple(range(devices)))
         events = []
-        engine.open(plan.h3(), {"encoder": ("tokens", tokens(root))}, {"encoder": {"max_new": 0}},
+        engine.open(pipeline.h3(), {"encoder": ("tokens", tokens(root))}, {"encoder": {"max_new": 0}},
                       conds={"h3": ("tokens", [7])}, on_event=events.append)
         while engine.step():
             pass
@@ -893,7 +893,7 @@ def test_the_mp4_comes_a_clip_at_a_time(checkpoint):
     engine.add(h3.Encoder(str(root), torch.float32, tokens_per_page=4))
     engine.add(h3.Decoder(str(root), c, torch.float32))
     chunks = []
-    engine.open(plan.h3(), {"encoder": ("tokens", tokens(root))}, {"encoder": {"max_new": 0}},
+    engine.open(pipeline.h3(), {"encoder": ("tokens", tokens(root))}, {"encoder": {"max_new": 0}},
                   conds={"h3": ("tokens", [7])}, on_event=lambda e: e[0] == "output" and chunks.append(e[5][1]))
     while engine.step():
         pass
@@ -988,7 +988,7 @@ def test_on_cuda_in_bfloat16_the_encoder_and_transformer_stay_close(checkpoint):
     model = h3.H3(str(root), c, steps=4, dtype=torch.bfloat16)
     engine.add(encoder)
     engine.add(model)
-    p = Plan()
+    p = Pipeline()
     _, hidden = p.add("encoder", outputs=("text", "hidden"))
     p.output(hidden)
     ids, got = tokens(root), []

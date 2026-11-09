@@ -18,7 +18,7 @@ The four data structures, in this order:
   Like a stepper motor, it never decides when to move; the scheduler
   pulses it.
 - **Page**: the state a stepper keeps between steps.
-- **Plan**: which streams a request joins, and through which steppers.
+- **Pipeline**: which streams a request joins, and through which steppers.
 
 The scheduler does one thing: it keeps every clock on time.
 
@@ -34,7 +34,7 @@ The scheduler does one thing: it keeps every clock on time.
 | clock | A stream's: `start`, `rate`, `lead`. Position p is due at its time, `start + p / rate`. |
 | deadline | The scheduler's reading of a clock: the time, less the lead, inherited upstream through each reader's period. |
 | period, budget | A stepper's reservation: the seconds between the steps it is promised, and the seconds a launch must fit. |
-| node | A stepper's place in a plan: the streams it reads, if any, and the streams it writes. Named for its stepper. |
+| node | A stepper's place in a pipeline: the streams it reads, if any, and the streams it writes. Named for its stepper. |
 | input, output | `p.input("media")` is a stream the client gives; `p.output(...)` the streams the client reads. |
 | autoregressive | A stepper that advances one position a step, each sampled token the next one's input. A node of one that reads a stream takes a page from it for every -1 of its prompt, then one a step. |
 | stride, lookback, first | A window stepper: every step takes `stride` new positions with `lookback` before them, starting at `first` and growing to `stride`. |
@@ -42,7 +42,7 @@ The scheduler does one thing: it keeps every clock on time.
 | `cuda_streams` | A lane's CUDA streams. The only other streams in omni. |
 
 How a node advances is its stepper's to say, once, in its manifest; a
-plan only names steppers. A request names what it means: prompts,
+pipeline only names steppers. A request names what it means: prompts,
 sampling and conds by node; clocks and inputs by stream.
 
 ## What it reads like
@@ -61,11 +61,11 @@ class Dit(Stepper):
     manifest = Manifest(name="dit", steps=50, state_pages=...)
 ```
 
-A plan joins streams through steppers:
+A pipeline joins streams through steppers:
 
 ```python
-def qwen3_omni(thinker="thinker", talker="talker", wav="code2wav") -> Plan:
-    p = Plan()
+def qwen3_omni(thinker="thinker", talker="talker", wav="code2wav") -> Pipeline:
+    p = Pipeline()
     text, hidden = p.add(thinker, outputs=("text", "hidden"))
     codes = p.add(talker, hidden, outputs=("codes",))
     p.output(text, p.add(wav, codes, outputs=("audio",)))
@@ -76,7 +76,7 @@ A request is said by name:
 
 ```python
 rid = engine.open(
-    plan,
+    pipeline,
     prompts={"thinker": ("tokens", ids)},
     sampling={"thinker": {"temperature": 0.0}, "talker": {"temperature": 0.9}},
     clocks={"code2wav.audio": Clock(start=time.monotonic() + 0.3, rate=24_000, lead=0.05)},
@@ -84,7 +84,7 @@ rid = engine.open(
 engine.truncate(rid, "thinker.text", at=pos)   # barge-in: the talker and code2wav roll back with it
 ```
 
-And a plan prints as what it is (`Engine.explain`; `omni explain` prints
+And a pipeline prints as what it is (`Engine.explain`; `omni explain` prints
 the wiring without a model loaded):
 
 ```

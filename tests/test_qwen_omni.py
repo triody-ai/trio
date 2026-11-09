@@ -5,7 +5,7 @@ import json
 import pytest
 import torch
 
-from omni import plan
+from omni import pipeline
 from omni.engine import Engine, chunk_for
 from omni.models.qwen_omni import Chunk, Encoder, Talker, Thinker, Token2Wav, behind, configs, positions
 
@@ -113,7 +113,7 @@ def hf_run(model, prompt, thinker_new, talker_new, eos=255, audio=None, image=No
 
 def omni_run(path, prompt, thinker_new, talker_new, max_tokens=64, device="cpu", wav=None, chunk=120, tpp=4,
              eos=(CODEC_PAD, CODEC_END), media=None, first=0):
-    """Run the plan; `media` are the encoder's elements for the prompt's AUDIO and IMAGE tokens, in order.  The
+    """Run the pipeline; `media` are the encoder's elements for the prompt's AUDIO and IMAGE tokens, in order.  The
     vocoder is `wav`, or token2wav in chunks of `chunk` codes, the first of `first`."""
     steppers = [Thinker(str(path), dtype=torch.float32, tokens_per_page=tpp, max_tokens=max_tokens),
                 Talker(str(path), dtype=torch.float32, tokens_per_page=tpp, max_tokens=max_tokens),
@@ -123,7 +123,7 @@ def omni_run(path, prompt, thinker_new, talker_new, max_tokens=64, device="cpu",
     engine = Engine(device, memory=64 * MB, chunk_bytes=chunk_for(steppers))
     for s in steppers:
         engine.add(s)
-    p = plan.qwen_omni(encoder="encoder" if media else None)
+    p = pipeline.qwen_omni(encoder="encoder" if media else None)
     p.output(p.stream("talker.codes"))
     t, k, w = "thinker", "talker", "token2wav"
     inputs = None
@@ -158,7 +158,7 @@ def omni_runs(path, prompts, thinker_new, talker_new, device="cpu", tpp=4, overl
     engine = Engine(device, memory=64 * MB, chunk_bytes=chunk_for(steppers), overlap=overlap)
     for s in steppers:
         engine.add(s)
-    p = plan.qwen_omni()
+    p = pipeline.qwen_omni()
     t, k, w = "thinker", "talker", "token2wav"
     events = []
     for prompt in prompts:

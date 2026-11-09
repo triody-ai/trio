@@ -103,11 +103,11 @@ def hf_run(model, prompt, thinker_new, talker_new, speaker="Ethan"):
 
 def omni_run(path, prompt, thinker_new, talker_new, speaker="ethan", context=64, chunk=25, first=1, tpp=4,
              device="cpu", overlap=None):
-    """Run the plan, greedy everywhere: the text, the codes [groups, frames] and the audio.  code2wav decodes
+    """Run the pipeline, greedy everywhere: the text, the codes [groups, frames] and the audio.  code2wav decodes
     `chunk` frames a step, the first `first`, each with `context` frames before it (by default more than any
     test's answer: every chunk sees all that came before, as transformers' one decode does).  On several
     devices the thinker has the first, the talker and code2wav the last."""
-    from omni import plan
+    from omni import pipeline
     from omni.engine import Engine, chunk_for
     from omni.models.qwen3_omni import Code2Wav, Talker, Thinker
 
@@ -118,7 +118,7 @@ def omni_run(path, prompt, thinker_new, talker_new, speaker="ethan", context=64,
     last = len(engine.devices) - 1
     for i, s in enumerate(steppers):
         engine.add(s, device=0 if i == 0 else last, emit_device=last if i == 0 else None)
-    p = plan.qwen3_omni()
+    p = pipeline.qwen3_omni()
     p.output(p.stream("talker.codes"))
     t, k = "thinker", "talker"
     users = user_spans(prompt)
@@ -247,7 +247,7 @@ def test_predictor_graph_matches_eager(tmp_path):
 
 def test_requests_together_sound_as_alone(tmp_path):
     """Two answers at once: the talker batches its rows, code2wav its equal windows; each is what it is alone."""
-    from omni import plan
+    from omni import pipeline
     from omni.engine import Engine, chunk_for
     from omni.models.qwen3_omni import Code2Wav, Talker, Thinker
 
@@ -259,7 +259,7 @@ def test_requests_together_sound_as_alone(tmp_path):
     engine = Engine("cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
     for s in steppers:
         engine.add(s)
-    p = plan.qwen3_omni()
+    p = pipeline.qwen3_omni()
     t, k = "thinker", "talker"
     events = []
     for prompt in prompts:

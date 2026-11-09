@@ -5,7 +5,7 @@ import json
 import pytest
 import torch
 
-from omni import plan
+from omni import pipeline
 from omni.engine import Engine
 from omni.models.dit import Dit
 from omni.stepper import Binding, Manifest, Stepper
@@ -82,12 +82,12 @@ class LatentStats(Stepper):
         return outs
 
 
-def test_diffusion_plan_hands_the_latent_on(tmp_path):
+def test_diffusion_pipeline_hands_the_latent_on(tmp_path):
     make(tmp_path)
     engine, dit = bound(tmp_path, steps=3)
     engine.add(LatentStats())
     events = []
-    p = plan.diffusion("dit", decoder="stats")
+    p = pipeline.diffusion("dit", decoder="stats")
     before = engine.core.available(dit.binding.state_class)
     engine.open(p, {"dit": ("tokens", [7, 123])}, on_event=events.append)
     engine.open(p, {"dit": ("tokens", [3])}, on_event=events.append)

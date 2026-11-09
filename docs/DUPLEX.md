@@ -31,15 +31,15 @@ MiniCPM-o 4.5（每 1 s 一拍的决策式）。先单路做对，再多路。�
 ## 图
 
 ```python
-def personaplex(enc="mimi_enc", lm="moshi", dec="mimi_dec") -> Plan:
-    p = Plan()
+def personaplex(enc="mimi_enc", lm="moshi", dec="mimi_dec") -> Pipeline:
+    p = Pipeline()
     heard = p.add(enc, p.input("mic"), outputs=("codes",))            # 窗：1920 个采样点一步，常驻卷积状态
     text, said = p.add(lm, heard, outputs=("text", "codes"))         # 自回归：一步读一页，出一帧
     p.output(text, p.add(dec, said, outputs=("pcm",)))               # 窗，播放时钟
     return p
 
-def minicpm_o(perceive="perceive", lm="omni", speech="speech", flow="flow") -> Plan:
-    p = Plan()
+def minicpm_o(perceive="perceive", lm="omni", speech="speech", flow="flow") -> Pipeline:
+    p = Pipeline()
     seen = p.add(perceive, p.input("mic"), p.input("cam"), outputs=("tokens",))   # 窗：16000 个采样点一步，读两条流
     text, hidden = p.add(lm, seen, outputs=("text", "hidden"))                     # 自回归：一拍读一个元素，采到停
     pcm = p.add(flow, p.add(speech, hidden, outputs=("s3",)), outputs=("pcm",))    # 读页采到停；窗，播放时钟
@@ -60,7 +60,7 @@ outputs   omni.text, flow.pcm
 
 ## 要改的数据，五条
 
-每一条都是改 Stream、Plan 或节点的状态，不是在 `sched.rs` 里加分支。每条写明第一个
+每一条都是改 Stream、Pipeline 或节点的状态，不是在 `sched.rs` 里加分支。每条写明第一个
 使用者，它也是测试。
 
 ### 1. 输入流常开
@@ -232,7 +232,7 @@ stepper 有 CUDA graph 和融合 kernel，还没写；80 ms 声学延迟是模�
 
 ## 服务
 
-`/v1/realtime`，OpenAI Realtime 协议，WebSocket。两个模型同一端点，plan 从 checkpoint
+`/v1/realtime`，OpenAI Realtime 协议，WebSocket。两个模型同一端点，pipeline 从 checkpoint
 的 `model_type` 推出来，和 `DECODERS` 选 stepper 一样；`omni serve nvidia/personaplex-7b-v1`
 不带任何 pipeline 参数就是全双工。`input_audio_buffer.append` 的 PCM 直接 `append` 到 `mic`；摄像头帧用一个扩展事件
 `append` 到 `cam`，带它在音频时间线上的位置；`response.output_audio.delta` 从 `pcm`
@@ -275,6 +275,6 @@ stepper 有 CUDA graph 和融合 kernel，还没写；80 ms 声学延迟是模�
 ## 不动的东西
 
 - Stepper 契约：`manifest`、`bind`、`step`。
-- Plan：节点和流，只多了常开的输入。
+- Pipeline：节点和流，只多了常开的输入。
 - Page：arena 不知道页里是什么。
 - 调度：EDF、可加成本、显存即准入。多的两件事是它的推论。

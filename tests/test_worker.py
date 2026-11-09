@@ -6,7 +6,7 @@ import os
 import pytest
 import torch
 
-from omni import plan
+from omni import pipeline
 from omni.engine import Engine
 from omni.models.llama import Llama
 from omni.stepper import Binding, Manifest, Stepper
@@ -64,7 +64,7 @@ class Ranks(Stepper):
 
 def run(engine, prompt, n=3, node="echo"):
     events = []
-    engine.open(plan.llm(node), {node: ("tokens", prompt)}, {node: {"max_new": n, "eos": [], "temperature": 0.0}},
+    engine.open(pipeline.llm(node), {node: ("tokens", prompt)}, {node: {"max_new": n, "eos": [], "temperature": 0.0}},
                   on_event=events.append)
     while engine.step():
         pass
@@ -109,7 +109,7 @@ def test_a_dead_worker_stops_the_engine_and_says_which():
 def test_a_stepper_on_a_group_is_one_rank_s_program_and_its_leader_reports():
     with Engine("cpu,cpu", memory=8 * MB, processes=True) as engine:
         engine.add(Ranks(), device=(0, 1))
-        assert engine.explain(plan.llm("ranks")) == "ranks    autoregressive, sequence over cpu,cpu  -> ranks.text\noutputs  ranks.text"
+        assert engine.explain(pipeline.llm("ranks")) == "ranks    autoregressive, sequence over cpu,cpu  -> ranks.text\noutputs  ranks.text"
         tokens, last = run(engine, [1, 2], 3, "ranks")
     assert tokens == [6, 18, 54] and last[0] == "finished"
 

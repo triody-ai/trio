@@ -31,7 +31,7 @@
   <path d="M505 86 V100" stroke="#8c959f" stroke-width="1.3" marker-end="url(#k)"/>
   <path d="M745 86 V100" stroke="#8c959f" stroke-width="1.3" marker-end="url(#k)"/>
 
-  <!-- ===== plans: three DAGs ===== -->
+  <!-- ===== pipelines: three DAGs ===== -->
   <g font-size="12.5" text-anchor="middle" fill="#1f2328">
     <!-- spoken answer -->
     <rect x="150" y="160" width="62" height="28" rx="14" fill="#ffffff" stroke="#1f2328"/><text x="181" y="179">thinker</text>
@@ -62,7 +62,7 @@
   </g>
   <text x="505" y="226" text-anchor="middle" font-size="12" fill="#0969da">each sink's clock sets the deadline of every node upstream</text>
 
-  <!-- every node of every plan goes to the one scheduler -->
+  <!-- every node of every pipeline goes to the one scheduler -->
   <g stroke="#0969da" stroke-width="1.2" opacity="0.55">
     <path d="M181 232 L380 268"/><path d="M255 232 L420 268"/><path d="M334 232 L460 268"/>
     <path d="M501 232 L505 268"/>

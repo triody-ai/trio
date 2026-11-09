@@ -27,7 +27,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 import numpy as np
 
-from . import plan
+from . import pipeline as pipelines
 from .audio import decode_wav, resample
 from .engine import Clock, Engine, chunk_for
 from .models import decoder
@@ -52,24 +52,24 @@ class Server:
             raise ValueError(f"pipeline must be one of {PIPELINES}")
         self.model = model
         self.pipeline = pipeline
-        self.text_plan = self.speech_plan = self.image_plan = self.omni_plan = None
+        self.text_pipeline = self.speech_pipeline = self.image_pipeline = self.omni_pipeline = None
         #: Spoken answers: the voices, the audio's rate, the system prompt the model speaks under (if it needs one).
         self.voices: list[str] = []
         self.sample_rate = 24000
         self.system_prompt: str | None = None
-        self.media_plans: dict[bool, plan.Plan] = {}  # the plans taking clips and images, by whether the answer is spoken
+        self.media_pipelines: dict[bool, pipelines.Pipeline] = {}  # the pipelines taking clips and images, by whether the answer is spoken
         steppers = []
         if pipeline in ("llm", "orpheus", "qwen-omni", "qwen3-omni"):
             self.lm = decoder(model, dtype=dtype, max_tokens=max_tokens)
             self.tok = Tokenizer(self.lm.path)
             self.eos = sorted(self.tok.eos | set(self.lm.cfg.eos))
-            self.text_plan = plan.llm(self.lm.manifest.name)
+            self.text_pipeline = pipelines.llm(self.lm.manifest.name)
             steppers.append(self.lm)
         if pipeline == "orpheus":
             from .models.snac import OrpheusCodes, Snac
 
             steppers += [OrpheusCodes(), Snac()]
-            self.speech_plan = plan.orpheus(lm=self.lm.manifest.name)
+            self.speech_pipeline = pipelines.orpheus(lm=self.lm.manifest.name)
         if pipeline == "qwen-omni":
             from .models.qwen_omni import Encoder, Talker, Token2Wav
 
@@ -77,20 +77,20 @@ class Server:
             self.wav = Token2Wav(model)
             self.encoder = Encoder(model, dtype=dtype)
             steppers += [self.talker, self.wav, self.encoder]
-            self.omni_plan = plan.qwen_omni()
+            self.omni_pipeline = pipelines.qwen_omni()
             from .models.qwen_omni import SAMPLE_RATE, SYSTEM_PROMPT
 
             self.voices, self.sample_rate, self.system_prompt = self.wav.names, SAMPLE_RATE, SYSTEM_PROMPT
             encoder = self.encoder.manifest.name
-            self.media_plans = {False: plan.llm(self.lm.manifest.name, encoder=encoder),
-                                True: plan.qwen_omni(encoder=encoder)}
+            self.media_pipelines = {False: pipelines.llm(self.lm.manifest.name, encoder=encoder),
+                                True: pipelines.qwen_omni(encoder=encoder)}
         if pipeline == "qwen3-omni":
             from .models import qwen3_omni
 
             self.talker = qwen3_omni.Talker(model, dtype=dtype, max_tokens=max_tokens)
             self.wav = qwen3_omni.Code2Wav(model)
             steppers += [self.talker, self.wav]
-            self.omni_plan = plan.qwen3_omni()
+            self.omni_pipeline = pipelines.qwen3_omni()
             # transformers speaks as Ethan unless told otherwise; so does a request that names no voice.
             names = sorted(self.talker.speakers, key=lambda n: n != "ethan")
             self.voices, self.sample_rate = [n.capitalize() for n in names], qwen3_omni.SAMPLE_RATE
@@ -101,15 +101,15 @@ class Server:
             from .models.vae import VaeDecoder
 
             steppers += [Dit(model, dtype=dtype, steps=steps, guidance=guidance), VaeDecoder(model, dtype=dtype)]
-            self.image_plan = plan.diffusion("dit", decoder="vae")
-        #: Full duplex: the plan a call runs on, and its model, behind /v1/realtime.
-        self.duplex_plan = self.duplex = None
+            self.image_pipeline = pipelines.diffusion("dit", decoder="vae")
+        #: Full duplex: the pipeline a call runs on, and its model, behind /v1/realtime.
+        self.duplex_pipeline = self.duplex = None
         if pipeline == "personaplex":
             from .models import moshi
 
             self.duplex = moshi.Moshi(model, dtype=dtype, max_rows=sessions)
             steppers += [moshi.MimiEncoder(model, slots=sessions), self.duplex, moshi.MimiDecoder(model, slots=sessions)]
-            self.duplex_plan = plan.personaplex()
+            self.duplex_pipeline = pipelines.personaplex()
             self.sample_rate = moshi.SAMPLE_RATE
             self.voices = sorted(f.stem for f in (self.duplex.path / "voices").rglob("*.pt")) if (self.duplex.path / "voices").exists() else []
         self.engine = Engine(device, memory, chunk_for(steppers))
@@ -136,18 +136,18 @@ class Server:
         self._thread.start()
 
     def warm(self, words: int = 1500) -> None:
-        """Before the first request: a short prompt and a long one through the plan the server answers with, so
+        """Before the first request: a short prompt and a long one through the pipeline the server answers with, so
         the kernels each needs (Triton compiles one per block size) are compiled now and not on someone's time."""
-        if self.text_plan is None:
+        if self.text_pipeline is None:
             return
         for n in (8, words):  # the MoE kernel takes bigger blocks past 512 tokens
             text = self.tok.chat([{"role": "user", "content": " ".join(["page"] * n)}], add_generation_prompt=True)
             prompt = self.tok.encode(text)[: self.lm.cfg.max_position // 2]
-            plan_, prompts, sampling, clocks, conds, inputs = _request(
-                self, prompt, {"max_tokens": 4, "temperature": 0}, self.voices[0] if self.omni_plan else None)
+            pipeline_, prompts, sampling, clocks, conds, inputs = _request(
+                self, prompt, {"max_tokens": 4, "temperature": 0}, self.voices[0] if self.omni_pipeline else None)
             sampling = {node: {**s, "max_new": min(s["max_new"], 8)} for node, s in sampling.items()}
             done = threading.Event()
-            self.engine.open(plan_, prompts, sampling, clocks, conds=conds, inputs=inputs,
+            self.engine.open(pipeline_, prompts, sampling, clocks, conds=conds, inputs=inputs,
                                on_event=lambda e: e[0] != "output" and done.set())
             done.wait()
 
@@ -166,7 +166,7 @@ class Server:
         self._stop.set()
         self._thread.join()
 
-    async def generate(self, plan_: plan.Plan, prompts: dict, sampling: dict, clocks: dict | None = None,
+    async def generate(self, pipeline_: pipelines.Pipeline, prompts: dict, sampling: dict, clocks: dict | None = None,
                        conds: dict | None = None, inputs: dict | None = None) -> AsyncIterator[tuple]:
         """Yield engine events for one request; abort it if the consumer goes away."""
         self.loop = asyncio.get_running_loop()
@@ -174,7 +174,7 @@ class Server:
         with self.engine.lock:
             rid = self.engine.next_id
             self.queues[rid] = queue
-        rid = self.engine.open(plan_, prompts, sampling, clocks, conds=conds, inputs=inputs)
+        rid = self.engine.open(pipeline_, prompts, sampling, clocks, conds=conds, inputs=inputs)
         done = False
         try:
             while not done:
@@ -186,8 +186,8 @@ class Server:
             if not done:
                 self.engine.abort(rid)
 
-    def open(self, plan_: plan.Plan, prompt: list[int], media: list) -> tuple[list[int], dict, list[int]]:
-        """The prompt with each clip's and image's token opened into its placeholders; the media as the plan's input; the images' grids."""
+    def open(self, pipeline_: pipelines.Pipeline, prompt: list[int], media: list) -> tuple[list[int], dict, list[int]]:
+        """The prompt with each clip's and image's token opened into its placeholders; the media as the pipeline's input; the images' grids."""
         tokens = {self.encoder.audio_token, self.encoder.image_token}
         if [t for t in prompt if t in tokens] != [m.token for m in media]:
             raise ValueError("the prompt's clips and images do not match the ones given")
@@ -198,9 +198,9 @@ class Server:
         inputs = {"media": [(("bytes", m.payload), m.tokens) for m in media]}
         return opened, inputs, [d for m in media if m.grid for d in m.grid]
 
-    def omni_request(self, plan_: plan.Plan, prompt: list[int], sampling: dict, voice: str, inputs: dict | None,
+    def omni_request(self, pipeline_: pipelines.Pipeline, prompt: list[int], sampling: dict, voice: str, inputs: dict | None,
                      grids: list[int]) -> tuple:
-        """What to open for text and speech from one chat prompt: plan, prompts, sampling, clocks, conds, inputs."""
+        """What to open for text and speech from one chat prompt: pipeline, prompts, sampling, clocks, conds, inputs."""
         if self.pipeline == "qwen3-omni":
             return self._omni3_request(prompt, sampling, voice)
         speaker = self.wav.speakers[voice]
@@ -211,7 +211,7 @@ class Server:
         talker = {**self.talker.sampling, "max_new": min(self.talker.sampling["max_new"], room)}
         t, k, w = self.lm.manifest.name, self.talker.manifest.name, self.wav.manifest.name
         return (
-            plan_,
+            pipeline_,
             {t: ("tokens", prompt), k: ("tokens", [-1] * (len(prompt) + 2))},
             {t: sampling, k: talker},
             {f"{w}.audio": self.playback()},
@@ -236,7 +236,7 @@ class Server:
         talker = {**self.talker.sampling, "max_new": min(self.talker.sampling["max_new"], room)}
         t, k, w = self.lm.manifest.name, self.talker.manifest.name, self.wav.manifest.name
         return (
-            self.omni_plan,
+            self.omni_pipeline,
             {t: ("tokens", prompt), k: ("tokens", [-1] * heard)},
             {t: {**sampling, "max_new": max(2, sampling["max_new"])}, k: talker},
             {f"{w}.audio": self.playback()},
@@ -349,7 +349,7 @@ def _media(server: Server, messages: list) -> tuple[list, list]:
                 if kind in ("video", "video_url", "input_video") or "video" in part:
                     raise ValueError("video input is not supported")
                 if kind in ("input_audio", "image_url"):
-                    if not server.media_plans:
+                    if not server.media_pipelines:
                         raise ValueError("server takes no clips or images (serve a Qwen-Omni checkpoint with --pipeline qwen-omni)")
                     if kind == "input_audio":
                         media.append(_clip(server, part.get("input_audio")))
@@ -368,22 +368,22 @@ def _request(server: Server, prompt: list[int], body: dict, voice: str | None, m
     sampling = _sampling(body, server.eos)
     inputs, grids = None, []
     if media:
-        plan_ = server.media_plans[voice is not None]
-        prompt, inputs, grids = server.open(plan_, prompt, media)
+        pipeline_ = server.media_pipelines[voice is not None]
+        prompt, inputs, grids = server.open(pipeline_, prompt, media)
     else:
-        plan_ = server.text_plan if voice is None else server.omni_plan
+        pipeline_ = server.text_pipeline if voice is None else server.omni_pipeline
     limit = server.lm.cfg.max_position
     if len(prompt) + sampling["max_new"] > limit:
         raise TooLong(f"prompt ({len(prompt)}) plus max_tokens ({sampling['max_new']}) exceeds the context of {limit}")
     if voice is not None:
-        return server.omni_request(plan_, prompt, sampling, voice, inputs, grids)
-    lm = _lm(plan_)
-    return plan_, {lm: ("tokens", prompt)}, {lm: sampling}, None, {lm: ("tokens", grids)} if grids else None, inputs
+        return server.omni_request(pipeline_, prompt, sampling, voice, inputs, grids)
+    lm = _lm(pipeline_)
+    return pipeline_, {lm: ("tokens", prompt)}, {lm: sampling}, None, {lm: ("tokens", grids)} if grids else None, inputs
 
 
-def _lm(plan_: plan.Plan) -> str:
-    """The language model's node: the writer of the plan's first output, its text."""
-    return plan_.writer(plan_.outputs[0]).name
+def _lm(pipeline_: pipelines.Pipeline) -> str:
+    """The language model's node: the writer of the pipeline's first output, its text."""
+    return pipeline_.writer(pipeline_.outputs[0]).name
 
 
 async def _run(server: Server, request: Request, submission: tuple, body: dict):
@@ -449,24 +449,24 @@ def create_app(server: Server) -> Starlette:
         return JSONResponse({"error": "server has no language model"}, status_code=400)
 
     async def models(_: Request):
-        pipelines = [name for name, p in (("text", server.text_plan), ("speech", server.speech_plan), ("image", server.image_plan),
-                                          ("omni", server.omni_plan)) if p]
-        inputs = [name for name, p in (("text", server.text_plan), ("audio", server.media_plans), ("image", server.media_plans)) if p]
-        if server.duplex_plan is not None:
+        pipelines = [name for name, p in (("text", server.text_pipeline), ("speech", server.speech_pipeline), ("image", server.image_pipeline),
+                                          ("omni", server.omni_pipeline)) if p]
+        inputs = [name for name, p in (("text", server.text_pipeline), ("audio", server.media_pipelines), ("image", server.media_pipelines)) if p]
+        if server.duplex_pipeline is not None:
             pipelines.append("realtime")
         return JSONResponse({"object": "list", "data": [{"id": server.model, "object": "model", "owned_by": "omni",
                                                          "pipelines": pipelines, "inputs": inputs, "voices": server.voices}]})
 
     async def page(_: Request):
         """A call from the browser: the microphone up, the answer down, both at once."""
-        if server.duplex_plan is None:
+        if server.duplex_pipeline is None:
             return no_text()
         from pathlib import Path
 
         return HTMLResponse((Path(__file__).parent / "static" / "realtime.html").read_text())
 
     async def chat(request: Request):
-        if server.text_plan is None:
+        if server.text_pipeline is None:
             return no_text()
         body = await request.json()
         voice = fmt = None
@@ -477,7 +477,7 @@ def create_app(server: Server) -> Starlette:
             return JSONResponse({"error": str(e)}, status_code=400)
         if "audio" in (body.get("modalities") or []):
             # OpenAI's audio chat: the text goes into the audio transcript, the speech is base64 in the message.
-            if server.omni_plan is None:
+            if server.omni_pipeline is None:
                 return JSONResponse({"error": "server has no omni pipeline (serve a Qwen-Omni checkpoint with --pipeline qwen-omni)"}, status_code=400)
             if _stops(body):
                 return JSONResponse({"error": "stop strings cannot cut speech"}, status_code=400)
@@ -545,7 +545,7 @@ def create_app(server: Server) -> Starlette:
         })
 
     async def completions(request: Request):
-        if server.text_plan is None:
+        if server.text_pipeline is None:
             return no_text()
         body = await request.json()
         p = body["prompt"]
@@ -577,7 +577,7 @@ def create_app(server: Server) -> Starlette:
         return JSONResponse(obj(text, finish))
 
     async def speech(request: Request):
-        if server.speech_plan is None:
+        if server.speech_pipeline is None:
             return JSONResponse({"error": "server has no speech pipeline"}, status_code=400)
         from .models.snac import ORPHEUS_SAMPLING, SAMPLE_RATE, orpheus_prompt
 
@@ -591,13 +591,13 @@ def create_app(server: Server) -> Starlette:
         if fmt not in ("wav", "pcm"):
             return JSONResponse({"error": "response_format must be wav or pcm"}, status_code=400)
         # Every sample inherits a deadline from when playback starts.
-        clocks = {server.speech_plan.outputs[0].name: server.playback()}
+        clocks = {server.speech_pipeline.outputs[0].name: server.playback()}
         lm = server.lm.manifest.name
 
         async def stream():
             if fmt == "wav":
                 yield wav_header(SAMPLE_RATE)
-            async for e in server.generate(server.speech_plan, {lm: ("tokens", prompt)}, {lm: sampling}, clocks):
+            async for e in server.generate(server.speech_pipeline, {lm: ("tokens", prompt)}, {lm: sampling}, clocks):
                 if e[0] == "output":
                     yield e[5][1]
                 elif e[0] == "failed":
@@ -606,7 +606,7 @@ def create_app(server: Server) -> Starlette:
         return StreamingResponse(stream(), media_type=f"audio/{fmt}")
 
     async def images(request: Request):
-        if server.image_plan is None:
+        if server.image_pipeline is None:
             return JSONResponse({"error": "server has no image pipeline"}, status_code=400)
         body = await request.json()
         # Class-conditional DiT: the prompt is an ImageNet class index.
@@ -620,7 +620,7 @@ def create_app(server: Server) -> Starlette:
 
         async def one(i: int):
             cond = [label] if seed is None else [label, int(seed) + i]
-            async for e in server.generate(server.image_plan, {"dit": ("tokens", cond)}, {}):
+            async for e in server.generate(server.image_pipeline, {"dit": ("tokens", cond)}, {}):
                 if e[0] == "output":
                     results[i] = base64.b64encode(e[5][1]).decode()
                 elif e[0] == "failed":
@@ -635,7 +635,7 @@ def create_app(server: Server) -> Starlette:
         mono) as it is heard; the server sends `response.output_audio.delta` {delta} (base64 PCM16) and
         `response.output_audio_transcript.delta` {delta} as the model speaks.  Full duplex: both flow at once.
         `input_audio_buffer.commit` ends the call; so does hanging up."""
-        if server.duplex_plan is None:
+        if server.duplex_pipeline is None:
             await ws.close(code=1008, reason="server has no full-duplex model")
             return
         await ws.accept()
@@ -653,7 +653,7 @@ def create_app(server: Server) -> Starlette:
                     prompt, cond = duplex.prompt(voice, session.get("instructions", ""))
                     temperature = float(session.get("temperature", duplex.sampling["temperature"]))
                     sampling = {**duplex.sampling, "temperature": temperature}
-                    rid = server.engine.open(server.duplex_plan, {"moshi": ("tokens", prompt)}, {"moshi": sampling},
+                    rid = server.engine.open(server.duplex_pipeline, {"moshi": ("tokens", prompt)}, {"moshi": sampling},
                                                conds={"moshi": cond})
                     server.queues[rid] = asyncio.Queue()
                     asyncio.ensure_future(duplex_out(ws, server, rid, duplex))

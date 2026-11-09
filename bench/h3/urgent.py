@@ -22,7 +22,7 @@ import threading
 import time
 from pathlib import Path
 
-from omni import cli, plan
+from omni import cli, pipeline
 from omni.engine import Clock
 from omni.models import h3
 
@@ -107,7 +107,7 @@ def main(argv: list[str] | None = None) -> None:
         requests = h3.Requests(a.model)
         make = lambda seed: requests.make(a.prompt, seed, a.seconds, a.frames, (a.height, a.width))  # noqa: E731
         loaded = time.perf_counter() - t0
-        print(f"loaded in {loaded:.1f}s\n{engine.explain(plan.h3())}", file=sys.stderr)
+        print(f"loaded in {loaded:.1f}s\n{engine.explain(pipeline.h3())}", file=sys.stderr)
         log = logging.getLogger("omni")
         log.setLevel(logging.DEBUG)
         launches = Launches()

@@ -1,8 +1,8 @@
-//! Plan: which streams a request joins, and through which steppers.
+//! Pipeline: which streams a request joins, and through which steppers.
 //!
-//! A plan is nodes and streams.  A node names the stepper that advances it,
+//! A pipeline is nodes and streams.  A node names the stepper that advances it,
 //! the streams it reads, if any, and the streams it writes; a stream no node
-//! writes is one the client gives.  A plan is data: it can be printed,
+//! writes is one the client gives.  A pipeline is data: it can be printed,
 //! compared and transformed by passes.  Model math never appears here.
 
 #[derive(Clone, Debug, PartialEq)]
@@ -28,16 +28,16 @@ pub struct Stream {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Plan {
+pub struct Pipeline {
     pub nodes: Vec<Node>,
     pub streams: Vec<Stream>,
     /// Streams the client reads.
     pub outputs: Vec<usize>,
 }
 
-impl Plan {
+impl Pipeline {
     /// A stream the client gives, as much of it at a time as its window says (a wide one unless
-    /// the plan narrows it: what is given whole at open fits whatever the window).
+    /// the pipeline narrows it: what is given whole at open fits whatever the window).
     pub fn input(&mut self, name: &str) -> usize {
         self.stream(name, 1 << 20)
     }
@@ -101,7 +101,7 @@ impl Plan {
         self.nodes.iter().position(|n| n.outputs.contains(&s))
     }
 
-    /// The nodes that read stream `s`, in plan order.
+    /// The nodes that read stream `s`, in pipeline order.
     pub fn readers(&self, s: usize) -> impl Iterator<Item = usize> + '_ {
         (0..self.nodes.len()).filter(move |&n| self.nodes[n].inputs.contains(&s))
     }
@@ -116,7 +116,7 @@ impl Plan {
 
     pub fn validate(&self) -> Result<(), String> {
         if self.nodes.is_empty() {
-            return Err("plan has nothing to run".into());
+            return Err("pipeline has nothing to run".into());
         }
         let missing = |s: usize| s >= self.streams.len();
         for (i, s) in self.streams.iter().enumerate() {
@@ -178,15 +178,15 @@ impl Plan {
         if order.len() == n {
             Ok(order)
         } else {
-            Err("plan has a cycle".into())
+            Err("pipeline has a cycle".into())
         }
     }
 }
 
-/// A transformation that preserves what the plan computes.
+/// A transformation that preserves what the pipeline computes.
 pub trait Pass {
     fn name(&self) -> &str;
-    fn run(&self, plan: &mut Plan) -> Result<(), String>;
+    fn run(&self, pipeline: &mut Pipeline) -> Result<(), String>;
 }
 
 /// Put every node on one device.
@@ -196,20 +196,22 @@ impl Pass for Place {
     fn name(&self) -> &str {
         "place"
     }
-    fn run(&self, plan: &mut Plan) -> Result<(), String> {
-        for n in &mut plan.nodes {
+    fn run(&self, pipeline: &mut Pipeline) -> Result<(), String> {
+        for n in &mut pipeline.nodes {
             n.device = self.0;
         }
         Ok(())
     }
 }
 
-pub fn run_passes(plan: &mut Plan, passes: &[&dyn Pass]) -> Result<(), String> {
-    plan.validate()?;
+pub fn run_passes(pipeline: &mut Pipeline, passes: &[&dyn Pass]) -> Result<(), String> {
+    pipeline.validate()?;
     for p in passes {
-        p.run(plan).map_err(|e| format!("pass {}: {e}", p.name()))?;
-        plan.validate()
-            .map_err(|e| format!("pass {} broke the plan: {e}", p.name()))?;
+        p.run(pipeline)
+            .map_err(|e| format!("pass {}: {e}", p.name()))?;
+        pipeline
+            .validate()
+            .map_err(|e| format!("pass {} broke the pipeline: {e}", p.name()))?;
     }
     Ok(())
 }
@@ -218,8 +220,8 @@ pub fn run_passes(plan: &mut Plan, passes: &[&dyn Pass]) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    fn tts() -> Plan {
-        let mut p = Plan::default();
+    fn tts() -> Pipeline {
+        let mut p = Pipeline::default();
         let text = p.add("lm", "llama", None, &["text"], 64)[0];
         p.outputs = p.add("codec", "snac", Some(text), &["audio"], 64);
         p
@@ -250,7 +252,7 @@ mod tests {
 
     #[test]
     fn a_node_reading_two_streams_waits_for_both_writers() {
-        let mut p = Plan::default();
+        let mut p = Pipeline::default();
         let text = p.add("encoder", "llama", None, &["hidden"], 64)[0];
         let rows = p.add("conditioner", "vae", None, &["rows"], 64)[0];
         p.outputs = p.add_reading("dit", "dit", &[text, rows], &["latents"], 64);
@@ -265,11 +267,11 @@ mod tests {
     }
 
     #[test]
-    fn a_plan_of_inputs_alone_is_refused() {
-        let mut p = Plan::default();
+    fn a_pipeline_of_inputs_alone_is_refused() {
+        let mut p = Pipeline::default();
         let media = p.input("media");
         p.outputs.push(media);
-        assert_eq!(p.validate(), Err("plan has nothing to run".into()));
+        assert_eq!(p.validate(), Err("pipeline has nothing to run".into()));
     }
 
     #[test]

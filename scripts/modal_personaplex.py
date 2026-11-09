@@ -176,11 +176,11 @@ def _check(engine, moshi, wav: str) -> dict:
     """omni, greedy, over the clip the reference ran: how many frames of text agree before they part."""
     import sentencepiece
 
-    from omni import plan
+    from omni import pipeline
 
     ref = json.loads((RUNS / "reference.json").read_text())
     sp = sentencepiece.SentencePieceProcessor(str(MODEL / "tokenizer_spm_32k_3.model"))
-    p = plan.personaplex()
+    p = pipeline.personaplex()
     prompt, cond = moshi.prompt(VOICE, TEXT)
     events: list = []
     rid = engine.open(p, {"moshi": ("tokens", prompt)}, {"moshi": {**moshi.sampling, "temperature": 0.0}},
@@ -234,12 +234,12 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
     """
     import numpy as np
 
-    from omni import plan
+    from omni import pipeline
     from omni.engine import Clock
     from omni.models.moshi import FRAME, SAMPLE_RATE
 
     period = FRAME / SAMPLE_RATE
-    p = plan.personaplex()
+    p = pipeline.personaplex()
     prompt, cond = moshi.prompt(VOICE, TEXT)
     frames = int(seconds / period)
     clips = [_frames(wav, offset_frames=(7 * i) % 100) for i in range(n)]
@@ -446,7 +446,7 @@ def probe(graphs: bool = True) -> str:
     faulthandler.dump_traceback_later(60, repeat=True, file=sys.stderr)
     logging.basicConfig(level=logging.DEBUG, format="%(threadName)s %(message)s", stream=sys.stdout)
     logging.getLogger("torch").setLevel(logging.WARNING)
-    from omni import plan
+    from omni import pipeline
 
     wav = str(RUNS / f"input_{int(SECONDS)}s.wav")
     engine, moshi = _engine(slots=4, memory=0.7)

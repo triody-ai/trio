@@ -1,4 +1,4 @@
-//! Streams: bounded, position-stamped channels between nodes of a plan.
+//! Streams: bounded, position-stamped channels between nodes of a pipeline.
 //!
 //! A stream carries elements that cover a range of positions (tokens, audio
 //! samples, frames).  The producer may run ahead of the slowest consumer by

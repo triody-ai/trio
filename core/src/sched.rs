@@ -1,4 +1,4 @@
-//! Scheduler: turns requests on plans into launches on one device.
+//! Scheduler: turns requests on pipelines into launches on one device.
 //!
 //! The unit of scheduling is a step, never a request.  Every tick, for each
 //! stepper, the runnable nodes are ordered by the deadline of what they will
@@ -17,7 +17,7 @@ use std::hash::{Hash, Hasher};
 
 use crate::cost::{CostModel, Resource};
 use crate::page::{Arena, ClassId, OutOfMemory, PageId};
-use crate::plan::Plan;
+use crate::pipeline::Pipeline;
 use crate::stream::{Clock, Element, Payload, Stream};
 
 pub type RequestId = u64;
@@ -310,12 +310,12 @@ impl NodeState {
 }
 
 struct Request {
-    plan: Plan,
+    pipeline: Pipeline,
     /// The stepper of each node.
     steppers: Vec<StepperId>,
     nodes: Vec<NodeState>,
-    /// One per stream of the plan.  Reader `i` of a stream is the `i`-th node
-    /// that reads it, in plan order; the client, if it reads the stream, comes
+    /// One per stream of the pipeline.  Reader `i` of a stream is the `i`-th node
+    /// that reads it, in pipeline order; the client, if it reads the stream, comes
     /// last.
     streams: Vec<Stream>,
     arrival: u64,
@@ -407,7 +407,7 @@ impl Scheduler {
     pub fn open(
         &mut self,
         id: RequestId,
-        plan: Plan,
+        pipeline: Pipeline,
         prompts: HashMap<usize, Payload>,
         sampling: HashMap<usize, SamplingParams>,
         clocks: HashMap<usize, Clock>,
@@ -415,13 +415,13 @@ impl Scheduler {
         now_ns: u64,
         inputs: HashMap<usize, Vec<(Payload, u64)>>,
     ) -> Result<(), String> {
-        plan.validate()?;
+        pipeline.validate()?;
         if self.requests.contains_key(&id) {
             return Err(format!("request {id} already exists"));
         }
-        let mut steppers = Vec::with_capacity(plan.nodes.len());
-        let mut nodes = Vec::with_capacity(plan.nodes.len());
-        for (n, node) in plan.nodes.iter().enumerate() {
+        let mut steppers = Vec::with_capacity(pipeline.nodes.len());
+        let mut nodes = Vec::with_capacity(pipeline.nodes.len());
+        for (n, node) in pipeline.nodes.iter().enumerate() {
             let cond = conds.get(&n).cloned();
             let stepper = self
                 .stepper(&node.stepper)
@@ -496,7 +496,7 @@ impl Scheduler {
         }
         // A step must have room on every further output for its positions and two more (`runnable`): a prompt
         // whose smallest chunk has none would wait forever.  Say so now.
-        for (n, node) in plan.nodes.iter().enumerate() {
+        for (n, node) in pipeline.nodes.iter().enumerate() {
             let spec = &self.steppers[steppers[n]].spec;
             if let (Advance::Autoregressive, Some(Payload::Tokens(t))) =
                 (spec.advance, prompts.get(&n))
@@ -504,39 +504,40 @@ impl Scheduler {
                 let step = (t.len() as u64).min(spec.max_tokens as u64) + spec.emit_extra as u64;
                 if let Some(&s) = node.outputs[1..]
                     .iter()
-                    .find(|&&s| plan.streams[s].window < step)
+                    .find(|&&s| pipeline.streams[s].window < step)
                 {
                     return Err(format!(
                         "node {} has a prompt of {} tokens, and a step of it would push {} positions on {}, whose window is {}",
                         node.name,
                         t.len(),
                         step,
-                        plan.streams[s].name,
-                        plan.streams[s].window
+                        pipeline.streams[s].name,
+                        pipeline.streams[s].window
                     ));
                 }
             }
         }
         if let Some(s) = clocks.keys().find(|&&s| {
-            plan.writer(s)
-                .is_some_and(|n| plan.nodes[n].outputs[0] != s)
+            pipeline
+                .writer(s)
+                .is_some_and(|n| pipeline.nodes[n].outputs[0] != s)
         }) {
             return Err(format!(
                 "a clock dates {}, which is neither given nor a node's first output",
-                plan.streams[*s].name
+                pipeline.streams[*s].name
             ));
         }
-        if let Some(s) = inputs.keys().find(|&&s| plan.writer(s).is_some()) {
+        if let Some(s) = inputs.keys().find(|&&s| pipeline.writer(s).is_some()) {
             return Err(format!(
                 "the client cannot give {}, which a node writes",
-                plan.streams[*s].name
+                pipeline.streams[*s].name
             ));
         }
-        let mut streams = Vec::with_capacity(plan.streams.len());
-        for (s, spec) in plan.streams.iter().enumerate() {
-            let readers = plan.readers(s).count() + plan.outputs.contains(&s) as usize;
+        let mut streams = Vec::with_capacity(pipeline.streams.len());
+        for (s, spec) in pipeline.streams.iter().enumerate() {
+            let readers = pipeline.readers(s).count() + pipeline.outputs.contains(&s) as usize;
             let clock = clocks.get(&s).copied();
-            let stream = if plan.writer(s).is_some() {
+            let stream = if pipeline.writer(s).is_some() {
                 Stream::new(spec.window, readers.max(1), clock)
             } else if let Some(given) = inputs.get(&s).filter(|e| !e.is_empty()) {
                 // Given whole: it is all there from the start, whatever its window says.
@@ -556,7 +557,7 @@ impl Scheduler {
         self.requests.insert(
             id,
             Request {
-                plan,
+                pipeline,
                 steppers,
                 nodes,
                 streams,
@@ -570,9 +571,9 @@ impl Scheduler {
         Ok(())
     }
 
-    /// The plan request `id` runs on.
-    pub fn plan(&self, id: RequestId) -> Option<&Plan> {
-        self.requests.get(&id).map(|r| &r.plan)
+    /// The pipeline request `id` runs on.
+    pub fn pipeline(&self, id: RequestId) -> Option<&Pipeline> {
+        self.requests.get(&id).map(|r| &r.pipeline)
     }
 
     /// More of a stream the client gives: `elements`, each a payload and the positions it covers, behind
@@ -615,8 +616,8 @@ impl Scheduler {
     /// Stream `s` of a request, which the client gives: its name and the stream.
     fn given(req: Option<&mut Request>, s: usize) -> Result<(&str, &mut Stream), String> {
         let req = req.ok_or("unknown request")?;
-        let name = &req.plan.streams[s].name;
-        if req.plan.writer(s).is_some() {
+        let name = &req.pipeline.streams[s].name;
+        if req.pipeline.writer(s).is_some() {
             return Err(format!(
                 "the client cannot give {name}, which a node writes"
             ));
@@ -673,10 +674,10 @@ impl Scheduler {
     }
 
     fn due(&self, req: &Request, n: usize, pos: u64, way: Way) -> Option<u64> {
-        let mut d = deadline_of(&req.streams[req.plan.nodes[n].outputs[0]], pos);
+        let mut d = deadline_of(&req.streams[req.pipeline.nodes[n].outputs[0]], pos);
         match way {
             Way::Down => {
-                for m in req.plan.downstream(n) {
+                for m in req.pipeline.downstream(n) {
                     let period = (self.period(req.steppers[m]) * 1e9) as u64;
                     let out = self.out_of(req, m, pos);
                     let dm = self
@@ -686,10 +687,10 @@ impl Scheduler {
                 }
             }
             Way::Up => {
-                for &s in &req.plan.nodes[n].inputs {
+                for &s in &req.pipeline.nodes[n].inputs {
                     let q = self.in_of(req, n, pos);
                     let mut ds = deadline_of(&req.streams[s], q);
-                    if let Some(w) = req.plan.writer(s) {
+                    if let Some(w) = req.pipeline.writer(s) {
                         ds = earliest(ds, self.due(req, w, q, way));
                     }
                     d = earliest(d, ds);
@@ -702,7 +703,7 @@ impl Scheduler {
     /// Position of reader `m`'s outputs that position `pos` of its input goes into.
     fn out_of(&self, req: &Request, m: usize, pos: u64) -> u64 {
         let spec = &self.steppers[req.steppers[m]].spec;
-        let main = &req.streams[req.plan.nodes[m].outputs[0]];
+        let main = &req.streams[req.pipeline.nodes[m].outputs[0]];
         match (&req.nodes[m], spec.advance) {
             (_, Advance::Window { stride, .. }) => window_out(&req.nodes[m], main, stride, pos),
             // One token a position: the prompt yields output 0, every later position one more.
@@ -727,7 +728,7 @@ impl Scheduler {
     /// has not yet, for the next step, since the earliest due of what a step reads binds it.
     fn in_of(&self, req: &Request, n: usize, pos: u64) -> u64 {
         let spec = &self.steppers[req.steppers[n]].spec;
-        let main = &req.streams[req.plan.nodes[n].outputs[0]];
+        let main = &req.streams[req.pipeline.nodes[n].outputs[0]];
         match (&req.nodes[n], spec.advance) {
             (_, Advance::Window { stride, .. }) => window_in(&req.nodes[n], main, stride, pos),
             (
@@ -803,7 +804,7 @@ impl Scheduler {
             if req.failed {
                 continue;
             }
-            for (n, node) in req.plan.nodes.iter().enumerate() {
+            for (n, node) in req.pipeline.nodes.iter().enumerate() {
                 if req.steppers[n] != stepper || !self.runnable(req, n) {
                     continue;
                 }
@@ -923,7 +924,7 @@ impl Scheduler {
                 if input.closed().is_some() && input.head() < reading.warmup {
                     return Some(format!(
                         "node {} got {} of its {} prompt positions",
-                        req.plan.nodes[n].name,
+                        req.pipeline.nodes[n].name,
                         input.head(),
                         reading.warmup
                     ));
@@ -950,7 +951,7 @@ impl Scheduler {
                         done: false,
                         ..
                     } if per_element != 1 || *computed == tokens.len() => {
-                        &req.streams[req.plan.nodes[n].inputs[0]]
+                        &req.streams[req.pipeline.nodes[n].inputs[0]]
                     }
                     _ => continue,
                 };
@@ -978,7 +979,7 @@ impl Scheduler {
     }
 
     fn runnable(&self, req: &Request, n: usize) -> bool {
-        let outputs = &req.plan.nodes[n].outputs;
+        let outputs = &req.pipeline.nodes[n].outputs;
         let main = &req.streams[outputs[0]];
         match &req.nodes[n] {
             NodeState::Autoregressive {
@@ -1041,7 +1042,7 @@ impl Scheduler {
             }
             NodeState::Denoise { cond, done, .. } => {
                 // A node that reads streams sees all of them at every step: it waits for every one to close.
-                let whole = req.plan.nodes[n]
+                let whole = req.pipeline.nodes[n]
                     .inputs
                     .iter()
                     .all(|&s| req.streams[s].closed().is_some());
@@ -1106,7 +1107,7 @@ impl Scheduler {
         if let Advance::Denoise { steps } = spec.advance {
             let req = &self.requests[&id];
             // Every stream it reads, whole, one after another.
-            let elements: Vec<Element> = req.plan.nodes[n]
+            let elements: Vec<Element> = req.pipeline.nodes[n]
                 .inputs
                 .iter()
                 .flat_map(|&s| {
@@ -1179,7 +1180,7 @@ impl Scheduler {
             }
         };
         let req = self.requests.get_mut(&id).unwrap();
-        let outputs = &req.plan.nodes[n].outputs;
+        let outputs = &req.pipeline.nodes[n].outputs;
         match &mut req.nodes[n] {
             NodeState::Autoregressive {
                 tokens,
@@ -1376,8 +1377,8 @@ impl Scheduler {
         let n = row.node;
         let spec = self.steppers[self.requests[&id].steppers[n]].spec.clone();
         let req = self.requests.get_mut(&id).unwrap();
-        let main = req.plan.nodes[n].outputs[0];
-        let second = req.plan.nodes[n].outputs.get(1).copied();
+        let main = req.pipeline.nodes[n].outputs[0];
+        let second = req.pipeline.nodes[n].outputs.get(1).copied();
         let mut consumed_input: Option<u64> = None;
         let mut finished = false;
         match (&row.kind, &mut req.nodes[n]) {
@@ -1479,7 +1480,7 @@ impl Scheduler {
                 }
                 // Over when it has nothing left to say and nothing left to read: a node that reads a
                 // stream stops at a stop token until the stream brings more, and ends once it closed.
-                let drained = match (&req.plan.nodes[n].inputs[..], reading.as_ref()) {
+                let drained = match (&req.pipeline.nodes[n].inputs[..], reading.as_ref()) {
                     ([s, ..], Some(f)) => req.streams[*s].closed() == Some(f.consumed),
                     _ => true,
                 };
@@ -1514,7 +1515,7 @@ impl Scheduler {
                 if over {
                     *done = true;
                     finished = true;
-                    for &s in &req.plan.nodes[n].outputs {
+                    for &s in &req.pipeline.nodes[n].outputs {
                         req.streams[s].close();
                     }
                 }
@@ -1672,8 +1673,8 @@ impl Scheduler {
         }
         if finished {
             // A done node reads no more: its cursors must not hold their writers back.
-            for s in req.plan.nodes[n].inputs.clone() {
-                let reader = req.plan.readers(s).position(|m| m == n).unwrap();
+            for s in req.pipeline.nodes[n].inputs.clone() {
+                let reader = req.pipeline.readers(s).position(|m| m == n).unwrap();
                 dropped.extend(req.streams[s].release(reader));
             }
         }
@@ -1686,8 +1687,8 @@ impl Scheduler {
     fn emit(&mut self, id: RequestId) {
         let req = self.requests.get_mut(&id).unwrap();
         let mut dropped = Vec::new();
-        for &o in &req.plan.outputs {
-            let client = req.plan.readers(o).count();
+        for &o in &req.pipeline.outputs {
+            let client = req.pipeline.readers(o).count();
             let s = &mut req.streams[o];
             let elems: Vec<ElementOut> = s
                 .read(client)
@@ -1704,7 +1705,7 @@ impl Scheduler {
             for element in elems {
                 self.events.push(Event::Output {
                     request: id,
-                    stream: req.plan.streams[o].name.clone(),
+                    stream: req.pipeline.streams[o].name.clone(),
                     element,
                 });
             }
@@ -1752,7 +1753,7 @@ impl Scheduler {
     fn finish(&mut self, id: RequestId, n: usize) {
         let req = self.requests.get_mut(&id).unwrap();
         let spec = &self.steppers[req.steppers[n]].spec;
-        for &s in &req.plan.nodes[n].outputs {
+        for &s in &req.pipeline.nodes[n].outputs {
             req.streams[s].close();
         }
         match &mut req.nodes[n] {
@@ -1773,8 +1774,8 @@ impl Scheduler {
             NodeState::Window { done, .. } | NodeState::Denoise { done, .. } => *done = true,
         }
         let mut dropped = Vec::new();
-        for s in req.plan.nodes[n].inputs.clone() {
-            let reader = req.plan.readers(s).position(|m| m == n).unwrap();
+        for s in req.pipeline.nodes[n].inputs.clone() {
+            let reader = req.pipeline.readers(s).position(|m| m == n).unwrap();
             dropped.extend(req.streams[s].release(reader));
         }
         self.release_elements(dropped);
@@ -1897,7 +1898,7 @@ impl Scheduler {
     pub fn truncate(&mut self, id: RequestId, s: usize, pos: u64) -> Result<(), String> {
         let req = self.requests.get(&id).ok_or("unknown request")?;
         let n = req
-            .plan
+            .pipeline
             .writer(s)
             .ok_or("cannot truncate a stream the client gives")?;
         // Everything downstream is rewound too: refuse before touching anything.
@@ -1908,7 +1909,7 @@ impl Scheduler {
 
     /// Whether node `n` and everything downstream of it can be rewound.
     fn rewindable(req: &Request, n: usize) -> Result<(), String> {
-        if req.plan.nodes[n].outputs.len() > 1 {
+        if req.pipeline.nodes[n].outputs.len() > 1 {
             return Err("cannot truncate a node that writes more than one stream".into());
         }
         match &req.nodes[n] {
@@ -1918,7 +1919,7 @@ impl Scheduler {
             NodeState::Denoise { .. } => return Err("cannot truncate a denoising node".into()),
             _ => {}
         }
-        req.plan
+        req.pipeline
             .downstream(n)
             .try_for_each(|m| Self::rewindable(req, m))
     }
@@ -1926,7 +1927,7 @@ impl Scheduler {
     /// Rewind node `n` to output position `pos`, and the nodes downstream to what that leaves them.
     fn rewind(&mut self, id: RequestId, n: usize, pos: u64) {
         let req = self.requests.get_mut(&id).unwrap();
-        let main = req.plan.nodes[n].outputs[0];
+        let main = req.pipeline.nodes[n].outputs[0];
         let dropped = req.streams[main].truncate(pos);
         let head = req.streams[main].head();
         self.release_elements(dropped);
@@ -1983,12 +1984,12 @@ impl Scheduler {
             NodeState::Denoise { .. } => unreachable!("refused by rewindable"),
         }
         let downstream: Vec<(usize, u64)> = req
-            .plan
+            .pipeline
             .downstream(n)
             .map(|m| {
                 let out = match self.steppers[req.steppers[m]].spec.advance {
                     Advance::Window { stride, .. } => {
-                        let main = &req.streams[req.plan.nodes[m].outputs[0]];
+                        let main = &req.streams[req.pipeline.nodes[m].outputs[0]];
                         window_out(&req.nodes[m], main, stride, head)
                     }
                     _ => 0,
@@ -2004,8 +2005,8 @@ impl Scheduler {
 
 /// Node `n`'s input, the one stream it advances over: (its reader index on the stream, the stream).
 fn input_reader(req: &Request, n: usize) -> (usize, usize) {
-    let s = req.plan.nodes[n].inputs[0];
-    let reader = req.plan.readers(s).position(|m| m == n).unwrap();
+    let s = req.pipeline.nodes[n].inputs[0];
+    let reader = req.pipeline.readers(s).position(|m| m == n).unwrap();
     (reader, s)
 }
 
@@ -2198,8 +2199,8 @@ mod tests {
         (s, id, kv)
     }
 
-    fn lm_plan() -> Plan {
-        let mut p = Plan::default();
+    fn lm_pipeline() -> Pipeline {
+        let mut p = Pipeline::default();
         p.outputs = p.add("ar", "ar", None, &["tokens"], 1 << 20);
         p
     }
@@ -2218,7 +2219,7 @@ mod tests {
         );
         s.open(
             id,
-            lm_plan(),
+            lm_pipeline(),
             prompts,
             sampling,
             HashMap::new(),
@@ -2274,7 +2275,7 @@ mod tests {
     #[test]
     fn a_node_advances_as_its_stepper_says_and_reads_what_that_needs() {
         let mut s = window_sched();
-        let mut p = Plan::default();
+        let mut p = Pipeline::default();
         p.outputs = p.add("window", "window", None, &["out"], 8);
         let err = s.open(
             1,
@@ -2287,7 +2288,7 @@ mod tests {
             HashMap::new(),
         );
         assert_eq!(err, Err("node window has no stream to step over".into()));
-        let mut p = lm_plan();
+        let mut p = lm_pipeline();
         p.add("downstream", "ar", Some(0), &["tokens"], 8);
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(vec![1]));
@@ -2426,7 +2427,7 @@ mod tests {
             let prompts: HashMap<usize, Payload> = prompt.into_iter().map(|p| (0, p)).collect();
             let err = s.open(
                 2,
-                lm_plan(),
+                lm_pipeline(),
                 prompts,
                 HashMap::new(),
                 HashMap::new(),
@@ -2508,7 +2509,7 @@ mod tests {
         );
         s.open(
             1,
-            lm_plan(),
+            lm_pipeline(),
             prompts,
             sampling,
             HashMap::new(),
@@ -2580,7 +2581,7 @@ mod tests {
         );
         s.open(
             1,
-            lm_plan(),
+            lm_pipeline(),
             prompts,
             sampling,
             HashMap::new(),
@@ -2620,7 +2621,7 @@ mod tests {
         );
         s.open(
             2,
-            lm_plan(),
+            lm_pipeline(),
             prompts,
             HashMap::new(),
             clocks,
@@ -2659,7 +2660,7 @@ mod tests {
             );
             s.open(
                 id,
-                lm_plan(),
+                lm_pipeline(),
                 prompts,
                 HashMap::new(),
                 clocks,
@@ -2699,7 +2700,7 @@ mod tests {
             );
             s.open(
                 id,
-                lm_plan(),
+                lm_pipeline(),
                 prompts,
                 sampling,
                 clocks,
@@ -2873,8 +2874,8 @@ mod tests {
         assert_eq!((tokens.as_slice(), *start), ([8].as_slice(), 7));
     }
 
-    fn window_plan() -> Plan {
-        let mut p = Plan::default();
+    fn window_pipeline() -> Pipeline {
+        let mut p = Pipeline::default();
         let ar = p.add("ar", "ar", None, &["tokens"], 4);
         p.outputs = p.add("window", "window", Some(ar[0]), &["out"], 1 << 20);
         p
@@ -2921,7 +2922,7 @@ mod tests {
         );
         s.open(
             1,
-            window_plan(),
+            window_pipeline(),
             prompts,
             sampling,
             HashMap::new(),
@@ -2968,7 +2969,7 @@ mod tests {
     #[test]
     fn a_stepper_in_flight_gets_no_second_launch_while_others_run_on() {
         let mut s = window_sched();
-        let mut p = window_plan();
+        let mut p = window_pipeline();
         p.streams[0].window = 64;
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(vec![1]));
@@ -3037,7 +3038,7 @@ mod tests {
             lookback: 0,
             first: 2,
         };
-        let mut p = Plan::default();
+        let mut p = Pipeline::default();
         let ar = p.add("ar", "ar", None, &["tokens"], 16);
         p.outputs = p.add("window", "window", Some(ar[0]), &["out"], 1 << 20);
         let mut prompts = HashMap::new();
@@ -3120,7 +3121,7 @@ mod tests {
             lookback: 0,
             first: 0,
         };
-        let mut p = Plan::default();
+        let mut p = Pipeline::default();
         let ar = p.add("ar", "ar", None, &["tokens"], 8);
         let kept = p.add("filter", "filter", Some(ar[0]), &["tokens"], 8);
         p.outputs = p.add("window", "window", Some(kept[0]), &["out"], 1 << 20);
@@ -3195,7 +3196,7 @@ mod tests {
     fn deadline_propagates_upstream() {
         let s = window_sched();
         let mut req = Request {
-            plan: window_plan(),
+            pipeline: window_pipeline(),
             steppers: vec![0, 1],
             nodes: vec![
                 NodeState::Autoregressive {
@@ -3261,7 +3262,7 @@ mod tests {
         );
         s.open(
             1,
-            window_plan(),
+            window_pipeline(),
             prompts,
             sampling,
             HashMap::new(),
@@ -3345,7 +3346,7 @@ mod tests {
             per_element: 1,
             context: 0,
         });
-        let mut p = Plan::default();
+        let mut p = Pipeline::default();
         p.outputs = p.add("denoise", "denoise", None, &["out"], 4);
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(vec![207]));
@@ -3459,8 +3460,8 @@ mod stateful_tests {
 
     const MB: usize = 1 << 20;
 
-    fn plan() -> Plan {
-        let mut p = Plan::default();
+    fn pipeline() -> Pipeline {
+        let mut p = Pipeline::default();
         p.outputs = p.add("ar", "recurrent", None, &["tokens"], 1 << 20);
         p
     }
@@ -3500,7 +3501,7 @@ mod stateful_tests {
         );
         s.open(
             1,
-            plan(),
+            pipeline(),
             prompts,
             sampling,
             HashMap::new(),
@@ -3558,7 +3559,7 @@ mod fed_tests {
 
     /// upstream (writes tokens, and pages with `window` positions of room) -> downstream (reads the
     /// pages).
-    fn setup(window: u64) -> (Scheduler, ClassId, Plan) {
+    fn setup(window: u64) -> (Scheduler, ClassId, Pipeline) {
         let mut arena = Arena::new(16 * MB, 2 * MB);
         let kv = arena.class("kv", 512 * 1024);
         let page_class = arena.class("pages", 64 * 1024);
@@ -3581,7 +3582,7 @@ mod fed_tests {
                 context: 0,
             });
         }
-        let mut p = Plan::default();
+        let mut p = Pipeline::default();
         let upstream = p.add("upstream", "upstream", None, &["tokens", "pages"], window);
         p.streams[upstream[0]].window = 1 << 20;
         let codes = p.add(
@@ -3713,7 +3714,7 @@ mod fed_tests {
         assert_eq!(s.arena.available(page_class), 16 * MB / (64 * 1024) - 32);
     }
 
-    fn open(s: &mut Scheduler, p: Plan, id: RequestId, prompt: &[i32], upstream_new: u32) {
+    fn open(s: &mut Scheduler, p: Pipeline, id: RequestId, prompt: &[i32], upstream_new: u32) {
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(prompt.to_vec()));
         prompts.insert(1, Payload::Tokens(vec![-1; prompt.len() + 1]));
@@ -3962,7 +3963,7 @@ mod fed_tests {
                 context: 0,
             });
         }
-        let mut p = Plan::default();
+        let mut p = Pipeline::default();
         let upstream = p.add("upstream", "upstream", None, &["tokens", "pages"], 1 << 20);
         let codes = p.add(
             "downstream",
@@ -4028,7 +4029,7 @@ mod fed_tests {
             per_element: 1,
             context: 0,
         });
-        let mut p = Plan::default();
+        let mut p = Pipeline::default();
         let given = p.input("bytes");
         let embeds = p.add("encoder", "encoder", Some(given), &["pages"], 8);
         p.outputs = p.add(
@@ -4209,7 +4210,7 @@ mod fed_tests {
                 context: 0,
             });
         }
-        let mut p = Plan::default();
+        let mut p = Pipeline::default();
         let given = p.input("bytes");
         let embeds = p.add("encoder", "encoder", Some(given), &["pages"], 8)[0];
         p.outputs = p.add("upstream", "upstream", Some(embeds), &["tokens"], 1 << 20);
@@ -4308,7 +4309,7 @@ mod fed_tests {
     #[test]
     fn a_given_stream_cannot_be_written_by_a_node_or_truncated() {
         let (mut s, _) = encoder_sched(1);
-        let mut p = Plan::default();
+        let mut p = Pipeline::default();
         let given = p.input("bytes");
         p.outputs = p.add("encoder", "encoder", Some(given), &["pages"], 8);
         let mut written = HashMap::new();
@@ -4368,7 +4369,7 @@ mod fed_tests {
     #[test]
     fn a_given_stream_stays_open_and_its_reader_keeps_up_until_it_closes() {
         let (mut s, page_class) = encoder_sched(1);
-        let mut p = Plan::default();
+        let mut p = Pipeline::default();
         let mic = p.input("mic");
         p.streams[mic].window = 4;
         p.outputs = p.add("encoder", "encoder", Some(mic), &["pages"], 8);
@@ -4438,7 +4439,7 @@ mod fed_tests {
     /// mic (given, with a clock) -> encoder (window) -> lm (reads a page a step) -> out, with a clock
     /// of its own: deadlines come down from the microphone and up from the listener, and the earlier
     /// binds.
-    fn duplex_sched() -> (Scheduler, ClassId, Plan) {
+    fn duplex_sched() -> (Scheduler, ClassId, Pipeline) {
         let (mut s, page_class) = encoder_sched(2);
         let kv = s.arena.class("kv", 512 * 1024);
         s.register(StepperSpec {
@@ -4457,7 +4458,7 @@ mod fed_tests {
             per_element: 1,
             context: 0,
         });
-        let mut p = Plan::default();
+        let mut p = Pipeline::default();
         let mic = p.input("mic");
         let heard = p.add("encoder", "encoder", Some(mic), &["pages"], 64)[0];
         p.outputs = p.add("lm", "lm", Some(heard), &["text"], 64);
@@ -4490,7 +4491,7 @@ mod fed_tests {
         );
         let mut two = p.clone();
         let hidden = two.streams.len();
-        two.streams.push(crate::plan::Stream {
+        two.streams.push(crate::pipeline::Stream {
             name: "lm.hidden".into(),
             window: 64,
         });
@@ -4614,7 +4615,7 @@ mod fed_tests {
             per_element: 0,
             context: 0,
         });
-        let mut p = Plan::default();
+        let mut p = Pipeline::default();
         let mic = p.input("mic");
         let heard = p.add("encoder", "encoder", Some(mic), &["pages"], 64)[0];
         p.outputs = p.add("lm", "lm", Some(heard), &["text"], 64);
@@ -4786,7 +4787,7 @@ mod fed_tests {
             per_element: 1,
             context: 6,
         });
-        let mut p = Plan::default();
+        let mut p = Pipeline::default();
         let mic = p.input("mic");
         let heard = p.add("encoder", "encoder", Some(mic), &["pages"], 64)[0];
         p.outputs = p.add("lm", "lm", Some(heard), &["text"], 64);
@@ -4862,7 +4863,7 @@ mod fed_tests {
             per_element: 1,
             context: 0,
         });
-        let mut p = Plan::default();
+        let mut p = Pipeline::default();
         let mic = p.input("mic");
         let heard = p.add("encoder", "encoder", Some(mic), &["pages"], 64)[0];
         p.outputs = p.add("lm", "lm", Some(heard), &["text"], 64);
@@ -5109,7 +5110,7 @@ mod denoise_reads_tests {
     const MB: usize = 1 << 20;
 
     /// encoder (autoregressive, writes text and a page per position) -> denoiser (3 steps, reads the pages).
-    fn setup() -> (Scheduler, ClassId, ClassId, Plan) {
+    fn setup() -> (Scheduler, ClassId, ClassId, Pipeline) {
         let mut arena = Arena::new(16 * MB, 2 * MB);
         let kv = arena.class("kv", 512 * 1024);
         let hidden = arena.class("hidden", 64 * 1024);
@@ -5147,7 +5148,7 @@ mod denoise_reads_tests {
             per_element: 1,
             context: 0,
         });
-        let mut p = Plan::default();
+        let mut p = Pipeline::default();
         let encoder = p.add("encoder", "encoder", None, &["text", "hidden"], 1 << 20);
         p.outputs = p.add(
             "denoiser",
@@ -5159,7 +5160,7 @@ mod denoise_reads_tests {
         (s, hidden, latent, p)
     }
 
-    fn open(s: &mut Scheduler, p: Plan, prompt: &[i32], max_new: u32) {
+    fn open(s: &mut Scheduler, p: Pipeline, prompt: &[i32], max_new: u32) {
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(prompt.to_vec()));
         let mut sampling = HashMap::new();

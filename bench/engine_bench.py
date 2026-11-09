@@ -16,7 +16,7 @@ from collections import defaultdict
 
 import torch
 
-from omni import plan
+from omni import pipeline
 from omni.engine import Engine, chunk_for
 from omni.models import decoder
 
@@ -50,7 +50,7 @@ def main() -> None:
 
     for _ in range(a.requests):
         prompt = [rng.randrange(1, min(vocab, 30000)) for _ in range(a.prompt)]
-        engine.open(plan.llm("lm"), {"lm": ("tokens", prompt)}, {"lm": {"max_new": a.new, "eos": [], "temperature": 0.0}}, on_event=on_event)
+        engine.open(pipeline.llm("lm"), {"lm": ("tokens", prompt)}, {"lm": {"max_new": a.new, "eos": [], "temperature": 0.0}}, on_event=on_event)
 
     steps: dict[tuple[int, int], list[float]] = defaultdict(list)
     t0 = time.perf_counter()

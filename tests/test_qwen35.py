@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from omni import plan
+from omni import pipeline
 from omni.engine import Engine
 from omni.models.qwen35 import Qwen35
 
@@ -41,7 +41,7 @@ def omni_generate(path, prompts, n, max_tokens=64):
     accs = []
     for p in prompts:
         acc = []
-        engine.open(plan.llm("lm"), {"lm": ("tokens", p)}, {"lm": {"max_new": n, "eos": [], "temperature": 0.0}}, on_event=acc.append)
+        engine.open(pipeline.llm("lm"), {"lm": ("tokens", p)}, {"lm": {"max_new": n, "eos": [], "temperature": 0.0}}, on_event=acc.append)
         accs.append(acc)
     while engine.step():
         pass

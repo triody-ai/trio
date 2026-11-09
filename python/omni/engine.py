@@ -23,7 +23,7 @@ import torch
 
 from ._core import PyScheduler
 from .arena import Arena
-from .plan import Plan
+from .pipeline import Pipeline
 from .stepper import Binding, Stepper
 from .worker import ProcessLane, Workers
 
@@ -245,8 +245,8 @@ class Engine:
             return "cuda:" + ",".join(n.removeprefix("cuda:") for n in names)
         return ",".join(names)
 
-    def explain(self, plan: Plan) -> str:
-        """`plan`, with how each of its steppers advances; on several devices, where too: on one, or split over
+    def explain(self, pipeline: Pipeline) -> str:
+        """`pipeline`, with how each of its steppers advances; on several devices, where too: on one, or split over
         a group."""
         how = {}
         for sid, s in enumerate(self.steppers):
@@ -257,14 +257,14 @@ class Engine:
                 how[m.name] = f"{m.advance}, {m.parallel} over {self.on(sid)}"
             else:
                 how[m.name] = f"{m.advance} on {self.on(sid)}"
-        return plan.explain(how)
+        return pipeline.explain(how)
 
     # ----- requests -----
 
-    def open(self, plan: Plan, prompts: dict, sampling: dict | None = None, clocks: dict[str, Clock] | None = None,
+    def open(self, pipeline: Pipeline, prompts: dict, sampling: dict | None = None, clocks: dict[str, Clock] | None = None,
                on_event: Callable[[Event], None] | None = None, conds: dict | None = None,
                inputs: dict | None = None) -> int:
-        """A request on `plan`.  By node name: `prompts`, `sampling` and `conds`, handed to every row of the node.
+        """A request on `pipeline`.  By node name: `prompts`, `sampling` and `conds`, handed to every row of the node.
         By stream name: `clocks`, which date a node's first output or a stream the client gives, and `inputs`,
         what the client gives on a stream no node writes: its elements [(payload, positions), ...], whole.  A
         given stream left out stays open: the client `append`s to it as the world comes in, and `close`s it."""
@@ -272,7 +272,7 @@ class Engine:
         with self.wake:
             rid = self.next_id
             self.next_id += 1
-            self.core.open(rid, plan.to_dict(), prompts, sampling or {}, clocks, conds or {}, time.monotonic_ns(),
+            self.core.open(rid, pipeline.to_dict(), prompts, sampling or {}, clocks, conds or {}, time.monotonic_ns(),
                              inputs or {})
             if on_event is not None:
                 self.callbacks[rid] = on_event

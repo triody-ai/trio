@@ -1,4 +1,4 @@
-"""Qwen3-Omni: thinker -> talker (with its code predictor) -> code2wav, as steppers in one plan.
+"""Qwen3-Omni: thinker -> talker (with its code predictor) -> code2wav, as steppers in one pipeline.
 
 The thinker is a sparse Llama-family decoder.  Besides its text it emits,
 on `thinker.hidden`, what the talker reads: the user turns' tokens and then each
@@ -52,7 +52,7 @@ def projection_targets(w: dict, p: str, name: str) -> dict:
 
 
 class Thinker(Llama):
-    """The thinker: its text; with a talker in the plan, the talker's input (`hidden`).
+    """The thinker: its text; with a talker in the pipeline, the talker's input (`hidden`).
 
     A speaking row's cond is `[a0, a1, a2, s0, e0, s1, e1, ...]`: the three tokens
     that open the assistant's turn, then the prompt spans of the user turns
@@ -116,10 +116,10 @@ class Thinker(Llama):
         # What each speaking row sends the talker, as rows of one table: every text token of the launch
         # projected together, then the markers.  A text token is its place in `tokens`, a marker -1 - k.
         bos, eos, pad = -1, -2, -3
-        plans, tokens = [], []
+        pipelines, tokens = [], []
         for i, r in enumerate(rows):
             if not r.emit:
-                plans.append(None)
+                pipelines.append(None)
                 continue
             got = sampled.get(i, [])
             cond = r.cond[1]
@@ -142,11 +142,11 @@ class Thinker(Llama):
                 ids += [pad] * 4 + [bos, len(tokens) - 1]
             elif r.generated and got and ending:
                 ids.append(eos)
-            plans.append(ids)
-        if tokens or any(plans):
+            pipelines.append(ids)
+        if tokens or any(pipelines):
             table = torch.cat((self.text(torch.tensor(tokens, device=self.device, dtype=torch.long)), self.marks))
         outs = []
-        for i, (r, ids) in enumerate(zip(rows, plans)):
+        for i, (r, ids) in enumerate(zip(rows, pipelines)):
             got = sampled.get(i)
             extras = []
             if ids:

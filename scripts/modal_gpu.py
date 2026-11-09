@@ -401,7 +401,7 @@ def probe3(model: str, question: str) -> dict:
     log.addHandler(Record())
     server = Server(model, device="cuda", memory=0.92, pipeline="qwen3-omni")
     prompt = server.tok.encode(server.tok.chat([{"role": "user", "content": question}], add_generation_prompt=True))
-    sub = server.omni_request(server.omni_plan, prompt, _sampling({"max_tokens": 64, "temperature": 0}, server.eos), "Ethan", None, [])
+    sub = server.omni_request(server.omni_pipeline, prompt, _sampling({"max_tokens": 64, "temperature": 0}, server.eos), "Ethan", None, [])
     events = []
     t0 = time.perf_counter()
     server.engine.open(*sub[:3], clocks=sub[3], conds=sub[4], on_event=events.append)
@@ -456,7 +456,7 @@ def costs(model: str) -> dict:
         for _ in range(3):  # random tokens: nothing in the prefix cache
             prompt = [rng.randrange(1000, 100000) for _ in range(n)]
             ms.clear()
-            run((server.text_plan, {"thinker": ("tokens", prompt)}, {"thinker": {**_sampling({"max_tokens": 1}, []), "max_new": 1}}, None, None))
+            run((server.text_pipeline, {"thinker": ("tokens", prompt)}, {"thinker": {**_sampling({"max_tokens": 1}, []), "max_new": 1}}, None, None))
             prefill.setdefault(n, []).append(round(ms["thinker"][0], 1))
 
     talker = server.talker
@@ -484,7 +484,7 @@ def costs(model: str) -> dict:
     question = "Tell me a short story about a lighthouse keeper who finds a message in a bottle."
     prompt = server.tok.encode(server.tok.chat([{"role": "user", "content": question}], add_generation_prompt=True))
     ms.clear()
-    run(server.omni_request(server.omni_plan, prompt, _sampling({"max_tokens": 128, "temperature": 0}, server.eos), "Ethan", None, []))
+    run(server.omni_request(server.omni_pipeline, prompt, _sampling({"max_tokens": 128, "temperature": 0}, server.eos), "Ethan", None, []))
     steps = max(counts["whole step"], 1)
     return {"gpu": torch.cuda.get_device_name(), "thinker_prefill_ms": prefill,
             "talker_ms_per_step": {k: round(v / steps, 2) for k, v in parts.items()}, "talker_steps": steps,
@@ -567,7 +567,7 @@ def saturate(model: str, streams: int, prompt_len: int, text_len: int, placement
     for _ in range(streams):
         prompt = server.tok.encode(server.tok.chat([{"role": "user", "content": "x"}], add_generation_prompt=True))
         prompt = prompt[:3] + [rng.randrange(1000, 100000) for _ in range(prompt_len)] + prompt[3:]
-        sub = server.omni_request(server.omni_plan, prompt, _sampling({"max_tokens": text_len, "ignore_eos": True}, server.eos),
+        sub = server.omni_request(server.omni_pipeline, prompt, _sampling({"max_tokens": text_len, "ignore_eos": True}, server.eos),
                                   "Ethan", None, [])
 
         def on(e, at=time.perf_counter()):
@@ -690,7 +690,7 @@ def decode_gap(model: str) -> dict:
     import time
 
     import torch
-    from omni import plan
+    from omni import pipeline
     from omni.engine import Engine, chunk_for
     from omni.models.qwen3_omni import Thinker
     from omni.server import Server, _sampling
@@ -714,7 +714,7 @@ def decode_gap(model: str) -> dict:
     engine.core_tick = engine.core.tick
     rng = random.Random(0)
     prompt = server.tok.encode(server.tok.chat([{"role": "user", "content": "Tell me a long story."}], add_generation_prompt=True))
-    sub = server.omni_request(server.omni_plan, prompt, _sampling({"max_tokens": 120, "ignore_eos": True, "temperature": 0}, server.eos),
+    sub = server.omni_request(server.omni_pipeline, prompt, _sampling({"max_tokens": 120, "ignore_eos": True, "temperature": 0}, server.eos),
                               "Ethan", None, [])
     engine.open(*sub[:3], clocks=sub[3], conds=sub[4])
     steps = 0
@@ -748,7 +748,7 @@ def prefill_profile(model: str) -> dict:
     import time
 
     import torch
-    from omni import plan
+    from omni import pipeline
     from omni.engine import Engine, chunk_for
     from omni.models.qwen3_omni import Thinker
 
@@ -760,7 +760,7 @@ def prefill_profile(model: str) -> dict:
     for n in (1,):
         for _ in range(n):
             prompt = [rng.randrange(1000, 100000) for _ in range(2500)]
-            engine.open(plan.llm("thinker"), {"thinker": ("tokens", prompt)}, {"thinker": {"max_new": 1, "eos": []}})
+            engine.open(pipeline.llm("thinker"), {"thinker": ("tokens", prompt)}, {"thinker": {"max_new": 1, "eos": []}})
         torch.cuda.synchronize()
         with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CUDA]) as prof:
             t = time.perf_counter()
@@ -773,7 +773,7 @@ def prefill_profile(model: str) -> dict:
         out[f"{n}x2500"] = {"launch_ms": round(ms, 1),
                             "kernels_ms": {e.key[:60]: round(e.device_time_total / 1e3, 1) for e in top}}
     # Decode: one row, twenty steps from the graph, by kernel.
-    engine.open(plan.llm("thinker"), {"thinker": ("tokens", [rng.randrange(1000, 100000) for _ in range(200)])},
+    engine.open(pipeline.llm("thinker"), {"thinker": ("tokens", [rng.randrange(1000, 100000) for _ in range(200)])},
                   {"thinker": {"max_new": 60, "eos": []}})
     for _ in range(10):
         engine.step()
@@ -831,7 +831,7 @@ def main(gen: bool = False, speech: bool = False, image: bool = False, hear: boo
         pipeline = "qwen3-omni" if "Qwen3-Omni" in model else "qwen-omni"
         print(json.dumps(chorus.with_options(**opts).remote(model, [int(c) for c in levels.split(",")], pipeline), indent=2))
     elif speech:
-        print(speak.with_options(**opts).remote("canopylabs/orpheus-3b-0.1-ft", "Pages, streams and plans: an engine that treats a model as a graph."))
+        print(speak.with_options(**opts).remote("canopylabs/orpheus-3b-0.1-ft", "Pages, streams and pipelines: an engine that treats a model as a graph."))
     elif image:
         print(draw.with_options(**opts).remote([207, 360, 980], steps))
     else:

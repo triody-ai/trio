@@ -53,7 +53,7 @@ else:
 | **Stream** | The world itself: bounded, position-stamped, with a clock. A clock tells when each position is due (when the listener plays it); deadlines are read from it and inherit upstream. |
 | **Stepper** | How a model keeps up with the world, one step at a time: AR decode, a denoising step, an encoder pass, a vocoder window. One scheduler batches steps across requests, whatever the network. |
 | **Page** | The state a stepper keeps between steps. One arena per device, one allocator over them all; weights, KV cache, latents and recurrent state are pages in it. Memory flows between models instead of being carved up. |
-| **Plan** | Which streams a request joins, and through which steppers. It is data: printable, diffable, transformed by passes. |
+| **Pipeline** | Which streams a request joins, and through which steppers. It is data: printable, diffable, transformed by passes. |
 
 The scheduler does one thing: it keeps every clock on time.
 [docs/NAMING.md](docs/NAMING.md) has the vocabulary that follows.
@@ -172,20 +172,20 @@ request with `"modalities": ["text", "audio"]` gets speech back.
 The engine is a library too:
 
 ```python
-from omni import plan
+from omni import pipeline
 from omni.engine import Engine
 from omni.models import decoder
 
 engine = Engine("cuda")
 engine.add(decoder("Qwen/Qwen2.5-0.5B-Instruct"))  # a stepper called "lm"
-engine.open(plan.llm("lm"), {"lm": ("tokens", prompt_ids)}, {"lm": {"max_new": 64, "temperature": 0.0}},
+engine.open(pipeline.llm("lm"), {"lm": ("tokens", prompt_ids)}, {"lm": {"max_new": 64, "temperature": 0.0}},
               on_event=print)  # ("output", request, "lm.text", position, length, ("tokens", [id])) ...
 while engine.step():
     pass
 ```
 
 A request names nodes (prompts, sampling) and streams (clocks, the
-client's inputs); `omni explain qwen3-omni` prints a plan, what each node
+client's inputs); `omni explain qwen3-omni` prints a pipeline, what each node
 reads and writes.
 
 Not yet: tensor parallelism, multi-node, speculative decoding,

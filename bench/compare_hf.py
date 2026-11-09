@@ -15,7 +15,7 @@ import gc
 
 import torch
 
-from omni import plan
+from omni import pipeline
 from omni.engine import Engine, chunk_for
 from omni.models import decoder
 from omni.tokenizer import Tokenizer
@@ -50,7 +50,7 @@ def omni_trace(model_id: str, ids: list[int]) -> tuple[list[torch.Tensor], torch
         return logits
 
     lm.forward = forward
-    engine.open(plan.llm("lm"), {"lm": ("tokens", ids)}, {"lm": {"max_new": 1, "eos": [], "temperature": 0.0}})
+    engine.open(pipeline.llm("lm"), {"lm": ("tokens", ids)}, {"lm": {"max_new": 1, "eos": [], "temperature": 0.0}})
     engine.step()
     return [t.float().cpu() for t in trace], captured["logits"]
 

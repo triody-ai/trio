@@ -58,7 +58,7 @@ manifest says one of three ways to advance: autoregressive (one position
 a step, each sampled token the next one's input), a window (`stride` new
 positions a step with `lookback` before them, the first step `first`
 long), or `steps` of denoising over resident state. It says so once; a
-plan never repeats it. A stepper never decides which rows to run, and
+pipeline never repeats it. A stepper never decides which rows to run, and
 never allocates device memory of its own: a row arrives with its KV
 pages, its resident state and the pages for what the step emits on its
 node's second output, and the scheduler takes back whatever the step did
@@ -83,13 +83,13 @@ Memory flows between models instead of being carved up at startup.
 Preemption is generic: state is pages, so a victim is just freed and
 recomputed later, with the content index getting most of it back.
 
-### Plan
+### Pipeline
 
-Which streams a request joins, and through which steppers. A plan is
+Which streams a request joins, and through which steppers. A pipeline is
 nodes and streams, and plain data: it can be printed (`explain`),
 compared, and rewritten by passes. A node names its stepper, the stream
 it reads, if any, and the streams it writes, called `node.output`; a
-stream no node writes is one the client gives. The plan names steppers,
+stream no node writes is one the client gives. The pipeline names steppers,
 it does not hold them, so how a node advances is read from its stepper
 when a request is opened.
 

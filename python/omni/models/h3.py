@@ -1268,9 +1268,9 @@ def reference(path) -> object:
 
 @dataclass
 class Request:
-    """One video as the engine runs it: its plan, and what `Engine.open` takes with it."""
+    """One video as the engine runs it: its pipeline, and what `Engine.open` takes with it."""
 
-    plan: object
+    pipeline: object
     prompts: dict
     sampling: dict
     conds: dict
@@ -1278,7 +1278,7 @@ class Request:
     canvas: Canvas
 
     def open(self, engine, **kw) -> int:
-        return engine.open(self.plan, self.prompts, self.sampling, conds=self.conds, inputs=self.inputs, **kw)
+        return engine.open(self.pipeline, self.prompts, self.sampling, conds=self.conds, inputs=self.inputs, **kw)
 
 
 class Requests:
@@ -1306,7 +1306,7 @@ class Requests:
         """`size` (height, width) in pixels; by default the first keyframe's aspect, or 16:9.  `seconds` (5 to 15) or
         `frames`; by default 124 frames.  `image` and `last_image`: the first and last keyframes (PIL images), fl2va;
         `references`: diffusers' MiniMaxH3*Reference, in the order they are presented, ref2va."""
-        from .. import plan
+        from .. import pipeline
 
         if references:
             if image is not None or last_image is not None:
@@ -1331,7 +1331,7 @@ class Requests:
                  "decoder": ("tokens", cv.tokens)}
         if given:
             conds["encoder"] = ("tokens", grids)
-        return Request(plan.h3("fl2va" if given else "t2va"), {"encoder": ("tokens", ids)},
+        return Request(pipeline.h3("fl2va" if given else "t2va"), {"encoder": ("tokens", ids)},
                        {"encoder": {"max_new": 0}}, conds, {"pictures": pictures, "conditions": rows} if given else {},
                        cv)
 
@@ -1348,7 +1348,7 @@ class Requests:
         j>: " before a video's own); an image's vision block; a video's blocks, a merged pair of 2 fps frames each,
         each after its time; then the prompt.  And its conditions, in packed order: a soundtrack's rows before its
         video's, an image one latent frame of its own size, a video cut to 17 n + 5 frames."""
-        from .. import plan
+        from .. import pipeline
 
         g = self.geometry
         cv = self._canvas(seconds, frames, size)
@@ -1393,7 +1393,7 @@ class Requests:
         ids += self.tokenizer.encode(prompt)
         conds = {REF2VA: ("tokens", Conditions(seed, tuple(cv.tokens), (), tuple(vision), tuple(described)).tokens),
                  "decoder": ("tokens", cv.tokens), "encoder": ("tokens", grids)}
-        return Request(plan.h3("ref2va"), {"encoder": ("tokens", ids)}, {"encoder": {"max_new": 0}}, conds,
+        return Request(pipeline.h3("ref2va"), {"encoder": ("tokens", ids)}, {"encoder": {"max_new": 0}}, conds,
                        {"pictures": pictures, "conditions": rows}, cv)
 
 

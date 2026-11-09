@@ -13,7 +13,7 @@ use pyo3::types::{PyBytes, PyDict, PyTuple};
 
 use crate::cost::Resource;
 use crate::page::Arena;
-use crate::plan::{Node, Plan, Stream};
+use crate::pipeline::{Node, Pipeline, Stream};
 use crate::sched::{Advance, Event, RowKind, RowOutput, SamplingParams, Scheduler, StepperSpec};
 use crate::stream::{Clock, Element, Payload};
 
@@ -128,20 +128,21 @@ fn item<'py>(d: &Bound<'py, PyDict>, key: &str) -> PyResult<Bound<'py, PyAny>> {
         .ok_or_else(|| PyKeyError::new_err(key.to_string()))
 }
 
-/// A plan as Python writes it: nodes and streams, a node's inputs and outputs and the plan's outputs
+/// A pipeline as Python writes it: nodes and streams, a node's inputs and outputs and the pipeline's outputs
 /// named by their streams.
-fn plan_from_py(d: &Bound<'_, PyDict>) -> PyResult<Plan> {
-    let mut plan = Plan::default();
+fn pipeline_from_py(d: &Bound<'_, PyDict>) -> PyResult<Pipeline> {
+    let mut pipeline = Pipeline::default();
     for s in item(d, "streams")?.try_iter()? {
         let s = s?;
         let s = s.downcast::<PyDict>()?;
-        plan.streams.push(Stream {
+        pipeline.streams.push(Stream {
             name: item(s, "name")?.extract()?,
             window: s.get_item("window")?.map_or(Ok(1 << 20), |v| v.extract())?,
         });
     }
     let find = |name: String| {
-        plan.find(&name)
+        pipeline
+            .find(&name)
             .ok_or_else(|| PyKeyError::new_err(format!("no stream {name}")))
     };
     let mut nodes = Vec::new();
@@ -163,10 +164,10 @@ fn plan_from_py(d: &Bound<'_, PyDict>) -> PyResult<Plan> {
     let outputs: Vec<String> = d
         .get_item("outputs")?
         .map_or(Ok(Vec::new()), |v| v.extract())?;
-    plan.outputs = outputs.into_iter().map(find).collect::<PyResult<_>>()?;
-    plan.nodes = nodes;
-    plan.validate().map_err(PyValueError::new_err)?;
-    Ok(plan)
+    pipeline.outputs = outputs.into_iter().map(find).collect::<PyResult<_>>()?;
+    pipeline.nodes = nodes;
+    pipeline.validate().map_err(PyValueError::new_err)?;
+    Ok(pipeline)
 }
 
 /// `d`, keyed by name, keyed by index instead: `index` finds a name's.
@@ -337,10 +338,10 @@ pub struct PyScheduler {
 }
 
 impl PyScheduler {
-    /// Stream `name` of request `id`'s plan.
+    /// Stream `name` of request `id`'s pipeline.
     fn stream(&self, id: u64, name: &str) -> PyResult<usize> {
         self.inner
-            .plan(id)
+            .pipeline(id)
             .ok_or_else(|| PyValueError::new_err("unknown request"))?
             .find(name)
             .ok_or_else(|| PyKeyError::new_err(format!("no stream {name}")))
@@ -494,12 +495,12 @@ impl PyScheduler {
     // ----- requests -----
 
     /// `prompts`, `sampling` and `conds` are keyed by node, `clocks` and `inputs` by stream: by name.
-    #[pyo3(signature = (id, plan, prompts, sampling=None, clocks=None, conds=None, now_ns=0, inputs=None))]
+    #[pyo3(signature = (id, pipeline, prompts, sampling=None, clocks=None, conds=None, now_ns=0, inputs=None))]
     #[allow(clippy::too_many_arguments)]
     fn open(
         &mut self,
         id: u64,
-        plan: &Bound<'_, PyDict>,
+        pipeline: &Bound<'_, PyDict>,
         prompts: &Bound<'_, PyDict>,
         sampling: Option<&Bound<'_, PyDict>>,
         clocks: Option<&Bound<'_, PyDict>>,
@@ -507,9 +508,9 @@ impl PyScheduler {
         now_ns: u64,
         inputs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<()> {
-        let plan = plan_from_py(plan)?;
-        let node = |name: &str| plan.nodes.iter().position(|n| n.name == name);
-        let stream = |name: &str| plan.find(name);
+        let pipeline = pipeline_from_py(pipeline)?;
+        let node = |name: &str| pipeline.nodes.iter().position(|n| n.name == name);
+        let stream = |name: &str| pipeline.find(name);
         let prompts = by_index(Some(prompts), node, "node", payload_from_py)?;
         let sampling = by_index(sampling, node, "node", |v| {
             sampling_from_py(v.downcast::<PyDict>()?)
@@ -523,7 +524,9 @@ impl PyScheduler {
         // What the client gives on a stream: its elements, (payload, positions).
         let inputs = by_index(inputs, stream, "stream", elements_from_py)?;
         self.inner
-            .open(id, plan, prompts, sampling, clocks, conds, now_ns, inputs)
+            .open(
+                id, pipeline, prompts, sampling, clocks, conds, now_ns, inputs,
+            )
             .map_err(PyValueError::new_err)
     }
 
