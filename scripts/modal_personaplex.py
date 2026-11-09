@@ -259,14 +259,21 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
     engine.on_events = on_events
     # Where the time goes: every stepper's launches, their rows and their seconds, over the run.
     spent = {s.manifest.name: [0, 0, 0.0] for s in engine.steppers}
+    # The launches that matter one by one: a stepper's first twelve, and any over 100 ms, as (seconds from the
+    # clock's start, rows, ms).
+    slow: dict[str, list] = {s.manifest.name: [] for s in engine.steppers}
     originals = {}
     for s in engine.steppers:
         def timed(rows, s=s, step=s.step):
             t = time.perf_counter()
             out = step(rows)
-            spent[s.manifest.name][0] += 1
-            spent[s.manifest.name][1] += len(rows)
-            spent[s.manifest.name][2] += time.perf_counter() - t
+            took = time.perf_counter() - t
+            name = s.manifest.name
+            spent[name][0] += 1
+            spent[name][1] += len(rows)
+            spent[name][2] += took
+            if spent[name][0] <= 12 or took > 0.1:
+                slow[name].append((round(t - start, 3), len(rows), round(took * 1e3, 1)))
             return out
         originals[s.manifest.name] = s.step
         s.step = timed
@@ -379,7 +386,7 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
         worst = max((got[rid][f] - sent[rid][f] for rid in rids if f < min(len(sent[rid]), len(got[rid]))), default=float("nan"))
         by_frame.append(round(worst * 1e3, 1))
     lat = np.array(lat or [float("nan")]) * 1e3
-    r = {"sessions": n, "allocator": allocator, "worst_by_frame_ms": by_frame, "frames_per_session": frames, "seconds": seconds, "spread": spread,
+    r = {"sessions": n, "allocator": allocator, "worst_by_frame_ms": by_frame, "launches": slow, "frames_per_session": frames, "seconds": seconds, "spread": spread,
          "pcm_frames": int(sum(len(got[rid]) for rid in rids)),
          "missing_pcm_frames": int(sum(len(sent[rid]) - len(got[rid]) for rid in rids)),
          "latency_ms": {"p50": float(np.percentile(lat, 50)), "p90": float(np.percentile(lat, 90)),

@@ -340,7 +340,7 @@ pub struct Scheduler {
 }
 
 /// What a held launch leaves itself over its prediction: the cost model's error, and the engine's.
-const HOLD_GUARD_NS: u64 = 5_000_000;
+const HOLD_GUARD_NS: u64 = 8_000_000;
 
 impl Scheduler {
     pub fn new(arena: Arena) -> Scheduler {

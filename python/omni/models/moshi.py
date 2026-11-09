@@ -611,7 +611,8 @@ class Moshi(Stepper):
         greedy = [rows[i].sampling["temperature"] <= 0 for i in sm.rows]
         codes = self._predict(h, text, greedy).cpu().numpy()
         said = [rows[i] for i in sm.rows]
-        frames = self.table.close(self._slots(said), text.cpu().numpy(), codes)
+        text = text.cpu().numpy()  # one copy for every row's token; a `text[j]` a row is a sync a row
+        frames = self.table.close(self._slots(said), text, codes)
         for j, row in enumerate(sm.rows):
             outs[live[row]] = (int(text[j]), [(("tokens", frames[j, 1:].tolist()), 1)])
         return outs
@@ -641,6 +642,10 @@ class _Slots:
         self.side = side
         self.of: dict[int, int] = {}
         self.free = list(range(slots))
+        # Slots whose call hung up, their state still that call's: reset together, once, when one is next taken.
+        # A reset walks every streaming module of Mimi; one a call at the frame they all join (the first frame
+        # of every call of a run, or a burst of callers) is a second on the lane for a hundred calls.
+        self.dirty: list[int] = []
         self.graph = None
         if side == "encode":
             self.inputs = torch.zeros(slots, 1, FRAME, device=device)
@@ -678,20 +683,24 @@ class _Slots:
         return self.outputs
 
     def slot(self, request: int) -> int:
+        """The slot of `request`: a fresh one when it is new (its state as reset at bind, or reset now with every
+        other slot a call left)."""
         if request not in self.of:
             if not self.free:
                 raise RuntimeError(f"Mimi has {self.slots} slots and all are taken")
-            s = self.free.pop()
-            reset = torch.zeros(self.slots, dtype=torch.bool, device=self.device)
-            reset[s] = True
-            self.mimi.reset_streaming(reset)
-            self.of[request] = s
+            if self.dirty:
+                reset = torch.zeros(self.slots, dtype=torch.bool)
+                reset[self.dirty] = True
+                self.mimi.reset_streaming(reset.to(self.device))
+                self.free.extend(self.dirty)
+                self.dirty.clear()
+            self.of[request] = self.free.pop()
         return self.of[request]
 
     def end(self, request: int) -> None:
         s = self.of.pop(request, None)
         if s is not None:
-            self.free.append(s)
+            self.dirty.append(s)
 
     def mask(self, used: list[int]) -> None:
         m = torch.zeros(self.slots, dtype=torch.bool, device=self.device)
