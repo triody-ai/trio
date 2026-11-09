@@ -16,13 +16,33 @@ the next (`Manifest.per_element`: tokens per element, or 0 to sample
 until a stop token, when the element's positions are the node's own and
 run as a prompt's placeholders do); it ends once its input has closed and
 it has stopped, so what a talker did a page at a time is the case of one
-token a position. `core/src/sched.rs` still names no model.
+token a position. A prompt too long for a step of it to fit a second
+output's window is refused at `submit` with the numbers, where it used to
+wait forever. `core/src/sched.rs` still names no model.
 
 For anyone upgrading: a prompt is whole at `submit`; `Engine.append(rid,
 stream, elements)` and `Engine.close(rid, stream)` take a stream the
 client gives, not a node, and `Plan.input(name, window)` takes its
 window. A node sampling a stop token with its input still open now waits
 for more instead of ending; it ends when the input closes.
+
+PersonaPlex-7B (NVIDIA's Moshi) is the first full-duplex model: three
+steppers over one microphone stream (`plan.personaplex`,
+`omni serve nvidia/personaplex-7b-v1 --pipeline personaplex`). Mimi
+encodes every 80 ms frame of the user's PCM into a page of eight codes,
+the model reads one page a step and says a text token and a frame of
+codes (the 7B temporal transformer is a Llama fed the sum of seventeen
+embeddings; the depformer spells the codes out with weights of its own
+for every codebook), and Mimi decodes the codes back. A call opens with
+its system prompt, the voice and the role, prefilled in one launch and
+never sampled over; the delay buffer that feeds the model its own and the
+user's last frame is a `Session`, one per request. Mimi runs as kyutai
+ships it, on a batch of slots with a slot a call. `/v1/realtime` is a
+call over a WebSocket in the OpenAI Realtime shape: `session.update`,
+`input_audio_buffer.append`, and `response.output_audio.delta` and the
+transcript back, both directions at once. On a tiny random checkpoint
+the plan follows a port of NVIDIA's loop frame for frame; on the real
+weights see `scripts/modal_personaplex.py` and `bench/results/personaplex/`.
 
 ## 0.7.0
 

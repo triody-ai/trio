@@ -188,9 +188,11 @@ def personaplex(encoder: str = "mimi_enc", lm: str = "moshi", decoder: str = "mi
     """PersonaPlex (Moshi): the microphone's frames (one element a frame of PCM16) encoded to a page of codes each,
     read a frame a step by the model, whose text is one output and whose frames of codes the decoder turns into
     PCM.  Full duplex is the microphone staying open: the client appends frames as they come and closes it when the
-    call ends.  `window`: frames the client may run ahead of the encoder, and each node of the next."""
+    call ends.  `window`: frames the client may run ahead of the encoder, and the decoder of the client."""
     p = Plan()
     heard = p.add(encoder, p.input("mic", window), outputs=("codes",), window=window)
-    text, said = p.add(lm, heard, outputs=("text", "codes"), window=window)
+    # The model's outputs take the default window: its prompt, the system prompt, is hundreds of positions, and a
+    # step must have room for all of it on every output.
+    text, said = p.add(lm, heard, outputs=("text", "codes"))
     p.output(text, p.add(decoder, said, outputs=("pcm",), window=window))
     return p

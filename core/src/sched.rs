@@ -423,18 +423,16 @@ impl Scheduler {
                         (false, Some(Payload::Tokens(t))) if !t.is_empty() => (t.clone(), None),
                         // Tokens, with -1 where a page of the stream it reads goes, if any: a prompt
                         // may be whole before the first element is read.
-                        (true, Some(Payload::Tokens(t))) if !t.is_empty() => {
-                            (
-                                t.clone(),
-                                Some(Reading {
-                                    prompt: t.len(),
-                                    warmup: t.iter().filter(|&&x| x < 0).count() as u64,
-                                    consumed: 0,
-                                    said: 0,
-                                    stopped: false,
-                                }),
-                            )
-                        }
+                        (true, Some(Payload::Tokens(t))) if !t.is_empty() => (
+                            t.clone(),
+                            Some(Reading {
+                                prompt: t.len(),
+                                warmup: t.iter().filter(|&&x| x < 0).count() as u64,
+                                consumed: 0,
+                                said: 0,
+                                stopped: false,
+                            }),
+                        ),
                         _ => return Err(format!("node {} needs a prompt of tokens", node.name)),
                     };
                     let hashes = if reads {
@@ -473,6 +471,29 @@ impl Scheduler {
             };
             steppers.push(stepper);
             nodes.push(state);
+        }
+        // A step must have room on every further output for its positions and two more (`runnable`): a prompt
+        // whose smallest chunk has none would wait forever.  Say so now.
+        for (n, node) in plan.nodes.iter().enumerate() {
+            let spec = &self.steppers[steppers[n]].spec;
+            if let (Advance::Autoregressive, Some(Payload::Tokens(t))) =
+                (spec.advance, prompts.get(&n))
+            {
+                let step = (t.len() as u64).min(spec.max_tokens as u64) + spec.emit_extra as u64;
+                if let Some(&s) = node.outputs[1..]
+                    .iter()
+                    .find(|&&s| plan.streams[s].window < step)
+                {
+                    return Err(format!(
+                        "node {} has a prompt of {} tokens, and a step of it would push {} positions on {}, whose window is {}",
+                        node.name,
+                        t.len(),
+                        step,
+                        plan.streams[s].name,
+                        plan.streams[s].window
+                    ));
+                }
+            }
         }
         if let Some(s) = clocks.keys().find(|&&s| {
             plan.writer(s)
@@ -936,20 +957,19 @@ impl Scheduler {
                     .all(|&s| req.streams[s].credit() >= step);
                 if let Some(reading) = reading {
                     let (_, input) = input_of(req, n);
-                    let ready =
-                        if let Some(scope) = holes(tokens, *computed, reading) {
-                            // Placeholders run as far as their positions have come, a chunk at a time.
-                            arrived(&tokens[..scope], *computed, input.head()) > *computed
-                        } else if !reading.quiet(spec.per_element) {
-                            // It has more to say of what it read.
-                            true
-                        } else {
-                            // Its piece is said: the next position, or, the input over, it pads to a stop.
-                            input.head() > reading.consumed
-                                || (input.closed() == Some(reading.consumed)
-                                    && reading.consumed > 0
-                                    && !reading.stopped)
-                        };
+                    let ready = if let Some(scope) = holes(tokens, *computed, reading) {
+                        // Placeholders run as far as their positions have come, a chunk at a time.
+                        arrived(&tokens[..scope], *computed, input.head()) > *computed
+                    } else if !reading.quiet(spec.per_element) {
+                        // It has more to say of what it read.
+                        true
+                    } else {
+                        // Its piece is said: the next position, or, the input over, it pads to a stop.
+                        input.head() > reading.consumed
+                            || (input.closed() == Some(reading.consumed)
+                                && reading.consumed > 0
+                                && !reading.stopped)
+                    };
                     return ready && main.credit() >= 1 && room;
                 }
                 // Prefill, or decode of the last sampled token.
@@ -4584,7 +4604,8 @@ mod fed_tests {
     }
 
     #[test]
-    fn a_reader_of_one_token_a_position_takes_its_first_element_as_a_position_after_a_whole_prompt() {
+    fn a_reader_of_one_token_a_position_takes_its_first_element_as_a_position_after_a_whole_prompt()
+    {
         let (mut s, page_class) = encoder_sched(1);
         let kv = s.arena.class("kv", 512 * 1024);
         s.register(StepperSpec {
@@ -4671,7 +4692,33 @@ mod fed_tests {
             (&[7][..], 1, true, 0)
         );
         s.complete(l.id, vec![RowOutput::Token(8)], 0.001).unwrap();
-        assert!(lm_launch(&mut s, page_class).is_none(), "the next position has not come");
+        assert!(
+            lm_launch(&mut s, page_class).is_none(),
+            "the next position has not come"
+        );
+    }
+
+    #[test]
+    fn a_prompt_that_no_step_could_push_on_a_second_output_is_refused() {
+        let (mut s, page_class, p) = setup(6);
+        let _ = page_class;
+        let mut prompts = HashMap::new();
+        prompts.insert(0, Payload::Tokens(vec![1, 2, 3, 4, 5]));
+        prompts.insert(1, Payload::Tokens(vec![-1; 6]));
+        let err = s.submit(
+            1,
+            p,
+            prompts,
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            0,
+            HashMap::new(),
+        );
+        assert_eq!(
+            err,
+            Err("node upstream has a prompt of 5 tokens, and a step of it would push 7 positions on upstream.pages, whose window is 6".into())
+        );
     }
 
     #[test]

@@ -4,8 +4,8 @@ full-duplex sessions one H100 holds with no frame late.
 Usage, from the repository root:
     modal run scripts/modal_personaplex.py::download --hf-token $HF_TOKEN   # once: 17 GB into the hf-models volume
     modal run scripts/modal_personaplex.py::reference --hf-token $HF_TOKEN  # H100: NVIDIA's own loop, greedy, a transcript
-    modal run scripts/modal_personaplex.py::check                          # H100: omni, greedy, against that transcript
-    modal run scripts/modal_personaplex.py::bench --sessions 1,8,16,32,64  # H100: real-time calls, frames late per N
+    modal run scripts/modal_personaplex.py::evaluate --sessions 1,8,16,32,64  # H100: omni against that transcript, then
+                                                                           # N real-time calls at once, frames late per N
     modal run scripts/modal_personaplex.py::peek                           # print what the volume holds of the runs
 
 The token is handed to the download as an argument and set in that container's environment only; nothing is
@@ -52,7 +52,7 @@ omni_image = (
     .add_local_file(ROOT / "LICENSE", f"{REPO}/LICENSE", copy=True)
     .add_local_dir(ROOT / "core", f"{REPO}/core", copy=True, ignore=["**/target/**"])
     .add_local_dir(ROOT / "python", f"{REPO}/python", copy=True, ignore=["**/__pycache__", "**/*.so"])
-    .run_commands(f"cd {REPO} && pip install --no-build-isolation -e .")
+    .run_commands(f"cd {REPO} && pip install --no-build-isolation --no-deps -e .")
 )
 
 # NVIDIA's fork of moshi, as they ship it: the reference.
@@ -74,7 +74,9 @@ def download(hf_token: str) -> str:
 
     os.environ["HF_TOKEN"] = hf_token
     MODEL.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["hf", "download", HF_REPO, "--local-dir", str(MODEL), "--exclude", "dist.tgz", "figures/*"], check=True)
+    files = ["config.json", "model.safetensors", "tokenizer-e351c8d8-checkpoint125.safetensors", "tokenizer_spm_32k_3.model",
+             "voices.tgz"]
+    subprocess.run(["hf", "download", HF_REPO, *files, "--local-dir", str(MODEL)], check=True)
     volume.commit()
     return "\n".join(sorted(f"{p.relative_to(VOLUME_PATH)} {p.stat().st_size}" for p in MODEL.rglob("*") if p.is_file()))
 
@@ -134,7 +136,7 @@ def reference(hf_token: str) -> str:
     return f"{len(tokens)} frames in {took:.1f}s (model load included): {' '.join(tokens[:40])!r}"
 
 
-def _engine(slots: int, dtype=None):
+def _engine(slots: int, dtype=None, memory: float = 0.8):
     """omni's engine on the device with the three steppers."""
     import torch
 
@@ -143,7 +145,7 @@ def _engine(slots: int, dtype=None):
 
     moshi = Moshi(str(MODEL), dtype=dtype, max_rows=slots)
     steppers = [MimiEncoder(str(MODEL), slots=slots), moshi, MimiDecoder(str(MODEL), slots=slots)]
-    engine = Engine("cuda", memory=0.9, chunk_bytes=chunk_for(steppers))
+    engine = Engine("cuda", memory=memory, chunk_bytes=chunk_for(steppers))
     for s in steppers:
         t = time.perf_counter()
         engine.add(s)
@@ -166,58 +168,62 @@ def _frames(wav: str, offset_frames: int = 0):
     return frames[offset_frames:] + frames[:offset_frames]
 
 
-@app.function(image=omni_image, gpu="H100", timeout=1800, **common)
-def check() -> str:
-    """omni, greedy, over the same clip: how many frames of text agree with the reference before they part."""
-    import torch
-
-    from omni import plan
-    from omni.models.moshi import Moshi  # noqa: F401
-
-    wav = _clip(SECONDS) if (RUNS / f"input_{int(SECONDS)}s.wav").exists() is False else str(RUNS / f"input_{int(SECONDS)}s.wav")
-    ref = json.loads((RUNS / "reference.json").read_text())
-    engine, moshi = _engine(slots=4)
-    p = plan.personaplex()
-    prompt, cond = moshi.prompt(VOICE, TEXT)
+def _check(engine, moshi, wav: str) -> dict:
+    """omni, greedy, over the clip the reference ran: how many frames of text agree before they part."""
     import sentencepiece
 
+    from omni import plan
+
+    ref = json.loads((RUNS / "reference.json").read_text())
     sp = sentencepiece.SentencePieceProcessor(str(MODEL / "tokenizer_spm_32k_3.model"))
+    p = plan.personaplex()
+    prompt, cond = moshi.prompt(VOICE, TEXT)
     events: list = []
     rid = engine.submit(p, {"moshi": ("tokens", prompt)}, {"moshi": {**moshi.sampling, "temperature": 0.0}},
                         conds={"moshi": cond}, on_event=events.append)
     frames = _frames(wav)
     t0 = time.perf_counter()
     for f in frames:
-        engine.append(rid, "mic", [(("bytes", f), 1)])
-    engine.close(rid, "mic")
-    while engine.step() or len(engine):
-        if events and events[-1][0] in ("finished", "failed"):
+        t = time.perf_counter()
+        while time.perf_counter() - t < 30:  # the microphone's window holds a few seconds: the rest as they are taken
+            try:
+                engine.append(rid, "mic", [(("bytes", f), 1)])
+                break
+            except ValueError as e:
+                if "room" not in str(e):
+                    print(f"append: {e}", flush=True)
+                    t -= 30
+                engine.step()
+        else:
+            print("the microphone could not be given its frame: the call is stuck or over", flush=True)
             break
+    engine.close(rid, "mic")
+    while len(engine) and time.perf_counter() - t0 < 300:
+        engine.step()
     took = time.perf_counter() - t0
     text = [e[5][1][0] for e in events if e[0] == "output" and e[2] == "moshi.text"]
     names = {0: "EPAD", 1: "BOS", 2: "EOS", 3: "PAD"}
-    said = [names.get(t, sp.id_to_piece(t).replace("▁", " ")) for t in text if t != moshi.end_token]
-    # The reference writes the frame complete a step later than omni says its text: the texts line up shifted by one.
+    said = [names.get(t, sp.id_to_piece(t).replace("\u2581", " ")) for t in text if t != moshi.end_token]
+    # The reference writes a frame complete a step after omni says its text: the texts line up shifted by one.
     agree = 0
     for a, b in zip(said, ref[1:]):
         if a != b:
             break
         agree += 1
-    pcm = sum(1 for e in events if e[0] == "output" and e[2] == "mimi_dec.pcm")
     result = {"frames": len(frames), "omni_text_frames": len(said), "reference_text_frames": len(ref), "agree_prefix": agree,
-              "equal_total": sum(a == b for a, b in zip(said, ref[1:])), "pcm_frames": pcm, "seconds": took,
-              "omni": said[:60], "reference": ref[1:61]}
-    (RUNS / "check.json").write_text(json.dumps(result, indent=1, ensure_ascii=False))
-    volume.commit()
-    return json.dumps(result, ensure_ascii=False)
+              "equal_total": sum(a == b for a, b in zip(said, ref[1:])),
+              "pcm_frames": sum(1 for e in events if e[0] == "output" and e[2] == "mimi_dec.pcm"),
+              "seconds_for_clip": took, "omni": said[:80], "reference": ref[1:81],
+              "ended": events[-1][0] if events else None}
+    print(json.dumps(result, ensure_ascii=False), flush=True)
+    return result
 
 
-@app.function(image=omni_image, gpu="H100", timeout=3600, **common)
-def bench(sessions: str = "1,8,16,32,64", seconds: float = 30.0, slots: int = 128) -> str:
+def _bench(engine, moshi, wav: str, n: int, seconds: float) -> dict:
     """N calls at once, each a frame every 80 ms in real time: how late each frame's audio comes back.
 
     A frame is late when its PCM arrives more than a frame after the microphone gave it (the next frame is
-    already there).  Sessions share the frame clock, as a server that slices PCM on one clock would have them.
+    already there).  Sessions share the frame clock, as a server slicing PCM on one clock would have them.
     """
     import numpy as np
 
@@ -225,68 +231,106 @@ def bench(sessions: str = "1,8,16,32,64", seconds: float = 30.0, slots: int = 12
     from omni.models.moshi import FRAME, SAMPLE_RATE
 
     period = FRAME / SAMPLE_RATE
-    wav = _clip(SECONDS) if not (RUNS / f"input_{int(SECONDS)}s.wav").exists() else str(RUNS / f"input_{int(SECONDS)}s.wav")
-    engine, moshi = _engine(slots=slots)
     p = plan.personaplex()
     prompt, cond = moshi.prompt(VOICE, TEXT)
-    results = []
-    for n in [int(x) for x in sessions.split(",")]:
-        frames = int(seconds / period)
-        clips = [_frames(wav, offset_frames=(7 * i) % 100) for i in range(n)]
-        sent: dict[int, list[float]] = {}
-        got: dict[int, list[float]] = {}
-        rids = []
+    frames = int(seconds / period)
+    clips = [_frames(wav, offset_frames=(7 * i) % 100) for i in range(n)]
+    sent: dict[int, list[float]] = {}
+    got: dict[int, list[float]] = {}
+    ended: dict[int, str] = {}
+    dropped = 0
 
-        def on(rid):
-            def f(e):
-                if e[0] == "output" and e[2] == "mimi_dec.pcm":
-                    got[rid].append(time.perf_counter())
-            return f
+    def on_events(events):
+        now = time.perf_counter()
+        for e in events:
+            if e[0] == "output" and e[2] == "mimi_dec.pcm" and e[1] in got:
+                got[e[1]].append(now)
+            elif e[0] != "output" and e[1] in got:
+                ended[e[1]] = e[0] if e[0] == "finished" else f"{e[0]}: {e[2]}"
 
-        for i in range(n):
-            # Each call opens with its system prompt; the prompts run before the clock starts.
-            rid = engine.submit(p, {"moshi": ("tokens", prompt)}, {"moshi": {**moshi.sampling, "temperature": 0.8}},
-                                conds={"moshi": cond})
-            engine.callbacks[rid] = on(rid)
-            sent[rid], got[rid] = [], []
-            rids.append(rid)
-        # Let the prompts prefill before the first frame.
-        t = time.perf_counter()
-        while time.perf_counter() - t < 5.0 and engine.step():
-            pass
-        start = time.perf_counter()
-        for f in range(frames):
-            due = start + f * period
-            while (now := time.perf_counter()) < due:
-                engine.step()
-            for i, rid in enumerate(rids):
+    engine.on_events = on_events
+    rids = []
+    for i in range(n):
+        rid = engine.submit(p, {"moshi": ("tokens", prompt)}, {"moshi": {**moshi.sampling, "temperature": 0.8}},
+                            conds={"moshi": cond})
+        sent[rid], got[rid] = [], []
+        rids.append(rid)
+    # Every call opens with its system prompt; let them prefill before the clock starts.
+    t = time.perf_counter()
+    while time.perf_counter() - t < 10.0 and engine.step():
+        pass
+    start = time.perf_counter()
+    for f in range(frames):
+        due = start + f * period
+        while time.perf_counter() < due:
+            engine.step()
+        now = time.perf_counter()
+        for i, rid in enumerate(rids):
+            try:
                 engine.append(rid, "mic", [(("bytes", clips[i][f % len(clips[i])]), 1)])
                 sent[rid].append(now)
-            engine.step()
-        for rid in rids:
-            engine.close(rid, "mic")
-        t = time.perf_counter()
-        while len(engine) and time.perf_counter() - t < 20:
-            engine.step()
-            time.sleep(0.001)
-        # Frame f's audio is the pcm element f; late when it came more than a period after frame f was given.
-        lat = []
-        for rid in rids:
-            k = min(len(sent[rid]), len(got[rid]))
-            lat.extend(g - s for s, g in zip(sent[rid][:k], got[rid][:k]))
-        lat = np.array(lat) * 1e3
-        short = sum(len(sent[rid]) - len(got[rid]) for rid in rids)
-        r = {"sessions": n, "frames": frames, "seconds": seconds, "pcm_frames": int(sum(len(got[rid]) for rid in rids)),
-             "missing_pcm_frames": int(short), "latency_ms": {"p50": float(np.percentile(lat, 50)), "p90": float(np.percentile(lat, 90)),
-                                                              "p99": float(np.percentile(lat, 99)), "max": float(lat.max())},
-             "late": int((lat > period * 1e3).sum()), "late_fraction": float((lat > period * 1e3).mean())}
-        print(json.dumps(r), flush=True)
-        results.append(r)
-        for rid in rids:
-            engine.callbacks.pop(rid, None)
-    (RUNS / "bench.json").write_text(json.dumps(results, indent=1))
+            except ValueError:
+                dropped += 1  # the window is full: the call is more than five seconds behind
+        engine.step()
+    for rid in rids:
+        engine.close(rid, "mic")
+    t = time.perf_counter()
+    while len(engine) and time.perf_counter() - t < 30:
+        engine.step()
+    engine.on_events = None
+    lat = []
+    for rid in rids:
+        k = min(len(sent[rid]), len(got[rid]))
+        lat.extend(g - s for s, g in zip(sent[rid][:k], got[rid][:k]))
+    lat = np.array(lat) * 1e3
+    r = {"sessions": n, "frames_per_session": frames, "seconds": seconds,
+         "pcm_frames": int(sum(len(got[rid]) for rid in rids)),
+         "missing_pcm_frames": int(sum(len(sent[rid]) - len(got[rid]) for rid in rids)),
+         "latency_ms": {"p50": float(np.percentile(lat, 50)), "p90": float(np.percentile(lat, 90)),
+                        "p99": float(np.percentile(lat, 99)), "max": float(lat.max())},
+         "late": int((lat > period * 1e3).sum()), "late_fraction": float((lat > period * 1e3).mean()),
+         "dropped_frames": dropped, "ended": sorted(set(ended.values()))}
+    print(json.dumps(r), flush=True)
+    return r
+
+
+@app.function(image=omni_image, gpu="H100", timeout=3600, **common)
+def evaluate(sessions: str = "1,8,16,32,64", seconds: float = 30.0, slots: int = 128) -> str:
+    """One H100, the weights loaded once: omni against the reference's transcript, then the calls at once."""
+    wav = str(RUNS / f"input_{int(SECONDS)}s.wav")
+    engine, moshi = _engine(slots=slots)
+    out = {"check": _check(engine, moshi, wav), "bench": []}
+    (RUNS / "check.json").write_text(json.dumps(out["check"], indent=1, ensure_ascii=False))
     volume.commit()
-    return json.dumps(results, indent=1)
+    for n in [int(x) for x in sessions.split(",")]:
+        out["bench"].append(_bench(engine, moshi, wav, n, seconds))
+        (RUNS / "bench.json").write_text(json.dumps(out["bench"], indent=1))
+        volume.commit()
+    return json.dumps(out, indent=1, ensure_ascii=False)
+
+
+@app.function(image=omni_image, gpu="A10G", timeout=900, **common)
+def probe(graphs: bool = True) -> str:
+    """The check on a small card, with every thread's stack dumped every 60 s should it stop; `graphs` false runs
+    kyutai's Mimi without its CUDA graphs."""
+    import faulthandler
+    import logging
+    import os
+    import sys
+
+    if not graphs:
+        os.environ["NO_CUDA_GRAPH"] = "1"
+    faulthandler.dump_traceback_later(60, repeat=True, file=sys.stderr)
+    logging.basicConfig(level=logging.DEBUG, format="%(threadName)s %(message)s", stream=sys.stdout)
+    logging.getLogger("torch").setLevel(logging.WARNING)
+    from omni import plan
+
+    wav = str(RUNS / f"input_{int(SECONDS)}s.wav")
+    engine, moshi = _engine(slots=4, memory=0.7)
+    result = _check(engine, moshi, wav)
+    (RUNS / "check.json").write_text(json.dumps(result, indent=1, ensure_ascii=False))
+    volume.commit()
+    return json.dumps(result, ensure_ascii=False)
 
 
 @app.function(image=omni_image, timeout=600, **common)
