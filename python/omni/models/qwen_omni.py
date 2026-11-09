@@ -569,7 +569,7 @@ class Token2Wav(Stepper):
         self.first = first
         # The first step waits for the first chunk and the RIGHT codes held back for its context.
         self.manifest = Manifest(name="token2wav", stride=chunk, lookback=self.context,
-                                 first=first + RIGHT if first else 0, max_num_batched_tokens=1 << 20, max_batch_size=4, apart=True)
+                                 first=first + RIGHT if first else 0, max_num_batched_tokens=1 << 20, max_batch_size=4, own_worker=True)
         self.steps = steps
         self.guidance = guidance
         self.sway = sway

@@ -519,7 +519,7 @@ class Code2Wav(Stepper):
     def __init__(self, model: str, chunk: int = 25, context: int = 25, first: int = 1):
         self.path = loader.resolve(model)
         self.manifest = Manifest(name="code2wav", stride=chunk, lookback=context, first=first, max_num_batched_tokens=1 << 20,
-                                 max_batch_size=16, apart=True)
+                                 max_batch_size=16, own_worker=True)
         # On CUDA each window's length, for every batch bucket, replays a captured decode; so does a lone frame.
         self.lengths = sorted({1, *self.manifest.windows()})
         c = config(self.path)

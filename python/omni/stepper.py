@@ -77,7 +77,7 @@ class Manifest:
     #: hold up the decoders.  Only for steppers whose rows hold no arena
     #: pages: a page can be freed under a step in flight (an abort), and the
     #: device's other worker could have it.
-    apart: bool = False
+    own_worker: bool = False
     #: How a step splits over a group of devices, if it does: "sequence" (each device a run of the rows, all
     #: the heads exchanged around attention).  A stepper that says nothing runs on one device.
     parallel: str = ""

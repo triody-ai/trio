@@ -827,7 +827,7 @@ class MimiDecoder(Stepper):
         # The numbers in bench/results/personaplex came so.  With the engine on a thread of its own and 128 calls
         # the device once hung with both workers waiting on it (bench-aligned-2), and on one worker the next run
         # crawled (bench-aligned-3): what happens between the workers' streams at that scale is not understood yet.
-        self.manifest = Manifest(name="mimi_dec", stride=1, max_num_batched_tokens=1 << 20, max_batch_size=slots, apart=True)
+        self.manifest = Manifest(name="mimi_dec", stride=1, max_num_batched_tokens=1 << 20, max_batch_size=slots, own_worker=True)
 
     def bind(self, b: Binding) -> None:
         self.device = b.device

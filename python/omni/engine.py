@@ -73,7 +73,7 @@ class Worker:
     """A thread with a CUDA stream on every device: the batches of the steppers it serves run there, in order.
 
     The steppers of a device share its worker, so a page freed under a step in flight is not reused before
-    the step is done; a stepper whose rows hold no pages may have a worker of its own (`Manifest.apart`).
+    the step is done; a stepper whose rows hold no pages may have a worker of its own (`Manifest.own_worker`).
     """
 
     def __init__(self, engine: Engine, name: str):
@@ -105,7 +105,7 @@ class Engine:
         device (the thinker's, most of its memory weights and KV) gives 0.9 and the others 0.6: what runs
         there (talkers, vocoders) needs room outside the arena for its activations and graphs.
         `overlap`: run each device's steppers on a thread of their own, and the steppers that ask for it
-        (`Manifest.apart`) beside them; on CUDA by default.  Without it everything runs on the caller's thread.
+        (`Manifest.own_worker`) beside them; on CUDA by default.  Without it everything runs on the caller's thread.
         `processes`: run each device's steppers in a worker process of its own instead; this one then never
         touches a device.  A page is read only in the process of the device it is on."""
         self.devices = [torch.device(d) for d in (device.split(",") if isinstance(device, str) else device)]
@@ -203,9 +203,9 @@ class Engine:
         with _on(arena.device):
             stepper.bind(Binding(arena.device, arena, *spec))
         if self.overlap:
-            if m.apart:
+            if m.own_worker:
                 if m.kv_page_bytes or m.state_pages or m.emit:
-                    raise ValueError(f"{m.name} holds arena pages in its rows and cannot run apart")
+                    raise ValueError(f"{m.name} holds arena pages in its rows and cannot run on a worker of its own")
                 self.workers[sid] = Worker(self, m.name)
             else:
                 if arena.device not in self.device_workers:

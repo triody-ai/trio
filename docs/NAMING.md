@@ -52,7 +52,7 @@ A stepper says how it advances:
 ```python
 class Code2Wav(Stepper):
     def __init__(self, model, chunk=25, context=25, first=1):
-        self.manifest = Manifest(name="code2wav", stride=chunk, lookback=context, first=first, apart=True)
+        self.manifest = Manifest(name="code2wav", stride=chunk, lookback=context, first=first, own_worker=True)
 
 class Talker(Stepper):
     manifest = Manifest(name="talker", autoregressive=True, kv=..., emit=...)
