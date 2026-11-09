@@ -421,11 +421,9 @@ impl Scheduler {
                     };
                     let (tokens, reading) = match (reads, prompts.get(&n)) {
                         (false, Some(Payload::Tokens(t))) if !t.is_empty() => (t.clone(), None),
-                        // Tokens, with -1 where a page of the stream it reads goes; a node that
-                        // samples until a stop token may start with none and read its first element.
-                        (true, Some(Payload::Tokens(t)))
-                            if t.iter().any(|&x| x < 0) || spec.per_element != 1 =>
-                        {
+                        // Tokens, with -1 where a page of the stream it reads goes, if any: a prompt
+                        // may be whole before the first element is read.
+                        (true, Some(Payload::Tokens(t))) if !t.is_empty() => {
                             (
                                 t.clone(),
                                 Some(Reading {
@@ -437,15 +435,7 @@ impl Scheduler {
                                 }),
                             )
                         }
-                        (true, _) => {
-                            return Err(format!(
-                                "node {} reads {}: its prompt needs -1 where the pages go",
-                                node.name, plan.streams[node.inputs[0]].name
-                            ))
-                        }
-                        (false, _) => {
-                            return Err(format!("node {} needs a prompt of tokens", node.name))
-                        }
+                        _ => return Err(format!("node {} needs a prompt of tokens", node.name)),
                     };
                     let hashes = if reads {
                         Vec::new()
@@ -880,17 +870,22 @@ impl Scheduler {
     /// A node that has said its piece on what it read takes the next element of its input: the
     /// element's positions become placeholders of the node's tokens, a page each, and run as a prompt
     /// chunk does.  A node that samples one token a position takes the page with the token instead,
-    /// in `make_row`.
+    /// in `make_row`, once it has a token: its first element, after a prompt that sampled nothing,
+    /// is a position of its own like any other's.
     fn feed(&mut self) {
         for req in self.requests.values_mut().filter(|r| !r.failed) {
             for n in 0..req.nodes.len() {
                 let per_element = self.steppers[req.steppers[n]].spec.per_element;
                 let input = match &req.nodes[n] {
                     NodeState::Autoregressive {
+                        tokens,
+                        computed,
                         reading: Some(_),
                         done: false,
                         ..
-                    } if per_element != 1 => &req.streams[req.plan.nodes[n].inputs[0]],
+                    } if per_element != 1 || *computed == tokens.len() => {
+                        &req.streams[req.plan.nodes[n].inputs[0]]
+                    }
                     _ => continue,
                 };
                 let NodeState::Autoregressive {
@@ -942,7 +937,7 @@ impl Scheduler {
                 if let Some(reading) = reading {
                     let (_, input) = input_of(req, n);
                     let ready =
-                        if let Some(scope) = holes(tokens, *computed, reading, spec.per_element) {
+                        if let Some(scope) = holes(tokens, *computed, reading) {
                             // Placeholders run as far as their positions have come, a chunk at a time.
                             arrived(&tokens[..scope], *computed, input.head()) > *computed
                         } else if !reading.quiet(spec.per_element) {
@@ -1094,7 +1089,7 @@ impl Scheduler {
                     ..
                 } => {
                     let (_, input) = input_of(req, n);
-                    if let Some(scope) = holes(tokens, *computed, reading, spec.per_element) {
+                    if let Some(scope) = holes(tokens, *computed, reading) {
                         // The pages of the placeholders in this chunk, in order.
                         let end = (*computed + room as usize).min(arrived(
                             &tokens[..scope],
@@ -1933,12 +1928,12 @@ fn input_of(req: &Request, n: usize) -> (usize, &Stream) {
 }
 
 /// How far the placeholders a node that reads pages has to run reach, when it has some: its prompt, as
-/// long as that has not run; then, for a node whose elements are positions of its own, the element it
-/// took (`feed`).  A node that samples one token a position takes the page with the token instead.
-fn holes(tokens: &[i32], computed: usize, reading: &Reading, per_element: u32) -> Option<usize> {
+/// long as that has not run; then an element it took (`feed`).  A node that samples one token a position
+/// has none pending once it has a token: the page rides with it.
+fn holes(tokens: &[i32], computed: usize, reading: &Reading) -> Option<usize> {
     if computed < reading.prompt {
         Some(reading.prompt)
-    } else if per_element != 1 && tokens[computed..].iter().any(|&t| t < 0) {
+    } else if tokens[computed..].iter().any(|&t| t < 0) {
         Some(tokens.len())
     } else {
         None
@@ -2209,10 +2204,7 @@ mod tests {
             0,
             HashMap::new(),
         );
-        assert_eq!(
-            err,
-            Err("node downstream reads ar.tokens: its prompt needs -1 where the pages go".into())
-        );
+        assert_eq!(err, Err("node downstream needs a prompt of tokens".into()));
         let bad = Advance::Window {
             stride: 2,
             lookback: 0,
@@ -4589,6 +4581,97 @@ mod fed_tests {
             "{events:?}"
         );
         assert!(s.is_empty());
+    }
+
+    #[test]
+    fn a_reader_of_one_token_a_position_takes_its_first_element_as_a_position_after_a_whole_prompt() {
+        let (mut s, page_class) = encoder_sched(1);
+        let kv = s.arena.class("kv", 512 * 1024);
+        s.register(StepperSpec {
+            name: "lm".into(),
+            advance: Advance::Autoregressive,
+            kv: Some((kv, 4)),
+            state_bytes_per_token: 0,
+            state_pages: None,
+            max_tokens: 64,
+            max_rows: 8,
+            period: None,
+            budget: None,
+            emit: None,
+            emit_extra: 2,
+            decode_steps: 1,
+            per_element: 1,
+        });
+        let mut p = Plan::default();
+        let mic = p.input("mic");
+        let heard = p.add("encoder", "encoder", Some(mic), &["pages"], 64)[0];
+        p.outputs = p.add("lm", "lm", Some(heard), &["text"], 64);
+        let mut prompts = HashMap::new();
+        prompts.insert(1, Payload::Tokens(vec![5, 6])); // whole: no page in it
+        let mut sampling = HashMap::new();
+        sampling.insert(
+            1,
+            SamplingParams {
+                max_new: 100,
+                eos: vec![0],
+                ..Default::default()
+            },
+        );
+        s.submit(
+            1,
+            p,
+            prompts,
+            sampling,
+            HashMap::new(),
+            HashMap::new(),
+            0,
+            HashMap::new(),
+        )
+        .unwrap();
+        // The prompt runs and samples nothing; the first element is a position of its own, sampled at.
+        let l = lm_launch(&mut s, page_class).unwrap();
+        let RowKind::Autoregressive { tokens, sample, .. } = &l.rows[0].kind else {
+            panic!()
+        };
+        assert_eq!((tokens.as_slice(), *sample), (&[5, 6][..], false));
+        s.complete(l.id, vec![RowOutput::Nothing], 0.001).unwrap();
+        assert!(lm_launch(&mut s, page_class).is_none());
+        s.append(1, mic, &[(Payload::Bytes(vec![1]), 1)]).unwrap();
+        let l = lm_launch(&mut s, page_class).unwrap();
+        let RowKind::Autoregressive {
+            tokens,
+            embeds,
+            sample,
+            context,
+            ..
+        } = &l.rows[0].kind
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (tokens.as_slice(), embeds.len(), *sample, context.as_slice()),
+            (&[-1][..], 1, true, &[5, 6][..])
+        );
+        s.complete(l.id, vec![RowOutput::Token(7)], 0.001).unwrap();
+        // From then on the page rides with the token, one a step, as a talker's does.
+        s.append(1, mic, &[(Payload::Bytes(vec![2]), 1)]).unwrap();
+        let l = lm_launch(&mut s, page_class).unwrap();
+        let RowKind::Autoregressive {
+            tokens,
+            embeds,
+            sample,
+            context,
+            ..
+        } = &l.rows[0].kind
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (tokens.as_slice(), embeds.len(), *sample, context.len()),
+            (&[7][..], 1, true, 0)
+        );
+        s.complete(l.id, vec![RowOutput::Token(8)], 0.001).unwrap();
+        assert!(lm_launch(&mut s, page_class).is_none(), "the next position has not come");
     }
 
     #[test]

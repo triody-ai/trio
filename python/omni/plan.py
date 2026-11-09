@@ -182,3 +182,15 @@ def h3(task: str = "t2va", encoder: str = "encoder", transformer: str | None = N
         latents = p.add(transformer, hidden, rows, outputs=("latents",))
     p.output(p.add(decoder, latents, outputs=("av",)))
     return p
+
+
+def personaplex(encoder: str = "mimi_enc", lm: str = "moshi", decoder: str = "mimi_dec", window: int = 64) -> Plan:
+    """PersonaPlex (Moshi): the microphone's frames (one element a frame of PCM16) encoded to a page of codes each,
+    read a frame a step by the model, whose text is one output and whose frames of codes the decoder turns into
+    PCM.  Full duplex is the microphone staying open: the client appends frames as they come and closes it when the
+    call ends.  `window`: frames the client may run ahead of the encoder, and each node of the next."""
+    p = Plan()
+    heard = p.add(encoder, p.input("mic", window), outputs=("codes",), window=window)
+    text, said = p.add(lm, heard, outputs=("text", "codes"), window=window)
+    p.output(text, p.add(decoder, said, outputs=("pcm",), window=window))
+    return p

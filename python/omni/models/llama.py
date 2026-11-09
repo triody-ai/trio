@@ -235,6 +235,10 @@ class Llama(Stepper):
         t = {self.trunk + k.removeprefix("model.") if k.startswith("model.") else k: v for k, v in t.items()}
         return {self.prefix + k: v for k, v in t.items()}
 
+    def _adapt(self, name: str, tensor: torch.Tensor) -> torch.Tensor:
+        """A checkpoint tensor as the fused weight wants it: as it is, unless a subclass has to reorder or cut it."""
+        return tensor
+
     def bind(self, b: Binding) -> None:
         c = self.cfg
         self.device = b.device
@@ -246,7 +250,7 @@ class Llama(Stepper):
         targets = self._targets()
         seen = set()
         for name, tensor in loader.tensors(self.path, targets):
-            targets[name].copy_(tensor.to(self.dtype))
+            targets[name].copy_(self._adapt(name, tensor).to(self.dtype))
             seen.add(name)
         missing = set(targets) - seen
         if missing:
