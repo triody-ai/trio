@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 #: How far a writer may run ahead of its readers unless a pipeline says otherwise.
-WINDOW = 1 << 20
+BUFFER = 1 << 20
 
 
 @dataclass(frozen=True)
@@ -19,7 +19,7 @@ class Stream:
     #: `node.output` for a stream a node writes; the client's name for one it gives.
     name: str
     #: Positions its writer may run ahead of its slowest reader.
-    window: int = WINDOW
+    buffer: int = BUFFER
 
 
 @dataclass
@@ -44,21 +44,21 @@ class Pipeline:
     #: Streams the client reads.
     outputs: list[Stream] = field(default_factory=list)
 
-    def input(self, name: str, window: int = WINDOW) -> Stream:
+    def input(self, name: str, buffer: int = BUFFER) -> Stream:
         """A stream the client gives: whole at open, or appended to as the world comes in and then closed, at
-        most `window` positions ahead of its slowest reader (what is given whole fits whatever the window)."""
-        s = Stream(name, window)
+        most `buffer` positions ahead of its slowest reader (what is given whole fits whatever the buffer)."""
+        s = Stream(name, buffer)
         self.streams.append(s)
         return s
 
     def add(self, stepper: str, *inputs: Stream | None, outputs: tuple[str, ...], name: str | None = None,
-            window: int = WINDOW) -> Stream | tuple[Stream, ...]:
+            buffer: int = BUFFER) -> Stream | tuple[Stream, ...]:
         """A node `name` (the stepper's, unless said) that reads `inputs` and writes a stream per name in `outputs`,
-        at most `window` positions ahead of its readers.  Returns the stream it writes, or a tuple of them."""
+        at most `buffer` positions ahead of its readers.  Returns the stream it writes, or a tuple of them."""
         if isinstance(outputs, str):
             raise TypeError(f"outputs is a tuple of names: outputs=({outputs!r},)")
         name = name or stepper
-        made = tuple(Stream(f"{name}.{o}", window) for o in outputs)
+        made = tuple(Stream(f"{name}.{o}", buffer) for o in outputs)
         self.streams += made
         self.nodes.append(Node(name, stepper, tuple(s for s in inputs if s is not None), made))
         return made[0] if len(made) == 1 else made
@@ -78,7 +78,7 @@ class Pipeline:
         return {
             "nodes": [{"name": n.name, "stepper": n.stepper, "inputs": [s.name for s in n.inputs],
                        "outputs": [s.name for s in n.outputs]} for n in self.nodes],
-            "streams": [{"name": s.name, "window": s.window} for s in self.streams],
+            "streams": [{"name": s.name, "buffer": s.buffer} for s in self.streams],
             "outputs": [s.name for s in self.outputs],
         }
 
@@ -111,18 +111,18 @@ def llm(stepper: str, encoder: str | None = None) -> Pipeline:
     return p
 
 
-def speech(lm: str, codec: str, window: int) -> Pipeline:
+def speech(lm: str, codec: str, buffer: int) -> Pipeline:
     """An autoregressive model producing codec tokens, decoded to audio."""
     p = Pipeline()
-    p.output(p.add(codec, p.add(lm, outputs=("text",), window=window), outputs=("audio",)))
+    p.output(p.add(codec, p.add(lm, outputs=("text",), buffer=buffer), outputs=("audio",)))
     return p
 
 
-def orpheus(lm: str = "lm", codes: str = "filter", codec: str = "snac", window: int = 7 * 8) -> Pipeline:
+def orpheus(lm: str = "lm", codes: str = "filter", codec: str = "snac", buffer: int = 7 * 8) -> Pipeline:
     """Orpheus: LLM -> audio-token filter -> SNAC."""
     p = Pipeline()
-    text = p.add(lm, outputs=("text",), window=window)
-    p.output(p.add(codec, p.add(codes, text, outputs=("codes",), window=window), outputs=("audio",)))
+    text = p.add(lm, outputs=("text",), buffer=buffer)
+    p.output(p.add(codec, p.add(codes, text, outputs=("codes",), buffer=buffer), outputs=("audio",)))
     return p
 
 
@@ -130,7 +130,7 @@ def qwen_omni(thinker: str = "thinker", talker: str = "talker", wav: str = "toke
     """Thinker text, and its hidden states read by the talker, whose codec tokens become audio.
 
     The talker's prompt is the whole thinker prompt, so the hidden states'
-    window must hold one; the vectors are small and the windows are not a
+    buffer must hold one; the vectors are small and the buffers are not a
     knob here.  With `encoder` (the stepper of the thinker's towers), the
     session's clips and images are the `media` stream, which the encoder
     turns into one page per token, and the thinker's prompt takes those
@@ -155,7 +155,7 @@ def qwen3_omni(thinker: str = "thinker", talker: str = "talker", wav: str = "cod
 def diffusion(stepper: str, decoder: str | None = None) -> Pipeline:
     """Iterative denoising, optionally followed by a one-shot decoder (VAE)."""
     p = Pipeline()
-    latents = p.add(stepper, outputs=("latents",), window=4)
+    latents = p.add(stepper, outputs=("latents",), buffer=4)
     p.output(latents if decoder is None else p.add(decoder, latents, outputs=("image",)))
     return p
 
@@ -184,15 +184,15 @@ def h3(task: str = "t2va", encoder: str = "encoder", transformer: str | None = N
     return p
 
 
-def personaplex(encoder: str = "mimi_enc", lm: str = "moshi", decoder: str = "mimi_dec", window: int = 64) -> Pipeline:
+def personaplex(encoder: str = "mimi_enc", lm: str = "moshi", decoder: str = "mimi_dec", buffer: int = 64) -> Pipeline:
     """PersonaPlex (Moshi): the microphone's frames (one element a frame of PCM16) encoded to a page of codes each,
     read a frame a step by the model, whose text is one output and whose frames of codes the decoder turns into
     PCM.  Full duplex is the microphone staying open: the client appends frames as they come and closes it when the
-    call ends.  `window`: frames the client may run ahead of the encoder, and the decoder of the client."""
+    call ends.  `buffer`: frames the client may run ahead of the encoder, and the decoder of the client."""
     p = Pipeline()
-    heard = p.add(encoder, p.input("mic", window), outputs=("codes",), window=window)
-    # The model's outputs take the default window: its prompt, the system prompt, is hundreds of positions, and a
+    heard = p.add(encoder, p.input("mic", buffer), outputs=("codes",), buffer=buffer)
+    # The model's outputs take the default buffer: its prompt, the system prompt, is hundreds of positions, and a
     # step must have room for all of it on every output.
     text, said = p.add(lm, heard, outputs=("text", "codes"))
-    p.output(text, p.add(decoder, said, outputs=("pcm",), window=window))
+    p.output(text, p.add(decoder, said, outputs=("pcm",), buffer=buffer))
     return p

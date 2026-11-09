@@ -286,7 +286,7 @@ class Engine:
 
     def append(self, session: int, stream: str, elements: list) -> None:
         """More of a stream the client gives (one `open` was given nothing on): its elements,
-        [(payload, positions), ...], behind what is there.  The stream's window bounds how far the client may
+        [(payload, positions), ...], behind what is there.  The stream's buffer bounds how far the client may
         run ahead of the slowest reader; past it, a ValueError."""
         with self.wake:
             self.core.append(session, stream, elements)

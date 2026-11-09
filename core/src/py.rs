@@ -137,7 +137,7 @@ fn pipeline_from_py(d: &Bound<'_, PyDict>) -> PyResult<Pipeline> {
         let s = s.downcast::<PyDict>()?;
         pipeline.streams.push(Stream {
             name: item(s, "name")?.extract()?,
-            window: s.get_item("window")?.map_or(Ok(1 << 20), |v| v.extract())?,
+            buffer: s.get_item("buffer")?.map_or(Ok(1 << 20), |v| v.extract())?,
         });
     }
     let find = |name: String| {

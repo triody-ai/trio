@@ -119,7 +119,7 @@ A node reads several streams with a merge rule, as data on the node:
 `concat` (today's behaviour: one stream, then the next) or `time` with a
 window (each stream's elements up to the window's end, in a fixed order,
 then the next window). A merge window is ready when every open stream
-covers it or has closed. Each stream keeps its own window for flow
+covers it or has closed. Each stream keeps its own buffer for flow
 control, and deadlines flow back through every one of them the same way.
 
 `concat` has a first user where it is simplest: a denoising node, which
@@ -165,7 +165,7 @@ them without a second set of concepts.
 - **A page's address gains a machine.** Within a device a handoff is a
   page reference; across devices it is one copy made by the reader;
   across machines it is the same copy over RDMA.
-- **A stream's transport is not its meaning.** Positions, windows,
+- **A stream's transport is not its meaning.** Positions, buffers,
   truncation and clocks mean the same thing when writer and reader are on
   different machines.
 - **Two time scales, two layers.** A control plane places nodes and

@@ -507,15 +507,15 @@ impl Scheduler {
                     + spec.emit_extra as u64;
                 if let Some(&s) = node.outputs[1..]
                     .iter()
-                    .find(|&&s| pipeline.streams[s].window < step)
+                    .find(|&&s| pipeline.streams[s].buffer < step)
                 {
                     return Err(format!(
-                        "node {} has a prompt of {} tokens, and a step of it would push {} positions on {}, whose window is {}",
+                        "node {} has a prompt of {} tokens, and a step of it would push {} positions on {}, whose buffer is {}",
                         node.name,
                         t.len(),
                         step,
                         pipeline.streams[s].name,
-                        pipeline.streams[s].window
+                        pipeline.streams[s].buffer
                     ));
                 }
             }
@@ -541,11 +541,11 @@ impl Scheduler {
             let readers = pipeline.readers(s).count() + pipeline.outputs.contains(&s) as usize;
             let clock = clocks.get(&s).copied();
             let stream = if pipeline.writer(s).is_some() {
-                Stream::new(spec.window, readers.max(1), clock)
+                Stream::new(spec.buffer, readers.max(1), clock)
             } else if let Some(given) = inputs.get(&s).filter(|e| !e.is_empty()) {
                 // Given whole: it is all there from the start, whatever its window says.
                 let total: u64 = given.iter().map(|(_, len)| len).sum();
-                let mut stream = Stream::new(spec.window.max(total), readers.max(1), clock);
+                let mut stream = Stream::new(spec.buffer.max(total), readers.max(1), clock);
                 for (payload, len) in given {
                     stream.push(payload.clone(), *len).expect("sized for it");
                 }
@@ -553,7 +553,7 @@ impl Scheduler {
                 stream
             } else {
                 // Given nothing yet: the client appends to it as the world comes in, and closes it.
-                Stream::new(spec.window, readers.max(1), clock)
+                Stream::new(spec.buffer, readers.max(1), clock)
             };
             streams.push(stream);
         }
@@ -2977,7 +2977,7 @@ mod tests {
     fn a_stepper_in_flight_gets_no_second_launch_while_others_run_on() {
         let mut s = window_sched();
         let mut p = window_pipeline();
-        p.streams[0].window = 64;
+        p.streams[0].buffer = 64;
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(vec![1]));
         let mut sampling = HashMap::new();
@@ -3597,7 +3597,7 @@ mod fed_tests {
         }
         let mut p = Pipeline::default();
         let upstream = p.add("upstream", "upstream", None, &["tokens", "pages"], window);
-        p.streams[upstream[0]].window = 1 << 20;
+        p.streams[upstream[0]].buffer = 1 << 20;
         let codes = p.add(
             "downstream",
             "downstream",
@@ -4389,7 +4389,7 @@ mod fed_tests {
         let (mut s, page_class) = encoder_sched(1);
         let mut p = Pipeline::default();
         let mic = p.input("mic");
-        p.streams[mic].window = 4;
+        p.streams[mic].buffer = 4;
         p.outputs = p.add("encoder", "encoder", Some(mic), &["pages"], 8);
         s.open(
             1,
@@ -4512,7 +4512,7 @@ mod fed_tests {
         let hidden = two.streams.len();
         two.streams.push(crate::pipeline::Stream {
             name: "lm.hidden".into(),
-            window: 64,
+            buffer: 64,
         });
         two.nodes[1].outputs.push(hidden);
         let mut bad = clocks.clone();
@@ -4979,7 +4979,7 @@ mod fed_tests {
         );
         assert_eq!(
             err,
-            Err("node upstream has a prompt of 5 tokens, and a step of it would push 7 positions on upstream.pages, whose window is 6".into())
+            Err("node upstream has a prompt of 5 tokens, and a step of it would push 7 positions on upstream.pages, whose buffer is 6".into())
         );
     }
 

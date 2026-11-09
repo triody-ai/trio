@@ -2,7 +2,7 @@
 //!
 //! A stream carries elements that cover a range of positions (tokens, audio
 //! samples, frames).  The producer may run ahead of the slowest consumer by
-//! at most `window` positions; that is the only flow control.  Truncation
+//! at most `buffer` positions; that is the only flow control.  Truncation
 //! drops everything from a position on, so a consumer that changes its mind
 //! (barge-in, rejected speculation) needs no special machinery.
 //!
@@ -58,7 +58,7 @@ pub struct Stream {
     buf: VecDeque<Element>,
     /// Next position the producer writes.
     head: u64,
-    window: u64,
+    buffer: u64,
     /// Per consumer: next position it needs.
     cursors: Vec<u64>,
     /// Per consumer: how far behind its cursor elements stay buffered (its lookback).
@@ -71,12 +71,12 @@ pub struct Stream {
 }
 
 impl Stream {
-    pub fn new(window: u64, consumers: usize, clock: Option<Clock>) -> Stream {
-        assert!(window > 0 && consumers > 0);
+    pub fn new(buffer: u64, consumers: usize, clock: Option<Clock>) -> Stream {
+        assert!(buffer > 0 && consumers > 0);
         Stream {
             buf: VecDeque::new(),
             head: 0,
-            window,
+            buffer,
             cursors: vec![0; consumers],
             keeps: vec![0; consumers],
             released: vec![false; consumers],
@@ -107,7 +107,7 @@ impl Stream {
 
     /// Positions the producer may still push.
     pub fn credit(&self) -> u64 {
-        self.window - (self.head - self.tail())
+        self.buffer - (self.head - self.tail())
     }
 
     pub fn push(&mut self, payload: Payload, len: u64) -> Result<u64, Full> {
@@ -232,7 +232,7 @@ mod tests {
     }
 
     #[test]
-    fn window_bounds_the_producer() {
+    fn buffer_bounds_the_producer() {
         let mut s = Stream::new(4, 1, None);
         assert_eq!(s.push(tokens(&[1, 2, 3]), 3), Ok(0));
         assert_eq!(s.credit(), 1);

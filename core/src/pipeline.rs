@@ -24,7 +24,7 @@ pub struct Stream {
     /// `node.output` for a stream a node writes; the client's name for one it gives.
     pub name: String,
     /// Positions its writer may run ahead of its slowest reader.
-    pub window: u64,
+    pub buffer: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -36,27 +36,27 @@ pub struct Pipeline {
 }
 
 impl Pipeline {
-    /// A stream the client gives, as much of it at a time as its window says (a wide one unless
-    /// the pipeline narrows it: what is given whole at open fits whatever the window).
+    /// A stream the client gives, as much of it at a time as its buffer says (a wide one unless
+    /// the pipeline narrows it: what is given whole at open fits whatever the buffer).
     pub fn input(&mut self, name: &str) -> usize {
         self.stream(name, 1 << 20)
     }
 
-    /// A node reading `input` and writing a new stream, `window` wide, per name in `outputs`.  Returns those streams.
+    /// A node reading `input` and writing a new stream, `buffer` wide, per name in `outputs`.  Returns those streams.
     pub fn add(
         &mut self,
         name: &str,
         stepper: &str,
         input: Option<usize>,
         outputs: &[&str],
-        window: u64,
+        buffer: u64,
     ) -> Vec<usize> {
         self.add_reading(
             name,
             stepper,
             &input.into_iter().collect::<Vec<_>>(),
             outputs,
-            window,
+            buffer,
         )
     }
 
@@ -67,11 +67,11 @@ impl Pipeline {
         stepper: &str,
         inputs: &[usize],
         outputs: &[&str],
-        window: u64,
+        buffer: u64,
     ) -> Vec<usize> {
         let outputs: Vec<usize> = outputs
             .iter()
-            .map(|o| self.stream(&format!("{name}.{o}"), window))
+            .map(|o| self.stream(&format!("{name}.{o}"), buffer))
             .collect();
         self.nodes.push(Node {
             name: name.into(),
@@ -83,10 +83,10 @@ impl Pipeline {
         outputs
     }
 
-    fn stream(&mut self, name: &str, window: u64) -> usize {
+    fn stream(&mut self, name: &str, buffer: u64) -> usize {
         self.streams.push(Stream {
             name: name.into(),
-            window,
+            buffer,
         });
         self.streams.len() - 1
     }
@@ -120,8 +120,8 @@ impl Pipeline {
         }
         let missing = |s: usize| s >= self.streams.len();
         for (i, s) in self.streams.iter().enumerate() {
-            if s.window == 0 {
-                return Err(format!("stream {} has a zero window", s.name));
+            if s.buffer == 0 {
+                return Err(format!("stream {} has a zero buffer", s.name));
             }
             if self.streams[..i].iter().any(|t| t.name == s.name) {
                 return Err(format!("two streams are called {}", s.name));

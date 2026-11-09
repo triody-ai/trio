@@ -30,7 +30,7 @@ follow from that sentence, and every other name follows from them
 
 The world itself: bounded, position-stamped, with a clock. A stream is
 written by one node, or given by the client, and read by any number of
-nodes and the client. The window is the only flow control: a writer whose
+nodes and the client. The buffer is the only flow control: a writer whose
 slowest reader lags stops being scheduled. Lookback is retention. A
 stream closes when nothing more comes. Truncation at a position rolls the
 writer back (for an AR node: fewer tokens, its last kept token re-run for

@@ -75,7 +75,7 @@ def test_a_given_stream_streams_in_and_is_closed():
     engine.add(Tenfold())
     events = []
     p = pipeline.Pipeline()
-    p.output(p.add("tenfold", p.input("mic", window=4), outputs=("audio",)))
+    p.output(p.add("tenfold", p.input("mic", buffer=4), outputs=("audio",)))
     session = engine.open(p, {}, on_event=events.append)
     drive(engine)
     assert events == []
@@ -109,7 +109,7 @@ def test_speech_pipeline_streams_through_the_codec():
     engine.add(Counter())
     engine.add(Tenfold())
     events = []
-    p = pipeline.speech("count", "tenfold", window=4)
+    p = pipeline.speech("count", "tenfold", buffer=4)
     engine.open(p, {"count": ("tokens", [7])}, {"count": {"max_new": 5, "eos": []}}, clocks={"tenfold.audio": Clock(0, 1.0)},
                   on_event=events.append)
     drive(engine)
@@ -154,7 +154,7 @@ def test_explain_is_readable():
     engine = Engine("cpu", memory=8 * MB)
     engine.add(Counter())
     engine.add(Tenfold())
-    assert engine.explain(pipeline.speech("count", "tenfold", window=4)) == "\n".join([
+    assert engine.explain(pipeline.speech("count", "tenfold", buffer=4)) == "\n".join([
         "count    autoregressive                       -> count.text",
         "tenfold  stride 2, lookback 0  <- count.text  -> tenfold.audio",
         "outputs  tenfold.audio",
