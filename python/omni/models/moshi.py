@@ -518,6 +518,7 @@ class Moshi(Stepper):
             self._capture_depformer()
             self._warm()
 
+    @torch.inference_mode()
     def _warm(self) -> None:
         """Run what a step does outside the graphs once, over every row, so a call's first frame pays for
         nothing: the first `sample` of a process took a quarter of a second on an H100, the first depformer
