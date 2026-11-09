@@ -142,9 +142,6 @@ def _engine(slots: int, dtype=None, memory: float = 0.8):
 
     import torch
 
-    # kyutai's Mimi captures its transformer lazily on first use, which fails on the engine's lanes (their own
-    # CUDA streams): it runs eagerly here.
-    os.environ["NO_CUDA_GRAPH"] = "1"
 
     from omni.engine import Engine, chunk_for
     from omni.models.moshi import MimiDecoder, MimiEncoder, Moshi
@@ -286,17 +283,22 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
         rids.append(rid)
     while time.monotonic() < start - 0.5:
         engine.step()
-    # Frames in time order over every call: (when, call, frame).
-    schedule = sorted((start + phase[i] + f * period, i, f) for i in range(n) for f in range(frames))
-    for due, i, f in schedule:
+    # Frames in time order over every call, those due together given together: (when, [(call, frame)]).
+    schedule: dict[float, list] = {}
+    for i in range(n):
+        for f in range(frames):
+            schedule.setdefault(round(start + phase[i] + f * period, 6), []).append((i, f))
+    for due in sorted(schedule):
         while time.monotonic() < due:
             engine.step()
-        rid = rids[i]
-        try:
-            engine.append(rid, "mic", [(("bytes", clips[i][f % len(clips[i])]), 1)])
-            sent[rid].append(time.perf_counter())
-        except ValueError:
-            dropped += 1  # the window is full: the call is more than five seconds behind
+        now = time.perf_counter()
+        for i, f in schedule[due]:
+            rid = rids[i]
+            try:
+                engine.append(rid, "mic", [(("bytes", clips[i][f % len(clips[i])]), 1)])
+                sent[rid].append(now)
+            except ValueError:
+                dropped += 1  # the window is full: the call is more than five seconds behind
         engine.step()
     for rid in rids:
         engine.close(rid, "mic")

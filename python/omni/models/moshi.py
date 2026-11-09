@@ -549,17 +549,60 @@ class Moshi(Stepper):
 
 class _Slots:
     """A batch of kyutai's streaming Mimi, a slot a request: one call runs every live request, and the package's
-    execution mask keeps a slot's state its own."""
+    execution mask keeps a slot's state its own.  On CUDA the whole of `encode` or `decode` over the batch is one
+    graph, captured once at bind: the batch is always every slot, so the shapes never change, and the state the
+    package keeps (convolution pasts, ring caches, offsets, the mask) is written in place."""
 
-    def __init__(self, path: Path, slots: int, device: torch.device):
+    def __init__(self, path: Path, slots: int, device: torch.device, side: str):
+        import os
+
         from moshi.models import loaders
 
+        # The package would capture its transformer on first use, on whatever thread that is; the graph here
+        # covers it, and a capture inside a capture is not allowed.
+        os.environ["NO_CUDA_GRAPH"] = "1"
         self.mimi = loaders.get_mimi(str(path), device=device)
         self.mimi.streaming_forever(slots)
         self.slots = slots
         self.device = device
+        self.side = side
         self.of: dict[int, int] = {}
         self.free = list(range(slots))
+        self.graph = None
+        if side == "encode":
+            self.inputs = torch.zeros(slots, 1, FRAME, device=device)
+        else:
+            self.inputs = torch.zeros(slots, CODEBOOKS, 1, dtype=torch.int64, device=device)
+        if device.type == "cuda":
+            self._capture()
+
+    def _run(self) -> torch.Tensor:
+        return self.mimi.encode(self.inputs) if self.side == "encode" else self.mimi.decode(self.inputs)
+
+    @torch.inference_mode()
+    def _capture(self) -> None:
+        from ..graph import capturing
+
+        # Warm up with every slot masked out, so the state stays as reset; then capture.
+        self.mask([])
+        for _ in range(2):
+            self._run()
+        torch.cuda.synchronize(self.device)
+        graph = torch.cuda.CUDAGraph()
+        with capturing(graph, self.device):
+            self.outputs = self._run()
+        torch.cuda.synchronize(self.device)
+        self.graph = graph
+        self.mimi.reset_streaming()
+
+    def run(self, x: torch.Tensor) -> torch.Tensor:
+        """The codes [slots, 8, 1] of frames `x` [slots, 1, FRAME], or the PCM [slots, 1, FRAME] of codes `x`
+        [slots, 8, 1]; slots outside the mask keep their state and their output is noise."""
+        self.inputs.copy_(x)
+        if self.graph is None:
+            return self._run()
+        self.graph.replay()
+        return self.outputs
 
     def slot(self, request: int) -> int:
         if request not in self.of:
@@ -597,7 +640,7 @@ class MimiEncoder(Stepper):
 
     def bind(self, b: Binding) -> None:
         self.device = b.device
-        self.batch = _Slots(self.path, self.manifest.max_rows, b.device)
+        self.batch = _Slots(self.path, self.manifest.max_rows, b.device, "encode")
         self.emit_class = b.emit_class
         self.pages = b.arena.pages(b.emit_class, (CODEBOOKS,), torch.int32)
         self.ppc = self.pages.shape[1]
@@ -622,7 +665,7 @@ class MimiEncoder(Stepper):
         if not live:
             return outs
         self.batch.mask([s for _, s in live])
-        codes = self.batch.mimi.encode(x.to(self.device))[:, :, 0]
+        codes = self.batch.run(x)[:, :, 0]
         for i, s in live:
             r = rows[i]
             page = r.emit[0]
@@ -641,7 +684,7 @@ class MimiDecoder(Stepper):
 
     def bind(self, b: Binding) -> None:
         self.device = b.device
-        self.batch = _Slots(self.path, self.manifest.max_rows, b.device)
+        self.batch = _Slots(self.path, self.manifest.max_rows, b.device, "decode")
 
     def end(self, request: int) -> None:
         self.batch.end(request)
@@ -661,7 +704,7 @@ class MimiDecoder(Stepper):
         if not live:
             return outs
         self.batch.mask([s for _, s in live])
-        pcm = self.batch.mimi.decode(codes.to(self.device))[:, 0]
+        pcm = self.batch.run(codes)[:, 0]
         wav = (pcm.clamp(-1, 1) * 32767).to(torch.int16).cpu().numpy()
         for i, s in live:
             outs[i] = [(("bytes", wav[s].tobytes()), 1)]
