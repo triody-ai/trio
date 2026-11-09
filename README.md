@@ -184,9 +184,9 @@ while engine.step():
     pass
 ```
 
-A session names nodes (prompts, sampling) and streams (clocks, the
-client's inputs); `omni explain qwen3-omni` prints a pipeline, what each node
-reads and writes.
+A session names steppers (prompts, sampling) and streams (clocks, the
+client's inputs); `omni explain qwen3-omni` prints a pipeline, what each
+stepper reads and writes.
 
 Not yet: tensor parallelism, multi-node, speculative decoding,
 quantization, video input to the omni models. See [docs/ROADMAP.md](docs/ROADMAP.md).

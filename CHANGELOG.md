@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+The vocabulary, after [docs/NAMING.md](docs/NAMING.md): what omni does
+as vLLM does is said as vLLM says it, and what it does of its own has a
+word of its own. A request is a **session** (`Engine.open`, which returns
+its id; `Engine.submit` stays and warns). A plan is a **pipeline**
+(`omni.pipeline`, `Pipeline`; `omni.plan` stays and warns). A launch is a
+**batch**, a lane a **worker**, the scheduler's `tick` is `schedule`,
+and a stream's `window` is its `buffer` (`Pipeline.input(name, buffer)`).
+The manifest's fields say what they bound: `max_num_batched_tokens`,
+`max_batch_size`, `kv_page_bytes` and `tokens_per_page` (for `kv`),
+`sliding_window` (for `context`), `num_inference_steps` (for `steps`),
+`own_worker` (for `apart`); these have no aliases, a stepper is in-tree.
+On the command line `--gpu-memory-utilization` and
+`--max-num-batched-tokens`, with `--memory` and `--max-tokens` kept. The
+HTTP API is untouched. A batch's rows keep their name: a row's `step`
+is which denoising step it is on, and `Stepper.step` runs the batch, so a
+row called a step would have been three things at once.
+
 ## 0.8.0
 
 Four changes to the core for full duplex, all to data, after

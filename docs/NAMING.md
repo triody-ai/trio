@@ -11,14 +11,44 @@ rate, lead, deadline). A name that cannot be said in those words names a
 concept that should not exist, and the fix is to delete it, not to
 rename it.
 
-The four data structures, in this order:
+## Borrowed words
 
-- **Stream**: the world itself. Bounded, position-stamped, with a clock.
-- **Stepper**: how a model keeps up with the world, one step at a time.
-  Like a stepper motor, it never decides when to move; the scheduler
-  pulses it.
-- **Page**: the state a stepper keeps between steps.
-- **Pipeline**: which streams a session joins, and through which steppers.
+Where omni does what vLLM does, it says what vLLM says
+(`max_num_batched_tokens`, `sliding_window`, prefix caching, chunked
+prefill, placeholder, `schedule`, worker), so that someone who has read
+vLLM reads omni without a glossary. Where omni does something vLLM does
+not, it has a word of its own, and the word is the difference: a
+**session** is not a request, a **stream** is not a connector, a
+**stepper** is not a model runner, a **clock** has no counterpart. A
+borrowed word must mean here exactly what it means there; one that would
+bring in a concept omni does not have (a sequence, a block) is not
+borrowed, and the thing is named for what it is here (`max_batch_size`,
+`tokens_per_page`).
+
+## What a user sees
+
+Three words, in the order a user meets them:
+
+- **Session**: one call, one conversation, one video. It opens, it stays
+  open as long as the world does, and it closes. A session is not a
+  request: its inputs keep coming after it opens.
+- **Stream**: what comes in and what goes out, positions in order, each
+  on a clock that says when it is due. Given by the client (`mic`,
+  `media`) or written by a stepper (`thinker.text`, `code2wav.audio`).
+- **Pipeline**: the steppers a session runs through, and the streams
+  between them. Data, printed by `omni explain`.
+
+## What a contributor sees
+
+- **Stepper**: a model, bound once, that advances a batch of rows by one
+  step. Like a stepper motor, it never decides when to move; the scheduler
+  pulses it. Its **manifest** says how it advances and what it needs.
+- **Page**: the state a stepper keeps between steps, in one **arena** per
+  device. Weights, KV, latents and hidden states are all pages.
+- **Batch**: what one `schedule` hands a stepper: many sessions' rows, one
+  step each, run as one. A **row** is one session's step in a batch.
+- **Worker**: the thread (or, with `processes`, the process) that runs a
+  device's batches in order.
 
 The scheduler does one thing: it keeps every clock on time.
 
@@ -26,24 +56,31 @@ The scheduler does one thing: it keeps every clock on time.
 
 | Word | Means |
 |---|---|
-| stream | Positions in order, written by one node (or given by the client), read by any. A node's stream is called `node.output`: `thinker.text`, `code2wav.audio`. |
+| session | A pipeline opened for a client: `engine.open(pipeline, ...)` returns its id. It ends when its outputs close, or is aborted. |
+| stream | Positions in order, written by one stepper (or given by the client), read by any. A stepper's stream is called `stepper.output`: `thinker.text`, `code2wav.audio`. |
 | buffer | How far a stream's writer may run ahead of its slowest reader. The only flow control. |
-| close, closed | A stream ends: nothing more is appended. A prompt closes too, and only then does its node sample. |
-| append | More of a stream the client gives, as the world comes in: one `open` was given nothing on. |
-| truncate | Drop a stream from a position on; its writer and everything downstream roll back with it. |
+| open | A session opens: its pipeline, prompts, sampling, clocks and what the client gives at once. |
+| append, close | More of a stream the client gives, as the world comes in; and its end: nothing more is appended. |
+| truncate | Drop a stream from a position on; its writer and everything downstream roll back with it. Barge-in. |
 | clock | A stream's: `start`, `rate`, `lead`. Position p is due at its time, `start + p / rate`. |
 | deadline | The scheduler's reading of a clock: the time, less the lead, inherited upstream through each reader's period. |
+| schedule | One round of the scheduler: what runs now, as batches, earliest deadline first. |
+| hold | A batch whose every row has slack waits for the frames the world is still to give, so that they ride in one batch. Sooner than the clock is worth nothing. |
 | period, budget | A stepper's reservation: the seconds between the steps it is promised, and the seconds a batch must fit. |
-| node | A stepper's place in a pipeline: the streams it reads, if any, and the streams it writes. Named for its stepper. |
-| input, output | `p.input("media")` is a stream the client gives; `p.output(...)` the streams the client reads. |
-| autoregressive | A stepper that advances one position a step, each sampled token the next one's input. A node of one that reads a stream takes a page from it for every -1 of its prompt, then one a step. |
+| prompt, placeholder | What a stepper is given before it samples; a `-1` in it is a placeholder, filled from the stream the stepper reads (an encoder's pages). |
+| node | Inside the core only: a stepper's place in a pipeline, the streams it reads and writes. A user names the stepper. |
+| autoregressive | A stepper that advances one position a step, each sampled token the next one's input. |
 | stride, lookback, first | A window stepper: every step takes `stride` new positions with `lookback` before them, starting at `first` and growing to `stride`. |
-| steps | A denoiser: that many steps over resident state, then one output. |
+| num_inference_steps | A denoiser: that many steps over resident state, then one output. |
+| max_num_batched_tokens, max_batch_size | What one batch may hold: tokens, and rows. |
+| kv_page_bytes, tokens_per_page | A page of KV: its size, and the positions it holds. |
+| sliding_window | The positions of KV an autoregressive stepper keeps; the pages before them go back as it goes. |
+| own_worker | A stepper that runs on a worker of its own, beside its device's others. |
 | `cuda_streams` | A worker's CUDA streams. The only other streams in omni. |
 
-How a node advances is its stepper's to say, once, in its manifest; a
+How a stepper advances is its own to say, once, in its manifest; a
 pipeline only names steppers. A session names what it means: prompts,
-sampling and conds by node; clocks and inputs by stream.
+sampling and conds by stepper; clocks and inputs by stream.
 
 ## What it reads like
 
@@ -55,10 +92,10 @@ class Code2Wav(Stepper):
         self.manifest = Manifest(name="code2wav", stride=chunk, lookback=context, first=first, own_worker=True)
 
 class Talker(Stepper):
-    manifest = Manifest(name="talker", autoregressive=True, kv=..., emit=...)
+    manifest = Manifest(name="talker", autoregressive=True, kv_page_bytes=..., tokens_per_page=16, emit=...)
 
 class Dit(Stepper):
-    manifest = Manifest(name="dit", steps=50, state_pages=...)
+    manifest = Manifest(name="dit", num_inference_steps=50, state_pages=...)
 ```
 
 A pipeline joins streams through steppers:
@@ -72,20 +109,20 @@ def qwen3_omni(thinker="thinker", talker="talker", wav="code2wav") -> Pipeline:
     return p
 ```
 
-A session is said by name:
+A session is opened by name:
 
 ```python
-rid = engine.open(
+session = engine.open(
     pipeline,
     prompts={"thinker": ("tokens", ids)},
     sampling={"thinker": {"temperature": 0.0}, "talker": {"temperature": 0.9}},
     clocks={"code2wav.audio": Clock(start=time.monotonic() + 0.3, rate=24_000, lead=0.05)},
 )
-engine.truncate(rid, "thinker.text", at=pos)   # barge-in: the talker and code2wav roll back with it
+engine.truncate(session, "thinker.text", at=pos)   # barge-in: the talker and code2wav roll back with it
 ```
 
-And a pipeline prints as what it is (`Engine.explain`; `omni explain` prints
-the wiring without a model loaded):
+And a pipeline prints as what it is (`Engine.explain`; `omni explain`
+prints the wiring without a model loaded):
 
 ```
 thinker   autoregressive                                      -> thinker.text, thinker.hidden
@@ -105,4 +142,4 @@ needs it:
 - **Advance as free fields.** The Python face is fields already; the core
   keeps an enum of the three modes until a chunked video generator needs
   a combination that is not one of them.
-- **Plans that grow.**
+- **Pipelines that grow.**
