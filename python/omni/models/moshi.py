@@ -744,7 +744,9 @@ class MimiDecoder(Stepper):
 
     def __init__(self, model: str, slots: int = 64, weights: str | None = None):
         self.path = _mimi_path(model, weights)
-        self.manifest = Manifest(name="mimi_dec", stride=1, max_tokens=1 << 20, max_rows=slots, apart=True)
+        # On the device's lane with the encoder and the model, not apart: two lanes replaying CUDA graphs on two
+        # streams hung the device at 128 calls (both lanes waiting on it for good); one lane, one stream.
+        self.manifest = Manifest(name="mimi_dec", stride=1, max_tokens=1 << 20, max_rows=slots)
 
     def bind(self, b: Binding) -> None:
         self.device = b.device

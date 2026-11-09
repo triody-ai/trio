@@ -282,7 +282,9 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
         sent[rid], got[rid] = [], []
         rids.append(rid)
     # The engine runs on its own thread, as the server runs it; this one is the calls' microphones.
+    import faulthandler
     import gc
+    import sys
     import threading
 
     # The interpreter's default switch interval stays: five threads handing the lock over every half millisecond
@@ -311,9 +313,19 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
     import torch
 
     print(f"N={n}: {len(rids)} calls submitted, free memory {torch.cuda.mem_get_info()[0] >> 30} GiB", flush=True)
+    seen, since = 0, time.monotonic()
     for k, due in enumerate(sorted(schedule)):
         while (left := due - time.monotonic()) > 0:
             time.sleep(min(left, 0.002))
+        made = sum(len(v) for v in got.values())
+        if made > seen:
+            seen, since = made, time.monotonic()
+        elif time.monotonic() - since > 15 and k > 0:
+            # Nothing has come out for fifteen seconds: say where every thread is, and give up on this N.
+            print(f"N={n}: stalled at frame time {k}: {made} pcm frames out, {len(engine)} requests, flying {engine.flying}",
+                  flush=True)
+            faulthandler.dump_traceback(file=sys.stderr)
+            break
         now = time.perf_counter()
         for i, f in schedule[due]:
             rid = rids[i]
