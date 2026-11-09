@@ -403,7 +403,7 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
     return r
 
 
-@app.function(image=omni_image, gpu="H100", timeout=1500, **common)
+@app.function(image=omni_image, gpu="H100", cpu=8, timeout=1500, **common)
 def evaluate(sessions: str = "1,8,16,32,64", seconds: float = 30.0, slots: int = 128, check: bool = True,
              spread: bool = False, name: str = "bench", also_spread: str = "", profile_at: int = 0) -> str:
     """One H100, the weights loaded once: omni against the reference's transcript, then the calls at once.

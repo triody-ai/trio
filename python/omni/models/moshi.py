@@ -516,6 +516,26 @@ class Moshi(Stepper):
                                          max_pages, lm.tpp, lm.ppc, scratch, hidden=self.cfg.dim, dtype=self.dtype)
             self.prefill.capture()
             self._capture_depformer()
+            self._warm()
+
+    def _warm(self) -> None:
+        """Run what a step does outside the graphs once, over every row, so a call's first frame pays for
+        nothing: the first `sample` of a process took a quarter of a second on an H100, the first depformer
+        replay forty milliseconds, and a hundred calls joining at once stalled a second on them."""
+        from types import SimpleNamespace
+
+        B = self.buckets[-1]
+        for temperature in (self.sampling["temperature"], 0.0):
+            rows = [SimpleNamespace(sample=True, sampling={**self.sampling, "temperature": temperature}, context=[], tokens=[])
+                    for _ in range(B)]
+            sm = Sampling.build(rows, self.device)
+            logits = torch.randn(B, self.cfg.text_card, device=self.device, dtype=self.dtype)
+            text = sample(logits, sm, self.generator)
+            hidden = torch.zeros(B, self.cfg.dim, dtype=self.dtype, device=self.device)
+            self._predict(hidden, text, [temperature <= 0] * B).cpu()
+            text.cpu()
+        self.feeds[0, :B].cpu()
+        torch.cuda.synchronize(self.device)
 
     def _decode(self, batch: ArBatch):
         return self.lm.forward(batch, hidden=True, embeds=self.inputs[: batch.input_ids.shape[0]])
@@ -769,26 +789,27 @@ class MimiEncoder(Stepper):
     @torch.inference_mode()
     def step(self, rows: list) -> list:
         outs: list = [[] for _ in rows]
-        x = torch.zeros(self.batch.slots, 1, FRAME, dtype=torch.float32)
+        x = np.zeros((self.batch.slots, 1, FRAME), dtype=np.float32)
         live = []
         for i, r in enumerate(rows):
             if not r.fresh:
                 continue  # the flush of a closed microphone: nothing to encode
             pcm = b"".join(bytes(v) for pos, _, (_, v) in r.elements if pos >= r.to_pos - r.fresh)
-            samples = torch.from_numpy(np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0)
-            n = min(samples.numel(), FRAME)
+            samples = np.frombuffer(pcm, dtype=np.int16)[:FRAME]
             s = self.batch.slot(r.request)
-            x[s, 0, :n] = samples[:n]
+            x[s, 0, : len(samples)] = samples
             live.append((i, s))
         if not live:
             return outs
+        x *= 1 / 32768.0
         self.batch.mask([s for _, s in live])
-        codes = self.batch.run(x)[:, :, 0]
-        for i, s in live:
-            r = rows[i]
-            page = r.emit[0]
-            self.pages[page // self.ppc, page % self.ppc] = codes[s].to(torch.int32)
-            outs[i] = [(("pages", self.emit_class, [page]), 1)]
+        codes = self.batch.run(torch.from_numpy(x))[:, :, 0]
+        # Every live slot's codes into its page in one write.
+        slots = torch.tensor([s for _, s in live], device=self.device)
+        pages = torch.tensor([rows[i].emit[0] for i, _ in live], device=self.device)
+        self.pages[pages // self.ppc, pages % self.ppc] = codes[slots].to(torch.int32)
+        for i, _ in live:
+            outs[i] = [(("pages", self.emit_class, [rows[i].emit[0]]), 1)]
         return outs
 
 
@@ -814,19 +835,19 @@ class MimiDecoder(Stepper):
     @torch.inference_mode()
     def step(self, rows: list) -> list:
         outs: list = [[] for _ in rows]
-        codes = torch.zeros(self.batch.slots, CODEBOOKS, 1, dtype=torch.int64)
+        codes = np.zeros((self.batch.slots, CODEBOOKS, 1), dtype=np.int64)
         live = []
         for i, r in enumerate(rows):
             frames = [v for pos, _, (tag, v) in r.elements if pos >= r.to_pos - r.fresh and tag == "tokens" and len(v) == CODEBOOKS]
             if not frames:
                 continue
             s = self.batch.slot(r.request)
-            codes[s, :, 0] = torch.tensor(frames[0])
+            codes[s, :, 0] = frames[0]
             live.append((i, s))
         if not live:
             return outs
         self.batch.mask([s for _, s in live])
-        pcm = self.batch.run(codes)[:, 0]
+        pcm = self.batch.run(torch.from_numpy(codes))[:, 0]
         wav = (pcm.clamp(-1, 1) * 32767).to(torch.int16).cpu().numpy()
         for i, s in live:
             outs[i] = [(("bytes", wav[s].tobytes()), 1)]
