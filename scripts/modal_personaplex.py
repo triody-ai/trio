@@ -315,7 +315,7 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
 
     stats0 = torch.cuda.memory_stats()
     print(f"N={n}: {len(rids)} calls submitted, free memory {torch.cuda.mem_get_info()[0] >> 30} GiB", flush=True)
-    seen, since = 0, time.monotonic()
+    seen, since = 0, start  # nothing is expected before the clock starts
     prof = None
     for k, due in enumerate(sorted(schedule)):
         if profile and k == frames // 2 and prof is None:
