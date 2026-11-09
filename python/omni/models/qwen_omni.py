@@ -132,7 +132,7 @@ class Thinker(Llama):
     def bind(self, b: Binding) -> None:
         # Which axis each inverse frequency rotates by; the graphs' capture reads the tables through it.
         self.axis = torch.tensor([i for i, n in enumerate(self.sections) for _ in range(n)], device=b.device)
-        self.lane = torch.arange(len(self.axis), device=b.device)
+        self.worker = torch.arange(len(self.axis), device=b.device)
         super().bind(b)
         self.emit_class = b.emit_class
         self.feeds = b.arena.pages(b.emit_class, (self.cfg.hidden,), self.dtype)
@@ -142,7 +142,7 @@ class Thinker(Llama):
         if positions.dim() == 1:
             return super().rotary(positions)
         cos, sin = self.cos[positions], self.sin[positions]  # [3, T, half]
-        return cos[self.axis, :, self.lane].t(), sin[self.axis, :, self.lane].t()
+        return cos[self.axis, :, self.worker].t(), sin[self.axis, :, self.worker].t()
 
     @staticmethod
     def _cond(r) -> tuple[int | None, list[tuple[int, int]]]:

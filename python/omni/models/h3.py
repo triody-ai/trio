@@ -689,7 +689,7 @@ class Encoder(Llama):
         if self.sections:
             axis[1 : 3 * self.sections[1] : 3] = 1
             axis[2 : 3 * self.sections[2] : 3] = 2
-        self.axis, self.lane = axis.to(b.device), torch.arange(half, device=b.device)
+        self.axis, self.worker = axis.to(b.device), torch.arange(half, device=b.device)
         # What the vision tower wrote, a token a page: [1 + deepstack, hidden].  Bound before this, if at all.
         cls = b.arena.named.get(f"{self.vision_name}.emit")
         if cls is not None:
@@ -701,7 +701,7 @@ class Encoder(Llama):
         if positions.dim() == 1:
             return super().rotary(positions)
         cos, sin = self.cos[positions], self.sin[positions]  # [3, T, half]
-        return cos[self.axis, :, self.lane].t(), sin[self.axis, :, self.lane].t()
+        return cos[self.axis, :, self.worker].t(), sin[self.axis, :, self.worker].t()
 
     @torch.inference_mode()
     def warm(self, b: Binding) -> None:

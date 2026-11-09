@@ -176,7 +176,7 @@ def test_chunks_are_the_whole_decode(tmp_path, chunk, first):
 @pytest.mark.parametrize("overlap", [False, True])
 def test_two_devices_answer_as_one(tmp_path, overlap):
     """The thinker in one arena, the talker and code2wav in another (two pools of one allocator), with and
-    without a lane per device: the answer one device gives."""
+    without a worker per device: the answer one device gives."""
     model = make(tmp_path)
     hf_text, hf_codes, hf_wav = hf_run(model, PROMPT, thinker_new=6, talker_new=9)
     text, codes, wav = omni_run(tmp_path, PROMPT, thinker_new=6, talker_new=9, device="cpu,cpu", overlap=overlap)
@@ -211,7 +211,7 @@ def test_graphs_match_transformers_on_cuda(tmp_path, again):
 @pytest.mark.gpu
 @pytest.mark.skipif(torch.cuda.device_count() < 2, reason="needs two GPUs")
 def test_two_gpus_match_transformers(tmp_path):
-    """The thinker on one GPU, the talker and code2wav on the other, each device on a lane of its own."""
+    """The thinker on one GPU, the talker and code2wav on the other, each device on a worker of its own."""
     torch.backends.cuda.matmul.allow_tf32 = False
     model = make(tmp_path, head_dim=16)
     hf_text, hf_codes, hf_wav = hf_run(model, PROMPT, thinker_new=6, talker_new=12)

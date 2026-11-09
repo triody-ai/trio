@@ -703,7 +703,7 @@ class _Slots:
         self.free = list(range(slots))
         # Slots whose call hung up, their state still that call's: reset together, once, when one is next taken.
         # A reset walks every streaming module of Mimi; one a call at the frame they all join (the first frame
-        # of every call of a run, or a burst of callers) is a second on the lane for a hundred calls.
+        # of every call of a run, or a burst of callers) is a second on the worker for a hundred calls.
         self.dirty: list[int] = []
         self.graph = None
         if side == "encode":
@@ -823,10 +823,10 @@ class MimiDecoder(Stepper):
 
     def __init__(self, model: str, slots: int = 64, weights: str | None = None):
         self.path = _mimi_path(model, weights)
-        # Apart: on a lane of its own, so a frame's decoding overlaps the next frame's encoding and model step.
+        # Apart: on a worker of its own, so a frame's decoding overlaps the next frame's encoding and model step.
         # The numbers in bench/results/personaplex came so.  With the engine on a thread of its own and 128 calls
-        # the device once hung with both lanes waiting on it (bench-aligned-2), and on one lane the next run
-        # crawled (bench-aligned-3): what happens between the lanes' streams at that scale is not understood yet.
+        # the device once hung with both workers waiting on it (bench-aligned-2), and on one worker the next run
+        # crawled (bench-aligned-3): what happens between the workers' streams at that scale is not understood yet.
         self.manifest = Manifest(name="mimi_dec", stride=1, max_num_batched_tokens=1 << 20, max_batch_size=slots, apart=True)
 
     def bind(self, b: Binding) -> None:

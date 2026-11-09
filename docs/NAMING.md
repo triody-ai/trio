@@ -39,7 +39,7 @@ The scheduler does one thing: it keeps every clock on time.
 | autoregressive | A stepper that advances one position a step, each sampled token the next one's input. A node of one that reads a stream takes a page from it for every -1 of its prompt, then one a step. |
 | stride, lookback, first | A window stepper: every step takes `stride` new positions with `lookback` before them, starting at `first` and growing to `stride`. |
 | steps | A denoiser: that many steps over resident state, then one output. |
-| `cuda_streams` | A lane's CUDA streams. The only other streams in omni. |
+| `cuda_streams` | A worker's CUDA streams. The only other streams in omni. |
 
 How a node advances is its stepper's to say, once, in its manifest; a
 pipeline only names steppers. A session names what it means: prompts,

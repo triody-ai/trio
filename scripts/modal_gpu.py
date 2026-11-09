@@ -697,7 +697,7 @@ def decode_gap(model: str) -> dict:
 
     server = Server(model, device="cuda:0,cuda:1", memory=(0.9, 0.6), pipeline="qwen3-omni")
     engine, thinker = server.engine, server.lm
-    engine.lanes.clear()  # run inline: one thread, nothing else in the way
+    engine.workers.clear()  # run inline: one thread, nothing else in the way
     parts = collections.defaultdict(float)
 
     def timed(name, f):

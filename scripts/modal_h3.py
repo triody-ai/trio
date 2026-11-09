@@ -104,7 +104,7 @@ def check() -> None:
 # Whichever pair is free first: the test needs two devices, not a kind.
 @app.function(image=image, gpu=["L4:2", "A10G:2", "L40S:2", "A100-80GB:2", "H100:2"], timeout=1800)
 def smoke() -> None:
-    """The CUDA paths on tiny models: bfloat16, Triton kernels, fused attention, lanes, and the transformer split
+    """The CUDA paths on tiny models: bfloat16, Triton kernels, fused attention, workers, and the transformer split
     over two devices with NCCL; and the transformer's fused passes against the unfused ones."""
     _pytest("-m", "gpu", "tests/test_h3.py")
     _pytest("tests/test_kernels_gpu.py", "-k", "dit or qkv_heads or rms_norm")

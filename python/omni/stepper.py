@@ -72,11 +72,11 @@ class Manifest:
     #: `sliding_window` positions are freed as it goes (`row.base` is where its table starts; positions stay
     #: absolute), so a conversation's memory is bounded.
     sliding_window: int = 0
-    #: Steps run beside the others of its device, on a lane (a thread and
+    #: Steps run beside the others of its device, on a worker (a thread and
     #: CUDA streams) of their own, so a long step (a vocoder chunk) does not
     #: hold up the decoders.  Only for steppers whose rows hold no arena
     #: pages: a page can be freed under a step in flight (an abort), and the
-    #: device's other lane could have it.
+    #: device's other worker could have it.
     apart: bool = False
     #: How a step splits over a group of devices, if it does: "sequence" (each device a run of the rows, all
     #: the heads exchanged around attention).  A stepper that says nothing runs on one device.

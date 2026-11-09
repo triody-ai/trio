@@ -136,13 +136,13 @@ the batch".
 ## Process model
 
 One scheduler, whatever the devices. Each device's steppers run in order
-on a lane, so a page is never reused under a step in flight; a stepper
-whose rows hold no pages may have a lane of its own. A lane that finishes
+on a worker, so a page is never reused under a step in flight; a stepper
+whose rows hold no pages may have a worker of its own. A worker that finishes
 a step ticks the scheduler itself, so the devices keep each other busy
 without a thread in between. Python runs the math (model code, kernels)
 and nothing else; what runs next is decided in Rust.
 
-A lane is a thread of the engine's process, or a worker process of its
+A worker is a thread of the engine's process, or a worker process of its
 own (`Engine(processes=True)`). With threads, everything shares one
 address space: handing a tensor from the LLM to the codec is a page
 reference; across devices it is one copy, made by the consumer. With

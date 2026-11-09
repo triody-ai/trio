@@ -3,7 +3,7 @@
 Python here does three things per tick: ask the scheduler what to run,
 run it, report what came out.  Everything else is the scheduler's.
 
-Steppers run on lanes: a thread of this process, or, with `processes`, a
+Steppers run on workers: a thread of this process, or, with `processes`, a
 worker process per device (omni.worker).  The scheduler and the rest of
 the engine are the same either way.
 """
@@ -25,7 +25,7 @@ from ._core import PyScheduler
 from .arena import Arena
 from .pipeline import Pipeline
 from .stepper import Binding, Stepper
-from .worker import ProcessLane, Workers
+from .worker import ProcessWorker, Workers
 
 #: ("output", session, stream, pos, len, payload) | ("finished", session) | ("failed", session, reason)
 Event = tuple
@@ -69,11 +69,11 @@ def _on(device: torch.device):
     return torch.cuda.device(device) if device.type == "cuda" else contextlib.nullcontext()
 
 
-class Lane:
+class Worker:
     """A thread with a CUDA stream on every device: the batches of the steppers it serves run there, in order.
 
-    The steppers of a device share its lane, so a page freed under a step in flight is not reused before
-    the step is done; a stepper whose rows hold no pages may have a lane of its own (`Manifest.apart`).
+    The steppers of a device share its worker, so a page freed under a step in flight is not reused before
+    the step is done; a stepper whose rows hold no pages may have a worker of its own (`Manifest.apart`).
     """
 
     def __init__(self, engine: Engine, name: str):
@@ -111,20 +111,20 @@ class Engine:
         self.devices = [torch.device(d) for d in (device.split(",") if isinstance(device, str) else device)]
         self.device = self.devices[0]
         self.overlap = processes or (self.device.type == "cuda" if overlap is None else overlap)
-        self.lanes: dict[int, Lane | ProcessLane] = {}  # stepper -> its lane, when overlapping
-        self.device_lanes: dict[torch.device, Lane] = {}
-        self.flying = 0  # batches out on a lane
+        self.workers: dict[int, Worker | ProcessWorker] = {}  # stepper -> its worker, when overlapping
+        self.device_workers: dict[torch.device, Worker] = {}
+        self.flying = 0  # batches out on a worker
         #: Why the engine cannot go on (a worker died), once it cannot.
         self.broken: str | None = None
         memory = list(memory) if isinstance(memory, (list, tuple)) else [memory]
-        self.workers = Workers(self.devices, memory, chunk_bytes) if processes else None
-        if self.workers is not None:
+        self.processes = Workers(self.devices, memory, chunk_bytes) if processes else None
+        if self.processes is not None:
             # Each worker measured its own device; the bytes are theirs, the accounts are the scheduler's.
-            sizes = self.workers.sizes
+            sizes = self.processes.sizes
             self.core = PyScheduler(sizes[0], chunk_bytes)
             self.pools = [0] + [self.core.pool(n) for n in sizes[1:]]
             self.arena, self.arenas = None, []
-            self.workers.attach(self, self.pools)
+            self.processes.attach(self, self.pools)
         else:
             sizes = [_arena_bytes(d, memory[min(i, len(memory) - 1)]) for i, d in enumerate(self.devices)]
             self.core = PyScheduler(sizes[0], chunk_bytes)
@@ -155,7 +155,7 @@ class Engine:
         if len(group) > 1:
             if not m.parallel:
                 raise ValueError(f"{m.name} does not say how to split over devices (Manifest.parallel)")
-            if self.workers is None:
+            if self.processes is None:
                 raise ValueError(f"{m.name} on a group of devices runs in worker processes: Engine(processes=True)")
         kv_class = kv_bytes = None
         if m.kv_page_bytes is not None:
@@ -194,10 +194,10 @@ class Engine:
         self.groups.append(group)
         self.ended.append(set())
         spec = (kv_class, kv_bytes, state_class, state_bytes, emit_class, m.emit or None)
-        if self.workers is not None:
-            took = self.workers.bind(sid, stepper, group, spec)
+        if self.processes is not None:
+            took = self.processes.bind(sid, stepper, group, spec)
             log.info("%s bound on %s in %.1fs", m.name, self.on(sid), took)
-            self.lanes[sid] = ProcessLane(self.workers, group)
+            self.workers[sid] = ProcessWorker(self.processes, group)
             return sid
         arena = self.arenas[device]
         with _on(arena.device):
@@ -206,25 +206,25 @@ class Engine:
             if m.apart:
                 if m.kv_page_bytes or m.state_pages or m.emit:
                     raise ValueError(f"{m.name} holds arena pages in its rows and cannot run apart")
-                self.lanes[sid] = Lane(self, m.name)
+                self.workers[sid] = Worker(self, m.name)
             else:
-                if arena.device not in self.device_lanes:
-                    self.device_lanes[arena.device] = Lane(self, str(arena.device))
-                self.lanes[sid] = self.device_lanes[arena.device]
+                if arena.device not in self.device_workers:
+                    self.device_workers[arena.device] = Worker(self, str(arena.device))
+                self.workers[sid] = self.device_workers[arena.device]
         return sid
 
     def _page_class(self, name: str, page_bytes: int, device: int) -> int:
         """A class of pages on `devices[device]`."""
-        if self.workers is None:
+        if self.processes is None:
             return self.arenas[device].page_class(name, page_bytes)
         cls = self.core.page_class(name, page_bytes, self.pools[device])
-        self.workers.classes[cls] = (self.pools[device], page_bytes, name)
+        self.processes.classes[cls] = (self.pools[device], page_bytes, name)
         return cls
 
     def shutdown(self) -> None:
-        """Stop the workers, if the engine has any."""
-        if self.workers is not None:
-            self.workers.stop()
+        """Stop the worker processes, if the engine has any."""
+        if self.processes is not None:
+            self.processes.stop()
 
     def __enter__(self) -> Engine:
         return self
@@ -322,14 +322,14 @@ class Engine:
     # ----- the loop -----
 
     def step(self) -> bool:
-        """One tick.  Returns whether anything ran or is still running on a lane."""
+        """One tick.  Returns whether anything ran or is still running on a worker."""
         with self.wake:
             if self.broken:
                 raise RuntimeError(self.broken)
             batches = self._launch()
-            if self.lanes:
+            if self.workers:
                 if not batches and (self.flying or self.core.wake_ns() is not None):
-                    # A lane that lands ticks for itself; a session coming in wakes this thread too; a batch
+                    # A worker that lands ticks for itself; a session coming in wakes this thread too; a batch
                     # held for its deadline is ticked for when it is due.
                     self.wake.wait(timeout=self._nap())
                 if batches or self.flying:
@@ -351,7 +351,7 @@ class Engine:
         """Let steppers drop the sessions that are over: one before its step, or all when nothing is in flight
         (only the thread that ticks batches, so nothing starts meanwhile).  A worker's steppers hear of them
         with their next batch instead."""
-        if self.workers is not None:
+        if self.processes is not None:
             return
         for i in range(len(self.steppers)) if sid is None else (sid,):
             with self.lock:
@@ -360,18 +360,18 @@ class Engine:
                 self.steppers[i].end(session)
 
     def _launch(self) -> list:
-        """With the lock held: what the scheduler would run now, handed to the lanes when there are lanes; and
+        """With the lock held: what the scheduler would run now, handed to the workers when there are workers; and
         what a tick itself decided (a node over once its input closed, a session starved), to its callbacks."""
         batches = self.core.tick(time.monotonic_ns())
         self._dispatch(self.core.events())
-        if self.lanes:
+        if self.workers:
             self.flying += len(batches)
             for batch in batches:
-                self.lanes[batch.stepper].put(batch)
+                self.workers[batch.stepper].put(batch)
         return batches
 
     def _run(self, batch, cuda_streams: list | None = None) -> None:
-        """Run one batch and report it; on a lane's thread, on its CUDA streams, and then tick for what it freed."""
+        """Run one batch and report it; on a worker's thread, on its CUDA streams, and then tick for what it freed."""
         stepper = self.steppers[batch.stepper]
         self._drop_ended(batch.stepper)
         t0 = time.perf_counter()
@@ -382,10 +382,10 @@ class Engine:
         except Exception as e:  # noqa: BLE001  (a model bug must not take the engine down)
             log.exception("%s failed on %d rows", stepper.manifest.name, len(batch.rows))
             outputs = e
-        self._report(batch, outputs, time.perf_counter() - t0, lane=cuda_streams is not None)
+        self._report(batch, outputs, time.perf_counter() - t0, worker=cuda_streams is not None)
 
-    def _report(self, batch, outputs, elapsed: float, lane: bool = True) -> None:
-        """What a batch made, or the exception it raised, to the scheduler; and, from a lane, the next tick."""
+    def _report(self, batch, outputs, elapsed: float, worker: bool = True) -> None:
+        """What a batch made, or the exception it raised, to the scheduler; and, from a worker, the next tick."""
         log.debug("%s: %d rows in %.1f ms, of sessions %s", self.steppers[batch.stepper].manifest.name,
                   len(batch.rows), elapsed * 1e3, [r.session for r in batch.rows])
         with self.wake:
@@ -395,7 +395,7 @@ class Engine:
                 self.core.complete(batch.id, outputs, elapsed)
             # Under the lock, so two threads' events reach a session in the order the core made them.
             self._dispatch(self.core.events())
-            if lane:
+            if worker:
                 self.flying -= 1
                 self._launch()
                 if not self.flying:
@@ -407,15 +407,15 @@ class Engine:
                 if self.step():
                     continue
                 with self.wake:
-                    # Lanes tick when they land, and only an event (a session, input, a landing, a held batch
+                    # Workers tick when they land, and only an event (a session, input, a landing, a held batch
                     # coming due) makes work.
-                    self.wake.wait(timeout=self._nap() if len(self.core) == 0 or self.lanes else min(0.001, self._nap()))
+                    self.wake.wait(timeout=self._nap() if len(self.core) == 0 or self.workers else min(0.001, self._nap()))
         except BaseException:
             log.exception("engine loop died")
             raise
 
     def _sync(self, cuda_streams: list | None = None) -> None:
-        """Wait for what this thread has queued; the other lanes run on."""
+        """Wait for what this thread has queued; the other workers run on."""
         if cuda_streams:
             for s in cuda_streams:
                 s.synchronize()

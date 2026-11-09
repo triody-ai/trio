@@ -284,8 +284,8 @@ class Workers:
                 p.terminate()
 
 
-class ProcessLane:
-    """A stepper's devices as a lane: a batch put here goes to the worker of each, and the first one reports."""
+class ProcessWorker:
+    """A stepper's devices as a worker: a batch put here goes to the worker of each, and the first one reports."""
 
     def __init__(self, workers: Workers, devices: tuple[int, ...]):
         self.workers = workers

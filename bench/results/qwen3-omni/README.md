@@ -63,7 +63,7 @@ chosen by size.
 - At sixteen long answers the GPUs are the limit: the thinker's MoE reads nearly every expert a step at
   about half the H100's bandwidth, and the talker's step is 16 ms.  A decode MoE kernel nearer the
   bandwidth, and several steps a batch for the talker too, are what is left of RTF there.
-- The HTTP server and tokenizer in a process of their own: the engine's lanes and the event loop
+- The HTTP server and tokenizer in a process of their own: the engine's workers and the event loop
   share one interpreter lock.
 - code2wav on the thinker's GPU (`Server(placement=[0, 1, 0])`) stalled ten of sixteen long answers for
   half an hour once; it stays with the talker until that is understood.

@@ -35,7 +35,7 @@ becomes RDMA where its writer and reader are apart.
 - Then: a machine pulled out mid-answer. Its sessions are preempted and
   replayed elsewhere from their readers' cursors.
 - Before either: the HTTP server and the tokenizer in a process of their
-  own. The engine's lanes and the event loop share one interpreter lock
+  own. The engine's workers and the event loop share one interpreter lock
   today.
 
 ## Goodput at a latency target

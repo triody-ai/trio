@@ -32,7 +32,7 @@ Mimi, the model and Mimi. A frame is **late** when its audio comes more
 than a frame (80 ms) after the microphone gave it: the next frame is
 already there. Latency is microphone in to speaker out, the whole pipeline.
 The engine runs on a thread of its own, as the server runs it, with
-the three steppers on two lanes (the decoder apart).
+the three steppers on two workers (the decoder apart).
 
 ### 128 calls, one clock
 
@@ -44,12 +44,12 @@ stepper a frame with every call in it.
 |---|---|---|---|---|---|---|---|---|
 | 128 | 46.2 ms | 49.0 | 50.2 | 74.1 | **0 of 48 000** | 6.2 ms | 33.9 ms | 5.6 ms |
 
-The last three columns are a batch's wall time on its lane, every call
+The last three columns are a batch's wall time on its worker, every call
 in it. 128 calls, 375 frames each, 30 s in real time, and no frame came
 back later than the next one was due: the worst frame of every frame
 time is between 42 and 51 ms, 74 for the first (the run before,
 `bench-aligned-6.json`, had its first two frame times late and nothing
-else, before the lanes touched the device at start).
+else, before the workers touched the device at start).
 
 The model's step at 128 calls is 34 ms: 22 of the graph (the 7B
 temporal transformer, every call's 17 embeddings summed in one lookup),
@@ -76,7 +76,7 @@ bind:
   over a full batch at bind.
 - A captured CUDA graph's first replay uploads it; every graph is now
   replayed once after capture.
-- A lane's first touch of the device sets its context up; a lane does
+- A worker's first touch of the device sets its context up; a worker does
   that before its first batch.
 
 ### Calls arriving all over the frame
@@ -151,6 +151,6 @@ See [docs/FIRST-DEMO.md](../../../docs/FIRST-DEMO.md) for the sources and
 - The same clip for every caller: the model's work does not depend on
   what is said, Mimi's neither, so the numbers hold for any audio; but
   nobody here interrupts anybody.
-- One run each. The lanes' Python is sensitive to the host's CPU: a run on
+- One run each. The workers' Python is sensitive to the host's CPU: a run on
   a container short of cores had every Mimi batch three times slower
   (`probe-start-2`, not kept); the kept runs reserve eight.
