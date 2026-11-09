@@ -17,11 +17,16 @@ LM_PLAN = {"nodes": [{"name": "lm", "stepper": "lm", "outputs": ["lm.text"]}],
 
 
 def run(s, token, max_ticks=50):
+    """Tick until nothing launches, the clock jumping to when a held launch is due, as the engine's does."""
     events = []
+    now = 0
     for _ in range(max_ticks):
-        launches = s.tick(0)
+        now = max(now, s.wake_ns() or 0)
+        launches = s.tick(now)
         if not launches:
-            break
+            if s.wake_ns() is None:
+                break
+            continue  # held: the clock jumps to when it is due
         for l in launches:
             outs = []
             for r in l.rows:

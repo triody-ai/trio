@@ -334,7 +334,13 @@ pub struct Scheduler {
     next_launch: u64,
     next_seq: u64,
     events: Vec<Event>,
+    /// When a launch the last tick held back should go: the earliest deadline among its rows, less the time
+    /// the launch is predicted to take.  None when nothing was held.
+    held: Option<u64>,
 }
+
+/// What a held launch leaves itself over its prediction: the cost model's error, and the engine's.
+const HOLD_GUARD_NS: u64 = 5_000_000;
 
 impl Scheduler {
     pub fn new(arena: Arena) -> Scheduler {
@@ -348,7 +354,14 @@ impl Scheduler {
             next_launch: 0,
             next_seq: 0,
             events: Vec::new(),
+            held: None,
         }
+    }
+
+    /// When the launch the last `tick` held back is due to go, if it held one: the moment to tick again, unless
+    /// something comes in first.
+    pub fn wake(&self) -> Option<u64> {
+        self.held
     }
 
     pub fn register(&mut self, spec: StepperSpec) -> StepperId {
@@ -757,6 +770,7 @@ impl Scheduler {
             self.finish(id, n);
         }
         self.feed();
+        self.held = None;
         let mut launches = Vec::new();
         for stepper in 0..self.steppers.len() {
             if let Some(l) = self.pack(stepper, now_ns) {
@@ -791,6 +805,27 @@ impl Scheduler {
             return None;
         }
         cands.sort_unstable();
+        // Sooner than the clock is worth nothing.  When every candidate has a deadline and the earliest leaves
+        // more than the launch is predicted to take, the launch waits: whatever comes meanwhile rides along, and
+        // a step is paid for once (the weights read once) rather than once per arrival.  One undated candidate
+        // and the launch goes now, as it always did.
+        if cands[0].0 != u64::MAX && cands.last().unwrap().0 != u64::MAX {
+            let rough = Resource {
+                tokens: cands.len() as u64,
+                ..Default::default()
+            };
+            let s = &self.steppers[stepper];
+            // No prediction yet (no samples, no period): nothing to wait on, the launch goes.
+            if let Some(predicted) = s.cost.predict(rough).or(s.spec.period) {
+                let go = cands[0]
+                    .0
+                    .saturating_sub((predicted * 1e9) as u64 + HOLD_GUARD_NS);
+                if go > now_ns {
+                    self.held = Some(self.held.map_or(go, |h| h.min(go)));
+                    return None;
+                }
+            }
+        }
 
         let mut rows: Vec<Row> = Vec::new();
         let mut total = Resource::default();
@@ -2593,6 +2628,79 @@ mod tests {
             .unwrap();
         }
         s
+    }
+
+    #[test]
+    fn a_launch_with_slack_waits_for_its_deadline_and_says_when_to_wake() {
+        let (mut s, _, _) = sched(8, 64);
+        // Two dated requests: text due at 1 s and 2 s on the clock, each a token a second.
+        for (id, start) in [(1u64, 1_000_000_000u64), (2, 2_000_000_000)] {
+            let mut prompts = HashMap::new();
+            prompts.insert(0, Payload::Tokens(vec![1, 2]));
+            let mut sampling = HashMap::new();
+            sampling.insert(
+                0,
+                SamplingParams {
+                    max_new: 4,
+                    eos: vec![],
+                    ..Default::default()
+                },
+            );
+            let mut clocks = HashMap::new();
+            clocks.insert(
+                0,
+                Clock {
+                    start_ns: start,
+                    rate: 1.0,
+                    lead_ns: 0,
+                },
+            );
+            s.submit(
+                id,
+                lm_plan(),
+                prompts,
+                sampling,
+                clocks,
+                HashMap::new(),
+                0,
+                HashMap::new(),
+            )
+            .unwrap();
+        }
+        // Without a prediction (no samples, no period) nothing is held: the prompts run at once.
+        let l = s.tick(0);
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].rows.len(), 2);
+        assert_eq!(s.wake(), None);
+        s.complete(
+            l[0].id,
+            vec![RowOutput::Token(5), RowOutput::Token(5)],
+            0.01,
+        )
+        .unwrap();
+        // The prompts made position 0 of each.  With a period of 10 ms, position 1 (due at 2 s and 3 s) is
+        // not launched at 0: the launch waits until 2 s less the period and the guard, and the later request
+        // rides along.
+        s.steppers[0].spec.period = Some(0.01);
+        assert!(s.tick(0).is_empty());
+        assert_eq!(s.wake(), Some(2_000_000_000 - 10_000_000 - HOLD_GUARD_NS));
+        assert!(s.tick(1_500_000_000).is_empty());
+        let l = s.tick(2_000_000_000 - 10_000_000 - HOLD_GUARD_NS);
+        assert_eq!(l.len(), 1, "due: both rows go in one launch");
+        assert_eq!(l[0].rows.len(), 2);
+        assert_eq!(s.wake(), None);
+        s.complete(
+            l[0].id,
+            vec![RowOutput::Token(5), RowOutput::Token(5)],
+            0.01,
+        )
+        .unwrap();
+        // An undated request beside them: the launch goes now, as before, and takes the dated along.
+        submit(&mut s, 3, &[7, 8, 9], 2);
+        let l = s.tick(2_000_000_000);
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].rows.len(), 3);
+        assert_eq!(s.wake(), None);
     }
 
     #[test]

@@ -610,6 +610,11 @@ impl PyScheduler {
             .map_err(PyValueError::new_err)
     }
 
+    /// When the launch the last `tick` held back is due to go (monotonic ns), if it held one.
+    fn wake_ns(&self) -> Option<u64> {
+        self.inner.wake()
+    }
+
     fn fail_launch(&mut self, launch: u64, reason: &str) -> PyResult<()> {
         self.inner
             .fail_launch(launch, reason)

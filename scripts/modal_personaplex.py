@@ -138,7 +138,13 @@ def reference(hf_token: str) -> str:
 
 def _engine(slots: int, dtype=None, memory: float = 0.8):
     """omni's engine on the device with the three steppers."""
+    import os
+
     import torch
+
+    # kyutai's Mimi captures its transformer lazily on first use, which fails on the engine's lanes (their own
+    # CUDA streams): it runs eagerly here.
+    os.environ["NO_CUDA_GRAPH"] = "1"
 
     from omni.engine import Engine, chunk_for
     from omni.models.moshi import MimiDecoder, MimiEncoder, Moshi
@@ -219,15 +225,19 @@ def _check(engine, moshi, wav: str) -> dict:
     return result
 
 
-def _bench(engine, moshi, wav: str, n: int, seconds: float) -> dict:
+def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False) -> dict:
     """N calls at once, each a frame every 80 ms in real time: how late each frame's audio comes back.
 
     A frame is late when its PCM arrives more than a frame after the microphone gave it (the next frame is
-    already there).  Sessions share the frame clock, as a server slicing PCM on one clock would have them.
+    already there).  Sessions share the frame clock, as a server slicing PCM on one clock would have them; with
+    `spread`, each call's clock is offset by its share of a frame, as calls that began at random moments are,
+    and the microphone carries its clock, so the scheduler holds a launch for the earliest deadline and the
+    calls that arrive meanwhile ride along.
     """
     import numpy as np
 
     from omni import plan
+    from omni.engine import Clock
     from omni.models.moshi import FRAME, SAMPLE_RATE
 
     period = FRAME / SAMPLE_RATE
@@ -249,28 +259,44 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float) -> dict:
                 ended[e[1]] = e[0] if e[0] == "finished" else f"{e[0]}: {e[2]}"
 
     engine.on_events = on_events
+    # Where the time goes: every stepper's launches, their rows and their seconds, over the run.
+    spent = {s.manifest.name: [0, 0, 0.0] for s in engine.steppers}
+    originals = {}
+    for s in engine.steppers:
+        def timed(rows, s=s, step=s.step):
+            t = time.perf_counter()
+            out = step(rows)
+            spent[s.manifest.name][0] += 1
+            spent[s.manifest.name][1] += len(rows)
+            spent[s.manifest.name][2] += time.perf_counter() - t
+            return out
+        originals[s.manifest.name] = s.step
+        s.step = timed
     rids = []
+    # The clocks start after the prompts have prefilled (a few seconds for many calls); time.monotonic is the
+    # engine's clock and perf_counter this script's: the same clock on Linux.
+    start = time.monotonic() + 15.0
+    phase = [(i * period / n if spread else 0.0) for i in range(n)]
     for i in range(n):
+        # Frame f of call i is given at start + phase + f * period and is due a frame later.
+        clocks = {"mic": Clock(start=start + phase[i] + period, rate=SAMPLE_RATE / FRAME)} if spread else None
         rid = engine.submit(p, {"moshi": ("tokens", prompt)}, {"moshi": {**moshi.sampling, "temperature": 0.8}},
-                            conds={"moshi": cond})
+                            clocks=clocks, conds={"moshi": cond})
         sent[rid], got[rid] = [], []
         rids.append(rid)
-    # Every call opens with its system prompt; let them prefill before the clock starts.
-    t = time.perf_counter()
-    while time.perf_counter() - t < 10.0 and engine.step():
-        pass
-    start = time.perf_counter()
-    for f in range(frames):
-        due = start + f * period
-        while time.perf_counter() < due:
+    while time.monotonic() < start - 0.5:
+        engine.step()
+    # Frames in time order over every call: (when, call, frame).
+    schedule = sorted((start + phase[i] + f * period, i, f) for i in range(n) for f in range(frames))
+    for due, i, f in schedule:
+        while time.monotonic() < due:
             engine.step()
-        now = time.perf_counter()
-        for i, rid in enumerate(rids):
-            try:
-                engine.append(rid, "mic", [(("bytes", clips[i][f % len(clips[i])]), 1)])
-                sent[rid].append(now)
-            except ValueError:
-                dropped += 1  # the window is full: the call is more than five seconds behind
+        rid = rids[i]
+        try:
+            engine.append(rid, "mic", [(("bytes", clips[i][f % len(clips[i])]), 1)])
+            sent[rid].append(time.perf_counter())
+        except ValueError:
+            dropped += 1  # the window is full: the call is more than five seconds behind
         engine.step()
     for rid in rids:
         engine.close(rid, "mic")
@@ -278,33 +304,38 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float) -> dict:
     while len(engine) and time.perf_counter() - t < 30:
         engine.step()
     engine.on_events = None
+    for s in engine.steppers:
+        s.step = originals[s.manifest.name]
     lat = []
     for rid in rids:
         k = min(len(sent[rid]), len(got[rid]))
         lat.extend(g - s for s, g in zip(sent[rid][:k], got[rid][:k]))
     lat = np.array(lat) * 1e3
-    r = {"sessions": n, "frames_per_session": frames, "seconds": seconds,
+    r = {"sessions": n, "frames_per_session": frames, "seconds": seconds, "spread": spread,
          "pcm_frames": int(sum(len(got[rid]) for rid in rids)),
          "missing_pcm_frames": int(sum(len(sent[rid]) - len(got[rid]) for rid in rids)),
          "latency_ms": {"p50": float(np.percentile(lat, 50)), "p90": float(np.percentile(lat, 90)),
                         "p99": float(np.percentile(lat, 99)), "max": float(lat.max())},
          "late": int((lat > period * 1e3).sum()), "late_fraction": float((lat > period * 1e3).mean()),
-         "dropped_frames": dropped, "ended": sorted(set(ended.values()))}
+         "dropped_frames": dropped, "ended": sorted(set(ended.values())),
+         "steppers": {k: {"launches": v[0], "rows": v[1], "ms_per_launch": 1e3 * v[2] / max(v[0], 1)} for k, v in spent.items()}}
     print(json.dumps(r), flush=True)
     return r
 
 
 @app.function(image=omni_image, gpu="H100", timeout=3600, **common)
-def evaluate(sessions: str = "1,8,16,32,64", seconds: float = 30.0, slots: int = 128) -> str:
+def evaluate(sessions: str = "1,8,16,32,64", seconds: float = 30.0, slots: int = 128, check: bool = True,
+             spread: bool = False, name: str = "bench") -> str:
     """One H100, the weights loaded once: omni against the reference's transcript, then the calls at once."""
     wav = str(RUNS / f"input_{int(SECONDS)}s.wav")
     engine, moshi = _engine(slots=slots)
-    out = {"check": _check(engine, moshi, wav), "bench": []}
-    (RUNS / "check.json").write_text(json.dumps(out["check"], indent=1, ensure_ascii=False))
-    volume.commit()
+    out = {"check": _check(engine, moshi, wav) if check else None, "bench": []}
+    if check:
+        (RUNS / "check.json").write_text(json.dumps(out["check"], indent=1, ensure_ascii=False))
+        volume.commit()
     for n in [int(x) for x in sessions.split(",")]:
-        out["bench"].append(_bench(engine, moshi, wav, n, seconds))
-        (RUNS / "bench.json").write_text(json.dumps(out["bench"], indent=1))
+        out["bench"].append(_bench(engine, moshi, wav, n, seconds, spread=spread))
+        (RUNS / f"{name}.json").write_text(json.dumps(out["bench"], indent=1))
         volume.commit()
     return json.dumps(out, indent=1, ensure_ascii=False)
 

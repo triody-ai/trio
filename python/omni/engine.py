@@ -317,9 +317,10 @@ class Engine:
                 raise RuntimeError(self.broken)
             launches = self._launch()
             if self.lanes:
-                if not launches and self.flying:
-                    # A lane that lands ticks for itself; a request coming in wakes this thread too.
-                    self.wake.wait(timeout=0.05)
+                if not launches and (self.flying or self.core.wake_ns() is not None):
+                    # A lane that lands ticks for itself; a request coming in wakes this thread too; a launch
+                    # held for its deadline is ticked for when it is due.
+                    self.wake.wait(timeout=self._nap())
                 if launches or self.flying:
                     return True
         if not launches:
@@ -327,6 +328,13 @@ class Engine:
         for launch in launches:
             self._run(launch)
         return bool(launches)
+
+    def _nap(self) -> float:
+        """How long to wait for something to happen: until a held launch is due, at most 50 ms."""
+        wake = self.core.wake_ns()
+        if wake is None:
+            return 0.05
+        return min(0.05, max(0.0, (wake - time.monotonic_ns()) / 1e9))
 
     def _drop_ended(self, sid: int | None = None) -> None:
         """Let steppers drop the requests that are over: one before its step, or all when nothing is in flight
@@ -388,8 +396,9 @@ class Engine:
                 if self.step():
                     continue
                 with self.wake:
-                    # Lanes tick when they land, and only an event (a request, input, a landing) makes work.
-                    self.wake.wait(timeout=0.05 if len(self.core) == 0 or self.lanes else 0.001)
+                    # Lanes tick when they land, and only an event (a request, input, a landing, a held launch
+                    # coming due) makes work.
+                    self.wake.wait(timeout=self._nap() if len(self.core) == 0 or self.lanes else min(0.001, self._nap()))
         except BaseException:
             log.exception("engine loop died")
             raise
