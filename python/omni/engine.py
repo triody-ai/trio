@@ -180,6 +180,7 @@ class Engine:
             emit=emit_class,
             emit_extra=m.emit_extra,
             decode_steps=m.decode_steps,
+            per_element=m.per_element,
         )
         assert sid == len(self.steppers)
         self.steppers.append(stepper)
@@ -257,10 +258,10 @@ class Engine:
     def submit(self, plan: Plan, prompts: dict, sampling: dict | None = None, clocks: dict[str, Clock] | None = None,
                on_event: Callable[[Event], None] | None = None, conds: dict | None = None,
                inputs: dict | None = None) -> int:
-        """A request on `plan`.  By node name: `prompts` (a node given none takes its prompt by `append` and
-        `close`), `sampling` and `conds`, handed to every row of the node.  By stream name: `clocks`, which date a
-        node's first output, and `inputs`, what the client gives on a stream no node writes: its elements
-        [(payload, positions), ...]."""
+        """A request on `plan`.  By node name: `prompts`, `sampling` and `conds`, handed to every row of the node.
+        By stream name: `clocks`, which date a node's first output or a stream the client gives, and `inputs`,
+        what the client gives on a stream no node writes: its elements [(payload, positions), ...], whole.  A
+        given stream left out stays open: the client `append`s to it as the world comes in, and `close`s it."""
         clocks = {s: c.ns() for s, c in (clocks or {}).items()}
         with self.wake:
             rid = self.next_id
@@ -272,16 +273,18 @@ class Engine:
             self.wake.notify()
         return rid
 
-    def append(self, rid: int, node: str, tokens: list[int]) -> None:
-        """More of a prompt that streams in: the node was submitted without one."""
+    def append(self, rid: int, stream: str, elements: list) -> None:
+        """More of a stream the client gives (one `submit` was given nothing on): its elements,
+        [(payload, positions), ...], behind what is there.  The stream's window bounds how far the client may
+        run ahead of the slowest reader; past it, a ValueError."""
         with self.wake:
-            self.core.append(rid, node, tokens)
+            self.core.append(rid, stream, elements)
             self.wake.notify()
 
-    def close(self, rid: int, node: str) -> None:
-        """The node's prompt is whole: it may sample."""
+    def close(self, rid: int, stream: str) -> None:
+        """Nothing more comes on a stream the client gives: its readers finish what is there and end."""
         with self.wake:
-            self.core.close(rid, node)
+            self.core.close(rid, stream)
             self.wake.notify()
 
     def abort(self, rid: int) -> None:
@@ -338,8 +341,10 @@ class Engine:
                 self.steppers[i].end(rid)
 
     def _launch(self) -> list:
-        """With the lock held: what the scheduler would run now, handed to the lanes when there are lanes."""
+        """With the lock held: what the scheduler would run now, handed to the lanes when there are lanes; and
+        what a tick itself decided (a node over once its input closed, a request starved), to its callbacks."""
         launches = self.core.tick(time.monotonic_ns())
+        self._dispatch(self.core.events())
         if self.lanes:
             self.flying += len(launches)
             for launch in launches:

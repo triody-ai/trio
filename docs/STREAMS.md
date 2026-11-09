@@ -78,6 +78,12 @@ with budget `b` are due by `t + b`. A node's deadline is the earliest of
 the two. It is still one number per candidate, and the scheduler orders
 by it as before.
 
+*Built, without the stamp* ([DUPLEX.md](DUPLEX.md)): a microphone is
+real time, so its position `p` is due at `start + p / rate` like any
+other, and a given stream takes the same `Clock`. What changed is the
+direction: `Scheduler::due` walks down through readers and up through
+writers, and the earlier wins.
+
 ### 2. Input streams stay open
 
 A stream the client gives (`p.input("media")`) is filled at submit and
@@ -92,6 +98,14 @@ The streamed prompt of an autoregressive node may then be the same thing,
 an input stream the client appends to, which removes the one input path
 that is special now: `append` targets a stream, not a node, and `submit`
 becomes `open`.
+
+*Built* ([DUPLEX.md](DUPLEX.md)): a given stream `submit` was given
+nothing on stays open, and `Engine.append(rid, stream, elements)` and
+`Engine.close(rid, stream)` are the client's; the streamed prompt is
+gone, a prompt is whole at submit. An autoregressive node reading the
+stream takes an element whole and samples until a stop token
+(`Manifest.per_element`), the talker's page a step being the case of
+one token a position.
 
 ### 3. A node may read several streams
 

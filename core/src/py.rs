@@ -332,16 +332,13 @@ pub struct PyScheduler {
 }
 
 impl PyScheduler {
-    /// Node `name` of request `id`'s plan.
-    fn node(&self, id: u64, name: &str) -> PyResult<usize> {
-        let plan = self
-            .inner
+    /// Stream `name` of request `id`'s plan.
+    fn stream(&self, id: u64, name: &str) -> PyResult<usize> {
+        self.inner
             .plan(id)
-            .ok_or_else(|| PyValueError::new_err("unknown request"))?;
-        plan.nodes
-            .iter()
-            .position(|n| n.name == name)
-            .ok_or_else(|| PyKeyError::new_err(format!("no node {name}")))
+            .ok_or_else(|| PyValueError::new_err("unknown request"))?
+            .find(name)
+            .ok_or_else(|| PyKeyError::new_err(format!("no stream {name}")))
     }
 }
 
@@ -408,7 +405,7 @@ impl PyScheduler {
     /// `lookback` before them and a first step of `first`; or `steps` steps of denoising.  Exactly one.
     #[pyo3(signature = (name, max_tokens, max_rows, autoregressive=false, stride=0, lookback=0, first=0, steps=0,
                         kv=None, state_bytes_per_token=0, state_pages=None, period=None, budget=None, emit=None,
-                        emit_extra=2, decode_steps=1))]
+                        emit_extra=2, decode_steps=1, per_element=1))]
     #[allow(clippy::too_many_arguments)]
     fn register(
         &mut self,
@@ -428,6 +425,7 @@ impl PyScheduler {
         emit: Option<usize>,
         emit_extra: u32,
         decode_steps: u32,
+        per_element: u32,
     ) -> PyResult<usize> {
         let advance = match (autoregressive, stride, steps) {
             (true, 0, 0) => Advance::Autoregressive,
@@ -464,6 +462,7 @@ impl PyScheduler {
             emit,
             emit_extra,
             decode_steps,
+            per_element,
         }))
     }
 
@@ -521,16 +520,19 @@ impl PyScheduler {
             .map_err(PyValueError::new_err)
     }
 
-    fn append(&mut self, id: u64, node: &str, tokens: Vec<i32>) -> PyResult<()> {
-        let n = self.node(id, node)?;
+    /// More of a stream the client gives: its elements, [(payload, positions), ...].
+    fn append(&mut self, id: u64, stream: &str, elements: &Bound<'_, PyAny>) -> PyResult<()> {
+        let s = self.stream(id, stream)?;
+        let elements = elements_from_py(elements)?;
         self.inner
-            .append(id, n, &tokens)
+            .append(id, s, &elements)
             .map_err(PyValueError::new_err)
     }
 
-    fn close(&mut self, id: u64, node: &str) -> PyResult<()> {
-        let n = self.node(id, node)?;
-        self.inner.close(id, n).map_err(PyValueError::new_err)
+    /// Nothing more comes on a stream the client gives.
+    fn close(&mut self, id: u64, stream: &str) -> PyResult<()> {
+        let s = self.stream(id, stream)?;
+        self.inner.close(id, s).map_err(PyValueError::new_err)
     }
 
     fn abort(&mut self, id: u64) {
@@ -538,12 +540,7 @@ impl PyScheduler {
     }
 
     fn truncate(&mut self, id: u64, stream: &str, pos: u64) -> PyResult<()> {
-        let s = self
-            .inner
-            .plan(id)
-            .ok_or_else(|| PyValueError::new_err("unknown request"))?
-            .find(stream)
-            .ok_or_else(|| PyKeyError::new_err(format!("no stream {stream}")))?;
+        let s = self.stream(id, stream)?;
         self.inner
             .truncate(id, s, pos)
             .map_err(PyValueError::new_err)

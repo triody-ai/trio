@@ -59,6 +59,13 @@ class Manifest:
     #: next step's input on the device (`row.steps` says how many it may).
     #: The host reads them once a launch, not once a token.
     decode_steps: int = 1
+    #: An autoregressive node that reads a stream: tokens it samples per element it reads before it takes the
+    #: next, or 0 to sample until a stop token (`eos`) and then wait for the next element.  With 1 the page
+    #: rides with the token, one position a step (a talker); otherwise an element's positions are the node's
+    #: own, a page each, run like a prompt's placeholders (`row.tokens` -1 where `row.embeds` go, `row.context`
+    #: everything before), and what it samples follows them.  The node ends when its input has closed and it
+    #: has stopped.
+    per_element: int = 1
     #: Steps run beside the others of its device, on a lane (a thread and
     #: CUDA streams) of their own, so a long step (a vocoder chunk) does not
     #: hold up the decoders.  Only for steppers whose rows hold no arena

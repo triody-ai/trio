@@ -68,20 +68,28 @@ def test_llm_plan_round_trip():
     assert len(engine) == 0
 
 
-def test_a_prompt_streams_in_and_is_closed():
+def test_a_given_stream_streams_in_and_is_closed():
+    """A stream the client gives and leaves open at submit: it appends as the world comes in, the reader keeps
+    up, and closing it ends the request."""
     engine = Engine("cpu", memory=8 * MB)
-    engine.add(Counter())
+    engine.add(Tenfold())
     events = []
-    rid = engine.submit(plan.llm("count"), {}, {"count": {"max_new": 2, "eos": []}}, on_event=events.append)
+    p = plan.Plan()
+    p.output(p.add("tenfold", p.input("mic", window=4), outputs=("audio",)))
+    rid = engine.submit(p, {}, on_event=events.append)
     drive(engine)
     assert events == []
-    engine.append(rid, "count", [1, 2])
+    engine.append(rid, "mic", [(("tokens", [1, 2]), 2)])
     drive(engine)
-    engine.append(rid, "count", [3])
-    engine.close(rid, "count")
+    assert [e[5][1] for e in events if e[0] == "output"] == [[10, 20]]
+    engine.append(rid, "mic", [(("tokens", [3]), 1)])
     drive(engine)
-    assert [e[5][1][0] for e in events if e[0] == "output"] == [4, 5]
+    assert len(events) == 1, "a stride of two waits for a second position"
+    engine.close(rid, "mic")
+    drive(engine)
+    assert [e[5][1] for e in events if e[0] == "output"] == [[10, 20], [30]]
     assert events[-1] == ("finished", rid)
+    assert len(engine) == 0
 
 
 def test_requests_batch_within_the_token_budget():

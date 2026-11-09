@@ -44,9 +44,10 @@ class Plan:
     #: Streams the client reads.
     outputs: list[Stream] = field(default_factory=list)
 
-    def input(self, name: str) -> Stream:
-        """A stream the client gives."""
-        s = Stream(name)
+    def input(self, name: str, window: int = WINDOW) -> Stream:
+        """A stream the client gives: whole at submit, or appended to as the world comes in and then closed, at
+        most `window` positions ahead of its slowest reader (what is given whole fits whatever the window)."""
+        s = Stream(name, window)
         self.streams.append(s)
         return s
 

@@ -119,6 +119,11 @@ pub struct StepperSpec {
     /// Tokens a decode row may sample in one launch, each the next one's input on the device: the
     /// host reads them back once, not once a token.  Rows that penalize repeats or read pages take one.
     pub decode_steps: u32,
+    /// An autoregressive node that reads a stream: tokens it samples per element it reads before it
+    /// takes the next, or 0 to sample until a stop token.  With 1 the page rides with the token, one
+    /// position a step (a talker); otherwise an element's positions are the node's, a page each, and
+    /// what it samples follows them.
+    pub per_element: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -237,10 +242,24 @@ pub struct ElementOut {
 /// An autoregressive node's reading of the stream it reads.
 #[derive(Debug)]
 struct Reading {
+    /// Tokens of the prompt, placeholders included.
+    prompt: usize,
     /// Positions of the stream that form the prompt (its -1s).
     warmup: u64,
     /// Positions of the stream consumed so far.
     consumed: u64,
+    /// Tokens sampled since it last took a position of the stream.
+    said: u32,
+    /// It sampled a stop token since then: its piece on what it read is said.
+    stopped: bool,
+}
+
+impl Reading {
+    /// Whether the node has nothing to say until it reads more: it has read nothing, stopped, or said
+    /// its `per_element` tokens.
+    fn quiet(&self, per_element: u32) -> bool {
+        self.consumed == 0 || self.stopped || (per_element > 0 && self.said >= per_element)
+    }
 }
 
 #[derive(Debug)]
@@ -254,8 +273,6 @@ enum NodeState {
         indexed: usize,
         hashes: Vec<u64>,
         generated: u32,
-        /// The prompt is whole: nothing more is appended, and the node samples.
-        prompt_closed: bool,
         sampling: SamplingParams,
         reading: Option<Reading>,
         cond: Option<Payload>,
@@ -361,8 +378,11 @@ impl Scheduler {
     /// Admit a request.  `prompts[n]` is node `n`'s prompt (for a node that
     /// reads pages: tokens, with -1 where its input supplies the position);
     /// `conds[n]` is handed to every row of node `n` untouched.  `clocks[s]`
-    /// dates stream `s`, the first output of its writer; `inputs[s]` is what
-    /// the client gives on stream `s`, which no node writes.
+    /// dates stream `s`: the first output of its writer, or a stream the
+    /// client gives, whose positions are then due when it says.  `inputs[s]`
+    /// is what the client gives on stream `s`, which no node writes, and is
+    /// whole; a stream given nothing stays open, and the client `append`s to
+    /// it and `close`s it.
     pub fn submit(
         &mut self,
         id: RequestId,
@@ -400,25 +420,31 @@ impl Scheduler {
                         return Err(format!("stepper {} has no KV class", node.stepper));
                     };
                     let (tokens, reading) = match (reads, prompts.get(&n)) {
-                        (false, Some(Payload::Tokens(t))) => (t.clone(), None),
-                        // No prompt at submit: it streams in (append, then close).
-                        (false, None) => (Vec::new(), None),
-                        // Tokens, with -1 where a page of the stream it reads goes.
-                        (true, Some(Payload::Tokens(t))) if t.iter().any(|&x| x < 0) => (
-                            t.clone(),
-                            Some(Reading {
-                                warmup: t.iter().filter(|&&x| x < 0).count() as u64,
-                                consumed: 0,
-                            }),
-                        ),
+                        (false, Some(Payload::Tokens(t))) if !t.is_empty() => (t.clone(), None),
+                        // Tokens, with -1 where a page of the stream it reads goes; a node that
+                        // samples until a stop token may start with none and read its first element.
+                        (true, Some(Payload::Tokens(t)))
+                            if t.iter().any(|&x| x < 0) || spec.per_element != 1 =>
+                        {
+                            (
+                                t.clone(),
+                                Some(Reading {
+                                    prompt: t.len(),
+                                    warmup: t.iter().filter(|&&x| x < 0).count() as u64,
+                                    consumed: 0,
+                                    said: 0,
+                                    stopped: false,
+                                }),
+                            )
+                        }
                         (true, _) => {
                             return Err(format!(
                                 "node {} reads {}: its prompt needs -1 where the pages go",
                                 node.name, plan.streams[node.inputs[0]].name
                             ))
                         }
-                        (false, Some(_)) => {
-                            return Err(format!("node {} expects token input", node.name))
+                        (false, _) => {
+                            return Err(format!("node {} needs a prompt of tokens", node.name))
                         }
                     };
                     let hashes = if reads {
@@ -434,7 +460,6 @@ impl Scheduler {
                         indexed: 0,
                         hashes,
                         generated: 0,
-                        prompt_closed: reads || prompts.contains_key(&n),
                         sampling: sampling.get(&n).cloned().unwrap_or_default(),
                         reading,
                         cond,
@@ -459,12 +484,12 @@ impl Scheduler {
             steppers.push(stepper);
             nodes.push(state);
         }
-        if let Some(s) = clocks
-            .keys()
-            .find(|&&s| plan.nodes.iter().all(|n| n.outputs[0] != s))
-        {
+        if let Some(s) = clocks.keys().find(|&&s| {
+            plan.writer(s)
+                .is_some_and(|n| plan.nodes[n].outputs[0] != s)
+        }) {
             return Err(format!(
-                "a clock dates {}, which is no node's first output",
+                "a clock dates {}, which is neither given nor a node's first output",
                 plan.streams[*s].name
             ));
         }
@@ -477,21 +502,21 @@ impl Scheduler {
         let mut streams = Vec::with_capacity(plan.streams.len());
         for (s, spec) in plan.streams.iter().enumerate() {
             let readers = plan.readers(s).count() + plan.outputs.contains(&s) as usize;
+            let clock = clocks.get(&s).copied();
             let stream = if plan.writer(s).is_some() {
-                Stream::new(spec.window, readers.max(1), clocks.get(&s).copied())
-            } else {
-                // Given, not computed: the whole input is there from the start, whatever its window says.
-                let given = inputs
-                    .get(&s)
-                    .filter(|e| !e.is_empty())
-                    .ok_or_else(|| format!("stream {} was given no input", spec.name))?;
+                Stream::new(spec.window, readers.max(1), clock)
+            } else if let Some(given) = inputs.get(&s).filter(|e| !e.is_empty()) {
+                // Given whole: it is all there from the start, whatever its window says.
                 let total: u64 = given.iter().map(|(_, len)| len).sum();
-                let mut stream = Stream::new(total.max(1), readers.max(1), None);
+                let mut stream = Stream::new(spec.window.max(total), readers.max(1), clock);
                 for (payload, len) in given {
                     stream.push(payload.clone(), *len).expect("sized for it");
                 }
                 stream.close();
                 stream
+            } else {
+                // Given nothing yet: the client appends to it as the world comes in, and closes it.
+                Stream::new(spec.window, readers.max(1), clock)
             };
             streams.push(stream);
         }
@@ -517,43 +542,53 @@ impl Scheduler {
         self.requests.get(&id).map(|r| &r.plan)
     }
 
-    /// Append tokens to the prompt of an autoregressive node that is still open (a prompt that streams in).
-    pub fn append(&mut self, id: RequestId, node: usize, tokens: &[i32]) -> Result<(), String> {
-        let req = self.requests.get_mut(&id).ok_or("unknown request")?;
-        let tpp = self.steppers[req.steppers[node]].spec.kv.map_or(1, |k| k.1);
-        match &mut req.nodes[node] {
-            NodeState::Autoregressive {
-                tokens: t,
-                prompt_closed: false,
-                hashes,
-                ..
-            } => {
-                let old = t.len();
-                t.extend_from_slice(tokens);
-                let more = block_hashes(t, tpp as usize, old, hashes);
-                hashes.extend(more);
-                Ok(())
-            }
-            _ => Err("node takes no prompt".into()),
+    /// More of a stream the client gives: `elements`, each a payload and the positions it covers, behind
+    /// what is there.  The stream's window bounds how far the client runs ahead of the slowest reader.
+    pub fn append(
+        &mut self,
+        id: RequestId,
+        s: usize,
+        elements: &[(Payload, u64)],
+    ) -> Result<(), String> {
+        let (name, stream) = Self::given(self.requests.get_mut(&id), s)?;
+        if stream.closed().is_some() {
+            return Err(format!("stream {name} is closed"));
         }
+        let total: u64 = elements.iter().map(|(_, len)| len).sum();
+        if total > stream.credit() {
+            return Err(format!(
+                "stream {name} has room for {} positions, not {total}",
+                stream.credit()
+            ));
+        }
+        for (payload, len) in elements {
+            stream
+                .push(payload.clone(), *len)
+                .expect("credit was checked");
+        }
+        Ok(())
     }
 
-    /// The prompt of an autoregressive node is whole: the node may sample.
-    pub fn close(&mut self, id: RequestId, node: usize) -> Result<(), String> {
-        let req = self.requests.get_mut(&id).ok_or("unknown request")?;
-        match &mut req.nodes[node] {
-            NodeState::Autoregressive { tokens, .. } if tokens.is_empty() => {
-                Err("an empty prompt".into())
-            }
-            NodeState::Autoregressive {
-                prompt_closed: closed @ false,
-                ..
-            } => {
-                *closed = true;
-                Ok(())
-            }
-            _ => Err("node takes no prompt".into()),
+    /// Nothing more comes on a stream the client gives: its readers finish what is there and end.
+    pub fn close(&mut self, id: RequestId, s: usize) -> Result<(), String> {
+        let (name, stream) = Self::given(self.requests.get_mut(&id), s)?;
+        if stream.closed().is_some() {
+            return Err(format!("stream {name} is already closed"));
         }
+        stream.close();
+        Ok(())
+    }
+
+    /// Stream `s` of a request, which the client gives: its name and the stream.
+    fn given(req: Option<&mut Request>, s: usize) -> Result<(&str, &mut Stream), String> {
+        let req = req.ok_or("unknown request")?;
+        let name = &req.plan.streams[s].name;
+        if req.plan.writer(s).is_some() {
+            return Err(format!(
+                "the client cannot give {name}, which a node writes"
+            ));
+        }
+        Ok((name, &mut req.streams[s]))
     }
 
     pub fn abort(&mut self, id: RequestId) {
@@ -590,36 +625,98 @@ impl Scheduler {
             .unwrap_or(0.0)
     }
 
-    /// Deadline for producing position `pos` of node `n`'s first output,
-    /// inherited through the nodes that read what it writes.
+    /// Deadline for producing position `pos` of node `n`'s outputs (they advance together): the earliest
+    /// of what depends on it and of what it depends on.  Downstream, a reader's deadline for what it makes
+    /// of the position, a period of the reader early, as a listener's clock reaches up through the nodes
+    /// before it; upstream, when the input positions the step consumes are due, as a microphone's clock
+    /// reaches down through the nodes after it.  One walk, in each direction.
     fn deadline(&self, req: &Request, n: usize, pos: u64) -> Option<u64> {
+        earliest(
+            self.due(req, n, pos, Way::Down),
+            self.due(req, n, pos, Way::Up),
+        )
+    }
+
+    fn due(&self, req: &Request, n: usize, pos: u64, way: Way) -> Option<u64> {
         let mut d = deadline_of(&req.streams[req.plan.nodes[n].outputs[0]], pos);
-        for m in req.plan.downstream(n) {
-            let stepper = req.steppers[m];
-            let period = (self.period(stepper) * 1e9) as u64;
-            let dm = match (&req.nodes[m], self.steppers[stepper].spec.advance) {
-                (_, Advance::Window { stride, .. }) => {
-                    let main = &req.streams[req.plan.nodes[m].outputs[0]];
-                    let out = window_out(&req.nodes[m], main, stride, pos);
-                    self.deadline(req, m, out)
+        match way {
+            Way::Down => {
+                for m in req.plan.downstream(n) {
+                    let period = (self.period(req.steppers[m]) * 1e9) as u64;
+                    let out = self.out_of(req, m, pos);
+                    let dm = self
+                        .due(req, m, out, way)
+                        .map(|dm| dm.saturating_sub(period));
+                    d = earliest(d, dm);
                 }
-                (
-                    NodeState::Autoregressive {
-                        reading: Some(r), ..
-                    },
-                    _,
-                ) => {
-                    // The prompt yields output 0; every later position read one more.
-                    self.deadline(req, m, pos.saturating_sub(r.warmup.saturating_sub(1)))
+            }
+            Way::Up => {
+                for &s in &req.plan.nodes[n].inputs {
+                    let q = self.in_of(req, n, pos);
+                    let mut ds = deadline_of(&req.streams[s], q);
+                    if let Some(w) = req.plan.writer(s) {
+                        ds = earliest(ds, self.due(req, w, q, way));
+                    }
+                    d = earliest(d, ds);
                 }
-                _ => self.deadline(req, m, 0),
-            };
-            if let Some(dm) = dm {
-                let dm = dm.saturating_sub(period);
-                d = Some(d.map_or(dm, |x| x.min(dm)));
             }
         }
         d
+    }
+
+    /// Position of reader `m`'s outputs that position `pos` of its input goes into.
+    fn out_of(&self, req: &Request, m: usize, pos: u64) -> u64 {
+        let spec = &self.steppers[req.steppers[m]].spec;
+        let main = &req.streams[req.plan.nodes[m].outputs[0]];
+        match (&req.nodes[m], spec.advance) {
+            (_, Advance::Window { stride, .. }) => window_out(&req.nodes[m], main, stride, pos),
+            // One token a position: the prompt yields output 0, every later position one more.
+            (
+                NodeState::Autoregressive {
+                    reading: Some(r), ..
+                },
+                _,
+            ) if spec.per_element == 1 => pos.saturating_sub(r.warmup.saturating_sub(1)),
+            // What it says of an element comes after what it has said: from its next output on.
+            (
+                NodeState::Autoregressive {
+                    reading: Some(_), ..
+                },
+                _,
+            ) => main.head(),
+            _ => 0,
+        }
+    }
+
+    /// Position of node `n`'s input that its step producing output position `pos` consumes: the first it
+    /// has not yet, for the next step, since the earliest due of what a step reads binds it.
+    fn in_of(&self, req: &Request, n: usize, pos: u64) -> u64 {
+        let spec = &self.steppers[req.steppers[n]].spec;
+        let main = &req.streams[req.plan.nodes[n].outputs[0]];
+        match (&req.nodes[n], spec.advance) {
+            (_, Advance::Window { stride, .. }) => window_in(&req.nodes[n], main, stride, pos),
+            (
+                NodeState::Autoregressive {
+                    reading: Some(r), ..
+                },
+                _,
+            ) => {
+                if pos >= main.head() {
+                    // One token a position reads one more position for every output further on.
+                    r.consumed
+                        + if spec.per_element == 1 {
+                            pos - main.head()
+                        } else {
+                            0
+                        }
+                } else if spec.per_element == 1 {
+                    pos + r.warmup.saturating_sub(1)
+                } else {
+                    r.consumed
+                }
+            }
+            _ => 0,
+        }
     }
 
     // ----- tick --------------------------------------------------------------
@@ -634,6 +731,21 @@ impl Scheduler {
         for (id, why) in starved {
             self.fail(id, why);
         }
+        // A node whose input closed after it said its piece has nothing to read and nothing to say.
+        let settled: Vec<(RequestId, usize)> = self
+            .requests
+            .iter()
+            .filter(|(_, r)| !r.failed)
+            .flat_map(|(&id, r)| {
+                (0..r.nodes.len())
+                    .filter(move |&n| settled(r, n))
+                    .map(move |n| (id, n))
+            })
+            .collect();
+        for (id, n) in settled {
+            self.finish(id, n);
+        }
+        self.feed();
         let mut launches = Vec::new();
         for stepper in 0..self.steppers.len() {
             if let Some(l) = self.pack(stepper, now_ns) {
@@ -765,6 +877,45 @@ impl Scheduler {
         None
     }
 
+    /// A node that has said its piece on what it read takes the next element of its input: the
+    /// element's positions become placeholders of the node's tokens, a page each, and run as a prompt
+    /// chunk does.  A node that samples one token a position takes the page with the token instead,
+    /// in `make_row`.
+    fn feed(&mut self) {
+        for req in self.requests.values_mut().filter(|r| !r.failed) {
+            for n in 0..req.nodes.len() {
+                let per_element = self.steppers[req.steppers[n]].spec.per_element;
+                let input = match &req.nodes[n] {
+                    NodeState::Autoregressive {
+                        reading: Some(_),
+                        done: false,
+                        ..
+                    } if per_element != 1 => &req.streams[req.plan.nodes[n].inputs[0]],
+                    _ => continue,
+                };
+                let NodeState::Autoregressive {
+                    tokens,
+                    computed,
+                    reading: Some(r),
+                    sampling,
+                    ..
+                } = &mut req.nodes[n]
+                else {
+                    unreachable!()
+                };
+                let pending = tokens[*computed..].iter().any(|&t| t < 0);
+                if sampling.max_new == 0 || *computed < r.prompt || pending || !r.quiet(per_element)
+                {
+                    continue;
+                }
+                // The element at its cursor, or what is left of one its prompt began.
+                if let Some(e) = input.range(r.consumed, r.consumed + 1).next() {
+                    tokens.extend(std::iter::repeat_n(-1, (e.end() - r.consumed) as usize));
+                }
+            }
+        }
+    }
+
     fn runnable(&self, req: &Request, n: usize) -> bool {
         let outputs = &req.plan.nodes[n].outputs;
         let main = &req.streams[outputs[0]];
@@ -772,11 +923,9 @@ impl Scheduler {
             NodeState::Autoregressive {
                 tokens,
                 computed,
-                prompt_closed,
                 sampling,
                 reading,
                 done,
-                generated,
                 ..
             } => {
                 if *done || *computed >= tokens.len() {
@@ -792,18 +941,24 @@ impl Scheduler {
                     .all(|&s| req.streams[s].credit() >= step);
                 if let Some(reading) = reading {
                     let (_, input) = input_of(req, n);
-                    let prompt = tokens.len() - *generated as usize;
-                    let ready = if *computed < prompt {
-                        // The prompt runs as far as its input has come, a chunk at a time.
-                        arrived(&tokens[..prompt], *computed, input.head()) > *computed
-                    } else {
-                        // Decode: needs the next input position, or a closed input (the stepper pads).
-                        input.head() > reading.consumed || input.closed().is_some()
-                    };
+                    let ready =
+                        if let Some(scope) = holes(tokens, *computed, reading, spec.per_element) {
+                            // Placeholders run as far as their positions have come, a chunk at a time.
+                            arrived(&tokens[..scope], *computed, input.head()) > *computed
+                        } else if !reading.quiet(spec.per_element) {
+                            // It has more to say of what it read.
+                            true
+                        } else {
+                            // Its piece is said: the next position, or, the input over, it pads to a stop.
+                            input.head() > reading.consumed
+                                || (input.closed() == Some(reading.consumed)
+                                    && reading.consumed > 0
+                                    && !reading.stopped)
+                        };
                     return ready && main.credit() >= 1 && room;
                 }
                 // Prefill, or decode of the last sampled token.
-                let will_sample = *prompt_closed && sampling.max_new > 0;
+                let will_sample = sampling.max_new > 0;
                 (!will_sample || main.credit() >= 1) && room
             }
             NodeState::Window { done, .. } => {
@@ -928,40 +1083,39 @@ impl Scheduler {
             return Some((kind, res));
         }
         // A node that reads pages takes its positions' from its input before anything is borrowed mutably.
-        // With the pages, where a prompt chunk ends: as far as the input has come.
-        let (read_pages, embeds_end): (Option<Vec<PageId>>, usize) = {
+        // With the pages, where a chunk of placeholders ends: as far as the input has come.
+        let (read_pages, chunk_end): (Option<Vec<PageId>>, Option<usize>) = {
             let req = &self.requests[&id];
             match &req.nodes[n] {
                 NodeState::Autoregressive {
                     tokens,
                     computed,
-                    generated,
                     reading: Some(reading),
                     ..
                 } => {
                     let (_, input) = input_of(req, n);
-                    let prompt = tokens.len() - *generated as usize;
-                    if *computed < prompt {
+                    if let Some(scope) = holes(tokens, *computed, reading, spec.per_element) {
                         // The pages of the placeholders in this chunk, in order.
                         let end = (*computed + room as usize).min(arrived(
-                            &tokens[..prompt],
+                            &tokens[..scope],
                             *computed,
                             input.head(),
                         ));
-                        let holes = |range: &[i32]| range.iter().filter(|&&t| t < 0).count() as u64;
+                        let count = |range: &[i32]| range.iter().filter(|&&t| t < 0).count() as u64;
                         let pages = pages_at(
                             input,
-                            holes(&tokens[..*computed]),
-                            holes(&tokens[*computed..end]),
+                            count(&tokens[..*computed]),
+                            count(&tokens[*computed..end]),
                         );
-                        (Some(pages), end)
-                    } else if input.head() > reading.consumed {
-                        (Some(pages_at(input, reading.consumed, 1)), 0)
+                        (Some(pages), Some(end))
+                    } else if spec.per_element == 1 && input.head() > reading.consumed {
+                        // One token a position: the page rides with the token.
+                        (Some(pages_at(input, reading.consumed, 1)), None)
                     } else {
-                        (Some(Vec::new()), 0)
+                        (Some(Vec::new()), None)
                     }
                 }
-                _ => (None, 0),
+                _ => (None, None),
             }
         };
         let req = self.requests.get_mut(&id).unwrap();
@@ -973,7 +1127,6 @@ impl Scheduler {
                 pages,
                 state,
                 hashes,
-                prompt_closed,
                 sampling,
                 generated,
                 reading,
@@ -1012,20 +1165,15 @@ impl Scheduler {
                     // The last token must be recomputed to produce logits.
                     *computed = cached.min(tokens.len().saturating_sub(1));
                 }
-                // A prompt that reads pages runs as far as its input has come (the pages taken above are that far).
-                let n_tok = match reading {
-                    Some(_) if *computed < tokens.len() - *generated as usize => {
-                        embeds_end - *computed
-                    }
-                    _ => (tokens.len() - *computed).min(room as usize),
+                // Placeholders run as far as their positions have come (the pages taken above are that far).
+                let n_tok = match chunk_end {
+                    Some(end) => end - *computed,
+                    None => (tokens.len() - *computed).min(room as usize),
                 };
                 let end = *computed + n_tok;
                 // A decode row may run several steps, each sampled token the next one's input.
-                let decode = n_tok == 1
-                    && *generated > 0
-                    && end == tokens.len()
-                    && reading.is_none()
-                    && *prompt_closed;
+                let decode =
+                    n_tok == 1 && *generated > 0 && end == tokens.len() && reading.is_none();
                 let steps = if decode && sampling.repetition_penalty == 1.0 {
                     let mut k = spec.decode_steps.min(sampling.max_new - *generated).max(1);
                     if let Some(&second) = outputs.get(1) {
@@ -1056,8 +1204,13 @@ impl Scheduler {
                     },
                     _ => Vec::new(),
                 };
-                // A node asked for no tokens (`max_new` 0) runs its prompt and samples nothing.
-                let sample = *prompt_closed && end == tokens.len() && sampling.max_new > 0;
+                // A node asked for no tokens (`max_new` 0) runs its prompt and samples nothing; one that
+                // reads a stream samples once it has read something.
+                let sample = end == tokens.len()
+                    && sampling.max_new > 0
+                    && reading
+                        .as_ref()
+                        .is_none_or(|r| r.consumed + embeds.len() as u64 > 0);
                 let chunk = tokens[*computed..end].to_vec();
                 let positions = n_tok + steps as usize - 1;
                 let res = Resource {
@@ -1065,8 +1218,11 @@ impl Scheduler {
                     tokens_ctx: (positions * end) as u64,
                     state_bytes: spec.state_bytes_per_token * *computed as u64,
                 };
-                let prompt_chunk =
-                    reading.is_some() && *computed < tokens.len() - *generated as usize;
+                // A chunk that lays positions out from what came before: the prompt, or an element's
+                // placeholders, of a node that reads pages.
+                let prompt_chunk = reading
+                    .as_ref()
+                    .is_some_and(|r| *computed < r.prompt || chunk.iter().any(|&t| t < 0));
                 let context = if prompt_chunk {
                     tokens[..*computed].to_vec()
                 } else if sample && sampling.repetition_penalty != 1.0 {
@@ -1177,7 +1333,6 @@ impl Scheduler {
                     indexed,
                     hashes,
                     generated,
-                    prompt_closed,
                     sampling,
                     reading,
                     done,
@@ -1247,6 +1402,21 @@ impl Scheduler {
                         .push(payload, len)
                         .expect("credit was checked");
                 }
+                if let Some(f) = reading.as_mut() {
+                    // Every page the step took is an input position consumed, and a new piece to say.
+                    if !embeds.is_empty() {
+                        f.consumed += embeds.len() as u64;
+                        f.said = 0;
+                        f.stopped = false;
+                    }
+                    consumed_input = Some(f.consumed);
+                }
+                // Over when it has nothing left to say and nothing left to read: a node that reads a
+                // stream stops at a stop token until the stream brings more, and ends once it closed.
+                let drained = match (&req.plan.nodes[n].inputs[..], reading.as_ref()) {
+                    ([s, ..], Some(f)) => req.streams[*s].closed() == Some(f.consumed),
+                    _ => true,
+                };
                 let mut over = false;
                 for values in sampled {
                     let t = values[0];
@@ -1260,24 +1430,27 @@ impl Scheduler {
                     req.streams[main]
                         .push(Payload::Tokens(values), 1)
                         .map_err(|_| "output window full")?;
-                    if sampling.eos.contains(&t) || *generated >= sampling.max_new {
+                    let stop = sampling.eos.contains(&t);
+                    if let Some(f) = reading.as_mut() {
+                        f.said += 1;
+                        f.stopped |= stop;
+                    }
+                    if (stop && drained) || *generated >= sampling.max_new {
                         over = true;
                         break; // what a launch of several steps sampled past the end is not the answer's
                     }
+                    if stop {
+                        break; // its piece is said: a launch of several steps may not go on past it
+                    }
                 }
                 // A node asked for no tokens is over once its whole prompt has run.
-                over |= sampling.max_new == 0 && *prompt_closed && *computed == tokens.len();
+                over |= sampling.max_new == 0 && *computed == tokens.len();
                 if over {
                     *done = true;
                     finished = true;
                     for &s in &req.plan.nodes[n].outputs {
                         req.streams[s].close();
                     }
-                }
-                if let Some(f) = reading {
-                    // Every page the step took is an input position consumed.
-                    f.consumed += embeds.len() as u64;
-                    consumed_input = Some(f.consumed);
                 }
                 // Publish newly completed blocks.
                 let (class, tpp) = spec.kv.unwrap();
@@ -1492,6 +1665,40 @@ impl Scheduler {
                 reason,
             });
         }
+    }
+
+    /// Node `n` of request `id` is over outside a step: its outputs close, its pages go back, and it
+    /// holds nothing of its input back.
+    fn finish(&mut self, id: RequestId, n: usize) {
+        let req = self.requests.get_mut(&id).unwrap();
+        let spec = &self.steppers[req.steppers[n]].spec;
+        for &s in &req.plan.nodes[n].outputs {
+            req.streams[s].close();
+        }
+        match &mut req.nodes[n] {
+            NodeState::Autoregressive {
+                pages, state, done, ..
+            } => {
+                *done = true;
+                let (class, _) = spec.kv.unwrap();
+                for p in pages.drain(..) {
+                    self.arena.free(class, p);
+                }
+                if let Some((state_class, _)) = spec.state_pages {
+                    for p in state.drain(..) {
+                        self.arena.free(state_class, p);
+                    }
+                }
+            }
+            NodeState::Window { done, .. } | NodeState::Denoise { done, .. } => *done = true,
+        }
+        let mut dropped = Vec::new();
+        for s in req.plan.nodes[n].inputs.clone() {
+            let reader = req.plan.readers(s).position(|m| m == n).unwrap();
+            dropped.extend(req.streams[s].release(reader));
+        }
+        self.release_elements(dropped);
+        self.emit(id);
     }
 
     fn release_elements(&mut self, elems: Vec<Element>) {
@@ -1725,6 +1932,38 @@ fn input_of(req: &Request, n: usize) -> (usize, &Stream) {
     (reader, &req.streams[s])
 }
 
+/// How far the placeholders a node that reads pages has to run reach, when it has some: its prompt, as
+/// long as that has not run; then, for a node whose elements are positions of its own, the element it
+/// took (`feed`).  A node that samples one token a position takes the page with the token instead.
+fn holes(tokens: &[i32], computed: usize, reading: &Reading, per_element: u32) -> Option<usize> {
+    if computed < reading.prompt {
+        Some(reading.prompt)
+    } else if per_element != 1 && tokens[computed..].iter().any(|&t| t < 0) {
+        Some(tokens.len())
+    } else {
+        None
+    }
+}
+
+/// A node that reads a stream with nothing left to read and nothing left to say: its input closed where
+/// it consumed, no placeholders pending, and it stopped (or read nothing, its prompt run).
+fn settled(req: &Request, n: usize) -> bool {
+    let NodeState::Autoregressive {
+        tokens,
+        computed,
+        reading: Some(r),
+        done: false,
+        ..
+    } = &req.nodes[n]
+    else {
+        return false;
+    };
+    let (_, input) = input_of(req, n);
+    input.closed() == Some(r.consumed)
+        && !tokens[*computed..].iter().any(|&t| t < 0)
+        && (r.stopped || (r.consumed == 0 && *computed >= r.prompt))
+}
+
 /// When position `pos` of `stream` must be ready: its clock's time, less the clock's lead.
 fn deadline_of(stream: &Stream, pos: u64) -> Option<u64> {
     stream
@@ -1746,16 +1985,51 @@ fn pages_at(input: &Stream, from: u64, n: u64) -> Vec<PageId> {
     out
 }
 
-/// Output position of a window node that corresponds to input position `pos`.
-fn window_out(state: &NodeState, out: &Stream, stride: u64, pos: u64) -> u64 {
+/// Output positions a window node has made per step so far (0 before its first).
+fn window_rate(state: &NodeState, out: &Stream, stride: u64) -> u64 {
     let NodeState::Window { consumed, .. } = state else {
         return 0;
     };
-    let per_step = out
-        .head()
+    out.head()
         .checked_div(consumed.div_ceil(stride))
-        .unwrap_or(0);
-    (pos / stride) * per_step
+        .unwrap_or(0)
+}
+
+/// Output position of a window node that corresponds to input position `pos`.
+fn window_out(state: &NodeState, out: &Stream, stride: u64, pos: u64) -> u64 {
+    (pos / stride) * window_rate(state, out, stride)
+}
+
+/// Input position of a window node whose step makes output position `pos`: `window_out` the other
+/// way.  For a position not yet made, the first the next step consumes, and a stride more for every
+/// step's worth beyond it.
+fn window_in(state: &NodeState, out: &Stream, stride: u64, pos: u64) -> u64 {
+    let NodeState::Window { consumed, .. } = state else {
+        return 0;
+    };
+    let per_step = window_rate(state, out, stride);
+    if per_step == 0 {
+        *consumed
+    } else if pos >= out.head() {
+        consumed + (pos - out.head()) / per_step * stride
+    } else {
+        (pos / per_step) * stride
+    }
+}
+
+/// The earlier of two deadlines, when there is one.
+fn earliest(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// Which way a deadline is sought from a node: through what reads its outputs, or what it reads.
+#[derive(Clone, Copy)]
+enum Way {
+    Down,
+    Up,
 }
 
 /// The distinct tokens (placeholders aside), in order of value.
@@ -1827,6 +2101,7 @@ mod tests {
             emit: None,
             emit_extra: 2,
             decode_steps: 1,
+            per_element: 1,
         });
         (s, id, kv)
     }
@@ -1922,10 +2197,12 @@ mod tests {
         assert_eq!(err, Err("node window has no stream to step over".into()));
         let mut p = lm_plan();
         p.add("downstream", "ar", Some(0), &["tokens"], 8);
+        let mut prompts = HashMap::new();
+        prompts.insert(0, Payload::Tokens(vec![1]));
         let err = s.submit(
             1,
             p,
-            HashMap::new(),
+            prompts,
             HashMap::new(),
             HashMap::new(),
             HashMap::new(),
@@ -2045,53 +2322,31 @@ mod tests {
     }
 
     #[test]
-    fn a_prompt_given_at_submit_is_whole_and_one_given_later_streams_in() {
+    fn a_prompt_is_whole_at_submit_and_only_a_given_stream_takes_more() {
         let (mut s, _, _) = sched(8, 64);
         submit(&mut s, 1, &[1, 2], 1);
-        assert_eq!(s.append(1, 0, &[3]), Err("node takes no prompt".into()));
-        s.abort(1);
-        let mut sampling = HashMap::new();
-        sampling.insert(
-            0,
-            SamplingParams {
-                max_new: 1,
-                eos: vec![-1],
-                ..Default::default()
-            },
-        );
-        s.submit(
-            2,
-            lm_plan(),
-            HashMap::new(),
-            sampling,
-            HashMap::new(),
-            HashMap::new(),
-            0,
-            HashMap::new(),
-        )
-        .unwrap();
-        assert!(s.tick(0).is_empty(), "nothing to run before the prompt");
-        assert_eq!(s.close(2, 0), Err("an empty prompt".into()));
-        s.append(2, 0, &[1, 2, 3]).unwrap();
-        // What has come runs, but an open prompt samples nothing.
-        let l = s.tick(0).remove(0);
-        let RowKind::Autoregressive { tokens, sample, .. } = &l.rows[0].kind else {
-            panic!()
-        };
-        assert_eq!((tokens.as_slice(), *sample), ([1, 2, 3].as_slice(), false));
-        s.complete(l.id, vec![RowOutput::Nothing], 0.001).unwrap();
-        s.append(2, 0, &[4]).unwrap();
-        s.close(2, 0).unwrap();
-        let l = s.tick(0).remove(0);
-        let RowKind::Autoregressive { tokens, sample, .. } = &l.rows[0].kind else {
-            panic!()
-        };
-        assert_eq!((tokens.as_slice(), *sample), ([4].as_slice(), true));
-        s.complete(l.id, vec![RowOutput::Token(9)], 0.001).unwrap();
         assert_eq!(
-            s.drain_events().last(),
-            Some(&Event::Finished { request: 2 })
+            s.append(1, 0, &[(Payload::Tokens(vec![3]), 1)]),
+            Err("the client cannot give ar.tokens, which a node writes".into())
         );
+        assert_eq!(
+            s.close(1, 0),
+            Err("the client cannot give ar.tokens, which a node writes".into())
+        );
+        for prompt in [None, Some(Payload::Tokens(vec![]))] {
+            let prompts: HashMap<usize, Payload> = prompt.into_iter().map(|p| (0, p)).collect();
+            let err = s.submit(
+                2,
+                lm_plan(),
+                prompts,
+                HashMap::new(),
+                HashMap::new(),
+                HashMap::new(),
+                0,
+                HashMap::new(),
+            );
+            assert_eq!(err, Err("node ar needs a prompt of tokens".into()));
+        }
     }
 
     #[test]
@@ -2482,6 +2737,7 @@ mod tests {
             emit: None,
             emit_extra: 2,
             decode_steps: 1,
+            per_element: 1,
         });
         s
     }
@@ -2693,6 +2949,7 @@ mod tests {
             emit: None,
             emit_extra: 2,
             decode_steps: 1,
+            per_element: 1,
         });
         s.steppers[1].spec.advance = Advance::Window {
             stride: 2,
@@ -2785,7 +3042,6 @@ mod tests {
                     indexed: 0,
                     hashes: vec![],
                     generated: 0,
-                    prompt_closed: true,
                     sampling: Default::default(),
                     reading: None,
                     cond: None,
@@ -2921,6 +3177,7 @@ mod tests {
             emit: None,
             emit_extra: 2,
             decode_steps: 1,
+            per_element: 1,
         });
         let mut p = Plan::default();
         p.outputs = p.add("denoise", "denoise", None, &["out"], 4);
@@ -3061,6 +3318,7 @@ mod stateful_tests {
             emit: None,
             emit_extra: 2,
             decode_steps: 1,
+            per_element: 1,
         });
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens((0..9).collect()));
@@ -3152,6 +3410,7 @@ mod fed_tests {
                 emit: (name == "upstream").then_some(page_class),
                 emit_extra: 2,
                 decode_steps: 1,
+                per_element: 1,
             });
         }
         let mut p = Plan::default();
@@ -3531,6 +3790,7 @@ mod fed_tests {
                 emit: (name == "upstream").then_some(page_class),
                 emit_extra: 2,
                 decode_steps: 1,
+                per_element: 1,
             });
         }
         let mut p = Plan::default();
@@ -3580,6 +3840,7 @@ mod fed_tests {
             emit: Some(page_class),
             emit_extra: 2,
             decode_steps: 1,
+            per_element: 1,
         });
         s.register(StepperSpec {
             name: "upstream".into(),
@@ -3594,6 +3855,7 @@ mod fed_tests {
             emit: None,
             emit_extra: 2,
             decode_steps: 1,
+            per_element: 1,
         });
         let mut p = Plan::default();
         let given = p.input("bytes");
@@ -3772,6 +4034,7 @@ mod fed_tests {
                 emit,
                 emit_extra: 2,
                 decode_steps: 1,
+                per_element: 1,
             });
         }
         let mut p = Plan::default();
@@ -3820,8 +4083,14 @@ mod fed_tests {
             s.truncate(1, embeds, 0),
             Err("cannot truncate a node that reads pages".into())
         );
-        assert_eq!(s.append(1, e, &[1]), Err("node takes no prompt".into()));
-        assert_eq!(s.close(1, t), Err("node takes no prompt".into()));
+        assert_eq!(
+            s.append(1, embeds, &[(Payload::Bytes(vec![1]), 1)]),
+            Err("the client cannot give encoder.pages, which a node writes".into())
+        );
+        assert_eq!(
+            s.close(1, given),
+            Err("stream bytes is already closed".into())
+        );
         // The encoder is as it was: done, its output whole; the upstream still runs.
         let req = &s.requests[&1];
         assert!(matches!(
@@ -3836,15 +4105,15 @@ mod fed_tests {
         assert_eq!(s.tick(0).len(), 1);
     }
 
-    #[test]
-    fn a_given_stream_needs_its_input_and_cannot_be_truncated() {
+    /// An encoder (a window of `stride`, emitting one page per position) over a stream the client gives.
+    fn encoder_sched(stride: u64) -> (Scheduler, ClassId) {
         let mut arena = Arena::new(16 * MB, 2 * MB);
         let page_class = arena.class("pages", 64 * 1024);
         let mut s = Scheduler::new(arena);
         s.register(StepperSpec {
             name: "encoder".into(),
             advance: Advance::Window {
-                stride: 1,
+                stride,
                 lookback: 0,
                 first: 0,
             },
@@ -3858,23 +4127,17 @@ mod fed_tests {
             emit: Some(page_class),
             emit_extra: 2,
             decode_steps: 1,
+            per_element: 1,
         });
+        (s, page_class)
+    }
+
+    #[test]
+    fn a_given_stream_cannot_be_written_by_a_node_or_truncated() {
+        let (mut s, _) = encoder_sched(1);
         let mut p = Plan::default();
         let given = p.input("bytes");
         p.outputs = p.add("encoder", "encoder", Some(given), &["pages"], 8);
-        let err = s
-            .submit(
-                1,
-                p.clone(),
-                HashMap::new(),
-                HashMap::new(),
-                HashMap::new(),
-                HashMap::new(),
-                0,
-                HashMap::new(),
-            )
-            .unwrap_err();
-        assert_eq!(err, "stream bytes was given no input");
         let mut written = HashMap::new();
         written.insert(1, vec![(Payload::Bytes(vec![0]), 2)]);
         let err = s
@@ -3909,6 +4172,454 @@ mod fed_tests {
         assert_eq!(
             s.truncate(1, given, 0),
             Err("cannot truncate a stream the client gives".into())
+        );
+    }
+
+    /// The encoder's output for a window row: one page per fresh position, from the pages it was given.
+    fn encode(page_class: ClassId, kind: &RowKind) -> RowOutput {
+        let RowKind::Window { fresh, emit, .. } = kind else {
+            panic!("not a window row")
+        };
+        if *fresh == 0 {
+            return RowOutput::Elements(vec![]);
+        }
+        RowOutput::Elements(vec![(
+            Payload::Pages {
+                class: page_class,
+                pages: emit.clone(),
+            },
+            *fresh,
+        )])
+    }
+
+    #[test]
+    fn a_given_stream_stays_open_and_its_reader_keeps_up_until_it_closes() {
+        let (mut s, page_class) = encoder_sched(1);
+        let mut p = Plan::default();
+        let mic = p.input("mic");
+        p.streams[mic].window = 4;
+        p.outputs = p.add("encoder", "encoder", Some(mic), &["pages"], 8);
+        s.submit(
+            1,
+            p,
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            0,
+            HashMap::new(),
+        )
+        .unwrap();
+        assert!(s.tick(0).is_empty(), "nothing has come yet");
+        // Elements come one at a time, and the encoder takes each as it comes.
+        for frame in 0..3u64 {
+            s.append(1, mic, &[(Payload::Bytes(vec![frame as u8]), 1)])
+                .unwrap();
+            let l = s.tick(0).remove(0);
+            let RowKind::Window { from, to, last, .. } = &l.rows[0].kind else {
+                panic!()
+            };
+            assert_eq!((*from, *to, *last), (frame, frame + 1, false));
+            let out = encode(page_class, &l.rows[0].kind);
+            s.complete(l.id, vec![out], 0.001).unwrap();
+            assert!(s.tick(0).is_empty(), "it waits for the next element");
+        }
+        // The window bounds the client: the reader has them all, so four more fit, five do not.
+        assert_eq!(
+            s.append(1, mic, &[(Payload::Bytes(vec![0; 5]), 5)]),
+            Err("stream mic has room for 4 positions, not 5".into())
+        );
+        s.append(1, mic, &[(Payload::Bytes(vec![0; 4]), 4)])
+            .unwrap();
+        for _ in 0..4 {
+            let l = s.tick(0).remove(0);
+            let out = encode(page_class, &l.rows[0].kind);
+            s.complete(l.id, vec![out], 0.001).unwrap();
+        }
+        // Closing ends it: one last step flushes, and the node is done.
+        s.close(1, mic).unwrap();
+        assert_eq!(
+            s.append(1, mic, &[(Payload::Bytes(vec![0]), 1)]),
+            Err("stream mic is closed".into())
+        );
+        assert_eq!(s.close(1, mic), Err("stream mic is already closed".into()));
+        let l = s.tick(0).remove(0);
+        let RowKind::Window { fresh, last, .. } = &l.rows[0].kind else {
+            panic!()
+        };
+        assert_eq!((*fresh, *last), (0, true));
+        let out = encode(page_class, &l.rows[0].kind);
+        s.complete(l.id, vec![out], 0.001).unwrap();
+        let events = s.drain_events();
+        assert_eq!(events.last(), Some(&Event::Finished { request: 1 }));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::Output { .. }))
+                .count(),
+            7
+        );
+        assert!(s.is_empty());
+    }
+
+    /// mic (given, with a clock) -> encoder (window) -> lm (reads a page a step) -> out, with a clock
+    /// of its own: deadlines come down from the microphone and up from the listener, and the earlier
+    /// binds.
+    fn duplex_sched() -> (Scheduler, ClassId, Plan) {
+        let (mut s, page_class) = encoder_sched(2);
+        let kv = s.arena.class("kv", 512 * 1024);
+        s.register(StepperSpec {
+            name: "lm".into(),
+            advance: Advance::Autoregressive,
+            kv: Some((kv, 4)),
+            state_bytes_per_token: 0,
+            state_pages: None,
+            max_tokens: 64,
+            max_rows: 8,
+            period: Some(0.01),
+            budget: None,
+            emit: None,
+            emit_extra: 2,
+            decode_steps: 1,
+            per_element: 1,
+        });
+        let mut p = Plan::default();
+        let mic = p.input("mic");
+        let heard = p.add("encoder", "encoder", Some(mic), &["pages"], 64)[0];
+        p.outputs = p.add("lm", "lm", Some(heard), &["text"], 64);
+        (s, page_class, p)
+    }
+
+    #[test]
+    fn deadlines_come_down_from_an_input_clock_and_up_from_an_output_clock() {
+        let (mut s, page_class, p) = duplex_sched();
+        let (mic, heard, text) = (0, 1, 2);
+        let mut prompts = HashMap::new();
+        prompts.insert(1, Payload::Tokens(vec![-1]));
+        let mut clocks = HashMap::new();
+        // Position p of the microphone is due at p seconds; of the text, at 100 + p seconds.
+        clocks.insert(
+            mic,
+            Clock {
+                start_ns: 0,
+                rate: 1.0,
+                lead_ns: 0,
+            },
+        );
+        clocks.insert(
+            text,
+            Clock {
+                start_ns: 100_000_000_000,
+                rate: 1.0,
+                lead_ns: 0,
+            },
+        );
+        let mut two = p.clone();
+        let hidden = two.streams.len();
+        two.streams.push(crate::plan::Stream {
+            name: "lm.hidden".into(),
+            window: 64,
+        });
+        two.nodes[1].outputs.push(hidden);
+        let mut bad = clocks.clone();
+        bad.insert(
+            hidden,
+            Clock {
+                start_ns: 0,
+                rate: 1.0,
+                lead_ns: 0,
+            },
+        );
+        assert_eq!(
+            s.submit(
+                1,
+                two,
+                prompts.clone(),
+                HashMap::new(),
+                bad,
+                HashMap::new(),
+                0,
+                HashMap::new()
+            ),
+            Err("a clock dates lm.hidden, which is neither given nor a node's first output".into())
+        );
+        let _ = heard;
+        s.submit(
+            1,
+            p,
+            prompts,
+            HashMap::new(),
+            clocks,
+            HashMap::new(),
+            0,
+            HashMap::new(),
+        )
+        .unwrap();
+        let (e, lm) = (0, 1);
+        {
+            let req = &s.requests[&1];
+            // Nothing has come: the encoder's next step consumes position 0 of the mic, due at 0; the
+            // text it leads to is due far later.  Down the graph the microphone binds, both nodes.
+            assert_eq!(s.deadline(req, e, 0), Some(0));
+            assert_eq!(s.deadline(req, lm, 0), Some(0));
+        }
+        // Once the encoder has stepped, what a step makes of its stride is known (here a page a
+        // position, two a step): the microphone's clock reaches the lm through it.  Text 3 reads page 3,
+        // which the step over mic positions 2 and 3 makes, due when mic 2 is: at 2 s, long before the
+        // listener wants the text (103 s, a period early).
+        s.append(1, mic, &[(Payload::Bytes(vec![0, 0]), 2)])
+            .unwrap();
+        let l = s.tick(0).remove(0);
+        let out = encode(page_class, &l.rows[0].kind);
+        s.complete(l.id, vec![out], 0.001).unwrap();
+        {
+            let req = &s.requests[&1];
+            assert_eq!(s.deadline(req, lm, 3), Some(2_000_000_000));
+            assert_eq!(s.deadline(req, lm, 5), Some(4_000_000_000));
+            assert_eq!(s.deadline(req, lm, 0), Some(0), "text 0 reads mic 0");
+        }
+        // Once the microphone runs far ahead, what it says of a position is due when the listener wants
+        // it: the listener's clock, less the lm's period, binds the encoder.
+        let mut late = HashMap::new();
+        late.insert(
+            mic,
+            Clock {
+                start_ns: 1_000_000_000_000,
+                rate: 1.0,
+                lead_ns: 0,
+            },
+        );
+        late.insert(
+            text,
+            Clock {
+                start_ns: 100_000_000_000,
+                rate: 1.0,
+                lead_ns: 0,
+            },
+        );
+        let (mut s, _, p) = duplex_sched();
+        let mut prompts = HashMap::new();
+        prompts.insert(1, Payload::Tokens(vec![-1]));
+        s.submit(
+            2,
+            p,
+            prompts,
+            HashMap::new(),
+            late,
+            HashMap::new(),
+            0,
+            HashMap::new(),
+        )
+        .unwrap();
+        let req = &s.requests[&2];
+        assert_eq!(
+            s.deadline(req, e, 0),
+            Some(100_000_000_000 - 10_000_000),
+            "encoder output 0 is lm's prompt, whose text 0 is due at 100 s, a period early"
+        );
+    }
+
+    /// An encoder of `stride` over a given `mic`, and an lm that reads its pages and samples until a stop
+    /// token (0), up to a hundred, after a prompt.
+    fn talking_sched(stride: u64, prompt: &[i32]) -> (Scheduler, ClassId, ClassId, usize) {
+        let (mut s, page_class) = encoder_sched(stride);
+        let kv = s.arena.class("kv", 512 * 1024);
+        s.register(StepperSpec {
+            name: "lm".into(),
+            advance: Advance::Autoregressive,
+            kv: Some((kv, 4)),
+            state_bytes_per_token: 0,
+            state_pages: None,
+            max_tokens: 64,
+            max_rows: 8,
+            period: None,
+            budget: None,
+            emit: None,
+            emit_extra: 2,
+            decode_steps: 1,
+            per_element: 0,
+        });
+        let mut p = Plan::default();
+        let mic = p.input("mic");
+        let heard = p.add("encoder", "encoder", Some(mic), &["pages"], 64)[0];
+        p.outputs = p.add("lm", "lm", Some(heard), &["text"], 64);
+        let mut prompts = HashMap::new();
+        prompts.insert(1, Payload::Tokens(prompt.to_vec()));
+        let mut sampling = HashMap::new();
+        sampling.insert(
+            1,
+            SamplingParams {
+                max_new: 100,
+                eos: vec![0],
+                ..Default::default()
+            },
+        );
+        s.submit(
+            1,
+            p,
+            prompts,
+            sampling,
+            HashMap::new(),
+            HashMap::new(),
+            0,
+            HashMap::new(),
+        )
+        .unwrap();
+        (s, page_class, kv, mic)
+    }
+
+    /// Tick, running the encoder's launches, until the lm has one; None when nothing runs.
+    fn lm_launch(s: &mut Scheduler, page_class: ClassId) -> Option<Launch> {
+        loop {
+            let launches = s.tick(0);
+            if launches.is_empty() {
+                return None;
+            }
+            let mut lm = None;
+            for l in launches {
+                if l.stepper == 1 {
+                    lm = Some(l);
+                } else {
+                    let out = encode(page_class, &l.rows[0].kind);
+                    s.complete(l.id, vec![out], 0.001).unwrap();
+                }
+            }
+            if lm.is_some() {
+                return lm;
+            }
+        }
+    }
+
+    #[test]
+    fn a_reader_takes_an_element_whole_says_its_piece_and_waits_for_the_next() {
+        let (mut s, page_class, _, mic) = talking_sched(3, &[5]); // a system prompt; elements follow it
+                                                                  // The prompt runs, reads nothing, and so says nothing.
+        let l = lm_launch(&mut s, page_class).unwrap();
+        let RowKind::Autoregressive { tokens, sample, .. } = &l.rows[0].kind else {
+            panic!()
+        };
+        assert_eq!((tokens.as_slice(), *sample), (&[5][..], false));
+        s.complete(l.id, vec![RowOutput::Nothing], 0.001).unwrap();
+        assert!(
+            lm_launch(&mut s, page_class).is_none(),
+            "nothing to read, nothing to say"
+        );
+        // An element of three positions: the encoder makes one element of three pages of it, and the lm
+        // takes them whole, as three positions of its own, and samples at their end.
+        s.append(1, mic, &[(Payload::Bytes(vec![1, 2, 3]), 3)])
+            .unwrap();
+        let l = lm_launch(&mut s, page_class).unwrap();
+        let RowKind::Autoregressive {
+            tokens,
+            embeds,
+            sample,
+            context,
+            start,
+            ..
+        } = &l.rows[0].kind
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (
+                tokens.as_slice(),
+                embeds.len(),
+                *sample,
+                context.as_slice(),
+                *start
+            ),
+            (&[-1, -1, -1][..], 3, true, &[5][..], 1)
+        );
+        s.complete(l.id, vec![RowOutput::Token(7)], 0.001).unwrap();
+        // It goes on sampling, no page, until it stops; then it waits for the next element.
+        let l = lm_launch(&mut s, page_class).unwrap();
+        let RowKind::Autoregressive { tokens, embeds, .. } = &l.rows[0].kind else {
+            panic!()
+        };
+        assert_eq!((tokens.as_slice(), embeds.len()), (&[7][..], 0));
+        s.complete(l.id, vec![RowOutput::Token(0)], 0.001).unwrap();
+        assert!(lm_launch(&mut s, page_class).is_none(), "its piece is said");
+        assert!(!s.is_empty(), "and the request goes on");
+        // The next element: the stop token and the element's positions run as one chunk, laid out from
+        // everything before.
+        s.append(1, mic, &[(Payload::Bytes(vec![4, 5, 6]), 3)])
+            .unwrap();
+        let l = lm_launch(&mut s, page_class).unwrap();
+        let RowKind::Autoregressive {
+            tokens,
+            embeds,
+            sample,
+            context,
+            ..
+        } = &l.rows[0].kind
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (tokens.as_slice(), embeds.len(), *sample, context.as_slice()),
+            (&[0, -1, -1, -1][..], 3, true, &[5, -1, -1, -1, 7][..])
+        );
+        s.complete(l.id, vec![RowOutput::Token(8)], 0.001).unwrap();
+        // The input closes while it is still talking: it finishes its piece, and the stop ends it.
+        s.close(1, mic).unwrap();
+        let l = lm_launch(&mut s, page_class).unwrap();
+        let RowKind::Autoregressive { tokens, .. } = &l.rows[0].kind else {
+            panic!()
+        };
+        assert_eq!(tokens.as_slice(), &[8][..]);
+        s.complete(l.id, vec![RowOutput::Token(0)], 0.001).unwrap();
+        assert!(lm_launch(&mut s, page_class).is_none());
+        let events = s.drain_events();
+        let text: Vec<i32> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Output {
+                    stream, element, ..
+                } if stream == "lm.text" => match &element.payload {
+                    Payload::Tokens(t) => Some(t[0]),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text, vec![7, 0, 8, 0]);
+        assert_eq!(
+            events.last(),
+            Some(&Event::Finished { request: 1 }),
+            "{events:?}"
+        );
+        assert!(s.is_empty());
+    }
+
+    #[test]
+    fn a_reader_that_stopped_ends_when_its_input_closes() {
+        let (mut s, page_class, kv, mic) = talking_sched(1, &[-1]); // the first element is the prompt
+        s.append(1, mic, &[(Payload::Bytes(vec![1]), 1)]).unwrap();
+        let before = s.arena.available(kv);
+        let l = lm_launch(&mut s, page_class).unwrap();
+        s.complete(l.id, vec![RowOutput::Token(0)], 0.001).unwrap();
+        assert!(
+            lm_launch(&mut s, page_class).is_none(),
+            "stopped: it waits for more"
+        );
+        assert!(!s.is_empty());
+        // Nothing more comes: with nothing to read and nothing to say, it ends, and its KV goes back.
+        s.close(1, mic).unwrap();
+        assert!(
+            lm_launch(&mut s, page_class).is_none(),
+            "the encoder flushes, and the lm settles"
+        );
+        let events = s.drain_events();
+        assert_eq!(
+            events.last(),
+            Some(&Event::Finished { request: 1 }),
+            "{events:?}"
+        );
+        assert!(s.is_empty());
+        assert_eq!(
+            s.arena.available(kv),
+            before - 4,
+            "one chunk stays a slab of the encoder's pages"
         );
     }
 
@@ -4048,6 +4759,7 @@ mod denoise_reads_tests {
             emit: Some(hidden),
             emit_extra: 0,
             decode_steps: 1,
+            per_element: 1,
         });
         s.register(StepperSpec {
             name: "denoiser".into(),
@@ -4062,6 +4774,7 @@ mod denoise_reads_tests {
             emit: None,
             emit_extra: 2,
             decode_steps: 1,
+            per_element: 1,
         });
         let mut p = Plan::default();
         let encoder = p.add("encoder", "encoder", None, &["text", "hidden"], 1 << 20);

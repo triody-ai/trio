@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+Three changes to the core for full duplex, all to data, after
+[docs/DUPLEX.md](docs/DUPLEX.md). A stream the client gives may stay
+open: `submit` given nothing on it leaves it so, and the client
+`append`s elements as the world comes in and `close`s it when done, the
+stream's window bounding how far it runs ahead of its readers. A given
+stream may carry a clock, and deadlines then flow both ways: down from
+the microphone, whose position `p` must be consumed by `start + p /
+rate`, and up from the listener as before, the earlier binding
+(`Scheduler::due`, one walk in each direction). An autoregressive node
+that reads a stream takes an element whole, says its piece and waits for
+the next (`Manifest.per_element`: tokens per element, or 0 to sample
+until a stop token, when the element's positions are the node's own and
+run as a prompt's placeholders do); it ends once its input has closed and
+it has stopped, so what a talker did a page at a time is the case of one
+token a position. `core/src/sched.rs` still names no model.
+
+For anyone upgrading: a prompt is whole at `submit`; `Engine.append(rid,
+stream, elements)` and `Engine.close(rid, stream)` take a stream the
+client gives, not a node, and `Plan.input(name, window)` takes its
+window. A node sampling a stop token with its input still open now waits
+for more instead of ending; it ends when the input closes.
+
 ## 0.7.0
 
 MiniMax-H3 makes a video with sound from text, on one H200: 1344x768,

@@ -36,9 +36,10 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// A stream the client gives.
+    /// A stream the client gives, as much of it at a time as its window says (a wide one unless
+    /// the plan narrows it: what is given whole at submit fits whatever the window).
     pub fn input(&mut self, name: &str) -> usize {
-        self.stream(name, 1)
+        self.stream(name, 1 << 20)
     }
 
     /// A node reading `input` and writing a new stream, `window` wide, per name in `outputs`.  Returns those streams.
