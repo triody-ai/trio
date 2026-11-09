@@ -760,7 +760,7 @@ impl Scheduler {
 
     // ----- tick --------------------------------------------------------------
 
-    pub fn tick(&mut self, now_ns: u64) -> Vec<Batch> {
+    pub fn schedule(&mut self, now_ns: u64) -> Vec<Batch> {
         let starved: Vec<(SessionId, String)> = self
             .sessions
             .iter()
@@ -2240,7 +2240,7 @@ mod tests {
     fn run(s: &mut Scheduler, tok: i32, max_ticks: usize) -> Vec<Event> {
         let mut events = Vec::new();
         for _ in 0..max_ticks {
-            let batches = s.tick(0);
+            let batches = s.schedule(0);
             if batches.is_empty() {
                 break;
             }
@@ -2321,7 +2321,7 @@ mod tests {
     fn prefill_is_chunked_then_decodes() {
         let (mut s, _, kv) = sched(8, 5);
         open(&mut s, 1, &[1, 2, 3, 4, 5, 6, 7], 3);
-        let l = s.tick(0);
+        let l = s.schedule(0);
         assert_eq!(l.len(), 1);
         let RowKind::Autoregressive {
             tokens,
@@ -2340,7 +2340,7 @@ mod tests {
         assert_eq!(pages.len(), 2);
         s.complete(l[0].id, vec![RowOutput::Nothing], 0.001)
             .unwrap();
-        let l = s.tick(0);
+        let l = s.schedule(0);
         let RowKind::Autoregressive {
             tokens,
             start,
@@ -2358,7 +2358,7 @@ mod tests {
         assert_eq!(pages.len(), 2);
         s.complete(l[0].id, vec![RowOutput::Token(9)], 0.001)
             .unwrap();
-        let l = s.tick(0);
+        let l = s.schedule(0);
         let RowKind::Autoregressive {
             tokens,
             start,
@@ -2450,7 +2450,7 @@ mod tests {
         let (mut s, _, _) = sched(8, 6);
         open(&mut s, 1, &[1, 2, 3, 4], 1);
         open(&mut s, 2, &[5, 6, 7, 8], 1);
-        let l = s.tick(0);
+        let l = s.schedule(0);
         assert_eq!(l[0].rows.len(), 2);
         let RowKind::Autoregressive { tokens, .. } = &l[0].rows[0].kind else {
             panic!()
@@ -2467,10 +2467,10 @@ mod tests {
     fn a_position_may_carry_several_tokens() {
         let (mut s, _, _) = sched(8, 64);
         open(&mut s, 1, &[1, 2], 2);
-        let l = s.tick(0);
+        let l = s.schedule(0);
         s.complete(l[0].id, vec![RowOutput::Position(vec![7, 30, 31])], 0.001)
             .unwrap();
-        let l = s.tick(0);
+        let l = s.schedule(0);
         let RowKind::Autoregressive { tokens, .. } = &l[0].rows[0].kind else {
             panic!()
         };
@@ -2534,10 +2534,10 @@ mod tests {
             _ => panic!(),
         };
         // The prompt samples one token; decode then takes four a batch, with pages for all four.
-        let l = s.tick(0).remove(0);
+        let l = s.schedule(0).remove(0);
         assert_eq!(steps(&l).0, 1);
         s.complete(l.id, vec![RowOutput::Token(10)], 0.001).unwrap();
-        let l = s.tick(0).remove(0);
+        let l = s.schedule(0).remove(0);
         assert_eq!(steps(&l), (4, 3, 2)); // positions 3..7 over pages of four
         s.complete(
             l.id,
@@ -2546,7 +2546,7 @@ mod tests {
         )
         .unwrap();
         // Four tokens in: the next batch starts after them; nine at most, so four left.
-        let l = s.tick(0).remove(0);
+        let l = s.schedule(0).remove(0);
         assert_eq!(steps(&l), (4, 7, 3));
         // The end in the middle finishes the answer; what came after it is dropped.
         s.complete(
@@ -2567,7 +2567,7 @@ mod tests {
             })
             .collect();
         assert_eq!(out, [10, 11, 12, 13, 14, 15, 99]);
-        assert!(s.tick(0).is_empty());
+        assert!(s.schedule(0).is_empty());
     }
 
     #[test]
@@ -2598,7 +2598,7 @@ mod tests {
         .unwrap();
         let mut seen = Vec::new();
         for tok in [3, 7, 7] {
-            let l = s.tick(0).remove(0);
+            let l = s.schedule(0).remove(0);
             let RowKind::Autoregressive { context, .. } = &l.rows[0].kind else {
                 panic!()
             };
@@ -2636,7 +2636,7 @@ mod tests {
             HashMap::new(),
         )
         .unwrap();
-        let l = s.tick(0);
+        let l = s.schedule(0);
         assert_eq!(l[0].rows[0].session, 2);
         assert_eq!(l[0].rows[1].session, 1);
     }
@@ -2717,7 +2717,7 @@ mod tests {
             .unwrap();
         }
         // Without a prediction (no samples, no period) nothing is held: the prompts run at once.
-        let l = s.tick(0);
+        let l = s.schedule(0);
         assert_eq!(l.len(), 1);
         assert_eq!(l[0].rows.len(), 2);
         assert_eq!(s.wake(), None);
@@ -2731,10 +2731,10 @@ mod tests {
         // not run at 0: the batch waits until 2 s less the period and the guard, and the later session
         // rides along.
         s.steppers[0].spec.period = Some(0.01);
-        assert!(s.tick(0).is_empty());
+        assert!(s.schedule(0).is_empty());
         assert_eq!(s.wake(), Some(2_000_000_000 - 10_000_000 - HOLD_GUARD_NS));
-        assert!(s.tick(1_500_000_000).is_empty());
-        let l = s.tick(2_000_000_000 - 10_000_000 - HOLD_GUARD_NS);
+        assert!(s.schedule(1_500_000_000).is_empty());
+        let l = s.schedule(2_000_000_000 - 10_000_000 - HOLD_GUARD_NS);
         assert_eq!(l.len(), 1, "due: both rows go in one batch");
         assert_eq!(l[0].rows.len(), 2);
         assert_eq!(s.wake(), None);
@@ -2746,7 +2746,7 @@ mod tests {
         .unwrap();
         // An undated session beside them: the batch goes now, as before, and takes the dated along.
         open(&mut s, 3, &[7, 8, 9], 2);
-        let l = s.tick(2_000_000_000);
+        let l = s.schedule(2_000_000_000);
         assert_eq!(l.len(), 1);
         assert_eq!(l[0].rows.len(), 3);
         assert_eq!(s.wake(), None);
@@ -2755,13 +2755,13 @@ mod tests {
     #[test]
     fn a_row_that_would_make_an_on_time_batch_late_waits() {
         let mut s = two_dated_prompts(1_000_000_000 + 15_000_000); // 15 ms of slack: room for one row
-        assert_eq!(s.tick(1_000_000_000)[0].rows.len(), 1);
+        assert_eq!(s.schedule(1_000_000_000)[0].rows.len(), 1);
     }
 
     #[test]
     fn a_batch_late_anyway_still_batches() {
         let mut s = two_dated_prompts(0); // due long ago: splitting would make the second later still
-        assert_eq!(s.tick(1_000_000_000)[0].rows.len(), 2);
+        assert_eq!(s.schedule(1_000_000_000)[0].rows.len(), 2);
     }
 
     #[test]
@@ -2770,7 +2770,7 @@ mod tests {
         let (mut s, _, kv) = sched(4, 64);
         open(&mut s, 1, &(0..20).collect::<Vec<i32>>(), 50);
         open(&mut s, 2, &(100..120).collect::<Vec<i32>>(), 50);
-        let l = s.tick(0);
+        let l = s.schedule(0);
         assert_eq!(l[0].rows.len(), 1, "second session does not fit");
         assert_eq!(l[0].rows[0].session, 1);
         s.complete(l[0].id, vec![RowOutput::Token(1)], 0.001)
@@ -2779,7 +2779,7 @@ mod tests {
         // Session 1 keeps decoding; session 2 keeps waiting: its pages are
         // held by a running session, so nothing is evictable.
         for _ in 0..3 {
-            let l = s.tick(0);
+            let l = s.schedule(0);
             assert_eq!(l[0].rows.len(), 1);
             assert_eq!(l[0].rows[0].session, 1);
             s.complete(l[0].id, vec![RowOutput::Token(1)], 0.001)
@@ -2793,7 +2793,7 @@ mod tests {
         let (mut s, _, kv) = sched(4, 64);
         open(&mut s, 1, &(0..20).collect::<Vec<i32>>(), 50);
         for _ in 0..4 {
-            let l = s.tick(0);
+            let l = s.schedule(0);
             s.complete(l[0].id, vec![RowOutput::Token(1)], 0.001)
                 .unwrap();
         }
@@ -2803,7 +2803,7 @@ mod tests {
         assert_eq!(s.arena.available(kv), 3);
         assert_eq!(s.arena.index_len(), 5);
         // 24 tokens known, 20 come back from the cache, 4 are recomputed.
-        let l = s.tick(0);
+        let l = s.schedule(0);
         let RowKind::Autoregressive {
             tokens,
             start,
@@ -2824,14 +2824,14 @@ mod tests {
         open(&mut s, 1, &(0..12).collect::<Vec<i32>>(), 50);
         open(&mut s, 2, &(100..112).collect::<Vec<i32>>(), 50);
         for _ in 0..5 {
-            let l = s.tick(0);
+            let l = s.schedule(0);
             let outs = l[0].rows.iter().map(|_| RowOutput::Token(1)).collect();
             s.complete(l[0].id, outs, 0.001).unwrap();
         }
         assert_eq!(s.arena.available(kv), 0);
         // Both need another page for token 17: session 2 is preempted and
         // session 1 takes its partial page.
-        let l = s.tick(0);
+        let l = s.schedule(0);
         assert_eq!(l[0].rows.len(), 1);
         assert_eq!(l[0].rows[0].session, 1);
         let RowKind::Autoregressive { pages, .. } = &l[0].rows[0].kind else {
@@ -2856,7 +2856,7 @@ mod tests {
         assert_eq!(ev.last(), Some(&Event::Finished { session: 1 }));
         // Same 8-token prefix: two blocks come from the cache.
         open(&mut s, 2, &[1, 2, 3, 4, 5, 6, 7, 8, 42], 1);
-        let l = s.tick(0);
+        let l = s.schedule(0);
         let RowKind::Autoregressive {
             tokens,
             start,
@@ -2873,7 +2873,7 @@ mod tests {
             .unwrap();
         run(&mut s, 7, 10);
         open(&mut s, 3, &[1, 2, 3, 4, 5, 6, 7, 8], 1);
-        let l = s.tick(0);
+        let l = s.schedule(0);
         let RowKind::Autoregressive { tokens, start, .. } = &l[0].rows[0].kind else {
             panic!()
         };
@@ -2941,7 +2941,7 @@ mod tests {
         let mut seen: Vec<(u64, u64, u64)> = Vec::new(); // (from, to, n elements)
         let mut outputs = 0;
         for _ in 0..20 {
-            let batches = s.tick(0);
+            let batches = s.schedule(0);
             if batches.is_empty() {
                 break;
             }
@@ -3003,7 +3003,7 @@ mod tests {
         // The window takes its first two tokens and stays out; the ar node goes on without it.
         let mut held = None;
         for _ in 0..8 {
-            for l in s.tick(0) {
+            for l in s.schedule(0) {
                 match &l.rows[0].kind {
                     RowKind::Autoregressive { .. } => {
                         s.complete(l.id, vec![RowOutput::Token(3)], 0.001).unwrap()
@@ -3028,7 +3028,7 @@ mod tests {
         .unwrap();
         // Back from flight, it takes everything the ar node made meanwhile.
         let l = s
-            .tick(0)
+            .schedule(0)
             .into_iter()
             .find(|l| matches!(l.rows[0].kind, RowKind::Window { .. }));
         let Some(RowKind::Window { from, to, .. }) = l.map(|l| l.rows[0].kind.clone()) else {
@@ -3072,7 +3072,7 @@ mod tests {
         .unwrap();
         let mut seen: Vec<(u64, u64)> = Vec::new();
         for _ in 0..40 {
-            let batches = s.tick(0);
+            let batches = s.schedule(0);
             if batches.is_empty() {
                 break;
             }
@@ -3158,7 +3158,7 @@ mod tests {
         let mut produced = 0;
         let mut window_launches = Vec::new();
         for _ in 0..30 {
-            let ls = s.tick(0);
+            let ls = s.schedule(0);
             if ls.is_empty() {
                 break;
             }
@@ -3283,7 +3283,7 @@ mod tests {
         .unwrap();
         // Prefill + 4 decodes; the window consumes the first 2 tokens.
         for _ in 0..6 {
-            for l in s.tick(0) {
+            for l in s.schedule(0) {
                 let outs = l
                     .rows
                     .iter()
@@ -3328,7 +3328,7 @@ mod tests {
         assert_eq!(*consumed, 0);
         assert_eq!(session.streams[1].head(), 0);
         // Generation resumes from the kept token.
-        let l = s.tick(0);
+        let l = s.schedule(0);
         let RowKind::Autoregressive { tokens, start, .. } = &l[0].rows[0].kind else {
             panic!()
         };
@@ -3375,7 +3375,7 @@ mod tests {
         let mut steps = Vec::new();
         let mut events = Vec::new();
         for _ in 0..10 {
-            let batches = s.tick(0);
+            let batches = s.schedule(0);
             if batches.is_empty() {
                 break;
             }
@@ -3419,7 +3419,7 @@ mod tests {
         let (mut s, _, kv) = sched(8, 64);
         open(&mut s, 1, &(0..10).collect::<Vec<i32>>(), 50);
         open(&mut s, 2, &(0..3).collect::<Vec<i32>>(), 50);
-        let l = s.tick(0);
+        let l = s.schedule(0);
         assert_eq!(l[0].rows.len(), 2);
         s.fail_batch(l[0].id, "kernel exploded").unwrap();
         let ev = s.drain_events();
@@ -3436,7 +3436,7 @@ mod tests {
     fn abort_frees_everything() {
         let (mut s, _, kv) = sched(8, 64);
         open(&mut s, 1, &(0..10).collect::<Vec<i32>>(), 50);
-        let l = s.tick(0);
+        let l = s.schedule(0);
         s.complete(l[0].id, vec![RowOutput::Token(1)], 0.001)
             .unwrap();
         s.abort(1);
@@ -3522,7 +3522,7 @@ mod stateful_tests {
             HashMap::new(),
         )
         .unwrap();
-        let l = s.tick(0);
+        let l = s.schedule(0);
         let RowKind::Autoregressive {
             state: st, pages, ..
         } = &l[0].rows[0].kind
@@ -3538,7 +3538,7 @@ mod stateful_tests {
         assert_eq!(s.arena.index_len(), 0);
         // Truncating output 0 restarts from the prompt with fresh state.
         s.truncate(1, 0, 0).unwrap();
-        let l = s.tick(0);
+        let l = s.schedule(0);
         let RowKind::Autoregressive {
             tokens,
             start,
@@ -3551,7 +3551,7 @@ mod stateful_tests {
         assert_eq!((tokens.len(), *start, st.len()), (9, 0, 2));
         s.complete(l[0].id, vec![RowOutput::Token(5)], 0.001)
             .unwrap();
-        let l = s.tick(0);
+        let l = s.schedule(0);
         s.complete(l[0].id, vec![RowOutput::Token(5)], 0.001)
             .unwrap();
         s.drain_events();
@@ -3649,7 +3649,7 @@ mod fed_tests {
         let mut downstream_rows: Vec<(usize, usize, bool, Vec<i32>)> = Vec::new(); // (start, embeds, sample, tokens)
         let mut events = Vec::new();
         for _ in 0..40 {
-            let batches = s.tick(0);
+            let batches = s.schedule(0);
             if batches.is_empty() {
                 break;
             }
@@ -3759,7 +3759,7 @@ mod fed_tests {
     fn drive(s: &mut Scheduler, page_class: ClassId, pages: bool) -> Vec<Event> {
         let mut events = Vec::new();
         for _ in 0..40 {
-            let batches = s.tick(0);
+            let batches = s.schedule(0);
             events.extend(s.drain_events());
             if batches.is_empty() {
                 break;
@@ -3819,7 +3819,7 @@ mod fed_tests {
         assert_eq!(events.last(), Some(&Event::Finished { session: 1 }));
         // The same prompt again: its KV is in the index, but the downstream needs every page.
         open(&mut s, p, 2, &[1, 2, 3, 4, 5], 2);
-        let l = s.tick(0);
+        let l = s.schedule(0);
         let RowKind::Autoregressive { tokens, start, .. } = &l[0].rows[0].kind else {
             panic!()
         };
@@ -3846,7 +3846,7 @@ mod fed_tests {
         let (mut s, page_class, p) = setup(16);
         let before = s.arena.available(page_class);
         open(&mut s, p, 1, &[1, 2, 3, 4, 5], 2);
-        let l = s.tick(0).remove(0);
+        let l = s.schedule(0).remove(0);
         let RowKind::Autoregressive { tokens, emit, .. } = &l.rows[0].kind else {
             panic!()
         };
@@ -3877,7 +3877,7 @@ mod fed_tests {
         let (mut s, page_class, p) = setup(16);
         let before = s.arena.available(page_class);
         open(&mut s, p, 1, &[1, 2, 3, 4, 5], 2);
-        let l = s.tick(0).remove(0);
+        let l = s.schedule(0).remove(0);
         s.fail_batch(l.id, "kernel exploded").unwrap();
         assert!(s.is_empty());
         assert_eq!(
@@ -3897,7 +3897,7 @@ mod fed_tests {
         let (mut s, page_class, p) = setup(16);
         open(&mut s, p, 1, &[1, 2, 3, 4, 5], 8);
         while s.sessions[&1].streams[2].head() == 0 {
-            let batches = s.tick(0);
+            let batches = s.schedule(0);
             assert!(!batches.is_empty());
             for l in batches {
                 let outs = l
@@ -4082,7 +4082,7 @@ mod fed_tests {
         )
         .unwrap();
         // The encoder runs once over the whole element; meanwhile upstream runs the tokens before it.
-        let mut batches = s.tick(0);
+        let mut batches = s.schedule(0);
         assert_eq!(batches.len(), 2);
         let prompt = batches.pop().unwrap();
         let RowKind::Autoregressive {
@@ -4129,7 +4129,7 @@ mod fed_tests {
         // Now the rest of the upstream's prefill, in chunks of three: each carries the pages of
         // its own placeholders and the tokens before it, since where a prompt's positions
         // go depends on what came before.
-        let l = s.tick(0).into_iter().next().unwrap();
+        let l = s.schedule(0).into_iter().next().unwrap();
         assert_eq!(l.stepper, 1);
         let RowKind::Autoregressive {
             tokens,
@@ -4153,7 +4153,7 @@ mod fed_tests {
             (&[-1, -1, -1][..], &pages[..], 3, false, &[10][..])
         );
         s.complete(l.id, vec![RowOutput::Nothing], 0.001).unwrap();
-        let l = s.tick(0).into_iter().next().unwrap();
+        let l = s.schedule(0).into_iter().next().unwrap();
         let RowKind::Autoregressive {
             tokens,
             embeds,
@@ -4175,7 +4175,7 @@ mod fed_tests {
         );
         s.complete(l.id, vec![RowOutput::Token(7)], 0.001).unwrap();
         // Decode: the input is finished, so steps get no page and the upstream goes on alone.
-        let l = s.tick(0).into_iter().next().unwrap();
+        let l = s.schedule(0).into_iter().next().unwrap();
         let RowKind::Autoregressive { tokens, embeds, .. } = &l.rows[0].kind else {
             panic!()
         };
@@ -4248,7 +4248,7 @@ mod fed_tests {
         )
         .unwrap();
         // The encoder, and upstream's tokens before the element, which sample nothing.
-        let mut batches = s.tick(0);
+        let mut batches = s.schedule(0);
         let prompt = batches.pop().unwrap();
         s.complete(prompt.id, vec![RowOutput::Nothing], 0.001)
             .unwrap();
@@ -4292,7 +4292,7 @@ mod fed_tests {
             }
         ));
         assert_eq!(session.streams[embeds].head(), 2);
-        assert_eq!(s.tick(0).len(), 1);
+        assert_eq!(s.schedule(0).len(), 1);
     }
 
     /// An encoder (a window of `stride`, emitting one page per position) over a stream the client gives.
@@ -4402,19 +4402,19 @@ mod fed_tests {
             HashMap::new(),
         )
         .unwrap();
-        assert!(s.tick(0).is_empty(), "nothing has come yet");
+        assert!(s.schedule(0).is_empty(), "nothing has come yet");
         // Elements come one at a time, and the encoder takes each as it comes.
         for frame in 0..3u64 {
             s.append(1, mic, &[(Payload::Bytes(vec![frame as u8]), 1)])
                 .unwrap();
-            let l = s.tick(0).remove(0);
+            let l = s.schedule(0).remove(0);
             let RowKind::Window { from, to, last, .. } = &l.rows[0].kind else {
                 panic!()
             };
             assert_eq!((*from, *to, *last), (frame, frame + 1, false));
             let out = encode(page_class, &l.rows[0].kind);
             s.complete(l.id, vec![out], 0.001).unwrap();
-            assert!(s.tick(0).is_empty(), "it waits for the next element");
+            assert!(s.schedule(0).is_empty(), "it waits for the next element");
         }
         // The window bounds the client: the reader has them all, so four more fit, five do not.
         assert_eq!(
@@ -4424,7 +4424,7 @@ mod fed_tests {
         s.append(1, mic, &[(Payload::Bytes(vec![0; 4]), 4)])
             .unwrap();
         for _ in 0..4 {
-            let l = s.tick(0).remove(0);
+            let l = s.schedule(0).remove(0);
             let out = encode(page_class, &l.rows[0].kind);
             s.complete(l.id, vec![out], 0.001).unwrap();
         }
@@ -4435,7 +4435,7 @@ mod fed_tests {
             Err("stream mic is closed".into())
         );
         assert_eq!(s.close(1, mic), Err("stream mic is already closed".into()));
-        let l = s.tick(0).remove(0);
+        let l = s.schedule(0).remove(0);
         let RowKind::Window { fresh, last, .. } = &l.rows[0].kind else {
             panic!()
         };
@@ -4563,7 +4563,7 @@ mod fed_tests {
         // listener wants the text (103 s, a period early).
         s.append(1, mic, &[(Payload::Bytes(vec![0, 0]), 2)])
             .unwrap();
-        let l = s.tick(0).remove(0);
+        let l = s.schedule(0).remove(0);
         let out = encode(page_class, &l.rows[0].kind);
         s.complete(l.id, vec![out], 0.001).unwrap();
         {
@@ -4667,7 +4667,7 @@ mod fed_tests {
     /// Tick, running the encoder's batches, until the lm has one; None when nothing runs.
     fn lm_launch(s: &mut Scheduler, page_class: ClassId) -> Option<Batch> {
         loop {
-            let batches = s.tick(0);
+            let batches = s.schedule(0);
             if batches.is_empty() {
                 return None;
             }
@@ -5080,7 +5080,7 @@ mod fed_tests {
         // Run only the upstream: 3 prompt positions + 3 decode feeds fill the window of 6.
         let mut upstream_launches = 0;
         for _ in 0..10 {
-            let batches = s.tick(0);
+            let batches = s.schedule(0);
             let Some(l) = batches.into_iter().find(|l| l.stepper == 0) else {
                 break;
             };
@@ -5224,7 +5224,7 @@ mod denoise_reads_tests {
     ) -> (Vec<(StepperId, Vec<RowKind>)>, Vec<Event>) {
         let (mut batches, mut events) = (Vec::new(), Vec::new());
         for _ in 0..20 {
-            let ls = s.tick(0);
+            let ls = s.schedule(0);
             if ls.is_empty() {
                 break;
             }
@@ -5445,7 +5445,7 @@ mod denoise_reads_tests {
             let other = s.arena.alloc(latent, 1).unwrap();
             let mut events = Vec::new();
             for _ in 0..20 {
-                let ls = s.tick(0);
+                let ls = s.schedule(0);
                 if ls.is_empty() {
                     break;
                 }

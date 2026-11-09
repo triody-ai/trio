@@ -362,7 +362,7 @@ class Engine:
     def _launch(self) -> list:
         """With the lock held: what the scheduler would run now, handed to the workers when there are workers; and
         what a tick itself decided (a node over once its input closed, a session starved), to its callbacks."""
-        batches = self.core.tick(time.monotonic_ns())
+        batches = self.core.schedule(time.monotonic_ns())
         self._dispatch(self.core.events())
         if self.workers:
             self.flying += len(batches)

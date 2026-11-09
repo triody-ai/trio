@@ -1,5 +1,5 @@
 //! Python bindings.  One object, `Scheduler`, owns the arena, the streams
-//! and the sessions; Python drives it with `tick` and `complete`.
+//! and the sessions; Python drives it with `schedule` and `complete`.
 //!
 //! Values cross the boundary as plain Python data: batches and rows are
 //! small frozen objects, payloads are tuples:
@@ -564,9 +564,9 @@ impl PyScheduler {
 
     // ----- the loop -----
 
-    fn tick(&mut self, py: Python<'_>, now_ns: u64) -> PyResult<Vec<Py<Batch>>> {
+    fn schedule(&mut self, py: Python<'_>, now_ns: u64) -> PyResult<Vec<Py<Batch>>> {
         self.inner
-            .tick(now_ns)
+            .schedule(now_ns)
             .iter()
             .map(|l| {
                 let rows = l
@@ -617,7 +617,7 @@ impl PyScheduler {
             .map_err(PyValueError::new_err)
     }
 
-    /// When the batch the last `tick` held back is due to go (monotonic ns), if it held one.
+    /// When the batch the last `schedule` held back is due to go (monotonic ns), if it held one.
     fn wake_ns(&self) -> Option<u64> {
         self.inner.wake()
     }

@@ -22,7 +22,7 @@ def run(s, token, max_ticks=50):
     now = 0
     for _ in range(max_ticks):
         now = max(now, s.wake_ns() or 0)
-        batches = s.tick(now)
+        batches = s.schedule(now)
         if not batches:
             if s.wake_ns() is None:
                 break
@@ -44,7 +44,7 @@ def run(s, token, max_ticks=50):
 def test_generation_round_trip():
     s, kv = lm_scheduler(max_num_batched_tokens=5)
     s.open(1, LM_PLAN, {"lm": ("tokens", [1, 2, 3, 4, 5, 6, 7])}, {"lm": {"max_new": 3, "eos": [-1]}})
-    batches = s.tick(0)
+    batches = s.schedule(0)
     assert len(batches) == 1
     (row,) = batches[0].rows
     assert (row.kind, row.tokens, row.start, row.sample) == ("autoregressive", [1, 2, 3, 4, 5], 0, False)
@@ -88,11 +88,11 @@ def test_map_pipeline_and_truncate():
 
     s.open(2, pipeline, {"lm": ("tokens", [1, 2, 3])}, {"lm": {"max_new": 8, "eos": []}})
     for _ in range(4):
-        for l in s.tick(0):
+        for l in s.schedule(0):
             s.complete(l.id, [5 if r.kind == "autoregressive" else [(("bytes", b"\0\0"), 2)] for r in l.rows], 0.001)
     s.events()
     s.truncate(2, "lm.text", 1)
-    (batch,) = s.tick(0)
+    (batch,) = s.schedule(0)
     (row,) = batch.rows
     assert row.kind == "autoregressive" and row.start + len(row.tokens) == 4
 
@@ -106,7 +106,7 @@ def test_diffusion_node():
     s.open(1, pipeline, {"dit": ("tokens", [207])})
     steps = []
     for _ in range(5):
-        batches = s.tick(0)
+        batches = s.schedule(0)
         if not batches:
             break
         for l in batches:
