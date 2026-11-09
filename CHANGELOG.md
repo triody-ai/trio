@@ -42,7 +42,15 @@ call over a WebSocket in the OpenAI Realtime shape: `session.update`,
 `input_audio_buffer.append`, and `response.output_audio.delta` and the
 transcript back, both directions at once. On a tiny random checkpoint
 the plan follows a port of NVIDIA's loop frame for frame; on the real
-weights see `scripts/modal_personaplex.py` and `bench/results/personaplex/`.
+weights it agrees with NVIDIA's own loop token for token through the
+first 106 of 150 frames (then the two bf16 implementations part). On one
+H100, calls of 30 s in real time: 8 at once with no frame late and a
+median of 24 ms from microphone to speaker; 32 at a median of 30 ms with
+0.8 % of frames late; 128 at 53 ms with 4.8 % late
+(`bench/results/personaplex/`). vLLM-Omni's community measurement is 8
+sessions at a p99 of 150 ms. The scheduler holds a launch whose every
+row has slack until the earliest deadline leaves what the launch takes
+(`Scheduler::wake`), and the engine naps until then.
 
 ## 0.7.0
 

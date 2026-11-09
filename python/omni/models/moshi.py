@@ -744,9 +744,11 @@ class MimiDecoder(Stepper):
 
     def __init__(self, model: str, slots: int = 64, weights: str | None = None):
         self.path = _mimi_path(model, weights)
-        # On the device's lane with the encoder and the model, not apart: two lanes replaying CUDA graphs on two
-        # streams hung the device at 128 calls (both lanes waiting on it for good); one lane, one stream.
-        self.manifest = Manifest(name="mimi_dec", stride=1, max_tokens=1 << 20, max_rows=slots)
+        # Apart: on a lane of its own, so a frame's decoding overlaps the next frame's encoding and model step.
+        # The numbers in bench/results/personaplex came so.  With the engine on a thread of its own and 128 calls
+        # the device once hung with both lanes waiting on it (bench-aligned-2), and on one lane the next run
+        # crawled (bench-aligned-3): what happens between the lanes' streams at that scale is not understood yet.
+        self.manifest = Manifest(name="mimi_dec", stride=1, max_tokens=1 << 20, max_rows=slots, apart=True)
 
     def bind(self, b: Binding) -> None:
         self.device = b.device
