@@ -1,6 +1,6 @@
 {
   "name": "call-spread",
-  "about": "The call workload with the callers out of step: each call opens 13.7 ms after the one before, so their frame clocks are spread over the frame time, as callers who never agreed on a clock are. A frame is late when it comes more than a frame after the microphone gave its own.",
+  "about": "The call workload with the callers out of step: each call opens at a moment of its own within two seconds, as callers do who never agreed on a clock, so their frames fall anywhere in a frame time. A frame is late when it comes more than a frame after the microphone gave its own.",
   "endpoint": "realtime",
   "streams": {
     "audio": {
@@ -26,5 +26,5 @@
   "inputs": [
     "You are a wise and friendly teacher. Answer questions or provide advice in a clear and engaging way."
   ],
-  "stagger": 0.0137
+  "within": 2.0
 }

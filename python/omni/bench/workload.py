@@ -16,6 +16,13 @@ DEFAULT = {"llm": "chat", "dit": "image", "orpheus": "speech", "qwen-omni": "spo
            "personaplex": "call"}
 
 
+def arrival(stagger: float, within: float, nonce: str, i: int) -> float:
+    """When session i opens, seconds into the run: `stagger` after the one before, and a moment of its own in
+    `within`, the same for the same nonce."""
+    at = int(hashlib.sha256(f"{nonce}/{i}/at".encode()).hexdigest()[:12], 16) / (1 << 48)
+    return i * stagger + within * at
+
+
 @dataclass(frozen=True)
 class Session:
     at: float  # when it opens, seconds into the run: arrivals are open-loop, nobody waits for anybody
@@ -31,6 +38,7 @@ class Workload:
     inputs: tuple[str, ...]
     request: dict
     stagger: float
+    within: float  # and at a moment of its own in this long, as callers do who never agreed on one
     truncate: float | None
     audit: float  # the same input sent again may not be faster than this share of the first time
     hash: str
@@ -44,7 +52,7 @@ class Workload:
         d = json.loads(text)
         clocks = {s: Clock(c["start"], c["rate"], tuple(c["tolerance"])) for s, c in d["streams"].items()}
         engine = tuple((c["engine"], s) for s, c in d["streams"].items() if "engine" in c)
-        return cls(d["name"], d["endpoint"], clocks, tuple(d["inputs"]), d.get("request", {}), d.get("stagger", 0.0),
+        return cls(d["name"], d["endpoint"], clocks, tuple(d["inputs"]), d.get("request", {}), d.get("stagger", 0.0), d.get("within", 0.0),
                    d.get("truncate"), d.get("audit", 0.5), hashlib.sha256(text.encode()).hexdigest()[:16], engine=engine)
 
     def sessions(self, n: int, nonce: str) -> list[Session]:
@@ -54,4 +62,5 @@ class Workload:
         mark = lambda i: f"[{hashlib.sha256(f'{nonce}/{i}'.encode()).hexdigest()[:12]}] "  # noqa: E731
         if self.endpoint == "images":  # a class label has no room for a mark, and a seeded image is not cached
             mark = lambda i: ""  # noqa: E731
-        return [Session(i * self.stagger, mark(i) + self.inputs[i % len(self.inputs)], self.truncate) for i in range(n)]
+        return [Session(arrival(self.stagger, self.within, nonce, i), mark(i) + self.inputs[i % len(self.inputs)], self.truncate)
+                for i in range(n)]

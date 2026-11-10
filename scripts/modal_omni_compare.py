@@ -184,7 +184,7 @@ def calls(levels: list[int], sessions: int, util: float, seconds: float = 30.0, 
                 r = subprocess.run([f"{VLLM}/bin/python", "/root/vllm_omni_calls.py", "--url", f"ws://127.0.0.1:{PORT}/v1/realtime?duplex=1",
                                     "--model", PERSONAPLEX, "--sessions", str(n), "--seconds", str(seconds), "--clip",
                                     "/vol/personaplex-runs/input_30s.wav", "--persona", w.inputs[0], "--nonce", f"{nonce}/{n}/{k}",
-                                    "--stagger", str(w.stagger), "--out", rec], capture_output=True, text=True)
+                                    "--stagger", str(w.stagger), "--within", str(w.within), "--out", rec], capture_output=True, text=True)
                 if r.returncode:
                     each.append({"error": r.stderr[-2000:]})
                     continue
