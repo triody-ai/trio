@@ -40,13 +40,14 @@ Three words, in the order a user meets them:
 
 ## What a contributor sees
 
-- **Stepper**: a model, bound once, that advances a batch of rows by one
+- **Stepper**: a model, bound once, that advances a batch of steps by one
   step. Like a stepper motor, it never decides when to move; the scheduler
   pulses it. Its **manifest** says how it advances and what it needs.
 - **Page**: the state a stepper keeps between steps, in one **arena** per
   device. Weights, KV, latents and hidden states are all pages.
-- **Batch**: what one `schedule` hands a stepper: many sessions' rows, one
-  step each, run as one. A **row** is one session's step in a batch.
+- **Batch**: what one `schedule` hands a stepper: many sessions' steps, run
+  as one. A **step** is one session's part of it: its tokens, its pages,
+  whether it samples.
 - **Worker**: the thread (or, with `processes`, the process) that runs a
   device's batches in order.
 
@@ -65,14 +66,14 @@ The scheduler does one thing: it keeps every clock on time.
 | clock | A stream's: `start`, `rate`, `lead`. Position p is due at its time, `start + p / rate`. |
 | deadline | The scheduler's reading of a clock: the time, less the lead, inherited upstream through each reader's period. |
 | schedule | One round of the scheduler: what runs now, as batches, earliest deadline first. |
-| hold | A batch whose every row has slack waits for the frames the world is still to give, so that they ride in one batch. Sooner than the clock is worth nothing. |
+| hold | A batch whose every step has slack waits for the frames the world is still to give, so that they ride in one batch. Sooner than the clock is worth nothing. |
 | period, budget | A stepper's reservation: the seconds between the steps it is promised, and the seconds a batch must fit. |
 | prompt, placeholder | What a stepper is given before it samples; a `-1` in it is a placeholder, filled from the stream the stepper reads (an encoder's pages). |
 | node | Inside the core only: a stepper's place in a pipeline, the streams it reads and writes. A user names the stepper. |
 | autoregressive | A stepper that advances one position a step, each sampled token the next one's input. |
 | stride, lookback, first | A window stepper: every step takes `stride` new positions with `lookback` before them, starting at `first` and growing to `stride`. |
 | num_inference_steps | A denoiser: that many steps over resident state, then one output. |
-| max_num_batched_tokens, max_batch_size | What one batch may hold: tokens, and rows. |
+| max_num_batched_tokens, max_batch_size | What one batch may hold: tokens, and steps. |
 | kv_page_bytes, tokens_per_page | A page of KV: its size, and the positions it holds. |
 | sliding_window | The positions of KV an autoregressive stepper keeps; the pages before them go back as it goes. |
 | own_worker | A stepper that runs on a worker of its own, beside its device's others. |

@@ -1,7 +1,7 @@
 //! Python bindings.  One object, `Scheduler`, owns the arena, the streams
 //! and the sessions; Python drives it with `schedule` and `complete`.
 //!
-//! Values cross the boundary as plain Python data: batches and rows are
+//! Values cross the boundary as plain Python data: batches and steps are
 //! small frozen objects, payloads are tuples:
 //!   ("tokens", [int]) | ("pages", class, [int]) | ("bytes", bytes)
 
@@ -14,7 +14,7 @@ use pyo3::types::{PyBytes, PyDict, PyTuple};
 use crate::cost::Resource;
 use crate::page::Arena;
 use crate::pipeline::{Node, Pipeline, Stream};
-use crate::sched::{Advance, Event, Manifest, RowKind, RowOutput, SamplingParams, Scheduler};
+use crate::sched::{Advance, Event, Manifest, SamplingParams, Scheduler, StepKind, StepOutput};
 use crate::stream::{Clock, Element, Payload};
 
 fn payload_to_py(py: Python<'_>, p: &Payload) -> PyResult<Py<PyAny>> {
@@ -186,9 +186,9 @@ fn by_index<T>(
     Ok(out)
 }
 
-/// One row of a batch.  Only the fields of its `kind` are set.
+/// One step of a batch.  Only the fields of its `kind` are set.
 #[pyclass(frozen, get_all, module = "omni._core")]
-pub struct Row {
+pub struct Step {
     pub session: u64,
     pub node: usize,
     /// How its node advances: "autoregressive" | "window" | "denoise"
@@ -216,7 +216,7 @@ pub struct Row {
     pub to_pos: u64,
     pub fresh: u64,
     pub last: bool,
-    /// Tokens a decode row may sample in this batch, one after another.
+    /// Tokens a decode step may sample in this batch, one after another.
     pub decode_steps: u32,
     // denoise
     pub denoise_step: u32,
@@ -228,7 +228,7 @@ pub struct Row {
 pub struct Batch {
     pub id: u64,
     pub stepper: usize,
-    pub rows: Vec<Py<Row>>,
+    pub steps: Vec<Py<Step>>,
     pub tokens: u64,
 }
 
@@ -239,8 +239,8 @@ fn elements_to_py(py: Python<'_>, elements: &[Element]) -> PyResult<Vec<(u64, u6
         .collect()
 }
 
-fn row_to_py(py: Python<'_>, r: &crate::sched::Row) -> PyResult<Py<Row>> {
-    let mut row = Row {
+fn step_to_py(py: Python<'_>, r: &crate::sched::Step) -> PyResult<Py<Step>> {
+    let mut step = Step {
         session: r.session,
         node: r.node,
         kind: String::new(),
@@ -267,7 +267,7 @@ fn row_to_py(py: Python<'_>, r: &crate::sched::Row) -> PyResult<Py<Row>> {
         cond: None,
     };
     match &r.kind {
-        RowKind::Autoregressive {
+        StepKind::Autoregressive {
             tokens,
             start,
             pages,
@@ -283,23 +283,23 @@ fn row_to_py(py: Python<'_>, r: &crate::sched::Row) -> PyResult<Py<Row>> {
             context,
             cond,
         } => {
-            row.decode_steps = *decode_steps;
-            row.generated = *generated;
-            row.warmup = *warmup;
-            row.emit = emit.clone();
-            row.kind = "autoregressive".into();
-            row.tokens = tokens.clone();
-            row.start = *start;
-            row.pages = pages.clone();
-            row.base = *base;
-            row.state = state.clone();
-            row.embeds = embeds.clone();
-            row.cond = cond.as_ref().map(|c| payload_to_py(py, c)).transpose()?;
-            row.sample = *sample;
-            row.sampling = Some(sampling_to_py(py, sampling)?);
-            row.context = context.clone();
+            step.decode_steps = *decode_steps;
+            step.generated = *generated;
+            step.warmup = *warmup;
+            step.emit = emit.clone();
+            step.kind = "autoregressive".into();
+            step.tokens = tokens.clone();
+            step.start = *start;
+            step.pages = pages.clone();
+            step.base = *base;
+            step.state = state.clone();
+            step.embeds = embeds.clone();
+            step.cond = cond.as_ref().map(|c| payload_to_py(py, c)).transpose()?;
+            step.sample = *sample;
+            step.sampling = Some(sampling_to_py(py, sampling)?);
+            step.context = context.clone();
         }
-        RowKind::Window {
+        StepKind::Window {
             elements,
             from,
             to,
@@ -308,31 +308,31 @@ fn row_to_py(py: Python<'_>, r: &crate::sched::Row) -> PyResult<Py<Row>> {
             emit,
             cond,
         } => {
-            row.kind = "window".into();
-            row.fresh = *fresh;
-            row.emit = emit.clone();
-            row.cond = cond.as_ref().map(|c| payload_to_py(py, c)).transpose()?;
-            row.elements = elements_to_py(py, elements)?;
-            row.from_pos = *from;
-            row.to_pos = *to;
-            row.last = *last;
+            step.kind = "window".into();
+            step.fresh = *fresh;
+            step.emit = emit.clone();
+            step.cond = cond.as_ref().map(|c| payload_to_py(py, c)).transpose()?;
+            step.elements = elements_to_py(py, elements)?;
+            step.from_pos = *from;
+            step.to_pos = *to;
+            step.last = *last;
         }
-        RowKind::Denoise {
+        StepKind::Denoise {
             denoise_step,
             num_inference_steps,
             pages,
             elements,
             cond,
         } => {
-            row.kind = "denoise".into();
-            row.denoise_step = *denoise_step;
-            row.num_inference_steps = *num_inference_steps;
-            row.pages = pages.clone();
-            row.elements = elements_to_py(py, elements)?;
-            row.cond = cond.as_ref().map(|c| payload_to_py(py, c)).transpose()?;
+            step.kind = "denoise".into();
+            step.denoise_step = *denoise_step;
+            step.num_inference_steps = *num_inference_steps;
+            step.pages = pages.clone();
+            step.elements = elements_to_py(py, elements)?;
+            step.cond = cond.as_ref().map(|c| payload_to_py(py, c)).transpose()?;
         }
     }
-    Py::new(py, row)
+    Py::new(py, step)
 }
 
 #[pyclass(module = "omni._core")]
@@ -574,17 +574,17 @@ impl PyScheduler {
             .schedule(now_ns)
             .iter()
             .map(|l| {
-                let rows = l
-                    .rows
+                let steps = l
+                    .steps
                     .iter()
-                    .map(|r| row_to_py(py, r))
+                    .map(|r| step_to_py(py, r))
                     .collect::<PyResult<_>>()?;
                 Py::new(
                     py,
                     Batch {
                         id: l.id,
                         stepper: l.stepper,
-                        rows,
+                        steps,
                         tokens: l.resource.tokens,
                     },
                 )
@@ -601,19 +601,19 @@ impl PyScheduler {
         for o in outputs.try_iter()? {
             let o = o?;
             let out = if o.is_none() {
-                RowOutput::Nothing
+                StepOutput::Nothing
             } else if let Ok(t) = o.extract::<i32>() {
-                RowOutput::Token(t)
+                StepOutput::Token(t)
             } else if let Some(codes) = o.extract::<Vec<i32>>().ok().filter(|c| !c.is_empty()) {
                 // An empty list is no elements, not an empty position.
-                RowOutput::Position(codes)
+                StepOutput::Position(codes)
             } else if let Ok((t, extras)) = o.extract::<(i32, Bound<'_, PyAny>)>() {
-                RowOutput::TokenAnd(t, elements_from_py(&extras)?)
+                StepOutput::TokenAnd(t, elements_from_py(&extras)?)
             } else if let Ok((ts, extras)) = o.extract::<(Vec<i32>, Bound<'_, PyAny>)>() {
                 // Several steps' tokens, in a tuple: a bare list of ints is one position.
-                RowOutput::Tokens(ts, elements_from_py(&extras)?)
+                StepOutput::Tokens(ts, elements_from_py(&extras)?)
             } else {
-                RowOutput::Elements(elements_from_py(&o)?)
+                StepOutput::Elements(elements_from_py(&o)?)
             };
             outs.push(out);
         }
@@ -684,6 +684,6 @@ impl PyScheduler {
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyScheduler>()?;
     m.add_class::<Batch>()?;
-    m.add_class::<Row>()?;
+    m.add_class::<Step>()?;
     Ok(())
 }

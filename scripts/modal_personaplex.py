@@ -264,16 +264,16 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
     slow: dict[str, list] = {s.manifest.name: [] for s in engine.steppers}
     originals = {}
     for s in engine.steppers:
-        def timed(rows, s=s, step=s.step):
+        def timed(steps, s=s, step=s.step):
             t = time.perf_counter()
-            out = step(rows)
+            out = step(steps)
             took = time.perf_counter() - t
             name = s.manifest.name
             spent[name][0] += 1
-            spent[name][1] += len(rows)
+            spent[name][1] += len(steps)
             spent[name][2] += took
             if spent[name][0] <= 12 or took > 0.1:
-                slow[name].append((round(t - start, 3), len(rows), round(took * 1e3, 1)))
+                slow[name].append((round(t - start, 3), len(steps), round(took * 1e3, 1)))
             return out
         originals[s.manifest.name] = s.step
         s.step = timed

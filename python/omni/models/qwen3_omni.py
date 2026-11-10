@@ -99,16 +99,16 @@ class Thinker(Llama):
         return ("pages", self.emit_class, mine), vectors.shape[0]
 
     @torch.inference_mode()
-    def step(self, rows: list) -> list:
+    def step(self, steps: list) -> list:
         # Each sampling row's tokens: one, or several from a batch of decode steps on the device.
-        several = (any(r.decode_steps > 1 for r in rows) and all(r.sample for r in rows) and self.graphs is not None
-                   and self.graphs.fits(rows))
+        several = (any(r.decode_steps > 1 for r in steps) and all(r.sample for r in steps) and self.graphs is not None
+                   and self.graphs.fits(steps))
         if several:
-            s = Sampling.build(rows, self.device)
-            made = self.graphs.run_steps(rows, lambda logits: sample(logits, s, self.generator)).t().tolist()
-            sampled = {i: kept(made[i][: r.decode_steps], r) for i, r in enumerate(rows)}
+            s = Sampling.build(steps, self.device)
+            made = self.graphs.run_steps(steps, lambda logits: sample(logits, s, self.generator)).t().tolist()
+            sampled = {i: kept(made[i][: r.decode_steps], r) for i, r in enumerate(steps)}
         else:
-            logits, s = self.logits(rows)
+            logits, s = self.logits(steps)
             sampled = {}
             if s.rows:
                 penalize(logits, s)
@@ -117,7 +117,7 @@ class Thinker(Llama):
         # projected together, then the markers.  A text token is its place in `tokens`, a marker -1 - k.
         bos, eos, pad = -1, -2, -3
         pipelines, tokens = [], []
-        for i, r in enumerate(rows):
+        for i, r in enumerate(steps):
             if not r.emit:
                 pipelines.append(None)
                 continue
@@ -146,7 +146,7 @@ class Thinker(Llama):
         if tokens or any(pipelines):
             table = torch.cat((self.text(torch.tensor(tokens, device=self.device, dtype=torch.long)), self.marks))
         outs = []
-        for i, (r, ids) in enumerate(zip(rows, pipelines)):
+        for i, (r, ids) in enumerate(zip(steps, pipelines)):
             got = sampled.get(i)
             extras = []
             if ids:
@@ -448,25 +448,25 @@ class Talker(Stepper):
         idx = torch.as_tensor(pages, device=self.feeds.device)
         return self.feeds[idx // self.feed_ppc, idx % self.feed_ppc].to(self.device)
 
-    def _next(self, rows: list) -> torch.Tensor:
+    def _next(self, steps: list) -> torch.Tensor:
         """Decode rows' inputs [B, H]: the last frame (its first code is the row's token, the rest summed in
         self.last) and the next text vector, or the pad once the text is spoken."""
-        ids = torch.tensor([r.tokens[0] for r in rows], device=self.device)
-        last = torch.stack([self.last[r.session] for r in rows])
-        return self.lm.w["embed"][ids] + last + self._vectors([r.embeds[0] if r.embeds else self.pad_page for r in rows])
+        ids = torch.tensor([r.tokens[0] for r in steps], device=self.device)
+        last = torch.stack([self.last[r.session] for r in steps])
+        return self.lm.w["embed"][ids] + last + self._vectors([r.embeds[0] if r.embeds else self.pad_page for r in steps])
 
     @torch.inference_mode()
-    def step(self, rows: list) -> list:
+    def step(self, steps: list) -> list:
         lm, embed = self.lm, self.lm.w["embed"]
-        if self.graphs is not None and all(r.start >= r.warmup for r in rows) and self.graphs.fits(rows):
-            self.inputs[: len(rows)] = self._next(rows)
-            logits, h = self.graphs.run(rows)
-            sm = Sampling.build(rows, self.device)
+        if self.graphs is not None and all(r.start >= r.warmup for r in steps) and self.graphs.fits(steps):
+            self.inputs[: len(steps)] = self._next(steps)
+            logits, h = self.graphs.run(steps)
+            sm = Sampling.build(steps, self.device)
         else:
-            batch = ArBatch.build(rows, lm.tpp, lm.ppc, self.device)
+            batch = ArBatch.build(steps, lm.tpp, lm.ppc, self.device)
             x = torch.empty(batch.input_ids.shape[0], lm.cfg.hidden, dtype=self.dtype, device=self.device)
             cu = batch.cu_seqlens_q.tolist()
-            for i, r in enumerate(rows):
+            for i, r in enumerate(steps):
                 s, e = cu[i], cu[i + 1]
                 if r.start < r.warmup:
                     # Prompt chunk: the thinker's vectors, the codec's opening, speaker, pad and bos on the last six.
@@ -479,23 +479,23 @@ class Talker(Stepper):
                     x[s:e] = v
                 else:
                     x[s:e] = self._next([r])
-            if self.prefill is not None and self.prefill.fits(rows):
-                logits, h = self.prefill.run(rows, embeds=x)
+            if self.prefill is not None and self.prefill.fits(steps):
+                logits, h = self.prefill.run(steps, embeds=x)
             else:
                 logits, h = self._prompt(batch, x)
             sm = batch.sampling
-        outs: list = [None] * len(rows)
+        outs: list = [None] * len(steps)
         if not sm.rows:
             return outs
         logits.masked_fill_(self.suppressed, float("-inf"))  # no host sync, unlike indexing by a mask
-        sm.seen = [[t for t in rows[i].context + rows[i].tokens if t >= 0] for i in sm.rows]
+        sm.seen = [[t for t in steps[i].context + steps[i].tokens if t >= 0] for i in sm.rows]
         penalize(logits, sm)
         firsts = sample(logits, sm, self.generator)
-        greedy = [rows[i].sampling["temperature"] <= 0 for i in sm.rows]
+        greedy = [steps[i].sampling["temperature"] <= 0 for i in sm.rows]
         residual, total = self._predict(h, embed[firsts], greedy)  # h: the sampling rows' states
         frames = torch.cat((firsts[:, None], residual), dim=1).tolist()  # one wait for the device, not one a row
         for j, (row, frame) in enumerate(zip(sm.rows, frames)):
-            r = rows[row]
+            r = steps[row]
             # The end makes no frame, nor does the last first code: transformers predicts a frame's other
             # codebooks at the next step, and there is none.
             if frame[0] == self.eos or r.generated + 1 >= r.sampling["max_new"]:
@@ -577,12 +577,12 @@ class Code2Wav(Stepper):
         return out.reshape(n, -1)[:B, : L * self.samples_per_frame - self.delay].clone()
 
     @torch.inference_mode()
-    def step(self, rows: list) -> list:
+    def step(self, steps: list) -> list:
         """Every row's new samples; rows whose windows (new frames and their context) are as long go through the
         decoder together."""
-        outs: list = [[] for _ in rows]
+        outs: list = [[] for _ in steps]
         groups: dict[int, list] = {}
-        for i, r in enumerate(rows):
+        for i, r in enumerate(steps):
             # The talker's last token is a lone code, not a frame.
             frames = [v for _, _, (_, v) in r.elements if len(v) == self.cfg["num_quantizers"]]
             lo, start = r.from_pos, r.to_pos - r.fresh

@@ -62,11 +62,11 @@ output, whether the node's own output is fed back.
 ## Overlapped scheduling
 
 A tick is: schedule, batch, wait, report, and the wait serializes the
-CPU behind the GPU. Since 0.5 a decode row may take several steps a
+CPU behind the GPU. Since 0.5 a decode step may sample several tokens a
 batch, each sampled token the next one's input on the device, which
 takes the host off all but one step in k. The rest of it: pack the next
 batch while the current one runs (the scheduler only needs to know that
-a session continues, not which token it sampled), and the same for rows
+a session continues, not which token it sampled), and the same for steps
 that read pages, such as the Qwen3-Omni talker, whose next text vectors
 are usually there already.
 
@@ -81,7 +81,7 @@ are usually there already.
 - The talker's 4 ms step is 2.3 ms of GPU for a 24-layer, 896-wide
   decoder: kernel count, not math. Fused decode kernels (norm + residual,
   RoPE + KV write) would halve it, for every model.
-- Repetition state as a page: the penalty gathers each row's whole
+- Repetition state as a page: the penalty gathers each step's whole
   context every step; a per-session count page in the arena makes it one
   gather, and lets sampling join the decode graph.
 - A growing stride for token2wav: a short first chunk for the first

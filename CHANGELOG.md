@@ -15,9 +15,10 @@ The manifest's fields say what they bound: `max_num_batched_tokens`,
 `own_worker` (for `apart`); these have no aliases, a stepper is in-tree.
 On the command line `--gpu-memory-utilization` and
 `--max-num-batched-tokens`, with `--memory` and `--max-tokens` kept. The
-HTTP API is untouched. A batch's rows keep their name: a row's `step`
-is which denoising step it is on, and `Stepper.step` runs the batch, so a
-row called a step would have been three things at once.
+HTTP API is untouched. A batch's rows are **steps**, one session's each
+(`Step` at the pyo3 boundary, `Stepper.step(steps)`); what a step carried
+as `step` and `steps` is `denoise_step`, `num_inference_steps` and
+`decode_steps`, so the word means one thing.
 
 ## 0.8.0
 

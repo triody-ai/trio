@@ -483,10 +483,10 @@ class Moshi(Stepper):
         self.prefixes.pop(session, None)
         self.table.leave(session)
 
-    def _slots(self, rows: list) -> np.ndarray:
+    def _slots(self, steps: list) -> np.ndarray:
         """The rows' slots in the table; a row's first conversation step brings its delay over."""
         of = self.table.of
-        return np.array([of[r.session] if r.session in of else self.table.join(r.session, self.buffers[r.session]) for r in rows])
+        return np.array([of[r.session] if r.session in of else self.table.join(r.session, self.buffers[r.session]) for r in steps])
 
     # ----- binding -----
 
@@ -591,49 +591,49 @@ class Moshi(Stepper):
         x = F.embedding_bag(idx, self.lm.w["tables"], self.offsets[:B], mode="sum")
         return torch.where((columns >= 0).all(dim=1, keepdim=True), x, torch.zeros_like(x))
 
-    def _heard(self, rows: list) -> torch.Tensor:
+    def _heard(self, steps: list) -> torch.Tensor:
         """Decode rows' inputs [B, dim]: each delay fed its page of the user's codes, and read."""
-        idx = torch.as_tensor([r.embeds[0] for r in rows], device=self.feeds.device)
+        idx = torch.as_tensor([r.embeds[0] for r in steps], device=self.feeds.device)
         codes = self.feeds[idx // self.feed_ppc, idx % self.feed_ppc].cpu().numpy().astype(np.int64)
-        columns = self.table.frame(self._slots(rows), codes)
+        columns = self.table.frame(self._slots(steps), codes)
         return self.embed(torch.from_numpy(columns).to(self.device))
 
     @torch.inference_mode()
-    def step(self, rows: list) -> list:
+    def step(self, steps: list) -> list:
         lm = self.lm
-        outs: list = [None] * len(rows)
+        outs: list = [None] * len(steps)
         live = []
-        for i, r in enumerate(rows):
+        for i, r in enumerate(steps):
             if r.session not in self.buffers:
                 self._open(r.session, r.cond)
             if r.sample and not r.embeds:
                 outs[i] = self.end_token  # the microphone has closed: the conversation is over
             else:
                 live.append(i)
-        rows = [rows[i] for i in live]
-        if not rows:
+        steps = [steps[i] for i in live]
+        if not steps:
             return outs
-        decode = all(r.sample for r in rows)
+        decode = all(r.sample for r in steps)
         trace = self.trace if self.trace is not None and len(self.trace) < 8 else None
         mark = self._mark(trace)
-        if decode and self.graphs is not None and self.graphs.fits(rows):
-            self.inputs[: len(rows)] = self._heard(rows)
+        if decode and self.graphs is not None and self.graphs.fits(steps):
+            self.inputs[: len(steps)] = self._heard(steps)
             mark("heard")
-            logits, h = self.graphs.run(rows)
+            logits, h = self.graphs.run(steps)
             mark("graph")
-            sm = Sampling.build(rows, self.device)
+            sm = Sampling.build(steps, self.device)
         else:
-            batch = ArBatch.build(rows, lm.tpp, lm.ppc, self.device)
+            batch = ArBatch.build(steps, lm.tpp, lm.ppc, self.device)
             x = torch.empty(batch.input_ids.shape[0], self.cfg.dim, dtype=self.dtype, device=self.device)
             cu = batch.cu_seqlens_q.tolist()
-            for i, r in enumerate(rows):
+            for i, r in enumerate(steps):
                 s, e = cu[i], cu[i + 1]
                 if r.sample:
                     x[s:e] = self._heard([r])
                 else:
                     x[s:e] = self.prefixes[r.session][r.tokens]  # a prompt chunk: the system prompt's frames
-            if self.prefill is not None and self.prefill.fits(rows):
-                logits, h = self.prefill.run(rows, embeds=x)
+            if self.prefill is not None and self.prefill.fits(steps):
+                logits, h = self.prefill.run(steps, embeds=x)
             else:
                 logits, h = self._prompt(batch, x)
             sm = batch.sampling
@@ -642,17 +642,17 @@ class Moshi(Stepper):
         mark("forward")
         text = sample(logits, sm, self.generator)
         mark("sample")
-        greedy = [rows[i].sampling["temperature"] <= 0 for i in sm.rows]
+        greedy = [steps[i].sampling["temperature"] <= 0 for i in sm.rows]
         codes = self._predict(h, text, greedy).cpu().numpy()
         mark("predict")
-        said = [rows[i] for i in sm.rows]
+        said = [steps[i] for i in sm.rows]
         text = text.cpu().numpy()  # one copy for every row's token; a `text[j]` a row is a sync a row
         frames = self.table.close(self._slots(said), text, codes)
         for j, row in enumerate(sm.rows):
             outs[live[row]] = (int(text[j]), [(("tokens", frames[j, 1:].tolist()), 1)])
         mark("close")
         if trace is not None:
-            self.trace.append((len(rows), decode, mark.parts))
+            self.trace.append((len(steps), decode, mark.parts))
         return outs
 
     def _mark(self, trace):
@@ -791,11 +791,11 @@ class MimiEncoder(Stepper):
         self.batch.end(session)
 
     @torch.inference_mode()
-    def step(self, rows: list) -> list:
-        outs: list = [[] for _ in rows]
+    def step(self, steps: list) -> list:
+        outs: list = [[] for _ in steps]
         x = np.zeros((self.batch.slots, 1, FRAME), dtype=np.float32)
         live = []
-        for i, r in enumerate(rows):
+        for i, r in enumerate(steps):
             if not r.fresh:
                 continue  # the flush of a closed microphone: nothing to encode
             pcm = b"".join(bytes(v) for pos, _, (_, v) in r.elements if pos >= r.to_pos - r.fresh)
@@ -810,10 +810,10 @@ class MimiEncoder(Stepper):
         codes = self.batch.run(torch.from_numpy(x))[:, :, 0]
         # Every live slot's codes into its page in one write.
         slots = torch.tensor([s for _, s in live], device=self.device)
-        pages = torch.tensor([rows[i].emit[0] for i, _ in live], device=self.device)
+        pages = torch.tensor([steps[i].emit[0] for i, _ in live], device=self.device)
         self.pages[pages // self.ppc, pages % self.ppc] = codes[slots].to(torch.int32)
         for i, _ in live:
-            outs[i] = [(("pages", self.emit_class, [rows[i].emit[0]]), 1)]
+            outs[i] = [(("pages", self.emit_class, [steps[i].emit[0]]), 1)]
         return outs
 
 
@@ -837,11 +837,11 @@ class MimiDecoder(Stepper):
         self.batch.end(session)
 
     @torch.inference_mode()
-    def step(self, rows: list) -> list:
-        outs: list = [[] for _ in rows]
+    def step(self, steps: list) -> list:
+        outs: list = [[] for _ in steps]
         codes = np.zeros((self.batch.slots, CODEBOOKS, 1), dtype=np.int64)
         live = []
-        for i, r in enumerate(rows):
+        for i, r in enumerate(steps):
             frames = [v for pos, _, (tag, v) in r.elements if pos >= r.to_pos - r.fresh and tag == "tokens" and len(v) == CODEBOOKS]
             if not frames:
                 continue

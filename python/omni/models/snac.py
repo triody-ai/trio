@@ -49,9 +49,9 @@ class OrpheusCodes(Stepper):
     def bind(self, b: Binding) -> None:
         pass
 
-    def step(self, rows: list) -> list:
+    def step(self, steps: list) -> list:
         outs = []
-        for r in rows:
+        for r in steps:
             kept = [t for _, _, (_, v) in r.elements for t in v if AUDIO_BASE <= t < AUDIO_BASE + FRAME_TOKENS * CODEBOOK]
             outs.append([(("tokens", [t]), 1) for t in kept])
         return outs
@@ -73,10 +73,10 @@ class Snac(Stepper):
         self.device = b.device
 
     @torch.inference_mode()
-    def step(self, rows: list) -> list:
-        outs: list = [[] for _ in rows]
+    def step(self, steps: list) -> list:
+        outs: list = [[] for _ in steps]
         groups: dict[int, list[tuple[int, list[int]]]] = defaultdict(list)
-        for i, r in enumerate(rows):
+        for i, r in enumerate(steps):
             codes = [t - AUDIO_BASE - (pos % FRAME_TOKENS) * CODEBOOK for pos, _, (_, v) in r.elements for t in v]
             frames = len(codes) // FRAME_TOKENS
             if frames:
@@ -88,9 +88,9 @@ class Snac(Stepper):
             for (i, _), wave in zip(items, audio):
                 pieces = []
                 # A new frame gives the previous one its right context: emit that one.
-                if frames >= 2 and rows[i].fresh:
+                if frames >= 2 and steps[i].fresh:
                     pieces.append(wave[(frames - 2) * FRAME_SAMPLES : (frames - 1) * FRAME_SAMPLES])
-                if rows[i].last:
+                if steps[i].last:
                     pieces.append(wave[(frames - 1) * FRAME_SAMPLES :])
                 if pieces:
                     pcm = (torch.cat(pieces).clamp(-1, 1) * 32767).to(torch.int16).cpu()

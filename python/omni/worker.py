@@ -3,7 +3,7 @@
 The scheduler decides and the workers execute.  A worker binds the steppers it is sent, their weights in
 its device's memory, which the scheduler accounts; then it runs every batch it is sent, in the order
 sent, and the leader of a batch's devices reports what came out.  It never decides what runs next, and
-it asks the scheduler for nothing during a step: what a step needs comes in its rows.  While it binds a
+it asks the scheduler for nothing during a step: what a step needs comes in its steps.  While it binds a
 stepper it may ask for memory, which is all `CORE` allows.
 
 Launches reach every worker in one order, the engine's: the devices of a group enter their collectives
@@ -67,13 +67,13 @@ KINDS = (("collectives", ("nccl",)), ("attention", ("flash", "fmha", "attn")),
          ("gemm", ("gemm", "nvjet", "cutlass", "xmma", "cublas")))
 
 
-def profiled(stepper, rows, device: torch.device) -> list:
+def profiled(stepper, steps, device: torch.device) -> list:
     """A step, kernel by kernel: its time on the device by kind of kernel, and the kernels that took most of it."""
     from torch.profiler import ProfilerActivity, profile
 
     t0 = time.perf_counter()
     with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as prof:
-        outputs = stepper.step(rows)
+        outputs = stepper.step(steps)
         torch.cuda.synchronize(device)
     wall = time.perf_counter() - t0
     kernels = [(e.key, getattr(e, "device_time_total", 0) or e.cuda_time_total) for e in prof.key_averages()
@@ -137,7 +137,7 @@ def serve(rank: int, device: str, memory: int | float, chunk_bytes: int, port: i
             finally:
                 core.open = False
         elif kind == "batch":
-            _, sid, lid, rows, ended, report = msg
+            _, sid, lid, steps, ended, report = msg
             stepper = steppers[sid]
             batched[sid] = batched.get(sid, -1) + 1
             try:
@@ -145,9 +145,9 @@ def serve(rank: int, device: str, memory: int | float, chunk_bytes: int, port: i
                     stepper.end(session)
                 t0 = time.perf_counter()
                 if watch == f"{stepper.manifest.name}:{batched[sid]}" and dev.type == "cuda":
-                    outputs = profiled(stepper, rows, dev)
+                    outputs = profiled(stepper, steps, dev)
                 else:
-                    outputs = stepper.step(rows)
+                    outputs = stepper.step(steps)
                 if dev.type == "cuda":
                     torch.cuda.synchronize(dev)
                 if report:
@@ -159,8 +159,8 @@ def serve(rank: int, device: str, memory: int | float, chunk_bytes: int, port: i
     dist.destroy_process_group()
 
 
-def _row(r) -> SimpleNamespace:
-    """A batch's row as plain data a pipe carries: the same fields, read the same way."""
+def _step(r) -> SimpleNamespace:
+    """A batch's step as plain data a pipe carries: the same fields, read the same way."""
     return SimpleNamespace(**{k: getattr(r, k) for k in dir(r) if not k.startswith("_")})
 
 
@@ -297,6 +297,6 @@ class ProcessWorker:
         engine = self.workers.engine
         ended, engine.ended[batch.stepper] = sorted(engine.ended[batch.stepper]), set()
         self.workers.batches[batch.id] = (batch, self.devices)
-        rows = [_row(r) for r in batch.rows]
-        self.workers.send(self.devices[:1], ("batch", batch.stepper, batch.id, rows, ended, True))
-        self.workers.send(self.devices[1:], ("batch", batch.stepper, batch.id, rows, ended, False))
+        steps = [_step(r) for r in batch.steps]
+        self.workers.send(self.devices[:1], ("batch", batch.stepper, batch.id, steps, ended, True))
+        self.workers.send(self.devices[1:], ("batch", batch.stepper, batch.id, steps, ended, False))

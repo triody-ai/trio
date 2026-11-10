@@ -73,7 +73,7 @@ class Worker:
     """A thread with a CUDA stream on every device: the batches of the steppers it serves run there, in order.
 
     The steppers of a device share its worker, so a page freed under a step in flight is not reused before
-    the step is done; a stepper whose rows hold no pages may have a worker of its own (`Manifest.own_worker`).
+    the step is done; a stepper whose steps hold no pages may have a worker of its own (`Manifest.own_worker`).
     """
 
     def __init__(self, engine: Engine, name: str):
@@ -205,7 +205,7 @@ class Engine:
         if self.overlap:
             if m.own_worker:
                 if m.kv_page_bytes or m.state_pages or m.emit:
-                    raise ValueError(f"{m.name} holds arena pages in its rows and cannot run on a worker of its own")
+                    raise ValueError(f"{m.name} holds arena pages in its steps and cannot run on a worker of its own")
                 self.workers[sid] = Worker(self, m.name)
             else:
                 if arena.device not in self.device_workers:
@@ -377,17 +377,17 @@ class Engine:
         t0 = time.perf_counter()
         try:
             with _on(self.where[batch.stepper]):
-                outputs = stepper.step(batch.rows)
+                outputs = stepper.step(batch.steps)
             self._sync(cuda_streams)
         except Exception as e:  # noqa: BLE001  (a model bug must not take the engine down)
-            log.exception("%s failed on %d rows", stepper.manifest.name, len(batch.rows))
+            log.exception("%s failed on %d steps", stepper.manifest.name, len(batch.steps))
             outputs = e
         self._report(batch, outputs, time.perf_counter() - t0, worker=cuda_streams is not None)
 
     def _report(self, batch, outputs, elapsed: float, worker: bool = True) -> None:
         """What a batch made, or the exception it raised, to the scheduler; and, from a worker, the next tick."""
-        log.debug("%s: %d rows in %.1f ms, of sessions %s", self.steppers[batch.stepper].manifest.name,
-                  len(batch.rows), elapsed * 1e3, [r.session for r in batch.rows])
+        log.debug("%s: %d steps in %.1f ms, of sessions %s", self.steppers[batch.stepper].manifest.name,
+                  len(batch.steps), elapsed * 1e3, [r.session for r in batch.steps])
         with self.wake:
             if isinstance(outputs, Exception):
                 self.core.fail_batch(batch.id, f"{type(outputs).__name__}: {outputs}")

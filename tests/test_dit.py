@@ -72,9 +72,9 @@ class LatentStats(Stepper):
     def bind(self, b: Binding) -> None:
         self.arena = b.arena
 
-    def step(self, rows):
+    def step(self, steps):
         outs = []
-        for r in rows:
+        for r in steps:
             (_, _, (_, cls, pages)), = r.elements
             view = self.arena.pages(cls, (4, 8, 8), torch.float32)
             z = view[pages[0] // view.shape[1], pages[0] % view.shape[1]]

@@ -21,9 +21,9 @@ class Counter(Stepper):
         self.kv = binding.arena.pages(binding.kv_class, (4, 256), torch.uint8)
         self.binding = binding
 
-    def step(self, rows):
+    def step(self, steps):
         outs = []
-        for r in rows:
+        for r in steps:
             assert r.kind == "autoregressive"
             # Touch the KV pages the scheduler gave us, as a model would.
             ppc = self.kv.shape[1]
@@ -41,9 +41,9 @@ class Tenfold(Stepper):
     def bind(self, binding: Binding) -> None:
         pass
 
-    def step(self, rows):
+    def step(self, steps):
         outs = []
-        for r in rows:
+        for r in steps:
             assert r.kind == "window"
             toks = [t for pos, n, (tag, v) in r.elements for t in v if pos >= r.from_pos]
             outs.append([(("tokens", [10 * t for t in toks]), r.to_pos - r.from_pos)])
@@ -125,7 +125,7 @@ class Broken(Stepper):
     def bind(self, binding: Binding) -> None:
         pass
 
-    def step(self, rows):
+    def step(self, steps):
         raise RuntimeError("no such kernel")
 
 
@@ -169,13 +169,13 @@ class Keeper(Counter):
         self.stepping = threading.Event()
         self.ended: list[int] = []
 
-    def step(self, rows):
+    def step(self, steps):
         self.stepping.set()
         time.sleep(0.05)  # long enough for an abort to come in
-        for r in rows:
+        for r in steps:
             assert self.kept.setdefault(r.session, r.session) == r.session
         self.stepping.clear()
-        return super().step(rows)
+        return super().step(steps)
 
     def end(self, session):
         assert not self.stepping.is_set(), "end() ran under a step"

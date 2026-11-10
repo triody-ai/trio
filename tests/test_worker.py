@@ -29,14 +29,14 @@ class Echo(Stepper):
             os._exit(4)
         self.binding = b
 
-    def step(self, rows):
-        if self.how == "raise" and any(r.tokens[0] == 13 for r in rows):
+    def step(self, steps):
+        if self.how == "raise" and any(r.tokens[0] == 13 for r in steps):
             raise ValueError("thirteen")
         if self.how == "ask":
             self.binding.arena.core.alloc(self.binding.kv_class, 1)
         if self.how == "die":
             os._exit(3)
-        return [r.tokens[-1] + 1 if r.sample else None for r in rows]
+        return [r.tokens[-1] + 1 if r.sample else None for r in steps]
 
 
 class Ranks(Stepper):
@@ -53,13 +53,13 @@ class Ranks(Stepper):
     def bind(self, b: Binding) -> None:
         self.group = b.group
 
-    def step(self, rows):
+    def step(self, steps):
         g = self.group
         if self.fail and g.rank == g.size - 1:
             raise ValueError("the last device fails")
-        mine = torch.tensor([[int(self.weights[g.rank]) * r.tokens[-1] for r in rows]])
+        mine = torch.tensor([[int(self.weights[g.rank]) * r.tokens[-1] for r in steps]])
         every = g.gather(mine, [1] * g.size)
-        return [int(every[:, i].sum()) if r.sample else None for i, r in enumerate(rows)] if g.leader else None
+        return [int(every[:, i].sum()) if r.sample else None for i, r in enumerate(steps)] if g.leader else None
 
 
 def run(engine, prompt, n=3, node="echo"):

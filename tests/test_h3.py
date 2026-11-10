@@ -306,9 +306,9 @@ class Latents(Stepper):
     def bind(self, b: Binding) -> None:
         self.arena = b.arena
 
-    def step(self, rows):
+    def step(self, steps):
         outs = []
-        for r in rows:
+        for r in steps:
             (_, _, (_, cls, (page,))), = r.elements
             view = self.arena.pages(cls, (self.floats,), torch.float32)
             outs.append([(("bytes", view[page // view.shape[1], page % view.shape[1]].cpu().numpy().tobytes()), 1)])

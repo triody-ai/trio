@@ -1,8 +1,8 @@
 """The stepper contract: the only interface a model implements.
 
 A stepper declares what it needs (manifest), takes its memory from the
-engine once (bind) and advances a batch of rows by one step (step).  It
-never decides which rows to run or when; it never allocates device memory
+engine once (bind) and advances a batch of steps by one step (step).  It
+never decides which steps to run or when; it never allocates device memory
 of its own for weights or per-session state.
 """
 
@@ -53,28 +53,28 @@ class Manifest:
     #: Seconds a batch must fit.
     budget: float | None = None
     #: Bytes per page of what the stepper emits on its second output, one page per
-    #: position.  The scheduler hands every step its pages (`row.emit`).
+    #: position.  The scheduler hands every step its pages (`step.emit`).
     emit: int = 0
     #: Pages an autoregressive step may emit on its second output beyond its positions.
     emit_extra: int = 2
-    #: Tokens a decode row may sample in one batch, each fed back as the
-    #: next step's input on the device (`row.decode_steps` says how many it may).
+    #: Tokens a decode step may sample in one batch, each fed back as the
+    #: next step's input on the device (`step.decode_steps` says how many it may).
     #: The host reads them once a batch, not once a token.
     decode_steps: int = 1
     #: An autoregressive node that reads a stream: tokens it samples per element it reads before it takes the
     #: next, or 0 to sample until a stop token (`eos`) and then wait for the next element.  With 1 the page
     #: rides with the token, one position a step (a talker); otherwise an element's positions are the node's
-    #: own, a page each, run like a prompt's placeholders (`row.tokens` -1 where `row.embeds` go, `row.context`
+    #: own, a page each, run like a prompt's placeholders (`step.tokens` -1 where `step.embeds` go, `row.context`
     #: everything before), and what it samples follows them.  The node ends when its input has closed and it
     #: has stopped.
     per_element: int = 1
     #: Positions of KV an autoregressive node keeps, or 0 for all of them: the pages wholly before the last
-    #: `sliding_window` positions are freed as it goes (`row.base` is where its table starts; positions stay
+    #: `sliding_window` positions are freed as it goes (`step.base` is where its table starts; positions stay
     #: absolute), so a conversation's memory is bounded.
     sliding_window: int = 0
     #: Steps run beside the others of its device, on a worker (a thread and
     #: CUDA streams) of their own, so a long step (a vocoder chunk) does not
-    #: hold up the decoders.  Only for steppers whose rows hold no arena
+    #: hold up the decoders.  Only for steppers whose steps hold no arena
     #: pages: a page can be freed under a step in flight (an abort), and the
     #: device's other worker could have it.
     own_worker: bool = False
@@ -136,11 +136,11 @@ class Stepper:
         """Take weights and page views from the arena."""
         raise NotImplementedError
 
-    def step(self, rows: list) -> list:
-        """Advance every row by one step.
+    def step(self, steps: list) -> list:
+        """Advance every session in the batch by one step.
 
-        Returns one output per row: an int (sampled token) for autoregressive
-        rows that sample, None for rows that produce nothing this step, or a
+        Returns one output per step: an int (sampled token) for autoregressive
+        steps that sample, None for steps that produce nothing this step, or a
         list of (payload, length) for produced elements.
         """
         raise NotImplementedError

@@ -85,26 +85,26 @@ class DecodeGraphs:
             self.graphs[n] = (g, out if self.tuple else (out,), batch)
         torch.cuda.synchronize(self.device)
 
-    def fits(self, rows: list) -> bool:
+    def fits(self, steps: list) -> bool:
         return (
-            len(rows) <= self.buckets[-1]
-            and all(len(r.tokens) == 1 and len(r.pages) <= self.max_pages for r in rows)
+            len(steps) <= self.buckets[-1]
+            and all(len(r.tokens) == 1 and len(r.pages) <= self.max_pages for r in steps)
         )
 
     @torch.inference_mode()
-    def run_steps(self, rows: list, sample) -> torch.Tensor:
+    def run_steps(self, steps: list, sample) -> torch.Tensor:
         """Decode every row up to its `steps` times, each replay's samples the next one's inputs, without the
         host in between: the tokens [k, B].  `sample(outputs)` makes a replay's tokens [B] on the device.  A
         row past its own steps writes to the scratch page; its tokens there are not the answer's."""
         assert self.feed is None and self.rope is None, "positions and inputs from the device only"
-        B, k = len(rows), max(r.decode_steps for r in rows)
+        B, k = len(steps), max(r.decode_steps for r in steps)
         n = next(b for b in self.buckets if b >= B)
         ids = np.zeros(n, dtype=np.int64)
         tables = np.full((n, self.max_pages), self.scratch, dtype=np.int32)
         pos = np.zeros((k, n), dtype=np.int64)
         page = np.full((k, n), self.scratch, dtype=np.int64)
         bases = np.zeros(n, dtype=np.int64)
-        for i, r in enumerate(rows):
+        for i, r in enumerate(steps):
             ids[i] = r.tokens[0]
             bases[i] = r.base
             tables[i, : len(r.pages)] = r.pages
@@ -132,16 +132,16 @@ class DecodeGraphs:
         return torch.stack(made)
 
     @torch.inference_mode()
-    def run(self, rows: list, rope: np.ndarray | None = None):
+    def run(self, steps: list, rope: np.ndarray | None = None):
         """The forward's outputs for a decode batch, cut to len(rows) rows; `rope` [axes, B] when positions are not slots."""
-        B = len(rows)
+        B = len(steps)
         n = next(b for b in self.buckets if b >= B)
         ids = np.zeros(n, dtype=np.int64)
         pos = np.zeros(n, dtype=np.int64)
         tables = np.full((n, self.max_pages), self.scratch, dtype=np.int32)
         page = np.full(n, self.scratch, dtype=np.int64)
         bases = np.zeros(n, dtype=np.int64)
-        for i, r in enumerate(rows):
+        for i, r in enumerate(steps):
             ids[i] = r.tokens[0]
             pos[i] = r.start
             bases[i] = r.base
@@ -155,7 +155,7 @@ class DecodeGraphs:
                          (self.block_tables, tables), (self.slots, slots)):
             dst[:n].copy_(torch.from_numpy(src), non_blocking=True)
         if self.feed is not None:
-            feed = np.array([r.embeds[0] if r.embeds else self.pad for r in rows] + [self.pad] * (n - B), dtype=np.int64)
+            feed = np.array([r.embeds[0] if r.embeds else self.pad for r in steps] + [self.pad] * (n - B), dtype=np.int64)
             self.feed[:n].copy_(torch.from_numpy(feed), non_blocking=True)
         if self.rope is not None:
             axes = np.broadcast_to(pos, (self.rope.shape[0], n)).copy()
@@ -234,17 +234,17 @@ class PrefillGraphs:
             self.graphs[n] = (g, out if self.tuple else (out,), batch)
         torch.cuda.synchronize(self.device)
 
-    def fits(self, rows: list) -> bool:
-        return (bool(self.buckets) and len(rows) <= self.rows and sum(len(r.tokens) for r in rows) <= self.buckets[-1]
-                and all(len(r.pages) <= self.max_pages for r in rows))
+    def fits(self, steps: list) -> bool:
+        return (bool(self.buckets) and len(steps) <= self.rows and sum(len(r.tokens) for r in steps) <= self.buckets[-1]
+                and all(len(r.pages) <= self.max_pages for r in steps))
 
     @torch.inference_mode()
-    def run(self, rows: list, embeds: torch.Tensor | None = None):
+    def run(self, steps: list, embeds: torch.Tensor | None = None):
         """The forward's outputs for the batch's sampling rows, in order."""
-        lens = np.fromiter((len(r.tokens) for r in rows), dtype=np.int64, count=len(rows))
+        lens = np.fromiter((len(r.tokens) for r in steps), dtype=np.int64, count=len(steps))
         T = int(lens.sum())
         n = next(b for b in self.buckets if b >= T)
-        B, R = len(rows), self.rows + 1
+        B, R = len(steps), self.rows + 1
         cu = np.full(R + 1, n, dtype=np.int32)
         cu[0] = 0
         np.cumsum(lens, out=cu[1 : B + 1])
@@ -253,7 +253,7 @@ class PrefillGraphs:
         page = np.full(n, self.scratch, dtype=np.int64)
         tables = np.full((R, self.max_pages), self.scratch, dtype=np.int32)
         seq = np.ones(R, dtype=np.int32)
-        for i, r in enumerate(rows):
+        for i, r in enumerate(steps):
             s, e = cu[i], cu[i + 1]
             ids[s:e] = r.tokens
             p = np.arange(r.start, r.start + lens[i])
@@ -263,7 +263,7 @@ class PrefillGraphs:
             seq[i] = r.start + lens[i]
         seq[B] = n - T  # the padding's row, at position 0 of the scratch page; the rest are empty
         slots = np.stack((page // self.ppc, page % self.ppc, pos % self.tpp), 1)
-        sampling = [int(cu[i + 1]) - 1 for i, r in enumerate(rows) if r.sample]
+        sampling = [int(cu[i + 1]) - 1 for i, r in enumerate(steps) if r.sample]
         logits_idx = np.zeros(self.rows, dtype=np.int64)
         logits_idx[: len(sampling)] = sampling
         for dst, src in ((self.input_ids, ids), (self.positions, pos), (self.slots, slots), (self.cu_seqlens_q, cu),

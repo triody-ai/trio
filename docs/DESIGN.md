@@ -46,7 +46,7 @@ needed.
 ### Stepper
 
 How a model keeps up with the world, one step at a time: a function that
-advances a batch of rows by one step over resident state. AR decode, a
+advances a batch of steps by one step over resident state. AR decode, a
 denoising step, an encoder pass, a vocoder window. One scheduler batches
 steps across sessions whatever the network is, because batching is the
 only thing it does. Like a stepper motor, a stepper never decides when to
@@ -58,8 +58,8 @@ manifest says one of three ways to advance: autoregressive (one position
 a step, each sampled token the next one's input), a window (`stride` new
 positions a step with `lookback` before them, the first step `first`
 long), or `steps` of denoising over resident state. It says so once; a
-pipeline never repeats it. A stepper never decides which rows to run, and
-never allocates device memory of its own: a row arrives with its KV
+pipeline never repeats it. A stepper never decides which steps to run, and
+never allocates device memory of its own: a step arrives with its KV
 pages, its resident state and the pages for what the step emits on its
 node's second output, and the scheduler takes back whatever the step did
 not fill. Memory is admission, and admission is the scheduler's.
@@ -97,7 +97,7 @@ A session's media are a stream like the rest: the client gives the clips
 and images in prompt order on `media`, an encoder is a window over it
 that emits one page per token, and the thinker is an autoregressive node
 that reads those pages where its prompt says -1. The scheduler hands the
-encoder its pages with the row and takes back what a step did not fill;
+encoder its pages with the step and takes back what a step did not fill;
 nothing about clips or images is in it. Where an image's tokens sit in
 the thinker's positions is the thinker's business: a prompt chunk that
 reads pages carries the tokens before it, and the batch can give RoPE
@@ -117,13 +117,13 @@ node; clocks and the client's inputs by stream.
 ## Scheduling
 
 Every tick, per stepper: collect runnable nodes, order by the deadline of
-what they produce next (earliest first, undated last), pack rows until the
+what they produce next (earliest first, undated last), pack steps until the
 token budget, the time budget or the earliest deadline would be violated.
-Memory is taken as rows are packed; a running session that cannot grow
+Memory is taken as steps are packed; a running session that cannot grow
 preempts the most recently admitted one rather than stalling, while new
 work simply waits.
 
-The cost of a step is additive in a small per-row resource vector
+The cost of a step is additive in a small per-step resource vector
 (tokens, tokens × context, state bytes). The function of the sum is fit
 online by recursive least squares; every executed step is a sample. That
 additivity is what makes packing a scan instead of a search.
@@ -150,7 +150,7 @@ workers, each device has a process, and the scheduler's process never
 touches a device. This changes nothing in the scheduler, because it
 never touched bytes: the arena keeps the accounts and the worker holds
 the memory. What crosses to a worker is a batch, a few hundred bytes of
-rows; what comes back is tokens and page numbers. A stepper is built
+steps; what comes back is tokens and page numbers. A stepper is built
 where it is described and bound where it runs; while it binds it may ask
 the scheduler for memory, and during a step it asks for nothing.
 

@@ -196,9 +196,9 @@ class CodesEncoder(Stepper):
         self.pages = b.arena.pages(b.emit_class, (pp.CODEBOOKS,), torch.int32)
         self.ppc = self.pages.shape[1]
 
-    def step(self, rows):
+    def step(self, steps):
         outs = []
-        for r in rows:
+        for r in steps:
             if not r.fresh:
                 outs.append([])
                 continue

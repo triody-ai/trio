@@ -4,7 +4,7 @@
 //! stepper, the runnable nodes are ordered by the deadline of what they will
 //! produce next (earliest first, undated last) and packed into one batch
 //! until the stepper's token budget, its time budget or the earliest
-//! deadline would be violated.  Memory is taken from the arena as rows are
+//! deadline would be violated.  Memory is taken from the arena as steps are
 //! packed; when it runs out, the most recently admitted running session is
 //! preempted and recomputed later.
 //!
@@ -119,7 +119,7 @@ pub struct Manifest {
     pub emit: Option<ClassId>,
     /// Pages an autoregressive step may emit beyond its positions (what it adds around them).
     pub emit_extra: u32,
-    /// Tokens a decode row may sample in one batch, each the next one's input on the device: the
+    /// Tokens a decode step may sample in one batch, each the next one's input on the device: the
     /// host reads them back once, not once a token.  Rows that penalize repeats or read pages take one.
     pub decode_steps: u32,
     /// An autoregressive node that reads a stream: tokens it samples per element it reads before it
@@ -134,7 +134,7 @@ pub struct Manifest {
 }
 
 #[derive(Clone, Debug)]
-pub enum RowKind {
+pub enum StepKind {
     Autoregressive {
         /// Tokens to process this step (-1 where a page of the node's input goes).
         tokens: Vec<i32>,
@@ -158,11 +158,11 @@ pub enum RowKind {
         warmup: u64,
         /// Pages for what this step emits on the node's second output: its positions plus two.
         emit: Vec<PageId>,
-        /// Tokens the row may sample this batch: more than one only for decode, up to the manifest's `decode_steps`.
+        /// Tokens the step may sample this batch: more than one only for decode, up to the manifest's `decode_steps`.
         decode_steps: u32,
         /// What the stepper needs of the tokens before `start`: all of them for
         /// a prompt chunk that reads pages (it lays out positions from what came before);
-        /// for a row that penalizes repeats, the distinct ones, in order of
+        /// for a step that penalizes repeats, the distinct ones, in order of
         /// value (a penalty counts a token once, and the set is bounded by the
         /// vocabulary where the history is not).
         context: Vec<i32>,
@@ -190,35 +190,35 @@ pub enum RowKind {
 }
 
 #[derive(Clone, Debug)]
-pub struct Row {
+pub struct Step {
     pub session: SessionId,
     pub node: usize,
-    pub kind: RowKind,
+    pub kind: StepKind,
 }
 
 #[derive(Clone, Debug)]
 pub struct Batch {
     pub id: u64,
     pub stepper: StepperId,
-    pub rows: Vec<Row>,
+    pub steps: Vec<Step>,
     pub resource: Resource,
 }
 
-/// What Python reports for one row.
+/// What Python reports for one step.
 #[derive(Clone, Debug)]
-pub enum RowOutput {
-    /// A sampled token (autoregressive rows with `sample`).
+pub enum StepOutput {
+    /// A sampled token (autoregressive steps with `sample`).
     Token(i32),
     /// A sampled position that carries more than its token: the token the node continues from, then
     /// the values that ride with it downstream.
     Position(Vec<i32>),
     /// A sampled token plus elements for the node's second output.
     TokenAnd(i32, Vec<(Payload, u64)>),
-    /// Tokens sampled one after another in a batch of several steps (at most the row's `decode_steps`, the
+    /// Tokens sampled one after another in a batch of several steps (at most the step's `decode_steps`, the
     /// last perhaps the end), plus elements for the second output.
     Tokens(Vec<i32>, Vec<(Payload, u64)>),
     /// Produced elements, each with the positions it covers.  For an
-    /// autoregressive row that does not sample they go to the second output.
+    /// autoregressive step that does not sample they go to the second output.
     Elements(Vec<(Payload, u64)>),
     /// Nothing produced (prefill chunk, intermediate denoising step).
     Nothing,
@@ -345,7 +345,7 @@ pub struct Scheduler {
     next_batch: u64,
     next_seq: u64,
     events: Vec<Event>,
-    /// When a batch the last tick held back should go: the earliest deadline among its rows, less the time
+    /// When a batch the last tick held back should go: the earliest deadline among its steps, less the time
     /// the batch is predicted to take.  None when nothing was held.
     held: Option<u64>,
 }
@@ -401,7 +401,7 @@ impl Scheduler {
     #[allow(clippy::too_many_arguments)]
     /// Admit a session.  `prompts[n]` is node `n`'s prompt (for a node that
     /// reads pages: tokens, with -1 where its input supplies the position);
-    /// `conds[n]` is handed to every row of node `n` untouched.  `clocks[s]`
+    /// `conds[n]` is handed to every step of node `n` untouched.  `clocks[s]`
     /// dates stream `s`: the first output of its writer, or a stream the
     /// client gives, whose positions are then due when it says.  `inputs[s]`
     /// is what the client gives on stream `s`, which no node writes, and is
@@ -824,7 +824,7 @@ impl Scheduler {
         cands.sort_unstable();
         let all_dated = cands.last().unwrap().0 != u64::MAX;
 
-        let mut rows: Vec<Row> = Vec::new();
+        let mut steps: Vec<Step> = Vec::new();
         let mut total = Resource::default();
         let mut used_tokens: u32 = 0;
         let mut earliest: u64 = u64::MAX;
@@ -833,7 +833,7 @@ impl Scheduler {
             if !self.sessions.contains_key(&id) {
                 continue; // failed earlier in this loop
             }
-            if rows.len() as u32 >= spec.max_batch_size {
+            if steps.len() as u32 >= spec.max_batch_size {
                 break;
             }
             let room = spec.max_num_batched_tokens - used_tokens;
@@ -843,7 +843,7 @@ impl Scheduler {
             // A running session that cannot grow its KV preempts a newer one
             // rather than stalling; admission of new work just waits.
             let running = matches!(self.sessions[&id].nodes[n], NodeState::Autoregressive { num_computed_tokens, .. } if num_computed_tokens > 0);
-            let row = match self.make_row(id, n, &spec, room) {
+            let step = match self.make_step(id, n, &spec, room) {
                 Some(r) => r,
                 None if running => {
                     // Preempt a newer session; failing that, fail the newest one that cannot be
@@ -851,24 +851,24 @@ impl Scheduler {
                     if !self.preempt(id) && !self.evict_for(id) {
                         continue;
                     }
-                    match self.make_row(id, n, &spec, room) {
+                    match self.make_step(id, n, &spec, room) {
                         Some(r) => r,
                         None => continue,
                     }
                 }
                 None => continue,
             };
-            let (kind, res) = row;
+            let (kind, res) = step;
             let next = total + res;
-            if !rows.is_empty() {
+            if !steps.is_empty() {
                 let cost = &self.steppers[stepper].cost;
                 if let (Some(t), Some(before)) = (cost.predict(next), cost.predict(total)) {
                     let slack = earliest.min(deadline).saturating_sub(now_ns) as f64 / 1e9;
-                    // A row that would make an on-time batch late waits; a batch that is late
+                    // A step that would make an on-time batch late waits; a batch that is late
                     // anyway takes it, since splitting it would only make the rest later still.
                     let dated = earliest.min(deadline) != u64::MAX;
                     if budget.is_some_and(|b| t > b) || (dated && t > slack && before <= slack) {
-                        self.unmake_row(id, n, &kind);
+                        self.unmake_step(id, n, &kind);
                         break;
                     }
                 }
@@ -876,28 +876,28 @@ impl Scheduler {
             total = next;
             used_tokens += res.tokens as u32;
             earliest = earliest.min(deadline);
-            rows.push(Row {
+            steps.push(Step {
                 session: id,
                 node: n,
                 kind,
             });
         }
-        if rows.is_empty() {
+        if steps.is_empty() {
             return None;
         }
         // Sooner than the clock is worth nothing.  When every candidate has a deadline and the earliest leaves
         // more than the batch is predicted to take, the batch waits: whatever comes meanwhile rides along, and
         // a step is paid for once (the weights read once) rather than once per arrival.  One undated candidate
-        // and the batch goes now, as it always did.  Predicted from the rows as made (a prompt's chunk is
-        // its tokens, not one), so the rows are made first and unmade if they wait.
+        // and the batch goes now, as it always did.  Predicted from the steps as made (a prompt's chunk is
+        // its tokens, not one), so the steps are made first and unmade if they wait.
         if all_dated {
             let s = &self.steppers[stepper];
             // No prediction yet (no samples, no period): nothing to wait on, the batch goes.
             if let Some(predicted) = s.cost.predict(total).or(s.spec.period) {
                 let go = earliest.saturating_sub((predicted * 1e9) as u64 + HOLD_GUARD_NS);
                 if go > now_ns {
-                    for row in &rows {
-                        self.unmake_row(row.session, row.node, &row.kind);
+                    for step in &steps {
+                        self.unmake_step(step.session, step.node, &step.kind);
                     }
                     self.held = Some(self.held.map_or(go, |h| h.min(go)));
                     return None;
@@ -907,7 +907,7 @@ impl Scheduler {
         let batch = Batch {
             id: self.next_batch,
             stepper,
-            rows,
+            steps,
             resource: total,
         };
         self.next_batch += 1;
@@ -942,7 +942,7 @@ impl Scheduler {
     /// A node that has said its piece on what it read takes the next element of its input: the
     /// element's positions become placeholders of the node's tokens, a page each, and run as a prompt
     /// chunk does.  A node that samples one token a position takes the page with the token instead,
-    /// in `make_row`, once it has a token: its first element, after a prompt that sampled nothing,
+    /// in `make_step`, once it has a token: its first element, after a prompt that sampled nothing,
     /// is a position of its own like any other's.
     fn feed(&mut self) {
         for session in self.sessions.values_mut().filter(|r| !r.failed) {
@@ -1061,13 +1061,13 @@ impl Scheduler {
         }
     }
 
-    fn make_row(
+    fn make_step(
         &mut self,
         id: SessionId,
         n: usize,
         spec: &Manifest,
         room: u32,
-    ) -> Option<(RowKind, Resource)> {
+    ) -> Option<(StepKind, Resource)> {
         if let Advance::Window {
             stride,
             lookback,
@@ -1102,7 +1102,7 @@ impl Scheduler {
                 ..Default::default()
             };
             return Some((
-                RowKind::Window {
+                StepKind::Window {
                     elements,
                     from,
                     to,
@@ -1146,7 +1146,7 @@ impl Scheduler {
                     }
                 }
             }
-            let kind = RowKind::Denoise {
+            let kind = StepKind::Denoise {
                 denoise_step: *denoise_step,
                 num_inference_steps,
                 pages: pages.clone(),
@@ -1249,7 +1249,7 @@ impl Scheduler {
                     None => (tokens.len() - *num_computed_tokens).min(room as usize),
                 };
                 let end = *num_computed_tokens + n_tok;
-                // A decode row may run several steps, each sampled token the next one's input.
+                // A decode step may run several steps, each sampled token the next one's input.
                 let decode =
                     n_tok == 1 && *generated > 0 && end == tokens.len() && reading.is_none();
                 let steps = if decode && sampling.repetition_penalty == 1.0 {
@@ -1308,7 +1308,7 @@ impl Scheduler {
                 } else {
                     Vec::new()
                 };
-                let kind = RowKind::Autoregressive {
+                let kind = StepKind::Autoregressive {
                     tokens: chunk,
                     start: *num_computed_tokens as u64,
                     pages: pages.clone(),
@@ -1330,14 +1330,14 @@ impl Scheduler {
         }
     }
 
-    /// Undo page allocation of a row that did not make it into the batch.
-    fn unmake_row(&mut self, id: SessionId, n: usize, kind: &RowKind) {
+    /// Undo page allocation of a step that did not make it into the batch.
+    fn unmake_step(&mut self, id: SessionId, n: usize, kind: &StepKind) {
         let session = self.sessions.get_mut(&id).unwrap();
         let spec = &self.steppers[session.steppers[n]].spec;
         if let Some(class) = spec.emit {
             self.arena.free_all(class, emit_pages(kind));
         }
-        if let RowKind::Autoregressive { .. } = kind {
+        if let StepKind::Autoregressive { .. } = kind {
             let (class, tpp) = (spec.kv_class.unwrap(), spec.tokens_per_page);
             if let NodeState::Autoregressive {
                 num_computed_tokens,
@@ -1359,47 +1359,47 @@ impl Scheduler {
     pub fn complete(
         &mut self,
         batch: u64,
-        outputs: Vec<RowOutput>,
+        outputs: Vec<StepOutput>,
         elapsed_s: f64,
     ) -> Result<(), String> {
         let l = self.batches.remove(&batch).ok_or("unknown batch")?;
         self.steppers[l.stepper].busy = false;
-        if outputs.len() != l.rows.len() {
+        if outputs.len() != l.steps.len() {
             return Err(format!(
-                "batch {batch}: {} rows, {} outputs",
-                l.rows.len(),
+                "batch {batch}: {} steps, {} outputs",
+                l.steps.len(),
                 outputs.len()
             ));
         }
         self.steppers[l.stepper].cost.update(l.resource, elapsed_s);
         let emit_class = self.steppers[l.stepper].spec.emit;
-        for (row, out) in l.rows.into_iter().zip(outputs) {
-            if !self.sessions.contains_key(&row.session) {
+        for (step, out) in l.steps.into_iter().zip(outputs) {
+            if !self.sessions.contains_key(&step.session) {
                 // Aborted while in flight: nothing of its output has a home.
                 if let Some(class) = emit_class {
-                    self.arena.free_all(class, emit_pages(&row.kind));
+                    self.arena.free_all(class, emit_pages(&step.kind));
                 }
                 continue;
             }
-            if let Err(e) = self.apply(&row, out) {
-                self.fail(row.session, e);
+            if let Err(e) = self.apply(&step, out) {
+                self.fail(step.session, e);
             }
         }
         Ok(())
     }
 
-    fn apply(&mut self, row: &Row, out: RowOutput) -> Result<(), String> {
-        let id = row.session;
-        let n = row.node;
+    fn apply(&mut self, step: &Step, out: StepOutput) -> Result<(), String> {
+        let id = step.session;
+        let n = step.node;
         let spec = self.steppers[self.sessions[&id].steppers[n]].spec.clone();
         let session = self.sessions.get_mut(&id).unwrap();
         let main = session.pipeline.nodes[n].outputs[0];
         let second = session.pipeline.nodes[n].outputs.get(1).copied();
         let mut consumed_input: Option<u64> = None;
         let mut finished = false;
-        match (&row.kind, &mut session.nodes[n]) {
+        match (&step.kind, &mut session.nodes[n]) {
             (
-                RowKind::Autoregressive {
+                StepKind::Autoregressive {
                     tokens: chunk,
                     embeds,
                     sample,
@@ -1424,15 +1424,17 @@ impl Scheduler {
             ) => {
                 // What each sampled position carries: its token first, then what rides with it.
                 let (sampled, extras): (Vec<Vec<i32>>, _) = match out {
-                    RowOutput::Token(t) => (vec![vec![t]], Vec::new()),
-                    RowOutput::Position(values) if !values.is_empty() => (vec![values], Vec::new()),
-                    RowOutput::Position(_) => return Err("an empty position".into()),
-                    RowOutput::TokenAnd(t, extras) => (vec![vec![t]], extras),
-                    RowOutput::Tokens(ts, extras) => {
+                    StepOutput::Token(t) => (vec![vec![t]], Vec::new()),
+                    StepOutput::Position(values) if !values.is_empty() => {
+                        (vec![values], Vec::new())
+                    }
+                    StepOutput::Position(_) => return Err("an empty position".into()),
+                    StepOutput::TokenAnd(t, extras) => (vec![vec![t]], extras),
+                    StepOutput::Tokens(ts, extras) => {
                         (ts.into_iter().map(|t| vec![t]).collect(), extras)
                     }
-                    RowOutput::Elements(extras) => (Vec::new(), extras),
-                    RowOutput::Nothing => (Vec::new(), Vec::new()),
+                    StepOutput::Elements(extras) => (Vec::new(), extras),
+                    StepOutput::Nothing => (Vec::new(), Vec::new()),
                 };
                 // The step num_computed_tokens the chunk and each sampled token but the last, as the next one's input.
                 *num_computed_tokens += chunk.len() + sampled.len().saturating_sub(1);
@@ -1446,7 +1448,7 @@ impl Scheduler {
                         });
                     }
                     if sampled.len() > *steps as usize {
-                        return Err("more tokens than the row's steps");
+                        return Err("more tokens than the step's steps");
                     }
                     if sampled.len() as u64 > session.streams[main].credit() {
                         return Err("output window full");
@@ -1570,10 +1572,10 @@ impl Scheduler {
                     *base = first.max(have) * tpp;
                 }
             }
-            (RowKind::Window { to, last, emit, .. }, NodeState::Window { consumed, done, .. }) => {
+            (StepKind::Window { to, last, emit, .. }, NodeState::Window { consumed, done, .. }) => {
                 *consumed = *to;
                 let elems = match out {
-                    RowOutput::Elements(e) => Ok(e),
+                    StepOutput::Elements(e) => Ok(e),
                     _ => Err("expected elements"),
                 };
                 let total: u64 = elems
@@ -1616,7 +1618,7 @@ impl Scheduler {
                 consumed_input = Some(*to);
             }
             (
-                RowKind::Denoise { .. },
+                StepKind::Denoise { .. },
                 NodeState::Denoise {
                     denoise_step,
                     pages,
@@ -1633,7 +1635,7 @@ impl Scheduler {
                 };
                 let last = *denoise_step >= num_inference_steps;
                 let elems = match out {
-                    RowOutput::Elements(elems) => elems,
+                    StepOutput::Elements(elems) => elems,
                     _ => Vec::new(),
                 };
                 // The state is the output: on its last step a denoiser hands its state pages to the stream
@@ -1681,7 +1683,7 @@ impl Scheduler {
                     }
                 }
             }
-            _ => return Err("row kind does not match node state".into()),
+            _ => return Err("step kind does not match node state".into()),
         }
         let mut dropped = Vec::new();
         if let Some(to) = consumed_input {
@@ -1746,13 +1748,13 @@ impl Scheduler {
         let l = self.batches.remove(&batch).ok_or("unknown batch")?;
         self.steppers[l.stepper].busy = false;
         let mut seen = Vec::new();
-        for row in &l.rows {
+        for step in &l.steps {
             if let Some(class) = self.steppers[l.stepper].spec.emit {
-                self.arena.free_all(class, emit_pages(&row.kind));
+                self.arena.free_all(class, emit_pages(&step.kind));
             }
-            if !seen.contains(&row.session) {
-                seen.push(row.session);
-                self.fail(row.session, reason.to_string());
+            if !seen.contains(&step.session) {
+                seen.push(step.session);
+                self.fail(step.session, reason.to_string());
             }
         }
         Ok(())
@@ -2032,11 +2034,11 @@ fn input_reader(session: &Session, n: usize) -> (usize, usize) {
     (reader, s)
 }
 
-/// The pages a row was given for what its step emits.
-fn emit_pages(kind: &RowKind) -> &[PageId] {
+/// The pages a step was given for what its step emits.
+fn emit_pages(kind: &StepKind) -> &[PageId] {
     match kind {
-        RowKind::Autoregressive { emit, .. } | RowKind::Window { emit, .. } => emit,
-        RowKind::Denoise { .. } => &[],
+        StepKind::Autoregressive { emit, .. } | StepKind::Window { emit, .. } => emit,
+        StepKind::Denoise { .. } => &[],
     }
 }
 
@@ -2266,23 +2268,23 @@ mod tests {
             }
             for l in batches {
                 let outs = l
-                    .rows
+                    .steps
                     .iter()
                     .map(|r| match &r.kind {
-                        RowKind::Autoregressive { sample: true, .. } => RowOutput::Token(tok),
-                        RowKind::Autoregressive { .. } => RowOutput::Nothing,
-                        RowKind::Window { elements, .. } => {
+                        StepKind::Autoregressive { sample: true, .. } => StepOutput::Token(tok),
+                        StepKind::Autoregressive { .. } => StepOutput::Nothing,
+                        StepKind::Window { elements, .. } => {
                             let n: usize = elements.iter().map(|e| e.len as usize).sum();
-                            RowOutput::Elements(vec![(Payload::Bytes(vec![0; n]), 2)])
+                            StepOutput::Elements(vec![(Payload::Bytes(vec![0; n]), 2)])
                         }
-                        RowKind::Denoise {
+                        StepKind::Denoise {
                             denoise_step: step,
                             num_inference_steps: steps,
                             ..
                         } if step + 1 == *steps => {
-                            RowOutput::Elements(vec![(Payload::Bytes(vec![1]), 1)])
+                            StepOutput::Elements(vec![(Payload::Bytes(vec![1]), 1)])
                         }
-                        RowKind::Denoise { .. } => RowOutput::Nothing,
+                        StepKind::Denoise { .. } => StepOutput::Nothing,
                     })
                     .collect();
                 s.complete(l.id, outs, 0.001).unwrap();
@@ -2354,13 +2356,13 @@ mod tests {
         open(&mut s, 1, &[1, 2, 3, 4, 5, 6, 7], 3);
         let l = s.schedule(0);
         assert_eq!(l.len(), 1);
-        let RowKind::Autoregressive {
+        let StepKind::Autoregressive {
             tokens,
             start,
             sample,
             pages,
             ..
-        } = &l[0].rows[0].kind
+        } = &l[0].steps[0].kind
         else {
             panic!()
         };
@@ -2369,16 +2371,16 @@ mod tests {
             ([1, 2, 3, 4, 5].as_slice(), 0, false)
         );
         assert_eq!(pages.len(), 2);
-        s.complete(l[0].id, vec![RowOutput::Nothing], 0.001)
+        s.complete(l[0].id, vec![StepOutput::Nothing], 0.001)
             .unwrap();
         let l = s.schedule(0);
-        let RowKind::Autoregressive {
+        let StepKind::Autoregressive {
             tokens,
             start,
             sample,
             pages,
             ..
-        } = &l[0].rows[0].kind
+        } = &l[0].steps[0].kind
         else {
             panic!()
         };
@@ -2387,21 +2389,21 @@ mod tests {
             ([6, 7].as_slice(), 5, true)
         );
         assert_eq!(pages.len(), 2);
-        s.complete(l[0].id, vec![RowOutput::Token(9)], 0.001)
+        s.complete(l[0].id, vec![StepOutput::Token(9)], 0.001)
             .unwrap();
         let l = s.schedule(0);
-        let RowKind::Autoregressive {
+        let StepKind::Autoregressive {
             tokens,
             start,
             pages,
             ..
-        } = &l[0].rows[0].kind
+        } = &l[0].steps[0].kind
         else {
             panic!()
         };
         assert_eq!((tokens.as_slice(), *start), ([9].as_slice(), 7));
         assert_eq!(pages.len(), 2);
-        s.complete(l[0].id, vec![RowOutput::Token(9)], 0.001)
+        s.complete(l[0].id, vec![StepOutput::Token(9)], 0.001)
             .unwrap();
         let events = run(&mut s, 9, 10);
         assert_eq!(events.last(), Some(&Event::Finished { session: 1 }));
@@ -2482,12 +2484,12 @@ mod tests {
         open(&mut s, 1, &[1, 2, 3, 4], 1);
         open(&mut s, 2, &[5, 6, 7, 8], 1);
         let l = s.schedule(0);
-        assert_eq!(l[0].rows.len(), 2);
-        let RowKind::Autoregressive { tokens, .. } = &l[0].rows[0].kind else {
+        assert_eq!(l[0].steps.len(), 2);
+        let StepKind::Autoregressive { tokens, .. } = &l[0].steps[0].kind else {
             panic!()
         };
         assert_eq!(tokens.len(), 4);
-        let RowKind::Autoregressive { tokens, .. } = &l[0].rows[1].kind else {
+        let StepKind::Autoregressive { tokens, .. } = &l[0].steps[1].kind else {
             panic!()
         };
         assert_eq!(tokens.len(), 2);
@@ -2499,10 +2501,10 @@ mod tests {
         let (mut s, _, _) = sched(8, 64);
         open(&mut s, 1, &[1, 2], 2);
         let l = s.schedule(0);
-        s.complete(l[0].id, vec![RowOutput::Position(vec![7, 30, 31])], 0.001)
+        s.complete(l[0].id, vec![StepOutput::Position(vec![7, 30, 31])], 0.001)
             .unwrap();
         let l = s.schedule(0);
-        let RowKind::Autoregressive { tokens, .. } = &l[0].rows[0].kind else {
+        let StepKind::Autoregressive { tokens, .. } = &l[0].steps[0].kind else {
             panic!()
         };
         assert_eq!(
@@ -2510,7 +2512,7 @@ mod tests {
             &vec![7],
             "the node continues from the position's first token"
         );
-        s.complete(l[0].id, vec![RowOutput::Position(vec![8, 40, 41])], 0.001)
+        s.complete(l[0].id, vec![StepOutput::Position(vec![8, 40, 41])], 0.001)
             .unwrap();
         let positions: Vec<Payload> = s
             .drain_events()
@@ -2555,8 +2557,8 @@ mod tests {
             HashMap::new(),
         )
         .unwrap();
-        let steps = |l: &Batch| match &l.rows[0].kind {
-            RowKind::Autoregressive {
+        let shape = |l: &Batch| match &l.steps[0].kind {
+            StepKind::Autoregressive {
                 decode_steps: steps,
                 start,
                 pages,
@@ -2566,23 +2568,24 @@ mod tests {
         };
         // The prompt samples one token; decode then takes four a batch, with pages for all four.
         let l = s.schedule(0).remove(0);
-        assert_eq!(steps(&l).0, 1);
-        s.complete(l.id, vec![RowOutput::Token(10)], 0.001).unwrap();
+        assert_eq!(shape(&l).0, 1);
+        s.complete(l.id, vec![StepOutput::Token(10)], 0.001)
+            .unwrap();
         let l = s.schedule(0).remove(0);
-        assert_eq!(steps(&l), (4, 3, 2)); // positions 3..7 over pages of four
+        assert_eq!(shape(&l), (4, 3, 2)); // positions 3..7 over pages of four
         s.complete(
             l.id,
-            vec![RowOutput::Tokens(vec![11, 12, 13, 14], Vec::new())],
+            vec![StepOutput::Tokens(vec![11, 12, 13, 14], Vec::new())],
             0.001,
         )
         .unwrap();
         // Four tokens in: the next batch starts after them; nine at most, so four left.
         let l = s.schedule(0).remove(0);
-        assert_eq!(steps(&l), (4, 7, 3));
+        assert_eq!(shape(&l), (4, 7, 3));
         // The end in the middle finishes the answer; what came after it is dropped.
         s.complete(
             l.id,
-            vec![RowOutput::Tokens(vec![15, 99, 16], Vec::new())],
+            vec![StepOutput::Tokens(vec![15, 99, 16], Vec::new())],
             0.001,
         )
         .unwrap();
@@ -2630,11 +2633,11 @@ mod tests {
         let mut seen = Vec::new();
         for tok in [3, 7, 7] {
             let l = s.schedule(0).remove(0);
-            let RowKind::Autoregressive { context, .. } = &l.rows[0].kind else {
+            let StepKind::Autoregressive { context, .. } = &l.steps[0].kind else {
                 panic!()
             };
             seen.push(context.clone());
-            s.complete(l.id, vec![RowOutput::Token(tok)], 0.001)
+            s.complete(l.id, vec![StepOutput::Token(tok)], 0.001)
                 .unwrap();
         }
         // The prompt chunk samples too; then each decode step: the set before its token, not the history.
@@ -2668,11 +2671,11 @@ mod tests {
         )
         .unwrap();
         let l = s.schedule(0);
-        assert_eq!(l[0].rows[0].session, 2);
-        assert_eq!(l[0].rows[1].session, 1);
+        assert_eq!(l[0].steps[0].session, 2);
+        assert_eq!(l[0].steps[1].session, 1);
     }
 
-    /// Two prompts of two tokens due at `due_ns`, on a stepper that has learned a row costs 10 ms.
+    /// Two prompts of two tokens due at `due_ns`, on a stepper that has learned a step costs 10 ms.
     fn two_dated_prompts(due_ns: u64) -> Scheduler {
         let (mut s, _, _) = sched(8, 64);
         for k in 1..=12u64 {
@@ -2750,11 +2753,11 @@ mod tests {
         // Without a prediction (no samples, no period) nothing is held: the prompts run at once.
         let l = s.schedule(0);
         assert_eq!(l.len(), 1);
-        assert_eq!(l[0].rows.len(), 2);
+        assert_eq!(l[0].steps.len(), 2);
         assert_eq!(s.wake(), None);
         s.complete(
             l[0].id,
-            vec![RowOutput::Token(5), RowOutput::Token(5)],
+            vec![StepOutput::Token(5), StepOutput::Token(5)],
             0.01,
         )
         .unwrap();
@@ -2766,12 +2769,12 @@ mod tests {
         assert_eq!(s.wake(), Some(2_000_000_000 - 10_000_000 - HOLD_GUARD_NS));
         assert!(s.schedule(1_500_000_000).is_empty());
         let l = s.schedule(2_000_000_000 - 10_000_000 - HOLD_GUARD_NS);
-        assert_eq!(l.len(), 1, "due: both rows go in one batch");
-        assert_eq!(l[0].rows.len(), 2);
+        assert_eq!(l.len(), 1, "due: both steps go in one batch");
+        assert_eq!(l[0].steps.len(), 2);
         assert_eq!(s.wake(), None);
         s.complete(
             l[0].id,
-            vec![RowOutput::Token(5), RowOutput::Token(5)],
+            vec![StepOutput::Token(5), StepOutput::Token(5)],
             0.01,
         )
         .unwrap();
@@ -2779,20 +2782,20 @@ mod tests {
         open(&mut s, 3, &[7, 8, 9], 2);
         let l = s.schedule(2_000_000_000);
         assert_eq!(l.len(), 1);
-        assert_eq!(l[0].rows.len(), 3);
+        assert_eq!(l[0].steps.len(), 3);
         assert_eq!(s.wake(), None);
     }
 
     #[test]
     fn a_row_that_would_make_an_on_time_batch_late_waits() {
-        let mut s = two_dated_prompts(1_000_000_000 + 15_000_000); // 15 ms of slack: room for one row
-        assert_eq!(s.schedule(1_000_000_000)[0].rows.len(), 1);
+        let mut s = two_dated_prompts(1_000_000_000 + 15_000_000); // 15 ms of slack: room for one step
+        assert_eq!(s.schedule(1_000_000_000)[0].steps.len(), 1);
     }
 
     #[test]
     fn a_batch_late_anyway_still_batches() {
         let mut s = two_dated_prompts(0); // due long ago: splitting would make the second later still
-        assert_eq!(s.schedule(1_000_000_000)[0].rows.len(), 2);
+        assert_eq!(s.schedule(1_000_000_000)[0].steps.len(), 2);
     }
 
     #[test]
@@ -2802,18 +2805,18 @@ mod tests {
         open(&mut s, 1, &(0..20).collect::<Vec<i32>>(), 50);
         open(&mut s, 2, &(100..120).collect::<Vec<i32>>(), 50);
         let l = s.schedule(0);
-        assert_eq!(l[0].rows.len(), 1, "second session does not fit");
-        assert_eq!(l[0].rows[0].session, 1);
-        s.complete(l[0].id, vec![RowOutput::Token(1)], 0.001)
+        assert_eq!(l[0].steps.len(), 1, "second session does not fit");
+        assert_eq!(l[0].steps[0].session, 1);
+        s.complete(l[0].id, vec![StepOutput::Token(1)], 0.001)
             .unwrap();
         assert_eq!(s.arena.available(kv), 3);
         // Session 1 keeps decoding; session 2 keeps waiting: its pages are
         // held by a running session, so nothing is evictable.
         for _ in 0..3 {
             let l = s.schedule(0);
-            assert_eq!(l[0].rows.len(), 1);
-            assert_eq!(l[0].rows[0].session, 1);
-            s.complete(l[0].id, vec![RowOutput::Token(1)], 0.001)
+            assert_eq!(l[0].steps.len(), 1);
+            assert_eq!(l[0].steps[0].session, 1);
+            s.complete(l[0].id, vec![StepOutput::Token(1)], 0.001)
                 .unwrap();
         }
         assert_eq!(s.arena.available(kv), 2);
@@ -2825,7 +2828,7 @@ mod tests {
         open(&mut s, 1, &(0..20).collect::<Vec<i32>>(), 50);
         for _ in 0..4 {
             let l = s.schedule(0);
-            s.complete(l[0].id, vec![RowOutput::Token(1)], 0.001)
+            s.complete(l[0].id, vec![StepOutput::Token(1)], 0.001)
                 .unwrap();
         }
         // 23 tokens num_computed_tokens: 5 full blocks in the index plus one partial page.
@@ -2835,12 +2838,12 @@ mod tests {
         assert_eq!(s.arena.index_len(), 5);
         // 24 tokens known, 20 come back from the cache, 4 are recomputed.
         let l = s.schedule(0);
-        let RowKind::Autoregressive {
+        let StepKind::Autoregressive {
             tokens,
             start,
             pages,
             ..
-        } = &l[0].rows[0].kind
+        } = &l[0].steps[0].kind
         else {
             panic!()
         };
@@ -2856,16 +2859,16 @@ mod tests {
         open(&mut s, 2, &(100..112).collect::<Vec<i32>>(), 50);
         for _ in 0..5 {
             let l = s.schedule(0);
-            let outs = l[0].rows.iter().map(|_| RowOutput::Token(1)).collect();
+            let outs = l[0].steps.iter().map(|_| StepOutput::Token(1)).collect();
             s.complete(l[0].id, outs, 0.001).unwrap();
         }
         assert_eq!(s.arena.available(kv), 0);
         // Both need another page for token 17: session 2 is preempted and
         // session 1 takes its partial page.
         let l = s.schedule(0);
-        assert_eq!(l[0].rows.len(), 1);
-        assert_eq!(l[0].rows[0].session, 1);
-        let RowKind::Autoregressive { pages, .. } = &l[0].rows[0].kind else {
+        assert_eq!(l[0].steps.len(), 1);
+        assert_eq!(l[0].steps[0].session, 1);
+        let StepKind::Autoregressive { pages, .. } = &l[0].steps[0].kind else {
             panic!()
         };
         assert_eq!(pages.len(), 5);
@@ -2890,24 +2893,24 @@ mod tests {
         // Same 8-token prefix: two blocks come from the cache.
         open(&mut s, 2, &[1, 2, 3, 4, 5, 6, 7, 8, 42], 1);
         let l = s.schedule(0);
-        let RowKind::Autoregressive {
+        let StepKind::Autoregressive {
             tokens,
             start,
             pages,
             ..
-        } = &l[0].rows[0].kind
+        } = &l[0].steps[0].kind
         else {
             panic!()
         };
         assert_eq!((tokens.as_slice(), *start), ([42].as_slice(), 8));
         assert_eq!(pages.len(), 3);
         // A prompt that is exactly the cached blocks recomputes its last token.
-        s.complete(l[0].id, vec![RowOutput::Token(7)], 0.001)
+        s.complete(l[0].id, vec![StepOutput::Token(7)], 0.001)
             .unwrap();
         run(&mut s, 7, 10);
         open(&mut s, 3, &[1, 2, 3, 4, 5, 6, 7, 8], 1);
         let l = s.schedule(0);
-        let RowKind::Autoregressive { tokens, start, .. } = &l[0].rows[0].kind else {
+        let StepKind::Autoregressive { tokens, start, .. } = &l[0].steps[0].kind else {
             panic!()
         };
         assert_eq!((tokens.as_slice(), *start), ([8].as_slice(), 7));
@@ -2980,15 +2983,15 @@ mod tests {
             }
             for l in batches {
                 let outs = l
-                    .rows
+                    .steps
                     .iter()
                     .map(|r| match &r.kind {
-                        RowKind::Autoregressive { .. } => RowOutput::Token(3),
-                        RowKind::Window {
+                        StepKind::Autoregressive { .. } => StepOutput::Token(3),
+                        StepKind::Window {
                             elements, from, to, ..
                         } => {
                             seen.push((*from, *to, elements.len() as u64));
-                            RowOutput::Elements(vec![(Payload::Bytes(vec![0, 0]), 2)])
+                            StepOutput::Elements(vec![(Payload::Bytes(vec![0, 0]), 2)])
                         }
                         _ => unreachable!(),
                     })
@@ -3037,11 +3040,11 @@ mod tests {
         let mut held = None;
         for _ in 0..8 {
             for l in s.schedule(0) {
-                match &l.rows[0].kind {
-                    RowKind::Autoregressive { .. } => {
-                        s.complete(l.id, vec![RowOutput::Token(3)], 0.001).unwrap()
+                match &l.steps[0].kind {
+                    StepKind::Autoregressive { .. } => {
+                        s.complete(l.id, vec![StepOutput::Token(3)], 0.001).unwrap()
                     }
-                    RowKind::Window { .. } => {
+                    StepKind::Window { .. } => {
                         assert!(
                             held.is_none(),
                             "a second window batch while the first is in flight"
@@ -3055,7 +3058,7 @@ mod tests {
         let held = held.expect("the window ran");
         s.complete(
             held,
-            vec![RowOutput::Elements(vec![(Payload::Bytes(vec![0]), 1)])],
+            vec![StepOutput::Elements(vec![(Payload::Bytes(vec![0]), 1)])],
             0.001,
         )
         .unwrap();
@@ -3063,8 +3066,8 @@ mod tests {
         let l = s
             .schedule(0)
             .into_iter()
-            .find(|l| matches!(l.rows[0].kind, RowKind::Window { .. }));
-        let Some(RowKind::Window { from, to, .. }) = l.map(|l| l.rows[0].kind.clone()) else {
+            .find(|l| matches!(l.steps[0].kind, StepKind::Window { .. }));
+        let Some(StepKind::Window { from, to, .. }) = l.map(|l| l.steps[0].kind.clone()) else {
             panic!("the window runs again")
         };
         assert_eq!((from, to), (0, 4));
@@ -3111,13 +3114,13 @@ mod tests {
             }
             for l in batches {
                 let outs = l
-                    .rows
+                    .steps
                     .iter()
                     .map(|r| match &r.kind {
-                        RowKind::Autoregressive { .. } => RowOutput::Token(3),
-                        RowKind::Window { from, to, .. } => {
+                        StepKind::Autoregressive { .. } => StepOutput::Token(3),
+                        StepKind::Window { from, to, .. } => {
                             seen.push((*from, *to));
-                            RowOutput::Elements(vec![(Payload::Bytes(vec![0]), 1)])
+                            StepOutput::Elements(vec![(Payload::Bytes(vec![0]), 1)])
                         }
                         _ => unreachable!(),
                     })
@@ -3197,23 +3200,23 @@ mod tests {
             }
             for l in ls {
                 let outs = l
-                    .rows
+                    .steps
                     .iter()
                     .map(|r| match (l.stepper, &r.kind) {
-                        (_, RowKind::Autoregressive { .. }) => {
+                        (_, StepKind::Autoregressive { .. }) => {
                             produced += 1;
-                            RowOutput::Token(if produced == 5 { 9 } else { 3 })
+                            StepOutput::Token(if produced == 5 { 9 } else { 3 })
                         }
-                        (2, RowKind::Window { elements, .. }) => RowOutput::Elements(
+                        (2, StepKind::Window { elements, .. }) => StepOutput::Elements(
                             elements
                                 .iter()
                                 .filter(|e| e.payload != Payload::Tokens(vec![9]))
                                 .map(|_| (Payload::Tokens(vec![3]), 1))
                                 .collect(),
                         ),
-                        (_, RowKind::Window { fresh, last, .. }) => {
+                        (_, StepKind::Window { fresh, last, .. }) => {
                             window_launches.push((*fresh, *last));
-                            RowOutput::Elements(if *fresh > 0 {
+                            StepOutput::Elements(if *fresh > 0 {
                                 vec![(Payload::Bytes(vec![0, 0]), 2)]
                             } else {
                                 vec![]
@@ -3318,12 +3321,12 @@ mod tests {
         for _ in 0..6 {
             for l in s.schedule(0) {
                 let outs = l
-                    .rows
+                    .steps
                     .iter()
                     .map(|r| match &r.kind {
-                        RowKind::Autoregressive { .. } => RowOutput::Token(5),
-                        RowKind::Window { .. } => {
-                            RowOutput::Elements(vec![(Payload::Bytes(vec![0, 0]), 2)])
+                        StepKind::Autoregressive { .. } => StepOutput::Token(5),
+                        StepKind::Window { .. } => {
+                            StepOutput::Elements(vec![(Payload::Bytes(vec![0, 0]), 2)])
                         }
                         _ => unreachable!(),
                     })
@@ -3362,7 +3365,7 @@ mod tests {
         assert_eq!(session.streams[1].head(), 0);
         // Generation resumes from the kept token.
         let l = s.schedule(0);
-        let RowKind::Autoregressive { tokens, start, .. } = &l[0].rows[0].kind else {
+        let StepKind::Autoregressive { tokens, start, .. } = &l[0].steps[0].kind else {
             panic!()
         };
         assert_eq!(*start + tokens.len() as u64, 4);
@@ -3416,10 +3419,10 @@ mod tests {
             }
             for l in batches {
                 let outs = l
-                    .rows
+                    .steps
                     .iter()
                     .map(|r| match &r.kind {
-                        RowKind::Denoise {
+                        StepKind::Denoise {
                             denoise_step: step,
                             num_inference_steps: total,
                             pages,
@@ -3431,9 +3434,9 @@ mod tests {
                             assert_eq!(cond, &Some(Payload::Tokens(vec![207])));
                             steps.push(*step);
                             if step + 1 == *total {
-                                RowOutput::Elements(vec![(Payload::Bytes(vec![1]), 1)])
+                                StepOutput::Elements(vec![(Payload::Bytes(vec![1]), 1)])
                             } else {
-                                RowOutput::Nothing
+                                StepOutput::Nothing
                             }
                         }
                         _ => unreachable!(),
@@ -3455,7 +3458,7 @@ mod tests {
         open(&mut s, 1, &(0..10).collect::<Vec<i32>>(), 50);
         open(&mut s, 2, &(0..3).collect::<Vec<i32>>(), 50);
         let l = s.schedule(0);
-        assert_eq!(l[0].rows.len(), 2);
+        assert_eq!(l[0].steps.len(), 2);
         s.fail_batch(l[0].id, "kernel exploded").unwrap();
         let ev = s.drain_events();
         assert_eq!(ev.len(), 2);
@@ -3472,7 +3475,7 @@ mod tests {
         let (mut s, _, kv) = sched(8, 64);
         open(&mut s, 1, &(0..10).collect::<Vec<i32>>(), 50);
         let l = s.schedule(0);
-        s.complete(l[0].id, vec![RowOutput::Token(1)], 0.001)
+        s.complete(l[0].id, vec![StepOutput::Token(1)], 0.001)
             .unwrap();
         s.abort(1);
         assert!(s.is_empty());
@@ -3558,36 +3561,36 @@ mod stateful_tests {
         )
         .unwrap();
         let l = s.schedule(0);
-        let RowKind::Autoregressive {
+        let StepKind::Autoregressive {
             state: st, pages, ..
-        } = &l[0].rows[0].kind
+        } = &l[0].steps[0].kind
         else {
             panic!()
         };
         assert_eq!((st.len(), pages.len()), (2, 3));
         // One chunk became a state slab, one a KV slab; two chunks remain free.
         assert_eq!(s.arena.available(state), 4);
-        s.complete(l[0].id, vec![RowOutput::Token(5)], 0.001)
+        s.complete(l[0].id, vec![StepOutput::Token(5)], 0.001)
             .unwrap();
         // Nothing is published to the index: cached KV could not rebuild the state.
         assert_eq!(s.arena.index_len(), 0);
         // Truncating output 0 restarts from the prompt with fresh state.
         s.truncate(1, 0, 0).unwrap();
         let l = s.schedule(0);
-        let RowKind::Autoregressive {
+        let StepKind::Autoregressive {
             tokens,
             start,
             state: st,
             ..
-        } = &l[0].rows[0].kind
+        } = &l[0].steps[0].kind
         else {
             panic!()
         };
         assert_eq!((tokens.len(), *start, st.len()), (9, 0, 2));
-        s.complete(l[0].id, vec![RowOutput::Token(5)], 0.001)
+        s.complete(l[0].id, vec![StepOutput::Token(5)], 0.001)
             .unwrap();
         let l = s.schedule(0);
-        s.complete(l[0].id, vec![RowOutput::Token(5)], 0.001)
+        s.complete(l[0].id, vec![StepOutput::Token(5)], 0.001)
             .unwrap();
         s.drain_events();
         assert!(s.is_empty());
@@ -3690,8 +3693,8 @@ mod fed_tests {
             }
             for l in batches {
                 let mut outs = Vec::new();
-                for r in &l.rows {
-                    let RowKind::Autoregressive {
+                for r in &l.steps {
+                    let StepKind::Autoregressive {
                         tokens,
                         start,
                         embeds,
@@ -3715,9 +3718,9 @@ mod fed_tests {
                             tokens.len() as u64,
                         );
                         outs.push(if *sample {
-                            RowOutput::TokenAnd(7, vec![extra])
+                            StepOutput::TokenAnd(7, vec![extra])
                         } else {
-                            RowOutput::Elements(vec![extra])
+                            StepOutput::Elements(vec![extra])
                         });
                     } else {
                         assert_eq!(cond, &Some(Payload::Tokens(vec![42])));
@@ -3728,9 +3731,9 @@ mod fed_tests {
                             tokens.clone(),
                         ));
                         outs.push(if *sample {
-                            RowOutput::Token(9)
+                            StepOutput::Token(9)
                         } else {
-                            RowOutput::Nothing
+                            StepOutput::Nothing
                         });
                     }
                 }
@@ -3790,7 +3793,7 @@ mod fed_tests {
         .unwrap();
     }
 
-    /// Tick until nothing batches.  Upstream rows emit one page per position when `pages`.
+    /// Tick until nothing batches.  Upstream steps emit one page per position when `pages`.
     fn drive(s: &mut Scheduler, page_class: ClassId, pages: bool) -> Vec<Event> {
         let mut events = Vec::new();
         for _ in 0..40 {
@@ -3801,10 +3804,10 @@ mod fed_tests {
             }
             for l in batches {
                 let outs = l
-                    .rows
+                    .steps
                     .iter()
                     .map(|r| {
-                        let RowKind::Autoregressive {
+                        let StepKind::Autoregressive {
                             tokens,
                             sample,
                             emit,
@@ -3815,9 +3818,9 @@ mod fed_tests {
                         };
                         if l.stepper != 0 {
                             return if *sample {
-                                RowOutput::Token(9)
+                                StepOutput::Token(9)
                             } else {
-                                RowOutput::Nothing
+                                StepOutput::Nothing
                             }; // a downstream chunk before its last samples nothing
                         }
                         let extras = if pages {
@@ -3833,9 +3836,9 @@ mod fed_tests {
                             vec![]
                         };
                         if *sample {
-                            RowOutput::TokenAnd(7, extras)
+                            StepOutput::TokenAnd(7, extras)
                         } else {
-                            RowOutput::Elements(extras)
+                            StepOutput::Elements(extras)
                         }
                     })
                     .collect();
@@ -3855,7 +3858,7 @@ mod fed_tests {
         // The same prompt again: its KV is in the index, but the downstream needs every page.
         open(&mut s, p, 2, &[1, 2, 3, 4, 5], 2);
         let l = s.schedule(0);
-        let RowKind::Autoregressive { tokens, start, .. } = &l[0].rows[0].kind else {
+        let StepKind::Autoregressive { tokens, start, .. } = &l[0].steps[0].kind else {
             panic!()
         };
         assert_eq!((*start, tokens.len()), (0, 5));
@@ -3882,13 +3885,13 @@ mod fed_tests {
         let before = s.arena.available(page_class);
         open(&mut s, p, 1, &[1, 2, 3, 4, 5], 2);
         let l = s.schedule(0).remove(0);
-        let RowKind::Autoregressive { tokens, emit, .. } = &l.rows[0].kind else {
+        let StepKind::Autoregressive { tokens, emit, .. } = &l.steps[0].kind else {
             panic!()
         };
         assert_eq!(emit.len(), tokens.len() + 2);
         let pages = emit[..tokens.len()].to_vec();
         s.abort(1);
-        let out = RowOutput::TokenAnd(
+        let out = StepOutput::TokenAnd(
             7,
             vec![(
                 Payload::Pages {
@@ -3936,10 +3939,10 @@ mod fed_tests {
             assert!(!batches.is_empty());
             for l in batches {
                 let outs = l
-                    .rows
+                    .steps
                     .iter()
                     .map(|r| {
-                        let RowKind::Autoregressive {
+                        let StepKind::Autoregressive {
                             tokens,
                             sample,
                             emit,
@@ -3950,9 +3953,9 @@ mod fed_tests {
                         };
                         if l.stepper != 0 {
                             return if *sample {
-                                RowOutput::Token(9)
+                                StepOutput::Token(9)
                             } else {
-                                RowOutput::Nothing
+                                StepOutput::Nothing
                             };
                         }
                         let pages = emit[..tokens.len()].to_vec();
@@ -3964,9 +3967,9 @@ mod fed_tests {
                             tokens.len() as u64,
                         )];
                         if *sample {
-                            RowOutput::TokenAnd(7, extras)
+                            StepOutput::TokenAnd(7, extras)
                         } else {
-                            RowOutput::Elements(extras)
+                            StepOutput::Elements(extras)
                         }
                     })
                     .collect();
@@ -4120,12 +4123,12 @@ mod fed_tests {
         let mut batches = s.schedule(0);
         assert_eq!(batches.len(), 2);
         let prompt = batches.pop().unwrap();
-        let RowKind::Autoregressive {
+        let StepKind::Autoregressive {
             tokens,
             embeds,
             sample,
             ..
-        } = &prompt.rows[0].kind
+        } = &prompt.steps[0].kind
         else {
             panic!()
         };
@@ -4133,17 +4136,17 @@ mod fed_tests {
             (tokens.as_slice(), embeds.len(), *sample),
             (&[10][..], 0, false)
         );
-        s.complete(prompt.id, vec![RowOutput::Nothing], 0.001)
+        s.complete(prompt.id, vec![StepOutput::Nothing], 0.001)
             .unwrap();
         let l = batches.pop().unwrap();
         assert_eq!(l.stepper, 0);
-        let RowKind::Window {
+        let StepKind::Window {
             elements,
             fresh,
             last,
             emit,
             ..
-        } = &l.rows[0].kind
+        } = &l.steps[0].kind
         else {
             panic!()
         };
@@ -4151,7 +4154,7 @@ mod fed_tests {
         let pages = emit.clone();
         s.complete(
             l.id,
-            vec![RowOutput::Elements(vec![(
+            vec![StepOutput::Elements(vec![(
                 Payload::Pages {
                     class: page_class,
                     pages: pages.clone(),
@@ -4166,14 +4169,14 @@ mod fed_tests {
         // go depends on what came before.
         let l = s.schedule(0).into_iter().next().unwrap();
         assert_eq!(l.stepper, 1);
-        let RowKind::Autoregressive {
+        let StepKind::Autoregressive {
             tokens,
             embeds,
             warmup,
             sample,
             context,
             ..
-        } = &l.rows[0].kind
+        } = &l.steps[0].kind
         else {
             panic!()
         };
@@ -4187,15 +4190,15 @@ mod fed_tests {
             ),
             (&[-1, -1, -1][..], &pages[..], 3, false, &[10][..])
         );
-        s.complete(l.id, vec![RowOutput::Nothing], 0.001).unwrap();
+        s.complete(l.id, vec![StepOutput::Nothing], 0.001).unwrap();
         let l = s.schedule(0).into_iter().next().unwrap();
-        let RowKind::Autoregressive {
+        let StepKind::Autoregressive {
             tokens,
             embeds,
             sample,
             context,
             ..
-        } = &l.rows[0].kind
+        } = &l.steps[0].kind
         else {
             panic!()
         };
@@ -4208,14 +4211,14 @@ mod fed_tests {
             ),
             (&[11][..], &[][..], true, &[10, -1, -1, -1][..])
         );
-        s.complete(l.id, vec![RowOutput::Token(7)], 0.001).unwrap();
+        s.complete(l.id, vec![StepOutput::Token(7)], 0.001).unwrap();
         // Decode: the input is finished, so steps get no page and the upstream goes on alone.
         let l = s.schedule(0).into_iter().next().unwrap();
-        let RowKind::Autoregressive { tokens, embeds, .. } = &l.rows[0].kind else {
+        let StepKind::Autoregressive { tokens, embeds, .. } = &l.steps[0].kind else {
             panic!()
         };
         assert_eq!((tokens.as_slice(), embeds.len()), (&[7][..], 0));
-        s.complete(l.id, vec![RowOutput::Token(8)], 0.001).unwrap();
+        s.complete(l.id, vec![StepOutput::Token(8)], 0.001).unwrap();
         let events = s.drain_events();
         assert_eq!(events.last(), Some(&Event::Finished { session: 1 }));
         assert!(s.is_empty());
@@ -4285,16 +4288,16 @@ mod fed_tests {
         // The encoder, and upstream's tokens before the element, which sample nothing.
         let mut batches = s.schedule(0);
         let prompt = batches.pop().unwrap();
-        s.complete(prompt.id, vec![RowOutput::Nothing], 0.001)
+        s.complete(prompt.id, vec![StepOutput::Nothing], 0.001)
             .unwrap();
         let l = batches.pop().unwrap();
-        let RowKind::Window { emit, .. } = &l.rows[0].kind else {
+        let StepKind::Window { emit, .. } = &l.steps[0].kind else {
             panic!()
         };
         let pages = emit.clone();
         s.complete(
             l.id,
-            vec![RowOutput::Elements(vec![(
+            vec![StepOutput::Elements(vec![(
                 Payload::Pages {
                     class: page_class,
                     pages,
@@ -4402,15 +4405,15 @@ mod fed_tests {
         );
     }
 
-    /// The encoder's output for a window row: one page per fresh position, from the pages it was given.
-    fn encode(page_class: ClassId, kind: &RowKind) -> RowOutput {
-        let RowKind::Window { fresh, emit, .. } = kind else {
-            panic!("not a window row")
+    /// The encoder's output for a window step: one page per fresh position, from the pages it was given.
+    fn encode(page_class: ClassId, kind: &StepKind) -> StepOutput {
+        let StepKind::Window { fresh, emit, .. } = kind else {
+            panic!("not a window step")
         };
         if *fresh == 0 {
-            return RowOutput::Elements(vec![]);
+            return StepOutput::Elements(vec![]);
         }
-        RowOutput::Elements(vec![(
+        StepOutput::Elements(vec![(
             Payload::Pages {
                 class: page_class,
                 pages: emit.clone(),
@@ -4443,11 +4446,11 @@ mod fed_tests {
             s.append(1, mic, &[(Payload::Bytes(vec![frame as u8]), 1)])
                 .unwrap();
             let l = s.schedule(0).remove(0);
-            let RowKind::Window { from, to, last, .. } = &l.rows[0].kind else {
+            let StepKind::Window { from, to, last, .. } = &l.steps[0].kind else {
                 panic!()
             };
             assert_eq!((*from, *to, *last), (frame, frame + 1, false));
-            let out = encode(page_class, &l.rows[0].kind);
+            let out = encode(page_class, &l.steps[0].kind);
             s.complete(l.id, vec![out], 0.001).unwrap();
             assert!(s.schedule(0).is_empty(), "it waits for the next element");
         }
@@ -4460,7 +4463,7 @@ mod fed_tests {
             .unwrap();
         for _ in 0..4 {
             let l = s.schedule(0).remove(0);
-            let out = encode(page_class, &l.rows[0].kind);
+            let out = encode(page_class, &l.steps[0].kind);
             s.complete(l.id, vec![out], 0.001).unwrap();
         }
         // Closing ends it: one last step flushes, and the node is done.
@@ -4471,11 +4474,11 @@ mod fed_tests {
         );
         assert_eq!(s.close(1, mic), Err("stream mic is already closed".into()));
         let l = s.schedule(0).remove(0);
-        let RowKind::Window { fresh, last, .. } = &l.rows[0].kind else {
+        let StepKind::Window { fresh, last, .. } = &l.steps[0].kind else {
             panic!()
         };
         assert_eq!((*fresh, *last), (0, true));
-        let out = encode(page_class, &l.rows[0].kind);
+        let out = encode(page_class, &l.steps[0].kind);
         s.complete(l.id, vec![out], 0.001).unwrap();
         let events = s.drain_events();
         assert_eq!(events.last(), Some(&Event::Finished { session: 1 }));
@@ -4599,7 +4602,7 @@ mod fed_tests {
         s.append(1, mic, &[(Payload::Bytes(vec![0, 0]), 2)])
             .unwrap();
         let l = s.schedule(0).remove(0);
-        let out = encode(page_class, &l.rows[0].kind);
+        let out = encode(page_class, &l.steps[0].kind);
         s.complete(l.id, vec![out], 0.001).unwrap();
         {
             let session = &s.sessions[&1];
@@ -4711,7 +4714,7 @@ mod fed_tests {
                 if l.stepper == 1 {
                     lm = Some(l);
                 } else {
-                    let out = encode(page_class, &l.rows[0].kind);
+                    let out = encode(page_class, &l.steps[0].kind);
                     s.complete(l.id, vec![out], 0.001).unwrap();
                 }
             }
@@ -4726,11 +4729,11 @@ mod fed_tests {
         let (mut s, page_class, _, mic) = talking_sched(3, &[5]); // a system prompt; elements follow it
                                                                   // The prompt runs, reads nothing, and so says nothing.
         let l = lm_launch(&mut s, page_class).unwrap();
-        let RowKind::Autoregressive { tokens, sample, .. } = &l.rows[0].kind else {
+        let StepKind::Autoregressive { tokens, sample, .. } = &l.steps[0].kind else {
             panic!()
         };
         assert_eq!((tokens.as_slice(), *sample), (&[5][..], false));
-        s.complete(l.id, vec![RowOutput::Nothing], 0.001).unwrap();
+        s.complete(l.id, vec![StepOutput::Nothing], 0.001).unwrap();
         assert!(
             lm_launch(&mut s, page_class).is_none(),
             "nothing to read, nothing to say"
@@ -4740,14 +4743,14 @@ mod fed_tests {
         s.append(1, mic, &[(Payload::Bytes(vec![1, 2, 3]), 3)])
             .unwrap();
         let l = lm_launch(&mut s, page_class).unwrap();
-        let RowKind::Autoregressive {
+        let StepKind::Autoregressive {
             tokens,
             embeds,
             sample,
             context,
             start,
             ..
-        } = &l.rows[0].kind
+        } = &l.steps[0].kind
         else {
             panic!()
         };
@@ -4761,14 +4764,14 @@ mod fed_tests {
             ),
             (&[-1, -1, -1][..], 3, true, &[5][..], 1)
         );
-        s.complete(l.id, vec![RowOutput::Token(7)], 0.001).unwrap();
+        s.complete(l.id, vec![StepOutput::Token(7)], 0.001).unwrap();
         // It goes on sampling, no page, until it stops; then it waits for the next element.
         let l = lm_launch(&mut s, page_class).unwrap();
-        let RowKind::Autoregressive { tokens, embeds, .. } = &l.rows[0].kind else {
+        let StepKind::Autoregressive { tokens, embeds, .. } = &l.steps[0].kind else {
             panic!()
         };
         assert_eq!((tokens.as_slice(), embeds.len()), (&[7][..], 0));
-        s.complete(l.id, vec![RowOutput::Token(0)], 0.001).unwrap();
+        s.complete(l.id, vec![StepOutput::Token(0)], 0.001).unwrap();
         assert!(lm_launch(&mut s, page_class).is_none(), "its piece is said");
         assert!(!s.is_empty(), "and the session goes on");
         // The next element: the stop token and the element's positions run as one chunk, laid out from
@@ -4776,13 +4779,13 @@ mod fed_tests {
         s.append(1, mic, &[(Payload::Bytes(vec![4, 5, 6]), 3)])
             .unwrap();
         let l = lm_launch(&mut s, page_class).unwrap();
-        let RowKind::Autoregressive {
+        let StepKind::Autoregressive {
             tokens,
             embeds,
             sample,
             context,
             ..
-        } = &l.rows[0].kind
+        } = &l.steps[0].kind
         else {
             panic!()
         };
@@ -4790,15 +4793,15 @@ mod fed_tests {
             (tokens.as_slice(), embeds.len(), *sample, context.as_slice()),
             (&[0, -1, -1, -1][..], 3, true, &[5, -1, -1, -1, 7][..])
         );
-        s.complete(l.id, vec![RowOutput::Token(8)], 0.001).unwrap();
+        s.complete(l.id, vec![StepOutput::Token(8)], 0.001).unwrap();
         // The input closes while it is still talking: it finishes its piece, and the stop ends it.
         s.close(1, mic).unwrap();
         let l = lm_launch(&mut s, page_class).unwrap();
-        let RowKind::Autoregressive { tokens, .. } = &l.rows[0].kind else {
+        let StepKind::Autoregressive { tokens, .. } = &l.steps[0].kind else {
             panic!()
         };
         assert_eq!(tokens.as_slice(), &[8][..]);
-        s.complete(l.id, vec![RowOutput::Token(0)], 0.001).unwrap();
+        s.complete(l.id, vec![StepOutput::Token(0)], 0.001).unwrap();
         assert!(lm_launch(&mut s, page_class).is_none());
         let events = s.drain_events();
         let text: Vec<i32> = events
@@ -4870,16 +4873,16 @@ mod fed_tests {
         )
         .unwrap();
         let l = lm_launch(&mut s, page_class).unwrap();
-        s.complete(l.id, vec![RowOutput::Nothing], 0.001).unwrap();
+        s.complete(l.id, vec![StepOutput::Nothing], 0.001).unwrap();
         // Positions 2.. come one an element.  The step at position q attends to [q - 5, q]: pages of two,
         // so the first page goes back before the step at 7, the second before the step at 9.
         let mut seen = Vec::new();
         for i in 0..9u8 {
             s.append(1, mic, &[(Payload::Bytes(vec![i]), 1)]).unwrap();
             let l = lm_launch(&mut s, page_class).unwrap();
-            let RowKind::Autoregressive {
+            let StepKind::Autoregressive {
                 start, base, pages, ..
-            } = &l.rows[0].kind
+            } = &l.steps[0].kind
             else {
                 panic!()
             };
@@ -4890,7 +4893,7 @@ mod fed_tests {
                 "the table covers base..=start"
             );
             assert_eq!(l.resource.tokens_ctx, start + 1 - base);
-            s.complete(l.id, vec![RowOutput::Token(7)], 0.001).unwrap();
+            s.complete(l.id, vec![StepOutput::Token(7)], 0.001).unwrap();
         }
         let bases: Vec<u64> = seen.iter().map(|&(_, b, _)| b).collect();
         assert_eq!(bases, vec![0, 0, 0, 0, 0, 2, 2, 4, 4]);
@@ -4948,21 +4951,21 @@ mod fed_tests {
         .unwrap();
         // The prompt runs and samples nothing; the first element is a position of its own, sampled at.
         let l = lm_launch(&mut s, page_class).unwrap();
-        let RowKind::Autoregressive { tokens, sample, .. } = &l.rows[0].kind else {
+        let StepKind::Autoregressive { tokens, sample, .. } = &l.steps[0].kind else {
             panic!()
         };
         assert_eq!((tokens.as_slice(), *sample), (&[5, 6][..], false));
-        s.complete(l.id, vec![RowOutput::Nothing], 0.001).unwrap();
+        s.complete(l.id, vec![StepOutput::Nothing], 0.001).unwrap();
         assert!(lm_launch(&mut s, page_class).is_none());
         s.append(1, mic, &[(Payload::Bytes(vec![1]), 1)]).unwrap();
         let l = lm_launch(&mut s, page_class).unwrap();
-        let RowKind::Autoregressive {
+        let StepKind::Autoregressive {
             tokens,
             embeds,
             sample,
             context,
             ..
-        } = &l.rows[0].kind
+        } = &l.steps[0].kind
         else {
             panic!()
         };
@@ -4970,17 +4973,17 @@ mod fed_tests {
             (tokens.as_slice(), embeds.len(), *sample, context.as_slice()),
             (&[-1][..], 1, true, &[5, 6][..])
         );
-        s.complete(l.id, vec![RowOutput::Token(7)], 0.001).unwrap();
+        s.complete(l.id, vec![StepOutput::Token(7)], 0.001).unwrap();
         // From then on the page rides with the token, one a step, as a talker's does.
         s.append(1, mic, &[(Payload::Bytes(vec![2]), 1)]).unwrap();
         let l = lm_launch(&mut s, page_class).unwrap();
-        let RowKind::Autoregressive {
+        let StepKind::Autoregressive {
             tokens,
             embeds,
             sample,
             context,
             ..
-        } = &l.rows[0].kind
+        } = &l.steps[0].kind
         else {
             panic!()
         };
@@ -4988,7 +4991,7 @@ mod fed_tests {
             (tokens.as_slice(), embeds.len(), *sample, context.len()),
             (&[7][..], 1, true, 0)
         );
-        s.complete(l.id, vec![RowOutput::Token(8)], 0.001).unwrap();
+        s.complete(l.id, vec![StepOutput::Token(8)], 0.001).unwrap();
         assert!(
             lm_launch(&mut s, page_class).is_none(),
             "the next position has not come"
@@ -5024,7 +5027,7 @@ mod fed_tests {
         s.append(1, mic, &[(Payload::Bytes(vec![1]), 1)]).unwrap();
         let before = s.arena.available(kv);
         let l = lm_launch(&mut s, page_class).unwrap();
-        s.complete(l.id, vec![RowOutput::Token(0)], 0.001).unwrap();
+        s.complete(l.id, vec![StepOutput::Token(0)], 0.001).unwrap();
         assert!(
             lm_launch(&mut s, page_class).is_none(),
             "stopped: it waits for more"
@@ -5121,10 +5124,10 @@ mod fed_tests {
             };
             upstream_launches += 1;
             let outs = l
-                .rows
+                .steps
                 .iter()
                 .map(|r| {
-                    let RowKind::Autoregressive {
+                    let StepKind::Autoregressive {
                         tokens,
                         sample,
                         emit,
@@ -5142,9 +5145,9 @@ mod fed_tests {
                         tokens.len() as u64,
                     );
                     if *sample {
-                        RowOutput::TokenAnd(7, vec![extra])
+                        StepOutput::TokenAnd(7, vec![extra])
                     } else {
-                        RowOutput::Elements(vec![extra])
+                        StepOutput::Elements(vec![extra])
                     }
                 })
                 .collect();
@@ -5248,17 +5251,17 @@ mod denoise_reads_tests {
     }
 
     /// The denoiser's output on its last step: a byte.
-    fn a_byte(_: &RowKind) -> RowOutput {
-        RowOutput::Elements(vec![(Payload::Bytes(vec![1]), 1)])
+    fn a_byte(_: &StepKind) -> StepOutput {
+        StepOutput::Elements(vec![(Payload::Bytes(vec![1]), 1)])
     }
 
     /// The encoder fills a page per position (sampling 7 when asked); the denoiser gives `last` on its last
-    /// step.  Returns the batches as (stepper, rows) and the events.
+    /// step.  Returns the batches as (stepper, steps) and the events.
     fn run(
         s: &mut Scheduler,
         hidden: ClassId,
-        last: impl Fn(&RowKind) -> RowOutput,
-    ) -> (Vec<(StepperId, Vec<RowKind>)>, Vec<Event>) {
+        last: impl Fn(&StepKind) -> StepOutput,
+    ) -> (Vec<(StepperId, Vec<StepKind>)>, Vec<Event>) {
         let (mut batches, mut events) = (Vec::new(), Vec::new());
         for _ in 0..20 {
             let ls = s.schedule(0);
@@ -5267,10 +5270,10 @@ mod denoise_reads_tests {
             }
             for l in ls {
                 let outs = l
-                    .rows
+                    .steps
                     .iter()
                     .map(|r| match &r.kind {
-                        RowKind::Autoregressive {
+                        StepKind::Autoregressive {
                             tokens,
                             sample,
                             emit,
@@ -5284,21 +5287,21 @@ mod denoise_reads_tests {
                                 tokens.len() as u64,
                             );
                             if *sample {
-                                RowOutput::TokenAnd(7, vec![extra])
+                                StepOutput::TokenAnd(7, vec![extra])
                             } else {
-                                RowOutput::Elements(vec![extra])
+                                StepOutput::Elements(vec![extra])
                             }
                         }
-                        RowKind::Denoise {
+                        StepKind::Denoise {
                             denoise_step: step,
                             num_inference_steps: steps,
                             ..
                         } if step + 1 == *steps => last(&r.kind),
-                        RowKind::Denoise { .. } => RowOutput::Nothing,
-                        RowKind::Window { .. } => unreachable!(),
+                        StepKind::Denoise { .. } => StepOutput::Nothing,
+                        StepKind::Window { .. } => unreachable!(),
                     })
                     .collect();
-                batches.push((l.stepper, l.rows.iter().map(|r| r.kind.clone()).collect()));
+                batches.push((l.stepper, l.steps.iter().map(|r| r.kind.clone()).collect()));
                 s.complete(l.id, outs, 0.001).unwrap();
             }
             events.extend(s.drain_events());
@@ -5306,10 +5309,10 @@ mod denoise_reads_tests {
         (batches, events)
     }
 
-    /// The pages of every element of a denoising row's input, in order.
-    fn input_pages(kind: &RowKind) -> Vec<PageId> {
-        let RowKind::Denoise { elements, .. } = kind else {
-            panic!("not a denoising row")
+    /// The pages of every element of a denoising step's input, in order.
+    fn input_pages(kind: &StepKind) -> Vec<PageId> {
+        let StepKind::Denoise { elements, .. } = kind else {
+            panic!("not a denoising step")
         };
         elements
             .iter()
@@ -5330,8 +5333,8 @@ mod denoise_reads_tests {
         assert_eq!(steppers, vec![0, 0, 1, 1, 1]);
         let first = input_pages(&batches[2].1[0]);
         assert_eq!(first.len(), 6);
-        for (_, rows) in &batches[3..] {
-            assert_eq!(input_pages(&rows[0]), first);
+        for (_, steps) in &batches[3..] {
+            assert_eq!(input_pages(&steps[0]), first);
         }
         assert_eq!(
             events.last(),
@@ -5340,7 +5343,7 @@ mod denoise_reads_tests {
         );
         // What it read goes back once it is done, and so do its latents.
         assert!(first.iter().all(|&p| s.arena.refcount(hidden, p) == 0));
-        let RowKind::Denoise { pages, .. } = &batches[2].1[0] else {
+        let StepKind::Denoise { pages, .. } = &batches[2].1[0] else {
             unreachable!()
         };
         assert!(pages.iter().all(|&p| s.arena.refcount(latent, p) == 0));
@@ -5372,8 +5375,8 @@ mod denoise_reads_tests {
             batches.iter().map(|l| l.0).collect::<Vec<_>>(),
             vec![0, 0, 1, 1, 1]
         );
-        for (_, rows) in &batches[2..] {
-            let RowKind::Denoise { elements, .. } = &rows[0] else {
+        for (_, steps) in &batches[2..] {
+            let StepKind::Denoise { elements, .. } = &steps[0] else {
                 unreachable!()
             };
             // Every hidden state (an element a prefill chunk, a page a position), then the bytes.
@@ -5429,7 +5432,7 @@ mod denoise_reads_tests {
             .iter()
             .filter(|l| l.0 == 0)
             .map(|l| match &l.1[0] {
-                RowKind::Autoregressive { tokens, sample, .. } => (tokens.len(), *sample),
+                StepKind::Autoregressive { tokens, sample, .. } => (tokens.len(), *sample),
                 _ => unreachable!(),
             })
             .collect();
@@ -5447,11 +5450,11 @@ mod denoise_reads_tests {
     fn a_denoiser_hands_its_state_to_its_output() {
         let (mut s, hidden, latent, p) = setup();
         open(&mut s, p, &[1, 2, 3, 4, 5, 6], 0);
-        let own = |kind: &RowKind| {
-            let RowKind::Denoise { pages, .. } = kind else {
+        let own = |kind: &StepKind| {
+            let StepKind::Denoise { pages, .. } = kind else {
                 unreachable!()
             };
-            RowOutput::Elements(vec![(
+            StepOutput::Elements(vec![(
                 Payload::Pages {
                     class: latent,
                     pages: pages.clone(),
@@ -5460,7 +5463,7 @@ mod denoise_reads_tests {
             )])
         };
         let (batches, events) = run(&mut s, hidden, own);
-        let RowKind::Denoise { pages, .. } = &batches.last().unwrap().1[0] else {
+        let StepKind::Denoise { pages, .. } = &batches.last().unwrap().1[0] else {
             unreachable!()
         };
         // The client gets the very page that was denoised, and once it has read it the page goes back.
@@ -5492,11 +5495,11 @@ mod denoise_reads_tests {
                 }
                 for l in ls {
                     let outs = l
-                        .rows
+                        .steps
                         .iter()
                         .map(|r| match &r.kind {
-                            RowKind::Autoregressive { tokens, emit, .. } => {
-                                RowOutput::Elements(vec![(
+                            StepKind::Autoregressive { tokens, emit, .. } => {
+                                StepOutput::Elements(vec![(
                                     Payload::Pages {
                                         class: hidden,
                                         pages: emit[..tokens.len()].to_vec(),
@@ -5504,29 +5507,29 @@ mod denoise_reads_tests {
                                     tokens.len() as u64,
                                 )])
                             }
-                            RowKind::Denoise {
+                            StepKind::Denoise {
                                 denoise_step: step,
                                 pages,
                                 ..
-                            } if early && *step == 0 => RowOutput::Elements(vec![(
+                            } if early && *step == 0 => StepOutput::Elements(vec![(
                                 Payload::Pages {
                                     class: latent,
                                     pages: pages.clone(),
                                 },
                                 1,
                             )]),
-                            RowKind::Denoise {
+                            StepKind::Denoise {
                                 denoise_step: step,
                                 num_inference_steps: steps,
                                 ..
-                            } if step + 1 == *steps => RowOutput::Elements(vec![(
+                            } if step + 1 == *steps => StepOutput::Elements(vec![(
                                 Payload::Pages {
                                     class: latent,
                                     pages: other.clone(),
                                 },
                                 1,
                             )]),
-                            _ => RowOutput::Nothing,
+                            _ => StepOutput::Nothing,
                         })
                         .collect();
                     s.complete(l.id, outs, 0.001).unwrap();

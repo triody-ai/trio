@@ -363,19 +363,19 @@ class Llama(Stepper):
             out = out + torch.sigmoid(F.linear(h, w[f"{i}.shared_gate"])) * F.linear(self.silu_mul(gate, up), w[f"{i}.down"])
         return out
 
-    def logits(self, rows: list) -> tuple[torch.Tensor, Sampling]:
+    def logits(self, steps: list) -> tuple[torch.Tensor, Sampling]:
         """The sampling rows' logits and parameters: from a decode graph, a prefill graph, or eagerly."""
-        if self.graphs is not None and self.graphs.fits(rows):
-            return self.graphs.run(rows), Sampling.build(rows, self.device)
-        if self.prefill is not None and self.prefill.fits(rows):
-            return self.prefill.run(rows), Sampling.build(rows, self.device)
-        batch = ArBatch.build(rows, self.tpp, self.ppc, self.device)
+        if self.graphs is not None and self.graphs.fits(steps):
+            return self.graphs.run(steps), Sampling.build(steps, self.device)
+        if self.prefill is not None and self.prefill.fits(steps):
+            return self.prefill.run(steps), Sampling.build(steps, self.device)
+        batch = ArBatch.build(steps, self.tpp, self.ppc, self.device)
         return self.forward(batch), batch.sampling
 
     @torch.inference_mode()
-    def step(self, rows: list) -> list:
-        logits, s = self.logits(rows)
-        outs: list = [None] * len(rows)
+    def step(self, steps: list) -> list:
+        logits, s = self.logits(steps)
+        outs: list = [None] * len(steps)
         if s.rows:
             penalize(logits, s)
             tokens = sample(logits, s, self.generator).tolist()

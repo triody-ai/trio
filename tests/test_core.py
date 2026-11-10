@@ -29,7 +29,7 @@ def run(s, token, max_ticks=50):
             continue  # held: the clock jumps to when it is due
         for l in batches:
             outs = []
-            for r in l.rows:
+            for r in l.steps:
                 if r.kind == "autoregressive":
                     outs.append(token if r.sample else None)
                 elif r.kind == "window":
@@ -46,10 +46,10 @@ def test_generation_round_trip():
     s.open(1, LM_PLAN, {"lm": ("tokens", [1, 2, 3, 4, 5, 6, 7])}, {"lm": {"max_new": 3, "eos": [-1]}})
     batches = s.schedule(0)
     assert len(batches) == 1
-    (row,) = batches[0].rows
-    assert (row.kind, row.tokens, row.start, row.sample) == ("autoregressive", [1, 2, 3, 4, 5], 0, False)
-    assert len(row.pages) == 2
-    assert row.sampling["max_new"] == 3
+    (step,) = batches[0].steps
+    assert (step.kind, step.tokens, step.start, step.sample) == ("autoregressive", [1, 2, 3, 4, 5], 0, False)
+    assert len(step.pages) == 2
+    assert step.sampling["max_new"] == 3
     s.complete(batches[0].id, [None], 0.001)
     events = run(s, 9)
     outputs = [e for e in events if e[0] == "output"]
@@ -89,11 +89,11 @@ def test_map_pipeline_and_truncate():
     s.open(2, pipeline, {"lm": ("tokens", [1, 2, 3])}, {"lm": {"max_new": 8, "eos": []}})
     for _ in range(4):
         for l in s.schedule(0):
-            s.complete(l.id, [5 if r.kind == "autoregressive" else [(("bytes", b"\0\0"), 2)] for r in l.rows], 0.001)
+            s.complete(l.id, [5 if r.kind == "autoregressive" else [(("bytes", b"\0\0"), 2)] for r in l.steps], 0.001)
     s.events()
     s.truncate(2, "lm.text", 1)
     (batch,) = s.schedule(0)
-    (row,) = batch.rows
+    (row,) = batch.steps
     assert row.kind == "autoregressive" and row.start + len(row.tokens) == 4
 
 
@@ -110,7 +110,7 @@ def test_diffusion_node():
         if not batches:
             break
         for l in batches:
-            (r,) = l.rows
+            (r,) = l.steps
             assert r.kind == "denoise" and r.cond == ("tokens", [207]) and len(r.pages) == 2
             steps.append(r.denoise_step)
             s.complete(l.id, [[(("bytes", b"\1"), 1)] if r.denoise_step + 1 == r.num_inference_steps else None], 0.001)

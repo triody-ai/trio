@@ -60,10 +60,10 @@ def main() -> None:
         if not batches:
             break
         for batch in batches:
-            rows = batch.rows
-            shape = (len(rows), sum(len(r.tokens) for r in rows))
+            steps = batch.steps
+            shape = (len(steps), sum(len(r.tokens) for r in steps))
             t1 = time.perf_counter()
-            outputs = engine.steppers[batch.stepper].step(rows)
+            outputs = engine.steppers[batch.stepper].step(steps)
             engine._sync()
             dt = time.perf_counter() - t1
             steps[shape].append(dt)

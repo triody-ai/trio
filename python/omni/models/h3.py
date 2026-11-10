@@ -306,8 +306,8 @@ def ref_positions(text: int, canvas: Canvas, references: tuple) -> torch.Tensor:
                              dtype=torch.float64)
         return origin + torch.cat([torch.zeros(1, dtype=torch.float64), spans[:-1].cumsum(0)])
 
-    def audio(rows: list, latents: int, t: float, wg: torch.Tensor) -> None:
-        rows.append(torch.stack([(t + torch.arange(latents, dtype=torch.float64)).repeat(STEREO),
+    def audio(steps: list, latents: int, t: float, wg: torch.Tensor) -> None:
+        steps.append(torch.stack([(t + torch.arange(latents, dtype=torch.float64)).repeat(STEREO),
                                  torch.zeros(STEREO * latents, dtype=torch.float64),
                                  torch.cat([torch.full((latents,), float(wg[0]), dtype=torch.float64),
                                             torch.full((latents,), float(wg[-1]), dtype=torch.float64)])], dim=-1))
@@ -613,10 +613,10 @@ class Vision(Stepper):
         return x.reshape(gh * gw, 3 * t * p * p)
 
     @torch.inference_mode()
-    def step(self, rows: list) -> list:
+    def step(self, steps: list) -> list:
         outs = []
         ppc = self.view.shape[1]
-        for r in rows:
+        for r in steps:
             pages, elems = list(r.emit), []
             for _, n, (_, data) in r.elements:
                 _, frames = unpack(data)
@@ -718,16 +718,16 @@ class Encoder(Llama):
             b.arena.core.free(b.kv_class, pages)
 
     @torch.inference_mode()
-    def step(self, rows: list) -> list:
-        if any(r.sample for r in rows):
+    def step(self, steps: list) -> list:
+        if any(r.sample for r in steps):
             raise ValueError("the encoder samples nothing: give it max_new 0")
-        batch = ArBatch.build(rows, self.tpp, self.ppc, self.device)
+        batch = ArBatch.build(steps, self.tpp, self.ppc, self.device)
         after = None
-        if any(r.embeds for r in rows):
+        if any(r.embeds for r in steps):
             ids = batch.input_ids
             x = self.w["embed"][ids.clamp(min=0)]
             given = (ids < 0).nonzero()[:, 0]
-            pages = torch.tensor([p for r in rows for p in r.embeds], device=self.device)
+            pages = torch.tensor([p for r in steps for p in r.embeds], device=self.device)
             ppc = self.seen.shape[1]
             seen = self.seen[pages // ppc, pages % ppc]  # [n, 1 + deepstack, hidden]
             x[given] = seen[:, 0]
@@ -738,14 +738,14 @@ class Encoder(Llama):
 
             # A prompt chunk carries what came before it, so its pictures' positions are laid out over all of it.
             cols = [vision_positions(r.context + r.tokens, list(zip(r.cond[1][::2], r.cond[1][1::2])))[:, r.start :]
-                    for r in rows]
+                    for r in steps]
             batch.rope = torch.from_numpy(np.concatenate(cols, axis=1)).to(self.device)
             x = self.residual(batch, x, after)
         else:
             x = self.residual(batch)
         ppc = self.hidden.shape[1]
         outs, at = [], 0
-        for r in rows:
+        for r in steps:
             n = len(r.tokens)
             pages = list(r.emit[:n])
             idx = torch.tensor(pages, device=self.hidden.device)  # the transformer's arena, perhaps another GPU
@@ -1081,10 +1081,10 @@ class H3(Stepper):
         audio.copy_(torch.randn(cv.audio_rows, cv.audio_channels, generator=g))
 
     @torch.inference_mode()
-    def step(self, rows: list) -> list | None:
+    def step(self, steps: list) -> list | None:
         g = self.group
         outs = []
-        for r in rows:
+        for r in steps:
             layout = self.layout(r)
             cv = layout.canvas
             empty = partial(torch.empty, dtype=torch.float32, device=self.device)
@@ -1261,7 +1261,7 @@ def reference(path) -> object:
                                                                    MiniMaxH3VideoReference)
 
     suffix = Path(str(path)).suffix.lower()
-    kind = MiniMaxH3ImageReference if suffix in PICTURE_FILES else MiniMaxH3AudioReference if suffix in SOUND_FILES \
+    kind = MiniMaxH3ImageReference if suffix in PICTURE_FILES else MiniMaxH3AudioReference if suffix in SOUND_FILES\
         else MiniMaxH3VideoReference
     return kind.from_file(str(path))
 
@@ -1451,12 +1451,12 @@ class Conditioner(Stepper):
         mean, std = self.stats(self.audio_vae)
         return ((z - mean.view(1, 1, -1)) / std.view(1, 1, -1)).reshape(-1, z.shape[-1])
 
-    def step(self, rows: list) -> list:
+    def step(self, steps: list) -> list:
         """Each element's rows into pages, a row a page: frames' condition latents, patchified as the video's rows
         are; a sound's audio rows, the front of their pages."""
         outs = []
         ppc = self.rows.shape[1]
-        for r in rows:
+        for r in steps:
             pages, elems = list(r.emit), []
             for _, n, (_, data) in r.elements:
                 kind, x = unpack(data)
@@ -1609,10 +1609,10 @@ class Decoder(Stepper):
     def end(self, session: int) -> None:
         self.videos.pop(session, None)
 
-    def step(self, rows: list) -> list | None:
+    def step(self, steps: list) -> list | None:
         g = self.group
         outs = []
-        for r in rows:
+        for r in steps:
             if r.session not in self.videos:
                 cv = self.geometry.canvas(*r.cond[1]) if r.cond else self.canvas
                 if g.leader:

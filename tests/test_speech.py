@@ -22,9 +22,9 @@ class FakeOrpheus(Stepper):
     def bind(self, b: Binding) -> None:
         pass
 
-    def step(self, rows):
+    def step(self, steps):
         outs = []
-        for r in rows:
+        for r in steps:
             if not r.sample:
                 outs.append(None)
                 continue
