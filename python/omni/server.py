@@ -747,20 +747,25 @@ class Mic:
 
     Where a call's frames begin is the server's to say.  On the call's first beat what has come is short of a
     frame, and the frame is made up with silence before it: from then on a frame's worth has come by every
-    beat, and the call is in step having waited for nothing.  A message's worth is left behind at that first
-    beat, so a packet a moment late is not a beat missed.  A client that sends a whole frame at a time has
+    beat, and the call is in step having waited for nothing: once, as the call is set up, not at every beat.
+    If its last message came only just before that first beat it is left behind for the next, so a packet a
+    moment late is not a beat missed.  A client that sends a whole frame at a time has
     nothing to trim and waits for the beat each time; one that sends a few milliseconds at a time does not."""
+
+    #: How fresh a call's last message may be at its first beat and still be counted on: a message that came
+    #: this close to the beat will, another time, come after it.
+    JITTER = 0.005
 
     def __init__(self, frame: int, say=None):
         self.frame = frame  # bytes
         self.say = say  # tells the client something, once it is known
         self.pcm = bytearray()
-        self.most = 0  # the largest message so far
+        self.last = (0, 0.0)  # the last message: its bytes and when it came
         self.heard = 0  # frames taken
 
     def push(self, pcm: bytes) -> None:
         self.pcm += pcm
-        self.most = max(self.most, len(pcm))
+        self.last = (len(pcm), time.monotonic())
 
     def take(self) -> tuple[bytes | None, int]:
         """This beat's frame, and the bytes of silence put before its audio (the first frame's only); or None,
@@ -769,7 +774,8 @@ class Mic:
         if not self.heard:
             if not self.pcm:
                 return None, 0
-            keep = min(len(self.pcm), self.most, self.frame // 2) & ~1
+            size, came = self.last
+            keep = min(len(self.pcm), size, self.frame // 2) & ~1 if time.monotonic() - came < self.JITTER else 0
             silence = max(0, self.frame - (len(self.pcm) - keep))
         elif len(self.pcm) >= 3 * self.frame:
             del self.pcm[: self.frame]  # two frames behind and falling: the oldest is let go, not the call

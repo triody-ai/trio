@@ -173,3 +173,19 @@ def test_calls_out_of_step_are_given_on_one_beat():
     assert all(abs((b - a) - 0.08) < 0.02 for a, b in zip(times, times[1:]))  # a beat a frame time
     assert sorted(clocks) == sorted((s, stream) for s in (1, 2, 3) for stream in ("mic", "mimi_dec.pcm"))
     assert sorted(s for s, _ in said) == [1, 2, 3] and all(-80 <= ms <= 0 for _, ms in said)
+
+
+def test_a_call_in_step_holds_nothing_back():
+    """A call's last message came well before its first beat: all of it goes into the first frame, so the call
+    waits for the beat by no more than its messages are apart.  Come only just before, it is kept for the next."""
+    from omni.server import Mic
+
+    frame, chunk = 3840, 960
+    settled = Mic(frame)
+    settled.push(bytes(chunk))
+    settled.last = (chunk, settled.last[1] - 1.0)
+    assert settled.take()[1] == frame - chunk and not settled.pcm
+    fresh = Mic(frame)
+    fresh.push(bytes(chunk))
+    fresh.push(bytes(chunk))
+    assert fresh.take()[1] == frame - chunk and len(fresh.pcm) == chunk
