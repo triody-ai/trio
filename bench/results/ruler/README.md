@@ -252,6 +252,32 @@ Not done: a call whose path to the server is slower than another's arrives that 
 server does not yet tell it so; on one machine the wire is the same for all, and the hold takes up a few
 milliseconds of difference.
 
+### Part of the stall was the ruler's
+
+The journal settled where the stalls were. At 64 and 96 calls the engine's own time from a frame given to its
+answer made never passed 57 and 74 ms, while the client read frames 98 and 125 ms late; and the client's own
+lag giving frames, 4 ms at p99, was 20 to 54 ms at its worst. The client was pausing: Python's collector,
+walking tens of thousands of records. A pause of the ruler reads as every call late together, which is what
+the stalls looked like. The client now runs with the collector off (`bench: the ruler does not pause`), and
+its worst lag fell to 5 to 10 ms.
+
+Calls in step again, two runs a level (`personaplex-call-*-nogc-x2.json`):
+
+| calls | lateness p50 / p99 / max | frames later than 80 ms | calls wholly within 80 ms / 160 ms |
+|---|---|---|---|
+| 64 | 43 / 50 to 53 / 60 ms | **0 and 0 of 24 000** | 64 and 64 / 64 |
+| 96 | 54 to 56 / 66 / 86 and 126 ms | 59 and 192 of 36 000 | 37 and 0 / 96 |
+| 128 | 65 to 68 / 80 and 197 / 90 and 217 ms | 419 and 1 172 of 48 000 | 32 and 0 / 128 and 0 |
+
+**64 calls, no frame late, both runs.** Every number above this section that was read by the client before
+this (the three-run tables, the calls out of step, with and without the clock) has the client's pauses in
+its tail: the medians stand, the late-frame counts are too high by some amount nobody measured. vLLM-Omni's
+runs were driven by its own client in a process with the collector on, 24 calls at most; its tails may carry
+the same and were not run again.
+
+What is left at 96 and 128 is the engine's: its own given-to-made reached 118 ms once at 96 calls, a frame
+time or two in a call where a step takes twice its time. That one is real and still not understood.
+
 ## Qwen3-Omni-30B, omni and vLLM-Omni, two H100s (2026-11-10)
 
 `modal run scripts/modal_omni_compare.py --gpu 'H100!:2' --engines omni,vllm-omni-official --no-theirs`,
