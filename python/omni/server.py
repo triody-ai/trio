@@ -686,9 +686,11 @@ def create_app(server: Server) -> Starlette:
                             # The call's clock starts with its first frame: frame f is given at start + f periods
                             # and its answer is due a period later.  Dated, the scheduler holds a step for the
                             # calls whose frames are still coming instead of running each as it arrives.
-                            # The lead is the wire's: the answer is to be heard by then, not made by then.
+                            # The lead is the wire's (8 ms from the engine to a client beside it, measured): the
+                            # answer is to be heard by then, not made by then.  It is also what a held batch
+                            # cannot spend waiting for a call whose frame is late, so it is no larger.
                             period = duplex_frame() / server.sample_rate
-                            clock = Clock(time.monotonic() + period, 1 / period, lead=period / 4)
+                            clock = Clock(time.monotonic() + period, 1 / period, lead=period / 8)
                             server.engine.clock(session, "mic", clock)
                             server.engine.clock(session, "mimi_dec.pcm", clock)
                             dated = True
