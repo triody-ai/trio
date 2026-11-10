@@ -79,6 +79,8 @@ def replay(journal, sessions: int | None = None, cost: dict[str, float] | None =
         source[sid], opened[sid] = a[0], at
         todo.append((at, len(todo), ("open", (sid, pipeline, prompts, sampling, clocks, conds, at, inputs))))
         for ns2, name, a2, _ in after[a[0]]:
+            if name == "clock":  # its start is a time of day: moved with the session
+                a2 = (a2[0], a2[1], (a2[2][0] - ns + at, *a2[2][1:]))
             todo.append((at + ns2 - ns, len(todo), (name, (sid, *a2[1:]))))
     heapq.heapify(todo)
 

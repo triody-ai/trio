@@ -298,6 +298,25 @@ class Engine:
             self.core.append(session, stream, elements)
             self.wake.notify()
 
+    def append_all(self, given: list[tuple[int, str, list]]) -> None:
+        """`append`, for everything that came at once: [(session, stream, elements), ...] under one lock and one
+        wake, so the scheduler sees the frames of a hundred calls together and not a hundred times one.  A
+        session that is gone, or one past its stream's buffer, is passed over."""
+        with self.wake:
+            for session, stream, elements in given:
+                try:
+                    self.core.append(session, stream, elements)
+                except (ValueError, KeyError) as e:
+                    log.debug("append to %s of session %d: %s", stream, session, e)
+            self.wake.notify()
+
+    def clock(self, session: int, stream: str, clock: Clock) -> None:
+        """Date a stream of an open session.  `open` takes the clocks known when the session comes in; one the
+        world sets (a call's microphone starts when the caller's first frame comes) is given here, then."""
+        with self.wake:
+            self.core.clock(session, stream, clock.ns())
+            self.wake.notify()
+
     def close(self, session: int, stream: str) -> None:
         """Nothing more comes on a stream the client gives: its readers finish what is there and end."""
         with self.wake:
@@ -336,8 +355,11 @@ class Engine:
             if self.workers:
                 if not batches and (self.flying or self.core.wake_ns() is not None):
                     # A worker that lands ticks for itself; a session coming in wakes this thread too; a batch
-                    # held for its deadline is ticked for when it is due.
+                    # held for its deadline is ticked for when it is due.  Woken, whatever woke it is ticked
+                    # for at once (the caller steps again): input that comes while a batch is held is what the
+                    # batch was held for, and must not wait out the rest of the hold.
                     self.wake.wait(timeout=self._nap())
+                    return True
                 if batches or self.flying:
                     return True
         if not batches:

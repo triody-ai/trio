@@ -15,7 +15,7 @@ import pickle
 import time
 
 SETUP = {"pool", "page_class", "reserve", "release", "alloc", "free", "register"}
-INPUT = {"open", "append", "close", "truncate", "abort"}
+INPUT = {"open", "append", "close", "truncate", "abort", "clock"}
 
 
 class Journal:

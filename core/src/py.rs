@@ -556,6 +556,16 @@ impl PyScheduler {
         self.inner.abort(id)
     }
 
+    /// Date a stream of a session that is open: `clock` is (start_ns, rate, lead_ns), as `open` takes them.
+    fn clock(&mut self, id: u64, stream: &str, clock: &Bound<'_, PyAny>) -> PyResult<()> {
+        let s = self.stream(id, stream)?;
+        let clock =
+            clock_from_py(clock)?.ok_or_else(|| PyValueError::new_err("a clock, not None"))?;
+        self.inner
+            .clock(id, s, clock)
+            .map_err(PyValueError::new_err)
+    }
+
     fn truncate(&mut self, id: u64, stream: &str, pos: u64) -> PyResult<()> {
         let s = self.stream(id, stream)?;
         self.inner

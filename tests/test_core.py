@@ -140,3 +140,42 @@ def test_a_stepper_advances_one_way():
     for bad in ({}, {"autoregressive": True, "stride": 2}, {"steps": 3, "lookback": 1}, {"stride": 2, "first": 3}):
         with pytest.raises(ValueError):
             s.register("x", max_num_batched_tokens=8, max_batch_size=8, **bad)
+
+
+def test_a_stream_dated_after_open_holds_its_batch_for_who_is_still_coming():
+    """Two calls' microphones, a frame each, 10 ms apart.  Undated, each frame is a batch of its own the moment it
+    comes.  Dated when the first frame comes (a call's clock starts then), the first waits for the second and the
+    two ride one batch: a step is paid for once."""
+    ms = 1_000_000
+    pipeline = {"nodes": [{"name": "enc", "stepper": "enc", "inputs": ["mic"], "outputs": ["enc.codes"]}],
+                "streams": [{"name": "mic", "buffer": 8}, {"name": "enc.codes"}], "outputs": ["enc.codes"]}
+    frame = [(("bytes", b"\0\0"), 1)]
+
+    def calls(dated: bool) -> list[int]:
+        s = PyScheduler(8 * MB, 2 * MB)
+        s.register("enc", max_num_batched_tokens=64, max_batch_size=8, stride=1, period=0.01, budget=0.005)
+        sizes = []
+        for session in (1, 2):  # both calls are open before either speaks
+            s.open(session, pipeline, {})
+        for session, at in ((1, 0), (2, 10 * ms)):
+            s.append(session, "mic", frame)
+            if dated:
+                s.clock(session, "mic", (at + 80 * ms, 12.5, 0))
+                s.clock(session, "enc.codes", (at + 80 * ms, 12.5, 0))
+            for batch in s.schedule(at):
+                sizes.append(len(batch.steps))
+                s.complete(batch.id, [frame for _ in batch.steps], 0.005)
+        while (wake := s.wake_ns()) is not None:
+            for batch in s.schedule(wake):
+                sizes.append(len(batch.steps))
+                s.complete(batch.id, [frame for _ in batch.steps], 0.005)
+        return sizes
+
+    assert calls(dated=False) == [1, 1]
+    assert calls(dated=True) == [2]
+    import pytest
+
+    s, _ = lm_scheduler()
+    s.open(1, LM_PLAN, {"lm": ("tokens", [1])})
+    with pytest.raises(ValueError, match="unknown session"):
+        s.clock(9, "lm.text", (0, 1.0, 0))
