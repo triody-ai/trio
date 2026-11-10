@@ -15,7 +15,7 @@ pub struct Resource {
     pub tokens: u64,
     /// Tokens times context length: attention work.
     pub tokens_ctx: u64,
-    /// Bytes of per-request state read: KV traffic.
+    /// Bytes of per-session state read: KV traffic.
     pub state_bytes: u64,
 }
 

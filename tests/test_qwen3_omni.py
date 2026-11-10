@@ -103,11 +103,11 @@ def hf_run(model, prompt, thinker_new, talker_new, speaker="Ethan"):
 
 def omni_run(path, prompt, thinker_new, talker_new, speaker="ethan", context=64, chunk=25, first=1, tpp=4,
              device="cpu", overlap=None):
-    """Run the plan, greedy everywhere: the text, the codes [groups, frames] and the audio.  code2wav decodes
+    """Run the pipeline, greedy everywhere: the text, the codes [groups, frames] and the audio.  code2wav decodes
     `chunk` frames a step, the first `first`, each with `context` frames before it (by default more than any
     test's answer: every chunk sees all that came before, as transformers' one decode does).  On several
     devices the thinker has the first, the talker and code2wav the last."""
-    from omni import plan
+    from omni import pipeline
     from omni.engine import Engine, chunk_for
     from omni.models.qwen3_omni import Code2Wav, Talker, Thinker
 
@@ -118,12 +118,12 @@ def omni_run(path, prompt, thinker_new, talker_new, speaker="ethan", context=64,
     last = len(engine.devices) - 1
     for i, s in enumerate(steppers):
         engine.add(s, device=0 if i == 0 else last, emit_device=last if i == 0 else None)
-    p = plan.qwen3_omni()
+    p = pipeline.qwen3_omni()
     p.output(p.stream("talker.codes"))
     t, k = "thinker", "talker"
     users = user_spans(prompt)
     events = []
-    engine.submit(
+    engine.open(
         p,
         {t: ("tokens", prompt), k: ("tokens", [-1] * (sum(e - s for s, e in zip(users[::2], users[1::2])) + 9))},
         {t: {"max_new": thinker_new, "eos": [IM_END], "temperature": 0.0},
@@ -176,7 +176,7 @@ def test_chunks_are_the_whole_decode(tmp_path, chunk, first):
 @pytest.mark.parametrize("overlap", [False, True])
 def test_two_devices_answer_as_one(tmp_path, overlap):
     """The thinker in one arena, the talker and code2wav in another (two pools of one allocator), with and
-    without a lane per device: the answer one device gives."""
+    without a worker per device: the answer one device gives."""
     model = make(tmp_path)
     hf_text, hf_codes, hf_wav = hf_run(model, PROMPT, thinker_new=6, talker_new=9)
     text, codes, wav = omni_run(tmp_path, PROMPT, thinker_new=6, talker_new=9, device="cpu,cpu", overlap=overlap)
@@ -211,7 +211,7 @@ def test_graphs_match_transformers_on_cuda(tmp_path, again):
 @pytest.mark.gpu
 @pytest.mark.skipif(torch.cuda.device_count() < 2, reason="needs two GPUs")
 def test_two_gpus_match_transformers(tmp_path):
-    """The thinker on one GPU, the talker and code2wav on the other, each device on a lane of its own."""
+    """The thinker on one GPU, the talker and code2wav on the other, each device on a worker of its own."""
     torch.backends.cuda.matmul.allow_tf32 = False
     model = make(tmp_path, head_dim=16)
     hf_text, hf_codes, hf_wav = hf_run(model, PROMPT, thinker_new=6, talker_new=12)
@@ -247,7 +247,7 @@ def test_predictor_graph_matches_eager(tmp_path):
 
 def test_requests_together_sound_as_alone(tmp_path):
     """Two answers at once: the talker batches its rows, code2wav its equal windows; each is what it is alone."""
-    from omni import plan
+    from omni import pipeline
     from omni.engine import Engine, chunk_for
     from omni.models.qwen3_omni import Code2Wav, Talker, Thinker
 
@@ -259,21 +259,21 @@ def test_requests_together_sound_as_alone(tmp_path):
     engine = Engine("cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
     for s in steppers:
         engine.add(s)
-    p = plan.qwen3_omni()
+    p = pipeline.qwen3_omni()
     t, k = "thinker", "talker"
     events = []
     for prompt in prompts:
         users = user_spans(prompt)
-        engine.submit(
+        engine.open(
             p, {t: ("tokens", prompt), k: ("tokens", [-1] * (sum(e - s for s, e in zip(users[::2], users[1::2])) + 9))},
             {t: {"max_new": 6, "eos": [IM_END], "temperature": 0.0},
              k: {"max_new": 10, "eos": [EOS], "temperature": 0.0, "repetition_penalty": 1.05}},
             conds={t: ("tokens", [*prompt[-3:], *users]), k: ("tokens", [SPEAKERS["ethan"]])}, on_event=events.append)
     while engine.step():
         pass
-    for rid, (text, _, wav) in zip(sorted({e[1] for e in events}), alone):
-        assert [e[5][1][0] for e in events if e[0] == "output" and e[1] == rid and e[2] == "thinker.text"] == text
-        pcm = b"".join(e[5][1] for e in events if e[0] == "output" and e[1] == rid and e[2] == "code2wav.audio")
+    for session, (text, _, wav) in zip(sorted({e[1] for e in events}), alone):
+        assert [e[5][1][0] for e in events if e[0] == "output" and e[1] == session and e[2] == "thinker.text"] == text
+        pcm = b"".join(e[5][1] for e in events if e[0] == "output" and e[1] == session and e[2] == "code2wav.audio")
         torch.testing.assert_close(torch.frombuffer(bytearray(pcm), dtype=torch.int16).float() / 32767, wav, atol=1e-4, rtol=0)
 
 

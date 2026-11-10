@@ -31,15 +31,15 @@ MiniCPM-o 4.5（每 1 s 一拍的决策式）。先单路做对，再多路。�
 ## 图
 
 ```python
-def personaplex(enc="mimi_enc", lm="moshi", dec="mimi_dec") -> Plan:
-    p = Plan()
+def personaplex(enc="mimi_enc", lm="moshi", dec="mimi_dec") -> Pipeline:
+    p = Pipeline()
     heard = p.add(enc, p.input("mic"), outputs=("codes",))            # 窗：1920 个采样点一步，常驻卷积状态
     text, said = p.add(lm, heard, outputs=("text", "codes"))         # 自回归：一步读一页，出一帧
     p.output(text, p.add(dec, said, outputs=("pcm",)))               # 窗，播放时钟
     return p
 
-def minicpm_o(perceive="perceive", lm="omni", speech="speech", flow="flow") -> Plan:
-    p = Plan()
+def minicpm_o(perceive="perceive", lm="omni", speech="speech", flow="flow") -> Pipeline:
+    p = Pipeline()
     seen = p.add(perceive, p.input("mic"), p.input("cam"), outputs=("tokens",))   # 窗：16000 个采样点一步，读两条流
     text, hidden = p.add(lm, seen, outputs=("text", "hidden"))                     # 自回归：一拍读一个元素，采到停
     pcm = p.add(flow, p.add(speech, hidden, outputs=("s3",)), outputs=("pcm",))    # 读页采到停；窗，播放时钟
@@ -60,12 +60,12 @@ outputs   omni.text, flow.pcm
 
 ## 要改的数据，五条
 
-每一条都是改 Stream、Plan 或节点的状态，不是在 `sched.rs` 里加分支。每条写明第一个
+每一条都是改 Stream、Pipeline 或节点的状态，不是在 `sched.rs` 里加分支。每条写明第一个
 使用者，它也是测试。
 
 ### 1. 输入流常开
 
-今天 `p.input()` 的流在 `submit` 时填满就关。改成：客户端在会话期间一直 `append`，
+今天 `p.input()` 的流在 `open` 时填满就关。改成：客户端在会话期间一直 `append`，
 说完了才 `close`。位置就是采样点（`mic` 的 rate 是 24000 或 16000，`cam` 的 rate 是
 帧率），一个元素带它覆盖的采样点数。`append` 和 `close` 以流为目标，
 不再以节点为目标；今天「自回归节点的 prompt 流式进来」那条特殊路径就是它的一个
@@ -155,7 +155,7 @@ lookback 里，所以回到元素中间也成立。放开这一条，`cancel` �
 成本模型没有样本时预测为空，这时只看显存，和今天一样。
 
 **等。** 今天 `tick` 贪心：能跑的马上发。同步式全双工没有未来可借：所有会话的帧
-都落在同一个 80 ms 里，每次 launch 都读一遍 16 GB 权重，发得越碎越亏。`tick` 在最早
+都落在同一个 80 ms 里，每次 batch 都读一遍 16 GB 权重，发得越碎越亏。`tick` 在最早
 截止日还有余量时不发车，返回该什么时候醒；engine 睡到那一刻或下一个元素到达。
 只在**每个可跑的候选都有截止日**时才等：一个没有时钟的文本请求在场，调度器就和
 今天一样见活就发。不破坏已有用户。
@@ -232,7 +232,7 @@ stepper 有 CUDA graph 和融合 kernel，还没写；80 ms 声学延迟是模�
 
 ## 服务
 
-`/v1/realtime`，OpenAI Realtime 协议，WebSocket。两个模型同一端点，plan 从 checkpoint
+`/v1/realtime`，OpenAI Realtime 协议，WebSocket。两个模型同一端点，pipeline 从 checkpoint
 的 `model_type` 推出来，和 `DECODERS` 选 stepper 一样；`omni serve nvidia/personaplex-7b-v1`
 不带任何 pipeline 参数就是全双工。`input_audio_buffer.append` 的 PCM 直接 `append` 到 `mic`；摄像头帧用一个扩展事件
 `append` 到 `cam`，带它在音频时间线上的位置；`response.output_audio.delta` 从 `pcm`
@@ -275,6 +275,6 @@ stepper 有 CUDA graph 和融合 kernel，还没写；80 ms 声学延迟是模�
 ## 不动的东西
 
 - Stepper 契约：`manifest`、`bind`、`step`。
-- Plan：节点和流，只多了常开的输入。
+- Pipeline：节点和流，只多了常开的输入。
 - Page：arena 不知道页里是什么。
 - 调度：EDF、可加成本、显存即准入。多的两件事是它的推论。

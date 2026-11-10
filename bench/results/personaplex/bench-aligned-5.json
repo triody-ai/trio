@@ -406,17 +406,17 @@
   },
   "steppers": {
    "mimi_enc": {
-    "launches": 375,
+    "batches": 375,
     "rows": 24000,
     "ms_per_launch": 2.9349435146664105
    },
    "moshi": {
-    "launches": 378,
+    "batches": 378,
     "rows": 24129,
     "ms_per_launch": 22.691479283069018
    },
    "mimi_dec": {
-    "launches": 376,
+    "batches": 376,
     "rows": 24064,
     "ms_per_launch": 6.5620160638300575
    }
@@ -829,17 +829,17 @@
   },
   "steppers": {
    "mimi_enc": {
-    "launches": 375,
+    "batches": 375,
     "rows": 48000,
     "ms_per_launch": 4.535860424000058
    },
    "moshi": {
-    "launches": 379,
+    "batches": 379,
     "rows": 48258,
     "ms_per_launch": 34.23724657255889
    },
    "mimi_dec": {
-    "launches": 376,
+    "batches": 376,
     "rows": 48128,
     "ms_per_launch": 7.931473034574839
    }

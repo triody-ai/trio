@@ -195,7 +195,7 @@ def main() -> None:
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("speech")
     s.add_argument("model")
-    s.add_argument("--text", nargs="+", default=["Pages, streams and plans: an engine that treats a model as a graph."])
+    s.add_argument("--text", nargs="+", default=["Pages, streams and pipelines: an engine that treats a model as a graph."])
     s.add_argument("--out")
     s.add_argument("--device", default="cuda")
     s.set_defaults(fn=speech)

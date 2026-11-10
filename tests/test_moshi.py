@@ -13,7 +13,7 @@ import torch
 moshi_pkg = pytest.importorskip("moshi")
 from moshi.models import lm as kyutai  # noqa: E402
 
-from omni import plan  # noqa: E402
+from omni import pipeline  # noqa: E402
 from omni.engine import Engine, chunk_for  # noqa: E402
 from omni.models import moshi as pp  # noqa: E402
 from omni.stepper import Binding, Manifest, Stepper  # noqa: E402
@@ -74,11 +74,11 @@ def voice(path: Path, name: str = "TEST") -> dict:
     """A stored voice prompt as the release ships them: the frames' embeddings and the delay buffer after them."""
     torch.manual_seed(1)
     emb = torch.randn(VOICE_FRAMES, 1, 1, DIM) * 0.1
-    cache = torch.full((1, pp.STREAMS, pp.Session.COLUMNS), -2, dtype=torch.int64)
+    cache = torch.full((1, pp.STREAMS, pp.DelayBuffer.COLUMNS), -2, dtype=torch.int64)
     # What the reference's buffer holds after the voice: a sampled text token and codes in the last columns.
     g = torch.Generator().manual_seed(2)
-    cache[0, 0] = torch.randint(0, TEXT_CARD, (pp.Session.COLUMNS,), generator=g)
-    cache[0, 1:] = torch.randint(0, CARD, (pp.STREAMS - 1, pp.Session.COLUMNS), generator=g)
+    cache[0, 0] = torch.randint(0, TEXT_CARD, (pp.DelayBuffer.COLUMNS,), generator=g)
+    cache[0, 1:] = torch.randint(0, CARD, (pp.STREAMS - 1, pp.DelayBuffer.COLUMNS), generator=g)
     d = path / "voices"
     d.mkdir(exist_ok=True)
     torch.save({"embeddings": emb, "cache": cache}, d / f"{name}.pt")
@@ -189,16 +189,16 @@ class Reference:
 class CodesEncoder(Stepper):
     """Stands in for Mimi's encoder: the microphone's elements are frames of eight codes already, one a page."""
 
-    manifest = Manifest(name="mimi_enc", stride=1, max_tokens=1 << 20, max_rows=8, emit=pp.CODEBOOKS * 4)
+    manifest = Manifest(name="mimi_enc", stride=1, max_num_batched_tokens=1 << 20, max_batch_size=8, emit=pp.CODEBOOKS * 4)
 
     def bind(self, b: Binding) -> None:
         self.cls = b.emit_class
         self.pages = b.arena.pages(b.emit_class, (pp.CODEBOOKS,), torch.int32)
         self.ppc = self.pages.shape[1]
 
-    def step(self, rows):
+    def step(self, steps):
         outs = []
-        for r in rows:
+        for r in steps:
             if not r.fresh:
                 outs.append([])
                 continue
@@ -235,30 +235,30 @@ def follow_the_reference(tmp_path, monkeypatch, context: int = 64, n_frames: int
     ref.system_prompt(v, text_tokens)
     expected = [ref.step(f) for f in frames]
 
-    stepper = pp.Moshi(str(tmp_path), dtype=torch.float32, tokens_per_page=tokens_per_page, max_rows=4)
-    assert stepper.manifest.context == context
+    stepper = pp.Moshi(str(tmp_path), dtype=torch.float32, tokens_per_page=tokens_per_page, max_batch_size=4)
+    assert stepper.manifest.sliding_window == context
     steppers = [CodesEncoder(), stepper]
     engine = Engine("cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
     for s in steppers:
         engine.add(s)
-    p = plan.personaplex()
+    p = pipeline.personaplex()
     p.nodes.pop()  # no decoder here: the codes are the output
     p.streams = [s for s in p.streams if s.name != "mimi_dec.pcm"]
     p.outputs = [p.stream("moshi.text"), p.stream("moshi.codes")]
     prompt, cond = stepper.prompt("TEST", tokens=text_tokens)
     assert len(prompt) == VOICE_FRAMES + 2 * pp.SILENCE_FRAMES + len(text_tokens)
     events = []
-    rid = engine.submit(p, {"moshi": ("tokens", prompt)}, {"moshi": {**stepper.sampling, "temperature": 0.0}},
+    session = engine.open(p, {"moshi": ("tokens", prompt)}, {"moshi": {**stepper.sampling, "temperature": 0.0}},
                         conds={"moshi": cond}, on_event=events.append)
     # The microphone, a frame at a time, the way a call comes in.
     for f in frames:
-        engine.append(rid, "mic", [(("tokens", f), 1)])
+        engine.append(session, "mic", [(("tokens", f), 1)])
         while engine.step():
             pass
-    engine.close(rid, "mic")
+    engine.close(session, "mic")
     while engine.step():
         pass
-    assert events[-1] == ("finished", rid), events[-3:]
+    assert events[-1] == ("finished", session), events[-3:]
 
     text = [e[5][1][0] for e in events if e[0] == "output" and e[2] == "moshi.text"]
     codes = [e[5][1] for e in events if e[0] == "output" and e[2] == "moshi.codes"]
@@ -298,9 +298,9 @@ def test_mimi_steppers_stream_as_kyutai_does():
     for s in steppers:
         engine.add(s)
     # Encode: mic -> codes pages; the pages are read back here, as Moshi would.
-    enc = plan.Plan()
+    enc = pipeline.Pipeline()
     enc.output(enc.add("mimi_enc", enc.input("mic"), outputs=("codes",)))
-    dec = plan.Plan()
+    dec = pipeline.Pipeline()
     dec.output(dec.add("mimi_dec", dec.input("codes"), outputs=("pcm",)))
     pages = steppers[0].pages
     ppc = steppers[0].ppc
@@ -314,35 +314,35 @@ def test_mimi_steppers_stream_as_kyutai_does():
                 codes[i].append(pages[p // ppc, p % ppc].tolist())
         return on
 
-    rids = []
+    sessions = []
     for i, w in enumerate(pcm16):
         codes[i] = []
-        rids.append(engine.submit(enc, {}, on_event=read(i)))
+        sessions.append(engine.open(enc, {}, on_event=read(i)))
     for f in range(frames):
         for i, w in enumerate(pcm16):
-            engine.append(rids[i], "mic", [(("bytes", w[f * pp.FRAME : (f + 1) * pp.FRAME].numpy().tobytes()), 1)])
+            engine.append(sessions[i], "mic", [(("bytes", w[f * pp.FRAME : (f + 1) * pp.FRAME].numpy().tobytes()), 1)])
         while engine.step():
             pass
-    for rid in rids:
-        engine.close(rid, "mic")
+    for session in sessions:
+        engine.close(session, "mic")
     while engine.step():
         pass
     for i, (c, _) in enumerate(want):
         assert codes[i] == c, f"session {i}: codes differ"
     # Decode the codes back, two sessions side by side again.
     outs = {}
-    rids = []
+    sessions = []
     for i, (c, _) in enumerate(want):
         ev = []
         outs[i] = ev
-        rids.append(engine.submit(dec, {}, on_event=ev.append))
+        sessions.append(engine.open(dec, {}, on_event=ev.append))
     for f in range(frames):
         for i, (c, _) in enumerate(want):
-            engine.append(rids[i], "codes", [(("tokens", c[f]), 1)])
+            engine.append(sessions[i], "codes", [(("tokens", c[f]), 1)])
         while engine.step():
             pass
-    for rid in rids:
-        engine.close(rid, "codes")
+    for session in sessions:
+        engine.close(session, "codes")
     while engine.step():
         pass
     for i, (_, pcm) in enumerate(want):

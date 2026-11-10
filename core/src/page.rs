@@ -1,7 +1,7 @@
 //! Page allocator: one pool of fixed-size chunks per device.
 //!
 //! Every byte a model touches comes from here: weights are pinned runs of
-//! chunks, KV cache and other per-request state are pages of a slab class
+//! chunks, KV cache and other per-session state are pages of a slab class
 //! carved from chunks.  Memory therefore flows between models on the same
 //! device instead of being partitioned up front.  A class or a run lives in
 //! one pool; chunks never move between pools.
@@ -246,7 +246,7 @@ impl Arena {
     }
 
     /// Like `alloc`, but evicts index entries (least recently used first)
-    /// until the request fits or nothing evictable is left.
+    /// until the session fits or nothing evictable is left.
     pub fn alloc_or_evict(&mut self, class: ClassId, n: usize) -> Result<Vec<PageId>, OutOfMemory> {
         loop {
             match self.alloc(class, n) {
@@ -257,7 +257,7 @@ impl Arena {
         }
     }
 
-    /// Take one more reference on a page (sharing between requests).
+    /// Take one more reference on a page (sharing between sessions).
     pub fn share(&mut self, class: ClassId, page: PageId) {
         let r = &mut self.classes[class].refs[page as usize];
         assert!(*r > 0, "share of unallocated page {page}");

@@ -2,8 +2,8 @@
 
 A long video comes in, then short ones, one every `--every` seconds.  Run twice on the same engine:
 
-  one at a time   no deadlines: each stage takes the oldest request's step first, so a short video's steps wait
-                  for the long one's, as on a server that runs requests in the order they came;
+  one at a time   no deadlines: each stage takes the oldest session's step first, so a short video's steps wait
+                  for the long one's, as on a server that runs sessions in the order they came;
   deadlines       each video is wanted within `--within` times its own length: the scheduler takes the step of
                   the one due first, so a short video goes ahead of the long one, a step at a time.
 
@@ -11,14 +11,13 @@ A long video comes in, then short ones, one every `--every` seconds.  Run twice 
 
 A video wanted within W has a clock: its first clip due W after it came in, each next one a second later.  Without
 deadlines each is held to the clock it would have had.  A line a video (how long until it plays, until it is whole,
-on time or late) and one a run; with --json, every number, every clip and every launch.
+on time or late) and one a run; with --json, every number, every clip and every batch.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import logging
 import statistics
 import sys
 import time
@@ -28,7 +27,7 @@ from omni import cli
 from omni.models import h3
 
 sys.path.insert(0, str(Path(__file__).parent))
-from urgent import Launches, videos  # noqa: E402  (beside this file)
+from urgent import Batches, videos  # noqa: E402  (beside this file)
 
 
 def on_time(v: dict) -> bool:
@@ -63,19 +62,17 @@ def summary(got: dict, wanted: dict) -> dict:
 
 
 def bench(engine, requests, a, out: Path) -> dict:
-    """Both runs on `engine`, a line a video and one a run as they finish: their numbers, and every launch."""
-    log = logging.getLogger("omni")
-    log.setLevel(logging.DEBUG)
+    """Both runs on `engine`, a line a video and one a run as they finish: their numbers, and every batch."""
     results = {}
     for deadlines in (False, True):
         name = "deadlines" if deadlines else "one at a time"
-        launches = Launches()
-        log.addHandler(launches)
+        batches = Batches()
+        engine.on_batch.append(batches)
         try:
             r = results[name] = run(engine, requests, a, deadlines, out)
         finally:
-            log.removeHandler(launches)
-        r["timeline"] = launches.seen
+            engine.on_batch.remove(batches)
+        r["timeline"] = batches.seen
         for who, v in r["videos"].items():
             print(f"{name}: {who:7} {v['seconds']:4.1f} s, came at {v['came']:4.1f} s: playing after {v['waited']:4.1f} s, "
                   f"whole after {v['latency']:4.1f} s, {'on time' if v['on_time'] else 'late'} (wanted within "

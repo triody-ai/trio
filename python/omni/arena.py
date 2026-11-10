@@ -3,7 +3,7 @@
 An arena is one flat buffer on one device: a pool of the core allocator.
 The Rust side decides which chunks and pages belong to whom; this side turns
 those decisions into tensor views.  Weights are carved from pinned runs of
-chunks, per-request state is addressed by page id as (chunk, slot).  The
+chunks, per-session state is addressed by page id as (chunk, slot).  The
 arenas of an engine share one allocator and know each other's classes, so
 a stepper can read pages another device's stepper wrote.
 """

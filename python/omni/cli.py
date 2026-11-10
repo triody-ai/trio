@@ -33,7 +33,7 @@ def serve(a: argparse.Namespace) -> None:
         return serve_h3(a)
     from .server import Server, create_app
 
-    server = Server(a.model, _device(a.device), _memory(a.memory), a.max_tokens, pipeline=a.pipeline, steps=a.steps,
+    server = Server(a.model, _device(a.device), _memory(a.memory), a.max_num_batched_tokens, pipeline=a.pipeline, steps=a.steps,
                     guidance=a.guidance)
     server.start()
     server.warm()
@@ -55,7 +55,7 @@ def serve_h3(a: argparse.Namespace) -> None:
     g = h3.Geometry.load(a.model)
     canvas, largest = g.canvas(), g.largest()
     with h3_engine(a, canvas, keyframes=True, largest=largest, ref2va=a.ref2va) as (engine, steppers):
-        videos = Videos(engine, h3.Requests(a.model, largest), steppers[1].manifest.steps, steppers[1].manifest.name)
+        videos = Videos(engine, h3.Requests(a.model, largest), steppers[1].manifest.num_inference_steps, steppers[1].manifest.name)
         try:
             uvicorn.run(app(videos), host=a.host, port=a.port, log_level="info")
         finally:
@@ -65,12 +65,12 @@ def serve_h3(a: argparse.Namespace) -> None:
 def generate(a: argparse.Namespace) -> None:
     if a.pipeline == "h3":
         return generate_h3(a)
-    from . import plan
+    from . import pipeline
     from .engine import Engine, chunk_for
     from .models import decoder
     from .tokenizer import Detokenizer, Tokenizer
 
-    lm = decoder(a.model, max_tokens=a.max_tokens)
+    lm = decoder(a.model, max_num_batched_tokens=a.max_num_batched_tokens)
     engine = Engine(_device(a.device), _memory(a.memory), chunk_for([lm]))
     t0 = time.perf_counter()
     engine.add(lm)
@@ -91,7 +91,7 @@ def generate(a: argparse.Namespace) -> None:
 
     sampling = {"max_new": a.max_new, "temperature": a.temperature, "eos": sorted(tok.eos | set(lm.cfg.eos))}
     node = lm.manifest.name  # an omni checkpoint's thinker, too
-    engine.submit(plan.llm(node), {node: ("tokens", prompt)}, {node: sampling}, on_event=on_event)
+    engine.open(pipeline.llm(node), {node: ("tokens", prompt)}, {node: sampling}, on_event=on_event)
     while engine.step():
         pass
     dt = time.perf_counter() - t0
@@ -150,29 +150,21 @@ def generate_h3(a: argparse.Namespace) -> None:
         loaded = time.perf_counter() - t0
         cv, tokens = request.canvas, request.prompts["encoder"][1]
         print(f"loaded in {loaded:.1f}s: {cv.frames} frames at {cv.width}x{cv.height}, {len(tokens)} prompt tokens, "
-              f"{steppers[1].manifest.steps} steps\n{engine.explain(request.plan)}", file=sys.stderr)
+              f"{steppers[1].manifest.num_inference_steps} steps\n{engine.explain(request.pipeline)}", file=sys.stderr)
         _run_h3(a, engine, request, loaded, steppers)
 
 
 def _run_h3(a: argparse.Namespace, engine, request, loaded: float, steppers: list) -> None:
     """Submit one request, run it to its mp4, and say where the time went, stage by stage."""
-    import logging
     from collections import defaultdict
 
     encoder, transformer, decoder = (s.manifest.name for s in steppers[:3])
-    launches: dict[str, list[float]] = defaultdict(list)
+    batches: dict[str, list[float]] = defaultdict(list)
 
-    class Launches(logging.Handler):
-        def emit(self, r: logging.LogRecord) -> None:
-            if r.msg.startswith("%s: %d rows"):
-                launches[r.args[0]].append(r.args[2] / 1e3)
-
-    log = logging.getLogger("omni")
-    log.setLevel(logging.DEBUG)
-    log.addHandler(Launches())
+    engine.on_batch.append(lambda stepper, sessions, seconds: batches[stepper].append(seconds))
     events, first = [], []
     t0 = time.perf_counter()
-    request.submit(engine, on_event=lambda e: (events.append(e), e[0] == "output" and not first and
+    request.open(engine, on_event=lambda e: (events.append(e), e[0] == "output" and not first and
                                                first.append(time.perf_counter() - t0)))
     while engine.step():
         pass
@@ -181,11 +173,11 @@ def _run_h3(a: argparse.Namespace, engine, request, loaded: float, steppers: lis
         sys.exit(f"failed: {events[-1][2] if events else 'no output'}")
     with open(a.out, "wb") as f:
         f.write(b"".join(e[5][1] for e in events if e[0] == "output"))  # the mp4, a clip's bytes at a time
-    steps = launches[transformer]
-    seen = "".join(f" · {s.manifest.name} {sum(launches[s.manifest.name]):.2f}s" for s in steppers[3:] if s)
-    print(f"load {loaded:.1f}s{seen} · encoder {sum(launches[encoder]):.2f}s · "
+    steps = batches[transformer]
+    seen = "".join(f" · {s.manifest.name} {sum(batches[s.manifest.name]):.2f}s" for s in steppers[3:] if s)
+    print(f"load {loaded:.1f}s{seen} · encoder {sum(batches[encoder]):.2f}s · "
           f"h3 {len(steps)} steps × {sum(steps) / len(steps):.2f}s (the first {steps[0]:.2f}s) · "
-          f"decoder {sum(launches[decoder]):.1f}s · first bytes at {first[0]:.1f}s · {total:.1f}s from prompt to "
+          f"decoder {sum(batches[decoder]):.1f}s · first bytes at {first[0]:.1f}s · {total:.1f}s from prompt to "
           f"{a.out}", file=sys.stderr)
 
 
@@ -211,12 +203,12 @@ def convert_dit(a: argparse.Namespace) -> None:
 
 
 def explain(a: argparse.Namespace) -> None:
-    from . import plan
+    from . import pipeline
 
-    plans = {"llm": plan.llm("lm"), "orpheus": plan.orpheus(), "dit": plan.diffusion("dit", decoder="vae"),
-             "qwen-omni": plan.qwen_omni(), "qwen3-omni": plan.qwen3_omni(), "h3": plan.h3(),
-             "h3-fl2va": plan.h3("fl2va"), "h3-ref2va": plan.h3("ref2va"), "personaplex": plan.personaplex()}
-    print(plans[a.pipeline].explain())
+    pipelines = {"llm": pipeline.llm("lm"), "orpheus": pipeline.orpheus(), "dit": pipeline.diffusion("dit", decoder="vae"),
+             "qwen-omni": pipeline.qwen_omni(), "qwen3-omni": pipeline.qwen3_omni(), "h3": pipeline.h3(),
+             "h3-fl2va": pipeline.h3("fl2va"), "h3-ref2va": pipeline.h3("ref2va"), "personaplex": pipeline.personaplex()}
+    print(pipelines[a.pipeline].explain())
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -228,7 +220,7 @@ def main(argv: list[str] | None = None) -> None:
     c.add_argument("--out", required=True)
     c.set_defaults(fn=convert_dit)
 
-    e = sub.add_parser("explain", help="print the plan a pipeline runs: what each node reads and writes")
+    e = sub.add_parser("explain", help="print a pipeline: what each node reads and writes")
     e.add_argument("pipeline", choices=["llm", "orpheus", "dit", "qwen-omni", "qwen3-omni", "h3", "h3-fl2va", "h3-ref2va", "personaplex"])
     e.set_defaults(fn=explain)
 
@@ -237,9 +229,11 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--host", default="0.0.0.0")
     s.add_argument("--port", type=int, default=8000)
     s.add_argument("--device", help="cuda, cpu, mps; or several, like cuda:0,cuda:1: the thinker on the first, the rest on the last")
-    s.add_argument("--memory", default="0.9,0.6", help="each device's arena: a fraction of it or bytes like 8G; "
+    s.add_argument("--gpu-memory-utilization", "--memory", dest="memory", default="0.9,0.6",
+                   help="each device's arena: a fraction of it or bytes like 8G; "
                    "the last for the rest")
-    s.add_argument("--max-tokens", type=int, default=8192, help="tokens per step")
+    s.add_argument("--max-num-batched-tokens", "--max-tokens", dest="max_num_batched_tokens", type=int, default=8192,
+                   help="tokens one batch may hold")
     s.add_argument("--pipeline", default="llm", choices=["llm", "orpheus", "dit", "qwen-omni", "qwen3-omni", "h3", "personaplex"],
                    help="orpheus adds /v1/audio/speech; qwen-omni adds speech to chat (modalities: [text, audio]); "
                         "dit serves /v1/images/generations instead of text; h3 serves /v1/videos")
@@ -258,8 +252,8 @@ def main(argv: list[str] | None = None) -> None:
     g.add_argument("--max-new", type=int, default=128)
     g.add_argument("--temperature", type=float, default=0.0)
     g.add_argument("--device")
-    g.add_argument("--memory", default="0.9")
-    g.add_argument("--max-tokens", type=int, default=8192)
+    g.add_argument("--gpu-memory-utilization", "--memory", dest="memory", default="0.9")
+    g.add_argument("--max-num-batched-tokens", "--max-tokens", dest="max_num_batched_tokens", type=int, default=8192)
     h = g.add_argument_group("h3")
     h.add_argument("--out", default="h3.mp4")
     h.add_argument("--frames", type=int, default=124, help="at 24 fps, rounded up to 17 n + 5")

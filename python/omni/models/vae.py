@@ -15,7 +15,7 @@ from .snac import adopt
 
 
 class VaeDecoder(Stepper):
-    manifest = Manifest(name="vae", stride=1, max_tokens=16, max_rows=16)
+    manifest = Manifest(name="vae", stride=1, max_num_batched_tokens=16, max_batch_size=16)
 
     def __init__(self, model: str, scale: float = 0.18215, dtype: torch.dtype | None = None):
         self.path = loader.resolve(model) / "vae"
@@ -33,9 +33,9 @@ class VaeDecoder(Stepper):
         self.latents = None
 
     @torch.inference_mode()
-    def step(self, rows: list) -> list:
+    def step(self, steps: list) -> list:
         pages, classes = [], set()
-        for r in rows:
+        for r in steps:
             (_, _, (_, cls, ps)), = r.elements
             pages.append(ps[0])
             classes.add(cls)

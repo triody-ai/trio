@@ -83,7 +83,7 @@
 ### 在 omni 里是一张什么图
 
 ```python
-p = Plan()
+p = Pipeline()
 mic = p.input("mic")                                    # 客户端每 80 ms 追加一帧 PCM，流一直开着
 heard = p.add("mimi_enc", mic, outputs=("codes",))      # window：每帧 stride 1
 _, said = p.add("moshi", heard, outputs=("text", "codes"))  # 每读一个输入位置走一步：temporal 7B 一步，depth 出 8 个 codebook
@@ -133,7 +133,7 @@ p.output(p.add("mimi_dec", said, outputs=("pcm",)))     # window，有播放时�
 ## 推荐一点五：Qwen3-TTS 跑分
 
 - **需求是头部。** Qwen3-TTS-12Hz-1.7B-CustomVoice 每月 1,685,084 次下载，Apache-2.0，官方说端到端首包最低 97 ms [核]。
-- **形状已经跑通了。** tokenizer 是 12.5 Hz、16 个 codebook，解码器「non-DiT」[核]。这和 omni 的 Qwen3-Omni talker（首个 codebook 加 code predictor 补其余十五个）加 Code2Wav 是同一族 [估：开工前对 config 核一遍解码器]。如果对得上，就是一个新的 plan 加权重映射。
+- **形状已经跑通了。** tokenizer 是 12.5 Hz、16 个 codebook，解码器「non-DiT」[核]。这和 omni 的 Qwen3-Omni talker（首个 codebook 加 code predictor 补其余十五个）加 Code2Wav 是同一族 [估：开工前对 config 核一遍解码器]。如果对得上，就是一个新的 pipeline 加权重映射。
 - **对手自己的数字。** vLLM-Omni 官方博客（2026-06-23），2×H20，声音克隆，流式 [核]：
 
   | 并发 | 平均首包 | 平均端到端 |

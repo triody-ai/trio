@@ -383,7 +383,7 @@
    72.6,
    72.9
   ],
-  "launches": {
+  "batches": {
    "mimi_enc": [
     [
      0.117,
@@ -836,17 +836,17 @@
   },
   "steppers": {
    "mimi_enc": {
-    "launches": 719,
+    "batches": 719,
     "rows": 24035,
     "ms_per_launch": 5.904473166898651
    },
    "moshi": {
-    "launches": 722,
+    "batches": 722,
     "rows": 24129,
     "ms_per_launch": 17.86518137950162
    },
    "mimi_dec": {
-    "launches": 720,
+    "batches": 720,
     "rows": 24064,
     "ms_per_launch": 5.529711598611185
    }

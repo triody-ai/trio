@@ -147,7 +147,7 @@ def _engine(slots: int, dtype=None, memory: float = 0.8):
     from omni.engine import Engine, chunk_for
     from omni.models.moshi import MimiDecoder, MimiEncoder, Moshi
 
-    moshi = Moshi(str(MODEL), dtype=dtype, max_rows=slots)
+    moshi = Moshi(str(MODEL), dtype=dtype, max_batch_size=slots)
     steppers = [MimiEncoder(str(MODEL), slots=slots), moshi, MimiDecoder(str(MODEL), slots=slots)]
     engine = Engine("cuda", memory=memory, chunk_bytes=chunk_for(steppers))
     for s in steppers:
@@ -176,14 +176,14 @@ def _check(engine, moshi, wav: str) -> dict:
     """omni, greedy, over the clip the reference ran: how many frames of text agree before they part."""
     import sentencepiece
 
-    from omni import plan
+    from omni import pipeline
 
     ref = json.loads((RUNS / "reference.json").read_text())
     sp = sentencepiece.SentencePieceProcessor(str(MODEL / "tokenizer_spm_32k_3.model"))
-    p = plan.personaplex()
+    p = pipeline.personaplex()
     prompt, cond = moshi.prompt(VOICE, TEXT)
     events: list = []
-    rid = engine.submit(p, {"moshi": ("tokens", prompt)}, {"moshi": {**moshi.sampling, "temperature": 0.0}},
+    session = engine.open(p, {"moshi": ("tokens", prompt)}, {"moshi": {**moshi.sampling, "temperature": 0.0}},
                         conds={"moshi": cond}, on_event=events.append)
     frames = _frames(wav)
     t0 = time.perf_counter()
@@ -191,7 +191,7 @@ def _check(engine, moshi, wav: str) -> dict:
         t = time.perf_counter()
         while time.perf_counter() - t < 30:  # the microphone's window holds a few seconds: the rest as they are taken
             try:
-                engine.append(rid, "mic", [(("bytes", f), 1)])
+                engine.append(session, "mic", [(("bytes", f), 1)])
                 break
             except ValueError as e:
                 if "room" not in str(e):
@@ -201,7 +201,7 @@ def _check(engine, moshi, wav: str) -> dict:
         else:
             print("the microphone could not be given its frame: the call is stuck or over", flush=True)
             break
-    engine.close(rid, "mic")
+    engine.close(session, "mic")
     while len(engine) and time.perf_counter() - t0 < 300:
         engine.step()
     took = time.perf_counter() - t0
@@ -229,17 +229,17 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
     A frame is late when its PCM arrives more than a frame after the microphone gave it (the next frame is
     already there).  Sessions share the frame clock, as a server slicing PCM on one clock would have them; with
     `spread`, each call's clock is offset by its share of a frame, as calls that began at random moments are,
-    and the microphone carries its clock, so the scheduler holds a launch for the earliest deadline and the
+    and the microphone carries its clock, so the scheduler holds a batch for the earliest deadline and the
     calls that arrive meanwhile ride along.
     """
     import numpy as np
 
-    from omni import plan
+    from omni import pipeline
     from omni.engine import Clock
     from omni.models.moshi import FRAME, SAMPLE_RATE
 
     period = FRAME / SAMPLE_RATE
-    p = plan.personaplex()
+    p = pipeline.personaplex()
     prompt, cond = moshi.prompt(VOICE, TEXT)
     frames = int(seconds / period)
     clips = [_frames(wav, offset_frames=(7 * i) % 100) for i in range(n)]
@@ -257,27 +257,27 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
                 ended[e[1]] = e[0] if e[0] == "finished" else f"{e[0]}: {e[2]}"
 
     engine.on_events = on_events
-    # Where the time goes: every stepper's launches, their rows and their seconds, over the run.
+    # Where the time goes: every stepper's batches, their rows and their seconds, over the run.
     spent = {s.manifest.name: [0, 0, 0.0] for s in engine.steppers}
-    # The launches that matter one by one: a stepper's first twelve, and any over 100 ms, as (seconds from the
+    # The batches that matter one by one: a stepper's first twelve, and any over 100 ms, as (seconds from the
     # clock's start, rows, ms).
     slow: dict[str, list] = {s.manifest.name: [] for s in engine.steppers}
     originals = {}
     for s in engine.steppers:
-        def timed(rows, s=s, step=s.step):
+        def timed(steps, s=s, step=s.step):
             t = time.perf_counter()
-            out = step(rows)
+            out = step(steps)
             took = time.perf_counter() - t
             name = s.manifest.name
             spent[name][0] += 1
-            spent[name][1] += len(rows)
+            spent[name][1] += len(steps)
             spent[name][2] += took
             if spent[name][0] <= 12 or took > 0.1:
-                slow[name].append((round(t - start, 3), len(rows), round(took * 1e3, 1)))
+                slow[name].append((round(t - start, 3), len(steps), round(took * 1e3, 1)))
             return out
         originals[s.manifest.name] = s.step
         s.step = timed
-    rids = []
+    sessions = []
     # The clocks start after the prompts have prefilled (a few seconds for many calls); time.monotonic is the
     # engine's clock and perf_counter this script's: the same clock on Linux.
     start = time.monotonic() + 15.0
@@ -288,10 +288,10 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
         # step what the steps after it take.
         clock = Clock(start=start + phase[i] + period, rate=SAMPLE_RATE / FRAME)
         clocks = {"mic": clock, "mimi_dec.pcm": clock} if spread else None
-        rid = engine.submit(p, {"moshi": ("tokens", prompt)}, {"moshi": {**moshi.sampling, "temperature": 0.8}},
+        session = engine.open(p, {"moshi": ("tokens", prompt)}, {"moshi": {**moshi.sampling, "temperature": 0.8}},
                             clocks=clocks, conds={"moshi": cond})
-        sent[rid], got[rid] = [], []
-        rids.append(rid)
+        sent[session], got[session] = [], []
+        sessions.append(session)
     # The engine runs on its own thread, as the server runs it; this one is the calls' microphones.
     import faulthandler
     import gc
@@ -299,7 +299,7 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
     import threading
 
     # The interpreter's default switch interval stays: five threads handing the lock over every half millisecond
-    # (the server's setting, for one request's answer) left the lanes with a tenth of their time at 64 calls.
+    # (the server's setting, for one session's answer) left the workers with a tenth of their time at 64 calls.
     gc.collect()
     gc.freeze()
     gc.set_threshold(50_000, 20, 20)
@@ -325,7 +325,7 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
 
     moshi.trace = []
     stats0 = torch.cuda.memory_stats()
-    print(f"N={n}: {len(rids)} calls submitted, free memory {torch.cuda.mem_get_info()[0] >> 30} GiB", flush=True)
+    print(f"N={n}: {len(sessions)} calls opened, free memory {torch.cuda.mem_get_info()[0] >> 30} GiB", flush=True)
     seen, since = 0, start  # nothing is expected before the clock starts
     prof = None
     for k, due in enumerate(sorted(schedule)):
@@ -344,33 +344,33 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
             seen, since = made, time.monotonic()
         elif time.monotonic() - since > 15 and k > 0:
             # Nothing has come out for fifteen seconds: say where every thread is, and give up on this N.
-            print(f"N={n}: stalled at frame time {k}: {made} pcm frames out, {len(engine)} requests, flying {engine.flying}",
+            print(f"N={n}: stalled at frame time {k}: {made} pcm frames out, {len(engine)} sessions, flying {engine.flying}",
                   flush=True)
             faulthandler.dump_traceback(file=sys.stderr)
             break
         now = time.perf_counter()
         for i, f in schedule[due]:
-            rid = rids[i]
+            session = sessions[i]
             try:
-                engine.append(rid, "mic", [(("bytes", clips[i][f % len(clips[i])]), 1)])
-                sent[rid].append(now)
+                engine.append(session, "mic", [(("bytes", clips[i][f % len(clips[i])]), 1)])
+                sent[session].append(now)
             except ValueError:
                 dropped += 1  # the window is full: the call is more than five seconds behind
         if k % 125 == 0:
             print(f"N={n}: {k} frame times in, {sum(len(v) for v in got.values())} pcm frames out, "
-                  f"{len(engine)} requests, {len(ended)} ended", flush=True)
-    for rid in rids:
+                  f"{len(engine)} sessions, {len(ended)} ended", flush=True)
+    for session in sessions:
         try:
-            engine.close(rid, "mic")
+            engine.close(session, "mic")
         except ValueError:
             pass  # a call that already failed
     t = time.perf_counter()
     while len(engine) and time.perf_counter() - t < 30:
         time.sleep(0.01)
-    print(f"N={n}: done, {len(engine)} requests left, ended {sorted(set(ended.values()))}", flush=True)
-    for rid in rids:
-        if rid not in ended:
-            engine.abort(rid)  # a call that did not end in time is hung up on, so the next run starts clean
+    print(f"N={n}: done, {len(engine)} sessions left, ended {sorted(set(ended.values()))}", flush=True)
+    for session in sessions:
+        if session not in ended:
+            engine.abort(session)  # a call that did not end in time is hung up on, so the next run starts clean
     stop.set()
     thread.join()
     gc.callbacks.remove(on_gc)
@@ -378,27 +378,27 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
     for s in engine.steppers:
         s.step = originals[s.manifest.name]
     lat = []
-    for rid in rids:
-        k = min(len(sent[rid]), len(got[rid]))
-        lat.extend(g - s for s, g in zip(sent[rid][:k], got[rid][:k]))
+    for session in sessions:
+        k = min(len(sent[session]), len(got[session]))
+        lat.extend(g - s for s, g in zip(sent[session][:k], got[session][:k]))
     stats1 = torch.cuda.memory_stats()
     # The allocator's trips to the driver during the run: each cudaMalloc is a device-wide wait, a spike.
     allocator = {k: int(stats1.get(k, 0) - stats0.get(k, 0)) for k in ("num_device_alloc", "num_device_free", "num_alloc_retries")}
     # The worst frame of every frame time, to see when the spikes come (every page? every so often? once?).
     by_frame = []
     for f in range(frames):
-        worst = max((got[rid][f] - sent[rid][f] for rid in rids if f < min(len(sent[rid]), len(got[rid]))), default=float("nan"))
+        worst = max((got[session][f] - sent[session][f] for session in sessions if f < min(len(sent[session]), len(got[session]))), default=float("nan"))
         by_frame.append(round(worst * 1e3, 1))
     lat = np.array(lat or [float("nan")]) * 1e3
-    r = {"sessions": n, "allocator": allocator, "worst_by_frame_ms": by_frame, "launches": slow, "steps": moshi.trace, "frames_per_session": frames, "seconds": seconds, "spread": spread,
-         "pcm_frames": int(sum(len(got[rid]) for rid in rids)),
-         "missing_pcm_frames": int(sum(len(sent[rid]) - len(got[rid]) for rid in rids)),
+    r = {"sessions": n, "allocator": allocator, "worst_by_frame_ms": by_frame, "batches": slow, "steps": moshi.trace, "frames_per_session": frames, "seconds": seconds, "spread": spread,
+         "pcm_frames": int(sum(len(got[session]) for session in sessions)),
+         "missing_pcm_frames": int(sum(len(sent[session]) - len(got[session]) for session in sessions)),
          "latency_ms": {"p50": float(np.percentile(lat, 50)), "p90": float(np.percentile(lat, 90)),
                         "p99": float(np.percentile(lat, 99)), "max": float(lat.max())},
          "late": int((lat > period * 1e3).sum()), "late_fraction": float((lat > period * 1e3).mean()),
          "dropped_frames": dropped, "ended": sorted(set(ended.values())),
          "gc": {"collections": len(pauses), "max_pause_ms": 1e3 * max(pauses, default=0.0)},
-         "steppers": {k: {"launches": v[0], "rows": v[1], "ms_per_launch": 1e3 * v[2] / max(v[0], 1)} for k, v in spent.items()}}
+         "steppers": {k: {"batches": v[0], "rows": v[1], "ms_per_launch": 1e3 * v[2] / max(v[0], 1)} for k, v in spent.items()}}
     print(json.dumps(r), flush=True)
     return r
 
@@ -446,7 +446,7 @@ def probe(graphs: bool = True) -> str:
     faulthandler.dump_traceback_later(60, repeat=True, file=sys.stderr)
     logging.basicConfig(level=logging.DEBUG, format="%(threadName)s %(message)s", stream=sys.stdout)
     logging.getLogger("torch").setLevel(logging.WARNING)
-    from omni import plan
+    from omni import pipeline
 
     wav = str(RUNS / f"input_{int(SECONDS)}s.wav")
     engine, moshi = _engine(slots=4, memory=0.7)

@@ -1,9 +1,9 @@
 """The stepper contract: the only interface a model implements.
 
 A stepper declares what it needs (manifest), takes its memory from the
-engine once (bind) and advances a batch of rows by one step (step).  It
-never decides which rows to run or when; it never allocates device memory
-of its own for weights or per-request state.
+engine once (bind) and advances a batch of steps by one step (step).  It
+never decides which steps to run or when; it never allocates device memory
+of its own for weights or per-session state.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ class Manifest:
       input with `lookback` before them.  With `first`, the steps start at
       `first` and grow with what came before (first, first, 2 first, ...) up
       to `stride`: a short first step for a reader that wants output soon.
-    - `steps` steps of denoising over resident state, then one output.
+    - `num_inference_steps` steps of denoising over resident state, then one output.
     """
 
     name: str
@@ -34,54 +34,56 @@ class Manifest:
     stride: int = 0
     lookback: int = 0
     first: int = 0
-    steps: int = 0
-    #: Tokens one launch may process.
-    max_tokens: int = 4096
-    #: Rows one launch may hold.
-    max_rows: int = 256
-    #: (bytes per KV page, tokens per page) for autoregressive state.
-    kv: tuple[int, int] | None = None
+    num_inference_steps: int = 0
+    #: Tokens one batch may process.
+    max_num_batched_tokens: int = 4096
+    #: Rows one batch may hold.
+    max_batch_size: int = 256
+    #: Bytes per page of KV, for autoregressive state; None for a stepper that keeps none.
+    kv_page_bytes: int | None = None
+    #: Positions one page of KV holds.
+    tokens_per_page: int = 16
     #: Bytes of state read per token of context, for the cost model.
     state_bytes_per_token: int = 0
-    #: (bytes per page, pages per request) of resident state (latents).
+    #: (bytes per page, pages per session) of resident state (latents).
     state_pages: tuple[int, int] | None = None
     #: Seconds between the steps it is promised: a real-time reservation.
     #: Deadlines inherit through it in place of the measured step time.
     period: float | None = None
-    #: Seconds a launch must fit.
+    #: Seconds a batch must fit.
     budget: float | None = None
     #: Bytes per page of what the stepper emits on its second output, one page per
-    #: position.  The scheduler hands every step its pages (`row.emit`).
+    #: position.  The scheduler hands every step its pages (`step.emit`).
     emit: int = 0
     #: Pages an autoregressive step may emit on its second output beyond its positions.
     emit_extra: int = 2
-    #: Tokens a decode row may sample in one launch, each fed back as the
-    #: next step's input on the device (`row.steps` says how many it may).
-    #: The host reads them once a launch, not once a token.
+    #: Tokens a decode step may sample in one batch, each fed back as the
+    #: next step's input on the device (`step.decode_steps` says how many it may).
+    #: The host reads them once a batch, not once a token.
     decode_steps: int = 1
     #: An autoregressive node that reads a stream: tokens it samples per element it reads before it takes the
     #: next, or 0 to sample until a stop token (`eos`) and then wait for the next element.  With 1 the page
     #: rides with the token, one position a step (a talker); otherwise an element's positions are the node's
-    #: own, a page each, run like a prompt's placeholders (`row.tokens` -1 where `row.embeds` go, `row.context`
+    #: own, a page each, run like a prompt's placeholders (`step.tokens` -1 where `step.embeds` go, `row.context`
     #: everything before), and what it samples follows them.  The node ends when its input has closed and it
     #: has stopped.
     per_element: int = 1
     #: Positions of KV an autoregressive node keeps, or 0 for all of them: the pages wholly before the last
-    #: `context` positions are freed as it goes (`row.base` is where its table starts; positions stay
+    #: `sliding_window` positions are freed as it goes (`step.base` is where its table starts; positions stay
     #: absolute), so a conversation's memory is bounded.
-    context: int = 0
-    #: Steps run beside the others of its device, on a lane (a thread and
+    sliding_window: int = 0
+    #: Steps run beside the others of its device, on a worker (a thread and
     #: CUDA streams) of their own, so a long step (a vocoder chunk) does not
-    #: hold up the decoders.  Only for steppers whose rows hold no arena
+    #: hold up the decoders.  Only for steppers whose steps hold no arena
     #: pages: a page can be freed under a step in flight (an abort), and the
-    #: device's other lane could have it.
-    apart: bool = False
+    #: device's other worker could have it.
+    own_worker: bool = False
     #: How a step splits over a group of devices, if it does: "sequence" (each device a run of the rows, all
     #: the heads exchanged around attention).  A stepper that says nothing runs on one device.
     parallel: str = ""
 
     def __post_init__(self) -> None:
-        if [self.autoregressive, self.stride > 0, self.steps > 0].count(True) != 1:
+        if [self.autoregressive, self.stride > 0, self.num_inference_steps > 0].count(True) != 1:
             raise ValueError(f"{self.name} must advance one way: autoregressive, a stride or steps")
         if (self.lookback or self.first) and not self.stride:
             raise ValueError(f"{self.name} has a lookback or a first step but no stride")
@@ -93,8 +95,8 @@ class Manifest:
         """How it advances, in words."""
         if self.autoregressive:
             return "autoregressive"
-        if self.steps:
-            return f"steps {self.steps}"
+        if self.num_inference_steps:
+            return f"steps {self.num_inference_steps}"
         first = f", first {self.first}" if self.first else ""
         return f"stride {self.stride}, lookback {self.lookback}{first}"
 
@@ -134,14 +136,14 @@ class Stepper:
         """Take weights and page views from the arena."""
         raise NotImplementedError
 
-    def step(self, rows: list) -> list:
-        """Advance every row by one step.
+    def step(self, steps: list) -> list:
+        """Advance every session in the batch by one step.
 
-        Returns one output per row: an int (sampled token) for autoregressive
-        rows that sample, None for rows that produce nothing this step, or a
+        Returns one output per step: an int (sampled token) for autoregressive
+        steps that sample, None for steps that produce nothing this step, or a
         list of (payload, length) for produced elements.
         """
         raise NotImplementedError
 
-    def end(self, request: int) -> None:
-        """The request is over (finished, failed or aborted): drop anything kept for it."""
+    def end(self, session: int) -> None:
+        """The session is over (finished, failed or aborted): drop anything kept for it."""

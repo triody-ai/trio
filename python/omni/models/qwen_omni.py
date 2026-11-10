@@ -107,7 +107,7 @@ def behind(grids: list[tuple[int, int]]) -> int:
 
 
 class Thinker(Llama):
-    """The thinker: its text and, for requests with a speaker, hidden-state pages for the talker (`hidden`).
+    """The thinker: its text and, for sessions with a speaker, hidden-state pages for the talker (`hidden`).
 
     Its RoPE has three axes mixed by frequency band (mrope sections).  Text
     and clips keep them equal; an image's tokens take a plane of positions
@@ -132,7 +132,7 @@ class Thinker(Llama):
     def bind(self, b: Binding) -> None:
         # Which axis each inverse frequency rotates by; the graphs' capture reads the tables through it.
         self.axis = torch.tensor([i for i, n in enumerate(self.sections) for _ in range(n)], device=b.device)
-        self.lane = torch.arange(len(self.axis), device=b.device)
+        self.worker = torch.arange(len(self.axis), device=b.device)
         super().bind(b)
         self.emit_class = b.emit_class
         self.feeds = b.arena.pages(b.emit_class, (self.cfg.hidden,), self.dtype)
@@ -142,7 +142,7 @@ class Thinker(Llama):
         if positions.dim() == 1:
             return super().rotary(positions)
         cos, sin = self.cos[positions], self.sin[positions]  # [3, T, half]
-        return cos[self.axis, :, self.lane].t(), sin[self.axis, :, self.lane].t()
+        return cos[self.axis, :, self.worker].t(), sin[self.axis, :, self.worker].t()
 
     @staticmethod
     def _cond(r) -> tuple[int | None, list[tuple[int, int]]]:
@@ -153,10 +153,10 @@ class Thinker(Llama):
         bos, dims = (values[0], values[1:]) if r.emit else (None, values)
         return bos, list(zip(dims[::2], dims[1::2]))
 
-    def _rope(self, rows: list) -> np.ndarray | None:
+    def _rope(self, steps: list) -> np.ndarray | None:
         """[3, T] positions of the batch's tokens, or None when they are the slots for every row."""
         cols, apart = [], False
-        for r in rows:
+        for r in steps:
             n = len(r.tokens)
             grids = self._cond(r)[1]
             if r.generated == 0 and grids:
@@ -187,15 +187,15 @@ class Thinker(Llama):
         return self.forward(batch, hidden=True)
 
     @torch.inference_mode()
-    def step(self, rows: list) -> list:
-        if self.graphs is not None and self.graphs.fits(rows) and not any(r.embeds for r in rows):
-            logits, hidden = self.graphs.run(rows, self._rope(rows))
-            ids = self.graphs.input_ids[: len(rows)]
-            s = Sampling.build(rows, self.device)
-            cu = range(len(rows) + 1)
+    def step(self, steps: list) -> list:
+        if self.graphs is not None and self.graphs.fits(steps) and not any(r.embeds for r in steps):
+            logits, hidden = self.graphs.run(steps, self._rope(steps))
+            ids = self.graphs.input_ids[: len(steps)]
+            s = Sampling.build(steps, self.device)
+            cu = range(len(steps) + 1)
         else:
-            batch = ArBatch.build(rows, self.tpp, self.ppc, self.device)
-            rope = self._rope(rows)
+            batch = ArBatch.build(steps, self.tpp, self.ppc, self.device)
+            rope = self._rope(steps)
             if rope is not None:
                 batch.rope = torch.from_numpy(rope).to(self.device)
             ids = batch.input_ids
@@ -203,7 +203,7 @@ class Thinker(Llama):
             # A prompt position that says -1 is an audio or image token: its vector is a page.
             given = ids < 0
             if given.any():
-                pages = [p for r in rows for p in r.embeds]
+                pages = [p for r in steps for p in r.embeds]
                 x[given] = self._vectors(pages)
             logits, hidden = self.forward(batch, hidden=True, embeds=x)
             s = batch.sampling
@@ -217,7 +217,7 @@ class Thinker(Llama):
             penalize(logits, s)
             sampled = dict(zip(s.rows, sample(logits, s, self.generator).tolist()))
         outs = []
-        for i, r in enumerate(rows):
+        for i, r in enumerate(steps):
             t = sampled.get(i)
             bos, _ = self._cond(r)
             if bos is None:  # no speaker: text only
@@ -243,7 +243,7 @@ HEADER = struct.Struct("<III")  # what an element is (0: a clip, 1: an image) an
 
 @dataclass
 class Element:
-    """One of a request's media for the encoder: the prompt token it opens, its bytes, its tokens, an image's merged grid."""
+    """One of a session's media for the encoder: the prompt token it opens, its bytes, its tokens, an image's merged grid."""
 
     token: int
     payload: bytes
@@ -254,13 +254,13 @@ class Element:
 class Encoder(Stepper):
     """The thinker's towers: a clip's samples or an image's pixels in, one thinker-sized vector per token out.
 
-    A window over the request's media, a whole clip or image a step; each is one
+    A window over the session's media, a whole clip or image a step; each is one
     element whose length is its token count, and the step fills that many
     of its pages.  Log-mel frames and patches are made here, on the
     device, as the model's processor makes them.
     """
 
-    def __init__(self, model: str, dtype: torch.dtype | None = None, max_rows: int = 8):
+    def __init__(self, model: str, dtype: torch.dtype | None = None, max_batch_size: int = 8):
         from transformers import WhisperFeatureExtractor
 
         self.path = loader.resolve(model)
@@ -282,7 +282,7 @@ class Encoder(Stepper):
         self.mean = torch.tensor(pp["image_mean"]).view(3, 1, 1)
         self.std = torch.tensor(pp["image_std"]).view(3, 1, 1)
         # A whole clip or image a step: a stride beyond any.
-        self.manifest = Manifest(name="encoder", stride=1 << 20, max_tokens=1 << 20, max_rows=max_rows,
+        self.manifest = Manifest(name="encoder", stride=1 << 20, max_num_batched_tokens=1 << 20, max_batch_size=max_batch_size,
                                  emit=self.audio["output_dim"] * (4 if dtype == torch.float32 else 2))
 
     # ----- elements -----
@@ -380,9 +380,9 @@ class Encoder(Stepper):
         return x.reshape(gh * gw, 3 * t * p * p)
 
     @torch.inference_mode()
-    def step(self, rows: list) -> list:
+    def step(self, steps: list) -> list:
         outs = []
-        for r in rows:
+        for r in steps:
             pages = list(r.emit)
             elems = []
             for _, n, (_, data) in r.elements:
@@ -430,8 +430,8 @@ class TalkerLM(Llama):
 class Talker(Stepper):
     """Codec-token decoder fed by the thinker's vectors."""
 
-    def __init__(self, model: str, dtype: torch.dtype | None = None, tokens_per_page: int = 16, max_tokens: int = 4096,
-                 max_rows: int = 64, thinker: str = "thinker"):
+    def __init__(self, model: str, dtype: torch.dtype | None = None, tokens_per_page: int = 16, max_num_batched_tokens: int = 4096,
+                 max_batch_size: int = 64, thinker: str = "thinker"):
         path = loader.resolve(model)
         _, talker, _ = configs(path)
         self.thinker = thinker
@@ -441,9 +441,9 @@ class Talker(Stepper):
         self.text_pad = talker["tts_text_pad_token_id"]
         self.sampling = {**TALKER_SAMPLING, "eos": [self.codec_pad, talker["tts_codec_end_token_id"]]}
         self.lm = TalkerLM(model, talker["embedding_size"], name="talker", dtype=dtype, tokens_per_page=tokens_per_page,
-                           max_tokens=max_tokens, max_rows=max_rows, config=talker_text_config(talker), prefix="talker.")
+                           max_num_batched_tokens=max_num_batched_tokens, max_batch_size=max_batch_size, config=talker_text_config(talker), prefix="talker.")
         m = self.lm.manifest
-        self.manifest = Manifest(name=m.name, autoregressive=True, max_tokens=m.max_tokens, max_rows=m.max_rows, kv=m.kv,
+        self.manifest = Manifest(name=m.name, autoregressive=True, max_num_batched_tokens=m.max_num_batched_tokens, max_batch_size=m.max_batch_size, kv_page_bytes=m.kv_page_bytes, tokens_per_page=m.tokens_per_page,
                                  state_bytes_per_token=m.state_bytes_per_token)
 
     def bind(self, b: Binding) -> None:
@@ -475,7 +475,7 @@ class Talker(Stepper):
         if b.device.type == "cuda":
             scratch = b.arena.core.alloc(b.kv_class, 1)[0]
             max_pages = min(-(-lm.cfg.max_position // lm.tpp), 8192)
-            self.graphs = DecodeGraphs(self._decode, b.device, lm.manifest.max_rows, max_pages, lm.tpp, lm.ppc, scratch,
+            self.graphs = DecodeGraphs(self._decode, b.device, lm.manifest.max_batch_size, max_pages, lm.tpp, lm.ppc, scratch,
                                        pad_page=self.pad_page)
             self.graphs.capture()
 
@@ -495,16 +495,16 @@ class Talker(Stepper):
         return [self.codec_mask] * (r.warmup - 2) + [self.codec_pad, self.codec_bos] + generated
 
     @torch.inference_mode()
-    def step(self, rows: list) -> list:
+    def step(self, steps: list) -> list:
         lm = self.lm
-        if self.graphs is not None and all(r.start >= r.warmup for r in rows) and self.graphs.fits(rows):
-            logits = self.graphs.run(rows)
-            sm = Sampling.build(rows, self.device)
+        if self.graphs is not None and all(r.start >= r.warmup for r in steps) and self.graphs.fits(steps):
+            logits = self.graphs.run(steps)
+            sm = Sampling.build(steps, self.device)
         else:
-            batch = ArBatch.build(rows, lm.tpp, lm.ppc, self.device)
+            batch = ArBatch.build(steps, lm.tpp, lm.ppc, self.device)
             x = torch.empty(batch.input_ids.shape[0], lm.embedding_size, dtype=self.dtype, device=self.device)
             cu = batch.cu_seqlens_q.tolist()
-            for i, r in enumerate(rows):
+            for i, r in enumerate(steps):
                 s, e = cu[i], cu[i + 1]
                 if r.start < r.warmup:
                     # Prompt chunk: thinker vectors, with codec pad and bos added to the last two positions.
@@ -517,9 +517,9 @@ class Talker(Stepper):
                     x[s:e] = lm.w["embed"][batch.input_ids[s:e]] + self._vectors([r.embeds[0] if r.embeds else self.pad_page])
             logits = lm.forward(batch, embeds=F.linear(x, lm.w["proj.w"], lm.w["proj.b"]))
             sm = batch.sampling
-        outs: list = [None] * len(rows)
+        outs: list = [None] * len(steps)
         if sm.rows:
-            sm.seen = [self._codec_context(rows[i]) for i in sm.rows]
+            sm.seen = [self._codec_context(steps[i]) for i in sm.rows]
             penalize(logits, sm)
             logits[:, self.codec_bos] = float("-inf")
             for row, tok in zip(sm.rows, sample(logits, sm, lm.generator).tolist()):
@@ -569,7 +569,7 @@ class Token2Wav(Stepper):
         self.first = first
         # The first step waits for the first chunk and the RIGHT codes held back for its context.
         self.manifest = Manifest(name="token2wav", stride=chunk, lookback=self.context,
-                                 first=first + RIGHT if first else 0, max_tokens=1 << 20, max_rows=4, apart=True)
+                                 first=first + RIGHT if first else 0, max_num_batched_tokens=1 << 20, max_batch_size=4, own_worker=True)
         self.steps = steps
         self.guidance = guidance
         self.sway = sway
@@ -621,7 +621,7 @@ class Token2Wav(Stepper):
         # Captured forwards per voice, batch bucket and length; the graphs share one pool, since they never run
         # together.  The lengths are those the growing chunks take, so a short first chunk costs what it is.
         self.graphs: dict[tuple[str, int, int], tuple] = {}
-        self.buckets = [n for n in (1, 2, 4, 8) if n <= self.manifest.max_rows]
+        self.buckets = [n for n in (1, 2, 4, 8) if n <= self.manifest.max_batch_size]
         self.lengths = self.manifest.windows()
         if b.device.type == "cuda":
             self.pool = torch.cuda.graph_pool_handle()
@@ -645,19 +645,19 @@ class Token2Wav(Stepper):
         finally:
             torch.backends.cuda.matmul.allow_tf32 = was
 
-    def noise(self, request: int, lo: int, n: int) -> torch.Tensor:
-        """The starting noise of codes [lo, lo + n): a function of the request and the position, so a
+    def noise(self, session: int, lo: int, n: int) -> torch.Tensor:
+        """The starting noise of codes [lo, lo + n): a function of the session and the position, so a
         chunk starts from what the whole sequence would, whatever came before it."""
         dit = self.model.code2wav_dit_model
-        g = torch.Generator(device=self.device).manual_seed(request)
+        g = torch.Generator(device=self.device).manual_seed(session)
         z = torch.randn(1, (lo + n) * dit.repeats, dit.mel_dim, generator=g, device=self.device)
         return z[0, lo * dit.repeats :]
 
     @torch.inference_mode()
-    def step(self, rows: list) -> list:
-        outs: list = [[] for _ in rows]
+    def step(self, steps: list) -> list:
+        outs: list = [[] for _ in steps]
         chunks, owners = [], []
-        for i, r in enumerate(rows):
+        for i, r in enumerate(steps):
             codes = [t for _, _, (_, v) in r.elements for t in v]
             base = r.from_pos
             stop = base + next((i for i, t in enumerate(codes) if t in self.eos), len(codes))
@@ -669,7 +669,7 @@ class Token2Wav(Stepper):
             lo, hi = max(base, start - LEFT), min(stop, end + RIGHT)
             name = self.names[r.cond[1][0] if r.cond else 0]
             chunks.append(Chunk(codes[lo - base : hi - base], start - lo, end - lo, name, hi == end + RIGHT,
-                                self.noise(r.request, lo, hi - lo)))
+                                self.noise(r.session, lo, hi - lo)))
             owners.append(i)
         for i, c, pcm in zip(owners, chunks, self.synthesize(chunks)):
             outs[i] = [(("bytes", pcm), (c.end - c.start) * self.samples_per_code)]
@@ -689,8 +689,8 @@ class Token2Wav(Stepper):
             key = c.name if c.whole and len(c.codes) <= self.lengths[-1] else (c.name, i)
             groups.setdefault(key, []).append(i)
         for key, idx in groups.items():
-            for lo in range(0, len(idx), self.manifest.max_rows):
-                some = idx[lo : lo + self.manifest.max_rows]
+            for lo in range(0, len(idx), self.manifest.max_batch_size):
+                some = idx[lo : lo + self.manifest.max_batch_size]
                 for i, m in zip(some, self.mel([chunks[i] for i in some], isinstance(key, str) and bool(self.graphs))):
                     mels[i] = m
         out: list = [None] * len(chunks)

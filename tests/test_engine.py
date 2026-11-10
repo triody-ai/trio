@@ -5,7 +5,7 @@ import time
 
 import torch
 
-from omni import plan
+from omni import pipeline
 from omni.engine import Clock, Engine
 from omni.stepper import Binding, Manifest, Stepper
 
@@ -15,15 +15,15 @@ MB = 1 << 20
 class Counter(Stepper):
     """Autoregressive: the next token is the last token plus one."""
 
-    manifest = Manifest(name="count", autoregressive=True, max_tokens=8, max_rows=4, kv=(1024, 4), state_bytes_per_token=256)
+    manifest = Manifest(name="count", autoregressive=True, max_num_batched_tokens=8, max_batch_size=4, kv_page_bytes=1024, tokens_per_page=4, state_bytes_per_token=256)
 
     def bind(self, binding: Binding) -> None:
         self.kv = binding.arena.pages(binding.kv_class, (4, 256), torch.uint8)
         self.binding = binding
 
-    def step(self, rows):
+    def step(self, steps):
         outs = []
-        for r in rows:
+        for r in steps:
             assert r.kind == "autoregressive"
             # Touch the KV pages the scheduler gave us, as a model would.
             ppc = self.kv.shape[1]
@@ -36,14 +36,14 @@ class Counter(Stepper):
 class Tenfold(Stepper):
     """A window: emits each consumed token times ten, two positions at a time."""
 
-    manifest = Manifest(name="tenfold", stride=2, max_tokens=64, max_rows=4)
+    manifest = Manifest(name="tenfold", stride=2, max_num_batched_tokens=64, max_batch_size=4)
 
     def bind(self, binding: Binding) -> None:
         pass
 
-    def step(self, rows):
+    def step(self, steps):
         outs = []
-        for r in rows:
+        for r in steps:
             assert r.kind == "window"
             toks = [t for pos, n, (tag, v) in r.elements for t in v if pos >= r.from_pos]
             outs.append([(("tokens", [10 * t for t in toks]), r.to_pos - r.from_pos)])
@@ -55,40 +55,40 @@ def drive(engine):
         pass
 
 
-def test_llm_plan_round_trip():
+def test_llm_pipeline_round_trip():
     engine = Engine("cpu", memory=8 * MB)
     engine.add(Counter())
     events = []
-    rid = engine.submit(plan.llm("count"), {"count": ("tokens", [1, 2, 3])}, {"count": {"max_new": 3, "eos": []}},
+    session = engine.open(pipeline.llm("count"), {"count": ("tokens", [1, 2, 3])}, {"count": {"max_new": 3, "eos": []}},
                         on_event=events.append)
     drive(engine)
     tokens = [e[5][1][0] for e in events if e[0] == "output"]
     assert tokens == [4, 5, 6]
-    assert events[-1] == ("finished", rid)
+    assert events[-1] == ("finished", session)
     assert len(engine) == 0
 
 
 def test_a_given_stream_streams_in_and_is_closed():
-    """A stream the client gives and leaves open at submit: it appends as the world comes in, the reader keeps
-    up, and closing it ends the request."""
+    """A stream the client gives and leaves open at open: it appends as the world comes in, the reader keeps
+    up, and closing it ends the session."""
     engine = Engine("cpu", memory=8 * MB)
     engine.add(Tenfold())
     events = []
-    p = plan.Plan()
-    p.output(p.add("tenfold", p.input("mic", window=4), outputs=("audio",)))
-    rid = engine.submit(p, {}, on_event=events.append)
+    p = pipeline.Pipeline()
+    p.output(p.add("tenfold", p.input("mic", buffer=4), outputs=("audio",)))
+    session = engine.open(p, {}, on_event=events.append)
     drive(engine)
     assert events == []
-    engine.append(rid, "mic", [(("tokens", [1, 2]), 2)])
+    engine.append(session, "mic", [(("tokens", [1, 2]), 2)])
     drive(engine)
     assert [e[5][1] for e in events if e[0] == "output"] == [[10, 20]]
-    engine.append(rid, "mic", [(("tokens", [3]), 1)])
+    engine.append(session, "mic", [(("tokens", [3]), 1)])
     drive(engine)
     assert len(events) == 1, "a stride of two waits for a second position"
-    engine.close(rid, "mic")
+    engine.close(session, "mic")
     drive(engine)
     assert [e[5][1] for e in events if e[0] == "output"] == [[10, 20], [30]]
-    assert events[-1] == ("finished", rid)
+    assert events[-1] == ("finished", session)
     assert len(engine) == 0
 
 
@@ -97,20 +97,20 @@ def test_requests_batch_within_the_token_budget():
     engine.add(Counter())
     done = []
     for i in range(3):
-        engine.submit(plan.llm("count"), {"count": ("tokens", [i] * 5)}, {"count": {"max_new": 8, "eos": []}}, on_event=done.append)
+        engine.open(pipeline.llm("count"), {"count": ("tokens", [i] * 5)}, {"count": {"max_new": 8, "eos": []}}, on_event=done.append)
     drive(engine)
     assert sum(e[0] == "finished" for e in done) == 3
-    # Enough launches went by for the cost model to have an opinion.
+    # Enough batches went by for the cost model to have an opinion.
     assert engine.core.predict(0, 1, 10, 256) is not None
 
 
-def test_speech_plan_streams_through_the_codec():
+def test_speech_pipeline_streams_through_the_codec():
     engine = Engine("cpu", memory=8 * MB)
     engine.add(Counter())
     engine.add(Tenfold())
     events = []
-    p = plan.speech("count", "tenfold", window=4)
-    engine.submit(p, {"count": ("tokens", [7])}, {"count": {"max_new": 5, "eos": []}}, clocks={"tenfold.audio": Clock(0, 1.0)},
+    p = pipeline.speech("count", "tenfold", buffer=4)
+    engine.open(p, {"count": ("tokens", [7])}, {"count": {"max_new": 5, "eos": []}}, clocks={"tenfold.audio": Clock(0, 1.0)},
                   on_event=events.append)
     drive(engine)
     out = [e for e in events if e[0] == "output"]
@@ -120,12 +120,12 @@ def test_speech_plan_streams_through_the_codec():
 
 
 class Broken(Stepper):
-    manifest = Manifest(name="broken", autoregressive=True, max_tokens=8, max_rows=4, kv=(1024, 4))
+    manifest = Manifest(name="broken", autoregressive=True, max_num_batched_tokens=8, max_batch_size=4, kv_page_bytes=1024, tokens_per_page=4)
 
     def bind(self, binding: Binding) -> None:
         pass
 
-    def step(self, rows):
+    def step(self, steps):
         raise RuntimeError("no such kernel")
 
 
@@ -134,8 +134,8 @@ def test_a_failing_stepper_fails_only_its_requests():
     engine.add(Counter())
     engine.add(Broken())
     events = []
-    engine.submit(plan.llm("broken"), {"broken": ("tokens", [1, 2])}, {"broken": {"max_new": 2, "eos": []}}, on_event=events.append)
-    engine.submit(plan.llm("count"), {"count": ("tokens", [1, 2])}, {"count": {"max_new": 2, "eos": []}}, on_event=events.append)
+    engine.open(pipeline.llm("broken"), {"broken": ("tokens", [1, 2])}, {"broken": {"max_new": 2, "eos": []}}, on_event=events.append)
+    engine.open(pipeline.llm("count"), {"count": ("tokens", [1, 2])}, {"count": {"max_new": 2, "eos": []}}, on_event=events.append)
     drive(engine)
     kinds = sorted(e[0] for e in events)
     assert kinds == ["failed", "finished", "output", "output"]
@@ -144,8 +144,8 @@ def test_a_failing_stepper_fails_only_its_requests():
 
 
 def test_explain_is_readable():
-    """A plan prints what each node reads and writes; the engine adds how its stepper advances it."""
-    assert plan.orpheus().explain() == "\n".join([
+    """A pipeline prints what each node reads and writes; the engine adds how its stepper advances it."""
+    assert pipeline.orpheus().explain() == "\n".join([
         "lm                        -> lm.text",
         "filter   <- lm.text       -> filter.codes",
         "snac     <- filter.codes  -> snac.audio",
@@ -154,7 +154,7 @@ def test_explain_is_readable():
     engine = Engine("cpu", memory=8 * MB)
     engine.add(Counter())
     engine.add(Tenfold())
-    assert engine.explain(plan.speech("count", "tenfold", window=4)) == "\n".join([
+    assert engine.explain(pipeline.speech("count", "tenfold", buffer=4)) == "\n".join([
         "count    autoregressive                       -> count.text",
         "tenfold  stride 2, lookback 0  <- count.text  -> tenfold.audio",
         "outputs  tenfold.audio",
@@ -162,35 +162,35 @@ def test_explain_is_readable():
 
 
 class Keeper(Counter):
-    """Keeps something per request, as the Qwen3-Omni talker does, and checks it is never dropped under a step."""
+    """Keeps something per session, as the Qwen3-Omni talker does, and checks it is never dropped under a step."""
 
     def __init__(self):
         self.kept: dict[int, int] = {}
         self.stepping = threading.Event()
         self.ended: list[int] = []
 
-    def step(self, rows):
+    def step(self, steps):
         self.stepping.set()
         time.sleep(0.05)  # long enough for an abort to come in
-        for r in rows:
-            assert self.kept.setdefault(r.request, r.request) == r.request
+        for r in steps:
+            assert self.kept.setdefault(r.session, r.session) == r.session
         self.stepping.clear()
-        return super().step(rows)
+        return super().step(steps)
 
-    def end(self, request):
+    def end(self, session):
         assert not self.stepping.is_set(), "end() ran under a step"
-        self.kept.pop(request, None)
-        self.ended.append(request)
+        self.kept.pop(session, None)
+        self.ended.append(session)
 
 
 def test_an_abort_does_not_end_a_request_under_its_step():
     engine = Engine("cpu", memory=8 * MB, overlap=True)
     keeper = Keeper()
     engine.add(keeper)
-    rid = engine.submit(plan.llm("count"), {"count": ("tokens", [1, 2, 3])}, {"count": {"max_new": 50, "eos": []}})
+    session = engine.open(pipeline.llm("count"), {"count": ("tokens", [1, 2, 3])}, {"count": {"max_new": 50, "eos": []}})
     engine.step()
     assert keeper.stepping.wait(1)
-    engine.abort(rid)
-    other = engine.submit(plan.llm("count"), {"count": ("tokens", [1])}, {"count": {"max_new": 2, "eos": []}})
+    engine.abort(session)
+    other = engine.open(pipeline.llm("count"), {"count": ("tokens", [1])}, {"count": {"max_new": 2, "eos": []}})
     drive(engine)
-    assert rid in keeper.ended and other in keeper.ended
+    assert session in keeper.ended and other in keeper.ended

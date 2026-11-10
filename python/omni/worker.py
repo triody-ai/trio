@@ -1,9 +1,9 @@
 """Workers: a process per device, running the steppers placed there.
 
 The scheduler decides and the workers execute.  A worker binds the steppers it is sent, their weights in
-its device's memory, which the scheduler accounts; then it runs every launch it is sent, in the order
-sent, and the leader of a launch's devices reports what came out.  It never decides what runs next, and
-it asks the scheduler for nothing during a step: what a step needs comes in its rows.  While it binds a
+its device's memory, which the scheduler accounts; then it runs every batch it is sent, in the order
+sent, and the leader of a batch's devices reports what came out.  It never decides what runs next, and
+it asks the scheduler for nothing during a step: what a step needs comes in its steps.  While it binds a
 stepper it may ask for memory, which is all `CORE` allows.
 
 Launches reach every worker in one order, the engine's: the devices of a group enter their collectives
@@ -67,13 +67,13 @@ KINDS = (("collectives", ("nccl",)), ("attention", ("flash", "fmha", "attn")),
          ("gemm", ("gemm", "nvjet", "cutlass", "xmma", "cublas")))
 
 
-def profiled(stepper, rows, device: torch.device) -> list:
+def profiled(stepper, steps, device: torch.device) -> list:
     """A step, kernel by kernel: its time on the device by kind of kernel, and the kernels that took most of it."""
     from torch.profiler import ProfilerActivity, profile
 
     t0 = time.perf_counter()
     with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as prof:
-        outputs = stepper.step(rows)
+        outputs = stepper.step(steps)
         torch.cuda.synchronize(device)
     wall = time.perf_counter() - t0
     kernels = [(e.key, getattr(e, "device_time_total", 0) or e.cuda_time_total) for e in prof.key_averages()
@@ -108,8 +108,8 @@ def serve(rank: int, device: str, memory: int | float, chunk_bytes: int, port: i
     _, pool, base = conn.recv()
     core = Core(conn, pool, base)
     arena = Arena(core, dev, nbytes, chunk_bytes, pool)
-    steppers, handles, launched = {}, {}, {}
-    #: OMNI_PROFILE="h3:3": the fourth launch of the stepper named h3, kernel by kernel, on each of its devices.
+    steppers, handles, batched = {}, {}, {}
+    #: OMNI_PROFILE="h3:3": the fourth batch of the stepper named h3, kernel by kernel, on each of its devices.
     watch = os.environ.get("OMNI_PROFILE", "")
     while True:
         msg = conn.recv()
@@ -136,18 +136,18 @@ def serve(rank: int, device: str, memory: int | float, chunk_bytes: int, port: i
                 conn.send(("bound", sid, 0.0, f"{type(e).__name__}: {e}\n{traceback.format_exc()}"))
             finally:
                 core.open = False
-        elif kind == "launch":
-            _, sid, lid, rows, ended, report = msg
+        elif kind == "batch":
+            _, sid, lid, steps, ended, report = msg
             stepper = steppers[sid]
-            launched[sid] = launched.get(sid, -1) + 1
+            batched[sid] = batched.get(sid, -1) + 1
             try:
-                for rid in ended:
-                    stepper.end(rid)
+                for session in ended:
+                    stepper.end(session)
                 t0 = time.perf_counter()
-                if watch == f"{stepper.manifest.name}:{launched[sid]}" and dev.type == "cuda":
-                    outputs = profiled(stepper, rows, dev)
+                if watch == f"{stepper.manifest.name}:{batched[sid]}" and dev.type == "cuda":
+                    outputs = profiled(stepper, steps, dev)
                 else:
-                    outputs = stepper.step(rows)
+                    outputs = stepper.step(steps)
                 if dev.type == "cuda":
                     torch.cuda.synchronize(dev)
                 if report:
@@ -159,8 +159,8 @@ def serve(rank: int, device: str, memory: int | float, chunk_bytes: int, port: i
     dist.destroy_process_group()
 
 
-def _row(r) -> SimpleNamespace:
-    """A launch's row as plain data a pipe carries: the same fields, read the same way."""
+def _step(r) -> SimpleNamespace:
+    """A batch's step as plain data a pipe carries: the same fields, read the same way."""
     return SimpleNamespace(**{k: getattr(r, k) for k in dir(r) if not k.startswith("_")})
 
 
@@ -186,7 +186,7 @@ class Workers:
         self.sizes = [self._first(i, "ready")[1] for i in range(len(devices))]
         self.engine = None
         self.classes: dict[int, tuple[int, int, str]] = {}  # page class -> (pool, page bytes, name)
-        self.launches: dict[int, tuple] = {}  # launch id -> (launch, its devices), until its leader reports
+        self.batches: dict[int, tuple] = {}  # batch id -> (batch, its devices), until its leader reports
         self.groups: set[tuple[int, ...]] = set()  # the groups every worker has made
         self.bound: list[queue.SimpleQueue] = [queue.SimpleQueue() for _ in devices]
         self.closing = False
@@ -255,17 +255,17 @@ class Workers:
                 self.bound[i].put(msg)
             elif kind == "done":
                 _, lid, outputs, elapsed = msg
-                engine._report(self.launches.pop(lid)[0], outputs, elapsed)
+                engine._report(self.batches.pop(lid)[0], outputs, elapsed)
             elif kind == "failed":
                 _, lid, reason, trace = msg
-                log.error("a launch failed on %s:\n%s", self.devices[i], trace)
-                launch, devices = self.launches.pop(lid, (None, ()))
+                log.error("a batch failed on %s:\n%s", self.devices[i], trace)
+                batch, devices = self.batches.pop(lid, (None, ()))
                 why = f"{reason} (on {self.devices[i]})"
-                if len(devices) > 1 or launch is None:
+                if len(devices) > 1 or batch is None:
                     # The rest of its group may be waiting in a collective for this device: nothing can go on.
-                    engine._break(f"{engine.steppers[launch.stepper].manifest.name if launch else 'a step'} failed: {why}")
+                    engine._break(f"{engine.steppers[batch.stepper].manifest.name if batch else 'a step'} failed: {why}")
                 else:
-                    engine._report(launch, RuntimeError(why), 0.0)
+                    engine._report(batch, RuntimeError(why), 0.0)
 
     def stop(self) -> None:
         self.closing = True
@@ -284,19 +284,19 @@ class Workers:
                 p.terminate()
 
 
-class ProcessLane:
-    """A stepper's devices as a lane: a launch put here goes to the worker of each, and the first one reports."""
+class ProcessWorker:
+    """A stepper's devices as a worker: a batch put here goes to the worker of each, and the first one reports."""
 
     def __init__(self, workers: Workers, devices: tuple[int, ...]):
         self.workers = workers
         self.devices = devices
 
-    def put(self, launch) -> None:
-        """With the engine's lock held.  The requests over since the stepper's last launch go with it: the worker
-        drops them before the step, so `end` never runs under a step that still has the request."""
+    def put(self, batch) -> None:
+        """With the engine's lock held.  The sessions over since the stepper's last batch go with it: the worker
+        drops them before the step, so `end` never runs under a step that still has the session."""
         engine = self.workers.engine
-        ended, engine.ended[launch.stepper] = sorted(engine.ended[launch.stepper]), set()
-        self.workers.launches[launch.id] = (launch, self.devices)
-        rows = [_row(r) for r in launch.rows]
-        self.workers.send(self.devices[:1], ("launch", launch.stepper, launch.id, rows, ended, True))
-        self.workers.send(self.devices[1:], ("launch", launch.stepper, launch.id, rows, ended, False))
+        ended, engine.ended[batch.stepper] = sorted(engine.ended[batch.stepper]), set()
+        self.workers.batches[batch.id] = (batch, self.devices)
+        steps = [_step(r) for r in batch.steps]
+        self.workers.send(self.devices[:1], ("batch", batch.stepper, batch.id, steps, ended, True))
+        self.workers.send(self.devices[1:], ("batch", batch.stepper, batch.id, steps, ended, False))

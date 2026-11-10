@@ -28,7 +28,7 @@
   <text x="630" y="182" text-anchor="middle" font-size="12" fill="#57606a">15 passes a frame</text>
   <rect x="726" y="128" width="136" height="78" rx="10" fill="#ffffff" stroke="#1f2328" stroke-width="1.5" stroke-dasharray="5 4"/>
   <text x="794" y="160" text-anchor="middle" font-size="15" font-weight="700" fill="#1f2328">code2wav</text>
-  <text x="794" y="182" text-anchor="middle" font-size="12" fill="#57606a">its own lane</text>
+  <text x="794" y="182" text-anchor="middle" font-size="12" fill="#57606a">its own worker</text>
 
   <!-- listener -->
   <circle cx="950" cy="167" r="24" fill="#ffffff" stroke="#0969da" stroke-width="2"/>
@@ -65,8 +65,8 @@
     <text x="530" y="276"><tspan font-weight="700">3</tspan> prompts replay CUDA graphs</text>
     <text x="775" y="276"><tspan font-weight="700">4</tspan> attention and MoE tiles</text>
     <text x="40" y="296"><tspan font-weight="700">5</tspan> one gather to the talker</text>
-    <text x="285" y="296"><tspan font-weight="700">6</tspan> predictor: 19 → 9 launches a layer</text>
-    <text x="530" y="296"><tspan font-weight="700">7</tspan> several decode steps a launch</text>
+    <text x="285" y="296"><tspan font-weight="700">6</tspan> predictor: 19 → 9 batches a layer</text>
+    <text x="530" y="296"><tspan font-weight="700">7</tspan> several decode steps a batch</text>
     <text x="775" y="296"><tspan font-weight="700">8</tspan> split-KV decode attention</text>
   </g>
 

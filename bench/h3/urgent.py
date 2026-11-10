@@ -3,41 +3,37 @@
 Two MiniMax-H3 videos on the same devices.  The first comes in with no deadline; `--after` seconds later the
 second comes in wanting its mp4 within `--within` seconds (a clock on its output).  omni's scheduler picks what
 runs one step at a time, earliest deadline first, so from the next step on the urgent video's steps run ahead
-of the long one's: it waits out a step, not a video.  A server that runs each request to its end before it
+of the long one's: it waits out a step, not a video.  A server that runs each session to its end before it
 starts the next makes it wait out the first.
 
     python bench/h3/urgent.py MODEL --prompt "$(cat bench/h3/violinist.txt)" --device cuda:0,cuda:1,cuda:2,cuda:3
 
 First one video alone (prompt to mp4 with nothing else to do, and where its time went), then the two.  A line a
-video; with --json, every number and every launch: which stepper, which requests, when, how long.
+video; with --json, every number and every batch: which stepper, which sessions, when, how long.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import logging
 import sys
 import threading
 import time
 from pathlib import Path
 
-from omni import cli, plan
+from omni import cli, pipeline
 from omni.engine import Clock
 from omni.models import h3
 
 
-class Launches(logging.Handler):
-    """Every launch the engine reports: (seconds since `t0`, stepper, requests, seconds it took)."""
+class Batches:
+    """Every batch the engine reports (`Engine.on_batch`): (seconds since `t0`, stepper, sessions, seconds it took)."""
 
     def __init__(self):
-        super().__init__()
         self.t0, self.seen = time.monotonic(), []
 
-    def emit(self, r: logging.LogRecord) -> None:
-        if r.msg.startswith("%s: %d rows"):
-            name, _, ms, requests = r.args
-            self.seen.append((round(time.monotonic() - self.t0, 3), name, requests, round(ms / 1e3, 4)))
+    def __call__(self, stepper: str, sessions: list[int], seconds: float) -> None:
+        self.seen.append((round(time.monotonic() - self.t0, 3), stepper, sessions, round(seconds, 4)))
 
 
 def videos(engine, arrivals: list[tuple[str, float, object, float | None]], out: Path) -> dict:
@@ -46,7 +42,7 @@ def videos(engine, arrivals: list[tuple[str, float, object, float | None]], out:
     wanted within W has a clock: its first clip due W after it came in, each next one a second later), by name."""
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.monotonic()
-    came, rids, done, chunks, clips, lock = {}, {}, {}, {}, {}, threading.Lock()
+    came, sessions, done, chunks, clips, lock = {}, {}, {}, {}, {}, threading.Lock()
 
     def submit(name: str, request, within: float | None) -> None:
         chunks[name], clips[name] = [], []
@@ -61,7 +57,7 @@ def videos(engine, arrivals: list[tuple[str, float, object, float | None]], out:
         clocks = {"decoder.av": Clock(time.monotonic() + within, 1.0)} if within is not None else None
         with lock:
             came[name] = time.monotonic() - t0
-            rids[name] = request.submit(engine, clocks=clocks, on_event=on_event)
+            sessions[name] = request.open(engine, clocks=clocks, on_event=on_event)
 
     timers = [threading.Timer(at, submit, (name, request, within)) for name, at, request, within in arrivals]
     for t in timers:
@@ -78,7 +74,7 @@ def videos(engine, arrivals: list[tuple[str, float, object, float | None]], out:
         if event[0] == "failed":
             sys.exit(f"{name} failed: {event[2]}")
         (out / f"{name}.mp4").write_bytes(b"".join(chunks[name]))
-        report[name] = {"request": rids[name], "seconds": round(arrivals_of[name].canvas.seconds, 3),
+        report[name] = {"session": sessions[name], "seconds": round(arrivals_of[name].canvas.seconds, 3),
                         "came": round(came[name], 2), "first_bytes": clips[name][0], "out": round(t, 2),
                         "latency": round(t - came[name], 2), "within": within, "clips": clips[name]}
     return report
@@ -107,29 +103,27 @@ def main(argv: list[str] | None = None) -> None:
         requests = h3.Requests(a.model)
         make = lambda seed: requests.make(a.prompt, seed, a.seconds, a.frames, (a.height, a.width))  # noqa: E731
         loaded = time.perf_counter() - t0
-        print(f"loaded in {loaded:.1f}s\n{engine.explain(plan.h3())}", file=sys.stderr)
-        log = logging.getLogger("omni")
-        log.setLevel(logging.DEBUG)
-        launches = Launches()
-        log.addHandler(launches)
+        print(f"loaded in {loaded:.1f}s\n{engine.explain(pipeline.h3())}", file=sys.stderr)
+        batches = Batches()
+        engine.on_batch.append(batches)
 
         alone = videos(engine, [("alone", 0.0, make(0), None)], out)["alone"]
-        ran = [(name, s) for _, name, _, s in launches.seen]
+        ran = [(name, s) for _, name, _, s in batches.seen]
         steps = [s for name, s in ran if name == "h3"]
         stages = {"encoder": sum(s for name, s in ran if name == "encoder"), "h3 step": sum(steps) / len(steps),
                   "h3 steps": len(steps), "decoder": sum(s for name, s in ran if name == "decoder")}  # every clip
         print(f"alone:  encoder {stages['encoder']:.2f}s · h3 {len(steps)} steps × {stages['h3 step']:.3f}s · "
               f"decoder {stages['decoder']:.2f}s · {alone['latency']:.1f}s from prompt to mp4", file=sys.stderr)
 
-        first = len(launches.seen)
+        first = len(batches.seen)
         both = videos(engine, [("long", 0.0, make(1), None), ("urgent", a.after, make(2), a.within)], out)
-        timeline = launches.seen[first:]
-        start = timeline[0][0] - timeline[0][3]  # the long video's first launch began then
-        timeline = [(round(t - start, 3), name, requests, s) for t, name, requests, s in timeline]
+        timeline = batches.seen[first:]
+        start = timeline[0][0] - timeline[0][3]  # the long video's first batch began then
+        timeline = [(round(t - start, 3), name, sessions, s) for t, name, sessions, s in timeline]
         urgent = both["urgent"]
-        first_step = next(t - s for t, name, requests, s in timeline if name == "h3" and urgent["request"] in requests)
+        first_step = next(t - s for t, name, sessions, s in timeline if name == "h3" and urgent["session"] in sessions)
         urgent["waited"] = round(first_step - urgent["came"], 2)
-        # A server that runs a request to its end starts the urgent video when the long one is out: one video's
+        # A server that runs a session to its end starts the urgent video when the long one is out: one video's
         # time after it, the one measured alone.
         fifo = {"out": round(alone["latency"] * 2, 2), "latency": round(alone["latency"] * 2 - urgent["came"], 2),
                 "waited": round(alone["latency"] - urgent["came"], 2)}

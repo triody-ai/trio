@@ -6,7 +6,7 @@ import os
 import pytest
 import torch
 
-from omni import plan
+from omni import pipeline
 from omni.engine import Engine
 from omni.models.llama import Llama
 from omni.stepper import Binding, Manifest, Stepper
@@ -19,7 +19,7 @@ MB = 1 << 20
 class Echo(Stepper):
     """Autoregressive: the next token is the last one plus one; `how` makes its step misbehave."""
 
-    manifest = Manifest(name="echo", autoregressive=True, max_tokens=8, max_rows=4, kv=(1024, 4))
+    manifest = Manifest(name="echo", autoregressive=True, max_num_batched_tokens=8, max_batch_size=4, kv_page_bytes=1024, tokens_per_page=4)
 
     def __init__(self, how: str = ""):
         self.how = how
@@ -29,21 +29,21 @@ class Echo(Stepper):
             os._exit(4)
         self.binding = b
 
-    def step(self, rows):
-        if self.how == "raise" and any(r.tokens[0] == 13 for r in rows):
+    def step(self, steps):
+        if self.how == "raise" and any(r.tokens[0] == 13 for r in steps):
             raise ValueError("thirteen")
         if self.how == "ask":
             self.binding.arena.core.alloc(self.binding.kv_class, 1)
         if self.how == "die":
             os._exit(3)
-        return [r.tokens[-1] + 1 if r.sample else None for r in rows]
+        return [r.tokens[-1] + 1 if r.sample else None for r in steps]
 
 
 class Ranks(Stepper):
     """Autoregressive on a group: every device gives (its rank + 1) times the last token, the leader sums them.
     On two devices each token is three times the last; `fail` makes the last device fail its step."""
 
-    manifest = Manifest(name="ranks", autoregressive=True, max_tokens=8, max_rows=4, kv=(1024, 4), parallel="sequence")
+    manifest = Manifest(name="ranks", autoregressive=True, max_num_batched_tokens=8, max_batch_size=4, kv_page_bytes=1024, tokens_per_page=4, parallel="sequence")
 
     def __init__(self, fail: bool = False):
         self.fail = fail
@@ -53,18 +53,18 @@ class Ranks(Stepper):
     def bind(self, b: Binding) -> None:
         self.group = b.group
 
-    def step(self, rows):
+    def step(self, steps):
         g = self.group
         if self.fail and g.rank == g.size - 1:
             raise ValueError("the last device fails")
-        mine = torch.tensor([[int(self.weights[g.rank]) * r.tokens[-1] for r in rows]])
+        mine = torch.tensor([[int(self.weights[g.rank]) * r.tokens[-1] for r in steps]])
         every = g.gather(mine, [1] * g.size)
-        return [int(every[:, i].sum()) if r.sample else None for i, r in enumerate(rows)] if g.leader else None
+        return [int(every[:, i].sum()) if r.sample else None for i, r in enumerate(steps)] if g.leader else None
 
 
 def run(engine, prompt, n=3, node="echo"):
     events = []
-    engine.submit(plan.llm(node), {node: ("tokens", prompt)}, {node: {"max_new": n, "eos": [], "temperature": 0.0}},
+    engine.open(pipeline.llm(node), {node: ("tokens", prompt)}, {node: {"max_new": n, "eos": [], "temperature": 0.0}},
                   on_event=events.append)
     while engine.step():
         pass
@@ -109,7 +109,7 @@ def test_a_dead_worker_stops_the_engine_and_says_which():
 def test_a_stepper_on_a_group_is_one_rank_s_program_and_its_leader_reports():
     with Engine("cpu,cpu", memory=8 * MB, processes=True) as engine:
         engine.add(Ranks(), device=(0, 1))
-        assert engine.explain(plan.llm("ranks")) == "ranks    autoregressive, sequence over cpu,cpu  -> ranks.text\noutputs  ranks.text"
+        assert engine.explain(pipeline.llm("ranks")) == "ranks    autoregressive, sequence over cpu,cpu  -> ranks.text\noutputs  ranks.text"
         tokens, last = run(engine, [1, 2], 3, "ranks")
     assert tokens == [6, 18, 54] and last[0] == "finished"
 
@@ -122,7 +122,7 @@ def test_a_group_needs_a_stepper_that_splits_and_workers_to_run_on():
 
 
 def test_a_device_of_a_group_that_fails_stops_the_engine():
-    """The other devices may be waiting for it in a collective: no request can go on."""
+    """The other devices may be waiting for it in a collective: no session can go on."""
     with Engine("cpu,cpu", memory=8 * MB, processes=True) as engine:
         engine.add(Ranks(fail=True), device=(0, 1))
         with pytest.raises(RuntimeError, match="ranks failed: ValueError: the last device fails"):

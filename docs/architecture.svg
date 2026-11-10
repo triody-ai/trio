@@ -1,150 +1,164 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 760" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 620" font-family="'Cascadia Code', 'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="12" fill="#1e1e1e">
   <defs>
-    <marker id="k" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#57606a"/></marker>
-    <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#0969da"/></marker>
+    <marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 1 L9 5 L0 9 z" fill="#2f9e44"/></marker>
+    <marker id="g" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 1 L9 5 L0 9 z" fill="#868e96"/></marker>
+    <marker id="b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 1 L9 5 L0 9 z" fill="#1971c2"/></marker>
+    <marker id="r" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 1 L9 5 L0 9 z" fill="#e03131"/></marker>
   </defs>
-  <rect width="1000" height="760" rx="16" fill="#ffffff"/>
+  <rect width="1440" height="620" fill="#ffffff"/>
 
-  <!-- side labels -->
-  <g font-size="11" font-weight="700" fill="#8c959f" letter-spacing="1.5">
-    <text x="28" y="74">REQUESTS</text>
-    <text x="28" y="186">PLANS</text>
-    <text x="28" y="330">CORE · RUST</text>
-    <text x="28" y="470">LANES</text>
-    <text x="28" y="566">STEPPERS</text>
-    <text x="28" y="650">KERNELS</text>
-    <text x="28" y="716">MEMORY</text>
-  </g>
+  <!-- ======================= LEFT: a chain of stage engines ======================= -->
+  <text x="40" y="44" font-size="17" font-weight="700">Stage engines</text>
+  <text x="40" y="64" fill="#868e96">one engine per model, an orchestrator in front (vLLM-Omni, SGLang-Omni)</text>
 
-  <!-- ===== requests ===== -->
-  <g font-size="13" fill="#1f2328" text-anchor="middle">
-    <rect x="170" y="52" width="190" height="34" rx="17" fill="#f6f8fa" stroke="#d0d7de"/>
-    <text x="265" y="74">"Tell me a story" + voice</text>
-    <rect x="410" y="52" width="190" height="34" rx="17" fill="#f6f8fa" stroke="#d0d7de"/>
-    <text x="505" y="74">chat completion</text>
-    <rect x="650" y="52" width="190" height="34" rx="17" fill="#f6f8fa" stroke="#d0d7de"/>
-    <text x="745" y="74">"a red fox", 256 × 256</text>
-  </g>
-  <rect x="170" y="102" width="670" height="30" rx="8" fill="#ffffff" stroke="#d0d7de"/>
-  <text x="505" y="122" text-anchor="middle" font-size="13" fill="#57606a">OpenAI-compatible server: text and audio streamed back as they are made</text>
-  <path d="M265 86 V100" stroke="#8c959f" stroke-width="1.3" marker-end="url(#k)"/>
-  <path d="M505 86 V100" stroke="#8c959f" stroke-width="1.3" marker-end="url(#k)"/>
-  <path d="M745 86 V100" stroke="#8c959f" stroke-width="1.3" marker-end="url(#k)"/>
+  <!-- orchestrator -->
+  <rect x="40" y="86" width="580" height="38" rx="8" fill="#e9ecef" stroke="#868e96" stroke-width="1.5"/>
+  <text x="330" y="110" text-anchor="middle">orchestrator: hands the request from stage to stage</text>
 
-  <!-- ===== plans: three DAGs ===== -->
-  <g font-size="12.5" text-anchor="middle" fill="#1f2328">
-    <!-- spoken answer -->
-    <rect x="150" y="160" width="62" height="28" rx="14" fill="#ffffff" stroke="#1f2328"/><text x="181" y="179">thinker</text>
-    <rect x="226" y="160" width="58" height="28" rx="14" fill="#ffffff" stroke="#1f2328"/><text x="255" y="179">talker</text>
-    <rect x="298" y="160" width="72" height="28" rx="14" fill="#ffffff" stroke="#1f2328"/><text x="334" y="179">code2wav</text>
-    <circle cx="396" cy="174" r="14" fill="#ffffff" stroke="#0969da" stroke-width="1.5"/>
-    <path d="M389 170 h4 l6 -5 v18 l-6 -5 h-4 z" fill="#0969da"/>
-    <!-- chat -->
-    <rect x="470" y="160" width="62" height="28" rx="14" fill="#ffffff" stroke="#1f2328"/><text x="501" y="179">LLM</text>
-    <circle cx="558" cy="174" r="14" fill="#ffffff" stroke="#0969da" stroke-width="1.5"/>
-    <text x="558" y="179" font-size="12" fill="#0969da">Aa</text>
-    <!-- image -->
-    <rect x="640" y="160" width="58" height="28" rx="14" fill="#ffffff" stroke="#1f2328"/><text x="669" y="179">DiT</text>
-    <rect x="712" y="160" width="58" height="28" rx="14" fill="#ffffff" stroke="#1f2328"/><text x="741" y="179">VAE</text>
-    <circle cx="796" cy="174" r="14" fill="#ffffff" stroke="#0969da" stroke-width="1.5"/>
-    <rect x="789" y="167" width="14" height="14" rx="2" fill="none" stroke="#0969da" stroke-width="1.5"/>
-  </g>
-  <g stroke="#1f2328" stroke-width="1.5">
-    <path d="M212 174 H222" marker-end="url(#k)"/><path d="M284 174 H294" marker-end="url(#k)"/><path d="M370 174 H378" marker-end="url(#k)"/>
-    <path d="M532 174 H540" marker-end="url(#k)"/>
-    <path d="M698 174 H708" marker-end="url(#k)"/><path d="M770 174 H778" marker-end="url(#k)"/>
-  </g>
-  <!-- deadlines flow back from each sink -->
-  <g fill="none" stroke="#0969da" stroke-width="1.3" stroke-dasharray="4 3">
-    <path d="M396 190 V204 H181 V194" marker-end="url(#b)"/>
-    <path d="M558 190 V204 H501 V194" marker-end="url(#b)"/>
-    <path d="M796 190 V204 H669 V194" marker-end="url(#b)"/>
-  </g>
-  <text x="505" y="226" text-anchor="middle" font-size="12" fill="#0969da">each sink's clock sets the deadline of every node upstream</text>
-
-  <!-- every node of every plan goes to the one scheduler -->
-  <g stroke="#0969da" stroke-width="1.2" opacity="0.55">
-    <path d="M181 232 L380 268"/><path d="M255 232 L420 268"/><path d="M334 232 L460 268"/>
-    <path d="M501 232 L505 268"/>
-    <path d="M669 232 L550 268"/><path d="M741 232 L590 268"/>
-  </g>
-
-  <!-- ===== core ===== -->
-  <rect x="150" y="270" width="710" height="130" rx="14" fill="#f6f8fa" stroke="#d0d7de"/>
-  <rect x="166" y="284" width="380" height="102" rx="10" fill="#0969da"/>
-  <text x="356" y="312" text-anchor="middle" font-size="17" font-weight="700" fill="#ffffff">One scheduler</text>
-  <g font-size="12.5" fill="#ddf4ff" text-anchor="middle">
-    <text x="356" y="334">sees every node of every request</text>
-    <text x="356" y="353">earliest deadline first · online cost model</text>
-    <text x="356" y="372">packs one launch per stepper each tick</text>
-  </g>
-  <rect x="560" y="284" width="140" height="102" rx="10" fill="#ffffff" stroke="#d0d7de"/>
-  <text x="630" y="308" text-anchor="middle" font-size="14" font-weight="700" fill="#1f2328">Streams</text>
-  <g font-size="11.5" fill="#57606a" text-anchor="middle">
-    <text x="630" y="328">bounded windows</text><text x="630" y="345">position-stamped</text><text x="630" y="362">truncate = barge-in</text>
-  </g>
-  <rect x="712" y="284" width="134" height="102" rx="10" fill="#ffffff" stroke="#d0d7de"/>
-  <text x="779" y="308" text-anchor="middle" font-size="14" font-weight="700" fill="#1f2328">Pages</text>
-  <g font-size="11.5" fill="#57606a" text-anchor="middle">
-    <text x="779" y="328">one allocator</text><text x="779" y="345">refcount · COW</text><text x="779" y="362">prefix cache</text>
-  </g>
-
-  <!-- launches -->
-  <g stroke="#0969da" stroke-width="1.8">
-    <path d="M300 400 V438" marker-end="url(#b)"/>
-    <path d="M505 400 V438" marker-end="url(#b)"/>
-    <path d="M710 400 V438" marker-end="url(#b)"/>
-  </g>
-  <text x="868" y="425" font-size="11.5" fill="#0969da">launches</text>
-
-  <!-- ===== lanes ===== -->
-  <g font-size="13" text-anchor="middle" fill="#1f2328">
-    <rect x="150" y="442" width="300" height="46" rx="10" fill="#ffffff" stroke="#1f2328"/>
-    <text x="300" y="462" font-weight="700">GPU 0 lane</text>
-    <text x="300" y="479" font-size="11.5" fill="#57606a">a thread · CUDA streams · CUDA graphs</text>
-    <rect x="462" y="442" width="250" height="46" rx="10" fill="#ffffff" stroke="#1f2328"/>
-    <text x="587" y="462" font-weight="700">GPU 1 lane</text>
-    <text x="587" y="479" font-size="11.5" fill="#57606a">a thread · CUDA streams · CUDA graphs</text>
-    <rect x="724" y="442" width="136" height="46" rx="10" fill="#ffffff" stroke="#1f2328" stroke-dasharray="4 3"/>
-    <text x="792" y="462" font-weight="700">apart lane</text>
-    <text x="792" y="479" font-size="11.5" fill="#57606a">vocoder beside</text>
-  </g>
-
-  <!-- ===== steppers ===== -->
-  <g font-size="12.5" text-anchor="middle" fill="#1f2328">
-    <rect x="150" y="530" width="92" height="52" rx="8" fill="#f6f8fa" stroke="#d0d7de"/><text x="196" y="552" font-weight="600">thinker</text><text x="196" y="570" font-size="11" fill="#57606a">MoE</text>
-    <rect x="254" y="530" width="92" height="52" rx="8" fill="#f6f8fa" stroke="#d0d7de"/><text x="300" y="552" font-weight="600">LLM</text><text x="300" y="570" font-size="11" fill="#57606a">dense / hybrid</text>
-    <rect x="358" y="530" width="92" height="52" rx="8" fill="#f6f8fa" stroke="#d0d7de"/><text x="404" y="552" font-weight="600">DiT</text><text x="404" y="570" font-size="11" fill="#57606a">diffusion</text>
-    <rect x="462" y="530" width="120" height="52" rx="8" fill="#f6f8fa" stroke="#d0d7de"/><text x="522" y="552" font-weight="600">talker</text><text x="522" y="570" font-size="11" fill="#57606a">+ code predictor</text>
-    <rect x="594" y="530" width="118" height="52" rx="8" fill="#f6f8fa" stroke="#d0d7de"/><text x="653" y="552" font-weight="600">VAE</text><text x="653" y="570" font-size="11" fill="#57606a">decoder</text>
-    <rect x="724" y="530" width="136" height="52" rx="8" fill="#f6f8fa" stroke="#d0d7de"/><text x="792" y="552" font-weight="600">code2wav</text><text x="792" y="570" font-size="11" fill="#57606a">vocoder</text>
-  </g>
-  <g stroke="#8c959f" stroke-width="1.2">
-    <path d="M300 488 V526" marker-end="url(#k)"/><path d="M587 488 V526" marker-end="url(#k)"/><path d="M792 488 V526" marker-end="url(#k)"/>
-  </g>
-  <text x="505" y="604" text-anchor="middle" font-size="12" fill="#57606a">each stepper: manifest · bind · step. It decides nothing; the scheduler decides everything.</text>
-
-  <!-- ===== kernels ===== -->
-  <rect x="150" y="624" width="710" height="40" rx="8" fill="#ffffff" stroke="#d0d7de"/>
-  <text x="505" y="649" text-anchor="middle" font-size="13" fill="#1f2328">kernel registry: Triton attention, MoE, fused norms  ⇄  their torch references</text>
-
-  <!-- ===== memory ===== -->
-  <rect x="150" y="684" width="710" height="52" rx="10" fill="#f6f8fa" stroke="#d0d7de"/>
+  <!-- three stages -->
   <g>
-    <rect x="164" y="696" width="332" height="28" rx="5" fill="#ddf4ff"/>
-    <rect x="164" y="696" width="150" height="28" rx="5" fill="#0969da"/>
-    <rect x="314" y="696" width="70" height="28" fill="#54aeff"/>
-    <rect x="514" y="696" width="332" height="28" rx="5" fill="#ddf4ff"/>
-    <rect x="514" y="696" width="60" height="28" rx="5" fill="#0969da"/>
-    <rect x="574" y="696" width="90" height="28" fill="#54aeff"/>
+    <rect x="40" y="154" width="170" height="116" rx="8" fill="#fff4e6" stroke="#e8590c" stroke-width="1.5"/>
+    <text x="125" y="177" text-anchor="middle" font-weight="700">encoder engine</text>
+    <rect x="54" y="189" width="142" height="22" rx="4" fill="#ffffff" stroke="#e8590c"/><text x="125" y="204" text-anchor="middle" font-size="11">scheduler #1</text>
+    <rect x="54" y="218" width="142" height="22" rx="4" fill="#ffffff" stroke="#e8590c"/><text x="125" y="233" text-anchor="middle" font-size="11">memory 20 GB, fixed</text>
+    <text x="125" y="259" text-anchor="middle" font-size="11" fill="#868e96">queue #1</text>
+
+    <rect x="245" y="154" width="170" height="116" rx="8" fill="#fff4e6" stroke="#e8590c" stroke-width="1.5"/>
+    <text x="330" y="177" text-anchor="middle" font-weight="700">thinker engine</text>
+    <rect x="259" y="189" width="142" height="22" rx="4" fill="#ffffff" stroke="#e8590c"/><text x="330" y="204" text-anchor="middle" font-size="11">scheduler #2</text>
+    <rect x="259" y="218" width="142" height="22" rx="4" fill="#ffffff" stroke="#e8590c"/><text x="330" y="233" text-anchor="middle" font-size="11">memory 40 GB, fixed</text>
+    <text x="330" y="259" text-anchor="middle" font-size="11" fill="#868e96">queue #2</text>
+
+    <rect x="450" y="154" width="170" height="116" rx="8" fill="#fff4e6" stroke="#e8590c" stroke-width="1.5"/>
+    <text x="535" y="177" text-anchor="middle" font-weight="700">talker engine</text>
+    <rect x="464" y="189" width="142" height="22" rx="4" fill="#ffffff" stroke="#e8590c"/><text x="535" y="204" text-anchor="middle" font-size="11">scheduler #3</text>
+    <rect x="464" y="218" width="142" height="22" rx="4" fill="#ffffff" stroke="#e8590c"/><text x="535" y="233" text-anchor="middle" font-size="11">memory 20 GB, fixed</text>
+    <text x="535" y="259" text-anchor="middle" font-size="11" fill="#868e96">queue #3</text>
   </g>
-  <g font-size="11.5" fill="#ffffff" font-weight="600" text-anchor="middle">
-    <text x="239" y="715">weights</text><text x="349" y="715">KV · emits</text>
-    <text x="544" y="715">weights</text><text x="619" y="715">KV · state</text>
+  <!-- connectors -->
+  <g stroke="#868e96" stroke-width="1.5" fill="none">
+    <path d="M210 212 H243" marker-end="url(#g)"/>
+    <path d="M415 212 H448" marker-end="url(#g)"/>
   </g>
-  <g font-size="11.5" fill="#57606a" text-anchor="middle">
-    <text x="440" y="715">GPU 0 pool</text><text x="790" y="715">GPU 1 pool</text>
+  <text x="227" y="203" text-anchor="middle" font-size="10" fill="#868e96">copy</text>
+  <text x="432" y="203" text-anchor="middle" font-size="10" fill="#868e96">copy</text>
+  <!-- orchestrator to stages -->
+  <g stroke="#868e96" stroke-width="1.2" fill="none" stroke-dasharray="3 3">
+    <path d="M125 124 V152" marker-end="url(#g)"/><path d="M330 124 V152" marker-end="url(#g)"/><path d="M535 124 V152" marker-end="url(#g)"/>
   </g>
-  <path d="M384 690 C 450 676, 520 676, 600 690" fill="none" stroke="#0969da" stroke-width="1.4" marker-end="url(#b)"/>
-  <text x="492" y="677" text-anchor="middle" font-size="11" fill="#0969da">a hand-off is a page reference</text>
+
+  <!-- the listener's clock: unseen -->
+  <path d="M620 212 H650" stroke="#868e96" stroke-width="1.5" fill="none" marker-end="url(#g)"/>
+  <circle cx="672" cy="212" r="17" fill="#ffffff" stroke="#e03131" stroke-width="1.5"/>
+  <path d="M672 201 V212 L679 217" stroke="#e03131" stroke-width="1.5" fill="none"/>
+  <text x="672" y="246" text-anchor="middle" font-size="10" fill="#e03131">listener's</text>
+  <text x="672" y="259" text-anchor="middle" font-size="10" fill="#e03131">clock: nobody</text>
+  <text x="672" y="272" text-anchor="middle" font-size="10" fill="#e03131">schedules for it</text>
+
+  <!-- what one session goes through: a timeline -->
+  <text x="40" y="312" font-weight="700" font-size="11">one session, from its prompt to its first sound</text>
+  <g font-size="10">
+    <rect x="40" y="324" width="62" height="18" fill="#e9ecef" stroke="#868e96"/><text x="71" y="337" text-anchor="middle" fill="#868e96">wait</text>
+    <rect x="102" y="324" width="54" height="18" fill="#ffd8a8" stroke="#e8590c"/><text x="129" y="337" text-anchor="middle">enc</text>
+    <rect x="156" y="324" width="86" height="18" fill="#e9ecef" stroke="#868e96"/><text x="199" y="337" text-anchor="middle" fill="#868e96">wait</text>
+    <rect x="242" y="324" width="116" height="18" fill="#ffd8a8" stroke="#e8590c"/><text x="300" y="337" text-anchor="middle">thinker</text>
+    <rect x="358" y="324" width="96" height="18" fill="#e9ecef" stroke="#868e96"/><text x="406" y="337" text-anchor="middle" fill="#868e96">wait</text>
+    <rect x="454" y="324" width="72" height="18" fill="#ffd8a8" stroke="#e8590c"/><text x="490" y="337" text-anchor="middle">talker</text>
+    <rect x="526" y="324" width="94" height="18" fill="#e9ecef" stroke="#868e96"/><text x="573" y="337" text-anchor="middle" fill="#868e96">wait</text>
+  </g>
+  <text x="40" y="360" font-size="11" fill="#868e96">three queues, each blind to the others; the waits add up as load grows</text>
+
+  <!-- limits -->
+  <g font-size="11.5">
+    <text x="40" y="402" fill="#e03131">✗</text><text x="60" y="402">no one sees the whole session, so no one schedules for when it is heard</text>
+    <text x="40" y="424" fill="#e03131">✗</text><text x="60" y="424">memory is carved up at start; an idle stage cannot lend what it holds</text>
+    <text x="40" y="446" fill="#e03131">✗</text><text x="60" y="446">every optimization crosses a stage, a connector and the orchestrator</text>
+  </g>
+
+  <!-- divider -->
+  <line x1="730" y1="30" x2="730" y2="590" stroke="#dee2e6" stroke-width="1.5" stroke-dasharray="6 6"/>
+
+  <!-- ======================= RIGHT: omni ======================= -->
+  <text x="770" y="44" font-size="17" font-weight="700">omni</text>
+  <text x="770" y="64" fill="#868e96">one graph, one scheduler, one arena per GPU</text>
+
+  <!-- streams with clocks, left to right -->
+  <circle cx="790" cy="150" r="16" fill="#ffffff" stroke="#1971c2" stroke-width="1.5"/>
+  <path d="M790 140 V150 L796 154" stroke="#1971c2" stroke-width="1.5" fill="none"/>
+  <text x="790" y="182" text-anchor="middle" font-size="10" fill="#1971c2">mic</text>
+  <text x="790" y="194" text-anchor="middle" font-size="10" fill="#1971c2">12.5 Hz</text>
+
+  <g>
+    <rect x="836" y="130" width="100" height="40" rx="8" fill="#e7f5ff" stroke="#1971c2" stroke-width="1.5"/><text x="886" y="155" text-anchor="middle" font-weight="700">encoder</text>
+    <rect x="986" y="130" width="100" height="40" rx="8" fill="#e7f5ff" stroke="#1971c2" stroke-width="1.5"/><text x="1036" y="155" text-anchor="middle" font-weight="700">thinker</text>
+    <rect x="1136" y="130" width="100" height="40" rx="8" fill="#e7f5ff" stroke="#1971c2" stroke-width="1.5"/><text x="1186" y="155" text-anchor="middle" font-weight="700">talker</text>
+  </g>
+  <g stroke="#1971c2" stroke-width="1.5" fill="none">
+    <path d="M806 150 H834" marker-end="url(#b)"/>
+    <path d="M936 150 H984" marker-end="url(#b)"/>
+    <path d="M1086 150 H1134" marker-end="url(#b)"/>
+    <path d="M1236 150 H1284" marker-end="url(#b)"/>
+  </g>
+  <g font-size="10" fill="#1971c2" text-anchor="middle">
+    <text x="960" y="124">.pages</text>
+    <text x="1110" y="124">.hidden</text>
+    <text x="1260" y="124">.audio</text>
+  </g>
+  <circle cx="1302" cy="150" r="16" fill="#ffffff" stroke="#1971c2" stroke-width="1.5"/>
+  <path d="M1302 140 V150 L1308 154" stroke="#1971c2" stroke-width="1.5" fill="none"/>
+  <text x="1324" y="147" font-size="10" fill="#1971c2">speaker</text>
+  <text x="1324" y="159" font-size="10" fill="#1971c2">24 kHz</text>
+
+  <!-- deadlines inherit upstream: one dashed line back from the speaker, an arrow up into each stepper -->
+  <g stroke="#e03131" stroke-width="1.3" fill="none" stroke-dasharray="4 3">
+    <path d="M1302 170 V214 H886"/>
+    <path d="M1186 214 V176" marker-end="url(#r)"/>
+    <path d="M1036 214 V176" marker-end="url(#r)"/>
+    <path d="M886 214 V176" marker-end="url(#r)"/>
+  </g>
+  <g font-size="10" fill="#e03131" text-anchor="middle">
+    <text x="1244" y="228">due</text>
+    <text x="1111" y="228">due − period</text>
+    <text x="961" y="228">due − 2 periods</text>
+  </g>
+  <text x="770" y="252" font-size="11" fill="#e03131">every step's deadline comes from when the speaker will play what it makes</text>
+
+  <!-- one scheduler band -->
+  <g stroke="#2f9e44" stroke-width="1.2" fill="none">
+    <path d="M886 170 V274"/><path d="M1036 170 V274"/><path d="M1186 170 V274"/>
+  </g>
+  <rect x="770" y="274" width="620" height="54" rx="8" fill="#ebfbee" stroke="#2f9e44" stroke-width="1.5"/>
+  <text x="1080" y="296" text-anchor="middle" font-weight="700">one scheduler</text>
+  <text x="1080" y="315" text-anchor="middle" font-size="11">every step of every session, earliest deadline first</text>
+
+  <!-- sessions into batches -->
+  <g font-size="10.5">
+    <rect x="770" y="350" width="132" height="18" rx="4" fill="#ffffff" stroke="#868e96"/><text x="836" y="363" text-anchor="middle">session 1: step</text>
+    <rect x="770" y="372" width="132" height="18" rx="4" fill="#ffffff" stroke="#868e96"/><text x="836" y="385" text-anchor="middle">session 2: step</text>
+    <text x="836" y="405" text-anchor="middle" fill="#868e96">⋮</text>
+    <rect x="770" y="414" width="132" height="18" rx="4" fill="#ffffff" stroke="#868e96"/><text x="836" y="427" text-anchor="middle">session 128: step</text>
+  </g>
+  <path d="M908 390 H944" stroke="#2f9e44" stroke-width="1.5" fill="none" marker-end="url(#a)"/>
+  <rect x="950" y="352" width="160" height="80" rx="8" fill="#ebfbee" stroke="#2f9e44" stroke-width="1.5"/>
+  <text x="1030" y="378" text-anchor="middle" font-weight="700">one batch</text>
+  <text x="1030" y="397" text-anchor="middle" font-size="10.5">per stepper per 80 ms</text>
+  <text x="1030" y="414" text-anchor="middle" font-size="10.5">weights read once</text>
+  <g font-size="10.5" fill="#868e96">
+    <text x="1130" y="372">a batch with slack waits for the</text>
+    <text x="1130" y="388">frames still to come, so they</text>
+    <text x="1130" y="404">ride along: sooner than the</text>
+    <text x="1130" y="420">clock is worth nothing</text>
+  </g>
+
+  <!-- one arena -->
+  <rect x="770" y="456" width="620" height="54" rx="8" fill="#f3f0ff" stroke="#6741d9" stroke-width="1.5"/>
+  <text x="1080" y="478" text-anchor="middle" font-weight="700">one arena per GPU</text>
+  <text x="1080" y="497" text-anchor="middle" font-size="11">weights, KV, latents, hidden states: all pages; memory flows between models</text>
+
+  <!-- gains -->
+  <g font-size="11.5">
+    <text x="770" y="546" fill="#2f9e44">✓</text><text x="790" y="546">the whole session in view: scheduled for the moment it is heard</text>
+    <text x="770" y="568" fill="#2f9e44">✓</text><text x="790" y="568">a page freed by one model is a page for another; preemption is free and redo</text>
+    <text x="770" y="590" fill="#2f9e44">✓</text><text x="790" y="590">separate layers (scheduler, memory, execution, kernels, models), each checked alone</text>
+  </g>
 </svg>

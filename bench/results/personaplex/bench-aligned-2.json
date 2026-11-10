@@ -24,17 +24,17 @@
   },
   "steppers": {
    "mimi_enc": {
-    "launches": 375,
+    "batches": 375,
     "rows": 12000,
     "ms_per_launch": 3.5121897866666054
    },
    "moshi": {
-    "launches": 377,
+    "batches": 377,
     "rows": 12064,
     "ms_per_launch": 21.04912631299721
    },
    "mimi_dec": {
-    "launches": 376,
+    "batches": 376,
     "rows": 12032,
     "ms_per_launch": 8.803068816489318
    }
@@ -65,17 +65,17 @@
   },
   "steppers": {
    "mimi_enc": {
-    "launches": 375,
+    "batches": 375,
     "rows": 24000,
     "ms_per_launch": 5.04618766400002
    },
    "moshi": {
-    "launches": 378,
+    "batches": 378,
     "rows": 24129,
     "ms_per_launch": 27.87861951322743
    },
    "mimi_dec": {
-    "launches": 376,
+    "batches": 376,
     "rows": 24064,
     "ms_per_launch": 9.429744880319019
    }
@@ -104,17 +104,17 @@
   },
   "steppers": {
    "mimi_enc": {
-    "launches": 30,
+    "batches": 30,
     "rows": 3840,
     "ms_per_launch": 39.42682120000237
    },
    "moshi": {
-    "launches": 32,
+    "batches": 32,
     "rows": 3842,
     "ms_per_launch": 154.49078656249827
    },
    "mimi_dec": {
-    "launches": 9,
+    "batches": 9,
     "rows": 1152,
     "ms_per_launch": 186.2536747777723
    }
@@ -143,17 +143,17 @@
   },
   "steppers": {
    "mimi_enc": {
-    "launches": 0,
+    "batches": 0,
     "rows": 0,
     "ms_per_launch": 0.0
    },
    "moshi": {
-    "launches": 0,
+    "batches": 0,
     "rows": 0,
     "ms_per_launch": 0.0
    },
    "mimi_dec": {
-    "launches": 0,
+    "batches": 0,
     "rows": 0,
     "ms_per_launch": 0.0
    }

@@ -1,7 +1,7 @@
 //! Python bindings.  One object, `Scheduler`, owns the arena, the streams
-//! and the requests; Python drives it with `tick` and `complete`.
+//! and the sessions; Python drives it with `schedule` and `complete`.
 //!
-//! Values cross the boundary as plain Python data: launches and rows are
+//! Values cross the boundary as plain Python data: batches and steps are
 //! small frozen objects, payloads are tuples:
 //!   ("tokens", [int]) | ("pages", class, [int]) | ("bytes", bytes)
 
@@ -13,8 +13,8 @@ use pyo3::types::{PyBytes, PyDict, PyTuple};
 
 use crate::cost::Resource;
 use crate::page::Arena;
-use crate::plan::{Node, Plan, Stream};
-use crate::sched::{Advance, Event, RowKind, RowOutput, SamplingParams, Scheduler, StepperSpec};
+use crate::pipeline::{Node, Pipeline, Stream};
+use crate::sched::{Advance, Event, Manifest, SamplingParams, Scheduler, StepKind, StepOutput};
 use crate::stream::{Clock, Element, Payload};
 
 fn payload_to_py(py: Python<'_>, p: &Payload) -> PyResult<Py<PyAny>> {
@@ -128,20 +128,21 @@ fn item<'py>(d: &Bound<'py, PyDict>, key: &str) -> PyResult<Bound<'py, PyAny>> {
         .ok_or_else(|| PyKeyError::new_err(key.to_string()))
 }
 
-/// A plan as Python writes it: nodes and streams, a node's inputs and outputs and the plan's outputs
+/// A pipeline as Python writes it: nodes and streams, a node's inputs and outputs and the pipeline's outputs
 /// named by their streams.
-fn plan_from_py(d: &Bound<'_, PyDict>) -> PyResult<Plan> {
-    let mut plan = Plan::default();
+fn pipeline_from_py(d: &Bound<'_, PyDict>) -> PyResult<Pipeline> {
+    let mut pipeline = Pipeline::default();
     for s in item(d, "streams")?.try_iter()? {
         let s = s?;
         let s = s.downcast::<PyDict>()?;
-        plan.streams.push(Stream {
+        pipeline.streams.push(Stream {
             name: item(s, "name")?.extract()?,
-            window: s.get_item("window")?.map_or(Ok(1 << 20), |v| v.extract())?,
+            buffer: s.get_item("buffer")?.map_or(Ok(1 << 20), |v| v.extract())?,
         });
     }
     let find = |name: String| {
-        plan.find(&name)
+        pipeline
+            .find(&name)
             .ok_or_else(|| PyKeyError::new_err(format!("no stream {name}")))
     };
     let mut nodes = Vec::new();
@@ -163,10 +164,10 @@ fn plan_from_py(d: &Bound<'_, PyDict>) -> PyResult<Plan> {
     let outputs: Vec<String> = d
         .get_item("outputs")?
         .map_or(Ok(Vec::new()), |v| v.extract())?;
-    plan.outputs = outputs.into_iter().map(find).collect::<PyResult<_>>()?;
-    plan.nodes = nodes;
-    plan.validate().map_err(PyValueError::new_err)?;
-    Ok(plan)
+    pipeline.outputs = outputs.into_iter().map(find).collect::<PyResult<_>>()?;
+    pipeline.nodes = nodes;
+    pipeline.validate().map_err(PyValueError::new_err)?;
+    Ok(pipeline)
 }
 
 /// `d`, keyed by name, keyed by index instead: `index` finds a name's.
@@ -185,10 +186,10 @@ fn by_index<T>(
     Ok(out)
 }
 
-/// One row of a launch.  Only the fields of its `kind` are set.
+/// One step of a batch.  Only the fields of its `kind` are set.
 #[pyclass(frozen, get_all, module = "omni._core")]
-pub struct Row {
-    pub request: u64,
+pub struct Step {
+    pub session: u64,
     pub node: usize,
     /// How its node advances: "autoregressive" | "window" | "denoise"
     pub kind: String,
@@ -215,17 +216,19 @@ pub struct Row {
     pub to_pos: u64,
     pub fresh: u64,
     pub last: bool,
+    /// Tokens a decode step may sample in this batch, one after another.
+    pub decode_steps: u32,
     // denoise
-    pub step: u32,
-    pub steps: u32,
+    pub denoise_step: u32,
+    pub num_inference_steps: u32,
     pub cond: Option<Py<PyAny>>,
 }
 
 #[pyclass(frozen, get_all, module = "omni._core")]
-pub struct Launch {
+pub struct Batch {
     pub id: u64,
     pub stepper: usize,
-    pub rows: Vec<Py<Row>>,
+    pub steps: Vec<Py<Step>>,
     pub tokens: u64,
 }
 
@@ -236,9 +239,9 @@ fn elements_to_py(py: Python<'_>, elements: &[Element]) -> PyResult<Vec<(u64, u6
         .collect()
 }
 
-fn row_to_py(py: Python<'_>, r: &crate::sched::Row) -> PyResult<Py<Row>> {
-    let mut row = Row {
-        request: r.request,
+fn step_to_py(py: Python<'_>, r: &crate::sched::Step) -> PyResult<Py<Step>> {
+    let mut step = Step {
+        session: r.session,
         node: r.node,
         kind: String::new(),
         tokens: Vec::new(),
@@ -258,12 +261,13 @@ fn row_to_py(py: Python<'_>, r: &crate::sched::Row) -> PyResult<Py<Row>> {
         to_pos: 0,
         fresh: 0,
         last: false,
-        step: 0,
-        steps: 0,
+        decode_steps: 0,
+        denoise_step: 0,
+        num_inference_steps: 0,
         cond: None,
     };
     match &r.kind {
-        RowKind::Autoregressive {
+        StepKind::Autoregressive {
             tokens,
             start,
             pages,
@@ -275,27 +279,27 @@ fn row_to_py(py: Python<'_>, r: &crate::sched::Row) -> PyResult<Py<Row>> {
             generated,
             warmup,
             emit,
-            steps,
+            decode_steps,
             context,
             cond,
         } => {
-            row.steps = *steps;
-            row.generated = *generated;
-            row.warmup = *warmup;
-            row.emit = emit.clone();
-            row.kind = "autoregressive".into();
-            row.tokens = tokens.clone();
-            row.start = *start;
-            row.pages = pages.clone();
-            row.base = *base;
-            row.state = state.clone();
-            row.embeds = embeds.clone();
-            row.cond = cond.as_ref().map(|c| payload_to_py(py, c)).transpose()?;
-            row.sample = *sample;
-            row.sampling = Some(sampling_to_py(py, sampling)?);
-            row.context = context.clone();
+            step.decode_steps = *decode_steps;
+            step.generated = *generated;
+            step.warmup = *warmup;
+            step.emit = emit.clone();
+            step.kind = "autoregressive".into();
+            step.tokens = tokens.clone();
+            step.start = *start;
+            step.pages = pages.clone();
+            step.base = *base;
+            step.state = state.clone();
+            step.embeds = embeds.clone();
+            step.cond = cond.as_ref().map(|c| payload_to_py(py, c)).transpose()?;
+            step.sample = *sample;
+            step.sampling = Some(sampling_to_py(py, sampling)?);
+            step.context = context.clone();
         }
-        RowKind::Window {
+        StepKind::Window {
             elements,
             from,
             to,
@@ -304,31 +308,31 @@ fn row_to_py(py: Python<'_>, r: &crate::sched::Row) -> PyResult<Py<Row>> {
             emit,
             cond,
         } => {
-            row.kind = "window".into();
-            row.fresh = *fresh;
-            row.emit = emit.clone();
-            row.cond = cond.as_ref().map(|c| payload_to_py(py, c)).transpose()?;
-            row.elements = elements_to_py(py, elements)?;
-            row.from_pos = *from;
-            row.to_pos = *to;
-            row.last = *last;
+            step.kind = "window".into();
+            step.fresh = *fresh;
+            step.emit = emit.clone();
+            step.cond = cond.as_ref().map(|c| payload_to_py(py, c)).transpose()?;
+            step.elements = elements_to_py(py, elements)?;
+            step.from_pos = *from;
+            step.to_pos = *to;
+            step.last = *last;
         }
-        RowKind::Denoise {
-            step,
-            steps,
+        StepKind::Denoise {
+            denoise_step,
+            num_inference_steps,
             pages,
             elements,
             cond,
         } => {
-            row.kind = "denoise".into();
-            row.step = *step;
-            row.steps = *steps;
-            row.pages = pages.clone();
-            row.elements = elements_to_py(py, elements)?;
-            row.cond = cond.as_ref().map(|c| payload_to_py(py, c)).transpose()?;
+            step.kind = "denoise".into();
+            step.denoise_step = *denoise_step;
+            step.num_inference_steps = *num_inference_steps;
+            step.pages = pages.clone();
+            step.elements = elements_to_py(py, elements)?;
+            step.cond = cond.as_ref().map(|c| payload_to_py(py, c)).transpose()?;
         }
     }
-    Py::new(py, row)
+    Py::new(py, step)
 }
 
 #[pyclass(module = "omni._core")]
@@ -337,11 +341,11 @@ pub struct PyScheduler {
 }
 
 impl PyScheduler {
-    /// Stream `name` of request `id`'s plan.
+    /// Stream `name` of session `id`'s pipeline.
     fn stream(&self, id: u64, name: &str) -> PyResult<usize> {
         self.inner
-            .plan(id)
-            .ok_or_else(|| PyValueError::new_err("unknown request"))?
+            .pipeline(id)
+            .ok_or_else(|| PyValueError::new_err("unknown session"))?
             .find(name)
             .ok_or_else(|| PyKeyError::new_err(format!("no stream {name}")))
     }
@@ -408,21 +412,22 @@ impl PyScheduler {
 
     /// A stepper, and how it advances: `autoregressive`; or a window, `stride` positions a step with
     /// `lookback` before them and a first step of `first`; or `steps` steps of denoising.  Exactly one.
-    #[pyo3(signature = (name, max_tokens, max_rows, autoregressive=false, stride=0, lookback=0, first=0, steps=0,
-                        kv=None, state_bytes_per_token=0, state_pages=None, period=None, budget=None, emit=None,
-                        emit_extra=2, decode_steps=1, per_element=1, context=0))]
+    #[pyo3(signature = (name, max_num_batched_tokens, max_batch_size, autoregressive=false, stride=0, lookback=0, first=0, steps=0,
+                        kv_class=None, tokens_per_page=16, state_bytes_per_token=0, state_pages=None, period=None, budget=None, emit=None,
+                        emit_extra=2, decode_steps=1, per_element=1, sliding_window=0))]
     #[allow(clippy::too_many_arguments)]
     fn register(
         &mut self,
         name: &str,
-        max_tokens: u32,
-        max_rows: u32,
+        max_num_batched_tokens: u32,
+        max_batch_size: u32,
         autoregressive: bool,
         stride: u64,
         lookback: u64,
         first: u64,
         steps: u32,
-        kv: Option<(usize, u32)>,
+        kv_class: Option<usize>,
+        tokens_per_page: u32,
         state_bytes_per_token: u64,
         state_pages: Option<(usize, u32)>,
         period: Option<f64>,
@@ -431,7 +436,7 @@ impl PyScheduler {
         emit_extra: u32,
         decode_steps: u32,
         per_element: u32,
-        context: u64,
+        sliding_window: u64,
     ) -> PyResult<usize> {
         let advance = match (autoregressive, stride, steps) {
             (true, 0, 0) => Advance::Autoregressive,
@@ -440,7 +445,9 @@ impl PyScheduler {
                 lookback,
                 first,
             },
-            (false, 0, 1..) => Advance::Denoise { steps },
+            (false, 0, 1..) => Advance::Denoise {
+                num_inference_steps: steps,
+            },
             _ => {
                 return Err(PyValueError::new_err(format!(
                     "stepper {name} must advance one way: autoregressive, a stride or steps"
@@ -455,21 +462,22 @@ impl PyScheduler {
         advance
             .check()
             .map_err(|e| PyValueError::new_err(format!("stepper {name}: {e}")))?;
-        Ok(self.inner.register(StepperSpec {
+        Ok(self.inner.register(Manifest {
             name: name.to_string(),
             advance,
-            kv,
+            kv_class,
+            tokens_per_page,
             state_bytes_per_token,
             state_pages,
-            max_tokens,
-            max_rows,
+            max_num_batched_tokens,
+            max_batch_size,
             period,
             budget,
             emit,
             emit_extra,
             decode_steps,
             per_element,
-            context,
+            sliding_window,
         }))
     }
 
@@ -491,15 +499,15 @@ impl PyScheduler {
         })
     }
 
-    // ----- requests -----
+    // ----- sessions -----
 
     /// `prompts`, `sampling` and `conds` are keyed by node, `clocks` and `inputs` by stream: by name.
-    #[pyo3(signature = (id, plan, prompts, sampling=None, clocks=None, conds=None, now_ns=0, inputs=None))]
+    #[pyo3(signature = (id, pipeline, prompts, sampling=None, clocks=None, conds=None, now_ns=0, inputs=None))]
     #[allow(clippy::too_many_arguments)]
-    fn submit(
+    fn open(
         &mut self,
         id: u64,
-        plan: &Bound<'_, PyDict>,
+        pipeline: &Bound<'_, PyDict>,
         prompts: &Bound<'_, PyDict>,
         sampling: Option<&Bound<'_, PyDict>>,
         clocks: Option<&Bound<'_, PyDict>>,
@@ -507,9 +515,9 @@ impl PyScheduler {
         now_ns: u64,
         inputs: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<()> {
-        let plan = plan_from_py(plan)?;
-        let node = |name: &str| plan.nodes.iter().position(|n| n.name == name);
-        let stream = |name: &str| plan.find(name);
+        let pipeline = pipeline_from_py(pipeline)?;
+        let node = |name: &str| pipeline.nodes.iter().position(|n| n.name == name);
+        let stream = |name: &str| pipeline.find(name);
         let prompts = by_index(Some(prompts), node, "node", payload_from_py)?;
         let sampling = by_index(sampling, node, "node", |v| {
             sampling_from_py(v.downcast::<PyDict>()?)
@@ -523,7 +531,9 @@ impl PyScheduler {
         // What the client gives on a stream: its elements, (payload, positions).
         let inputs = by_index(inputs, stream, "stream", elements_from_py)?;
         self.inner
-            .submit(id, plan, prompts, sampling, clocks, conds, now_ns, inputs)
+            .open(
+                id, pipeline, prompts, sampling, clocks, conds, now_ns, inputs,
+            )
             .map_err(PyValueError::new_err)
     }
 
@@ -559,22 +569,22 @@ impl PyScheduler {
 
     // ----- the loop -----
 
-    fn tick(&mut self, py: Python<'_>, now_ns: u64) -> PyResult<Vec<Py<Launch>>> {
+    fn schedule(&mut self, py: Python<'_>, now_ns: u64) -> PyResult<Vec<Py<Batch>>> {
         self.inner
-            .tick(now_ns)
+            .schedule(now_ns)
             .iter()
             .map(|l| {
-                let rows = l
-                    .rows
+                let steps = l
+                    .steps
                     .iter()
-                    .map(|r| row_to_py(py, r))
+                    .map(|r| step_to_py(py, r))
                     .collect::<PyResult<_>>()?;
                 Py::new(
                     py,
-                    Launch {
+                    Batch {
                         id: l.id,
                         stepper: l.stepper,
-                        rows,
+                        steps,
                         tokens: l.resource.tokens,
                     },
                 )
@@ -586,52 +596,47 @@ impl PyScheduler {
     /// (payload, len) for produced elements, (int, list) for a token
     /// with elements for the node's second output, or a list of ints for a
     /// position that carries several (its first is the node's token).
-    fn complete(
-        &mut self,
-        launch: u64,
-        outputs: &Bound<'_, PyAny>,
-        elapsed_s: f64,
-    ) -> PyResult<()> {
+    fn complete(&mut self, batch: u64, outputs: &Bound<'_, PyAny>, elapsed_s: f64) -> PyResult<()> {
         let mut outs = Vec::new();
         for o in outputs.try_iter()? {
             let o = o?;
             let out = if o.is_none() {
-                RowOutput::Nothing
+                StepOutput::Nothing
             } else if let Ok(t) = o.extract::<i32>() {
-                RowOutput::Token(t)
+                StepOutput::Token(t)
             } else if let Some(codes) = o.extract::<Vec<i32>>().ok().filter(|c| !c.is_empty()) {
                 // An empty list is no elements, not an empty position.
-                RowOutput::Position(codes)
+                StepOutput::Position(codes)
             } else if let Ok((t, extras)) = o.extract::<(i32, Bound<'_, PyAny>)>() {
-                RowOutput::TokenAnd(t, elements_from_py(&extras)?)
+                StepOutput::TokenAnd(t, elements_from_py(&extras)?)
             } else if let Ok((ts, extras)) = o.extract::<(Vec<i32>, Bound<'_, PyAny>)>() {
                 // Several steps' tokens, in a tuple: a bare list of ints is one position.
-                RowOutput::Tokens(ts, elements_from_py(&extras)?)
+                StepOutput::Tokens(ts, elements_from_py(&extras)?)
             } else {
-                RowOutput::Elements(elements_from_py(&o)?)
+                StepOutput::Elements(elements_from_py(&o)?)
             };
             outs.push(out);
         }
         self.inner
-            .complete(launch, outs, elapsed_s)
+            .complete(batch, outs, elapsed_s)
             .map_err(PyValueError::new_err)
     }
 
-    /// When the launch the last `tick` held back is due to go (monotonic ns), if it held one.
+    /// When the batch the last `schedule` held back is due to go (monotonic ns), if it held one.
     fn wake_ns(&self) -> Option<u64> {
         self.inner.wake()
     }
 
-    fn fail_launch(&mut self, launch: u64, reason: &str) -> PyResult<()> {
+    fn fail_batch(&mut self, batch: u64, reason: &str) -> PyResult<()> {
         self.inner
-            .fail_launch(launch, reason)
+            .fail_batch(batch, reason)
             .map_err(PyValueError::new_err)
     }
 
     /// Events since the last call:
-    ///   ("output", request, stream, pos, len, payload)
-    ///   ("finished", request)
-    ///   ("failed", request, reason)
+    ///   ("output", session, stream, pos, len, payload)
+    ///   ("finished", session)
+    ///   ("failed", session, reason)
     fn events(&mut self, py: Python<'_>) -> PyResult<Vec<Py<PyAny>>> {
         self.inner
             .drain_events()
@@ -639,32 +644,32 @@ impl PyScheduler {
             .map(|e| {
                 let t = match e {
                     Event::Output {
-                        request,
+                        session,
                         stream,
                         element,
                     } => PyTuple::new(
                         py,
                         [
                             "output".into_pyobject(py)?.into_any(),
-                            request.into_pyobject(py)?.into_any(),
+                            session.into_pyobject(py)?.into_any(),
                             stream.as_str().into_pyobject(py)?.into_any(),
                             element.pos.into_pyobject(py)?.into_any(),
                             element.len.into_pyobject(py)?.into_any(),
                             payload_to_py(py, &element.payload)?.into_bound(py),
                         ],
                     )?,
-                    Event::Finished { request } => PyTuple::new(
+                    Event::Finished { session } => PyTuple::new(
                         py,
                         [
                             "finished".into_pyobject(py)?.into_any(),
-                            request.into_pyobject(py)?.into_any(),
+                            session.into_pyobject(py)?.into_any(),
                         ],
                     )?,
-                    Event::Failed { request, reason } => PyTuple::new(
+                    Event::Failed { session, reason } => PyTuple::new(
                         py,
                         [
                             "failed".into_pyobject(py)?.into_any(),
-                            request.into_pyobject(py)?.into_any(),
+                            session.into_pyobject(py)?.into_any(),
                             reason.as_str().into_pyobject(py)?.into_any(),
                         ],
                     )?,
@@ -678,7 +683,7 @@ impl PyScheduler {
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyScheduler>()?;
-    m.add_class::<Launch>()?;
-    m.add_class::<Row>()?;
+    m.add_class::<Batch>()?;
+    m.add_class::<Step>()?;
     Ok(())
 }
