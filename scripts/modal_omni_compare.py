@@ -180,9 +180,10 @@ def calls(levels: list[int], sessions: int, util: float, seconds: float = 30.0, 
         for n in [1, *levels]:  # the first, of one call, is the warm-up; it is kept apart
             each = []
             for k in range(1 if n == 1 else repeats):
+                length = min(seconds, 10.0) if n == 1 else seconds  # the warm-up is short whatever the calls are
                 rec = f"/tmp/calls-{n}-{k}.json"
                 r = subprocess.run([f"{VLLM}/bin/python", "/root/vllm_omni_calls.py", "--url", f"ws://127.0.0.1:{PORT}/v1/realtime?duplex=1",
-                                    "--model", PERSONAPLEX, "--sessions", str(n), "--seconds", str(seconds), "--clip",
+                                    "--model", PERSONAPLEX, "--sessions", str(n), "--seconds", str(length), "--clip",
                                     "/vol/personaplex-runs/input_30s.wav", "--persona", w.inputs[0], "--nonce", f"{nonce}/{n}/{k}",
                                     "--stagger", str(w.stagger), "--within", str(w.within), "--out", rec], capture_output=True, text=True)
                 if r.returncode:
@@ -341,9 +342,9 @@ def main(levels: str = "1,4,8,16", engines: str = "vllm-omni,omni", gpu: str = "
 
 @app.local_entrypoint()
 def personaplex(levels: str = "8,16,24", sessions: int = 24, util: float = 0.75, repeats: int = 1, workload: str = "call",
-                tag: str = ""):
+                tag: str = "", seconds: float = 30.0):
     """modal run scripts/modal_omni_compare.py::personaplex: vLLM-Omni's PersonaPlex, full duplex, on one H100."""
-    result = calls.remote([int(n) for n in levels.split(",")], sessions, util, 30.0, repeats, workload)
+    result = calls.remote([int(n) for n in levels.split(",")], sessions, util, seconds, repeats, workload)
     out = ROOT / "bench" / "results" / "ruler" / f"personaplex-{workload}-vllm-omni-{result['gpu'].replace(' ', '-')}-{sessions}{tag}.json"
     out.write_text(json.dumps(result, indent=1) + "\n")
     print(json.dumps({k: v for k, v in result.items() if k != "deploy"}, indent=1)[:8000], f"\n{out}")

@@ -311,6 +311,57 @@ off too, two runs):
 **Callers out of step, one H100: within 80 ms omni holds 32 calls whole and vLLM-Omni none of 8; within 160 ms
 omni holds 96 (128 sending 40 ms at a time) and vLLM-Omni 16.**
 
+### What the numbers were waiting for: evidence
+
+Three things were believed about the server and one was true. The journal now says what each thread of the
+server took of a CPU, when the collector ran, and which steps took twice their time
+(`personaplex-call-spread-*-listens`, `-20ms-cpu`, `-80ms-cpu`, one server, callers at moments of their own).
+
+- **The interpreter is not what gives.** At 128 calls sending 20 ms at a time, 6 400 messages a second, the
+  event loop's thread took 21% of a core and every Python thread together two thirds of one; the model's step
+  was 2.6 ms slower than with a quarter of the messages. The run that fell apart at that load earlier did not
+  fall apart again (a median of 71 ms, a p99 of 91). Moving the wire out of the engine's interpreter has
+  nothing to rest on, and was not done.
+- **The stall was the server's collector.** A collection of the second generation, 25 to 51 ms, once in thirty
+  seconds, under whatever step was running: the journal has a model step of 77 ms with 51 of it collecting.
+  That is the frame time or two a call in which every call was late together. Nothing is collected now while
+  a session is open (`server: nothing is collected while a session is open`).
+- **A client need not be asked for anything.** Told how early its frames are and starting them later
+  (`listens`), a call gains 7 to 10 ms in the median over one that sends 20 ms at a time and is told nothing.
+  The rest of this section is callers who are told nothing.
+
+With the collector quiet (`-quiet-20ms`, two runs a level; 30 s calls, 20 ms a message, nothing asked of the
+client):
+
+| calls | lateness p50 / p99 / max | frames later than 80 ms | calls wholly within 80 ms / 160 ms |
+|---|---|---|---|
+| 64 | 53 to 57 / 70 to 73 / 84 to 85 ms | 7 and 15 of 24 000 | 57 and 51 / 64 |
+| 96 | 65 to 67 / 80 to 81 / 85 to 87 ms | 1 to 2% | 66 and 78 / 96 |
+| 128 | 76 / 94 / 98 to 102 ms | 35 to 37% | 35 and 40 / 128 |
+
+The worst frame of a run is now within 10 ms of its p99, where it was 100 to 600 ms beyond. At 64 calls the
+late frames are a handful in a call's first twenty; at 96 they are the run's last two seconds, when the calls
+that began first hang up beside the ones still talking.
+
+### Calls as long as calls are
+
+Every number above is a call of 30 s, and that flatters omni. Its KV grows with a call until 2 048 frames,
+2.7 minutes, and a 30 s call holds a third of what a long one does: 128 of them fit an H100, about 50 long
+ones do. vLLM-Omni sets a call's whole window aside when it opens, 24 calls on the card however short. So
+the comparison that matters was run at a length past both: 200 s, callers at moments of their own, 20 ms a
+message, nothing asked of the client (`personaplex-call-spread-*-long-48.json`,
+`personaplex-call-spread-vllm-omni-*-long.json`; one run each).
+
+| | calls | lateness p50 / p99 / max | frames later than 80 ms | later than 160 ms |
+|---|---|---|---|---|
+| omni | 48 | 56 / 75 / 81 ms | **4 of 120 001** | 0 |
+| vLLM-Omni | 16 | 105 / 209 / 294 ms | 95% | 2% |
+
+omni's lateness climbs as the window fills, a median of 49 ms over a call's first 40 s and 62 over its last,
+and stops there. **Forty-eight calls of three minutes, every frame but four inside one frame time; vLLM-Omni
+with a third as many calls has one frame in twenty inside it.** How many calls vLLM-Omni holds within 80 ms
+at this length was not found; at 30 s it was 8 in step and none wholly out of step.
+
 ### Part of the stall was the ruler's
 
 The journal settled where the stalls were. At 64 and 96 calls the engine's own time from a frame given to its
