@@ -142,7 +142,7 @@ clock, the same readings.
 
 | calls | vLLM-Omni: lateness p50 / p99 / max | frames within 80 ms | frames within 160 ms | omni through its server, p50 / p99 |
 |---|---|---|---|---|
-| 1 | 109 / 139 / 349 ms | none | all but 3 of 374 | 25 / 26 ms |
+| 1 (its warm-up call; printed by the run, not in the file) | 109 / 139 / 349 ms | none | all but 3 of 374 | 25 / 26 ms |
 | 8 | 144 / 163 / 185 ms | none | 98.6% | |
 | 16 | 186 / 212 / 292 ms | none | 19% | |
 | 24 | 216 / 284 / 412 ms | none | 3% | 36 / 41 ms at 32 |
