@@ -228,7 +228,8 @@ def fetch() -> str:
 
 
 @app.function(gpu="H200", timeout=4 * 3600, volumes={"/root/.cache/huggingface": hf_cache})
-def compare(levels: list[int], engines: list[str], tag: str = "", theirs: bool = True) -> dict:
+def compare(levels: list[int], engines: list[str], tag: str = "", theirs: bool = True, other_levels: list[int] | None = None) -> dict:
+    """`other_levels`: the levels for the engines that are not omni, when they differ (a level run twice is two runs)."""
     import os
     import subprocess
 
@@ -280,7 +281,7 @@ def compare(levels: list[int], engines: list[str], tag: str = "", theirs: bool =
             proc = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, env=env)
         try:
             _up(proc, log)
-            _ours(levels, keep(engine, "ours"))
+            _ours(levels if engine == "omni" or not other_levels else other_levels, keep(engine, "ours"))
             if theirs:
                 _theirs(levels, f"/tmp/bench-{engine}", keep(engine, "theirs"))
         except Exception as e:  # noqa: BLE001  (report it and go on to the next engine)
@@ -324,14 +325,15 @@ def start_log(overrides: str) -> str:
 
 @app.local_entrypoint()
 def main(levels: str = "1,4,8,16", engines: str = "vllm-omni,omni", gpu: str = "", why: bool = False, tag: str = "",
-         theirs: bool = True):
+         theirs: bool = True, other_levels: str = ""):
     opts = {"gpu": gpu} if gpu else {}
     if why:
         overrides = {"0": {"devices": "0", "gpu_memory_utilization": 0.60}, "1": {"devices": "0", "gpu_memory_utilization": 0.22},
                      "2": {"devices": "0", "gpu_memory_utilization": 0.10}}
         print(start_log.with_options(**opts).remote(json.dumps(overrides)))
         return
-    result = compare.with_options(**opts).remote([int(c) for c in levels.split(",")], engines.split(","), tag, theirs)
+    result = compare.with_options(**opts).remote([int(c) for c in levels.split(",")], engines.split(","), tag, theirs,
+                                                    [int(c) for c in other_levels.split(",")] if other_levels else None)
     out = ROOT / "bench" / "results" / "ruler" / f"qwen3-omni-compare-{result['gpu'].split()[-1]}x{result['gpus']}{tag}.json"
     out.write_text(json.dumps(result, indent=1) + "\n")
     print(json.dumps(result, indent=2)[:6000], f"\n{out}")

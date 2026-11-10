@@ -215,7 +215,8 @@ before, so the frames are spread over the frame time, as real callers' are. Two 
 | 128 | 145 to 151 / 187 to 234 / 214 to 300 ms | 0 / 0 | | |
 
 Out of step, omni holds about 32 calls within 80 ms and 64 within 160; vLLM-Omni none wholly within 80 at 8
-calls (95% of its frames are) and 16 within 160, the most it was given here. omni's own loss to callers out of
+calls (95% of its frames are) and 16 within 160. At 24 calls out of step (`-24x2`, two runs) it does not keep
+up with the clock at all: it returns 7 200 to 7 400 of 9 000 frames and ends 12 to 13 s behind. omni's own loss to callers out of
 step is large: 64 calls go from a median of 41 ms to 91. The journal shows why: three batches of 21 rows a
 frame time where two of 32 would do, each paying the model's fixed step, overlapping on the card. The
 scheduler lets a batch go when its earliest deadline says, and with fixed-cost steps under load that is too
@@ -259,9 +260,26 @@ The 96 did not hold when run again (`-ruler-ceiling-again`, omni alone, 96 sessi
 | 96 | 62 | 0.80 / 0.92 |
 | 128 | 0 | 0.99 / 1.18 |
 
-Three runs at 96 sessions gave 96, 48 and 62 on time; at 128, 44 and 0. **What omni held in every run is 64
-sessions, against vLLM-Omni's 16**; 96 is where it starts to depend on the run. 64 itself was run once, and
-vLLM-Omni's levels once each.
+Three runs at 96 sessions gave 96, 48 and 62 on time; at 128, 44 and 0.
+
+Both engines again at the levels that decide it (`-ruler-again`: omni at 64 twice; vLLM-Omni at 16, 32, 16, 32
+in that order on one server):
+
+| engine | sessions | on time | first audio p50 | RTF p50 |
+|---|---|---|---|---|
+| omni | 64 | 64 | 0.31 s | 0.39 |
+| omni | 64 | 64 | 0.22 s | 0.40 |
+| vLLM-Omni | 16 | 16 | 1.80 s | 0.28 |
+| vLLM-Omni | 32 | 0 | 2.71 s | 0.40 |
+| vLLM-Omni | 16 | 16 | 0.54 s | 0.20 |
+| vLLM-Omni | 32 | **32** | 0.76 s | 0.35 |
+
+**omni held 64 sessions in three runs of three. vLLM-Omni held 16 in three of three, and 32 in one of
+three**: the one that came last on its server, where its first audio was 0.5 to 0.8 s and not 1.8 to 2.7. Its
+server is slower over its first rounds than after them, and the first comparison above ran each of its
+levels once, soon after it came up, with one short request to warm it. So "64 against 16" is what was
+measured cold; warm, vLLM-Omni holds at least 32, and what it holds above that was not run. omni's own edge
+is between 64 and 96. The honest reading is a factor of two to four, not yet pinned down.
 
 The reading carries each session's worst lateness, so the same run answers for other clocks. Asked for audio
 within 1 s instead of 2, omni still keeps all 64; vLLM-Omni keeps 2 and no more, since from 8 sessions on its
