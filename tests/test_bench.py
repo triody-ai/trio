@@ -310,3 +310,25 @@ def test_a_call_is_read_frame_by_frame(tmp_path):
         assert 3 <= len(run.records) <= 5 and 0.0 <= ruler.stop_delay(run.records, run.truncated[0]) < 0.1
     finally:
         http.should_exit = True
+
+
+def test_an_image_is_one_position(tmp_path):
+    """omni bench dit on a tiny DiT: every session reads one position, the whole image, against its clock."""
+    pytest.importorskip("diffusers")
+    from test_dit import make
+
+    from omni.bench.local import bench
+
+    import diffusers
+
+    make(tmp_path)
+    diffusers.AutoencoderKL(in_channels=3, out_channels=3, latent_channels=4, block_out_channels=(8,), norm_num_groups=4,
+                            down_block_types=("DownEncoderBlock2D",), up_block_types=("UpDecoderBlock2D",),
+                            sample_size=8).save_pretrained(tmp_path / "vae", safe_serialization=True)
+    w = tmp_path / "image.json"
+    w.write_text(json.dumps({"name": "image", "endpoint": "images", "request": {"seed": 0}, "audit": 0.0, "inputs": ["3", "7"],
+                             "streams": {"image": {"start": 60.0, "rate": 1, "tolerance": [0, 1, 2]}}}))
+    result = bench("dit", str(tmp_path), "cpu", str(w), most=2, say=lambda _: None, memory=64 * MB, dtype=torch.float32, steps=2)
+    assert result["capacity"]["target"] == 2 and not result["failed"]
+    assert result["readings"]["streams"]["image"]["positions"] == 2
+    assert [r["pos"] for r in result["records"]] == [0, 0]
