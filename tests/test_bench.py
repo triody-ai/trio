@@ -346,5 +346,6 @@ def test_late_counts_arrivals_and_says_where_the_last_one_was():
     rs = stream(0, [0.3, 0.16, 0.2, 0.3], "audio") + stream(1, [0.0, 0.1, 0.2, 0.3], "audio")
     tight, target, loose = ruler.late(rs, clocks)
     assert (tight["arrivals"], tight["late"], tight["last"]) == (8, 2, 1)  # session 0, late at positions 0 and 1
+    assert tight["where"] == {0: 1, 1: 1}
     assert (target["late"], target["last"]) == (2, 1) and (loose["late"], loose["last"]) == (1, 0)
-    assert ruler.late(stream(0, [0.0], "audio"), clocks)[0] == {"arrivals": 1, "late": 0, "last": None}
+    assert ruler.late(stream(0, [0.0], "audio"), clocks)[0] == {"arrivals": 1, "late": 0, "last": None, "where": {}}

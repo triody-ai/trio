@@ -137,7 +137,8 @@ def bench(pipeline: str, model: str | None = None, device: str = "cuda", workloa
             run = asyncio.run(drive(url, model, w, w.sessions(n, f"{nonce}/{n}/{k}")))
             counts.append(ruler.on_time(run.records, w.clocks, n))
             kept.setdefault(n, run)
-            lates.setdefault(n, ruler.late(run.records, w.clocks))
+            lates.setdefault(n, []).append({"lateness": ruler.spread(ruler.lateness(run.records, w.clocks)),
+                                            "late": ruler.late(run.records, w.clocks), "failed": len(run.failed)})
             late = ruler.spread(ruler.lateness(run.records, w.clocks))
             try:  # an omni server that keeps a journal says what its engine did meanwhile
                 r = httpx.get(f"{url}/journal", timeout=30) if remote else None
@@ -161,7 +162,7 @@ def bench(pipeline: str, model: str | None = None, device: str = "cuda", workloa
                   "workload": {"name": w.name, "hash": w.hash, "nonce": nonce},
                   "capacity": dict(zip(("tight", "target", "loose"), cap)),
                   "runs": [{"sessions": n, "on_time": ok, "repeats": values[n],
-                            "lateness": ruler.spread(ruler.lateness(kept[n].records, w.clocks)), "late": lates[n]} | ({"client_lag": lags[n]} if n in lags else {}) | ({"engine": engines[n]} if n in engines else {})
+                            "lateness": lates[n][0]["lateness"], "late": lates[n][0]["late"], "each": lates[n]} | ({"client_lag": lags[n]} if n in lags else {}) | ({"engine": engines[n]} if n in engines else {})
                            for n, ok in runs], "n": repeats,
                   "readings": ruler.read(kept[at].records, w.clocks, at, kept[at].truncated),
                   "failed": {n: r.failed for n, r in kept.items() if r.failed},

@@ -155,30 +155,71 @@ process, it does not do through the server yet: a few frame times in a call stil
 [The 0.8.0 notes](../personaplex/README.md) say vLLM-Omni runs PersonaPlex turn by turn. That is out of date:
 0.32.0 serves it full duplex on `/v1/realtime?duplex=1`
 ([its realtime duplex API](https://docs.vllm.ai/projects/vllm-omni/en/latest/serving/realtime_duplex_api/)).
-`modal run scripts/modal_omni_compare.py::personaplex`, `personaplex-call-vllm-omni-*.json`: one H100, its own
-deploy file (`personaplex.yaml`) with room for 24 calls made as the file's notes say to make it (`max_sessions`
-and both stages' `max_num_seqs` raised together, stage 0 at 0.75 of the card; a call holds 1.5 GiB of KV there,
-so 24 is about what 80 GB takes), its own client (`vllm_omni.clients.duplex.DuplexClient`, which acknowledges
-every event), and the ruler's workload: the same clip a frame every 80 ms for 30 s, the same persona, the same
-clock, the same readings.
+`modal run scripts/modal_omni_compare.py::personaplex --repeats 3`: one H100, its own deploy file
+(`personaplex.yaml`) with room for 24 calls made as the file's notes say to make it (`max_sessions` and both
+stages' `max_num_seqs` raised together, stage 0 at 0.75 of the card; a call holds 1.5 GiB of KV there, so 24 is
+about what 80 GB takes), its own client (`vllm_omni.clients.duplex.DuplexClient`), and the ruler's workload:
+the same clip a frame every 80 ms for 30 s, the same persona, the same readings.
 
-| calls | vLLM-Omni: lateness p50 / p99 / max | frames within 80 ms | frames within 160 ms | omni through its server, p50 / p99 |
+**A correction.** The first reading of this run, in this file for a few hours, said vLLM-Omni kept no call
+within 80 ms, one call alone included. That was wrong by a frame. vLLM-Omni numbers its audio one frame
+behind omni: its frame t is acoustic frame t, put together from step t and step t + 1 (its
+`stage_input_processors/personaplex.py` says so and drops the last frame, which is why 375 frames in give 374
+out), where omni's frame t is what step t made whole, acoustic frame t - 1, as the reference numbers it. Both
+hand a listener the same sound after the same step, so vLLM-Omni's position p is due a frame later than
+omni's, and its numbers below are read that way (`scripts/modal_omni_compare.py::calls` has the clock).
+
+Three runs a level, each number the range over them (`personaplex-call-vllm-omni-*-24-x3.json`; that file was
+written before the correction and its lateness is 80 ms high, its "late at 160 ms" is late at 80):
+
+| calls | vLLM-Omni: lateness p50 / p99 / max | frames later than 80 ms | calls with every frame within 80 ms | within 160 ms |
 |---|---|---|---|---|
-| 1 (its warm-up call; printed by the run, not in the file) | 109 / 139 / 349 ms | none | all but 3 of 374 | 25 / 26 ms |
-| 8 | 144 / 163 / 185 ms | none | 98.6% | |
-| 16 | 186 / 212 / 292 ms | none | 19% | |
-| 24 | 216 / 284 / 412 ms | none | 3% | 36 / 41 ms at 32 |
+| 1 (the warm-up call) | 29 / 59 ms | 3 of 374 | | |
+| 8 | 56 to 64 / 64 to 76 / 67 to 105 ms | 8, 0, 0 of 2 992 | 8 in two runs of three | 8 |
+| 16 | 69 to 71 / 111 to 117 / 125 to 152 ms | 14 to 18% | 0 | 16 |
+| 24 | 116 to 122 / 148 to 218 / 218 to 281 ms | 88 to 91% | 0 | 0 |
 
-vLLM-Omni keeps no call within 80 ms, one call alone included, and none wholly within 160 ms; by frames it is
-within 160 ms up to 8 calls. omni's server keeps 64 calls wholly within 80 ms and 128 within 160. At a median of
-about 45 ms omni carries 64 calls where vLLM-Omni carries one at 109.
+And omni through its server, the same three runs a level (`personaplex-call-*-x3.json`):
 
-What to hold against this comparison. It is one run a level. vLLM-Omni's deploy decodes greedily and omni
-samples at 0.8, which costs vLLM-Omni nothing. Nothing above 24 calls was tried, since the card does not hold
-more of its sessions. It returned 374 frames for 375 given, and its frames were read position for position as
-omni's are; if its first frame answers the second microphone frame its numbers would be 80 ms better, but its
-slope (4.6 ms a call) and its 8-call tail (163 ms) are what a community measurement of it reported (150 ms at
-8 calls, 4.4 ms a call), which reads them the same way.
+| calls | omni: lateness p50 / p99 / max | frames later than 80 ms | calls with every frame within 80 ms | within 160 ms |
+|---|---|---|---|---|
+| 32 | 32 / 36 to 37 / 38 to 74 ms | 0, 0, 0 of 12 000 | 32, 32, 32 | 32 |
+| 64 | 40 to 42 / 47 to 62 / 50 to 98 ms | 64, 0, 28 of 24 000 | 0, 64, 36 | 64 |
+| 96 | 49 to 51 / 56 to 69 / 124 to 125 ms | 96 to 288 of 36 000 | 0 | 96 |
+| 128 | 60 to 65 / 94 to 123 / 121 to 150 ms | 800 to 986 of 48 000 (2%) | 0 | 128 |
+
+So on one H100, calls that share a frame clock: **within 80 ms omni holds 32 calls in every run and 64 in one
+of three (the other two miss by one frame time in 375); vLLM-Omni holds 8, in two runs of three. Within 160 ms
+omni holds 128 and vLLM-Omni 16.** One call alone costs the two about the same, 25 and 29 ms. The difference
+is what a call added costs: 0.3 ms on omni, 4 on vLLM-Omni.
+
+The late frames are not where they were guessed to be. They are not a call's first frames: they come in runs
+of one to four frame times anywhere in the call, every call late together, which is a step that took twice
+its time. With the journal off it is no better (`-x3-nojournal`: 128 calls on another machine gave a p99 of 186
+to 253 ms, against 70 to 123 on the two before), so the journal is not the cause, and 128 calls depend on the
+machine the server lands on. **"128 calls, no frame late" is the engine's number in process. Through the
+server it is 32.** What stalls a step is not known.
+
+### Callers who share no clock
+
+Everything above opens its calls at one instant, so every call's frame is due at the same moment and a frame
+time is one batch: the case the scheduler likes best. `call-spread` opens each call 13.7 ms after the one
+before, so the frames are spread over the frame time, as real callers' are. Two runs a level.
+
+| calls | omni: lateness p50 / p99 / max | calls wholly within 80 ms / 160 ms | vLLM-Omni: p50 / p99 / max | wholly within 80 ms / 160 ms |
+|---|---|---|---|---|
+| 8 | | | 68 to 69 / 85 / 129 to 144 ms | 0 / 8 |
+| 16 | | | 80 to 81 / 101 to 102 / 129 to 152 ms | 0 / 16 |
+| 32 | 48 to 49 / 65 to 67 / 71 to 87 ms | 30, 28 / 32 | | |
+| 64 | 91 / 106 to 108 / 114 to 143 ms | 0 / 64 | | |
+| 128 | 145 to 151 / 187 to 234 / 214 to 300 ms | 0 / 0 | | |
+
+Out of step, omni holds about 32 calls within 80 ms and 64 within 160; vLLM-Omni none wholly within 80 at 8
+calls (95% of its frames are) and 16 within 160, the most it was given here. omni's own loss to callers out of
+step is large: 64 calls go from a median of 41 ms to 91. The journal shows why: three batches of 21 rows a
+frame time where two of 32 would do, each paying the model's fixed step, overlapping on the card. The
+scheduler lets a batch go when its earliest deadline says, and with fixed-cost steps under load that is too
+often. Not changed here.
 
 ## Qwen3-Omni-30B, omni and vLLM-Omni, two H100s (2026-11-10)
 
@@ -210,9 +251,17 @@ command with `--engines omni --levels 48,64,96`):
 | 128 | 44 / 44 / 47 | 0.60 s | 0.88 / 1.03 | 0.38 s |
 | 192 | 0 / 0 / 0 | 0.63 s | 1.27 / 1.48 | 0.46 s |
 
-**The capacity is 96 against 16**, with the edge between 96 and 128: at 128 the audio still starts in 0.6 s
-but is made at about the rate it is played, and two thirds of the sessions run dry or get their words late;
-at 192 it is slower than playback for everyone.
+The 96 did not hold when run again (`-ruler-ceiling-again`, omni alone, 96 sessions twice and 128 once):
+
+| sessions at once | on time, target | RTF p50 / max |
+|---|---|---|
+| 96 | 48 | 0.74 / 0.90 |
+| 96 | 62 | 0.80 / 0.92 |
+| 128 | 0 | 0.99 / 1.18 |
+
+Three runs at 96 sessions gave 96, 48 and 62 on time; at 128, 44 and 0. **What omni held in every run is 64
+sessions, against vLLM-Omni's 16**; 96 is where it starts to depend on the run. 64 itself was run once, and
+vLLM-Omni's levels once each.
 
 The reading carries each session's worst lateness, so the same run answers for other clocks. Asked for audio
 within 1 s instead of 2, omni still keeps all 64; vLLM-Omni keeps 2 and no more, since from 8 sessions on its

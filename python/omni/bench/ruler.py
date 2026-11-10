@@ -79,7 +79,7 @@ def on_time(records: list[Record], clocks: dict[str, Clock], sessions: int) -> l
 def late(records: list[Record], clocks: dict[str, Clock]) -> list[dict]:
     """At each grade of tolerance: how many arrivals there were, how many were late, and the last position any
     session was late at (None when none was).  "No frame late after the first three" is read here."""
-    out = [{"arrivals": 0, "late": 0, "last": None} for _ in range(3)]
+    out = [{"arrivals": 0, "late": 0, "last": None, "where": {}} for _ in range(3)]
     for r in records:
         if r.stream in clocks:
             c = clocks[r.stream]
@@ -88,6 +88,9 @@ def late(records: list[Record], clocks: dict[str, Clock]) -> list[dict]:
                 if r.t - c.due(r.pos) > c.tolerance[g]:
                     out[g]["late"] += 1
                     out[g]["last"] = max(out[g]["last"] or 0, r.pos)
+                    out[g]["where"][r.pos] = out[g]["where"].get(r.pos, 0) + 1
+    for g in out:  # where: the positions most sessions were late at, most first; a few, not a histogram
+        g["where"] = dict(sorted(g["where"].items(), key=lambda kv: -kv[1])[:24])
     return out
 
 

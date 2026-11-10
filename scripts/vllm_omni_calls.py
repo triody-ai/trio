@@ -34,11 +34,12 @@ def microphone(clip: str, seconds: float) -> list[bytes]:
 
 
 async def call(a, i: int, t0: float, mic: list[bytes], out: dict) -> None:
+    await asyncio.sleep(i * a.stagger)
     mark = hashlib.sha256(f"{a.nonce}/{i}".encode()).hexdigest()[:12]
     config = create_duplex_session_config(voice="NATF2.pt", persona=f"[{mark}] {a.persona}")
     try:
         async with DuplexClient(a.url, model=a.model, config=config, reconnect=None, heartbeat_interval_s=None) as client:
-            opened = max(t0 + a.settle, time.perf_counter())
+            opened = max(t0 + i * a.stagger + a.settle, time.perf_counter())
 
             async def hear() -> None:
                 got = heard = 0
@@ -80,6 +81,7 @@ if __name__ == "__main__":
     p.add_argument("--seconds", type=float, default=30.0)
     p.add_argument("--settle", type=float, default=15.0)
     p.add_argument("--grace", type=float, default=5.0)
+    p.add_argument("--stagger", type=float, default=0.0, help="each call opens this long after the one before")
     p.add_argument("--clip", required=True)
     p.add_argument("--persona", required=True)
     p.add_argument("--nonce", default="0")

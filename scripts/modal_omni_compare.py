@@ -133,7 +133,7 @@ PERSONAPLEX = "/vol/personaplex-7b-v1"
 
 @app.function(image=calls_image, gpu="H100", cpu=8, timeout=2400,
               volumes={"/vol": modal.Volume.from_name("hf-models"), "/root/.cache/huggingface": hf_cache})
-def calls(levels: list[int], sessions: int, util: float, seconds: float = 30.0) -> dict:
+def calls(levels: list[int], sessions: int, util: float, seconds: float = 30.0, repeats: int = 1, workload: str = "call") -> dict:
     """PersonaPlex full duplex on vLLM-Omni, one H100: its own deploy (`personaplex.yaml`) with room for `sessions`
     calls as its notes say to make it (max_sessions and both stages' max_num_seqs raised together, stage 0 to a
     CUDA-graph size, at `util` of the card), its own client, and the ruler's `call` workload and readings."""
@@ -147,7 +147,13 @@ def calls(levels: list[int], sessions: int, util: float, seconds: float = 30.0) 
     from bench import ruler
     from bench.workload import Workload
 
-    w = Workload.load("call")
+    w = Workload.load(workload)
+    # vLLM-Omni numbers its audio one frame behind omni: its frame t is the acoustic frame t, put together from
+    # step t and step t + 1 (stage_input_processors/personaplex.py drops the last frame for it), where omni's
+    # frame t is what step t made whole, the acoustic frame t - 1, as the reference numbers it.  Both hand a
+    # listener the same sound after the same step, so its position p is due a frame later than omni's p.
+    period = 1 / w.clocks["audio"].rate
+    clocks = {"audio": ruler.Clock(w.clocks["audio"].start + period, w.clocks["audio"].rate, w.clocks["audio"].tolerance)}
     deploy = "/tmp/personaplex.yaml"
     edit = (
         "import yaml, vllm_omni, pathlib, sys\n"
@@ -162,6 +168,7 @@ def calls(levels: list[int], sessions: int, util: float, seconds: float = 30.0) 
     )
     version = subprocess.run([f"{VLLM}/bin/python", "-c", edit], capture_output=True, text=True, check=True).stdout.strip()
     out = {"gpu": torch.cuda.get_device_name(), "vllm_omni": version, "workload": {"name": w.name, "hash": w.hash},
+           "clock": "a frame later than the workload's: see the note in scripts/modal_omni_compare.py::calls",
            "deploy": Path(deploy).read_text(), "runs": []}
     log = "/tmp/vllm-omni.log"
     cmd = [f"{VLLM}/bin/vllm", "serve", PERSONAPLEX, "--omni", "--deploy-config", deploy, "--host", "127.0.0.1", "--port", str(PORT)]
@@ -170,21 +177,26 @@ def calls(levels: list[int], sessions: int, util: float, seconds: float = 30.0) 
     try:
         _up(proc, log)
         nonce = uuid.uuid4().hex
-        for n in [1, *levels]:  # the first, of one call, is the warm-up and is not kept
-            rec = f"/tmp/calls-{n}.json"
-            r = subprocess.run([f"{VLLM}/bin/python", "/root/vllm_omni_calls.py", "--url", f"ws://127.0.0.1:{PORT}/v1/realtime?duplex=1",
-                                "--model", PERSONAPLEX, "--sessions", str(n), "--seconds", str(seconds), "--clip",
-                                "/vol/personaplex-runs/input_30s.wav", "--persona", w.inputs[0], "--nonce", f"{nonce}/{n}", "--out", rec],
-                               capture_output=True, text=True)
-            if r.returncode:
-                out["runs"].append({"sessions": n, "error": r.stderr[-2000:]})
-                continue
-            got = json.loads(Path(rec).read_text())
-            records = [ruler.Record(s, "audio", pos, t, k) for s, pos, t, k in got["records"]]
-            out["runs"].append({"sessions": n, "on_time": ruler.on_time(records, w.clocks, n), "failed": got["failed"],
-                                "lateness": ruler.spread(ruler.lateness(records, w.clocks)), "late": ruler.late(records, w.clocks),
-                                "frames": sum(r.n for r in records), "client_lag": ruler.spread(got["lag"])})
-            print(json.dumps(out["runs"][-1])[:600], flush=True)
+        for n in [1, *levels]:  # the first, of one call, is the warm-up; it is kept apart
+            each = []
+            for k in range(1 if n == 1 else repeats):
+                rec = f"/tmp/calls-{n}-{k}.json"
+                r = subprocess.run([f"{VLLM}/bin/python", "/root/vllm_omni_calls.py", "--url", f"ws://127.0.0.1:{PORT}/v1/realtime?duplex=1",
+                                    "--model", PERSONAPLEX, "--sessions", str(n), "--seconds", str(seconds), "--clip",
+                                    "/vol/personaplex-runs/input_30s.wav", "--persona", w.inputs[0], "--nonce", f"{nonce}/{n}/{k}",
+                                    "--stagger", str(w.stagger), "--out", rec], capture_output=True, text=True)
+                if r.returncode:
+                    each.append({"error": r.stderr[-2000:]})
+                    continue
+                got = json.loads(Path(rec).read_text())
+                records = [ruler.Record(s, "audio", pos, t, c) for s, pos, t, c in got["records"]]
+                first = sorted((pos, round(t, 4)) for s, pos, t, _ in got["records"] if s == 0)[:4]
+                each.append({"on_time": ruler.on_time(records, clocks, n), "failed": got["failed"],
+                             "lateness": ruler.spread(ruler.lateness(records, clocks)), "late": ruler.late(records, clocks),
+                             "frames": sum(r.n for r in records), "client_lag": ruler.spread(got["lag"]), "first_of_call_0": first})
+                print(n, json.dumps(each[-1])[:500], flush=True)
+            out["runs"].append({"sessions": n, "each": each})
+        out["warm_up"] = out["runs"][0]
         out["runs"] = out["runs"][1:]
     except Exception as e:  # noqa: BLE001
         text = Path(log).read_text()
@@ -326,9 +338,10 @@ def main(levels: str = "1,4,8,16", engines: str = "vllm-omni,omni", gpu: str = "
 
 
 @app.local_entrypoint()
-def personaplex(levels: str = "8,16,24", sessions: int = 24, util: float = 0.75):
+def personaplex(levels: str = "8,16,24", sessions: int = 24, util: float = 0.75, repeats: int = 1, workload: str = "call",
+                tag: str = ""):
     """modal run scripts/modal_omni_compare.py::personaplex: vLLM-Omni's PersonaPlex, full duplex, on one H100."""
-    result = calls.remote([int(n) for n in levels.split(",")], sessions, util)
-    out = ROOT / "bench" / "results" / "ruler" / f"personaplex-call-vllm-omni-{result['gpu'].replace(' ', '-')}-{sessions}.json"
+    result = calls.remote([int(n) for n in levels.split(",")], sessions, util, 30.0, repeats, workload)
+    out = ROOT / "bench" / "results" / "ruler" / f"personaplex-{workload}-vllm-omni-{result['gpu'].replace(' ', '-')}-{sessions}{tag}.json"
     out.write_text(json.dumps(result, indent=1) + "\n")
     print(json.dumps({k: v for k, v in result.items() if k != "deploy"}, indent=1)[:8000], f"\n{out}")
