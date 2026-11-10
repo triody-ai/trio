@@ -18,7 +18,7 @@ dependencies = [
     "jinja2>=3.1",
     "pillow>=10",
     "starlette>=0.37",
-    "uvicorn>=0.29",
+    "uvicorn[standard]>=0.29",  # uvloop, and the WebSocket library /v1/realtime is served with
 ]
 
 [project.optional-dependencies]

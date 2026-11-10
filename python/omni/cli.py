@@ -38,7 +38,8 @@ def serve(a: argparse.Namespace) -> None:
     server.start()
     server.warm()
     try:
-        uvicorn.run(create_app(server), host=a.host, port=a.port, log_level="info")
+        # No compression on WebSockets: what a call sends is PCM, which deflate spends a core on for nothing.
+        uvicorn.run(create_app(server), host=a.host, port=a.port, log_level="info", ws_per_message_deflate=False)
     finally:
         server.close()
 

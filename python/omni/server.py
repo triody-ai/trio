@@ -13,6 +13,7 @@ import base64
 import gc
 import io
 import json
+import os
 import sys
 import threading
 import time
@@ -119,6 +120,8 @@ class Server:
             # The thinker's vectors are written where the talker reads them.
             self.engine.add(s, device=where[i], emit_device=where[1] if i == 0 and len(steppers) > 1 else None)
         self.queues: dict[int, asyncio.Queue] = {}
+        #: What calls gave since the event loop last went round, to be appended together (`give`).
+        self.given: list[tuple[int, str, list]] = []
         self.loop: asyncio.AbstractEventLoop | None = None
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self.engine.run, args=(self._stop,), name="omni-engine", daemon=True)
@@ -150,6 +153,18 @@ class Server:
             self.engine.open(pipeline_, prompts, sampling, clocks, conds=conds, inputs=inputs,
                                on_event=lambda e: e[0] != "output" and done.set())
             done.wait()
+
+    def give(self, session: int, stream: str, elements: list) -> None:
+        """On the event loop: more of a stream a call gives.  Everything that comes in one turn of the loop goes
+        to the engine together: the calls' frames arrive as so many messages, and a tick of the scheduler per
+        message is a hundred ticks for one batch."""
+        self.given.append((session, stream, elements))
+        if len(self.given) == 1:
+            asyncio.get_running_loop().call_soon(self._give)
+
+    def _give(self) -> None:
+        given, self.given = self.given, []
+        self.engine.append_all(given)
 
     def _events_from_engine(self, events: list[tuple]) -> None:
         """Engine thread: one wake-up of the loop per tick, not one per token."""
@@ -642,6 +657,7 @@ def create_app(server: Server) -> Starlette:
         server.loop = asyncio.get_running_loop()  # where the engine's events are delivered: `generate` is not on this path
         duplex = server.duplex
         session = None
+        dated = False
         pcm = b""
         frame_bytes = 2 * duplex_frame()
         try:
@@ -666,8 +682,19 @@ def create_app(server: Server) -> Starlette:
                         frames.append((("bytes", pcm[:frame_bytes]), 1))
                         pcm = pcm[frame_bytes:]
                     if frames:
-                        server.engine.append(session, "mic", frames)
+                        if not dated:
+                            # The call's clock starts with its first frame: frame f is given at start + f periods
+                            # and its answer is due a period later.  Dated, the scheduler holds a step for the
+                            # calls whose frames are still coming instead of running each as it arrives.
+                            # The lead is the wire's: the answer is to be heard by then, not made by then.
+                            period = duplex_frame() / server.sample_rate
+                            clock = Clock(time.monotonic() + period, 1 / period, lead=period / 4)
+                            server.engine.clock(session, "mic", clock)
+                            server.engine.clock(session, "mimi_dec.pcm", clock)
+                            dated = True
+                        server.give(session, "mic", frames)
                 elif kind == "input_audio_buffer.commit" and session is not None:
+                    server._give()  # what the call gave before it hung up is in before the stream closes
                     server.engine.close(session, "mic")
                     session = None
                 elif kind == "response.cancel" and session is not None:
@@ -679,7 +706,19 @@ def create_app(server: Server) -> Starlette:
                 server.engine.abort(session)
                 server.queues.pop(session, None)
 
+    async def journal(request: Request):
+        """What the engine did since this was last asked (omni/bench/explain.py: summary), and a fresh page.  Only
+        on a server started with OMNI_JOURNAL set: the journal keeps what every batch made."""
+        from .bench.explain import summary
+
+        core = server.engine.core
+        with server.engine.lock:
+            out = summary(core) if core.recording else None
+            core.start()
+        return JSONResponse(out)
+
     return Starlette(routes=[
+        *([Route("/journal", journal)] if os.environ.get("OMNI_JOURNAL") else []),
         Route("/health", health),
         Route("/v1/models", models),
         Route("/v1/chat/completions", chat, methods=["POST"]),
