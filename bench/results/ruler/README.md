@@ -128,16 +128,35 @@ For the frame times asked about: against **80 ms** (the next frame is already du
 and nearly 96; against **160 ms** (two frame times) it holds 96 in every run and 128 when the run is a good
 one. Before today's changes it held 32 and 64.
 
-### Against vLLM-Omni: not measured
+### Against vLLM-Omni, on the same card
 
 [The 0.8.0 notes](../personaplex/README.md) say vLLM-Omni runs PersonaPlex turn by turn. That is out of date:
-its documentation now serves PersonaPlex full duplex on `/v1/realtime?duplex=1`, with a deploy that admits 8
-sessions a replica and an example of 64 sessions over eight replicas and four front ends
+0.32.0 serves it full duplex on `/v1/realtime?duplex=1`
 ([its realtime duplex API](https://docs.vllm.ai/projects/vllm-omni/en/latest/serving/realtime_duplex_api/)).
-The events are near enough to omni's that the ruler's client needs only the audio as float32 and the session's
-fields renamed. It was not run: one H100 fits about four replicas of a 7B model, which is its own experiment
-(image, deploy file, client), and the day's budget was spent. Until it is, the only numbers beside omni's are
-the ones quoted in the 0.8.0 notes, which nobody here measured.
+`modal run scripts/modal_omni_compare.py::personaplex`, `personaplex-call-vllm-omni-*.json`: one H100, its own
+deploy file (`personaplex.yaml`) with room for 24 calls made as the file's notes say to make it (`max_sessions`
+and both stages' `max_num_seqs` raised together, stage 0 at 0.75 of the card; a call holds 1.5 GiB of KV there,
+so 24 is about what 80 GB takes), its own client (`vllm_omni.clients.duplex.DuplexClient`, which acknowledges
+every event), and the ruler's workload: the same clip a frame every 80 ms for 30 s, the same persona, the same
+clock, the same readings.
+
+| calls | vLLM-Omni: lateness p50 / p99 / max | frames within 80 ms | frames within 160 ms | omni through its server, p50 / p99 |
+|---|---|---|---|---|
+| 1 | 109 / 139 / 349 ms | none | all but 3 of 374 | 25 / 26 ms |
+| 8 | 144 / 163 / 185 ms | none | 98.6% | |
+| 16 | 186 / 212 / 292 ms | none | 19% | |
+| 24 | 216 / 284 / 412 ms | none | 3% | 36 / 41 ms at 32 |
+
+vLLM-Omni keeps no call within 80 ms, one call alone included, and none wholly within 160 ms; by frames it is
+within 160 ms up to 8 calls. omni's server keeps 64 calls wholly within 80 ms and 96 within 160. At a median of
+about 45 ms omni carries 64 calls where vLLM-Omni carries one at 109.
+
+What to hold against this comparison. It is one run a level. vLLM-Omni's deploy decodes greedily and omni
+samples at 0.8, which costs vLLM-Omni nothing. Nothing above 24 calls was tried, since the card does not hold
+more of its sessions. It returned 374 frames for 375 given, and its frames were read position for position as
+omni's are; if its first frame answers the second microphone frame its numbers would be 80 ms better, but its
+slope (4.6 ms a call) and its 8-call tail (163 ms) are what a community measurement of it reported (150 ms at
+8 calls, 4.4 ms a call), which reads them the same way.
 
 ## Qwen3-Omni-30B, omni and vLLM-Omni, two H100s (2026-11-10)
 
