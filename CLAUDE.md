@@ -47,3 +47,10 @@ Kernels (`python/omni/kernels/`): a registry keyed by op name, implementations r
 - Model correctness is token-exact against transformers (or diffusers) on tiny random models built in the test (see `tests/test_llama.py`). Add a case there before changing a model file.
 - Each layer has its own oracle (kernels vs references, models vs transformers, scheduler unit tests); check a change in its own layer.
 - Commits are small and build on their own. Subject is `subsystem: what changed` in lowercase prose (e.g. `kernels: ...`, `qwen3_omni: ...`, `bench: ...`); body says why.
+
+## Git
+
+- Nothing in a commit, tag, branch name, PR or comment says who or what wrote it: no co-author trailers, no "generated with", no mention of AI, agents or assistants. The author is the repository's configured git user.
+- A message says only what changed and why, in the style of the history around it.
+- Changes reach `main` through a pull request merged with a merge commit, never squashed: a series is one commit per change and stays that way.
+- A release is an annotated tag `vX.Y.Z` on `main`. Its subject is the release's title and its body the notes, taken from that version's section of CHANGELOG.md; `.github/workflows/release.yml` publishes it.
