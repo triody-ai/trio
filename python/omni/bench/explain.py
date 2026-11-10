@@ -56,6 +56,18 @@ def attribute(journal, session: int, stream: str, pos: int = 0) -> dict:
     return {"total": (at - opened) / 1e9, "nodes": rows}
 
 
+def stopping(journal) -> list[float]:
+    """For every session cut off, how long the engine went on for it: from the abort or truncate reaching the
+    scheduler to its last step landing.  0 when nothing of it was in flight.  The client cannot see this over
+    HTTP (its truncate is hanging up), so the stop delay it reads is completed from here."""
+    out = []
+    for ns, name, a, _ in journal.inputs:
+        if name in ("abort", "truncate"):
+            ends = [end for _, sessions, _, start, end, _ in journal.steps if a[0] in sessions and start <= ns]
+            out.append(max(0.0, (max(ends, default=ns) - ns) / 1e9))
+    return out
+
+
 def table(a: dict, client: float | None = None) -> str:
     """The attribution as text; `client`: when the client saw the position, the rest being the wire and the server."""
     ms = lambda x: f"{x * 1e3:>10.1f}ms"  # noqa: E731

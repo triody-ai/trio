@@ -231,3 +231,26 @@ def test_bench_on_a_pipeline_of_several_nodes(tmp_path):
     opens = [a[0] for _, name, a, _ in journal.inputs if name == "open"]
     again = replay(journal)
     assert sorted((opens[r.session - 1], r.stream, r.pos, r.n) for r in again) == sorted((s, st, p, n) for _, s, st, p, n in journal.outputs)
+
+
+def test_a_session_cut_off_stops(tmp_path):
+    """barge-in on the tiny model: the client hangs up mid-answer, the records end there, and the journal says
+    how long the engine ran on."""
+    pytest.importorskip("transformers")
+    from test_llama import make
+    from test_server import make_tokenizer
+
+    from omni.bench.local import bench
+
+    make("llama", tmp_path)
+    make_tokenizer(tmp_path)
+    w = tmp_path / "cut.json"
+    w.write_text(json.dumps({"name": "cut", "endpoint": "completions", "truncate": 0.03, "inputs": ["t5 t17 t42 t9"],
+                             "request": {"max_tokens": 60, "temperature": 0, "ignore_eos": True},
+                             "streams": {"text": {"start": 30.0, "rate": 1, "tolerance": [0, 1, 2]}}}))
+    kept = {}
+    result = bench("llm", str(tmp_path), "cpu", str(w), most=2, say=lambda _: None, memory=32 * MB, dtype=torch.float32, journal=kept)
+    assert result["readings"]["streams"]["text"]["positions"] < 2 * 60  # nobody heard the whole answer
+    assert result["readings"]["stop_delay"]["max"] == 0.0  # hung up: nothing more can arrive
+    assert any(name == "abort" for _, name, _, _ in kept["journal"].inputs)
+    assert 0.0 <= result["attribution"]["stopping"]["max"] < 1.0

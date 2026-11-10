@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import platform
 import statistics
 import subprocess
@@ -56,11 +57,21 @@ def hardware() -> str:
 
 
 def commit() -> str | None:
+    """The commit measured: the checkout's, or OMNI_COMMIT where the code was copied without its history."""
+    if os.environ.get("OMNI_COMMIT"):
+        return os.environ["OMNI_COMMIT"]
     try:
         return subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=Path(__file__).parent, capture_output=True, text=True,
                               check=True).stdout.strip()
     except (OSError, subprocess.CalledProcessError):
         return None
+
+
+def dump(result: dict) -> str:
+    """The result as a file: readable down to the records, which are a line each."""
+    head = json.dumps({k: v for k, v in result.items() if k != "records"}, indent=1)
+    records = ",\n".join(json.dumps(r, separators=(",", ":")) for r in result["records"])
+    return f'{head[:-2]},\n "records": [\n{records}\n]}}\n'
 
 
 def search(level, most: int) -> list[tuple[int, list[int]]]:
@@ -148,7 +159,7 @@ def bench(pipeline: str, model: str | None = None, device: str = "cuda", workloa
                 f"E2EL {ms(d['e2el']['p50'])}" + (f" · RTF {d['rtf']['p50']:.2f}" if d.get("rtf", {}).get("p50") else "")
                 + f"   at {at} sessions")
         if out:
-            Path(out).write_text(json.dumps(result, indent=1))
+            Path(out).write_text(dump(result))
         return result
     finally:
         if http is not None:
@@ -187,6 +198,11 @@ def explain(journal, w: Workload, lone: Run, runs: list, cap: list[int], say) ->
     error = ruler.composition_error(predicted[1], cap[1])
     say(f"  replay predicts {predicted[1]} sessions" + ("" if error is None else f" (composition error {error:.0%})"))
     names = journal.names()
+    if w.truncate is not None:
+        from .explain import stopping
+
+        attribution["stopping"] = ruler.spread(stopping(journal))
+        say(f"  cut off, the engine ran on for {(attribution['stopping']['p50'] or 0) * 1e3:.1f}ms (p99 {(attribution['stopping']['p99'] or 0) * 1e3:.1f}ms)")
     return {"attribution": attribution, "predicted": dict(zip(("tight", "target", "loose"), predicted)), "composition_error": error,
             "cost": {names[s]: dict(zip(("batch_s", "row_s", "token_s"), map(float, c))) for s, c in fit(journal).items()},
             "least_free_chunks": journal.least_free}
