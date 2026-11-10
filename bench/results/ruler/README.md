@@ -94,6 +94,51 @@ runs on rented CPUs beside the GPU: the uvloop run's 64 calls had a client lag o
 before had 5, so its numbers say more about that machine than about uvloop. What holds across runs: up to 64
 calls the server now adds about 8 ms to the engine and a frame time is one batch; at 128 it does not hold.
 
+### 128 calls, looked at again
+
+The steps were not slow because of the interpreter. A frame time that split into two batches put two model
+steps and two of each Mimi step on the card in 80 ms; they overlapped and all ran slower, which left no room
+to wait for the calls whose frames were a few milliseconds behind, so the next frame time split too. Two
+changes took the loop apart:
+
+- the scheduler no longer holds a batch for a stream that has no clock (a caller who is connected and has not
+  spoken used to make everyone else's steps wait for their deadline);
+- the lead on a call's clock is the wire's 10 ms, where the 20 it was given at first was time a held batch could
+  not spend waiting.
+
+With one batch a frame time the steps cost what they cost in process: Mimi 6 and 7 ms, the model 34.
+
+| calls | lateness p50 / p95 / p99 / max | frames within 80 ms | frames within 160 ms | calls with every frame within 80 ms / 160 ms |
+|---|---|---|---|---|
+| 64 | 45 / 50 / 52 / 54 ms | all 24 000 | all | 64 / 64 |
+| 96 | 54 / 58 / 61 / 115 ms | all but 96 of 36 000 (one frame time, the 160th) | all | 0 / 96 |
+| 128 | 64 / 116 / 120 / 136 ms | 38 641 of 48 000 (80.5%) | all | 0 / 128 |
+| 128, the run before | 63 / 74 / 92 / 185 ms | | | 0 / 1 |
+| 128, a run that was cut off | 255 / . / 374 / 404 ms | | | 0 / 0 |
+
+Files: `-lead10` (64, 96, 128) and `-lead10-late` (96, 128, with late frames counted). **64 calls hold with
+room. 96 hold at 160 ms and miss 80 ms by one frame time in 375. 128 is not stable**: three runs of the same
+code gave a median of 63, 64 and 255 ms. At 128 the three steps take 47 of a frame's 80 ms, the frames of one
+frame time arrive over 10 to 15, and the wire takes 8: when the slack runs out the scheduler splits the batch
+to save the earliest deadline, and a split is what costs most here, since the model's step costs nearly the
+same for 5 rows as for 128. Its cost model is additive in rows; this stepper's cost is not. That is the next
+thing to change, and it was not changed here.
+
+For the frame times asked about: against **80 ms** (the next frame is already due) the server holds 64 calls
+and nearly 96; against **160 ms** (two frame times) it holds 96 in every run and 128 when the run is a good
+one. Before today's changes it held 32 and 64.
+
+### Against vLLM-Omni: not measured
+
+[The 0.8.0 notes](../personaplex/README.md) say vLLM-Omni runs PersonaPlex turn by turn. That is out of date:
+its documentation now serves PersonaPlex full duplex on `/v1/realtime?duplex=1`, with a deploy that admits 8
+sessions a replica and an example of 64 sessions over eight replicas and four front ends
+([its realtime duplex API](https://docs.vllm.ai/projects/vllm-omni/en/latest/serving/realtime_duplex_api/)).
+The events are near enough to omni's that the ruler's client needs only the audio as float32 and the session's
+fields renamed. It was not run: one H100 fits about four replicas of a 7B model, which is its own experiment
+(image, deploy file, client), and the day's budget was spent. Until it is, the only numbers beside omni's are
+the ones quoted in the 0.8.0 notes, which nobody here measured.
+
 ## Qwen3-Omni-30B, omni and vLLM-Omni, two H100s (2026-11-10)
 
 `modal run scripts/modal_omni_compare.py --gpu 'H100!:2' --engines omni,vllm-omni-official --no-theirs`,

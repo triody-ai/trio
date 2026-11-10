@@ -76,6 +76,21 @@ def on_time(records: list[Record], clocks: dict[str, Clock], sessions: int) -> l
     return [sum(1 for w in worst.values() if w[g] <= 0) for g in range(3)] if sessions else [0, 0, 0]
 
 
+def late(records: list[Record], clocks: dict[str, Clock]) -> list[dict]:
+    """At each grade of tolerance: how many arrivals there were, how many were late, and the last position any
+    session was late at (None when none was).  "No frame late after the first three" is read here."""
+    out = [{"arrivals": 0, "late": 0, "last": None} for _ in range(3)]
+    for r in records:
+        if r.stream in clocks:
+            c = clocks[r.stream]
+            for g in range(3):
+                out[g]["arrivals"] += 1
+                if r.t - c.due(r.pos) > c.tolerance[g]:
+                    out[g]["late"] += 1
+                    out[g]["last"] = max(out[g]["last"] or 0, r.pos)
+    return out
+
+
 def capacity(runs: list[tuple[int, list[int]]]) -> list[int]:
     """The most sessions at once that were all on time, at each grade: `runs` is [(sessions, on_time), ...]."""
     return [max((n for n, ok in runs if ok[g] == n), default=0) for g in range(3)]
