@@ -898,8 +898,18 @@ impl Scheduler {
                     let slack = earliest.min(deadline).saturating_sub(now_ns) as f64 / 1e9;
                     // A step that would make an on-time batch late waits; a batch that is late
                     // anyway takes it, since splitting it would only make the rest later still.
+                    // And it waits only when waiting costs it less than taking it would cost the
+                    // batch: left out, it finishes a step of its own after this one, and that
+                    // step pays again whatever a step costs however few its rows (a captured
+                    // graph, the weights read once).  Where cost is all per row the wait is free
+                    // and the batch is split as before; where a step costs the same for 5 rows
+                    // as for 128, steps due together stay together.
                     let dated = earliest.min(deadline) != u64::MAX;
-                    if budget.is_some_and(|b| t > b) || (dated && t > slack && before <= slack) {
+                    let late = t - slack;
+                    let wait = before + cost.predict(res).unwrap_or(0.0) - t;
+                    if budget.is_some_and(|b| t > b)
+                        || (dated && late > 0.0 && before <= slack && wait <= late)
+                    {
                         self.unmake_step(id, n, &kind);
                         break;
                     }
@@ -2772,14 +2782,22 @@ mod tests {
 
     /// Two prompts of two tokens due at `due_ns`, on a stepper that has learned a step costs 10 ms.
     fn two_dated_prompts(due_ns: u64) -> Scheduler {
+        two_dated_prompts_costing(due_ns, 0.0, 0.01)
+    }
+
+    /// Two prompts due together, on a stepper whose step has cost `fixed + per_row * rows` seconds.
+    fn two_dated_prompts_costing(due_ns: u64, fixed: f64, per_row: f64) -> Scheduler {
         let (mut s, _, _) = sched(8, 64);
-        for k in 1..=12u64 {
-            let r = Resource {
-                tokens: 2 * k,
-                tokens_ctx: 4 * k,
-                state_bytes: 0,
-            };
-            s.steppers[0].cost.update(r, 0.01 * k as f64);
+        for round in 0..4 {
+            for k in 1..=12u64 {
+                // Rows of one token or of three, so the fit can tell a row's cost from a step's.
+                let r = Resource {
+                    tokens: 2 * k,
+                    tokens_ctx: 4 * k + 2 * round * k,
+                    state_bytes: 0,
+                };
+                s.steppers[0].cost.update(r, fixed + per_row * k as f64);
+            }
         }
         for id in 1..=2 {
             let mut prompts = HashMap::new();
@@ -2882,6 +2900,15 @@ mod tests {
     fn a_row_that_would_make_an_on_time_batch_late_waits() {
         let mut s = two_dated_prompts(1_000_000_000 + 15_000_000); // 15 ms of slack: room for one step
         assert_eq!(s.schedule(1_000_000_000)[0].steps.len(), 1);
+    }
+
+    #[test]
+    fn steps_due_together_are_not_split_when_a_step_costs_the_same_for_one_row_as_for_two() {
+        // A step is 30 ms and a millisecond a row; the two are due in 31.5 ms.  One row makes it (31 ms), two
+        // would be half a millisecond late.  Split, the second waits out a 31 ms step of its own to save the
+        // first that half millisecond: it rides.
+        let mut s = two_dated_prompts_costing(1_000_000_000 + 31_500_000, 0.03, 0.001);
+        assert_eq!(s.schedule(1_000_000_000)[0].steps.len(), 2);
     }
 
     #[test]
