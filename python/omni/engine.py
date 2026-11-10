@@ -264,7 +264,7 @@ class Engine:
     def open(self, pipeline: Pipeline, prompts: dict, sampling: dict | None = None, clocks: dict[str, Clock] | None = None,
                on_event: Callable[[Event], None] | None = None, conds: dict | None = None,
                inputs: dict | None = None) -> int:
-        """A session on `pipeline`.  By node name: `prompts`, `sampling` and `conds`, handed to every row of the node.
+        """A session on `pipeline`.  By stepper name: `prompts`, `sampling` and `conds`, handed to every row of the node.
         By stream name: `clocks`, which date a node's first output or a stream the client gives, and `inputs`,
         what the client gives on a stream no node writes: its elements [(payload, positions), ...], whole.  A
         given stream left out stays open: the client `append`s to it as the world comes in, and `close`s it."""

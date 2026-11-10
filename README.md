@@ -20,8 +20,8 @@ omni serves it. A **session** is a call, a conversation, a live edit; it
 stays open as long as the world does. Its **streams** carry what comes
 in and what goes out, each on a clock that says when every piece is due.
 A **pipeline** is the models the session runs through, scheduled as one
-graph by one scheduler, every step placed by when its result will be
-heard. Faster than the clock is worth nothing; late is a failure. The
+graph by one scheduler: every step of every model placed by when its
+result will be heard. Faster than the clock is worth nothing; late is a failure. The
 scheduler has one job: nothing is late.
 
 On one H100, PersonaPlex-7B holds **128 full-duplex calls at once with no
@@ -51,7 +51,7 @@ omni serve nvidia/personaplex-7b-v1 --pipeline personaplex   # then open http://
 
 Multimodal inference engines today grow out of an engine for one
 autoregressive model. An omni model (encoders, a thinker, a talker, a
-vocoder) becomes a pipeline of stages: each stage runs its own engine with
+vocoder) becomes a chain of stages: each stage runs its own engine with
 its own scheduler and its own share of GPU memory, connectors carry data
 between them, and an orchestrator sits in front. That shape has limits
 that no amount of tuning removes:
@@ -67,7 +67,7 @@ that no amount of tuning removes:
   check.
 
 <p align="center">
-  <img alt="A pipeline of stage engines against omni's one graph and one scheduler" src="docs/architecture.svg" width="100%">
+  <img alt="A chain of stage engines, each with its own scheduler and fixed memory and a clock nobody schedules for, against omni: streams with clocks through steppers, deadlines inherited upstream from the speaker, one scheduler, one arena per GPU" src="docs/architecture.svg" width="100%">
 </p>
 
 omni does not orchestrate engines. It starts from one sentence: the real
@@ -87,7 +87,7 @@ The scheduler does one thing: it keeps every clock on time.
 That buys three things:
 
 1. **Scheduling with the whole graph in view.** One scheduler sees every
-   model of every session and packs each tick earliest deadline first,
+   model of every session and packs each round earliest deadline first,
    with each deadline set by when a listener will play the result. That is
    one dimension higher than scheduling each stage on its own.
 2. **A larger space of optimizations that compose.** The scheduler (Rust),

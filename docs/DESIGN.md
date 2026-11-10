@@ -137,7 +137,7 @@ the batch".
 
 One scheduler, whatever the devices. Each device's steppers run in order
 on a worker, so a page is never reused under a step in flight; a stepper
-whose rows hold no pages may have a worker of its own. A worker that finishes
+whose steps hold no pages may have a worker of its own. A worker that finishes
 a step ticks the scheduler itself, so the devices keep each other busy
 without a thread in between. Python runs the math (model code, kernels)
 and nothing else; what runs next is decided in Rust.
