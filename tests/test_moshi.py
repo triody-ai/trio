@@ -74,11 +74,11 @@ def voice(path: Path, name: str = "TEST") -> dict:
     """A stored voice prompt as the release ships them: the frames' embeddings and the delay buffer after them."""
     torch.manual_seed(1)
     emb = torch.randn(VOICE_FRAMES, 1, 1, DIM) * 0.1
-    cache = torch.full((1, pp.STREAMS, pp.Session.COLUMNS), -2, dtype=torch.int64)
+    cache = torch.full((1, pp.STREAMS, pp.DelayBuffer.COLUMNS), -2, dtype=torch.int64)
     # What the reference's buffer holds after the voice: a sampled text token and codes in the last columns.
     g = torch.Generator().manual_seed(2)
-    cache[0, 0] = torch.randint(0, TEXT_CARD, (pp.Session.COLUMNS,), generator=g)
-    cache[0, 1:] = torch.randint(0, CARD, (pp.STREAMS - 1, pp.Session.COLUMNS), generator=g)
+    cache[0, 0] = torch.randint(0, TEXT_CARD, (pp.DelayBuffer.COLUMNS,), generator=g)
+    cache[0, 1:] = torch.randint(0, CARD, (pp.STREAMS - 1, pp.DelayBuffer.COLUMNS), generator=g)
     d = path / "voices"
     d.mkdir(exist_ok=True)
     torch.save({"embeddings": emb, "cache": cache}, d / f"{name}.pt")
@@ -236,7 +236,7 @@ def follow_the_reference(tmp_path, monkeypatch, context: int = 64, n_frames: int
     expected = [ref.step(f) for f in frames]
 
     stepper = pp.Moshi(str(tmp_path), dtype=torch.float32, tokens_per_page=tokens_per_page, max_batch_size=4)
-    assert stepper.manifest.context == context
+    assert stepper.manifest.sliding_window == context
     steppers = [CodesEncoder(), stepper]
     engine = Engine("cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
     for s in steppers:

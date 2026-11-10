@@ -27,4 +27,6 @@ jobs:
           python-version: "3.12"
       - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
       - run: pip install -e ".[dev]"
+      # moshi pins an older torch than the suite runs on; its reference loop only needs these.
+      - run: pip install --no-deps moshi && pip install sentencepiece einops sphn
       - run: pytest -m "not gpu and not model"
