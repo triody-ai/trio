@@ -146,7 +146,7 @@ class _Steps(logging.Handler):
         self.videos = videos
 
     def emit(self, r: logging.LogRecord) -> None:
-        if r.msg.startswith("%s: %d rows") and len(r.args) > 3 and r.args[0] == self.videos.transformer:
+        if r.msg.startswith("%s: %d steps") and len(r.args) > 3 and r.args[0] == self.videos.transformer:
             self.videos._stepped(r.args[3])
 
 

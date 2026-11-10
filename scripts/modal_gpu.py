@@ -280,7 +280,7 @@ async def timeline(model: str, n: int) -> dict:
 
     class Record(logging.Handler):
         def emit(self, r):
-            if r.msg.startswith("%s: %d rows"):
+            if r.msg.startswith("%s: %d steps"):
                 name, rows, ms = r.args
                 batches.append((time.perf_counter() - ms / 1e3, name, rows, ms))
 
@@ -393,7 +393,7 @@ def probe3(model: str, question: str) -> dict:
 
     class Record(logging.Handler):
         def emit(self, r):
-            if r.msg.startswith("%s: %d rows"):
+            if r.msg.startswith("%s: %d steps"):
                 batches[r.args[0]] += 1
 
     log = logging.getLogger("omni")
@@ -438,7 +438,7 @@ def costs(model: str) -> dict:
 
     class Record(logging.Handler):
         def emit(self, r):
-            if r.msg.startswith("%s: %d rows"):
+            if r.msg.startswith("%s: %d steps"):
                 ms[r.args[0]].append(r.args[2])  # already ms
 
     log = logging.getLogger("omni")
@@ -516,7 +516,7 @@ def saturate(model: str, streams: int, prompt_len: int, text_len: int, placement
 
     class Record(logging.Handler):
         def emit(self, r):
-            if r.msg.startswith("%s: %d rows"):
+            if r.msg.startswith("%s: %d steps"):
                 batches.append((time.perf_counter(), *r.args))
 
     log = logging.getLogger("omni")

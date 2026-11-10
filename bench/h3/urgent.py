@@ -35,7 +35,7 @@ class Launches(logging.Handler):
         self.t0, self.seen = time.monotonic(), []
 
     def emit(self, r: logging.LogRecord) -> None:
-        if r.msg.startswith("%s: %d rows"):
+        if r.msg.startswith("%s: %d steps"):
             name, _, ms, sessions = r.args
             self.seen.append((round(time.monotonic() - self.t0, 3), name, sessions, round(ms / 1e3, 4)))
 

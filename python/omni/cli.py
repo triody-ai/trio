@@ -164,7 +164,7 @@ def _run_h3(a: argparse.Namespace, engine, request, loaded: float, steppers: lis
 
     class Launches(logging.Handler):
         def emit(self, r: logging.LogRecord) -> None:
-            if r.msg.startswith("%s: %d rows"):
+            if r.msg.startswith("%s: %d steps"):
                 batches[r.args[0]].append(r.args[2] / 1e3)
 
     log = logging.getLogger("omni")
