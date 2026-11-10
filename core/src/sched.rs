@@ -699,6 +699,29 @@ impl Scheduler {
         d
     }
 
+    /// Nanoseconds node `n` still runs after its next launch before its next output is made: a denoiser's
+    /// steps after this one, a prompt's chunks after this one, a period each.  The output's deadline is
+    /// the last launch's; the next launch is due that much sooner, and it is the next launch the scheduler
+    /// orders, splits and holds.
+    fn after_launch(&self, req: &Request, n: usize) -> u64 {
+        let spec = &self.steppers[req.steppers[n]].spec;
+        let more = match (&req.nodes[n], spec.advance) {
+            (NodeState::Denoise { step, .. }, Advance::Denoise { steps }) => {
+                steps.saturating_sub(step + 1) as u64
+            }
+            (
+                NodeState::Autoregressive {
+                    tokens, computed, ..
+                },
+                _,
+            ) => (tokens.len().saturating_sub(*computed) as u64)
+                .div_ceil(spec.max_tokens.max(1) as u64)
+                .saturating_sub(1),
+            _ => 0,
+        };
+        more * (self.period(req.steppers[n]) * 1e9) as u64
+    }
+
     /// Position of reader `m`'s outputs that position `pos` of its input goes into.
     fn out_of(&self, req: &Request, m: usize, pos: u64) -> u64 {
         let spec = &self.steppers[req.steppers[m]].spec;
@@ -808,7 +831,11 @@ impl Scheduler {
                     continue;
                 }
                 let pos = req.streams[node.outputs[0]].head();
-                let d = self.deadline(req, n, pos).unwrap_or(u64::MAX);
+                // The output's deadline, less what the node still has to run after this launch to make it.
+                let d = self
+                    .deadline(req, n, pos)
+                    .map(|d| d.saturating_sub(self.after_launch(req, n)))
+                    .unwrap_or(u64::MAX);
                 cands.push((d, req.arrival, id, n));
             }
         }
@@ -3349,6 +3376,67 @@ mod tests {
             panic!()
         };
         assert_eq!(*start + tokens.len() as u64, 4);
+    }
+
+    #[test]
+    fn a_denoiser_with_more_steps_to_go_is_due_sooner() {
+        // Two videos on a denoiser of three steps, a step a period of 10 ms.  The first has one step left and
+        // is due at 1.000 s; the second has all three and is due at 1.010 s.  By their outputs the first is
+        // the earlier; by what each must still run, the second's next step is due at 0.990 s, and goes first.
+        let mut arena = Arena::new(8 * MB, 2 * MB);
+        let resident = arena.class("resident", MB);
+        let mut s = Scheduler::new(arena);
+        s.register(StepperSpec {
+            name: "denoise".into(),
+            advance: Advance::Denoise { steps: 3 },
+            kv: None,
+            state_bytes_per_token: 0,
+            state_pages: Some((resident, 2)),
+            max_tokens: 8,
+            max_rows: 8,
+            period: Some(0.01),
+            budget: None,
+            emit: None,
+            emit_extra: 2,
+            decode_steps: 1,
+            per_element: 1,
+            context: 0,
+        });
+        let video = |s: &mut Scheduler, id: RequestId, due_ns: u64| {
+            let mut p = Plan::default();
+            p.outputs = p.add("denoise", "denoise", None, &["out"], 4);
+            let mut prompts = HashMap::new();
+            prompts.insert(0, Payload::Tokens(vec![207]));
+            let mut clocks = HashMap::new();
+            clocks.insert(
+                0,
+                Clock {
+                    start_ns: due_ns,
+                    rate: 1.0,
+                    lead_ns: 0,
+                },
+            );
+            s.submit(
+                id,
+                p,
+                prompts,
+                HashMap::new(),
+                clocks,
+                HashMap::new(),
+                0,
+                HashMap::new(),
+            )
+            .unwrap();
+        };
+        video(&mut s, 1, 1_000_000_000);
+        for _ in 0..2 {
+            let l = s.tick(0).remove(0);
+            s.complete(l.id, vec![RowOutput::Nothing], 0.01).unwrap();
+        }
+        video(&mut s, 2, 1_010_000_000);
+        let l = s.tick(0).remove(0);
+        let order: Vec<RequestId> = l.rows.iter().map(|r| r.request).collect();
+        assert_eq!(order, vec![2, 1]);
     }
 
     #[test]
