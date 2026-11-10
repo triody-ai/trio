@@ -29,9 +29,12 @@ class Run:
     text: dict[int, str] = field(default_factory=dict)  # what each session said, for the audits
     truncated: dict[int, float] = field(default_factory=dict)
     failed: dict[int, str] = field(default_factory=dict)
+    pcm: list[bytes] = field(default_factory=list)  # the first session's audio, to listen to
 
 
 def _body(w: Workload, model: str, s: Session) -> tuple[str, dict]:
+    if w.endpoint == "images":
+        return "/v1/images/generations", {"model": model, "prompt": s.input, **w.request}
     if w.endpoint == "speech":
         return "/v1/audio/speech", {"model": model, "input": s.input, **w.request}
     if w.endpoint == "chat":
@@ -61,7 +64,7 @@ async def session(client: httpx.AsyncClient, url: str, model: str, w: Workload, 
     await asyncio.sleep(max(0.0, t0 + s.at - time.perf_counter()))
     path, body = _body(w, model, s)
     opened = time.perf_counter()
-    pos = {"text": 0, "audio": 0}
+    pos = {"text": 0, "audio": 0, "image": 0}
     said: list[str] = []
 
     def arrived(stream: str, n: int) -> None:
@@ -72,15 +75,18 @@ async def session(client: httpx.AsyncClient, url: str, model: str, w: Workload, 
     try:
         async with client.stream("POST", url + path, json=body, timeout=600) as r:
             r.raise_for_status()
+            if w.endpoint == "images":  # whole or not at all: one position, due when its clock starts
+                await r.aread()
+                arrived("image", 1)
+                return
             stream = r.aiter_bytes() if w.endpoint == "speech" else r.aiter_lines()
             async for piece in stream:
                 if s.truncate is not None and time.perf_counter() - opened >= s.truncate:
                     run.truncated[i] = time.perf_counter() - opened
                     break  # leaving the block closes the connection: an HTTP client's truncate
-                if w.endpoint == "speech":
-                    arrived("audio", len(piece) // 2)
-                    continue
-                words, pcm = _deltas(piece)
+                words, pcm = ("", piece) if w.endpoint == "speech" else _deltas(piece)
+                if i == 0:
+                    run.pcm.append(pcm)
                 said.append(words)
                 arrived("text", 1 if words else 0)
                 arrived("audio", len(pcm) // 2)
@@ -106,6 +112,7 @@ def main(argv: list[str] | None = None) -> dict:
     p.add_argument("--workload", default="chat")
     p.add_argument("--sessions", type=int, default=32)
     p.add_argument("--records", help="write every record here, a JSON object a line")
+    p.add_argument("--wav", help="write the first session's audio here")
     p.add_argument("--set", action="append", default=[], metavar="KEY=JSON", help="a field of every request, over the workload's")
     p.add_argument("--text", nargs="+", help="the inputs, in place of the workload's")
     p.add_argument("--system", help="a system message before every input (chat)")
@@ -114,6 +121,12 @@ def main(argv: list[str] | None = None) -> dict:
     request = w.request | {k: json.loads(v) for k, v in (kv.split("=", 1) for kv in a.set)}
     w = replace(w, request=request, inputs=tuple(a.text or w.inputs), system=a.system)
     run = asyncio.run(drive(a.url, a.model, w, w.sessions(a.sessions, uuid.uuid4().hex)))
+    if a.wav and run.pcm:
+        import wave
+
+        with wave.open(a.wav, "wb") as f:
+            f.setparams((1, 2, int(w.clocks["audio"].rate), 0, "NONE", "NONE"))
+            f.writeframes(b"".join(run.pcm))
     if a.records:
         with open(a.records, "w") as f:
             f.writelines(json.dumps(r.json()) + "\n" for r in run.records)

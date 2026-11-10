@@ -29,6 +29,16 @@ def fit(journal) -> dict[int, np.ndarray]:
     return out
 
 
+def pages(core, out):
+    """`out` with every page payload's pages taken afresh: a stepper allocates what it emits, and here nothing
+    else stands in for it."""
+    if isinstance(out, tuple) and len(out) == 3 and out[0] == "pages":
+        return ("pages", out[1], core.alloc(out[1], len(out[2])))
+    if isinstance(out, list | tuple):
+        return type(out)(pages(core, x) for x in out)
+    return out
+
+
 def produces(r) -> bool:
     if r.kind == "autoregressive":
         return r.sample
@@ -91,7 +101,7 @@ def replay(journal, sessions: int | None = None, cost: dict[str, float] | None =
             for r in batch.steps:
                 key = (source.get(r.session), batch.stepper)
                 have = made[key]
-                outs.append(have[min(taken[r.session, batch.stepper], len(have) - 1)] if produces(r) and have else None)
+                outs.append(pages(core, have[min(taken[r.session, batch.stepper], len(have) - 1)]) if produces(r) and have else None)
                 taken[r.session, batch.stepper] += produces(r)
             core.complete(batch.id, outs, seconds)
         for b in core.schedule(now):

@@ -12,7 +12,7 @@ from .ruler import Clock
 
 HERE = Path(__file__).parent / "workloads"
 #: The workload a pipeline is measured with when none is named.
-DEFAULT = {"llm": "chat", "orpheus": "speech", "qwen-omni": "spoken-chat", "qwen3-omni": "spoken-chat"}
+DEFAULT = {"llm": "chat", "dit": "image", "orpheus": "speech", "qwen-omni": "spoken-chat", "qwen3-omni": "spoken-chat"}
 
 
 @dataclass(frozen=True)
@@ -25,7 +25,7 @@ class Session:
 @dataclass(frozen=True)
 class Workload:
     name: str
-    endpoint: str  # completions | chat | speech
+    endpoint: str  # completions | chat | speech | images
     clocks: dict[str, Clock]
     inputs: tuple[str, ...]
     request: dict
@@ -48,5 +48,7 @@ class Workload:
         """`n` sessions.  Each one's input opens with a mark no other session of any run has: pages are indexed
         by content, and a prompt seen before would make a second run faster for nothing.  Within a session the
         cache is the engine's to use."""
-        return [Session(i * self.stagger, f"[{hashlib.sha256(f'{nonce}/{i}'.encode()).hexdigest()[:12]}] "
-                        f"{self.inputs[i % len(self.inputs)]}", self.truncate) for i in range(n)]
+        mark = lambda i: f"[{hashlib.sha256(f'{nonce}/{i}'.encode()).hexdigest()[:12]}] "  # noqa: E731
+        if self.endpoint == "images":  # a class label has no room for a mark, and a seeded image is not cached
+            mark = lambda i: ""  # noqa: E731
+        return [Session(i * self.stagger, mark(i) + self.inputs[i % len(self.inputs)], self.truncate) for i in range(n)]

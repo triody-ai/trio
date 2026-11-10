@@ -71,7 +71,7 @@ def test_workloads_load_and_no_two_sessions_share_a_first_input():
         w = Workload.load(path.stem)
         assert w.name == path.stem and w.clocks and w.hash == Workload.load(str(path)).hash
         a, b = w.sessions(16, "x"), w.sessions(16, "y")
-        assert len({s.input.split()[0] for s in a + b}) == 32
+        assert len({s.input.split()[0] for s in a + b}) == 32 or w.endpoint == "images"
         assert a == w.sessions(16, "x")
 
 
@@ -194,3 +194,40 @@ def test_a_node_waits_for_input_as_long_as_those_upstream_took():
     assert a["total"] == pytest.approx(0.015)
     assert a["nodes"]["lm"] == pytest.approx({"input": 0.0, "scheduling": 0.002, "computing": 0.005})
     assert a["nodes"]["codec"] == pytest.approx({"input": 0.007, "scheduling": 0.004, "computing": 0.004})
+
+
+def test_bench_on_a_pipeline_of_several_nodes(tmp_path):
+    """qwen-omni, tiny and random: text and audio each on its clock, the audio's time attributed through the
+    talker to the thinker, and the replay (pages between nodes and all) making what the engine made."""
+    pytest.importorskip("transformers")
+    from test_qwen_omni import make
+    from test_server_omni import make_tokenizer
+
+    from omni.bench.explain import attribute
+    from omni.bench.local import bench
+    from omni.bench.replay import replay
+    from omni.server import Server
+
+    make(tmp_path)
+    make_tokenizer(tmp_path, 255)
+    w = tmp_path / "spoken.json"
+    w.write_text(json.dumps({
+        "name": "spoken", "endpoint": "chat", "audit": 0.0, "inputs": ["t5 t17 t42"],
+        "request": {"max_tokens": 5, "temperature": 0, "modalities": ["text", "audio"], "audio": {"format": "pcm16"}},
+        "streams": {"text": {"start": 60.0, "rate": 1, "tolerance": [0, 1, 2]}, "audio": {"start": 60.0, "rate": 24000, "tolerance": [0, 1, 2]}}}))
+    server = Server(str(tmp_path), device="cpu", memory=64 * MB, dtype=torch.float32, pipeline="qwen-omni")
+    server.talker.sampling.update(temperature=0.0, max_new=6)
+    kept = {}
+    result = bench("qwen-omni", str(tmp_path), "cpu", str(w), most=2, say=lambda _: None, journal=kept, server=server)
+    journal = kept["journal"]
+    assert result["capacity"]["target"] == 2 and set(result["readings"]["streams"]) == {"text", "audio"}
+    audio = next(s for s in result["attribution"] if s.endswith(".audio"))
+    first = next(a[0] for _, name, a, _ in journal.inputs if name == "open")
+    a = attribute(journal, first, audio)
+    assert sum(r["scheduling"] + r["computing"] for r in a["nodes"].values()) == pytest.approx(a["total"], abs=1e-9)
+    assert sum(r["computing"] > 0 for r in a["nodes"].values()) >= 3  # thinker, talker, vocoder
+    writer = next(n for n, r in a["nodes"].items() if audio.startswith(n))
+    assert a["nodes"][writer]["input"] > 0
+    opens = [a[0] for _, name, a, _ in journal.inputs if name == "open"]
+    again = replay(journal)
+    assert sorted((opens[r.session - 1], r.stream, r.pos, r.n) for r in again) == sorted((s, st, p, n) for _, s, st, p, n in journal.outputs)

@@ -23,7 +23,7 @@ from .client import Run, drive
 from .workload import DEFAULT, Workload
 
 #: What a pipeline is measured on when no model is named.
-MODELS = {"llm": "Qwen/Qwen2.5-0.5B-Instruct", "orpheus": "unsloth/orpheus-3b-0.1-ft", "qwen-omni": "Qwen/Qwen2.5-Omni-3B",
+MODELS = {"llm": "Qwen/Qwen2.5-0.5B-Instruct", "dit": "facebook/DiT-XL-2-256", "orpheus": "unsloth/orpheus-3b-0.1-ft", "qwen-omni": "Qwen/Qwen2.5-Omni-3B",
           "qwen3-omni": "Qwen/Qwen3-Omni-30B-A3B-Instruct"}
 
 
@@ -85,19 +85,19 @@ def engine_clocks(journal, w: Workload) -> dict[str, ruler.Clock]:
 
 def bench(pipeline: str, model: str | None = None, device: str = "cuda", workload: str | None = None, url: str | None = None,
           most: int = 256, repeats: int = 1, out: str | None = None, port: int = 8765, say=print, journal: dict | None = None,
-          **serve_args) -> dict:
+          server=None, **serve_args) -> dict:
     """`serve_args`: the server's, for tests on a CPU; `omni bench` passes none, so what is measured is what `omni serve`
-    gives.  `journal`: a dict to leave the engine's journal in."""
+    gives; or `server`, one already made.  `journal`: a dict to leave the engine's journal in."""
     w = Workload.load(workload or DEFAULT[pipeline])
     model = model or MODELS[pipeline]
     nonce = uuid.uuid4().hex
-    server = http = None
+    http = None
     keep, journal = journal, None
     t0 = time.perf_counter()
     if url is None:
         from ..server import Server
 
-        server = Server(model, device, pipeline=pipeline, **serve_args)
+        server = server or Server(model, device, pipeline=pipeline, **serve_args)
         server.start()
         server.warm()
         http = serve(server, port)

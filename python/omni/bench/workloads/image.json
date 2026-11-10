@@ -1,0 +1,8 @@
+{
+  "name": "image",
+  "about": "A picture for a class label. One position: the whole image, due five seconds after it was asked for.",
+  "endpoint": "images",
+  "streams": {"image": {"start": 5.0, "rate": 1, "tolerance": [0.5, 1.0, 2.0]}},
+  "request": {"seed": 0},
+  "inputs": ["207", "360", "980", "88", "417"]
+}
