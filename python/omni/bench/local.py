@@ -105,6 +105,7 @@ def bench(pipeline: str, model: str | None = None, device: str = "cuda", workloa
     model = model or MODELS[pipeline]
     nonce = uuid.uuid4().hex
     http = None
+    remote = url is not None
     keep, journal = journal, None
     t0 = time.perf_counter()
     if url is None:
@@ -121,10 +122,12 @@ def bench(pipeline: str, model: str | None = None, device: str = "cuda", workloa
         journal.start()
     else:
         asyncio.run(drive(url, model, w, w.sessions(1, f"{nonce}/warm")))
+        httpx.get(f"{url}/journal", timeout=30)  # a fresh page, if it keeps one
     startup = time.perf_counter() - t0
     kept: dict[int, Run] = {}
     values: dict[int, list] = {}
     lags: dict[int, dict] = {}
+    engines: dict[int, dict] = {}
 
     def level(n: int) -> list[int]:
         """`n` sessions, `repeats` times: per grade, the median count on time.  Every count is kept."""
@@ -134,6 +137,12 @@ def bench(pipeline: str, model: str | None = None, device: str = "cuda", workloa
             counts.append(ruler.on_time(run.records, w.clocks, n))
             kept.setdefault(n, run)
             late = ruler.spread(ruler.lateness(run.records, w.clocks))
+            try:  # an omni server that keeps a journal says what its engine did meanwhile
+                r = httpx.get(f"{url}/journal", timeout=30) if remote else None
+                if r is not None and r.status_code == 200 and r.json():
+                    engines[n] = r.json()
+            except httpx.HTTPError:
+                pass
             if run.lag:  # the ruler's own lateness: lateness under this is the client's, not the engine's
                 lags[n] = ruler.spread(run.lag)
             say(f"  {n} sessions: {counts[-1]} on time, {len(run.failed)} failed, lateness p50 {late['p50']} p99 {late['p99']} max {late['max']}"
@@ -145,12 +154,12 @@ def bench(pipeline: str, model: str | None = None, device: str = "cuda", workloa
     try:
         runs = sorted((n, level(n)) for n in levels) if levels else search(level, most)
         cap = ruler.capacity(runs)
-        at = max(cap[1], 1)  # the run the readings are of: the most sessions that were all on time
+        at = cap[1] if cap[1] in kept else min(kept)  # the run the readings are of: the most sessions all on time
         result = {"pipeline": pipeline, "model": model, "hardware": hardware(), "commit": commit(),
                   "workload": {"name": w.name, "hash": w.hash, "nonce": nonce},
                   "capacity": dict(zip(("tight", "target", "loose"), cap)),
                   "runs": [{"sessions": n, "on_time": ok, "repeats": values[n],
-                            "lateness": ruler.spread(ruler.lateness(kept[n].records, w.clocks))} | ({"client_lag": lags[n]} if n in lags else {})
+                            "lateness": ruler.spread(ruler.lateness(kept[n].records, w.clocks))} | ({"client_lag": lags[n]} if n in lags else {}) | ({"engine": engines[n]} if n in engines else {})
                            for n, ok in runs], "n": repeats,
                   "readings": ruler.read(kept[at].records, w.clocks, at, kept[at].truncated),
                   "failed": {n: r.failed for n, r in kept.items() if r.failed},

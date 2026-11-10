@@ -127,6 +127,16 @@ def _theirs(levels: list[int], out: str, save) -> list[dict]:
     return results
 
 
+@app.function(timeout=2 * 3600, volumes={"/root/.cache/huggingface": hf_cache})
+def fetch() -> str:
+    """The weights into the volume, on a CPU: two H100s are not for waiting on a download."""
+    from huggingface_hub import snapshot_download
+
+    path = snapshot_download(MODEL, allow_patterns=["*.json", "*.safetensors", "*.txt", "*.jinja"])
+    hf_cache.commit()
+    return path
+
+
 @app.function(gpu="H200", timeout=4 * 3600, volumes={"/root/.cache/huggingface": hf_cache})
 def compare(levels: list[int], engines: list[str], tag: str = "", theirs: bool = True) -> dict:
     import os

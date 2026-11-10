@@ -68,6 +68,37 @@ def stopping(journal) -> list[float]:
     return out
 
 
+def summary(journal) -> dict:
+    """A run in a few numbers, from the engine's side: per stepper how many batches, how many rows each and how
+    long they took; and for sessions the world feeds (a call), how long each position took from being given
+    to its answer being made, position for position.  What the client saw, less this, is the server and the
+    wire."""
+    from collections import defaultdict
+
+    from .ruler import spread
+
+    names = journal.names()
+    by = defaultdict(list)
+    for stepper, sessions, _, start, end, _ in journal.steps:
+        by[names[stepper]].append((len(sessions), (end - start) / 1e9))
+    steppers = {n: {"batches": len(b), "rows": spread([float(r) for r, _ in b]), "seconds": spread([t for _, t in b])}
+                for n, b in by.items()}
+    given = defaultdict(list)  # session -> when each position it was given came
+    for ns, name, a, _ in journal.inputs:
+        if name == "append":
+            given[a[0]] += [ns] * sum(n for _, n in a[2])
+    made = defaultdict(dict)
+    for ns, session, stream, pos, n in journal.outputs:
+        made[session, stream].setdefault(pos, ns)
+    answers = {}
+    for (session, stream), at in made.items():
+        took = [(at[p] - t) / 1e9 for p, t in enumerate(given.get(session, ())) if p in at]
+        if took:
+            answers.setdefault(stream, []).extend(took)
+    span = (max((e for *_, e, _ in journal.steps), default=0) - min((s for *_, s, _, _ in journal.steps), default=0)) / 1e9
+    return {"seconds": span, "steppers": steppers, "given_to_made": {s: spread(t) for s, t in answers.items()}}
+
+
 def table(a: dict, client: float | None = None) -> str:
     """The attribution as text; `client`: when the client saw the position, the rest being the wire and the server."""
     ms = lambda x: f"{x * 1e3:>10.1f}ms"  # noqa: E731
