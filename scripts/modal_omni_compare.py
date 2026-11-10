@@ -56,7 +56,7 @@ def _up(proc, log: str) -> None:
 
     import httpx
 
-    for _ in range(360):
+    for _ in range(180):  # fifteen minutes: two H100s are not cheap to wait on
         try:
             if httpx.get(f"http://127.0.0.1:{PORT}/health", timeout=2).status_code == 200:
                 return
@@ -128,7 +128,7 @@ def _theirs(levels: list[int], out: str, save) -> list[dict]:
 
 
 @app.function(gpu="H200", timeout=4 * 3600, volumes={"/root/.cache/huggingface": hf_cache})
-def compare(levels: list[int], engines: list[str], tag: str = "") -> dict:
+def compare(levels: list[int], engines: list[str], tag: str = "", theirs: bool = True) -> dict:
     import os
     import subprocess
 
@@ -181,7 +181,8 @@ def compare(levels: list[int], engines: list[str], tag: str = "") -> dict:
         try:
             _up(proc, log)
             _ours(levels, keep(engine, "ours"))
-            _theirs(levels, f"/tmp/bench-{engine}", keep(engine, "theirs"))
+            if theirs:
+                _theirs(levels, f"/tmp/bench-{engine}", keep(engine, "theirs"))
         except Exception as e:  # noqa: BLE001  (report it and go on to the next engine)
             text = Path(log).read_text()
             hits = [line for line in text.splitlines() if any(w in line for w in ("Error", "error", "CUDA out", "memory"))]
@@ -222,12 +223,15 @@ def start_log(overrides: str) -> str:
 
 
 @app.local_entrypoint()
-def main(levels: str = "1,4,8,16", engines: str = "vllm-omni,omni", gpu: str = "", why: bool = False, tag: str = ""):
+def main(levels: str = "1,4,8,16", engines: str = "vllm-omni,omni", gpu: str = "", why: bool = False, tag: str = "",
+         theirs: bool = True):
     opts = {"gpu": gpu} if gpu else {}
     if why:
         overrides = {"0": {"devices": "0", "gpu_memory_utilization": 0.60}, "1": {"devices": "0", "gpu_memory_utilization": 0.22},
                      "2": {"devices": "0", "gpu_memory_utilization": 0.10}}
         print(start_log.with_options(**opts).remote(json.dumps(overrides)))
         return
-    result = compare.with_options(**opts).remote([int(c) for c in levels.split(",")], engines.split(","), tag)
-    print(json.dumps(result, indent=2)[:20000])
+    result = compare.with_options(**opts).remote([int(c) for c in levels.split(",")], engines.split(","), tag, theirs)
+    out = ROOT / "bench" / "results" / "ruler" / f"qwen3-omni-compare-{result['gpu'].split()[-1]}x{result['gpus']}{tag}.json"
+    out.write_text(json.dumps(result, indent=1) + "\n")
+    print(json.dumps(result, indent=2)[:6000], f"\n{out}")

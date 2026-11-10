@@ -130,6 +130,10 @@ def read(records: list[Record], clocks: dict[str, Clock], sessions: int, truncat
              "tpot": spread([tpot(rs) for rs in each]), "e2el": spread([e2el(rs) for rs in each]),
              "positions": sum(rs[-1].pos + rs[-1].n for rs in each)}
         d["per_second"] = d["positions"] / max(e2el(rs) for rs in each)  # all sessions open together: output throughput
+        if c is not None:
+            # Each session's latest position on this stream, soonest first: on_time against any other clock or
+            # tolerance is read from these, without the records.
+            d["worst"] = sorted(round(max(r.t - c.due(r.pos) for r in rs), 4) for rs in each)
         if c is not None and c.rate >= 1000:  # samples: audio
             d["rtf"] = spread([rtf(rs, c.rate) for rs in each])
         out["streams"][name] = d
