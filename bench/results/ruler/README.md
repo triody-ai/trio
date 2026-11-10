@@ -259,10 +259,22 @@ a time; the page at `/` and the `call` workloads now send 20 ms. The server says
 (`session.updated`, `audio_start_ms`), and the ruler reads its frames that much sooner due, or the server
 would be read early.
 
+Packets do not keep time either, so being in step is kept up at every beat, by what a call has in hand
+beyond a frame, its margin. A beat that finds a call a little short makes the frame up with silence rather
+than go without it, and what came late is in hand from then on: the margin grows by what the network was late
+by, and no more. What a call holds beyond its margin is let go, a whole frame at once after a beat it missed,
+the rest every five seconds. A call on a steady path holds next to nothing; one on a bad path pays for its own
+path. Each move is told to the client, and the ruler moves the call's clock with it.
+
+`call-spread` no longer opens its calls 13.7 ms apart, which is a pattern: each opens at a moment of its own
+within two seconds.
+
 **The beat has not been run on a GPU.** Its slicing and its giving are tested on a CPU (`tests/test_server.py`),
 the client against a server that plays its part (`tests/test_bench.py`); the table above is the clock kept by
-the client, which the beat replaces. What it should give is that table's medians plus the message a call
-keeps in hand, 20 ms: 64 calls near 65 ms, inside a frame, and 128 near 88, outside it.
+the client, which the beat replaces. What it should give is that table's medians plus what a call sending 20 ms at a time
+waits for the beat, 10 ms in the mean: 64 calls near 57 ms, inside a frame, and 128 near 78, at its edge.
+What it costs is messages: four times as many reach the server, and at 128 calls that is 6 400 a second on
+the interpreter the engine shares. Whether the server carries that is the first thing to measure.
 
 ### Part of the stall was the ruler's
 

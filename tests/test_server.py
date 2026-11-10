@@ -102,34 +102,69 @@ def test_a_text_server_takes_no_clips(served):
 
 
 def test_a_call_is_cut_to_the_servers_beat():
-    """A call's microphone as the beat takes it.  20 ms at a time: the first frame is made up with silence and a
-    message is left behind, after which every beat finds a frame.  A whole frame at a time: there is nothing to
-    trim, and the call's frame waits for the beat.  Behind by more than two frames, the oldest is let go."""
+    """A call's microphone as the beat takes it.  20 ms at a time: the first frame is made up with silence, after
+    which every beat finds a frame.  A whole frame at a time: there is nothing to trim, and the call's frame
+    waits for the beat."""
     from omni.server import Mic
 
     frame, chunk = 3840, 960
     mic = Mic(frame)
     assert mic.take() == (None, 0)  # nothing has come: the beat goes without the call
     mic.push(b"\1" * chunk)
-    mic.push(b"\2" * chunk)
-    pcm, silence = mic.take()
-    assert silence == frame - chunk and pcm == bytes(silence) + b"\1" * chunk and bytes(mic.pcm) == b"\2" * chunk
+    mic.push(b"\2" * chunk)  # only just come: it could as well have come after the beat, and is left for the next
+    pcm, moved = mic.take()
+    assert moved == frame - chunk and pcm == bytes(moved) + b"\1" * chunk and bytes(mic.pcm) == b"\2" * chunk
+    assert mic.margin == chunk
     for _ in range(3):
         for _ in range(4):
             mic.push(b"\3" * chunk)
-        pcm, silence = mic.take()
-        assert len(pcm) == frame and silence == 0 and len(mic.pcm) == chunk  # in step, a message in hand
-    assert mic.take() == (None, 0)  # a beat with nothing new: missed, not made up
+        pcm, moved = mic.take()
+        assert len(pcm) == frame and moved == 0 and len(mic.pcm) == chunk  # in step, a message in hand
+    assert mic.take() == (None, 0)  # a beat with next to nothing new: missed, not made up
     whole = Mic(frame)
     whole.push(b"\4" * frame)
-    pcm, silence = whole.take()
-    assert silence == frame // 2 and len(whole.pcm) == frame // 2
+    whole.last = (frame, whole.last[1] - 1.0)  # a whole frame, come well before the beat
+    assert whole.take() == (b"\4" * frame, 0) and not whole.pcm
     late = Mic(frame)
     late.push(b"\5" * frame)
     late.take()
-    late.push(b"\6" * (4 * frame))
-    assert late.take()[0] is not None and len(late.pcm) == frame // 2 + 2 * frame
-    assert [len(f) for f in late.rest()] == [frame, frame] and not late.pcm
+    assert [len(f) for f in (late.push(b"\6" * (2 * frame)), late.rest())[1]] == [frame, frame] and not late.pcm
+
+
+def test_a_call_keeps_step_through_packets_that_do_not():
+    """What the beat does when the network is late.  Short by a message: the frame is made up with silence, the
+    call does not miss the beat, and what was late is its margin from then on.  A burst after a missed beat: the
+    frame it has no use for is let go at once.  Held and never needed for a window: let go then, down to the
+    margin and no further.  Every move is counted, for the client to be told."""
+    from omni.server import Mic
+
+    frame, chunk = 3840, 960
+    mic = Mic(frame)
+    mic.push(b"\1" * chunk)
+    mic.last = (chunk, mic.last[1] - 1.0)
+    assert mic.take()[1] == frame - chunk and mic.margin == 0  # in step, nothing in hand
+    for _ in range(3):
+        mic.push(b"\2" * chunk)  # the fourth message of the frame is late
+    pcm, moved = mic.take()
+    assert pcm == b"\2" * (3 * chunk) + bytes(chunk) and moved == chunk and mic.margin == chunk
+    for _ in range(5):
+        mic.push(b"\3" * chunk)  # it comes, and the next frame's four
+    assert mic.take() == (b"\3" * frame, 0) and len(mic.pcm) == chunk  # the late message is in hand from here
+    assert mic.silence == frame  # the first frame's silence, and the late message's
+    assert mic.take() == (None, 0)  # a beat with only that in hand: the call is not there
+    mic.push(b"\4" * (2 * frame))  # then two frames at once
+    pcm, moved = mic.take()
+    assert moved == -frame and len(mic.pcm) == chunk  # the frame it has no use for is let go; the margin stays
+    steady = Mic(frame)
+    steady.push(bytes(chunk))
+    steady.last = (chunk, steady.last[1] - 1.0)
+    steady.take()
+    steady.push(bytes(chunk // 2))  # 10 ms more than it needs, in hand at every beat
+    moves = []
+    for _ in range(Mic.WINDOW):
+        steady.push(bytes(frame))
+        moves.append(steady.take()[1])
+    assert moves[:-1] == [0] * (Mic.WINDOW - 1) and moves[-1] == -(chunk // 2) and not steady.pcm
 
 
 def test_calls_out_of_step_are_given_on_one_beat():
@@ -172,7 +207,8 @@ def test_calls_out_of_step_are_given_on_one_beat():
     times = [t for t, sessions in appends if len(sessions) == 3]
     assert all(abs((b - a) - 0.08) < 0.02 for a, b in zip(times, times[1:]))  # a beat a frame time
     assert sorted(clocks) == sorted((s, stream) for s in (1, 2, 3) for stream in ("mic", "mimi_dec.pcm"))
-    assert sorted(s for s, _ in said) == [1, 2, 3] and all(-80 <= ms <= 0 for _, ms in said)
+    # Each is told where its audio starts when its clock does, and again whenever a late packet moves it.
+    assert {s for s, _ in said} == {1, 2, 3} and all(-240 <= ms <= 80 for _, ms in said)
 
 
 def test_a_call_in_step_holds_nothing_back():

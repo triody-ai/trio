@@ -168,7 +168,7 @@ class Server:
             await asyncio.sleep(max(0.0, self.epoch + n * period - time.monotonic()))
             now, given = time.monotonic(), []
             for session, mic in list(self.mics.items()):
-                pcm, silence = mic.take()
+                pcm, moved = mic.take()
                 if pcm is None:
                     continue
                 if mic.heard == 1:
@@ -178,9 +178,11 @@ class Server:
                     clock = Clock(now + period, 1 / period, lead=period / 8)
                     self.engine.clock(session, "mic", clock)
                     self.engine.clock(session, "mimi_dec.pcm", clock)
-                    # Where its audio starts on that clock: after this much silence, so before the frames it sent.
+                if moved or mic.heard == 1:
+                    # Where the call's audio is on that clock: this much silence is in it, so its frames end
+                    # that long before the ones the client counts.  Said whenever it changes.
                     asyncio.ensure_future(mic.say({"type": "session.updated", "session": {
-                        "id": str(session), "audio_start_ms": round(-1e3 * silence / 2 / rate, 3)}}))
+                        "id": str(session), "audio_start_ms": round(-1e3 * mic.silence / 2 / rate, 3)}}))
                 given.append((session, "mic", [(("bytes", pcm), 1)]))
             if given:
                 self.engine.append_all(given)
@@ -747,14 +749,20 @@ class Mic:
 
     Where a call's frames begin is the server's to say.  On the call's first beat what has come is short of a
     frame, and the frame is made up with silence before it: from then on a frame's worth has come by every
-    beat, and the call is in step having waited for nothing: once, as the call is set up, not at every beat.
-    If its last message came only just before that first beat it is left behind for the next, so a packet a
-    moment late is not a beat missed.  A client that sends a whole frame at a time has
-    nothing to trim and waits for the beat each time; one that sends a few milliseconds at a time does not."""
+    beat, and the call is in step having waited for nothing.
+
+    Packets do not keep time, so being in step is kept up, a beat at a time, by what the call has in hand
+    beyond a frame: its `margin`.  A beat that finds the call a little short does not go without it: the frame
+    is made up with silence, and what comes late is in hand from then on, so the margin grows by what the
+    network was late by and no more.  What a call holds beyond its margin (a burst, a beat it missed) is let go.
+    A call on a steady path holds next to nothing and one on a bad path pays for its own path; neither waits
+    for the other.  A client that sends a whole frame at a time has nothing to trim and waits out its phase."""
 
     #: How fresh a call's last message may be at its first beat and still be counted on: a message that came
     #: this close to the beat will, another time, come after it.
     JITTER = 0.005
+    #: Beats between looks at what a call holds and has not needed: five seconds.
+    WINDOW = 64
 
     def __init__(self, frame: int, say=None):
         self.frame = frame  # bytes
@@ -762,30 +770,47 @@ class Mic:
         self.pcm = bytearray()
         self.last = (0, 0.0)  # the last message: its bytes and when it came
         self.heard = 0  # frames taken
+        self.margin = 0  # bytes beyond a frame the call is to have in hand at a beat
+        self.spare: int | None = None  # the least it had in hand beyond a frame, at the beats since the last look
+        self.beats = 0
+        self.silence = 0  # bytes of silence put into its audio, less the audio let go: where its frames are
 
     def push(self, pcm: bytes) -> None:
         self.pcm += pcm
         self.last = (len(pcm), time.monotonic())
 
     def take(self) -> tuple[bytes | None, int]:
-        """This beat's frame, and the bytes of silence put before its audio (the first frame's only); or None,
-        when a frame's worth has not come: the beat goes without the call."""
-        silence = 0
+        """This beat's frame, and by how many bytes the call's frames moved against its audio in making it
+        (silence put in, less audio let go); or None, when not half a frame has come: the beat goes without it."""
+        moved = 0
         if not self.heard:
             if not self.pcm:
                 return None, 0
             size, came = self.last
-            keep = min(len(self.pcm), size, self.frame // 2) & ~1 if time.monotonic() - came < self.JITTER else 0
-            silence = max(0, self.frame - (len(self.pcm) - keep))
-        elif len(self.pcm) >= 3 * self.frame:
-            del self.pcm[: self.frame]  # two frames behind and falling: the oldest is let go, not the call
-        if len(self.pcm) + silence < self.frame:
-            return None, 0
-        n = self.frame - silence
-        pcm = bytes(silence) + bytes(self.pcm[:n])
+            self.margin = min(len(self.pcm), size, self.frame // 2) & ~1 if time.monotonic() - came < self.JITTER else 0
+            n = min(self.frame, len(self.pcm) - self.margin)
+            moved = self.frame - n
+            pcm = bytes(moved) + bytes(self.pcm[:n])
+        else:
+            over = len(self.pcm) - self.frame  # in hand beyond a frame
+            if over < -(self.frame // 2):
+                return None, 0
+            while over - self.margin >= self.frame:  # a whole frame it has no use for: a beat it missed
+                del self.pcm[: self.frame]
+                moved, over = moved - self.frame, over - self.frame
+            self.spare, self.beats = over if self.spare is None else min(self.spare, over), self.beats + 1
+            if self.beats >= self.WINDOW:
+                drop = max(0, self.spare - self.margin) & ~1  # held at every beat of the window, and never needed
+                del self.pcm[:drop]
+                moved, over, self.spare, self.beats = moved - drop, over - drop, None, 0
+            if over < 0:  # short: made up with silence, and what was late is the call's margin from here
+                moved, self.margin, self.spare, self.beats = moved - over, min(self.frame, self.margin - over), None, 0
+            n = min(self.frame, len(self.pcm))
+            pcm = bytes(self.pcm[:n]) + bytes(self.frame - n)
         del self.pcm[:n]
         self.heard += 1
-        return pcm, silence
+        self.silence += moved
+        return pcm, moved
 
     def rest(self) -> list[bytes]:
         """The whole frames left, when the call is over."""
