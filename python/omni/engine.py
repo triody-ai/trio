@@ -23,6 +23,7 @@ import torch
 
 from ._core import PyScheduler
 from .arena import Arena
+from .journal import Journal
 from .pipeline import Pipeline
 from .stepper import Binding, Stepper
 from .worker import ProcessWorker, Workers
@@ -121,13 +122,13 @@ class Engine:
         if self.processes is not None:
             # Each worker measured its own device; the bytes are theirs, the accounts are the scheduler's.
             sizes = self.processes.sizes
-            self.core = PyScheduler(sizes[0], chunk_bytes)
+            self.core = Journal(PyScheduler(sizes[0], chunk_bytes), sizes[0], chunk_bytes)
             self.pools = [0] + [self.core.pool(n) for n in sizes[1:]]
             self.arena, self.arenas = None, []
             self.processes.attach(self, self.pools)
         else:
             sizes = [_arena_bytes(d, memory[min(i, len(memory) - 1)]) for i, d in enumerate(self.devices)]
-            self.core = PyScheduler(sizes[0], chunk_bytes)
+            self.core = Journal(PyScheduler(sizes[0], chunk_bytes), sizes[0], chunk_bytes)
             self.arena = Arena(self.core, self.device, sizes[0], chunk_bytes)
             self.arenas = [self.arena] + [self.arena.beside(d, n) for d, n in zip(self.devices[1:], sizes[1:])]
         self.where: list[torch.device] = []  # stepper -> its device (a group's leader)
@@ -197,6 +198,8 @@ class Engine:
         self.groups.append(group)
         self.ended.append(set())
         spec = (kv_class, kv_bytes, state_class, state_bytes, emit_class, m.emit or None)
+        # What runs the stepper, for a replay: a worker of its own, its devices', or (no overlap) the one thread.
+        self.core.workers[sid] = sid if m.own_worker and self.overlap else group if self.overlap else 0
         if self.processes is not None:
             took = self.processes.bind(sid, stepper, group, spec)
             log.info("%s bound on %s in %.1fs", m.name, self.on(sid), took)
