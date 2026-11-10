@@ -122,7 +122,7 @@ def test_attribution_sums_to_the_whole(benched):
     for session in sorted({a[0] for _, name, a, _ in journal.inputs if name == "open"}):
         for pos in (0, 5):
             a = attribute(journal, session, "lm.text", pos)
-            assert sum(r["waiting"] + r["computing"] for r in a["nodes"].values()) == pytest.approx(a["total"], abs=1e-9)
+            assert sum(r["scheduling"] + r["computing"] for r in a["nodes"].values()) == pytest.approx(a["total"], abs=1e-9)
             assert a["nodes"]["lm"]["computing"] > 0
     first = result["attribution"]["lm.text"]
     assert 0 < first["total"] <= first["client"]
@@ -175,3 +175,22 @@ def test_what_a_session_samples_does_not_depend_on_its_batch(tmp_path):
     assert len({tuple(t) for t in together.values()}) > 1  # it does sample
     assert run(prompts, 5) == together  # other batches, the same answers
     assert run({3: prompts[3]}, 64)[3] == together[3]  # alone, the same answer
+
+
+def test_a_node_waits_for_input_as_long_as_those_upstream_took():
+    """Two nodes on a journal written by hand: the codec's input is the lm's scheduling and computing."""
+    from omni.bench.explain import attribute
+    from omni.journal import Journal
+
+    j = Journal(None)
+    j.setup = [("register", ("lm",), {}), ("register", ("codec",), {})]
+    pipeline = {"nodes": [{"name": "lm", "stepper": "lm", "outputs": ["lm.text"]},
+                          {"name": "codec", "stepper": "codec", "inputs": ["lm.text"], "outputs": ["codec.audio"]}]}
+    ms = 1_000_000
+    j.inputs = [(0, "open", (7, pipeline), {})]
+    j.steps = [(0, [7], 4, 2 * ms, 5 * ms, [1]), (0, [7], 1, 5 * ms, 7 * ms, [2]), (1, [7], 2, 10 * ms, 14 * ms, [b""])]
+    j.outputs = [(15 * ms, 7, "codec.audio", 0, 2)]
+    a = attribute(j, 7, "codec.audio")
+    assert a["total"] == pytest.approx(0.015)
+    assert a["nodes"]["lm"] == pytest.approx({"input": 0.0, "scheduling": 0.002, "computing": 0.005})
+    assert a["nodes"]["codec"] == pytest.approx({"input": 0.007, "scheduling": 0.004, "computing": 0.004})

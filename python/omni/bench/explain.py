@@ -2,7 +2,7 @@
 
 There is one scheduler and one clock, so the time from a session opening to a position leaving the engine is
 cut into pieces that touch: a node computing, or a node waiting to be scheduled.  A node's wait for input is
-the rows above it.  The pieces sum to the whole by construction, and a test holds them to it.
+what the nodes upstream of it took.  Scheduling and computing sum to the whole, and a test holds them to it.
 """
 
 from __future__ import annotations
@@ -11,7 +11,8 @@ from bisect import bisect_right
 
 
 def attribute(journal, session: int, stream: str, pos: int = 0) -> dict:
-    """{"total": seconds from open to the position leaving the engine, "nodes": {node: {"waiting", "computing"}}},
+    """{"total": seconds from open to the position leaving the engine, "nodes": {node: {"input", "scheduling",
+    "computing"}}},
     nodes in pipeline order.  Walks back from the position: the step that made it, what that step waited for
     (the node's own step before, or the node upstream), and so on to the open."""
     opened, pipeline = next((ns, a[1]) for ns, name, a, _ in journal.inputs if name == "open" and a[0] == session)
@@ -23,32 +24,44 @@ def attribute(journal, session: int, stream: str, pos: int = 0) -> dict:
                           if names[stepper] == n["stepper"] and session in sessions) for name, n in nodes.items()}
     ends = {name: [e for _, e in s] for name, s in steps.items()}
 
-    def last(node: str, by: int) -> tuple[int, int] | None:
-        i = bisect_right(ends[node], by)
-        return steps[node][i - 1] if i else None
+    def last(node: str, by: int) -> int:
+        """Which of the node's steps landed last by then: -1 if none had."""
+        return bisect_right(ends[node], by) - 1
 
-    rows = {name: {"waiting": 0.0, "computing": 0.0} for name in nodes}
+    rows = {name: {"input": 0.0, "scheduling": 0.0, "computing": 0.0} for name in nodes}
     node, t = writer[stream], at
-    while node is not None:
-        step = last(node, t)
-        if step is None:
-            rows[node]["waiting"] += (t - opened) / 1e9
+    i = last(node, t)
+    while True:
+        if i < 0:
+            rows[node]["scheduling"] += (t - opened) / 1e9
             break
-        start, end = step
-        before = [(s[1], n) for n in [node] + [writer[i] for i in nodes[node].get("inputs", ()) if i in writer]
-                  if (s := last(n, start if n != node else start - 1)) is not None]
-        ready, nxt = max(before) if before else (opened, None)
+        start, end = steps[node][i]
+        # What the step waited for: the node's own step before it, or a node upstream landing.
+        before = [(ends[node][i - 1], node, i - 1)] if i else []
+        before += [(ends[n][k], n, k) for n in (writer[x] for x in nodes[node].get("inputs", ()) if x in writer)
+                   if (k := last(n, start)) >= 0]
+        ready, nxt, k = max(before) if before else (opened, None, -1)
         rows[node]["computing"] += (end - start) / 1e9
-        rows[node]["waiting"] += (t - end + start - ready) / 1e9
-        node, t = nxt, ready
+        rows[node]["scheduling"] += (t - end + start - ready) / 1e9
+        if nxt is None:
+            break
+        node, t, i = nxt, ready, k
+
+    def upstream(name: str) -> set[str]:
+        above = {writer[i] for i in nodes[name].get("inputs", ()) if i in writer}
+        return above.union(*(upstream(n) for n in above))
+
+    for name, row in rows.items():
+        row["input"] = sum(rows[n]["scheduling"] + rows[n]["computing"] for n in upstream(name))
     return {"total": (at - opened) / 1e9, "nodes": rows}
 
 
 def table(a: dict, client: float | None = None) -> str:
     """The attribution as text; `client`: when the client saw the position, the rest being the wire and the server."""
-    lines = [f"  {'':<12}{'waiting':>10}{'computing':>11}"]
-    lines += [f"  {n:<12}{r['waiting'] * 1e3:>8.1f}ms{r['computing'] * 1e3:>9.1f}ms" for n, r in a["nodes"].items()
-              if r["waiting"] or r["computing"]]
+    ms = lambda x: f"{x * 1e3:>10.1f}ms"  # noqa: E731
+    lines = [f"  {'':<12}{'input':>12}{'scheduling':>12}{'computing':>12}"]
+    lines += [f"  {n:<12}{ms(r['input'])}{ms(r['scheduling'])}{ms(r['computing'])}" for n, r in a["nodes"].items()
+              if r["scheduling"] or r["computing"]]
     if client is not None:
-        lines.append(f"  {'wire':<12}{(client - a['total']) * 1e3:>8.1f}ms")
+        lines.append(f"  {'wire':<12}{ms(client - a['total'])}")
     return "\n".join(lines)
