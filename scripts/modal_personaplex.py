@@ -412,7 +412,8 @@ def clip(seconds: float = 30.0) -> str:
 
 
 @app.function(image=omni_image.pip_install("httpx", "uvicorn[standard]"), gpu="H100", cpu=8, timeout=2400, **common)
-def ruler(levels: str = "1,32,64,96,128", slots: int = 128, seconds: float = 30.0, commit: str = "", switch: str = "") -> str:
+def ruler(levels: str = "1,32,64,96,128", slots: int = 128, seconds: float = 30.0, commit: str = "", switch: str = "",
+          repeats: int = 1) -> str:
     """`omni bench personaplex` on one H100 (docs/BENCH.md): `omni serve` in a process of its own with `slots`
     calls' room, and the ruler in another, calling it over /v1/realtime, `levels` calls at once.  The callers
     speak the reference's test clip.  The result, as JSON."""
@@ -442,7 +443,7 @@ def ruler(levels: str = "1,32,64,96,128", slots: int = 128, seconds: float = 30.
                 time.sleep(2)
         print(f"server up in {time.time() - t0:.0f}s", flush=True)
         subprocess.run(["omni", "bench", "personaplex", str(MODEL), "--url", "http://127.0.0.1:8000", "--workload", "/tmp/call.json",
-                        "--levels", levels, "--out", "/tmp/result.json"], check=True, cwd=REPO, env=env)
+                        "--levels", levels, "--repeats", str(repeats), "--out", "/tmp/result.json"], check=True, cwd=REPO, env=env)
     finally:
         server.terminate()
     result = json.loads(Path("/tmp/result.json").read_text())
@@ -515,10 +516,11 @@ def peek() -> str:
 
 
 @app.local_entrypoint()
-def bench(levels: str = "1,32,64,96,128", slots: int = 128, seconds: float = 30.0, switch: str = "", tag: str = ""):
+def bench(levels: str = "1,32,64,96,128", slots: int = 128, seconds: float = 30.0, switch: str = "", tag: str = "",
+          repeats: int = 1):
     """modal run scripts/modal_personaplex.py::bench: omni bench personaplex, its result into bench/results/ruler/."""
     commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
-    result = json.loads(ruler.remote(levels, slots, seconds, commit, switch))
+    result = json.loads(ruler.remote(levels, slots, seconds, commit, switch, repeats))
     out = ROOT / "bench" / "results" / "ruler" / f"personaplex-{result['workload']['name']}-{result['hardware'].replace(' ', '-')}{tag}.json"
     head = json.dumps({k: v for k, v in result.items() if k != "records"}, indent=1)
     records = ",\n".join(json.dumps(r, separators=(",", ":")) for r in result["records"])

@@ -128,6 +128,28 @@ For the frame times asked about: against **80 ms** (the next frame is already du
 and nearly 96; against **160 ms** (two frame times) it holds 96 in every run and 128 when the run is a good
 one. Before today's changes it held 32 and 64.
 
+### 128 calls, held together
+
+The split was the scheduler's own rule: a step that would make an on-time batch late waits for the next
+batch. That is right where cost is per row, since the step that waits loses nothing. Here a step costs the
+model's 34 ms for 5 rows as for 128, so the calls left out paid a whole step to save the others a
+millisecond, and their step delayed the next frame time. A step now waits only when waiting costs it less
+than taking it would cost the batch (`sched: steps due together stay together`); where cost is per row
+nothing changes, and a test holds each case.
+
+`-together-128x3`: 128 calls, three times in a row on one server.
+
+| run | lateness p50 / p99 / max | calls with every frame within 160 ms |
+|---|---|---|
+| 1 | 65 / 78 / 114 ms | 128 |
+| 2 | 62 / 70 / 106 ms | 128 |
+| 3 | 63 / 76 / 131 ms | 128 |
+
+The three agree, where three runs before the change gave medians of 63, 64 and 255 ms. In the first, 47634 of
+48000 frames were within 80 ms (99.2%), the last late one at frame 374. So through the server one H100 now carries
+**128 calls with a p99 under a frame time**, every frame within two; "no frame late", which the engine does in
+process, it does not do through the server yet: a few frame times in a call still run over 80 ms.
+
 ### Against vLLM-Omni, on the same card
 
 [The 0.8.0 notes](../personaplex/README.md) say vLLM-Omni runs PersonaPlex turn by turn. That is out of date:
@@ -148,7 +170,7 @@ clock, the same readings.
 | 24 | 216 / 284 / 412 ms | none | 3% | 36 / 41 ms at 32 |
 
 vLLM-Omni keeps no call within 80 ms, one call alone included, and none wholly within 160 ms; by frames it is
-within 160 ms up to 8 calls. omni's server keeps 64 calls wholly within 80 ms and 96 within 160. At a median of
+within 160 ms up to 8 calls. omni's server keeps 64 calls wholly within 80 ms and 128 within 160. At a median of
 about 45 ms omni carries 64 calls where vLLM-Omni carries one at 109.
 
 What to hold against this comparison. It is one run a level. vLLM-Omni's deploy decodes greedily and omni
