@@ -31,6 +31,7 @@ frame late**: 46 ms median, 50 ms p99, microphone to speaker
 ```bash
 pip install maturin && maturin develop --release
 omni serve nvidia/personaplex-7b-v1 --pipeline personaplex   # then open http://localhost:8000 and talk
+omni bench llm                                               # how many sessions your machine keeps on time, and why
 ```
 
 ---

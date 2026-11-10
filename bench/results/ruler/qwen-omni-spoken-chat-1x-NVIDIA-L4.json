@@ -1,0 +1,274 @@
+{
+ "pipeline": "qwen-omni",
+ "model": "Qwen/Qwen2.5-Omni-3B",
+ "hardware": "1x NVIDIA L4",
+ "commit": "c4ad6ea",
+ "workload": {
+  "name": "spoken-chat",
+  "hash": "d525f39ea84d3246",
+  "nonce": "7581dbd12b03427d96dee7e8e611788c"
+ },
+ "capacity": {
+  "tight": 0,
+  "target": 0,
+  "loose": 0
+ },
+ "runs": [
+  {
+   "sessions": 1,
+   "on_time": [
+    0,
+    0,
+    0
+   ],
+   "repeats": [
+    [
+     0,
+     0,
+     0
+    ]
+   ]
+  }
+ ],
+ "n": 1,
+ "readings": {
+  "sessions": 1,
+  "on_time": [
+   0,
+   0,
+   0
+  ],
+  "lateness": {
+   "p50": -1.4704283029999914,
+   "p95": -0.6357545269999996,
+   "p99": 1.6625838619999982,
+   "max": 1.6625838619999982
+  },
+  "streams": {
+   "audio": {
+    "ttft": {
+     "p50": 3.141812936000008,
+     "p95": 3.141812936000008,
+     "p99": 3.141812936000008,
+     "max": 3.141812936000008
+    },
+    "itl": {
+     "p50": 1.2430272440000039,
+     "p95": 1.435854974999998,
+     "p99": 1.435854974999998,
+     "max": 1.435854974999998
+    },
+    "tpot": {
+     "p50": 2.1730058710764972e-05,
+     "p95": 2.1730058710764972e-05,
+     "p99": 2.1730058710764972e-05,
+     "max": 2.1730058710764972e-05
+    },
+    "e2el": {
+     "p50": 13.853840947999998,
+     "p95": 13.853840947999998,
+     "p99": 13.853840947999998,
+     "max": 13.853840947999998
+    },
+    "positions": 492960,
+    "per_second": 35582.91176073924,
+    "rtf": {
+     "p50": 0.674481058812074,
+     "p95": 0.674481058812074,
+     "p99": 0.674481058812074,
+     "max": 0.674481058812074
+    }
+   },
+   "text": {
+    "ttft": {
+     "p50": 0.0493279020000017,
+     "p95": 0.0493279020000017,
+     "p99": 0.0493279020000017,
+     "max": 0.0493279020000017
+    },
+    "itl": {
+     "p50": 0.03435645899999429,
+     "p95": 0.039554399000010676,
+     "p99": 0.05402315599999952,
+     "max": 0.05402315599999952
+    },
+    "tpot": {
+     "p50": 0.035300820614285806,
+     "p95": 0.035300820614285806,
+     "p99": 0.035300820614285806,
+     "max": 0.035300820614285806
+    },
+    "e2el": {
+     "p50": 2.520385345000008,
+     "p95": 2.520385345000008,
+     "p99": 2.520385345000008,
+     "max": 2.520385345000008
+    },
+    "positions": 71,
+    "per_second": 28.170295522806164
+   }
+  }
+ },
+ "failed": {},
+ "audit": {
+  "same_output": true,
+  "repeat_ttft_ratio": 0.8911235268024211,
+  "cache_ok": true
+ },
+ "budget": {
+  "startup_s": 99.94
+ },
+ "attribution": {
+  "thinker.text": {
+   "total": 0.04016806,
+   "nodes": {
+    "thinker": {
+     "input": 0,
+     "scheduling": 0.00127013,
+     "computing": 0.03889793
+    },
+    "talker": {
+     "input": 0.04016806,
+     "scheduling": 0.0,
+     "computing": 0.0
+    },
+    "token2wav": {
+     "input": 0.04016806,
+     "scheduling": 0.0,
+     "computing": 0.0
+    }
+   },
+   "client": 0.0493279020000017
+  },
+  "token2wav.audio": {
+   "total": 3.132529262,
+   "nodes": {
+    "thinker": {
+     "input": 0,
+     "scheduling": 0.49062121500000017,
+     "computing": 1.671460516
+    },
+    "talker": {
+     "input": 2.1620817310000002,
+     "scheduling": 0.000181645,
+     "computing": 0.007122423
+    },
+    "token2wav": {
+     "input": 2.169385799,
+     "scheduling": 0.000595978,
+     "computing": 0.962547485
+    }
+   },
+   "client": 3.141812936000008
+  }
+ },
+ "predicted": {
+  "tight": 0,
+  "target": 0,
+  "loose": 0
+ },
+ "composition_error": null,
+ "cost": {
+  "thinker": {
+   "batch_s": 0.013566087815711171,
+   "row_s": 0.013566087815711165,
+   "token_s": 0.0001463001995635798
+  },
+  "talker": {
+   "batch_s": 0.0044843205425953575,
+   "row_s": 0.004484320542595351,
+   "token_s": 0.0002197010576586406
+  },
+  "token2wav": {
+   "batch_s": 0.585410971142857,
+   "row_s": 0.585410971142857,
+   "token_s": 0.0
+  }
+ },
+ "least_free_chunks": 4301,
+ "engine": {
+  "device": "cuda"
+ },
+ "records": [
+{"session":0,"stream":"audio","pos":0,"t":3.141813,"n":11520},
+{"session":0,"stream":"audio","pos":11520,"t":4.101277,"n":28800},
+{"session":0,"stream":"audio","pos":40320,"t":5.342584,"n":57600},
+{"session":0,"stream":"audio","pos":97920,"t":6.591851,"n":57600},
+{"session":0,"stream":"audio","pos":155520,"t":7.844245,"n":57600},
+{"session":0,"stream":"audio","pos":213120,"t":9.087273,"n":57600},
+{"session":0,"stream":"audio","pos":270720,"t":10.336853,"n":57600},
+{"session":0,"stream":"audio","pos":328320,"t":11.558743,"n":57600},
+{"session":0,"stream":"audio","pos":385920,"t":12.417986,"n":57600},
+{"session":0,"stream":"audio","pos":443520,"t":13.853841,"n":49440},
+{"session":0,"stream":"text","pos":0,"t":0.049328},
+{"session":0,"stream":"text","pos":1,"t":0.078013},
+{"session":0,"stream":"text","pos":2,"t":0.130279},
+{"session":0,"stream":"text","pos":3,"t":0.184303},
+{"session":0,"stream":"text","pos":4,"t":0.218439},
+{"session":0,"stream":"text","pos":5,"t":0.253801},
+{"session":0,"stream":"text","pos":6,"t":0.287548},
+{"session":0,"stream":"text","pos":7,"t":0.322025},
+{"session":0,"stream":"text","pos":8,"t":0.356746},
+{"session":0,"stream":"text","pos":9,"t":0.390951},
+{"session":0,"stream":"text","pos":10,"t":0.425042},
+{"session":0,"stream":"text","pos":11,"t":0.459805},
+{"session":0,"stream":"text","pos":12,"t":0.494035},
+{"session":0,"stream":"text","pos":13,"t":0.528003},
+{"session":0,"stream":"text","pos":14,"t":0.561395},
+{"session":0,"stream":"text","pos":15,"t":0.595153},
+{"session":0,"stream":"text","pos":16,"t":0.629077},
+{"session":0,"stream":"text","pos":17,"t":0.663617},
+{"session":0,"stream":"text","pos":18,"t":0.697565},
+{"session":0,"stream":"text","pos":19,"t":0.731595},
+{"session":0,"stream":"text","pos":20,"t":0.765846},
+{"session":0,"stream":"text","pos":21,"t":0.799522},
+{"session":0,"stream":"text","pos":22,"t":0.833719},
+{"session":0,"stream":"text","pos":23,"t":0.868328},
+{"session":0,"stream":"text","pos":24,"t":0.903117},
+{"session":0,"stream":"text","pos":25,"t":0.937751},
+{"session":0,"stream":"text","pos":26,"t":0.972185},
+{"session":0,"stream":"text","pos":27,"t":1.006189},
+{"session":0,"stream":"text","pos":28,"t":1.040607},
+{"session":0,"stream":"text","pos":29,"t":1.075303},
+{"session":0,"stream":"text","pos":30,"t":1.109348},
+{"session":0,"stream":"text","pos":31,"t":1.143861},
+{"session":0,"stream":"text","pos":32,"t":1.177927},
+{"session":0,"stream":"text","pos":33,"t":1.211438},
+{"session":0,"stream":"text","pos":34,"t":1.245533},
+{"session":0,"stream":"text","pos":35,"t":1.279572},
+{"session":0,"stream":"text","pos":36,"t":1.313606},
+{"session":0,"stream":"text","pos":37,"t":1.348188},
+{"session":0,"stream":"text","pos":38,"t":1.382499},
+{"session":0,"stream":"text","pos":39,"t":1.416648},
+{"session":0,"stream":"text","pos":40,"t":1.451306},
+{"session":0,"stream":"text","pos":41,"t":1.485131},
+{"session":0,"stream":"text","pos":42,"t":1.519647},
+{"session":0,"stream":"text","pos":43,"t":1.55425},
+{"session":0,"stream":"text","pos":44,"t":1.588712},
+{"session":0,"stream":"text","pos":45,"t":1.62279},
+{"session":0,"stream":"text","pos":46,"t":1.657435},
+{"session":0,"stream":"text","pos":47,"t":1.691445},
+{"session":0,"stream":"text","pos":48,"t":1.725926},
+{"session":0,"stream":"text","pos":49,"t":1.760586},
+{"session":0,"stream":"text","pos":50,"t":1.794907},
+{"session":0,"stream":"text","pos":51,"t":1.828964},
+{"session":0,"stream":"text","pos":52,"t":1.863608},
+{"session":0,"stream":"text","pos":53,"t":1.897778},
+{"session":0,"stream":"text","pos":54,"t":1.931964},
+{"session":0,"stream":"text","pos":55,"t":1.96632},
+{"session":0,"stream":"text","pos":56,"t":2.000158},
+{"session":0,"stream":"text","pos":57,"t":2.034431},
+{"session":0,"stream":"text","pos":58,"t":2.068849},
+{"session":0,"stream":"text","pos":59,"t":2.102272},
+{"session":0,"stream":"text","pos":60,"t":2.136228},
+{"session":0,"stream":"text","pos":61,"t":2.170654},
+{"session":0,"stream":"text","pos":62,"t":2.208379},
+{"session":0,"stream":"text","pos":63,"t":2.247934},
+{"session":0,"stream":"text","pos":64,"t":2.287401},
+{"session":0,"stream":"text","pos":65,"t":2.327151},
+{"session":0,"stream":"text","pos":66,"t":2.366396},
+{"session":0,"stream":"text","pos":67,"t":2.405078},
+{"session":0,"stream":"text","pos":68,"t":2.443939},
+{"session":0,"stream":"text","pos":69,"t":2.482825},
+{"session":0,"stream":"text","pos":70,"t":2.520385}
+]}

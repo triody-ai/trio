@@ -494,6 +494,6 @@ def bench(most: int = 256, seconds: float = 12.0):
     commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
     text = ruler.remote(most, seconds, commit)
     result = json.loads(text)
-    out = ROOT / "bench" / "results" / f"personaplex-{result['workload']['name']}-{result['hardware'].replace(' ', '-')}.json"
+    out = ROOT / "bench" / "results" / "ruler" / f"personaplex-{result['workload']['name']}-{result['hardware'].replace(' ', '-')}.json"
     out.write_text(text)
     print(json.dumps({k: v for k, v in result.items() if k != "records"}, indent=2), f"\n{out}")

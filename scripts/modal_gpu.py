@@ -787,7 +787,7 @@ def main(bench: str = "", most: int = 256, repeats: int = 1, workload: str = "",
 
         commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
         result = ruler.with_options(**opts).remote(bench, model if model != "Qwen/Qwen2.5-0.5B-Instruct" else "", most, repeats, workload, commit)
-        out = ROOT / "bench" / "results" / f"{bench}-{result['workload']['name']}-{result['hardware'].replace(' ', '-')}.json"
+        out = ROOT / "bench" / "results" / "ruler" / f"{bench}-{result['workload']['name']}-{result['hardware'].replace(' ', '-')}.json"
         head = json.dumps({k: v for k, v in result.items() if k != "records"}, indent=1)  # as omni bench --out writes it
         records = ",\n".join(json.dumps(r, separators=(",", ":")) for r in result["records"])
         out.write_text(f'{head[:-2]},\n "records": [\n{records}\n]}}\n')

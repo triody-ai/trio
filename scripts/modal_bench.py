@@ -24,6 +24,8 @@ vllm_image = (
     .pip_install("httpx")
     .entrypoint([])
 )
+# This file imports modal_gpu, in the container too: both images carry it.
+omni_image, vllm_image = (i.add_local_python_source("modal_gpu") for i in (omni_image, vllm_image))
 
 app = modal.App("omni-bench")
 CONCURRENCIES = (1, 8, 32, 64)
@@ -72,8 +74,8 @@ def omni_bench(model: str) -> list[dict]:
 
 @app.function(image=vllm_image.add_local_dir(RULER, "/root/bench", ignore=["**/__pycache__"]), gpu="L4", timeout=3600, volumes={"/root/.cache/huggingface": hf_cache})
 def vllm_bench(model: str) -> list[dict]:
-    cmd = ["python3", "-m", "vllm.entrypoints.openai.api_server", "--model", model, "--host", "127.0.0.1", "--port", "8000",
-           "--max-model-len", "4096"]
+    # The image's own interpreter has vLLM; `python3` here is the one Modal added, which does not.
+    cmd = ["vllm", "serve", model, "--host", "127.0.0.1", "--port", "8000", "--max-model-len", "4096"]
     out = _drive(cmd, model)
     hf_cache.commit()
     return out
