@@ -139,7 +139,11 @@ class Server:
         # engine for the length of a frame, and the per-session objects die young.
         gc.collect()
         gc.freeze()
-        gc.set_threshold(50_000, 20, 20)
+        # And nothing is collected while a session is open.  The collector stops every thread: a collection of
+        # the second generation took 25 to 50 ms here, once in thirty seconds, under whatever step was running,
+        # and a hundred calls were late together for a frame time or two.  What a session makes dies when its
+        # count falls; the cycles left over are swept when nobody is on the line (`rest`).
+        gc.disable()
         self.engine.on_events = self._events_from_engine
         if os.environ.get("OMNI_JOURNAL"):
             # With a journal, the collector's pauses are written down beside the steps: a step that took twice
@@ -219,6 +223,11 @@ class Server:
             if q is not None:
                 q.put_nowait(e)
 
+    def rest(self) -> None:
+        """A session has ended: with nobody on the line, the cycles the sessions left are swept."""
+        if not self.queues:
+            gc.collect()
+
     def close(self) -> None:
         self._stop.set()
         self._thread.join()
@@ -242,6 +251,7 @@ class Server:
             self.queues.pop(session, None)
             if not done:
                 self.engine.abort(session)
+            self.rest()
 
     def open(self, pipeline_: pipelines.Pipeline, prompt: list[int], media: list) -> tuple[list[int], dict, list[int]]:
         """The prompt with each clip's and image's token opened into its placeholders; the media as the pipeline's input; the images' grids."""
@@ -933,3 +943,4 @@ async def duplex_out(ws: WebSocket, server: Server, session: int, duplex) -> Non
         pass
     finally:
         server.queues.pop(session, None)
+        server.rest()

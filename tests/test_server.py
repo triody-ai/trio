@@ -310,3 +310,19 @@ def test_a_beat_missed_is_made_good():
     assert mic.margin == frame
     mic.push(bytes(frame))
     assert mic.take()[1] == 0 and len(mic.pcm) == frame  # two in hand and none let go: one is its margin
+
+
+def test_nothing_is_collected_while_a_session_is_open(served):
+    """The collector stops every thread, so a server does not run it under a session: it is off once the server
+    has started, and cycles are swept when the last session has gone."""
+    import gc
+
+    client, _ = served
+    assert not gc.isenabled()
+    seen = []
+    gc.callbacks.append(lambda phase, info: seen.append(phase))
+    try:
+        r = client.post("/v1/completions", json={"prompt": "t5 t17 t42", "max_tokens": 4, "temperature": 0, "ignore_eos": True})
+        assert r.status_code == 200 and "start" in seen  # swept, after the session
+    finally:
+        gc.callbacks.pop()
