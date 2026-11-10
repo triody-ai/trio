@@ -66,7 +66,7 @@ pub enum Advance {
     },
     /// `steps` steps over resident state, then one output.  A node that reads
     /// a stream runs once it has closed, and every step sees all of it.
-    Denoise { steps: u32 },
+    Denoise { num_inference_steps: u32 },
 }
 
 impl Advance {
@@ -76,7 +76,9 @@ impl Advance {
             Advance::Window { stride, first, .. } if first > stride => {
                 Err("a window's first step is longer than its stride".into())
             }
-            Advance::Denoise { steps: 0 } => Err("denoising needs a step".into()),
+            Advance::Denoise {
+                num_inference_steps: 0,
+            } => Err("denoising needs a step".into()),
             _ => Ok(()),
         }
     }
@@ -156,8 +158,8 @@ pub enum RowKind {
         warmup: u64,
         /// Pages for what this step emits on the node's second output: its positions plus two.
         emit: Vec<PageId>,
-        /// Tokens the row may sample this batch (more than one only for decode; see `decode_steps`).
-        steps: u32,
+        /// Tokens the row may sample this batch: more than one only for decode, up to the manifest's `decode_steps`.
+        decode_steps: u32,
         /// What the stepper needs of the tokens before `start`: all of them for
         /// a prompt chunk that reads pages (it lays out positions from what came before);
         /// for a row that penalizes repeats, the distinct ones, in order of
@@ -178,8 +180,8 @@ pub enum RowKind {
         cond: Option<Payload>,
     },
     Denoise {
-        step: u32,
-        steps: u32,
+        denoise_step: u32,
+        num_inference_steps: u32,
         pages: Vec<PageId>,
         /// The whole of the stream the node reads, if it reads one.
         elements: Vec<Element>,
@@ -212,7 +214,7 @@ pub enum RowOutput {
     Position(Vec<i32>),
     /// A sampled token plus elements for the node's second output.
     TokenAnd(i32, Vec<(Payload, u64)>),
-    /// Tokens sampled one after another in a batch of several steps (at most the row's `steps`, the
+    /// Tokens sampled one after another in a batch of several steps (at most the row's `decode_steps`, the
     /// last perhaps the end), plus elements for the second output.
     Tokens(Vec<i32>, Vec<(Payload, u64)>),
     /// Produced elements, each with the positions it covers.  For an
@@ -293,7 +295,7 @@ enum NodeState {
         done: bool,
     },
     Denoise {
-        step: u32,
+        denoise_step: u32,
         pages: Vec<PageId>,
         cond: Option<Payload>,
         done: bool,
@@ -487,7 +489,7 @@ impl Scheduler {
                     done: false,
                 },
                 Advance::Denoise { .. } => NodeState::Denoise {
-                    step: 0,
+                    denoise_step: 0,
                     pages: Vec::new(),
                     cond: cond.or_else(|| prompts.get(&n).cloned()),
                     done: false,
@@ -1112,7 +1114,10 @@ impl Scheduler {
                 res,
             ));
         }
-        if let Advance::Denoise { steps } = spec.advance {
+        if let Advance::Denoise {
+            num_inference_steps,
+        } = spec.advance
+        {
             let session = &self.sessions[&id];
             // Every stream it reads, whole, one after another.
             let elements: Vec<Element> = session.pipeline.nodes[n]
@@ -1125,7 +1130,10 @@ impl Scheduler {
                 .collect();
             let session = self.sessions.get_mut(&id).unwrap();
             let NodeState::Denoise {
-                step, pages, cond, ..
+                denoise_step,
+                pages,
+                cond,
+                ..
             } = &mut session.nodes[n]
             else {
                 unreachable!()
@@ -1139,8 +1147,8 @@ impl Scheduler {
                 }
             }
             let kind = RowKind::Denoise {
-                step: *step,
-                steps,
+                denoise_step: *denoise_step,
+                num_inference_steps,
                 pages: pages.clone(),
                 elements,
                 cond: cond.clone(),
@@ -1312,7 +1320,7 @@ impl Scheduler {
                     generated: *generated,
                     warmup: reading.as_ref().map_or(0, |f| f.warmup),
                     emit,
-                    steps,
+                    decode_steps: steps,
                     context,
                     cond: cond.clone(),
                 };
@@ -1396,7 +1404,7 @@ impl Scheduler {
                     embeds,
                     sample,
                     emit,
-                    steps,
+                    decode_steps: steps,
                     ..
                 },
                 NodeState::Autoregressive {
@@ -1610,17 +1618,20 @@ impl Scheduler {
             (
                 RowKind::Denoise { .. },
                 NodeState::Denoise {
-                    step,
+                    denoise_step,
                     pages,
                     cond,
                     done,
                 },
             ) => {
-                *step += 1;
-                let Advance::Denoise { steps } = spec.advance else {
+                *denoise_step += 1;
+                let Advance::Denoise {
+                    num_inference_steps,
+                } = spec.advance
+                else {
                     unreachable!()
                 };
-                let last = *step >= steps;
+                let last = *denoise_step >= num_inference_steps;
                 let elems = match out {
                     RowOutput::Elements(elems) => elems,
                     _ => Vec::new(),
@@ -2264,7 +2275,11 @@ mod tests {
                             let n: usize = elements.iter().map(|e| e.len as usize).sum();
                             RowOutput::Elements(vec![(Payload::Bytes(vec![0; n]), 2)])
                         }
-                        RowKind::Denoise { step, steps, .. } if step + 1 == *steps => {
+                        RowKind::Denoise {
+                            denoise_step: step,
+                            num_inference_steps: steps,
+                            ..
+                        } if step + 1 == *steps => {
                             RowOutput::Elements(vec![(Payload::Bytes(vec![1]), 1)])
                         }
                         RowKind::Denoise { .. } => RowOutput::Nothing,
@@ -2323,7 +2338,14 @@ mod tests {
             lookback: 0,
             first: 3,
         };
-        assert!(bad.check().is_err() && Advance::Denoise { steps: 0 }.check().is_err());
+        assert!(
+            bad.check().is_err()
+                && Advance::Denoise {
+                    num_inference_steps: 0
+                }
+                .check()
+                .is_err()
+        );
     }
 
     #[test]
@@ -2535,7 +2557,7 @@ mod tests {
         .unwrap();
         let steps = |l: &Batch| match &l.rows[0].kind {
             RowKind::Autoregressive {
-                steps,
+                decode_steps: steps,
                 start,
                 pages,
                 ..
@@ -3353,7 +3375,9 @@ mod tests {
         let mut s = Scheduler::new(arena);
         s.register(Manifest {
             name: "denoise".into(),
-            advance: Advance::Denoise { steps: 3 },
+            advance: Advance::Denoise {
+                num_inference_steps: 3,
+            },
             kv_class: None,
             tokens_per_page: 0,
             state_bytes_per_token: 0,
@@ -3396,8 +3420,8 @@ mod tests {
                     .iter()
                     .map(|r| match &r.kind {
                         RowKind::Denoise {
-                            step,
-                            steps: total,
+                            denoise_step: step,
+                            num_inference_steps: total,
                             pages,
                             elements,
                             cond,
@@ -5168,7 +5192,9 @@ mod denoise_reads_tests {
         });
         s.register(Manifest {
             name: "denoiser".into(),
-            advance: Advance::Denoise { steps: 3 },
+            advance: Advance::Denoise {
+                num_inference_steps: 3,
+            },
             kv_class: None,
             tokens_per_page: 0,
             state_bytes_per_token: 0,
@@ -5263,7 +5289,11 @@ mod denoise_reads_tests {
                                 RowOutput::Elements(vec![extra])
                             }
                         }
-                        RowKind::Denoise { step, steps, .. } if step + 1 == *steps => last(&r.kind),
+                        RowKind::Denoise {
+                            denoise_step: step,
+                            num_inference_steps: steps,
+                            ..
+                        } if step + 1 == *steps => last(&r.kind),
                         RowKind::Denoise { .. } => RowOutput::Nothing,
                         RowKind::Window { .. } => unreachable!(),
                     })
@@ -5474,24 +5504,28 @@ mod denoise_reads_tests {
                                     tokens.len() as u64,
                                 )])
                             }
-                            RowKind::Denoise { step, pages, .. } if early && *step == 0 => {
-                                RowOutput::Elements(vec![(
-                                    Payload::Pages {
-                                        class: latent,
-                                        pages: pages.clone(),
-                                    },
-                                    1,
-                                )])
-                            }
-                            RowKind::Denoise { step, steps, .. } if step + 1 == *steps => {
-                                RowOutput::Elements(vec![(
-                                    Payload::Pages {
-                                        class: latent,
-                                        pages: other.clone(),
-                                    },
-                                    1,
-                                )])
-                            }
+                            RowKind::Denoise {
+                                denoise_step: step,
+                                pages,
+                                ..
+                            } if early && *step == 0 => RowOutput::Elements(vec![(
+                                Payload::Pages {
+                                    class: latent,
+                                    pages: pages.clone(),
+                                },
+                                1,
+                            )]),
+                            RowKind::Denoise {
+                                denoise_step: step,
+                                num_inference_steps: steps,
+                                ..
+                            } if step + 1 == *steps => RowOutput::Elements(vec![(
+                                Payload::Pages {
+                                    class: latent,
+                                    pages: other.clone(),
+                                },
+                                1,
+                            )]),
                             _ => RowOutput::Nothing,
                         })
                         .collect();

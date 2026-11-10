@@ -1099,7 +1099,7 @@ class H3(Stepper):
                 rng = torch.Generator().manual_seed(layout.seed)
                 if rows_:
                     cond, cond_audio = self.conditioned(layout, self.read(rows_, cv.row_width, torch.float32), rng)
-                if r.step == 0:
+                if r.denoise_step == 0:
                     self.noise(cv, *cv.split(page), rng)
             else:
                 page = empty(cv.page_floats)
@@ -1112,7 +1112,7 @@ class H3(Stepper):
                 if x is not None:
                     g.broadcast(x)
             video, audio = cv.split(page)
-            (sv, sa), i = self.sigmas, r.step
+            (sv, sa), i = self.sigmas, r.denoise_step
             tv, ta = 1 - sv[i], 1 - sa[i]
             times = torch.stack([tv, ta, torch.clamp(tv, min=CONDITION), torch.ones_like(tv)])[: layout.times]
             v_video, v_audio = self.forward(text, video, audio, times, layout, cond, cond_audio)
@@ -1125,7 +1125,7 @@ class H3(Stepper):
                 video.copy_(v)
                 audio.copy_(a)
             # The state is the output: the last step hands the page itself to the decoder.
-            last = r.step + 1 == r.steps
+            last = r.denoise_step + 1 == r.num_inference_steps
             # A position a clip, for the decoder to decode a step each.
             outs.append([(("pages", self.binding.state_class, list(r.pages)), cv.clips)] if last else None)
         return outs if g.leader else None

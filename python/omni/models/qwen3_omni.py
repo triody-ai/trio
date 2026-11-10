@@ -101,12 +101,12 @@ class Thinker(Llama):
     @torch.inference_mode()
     def step(self, rows: list) -> list:
         # Each sampling row's tokens: one, or several from a batch of decode steps on the device.
-        several = (any(r.steps > 1 for r in rows) and all(r.sample for r in rows) and self.graphs is not None
+        several = (any(r.decode_steps > 1 for r in rows) and all(r.sample for r in rows) and self.graphs is not None
                    and self.graphs.fits(rows))
         if several:
             s = Sampling.build(rows, self.device)
             made = self.graphs.run_steps(rows, lambda logits: sample(logits, s, self.generator)).t().tolist()
-            sampled = {i: kept(made[i][: r.steps], r) for i, r in enumerate(rows)}
+            sampled = {i: kept(made[i][: r.decode_steps], r) for i, r in enumerate(rows)}
         else:
             logits, s = self.logits(rows)
             sampled = {}

@@ -58,7 +58,7 @@ class Manifest:
     #: Pages an autoregressive step may emit on its second output beyond its positions.
     emit_extra: int = 2
     #: Tokens a decode row may sample in one batch, each fed back as the
-    #: next step's input on the device (`row.steps` says how many it may).
+    #: next step's input on the device (`row.decode_steps` says how many it may).
     #: The host reads them once a batch, not once a token.
     decode_steps: int = 1
     #: An autoregressive node that reads a stream: tokens it samples per element it reads before it takes the

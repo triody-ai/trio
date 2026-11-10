@@ -35,7 +35,7 @@ def run(s, token, max_ticks=50):
                 elif r.kind == "window":
                     outs.append([(("bytes", b"\0\0"), 2)])
                 else:
-                    outs.append([(("bytes", b"\1"), 1)] if r.step + 1 == r.steps else None)
+                    outs.append([(("bytes", b"\1"), 1)] if r.denoise_step + 1 == r.num_inference_steps else None)
             s.complete(l.id, outs, 0.001)
         events.extend(s.events())
     return events
@@ -112,8 +112,8 @@ def test_diffusion_node():
         for l in batches:
             (r,) = l.rows
             assert r.kind == "denoise" and r.cond == ("tokens", [207]) and len(r.pages) == 2
-            steps.append(r.step)
-            s.complete(l.id, [[(("bytes", b"\1"), 1)] if r.step + 1 == r.steps else None], 0.001)
+            steps.append(r.denoise_step)
+            s.complete(l.id, [[(("bytes", b"\1"), 1)] if r.denoise_step + 1 == r.num_inference_steps else None], 0.001)
     assert steps == [0, 1, 2]
     assert s.events()[-1] == ("finished", 1)
     assert s.available(latent) == 8

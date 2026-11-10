@@ -216,9 +216,11 @@ pub struct Row {
     pub to_pos: u64,
     pub fresh: u64,
     pub last: bool,
+    /// Tokens a decode row may sample in this batch, one after another.
+    pub decode_steps: u32,
     // denoise
-    pub step: u32,
-    pub steps: u32,
+    pub denoise_step: u32,
+    pub num_inference_steps: u32,
     pub cond: Option<Py<PyAny>>,
 }
 
@@ -259,8 +261,9 @@ fn row_to_py(py: Python<'_>, r: &crate::sched::Row) -> PyResult<Py<Row>> {
         to_pos: 0,
         fresh: 0,
         last: false,
-        step: 0,
-        steps: 0,
+        decode_steps: 0,
+        denoise_step: 0,
+        num_inference_steps: 0,
         cond: None,
     };
     match &r.kind {
@@ -276,11 +279,11 @@ fn row_to_py(py: Python<'_>, r: &crate::sched::Row) -> PyResult<Py<Row>> {
             generated,
             warmup,
             emit,
-            steps,
+            decode_steps,
             context,
             cond,
         } => {
-            row.steps = *steps;
+            row.decode_steps = *decode_steps;
             row.generated = *generated;
             row.warmup = *warmup;
             row.emit = emit.clone();
@@ -315,15 +318,15 @@ fn row_to_py(py: Python<'_>, r: &crate::sched::Row) -> PyResult<Py<Row>> {
             row.last = *last;
         }
         RowKind::Denoise {
-            step,
-            steps,
+            denoise_step,
+            num_inference_steps,
             pages,
             elements,
             cond,
         } => {
             row.kind = "denoise".into();
-            row.step = *step;
-            row.steps = *steps;
+            row.denoise_step = *denoise_step;
+            row.num_inference_steps = *num_inference_steps;
             row.pages = pages.clone();
             row.elements = elements_to_py(py, elements)?;
             row.cond = cond.as_ref().map(|c| payload_to_py(py, c)).transpose()?;
@@ -442,7 +445,9 @@ impl PyScheduler {
                 lookback,
                 first,
             },
-            (false, 0, 1..) => Advance::Denoise { steps },
+            (false, 0, 1..) => Advance::Denoise {
+                num_inference_steps: steps,
+            },
             _ => {
                 return Err(PyValueError::new_err(format!(
                     "stepper {name} must advance one way: autoregressive, a stride or steps"

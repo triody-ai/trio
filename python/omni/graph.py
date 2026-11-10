@@ -97,7 +97,7 @@ class DecodeGraphs:
         host in between: the tokens [k, B].  `sample(outputs)` makes a replay's tokens [B] on the device.  A
         row past its own steps writes to the scratch page; its tokens there are not the answer's."""
         assert self.feed is None and self.rope is None, "positions and inputs from the device only"
-        B, k = len(rows), max(r.steps for r in rows)
+        B, k = len(rows), max(r.decode_steps for r in rows)
         n = next(b for b in self.buckets if b >= B)
         ids = np.zeros(n, dtype=np.int64)
         tables = np.full((n, self.max_pages), self.scratch, dtype=np.int32)
@@ -109,8 +109,8 @@ class DecodeGraphs:
             bases[i] = r.base
             tables[i, : len(r.pages)] = r.pages
             for j in range(k):
-                pos[j, i] = r.start + min(j, r.steps - 1)
-                if j < r.steps:
+                pos[j, i] = r.start + min(j, r.decode_steps - 1)
+                if j < r.decode_steps:
                     page[j, i] = r.pages[(pos[j, i] - r.base) // self.tpp]
         lens = (pos + 1 - bases).astype(np.int32)
         lens[:, B:] = 1

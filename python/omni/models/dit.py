@@ -227,11 +227,11 @@ class Dit(Stepper):
         x = self.latents[pages // self.ppc, pages % self.ppc]
         labels = torch.tensor([r.cond[1][0] for r in rows], device=self.device)
         for i, r in enumerate(rows):
-            if r.step == 0:
+            if r.denoise_step == 0:
                 seed = r.cond[1][1] if len(r.cond[1]) > 1 else None
                 g = torch.Generator(device=self.device).manual_seed(seed) if seed is not None else self.generator
                 x[i] = torch.randn(c.in_channels, c.sample, c.sample, generator=g, device=self.device)
-        t = torch.tensor([self.timesteps[r.step] for r in rows], device=self.device)
+        t = torch.tensor([self.timesteps[r.denoise_step] for r in rows], device=self.device)
         if self.guidance != 1.0:
             out = self.forward(torch.cat([x, x]), torch.cat([t, t]), torch.cat([labels, torch.full_like(labels, c.classes)]))
             cond, uncond = out[:B, : c.in_channels], out[B:, : c.in_channels]
@@ -242,6 +242,6 @@ class Dit(Stepper):
         self.latents[pages // self.ppc, pages % self.ppc] = x
         outs: list = [None] * B
         for i, r in enumerate(rows):
-            if r.step + 1 == r.steps:  # the state is the output: the decoder reads the latent where it is
+            if r.denoise_step + 1 == r.num_inference_steps:  # the state is the output: the decoder reads the latent where it is
                 outs[i] = [(("pages", self.binding.state_class, list(r.pages)), 1)]
         return outs
