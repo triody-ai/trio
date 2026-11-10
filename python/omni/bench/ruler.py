@@ -133,6 +133,8 @@ def read(records: list[Record], clocks: dict[str, Clock], sessions: int, truncat
         if c is not None and c.rate >= 1000:  # samples: audio
             d["rtf"] = spread([rtf(rs, c.rate) for rs in each])
         out["streams"][name] = d
+    if truncated and any(s == "voice" for _, s in streams):  # a call: the caller went quiet, the model answers
+        out["response_delay"] = spread([response_delay(streams.get((s, "voice"), []), t) for s, t in truncated.items()])
     if truncated:
         out["stop_delay"] = spread([stop_delay([r for r in records if r.session == s], t) for s, t in truncated.items()])
     return out

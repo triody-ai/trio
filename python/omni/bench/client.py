@@ -95,6 +95,13 @@ async def session(client: httpx.AsyncClient, url: str, model: str, w: Workload, 
     run.text[i] = "".join(said)
 
 
+def _voiced(pcm: bytes, level: int) -> bool:
+    """Whether a frame of PCM16 has a voice in it: its mean magnitude is over `level`.  The model sends a frame
+    every frame, silence too, so "the model answered" is the first frame that is not silence."""
+    samples = memoryview(pcm[: len(pcm) & ~1]).cast("h")
+    return len(samples) > 0 and sum(map(abs, samples)) / len(samples) > level
+
+
 async def call(url: str, w: Workload, i: int, s: Session, t0: float, run: Run) -> None:
     """A call over /v1/realtime: the microphone a frame at a time as a clock gives it, the model's frames written
     down as they come, both at once.  The session's clock starts with the microphone.  A truncate is the caller
@@ -106,7 +113,7 @@ async def call(url: str, w: Workload, i: int, s: Session, t0: float, run: Run) -
     await asyncio.sleep(max(0.0, t0 + s.at - time.perf_counter()))
     frame, rate, seconds = w.request.get("frame", 1920), w.request.get("rate", 24000), w.request["seconds"]
     noise = random.Random(s.input)  # a room, not a voice: quiet noise, every caller's their own
-    session = {k: v for k, v in w.request.items() if k not in ("frame", "rate", "seconds")} | {"instructions": s.input}
+    session = {k: v for k, v in w.request.items() if k not in ("frame", "rate", "seconds", "voiced")} | {"instructions": s.input}
     heard = 0
     try:
         async with websockets.connect(url.replace("http", "ws", 1) + "/v1/realtime", max_size=None) as ws:
@@ -131,7 +138,10 @@ async def call(url: str, w: Workload, i: int, s: Session, t0: float, run: Run) -
                 async for raw in ws:
                     msg = json.loads(raw)
                     if msg["type"] == "response.output_audio.delta":
-                        run.records.append(Record(i, "audio", heard, time.perf_counter() - opened))
+                        at = time.perf_counter() - opened
+                        run.records.append(Record(i, "audio", heard, at))
+                        if _voiced(base64.b64decode(msg["delta"]), w.request.get("voiced", 500)):
+                            run.records.append(Record(i, "voice", heard, at))  # the frames with someone speaking in them
                         heard += 1
                     elif msg["type"] == "response.output_audio_transcript.delta":
                         said.append(msg["delta"])

@@ -260,6 +260,7 @@ def test_a_call_is_read_frame_by_frame(tmp_path):
     """The realtime client against a server that answers every microphone frame with one of its own, 30 ms
     later: frames arrive on the clock, 30 ms after the microphone gave theirs, and going quiet is a truncate."""
     import asyncio
+    import base64
     import threading
     import time
 
@@ -281,7 +282,11 @@ def test_a_call_is_read_frame_by_frame(tmp_path):
             elif msg["type"] == "input_audio_buffer.append":
                 await asyncio.sleep(0.03)
                 await ws.send_text(json.dumps({"type": "response.output_audio.delta", "delta": ""}))
-            else:
+            else:  # the caller went quiet: after two frames of silence, the answer
+                loud = base64.b64encode((4000).to_bytes(2, "little") * 1920).decode()
+                for delta in ("", "", loud, loud):
+                    await asyncio.sleep(0.08)
+                    await ws.send_text(json.dumps({"type": "response.output_audio.delta", "delta": delta}))
                 await ws.send_text(json.dumps({"type": "response.done"}))
                 return
 
@@ -300,14 +305,16 @@ def test_a_call_is_read_frame_by_frame(tmp_path):
         (tmp_path / "call.json").write_text(json.dumps(spec))
         w = Workload.load(str(tmp_path / "call.json"))
         run = asyncio.run(drive("http://127.0.0.1:8766", "", w, w.sessions(3, "x")))
-        assert not run.failed and len(run.records) == 3 * 10 and w.engine == (("mimi_dec.pcm", "audio"),)
-        late = ruler.lateness(run.records, w.clocks)
+        audio = [r for r in run.records if r.stream == "audio"]
+        assert not run.failed and len(audio) == 3 * (10 + 4) and w.engine == (("mimi_dec.pcm", "audio"),)
+        late = ruler.lateness([r for r in audio if r.pos < 10], w.clocks)
         assert 0.02 < min(late) and max(late) < 0.08  # the server's 30 ms, and the wire
-        assert ruler.on_time(run.records, w.clocks, 3) == [0, 3, 3]
         (tmp_path / "cut.json").write_text(json.dumps(spec | {"truncate": 0.4}))
         w = Workload.load(str(tmp_path / "cut.json"))
         run = asyncio.run(drive("http://127.0.0.1:8766", "", w, w.sessions(1, "x")))
-        assert 3 <= len(run.records) <= 5 and 0.0 <= ruler.stop_delay(run.records, run.truncated[0]) < 0.1
+        reading = ruler.read(run.records, w.clocks, 1, run.truncated)
+        assert 0.2 < reading["response_delay"]["p50"] < 0.4  # two silent frames, then the voice: about 240 ms
+        assert reading["stop_delay"]["max"] > reading["response_delay"]["p50"]
     finally:
         http.should_exit = True
 

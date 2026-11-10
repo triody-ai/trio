@@ -205,7 +205,7 @@ workload 里，不在记录里：同一份记录可以对着不同的时钟读�
 | 5 组合误差 | `ruler.composition_error`，`omni bench` 每次都报 | 有 |
 | 6 缓存打散、重复输入的审计 | `Workload.sessions`、`local.audit` | 有 |
 | 7 `--repeats` | `omni bench --repeats N` | 有 |
-| 8 截断、全双工的两个读数 | `workloads/barge-in.json`、`workloads/call.json`、`client.call`、`ruler.response_delay`、`ruler.stop_delay` | 有。通话走 `/v1/realtime`，截断是话筒停下、线不挂，停止延迟由客户端读。HTTP 的截断是断开连接，客户端读到 0，引擎多跑了多久由 journal 报（`explain.stopping`）。响应延迟只有读数：模型每帧都出声，「下一个位置」要先分出静音，没做 |
+| 8 截断、全双工的两个读数 | `workloads/barge-in.json`、`workloads/call.json`、`client.call`、`ruler.response_delay`、`ruler.stop_delay` | 有。通话走 `/v1/realtime`，截断是话筒停下、线不挂，停止延迟由客户端读。HTTP 的截断是断开连接，客户端读到 0，引擎多跑了多久由 journal 报（`explain.stopping`）。模型每帧都出声，静音也是一帧，所以响应延迟读的是话筒停下之后第一帧有声的（客户端按幅度分，`voice` 流）。两个读数都只对着假的 realtime 服务器测过：话筒喂的是底噪不是人声，真模型上要换成一段录音 |
 
 尺子在 `python/omni/bench/` 而不是仓库根的 `bench/`：`omni bench` 要能从装好的包里
 跑。`ruler`、`workload`、`client` 三个文件不 import 引擎，有测试守着；它们可以整个
