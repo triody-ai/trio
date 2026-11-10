@@ -95,8 +95,64 @@ async def session(client: httpx.AsyncClient, url: str, model: str, w: Workload, 
     run.text[i] = "".join(said)
 
 
+async def call(url: str, w: Workload, i: int, s: Session, t0: float, run: Run) -> None:
+    """A call over /v1/realtime: the microphone a frame at a time as a clock gives it, the model's frames written
+    down as they come, both at once.  The session's clock starts with the microphone.  A truncate is the caller
+    going quiet: the microphone stops, the line stays open, and what still comes is the stop delay."""
+    import random
+
+    import websockets
+
+    await asyncio.sleep(max(0.0, t0 + s.at - time.perf_counter()))
+    frame, rate, seconds = w.request.get("frame", 1920), w.request.get("rate", 24000), w.request["seconds"]
+    noise = random.Random(s.input)  # a room, not a voice: quiet noise, every caller's their own
+    session = {k: v for k, v in w.request.items() if k not in ("frame", "rate", "seconds")} | {"instructions": s.input}
+    heard = 0
+    try:
+        async with websockets.connect(url.replace("http", "ws", 1) + "/v1/realtime", max_size=None) as ws:
+            await ws.send(json.dumps({"type": "session.update", "session": session}))
+            while json.loads(await ws.recv()).get("type") != "session.updated":
+                pass
+            opened = time.perf_counter()
+
+            async def speak() -> None:
+                for k in range(int(seconds * rate / frame)):
+                    await asyncio.sleep(max(0.0, opened + (k + 1) * frame / rate - time.perf_counter()))  # a frame is given when it is whole
+                    if s.truncate is not None and time.perf_counter() - opened >= s.truncate:
+                        run.truncated[i] = time.perf_counter() - opened
+                        break
+                    pcm = b"".join(noise.randrange(-64, 64).to_bytes(2, "little", signed=True) for _ in range(frame))
+                    await ws.send(json.dumps({"type": "input_audio_buffer.append", "audio": base64.b64encode(pcm).decode()}))
+                await ws.send(json.dumps({"type": "input_audio_buffer.commit"}))
+
+            speaking = asyncio.ensure_future(speak())
+            said = []
+            try:
+                async for raw in ws:
+                    msg = json.loads(raw)
+                    if msg["type"] == "response.output_audio.delta":
+                        run.records.append(Record(i, "audio", heard, time.perf_counter() - opened))
+                        heard += 1
+                    elif msg["type"] == "response.output_audio_transcript.delta":
+                        said.append(msg["delta"])
+                    elif msg["type"] == "error":
+                        run.failed[i] = msg["error"]["message"]
+                    elif msg["type"] == "response.done":
+                        break
+            finally:
+                speaking.cancel()
+            run.text[i] = "".join(said)
+    except (OSError, websockets.WebSocketException) as e:
+        run.failed[i] = f"{type(e).__name__}: {e}"
+
+
 async def drive(url: str, model: str, w: Workload, sessions: list[Session]) -> Run:
     run = Run()
+    if w.endpoint == "realtime":
+        t0 = time.perf_counter()
+        await asyncio.gather(*(call(url, w, i, s, t0, run) for i, s in enumerate(sessions)))
+        run.records.sort(key=lambda r: (r.session, r.stream, r.pos))
+        return run
     limits = httpx.Limits(max_connections=None, max_keepalive_connections=0)
     async with httpx.AsyncClient(limits=limits) as client:
         t0 = time.perf_counter()

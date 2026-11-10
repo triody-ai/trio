@@ -12,7 +12,8 @@ from .ruler import Clock
 
 HERE = Path(__file__).parent / "workloads"
 #: The workload a pipeline is measured with when none is named.
-DEFAULT = {"llm": "chat", "dit": "image", "orpheus": "speech", "qwen-omni": "spoken-chat", "qwen3-omni": "spoken-chat"}
+DEFAULT = {"llm": "chat", "dit": "image", "orpheus": "speech", "qwen-omni": "spoken-chat", "qwen3-omni": "spoken-chat",
+           "personaplex": "call"}
 
 
 @dataclass(frozen=True)
@@ -25,7 +26,7 @@ class Session:
 @dataclass(frozen=True)
 class Workload:
     name: str
-    endpoint: str  # completions | chat | speech | images
+    endpoint: str  # completions | chat | speech | images | realtime
     clocks: dict[str, Clock]
     inputs: tuple[str, ...]
     request: dict
@@ -34,6 +35,7 @@ class Workload:
     audit: float  # the same input sent again may not be faster than this share of the first time
     hash: str
     system: str | None = None
+    engine: tuple[tuple[str, str], ...] = ()  # (the engine's name for a stream, the client's), where the suffix does not say
 
     @classmethod
     def load(cls, name: str) -> Workload:
@@ -41,8 +43,9 @@ class Workload:
         text = path.read_text()
         d = json.loads(text)
         clocks = {s: Clock(c["start"], c["rate"], tuple(c["tolerance"])) for s, c in d["streams"].items()}
+        engine = tuple((c["engine"], s) for s, c in d["streams"].items() if "engine" in c)
         return cls(d["name"], d["endpoint"], clocks, tuple(d["inputs"]), d.get("request", {}), d.get("stagger", 0.0),
-                   d.get("truncate"), d.get("audit", 0.5), hashlib.sha256(text.encode()).hexdigest()[:16])
+                   d.get("truncate"), d.get("audit", 0.5), hashlib.sha256(text.encode()).hexdigest()[:16], engine=engine)
 
     def sessions(self, n: int, nonce: str) -> list[Session]:
         """`n` sessions.  Each one's input opens with a mark no other session of any run has: pages are indexed

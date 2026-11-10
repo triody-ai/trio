@@ -254,3 +254,59 @@ def test_a_session_cut_off_stops(tmp_path):
     assert result["readings"]["stop_delay"]["max"] == 0.0  # hung up: nothing more can arrive
     assert any(name == "abort" for _, name, _, _ in kept["journal"].inputs)
     assert 0.0 <= result["attribution"]["stopping"]["max"] < 1.0
+
+
+def test_a_call_is_read_frame_by_frame(tmp_path):
+    """The realtime client against a server that answers every microphone frame with one of its own, 30 ms
+    later: frames arrive on the clock, 30 ms after the microphone gave theirs, and going quiet is a truncate."""
+    import asyncio
+    import threading
+    import time
+
+    import httpx
+    import uvicorn
+    from starlette.applications import Starlette
+    from starlette.responses import PlainTextResponse
+    from starlette.routing import Route, WebSocketRoute
+
+    pytest.importorskip("websockets")
+    from omni.bench.client import drive
+
+    async def realtime(ws):
+        await ws.accept()
+        while True:
+            msg = json.loads(await ws.receive_text())
+            if msg["type"] == "session.update":
+                await ws.send_text(json.dumps({"type": "session.updated"}))
+            elif msg["type"] == "input_audio_buffer.append":
+                await asyncio.sleep(0.03)
+                await ws.send_text(json.dumps({"type": "response.output_audio.delta", "delta": ""}))
+            else:
+                await ws.send_text(json.dumps({"type": "response.done"}))
+                return
+
+    app = Starlette(routes=[Route("/health", lambda r: PlainTextResponse("ok")), WebSocketRoute("/v1/realtime", realtime)])
+    http = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=8766, log_level="warning"))
+    threading.Thread(target=http.run, daemon=True).start()
+    for _ in range(100):
+        try:
+            httpx.get("http://127.0.0.1:8766/health", timeout=1)
+            break
+        except httpx.HTTPError:
+            time.sleep(0.05)
+    spec = {"name": "call", "endpoint": "realtime", "inputs": ["be brief"], "request": {"seconds": 0.8, "frame": 1920, "rate": 24000},
+            "streams": {"audio": {"start": 0.08, "rate": 12.5, "tolerance": [0.01, 0.08, 0.16], "engine": "mimi_dec.pcm"}}}
+    try:
+        (tmp_path / "call.json").write_text(json.dumps(spec))
+        w = Workload.load(str(tmp_path / "call.json"))
+        run = asyncio.run(drive("http://127.0.0.1:8766", "", w, w.sessions(3, "x")))
+        assert not run.failed and len(run.records) == 3 * 10 and w.engine == (("mimi_dec.pcm", "audio"),)
+        late = ruler.lateness(run.records, w.clocks)
+        assert 0.02 < min(late) and max(late) < 0.08  # the server's 30 ms, and the wire
+        assert ruler.on_time(run.records, w.clocks, 3) == [0, 3, 3]
+        (tmp_path / "cut.json").write_text(json.dumps(spec | {"truncate": 0.4}))
+        w = Workload.load(str(tmp_path / "cut.json"))
+        run = asyncio.run(drive("http://127.0.0.1:8766", "", w, w.sessions(1, "x")))
+        assert 3 <= len(run.records) <= 5 and 0.0 <= ruler.stop_delay(run.records, run.truncated[0]) < 0.1
+    finally:
+        http.should_exit = True

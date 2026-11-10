@@ -25,7 +25,7 @@ from .workload import DEFAULT, Workload
 
 #: What a pipeline is measured on when no model is named.
 MODELS = {"llm": "Qwen/Qwen2.5-0.5B-Instruct", "dit": "facebook/DiT-XL-2-256", "orpheus": "unsloth/orpheus-3b-0.1-ft", "qwen-omni": "Qwen/Qwen2.5-Omni-3B",
-          "qwen3-omni": "Qwen/Qwen3-Omni-30B-A3B-Instruct"}
+          "qwen3-omni": "Qwen/Qwen3-Omni-30B-A3B-Instruct", "personaplex": "nvidia/personaplex-7b-v1"}
 
 
 def serve(server, port: int):
@@ -91,7 +91,9 @@ def search(level, most: int) -> list[tuple[int, list[int]]]:
 
 def engine_clocks(journal, w: Workload) -> dict[str, ruler.Clock]:
     """The workload's clocks by the engine's names for the streams: `thinker.text` is the client's `text`."""
-    return {s: w.clocks[s.rsplit(".", 1)[-1]] for _, _, s, _, _ in journal.outputs if s.rsplit(".", 1)[-1] in w.clocks}
+    named = dict(w.engine)
+    client = lambda s: named.get(s, s.rsplit(".", 1)[-1])  # noqa: E731
+    return {s: w.clocks[client(s)] for _, _, s, _, _ in journal.outputs if client(s) in w.clocks}
 
 
 def bench(pipeline: str, model: str | None = None, device: str = "cuda", workload: str | None = None, url: str | None = None,
@@ -191,7 +193,7 @@ def explain(journal, w: Workload, lone: Run, runs: list, cap: list[int], say) ->
     attribution = {}
     for stream in clocks:
         a = attribute(journal, first, stream)
-        seen = next((r.t for r in lone.records if r.stream == stream.rsplit(".", 1)[-1]), None)
+        seen = next((r.t for r in lone.records if r.stream == dict(w.engine).get(stream, stream.rsplit(".", 1)[-1])), None)
         attribution[stream] = a | {"client": seen}
         say(f"first of {stream}: {(seen or a['total']) * 1e3:.0f}ms\n{table(a, seen)}")
     predicted = ruler.capacity([(n, ruler.on_time(replay(journal, n, pattern=1, stagger=w.stagger), clocks, n)) for n, _ in runs])

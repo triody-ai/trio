@@ -231,7 +231,7 @@ def main(argv: list[str] | None = None) -> None:
     e.set_defaults(fn=explain)
 
     b = sub.add_parser("bench", help="measure a pipeline: the sessions one machine keeps on time, and why (docs/BENCH.md)")
-    b.add_argument("pipeline", choices=["llm", "orpheus", "dit", "qwen-omni", "qwen3-omni"])
+    b.add_argument("pipeline", choices=["llm", "orpheus", "dit", "qwen-omni", "qwen3-omni", "personaplex"])
     b.add_argument("model", nargs="?", help="the pipeline's usual one unless said")
     b.add_argument("--workload", help="a name from omni/bench/workloads, or a file")
     b.add_argument("--url", help="measure a server already running (any engine) instead of starting one")

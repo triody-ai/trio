@@ -403,6 +403,26 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
     return r
 
 
+@app.function(image=omni_image.pip_install("httpx", "websockets"), gpu="H100", cpu=8, timeout=1500, **common)
+def ruler(most: int = 256, seconds: float = 12.0, commit: str = "") -> str:
+    """`omni bench personaplex` on one H100: the server as `omni serve` gives it, calls over /v1/realtime, the
+    result as JSON (docs/BENCH.md).  `seconds`: of every call, in place of the workload's when it differs."""
+    import json
+    import os
+    import subprocess
+
+    from omni.bench.workload import HERE
+
+    workload = json.loads((HERE / "call.json").read_text())
+    path = HERE / "call.json"
+    if seconds != workload["request"]["seconds"]:
+        path = Path("/tmp/call.json")
+        path.write_text(json.dumps(workload | {"request": workload["request"] | {"seconds": seconds}}))
+    subprocess.run(["omni", "bench", "personaplex", str(MODEL), "--workload", str(path), "--most", str(most), "--out", "/tmp/result.json"],
+                   check=True, cwd=REPO, env={**os.environ, "OMNI_COMMIT": commit})
+    return Path("/tmp/result.json").read_text()
+
+
 @app.function(image=omni_image, gpu="H100", cpu=8, timeout=1500, **common)
 def evaluate(sessions: str = "1,8,16,32,64", seconds: float = 30.0, slots: int = 128, check: bool = True,
              spread: bool = False, name: str = "bench", also_spread: str = "", profile_at: int = 0) -> str:
@@ -464,3 +484,16 @@ def peek() -> str:
         if f.suffix == ".json":
             out.append(f.read_text()[:4000])
     return "\n".join(out) or "nothing yet"
+
+
+@app.local_entrypoint()
+def bench(most: int = 256, seconds: float = 12.0):
+    """modal run scripts/modal_personaplex.py::bench: omni bench personaplex, its result into bench/results/."""
+    import subprocess
+
+    commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    text = ruler.remote(most, seconds, commit)
+    result = json.loads(text)
+    out = ROOT / "bench" / "results" / f"personaplex-{result['workload']['name']}-{result['hardware'].replace(' ', '-')}.json"
+    out.write_text(text)
+    print(json.dumps({k: v for k, v in result.items() if k != "records"}, indent=2), f"\n{out}")
