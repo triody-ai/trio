@@ -639,6 +639,7 @@ def create_app(server: Server) -> Starlette:
             await ws.close(code=1008, reason="server has no full-duplex model")
             return
         await ws.accept()
+        server.loop = asyncio.get_running_loop()  # where the engine's events are delivered: `generate` is not on this path
         duplex = server.duplex
         session = None
         pcm = b""
