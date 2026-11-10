@@ -176,9 +176,21 @@ word within 1 s and 20 a second after; audio from 2 s and never dry after (100 m
 | 32 | **32** | 0 | **0.30** / 1.95 s | **0.32** / 0.39 | **0.19** / 0.88 s |
 | 64 | **64** | 0 | **0.38** / 1.80 s | **0.44** / 0.59 | **0.31** / 0.92 s |
 
-On this clock omni keeps every session on time at every level tried, 64 the most; vLLM-Omni keeps 16 and at
-32 none: its audio starts in time and then runs dry (a listener 0.8 s behind at 32, 2.7 s at 64). The capacity
-is at least 64 against 16, and omni's own edge was not found: nothing above 64 was run.
+On this clock omni keeps every session on time up to 64 here; vLLM-Omni keeps 16 and at 32 none: its audio
+starts in time and then runs dry (a listener 0.8 s behind at 32, 2.7 s at 64).
+
+omni's own edge, from a second run of omni alone (`qwen3-omni-compare-HBM3x2-ruler-ceiling.json`, the same
+command with `--engines omni --levels 48,64,96`):
+
+| sessions at once | on time (tight / target / loose) | first audio p50 | RTF p50 / max | first word p50 |
+|---|---|---|---|---|
+| 96 | 68 / **96** / 96 | 0.40 s | 0.63 / 0.73 | 0.23 s |
+| 128 | 44 / 44 / 47 | 0.60 s | 0.88 / 1.03 | 0.38 s |
+| 192 | 0 / 0 / 0 | 0.63 s | 1.27 / 1.48 | 0.46 s |
+
+**The capacity is 96 against 16**, with the edge between 96 and 128: at 128 the audio still starts in 0.6 s
+but is made at about the rate it is played, and two thirds of the sessions run dry or get their words late;
+at 192 it is slower than playback for everyone.
 
 The reading carries each session's worst lateness, so the same run answers for other clocks. Asked for audio
 within 1 s instead of 2, omni still keeps all 64; vLLM-Omni keeps 2 and no more, since from 8 sessions on its
