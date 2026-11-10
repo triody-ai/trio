@@ -144,8 +144,8 @@ def test_a_stepper_advances_one_way():
 
 def test_a_stream_dated_after_open_holds_its_batch_for_who_is_still_coming():
     """Two calls' microphones, a frame each, 10 ms apart.  Undated, each frame is a batch of its own the moment it
-    comes.  Dated when the first frame comes (a call's clock starts then), the first waits for the second and the
-    two ride one batch: a step is paid for once."""
+    comes.  Dated (a call's clock starts with its first frame, and these are later ones), the first waits for the
+    second and the two ride one batch: a step is paid for once."""
     ms = 1_000_000
     pipeline = {"nodes": [{"name": "enc", "stepper": "enc", "inputs": ["mic"], "outputs": ["enc.codes"]}],
                 "streams": [{"name": "mic", "buffer": 8}, {"name": "enc.codes"}], "outputs": ["enc.codes"]}
@@ -155,13 +155,13 @@ def test_a_stream_dated_after_open_holds_its_batch_for_who_is_still_coming():
         s = PyScheduler(8 * MB, 2 * MB)
         s.register("enc", max_num_batched_tokens=64, max_batch_size=8, stride=1, period=0.01, budget=0.005)
         sizes = []
-        for session in (1, 2):  # both calls are open before either speaks
+        for session, at in ((1, 0), (2, 10 * ms)):  # both calls are open, and dated, before either frame comes
             s.open(session, pipeline, {})
-        for session, at in ((1, 0), (2, 10 * ms)):
-            s.append(session, "mic", frame)
             if dated:
                 s.clock(session, "mic", (at + 80 * ms, 12.5, 0))
                 s.clock(session, "enc.codes", (at + 80 * ms, 12.5, 0))
+        for session, at in ((1, 0), (2, 10 * ms)):
+            s.append(session, "mic", frame)
             for batch in s.schedule(at):
                 sizes.append(len(batch.steps))
                 s.complete(batch.id, [frame for _ in batch.steps], 0.005)
@@ -179,3 +179,21 @@ def test_a_stream_dated_after_open_holds_its_batch_for_who_is_still_coming():
     s.open(1, LM_PLAN, {"lm": ("tokens", [1])})
     with pytest.raises(ValueError, match="unknown session"):
         s.clock(9, "lm.text", (0, 1.0, 0))
+
+
+def test_nobody_waits_for_a_call_that_has_not_spoken():
+    """A dated call's frame, and a second call open beside it whose microphone has no clock yet (nobody has spoken
+    on it).  The step is not held for the silent call: an undated stream promises nothing."""
+    ms = 1_000_000
+    pipeline = {"nodes": [{"name": "enc", "stepper": "enc", "inputs": ["mic"], "outputs": ["enc.codes"]}],
+                "streams": [{"name": "mic", "buffer": 8}, {"name": "enc.codes"}], "outputs": ["enc.codes"]}
+    frame = [(("bytes", b"\0\0"), 1)]
+    s = PyScheduler(8 * MB, 2 * MB)
+    s.register("enc", max_num_batched_tokens=64, max_batch_size=8, stride=1, period=0.01, budget=0.005)
+    s.open(1, pipeline, {})
+    s.open(2, pipeline, {})
+    s.append(1, "mic", frame)
+    s.clock(1, "mic", (80 * ms, 12.5, 0))
+    s.clock(1, "enc.codes", (80 * ms, 12.5, 0))
+    (batch,) = s.schedule(0)
+    assert [r.session for r in batch.steps] == [1]

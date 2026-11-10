@@ -225,6 +225,7 @@ def test_input_that_comes_while_a_batch_is_held_is_ticked_for_at_once():
             clock = Clock(time.monotonic() + 0.5, 10.0)  # due in half a second: the hold would last that long
             engine.clock(session, "mic", clock)
             engine.clock(session, "frame.out", clock)
+        for session in (a, b):
             engine.append(session, "mic", [(("bytes", b"\0"), 1)])
             came = time.monotonic()
             time.sleep(0.02)

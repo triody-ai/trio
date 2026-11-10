@@ -1032,6 +1032,7 @@ impl Scheduler {
                         && !session.nodes[n].done()
                         && !self.runnable(session, n)
                         && fed_by_world(session, n)
+                        && dated_by_world(session, n)
                 })
         })
     }
@@ -2159,6 +2160,19 @@ fn fed_by_world(session: &Session, n: usize) -> bool {
         .any(|&s| match session.pipeline.writer(s) {
             None => session.streams[s].closed().is_none(),
             Some(w) => fed_by_world(session, w),
+        })
+}
+
+/// Whether what the world still feeds node `n` comes on a clock: every open stream the client gives, behind it,
+/// is dated.  A batch is held for steps the world is still to feed; a stream without a clock promises nothing
+/// (a caller who has not spoken yet, a prompt typed whenever), and nobody waits on it.
+fn dated_by_world(session: &Session, n: usize) -> bool {
+    session.pipeline.nodes[n]
+        .inputs
+        .iter()
+        .all(|&s| match session.pipeline.writer(s) {
+            None => session.streams[s].closed().is_some() || session.streams[s].clock.is_some(),
+            Some(w) => dated_by_world(session, w),
         })
 }
 
