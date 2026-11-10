@@ -129,6 +129,7 @@ def read(records: list[Record], clocks: dict[str, Clock], sessions: int, truncat
         d = {"ttft": spread([ttft(rs) for rs in each]), "itl": spread([x for rs in each for x in itl(rs)]),
              "tpot": spread([tpot(rs) for rs in each]), "e2el": spread([e2el(rs) for rs in each]),
              "positions": sum(rs[-1].pos + rs[-1].n for rs in each)}
+        d["per_second"] = d["positions"] / max(e2el(rs) for rs in each)  # all sessions open together: output throughput
         if c is not None and c.rate >= 1000:  # samples: audio
             d["rtf"] = spread([rtf(rs, c.rate) for rs in each])
         out["streams"][name] = d

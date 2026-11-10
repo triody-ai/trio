@@ -15,7 +15,7 @@ import base64
 import json
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import httpx
 
@@ -35,7 +35,9 @@ def _body(w: Workload, model: str, s: Session) -> tuple[str, dict]:
     if w.endpoint == "speech":
         return "/v1/audio/speech", {"model": model, "input": s.input, **w.request}
     if w.endpoint == "chat":
-        return "/v1/chat/completions", {"model": model, "messages": [{"role": "user", "content": s.input}], "stream": True, **w.request}
+        system = [{"role": "system", "content": w.system}] if w.system else []
+        return "/v1/chat/completions", {"model": model, "messages": system + [{"role": "user", "content": s.input}], "stream": True,
+                                        **w.request}
     return "/v1/completions", {"model": model, "prompt": s.input, "stream": True, **w.request}
 
 
@@ -97,20 +99,27 @@ async def drive(url: str, model: str, w: Workload, sessions: list[Session]) -> R
     return run
 
 
-def main(argv: list[str] | None = None) -> None:
+def main(argv: list[str] | None = None) -> dict:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--url", default="http://localhost:8000")
     p.add_argument("--model", required=True)
     p.add_argument("--workload", default="chat")
     p.add_argument("--sessions", type=int, default=32)
     p.add_argument("--records", help="write every record here, a JSON object a line")
+    p.add_argument("--set", action="append", default=[], metavar="KEY=JSON", help="a field of every request, over the workload's")
+    p.add_argument("--text", nargs="+", help="the inputs, in place of the workload's")
+    p.add_argument("--system", help="a system message before every input (chat)")
     a = p.parse_args(argv)
     w = Workload.load(a.workload)
+    request = w.request | {k: json.loads(v) for k, v in (kv.split("=", 1) for kv in a.set)}
+    w = replace(w, request=request, inputs=tuple(a.text or w.inputs), system=a.system)
     run = asyncio.run(drive(a.url, a.model, w, w.sessions(a.sessions, uuid.uuid4().hex)))
     if a.records:
         with open(a.records, "w") as f:
             f.writelines(json.dumps(r.json()) + "\n" for r in run.records)
-    print(json.dumps({"workload": w.name, "hash": w.hash, "failed": run.failed, **read(run.records, w.clocks, a.sessions, run.truncated)}, indent=2))
+    out = {"workload": w.name, "hash": w.hash, "failed": run.failed, **read(run.records, w.clocks, a.sessions, run.truncated)}
+    print(json.dumps(out, indent=2))
+    return out
 
 
 if __name__ == "__main__":

@@ -140,7 +140,7 @@ or by hand on any machine with two GPUs:
 
 ```bash
 omni serve Qwen/Qwen3-Omni-30B-A3B-Instruct --pipeline qwen3-omni --device cuda:0,cuda:1 --port 8091
-python bench/pipelines.py omni Qwen/Qwen3-Omni-30B-A3B-Instruct --url http://127.0.0.1:8091 --format wav --temperature 0 --voice Ethan --concurrency 16 --text "In two sentences, what is a page table?" "Tell me a short story about a lighthouse keeper who finds a message in a bottle."
+python -m omni.bench.client --workload spoken-chat --model Qwen/Qwen3-Omni-30B-A3B-Instruct --url http://127.0.0.1:8091 --set 'audio={"format": "wav", "voice": "Ethan"}' --set temperature=0 --sessions 32 --text "In two sentences, what is a page table?" "Tell me a short story about a lighthouse keeper who finds a message in a bottle."
 ```
 
 The same engine makes video. MiniMax-H3 on four H200s

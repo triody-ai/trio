@@ -33,6 +33,7 @@ class Workload:
     truncate: float | None
     audit: float  # the same input sent again may not be faster than this share of the first time
     hash: str
+    system: str | None = None
 
     @classmethod
     def load(cls, name: str) -> Workload:

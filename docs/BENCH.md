@@ -198,9 +198,9 @@ workload 里，不在记录里：同一份记录可以对着不同的时钟读�
 
 | 顺序 | 在哪 | 状态 |
 |---|---|---|
-| 1 记录、两种读法、`omni bench` | `omni/bench/ruler.py`、`workload.py`、`client.py`、`local.py` | 有。`bench/load.py`、`bench/pipelines.py`、`bench/h3/` 还没并进来：云上的对比脚本靠它们的输出格式 |
+| 1 记录、两种读法、`omni bench` | `omni/bench/ruler.py`、`workload.py`、`client.py`、`local.py` | 有。`bench/load.py`、`bench/pipelines.py` 并进了 client，云上的对比脚本改用它（没在云上重跑过）。`bench/h3/` 留着：一个 session 一个 mp4，不是客户端逐位置读的流 |
 | 2 采样按 session 播种 | `omni/batch.py` 的 `uniform`：一次抽样由（session、位置、第几次）命名，没有状态 | 有，`tests/test_bench.py` 守着 |
-| 3 归因 | `omni/journal.py` 记，`omni/bench/explain.py` 读 | 有。两栏：等调度、在算；等输入是它上面各行之和 |
+| 3 归因 | `omni/journal.py` 记，`omni/bench/explain.py` 读 | 有。三栏：等输入（上游各节点用掉的）、等调度、在算；后两栏之和等于总时间 |
 | 4 回放 | `omni/bench/replay.py` | 有。输出带页的节点（thinker 给 talker 的向量）还没试过 |
 | 5 组合误差 | `ruler.composition_error`，`omni bench` 每次都报 | 有 |
 | 6 缓存打散、重复输入的审计 | `Workload.sessions`、`local.audit` | 有 |

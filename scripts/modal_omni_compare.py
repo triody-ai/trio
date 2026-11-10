@@ -7,7 +7,7 @@ client that loses its connection); the ones kept are in bench/results/qwen3-omni
 Modal may serve a plain H100 request with H200s.
 
 vLLM-Omni 0.32.0 lives in its own venv (torch 2.13, CUDA 13) beside omni's (torch 2.8).  Each server is
-started in the container, warmed up, then driven by bench/pipelines.py (first audio, real-time factor,
+started in the container, warmed up, then driven by omni.bench.client (first audio, real-time factor,
 the silence a listener hears) and by `vllm bench serve --omni --backend openai-chat-omni` (vLLM-Omni's own
 TTFP and audio RTF on its random 2500-in / 900-out workload).
 """
@@ -41,7 +41,7 @@ image = (
         f"{VLLM}/bin/python -m pip install -q uv",
         f"{VLLM}/bin/uv pip install --python {VLLM}/bin/python 'vllm==0.32.0' 'vllm-omni==0.32.0' --torch-backend=cu130",
     )
-    .add_local_file(ROOT / "bench" / "pipelines.py", "/root/bench/pipelines.py")
+    .add_local_dir(ROOT / "python" / "omni" / "bench", "/root/bench", ignore=["**/__pycache__"])
     .add_local_python_source("modal_gpu")  # this module imports it in the container too
 )
 app = modal.App("omni-compare", image=image)
@@ -91,12 +91,12 @@ def _kill(*patterns: str) -> None:
 def _ours(levels: list[int], save) -> list[dict]:
     import subprocess
 
-    base = ["python", "/root/bench/pipelines.py", "omni", MODEL, "--url", f"http://127.0.0.1:{PORT}", "--format", "wav",
-            "--temperature", "0", "--voice", "Ethan"]
-    subprocess.run(base + ["--text", WARM], check=True, capture_output=True)
+    base = ["python", "-m", "bench.client", "--workload", "spoken-chat", "--model", MODEL, "--url", f"http://127.0.0.1:{PORT}",
+            "--set", 'audio={"format": "wav", "voice": "Ethan"}', "--set", 'speaker="Ethan"', "--set", "temperature=0"]
+    subprocess.run(base + ["--sessions", "1", "--text", WARM], check=True, capture_output=True, cwd="/root")
     results = []
     for c in levels:
-        r = subprocess.run(base + ["--concurrency", str(c), "--text", *PROMPTS], capture_output=True, text=True)
+        r = subprocess.run(base + ["--sessions", str(c * len(PROMPTS)), "--text", *PROMPTS], capture_output=True, text=True, cwd="/root")
         results.append(json.loads(r.stdout) if r.returncode == 0 else {"concurrency": c, "error": r.stderr[-3000:]})
         save(results)
     return results

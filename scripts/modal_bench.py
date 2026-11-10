@@ -4,7 +4,7 @@
     modal run scripts/modal_bench.py --engine vllm ...
 
 Each run starts the server in the container, waits for /health, drives it
-with bench/load.py at several concurrencies and returns the numbers.
+with omni.bench.client at several numbers of sessions and returns the numbers.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ import modal
 from modal_gpu import hf_cache, image as omni_image
 
 ROOT = Path(__file__).resolve().parent.parent
-LOAD = ROOT / "bench" / "load.py"
+RULER = ROOT / "python" / "omni" / "bench"  # the ruler imports no engine: it goes into vLLM's image as it is
 
 vllm_image = (
     modal.Image.from_registry("vllm/vllm-openai:v0.11.0", add_python="3.12")
@@ -37,8 +37,8 @@ def _drive(cmd: list[str], model: str, env: dict | None = None) -> list[dict]:
 
     import httpx
 
-    sys.path.insert(0, "/root/bench")
-    import load
+    sys.path.insert(0, "/root")
+    from bench import client
 
     proc = subprocess.Popen(cmd, env={**os.environ, **(env or {})})
     try:
@@ -53,9 +53,9 @@ def _drive(cmd: list[str], model: str, env: dict | None = None) -> list[dict]:
             time.sleep(1)
         else:
             raise RuntimeError("server never became healthy")
-        load.main(["--model", model, "--concurrency", "4", "--requests", "8", "--max-tokens", "32"])  # warm up
+        client.main(["--model", model, "--sessions", "4", "--set", "max_tokens=32"])  # warm up
         return [
-            load.main(["--model", model, "--concurrency", str(c), "--requests", str(max(4 * c, 16)), "--max-tokens", "128"])
+            client.main(["--model", model, "--sessions", str(c)])
             for c in CONCURRENCIES
         ]
     finally:
@@ -63,14 +63,14 @@ def _drive(cmd: list[str], model: str, env: dict | None = None) -> list[dict]:
         proc.wait()
 
 
-@app.function(image=omni_image.add_local_file(LOAD, "/root/bench/load.py"), gpu="L4", timeout=3600, volumes={"/root/.cache/huggingface": hf_cache})
+@app.function(image=omni_image.add_local_dir(RULER, "/root/bench", ignore=["**/__pycache__"]), gpu="L4", timeout=3600, volumes={"/root/.cache/huggingface": hf_cache})
 def omni_bench(model: str) -> list[dict]:
     out = _drive(["omni", "serve", model, "--host", "127.0.0.1", "--port", "8000"], model)
     hf_cache.commit()
     return out
 
 
-@app.function(image=vllm_image.add_local_file(LOAD, "/root/bench/load.py"), gpu="L4", timeout=3600, volumes={"/root/.cache/huggingface": hf_cache})
+@app.function(image=vllm_image.add_local_dir(RULER, "/root/bench", ignore=["**/__pycache__"]), gpu="L4", timeout=3600, volumes={"/root/.cache/huggingface": hf_cache})
 def vllm_bench(model: str) -> list[dict]:
     cmd = ["python3", "-m", "vllm.entrypoints.openai.api_server", "--model", model, "--host", "127.0.0.1", "--port", "8000",
            "--max-model-len", "4096"]
@@ -88,7 +88,8 @@ def main(engine: str = "omni", gpu: str = "L4", model: str = "Qwen/Qwen2.5-0.5B-
     path = out / f"{engine}-{gpu}-{model.split('/')[-1]}.json"
     path.write_text(json.dumps(results, indent=2))
     print(f"{engine} on {gpu}, {model}")
-    print(f"{'conc':>5} {'out tok/s':>10} {'ttft p50':>9} {'tpot p50':>9} {'tpot p99':>9}")
+    print(f"{'N':>5} {'out tok/s':>10} {'ttft p50':>9} {'tpot p50':>9} {'tpot p99':>9}")
     for r in results:
-        print(f"{r['concurrency']:>5} {r['output_tok_s']:>10.1f} {r['ttft_p50_ms']:>8.0f}ms {r['tpot_p50_ms']:>8.1f}ms {r['tpot_p99_ms']:>8.1f}ms")
+        t = r["streams"]["text"]
+        print(f"{r['sessions']:>5} {t['per_second']:>10.1f} {t['ttft']['p50'] * 1e3:>8.0f}ms {t['tpot']['p50'] * 1e3:>8.1f}ms {t['tpot']['p99'] * 1e3:>8.1f}ms")
     print(f"written to {path}")
