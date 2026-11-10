@@ -1,17 +1,43 @@
 <h1 align="center">omni</h1>
 <h3 align="center">
-A multimodal inference engine with one scheduler for the whole model graph
+The real-time inference engine for live intelligence
 </h3>
 
 <p align="center">
-| <a href="docs/DESIGN.md"><b>Design</b></a> | <a href="bench/results/qwen3-omni/"><b>Benchmarks</b></a> | <a href="docs/ROADMAP.md"><b>Roadmap</b></a> | <a href="CHANGELOG.md"><b>Changelog</b></a> | <a href="https://github.com/justkyriecai/omni/releases"><b>Releases</b></a> |
+| <a href="docs/DESIGN.md"><b>Design</b></a> | <a href="bench/README.md"><b>Benchmarks</b></a> | <a href="docs/ROADMAP.md"><b>Roadmap</b></a> | <a href="CHANGELOG.md"><b>Changelog</b></a> | <a href="https://github.com/justkyriecai/omni/releases"><b>Releases</b></a> |
 </p>
+
+---
+
+Inference engines are built for turns: a prompt in, an answer out, the
+next one after. The world doesn't take turns. The person on the call
+keeps talking while the model answers. The camera keeps sending frames.
+The song keeps playing while you change it. Live intelligence is a model
+that is there the whole time: listening and watching, answering on time,
+interrupted and interrupting.
+
+omni serves it. A **session** is a call, a conversation, a live edit; it
+stays open as long as the world does. Its **streams** carry what comes
+in and what goes out, each on a clock that says when every piece is due.
+A **pipeline** is the models the session runs through, scheduled as one
+graph by one scheduler, every step placed by when its result will be
+heard. Faster than the clock is worth nothing; late is a failure. The
+scheduler has one job: nothing is late.
+
+On one H100, PersonaPlex-7B holds **128 full-duplex calls at once with no
+frame late**: 46 ms median, 50 ms p99, microphone to speaker
+([bench](bench/results/personaplex/)). Try it:
+
+```bash
+pip install maturin && maturin develop --release
+omni serve nvidia/personaplex-7b-v1 --pipeline personaplex   # then open http://localhost:8000 and talk
+```
 
 ---
 
 *Latest News* 🔥
 
-- [2026/11] [0.8.0](https://github.com/justkyriecai/omni/releases/tag/v0.8.0): PersonaPlex-7B full duplex: one H100 holds 128 calls at once with no frame late, a 46 ms median and a 50 ms p99 from microphone to speaker ([bench](bench/results/personaplex/)). vLLM-Omni's community figure is 8 sessions at a p99 of 150 ms.
+- [2026/11] [0.8.0](https://github.com/justkyriecai/omni/releases/tag/v0.8.0): PersonaPlex-7B full duplex: one H100 holds 128 calls at once with no frame late, a 46 ms median and a 50 ms p99 from microphone to speaker ([bench](bench/results/personaplex/)).
 - [2026/11] [0.7.0](https://github.com/justkyriecai/omni/releases/tag/v0.7.0): MiniMax-H3, video with sound, from text, keyframes or references, 5 to 15 s. It plays from its first clip, and a short video behind a long one starts playing 1.77x sooner ([bench](bench/results/h3/)).
 - [2026/10] [0.5.0](https://github.com/justkyriecai/omni/releases/tag/v0.5.0): Qwen3-Omni-30B-A3B on two GPUs. At thirty-two spoken answers at once, the first audio arrives 4x sooner than with vLLM-Omni, and with 18x less silence.
 - [2026/10] [0.4.0](https://github.com/justkyriecai/omni/releases/tag/v0.4.0): images in, for Qwen2.5-Omni.
@@ -21,7 +47,7 @@ A multimodal inference engine with one scheduler for the whole model graph
 
 ---
 
-## About
+## How it works
 
 Multimodal inference engines today grow out of an engine for one
 autoregressive model. An omni model (encoders, a thinker, a talker, a
