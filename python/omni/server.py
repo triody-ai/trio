@@ -123,6 +123,8 @@ class Server:
         #: What calls gave since the event loop last went round, to be appended together (`give`).
         self.given: list[tuple[int, str, list]] = []
         self.loop: asyncio.AbstractEventLoop | None = None
+        #: The frame clock every call is asked to keep (`frame_starts_in`): a frame every period from here.
+        self.epoch = time.monotonic()
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self.engine.run, args=(self._stop,), name="omni-engine", daemon=True)
 
@@ -153,6 +155,13 @@ class Server:
             self.engine.open(pipeline_, prompts, sampling, clocks, conds=conds, inputs=inputs,
                                on_event=lambda e: e[0] != "output" and done.set())
             done.wait()
+
+    def frame_starts_in(self, period: float) -> float:
+        """Seconds until the server's next frame starts.  A call that starts its first frame then ends every frame
+        when every other such call does, so the frames of a frame time come together and are one batch,
+        whenever each caller happened to pick up.  The server gives the clock and a client keeps it: nothing is
+        held back here for a call that does not, it is only out of step, as it would have been."""
+        return period - (time.monotonic() - self.epoch) % period
 
     def give(self, session: int, stream: str, elements: list) -> None:
         """On the event loop: more of a stream a call gives.  Everything that comes in one turn of the loop goes
@@ -674,7 +683,11 @@ def create_app(server: Server) -> Starlette:
                                                conds={"moshi": cond})
                     server.queues[session] = asyncio.Queue()
                     asyncio.ensure_future(duplex_out(ws, server, session, duplex))
-                    await ws.send_text(json.dumps({"type": "session.updated", "session": {"id": str(session), "voice": voice}}))
+                    # When to start the first frame to be in step with every other call: once, before anyone speaks.
+                    period = duplex_frame() / server.sample_rate
+                    await ws.send_text(json.dumps({"type": "session.updated", "session": {
+                        "id": str(session), "voice": voice, "frame_ms": round(period * 1e3),
+                        "frame_starts_in_ms": round(server.frame_starts_in(period) * 1e3, 1)}}))
                 elif kind == "input_audio_buffer.append" and session is not None:
                     pcm += base64.b64decode(msg["audio"])
                     frames = []

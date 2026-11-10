@@ -222,6 +222,36 @@ frame time where two of 32 would do, each paying the model's fixed step, overlap
 scheduler lets a batch go when its earliest deadline says, and with fixed-cost steps under load that is too
 often. Not changed here.
 
+### The server gives the clock
+
+A frame is 1920 samples of a stream, and where a call's frames begin is nobody's until someone says. The server
+says: it has one frame clock, and `session.updated` carries `frame_starts_in_ms`, when its next frame starts. A
+client that starts its first frame then (once, before anyone has spoken) ends every frame when every other
+such call does. Nothing was added to the scheduler: frames due together arrive together and are one batch, by
+the hold that was already there. The ruler's client keeps the clock, as the page at `/` does, and its lateness
+is still read against the call's own frames. A client that does not keep it is out of step as before.
+
+The same callers out of step, 13.7 ms apart, two runs a level (`personaplex-call-spread-*-clocked-x2.json`):
+
+| calls | before: p50 / p99 | with the clock: p50 / p99 / max | frames later than 80 ms | calls wholly within 80 ms / 160 ms |
+|---|---|---|---|---|
+| 32 | 48 to 49 / 65 to 67 ms | 36 to 38 / 42 / 44 and 135 ms | 0 and 32 of 12 000 | 32 and 0 / 32 |
+| 64 | 91 / 106 to 108 ms | 47 / 54 to 56 / 58 and 149 ms | 0 and 128 of 24 000 | 64 and 0 / 64 |
+| 128 | 145 to 151 / 187 to 234 ms | 68 to 70 / 196 to 215 / 224 to 261 ms | 3 to 15% | 0 / 0 |
+
+Every level runs one batch a frame time again (the journal's median rows a batch are 32, 64 and 128), and the
+medians are what calls opened at one instant get: callers out of step cost nothing once they keep the clock.
+64 calls out of step went from none within 80 ms to all of them, in the run that had no stall.
+
+What is left is the stall, the same one as with calls in step: a run of frame times somewhere in a call where
+a step takes twice its time and every call is late together. One run in two had one at 32 and at 64 calls;
+at 128 both did, and long ones. It is the only thing between these numbers and "no frame late", and it is
+not understood.
+
+Not done: a call whose path to the server is slower than another's arrives that much out of step, and the
+server does not yet tell it so; on one machine the wire is the same for all, and the hold takes up a few
+milliseconds of difference.
+
 ## Qwen3-Omni-30B, omni and vLLM-Omni, two H100s (2026-11-10)
 
 `modal run scripts/modal_omni_compare.py --gpu 'H100!:2' --engines omni,vllm-omni-official --no-theirs`,

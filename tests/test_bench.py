@@ -273,13 +273,20 @@ def test_a_call_is_read_frame_by_frame(tmp_path):
     pytest.importorskip("websockets")
     from omni.bench.client import drive
 
+    epoch, clocked, came = time.monotonic(), [False], []
+
     async def realtime(ws):
         await ws.accept()
+        first = True
         while True:
             msg = json.loads(await ws.receive_text())
             if msg["type"] == "session.update":
-                await ws.send_text(json.dumps({"type": "session.updated"}))
+                session = {"frame_starts_in_ms": (0.08 - (time.monotonic() - epoch) % 0.08) * 1e3} if clocked[0] else {}
+                await ws.send_text(json.dumps({"type": "session.updated", "session": session}))
             elif msg["type"] == "input_audio_buffer.append":
+                if first:
+                    came.append((time.monotonic() - epoch) % 0.08)
+                    first = False
                 await asyncio.sleep(0.03)
                 await ws.send_text(json.dumps({"type": "response.output_audio.delta", "delta": ""}))
             else:  # the caller went quiet: after two frames of silence, the answer
@@ -315,6 +322,20 @@ def test_a_call_is_read_frame_by_frame(tmp_path):
         reading = ruler.read(run.records, w.clocks, 1, run.truncated)
         assert 0.2 < reading["response_delay"]["p50"] < 0.4  # two silent frames, then the voice: about 240 ms
         assert reading["stop_delay"]["max"] > reading["response_delay"]["p50"]
+        # Callers out of step, 23 ms apart.  Left alone their frames come 23 ms apart; given the server's frame
+        # clock and keeping it, they come together.
+        (tmp_path / "spread.json").write_text(json.dumps(spec | {"stagger": 0.023}))
+        w = Workload.load(str(tmp_path / "spread.json"))
+        phases = {}
+        for clocked[0] in (False, True):
+            came.clear()
+            run = asyncio.run(drive("http://127.0.0.1:8766", "", w, w.sessions(3, "x")))
+            assert not run.failed and len(came) == 3
+            ring = sorted(came)  # how far apart on the frame clock, which is a circle: all of it less its widest gap
+            phases[clocked[0]] = 0.08 - max(b - a for a, b in zip(ring, ring[1:] + [ring[0] + 0.08]))
+            late = ruler.lateness([r for r in run.records if r.stream == "audio" and r.pos < 10], w.clocks)
+            assert 0.02 < min(late) and max(late) < 0.08  # either way a frame is timed from when the caller gave it
+        assert phases[False] > 0.015 and phases[True] < 0.012, phases
     finally:
         http.should_exit = True
 

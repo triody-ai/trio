@@ -141,9 +141,14 @@ async def call(url: str, w: Workload, i: int, s: Session, t0: float, run: Run, m
     try:
         async with websockets.connect(url.replace("http", "ws", 1) + "/v1/realtime", max_size=None) as ws:
             await ws.send(json.dumps({"type": "session.update", "session": session}))
-            while json.loads(await ws.recv()).get("type") != "session.updated":
+            while (msg := json.loads(await ws.recv())).get("type") != "session.updated":
                 pass
             opened = max(opened, time.perf_counter())
+            # A server that gives a frame clock is kept: the call starts on the first of its frames from here, as
+            # a caller's phone would.  The clock the ruler reads against is still this call's own.
+            if (starts := msg.get("session", {}).get("frame_starts_in_ms")) is not None:
+                grid = time.perf_counter() + starts / 1e3
+                opened = grid + period * max(0, -(-(opened - grid) // period))
 
             async def speak() -> None:
                 for k, frame in enumerate(mic):
