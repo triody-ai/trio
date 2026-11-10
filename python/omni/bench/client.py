@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import gc
 import json
 import time
 import uuid
@@ -197,6 +198,18 @@ async def call(url: str, w: Workload, i: int, s: Session, t0: float, run: Run, m
 
 
 async def drive(url: str, model: str, w: Workload, sessions: list[Session]) -> Run:
+    """The workload's sessions against a server, and what came back.  The collector is off meanwhile: a pause of
+    the client's own (tens of milliseconds, once its records are many) reads as every session late together."""
+    was = gc.isenabled()
+    gc.disable()
+    try:
+        return await _drive(url, model, w, sessions)
+    finally:
+        if was:
+            gc.enable()
+
+
+async def _drive(url: str, model: str, w: Workload, sessions: list[Session]) -> Run:
     run = Run()
     if w.endpoint == "realtime":
         t0 = time.perf_counter()
