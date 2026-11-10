@@ -56,7 +56,7 @@ def main() -> None:
     t0 = time.perf_counter()
     while done < a.sessions:
         with engine.lock:
-            batches = engine.core.tick(time.monotonic_ns())
+            batches = engine.core.schedule(time.monotonic_ns())
         if not batches:
             break
         for batch in batches:
