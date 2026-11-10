@@ -215,7 +215,7 @@ class Thinker(Llama):
         sampled = {}
         if s.rows:
             penalize(logits, s)
-            sampled = dict(zip(s.rows, sample(logits, s, self.generator).tolist()))
+            sampled = dict(zip(s.rows, sample(logits, s).tolist()))
         outs = []
         for i, r in enumerate(steps):
             t = sampled.get(i)
@@ -522,7 +522,7 @@ class Talker(Stepper):
             sm.seen = [self._codec_context(steps[i]) for i in sm.rows]
             penalize(logits, sm)
             logits[:, self.codec_bos] = float("-inf")
-            for row, tok in zip(sm.rows, sample(logits, sm, lm.generator).tolist()):
+            for row, tok in zip(sm.rows, sample(logits, sm).tolist()):
                 outs[row] = tok
         return outs
 

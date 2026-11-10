@@ -267,7 +267,6 @@ class Llama(Stepper):
         self.cos = t.cos().to(b.device)
         self.sin = t.sin().to(b.device)
         self.scale = c.head_dim**-0.5
-        self.generator = torch.Generator(device=b.device)
 
         self.rms_norm = select("rms_norm", b.device)
         self.rope = select("rope", b.device)
@@ -378,7 +377,7 @@ class Llama(Stepper):
         outs: list = [None] * len(steps)
         if s.rows:
             penalize(logits, s)
-            tokens = sample(logits, s, self.generator).tolist()
+            tokens = sample(logits, s).tolist()
             for row, tok in zip(s.rows, tokens):
                 outs[row] = tok
         return outs

@@ -105,14 +105,14 @@ class Thinker(Llama):
                    and self.graphs.fits(steps))
         if several:
             s = Sampling.build(steps, self.device)
-            made = self.graphs.run_steps(steps, lambda logits: sample(logits, s, self.generator)).t().tolist()
+            made = self.graphs.run_steps(steps, lambda logits: sample(logits, s)).t().tolist()
             sampled = {i: kept(made[i][: r.decode_steps], r) for i, r in enumerate(steps)}
         else:
             logits, s = self.logits(steps)
             sampled = {}
             if s.rows:
                 penalize(logits, s)
-                sampled = {i: [t] for i, t in zip(s.rows, sample(logits, s, self.generator).tolist())}
+                sampled = {i: [t] for i, t in zip(s.rows, sample(logits, s).tolist())}
         # What each speaking row sends the talker, as rows of one table: every text token of the batch
         # projected together, then the markers.  A text token is its place in `tokens`, a marker -1 - k.
         bos, eos, pad = -1, -2, -3
@@ -380,7 +380,6 @@ class Talker(Stepper):
             pad = project(got["thinker.model.embed_tokens.weight"][self.text_pad], w, "p")
         self.pad_page = b.arena.core.alloc(b.arena.of(emit).page_class("talker.pad", bytes_per_vector), 1)[0]
         self.feeds[self.pad_page // self.feed_ppc, self.pad_page % self.feed_ppc] = pad.to(self.feeds.device)
-        self.generator = lm.generator
         # Decode steps on CUDA replay graphs: the talker's forward over a static input buffer, and the code
         # predictor's fifteen steps; the inputs are assembled outside them.
         self.graphs = self.prefill = None
@@ -422,7 +421,7 @@ class Talker(Stepper):
                 out = self.predictor.predict(buf)
             self.predictions[n] = (graph, buf, out)
 
-    def _predict(self, hidden: torch.Tensor, first: torch.Tensor, greedy: list[bool]) -> tuple[torch.Tensor, torch.Tensor]:
+    def _predict(self, hidden: torch.Tensor, first: torch.Tensor, greedy: list[bool], sm: Sampling) -> tuple[torch.Tensor, torch.Tensor]:
         """The code predictor over B rows: a captured graph for the bucket on CUDA, the same code eagerly elsewhere."""
         B = hidden.shape[0]
         n = next((b for b in self.buckets if b >= B), None) if self.predictions else None
@@ -431,8 +430,9 @@ class Talker(Stepper):
         buf["first"][:B] = first
         buf["greedy"][:B] = torch.tensor(greedy, device=self.device)
         if not all(greedy):
-            u = torch.rand(buf["noise"].shape, device=self.device, generator=self.generator).clamp_(1e-20, 1)
-            buf["noise"].copy_(-torch.log(-torch.log(u)))
+            levels, _, k = buf["noise"].shape  # each row's noise is its session's own: Sampling.uniforms
+            u = sm.uniforms(levels, k).transpose(0, 1).to(self.device).clamp_(1e-20, 1)
+            buf["noise"][:, : u.shape[1]].copy_(-torch.log(-torch.log(u)))
         if graph is None:
             codes, total = self.predictor.predict(buf)
         else:
@@ -490,9 +490,9 @@ class Talker(Stepper):
         logits.masked_fill_(self.suppressed, float("-inf"))  # no host sync, unlike indexing by a mask
         sm.seen = [[t for t in steps[i].context + steps[i].tokens if t >= 0] for i in sm.rows]
         penalize(logits, sm)
-        firsts = sample(logits, sm, self.generator)
+        firsts = sample(logits, sm)
         greedy = [steps[i].sampling["temperature"] <= 0 for i in sm.rows]
-        residual, total = self._predict(h, embed[firsts], greedy)  # h: the sampling rows' states
+        residual, total = self._predict(h, embed[firsts], greedy, sm)  # h: the sampling rows' states
         frames = torch.cat((firsts[:, None], residual), dim=1).tolist()  # one wait for the device, not one a row
         for j, (row, frame) in enumerate(zip(sm.rows, frames)):
             r = steps[row]
