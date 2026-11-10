@@ -269,12 +269,47 @@ path. Each move is told to the client, and the ruler moves the call's clock with
 `call-spread` no longer opens its calls 13.7 ms apart, which is a pattern: each opens at a moment of its own
 within two seconds.
 
-**The beat has not been run on a GPU.** Its slicing and its giving are tested on a CPU (`tests/test_server.py`),
-the client against a server that plays its part (`tests/test_bench.py`); the table above is the clock kept by
-the client, which the beat replaces. What it should give is that table's medians plus what a call sending 20 ms at a time
-waits for the beat, 10 ms in the mean: 64 calls near 57 ms, inside a frame, and 128 near 78, at its edge.
-What it costs is messages: four times as many reach the server, and at 128 calls that is 6 400 a second on
-the interpreter the engine shares. Whether the server carries that is the first thing to measure.
+**The beat on a GPU.** Callers who pick up at moments of their own within two seconds (`call-spread`), one
+H100, the client's collector off. `personaplex-call-spread-*-beat-x2.json` (20 ms a message, two runs),
+`-beat-40ms`, `-beat-80ms` (one run each):
+
+| calls | a message | lateness p50 / p99 / max | the engine alone, given to made p50 | calls wholly within 80 ms / 160 ms |
+|---|---|---|---|---|
+| 32 | 20 ms | 47 to 50 / 61 to 62 / 67 to 70 ms | 34 ms | **32 and 32** / 32 |
+| 64 | 20 ms | 58 to 73 / 76 to 104 / 89 to 152 ms | 44 ms | 46 and 0 / 64 |
+| 64 | 40 ms | 66 / 89 / 98 ms | 39 ms | 37 / 64 |
+| 64 | 80 ms | 77 / 122 / 126 ms | 36 ms | 28 / 64 |
+| 96 | 20 ms | 70 to 74 / 89 to 91 / 102 to 114 ms | 55 ms | 17 and 8 / **96 and 96** |
+| 96 | 40 ms | 83 / 137 / 223 ms | 49 ms | 0 / 0 |
+| 128 | 20 ms | 122 to 201 / 485 to 698 ms | 98 ms | 0 / 0 |
+| 128 | 40 ms | 86 / 113 / 124 ms | 56 ms | 0 / **128** |
+| 128 | 80 ms | 114 / 214 / 343 ms | 58 ms | 0 / 2 |
+
+It does what it was for: at every level a frame time is one batch (the journal's median rows a batch are the
+number of calls), with callers who agreed on nothing and a server that asked them for nothing. What a call
+pays for it is the wait for the beat, which is the lateness less the engine's own time: 14 ms sending 20 ms at
+a time, 27 ms sending 40, 41 ms sending a whole frame, as reckoned.
+
+And the cost that was feared is there. Messages a fifth of a frame long are four times the messages, and at 128
+calls (6 400 a second) the interpreter the engine shares cannot carry them: the model's step goes from 34 ms to
+42, Mimi's from 7 to 20, and the calls fall behind. At 40 ms a message the steps are back to their cost and
+128 calls hold within two frame times. So the size of a message is a trade with a best point that moves with
+the number of calls, 20 ms up to 96 and 40 ms at 128, which is not a thing a client should have to know.
+What removes the trade is the wire off the engine's interpreter.
+
+Against the clock the client kept, which this replaced: 64 calls had a median of 47 ms there and 58 to 73
+here, 128 had 68 to 70 and has 86. That is the price of asking the client for nothing, 10 to 20 ms.
+
+vLLM-Omni with the same callers (`personaplex-call-spread-vllm-omni-*-random-x2.json`, its client's collector
+off too, two runs):
+
+| calls | vLLM-Omni: lateness p50 / p99 / max | frames later than 80 ms | calls wholly within 80 ms / 160 ms |
+|---|---|---|---|
+| 8 | 68 to 74 / 88 to 89 / 98 to 105 ms | 13 to 22% | 1 and 0 / 8 |
+| 16 | 91 to 94 / 108 to 110 / 122 to 135 ms | 90% | 0 / 16 |
+
+**Callers out of step, one H100: within 80 ms omni holds 32 calls whole and vLLM-Omni none of 8; within 160 ms
+omni holds 96 (128 sending 40 ms at a time) and vLLM-Omni 16.**
 
 ### Part of the stall was the ruler's
 

@@ -413,7 +413,7 @@ def clip(seconds: float = 30.0) -> str:
 
 @app.function(image=omni_image.pip_install("httpx", "uvicorn[standard]"), gpu="H100", cpu=8, timeout=2400, **common)
 def ruler(levels: str = "1,32,64,96,128", slots: int = 128, seconds: float = 30.0, commit: str = "", switch: str = "",
-          repeats: int = 1, workload: str = "call", journal: bool = True) -> str:
+          repeats: int = 1, workload: str = "call", journal: bool = True, chunk: int = 0) -> str:
     """`omni bench personaplex` on one H100 (docs/BENCH.md): `omni serve` in a process of its own with `slots`
     calls' room, and the ruler in another, calling it over /v1/realtime, `levels` calls at once.  The callers
     speak the reference's test clip.  The result, as JSON."""
@@ -426,7 +426,7 @@ def ruler(levels: str = "1,32,64,96,128", slots: int = 128, seconds: float = 30.
 
     _voices()
     workload = json.loads((HERE / f"{workload}.json").read_text())
-    workload["request"] |= {"seconds": seconds, "clip": str(RUNS / "input_30s.wav")}
+    workload["request"] |= {"seconds": seconds, "clip": str(RUNS / "input_30s.wav")} | ({"chunk": chunk} if chunk else {})
     Path("/tmp/call.json").write_text(json.dumps(workload, indent=2))
     env = {**os.environ, "OMNI_COMMIT": commit, "PYTHONUNBUFFERED": "1"} | ({"OMNI_SWITCH_INTERVAL": switch} if switch else {}) | ({"OMNI_JOURNAL": "1"} if journal else {})
     server = subprocess.Popen(["omni", "serve", str(MODEL), "--pipeline", "personaplex", "--sessions", str(slots), "--host", "127.0.0.1",
@@ -517,10 +517,10 @@ def peek() -> str:
 
 @app.local_entrypoint()
 def bench(levels: str = "1,32,64,96,128", slots: int = 128, seconds: float = 30.0, switch: str = "", tag: str = "",
-          repeats: int = 1, workload: str = "call", journal: bool = True):
+          repeats: int = 1, workload: str = "call", journal: bool = True, chunk: int = 0):
     """modal run scripts/modal_personaplex.py::bench: omni bench personaplex, its result into bench/results/ruler/."""
     commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
-    result = json.loads(ruler.remote(levels, slots, seconds, commit, switch, repeats, workload, journal))
+    result = json.loads(ruler.remote(levels, slots, seconds, commit, switch, repeats, workload, journal, chunk))
     out = ROOT / "bench" / "results" / "ruler" / f"personaplex-{workload}-{result['hardware'].replace(' ', '-')}{tag}.json"
     head = json.dumps({k: v for k, v in result.items() if k != "records"}, indent=1)
     records = ",\n".join(json.dumps(r, separators=(",", ":")) for r in result["records"])

@@ -90,5 +90,8 @@ if __name__ == "__main__":
     p.add_argument("--nonce", default="0")
     p.add_argument("--out", required=True)
     a = p.parse_args()
+    import gc
+
+    gc.disable()  # as the ruler's own client runs: a pause of this process reads as every call late together
     with open(a.out, "w") as f:
         json.dump(asyncio.run(main(a)), f)
