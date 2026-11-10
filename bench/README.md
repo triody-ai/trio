@@ -12,9 +12,11 @@ drives each with the client and the `spoken-chat` workload; results go to
 `results/omni-compare/`. Results written before the ruler came from
 `load.py` and `pipelines.py`, which it replaced, and keep their old fields.
 
-`h3/` holds the video runs: one mp4 a session is not a stream a client
-reads position by position, so they stay engine-side until `/v1/videos`
-streams.
+`h3/` holds the video scenarios (an urgent video behind a long one, short
+ones behind a long one). They run the engine in process, because what they
+show is a deadline the client gives the scheduler, and `/v1/videos` carries
+none yet. A clip is a position, and whether one was late is the ruler's
+reading (`ruler.on_time`), not a definition of their own.
 
 `scripts/modal_bench.py` runs the client against omni and against vLLM on the same
 Modal GPU with the same model and the same load, and writes the numbers to

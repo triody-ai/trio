@@ -198,7 +198,7 @@ workload 里，不在记录里：同一份记录可以对着不同的时钟读�
 
 | 顺序 | 在哪 | 状态 |
 |---|---|---|
-| 1 记录、两种读法、`omni bench` | `omni/bench/ruler.py`、`workload.py`、`client.py`、`local.py` | 有。`bench/load.py`、`bench/pipelines.py` 并进了 client，云上的对比脚本改用它（没在云上重跑过）。`pipelines.py image` 成了 `image` workload（一张图是一个位置）。`bench/h3/` 留着：一个 session 一个 mp4，不是客户端逐位置读的流 |
+| 1 记录、两种读法、`omni bench` | `omni/bench/ruler.py`、`workload.py`、`client.py`、`local.py` | 有。`bench/load.py`、`bench/pipelines.py` 并进了 client，云上的对比脚本改用它（没在云上重跑过）。`pipelines.py image` 成了 `image` workload（一张图是一个位置）。`bench/h3/` 的两个场景还在进程里驱动引擎（它们演示的是客户端交给调度器的 deadline，`/v1/videos` 还不带），但「迟到」读的是尺子的定义，不再自己定 |
 | 2 采样按 session 播种 | `omni/batch.py` 的 `uniform`：一次抽样由（session、位置、第几次）命名，没有状态 | 有，`tests/test_bench.py` 守着 |
 | 3 归因 | `omni/journal.py` 记，`omni/bench/explain.py` 读 | 有。三栏：等输入（上游各节点用掉的）、等调度、在算；后两栏之和等于总时间 |
 | 4 回放 | `omni/bench/replay.py` | 有。节点之间传页的 pipeline（thinker 给 talker 的向量）也能回放，小的 qwen-omni 上逐位置对得上 |
