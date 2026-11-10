@@ -211,6 +211,12 @@ def explain(a: argparse.Namespace) -> None:
     print(pipelines[a.pipeline].explain())
 
 
+def bench(a: argparse.Namespace) -> None:
+    from .bench.local import bench
+
+    bench(a.pipeline, a.model, _device(a.device), a.workload, a.url, a.most, a.repeats, a.out)
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="omni")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -223,6 +229,17 @@ def main(argv: list[str] | None = None) -> None:
     e = sub.add_parser("explain", help="print a pipeline: what each node reads and writes")
     e.add_argument("pipeline", choices=["llm", "orpheus", "dit", "qwen-omni", "qwen3-omni", "h3", "h3-fl2va", "h3-ref2va", "personaplex"])
     e.set_defaults(fn=explain)
+
+    b = sub.add_parser("bench", help="measure a pipeline: the sessions one machine keeps on time, and why (docs/BENCH.md)")
+    b.add_argument("pipeline", choices=["llm", "orpheus", "qwen-omni", "qwen3-omni"])
+    b.add_argument("model", nargs="?", help="the pipeline's usual one unless said")
+    b.add_argument("--workload", help="a name from omni/bench/workloads, or a file")
+    b.add_argument("--url", help="measure a server already running (any engine) instead of starting one")
+    b.add_argument("--most", type=int, default=256, help="stop looking for capacity here")
+    b.add_argument("--repeats", type=int, default=1, help="run every level this many times; all are written down")
+    b.add_argument("--out", help="write the result (records, readings, workload hash, commit, hardware) as JSON")
+    b.add_argument("--device")
+    b.set_defaults(fn=bench)
 
     s = sub.add_parser("serve", help="serve a model over an OpenAI-compatible API")
     s.add_argument("model")

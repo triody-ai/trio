@@ -20,7 +20,7 @@ Test markers: `gpu` needs CUDA, `model` downloads weights. There is no GPU local
 
 CLI (`omni.cli`): `omni serve <model> --pipeline {llm,orpheus,dit,qwen-omni,qwen3-omni} --device cuda:0,cuda:1 --gpu-memory-utilization 0.9,0.6`, `omni generate`, `omni explain <pipeline>` (prints a pipeline), `omni convert-dit`.
 
-Benchmarks: `bench/pipelines.py` (first words / first audio / RTF against a running server), `bench/load.py` (TTFT/TPOT for any OpenAI-compatible server), `scripts/modal_omni_compare.py` (omni vs vLLM-Omni). Results live in `bench/results/`; numbers are single runs, differences under ~10% are noise.
+Benchmarks: `omni bench <pipeline>` (the sessions a machine keeps on time, attribution, TTFT/TPOT/RTF; `docs/BENCH.md` defines the readings, `python/omni/bench/` is the code), `bench/pipelines.py` (first words / first audio / RTF against a running server), `bench/load.py` (TTFT/TPOT for any OpenAI-compatible server), `scripts/modal_omni_compare.py` (omni vs vLLM-Omni). Results live in `bench/results/`; numbers are single runs, differences under ~10% are noise.
 
 ## Architecture
 

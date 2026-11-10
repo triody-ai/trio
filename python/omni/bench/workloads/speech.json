@@ -1,0 +1,13 @@
+{
+  "name": "speech",
+  "about": "Text read aloud. The clock is a playback buffer's: audio starts within a second and then never runs dry.",
+  "endpoint": "speech",
+  "streams": {"audio": {"start": 1.0, "rate": 24000, "tolerance": [0.05, 0.1, 0.2]}},
+  "request": {"response_format": "pcm"},
+  "inputs": [
+    "Pages, streams and pipelines: an engine that treats a model as a graph.",
+    "The window is the only flow control, and a stream closes when nothing more comes.",
+    "Position p is due at the start plus p over the rate.",
+    "Preemption frees the pages, and what they held is computed again later."
+  ]
+}

@@ -1,0 +1,177 @@
+"""The ruler (docs/BENCH.md): its readings on records written by hand, and `omni bench` whole on a tiny model."""
+
+import ast
+import json
+from pathlib import Path
+
+import pytest
+import torch
+
+from omni.bench import ruler
+from omni.bench.ruler import Clock, Record
+from omni.bench.workload import Workload
+
+BENCH = Path(ruler.__file__).parent
+MB = 1 << 20
+
+
+def stream(session, times, name="text", n=1):
+    return [Record(session, name, i * n, t, n) for i, t in enumerate(times)]
+
+
+def test_lateness_is_against_the_clock():
+    clocks = {"text": Clock(start=1.0, rate=10, tolerance=(0.0, 0.1, 0.5))}
+    rs = stream(0, [0.9, 1.1, 1.5])
+    assert ruler.lateness(rs, clocks) == pytest.approx([-0.1, 0.0, 0.3])
+    assert ruler.lateness(stream(0, [5.0], "hidden"), clocks) == []  # no clock, nothing to be late for
+    # One session late by 0.3: on time only at the loosest grade.  A session that said nothing is not on time.
+    assert ruler.on_time(rs + stream(1, [0.5, 0.6]), clocks, sessions=3) == [1, 1, 2]
+
+
+def test_an_arrival_is_as_late_as_its_first_position():
+    clocks = {"audio": Clock(start=0.0, rate=24000)}
+    assert ruler.lateness([Record(0, "audio", 24000, 1.5, 4800)], clocks) == pytest.approx([0.5])
+
+
+def test_capacity_is_the_most_sessions_all_on_time():
+    runs = [(1, [1, 1, 1]), (2, [2, 2, 2]), (4, [3, 4, 4]), (8, [2, 5, 8])]
+    assert ruler.capacity(runs) == [2, 4, 8]
+    assert ruler.capacity([(1, [0, 0, 0])]) == [0, 0, 0]
+
+
+def test_the_old_readings_as_vllm_defines_them():
+    rs = stream(0, [0.2, 0.3, 0.5, 0.6])
+    assert ruler.ttft(rs) == 0.2 and ruler.e2el(rs) == 0.6
+    assert ruler.itl(rs) == pytest.approx([0.1, 0.2, 0.1])
+    assert ruler.tpot(rs) == pytest.approx(0.4 / 3)  # the first token is not in it
+    assert ruler.tpot(rs[:1]) is None
+    audio = stream(0, [0.5, 1.0], "audio", n=24000)
+    assert ruler.rtf(audio, 24000) == pytest.approx(0.5)
+
+
+def test_full_duplex_readings():
+    rs = stream(0, [1.0, 2.0, 2.3])
+    assert ruler.response_delay(rs, stopped=1.4) == pytest.approx(0.6)
+    assert ruler.response_delay(rs, stopped=3.0) is None
+    assert ruler.stop_delay(rs, truncated=2.1) == pytest.approx(0.2)
+    assert ruler.stop_delay(rs, truncated=2.5) == 0.0
+
+
+def test_the_ruler_does_not_import_the_engine():
+    for name in ("ruler", "workload", "client"):
+        for node in ast.walk(ast.parse((BENCH / f"{name}.py").read_text())):
+            if isinstance(node, ast.ImportFrom):
+                assert node.level <= 1 and (node.level == 0 or node.module in ("ruler", "workload")), (name, node.module)
+            if isinstance(node, ast.Import | ast.ImportFrom):
+                assert "omni" not in (getattr(node, "module", None) or "") and all("omni" not in a.name for a in node.names)
+
+
+def test_workloads_load_and_no_two_sessions_share_a_first_input():
+    for path in sorted((BENCH / "workloads").glob("*.json")):
+        w = Workload.load(path.stem)
+        assert w.name == path.stem and w.clocks and w.hash == Workload.load(str(path)).hash
+        a, b = w.sessions(16, "x"), w.sessions(16, "y")
+        assert len({s.input.split()[0] for s in a + b}) == 32
+        assert a == w.sessions(16, "x")
+
+
+def test_search_doubles_then_bisects():
+    from omni.bench.local import search
+
+    tried = []
+    runs = search(lambda n: (tried.append(n), [min(n, 11)] * 3)[1], most=64)
+    assert tried == [1, 2, 4, 8, 16, 12, 10, 11] and ruler.capacity(runs) == [11, 11, 11]
+    assert ruler.capacity(search(lambda n: [n] * 3, most=5)) == [5, 5, 5]
+
+
+@pytest.fixture(scope="module")
+def benched(tmp_path_factory):
+    pytest.importorskip("transformers")
+    from test_llama import make
+    from test_server import make_tokenizer
+
+    from omni.bench.local import bench
+
+    path = tmp_path_factory.mktemp("model")
+    make("llama", path)
+    make_tokenizer(path)
+    w = path / "tiny.json"
+    w.write_text(json.dumps({"name": "tiny", "endpoint": "completions", "request": {"max_tokens": 6, "temperature": 0, "ignore_eos": True},
+                             "streams": {"text": {"start": 30.0, "rate": 1, "tolerance": [0, 1, 2]}}, "audit": 0.0,
+                             "inputs": ["t5 t17 t42 t9", "t77 t3 t100"]}))
+    kept = {}
+    result = bench("llm", str(path), "cpu", str(w), most=3, out=str(path / "result.json"), say=lambda _: None,
+                   memory=32 * MB, dtype=torch.float32, journal=kept)
+    return result, kept["journal"], path
+
+
+def test_bench_writes_one_result(benched):
+    result, _, path = benched
+    assert result["capacity"] == {"tight": 3, "target": 3, "loose": 3}  # the clock is generous; `most` stops it
+    assert [r["sessions"] for r in result["runs"]] == [1, 2, 3]
+    assert result["readings"]["streams"]["text"]["positions"] == 3 * 6
+    assert result["audit"]["same_output"] is True and result["workload"]["hash"]
+    assert json.loads((path / "result.json").read_text())["records"] == result["records"]
+
+
+def test_attribution_sums_to_the_whole(benched):
+    """The pieces are the engine's time to the position, no more and no less; the client saw it later."""
+    result, journal, _ = benched
+    from omni.bench.explain import attribute
+
+    for session in sorted({a[0] for _, name, a, _ in journal.inputs if name == "open"}):
+        for pos in (0, 5):
+            a = attribute(journal, session, "lm.text", pos)
+            assert sum(r["waiting"] + r["computing"] for r in a["nodes"].values()) == pytest.approx(a["total"], abs=1e-9)
+            assert a["nodes"]["lm"]["computing"] > 0
+    first = result["attribution"]["lm.text"]
+    assert 0 < first["total"] <= first["client"]
+
+
+def test_replay_is_the_run_again(benched):
+    """Deterministic, and position for position what the engine made; more sessions and cheaper steps are other runs."""
+    _, journal, _ = benched
+    from omni.bench.replay import replay
+
+    again = replay(journal)
+    assert again == replay(journal)
+    made = sorted((s, st, p, n) for _, s, st, p, n in journal.outputs)
+    opens = [a[0] for _, name, a, _ in journal.inputs if name == "open"]
+    assert sorted((opens[r.session - 1], r.stream, r.pos, r.n) for r in again) == made
+    many = replay(journal, sessions=16, pattern=1)
+    assert len({r.session for r in many}) == 16 and len(many) == 16 * 6
+    fast = replay(journal, sessions=16, pattern=1, cost={"lm": 0.5})
+    assert max(r.t for r in fast) < max(r.t for r in many)
+
+
+def test_what_a_session_samples_does_not_depend_on_its_batch(tmp_path):
+    """Sampling at temperature 1, alone and then among others at a different batch size: the same tokens.  A draw
+    is named by its session and position (omni.batch.uniform), not taken from a state the batch shares."""
+    pytest.importorskip("transformers")
+    from test_llama import make
+
+    from omni import pipeline
+    from omni.engine import Engine, chunk_for
+    from omni.models import decoder
+
+    make("llama", tmp_path)
+
+    def run(prompts: dict[int, list[int]], batch: int) -> dict[int, list[int]]:
+        lm = decoder(str(tmp_path), dtype=torch.float32, max_num_batched_tokens=batch)
+        engine = Engine("cpu", 32 * MB, chunk_for([lm]))
+        engine.add(lm)
+        engine.next_id = min(prompts)
+        said = {s: [] for s in prompts}
+        for s, p in sorted(prompts.items()):
+            engine.next_id = s
+            engine.open(pipeline.llm("lm"), {"lm": ("tokens", p)}, {"lm": {"max_new": 12, "eos": [], "temperature": 1.0, "top_k": 20}},
+                        on_event=lambda e: e[0] == "output" and said[e[1]].extend(e[5][1]))
+        while engine.step():
+            pass
+        return said
+
+    prompts = {s: [3 + s, 17, 42, 9 * s % 100] for s in range(1, 6)}
+    together = run(prompts, 64)
+    assert len({tuple(t) for t in together.values()}) > 1  # it does sample
+    assert run(prompts, 5) == together  # other batches, the same answers
+    assert run({3: prompts[3]}, 64)[3] == together[3]  # alone, the same answer

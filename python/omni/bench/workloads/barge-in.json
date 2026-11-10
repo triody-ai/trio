@@ -1,0 +1,13 @@
+{
+  "name": "barge-in",
+  "about": "The listener cuts every answer off two seconds in. What matters is how fast the engine stops.",
+  "endpoint": "completions",
+  "streams": {"text": {"start": 1.0, "rate": 20, "tolerance": [0.25, 0.5, 1.0]}},
+  "request": {"max_tokens": 512, "temperature": 0, "ignore_eos": true},
+  "truncate": 2.0,
+  "inputs": [
+    "Tell a long story about a lighthouse keeper.",
+    "List everything you know about rivers, at length.",
+    "Recite the history of the clock, slowly and in detail."
+  ]
+}

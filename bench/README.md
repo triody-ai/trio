@@ -1,5 +1,14 @@
 # Benchmarks
 
+`omni bench <pipeline>` is the ruler: how many sessions one machine keeps on
+time, where the first position's time went, and TTFT / TPOT / E2EL / RTF read
+from the same records.  [docs/BENCH.md](../docs/BENCH.md) defines every
+reading; the code is `python/omni/bench/`.  Against a server that is already
+running, any engine's: `python -m omni.bench.client --url ... --model ...`.
+
+The scripts below came first and are still what the comparisons in
+`results/` were made with.
+
 `load.py` drives any OpenAI-compatible server with streaming completions
 and reports time to first token, time per output token and output
 throughput at a fixed concurrency.

@@ -1,6 +1,6 @@
 # Benchmark
 
-2026-11-10 · 设计稿，还没有实现
+2026-11-10 · 设计稿。实现到哪一步见文末「实现」
 
 ## 一句话
 
@@ -30,6 +30,9 @@
 ```json
 {"session": 17, "stream": "code2wav.audio", "pos": 4800, "t": 1.2731}
 ```
+
+一次到达带来不止一个位置时（一块音频），记第一个位置，另加 `"n"`：这一块里最
+早到期的就是它。
 
 `t` 是客户端的钟，从 session 打开算起。流的时钟（`start`、`rate`、`lead`）写在
 workload 里，不在记录里：同一份记录可以对着不同的时钟读。
@@ -190,6 +193,23 @@ workload 里，不在记录里：同一份记录可以对着不同的时钟读�
 8. 带截断的 workload 和全双工的两个读数。
 
 前五步做完，才值得给自动化优化循环写第一个任务。
+
+## 实现
+
+| 顺序 | 在哪 | 状态 |
+|---|---|---|
+| 1 记录、两种读法、`omni bench` | `omni/bench/ruler.py`、`workload.py`、`client.py`、`local.py` | 有。`bench/load.py`、`bench/pipelines.py`、`bench/h3/` 还没并进来：云上的对比脚本靠它们的输出格式 |
+| 2 采样按 session 播种 | `omni/batch.py` 的 `uniform`：一次抽样由（session、位置、第几次）命名，没有状态 | 有，`tests/test_bench.py` 守着 |
+| 3 归因 | `omni/journal.py` 记，`omni/bench/explain.py` 读 | 有。两栏：等调度、在算；等输入是它上面各行之和 |
+| 4 回放 | `omni/bench/replay.py` | 有。输出带页的节点（thinker 给 talker 的向量）还没试过 |
+| 5 组合误差 | `ruler.composition_error`，`omni bench` 每次都报 | 有 |
+| 6 缓存打散、重复输入的审计 | `Workload.sessions`、`local.audit` | 有 |
+| 7 `--repeats` | `omni bench --repeats N` | 有 |
+| 8 截断、全双工的两个读数 | `workloads/barge-in.json`、`ruler.response_delay`、`ruler.stop_delay` | 读数有。HTTP 的截断是断开连接，断开之后客户端看不到东西，停止延迟要等 `/v1/realtime` 的客户端 |
+
+尺子在 `python/omni/bench/` 而不是仓库根的 `bench/`：`omni bench` 要能从装好的包里
+跑。`ruler`、`workload`、`client` 三个文件不 import 引擎，有测试守着；它们可以整个
+目录拷去量别的引擎（`python -m omni.bench.client --url ...`）。
 
 ## 不做
 

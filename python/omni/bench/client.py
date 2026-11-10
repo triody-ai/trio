@@ -1,0 +1,117 @@
+"""The client: opens a workload's sessions against a server and writes down when each position arrived.
+
+    python -m omni.bench.client --url http://localhost:8000 --model NAME --workload chat --sessions 32
+
+Only what comes off the wire is timed, so this measures omni, vLLM or anything else that speaks the same API
+the same way.  Streaming must be real: a server that sends everything at once is late on every position but
+the last.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import base64
+import json
+import time
+import uuid
+from dataclasses import dataclass, field
+
+import httpx
+
+from .ruler import Record, read
+from .workload import Session, Workload
+
+
+@dataclass
+class Run:
+    records: list[Record] = field(default_factory=list)
+    text: dict[int, str] = field(default_factory=dict)  # what each session said, for the audits
+    truncated: dict[int, float] = field(default_factory=dict)
+    failed: dict[int, str] = field(default_factory=dict)
+
+
+def _body(w: Workload, model: str, s: Session) -> tuple[str, dict]:
+    if w.endpoint == "speech":
+        return "/v1/audio/speech", {"model": model, "input": s.input, **w.request}
+    if w.endpoint == "chat":
+        return "/v1/chat/completions", {"model": model, "messages": [{"role": "user", "content": s.input}], "stream": True, **w.request}
+    return "/v1/completions", {"model": model, "prompt": s.input, "stream": True, **w.request}
+
+
+def _deltas(line: str) -> tuple[str, bytes]:
+    """The text and the audio of one server-sent line, in OpenAI's shape or vLLM-Omni's (audio in `content`)."""
+    if not line.startswith("data: ") or line == "data: [DONE]":
+        return "", b""
+    chunk = json.loads(line[6:])
+    if not chunk.get("choices"):
+        return "", b""
+    choice = chunk["choices"][0]
+    delta = choice.get("delta") or {}
+    audio, content = delta.get("audio") or {}, delta.get("content") or choice.get("text") or ""
+    if chunk.get("modality") == "audio" and content:
+        audio, content = {"data": content}, ""
+    pcm = base64.b64decode(audio["data"]) if audio.get("data") else b""
+    return content or audio.get("transcript") or "", pcm[44:] if pcm[:4] == b"RIFF" else pcm
+
+
+async def session(client: httpx.AsyncClient, url: str, model: str, w: Workload, i: int, s: Session, t0: float, run: Run) -> None:
+    await asyncio.sleep(max(0.0, t0 + s.at - time.perf_counter()))
+    path, body = _body(w, model, s)
+    opened = time.perf_counter()
+    pos = {"text": 0, "audio": 0}
+    said: list[str] = []
+
+    def arrived(stream: str, n: int) -> None:
+        if n:
+            run.records.append(Record(i, stream, pos[stream], time.perf_counter() - opened, n))
+            pos[stream] += n
+
+    try:
+        async with client.stream("POST", url + path, json=body, timeout=600) as r:
+            r.raise_for_status()
+            stream = r.aiter_bytes() if w.endpoint == "speech" else r.aiter_lines()
+            async for piece in stream:
+                if s.truncate is not None and time.perf_counter() - opened >= s.truncate:
+                    run.truncated[i] = time.perf_counter() - opened
+                    break  # leaving the block closes the connection: an HTTP client's truncate
+                if w.endpoint == "speech":
+                    arrived("audio", len(piece) // 2)
+                    continue
+                words, pcm = _deltas(piece)
+                said.append(words)
+                arrived("text", 1 if words else 0)
+                arrived("audio", len(pcm) // 2)
+    except httpx.HTTPError as e:
+        run.failed[i] = f"{type(e).__name__}: {e}"
+    run.text[i] = "".join(said)
+
+
+async def drive(url: str, model: str, w: Workload, sessions: list[Session]) -> Run:
+    run = Run()
+    limits = httpx.Limits(max_connections=None, max_keepalive_connections=0)
+    async with httpx.AsyncClient(limits=limits) as client:
+        t0 = time.perf_counter()
+        await asyncio.gather(*(session(client, url, model, w, i, s, t0, run) for i, s in enumerate(sessions)))
+    run.records.sort(key=lambda r: (r.session, r.stream, r.pos))
+    return run
+
+
+def main(argv: list[str] | None = None) -> None:
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    p.add_argument("--url", default="http://localhost:8000")
+    p.add_argument("--model", required=True)
+    p.add_argument("--workload", default="chat")
+    p.add_argument("--sessions", type=int, default=32)
+    p.add_argument("--records", help="write every record here, a JSON object a line")
+    a = p.parse_args(argv)
+    w = Workload.load(a.workload)
+    run = asyncio.run(drive(a.url, a.model, w, w.sessions(a.sessions, uuid.uuid4().hex)))
+    if a.records:
+        with open(a.records, "w") as f:
+            f.writelines(json.dumps(r.json()) + "\n" for r in run.records)
+    print(json.dumps({"workload": w.name, "hash": w.hash, "failed": run.failed, **read(run.records, w.clocks, a.sessions, run.truncated)}, indent=2))
+
+
+if __name__ == "__main__":
+    main()

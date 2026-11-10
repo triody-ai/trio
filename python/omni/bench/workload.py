@@ -1,0 +1,51 @@
+"""A workload is a file: which sessions, what each is given and when, where it is truncated, and the clock of
+every stream it reads (docs/BENCH.md: Workload 是数据).  It has no concept a session lacks."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+from .ruler import Clock
+
+HERE = Path(__file__).parent / "workloads"
+#: The workload a pipeline is measured with when none is named.
+DEFAULT = {"llm": "chat", "orpheus": "speech", "qwen-omni": "spoken-chat", "qwen3-omni": "spoken-chat"}
+
+
+@dataclass(frozen=True)
+class Session:
+    at: float  # when it opens, seconds into the run: arrivals are open-loop, nobody waits for anybody
+    input: str
+    truncate: float | None  # seconds after it opens
+
+
+@dataclass(frozen=True)
+class Workload:
+    name: str
+    endpoint: str  # completions | chat | speech
+    clocks: dict[str, Clock]
+    inputs: tuple[str, ...]
+    request: dict
+    stagger: float
+    truncate: float | None
+    audit: float  # the same input sent again may not be faster than this share of the first time
+    hash: str
+
+    @classmethod
+    def load(cls, name: str) -> Workload:
+        path = Path(name) if name.endswith(".json") else HERE / f"{name}.json"
+        text = path.read_text()
+        d = json.loads(text)
+        clocks = {s: Clock(c["start"], c["rate"], tuple(c["tolerance"])) for s, c in d["streams"].items()}
+        return cls(d["name"], d["endpoint"], clocks, tuple(d["inputs"]), d.get("request", {}), d.get("stagger", 0.0),
+                   d.get("truncate"), d.get("audit", 0.5), hashlib.sha256(text.encode()).hexdigest()[:16])
+
+    def sessions(self, n: int, nonce: str) -> list[Session]:
+        """`n` sessions.  Each one's input opens with a mark no other session of any run has: pages are indexed
+        by content, and a prompt seen before would make a second run faster for nothing.  Within a session the
+        cache is the engine's to use."""
+        return [Session(i * self.stagger, f"[{hashlib.sha256(f'{nonce}/{i}'.encode()).hexdigest()[:12]}] "
+                        f"{self.inputs[i % len(self.inputs)]}", self.truncate) for i in range(n)]
