@@ -248,9 +248,21 @@ a step takes twice its time and every call is late together. One run in two had 
 at 128 both did, and long ones. It is the only thing between these numbers and "no frame late", and it is
 not understood.
 
-Not done: a call whose path to the server is slower than another's arrives that much out of step, and the
-server does not yet tell it so; on one machine the wire is the same for all, and the hold takes up a few
-milliseconds of difference.
+That asked the client to keep time, and a client's packets do not: two callers on different networks arrive
+out of step by the difference of their paths, whatever they were told. So it was replaced by the beat
+(`server: calls are given on the server's beat`). The server takes a frame from every call's microphone on its
+own beat and gives them to the engine together; nothing is asked of a client. Where a call's frames begin is
+the server's to say, so on a call's first beat it makes the frame up with silence, and after that a frame's
+worth has come by every beat: a client that sends 20 ms at a time waits a message for the beat, not half a
+frame. One that sends a whole frame at a time waits out its phase, 40 ms in the mean, and should send less at
+a time; the page at `/` and the `call` workloads now send 20 ms. The server says how much silence it put first
+(`session.updated`, `audio_start_ms`), and the ruler reads its frames that much sooner due, or the server
+would be read early.
+
+**The beat has not been run on a GPU.** Its slicing and its giving are tested on a CPU (`tests/test_server.py`),
+the client against a server that plays its part (`tests/test_bench.py`); the table above is the clock kept by
+the client, which the beat replaces. What it should give is that table's medians plus the message a call
+keeps in hand, 20 ms: 64 calls near 65 ms, inside a frame, and 128 near 88, outside it.
 
 ### Part of the stall was the ruler's
 

@@ -1,6 +1,6 @@
 {
   "name": "call",
-  "about": "A phone call, full duplex: a frame of microphone every 80 ms in real time for 30 s, a frame of the model's voice back for each. The clock starts 15 s after the line opens, when the model has read its system prompt; calls that come in together share it. A frame is late when it comes more than a frame after the microphone gave its own.",
+  "about": "A phone call, full duplex: the microphone 20 ms at a time in real time for 30 s, a frame of the model's voice back for each. The clock starts 15 s after the line opens, when the model has read its system prompt; calls that come in together share it. A frame is late when it comes more than a frame after the microphone gave its own.",
   "endpoint": "realtime",
   "streams": {
     "audio": {
@@ -20,7 +20,8 @@
     "frame": 1920,
     "rate": 24000,
     "voice": "NATF2",
-    "temperature": 0.8
+    "temperature": 0.8,
+    "chunk": 480
   },
   "inputs": [
     "You are a wise and friendly teacher. Answer questions or provide advice in a clear and engaging way."

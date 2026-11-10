@@ -99,3 +99,77 @@ def test_a_text_server_takes_no_clips(served):
     part = {"type": "input_audio", "input_audio": {"data": "AAAA", "format": "wav"}}
     r = client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": [part]}]})
     assert r.status_code == 400 and "no clips or images" in r.json()["error"]
+
+
+def test_a_call_is_cut_to_the_servers_beat():
+    """A call's microphone as the beat takes it.  20 ms at a time: the first frame is made up with silence and a
+    message is left behind, after which every beat finds a frame.  A whole frame at a time: there is nothing to
+    trim, and the call's frame waits for the beat.  Behind by more than two frames, the oldest is let go."""
+    from omni.server import Mic
+
+    frame, chunk = 3840, 960
+    mic = Mic(frame)
+    assert mic.take() == (None, 0)  # nothing has come: the beat goes without the call
+    mic.push(b"\1" * chunk)
+    mic.push(b"\2" * chunk)
+    pcm, silence = mic.take()
+    assert silence == frame - chunk and pcm == bytes(silence) + b"\1" * chunk and bytes(mic.pcm) == b"\2" * chunk
+    for _ in range(3):
+        for _ in range(4):
+            mic.push(b"\3" * chunk)
+        pcm, silence = mic.take()
+        assert len(pcm) == frame and silence == 0 and len(mic.pcm) == chunk  # in step, a message in hand
+    assert mic.take() == (None, 0)  # a beat with nothing new: missed, not made up
+    whole = Mic(frame)
+    whole.push(b"\4" * frame)
+    pcm, silence = whole.take()
+    assert silence == frame // 2 and len(whole.pcm) == frame // 2
+    late = Mic(frame)
+    late.push(b"\5" * frame)
+    late.take()
+    late.push(b"\6" * (4 * frame))
+    assert late.take()[0] is not None and len(late.pcm) == frame // 2 + 2 * frame
+    assert [len(f) for f in late.rest()] == [frame, frame] and not late.pcm
+
+
+def test_calls_out_of_step_are_given_on_one_beat():
+    """Three callers who picked up 23 ms apart and send 20 ms at a time.  Each is dated on its first beat, and
+    from then on a beat gives the engine a frame from every one of them together, one append for all."""
+    import asyncio
+    import time
+    from types import SimpleNamespace
+
+    from omni.server import Mic, duplex_frame
+
+    frame = 2 * duplex_frame()
+    appends, clocks, said = [], [], []
+    engine = SimpleNamespace(append_all=lambda given: appends.append((time.monotonic(), [s for s, _, _ in given])),
+                             clock=lambda session, stream, clock: clocks.append((session, stream)))
+    server = SimpleNamespace(mics={}, epoch=time.monotonic(), sample_rate=24000, engine=engine, beating=None)
+
+    async def caller(session: int, after: float) -> None:
+        await asyncio.sleep(after)
+
+        async def say(event):
+            said.append((session, event["session"]["audio_start_ms"]))
+
+        mic = server.mics[session] = Mic(frame, say)
+        for _ in range(20):  # 400 ms of microphone
+            mic.push(bytes(960))
+            await asyncio.sleep(0.02)
+
+    async def run() -> None:
+        callers = [asyncio.ensure_future(caller(s, 0.023 * s)) for s in (1, 2, 3)]
+        await asyncio.sleep(0.03)
+        beat = asyncio.ensure_future(Server.beat(server))
+        await asyncio.gather(*callers)
+        server.mics.clear()
+        await beat
+
+    asyncio.run(run())
+    whole = [sessions for _, sessions in appends if len(sessions) == 3]
+    assert len(whole) >= 3 and all(sorted(s) == [1, 2, 3] for s in whole)  # every beat, once all three have begun
+    times = [t for t, sessions in appends if len(sessions) == 3]
+    assert all(abs((b - a) - 0.08) < 0.02 for a, b in zip(times, times[1:]))  # a beat a frame time
+    assert sorted(clocks) == sorted((s, stream) for s in (1, 2, 3) for stream in ("mic", "mimi_dec.pcm"))
+    assert sorted(s for s, _ in said) == [1, 2, 3] and all(-80 <= ms <= 0 for _, ms in said)

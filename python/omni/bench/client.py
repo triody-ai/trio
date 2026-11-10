@@ -105,25 +105,26 @@ def _voiced(pcm: bytes, level: int) -> bool:
 
 
 def _microphone(w: Workload, s: Session) -> list[str]:
-    """The call's microphone, a message a frame: the workload's clip (a mono PCM16 wav, the same for every caller),
-    or with none a quiet room, each caller's own."""
+    """The call's microphone, a message a chunk (a frame unless the workload says less): the workload's clip (a
+    mono PCM16 wav, the same for every caller), or with none a quiet room, each caller's own."""
     import random
     import wave
 
     frame, rate, seconds = w.request.get("frame", 1920), w.request.get("rate", 24000), w.request["seconds"]
-    n = int(seconds * rate / frame)
+    chunk = w.request.get("chunk", frame)
+    samples = int(seconds * rate / frame) * frame
     if w.request.get("clip"):
         with wave.open(w.request["clip"]) as f:
-            pcm = f.readframes(n * frame)
-        pcm += bytes(2 * n * frame - len(pcm))
+            pcm = f.readframes(samples)
+        pcm += bytes(2 * samples - len(pcm))
     else:
         noise = random.Random(s.input)
-        pcm = b"".join(noise.randrange(-64, 64).to_bytes(2, "little", signed=True) for _ in range(n * frame))
-    return [json.dumps({"type": "input_audio_buffer.append", "audio": base64.b64encode(pcm[2 * k * frame: 2 * (k + 1) * frame]).decode()})
-            for k in range(n)]
+        pcm = b"".join(noise.randrange(-64, 64).to_bytes(2, "little", signed=True) for _ in range(samples))
+    return [json.dumps({"type": "input_audio_buffer.append", "audio": base64.b64encode(pcm[2 * k: 2 * (k + chunk)]).decode()})
+            for k in range(0, samples, chunk)]
 
 
-CALL = ("frame", "rate", "seconds", "voiced", "clip", "settle", "grace")  # the request's fields that are the client's own
+CALL = ("frame", "rate", "seconds", "voiced", "clip", "settle", "grace", "chunk")  # the request's fields that are the client's own
 
 
 async def call(url: str, w: Workload, i: int, s: Session, t0: float, run: Run, mic: list[str]) -> None:
@@ -135,7 +136,8 @@ async def call(url: str, w: Workload, i: int, s: Session, t0: float, run: Run, m
     import websockets
 
     await asyncio.sleep(max(0.0, t0 + s.at - time.perf_counter()))
-    period = w.request.get("frame", 1920) / w.request.get("rate", 24000)
+    rate = w.request.get("rate", 24000)
+    period = w.request.get("chunk", w.request.get("frame", 1920)) / rate  # the microphone's: a message every so long
     session = {k: v for k, v in w.request.items() if k not in CALL} | {"instructions": s.input}
     opened = t0 + s.at + w.request.get("settle", 0.0)
     heard = 0
@@ -145,11 +147,6 @@ async def call(url: str, w: Workload, i: int, s: Session, t0: float, run: Run, m
             while (msg := json.loads(await ws.recv())).get("type") != "session.updated":
                 pass
             opened = max(opened, time.perf_counter())
-            # A server that gives a frame clock is kept: the call starts on the first of its frames from here, as
-            # a caller's phone would.  The clock the ruler reads against is still this call's own.
-            if (starts := msg.get("session", {}).get("frame_starts_in_ms")) is not None:
-                grid = time.perf_counter() + starts / 1e3
-                opened = grid + period * max(0, -(-(opened - grid) // period))
 
             async def speak() -> None:
                 for k, frame in enumerate(mic):
@@ -163,6 +160,7 @@ async def call(url: str, w: Workload, i: int, s: Session, t0: float, run: Run, m
 
             speaking = asyncio.ensure_future(speak())
             said = []
+            before = 0.0  # how long before the call's own frames the server's begin, once it has said
             # The line is given a few seconds past the call's length to say it is done; a server that never does
             # is hung up on, and the records say what came.
             over = opened + len(mic) * period + w.request.get("grace", 5.0)
@@ -176,8 +174,13 @@ async def call(url: str, w: Workload, i: int, s: Session, t0: float, run: Run, m
                     except websockets.ConnectionClosed:
                         break
                     msg = json.loads(raw)
-                    if msg["type"] == "response.output_audio.delta":
-                        at = time.perf_counter() - opened
+                    if msg["type"] == "session.updated" and "audio_start_ms" in msg.get("session", {}):
+                        # The server cut its frames to its own beat and put silence before the call's audio: its
+                        # frame k ends that much before the call's own, and is due when the call had sent that
+                        # far, a whole message at a time.  Without this the ruler would read the server early.
+                        before = (-msg["session"]["audio_start_ms"] / 1e3) // period * period
+                    elif msg["type"] == "response.output_audio.delta":
+                        at = time.perf_counter() - opened + before
                         run.records.append(Record(i, "audio", heard, at))
                         if s.truncate is not None and _voiced(base64.b64decode(msg["delta"]), w.request.get("voiced", 500)):
                             run.records.append(Record(i, "voice", heard, at))  # the frames with someone speaking in them

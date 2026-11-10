@@ -32,7 +32,7 @@
   <div id="said"></div>
 </main>
 <script>
-const RATE = 24000, FRAME = 1920;
+const RATE = 24000, FRAME = 1920, CHUNK = 480;
 const $ = (id) => document.getElementById(id);
 let ws, ctx, source, worklet, playAt = 0, calling = false;
 
@@ -47,15 +47,16 @@ async function voices() {
 function b64(bytes) { let s = ""; for (const b of bytes) s += String.fromCharCode(b); return btoa(s); }
 function unb64(s) { const b = atob(s), a = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) a[i] = b.charCodeAt(i); return a; }
 
-// The worklet hands 1920 samples of float at a time; here they become PCM16 and go up as a frame.
+// The worklet hands 20 ms of float at a time; here it becomes PCM16 and goes up.  The server cuts the frames, on a
+// beat every call shares: sent a little at a time, a call waits for that beat no longer than a message.
 const workletCode = `
 class Frames extends AudioWorkletProcessor {
-  constructor() { super(); this.buf = new Float32Array(${FRAME}); this.n = 0; this.port.onmessage = () => { this.n = 0; }; }
+  constructor() { super(); this.buf = new Float32Array(${CHUNK}); this.n = 0; }
   process(inputs) {
     const x = inputs[0][0]; if (!x) return true;
     for (let i = 0; i < x.length; i++) {
       this.buf[this.n++] = x[i];
-      if (this.n === ${FRAME}) { this.port.postMessage(this.buf); this.buf = new Float32Array(${FRAME}); this.n = 0; }
+      if (this.n === ${CHUNK}) { this.port.postMessage(this.buf); this.buf = new Float32Array(${CHUNK}); this.n = 0; }
     }
     return true;
   }
@@ -97,9 +98,7 @@ async function start() {
   };
   ws.onmessage = (e) => {
     const m = JSON.parse(e.data);
-    // The server's frame clock: start a frame when it says, and every frame after ends with everyone else's.
-    if (m.type === "session.updated" && m.session.frame_starts_in_ms != null) setTimeout(() => worklet.port.postMessage("start"), m.session.frame_starts_in_ms);
-    else if (m.type === "response.output_audio.delta") play(unb64(m.delta));
+    if (m.type === "response.output_audio.delta") play(unb64(m.delta));
     else if (m.type === "response.output_audio_transcript.delta") $("said").append(document.createTextNode(m.delta));
     else if (m.type === "error") $("state").textContent = m.error.message;
     else if (m.type === "response.done") stop();

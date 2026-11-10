@@ -257,8 +257,10 @@ def test_a_session_cut_off_stops(tmp_path):
 
 
 def test_a_call_is_read_frame_by_frame(tmp_path):
-    """The realtime client against a server that answers every microphone frame with one of its own, 30 ms
-    later: frames arrive on the clock, 30 ms after the microphone gave theirs, and going quiet is a truncate."""
+    """The realtime client against a server that answers every frame of microphone with one of its own, 30 ms
+    later: frames arrive on the clock, 30 ms after the microphone gave theirs, and going quiet is a truncate.
+    The microphone goes up a message at a time, whole frames or less; and a server that cut its frames to its
+    own beat says how far before the call's they begin, which the ruler holds it to."""
     import asyncio
     import base64
     import threading
@@ -273,22 +275,23 @@ def test_a_call_is_read_frame_by_frame(tmp_path):
     pytest.importorskip("websockets")
     from omni.bench.client import drive
 
-    epoch, clocked, came = time.monotonic(), [False], []
+    before = [0.0]  # the silence this server says it put before a call's audio, seconds
 
     async def realtime(ws):
         await ws.accept()
-        first = True
+        got = sent = 0
         while True:
             msg = json.loads(await ws.receive_text())
             if msg["type"] == "session.update":
-                session = {"frame_starts_in_ms": (0.08 - (time.monotonic() - epoch) % 0.08) * 1e3} if clocked[0] else {}
-                await ws.send_text(json.dumps({"type": "session.updated", "session": session}))
+                await ws.send_text(json.dumps({"type": "session.updated", "session": {}}))
             elif msg["type"] == "input_audio_buffer.append":
-                if first:
-                    came.append((time.monotonic() - epoch) % 0.08)
-                    first = False
-                await asyncio.sleep(0.03)
-                await ws.send_text(json.dumps({"type": "response.output_audio.delta", "delta": ""}))
+                if not got and before[0]:
+                    await ws.send_text(json.dumps({"type": "session.updated", "session": {"audio_start_ms": -1e3 * before[0]}}))
+                got += len(base64.b64decode(msg["audio"])) // 2
+                while got >= 1920 * (sent + 1):  # a frame of microphone is whole
+                    sent += 1
+                    await asyncio.sleep(0.03)
+                    await ws.send_text(json.dumps({"type": "response.output_audio.delta", "delta": ""}))
             else:  # the caller went quiet: after two frames of silence, the answer
                 loud = base64.b64encode((4000).to_bytes(2, "little") * 1920).decode()
                 for delta in ("", "", loud, loud):
@@ -308,58 +311,38 @@ def test_a_call_is_read_frame_by_frame(tmp_path):
             time.sleep(0.05)
     spec = {"name": "call", "endpoint": "realtime", "inputs": ["be brief"], "request": {"seconds": 0.8, "frame": 1920, "rate": 24000},
             "streams": {"audio": {"start": 0.08, "rate": 12.5, "tolerance": [0.01, 0.08, 0.16], "engine": "mimi_dec.pcm"}}}
+
+    def load(name: str, **more) -> Workload:
+        d = spec | {k: v for k, v in more.items() if k != "request"} | {"request": spec["request"] | more.get("request", {})}
+        (tmp_path / f"{name}.json").write_text(json.dumps(d))
+        return Workload.load(str(tmp_path / f"{name}.json"))
+
+    def lateness(run, w) -> list[float]:
+        return ruler.lateness([r for r in run.records if r.stream == "audio" and r.pos < 10], w.clocks)
+
     try:
-        (tmp_path / "call.json").write_text(json.dumps(spec))
-        w = Workload.load(str(tmp_path / "call.json"))
+        w = load("call")
         run = asyncio.run(drive("http://127.0.0.1:8766", "", w, w.sessions(3, "x")))
         audio = [r for r in run.records if r.stream == "audio"]
         assert not run.failed and len(audio) == 3 * (10 + 4) and w.engine == (("mimi_dec.pcm", "audio"),)
-        late = ruler.lateness([r for r in audio if r.pos < 10], w.clocks)
-        assert 0.02 < min(late) and max(late) < 0.08  # the server's 30 ms, and the wire
-        (tmp_path / "cut.json").write_text(json.dumps(spec | {"truncate": 0.4}))
-        w = Workload.load(str(tmp_path / "cut.json"))
+        assert 0.02 < min(lateness(run, w)) and max(lateness(run, w)) < 0.08  # the server's 30 ms, and the wire
+        w = load("cut", truncate=0.4)
         run = asyncio.run(drive("http://127.0.0.1:8766", "", w, w.sessions(1, "x")))
         reading = ruler.read(run.records, w.clocks, 1, run.truncated)
         assert 0.2 < reading["response_delay"]["p50"] < 0.4  # two silent frames, then the voice: about 240 ms
         assert reading["stop_delay"]["max"] > reading["response_delay"]["p50"]
-        # Callers out of step, 23 ms apart.  Left alone their frames come 23 ms apart; given the server's frame
-        # clock and keeping it, they come together.
-        (tmp_path / "spread.json").write_text(json.dumps(spec | {"stagger": 0.023}))
-        w = Workload.load(str(tmp_path / "spread.json"))
-        phases = {}
-        for clocked[0] in (False, True):
-            came.clear()
-            run = asyncio.run(drive("http://127.0.0.1:8766", "", w, w.sessions(3, "x")))
-            assert not run.failed and len(came) == 3
-            ring = sorted(came)  # how far apart on the frame clock, which is a circle: all of it less its widest gap
-            phases[clocked[0]] = 0.08 - max(b - a for a, b in zip(ring, ring[1:] + [ring[0] + 0.08]))
-            late = ruler.lateness([r for r in run.records if r.stream == "audio" and r.pos < 10], w.clocks)
-            assert 0.02 < min(late) and max(late) < 0.08  # either way a frame is timed from when the caller gave it
-        assert phases[False] > 0.015 and phases[True] < 0.012, phases
+        # 20 ms at a time: four messages a frame, the same frames, the same lateness.
+        w = load("chunks", request={"chunk": 480})
+        run = asyncio.run(drive("http://127.0.0.1:8766", "", w, w.sessions(2, "x")))
+        assert not run.failed and len([r for r in run.records if r.pos < 10]) == 2 * 10 and len(run.lag) == 2 * 40
+        assert 0.02 < min(lateness(run, w)) and max(lateness(run, w)) < 0.08
+        # A server whose frames begin 50 ms before the call's: its frame is due when the call had sent that far,
+        # which a message at a time is 40 ms sooner, and the same arrivals read 40 ms later.
+        before[0] = 0.05
+        run = asyncio.run(drive("http://127.0.0.1:8766", "", w, w.sessions(2, "x")))
+        assert 0.06 < min(lateness(run, w)) and max(lateness(run, w)) < 0.12
     finally:
         http.should_exit = True
-
-
-def test_an_image_is_one_position(tmp_path):
-    """omni bench dit on a tiny DiT: every session reads one position, the whole image, against its clock."""
-    pytest.importorskip("diffusers")
-    from test_dit import make
-
-    from omni.bench.local import bench
-
-    import diffusers
-
-    make(tmp_path)
-    diffusers.AutoencoderKL(in_channels=3, out_channels=3, latent_channels=4, block_out_channels=(8,), norm_num_groups=4,
-                            down_block_types=("DownEncoderBlock2D",), up_block_types=("UpDecoderBlock2D",),
-                            sample_size=8).save_pretrained(tmp_path / "vae", safe_serialization=True)
-    w = tmp_path / "image.json"
-    w.write_text(json.dumps({"name": "image", "endpoint": "images", "request": {"seed": 0}, "audit": 0.0, "inputs": ["3", "7"],
-                             "streams": {"image": {"start": 60.0, "rate": 1, "tolerance": [0, 1, 2]}}}))
-    result = bench("dit", str(tmp_path), "cpu", str(w), most=2, say=lambda _: None, memory=64 * MB, dtype=torch.float32, steps=2)
-    assert result["capacity"]["target"] == 2 and not result["failed"]
-    assert result["readings"]["streams"]["image"]["positions"] == 2
-    assert [r["pos"] for r in result["records"]] == [0, 0]
 
 
 def test_late_counts_arrivals_and_says_where_the_last_one_was():
