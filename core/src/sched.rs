@@ -705,6 +705,34 @@ impl Scheduler {
         d
     }
 
+    /// Nanoseconds node `n` still runs after its next batch before its next output is made: a denoiser's
+    /// steps after this one, a prompt's chunks after this one, a period each.  The output's deadline is
+    /// the last batch's; the next batch is due that much sooner, and it is the next batch the scheduler
+    /// orders, splits and holds.
+    fn after_batch(&self, session: &Session, n: usize) -> u64 {
+        let spec = &self.steppers[session.steppers[n]].spec;
+        let more = match (&session.nodes[n], spec.advance) {
+            (
+                NodeState::Denoise { denoise_step, .. },
+                Advance::Denoise {
+                    num_inference_steps,
+                },
+            ) => num_inference_steps.saturating_sub(denoise_step + 1) as u64,
+            (
+                NodeState::Autoregressive {
+                    tokens,
+                    num_computed_tokens,
+                    ..
+                },
+                _,
+            ) => (tokens.len().saturating_sub(*num_computed_tokens) as u64)
+                .div_ceil(spec.max_num_batched_tokens.max(1) as u64)
+                .saturating_sub(1),
+            _ => 0,
+        };
+        more * (self.period(session.steppers[n]) * 1e9) as u64
+    }
+
     /// Position of reader `m`'s outputs that position `pos` of its input goes into.
     fn out_of(&self, session: &Session, m: usize, pos: u64) -> u64 {
         let spec = &self.steppers[session.steppers[m]].spec;
@@ -814,7 +842,11 @@ impl Scheduler {
                     continue;
                 }
                 let pos = session.streams[node.outputs[0]].head();
-                let d = self.deadline(session, n, pos).unwrap_or(u64::MAX);
+                // The output's deadline, less what the node still has to run after this batch to make it.
+                let d = self
+                    .deadline(session, n, pos)
+                    .map(|d| d.saturating_sub(self.after_batch(session, n)))
+                    .unwrap_or(u64::MAX);
                 cands.push((d, session.arrival, id, n));
             }
         }
@@ -886,11 +918,13 @@ impl Scheduler {
             return None;
         }
         // Sooner than the clock is worth nothing.  When every candidate has a deadline and the earliest leaves
-        // more than the batch is predicted to take, the batch waits: whatever comes meanwhile rides along, and
-        // a step is paid for once (the weights read once) rather than once per arrival.  One undated candidate
+        // more than the batch is predicted to take, the batch waits for what is still coming: the steps ride
+        // along, and a step is paid for once (the weights read once) rather than once per arrival.  It waits
+        // only for steps the world is still to feed (`world_coming`): a step behind another node the scheduler
+        // can feed now, and does, so holding for it would idle the stepper for nothing.  One undated candidate
         // and the batch goes now, as it always did.  Predicted from the steps as made (a prompt's chunk is
         // its tokens, not one), so the steps are made first and unmade if they wait.
-        if all_dated {
+        if all_dated && self.world_coming(stepper) {
             let s = &self.steppers[stepper];
             // No prediction yet (no samples, no period): nothing to wait on, the batch goes.
             if let Some(predicted) = s.cost.predict(total).or(s.spec.period) {
@@ -984,6 +1018,22 @@ impl Scheduler {
                 }
             }
         }
+    }
+
+    /// Whether a batch of `stepper` has steps still to come from the world: a node of it, not done and not
+    /// runnable, behind a stream the client gives and has not closed.  Its next element comes on the world's
+    /// clock, and a batch may wait for it.
+    fn world_coming(&self, stepper: StepperId) -> bool {
+        self.order.iter().any(|id| {
+            let session = &self.sessions[id];
+            !session.failed
+                && (0..session.pipeline.nodes.len()).any(|n| {
+                    session.steppers[n] == stepper
+                        && !session.nodes[n].done()
+                        && !self.runnable(session, n)
+                        && fed_by_world(session, n)
+                })
+        })
     }
 
     fn runnable(&self, session: &Session, n: usize) -> bool {
@@ -2081,6 +2131,18 @@ fn settled(session: &Session, n: usize) -> bool {
 }
 
 /// When position `pos` of `stream` must be ready: its clock's time, less the clock's lead.
+/// Whether node `n` is fed by the world: it, or a node before it, reads a stream the client gives and has not
+/// closed.  A node behind only closed streams and other nodes is fed by the scheduler.
+fn fed_by_world(session: &Session, n: usize) -> bool {
+    session.pipeline.nodes[n]
+        .inputs
+        .iter()
+        .any(|&s| match session.pipeline.writer(s) {
+            None => session.streams[s].closed().is_none(),
+            Some(w) => fed_by_world(session, w),
+        })
+}
+
 fn deadline_of(stream: &Stream, pos: u64) -> Option<u64> {
     stream
         .clock
@@ -2714,7 +2776,7 @@ mod tests {
     }
 
     #[test]
-    fn a_launch_with_slack_waits_for_its_deadline_and_says_when_to_wake() {
+    fn a_batch_with_slack_but_nothing_coming_goes_now() {
         let (mut s, _, _) = sched(8, 64);
         // Two dated sessions: text due at 1 s and 2 s on the clock, each a token a second.
         for (id, start) in [(1u64, 1_000_000_000u64), (2, 2_000_000_000)] {
@@ -2761,15 +2823,12 @@ mod tests {
             0.01,
         )
         .unwrap();
-        // The prompts made position 0 of each.  With a period of 10 ms, position 1 (due at 2 s and 3 s) is
-        // not run at 0: the batch waits until 2 s less the period and the guard, and the later session
-        // rides along.
+        // The prompts made position 0 of each.  With a period of 10 ms, position 1 (due at 2 s and 3 s) has
+        // slack; but no stream the client gives is open, so nothing more is coming that waiting could take
+        // along, and the batch goes now rather than idle the stepper until 2 s.
         s.steppers[0].spec.period = Some(0.01);
-        assert!(s.schedule(0).is_empty());
-        assert_eq!(s.wake(), Some(2_000_000_000 - 10_000_000 - HOLD_GUARD_NS));
-        assert!(s.schedule(1_500_000_000).is_empty());
-        let l = s.schedule(2_000_000_000 - 10_000_000 - HOLD_GUARD_NS);
-        assert_eq!(l.len(), 1, "due: both steps go in one batch");
+        let l = s.schedule(0);
+        assert_eq!(l.len(), 1, "both steps go in one batch");
         assert_eq!(l[0].steps.len(), 2);
         assert_eq!(s.wake(), None);
         s.complete(
@@ -3369,6 +3428,70 @@ mod tests {
             panic!()
         };
         assert_eq!(*start + tokens.len() as u64, 4);
+    }
+
+    #[test]
+    fn a_denoiser_with_more_steps_to_go_is_due_sooner() {
+        // Two videos on a denoiser of three steps, a step a period of 10 ms.  The first has one step left and
+        // is due at 1.000 s; the second has all three and is due at 1.010 s.  By their outputs the first is
+        // the earlier; by what each must still run, the second's next step is due at 0.990 s, and goes first.
+        let mut arena = Arena::new(8 * MB, 2 * MB);
+        let resident = arena.class("resident", MB);
+        let mut s = Scheduler::new(arena);
+        s.register(Manifest {
+            name: "denoise".into(),
+            advance: Advance::Denoise {
+                num_inference_steps: 3,
+            },
+            kv_class: None,
+            tokens_per_page: 0,
+            state_bytes_per_token: 0,
+            state_pages: Some((resident, 2)),
+            max_num_batched_tokens: 8,
+            max_batch_size: 8,
+            period: Some(0.01),
+            budget: None,
+            emit: None,
+            emit_extra: 2,
+            decode_steps: 1,
+            per_element: 1,
+            sliding_window: 0,
+        });
+        let video = |s: &mut Scheduler, id: SessionId, due_ns: u64| {
+            let mut p = Pipeline::default();
+            p.outputs = p.add("denoise", "denoise", None, &["out"], 4);
+            let mut prompts = HashMap::new();
+            prompts.insert(0, Payload::Tokens(vec![207]));
+            let mut clocks = HashMap::new();
+            clocks.insert(
+                0,
+                Clock {
+                    start_ns: due_ns,
+                    rate: 1.0,
+                    lead_ns: 0,
+                },
+            );
+            s.open(
+                id,
+                p,
+                prompts,
+                HashMap::new(),
+                clocks,
+                HashMap::new(),
+                0,
+                HashMap::new(),
+            )
+            .unwrap();
+        };
+        video(&mut s, 1, 1_000_000_000);
+        for _ in 0..2 {
+            let l = s.schedule(0).remove(0);
+            s.complete(l.id, vec![StepOutput::Nothing], 0.01).unwrap();
+        }
+        video(&mut s, 2, 1_010_000_000);
+        let l = s.schedule(0).remove(0);
+        let order: Vec<SessionId> = l.steps.iter().map(|r| r.session).collect();
+        assert_eq!(order, vec![2, 1]);
     }
 
     #[test]
@@ -4523,6 +4646,60 @@ mod fed_tests {
     }
 
     #[test]
+    fn a_batch_waits_for_the_frames_the_world_is_still_to_give_and_says_when_to_wake() {
+        let (mut s, _, p) = duplex_sched();
+        let (mic, text) = (0, 2);
+        s.steppers[0].spec.period = Some(0.01); // the encoder
+        for id in 1..=2 {
+            let mut prompts = HashMap::new();
+            prompts.insert(1, Payload::Tokens(vec![-1]));
+            let mut clocks = HashMap::new();
+            // The microphone's position 0 is due at 2 s; the text much later.
+            clocks.insert(
+                mic,
+                Clock {
+                    start_ns: 2_000_000_000,
+                    rate: 1.0,
+                    lead_ns: 0,
+                },
+            );
+            clocks.insert(
+                text,
+                Clock {
+                    start_ns: 100_000_000_000,
+                    rate: 1.0,
+                    lead_ns: 0,
+                },
+            );
+            s.open(
+                id,
+                p.clone(),
+                prompts,
+                HashMap::new(),
+                clocks,
+                HashMap::new(),
+                0,
+                HashMap::new(),
+            )
+            .unwrap();
+        }
+        // Call 1's frame is here and call 2's is not: the batch waits for it, until the frame is due less
+        // the period and the guard, so that both ride in one batch.
+        s.append(1, mic, &[(Payload::Bytes(vec![0, 0]), 2)])
+            .unwrap();
+        assert!(s.schedule(0).is_empty());
+        assert_eq!(s.wake(), Some(2_000_000_000 - 10_000_000 - HOLD_GUARD_NS));
+        assert!(s.schedule(1_000_000_000).is_empty());
+        // Call 2's frame comes: nothing more is coming, and the batch goes now with both.
+        s.append(2, mic, &[(Payload::Bytes(vec![0, 0]), 2)])
+            .unwrap();
+        let l = s.schedule(1_000_000_000);
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].steps.len(), 2);
+        assert_eq!(s.wake(), None);
+    }
+
+    #[test]
     fn deadlines_come_down_from_an_input_clock_and_up_from_an_output_clock() {
         let (mut s, page_class, p) = duplex_sched();
         let (mic, heard, text) = (0, 1, 2);
@@ -5321,6 +5498,75 @@ mod denoise_reads_tests {
                 _ => panic!("not pages"),
             })
             .collect()
+    }
+
+    #[test]
+    fn a_denoiser_behind_its_encoder_is_not_waited_for() {
+        // Two videos wanted in 100 s, on a denoiser with a period.  The first's encoder is done and its
+        // denoiser ready; the second's denoiser waits on its encoder.  The scheduler feeds that one itself,
+        // so the first's step goes now rather than wait until 100 s for the second to ride along.
+        let (mut s, hidden, _, p) = setup();
+        s.steppers[1].spec.period = Some(0.01);
+        let latents = p.nodes[1].outputs[0];
+        let video = |s: &mut Scheduler, id: SessionId| {
+            let mut prompts = HashMap::new();
+            prompts.insert(0, Payload::Tokens(vec![1, 2, 3, 4]));
+            let mut sampling = HashMap::new();
+            sampling.insert(
+                0,
+                SamplingParams {
+                    max_new: 1,
+                    ..Default::default()
+                },
+            );
+            let mut conds = HashMap::new();
+            conds.insert(1, Payload::Tokens(vec![42]));
+            let mut clocks = HashMap::new();
+            clocks.insert(
+                latents,
+                Clock {
+                    start_ns: 100_000_000_000,
+                    rate: 1.0,
+                    lead_ns: 0,
+                },
+            );
+            s.open(
+                id,
+                p.clone(),
+                prompts,
+                sampling,
+                clocks,
+                conds,
+                0,
+                HashMap::new(),
+            )
+            .unwrap();
+        };
+        video(&mut s, 1);
+        let l = s.schedule(0).remove(0);
+        assert_eq!(l.stepper, 0, "the first video's encoder");
+        let StepKind::Autoregressive { tokens, emit, .. } = &l.steps[0].kind else {
+            unreachable!()
+        };
+        let pages = (
+            Payload::Pages {
+                class: hidden,
+                pages: emit[..tokens.len()].to_vec(),
+            },
+            tokens.len() as u64,
+        );
+        s.complete(l.id, vec![StepOutput::TokenAnd(7, vec![pages])], 0.001)
+            .unwrap();
+        video(&mut s, 2);
+        let batches = s.schedule(0);
+        let steppers: Vec<StepperId> = batches.iter().map(|l| l.stepper).collect();
+        assert_eq!(
+            steppers,
+            vec![0, 1],
+            "the second's encoder, and the first's denoiser, now"
+        );
+        assert_eq!(batches[1].steps[0].session, 1);
+        assert_eq!(s.wake(), None);
     }
 
     #[test]

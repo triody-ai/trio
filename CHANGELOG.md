@@ -76,8 +76,17 @@ the first three frame times (`bench/results/personaplex/`). vLLM-Omni's
 community measurement is 8 sessions at a p99 of 150 ms. The scheduler
 holds a launch whose every row has slack until the earliest deadline
 leaves what the launch, as made, is predicted to take (`Scheduler::wake`),
-and the engine naps until then; a stepper's period for the deadlines that
-inherit through it is the cost of a step with every live request in it.
+and the engine naps until then. It holds only for rows the world is
+still to give, a node behind a stream the client gives and has not
+closed; a row behind another node (a video's denoiser behind its
+encoder) the scheduler feeds itself, so the launch goes now, as a short
+video wanted in 300 s would otherwise have waited 300 s for. A stepper's
+period for the deadlines that inherit through it is the cost of a step
+with every live request in it. A node that needs several launches for
+its next output (a denoiser with steps to go, a prompt with chunks to go)
+is ordered, split and held by when its next launch is due, the output's
+deadline less a period for each launch after it, not by the output's
+own.
 PersonaPlex keeps its 2048 frames of context as the reference's ring
 cache does, so a call's KV stops growing after 2.7 minutes (the
 reference also re-encodes the system prompt in front of the window, and
