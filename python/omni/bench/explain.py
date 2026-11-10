@@ -95,8 +95,23 @@ def summary(journal) -> dict:
         took = [(at[p] - t) / 1e9 for p, t in enumerate(given.get(session, ())) if p in at]
         if took:
             answers.setdefault(stream, []).extend(took)
-    span = (max((e for *_, e, _ in journal.steps), default=0) - min((s for *_, s, _, _ in journal.steps), default=0)) / 1e9
-    return {"seconds": span, "steppers": steppers, "given_to_made": {s: spread(t) for s, t in answers.items()}}
+    first = min((s for *_, s, _, _ in journal.steps), default=0)
+    span = (max((e for *_, e, _ in journal.steps), default=0) - first) / 1e9
+    # The steps that took twice their stepper's usual time, and whether the collector was running under them:
+    # a stall is the model's, or the process stopping, and this is how to tell.
+    usual = {n: s["seconds"]["p50"] for n, s in steppers.items()}
+    pauses = getattr(journal, "pauses", [])
+    slow = []
+    for stepper, sessions, _, start, end, _ in journal.steps:
+        took = (end - start) / 1e9
+        if took > 2 * usual[names[stepper]] and len(sessions) > 1:
+            under = sum(min(end, b) - max(start, a) for a, b, _ in pauses if a < end and b > start) / 1e9
+            slow.append({"stepper": names[stepper], "at": round((start - first) / 1e9, 3), "seconds": round(took, 4),
+                         "rows": len(sessions), "collecting": round(under, 4)})
+    collected = {"pauses": len(pauses), "seconds": spread([(b - a) / 1e9 for a, b, _ in pauses]),
+                 "by_generation": {str(g): sum(1 for *_, x in pauses if x == g) for g in sorted({x for *_, x in pauses if x is not None})}}
+    return {"seconds": span, "steppers": steppers, "given_to_made": {s: spread(t) for s, t in answers.items()},
+            "slow": sorted(slow, key=lambda x: -x["seconds"])[:24], "slow_steps": len(slow), "collector": collected}
 
 
 def table(a: dict, client: float | None = None) -> str:

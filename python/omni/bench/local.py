@@ -98,7 +98,7 @@ def engine_clocks(journal, w: Workload) -> dict[str, ruler.Clock]:
 
 def bench(pipeline: str, model: str | None = None, device: str = "cuda", workload: str | None = None, url: str | None = None,
           most: int = 256, repeats: int = 1, out: str | None = None, port: int = 8765, say=print, journal: dict | None = None,
-          server=None, levels: list[int] | None = None, **serve_args) -> dict:
+          server=None, levels: list[int] | None = None, warm: bool = True, check: bool = True, **serve_args) -> dict:
     """`serve_args`: the server's, for tests on a CPU; `omni bench` passes none, so what is measured is what `omni serve`
     gives; or `server`, one already made.  `journal`: a dict to leave the engine's journal in."""
     w = Workload.load(workload or DEFAULT[pipeline])
@@ -121,7 +121,8 @@ def bench(pipeline: str, model: str | None = None, device: str = "cuda", workloa
         journal = server.engine.core
         journal.start()
     else:
-        asyncio.run(drive(url, model, w, w.sessions(1, f"{nonce}/warm")))
+        if warm:
+            asyncio.run(drive(url, model, w, w.sessions(1, f"{nonce}/warm")))
         httpx.get(f"{url}/journal", timeout=30)  # a fresh page, if it keeps one
     startup = time.perf_counter() - t0
     kept: dict[int, Run] = {}
@@ -166,7 +167,7 @@ def bench(pipeline: str, model: str | None = None, device: str = "cuda", workloa
                            for n, ok in runs], "n": repeats,
                   "readings": ruler.read(kept[at].records, w.clocks, at, kept[at].truncated),
                   "failed": {n: r.failed for n, r in kept.items() if r.failed},
-                  "audit": audit(url, model, w, nonce, kept[min(kept)]),
+                  "audit": audit(url, model, w, nonce, kept[min(kept)]) if check else None,
                   "budget": {"startup_s": round(startup, 2)},
                   "records": [r.json() for r in kept[at].records]}
         say(f"{model} · {result['hardware']} · {cap[1]} sessions on time ({w.name}; {cap[0]} tight, {cap[2]} loose)")

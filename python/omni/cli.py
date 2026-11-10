@@ -216,7 +216,8 @@ def bench(a: argparse.Namespace) -> None:
     from .bench.local import bench
 
     levels = [int(n) for n in a.levels.split(",")] if a.levels else None
-    bench(a.pipeline, a.model, _device(a.device), a.workload, a.url, a.most, a.repeats, a.out, levels=levels)
+    bench(a.pipeline, a.model, _device(a.device), a.workload, a.url, a.most, a.repeats, a.out, levels=levels, warm=not a.warmed,
+          check=not a.unchecked)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -239,6 +240,8 @@ def main(argv: list[str] | None = None) -> None:
     b.add_argument("--url", help="measure a server already running (any engine) instead of starting one")
     b.add_argument("--most", type=int, default=256, help="stop looking for capacity here")
     b.add_argument("--levels", help="run these numbers of sessions (1,32,64) instead of searching: when a level is dear")
+    b.add_argument("--warmed", action="store_true", help="the server at --url has answered already: no session to warm it")
+    b.add_argument("--unchecked", action="store_true", help="leave the audits out: a run among several against one server")
     b.add_argument("--repeats", type=int, default=1, help="run every level this many times; all are written down")
     b.add_argument("--out", help="write the result (records, readings, workload hash, commit, hardware) as JSON")
     b.add_argument("--device")

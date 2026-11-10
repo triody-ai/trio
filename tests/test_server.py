@@ -225,3 +225,88 @@ def test_a_call_in_step_holds_nothing_back():
     fresh.push(bytes(chunk))
     fresh.push(bytes(chunk))
     assert fresh.take()[1] == frame - chunk and len(fresh.pcm) == chunk
+
+
+def test_a_call_that_listens_is_brought_to_the_beat():
+    """Three callers who send a whole frame at a time, on paths of 5, 25 and 45 ms that jitter by 2, picking up
+    at moments of their own.  Left alone each frame waits out its phase for the beat.  Told how early it is and
+    starting its frames that much later, each comes just before the beat, whatever its path; and the telling
+    stops once there is nothing to say."""
+    import asyncio
+    import random
+    import time
+    from types import SimpleNamespace
+
+    from omni.server import Mic, duplex_frame
+
+    frame, period = 2 * duplex_frame(), 0.08
+    came, taken, told = {}, [], []
+    engine = SimpleNamespace(append_all=lambda given: taken.append((time.monotonic(), [s for s, _, _ in given])),
+                             clock=lambda *a: None)
+    server = SimpleNamespace(mics={}, epoch=time.monotonic(), sample_rate=24000, engine=engine, beating=None)
+
+    async def caller(session: int, phase: float, path: float) -> None:
+        jitter, later = random.Random(session), [0.0]
+
+        async def say(event) -> None:
+            if "frame_early_ms" in event["session"]:
+                told.append(session)
+                await asyncio.sleep(path)  # the word takes the path back
+                later[0] += event["session"]["frame_early_ms"] / 1e3
+
+        mic = server.mics[session] = Mic(frame, say)
+        for k in range(60):
+            await asyncio.sleep(max(0.0, server.epoch + phase + later[0] + k * period + path + jitter.uniform(-0.002, 0.002)
+                                    - time.monotonic()))
+            mic.push(bytes(frame))
+            came.setdefault(session, []).append(time.monotonic())
+
+    async def run() -> None:
+        callers = [asyncio.ensure_future(caller(s, phase, path)) for s, phase, path in ((1, 0.015, 0.005), (2, 0.040, 0.025),
+                                                                                          (3, 0.065, 0.045))]
+        await asyncio.sleep(0.03)
+        beat = asyncio.ensure_future(Server.beat(server))
+        await asyncio.gather(*callers)
+        server.mics.clear()
+        await beat
+
+    asyncio.run(run())
+
+    def waits(session: int, beats: slice) -> list[float]:
+        """How long each of the call's frames was in before the beat that took it."""
+        times = [t for t, sessions in taken if session in sessions][beats]
+        return sorted(t - max(c for c in came[session] if c <= t) for t in times)
+
+    before = {s: waits(s, slice(1, 7)) for s in (1, 2, 3)}
+    after = {s: waits(s, slice(-15, None)) for s in (1, 2, 3)}
+    assert max(w[len(w) // 2] for w in before.values()) > 0.03  # some call waited most of a frame time
+    assert all(w[len(w) // 2] < 0.02 and w[-1] < 0.03 for w in after.values()), after  # none does once told
+    assert all(len([t for t, sessions in taken if s in sessions]) >= 56 for s in (1, 2, 3))  # and no beat was missed for it
+    assert 1 <= len(told) <= 9  # told, and then left alone
+
+
+def test_a_beat_missed_is_made_good():
+    """A call in step whose frame comes 10 ms after a beat, once.  The beat goes without it; it is told at once
+    to start its frames later by what brings the next one before a beat with that much more to spare, and
+    nothing of its audio is let go.  A call that misses again is not listening: it is kept a frame in hand."""
+    import time
+
+    from omni.server import Mic
+
+    frame = 3840
+    mic = Mic(frame)
+    mic.push(bytes(frame))
+    mic.last = (frame, mic.last[1] - 1.0)
+    assert mic.take()[0] is not None and mic.advice() == 0.0
+    assert mic.take() == (None, 0) and mic.misses == 1  # the beat, and no frame
+    time.sleep(0.01)
+    mic.push(bytes(frame))  # 10 ms late
+    assert 0.014 < mic.guard < 0.03  # its path allowed for from here: the 10 ms, and the 5 there was
+    told = mic.advice()
+    assert 0.04 < told < 0.08 - 0.010 - 0.014 + 0.002 and mic.advice() == 0.0  # said once
+    assert mic.take() == (bytes(frame), 0) and not mic.pcm  # the late frame is the next beat's, whole
+    assert mic.take() == (None, 0) and mic.misses == 2
+    mic.push(bytes(frame))
+    assert mic.margin == frame
+    mic.push(bytes(frame))
+    assert mic.take()[1] == 0 and len(mic.pcm) == frame  # two in hand and none let go: one is its margin

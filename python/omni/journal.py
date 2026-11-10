@@ -33,6 +33,7 @@ class Journal:
         self.batches: dict[int, tuple] = {}  # id -> (stepper, [session of each row], tokens)
         self.steps: list[tuple] = []  # (stepper, sessions, tokens, start ns, end ns, outputs)
         self.outputs: list[tuple] = []  # (ns, session, stream, pos, n)
+        self.pauses: list[tuple] = []  # (start ns, end ns, generation): the collector's, when someone writes them here
         self.least_free: int | None = None  # chunks no page class held, at the tightest tick
 
     def start(self) -> None:

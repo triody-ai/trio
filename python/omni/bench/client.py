@@ -124,7 +124,7 @@ def _microphone(w: Workload, s: Session) -> list[str]:
             for k in range(0, samples, chunk)]
 
 
-CALL = ("frame", "rate", "seconds", "voiced", "clip", "settle", "grace", "chunk")  # the request's fields that are the client's own
+CALL = ("frame", "rate", "seconds", "voiced", "clip", "settle", "grace", "chunk", "listens")  # the request's fields that are the client's own
 
 
 async def call(url: str, w: Workload, i: int, s: Session, t0: float, run: Run, mic: list[str]) -> None:
@@ -148,13 +148,15 @@ async def call(url: str, w: Workload, i: int, s: Session, t0: float, run: Run, m
                 pass
             opened = max(opened, time.perf_counter())
 
+            clock = [opened]  # when the call's first frame starts: the server may ask for it later
+
             async def speak() -> None:
                 for k, frame in enumerate(mic):
-                    await asyncio.sleep(max(0.0, opened + (k + 1) * period - time.perf_counter()))  # a frame is given when it is whole
-                    if s.truncate is not None and time.perf_counter() - opened >= s.truncate:
-                        run.truncated[i] = time.perf_counter() - opened
+                    await asyncio.sleep(max(0.0, clock[0] + (k + 1) * period - time.perf_counter()))  # a frame is given when it is whole
+                    if s.truncate is not None and time.perf_counter() - clock[0] >= s.truncate:
+                        run.truncated[i] = time.perf_counter() - clock[0]
                         break
-                    run.lag.append(time.perf_counter() - opened - (k + 1) * period)
+                    run.lag.append(time.perf_counter() - clock[0] - (k + 1) * period)
                     await ws.send(frame)
                 await ws.send(json.dumps({"type": "input_audio_buffer.commit"}))
 
@@ -163,24 +165,29 @@ async def call(url: str, w: Workload, i: int, s: Session, t0: float, run: Run, m
             before = 0.0  # how long before the call's own frames the server's begin, once it has said
             # The line is given a few seconds past the call's length to say it is done; a server that never does
             # is hung up on, and the records say what came.
-            over = opened + len(mic) * period + w.request.get("grace", 5.0)
             try:
                 while True:
                     try:
-                        raw = await asyncio.wait_for(ws.recv(), max(0.0, over - time.perf_counter()))
+                        raw = await asyncio.wait_for(ws.recv(), max(0.0, clock[0] + len(mic) * period + w.request.get("grace", 5.0) - time.perf_counter()))
                     except asyncio.TimeoutError:
                         run.failed.setdefault(i, "the line stayed open past the end of the call")
                         break
                     except websockets.ConnectionClosed:
                         break
                     msg = json.loads(raw)
-                    if msg["type"] == "session.updated" and "audio_start_ms" in msg.get("session", {}):
+                    if msg["type"] == "session.updated" and "frame_early_ms" in msg.get("session", {}) and w.request.get("listens"):
+                        # The server says the call's frames wait for it and need not.  A caller that listens (the
+                        # workload says whether these do; most clients will not) starts them that much later from
+                        # here.  They are the call's own frames still, and the clock they are read against moves
+                        # with them.
+                        clock[0] += msg["session"]["frame_early_ms"] / 1e3
+                    elif msg["type"] == "session.updated" and "audio_start_ms" in msg.get("session", {}):
                         # The server cut its frames to its own beat and put silence before the call's audio: its
                         # frame k ends that much before the call's own, and is due when the call had sent that
                         # far, a whole message at a time.  Without this the ruler would read the server early.
                         before = (-msg["session"]["audio_start_ms"] / 1e3) // period * period
                     elif msg["type"] == "response.output_audio.delta":
-                        at = time.perf_counter() - opened + before
+                        at = time.perf_counter() - clock[0] + before
                         run.records.append(Record(i, "audio", heard, at))
                         if s.truncate is not None and _voiced(base64.b64decode(msg["delta"]), w.request.get("voiced", 500)):
                             run.records.append(Record(i, "voice", heard, at))  # the frames with someone speaking in them
