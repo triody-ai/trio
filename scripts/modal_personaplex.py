@@ -403,24 +403,51 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
     return r
 
 
-@app.function(image=omni_image.pip_install("httpx", "websockets"), gpu="H100", cpu=8, timeout=1500, **common)
-def ruler(most: int = 256, seconds: float = 12.0, commit: str = "") -> str:
-    """`omni bench personaplex` on one H100: the server as `omni serve` gives it, calls over /v1/realtime, the
-    result as JSON (docs/BENCH.md).  `seconds`: of every call, in place of the workload's when it differs."""
+@app.function(image=reference_image, timeout=600, **common)
+def clip(seconds: float = 30.0) -> str:
+    """The callers' voice into the volume: the first `seconds` of the reference's test clip."""
+    out = _clip(seconds)
+    volume.commit()
+    return out
+
+
+@app.function(image=omni_image.pip_install("httpx", "websockets"), gpu="H100", cpu=8, timeout=2400, **common)
+def ruler(levels: str = "1,32,64,96,128", slots: int = 128, seconds: float = 30.0, commit: str = "") -> str:
+    """`omni bench personaplex` on one H100 (docs/BENCH.md): `omni serve` in a process of its own with `slots`
+    calls' room, and the ruler in another, calling it over /v1/realtime, `levels` calls at once.  The callers
+    speak the reference's test clip.  The result, as JSON."""
     import json
     import os
-    import subprocess
+    import time
+    import urllib.request
 
     from omni.bench.workload import HERE
 
+    _voices()
     workload = json.loads((HERE / "call.json").read_text())
-    path = HERE / "call.json"
-    if seconds != workload["request"]["seconds"]:
-        path = Path("/tmp/call.json")
-        path.write_text(json.dumps(workload | {"request": workload["request"] | {"seconds": seconds}}))
-    subprocess.run(["omni", "bench", "personaplex", str(MODEL), "--workload", str(path), "--most", str(most), "--out", "/tmp/result.json"],
-                   check=True, cwd=REPO, env={**os.environ, "OMNI_COMMIT": commit})
-    return Path("/tmp/result.json").read_text()
+    workload["request"] |= {"seconds": seconds, "clip": str(RUNS / "input_30s.wav")}
+    Path("/tmp/call.json").write_text(json.dumps(workload, indent=2))
+    env = {**os.environ, "OMNI_COMMIT": commit, "PYTHONUNBUFFERED": "1"}
+    server = subprocess.Popen(["omni", "serve", str(MODEL), "--pipeline", "personaplex", "--sessions", str(slots), "--host", "127.0.0.1",
+                               "--port", "8000"], cwd=REPO, env=env)
+    try:
+        t0 = time.time()
+        while True:
+            try:
+                urllib.request.urlopen("http://127.0.0.1:8000/health", timeout=2)
+                break
+            except OSError:
+                if server.poll() is not None or time.time() - t0 > 900:
+                    raise RuntimeError("the server did not come up") from None
+                time.sleep(2)
+        print(f"server up in {time.time() - t0:.0f}s", flush=True)
+        subprocess.run(["omni", "bench", "personaplex", str(MODEL), "--url", "http://127.0.0.1:8000", "--workload", "/tmp/call.json",
+                        "--levels", levels, "--out", "/tmp/result.json"], check=True, cwd=REPO, env=env)
+    finally:
+        server.terminate()
+    result = json.loads(Path("/tmp/result.json").read_text())
+    result["engine"] = {"serve": f"omni serve --pipeline personaplex --sessions {slots}", "startup_s": round(time.time() - t0)}
+    return json.dumps(result)
 
 
 @app.function(image=omni_image, gpu="H100", cpu=8, timeout=1500, **common)
@@ -487,13 +514,12 @@ def peek() -> str:
 
 
 @app.local_entrypoint()
-def bench(most: int = 256, seconds: float = 12.0):
-    """modal run scripts/modal_personaplex.py::bench: omni bench personaplex, its result into bench/results/."""
-    import subprocess
-
+def bench(levels: str = "1,32,64,96,128", slots: int = 128, seconds: float = 30.0):
+    """modal run scripts/modal_personaplex.py::bench: omni bench personaplex, its result into bench/results/ruler/."""
     commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
-    text = ruler.remote(most, seconds, commit)
-    result = json.loads(text)
+    result = json.loads(ruler.remote(levels, slots, seconds, commit))
     out = ROOT / "bench" / "results" / "ruler" / f"personaplex-{result['workload']['name']}-{result['hardware'].replace(' ', '-')}.json"
-    out.write_text(text)
-    print(json.dumps({k: v for k, v in result.items() if k != "records"}, indent=2), f"\n{out}")
+    head = json.dumps({k: v for k, v in result.items() if k != "records"}, indent=1)
+    records = ",\n".join(json.dumps(r, separators=(",", ":")) for r in result["records"])
+    out.write_text(f'{head[:-2]},\n "records": [\n{records}\n]}}\n')
+    print(head, f"\n{out}")

@@ -29,6 +29,7 @@ class Run:
     text: dict[int, str] = field(default_factory=dict)  # what each session said, for the audits
     truncated: dict[int, float] = field(default_factory=dict)
     failed: dict[int, str] = field(default_factory=dict)
+    lag: list[float] = field(default_factory=list)  # a call: how late the client itself gave each frame of microphone
     pcm: list[bytes] = field(default_factory=list)  # the first session's audio, to listen to
 
 
@@ -98,49 +99,81 @@ async def session(client: httpx.AsyncClient, url: str, model: str, w: Workload, 
 def _voiced(pcm: bytes, level: int) -> bool:
     """Whether a frame of PCM16 has a voice in it: its mean magnitude is over `level`.  The model sends a frame
     every frame, silence too, so "the model answered" is the first frame that is not silence."""
-    samples = memoryview(pcm[: len(pcm) & ~1]).cast("h")
+    samples = memoryview(pcm[: len(pcm) & ~1]).cast("h")[::32]  # a glance is enough, and the client must not be what is slow
     return len(samples) > 0 and sum(map(abs, samples)) / len(samples) > level
 
 
-async def call(url: str, w: Workload, i: int, s: Session, t0: float, run: Run) -> None:
-    """A call over /v1/realtime: the microphone a frame at a time as a clock gives it, the model's frames written
-    down as they come, both at once.  The session's clock starts with the microphone.  A truncate is the caller
-    going quiet: the microphone stops, the line stays open, and what still comes is the stop delay."""
+def _microphone(w: Workload, s: Session) -> list[str]:
+    """The call's microphone, a message a frame: the workload's clip (a mono PCM16 wav, the same for every caller),
+    or with none a quiet room, each caller's own."""
     import random
+    import wave
 
+    frame, rate, seconds = w.request.get("frame", 1920), w.request.get("rate", 24000), w.request["seconds"]
+    n = int(seconds * rate / frame)
+    if w.request.get("clip"):
+        with wave.open(w.request["clip"]) as f:
+            pcm = f.readframes(n * frame)
+        pcm += bytes(2 * n * frame - len(pcm))
+    else:
+        noise = random.Random(s.input)
+        pcm = b"".join(noise.randrange(-64, 64).to_bytes(2, "little", signed=True) for _ in range(n * frame))
+    return [json.dumps({"type": "input_audio_buffer.append", "audio": base64.b64encode(pcm[2 * k * frame: 2 * (k + 1) * frame]).decode()})
+            for k in range(n)]
+
+
+CALL = ("frame", "rate", "seconds", "voiced", "clip", "settle", "grace")  # the request's fields that are the client's own
+
+
+async def call(url: str, w: Workload, i: int, s: Session, t0: float, run: Run, mic: list[str]) -> None:
+    """A call over /v1/realtime: the microphone a frame at a time as a clock gives it, the model's frames written
+    down as they come, both at once.  The line is opened when the session comes in; its clock, the microphone's,
+    starts `settle` seconds later (the ring before anyone picks up: the model reads its system prompt), at the
+    same instant for calls that came in together, as a server slicing PCM on one clock has them.  A truncate is
+    the caller going quiet: the microphone stops, the line stays open, and what still comes is the stop delay."""
     import websockets
 
     await asyncio.sleep(max(0.0, t0 + s.at - time.perf_counter()))
-    frame, rate, seconds = w.request.get("frame", 1920), w.request.get("rate", 24000), w.request["seconds"]
-    noise = random.Random(s.input)  # a room, not a voice: quiet noise, every caller's their own
-    session = {k: v for k, v in w.request.items() if k not in ("frame", "rate", "seconds", "voiced")} | {"instructions": s.input}
+    period = w.request.get("frame", 1920) / w.request.get("rate", 24000)
+    session = {k: v for k, v in w.request.items() if k not in CALL} | {"instructions": s.input}
+    opened = t0 + s.at + w.request.get("settle", 0.0)
     heard = 0
     try:
         async with websockets.connect(url.replace("http", "ws", 1) + "/v1/realtime", max_size=None) as ws:
             await ws.send(json.dumps({"type": "session.update", "session": session}))
             while json.loads(await ws.recv()).get("type") != "session.updated":
                 pass
-            opened = time.perf_counter()
+            opened = max(opened, time.perf_counter())
 
             async def speak() -> None:
-                for k in range(int(seconds * rate / frame)):
-                    await asyncio.sleep(max(0.0, opened + (k + 1) * frame / rate - time.perf_counter()))  # a frame is given when it is whole
+                for k, frame in enumerate(mic):
+                    await asyncio.sleep(max(0.0, opened + (k + 1) * period - time.perf_counter()))  # a frame is given when it is whole
                     if s.truncate is not None and time.perf_counter() - opened >= s.truncate:
                         run.truncated[i] = time.perf_counter() - opened
                         break
-                    pcm = b"".join(noise.randrange(-64, 64).to_bytes(2, "little", signed=True) for _ in range(frame))
-                    await ws.send(json.dumps({"type": "input_audio_buffer.append", "audio": base64.b64encode(pcm).decode()}))
+                    run.lag.append(time.perf_counter() - opened - (k + 1) * period)
+                    await ws.send(frame)
                 await ws.send(json.dumps({"type": "input_audio_buffer.commit"}))
 
             speaking = asyncio.ensure_future(speak())
             said = []
+            # The line is given a few seconds past the call's length to say it is done; a server that never does
+            # is hung up on, and the records say what came.
+            over = opened + len(mic) * period + w.request.get("grace", 5.0)
             try:
-                async for raw in ws:
+                while True:
+                    try:
+                        raw = await asyncio.wait_for(ws.recv(), max(0.0, over - time.perf_counter()))
+                    except asyncio.TimeoutError:
+                        run.failed.setdefault(i, "the line stayed open past the end of the call")
+                        break
+                    except websockets.ConnectionClosed:
+                        break
                     msg = json.loads(raw)
                     if msg["type"] == "response.output_audio.delta":
                         at = time.perf_counter() - opened
                         run.records.append(Record(i, "audio", heard, at))
-                        if _voiced(base64.b64decode(msg["delta"]), w.request.get("voiced", 500)):
+                        if s.truncate is not None and _voiced(base64.b64decode(msg["delta"]), w.request.get("voiced", 500)):
                             run.records.append(Record(i, "voice", heard, at))  # the frames with someone speaking in them
                         heard += 1
                     elif msg["type"] == "response.output_audio_transcript.delta":
@@ -150,6 +183,8 @@ async def call(url: str, w: Workload, i: int, s: Session, t0: float, run: Run) -
                     elif msg["type"] == "response.done":
                         break
             finally:
+                if speaking.done() and not speaking.cancelled() and speaking.exception() is not None:
+                    run.failed[i] = f"microphone: {speaking.exception()!r}"
                 speaking.cancel()
             run.text[i] = "".join(said)
     except (OSError, websockets.WebSocketException) as e:
@@ -160,7 +195,8 @@ async def drive(url: str, model: str, w: Workload, sessions: list[Session]) -> R
     run = Run()
     if w.endpoint == "realtime":
         t0 = time.perf_counter()
-        await asyncio.gather(*(call(url, w, i, s, t0, run) for i, s in enumerate(sessions)))
+        shared = _microphone(w, sessions[0]) if w.request.get("clip") else None
+        await asyncio.gather(*(call(url, w, i, s, t0, run, shared or _microphone(w, s)) for i, s in enumerate(sessions)))
         run.records.sort(key=lambda r: (r.session, r.stream, r.pos))
         return run
     limits = httpx.Limits(max_connections=None, max_keepalive_connections=0)
