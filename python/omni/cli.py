@@ -156,20 +156,12 @@ def generate_h3(a: argparse.Namespace) -> None:
 
 def _run_h3(a: argparse.Namespace, engine, request, loaded: float, steppers: list) -> None:
     """Submit one request, run it to its mp4, and say where the time went, stage by stage."""
-    import logging
     from collections import defaultdict
 
     encoder, transformer, decoder = (s.manifest.name for s in steppers[:3])
     batches: dict[str, list[float]] = defaultdict(list)
 
-    class Launches(logging.Handler):
-        def emit(self, r: logging.LogRecord) -> None:
-            if r.msg.startswith("%s: %d steps"):
-                batches[r.args[0]].append(r.args[2] / 1e3)
-
-    log = logging.getLogger("omni")
-    log.setLevel(logging.DEBUG)
-    log.addHandler(Launches())
+    engine.on_batch.append(lambda stepper, sessions, seconds: batches[stepper].append(seconds))
     events, first = [], []
     t0 = time.perf_counter()
     request.open(engine, on_event=lambda e: (events.append(e), e[0] == "output" and not first and

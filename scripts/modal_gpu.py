@@ -269,7 +269,6 @@ async def timeline(model: str, n: int) -> dict:
     import asyncio
     import base64
     import json
-    import logging
     import time
 
     import torch
@@ -278,15 +277,8 @@ async def timeline(model: str, n: int) -> dict:
     server, client = _serve(model, "qwen3-omni" if qwen3 else "qwen-omni", memory=0.92 if qwen3 else 0.8)
     batches = []
 
-    class Record(logging.Handler):
-        def emit(self, r):
-            if r.msg.startswith("%s: %d steps"):
-                name, rows, ms = r.args
-                batches.append((time.perf_counter() - ms / 1e3, name, rows, ms))
-
-    log = logging.getLogger("omni")
-    log.setLevel(logging.DEBUG)
-    log.addHandler(Record())
+    server.engine.on_batch.append(
+        lambda name, sessions, s: batches.append((time.perf_counter() - s, name, len(sessions), s * 1e3)))
     body = {"messages": [{"role": "user", "content": "In two sentences, what is a page table?"}],
             "modalities": ["text", "audio"], "audio": {"voice": "Ethan" if qwen3 else "Chelsie", "format": "pcm16"},
             "max_tokens": 128, "temperature": 0, "stream": True}
@@ -383,7 +375,6 @@ def _ditbench(model: str) -> dict:
 def probe3(model: str, question: str) -> dict:
     """One Qwen3-Omni spoken answer straight through the engine: what every node put out, every batch, any failure."""
     import collections
-    import logging
     import time
 
     import torch
@@ -391,15 +382,8 @@ def probe3(model: str, question: str) -> dict:
 
     batches = collections.Counter()
 
-    class Record(logging.Handler):
-        def emit(self, r):
-            if r.msg.startswith("%s: %d steps"):
-                batches[r.args[0]] += 1
-
-    log = logging.getLogger("omni")
-    log.setLevel(logging.DEBUG)
-    log.addHandler(Record())
     server = Server(model, device="cuda", memory=0.92, pipeline="qwen3-omni")
+    server.engine.on_batch.append(lambda name, sessions, s: batches.update([name]))
     prompt = server.tok.encode(server.tok.chat([{"role": "user", "content": question}], add_generation_prompt=True))
     sub = server.omni_request(server.omni_pipeline, prompt, _sampling({"max_tokens": 64, "temperature": 0}, server.eos), "Ethan", None, [])
     events = []
@@ -421,7 +405,6 @@ def costs(model: str) -> dict:
     """Where a Qwen3-Omni step's time goes: the thinker's cold prefill by prompt length, and the talker's
     decode step by part (each part synchronized, so the parts add up to a little more than a step)."""
     import collections
-    import logging
     import random
     import time
 
@@ -436,14 +419,7 @@ def costs(model: str) -> dict:
     server.warm()
     ms = collections.defaultdict(list)
 
-    class Record(logging.Handler):
-        def emit(self, r):
-            if r.msg.startswith("%s: %d steps"):
-                ms[r.args[0]].append(r.args[2])  # already ms
-
-    log = logging.getLogger("omni")
-    log.setLevel(logging.DEBUG)
-    log.addHandler(Record())
+    server.engine.on_batch.append(lambda name, sessions, s: ms[name].append(s * 1e3))
 
     def run(sub):
         done = threading.Event()
@@ -498,7 +474,6 @@ def saturate(model: str, streams: int, prompt_len: int, text_len: int, placement
     """`streams` spoken answers at once, shaped as vllm bench serve shapes them (random prompts of `prompt_len`,
     `text_len` text tokens past the end): every batch's rows and time, and the talker's step by part."""
     import collections
-    import logging
     import random
     import threading
     import time
@@ -514,14 +489,8 @@ def saturate(model: str, streams: int, prompt_len: int, text_len: int, placement
     server.warm()
     batches = []
 
-    class Record(logging.Handler):
-        def emit(self, r):
-            if r.msg.startswith("%s: %d steps"):
-                batches.append((time.perf_counter(), *r.args))
-
-    log = logging.getLogger("omni")
-    log.setLevel(logging.DEBUG)
-    log.addHandler(Record())
+    server.engine.on_batch.append(
+        lambda name, sessions, s: batches.append((time.perf_counter(), name, len(sessions), s * 1e3, sessions)))
     talker, dev = server.talker, server.talker.device
     parts = collections.defaultdict(lambda: collections.defaultdict(float))  # rows -> part -> ms
     steps = collections.Counter()

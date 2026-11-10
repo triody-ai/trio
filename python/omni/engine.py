@@ -141,6 +141,9 @@ class Engine:
         self.callbacks: dict[int, Callable[[Event], None]] = {}
         #: Called once per tick with every event of the tick, before per-session callbacks.
         self.on_events: Callable[[list[Event]], None] | None = None
+        #: Called with every batch as it lands: (stepper's name, its steps' sessions, seconds it took), on the
+        #: thread that ran it.  What times steppers or counts a session's steps listens here.
+        self.on_batch: list[Callable[[str, list[int], float], None]] = []
         self.next_id = 1
 
     def add(self, stepper: Stepper, device: int | tuple[int, ...] = 0, emit_device: int | None = None) -> int:
@@ -386,8 +389,10 @@ class Engine:
 
     def _report(self, batch, outputs, elapsed: float, worker: bool = True) -> None:
         """What a batch made, or the exception it raised, to the scheduler; and, from a worker, the next tick."""
-        log.debug("%s: %d steps in %.1f ms, of sessions %s", self.steppers[batch.stepper].manifest.name,
-                  len(batch.steps), elapsed * 1e3, [r.session for r in batch.steps])
+        name, sessions = self.steppers[batch.stepper].manifest.name, [r.session for r in batch.steps]
+        log.debug("%s: %d steps in %.1f ms, of sessions %s", name, len(sessions), elapsed * 1e3, sessions)
+        for heard in self.on_batch:
+            heard(name, sessions, elapsed)
         with self.wake:
             if isinstance(outputs, Exception):
                 self.core.fail_batch(batch.id, f"{type(outputs).__name__}: {outputs}")

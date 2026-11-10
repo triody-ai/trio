@@ -18,7 +18,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
-import logging
 import threading
 import time
 import uuid
@@ -29,7 +28,6 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
-log = logging.getLogger("omni")
 REF2VA = "h3_ref"  # ref2va's transformer, as omni.models.h3 names it
 
 
@@ -76,8 +74,7 @@ class Videos:
         self.videos: dict[str, Video] = {}
         self.by_session: dict[int, Video] = {}
         self.lock = threading.Lock()
-        log.setLevel(logging.DEBUG)
-        log.addHandler(_Steps(self))
+        engine.on_batch.append(self._batch)
         self._stop = threading.Event()
         self._thread = threading.Thread(target=engine.run, args=(self._stop,), name="omni-videos", daemon=True)
         self._thread.start()
@@ -130,24 +127,15 @@ class Videos:
             video.finished.set()
             video.more.notify_all()
 
-    def _stepped(self, sessions: list[int]) -> None:
+    def _batch(self, stepper: str, sessions: list[int], seconds: float) -> None:
+        """A batch landed: a step done for each of the transformer's videos in it."""
+        if stepper != self.transformer:
+            return
         with self.lock:
             for session in sessions:
                 v = self.by_session.get(session)
                 if v is not None and v.status in ("queued", "in_progress"):
                     v.status, v.done_steps = "in_progress", min(v.done_steps + 1, v.steps)
-
-
-class _Steps(logging.Handler):
-    """A video's progress: its transformer's batches, as the engine logs them."""
-
-    def __init__(self, videos: Videos):
-        super().__init__()
-        self.videos = videos
-
-    def emit(self, r: logging.LogRecord) -> None:
-        if r.msg.startswith("%s: %d steps") and len(r.args) > 3 and r.args[0] == self.videos.transformer:
-            self.videos._stepped(r.args[3])
 
 
 async def _picture(value):

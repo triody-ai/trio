@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import logging
 import sys
 import threading
 import time
@@ -27,17 +26,14 @@ from omni.engine import Clock
 from omni.models import h3
 
 
-class Launches(logging.Handler):
-    """Every batch the engine reports: (seconds since `t0`, stepper, sessions, seconds it took)."""
+class Batches:
+    """Every batch the engine reports (`Engine.on_batch`): (seconds since `t0`, stepper, sessions, seconds it took)."""
 
     def __init__(self):
-        super().__init__()
         self.t0, self.seen = time.monotonic(), []
 
-    def emit(self, r: logging.LogRecord) -> None:
-        if r.msg.startswith("%s: %d steps"):
-            name, _, ms, sessions = r.args
-            self.seen.append((round(time.monotonic() - self.t0, 3), name, sessions, round(ms / 1e3, 4)))
+    def __call__(self, stepper: str, sessions: list[int], seconds: float) -> None:
+        self.seen.append((round(time.monotonic() - self.t0, 3), stepper, sessions, round(seconds, 4)))
 
 
 def videos(engine, arrivals: list[tuple[str, float, object, float | None]], out: Path) -> dict:
@@ -48,7 +44,7 @@ def videos(engine, arrivals: list[tuple[str, float, object, float | None]], out:
     t0 = time.monotonic()
     came, sessions, done, chunks, clips, lock = {}, {}, {}, {}, {}, threading.Lock()
 
-    def submit(name: str, session, within: float | None) -> None:
+    def submit(name: str, request, within: float | None) -> None:
         chunks[name], clips[name] = [], []
 
         def on_event(e) -> None:
@@ -61,9 +57,9 @@ def videos(engine, arrivals: list[tuple[str, float, object, float | None]], out:
         clocks = {"decoder.av": Clock(time.monotonic() + within, 1.0)} if within is not None else None
         with lock:
             came[name] = time.monotonic() - t0
-            sessions[name] = session.open(engine, clocks=clocks, on_event=on_event)
+            sessions[name] = request.open(engine, clocks=clocks, on_event=on_event)
 
-    timers = [threading.Timer(at, submit, (name, session, within)) for name, at, session, within in arrivals]
+    timers = [threading.Timer(at, submit, (name, request, within)) for name, at, request, within in arrivals]
     for t in timers:
         t.start()
     while len(done) < len(arrivals):
@@ -72,7 +68,7 @@ def videos(engine, arrivals: list[tuple[str, float, object, float | None]], out:
     for t in timers:
         t.join()
 
-    report, arrivals_of = {}, {name: session for name, _, session, _ in arrivals}
+    report, arrivals_of = {}, {name: request for name, _, request, _ in arrivals}
     for name, _, _, within in arrivals:
         t, event = done[name]
         if event[0] == "failed":
@@ -104,14 +100,12 @@ def main(argv: list[str] | None = None) -> None:
 
     t0 = time.perf_counter()
     with cli.h3_engine(a) as (engine, _):
-        sessions = h3.Requests(a.model)
-        make = lambda seed: sessions.make(a.prompt, seed, a.seconds, a.frames, (a.height, a.width))  # noqa: E731
+        requests = h3.Requests(a.model)
+        make = lambda seed: requests.make(a.prompt, seed, a.seconds, a.frames, (a.height, a.width))  # noqa: E731
         loaded = time.perf_counter() - t0
         print(f"loaded in {loaded:.1f}s\n{engine.explain(pipeline.h3())}", file=sys.stderr)
-        log = logging.getLogger("omni")
-        log.setLevel(logging.DEBUG)
-        batches = Launches()
-        log.addHandler(batches)
+        batches = Batches()
+        engine.on_batch.append(batches)
 
         alone = videos(engine, [("alone", 0.0, make(0), None)], out)["alone"]
         ran = [(name, s) for _, name, _, s in batches.seen]

@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import logging
 import statistics
 import sys
 import time
@@ -28,7 +27,7 @@ from omni import cli
 from omni.models import h3
 
 sys.path.insert(0, str(Path(__file__).parent))
-from urgent import Launches, videos  # noqa: E402  (beside this file)
+from urgent import Batches, videos  # noqa: E402  (beside this file)
 
 
 def on_time(v: dict) -> bool:
@@ -37,11 +36,11 @@ def on_time(v: dict) -> bool:
     return all(t <= v["came"] + v["wanted_within"] + k for k, t in enumerate(v["clips"]))
 
 
-def run(engine, sessions, a, deadlines: bool, out: Path) -> dict:
+def run(engine, requests, a, deadlines: bool, out: Path) -> dict:
     """The long video, then the short ones, with or without deadlines: every video's numbers and the run's.  Without
     deadlines each is still held to the clock it would have had, so the two runs are judged alike."""
-    long = ("long", 0.0, sessions.make(a.prompt, 1, a.long, size=(a.height, a.width)), a.within * a.long)
-    shorts = [(f"short{i + 1}", a.every * (i + 1), sessions.make(a.prompt, 2 + i, a.short, size=(a.height, a.width)),
+    long = ("long", 0.0, requests.make(a.prompt, 1, a.long, size=(a.height, a.width)), a.within * a.long)
+    shorts = [(f"short{i + 1}", a.every * (i + 1), requests.make(a.prompt, 2 + i, a.short, size=(a.height, a.width)),
                a.within * a.short) for i in range(a.count)]
     arrivals = [(name, at, r, within if deadlines else None) for name, at, r, within in [long, *shorts]]
     got = videos(engine, arrivals, out / ("deadlines" if deadlines else "one-at-a-time"))
@@ -62,19 +61,17 @@ def summary(got: dict, wanted: dict) -> dict:
             "last_out": max(v["out"] for v in got.values())}
 
 
-def bench(engine, sessions, a, out: Path) -> dict:
+def bench(engine, requests, a, out: Path) -> dict:
     """Both runs on `engine`, a line a video and one a run as they finish: their numbers, and every batch."""
-    log = logging.getLogger("omni")
-    log.setLevel(logging.DEBUG)
     results = {}
     for deadlines in (False, True):
         name = "deadlines" if deadlines else "one at a time"
-        batches = Launches()
-        log.addHandler(batches)
+        batches = Batches()
+        engine.on_batch.append(batches)
         try:
-            r = results[name] = run(engine, sessions, a, deadlines, out)
+            r = results[name] = run(engine, requests, a, deadlines, out)
         finally:
-            log.removeHandler(batches)
+            engine.on_batch.remove(batches)
         r["timeline"] = batches.seen
         for who, v in r["videos"].items():
             print(f"{name}: {who:7} {v['seconds']:4.1f} s, came at {v['came']:4.1f} s: playing after {v['waited']:4.1f} s, "
