@@ -187,7 +187,7 @@ fn by_index<T>(
 }
 
 /// One step of a batch.  Only the fields of its `kind` are set.
-#[pyclass(frozen, get_all, module = "omni._core")]
+#[pyclass(frozen, get_all, module = "cesium._core")]
 pub struct Step {
     pub session: u64,
     pub node: usize,
@@ -224,7 +224,7 @@ pub struct Step {
     pub cond: Option<Py<PyAny>>,
 }
 
-#[pyclass(frozen, get_all, module = "omni._core")]
+#[pyclass(frozen, get_all, module = "cesium._core")]
 pub struct Batch {
     pub id: u64,
     pub stepper: usize,
@@ -335,7 +335,7 @@ fn step_to_py(py: Python<'_>, r: &crate::sched::Step) -> PyResult<Py<Step>> {
     Py::new(py, step)
 }
 
-#[pyclass(module = "omni._core")]
+#[pyclass(module = "cesium._core")]
 pub struct PyScheduler {
     inner: Scheduler,
 }

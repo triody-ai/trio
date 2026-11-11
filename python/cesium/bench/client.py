@@ -1,8 +1,8 @@
 """The client: opens a workload's sessions against a server and writes down when each position arrived.
 
-    python -m omni.bench.client --url http://localhost:8000 --model NAME --workload chat --sessions 32
+    python -m cesium.bench.client --url http://localhost:8000 --model NAME --workload chat --sessions 32
 
-Only what comes off the wire is timed, so this measures omni, vLLM or anything else that speaks the same API
+Only what comes off the wire is timed, so this measures cesium, vLLM or anything else that speaks the same API
 the same way.  Streaming must be real: a server that sends everything at once is late on every position but
 the last.
 """

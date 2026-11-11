@@ -26,7 +26,7 @@ from types import SimpleNamespace
 
 import torch
 
-log = logging.getLogger("omni")
+log = logging.getLogger("cesium")
 
 #: What a stepper may ask the scheduler while it binds: memory for its weights, and pages it keeps or borrows.
 CORE = ("reserve", "release", "alloc", "free")
@@ -109,8 +109,8 @@ def serve(rank: int, device: str, memory: int | float, chunk_bytes: int, port: i
     core = Core(conn, pool, base)
     arena = Arena(core, dev, nbytes, chunk_bytes, pool)
     steppers, handles, batched = {}, {}, {}
-    #: OMNI_PROFILE="h3:3": the fourth batch of the stepper named h3, kernel by kernel, on each of its devices.
-    watch = os.environ.get("OMNI_PROFILE", "")
+    #: CESIUM_PROFILE="h3:3": the fourth batch of the stepper named h3, kernel by kernel, on each of its devices.
+    watch = os.environ.get("CESIUM_PROFILE", "")
     while True:
         msg = conn.recv()
         kind = msg[0]
@@ -177,7 +177,7 @@ class Workers:
         self.conns, self.procs = [], []
         for i, d in enumerate(devices):
             ours, theirs = ctx.Pipe()
-            p = ctx.Process(target=serve, name=f"omni-{d}", daemon=True,
+            p = ctx.Process(target=serve, name=f"cesium-{d}", daemon=True,
                             args=(i, str(d), memory[min(i, len(memory) - 1)], chunk_bytes, port, len(devices), theirs))
             p.start()
             theirs.close()  # the worker's end lives in the worker: its death ends our recv
@@ -204,7 +204,7 @@ class Workers:
         self.engine = engine
         for i, pool in enumerate(pools):
             self.conns[i].send(("pool", pool, engine.core.base(pool)))
-            threading.Thread(target=self._hear, args=(i,), name=f"omni-hear-{self.devices[i]}", daemon=True).start()
+            threading.Thread(target=self._hear, args=(i,), name=f"cesium-hear-{self.devices[i]}", daemon=True).start()
 
     def send(self, devices, msg) -> None:
         """With the engine's lock held: the same message to each of `devices`, pickled once.  By value: a tensor

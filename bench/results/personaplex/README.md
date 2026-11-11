@@ -1,6 +1,6 @@
 # PersonaPlex-7B, full duplex, on one H100
 
-How many calls one card holds with no frame late, and what omni says
+How many calls one card holds with no frame late, and what cesium says
 against NVIDIA's own loop on the same audio. Everything here ran on
 Modal (`scripts/modal_personaplex.py`), one H100 80 GB, bf16 weights,
 the reference's test clip (`assets/test/input_assistant.wav`, the first
@@ -9,12 +9,12 @@ the reference's test clip (`assets/test/input_assistant.wav`, the first
 ## Against the reference
 
 `moshi.offline`, greedy, over the clip: 150 frames, 89 of system prompt
-before them. omni, greedy, over the same frames (`check.json`,
+before them. cesium, greedy, over the same frames (`check.json`,
 `reference.json`):
 
 | | frames | text agrees from the start | equal in all | audio frames |
 |---|---|---|---|---|
-| omni against NVIDIA's loop | 150 | 106 | 114 | 150 |
+| cesium against NVIDIA's loop | 150 | 106 | 114 | 150 |
 
 The first 106 frames agree token for token: the model listens (PAD)
 while the user speaks and opens with the same word. From there the two
@@ -127,7 +127,7 @@ The tail of every row is the stall at frame 0; the medians stand.
 - vLLM-Omni: PersonaPlex runs turn-based; full duplex is an RFC
   (vllm-omni#3745). A community PR measured 8 sessions at a p99 of about
   150 ms per frame on one H100, with a slope of some 4.4 ms a session.
-  omni holds 16 times the calls on the same card at a third of that p99,
+  cesium holds 16 times the calls on the same card at a third of that p99,
   and its slope is 0.2 ms a call.
 - SGLang-Omni: one session a Mimi encoder, one by default.
 - NVIDIA's own full-duplex server (VoiceChat-11B): 4 sessions on an H100
@@ -142,7 +142,7 @@ See [docs/FIRST-DEMO.md](../../../docs/FIRST-DEMO.md) for the sources and
   frame a call); from 2048 frames (2.7 minutes) on it stops, the pages
   before the window going back (`Manifest.context`, after these runs).
   The reference also re-encodes the system prompt in front of its
-  window; omni does not yet. 128 calls of 30 s fit in the arena with
+  window; cesium does not yet. 128 calls of 30 s fit in the arena with
   8 GiB to spare.
 - Admission: a call is admitted while there is memory; no prediction of
   whether everyone stays on time (the seventh step).

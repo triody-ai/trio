@@ -4,7 +4,7 @@ Python here does three things per tick: ask the scheduler what to run,
 run it, report what came out.  Everything else is the scheduler's.
 
 Steppers run on workers: a thread of this process, or, with `processes`, a
-worker process per device (omni.worker).  The scheduler and the rest of
+worker process per device (cesium.worker).  The scheduler and the rest of
 the engine are the same either way.
 """
 
@@ -30,7 +30,7 @@ from .worker import ProcessWorker, Workers
 
 #: ("output", session, stream, pos, len, payload) | ("finished", session) | ("failed", session, reason)
 Event = tuple
-log = logging.getLogger("omni")
+log = logging.getLogger("cesium")
 
 
 @dataclass(frozen=True)
@@ -81,7 +81,7 @@ class Worker:
         self.engine = engine
         self.cuda_streams = [torch.cuda.Stream(d) for d in engine.devices if d.type == "cuda"]
         self.batches: queue.SimpleQueue = queue.SimpleQueue()
-        threading.Thread(target=self._loop, name=f"omni-{name}", daemon=True).start()
+        threading.Thread(target=self._loop, name=f"cesium-{name}", daemon=True).start()
 
     def put(self, batch) -> None:
         self.batches.put(batch)

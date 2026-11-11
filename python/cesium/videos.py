@@ -29,8 +29,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
-REF2VA = "h3_ref"  # ref2va's transformer, as omni.models.h3 names it
-MAX_DRAWS = 8  # draws a request may ask for (omni.models.h3.ROWS: as many as a batch takes side by side)
+REF2VA = "h3_ref"  # ref2va's transformer, as cesium.models.h3 names it
+MAX_DRAWS = 8  # draws a request may ask for (cesium.models.h3.ROWS: as many as a batch takes side by side)
 
 
 @dataclass
@@ -81,7 +81,7 @@ class Videos:
         self.lock = threading.Lock()
         engine.on_batch.append(self._batch)
         self._stop = threading.Event()
-        self._thread = threading.Thread(target=engine.run, args=(self._stop,), name="omni-videos", daemon=True)
+        self._thread = threading.Thread(target=engine.run, args=(self._stop,), name="cesium-videos", daemon=True)
         self._thread.start()
 
     def close(self) -> None:
@@ -100,7 +100,7 @@ class Videos:
         task = "ref2va" if references else "fl2va" if image is not None or last_image is not None else "t2va"
         if (task == "ref2va") != (self.transformer == REF2VA):
             raise ValueError("this server makes ref2va: give references" if task != "ref2va" else
-                             "this server makes t2va and fl2va; ref2va is served by `omni serve --ref2va`")
+                             "this server makes t2va and fl2va; ref2va is served by `cesium serve --ref2va`")
         if not 1 <= n <= MAX_DRAWS:
             raise ValueError(f"n is 1 to {MAX_DRAWS} draws, not {n}")
         from .pipeline import draw_names

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Serve a model with omni (or vLLM in its own venv) on this box and drive it
-# with omni.bench.client at several numbers of sessions.  Writes bench/results/*.json.
+# Serve a model with cesium (or vLLM in its own venv) on this box and drive it
+# with cesium.bench.client at several numbers of sessions.  Writes bench/results/*.json.
 #
-#   scripts/pod_bench.sh omni Qwen/Qwen2.5-1.5B-Instruct
+#   scripts/pod_bench.sh cesium Qwen/Qwen2.5-1.5B-Instruct
 #   scripts/pod_bench.sh vllm Qwen/Qwen2.5-1.5B-Instruct
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -14,8 +14,8 @@ mkdir -p bench/results
 out="bench/results/$engine-$gpu-$(basename "$model").json"
 
 case $engine in
-omni)
-    omni serve "$model" --host 127.0.0.1 --port "$port" > "/tmp/$engine-serve.log" 2>&1 &
+cesium)
+    cesium serve "$model" --host 127.0.0.1 --port "$port" > "/tmp/$engine-serve.log" 2>&1 &
     ;;
 vllm)
     if [ ! -x /root/vllm-venv/bin/python ]; then
@@ -27,7 +27,7 @@ vllm)
         --host 127.0.0.1 --port "$port" --max-model-len 4096 > "/tmp/$engine-serve.log" 2>&1 &
     ;;
 *)
-    echo "engine must be omni or vllm" >&2
+    echo "engine must be cesium or vllm" >&2
     exit 2
     ;;
 esac
@@ -40,13 +40,13 @@ for _ in $(seq 1 600); do
     sleep 1
 done
 
-python -m omni.bench.client --url "http://127.0.0.1:$port" --model "$model" --sessions 4 --set max_tokens=32 > /dev/null
+python -m cesium.bench.client --url "http://127.0.0.1:$port" --model "$model" --sessions 4 --set max_tokens=32 > /dev/null
 echo "[" > "$out"
 first=1
 for c in 1 8 32 64; do
     [ $first = 1 ] || echo "," >> "$out"
     first=0
-    python -m omni.bench.client --url "http://127.0.0.1:$port" --model "$model" --sessions "$c" >> "$out"
+    python -m cesium.bench.client --url "http://127.0.0.1:$port" --model "$model" --sessions "$c" >> "$out"
 done
 echo "]" >> "$out"
 python - "$out" <<'EOF'

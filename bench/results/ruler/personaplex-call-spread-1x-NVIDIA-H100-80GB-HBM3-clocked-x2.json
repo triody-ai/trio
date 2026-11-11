@@ -1028,7 +1028,7 @@
   "startup_s": 45.16
  },
  "engine": {
-  "serve": "omni serve --pipeline personaplex --sessions 128",
+  "serve": "cesium serve --pipeline personaplex --sessions 128",
   "startup_s": 407,
   "switch_interval": "default"
  },

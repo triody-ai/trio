@@ -16,9 +16,9 @@ from collections import defaultdict
 
 import torch
 
-from omni import pipeline
-from omni.engine import Engine, chunk_for
-from omni.models import decoder
+from cesium import pipeline
+from cesium.engine import Engine, chunk_for
+from cesium.models import decoder
 
 
 def main() -> None:

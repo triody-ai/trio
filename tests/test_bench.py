@@ -1,4 +1,4 @@
-"""The ruler (docs/BENCH.md): its readings on records written by hand, and `omni bench` whole on a tiny model."""
+"""The ruler (docs/BENCH.md): its readings on records written by hand, and `cesium bench` whole on a tiny model."""
 
 import ast
 import json
@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 import torch
 
-from omni.bench import ruler
-from omni.bench.ruler import Clock, Record
-from omni.bench.workload import Workload
+from cesium.bench import ruler
+from cesium.bench.ruler import Clock, Record
+from cesium.bench.workload import Workload
 
 BENCH = Path(ruler.__file__).parent
 MB = 1 << 20
@@ -63,7 +63,7 @@ def test_the_ruler_does_not_import_the_engine():
             if isinstance(node, ast.ImportFrom):
                 assert node.level <= 1 and (node.level == 0 or node.module in ("ruler", "workload")), (name, node.module)
             if isinstance(node, ast.Import | ast.ImportFrom):
-                assert "omni" not in (getattr(node, "module", None) or "") and all("omni" not in a.name for a in node.names)
+                assert "cesium" not in (getattr(node, "module", None) or "") and all("cesium" not in a.name for a in node.names)
 
 
 def test_workloads_load_and_no_two_sessions_share_a_first_input():
@@ -76,7 +76,7 @@ def test_workloads_load_and_no_two_sessions_share_a_first_input():
 
 
 def test_search_doubles_then_bisects():
-    from omni.bench.local import search
+    from cesium.bench.local import search
 
     tried = []
     runs = search(lambda n: (tried.append(n), [min(n, 11)] * 3)[1], most=64)
@@ -90,7 +90,7 @@ def benched(tmp_path_factory):
     from test_llama import make
     from test_server import make_tokenizer
 
-    from omni.bench.local import bench
+    from cesium.bench.local import bench
 
     path = tmp_path_factory.mktemp("model")
     make("llama", path)
@@ -117,7 +117,7 @@ def test_bench_writes_one_result(benched):
 def test_attribution_sums_to_the_whole(benched):
     """The pieces are the engine's time to the position, no more and no less; the client saw it later."""
     result, journal, _ = benched
-    from omni.bench.explain import attribute
+    from cesium.bench.explain import attribute
 
     for session in sorted({a[0] for _, name, a, _ in journal.inputs if name == "open"}):
         for pos in (0, 5):
@@ -131,7 +131,7 @@ def test_attribution_sums_to_the_whole(benched):
 def test_replay_is_the_run_again(benched):
     """Deterministic, and position for position what the engine made; more sessions and cheaper steps are other runs."""
     _, journal, _ = benched
-    from omni.bench.replay import replay
+    from cesium.bench.replay import replay
 
     again = replay(journal)
     assert again == replay(journal)
@@ -146,13 +146,13 @@ def test_replay_is_the_run_again(benched):
 
 def test_what_a_session_samples_does_not_depend_on_its_batch(tmp_path):
     """Sampling at temperature 1, alone and then among others at a different batch size: the same tokens.  A draw
-    is named by its session and position (omni.batch.uniform), not taken from a state the batch shares."""
+    is named by its session and position (cesium.batch.uniform), not taken from a state the batch shares."""
     pytest.importorskip("transformers")
     from test_llama import make
 
-    from omni import pipeline
-    from omni.engine import Engine, chunk_for
-    from omni.models import decoder
+    from cesium import pipeline
+    from cesium.engine import Engine, chunk_for
+    from cesium.models import decoder
 
     make("llama", tmp_path)
 
@@ -179,8 +179,8 @@ def test_what_a_session_samples_does_not_depend_on_its_batch(tmp_path):
 
 def test_a_node_waits_for_input_as_long_as_those_upstream_took():
     """Two nodes on a journal written by hand: the codec's input is the lm's scheduling and computing."""
-    from omni.bench.explain import attribute
-    from omni.journal import Journal
+    from cesium.bench.explain import attribute
+    from cesium.journal import Journal
 
     j = Journal(None)
     j.setup = [("register", ("lm",), {}), ("register", ("codec",), {})]
@@ -203,10 +203,10 @@ def test_bench_on_a_pipeline_of_several_nodes(tmp_path):
     from test_qwen_omni import make
     from test_server_omni import make_tokenizer
 
-    from omni.bench.explain import attribute
-    from omni.bench.local import bench
-    from omni.bench.replay import replay
-    from omni.server import Server
+    from cesium.bench.explain import attribute
+    from cesium.bench.local import bench
+    from cesium.bench.replay import replay
+    from cesium.server import Server
 
     make(tmp_path)
     make_tokenizer(tmp_path, 255)
@@ -240,7 +240,7 @@ def test_a_session_cut_off_stops(tmp_path):
     from test_llama import make
     from test_server import make_tokenizer
 
-    from omni.bench.local import bench
+    from cesium.bench.local import bench
 
     make("llama", tmp_path)
     make_tokenizer(tmp_path)
@@ -273,7 +273,7 @@ def test_a_call_is_read_frame_by_frame(tmp_path):
     from starlette.routing import Route, WebSocketRoute
 
     pytest.importorskip("websockets")
-    from omni.bench.client import drive
+    from cesium.bench.client import drive
 
     before = [0.0]  # the silence this server says it put before a call's audio, seconds
 

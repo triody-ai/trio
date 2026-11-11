@@ -5,9 +5,9 @@ import time
 
 import torch
 
-from omni import pipeline
-from omni.engine import Clock, Engine
-from omni.stepper import Binding, Manifest, Stepper
+from cesium import pipeline
+from cesium.engine import Clock, Engine
+from cesium.stepper import Binding, Manifest, Stepper
 
 MB = 1 << 20
 

@@ -16,11 +16,11 @@ import numpy as np
 import pytest
 import torch
 
-from omni import pipeline
-from omni.engine import Engine
-from omni.models import h3
-from omni.pipeline import Pipeline
-from omni.stepper import Binding, Manifest, Stepper
+from cesium import pipeline
+from cesium.engine import Engine
+from cesium.models import h3
+from cesium.pipeline import Pipeline
+from cesium.stepper import Binding, Manifest, Stepper
 
 diffusers = pytest.importorskip("diffusers")
 transformers = pytest.importorskip("transformers")
@@ -94,7 +94,7 @@ def canvas(root, frames=124, height=32, width=64) -> h3.Canvas:
 
 
 def tokens(root) -> list[int]:
-    from omni.tokenizer import Tokenizer
+    from cesium.tokenizer import Tokenizer
 
     return Tokenizer(root / "tokenizer").encode(PROMPT)
 
@@ -286,7 +286,7 @@ def fasth3(checkpoint, tmp_path_factory):
     """A FastH3 bundle laid out as FastVideo's, for the tiny transformer: its manifest, and a dense variant with
     edits of every kind the real one makes (low-rank pairs on every block's attention, MLP and AdaLN projections,
     full-rank diffs on the patch, text, time and output projections and on norms, bias diffs).  With it, the
-    fused weights by the format's rule, `W + B @ A + diff` in float32, written out here and not by omni."""
+    fused weights by the format's rule, `W + B @ A + diff` in float32, written out here and not by cesium."""
     from diffusers import MiniMaxH3Transformer3DModel
     from safetensors.torch import save_file
 
@@ -356,7 +356,7 @@ def test_fasth3_steps_between_its_rungs_each_modality_shifted():
 
 def test_a_bundle_names_its_rungs_and_what_it_cannot_be_is_refused(checkpoint, fasth3):
     """The rungs come from the manifest, and how a variant attends: dense, or VSA with 90% of the video's tiles
-    skipped.  VSA in tiles other than omni's, a VSA adapter that sets no gates, a variant the bundle lacks, and a
+    skipped.  VSA in tiles other than cesium's, a VSA adapter that sets no gates, a variant the bundle lacks, and a
     student put on ref2va's transformer are refused."""
     root, _ = checkpoint
     bundle, _ = fasth3
@@ -453,8 +453,8 @@ def test_fasth3_denoising_matches_diffusers_step_for_step(checkpoint, fasth3):
 def test_fp8_gemms_stay_near_their_weights_and_off_are_the_weights_themselves(checkpoint, fasth3):
     """`fp8`: the blocks' GEMMs in float8 a row scaled at a time, near the full-precision ones; with it off, the
     same model gives exactly what one bound without it does."""
-    from omni.group import Group
-    from omni.kernels.reference import fp8_linear, quantize_rows
+    from cesium.group import Group
+    from cesium.kernels.reference import fp8_linear, quantize_rows
 
     g = torch.Generator().manual_seed(0)
     x, w = torch.randn(37, 64, generator=g), torch.randn(48, 64, generator=g)
@@ -462,7 +462,7 @@ def test_fp8_gemms_stay_near_their_weights_and_off_are_the_weights_themselves(ch
     assert q.dtype == torch.float8_e4m3fn and scale.shape == (48, 1)
     exact = x @ w.T
     assert ((fp8_linear(x, q, scale) - exact).norm() / exact.norm()).item() < 0.06
-    from omni.kernels.reference import mx_blocked, quantize_mx
+    from cesium.kernels.reference import mx_blocked, quantize_mx
 
     q, scale = quantize_mx(w)  # MX: a power of two a block of 32, as many of them blocked for cuBLAS
     assert scale.dtype == torch.float8_e8m0fnu and scale.shape == (48, 2) and mx_blocked(scale).numel() == 128 * 4
@@ -511,8 +511,8 @@ def test_a_vsa_student_attends_as_fastvideo_s_backend(checkpoint, fasth3, tmp_pa
     """A VSA student's forward, its rows in tiles from the embedding to the output heads, against the same weights
     on the rows as packed with every block's attention FastVideo's backend (`test_vsa.fastvideo_vsa`), gates and
     all: a 128x256 canvas, 37 x 4 x 8 patches, 20 video tiles of which a video query keeps 2."""
-    from omni.group import Group
-    from omni.kernels import reference
+    from cesium.group import Group
+    from cesium.kernels import reference
     from test_vsa import fastvideo_vsa
 
     root, _ = checkpoint
@@ -574,10 +574,10 @@ class NativeVSA:
 
 def test_a_vsa_student_on_the_native_kernel_s_slots_is_the_same(checkpoint, fasth3, tmp_path, monkeypatch):
     """With the native fine pass (`kernels.native`, its kernel here its contract in torch), a VSA student's forward
-    is the one on omni's own: q, k and v into 64-row slots, the means from them, every query tile's key tiles a
+    is the one on cesium's own: q, k and v into 64-row slots, the means from them, every query tile's key tiles a
     list, the output back where the rows are, gate and all."""
-    from omni.group import Group
-    from omni.kernels import native
+    from cesium.group import Group
+    from cesium.kernels import native
 
     root, _ = checkpoint
     bundle, fused = fasth3
@@ -605,7 +605,7 @@ def test_a_vsa_student_keeping_every_tile_without_gates_is_the_dense_one(checkpo
     student's forward."""
     from dataclasses import replace
 
-    from omni.group import Group
+    from cesium.group import Group
 
     root, _ = checkpoint
     bundle, fused = fasth3
@@ -840,8 +840,8 @@ def test_fl2va_split_over_two_devices_denoises_as_one_does(checkpoint):
     torch.testing.assert_close(fl2va_latents(root, 2), fl2va_latents(root, 1), rtol=1e-5, atol=1e-5)
 
 
-def test_omni_generate_makes_a_video_between_two_keyframes(checkpoint, tmp_path, capsys):
-    from omni import cli
+def test_cesium_generate_makes_a_video_between_two_keyframes(checkpoint, tmp_path, capsys):
+    from cesium import cli
 
     root, _ = checkpoint
     first, last = keyframe_pair()
@@ -900,7 +900,7 @@ def test_the_ref2va_presentation_is_diffusers(checkpoint):
     after its time; the prompt: against MiniMaxH3Ref2VATextEncoderStep's own, on our tokenizer."""
     from diffusers.modular_pipelines.minimax_h3.encoders import MiniMaxH3Ref2VATextEncoderStep as Step
 
-    from omni.tokenizer import Tokenizer
+    from cesium.tokenizer import Tokenizer
 
     root, _ = checkpoint
     request = h3.Requests(root).make(PROMPT, 7, frames=124, size=(32, 64), references=reference_trio())
@@ -999,12 +999,12 @@ def test_ref2va_denoising_matches_diffusers_step_for_step(checkpoint):
                                rtol=1e-4, atol=1e-4)
 
 
-def test_omni_generate_makes_a_video_of_its_references(checkpoint, tmp_path, capsys):
+def test_cesium_generate_makes_a_video_of_its_references(checkpoint, tmp_path, capsys):
     """An image, a video with sound and a sound, from files, ref2va's own transformer split over two devices."""
     from PIL import Image
 
-    from omni import cli
-    from omni import video as mp4
+    from cesium import cli
+    from cesium import video as mp4
 
     root, _ = checkpoint
     g = np.random.default_rng(2)
@@ -1033,12 +1033,12 @@ def test_omni_generate_makes_a_video_of_its_references(checkpoint, tmp_path, cap
 
 @pytest.fixture(scope="module")
 def service(checkpoint):
-    """omni serve --pipeline h3 on CPU, the tiny checkpoint, as a client sees it; videos up to 141 frames of 64x64."""
+    """cesium serve --pipeline h3 on CPU, the tiny checkpoint, as a client sees it; videos up to 141 frames of 64x64."""
     import argparse
 
     from starlette.testclient import TestClient
 
-    from omni import cli, videos
+    from cesium import cli, videos
 
     root, _ = checkpoint
     a = argparse.Namespace(model=str(root), device="cpu", memory="1G", steps=3)
@@ -1302,8 +1302,8 @@ def test_draws_read_the_prompt_once_and_each_is_the_video_of_its_seed(checkpoint
     assert [draws[f"decoder.{i}.av"] for i in range(3)] == alone and len(set(alone)) == 3
 
 
-def test_the_vae_s_blocks_on_omni_s_kernels_are_diffusers(checkpoint):
-    """The decoder's blocks on omni's kernels (`FusedAttention`: one projection, the norms and rotation in one
+def test_the_vae_s_blocks_on_cesium_s_kernels_are_diffusers(checkpoint):
+    """The decoder's blocks on cesium's kernels (`FusedAttention`: one projection, the norms and rotation in one
     pass; the block's norms, SwiGLU and residual updates fused): the clip diffusers' own blocks make."""
     from diffusers import AutoencoderKLMiniMaxH3
 
@@ -1322,7 +1322,7 @@ def test_a_clip_decoded_a_row_of_tiles_at_a_time_is_diffusers_tile_by_tile(check
     """Three rows of three tiles, each row one batch: the frames diffusers' loop makes a tile at a time."""
     from diffusers import AutoencoderKLMiniMaxH3
 
-    from omni.group import Group
+    from cesium.group import Group
 
     root, _ = checkpoint
     vae = AutoencoderKLMiniMaxH3.from_pretrained(root / "vae").eval()
@@ -1387,8 +1387,8 @@ def test_heads_that_do_not_divide_over_the_devices_are_refused(checkpoint):
 # ----- end to end ------------------------------------------------------------------------------------------------
 
 
-def test_omni_generate_writes_a_video_with_sound(checkpoint, tmp_path, capsys):
-    from omni import cli
+def test_cesium_generate_writes_a_video_with_sound(checkpoint, tmp_path, capsys):
+    from cesium import cli
 
     root, _ = checkpoint
     out = tmp_path / "h3.mp4"
@@ -1408,9 +1408,9 @@ def close(got: torch.Tensor, want: torch.Tensor) -> float:
     return ((got.float().cpu() - want.float()).norm() / want.float().norm()).item()
 
 
-def test_omni_generate_draws_fasth3_videos(checkpoint, fasth3, tmp_path, capsys):
+def test_cesium_generate_draws_fasth3_videos(checkpoint, fasth3, tmp_path, capsys):
     """`--fasth3 --draws 2`: two videos of the prompt from four forwards each, an mp4 apiece."""
-    from omni import cli
+    from cesium import cli
 
     root, _ = checkpoint
     bundle, _ = fasth3
@@ -1426,8 +1426,8 @@ def test_omni_generate_draws_fasth3_videos(checkpoint, fasth3, tmp_path, capsys)
     assert (tmp_path / "draft-0.mp4").read_bytes() != (tmp_path / "draft-1.mp4").read_bytes()
 
 
-def test_omni_generate_splits_the_transformer_over_two_devices(checkpoint, tmp_path, capsys):
-    from omni import cli
+def test_cesium_generate_splits_the_transformer_over_two_devices(checkpoint, tmp_path, capsys):
+    from cesium import cli
 
     root, _ = checkpoint
     out = tmp_path / "h3.mp4"
@@ -1507,8 +1507,8 @@ def test_on_cuda_in_bfloat16_the_encoder_and_transformer_stay_close(checkpoint):
 
 @pytest.mark.gpu
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
-def test_omni_generate_on_cuda(checkpoint, tmp_path, capsys):
-    from omni import cli
+def test_cesium_generate_on_cuda(checkpoint, tmp_path, capsys):
+    from cesium import cli
 
     root, _ = checkpoint
     out = tmp_path / "h3.mp4"
@@ -1549,7 +1549,7 @@ def test_keyframes_and_references_on_two_gpus(checkpoint, tmp_path, task):
     condition rows broadcast over NCCL, ref2va's clean audio with them."""
     from PIL import Image
 
-    from omni import cli
+    from cesium import cli
 
     root, _ = checkpoint
     g = np.random.default_rng(3)
@@ -1569,7 +1569,7 @@ def test_keyframes_and_references_on_two_gpus(checkpoint, tmp_path, task):
 def test_on_two_gpus_the_split_transformer_stays_close(checkpoint, tmp_path, capsys):
     """NCCL, bfloat16 and the CUDA kernels under the split, against one CPU device in float32; then the whole
     command line on two GPUs."""
-    from omni import cli
+    from cesium import cli
 
     root, _ = checkpoint
     assert close(denoised(root, 2, "cuda", torch.bfloat16), denoised(root, 1)) < 0.05
@@ -1582,7 +1582,7 @@ def test_on_two_gpus_the_split_transformer_stays_close(checkpoint, tmp_path, cap
 
 
 def test_explain_prints_three_nodes_and_fl2va_five(capsys):
-    from omni import cli
+    from cesium import cli
 
     cli.main(["explain", "h3"])
     assert capsys.readouterr().out.splitlines() == [

@@ -3,9 +3,9 @@
 import pytest
 import torch
 
-from omni import pipeline
-from omni.engine import Engine
-from omni.models.qwen35 import Qwen35
+from cesium import pipeline
+from cesium.engine import Engine
+from cesium.models.qwen35 import Qwen35
 
 from test_llama import hf_generate
 
@@ -33,7 +33,7 @@ def make(path):
     return model
 
 
-def omni_generate(path, prompts, n, max_num_batched_tokens=64):
+def cesium_generate(path, prompts, n, max_num_batched_tokens=64):
     engine = Engine("cpu", memory=32 * MB)
     lm = Qwen35(str(path), dtype=torch.float32, tokens_per_page=4, max_num_batched_tokens=max_num_batched_tokens)
     engine.add(lm)
@@ -52,6 +52,6 @@ def test_matches_transformers(tmp_path):
     model = make(tmp_path)
     prompts = [[5, 17, 42, 9, 77, 3, 100, 11, 12], [1, 2, 3], [90, 91, 92, 93, 94, 95, 96]]
     expected = [hf_generate(model, p, 8) for p in prompts]
-    assert omni_generate(tmp_path, prompts, 8) == expected
+    assert cesium_generate(tmp_path, prompts, 8) == expected
     # Chunked prefill carries the recurrent state across chunks.
-    assert omni_generate(tmp_path, prompts, 8, max_num_batched_tokens=4) == expected
+    assert cesium_generate(tmp_path, prompts, 8, max_num_batched_tokens=4) == expected

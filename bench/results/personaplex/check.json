@@ -1,12 +1,12 @@
 {
  "frames": 150,
- "omni_text_frames": 150,
+ "cesium_text_frames": 150,
  "reference_text_frames": 150,
  "agree_prefix": 106,
  "equal_total": 114,
  "pcm_frames": 150,
  "seconds_for_clip": 10.022461634000003,
- "omni": [
+ "cesium": [
   "PAD",
   "PAD",
   "PAD",

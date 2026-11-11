@@ -1,10 +1,10 @@
-<h1 align="center">omni</h1>
+<h1 align="center">cesium</h1>
 <h3 align="center">
 The real-time inference engine for live intelligence
 </h3>
 
 <p align="center">
-| <a href="docs/DESIGN.md"><b>Design</b></a> | <a href="bench/README.md"><b>Benchmarks</b></a> | <a href="docs/ROADMAP.md"><b>Roadmap</b></a> | <a href="CHANGELOG.md"><b>Changelog</b></a> | <a href="https://github.com/justkyriecai/omni/releases"><b>Releases</b></a> |
+| <a href="docs/DESIGN.md"><b>Design</b></a> | <a href="bench/README.md"><b>Benchmarks</b></a> | <a href="docs/ROADMAP.md"><b>Roadmap</b></a> | <a href="CHANGELOG.md"><b>Changelog</b></a> | <a href="https://github.com/justkyriecai/cesium/releases"><b>Releases</b></a> |
 </p>
 
 ---
@@ -16,7 +16,7 @@ The song keeps playing while you change it. Live intelligence is a model
 that is there the whole time: listening and watching, answering on time,
 interrupted and interrupting.
 
-omni serves it. A **session** is a call, a conversation, a live edit; it
+cesium serves it. A **session** is a call, a conversation, a live edit; it
 stays open as long as the world does. Its **streams** carry what comes
 in and what goes out, each on a clock that says when every piece is due.
 A **pipeline** is the models the session runs through, scheduled as one
@@ -30,21 +30,21 @@ frame late**: 46 ms median, 50 ms p99, microphone to speaker
 
 ```bash
 pip install maturin && maturin develop --release
-omni serve nvidia/personaplex-7b-v1 --pipeline personaplex   # then open http://localhost:8000 and talk
-omni bench llm                                               # how many sessions your machine keeps on time, and why
+cesium serve nvidia/personaplex-7b-v1 --pipeline personaplex   # then open http://localhost:8000 and talk
+cesium bench llm                                               # how many sessions your machine keeps on time, and why
 ```
 
 ---
 
 *Latest News* 🔥
 
-- [2026/11] [0.8.0](https://github.com/justkyriecai/omni/releases/tag/v0.8.0): PersonaPlex-7B full duplex: one H100 holds 128 calls at once with no frame late, a 46 ms median and a 50 ms p99 from microphone to speaker ([bench](bench/results/personaplex/)).
-- [2026/11] [0.7.0](https://github.com/justkyriecai/omni/releases/tag/v0.7.0): MiniMax-H3, video with sound, from text, keyframes or references, 5 to 15 s. It plays from its first clip, and a short video behind a long one starts playing 1.77x sooner ([bench](bench/results/h3/)).
-- [2026/10] [0.5.0](https://github.com/justkyriecai/omni/releases/tag/v0.5.0): Qwen3-Omni-30B-A3B on two GPUs. At thirty-two spoken answers at once, the first audio arrives 4x sooner than with vLLM-Omni, and with 18x less silence.
-- [2026/10] [0.4.0](https://github.com/justkyriecai/omni/releases/tag/v0.4.0): images in, for Qwen2.5-Omni.
-- [2026/10] [0.3.0](https://github.com/justkyriecai/omni/releases/tag/v0.3.0): audio in, for Qwen2.5-Omni.
-- [2026/10] [0.2.0](https://github.com/justkyriecai/omni/releases/tag/v0.2.0): Qwen2.5-Omni speaks.
-- [2026/10] [0.1.0](https://github.com/justkyriecai/omni/releases/tag/v0.1.0): first release.
+- [2026/11] [0.8.0](https://github.com/justkyriecai/cesium/releases/tag/v0.8.0): PersonaPlex-7B full duplex: one H100 holds 128 calls at once with no frame late, a 46 ms median and a 50 ms p99 from microphone to speaker ([bench](bench/results/personaplex/)).
+- [2026/11] [0.7.0](https://github.com/justkyriecai/cesium/releases/tag/v0.7.0): MiniMax-H3, video with sound, from text, keyframes or references, 5 to 15 s. It plays from its first clip, and a short video behind a long one starts playing 1.77x sooner ([bench](bench/results/h3/)).
+- [2026/10] [0.5.0](https://github.com/justkyriecai/cesium/releases/tag/v0.5.0): Qwen3-Omni-30B-A3B on two GPUs. At thirty-two spoken answers at once, the first audio arrives 4x sooner than with vLLM-Omni, and with 18x less silence.
+- [2026/10] [0.4.0](https://github.com/justkyriecai/cesium/releases/tag/v0.4.0): images in, for Qwen2.5-Omni.
+- [2026/10] [0.3.0](https://github.com/justkyriecai/cesium/releases/tag/v0.3.0): audio in, for Qwen2.5-Omni.
+- [2026/10] [0.2.0](https://github.com/justkyriecai/cesium/releases/tag/v0.2.0): Qwen2.5-Omni speaks.
+- [2026/10] [0.1.0](https://github.com/justkyriecai/cesium/releases/tag/v0.1.0): first release.
 
 ---
 
@@ -68,10 +68,10 @@ that no amount of tuning removes:
   check.
 
 <p align="center">
-  <img alt="A chain of stage engines, each with its own scheduler and fixed memory and a clock nobody schedules for, against omni: streams with clocks through steppers, deadlines inherited upstream from the speaker, one scheduler, one arena per GPU" src="docs/architecture.svg" width="100%">
+  <img alt="A chain of stage engines, each with its own scheduler and fixed memory and a clock nobody schedules for, against cesium: streams with clocks through steppers, deadlines inherited upstream from the speaker, one scheduler, one arena per GPU" src="docs/architecture.svg" width="100%">
 </p>
 
-omni does not orchestrate engines. It starts from one sentence: the real
+cesium does not orchestrate engines. It starts from one sentence: the real
 world is streams with clocks. Four data structures follow, and nothing
 else:
 
@@ -101,14 +101,14 @@ That buys three things:
    agent (or a person) can optimize freely without breaking the others.
 
 <p align="center">
-  <img alt="Stage engines tie each knob to every stage; omni puts knobs on orthogonal axes, each with its own fast check" src="docs/composition.svg" width="100%">
+  <img alt="Stage engines tie each knob to every stage; cesium puts knobs on orthogonal axes, each with its own fast check" src="docs/composition.svg" width="100%">
 </p>
 
-The proof: Qwen3-Omni-30B-A3B on two H100s, omni against vLLM-Omni 0.32.0
+The proof: Qwen3-Omni-30B-A3B on two H100s, cesium against vLLM-Omni 0.32.0
 in its official two-GPU deploy, with both splitting the model the same
 way.
 
-| | omni | vLLM-Omni | |
+| | cesium | vLLM-Omni | |
 |---|---:|---:|---|
 | First audio, 16 spoken answers at once | **0.14 s** | 1.19 s | **8.5x sooner** |
 | First audio, 32 spoken answers at once | **0.36 s** | 1.49 s | **4.1x sooner** |
@@ -124,7 +124,7 @@ kernels, the scheduler, kernels) and each checked by that layer's own
 oracle, took the 16-stream p99 from 4.4 s to 1.23 s.
 
 <p align="center">
-  <img alt="Qwen3-Omni on omni: where each of eight rounds landed, and how 16-stream p99 and real-time factor moved round by round" src="docs/qwen3-omni.svg" width="100%">
+  <img alt="Qwen3-Omni on cesium: where each of eight rounds landed, and how 16-stream p99 and real-time factor moved round by round" src="docs/qwen3-omni.svg" width="100%">
 </p>
 
 [bench/results/qwen3-omni](bench/results/qwen3-omni/) has every level and
@@ -134,20 +134,20 @@ on long answers at eight streams and more.
 Reproduce it on Modal (two H100s, about an hour per engine):
 
 ```bash
-modal run --detach scripts/modal_omni_compare.py --gpu 'H100!:2' --engines vllm-omni-official,omni
+modal run --detach scripts/modal_cesium_compare.py --gpu 'H100!:2' --engines vllm-omni-official,cesium
 ```
 
 or by hand on any machine with two GPUs:
 
 ```bash
-omni serve Qwen/Qwen3-Omni-30B-A3B-Instruct --pipeline qwen3-omni --device cuda:0,cuda:1 --port 8091
-python -m omni.bench.client --workload spoken-chat --model Qwen/Qwen3-Omni-30B-A3B-Instruct --url http://127.0.0.1:8091 --set 'audio={"format": "wav", "voice": "Ethan"}' --set temperature=0 --sessions 32 --text "In two sentences, what is a page table?" "Tell me a short story about a lighthouse keeper who finds a message in a bottle."
+cesium serve Qwen/Qwen3-Omni-30B-A3B-Instruct --pipeline qwen3-omni --device cuda:0,cuda:1 --port 8091
+python -m cesium.bench.client --workload spoken-chat --model Qwen/Qwen3-Omni-30B-A3B-Instruct --url http://127.0.0.1:8091 --set 'audio={"format": "wav", "voice": "Ethan"}' --set temperature=0 --sessions 32 --text "In two sentences, what is a page table?" "Tell me a short story about a lighthouse keeper who finds a message in a bottle."
 ```
 
 The same engine makes video. MiniMax-H3 on four H200s, and its FastH3 on four B200s
 ([bench/results/h3](bench/results/h3/)):
 
-| | omni | against |
+| | cesium | against |
 |---|---:|---|
 | Prompt to mp4, a 5 s video, 50 steps | **73.9 s** | 75.10 s, SGLang's official figure on the same cards |
 | A 5 s video behind a 10 s one starts playing after | **20.4 s** | 36.1 s, served in the order they came |
@@ -183,13 +183,13 @@ GPUs.
 ```bash
 pip install maturin && maturin develop --release          # or: pip install .
 
-omni serve Qwen/Qwen3-Omni-30B-A3B-Instruct --pipeline qwen3-omni --device cuda:0,cuda:1
+cesium serve Qwen/Qwen3-Omni-30B-A3B-Instruct --pipeline qwen3-omni --device cuda:0,cuda:1
                                                            # text and speech; the thinker on one GPU, the talker and code2wav on the other
-omni serve Qwen/Qwen2.5-Omni-3B --pipeline qwen-omni       # text, clips and pictures in; text and speech out
-omni serve Qwen/Qwen2.5-1.5B-Instruct                      # /v1/chat/completions, /v1/completions
-omni serve canopylabs/orpheus-3b-0.1-ft --pipeline orpheus # + /v1/audio/speech
-omni serve path/to/dit-xl-2-256 --pipeline dit             # /v1/images/generations
-omni serve MiniMaxAI/MiniMax-H3 --pipeline h3 --device cuda:0,cuda:1,cuda:2,cuda:3
+cesium serve Qwen/Qwen2.5-Omni-3B --pipeline qwen-omni       # text, clips and pictures in; text and speech out
+cesium serve Qwen/Qwen2.5-1.5B-Instruct                      # /v1/chat/completions, /v1/completions
+cesium serve canopylabs/orpheus-3b-0.1-ft --pipeline orpheus # + /v1/audio/speech
+cesium serve path/to/dit-xl-2-256 --pipeline dit             # /v1/images/generations
+cesium serve MiniMaxAI/MiniMax-H3 --pipeline h3 --device cuda:0,cuda:1,cuda:2,cuda:3
                                                            # /v1/videos, the mp4 streamed; --ref2va for references
 ```
 
@@ -200,9 +200,9 @@ session with `"modalities": ["text", "audio"]` gets speech back.
 The engine is a library too:
 
 ```python
-from omni import pipeline
-from omni.engine import Engine
-from omni.models import decoder
+from cesium import pipeline
+from cesium.engine import Engine
+from cesium.models import decoder
 
 engine = Engine("cuda")
 engine.add(decoder("Qwen/Qwen2.5-0.5B-Instruct"))  # a stepper called "lm"
@@ -213,7 +213,7 @@ while engine.step():
 ```
 
 A session names steppers (prompts, sampling) and streams (clocks, the
-client's inputs); `omni explain qwen3-omni` prints a pipeline, what each
+client's inputs); `cesium explain qwen3-omni` prints a pipeline, what each
 stepper reads and writes.
 
 Not yet: tensor parallelism, multi-node, speculative decoding,

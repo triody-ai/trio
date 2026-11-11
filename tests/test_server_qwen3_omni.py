@@ -8,7 +8,7 @@ import torch
 from starlette.testclient import TestClient
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from omni.server import Server, create_app
+from cesium.server import Server, create_app
 
 from test_qwen3_omni import ASSISTANT, IM_END, IM_START, NEWLINE, SYSTEM, USER, chat, hf_run, make
 

@@ -5,7 +5,7 @@
   "name": "call-spread",
   "hash": "900499a423899339"
  },
- "clock": "a frame later than the workload's: see the note in scripts/modal_omni_compare.py::calls",
+ "clock": "a frame later than the workload's: see the note in scripts/modal_cesium_compare.py::calls",
  "deploy": "async_chunk: true\nconnectors:\n  connector_of_shared_memory:\n    extra:\n      codec_chunk_frames: 1\n      codec_streaming: true\n      initial_codec_chunk_frames: 1\n    name: SharedMemoryConnector\nduplex_session:\n  max_sessions: 24\npipeline: personaplex\nplatforms:\n  npu:\n    stages:\n    - enforce_eager: false\n      stage_id: 0\nsession_mode: duplex\nstages:\n- async_scheduling: false\n  default_sampling_params:\n    max_tokens: 3000\n    repetition_penalty: 1.0\n    seed: 42\n    temperature: 0.0\n    top_k: 1\n  devices: '0'\n  enable_prefix_caching: false\n  gpu_memory_utilization: 0.75\n  hf_overrides:\n    depformer_cuda_graphs: true\n    mimi_cuda_graphs: true\n  max_model_len: 3000\n  max_num_batched_tokens: 512\n  max_num_seqs: 24\n  output_connectors:\n    to_stage_1: connector_of_shared_memory\n  skip_tokenizer_init: true\n  stage_id: 0\n  trust_remote_code: true\n- async_scheduling: true\n  default_sampling_params:\n    max_tokens: 65536\n    repetition_penalty: 1.0\n    seed: 42\n    temperature: 0.0\n    top_k: -1\n    top_p: 1.0\n  devices: '0'\n  enable_prefix_caching: false\n  enforce_eager: true\n  gpu_memory_utilization: 0.17\n  hf_overrides:\n    mimi_cuda_graphs: true\n  input_connectors:\n    from_stage_0: connector_of_shared_memory\n  max_model_len: 65536\n  max_num_batched_tokens: 65536\n  max_num_seqs: 26\n  skip_tokenizer_init: true\n  stage_id: 1\n  trust_remote_code: true\n",
  "runs": [
   {

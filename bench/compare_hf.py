@@ -3,7 +3,7 @@
     python bench/compare_hf.py Qwen/Qwen3.5-9B --prompt "What is a page table?"
 
 Runs the prompt through transformers (bf16, CUDA) recording the hidden state
-after every layer, then through the omni stepper recording the same, and
+after every layer, then through the cesium stepper recording the same, and
 prints the max absolute difference per layer plus the top-5 next tokens of
 both.  The first layer with a large gap is where to look.
 """
@@ -15,10 +15,10 @@ import gc
 
 import torch
 
-from omni import pipeline
-from omni.engine import Engine, chunk_for
-from omni.models import decoder
-from omni.tokenizer import Tokenizer
+from cesium import pipeline
+from cesium.engine import Engine, chunk_for
+from cesium.models import decoder
+from cesium.tokenizer import Tokenizer
 
 
 def hf_trace(model_id: str, ids: list[int]) -> tuple[list[torch.Tensor], torch.Tensor]:
@@ -35,7 +35,7 @@ def hf_trace(model_id: str, ids: list[int]) -> tuple[list[torch.Tensor], torch.T
     return hidden, logits
 
 
-def omni_trace(model_id: str, ids: list[int]) -> tuple[list[torch.Tensor], torch.Tensor]:
+def cesium_trace(model_id: str, ids: list[int]) -> tuple[list[torch.Tensor], torch.Tensor]:
     lm = decoder(model_id)
     engine = Engine("cuda", 0.6, chunk_for([lm]))
     engine.add(lm)
@@ -65,12 +65,12 @@ def main() -> None:
     ids = tok.encode(tok.chat([{"role": "user", "content": a.prompt}]))
     print(f"{len(ids)} prompt tokens")
     hf_h, hf_logits = hf_trace(a.model, ids)
-    om_h, om_logits = omni_trace(a.model, ids)
-    print(f"transformers: {len(hf_h)} hidden states, omni: {len(om_h)}")
+    om_h, om_logits = cesium_trace(a.model, ids)
+    print(f"transformers: {len(hf_h)} hidden states, cesium: {len(om_h)}")
     for i, (x, y) in enumerate(zip(hf_h, om_h)):
         d = (x - y).abs()
         print(f"layer {i:>3}: max {d.max():.4f} mean {d.mean():.5f} (scale {x.abs().mean():.4f})")
-    for name, lg in (("transformers", hf_logits), ("omni", om_logits)):
+    for name, lg in (("transformers", hf_logits), ("cesium", om_logits)):
         top = lg.topk(5)
         print(name, [(tok.decode([int(i)]), round(float(v), 2)) for v, i in zip(top.values, top.indices)])
 

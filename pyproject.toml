@@ -3,7 +3,7 @@ requires = ["maturin>=1.7,<2"]
 build-backend = "maturin"
 
 [project]
-name = "omni-engine"
+name = "cesium-engine"
 version = "0.8.0"
 description = "The real-time inference engine for live intelligence"
 readme = "README.md"
@@ -27,12 +27,12 @@ tts = ["snac>=1.2"]
 h3 = ["diffusers>=0.42.1", "accelerate", "av", "transformers>=5", "python-multipart>=0.0.9"]
 
 [project.scripts]
-omni = "omni.cli:main"
+cesium = "cesium.cli:main"
 
 [tool.maturin]
 python-source = "python"
-include = ["python/omni/static/*", "python/omni/bench/workloads/*.json"]
-module-name = "omni._core"
+include = ["python/cesium/static/*", "python/cesium/bench/workloads/*.json"]
+module-name = "cesium._core"
 manifest-path = "core/Cargo.toml"
 features = ["python"]
 

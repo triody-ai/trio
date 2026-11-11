@@ -2,34 +2,45 @@
 
 ## Unreleased
 
-The ruler, after [docs/BENCH.md](docs/BENCH.md). `omni bench <pipeline>`
-starts the server as `omni serve` would and measures it from outside:
+omni is now **cesium**, after the atom that defines the second: the
+package is `cesium-engine` (`import cesium`), the command is `cesium`,
+the Rust crate is `cesium-core`, the environment variables are
+`CESIUM_*` (`CESIUM_REFERENCE_KERNELS`, `CESIUM_PROFILE`,
+`CESIUM_JOURNAL`, `CESIUM_COMMIT`, `CESIUM_EXT`, `CESIUM_MIMI`), the
+logger is `cesium`, and the repository is `justkyriecai/cesium`. The
+models keep their names (Qwen2.5-Omni, Qwen3-Omni, the `qwen-omni`
+pipelines), and so does the HTTP API but for `/v1/models`, whose
+`owned_by` is `cesium`. For anyone upgrading: `pip uninstall
+omni-engine`, then install this; `import omni` is gone, with no alias.
+
+The ruler, after [docs/BENCH.md](docs/BENCH.md). `cesium bench <pipeline>`
+starts the server as `cesium serve` would and measures it from outside:
 the client writes down when each position arrived and nothing else, and
 every number is a reading of that record. Lateness against each
 stream's clock, the sessions a machine keeps on time (the capacity, at
 three grades of tolerance), and TTFT, ITL, TPOT, E2EL and RTF as
 `vllm bench serve` defines them. A workload is a file
-(`omni/bench/workloads/`); each session's input opens with a mark of
+(`cesium/bench/workloads/`); each session's input opens with a mark of
 its own, so a prompt seen before does not make a second run faster.
 
 The engine keeps a journal of what it told the scheduler
-(`omni/journal.py`). Read, it says where the time before a position
+(`cesium/journal.py`). Read, it says where the time before a position
 went, node by node, waiting and computing, and the pieces sum to the
 whole. Replayed into a fresh scheduler on a clock that is only a
 number, it is the run again on a CPU in seconds, with more sessions or
-cheaper steps if asked; `omni bench` reports the capacity the replay
+cheaper steps if asked; `cesium bench` reports the capacity the replay
 predicts beside the one it measured.
 
 Sampling no longer depends on the batch. A draw is a function of its
-session, its position and which draw it is (`omni.batch.uniform`),
+session, its position and which draw it is (`cesium.batch.uniform`),
 where a generator shared by the batch made a session's tokens depend
 on who else was in it. Seeded outputs change once, with this.
 
-The vocabulary, after [docs/NAMING.md](docs/NAMING.md): what omni does
+The vocabulary, after [docs/NAMING.md](docs/NAMING.md): what cesium does
 as vLLM does is said as vLLM says it, and what it does of its own has a
 word of its own. A request is a **session** (`Engine.open`, which returns
 its id; `Engine.submit` stays and warns). A plan is a **pipeline**
-(`omni.pipeline`, `Pipeline`; `omni.plan` stays and warns). A launch is a
+(`cesium.pipeline`, `Pipeline`; `cesium.plan` stays and warns). A launch is a
 **batch**, a lane a **worker**, the scheduler's `tick` is `schedule`,
 and a stream's `window` is its `buffer` (`Pipeline.input(name, buffer)`).
 The manifest's fields say what they bound: `max_num_batched_tokens`,
@@ -46,7 +57,7 @@ as `step` and `steps` is `denoise_step`, `num_inference_steps` and
 FastH3, MiniMax-H3's four-step student, makes drafts: four of a prompt
 on four B200s in 16.0 s, a draft a card, the first bytes of every one at
 13.2 s. One B200 makes one draft in 16.6 s and four in 66.6 s
-(bench/results/h3, `omni generate --fasth3 --draws 4`, `POST /v1/videos`
+(bench/results/h3, `cesium generate --fasth3 --draws 4`, `POST /v1/videos`
 with `n`).
 
 - `h3.Student` reads FastVideo's bundle. The rungs (0.999, 0.749, 0.5,
@@ -92,7 +103,7 @@ One draft on one B200 now starts playing at 5.93 s and is whole at
 NVFP4 (`--fp4`).
 - On a B200, the fine pass runs on FastVideo's native sm_100a VSA
   kernel (`kernels/native.py`; `modal_h3.py::build_native_vsa` builds
-  it into the Volume, `OMNI_EXT` finds it): 6.96 ms a layer against
+  it into the Volume, `CESIUM_EXT` finds it): 6.96 ms a layer against
   12.87 ms. A step's sparse attention goes from 0.68 s to 0.41 s.
   Without the extension, the Triton fine pass serves.
 - `tile_means` and `tile_attention` are kernel ops with torch
@@ -155,7 +166,7 @@ for more instead of ending; it ends when the input closes.
 
 PersonaPlex-7B (NVIDIA's Moshi) is the first full-duplex model: three
 steppers over one microphone stream (`plan.personaplex`,
-`omni serve nvidia/personaplex-7b-v1 --pipeline personaplex`). Mimi
+`cesium serve nvidia/personaplex-7b-v1 --pipeline personaplex`). Mimi
 encodes every 80 ms frame of the user's PCM into a page of eight codes,
 the model reads one page a step and says a text token and a frame of
 codes (the 7B temporal transformer is a Llama fed the sum of seventeen
@@ -193,13 +204,13 @@ own.
 PersonaPlex keeps its 2048 frames of context as the reference's ring
 cache does, so a call's KV stops growing after 2.7 minutes (the
 reference also re-encodes the system prompt in front of the window, and
-omni does not yet); on a tiny checkpoint with a context shorter than the
-call, omni follows kyutai's windowed loop frame for frame
+cesium does not yet); on a tiny checkpoint with a context shorter than the
+call, cesium follows kyutai's windowed loop frame for frame
 (`tests/test_moshi.py`). What a call's first frame used to pay for is
 paid at bind: Mimi's slots
 are reset together when one is next taken, the sampler and the depformer
 run once over a full batch, every captured graph is replayed once, and a
-lane touches its device before its first launch. `omni serve` of the
+lane touches its device before its first launch. `cesium serve` of the
 model also serves a page at `/`: the microphone up, the answer down, both
 at once; a frame's seventeen embeddings are one lookup over one table.
 
@@ -207,7 +218,7 @@ at once; a frame's seventeen embeddings are one lookup over one table.
 
 MiniMax-H3 makes a video with sound from text, on one H200: 1344x768,
 124 frames at 24 fps and 32 kHz stereo, 49 steps, 330 s from prompt to
-mp4 (`omni generate MODEL --pipeline h3`, [docs/H3.md](docs/H3.md)).
+mp4 (`cesium generate MODEL --pipeline h3`, [docs/H3.md](docs/H3.md)).
 It is three nodes: Qwen3-VL cut after layer 50, the transformer, and
 both VAEs.
 
@@ -249,8 +260,8 @@ while the long one is out when it would have been anyway
 All three of MiniMax-H3's tasks now: t2va, fl2va (a first and a last
 keyframe) and ref2va (up to twelve images, videos with sound and sounds,
 on its own transformer), 5 to 15 seconds at any aspect from 1:4 to 4:1,
-behind `/v1/videos` (`omni serve --pipeline h3`, `--ref2va`) and
-`omni generate --seconds --image --last-image --ref`. Each is checked
+behind `/v1/videos` (`cesium serve --pipeline h3`, `--ref2va`) and
+`cesium generate --seconds --image --last-image --ref`. Each is checked
 step for step against diffusers' own blocks on CPU; on two B200s fl2va
 took 93.8 s and ref2va 134.1 s from prompt to mp4. A denoising node may
 read several streams, one after another (`Node::inputs`); a request
@@ -279,7 +290,7 @@ the fused kernels take `which`, a modulation row a row.
 
 ## 0.6.0
 
-omni is named after what it is: the real world is streams with clocks.
+cesium is named after what it is: the real world is streams with clocks.
 Every name follows from that sentence ([docs/NAMING.md](docs/NAMING.md)),
 and what could not be said in its words is gone rather than renamed.
 Nothing a model computes changes, and neither does the HTTP API.
@@ -302,7 +313,7 @@ every node of every request.
 Streams close; clocks tell time, and the deadline is the scheduler's
 reading of one; a prompt is appended and closed, and a node submitted
 without one takes it that way. `Engine.explain(plan)` prints a plan a node
-a line, what each reads and writes and how it advances, and `omni explain`
+a line, what each reads and writes and how it advances, and `cesium explain`
 prints the wiring without a model loaded.
 
 For anyone upgrading:
@@ -482,16 +493,16 @@ server refuses too-long requests before the first byte, streams one wav
 header, notices a client leaving while the talker speaks, and keeps the
 talker inside its context.
 
-Head to head with vLLM-Omni 0.32.0 on that card (scripts/pod_omni_compare.sh,
-bench/pipelines.py omni --url drives both): the same real-time factor
+Head to head with vLLM-Omni 0.32.0 on that card (scripts/pod_cesium_compare.sh,
+bench/pipelines.py cesium --url drives both): the same real-time factor
 once vLLM-Omni's thinker and talker run with CUDA graphs (0.48; 1.22-1.24
-as shipped), and omni's first audio after 1.7-2.3 s against 9.2-19.8 s,
+as shipped), and cesium's first audio after 1.7-2.3 s against 9.2-19.8 s,
 since vLLM-Omni synthesizes the whole utterance at the end.
 
 ## 0.2.0
 
 Qwen2.5-Omni: thinker → talker → token2wav, text in, text and speech
-out.  `omni serve <checkpoint> --pipeline qwen-omni`; a chat request with
+out.  `cesium serve <checkpoint> --pipeline qwen-omni`; a chat request with
 `"modalities": ["text", "audio"]` gets OpenAI's audio shape back, streamed
 as transcript deltas and audio chunks.
 

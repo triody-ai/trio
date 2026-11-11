@@ -2,7 +2,7 @@
 
     modal run scripts/convert_dit.py
 
-Writes /root/.cache/huggingface/omni/dit-xl-2-256/{transformer,vae}/ with
+Writes /root/.cache/huggingface/cesium/dit-xl-2-256/{transformer,vae}/ with
 config.json and diffusion_pytorch_model.safetensors, and prints the
 transformer's tensor names and shapes.
 """
@@ -14,11 +14,11 @@ import modal
 image = modal.Image.debian_slim(python_version="3.12").pip_install(
     "torch==2.8.0", "safetensors", "huggingface_hub", "numpy", extra_index_url="https://download.pytorch.org/whl/cpu"
 )
-app = modal.App("omni-convert-dit", image=image)
-hf_cache = modal.Volume.from_name("omni-hf-cache", create_if_missing=True)
+app = modal.App("cesium-convert-dit", image=image)
+hf_cache = modal.Volume.from_name("cesium-hf-cache", create_if_missing=True)
 
 REPO = "facebook/DiT-XL-2-256"
-OUT = "/root/.cache/huggingface/omni/dit-xl-2-256"
+OUT = "/root/.cache/huggingface/cesium/dit-xl-2-256"
 
 
 @app.function(timeout=3600, volumes={"/root/.cache/huggingface": hf_cache}, memory=16384)

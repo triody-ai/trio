@@ -6,10 +6,10 @@ import os
 import pytest
 import torch
 
-from omni import pipeline
-from omni.engine import Engine
-from omni.models.llama import Llama
-from omni.stepper import Binding, Manifest, Stepper
+from cesium import pipeline
+from cesium.engine import Engine
+from cesium.models.llama import Llama
+from cesium.stepper import Binding, Manifest, Stepper
 
 from test_llama import hf_generate, make
 

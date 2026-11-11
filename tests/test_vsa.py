@@ -1,6 +1,6 @@
 """Video sparse attention against FastVideo's backend (`video_sparse_attn_h3.py`), ported here as it is written:
 its tile geometry, its padded tile buffers, its pooling and block mask, and its fine and compressed attention.
-omni lays the sequence out in tiles once and never pads; each must still give FastVideo's answer."""
+cesium lays the sequence out in tiles once and never pads; each must still give FastVideo's answer."""
 
 import math
 
@@ -8,8 +8,8 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from omni.kernels import reference
-from omni.models import vsa
+from cesium.kernels import reference
+from cesium.models import vsa
 
 TILE = (4, 4, 4)
 
@@ -122,7 +122,7 @@ def test_the_tiles_are_fastvideo_s(segments):
 
 @pytest.mark.parametrize("sparsity", [0.75, 0.0])
 def test_vsa_is_fastvideo_s_backend(sparsity):
-    """omni's VSA on the rows in tiles, through the reference kernels, is FastVideo's on the packed rows: the same
+    """cesium's VSA on the rows in tiles, through the reference kernels, is FastVideo's on the packed rows: the same
     pooled scores, the same picks, the same fine and compressed attention."""
     g = torch.Generator().manual_seed(0)
     S = 70 + 13 + 6 * 5 * 7

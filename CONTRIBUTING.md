@@ -3,7 +3,7 @@
 ## Layout
 
 - `core/` — Rust: arena, streams, pipelines, cost model, scheduler. No device code.
-- `python/omni/` — Python: engine loop, steppers, kernels, server.
+- `python/cesium/` — Python: engine loop, steppers, kernels, server.
 - `tests/` — pytest. `-m gpu` needs CUDA; `-m model` downloads weights.
 - `scripts/` — Modal scripts for GPU runs and benchmarks.
 

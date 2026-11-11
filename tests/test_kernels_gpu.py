@@ -3,13 +3,13 @@
 import pytest
 import torch
 
-from omni.kernels import reference
+from cesium.kernels import reference
 
 pytestmark = pytest.mark.gpu
 if not torch.cuda.is_available():
     pytest.skip("needs CUDA", allow_module_level=True)
 
-from omni.kernels import paged, select  # noqa: E402
+from cesium.kernels import paged, select  # noqa: E402
 
 
 def paged_case(seed, rows, tpp=16, kvh=2, G=4, D=64, chunks=8, ppc=3, dtype=torch.bfloat16):
@@ -155,7 +155,7 @@ def test_fused_layer_ops_match_reference(dtype):
 
 def test_gated_delta_rule_fla_matches_reference():
     fla = pytest.importorskip("fla")
-    from omni.kernels import gdn
+    from cesium.kernels import gdn
 
     g = torch.Generator(device="cuda").manual_seed(4)
     H, Dk, Dv, T = 4, 32, 32, 70
@@ -185,7 +185,7 @@ def test_gated_delta_rule_fla_matches_reference():
 @pytest.mark.parametrize("tokens, experts, top_k", [(1, 128, 8), (7, 128, 8), (64, 128, 8), (300, 128, 6), (3000, 16, 4)])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_moe_matches_reference(tokens, experts, top_k, dtype):
-    from omni.kernels import moe
+    from cesium.kernels import moe
 
     g = torch.Generator(device="cuda").manual_seed(tokens)
     H, I = 256, 96
@@ -203,7 +203,7 @@ def test_moe_matches_reference(tokens, experts, top_k, dtype):
 @torch.inference_mode()  # as the engine captures
 def test_moe_captures_into_a_graph():
     """Static shapes, no host sync: a decode step's experts replay from a CUDA graph."""
-    from omni.kernels import moe
+    from cesium.kernels import moe
 
     g = torch.Generator(device="cuda").manual_seed(0)
     x = torch.randn(8, 128, device="cuda", dtype=torch.bfloat16, generator=g)
@@ -223,7 +223,7 @@ def test_moe_captures_into_a_graph():
 @pytest.mark.skipif(torch.cuda.get_device_capability() != (9, 0), reason="FlashAttention-3 is Hopper's")
 @pytest.mark.parametrize("rows", [1, 517, 4096])
 def test_full_attention_on_hopper_matches_reference(rows):
-    from omni.kernels import flash
+    from cesium.kernels import flash
 
     assert flash.fa3() is not None, "the build for this torch and CUDA should be on the hub"
     assert select("full_attention", torch.device("cuda")) is flash.full_attention
@@ -245,7 +245,7 @@ def dit_case(n=301, hidden=640, seed=0):
 
 
 def test_dit_passes_fused_make_what_the_unfused_ones_do():
-    from omni.kernels import dit
+    from cesium.kernels import dit
 
     x, w, mod, which = dit_case()
     runs, counts = torch.unique_consecutive(which, return_counts=True)
@@ -270,7 +270,7 @@ def test_dit_passes_fused_make_what_the_unfused_ones_do():
 
 @pytest.mark.parametrize("size,rope", [(1, False), (1, True), (2, True), (4, True), (7, True)])
 def test_qkv_heads_lays_out_the_shares_normed_and_rotated(size, rope):
-    from omni.kernels import dit
+    from cesium.kernels import dit
 
     g = torch.Generator(device="cuda").manual_seed(size)
     n, heads, d, r = 77, 28, 128, 48  # H3's heads are 128 wide, the first 96 channels rotated
@@ -293,7 +293,7 @@ def test_fp8_rows_quantize_as_the_reference_does(k):
     """The one-pass Triton row quantizer gives the reference's scales exactly, and its float8 codes but for a few
     in a thousand a step apart (the hardware's conversion and torch's: 0.26-0.32% on an L4); the GEMM over them
     is near the exact product."""
-    from omni.kernels import dit, reference
+    from cesium.kernels import dit, reference
 
     x = torch.randn(1000, k, device="cuda", dtype=torch.bfloat16) * 3
     q, scale = dit.quantize_rows(x)
@@ -314,8 +314,8 @@ def test_tile_attention_matches_the_reference(gated):
     """VSA's Triton kernels against the references at a sequence like H3's in miniature: text and audio runs (one
     tile of 64 and partial ones), a video grid partial along every axis, 128-wide heads in bfloat16, the q, k
     and v heads first as `qkv_heads` lays them out, the gate a strided view of a wider projection."""
-    from omni.kernels import sparse
-    from omni.models import vsa
+    from cesium.kernels import sparse
+    from cesium.models import vsa
 
     g = torch.Generator(device="cuda").manual_seed(0)
     heads, d = 3, 128
@@ -351,7 +351,7 @@ def test_mx_quantizes_as_the_reference_does_and_its_gemm_is_near_the_product():
     """The one-pass MX quantizer gives the reference's scales exactly, laid out as cuBLAS reads them, and its
     codes but for a few in a thousand; torch._scaled_mm over them is near the exact product, as close as a
     scale a row."""
-    from omni.kernels import dit, reference
+    from cesium.kernels import dit, reference
 
     x = torch.randn(1000, 5376, device="cuda", dtype=torch.bfloat16) * 3
     x[:, :64] *= 40  # an outlier block per row, which a scale a row would spread over the whole row
@@ -373,7 +373,7 @@ def test_mx_quantizes_as_the_reference_does_and_its_gemm_is_near_the_product():
 def test_the_passes_before_the_gemms_write_mxfp8_as_quantizing_their_output_does():
     """The modulated norm and SwiGLU writing MXFP8 themselves give exactly the codes and scales that quantizing
     what they write unfused does: the same roundings, in registers."""
-    from omni.kernels import dit, paged
+    from cesium.kernels import dit, paged
 
     g = torch.Generator(device="cuda").manual_seed(0)
     x = torch.randn(300, 5376, device="cuda", dtype=torch.bfloat16, generator=g) * 2
@@ -396,7 +396,7 @@ def test_nvfp4_quantizes_as_the_reference_does_and_its_passes_write_it_alike():
     """The one-pass NVFP4 quantizer gives the reference's scales and codes, the scales blocked as cuBLAS reads
     them; the modulated norm writing NVFP4 gives what quantizing its output does, SwiGLU nearly; cuBLAS's GEMM
     over them is near the exact product."""
-    from omni.kernels import dit, paged, reference
+    from cesium.kernels import dit, paged, reference
 
     g = torch.Generator(device="cuda").manual_seed(0)
     x = torch.randn(300, 5376, device="cuda", dtype=torch.bfloat16, generator=g) * 2
@@ -425,8 +425,8 @@ def test_nvfp4_quantizes_as_the_reference_does_and_its_passes_write_it_alike():
 def test_vsa_s_top_k_is_torch_s():
     """The binary-search top-k picks the same tiles as torch's (ties are measure zero), rows left over a
     program's included."""
-    from omni.kernels import sparse
-    from omni.models import vsa
+    from cesium.kernels import sparse
+    from cesium.models import vsa
 
     g = torch.Generator(device="cuda").manual_seed(0)
     t = vsa.Tiles.of([(0, 77), (77, 140)], (217, (9, 6, 11)), 0.75).to("cuda")
@@ -438,7 +438,7 @@ def test_vsa_s_top_k_is_torch_s():
 
 def test_a_float32_residual_update_is_addcmul_s():
     """The video VAE's residual h + y * scale in one pass is torch's addcmul, a bfloat16 y promoted."""
-    from omni.kernels import dit
+    from cesium.kernels import dit
 
     g = torch.Generator(device="cuda").manual_seed(0)
     h = torch.randn(7, 1285, 2048, device="cuda", generator=g)
@@ -453,8 +453,8 @@ def test_native_vsa_s_slots_are_the_references_and_its_fine_pass_too():
     plus the gate times the compressed attention (torch's addcmul).  With the extension built, on a B200, the
     kernel over the slots against the reference: dense tiles over every tile, video tiles over the dense ones and
     their picks, an odd count of tiles (a CTA takes a pair) and partial ones."""
-    from omni.kernels import dit, native
-    from omni.models import vsa
+    from cesium.kernels import dit, native
+    from cesium.models import vsa
 
     g = torch.Generator(device="cuda").manual_seed(0)
     heads, d = 3, 128

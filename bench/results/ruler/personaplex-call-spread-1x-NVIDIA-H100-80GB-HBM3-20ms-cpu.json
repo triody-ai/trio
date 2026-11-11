@@ -320,9 +320,9 @@
     },
     "cpu_seconds": {
      "MainThread": 5.56,
-     "omni-cuda": 12.12,
-     "omni-mimi_dec": 2.42,
-     "omni-engine": 0.27
+     "cesium-cuda": 12.12,
+     "cesium-mimi_dec": 2.42,
+     "cesium-engine": 0.27
     },
     "allocator": {
      "num_device_alloc": 0,
@@ -595,9 +595,9 @@
     },
     "cpu_seconds": {
      "MainThread": 9.9,
-     "omni-cuda": 17.87,
-     "omni-mimi_dec": 2.77,
-     "omni-engine": 0.42
+     "cesium-cuda": 17.87,
+     "cesium-mimi_dec": 2.77,
+     "cesium-engine": 0.42
     },
     "allocator": {
      "num_device_alloc": 0,
@@ -724,7 +724,7 @@
   "startup_s": 0.04
  },
  "engine": {
-  "serve": "omni serve --pipeline personaplex --sessions 128",
+  "serve": "cesium serve --pipeline personaplex --sessions 128",
   "request": {
    "chunk": 480
   }

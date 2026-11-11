@@ -1,6 +1,6 @@
-"""`omni bench <pipeline>`: one machine's capacity, why, and the old numbers, from one command (docs/BENCH.md: 第一眼).
+"""`cesium bench <pipeline>`: one machine's capacity, why, and the old numbers, from one command (docs/BENCH.md: 第一眼).
 
-Starts the server as `omni serve` would, with its defaults and nothing else, and measures it from outside over
+Starts the server as `cesium serve` would, with its defaults and nothing else, and measures it from outside over
 real HTTP.  The engine's journal explains the result (attribution) and predicts it (replay); neither decides it.
 """
 
@@ -57,9 +57,9 @@ def hardware() -> str:
 
 
 def commit() -> str | None:
-    """The commit measured: the checkout's, or OMNI_COMMIT where the code was copied without its history."""
-    if os.environ.get("OMNI_COMMIT"):
-        return os.environ["OMNI_COMMIT"]
+    """The commit measured: the checkout's, or CESIUM_COMMIT where the code was copied without its history."""
+    if os.environ.get("CESIUM_COMMIT"):
+        return os.environ["CESIUM_COMMIT"]
     try:
         return subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=Path(__file__).parent, capture_output=True, text=True,
                               check=True).stdout.strip()
@@ -99,7 +99,7 @@ def engine_clocks(journal, w: Workload) -> dict[str, ruler.Clock]:
 def bench(pipeline: str, model: str | None = None, device: str = "cuda", workload: str | None = None, url: str | None = None,
           most: int = 256, repeats: int = 1, out: str | None = None, port: int = 8765, say=print, journal: dict | None = None,
           server=None, levels: list[int] | None = None, warm: bool = True, check: bool = True, **serve_args) -> dict:
-    """`serve_args`: the server's, for tests on a CPU; `omni bench` passes none, so what is measured is what `omni serve`
+    """`serve_args`: the server's, for tests on a CPU; `cesium bench` passes none, so what is measured is what `cesium serve`
     gives; or `server`, one already made.  `journal`: a dict to leave the engine's journal in."""
     w = Workload.load(workload or DEFAULT[pipeline])
     model = model or MODELS[pipeline]
@@ -141,7 +141,7 @@ def bench(pipeline: str, model: str | None = None, device: str = "cuda", workloa
             lates.setdefault(n, []).append({"lateness": ruler.spread(ruler.lateness(run.records, w.clocks)),
                                             "late": ruler.late(run.records, w.clocks), "failed": len(run.failed)})
             late = ruler.spread(ruler.lateness(run.records, w.clocks))
-            try:  # an omni server that keeps a journal says what its engine did meanwhile
+            try:  # a cesium server that keeps a journal says what its engine did meanwhile
                 r = httpx.get(f"{url}/journal", timeout=30) if remote else None
                 if r is not None and r.status_code == 200 and r.json():
                     engines[n] = r.json()

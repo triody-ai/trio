@@ -5,9 +5,9 @@ import json
 import pytest
 import torch
 
-from omni import pipeline
-from omni.engine import Engine, chunk_for
-from omni.models.qwen_omni import Chunk, Encoder, Talker, Thinker, Token2Wav, behind, configs, positions
+from cesium import pipeline
+from cesium.engine import Engine, chunk_for
+from cesium.models.qwen_omni import Chunk, Encoder, Talker, Thinker, Token2Wav, behind, configs, positions
 
 transformers = pytest.importorskip("transformers")
 
@@ -111,7 +111,7 @@ def hf_run(model, prompt, thinker_new, talker_new, eos=255, audio=None, image=No
     return text[0, len(prompt):].tolist(), wav.cpu()
 
 
-def omni_run(path, prompt, thinker_new, talker_new, max_num_batched_tokens=64, device="cpu", wav=None, chunk=120, tpp=4,
+def cesium_run(path, prompt, thinker_new, talker_new, max_num_batched_tokens=64, device="cpu", wav=None, chunk=120, tpp=4,
              eos=(CODEC_PAD, CODEC_END), media=None, first=0):
     """Run the pipeline; `media` are the encoder's elements for the prompt's AUDIO and IMAGE tokens, in order.  The
     vocoder is `wav`, or token2wav in chunks of `chunk` codes, the first of `first`."""
@@ -147,11 +147,11 @@ def omni_run(path, prompt, thinker_new, talker_new, max_num_batched_tokens=64, d
     text = [e[5][1][0] for e in events if e[0] == "output" and e[2] == "thinker.text"]
     pcm = b"".join(e[5][1] for e in events if e[0] == "output" and e[2] == "token2wav.audio")
     assert events[-1][0] == "finished", events[-1]
-    omni_run.codes = [e[5][1][0] for e in events if e[0] == "output" and e[2] == "talker.codes"]
+    cesium_run.codes = [e[5][1][0] for e in events if e[0] == "output" and e[2] == "talker.codes"]
     return text, torch.frombuffer(bytearray(pcm), dtype=torch.int16).float() / 32767
 
 
-def omni_runs(path, prompts, thinker_new, talker_new, device="cpu", tpp=4, overlap=False, first=0):
+def cesium_runs(path, prompts, thinker_new, talker_new, device="cpu", tpp=4, overlap=False, first=0):
     """Several sessions through one engine at once; (text, wav) per session, in order."""
     steppers = [Thinker(str(path), dtype=torch.float32, tokens_per_page=tpp),
                 Talker(str(path), dtype=torch.float32, tokens_per_page=tpp), Token2Wav(str(path), chunk=48, first=first)]
@@ -211,7 +211,7 @@ def test_audio_in_matches_transformers(tmp_path, samples, n):
     assert n == n_hf == element.tokens
     prompt = [5, 17, AUDIO_BOS] + [AUDIO] * n + [AUDIO_EOS, 42, 9]
     hf_text, hf_wav = hf_run(model, prompt, thinker_new=5, talker_new=6, audio=mel)
-    text, wav = omni_run(tmp_path, prompt, thinker_new=5, talker_new=6, media=[element])
+    text, wav = cesium_run(tmp_path, prompt, thinker_new=5, talker_new=6, media=[element])
     assert text == hf_text
     assert wav.numel() == hf_wav.numel() > 0
     torch.testing.assert_close(wav, hf_wav.float(), atol=2e-3, rtol=0)
@@ -246,7 +246,7 @@ def test_image_in_matches_transformers(tmp_path, max_num_batched_tokens):
     assert grid.tolist() == [[1, 4, 6]] and (element.tokens, element.grid) == (6, (2, 3))
     prompt = [5, 17, VISION_BOS] + [IMAGE] * 6 + [VISION_EOS, 42, 9]
     hf_text, hf_wav = hf_run(model, prompt, thinker_new=5, talker_new=6, image=(patches, grid))
-    text, wav = omni_run(tmp_path, prompt, thinker_new=5, talker_new=6, media=[element], max_num_batched_tokens=max_num_batched_tokens)
+    text, wav = cesium_run(tmp_path, prompt, thinker_new=5, talker_new=6, media=[element], max_num_batched_tokens=max_num_batched_tokens)
     assert text == hf_text
     assert wav.numel() == hf_wav.numel() > 0
     torch.testing.assert_close(wav, hf_wav.float(), atol=2e-3, rtol=0)
@@ -263,7 +263,7 @@ def test_a_clip_and_a_picture(tmp_path):
     patches, grid = picture(tmp_path, rgb)
     prompt = [5, AUDIO_BOS] + [AUDIO] * n + [AUDIO_EOS, 17, VISION_BOS] + [IMAGE] * 4 + [VISION_EOS, 42]
     hf_text, hf_wav = hf_run(model, prompt, thinker_new=5, talker_new=6, audio=mel, image=(patches, grid))
-    text, wav = omni_run(tmp_path, prompt, thinker_new=5, talker_new=6, media=[encoder.clip(clip.numpy()), encoder.image(rgb)])
+    text, wav = cesium_run(tmp_path, prompt, thinker_new=5, talker_new=6, media=[encoder.clip(clip.numpy()), encoder.image(rgb)])
     assert text == hf_text
     torch.testing.assert_close(wav, hf_wav.float(), atol=2e-3, rtol=0)
 
@@ -289,8 +289,8 @@ def test_positions_match_transformers(tmp_path):
 def test_chunks_cover_the_codes_once(tmp_path, chunk):
     make(tmp_path)
     prompt = [5, 17, 42, 9, 77, 3, 100]
-    _, wav = omni_run(tmp_path, prompt, thinker_new=5, talker_new=9, wav=CodeStamp(str(tmp_path), chunk=chunk, first=0))
-    codes = omni_run.codes
+    _, wav = cesium_run(tmp_path, prompt, thinker_new=5, talker_new=9, wav=CodeStamp(str(tmp_path), chunk=chunk, first=0))
+    codes = cesium_run.codes
     spoken = codes[: next((i for i, t in enumerate(codes) if t in (CODEC_PAD, CODEC_END)), len(codes))]
     assert len(spoken) >= 3
     assert (wav * 32767).round().int().tolist() == [c for c in spoken for _ in range(STAMP)]
@@ -302,8 +302,8 @@ def test_requests_together_sound_as_alone(tmp_path, overlap, first):
     with token2wav on a thread of its own and its chunks growing from a short first one too."""
     make(tmp_path)
     prompts = [[5, 17, 42, 9, 77, 3, 100], [7, 7, 1, 90, 12]]
-    alone = [omni_run(tmp_path, p, thinker_new=5, talker_new=6) for p in prompts]
-    together = omni_runs(tmp_path, prompts, thinker_new=5, talker_new=6, overlap=overlap, first=first)
+    alone = [cesium_run(tmp_path, p, thinker_new=5, talker_new=6) for p in prompts]
+    together = cesium_runs(tmp_path, prompts, thinker_new=5, talker_new=6, overlap=overlap, first=first)
     for (text, wav), (text2, wav2) in zip(alone, together):
         assert text == text2
         torch.testing.assert_close(wav2, wav, atol=1e-4, rtol=0)
@@ -314,7 +314,7 @@ def test_text_and_audio_match_transformers(tmp_path, max_num_batched_tokens):
     model = make(tmp_path)
     prompt = [5, 17, 42, 9, 77, 3, 100]
     hf_text, hf_wav = hf_run(model, prompt, thinker_new=5, talker_new=6)
-    text, wav = omni_run(tmp_path, prompt, thinker_new=5, talker_new=6, max_num_batched_tokens=max_num_batched_tokens)
+    text, wav = cesium_run(tmp_path, prompt, thinker_new=5, talker_new=6, max_num_batched_tokens=max_num_batched_tokens)
     assert text == hf_text
     assert wav.numel() == hf_wav.numel() and wav.numel() > 0
     torch.testing.assert_close(wav, hf_wav.float(), atol=2e-3, rtol=0)
@@ -343,9 +343,9 @@ def test_chunks_are_the_whole_sequence(tmp_path, chunk, first):
     make(tmp_path)
     prompt = [5, 17, 42, 9, 77, 3, 100]
     # The tiny DiT's block is two codes; small chunks with 84 codes of context exercise many seams.
-    chunked = omni_run(tmp_path, prompt, thinker_new=4, talker_new=60, eos=[],
+    chunked = cesium_run(tmp_path, prompt, thinker_new=4, talker_new=60, eos=[],
                        wav=NoEos(str(tmp_path), chunk=chunk, first=first))[1]
-    codes = omni_run.codes
+    codes = cesium_run.codes
     wav = vocoder(tmp_path)
     mel = wav.mel([Chunk(codes, 0, len(codes), "tiny", False, wav.noise(1, 0, len(codes)))])[0]
     whole = wav.model.code2wav_bigvgan_model(mel).reshape(-1)
@@ -445,7 +445,7 @@ def test_graphs_match_transformers_on_cuda(tmp_path):
     model = make(tmp_path, head_dim=16).cuda()
     prompt = [5, 17, 42, 9, 77, 3, 100]
     hf_text, hf_wav = hf_run(model, prompt, thinker_new=6, talker_new=8)
-    text, wav = omni_run(tmp_path, prompt, thinker_new=6, talker_new=8, device="cuda", tpp=16)  # the kernels' smallest page
+    text, wav = cesium_run(tmp_path, prompt, thinker_new=6, talker_new=8, device="cuda", tpp=16)  # the kernels' smallest page
     assert text == hf_text
     assert wav.numel() == hf_wav.numel()
     torch.testing.assert_close(wav, hf_wav.float(), atol=2e-3, rtol=0)
