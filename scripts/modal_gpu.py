@@ -9,6 +9,7 @@ suite, exercise each pipeline with real weights, report numbers.
     modal run scripts/modal_gpu.py --see --model Qwen/Qwen2.5-Omni-3B    # a drawn picture in a message
     modal run scripts/modal_gpu.py --voices --model Qwen/Qwen2.5-Omni-3B # spoken answers at concurrency 1, 2, 4, 8
     modal run scripts/modal_gpu.py --trace --model Qwen/Qwen2.5-Omni-3B  # every batch of N spoken answers, timed
+    modal run scripts/modal_gpu.py --bench llm           # omni bench: capacity, attribution, into bench/results/
     modal run scripts/modal_gpu.py --gen --gpu H100 --model Qwen/Qwen3.8-27B
 """
 
@@ -239,7 +240,7 @@ async def look(model: str) -> dict:
         server.close()
 
 
-@app.function(image=image.add_local_file(ROOT / "bench" / "pipelines.py", "/root/bench/pipelines.py"), gpu=GPUS, **common)
+@app.function(image=image.add_local_dir(ROOT / "python" / "omni" / "bench", "/root/bench", ignore=["**/__pycache__"]), gpu=GPUS, **common)
 def chorus(model: str, concurrencies: list[int], pipeline: str = "qwen-omni") -> dict:
     """Spoken answers to one prompt, several at once: every stream's first audio and real-time factor, per concurrency."""
     import subprocess
@@ -252,12 +253,11 @@ def chorus(model: str, concurrencies: list[int], pipeline: str = "qwen-omni") ->
     server, _ = _serve(model, pipeline, memory=0.8 if pipeline == "qwen-omni" else 0.92)
     try:
         runs = []
-        warm = ["python", "/root/bench/pipelines.py", "omni", model, "--url", "http://127.0.0.1:8000", "--text", "Say hello."]
-        subprocess.run(warm, capture_output=True, check=True)  # compile and autotune before anything is measured
+        ask = ["python", "-m", "bench.client", "--workload", "spoken-chat", "--model", model, "--url", "http://127.0.0.1:8000"]
+        subprocess.run(ask + ["--sessions", "1", "--text", "Say hello."], capture_output=True, check=True, cwd="/root")  # compile and autotune before anything is measured
         for c in concurrencies:
-            cmd = ["python", "/root/bench/pipelines.py", "omni", model, "--url", "http://127.0.0.1:8000",
-                   "--concurrency", str(c), "--temperature", "0", "--max-tokens", "128"]
-            runs.append(json.loads(subprocess.run(cmd, capture_output=True, text=True, check=True).stdout))
+            cmd = ask + ["--sessions", str(c), "--set", "temperature=0", "--set", "max_tokens=128"]
+            runs.append(json.loads(subprocess.run(cmd, capture_output=True, text=True, check=True, cwd="/root").stdout))
         return {"gpu": torch.cuda.get_device_name(), "runs": runs}
     finally:
         server.close()
@@ -763,13 +763,36 @@ def prefill_profile(model: str) -> dict:
     return out
 
 
+@app.function(gpu="L4", **common)
+def ruler(pipeline: str, model: str, most: int, repeats: int, workload: str, commit: str) -> dict:
+    """`omni bench`, as anyone would run it: the result it writes."""
+    import subprocess
+
+    cmd = ["omni", "bench", pipeline, *([model] if model else []), "--most", str(most), "--repeats", str(repeats), "--out", "/tmp/result.json"]
+    import os
+
+    subprocess.run(cmd + (["--workload", workload] if workload else []), cwd="/root/omni", check=True, env={**os.environ, "OMNI_COMMIT": commit})
+    hf_cache.commit()
+    return json.loads(Path("/tmp/result.json").read_text())
+
+
 @app.local_entrypoint()
-def main(gen: bool = False, speech: bool = False, image: bool = False, hear: bool = False, see: bool = False,
+def main(bench: str = "", most: int = 256, repeats: int = 1, workload: str = "", gen: bool = False, speech: bool = False, image: bool = False, hear: bool = False, see: bool = False,
          voices: bool = False, trace: bool = False, streams: int = 1, dit: bool = False, probe: bool = False, gpu: str = "", levels: str = "1,2,4,8", model: str = "Qwen/Qwen2.5-0.5B-Instruct", args: str = "tests -m gpu",
          steps: int = 50, cost: bool = False, saturation: int = 0, prefill: bool = False, placement: str = "",
          tokens: int = 8192):
     opts = {"gpu": gpu} if gpu else {}
-    if args == "decode-gap":
+    if bench:
+        import subprocess
+
+        commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+        result = ruler.with_options(**opts).remote(bench, model if model != "Qwen/Qwen2.5-0.5B-Instruct" else "", most, repeats, workload, commit)
+        out = ROOT / "bench" / "results" / "ruler" / f"{bench}-{result['workload']['name']}-{result['hardware'].replace(' ', '-')}.json"
+        head = json.dumps({k: v for k, v in result.items() if k != "records"}, indent=1)  # as omni bench --out writes it
+        records = ",\n".join(json.dumps(r, separators=(",", ":")) for r in result["records"])
+        out.write_text(f'{head[:-2]},\n "records": [\n{records}\n]}}\n')
+        print(json.dumps({k: v for k, v in result.items() if k != "records"}, indent=2), f"\n{out}")
+    elif args == "decode-gap":
         print(json.dumps(decode_gap.with_options(**opts).remote(model), indent=2))
     elif args == "moe-decode":
         print(json.dumps(moebench.with_options(**opts).remote((1, 4, 16, 64)), indent=2, default=str))

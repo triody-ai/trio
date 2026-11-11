@@ -1,0 +1,29 @@
+{
+  "name": "call-spread",
+  "about": "The call workload with the callers out of step: each call opens at a moment of its own within two seconds, as callers do who never agreed on a clock, so their frames fall anywhere in a frame time. A frame is late when it comes more than a frame after the microphone gave its own.",
+  "endpoint": "realtime",
+  "streams": {
+    "audio": {
+      "start": 0.08,
+      "rate": 12.5,
+      "tolerance": [
+        0.04,
+        0.08,
+        0.16
+      ],
+      "engine": "mimi_dec.pcm"
+    }
+  },
+  "request": {
+    "seconds": 30,
+    "settle": 15,
+    "frame": 1920,
+    "rate": 24000,
+    "voice": "NATF2",
+    "temperature": 0.8
+  },
+  "inputs": [
+    "You are a wise and friendly teacher. Answer questions or provide advice in a clear and engaging way."
+  ],
+  "within": 2.0
+}

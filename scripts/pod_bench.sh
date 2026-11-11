@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Serve a model with omni (or vLLM in its own venv) on this box and drive it
-# with bench/load.py at several concurrencies.  Writes bench/results/*.json.
+# with omni.bench.client at several numbers of sessions.  Writes bench/results/*.json.
 #
 #   scripts/pod_bench.sh omni Qwen/Qwen2.5-1.5B-Instruct
 #   scripts/pod_bench.sh vllm Qwen/Qwen2.5-1.5B-Instruct
@@ -40,19 +40,20 @@ for _ in $(seq 1 600); do
     sleep 1
 done
 
-python bench/load.py --url "http://127.0.0.1:$port" --model "$model" --concurrency 4 --requests 8 --max-tokens 32 > /dev/null
+python -m omni.bench.client --url "http://127.0.0.1:$port" --model "$model" --sessions 4 --set max_tokens=32 > /dev/null
 echo "[" > "$out"
 first=1
 for c in 1 8 32 64; do
     [ $first = 1 ] || echo "," >> "$out"
     first=0
-    python bench/load.py --url "http://127.0.0.1:$port" --model "$model" --concurrency "$c" --requests $((c * 4 > 16 ? c * 4 : 16)) --max-tokens 128 >> "$out"
+    python -m omni.bench.client --url "http://127.0.0.1:$port" --model "$model" --sessions "$c" >> "$out"
 done
 echo "]" >> "$out"
 python - "$out" <<'EOF'
 import json, sys
 rows = json.load(open(sys.argv[1]))
-print(f"{'conc':>5} {'out tok/s':>10} {'ttft p50':>9} {'tpot p50':>9} {'tpot p99':>9}")
+print(f"{'N':>5} {'out tok/s':>10} {'ttft p50':>9} {'tpot p50':>9} {'tpot p99':>9}")
 for r in rows:
-    print(f"{r['concurrency']:>5} {r['output_tok_s']:>10.1f} {r['ttft_p50_ms']:>8.0f}ms {r['tpot_p50_ms']:>8.1f}ms {r['tpot_p99_ms']:>8.1f}ms")
+    t = r["streams"]["text"]
+    print(f"{r['sessions']:>5} {t['per_second']:>10.1f} {t['ttft']['p50'] * 1e3:>8.0f}ms {t['tpot']['p50'] * 1e3:>8.1f}ms {t['tpot']['p99'] * 1e3:>8.1f}ms")
 EOF

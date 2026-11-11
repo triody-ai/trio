@@ -8,6 +8,19 @@ import numpy as np
 import torch
 
 
+def uniform(session: int, position: int, draw: int) -> float:
+    """A number in (0, 1) that is a function of whose draw it is and nothing else: splitmix64 of the three.
+
+    A generator has state, and a state shared by a batch makes a session's tokens depend on who else was in
+    the batch and in what order.  A draw named by (session, position, draw) is the same in any batch, and the
+    same again when the position is computed twice (preemption, truncation)."""
+    m = (1 << 64) - 1
+    x = (session * 0x9E3779B97F4A7C15 + position * 0xBF58476D1CE4E5B9 + draw * 0x94D049BB133111EB + 0xD1B54A32D192ED03) & m
+    x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & m
+    x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & m
+    return (((x ^ (x >> 31)) >> 11) + 0.5) / (1 << 53)
+
+
 @dataclass
 class Sampling:
     """Per-row sampling parameters for the rows that produce a token."""
@@ -23,6 +36,20 @@ class Sampling:
     any_top_k: bool
     max_top_k: int
     any_top_p: bool
+    #: Whose draw each row's is: (session, position of the token sampled).  `draws` counts the draws made at it.
+    whose: tuple[tuple[int, int], ...] = ()
+    draws: int = 0
+
+    def uniform(self, device: torch.device) -> torch.Tensor:
+        """[R] numbers in (0, 1), each row's own (see `uniform`); the next call gives the next draw."""
+        self.draws += 1
+        return torch.tensor([uniform(s, p, self.draws) for s, p in self.whose], dtype=torch.float64).to(device)
+
+    def uniforms(self, *shape: int) -> torch.Tensor:
+        """[R, *shape] numbers in [0, 1), on the CPU: each row's from a generator seeded with its own next draw."""
+        self.draws += 1
+        seeds = [int(uniform(s, p, self.draws) * (1 << 53)) for s, p in self.whose]
+        return torch.stack([torch.rand(shape, generator=torch.Generator().manual_seed(seed)) for seed in seeds])
 
     @classmethod
     def build(cls, steps: list, device: torch.device) -> Sampling:
@@ -45,6 +72,7 @@ class Sampling:
             any_top_k=any(k > 0 for k in top_k),
             max_top_k=max((k for k in top_k if k > 0), default=0),
             any_top_p=any(p < 1 for p in top_p),
+            whose=tuple((steps[i].session, steps[i].start + len(steps[i].tokens)) for i in idx),
         )
 
 

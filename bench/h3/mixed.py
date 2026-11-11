@@ -29,11 +29,16 @@ from omni.models import h3
 sys.path.insert(0, str(Path(__file__).parent))
 from urgent import Batches, videos  # noqa: E402  (beside this file)
 
+from omni.bench import ruler  # noqa: E402
+from omni.bench.ruler import Record  # noqa: E402
+
 
 def on_time(v: dict) -> bool:
     """Whether every clip of a video was out by its clock: the first `wanted_within` after it came in, each next one
-    a second later (`Clock(came + within, 1.0)`, what a deadline makes of it)."""
-    return all(t <= v["came"] + v["wanted_within"] + k for k, t in enumerate(v["clips"]))
+    a second later (`Clock(came + within, 1.0)`, what a deadline makes of it).  The ruler's reading (docs/BENCH.md):
+    a clip is a position, and late means here what it means everywhere."""
+    records = [Record(0, "decoder.av", k, t - v["came"]) for k, t in enumerate(v["clips"])]
+    return ruler.on_time(records, {"decoder.av": ruler.Clock(v["wanted_within"], 1.0, (0.0, 0.0, 0.0))}, 1)[0] == 1
 
 
 def run(engine, requests, a, deadlines: bool, out: Path) -> dict:

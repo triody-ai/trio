@@ -99,3 +99,230 @@ def test_a_text_server_takes_no_clips(served):
     part = {"type": "input_audio", "input_audio": {"data": "AAAA", "format": "wav"}}
     r = client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": [part]}]})
     assert r.status_code == 400 and "no clips or images" in r.json()["error"]
+
+
+def test_a_call_is_cut_to_the_servers_beat():
+    """A call's microphone as the beat takes it.  20 ms at a time: the first frame is made up with silence, after
+    which every beat finds a frame.  A whole frame at a time: there is nothing to trim, and the call's frame
+    waits for the beat."""
+    from omni.server import Mic
+
+    frame, chunk = 3840, 960
+    mic = Mic(frame)
+    assert mic.take() == (None, 0)  # nothing has come: the beat goes without the call
+    mic.push(b"\1" * chunk)
+    mic.push(b"\2" * chunk)  # only just come: it could as well have come after the beat, and is left for the next
+    pcm, moved = mic.take()
+    assert moved == frame - chunk and pcm == bytes(moved) + b"\1" * chunk and bytes(mic.pcm) == b"\2" * chunk
+    assert mic.margin == chunk
+    for _ in range(3):
+        for _ in range(4):
+            mic.push(b"\3" * chunk)
+        pcm, moved = mic.take()
+        assert len(pcm) == frame and moved == 0 and len(mic.pcm) == chunk  # in step, a message in hand
+    assert mic.take() == (None, 0)  # a beat with next to nothing new: missed, not made up
+    whole = Mic(frame)
+    whole.push(b"\4" * frame)
+    whole.last = (frame, whole.last[1] - 1.0)  # a whole frame, come well before the beat
+    assert whole.take() == (b"\4" * frame, 0) and not whole.pcm
+    late = Mic(frame)
+    late.push(b"\5" * frame)
+    late.take()
+    assert [len(f) for f in (late.push(b"\6" * (2 * frame)), late.rest())[1]] == [frame, frame] and not late.pcm
+
+
+def test_a_call_keeps_step_through_packets_that_do_not():
+    """What the beat does when the network is late.  Short by a message: the frame is made up with silence, the
+    call does not miss the beat, and what was late is its margin from then on.  A burst after a missed beat: the
+    frame it has no use for is let go at once.  Held and never needed for a window: let go then, down to the
+    margin and no further.  Every move is counted, for the client to be told."""
+    from omni.server import Mic
+
+    frame, chunk = 3840, 960
+    mic = Mic(frame)
+    mic.push(b"\1" * chunk)
+    mic.last = (chunk, mic.last[1] - 1.0)
+    assert mic.take()[1] == frame - chunk and mic.margin == 0  # in step, nothing in hand
+    for _ in range(3):
+        mic.push(b"\2" * chunk)  # the fourth message of the frame is late
+    pcm, moved = mic.take()
+    assert pcm == b"\2" * (3 * chunk) + bytes(chunk) and moved == chunk and mic.margin == chunk
+    for _ in range(5):
+        mic.push(b"\3" * chunk)  # it comes, and the next frame's four
+    assert mic.take() == (b"\3" * frame, 0) and len(mic.pcm) == chunk  # the late message is in hand from here
+    assert mic.silence == frame  # the first frame's silence, and the late message's
+    assert mic.take() == (None, 0)  # a beat with only that in hand: the call is not there
+    mic.push(b"\4" * (2 * frame))  # then two frames at once
+    pcm, moved = mic.take()
+    assert moved == -frame and len(mic.pcm) == chunk  # the frame it has no use for is let go; the margin stays
+    steady = Mic(frame)
+    steady.push(bytes(chunk))
+    steady.last = (chunk, steady.last[1] - 1.0)
+    steady.take()
+    steady.push(bytes(chunk // 2))  # 10 ms more than it needs, in hand at every beat
+    moves = []
+    for _ in range(Mic.WINDOW):
+        steady.push(bytes(frame))
+        moves.append(steady.take()[1])
+    assert moves[:-1] == [0] * (Mic.WINDOW - 1) and moves[-1] == -(chunk // 2) and not steady.pcm
+
+
+def test_calls_out_of_step_are_given_on_one_beat():
+    """Three callers who picked up 23 ms apart and send 20 ms at a time.  Each is dated on its first beat, and
+    from then on a beat gives the engine a frame from every one of them together, one append for all."""
+    import asyncio
+    import time
+    from types import SimpleNamespace
+
+    from omni.server import Mic, duplex_frame
+
+    frame = 2 * duplex_frame()
+    appends, clocks, said = [], [], []
+    engine = SimpleNamespace(append_all=lambda given: appends.append((time.monotonic(), [s for s, _, _ in given])),
+                             clock=lambda session, stream, clock: clocks.append((session, stream)))
+    server = SimpleNamespace(mics={}, epoch=time.monotonic(), sample_rate=24000, engine=engine, beating=None)
+
+    async def caller(session: int, after: float) -> None:
+        await asyncio.sleep(after)
+
+        async def say(event):
+            said.append((session, event["session"]["audio_start_ms"]))
+
+        mic = server.mics[session] = Mic(frame, say)
+        for _ in range(20):  # 400 ms of microphone
+            mic.push(bytes(960))
+            await asyncio.sleep(0.02)
+
+    async def run() -> None:
+        callers = [asyncio.ensure_future(caller(s, 0.023 * s)) for s in (1, 2, 3)]
+        await asyncio.sleep(0.03)
+        beat = asyncio.ensure_future(Server.beat(server))
+        await asyncio.gather(*callers)
+        server.mics.clear()
+        await beat
+
+    asyncio.run(run())
+    whole = [sessions for _, sessions in appends if len(sessions) == 3]
+    assert len(whole) >= 3 and all(sorted(s) == [1, 2, 3] for s in whole)  # every beat, once all three have begun
+    times = [t for t, sessions in appends if len(sessions) == 3]
+    assert all(abs((b - a) - 0.08) < 0.02 for a, b in zip(times, times[1:]))  # a beat a frame time
+    assert sorted(clocks) == sorted((s, stream) for s in (1, 2, 3) for stream in ("mic", "mimi_dec.pcm"))
+    # Each is told where its audio starts when its clock does, and again whenever a late packet moves it.
+    assert {s for s, _ in said} == {1, 2, 3} and all(-240 <= ms <= 80 for _, ms in said)
+
+
+def test_a_call_in_step_holds_nothing_back():
+    """A call's last message came well before its first beat: all of it goes into the first frame, so the call
+    waits for the beat by no more than its messages are apart.  Come only just before, it is kept for the next."""
+    from omni.server import Mic
+
+    frame, chunk = 3840, 960
+    settled = Mic(frame)
+    settled.push(bytes(chunk))
+    settled.last = (chunk, settled.last[1] - 1.0)
+    assert settled.take()[1] == frame - chunk and not settled.pcm
+    fresh = Mic(frame)
+    fresh.push(bytes(chunk))
+    fresh.push(bytes(chunk))
+    assert fresh.take()[1] == frame - chunk and len(fresh.pcm) == chunk
+
+
+def test_a_call_that_listens_is_brought_to_the_beat():
+    """Three callers who send a whole frame at a time, on paths of 5, 25 and 45 ms that jitter by 2, picking up
+    at moments of their own.  Left alone each frame waits out its phase for the beat.  Told how early it is and
+    starting its frames that much later, each comes just before the beat, whatever its path; and the telling
+    stops once there is nothing to say."""
+    import asyncio
+    import random
+    import time
+    from types import SimpleNamespace
+
+    from omni.server import Mic, duplex_frame
+
+    frame, period = 2 * duplex_frame(), 0.08
+    came, taken, told = {}, [], []
+    engine = SimpleNamespace(append_all=lambda given: taken.append((time.monotonic(), [s for s, _, _ in given])),
+                             clock=lambda *a: None)
+    server = SimpleNamespace(mics={}, epoch=time.monotonic(), sample_rate=24000, engine=engine, beating=None)
+
+    async def caller(session: int, phase: float, path: float) -> None:
+        jitter, later = random.Random(session), [0.0]
+
+        async def say(event) -> None:
+            if "frame_early_ms" in event["session"]:
+                told.append(session)
+                await asyncio.sleep(path)  # the word takes the path back
+                later[0] += event["session"]["frame_early_ms"] / 1e3
+
+        mic = server.mics[session] = Mic(frame, say)
+        for k in range(60):
+            await asyncio.sleep(max(0.0, server.epoch + phase + later[0] + k * period + path + jitter.uniform(-0.002, 0.002)
+                                    - time.monotonic()))
+            mic.push(bytes(frame))
+            came.setdefault(session, []).append(time.monotonic())
+
+    async def run() -> None:
+        callers = [asyncio.ensure_future(caller(s, phase, path)) for s, phase, path in ((1, 0.015, 0.005), (2, 0.040, 0.025),
+                                                                                          (3, 0.065, 0.045))]
+        await asyncio.sleep(0.03)
+        beat = asyncio.ensure_future(Server.beat(server))
+        await asyncio.gather(*callers)
+        server.mics.clear()
+        await beat
+
+    asyncio.run(run())
+
+    def waits(session: int, beats: slice) -> list[float]:
+        """How long each of the call's frames was in before the beat that took it."""
+        times = [t for t, sessions in taken if session in sessions][beats]
+        return sorted(t - max(c for c in came[session] if c <= t) for t in times)
+
+    before = {s: waits(s, slice(1, 7)) for s in (1, 2, 3)}
+    after = {s: waits(s, slice(-15, None)) for s in (1, 2, 3)}
+    assert max(w[len(w) // 2] for w in before.values()) > 0.03  # some call waited most of a frame time
+    assert all(w[len(w) // 2] < 0.02 and w[-1] < 0.03 for w in after.values()), after  # none does once told
+    assert all(len([t for t, sessions in taken if s in sessions]) >= 56 for s in (1, 2, 3))  # and no beat was missed for it
+    assert 1 <= len(told) <= 9  # told, and then left alone
+
+
+def test_a_beat_missed_is_made_good():
+    """A call in step whose frame comes 10 ms after a beat, once.  The beat goes without it; it is told at once
+    to start its frames later by what brings the next one before a beat with that much more to spare, and
+    nothing of its audio is let go.  A call that misses again is not listening: it is kept a frame in hand."""
+    import time
+
+    from omni.server import Mic
+
+    frame = 3840
+    mic = Mic(frame)
+    mic.push(bytes(frame))
+    mic.last = (frame, mic.last[1] - 1.0)
+    assert mic.take()[0] is not None and mic.advice() == 0.0
+    assert mic.take() == (None, 0) and mic.misses == 1  # the beat, and no frame
+    time.sleep(0.01)
+    mic.push(bytes(frame))  # 10 ms late
+    assert 0.014 < mic.guard < 0.03  # its path allowed for from here: the 10 ms, and the 5 there was
+    told = mic.advice()
+    assert 0.04 < told < 0.08 - 0.010 - 0.014 + 0.002 and mic.advice() == 0.0  # said once
+    assert mic.take() == (bytes(frame), 0) and not mic.pcm  # the late frame is the next beat's, whole
+    assert mic.take() == (None, 0) and mic.misses == 2
+    mic.push(bytes(frame))
+    assert mic.margin == frame
+    mic.push(bytes(frame))
+    assert mic.take()[1] == 0 and len(mic.pcm) == frame  # two in hand and none let go: one is its margin
+
+
+def test_nothing_is_collected_while_a_session_is_open(served):
+    """The collector stops every thread, so a server does not run it under a session: it is off once the server
+    has started, and cycles are swept when the last session has gone."""
+    import gc
+
+    client, _ = served
+    assert not gc.isenabled()
+    seen = []
+    gc.callbacks.append(lambda phase, info: seen.append(phase))
+    try:
+        r = client.post("/v1/completions", json={"prompt": "t5 t17 t42", "max_tokens": 4, "temperature": 0, "ignore_eos": True})
+        assert r.status_code == 200 and "start" in seen  # swept, after the session
+    finally:
+        gc.callbacks.pop()

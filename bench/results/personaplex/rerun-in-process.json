@@ -1,0 +1,104 @@
+[
+ {
+  "sessions": 32,
+  "frames_per_session": 375,
+  "seconds": 30.0,
+  "spread": false,
+  "pcm_frames": 12000,
+  "missing_pcm_frames": 0,
+  "latency_ms": {
+   "p50": 26.95769600000375,
+   "p90": 27.76457199999527,
+   "p99": 28.58156299998882,
+   "max": 43.55413799999752
+  },
+  "late": 0,
+  "late_fraction": 0.0,
+  "dropped_frames": 0,
+  "steppers": {
+   "mimi_enc": {
+    "batches": 375,
+    "rows": 12000,
+    "ms_per_launch": 5.662699527999925
+   },
+   "moshi": {
+    "batches": 377,
+    "rows": 12064,
+    "ms_per_launch": 15.687213724137965
+   },
+   "mimi_dec": {
+    "batches": 376,
+    "rows": 12032,
+    "ms_per_launch": 5.18064971276557
+   }
+  }
+ },
+ {
+  "sessions": 64,
+  "frames_per_session": 375,
+  "seconds": 30.0,
+  "spread": false,
+  "pcm_frames": 24000,
+  "missing_pcm_frames": 0,
+  "latency_ms": {
+   "p50": 33.903027000008024,
+   "p90": 35.31975399999965,
+   "p99": 36.69670700000438,
+   "max": 37.09540900000263
+  },
+  "late": 0,
+  "late_fraction": 0.0,
+  "dropped_frames": 0,
+  "steppers": {
+   "mimi_enc": {
+    "batches": 375,
+    "rows": 24000,
+    "ms_per_launch": 5.845495069333424
+   },
+   "moshi": {
+    "batches": 378,
+    "rows": 24129,
+    "ms_per_launch": 21.703541203703313
+   },
+   "mimi_dec": {
+    "batches": 376,
+    "rows": 24064,
+    "ms_per_launch": 5.283819577128199
+   }
+  }
+ },
+ {
+  "sessions": 128,
+  "frames_per_session": 375,
+  "seconds": 30.0,
+  "spread": false,
+  "pcm_frames": 48000,
+  "missing_pcm_frames": 0,
+  "latency_ms": {
+   "p50": 47.67187200002354,
+   "p90": 51.107024000003776,
+   "p99": 52.6814050000155,
+   "max": 60.30282300000067
+  },
+  "late": 0,
+  "late_fraction": 0.0,
+  "dropped_frames": 0,
+  "steppers": {
+   "mimi_enc": {
+    "batches": 375,
+    "rows": 48000,
+    "ms_per_launch": 6.160610389334048
+   },
+   "moshi": {
+    "batches": 379,
+    "rows": 48258,
+    "ms_per_launch": 34.33826882057971
+   },
+   "mimi_dec": {
+    "batches": 376,
+    "rows": 48128,
+    "ms_per_launch": 5.544229609042193
+   }
+  }
+ }
+]

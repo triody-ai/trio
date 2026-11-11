@@ -1,0 +1,94 @@
+"""The journal: everything the engine told the scheduler, and when.
+
+The scheduler is a function of what it is told (sessions, input, what each
+batch made and how long it took) and of the clock it is handed.  So a
+journal of those calls is the whole run: read one way it says where a
+position's time went (bench/explain.py), replayed into a fresh scheduler
+on a clock of its own it is the run again, on a CPU, in seconds
+(bench/replay.py).  Setup is always kept (a few calls); the run only
+between `start` and `stop`.
+"""
+
+from __future__ import annotations
+
+import pickle
+import time
+
+SETUP = {"pool", "page_class", "reserve", "release", "alloc", "free", "register"}
+INPUT = {"open", "append", "close", "truncate", "abort", "clock"}
+
+
+class Journal:
+    def __init__(self, core, *new):
+        self.core = core
+        self.new = new  # the scheduler's own arguments
+        self.setup: list[tuple] = []  # (name, args, kwargs), in order
+        self.workers: dict[int, object] = {}  # stepper -> what runs it; steppers that share one never overlap
+        self.recording = False
+        self.sealed = False  # setup is over at the first session
+        self.clear()
+
+    def clear(self) -> None:
+        self.inputs: list[tuple] = []  # (ns, name, args, kwargs)
+        self.batches: dict[int, tuple] = {}  # id -> (stepper, [session of each row], tokens)
+        self.steps: list[tuple] = []  # (stepper, sessions, tokens, start ns, end ns, outputs)
+        self.outputs: list[tuple] = []  # (ns, session, stream, pos, n)
+        self.pauses: list[tuple] = []  # (start ns, end ns, generation): the collector's, when someone writes them here
+        self.least_free: int | None = None  # chunks no page class held, at the tightest tick
+
+    def start(self) -> None:
+        self.clear()
+        self.recording = True
+
+    def stop(self) -> None:
+        self.recording = False
+
+    def __len__(self) -> int:
+        return len(self.core)
+
+    def __getattr__(self, name: str):
+        call = getattr(self.core, name)
+        if name in SETUP:
+            return call if self.sealed else lambda *a, **kw: (self.setup.append((name, a, kw)), call(*a, **kw))[1]
+        if name == "open":
+            self.sealed = True
+        if not self.recording or name not in INPUT:
+            return call
+        return lambda *a, **kw: (self.inputs.append((time.monotonic_ns(), name, a, kw)), call(*a, **kw))[1]
+
+    def schedule(self, now_ns: int) -> list:
+        batches = self.core.schedule(now_ns)
+        if self.recording:
+            free = self.core.free_chunks()
+            self.least_free = free if self.least_free is None else min(self.least_free, free)
+            for b in batches:
+                self.batches[b.id] = (b.stepper, [r.session for r in b.steps], sum(len(r.tokens) for r in b.steps))
+        return batches
+
+    def complete(self, batch: int, outputs, elapsed: float) -> None:
+        self.core.complete(batch, outputs, elapsed)
+        if self.recording and batch in self.batches:
+            end = time.monotonic_ns()
+            self.steps.append((*self.batches.pop(batch), end - int(elapsed * 1e9), end, outputs))
+
+    def events(self) -> list:
+        events = self.core.events()
+        if self.recording:
+            now = time.monotonic_ns()
+            self.outputs.extend((now, e[1], e[2], e[3], e[4]) for e in events if e[0] == "output")
+        return events
+
+    def names(self) -> dict[int, str]:
+        """Stepper -> its name, in the order they were registered."""
+        return dict(enumerate(a[0] for name, a, _ in self.setup if name == "register"))
+
+    def save(self, path: str) -> None:
+        with open(path, "wb") as f:
+            pickle.dump({k: getattr(self, k) for k in ("new", "setup", "workers", "inputs", "steps", "outputs")}, f)
+
+    @classmethod
+    def load(cls, path: str) -> Journal:
+        j = cls(None)
+        with open(path, "rb") as f:
+            vars(j).update(pickle.load(f))
+        return j

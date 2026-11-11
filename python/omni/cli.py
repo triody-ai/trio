@@ -35,11 +35,12 @@ def serve(a: argparse.Namespace) -> None:
     from .server import Server, create_app
 
     server = Server(a.model, _device(a.device), _memory(a.memory), a.max_num_batched_tokens, pipeline=a.pipeline, steps=a.steps,
-                    guidance=a.guidance)
+                    guidance=a.guidance, sessions=a.sessions)
     server.start()
     server.warm()
     try:
-        uvicorn.run(create_app(server), host=a.host, port=a.port, log_level="info")
+        # No compression on WebSockets: what a call sends is PCM, which deflate spends a core on for nothing.
+        uvicorn.run(create_app(server), host=a.host, port=a.port, log_level="info", ws_per_message_deflate=False)
     finally:
         server.close()
 
@@ -248,6 +249,14 @@ def explain(a: argparse.Namespace) -> None:
     print(pipelines[a.pipeline].explain())
 
 
+def bench(a: argparse.Namespace) -> None:
+    from .bench.local import bench
+
+    levels = [int(n) for n in a.levels.split(",")] if a.levels else None
+    bench(a.pipeline, a.model, _device(a.device), a.workload, a.url, a.most, a.repeats, a.out, levels=levels, warm=not a.warmed,
+          check=not a.unchecked)
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(prog="omni")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -260,6 +269,20 @@ def main(argv: list[str] | None = None) -> None:
     e = sub.add_parser("explain", help="print a pipeline: what each node reads and writes")
     e.add_argument("pipeline", choices=["llm", "orpheus", "dit", "qwen-omni", "qwen3-omni", "h3", "h3-fl2va", "h3-ref2va", "personaplex"])
     e.set_defaults(fn=explain)
+
+    b = sub.add_parser("bench", help="measure a pipeline: the sessions one machine keeps on time, and why (docs/BENCH.md)")
+    b.add_argument("pipeline", choices=["llm", "orpheus", "dit", "qwen-omni", "qwen3-omni", "personaplex"])
+    b.add_argument("model", nargs="?", help="the pipeline's usual one unless said")
+    b.add_argument("--workload", help="a name from omni/bench/workloads, or a file")
+    b.add_argument("--url", help="measure a server already running (any engine) instead of starting one")
+    b.add_argument("--most", type=int, default=256, help="stop looking for capacity here")
+    b.add_argument("--levels", help="run these numbers of sessions (1,32,64) instead of searching: when a level is dear")
+    b.add_argument("--warmed", action="store_true", help="the server at --url has answered already: no session to warm it")
+    b.add_argument("--unchecked", action="store_true", help="leave the audits out: a run among several against one server")
+    b.add_argument("--repeats", type=int, default=1, help="run every level this many times; all are written down")
+    b.add_argument("--out", help="write the result (records, readings, workload hash, commit, hardware) as JSON")
+    b.add_argument("--device")
+    b.set_defaults(fn=bench)
 
     s = sub.add_parser("serve", help="serve a model over an OpenAI-compatible API")
     s.add_argument("model")
@@ -279,6 +302,7 @@ def main(argv: list[str] | None = None) -> None:
                                                          "t2va and fl2va")
     _fasth3_options(s)
     s.add_argument("--guidance", type=float, default=4.0, help="classifier-free guidance scale (dit)")
+    s.add_argument("--sessions", type=int, default=64, help="calls at once (personaplex): a slot each is taken at startup")
     s.set_defaults(fn=serve)
 
     g = sub.add_parser("generate", help="generate once from the command line")

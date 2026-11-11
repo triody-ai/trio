@@ -18,11 +18,11 @@ dependencies = [
     "jinja2>=3.1",
     "pillow>=10",
     "starlette>=0.37",
-    "uvicorn>=0.29",
+    "uvicorn[standard]>=0.29",  # uvloop, and the WebSocket library /v1/realtime is served with
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "httpx>=0.27", "python-multipart>=0.0.9", "transformers>=4.45", "maturin>=1.7", "diffusers>=0.42.1", "accelerate", "av"]
+dev = ["pytest>=8", "httpx>=0.27", "websockets>=12", "python-multipart>=0.0.9", "transformers>=4.45", "maturin>=1.7", "diffusers>=0.42.1", "accelerate", "av"]
 tts = ["snac>=1.2"]
 h3 = ["diffusers>=0.42.1", "accelerate", "av", "transformers>=5", "python-multipart>=0.0.9"]
 
@@ -31,7 +31,7 @@ omni = "omni.cli:main"
 
 [tool.maturin]
 python-source = "python"
-include = ["python/omni/static/*"]
+include = ["python/omni/static/*", "python/omni/bench/workloads/*.json"]
 module-name = "omni._core"
 manifest-path = "core/Cargo.toml"
 features = ["python"]
