@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+The vocabulary, after [docs/NAMING.md](docs/NAMING.md): what omni does
+as vLLM does is said as vLLM says it, and what it does of its own has a
+word of its own. A request is a **session** (`Engine.open`, which returns
+its id; `Engine.submit` stays and warns). A plan is a **pipeline**
+(`omni.pipeline`, `Pipeline`; `omni.plan` stays and warns). A launch is a
+**batch**, a lane a **worker**, the scheduler's `tick` is `schedule`,
+and a stream's `window` is its `buffer` (`Pipeline.input(name, buffer)`).
+The manifest's fields say what they bound: `max_num_batched_tokens`,
+`max_batch_size`, `kv_page_bytes` and `tokens_per_page` (for `kv`),
+`sliding_window` (for `context`), `num_inference_steps` (for `steps`),
+`own_worker` (for `apart`); these have no aliases, a stepper is in-tree.
+On the command line `--gpu-memory-utilization` and
+`--max-num-batched-tokens`, with `--memory` and `--max-tokens` kept. The
+HTTP API is untouched. A batch's rows are **steps**, one session's each
+(`Step` at the pyo3 boundary, `Stepper.step(steps)`); what a step carried
+as `step` and `steps` is `denoise_step`, `num_inference_steps` and
+`decode_steps`, so the word means one thing.
+
 FastH3, MiniMax-H3's four-step student, makes drafts: four of a prompt
 on four B200s in 16.0 s, a draft a card, the first bytes of every one at
 13.2 s. One B200 makes one draft in 16.6 s and four in 66.6 s
@@ -14,14 +32,14 @@ with `n`).
   student's own; or the teacher with its fastvideo-lora-v2 adapter fused
   at bind (`loader.adapt`), whose low-rank pairs only approximate the
   student.
-- Draws: `plan.h3(draws=n)` reads the prompt once and gives each draw a
+- Draws: `pipeline.h3(draws=n)` reads the prompt once and gives each draw a
   transformer and a decoder node of its own (h3.0, decoder.0, ...), draw
-  i of seed + i. H3 and the decoder keep state by (request, node).
+  i of seed + i. H3 and the decoder keep state by (session, node).
 - A group may split a step by rows (`split="rows"`, `--split rows`):
   each device takes whole rows, a draw each, with nothing exchanged in
   a forward. Inputs are broadcast first and results gathered last, so no
-  device waits on another's forward. Split by rows, a launch takes every
-  draw's row.
+  device waits on another's forward. Split by rows, a batch takes every
+  draw's step.
 - The decoder decodes a clip's tiles a row at a time, as one batch, and
   runs the VAE's attention on the DiT's fused `qkv_heads` pass: a clip
   goes from 0.724 s to 0.421 s on a B200. x264 runs a clip behind, on
@@ -81,6 +99,86 @@ For anyone upgrading: `h3.tiles_over` is `h3.tiled`; `H3.step` is
 `take`, `advance` and `put`; `Decoder.start` takes whether it writes;
 `Videos.make` returns a list, a video a draw; `sigmas` takes positions
 as well as a number of points.
+
+## 0.8.0
+
+Four changes to the core for full duplex, all to data, after
+[docs/DUPLEX.md](docs/DUPLEX.md). A stream the client gives may stay
+open: `submit` given nothing on it leaves it so, and the client
+`append`s elements as the world comes in and `close`s it when done, the
+stream's window bounding how far it runs ahead of its readers. A given
+stream may carry a clock, and deadlines then flow both ways: down from
+the microphone, whose position `p` must be consumed by `start + p /
+rate`, and up from the listener as before, the earlier binding
+(`Scheduler::due`, one walk in each direction). An autoregressive node
+that reads a stream takes an element whole, says its piece and waits for
+the next (`Manifest.per_element`: tokens per element, or 0 to sample
+until a stop token, when the element's positions are the node's own and
+run as a prompt's placeholders do); it ends once its input has closed and
+it has stopped, so what a talker did a page at a time is the case of one
+token a position. A prompt too long for a step of it to fit a second
+output's window is refused at `submit` with the numbers, where it used to
+wait forever. An autoregressive node may keep a bounded context
+(`Manifest.context`): as it computes on, the KV pages wholly before its
+last `context` positions go back and `row.base` says where its table
+starts, positions staying absolute, so a call of any length holds a
+fixed number of pages. `core/src/sched.rs` still names no model.
+
+For anyone upgrading: a prompt is whole at `submit`; `Engine.append(rid,
+stream, elements)` and `Engine.close(rid, stream)` take a stream the
+client gives, not a node, and `Plan.input(name, window)` takes its
+window. A node sampling a stop token with its input still open now waits
+for more instead of ending; it ends when the input closes.
+
+PersonaPlex-7B (NVIDIA's Moshi) is the first full-duplex model: three
+steppers over one microphone stream (`plan.personaplex`,
+`omni serve nvidia/personaplex-7b-v1 --pipeline personaplex`). Mimi
+encodes every 80 ms frame of the user's PCM into a page of eight codes,
+the model reads one page a step and says a text token and a frame of
+codes (the 7B temporal transformer is a Llama fed the sum of seventeen
+embeddings; the depformer spells the codes out with weights of its own
+for every codebook), and Mimi decodes the codes back. A call opens with
+its system prompt, the voice and the role, prefilled in one launch and
+never sampled over; the delay buffer that feeds the model its own and the
+user's last frame is a `Session`, one per request. Mimi runs as kyutai
+ships it, on a batch of slots with a slot a call. `/v1/realtime` is a
+call over a WebSocket in the OpenAI Realtime shape: `session.update`,
+`input_audio_buffer.append`, and `response.output_audio.delta` and the
+transcript back, both directions at once. On a tiny random checkpoint
+the plan follows a port of NVIDIA's loop frame for frame; on the real
+weights it agrees with NVIDIA's own loop token for token through the
+first 106 of 150 frames (then the two bf16 implementations part). On one
+H100, 128 calls of 30 s in real time, on one frame clock: no frame of
+48 000 late, a median of 46 ms from microphone to speaker and a p99 of
+50; 64 calls with frames arriving all over the 80 ms, held and batched
+by the scheduler: a median of 53 ms, a p99 of 74, no frame late after
+the first three frame times (`bench/results/personaplex/`). vLLM-Omni's
+community measurement is 8 sessions at a p99 of 150 ms. The scheduler
+holds a launch whose every row has slack until the earliest deadline
+leaves what the launch, as made, is predicted to take (`Scheduler::wake`),
+and the engine naps until then. It holds only for rows the world is
+still to give, a node behind a stream the client gives and has not
+closed; a row behind another node (a video's denoiser behind its
+encoder) the scheduler feeds itself, so the launch goes now, as a short
+video wanted in 300 s would otherwise have waited 300 s for. A stepper's
+period for the deadlines that inherit through it is the cost of a step
+with every live request in it. A node that needs several launches for
+its next output (a denoiser with steps to go, a prompt with chunks to go)
+is ordered, split and held by when its next launch is due, the output's
+deadline less a period for each launch after it, not by the output's
+own.
+PersonaPlex keeps its 2048 frames of context as the reference's ring
+cache does, so a call's KV stops growing after 2.7 minutes (the
+reference also re-encodes the system prompt in front of the window, and
+omni does not yet); on a tiny checkpoint with a context shorter than the
+call, omni follows kyutai's windowed loop frame for frame
+(`tests/test_moshi.py`). What a call's first frame used to pay for is
+paid at bind: Mimi's slots
+are reset together when one is next taken, the sampler and the depformer
+run once over a full batch, every captured graph is replayed once, and a
+lane touches its device before its first launch. `omni serve` of the
+model also serves a page at `/`: the microphone up, the answer down, both
+at once; a frame's seventeen embeddings are one lookup over one table.
 
 ## 0.7.0
 

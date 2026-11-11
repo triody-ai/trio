@@ -1,15 +1,15 @@
-//! Scheduler: turns requests on plans into launches on one device.
+//! Scheduler: turns sessions on pipelines into batches on one device.
 //!
-//! The unit of scheduling is a step, never a request.  Every tick, for each
+//! The unit of scheduling is a step, never a session.  Every tick, for each
 //! stepper, the runnable nodes are ordered by the deadline of what they will
-//! produce next (earliest first, undated last) and packed into one launch
+//! produce next (earliest first, undated last) and packed into one batch
 //! until the stepper's token budget, its time budget or the earliest
-//! deadline would be violated.  Memory is taken from the arena as rows are
-//! packed; when it runs out, the most recently admitted running request is
+//! deadline would be violated.  Memory is taken from the arena as steps are
+//! packed; when it runs out, the most recently admitted running session is
 //! preempted and recomputed later.
 //!
 //! The scheduler owns the arena and the streams.  Python owns the bytes and
-//! the math; it receives launches, executes them and reports outputs back.
+//! the math; it receives batches, executes them and reports outputs back.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, VecDeque};
@@ -17,10 +17,10 @@ use std::hash::{Hash, Hasher};
 
 use crate::cost::{CostModel, Resource};
 use crate::page::{Arena, ClassId, OutOfMemory, PageId};
-use crate::plan::Plan;
+use crate::pipeline::Pipeline;
 use crate::stream::{Clock, Element, Payload, Stream};
 
-pub type RequestId = u64;
+pub type SessionId = u64;
 pub type StepperId = usize;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -66,7 +66,7 @@ pub enum Advance {
     },
     /// `steps` steps over resident state, then one output.  A node that reads
     /// a stream runs once it has closed, and every step sees all of it.
-    Denoise { steps: u32 },
+    Denoise { num_inference_steps: u32 },
 }
 
 impl Advance {
@@ -76,7 +76,9 @@ impl Advance {
             Advance::Window { stride, first, .. } if first > stride => {
                 Err("a window's first step is longer than its stride".into())
             }
-            Advance::Denoise { steps: 0 } => Err("denoising needs a step".into()),
+            Advance::Denoise {
+                num_inference_steps: 0,
+            } => Err("denoising needs a step".into()),
             _ => Ok(()),
         }
     }
@@ -94,21 +96,22 @@ pub fn window_step(stride: u64, first: u64, consumed: u64) -> u64 {
 /// What the scheduler needs to know about a stepper.  Everything else about
 /// the model stays in Python.
 #[derive(Clone, Debug)]
-pub struct StepperSpec {
+pub struct Manifest {
     pub name: String,
     pub advance: Advance,
     /// Page class and tokens per page for autoregressive KV state.
-    pub kv: Option<(ClassId, u32)>,
+    pub kv_class: Option<ClassId>,
+    pub tokens_per_page: u32,
     /// Bytes of state read per token of context (cost model input).
     pub state_bytes_per_token: u64,
-    /// Pages of resident state per request (what a denoiser or recurrent layers keep).
+    /// Pages of resident state per session (what a denoiser or recurrent layers keep).
     pub state_pages: Option<(ClassId, u32)>,
-    pub max_tokens: u32,
-    pub max_rows: u32,
+    pub max_num_batched_tokens: u32,
+    pub max_batch_size: u32,
     /// Seconds between the steps it is promised: a real-time reservation.
     /// Deadlines inherit through it in place of the measured step time.
     pub period: Option<f64>,
-    /// Seconds a launch must fit.
+    /// Seconds a batch must fit.
     pub budget: Option<f64>,
     /// Page class of what the stepper emits on its second output: one page per position
     /// it computes, plus `emit_extra` per autoregressive step.  The scheduler
@@ -116,21 +119,32 @@ pub struct StepperSpec {
     pub emit: Option<ClassId>,
     /// Pages an autoregressive step may emit beyond its positions (what it adds around them).
     pub emit_extra: u32,
-    /// Tokens a decode row may sample in one launch, each the next one's input on the device: the
+    /// Tokens a decode step may sample in one batch, each the next one's input on the device: the
     /// host reads them back once, not once a token.  Rows that penalize repeats or read pages take one.
     pub decode_steps: u32,
+    /// An autoregressive node that reads a stream: tokens it samples per element it reads before it
+    /// takes the next, or 0 to sample until a stop token.  With 1 the page rides with the token, one
+    /// position a step (a talker); otherwise an element's positions are the node's, a page each, and
+    /// what it samples follows them.
+    pub per_element: u32,
+    /// Positions of KV an autoregressive node keeps (0: all of them): as it computes on, the pages wholly
+    /// before its window are freed and `base` moves up, so a conversation's memory is bounded.  The node's
+    /// step attends to its pages from `base`; positions stay absolute.
+    pub sliding_window: u64,
 }
 
 #[derive(Clone, Debug)]
-pub enum RowKind {
+pub enum StepKind {
     Autoregressive {
         /// Tokens to process this step (-1 where a page of the node's input goes).
         tokens: Vec<i32>,
         /// Position of the first of them.
         start: u64,
-        /// Full page table after allocation.
+        /// Page table after allocation, from `base` on.
         pages: Vec<PageId>,
-        /// Resident per-request state (recurrent layers), if the stepper has any.
+        /// Position of `pages[0]`: what the step attends to starts there.
+        base: u64,
+        /// Resident per-session state (recurrent layers), if the stepper has any.
         state: Vec<PageId>,
         /// A node that reads pages: one per position of this step; a decode
         /// step with none means the input is exhausted.
@@ -144,11 +158,11 @@ pub enum RowKind {
         warmup: u64,
         /// Pages for what this step emits on the node's second output: its positions plus two.
         emit: Vec<PageId>,
-        /// Tokens the row may sample this launch (more than one only for decode; see `decode_steps`).
-        steps: u32,
+        /// Tokens the step may sample this batch: more than one only for decode, up to the manifest's `decode_steps`.
+        decode_steps: u32,
         /// What the stepper needs of the tokens before `start`: all of them for
         /// a prompt chunk that reads pages (it lays out positions from what came before);
-        /// for a row that penalizes repeats, the distinct ones, in order of
+        /// for a step that penalizes repeats, the distinct ones, in order of
         /// value (a penalty counts a token once, and the set is bounded by the
         /// vocabulary where the history is not).
         context: Vec<i32>,
@@ -166,8 +180,8 @@ pub enum RowKind {
         cond: Option<Payload>,
     },
     Denoise {
-        step: u32,
-        steps: u32,
+        denoise_step: u32,
+        num_inference_steps: u32,
         pages: Vec<PageId>,
         /// The whole of the stream the node reads, if it reads one.
         elements: Vec<Element>,
@@ -176,35 +190,35 @@ pub enum RowKind {
 }
 
 #[derive(Clone, Debug)]
-pub struct Row {
-    pub request: RequestId,
+pub struct Step {
+    pub session: SessionId,
     pub node: usize,
-    pub kind: RowKind,
+    pub kind: StepKind,
 }
 
 #[derive(Clone, Debug)]
-pub struct Launch {
+pub struct Batch {
     pub id: u64,
     pub stepper: StepperId,
-    pub rows: Vec<Row>,
+    pub steps: Vec<Step>,
     pub resource: Resource,
 }
 
-/// What Python reports for one row.
+/// What Python reports for one step.
 #[derive(Clone, Debug)]
-pub enum RowOutput {
-    /// A sampled token (autoregressive rows with `sample`).
+pub enum StepOutput {
+    /// A sampled token (autoregressive steps with `sample`).
     Token(i32),
     /// A sampled position that carries more than its token: the token the node continues from, then
     /// the values that ride with it downstream.
     Position(Vec<i32>),
     /// A sampled token plus elements for the node's second output.
     TokenAnd(i32, Vec<(Payload, u64)>),
-    /// Tokens sampled one after another in a launch of several steps (at most the row's `steps`, the
+    /// Tokens sampled one after another in a batch of several steps (at most the step's `decode_steps`, the
     /// last perhaps the end), plus elements for the second output.
     Tokens(Vec<i32>, Vec<(Payload, u64)>),
     /// Produced elements, each with the positions it covers.  For an
-    /// autoregressive row that does not sample they go to the second output.
+    /// autoregressive step that does not sample they go to the second output.
     Elements(Vec<(Payload, u64)>),
     /// Nothing produced (prefill chunk, intermediate denoising step).
     Nothing,
@@ -214,15 +228,15 @@ pub enum RowOutput {
 pub enum Event {
     /// An element of a stream the client reads.
     Output {
-        request: RequestId,
+        session: SessionId,
         stream: String,
         element: ElementOut,
     },
     Finished {
-        request: RequestId,
+        session: SessionId,
     },
     Failed {
-        request: RequestId,
+        session: SessionId,
         reason: String,
     },
 }
@@ -237,25 +251,39 @@ pub struct ElementOut {
 /// An autoregressive node's reading of the stream it reads.
 #[derive(Debug)]
 struct Reading {
+    /// Tokens of the prompt, placeholders included.
+    prompt: usize,
     /// Positions of the stream that form the prompt (its -1s).
     warmup: u64,
     /// Positions of the stream consumed so far.
     consumed: u64,
+    /// Tokens sampled since it last took a position of the stream.
+    said: u32,
+    /// It sampled a stop token since then: its piece on what it read is said.
+    stopped: bool,
+}
+
+impl Reading {
+    /// Whether the node has nothing to say until it reads more: it has read nothing, stopped, or said
+    /// its `per_element` tokens.
+    fn quiet(&self, per_element: u32) -> bool {
+        self.consumed == 0 || self.stopped || (per_element > 0 && self.said >= per_element)
+    }
 }
 
 #[derive(Debug)]
 enum NodeState {
     Autoregressive {
         tokens: Vec<i32>,
-        computed: usize,
+        num_computed_tokens: usize,
         pages: Vec<PageId>,
+        /// Position of `pages[0]`: a multiple of tokens per page, 0 until a context bound frees pages.
+        base: usize,
         state: Vec<PageId>,
         /// Full blocks already published to the content index.
         indexed: usize,
         hashes: Vec<u64>,
         generated: u32,
-        /// The prompt is whole: nothing more is appended, and the node samples.
-        prompt_closed: bool,
         sampling: SamplingParams,
         reading: Option<Reading>,
         cond: Option<Payload>,
@@ -267,7 +295,7 @@ enum NodeState {
         done: bool,
     },
     Denoise {
-        step: u32,
+        denoise_step: u32,
         pages: Vec<PageId>,
         cond: Option<Payload>,
         done: bool,
@@ -284,13 +312,13 @@ impl NodeState {
     }
 }
 
-struct Request {
-    plan: Plan,
+struct Session {
+    pipeline: Pipeline,
     /// The stepper of each node.
     steppers: Vec<StepperId>,
     nodes: Vec<NodeState>,
-    /// One per stream of the plan.  Reader `i` of a stream is the `i`-th node
-    /// that reads it, in plan order; the client, if it reads the stream, comes
+    /// One per stream of the pipeline.  Reader `i` of a stream is the `i`-th node
+    /// that reads it, in pipeline order; the client, if it reads the stream, comes
     /// last.
     streams: Vec<Stream>,
     arrival: u64,
@@ -300,9 +328,9 @@ struct Request {
 }
 
 struct StepperState {
-    spec: StepperSpec,
+    spec: Manifest,
     cost: CostModel,
-    /// A launch of this stepper is in flight: it gets no other until that one is back.
+    /// A batch of this stepper is in flight: it gets no other until that one is back.
     busy: bool,
 }
 
@@ -310,14 +338,20 @@ pub struct Scheduler {
     pub arena: Arena,
     steppers: Vec<StepperState>,
     stepper_by_name: HashMap<String, StepperId>,
-    requests: HashMap<RequestId, Request>,
+    sessions: HashMap<SessionId, Session>,
     /// Admission order, oldest first.
-    order: VecDeque<RequestId>,
-    launches: HashMap<u64, Launch>,
-    next_launch: u64,
+    order: VecDeque<SessionId>,
+    batches: HashMap<u64, Batch>,
+    next_batch: u64,
     next_seq: u64,
     events: Vec<Event>,
+    /// When a batch the last tick held back should go: the earliest deadline among its steps, less the time
+    /// the batch is predicted to take.  None when nothing was held.
+    held: Option<u64>,
 }
+
+/// What a held batch leaves itself over its prediction: the cost model's error, and the engine's.
+const HOLD_GUARD_NS: u64 = 8_000_000;
 
 impl Scheduler {
     pub fn new(arena: Arena) -> Scheduler {
@@ -325,17 +359,24 @@ impl Scheduler {
             arena,
             steppers: Vec::new(),
             stepper_by_name: HashMap::new(),
-            requests: HashMap::new(),
+            sessions: HashMap::new(),
             order: VecDeque::new(),
-            launches: HashMap::new(),
-            next_launch: 0,
+            batches: HashMap::new(),
+            next_batch: 0,
             next_seq: 0,
             events: Vec::new(),
+            held: None,
         }
     }
 
-    pub fn register(&mut self, spec: StepperSpec) -> StepperId {
-        assert!(spec.max_tokens > 0 && spec.max_rows > 0);
+    /// When the batch the last `tick` held back is due to go, if it held one: the moment to tick again, unless
+    /// something comes in first.
+    pub fn wake(&self) -> Option<u64> {
+        self.held
+    }
+
+    pub fn register(&mut self, spec: Manifest) -> StepperId {
+        assert!(spec.max_num_batched_tokens > 0 && spec.max_batch_size > 0);
         spec.advance.check().unwrap();
         let id = self.steppers.len();
         self.stepper_by_name.insert(spec.name.clone(), id);
@@ -358,15 +399,18 @@ impl Scheduler {
     // ----- admission ---------------------------------------------------------
 
     #[allow(clippy::too_many_arguments)]
-    /// Admit a request.  `prompts[n]` is node `n`'s prompt (for a node that
+    /// Admit a session.  `prompts[n]` is node `n`'s prompt (for a node that
     /// reads pages: tokens, with -1 where its input supplies the position);
-    /// `conds[n]` is handed to every row of node `n` untouched.  `clocks[s]`
-    /// dates stream `s`, the first output of its writer; `inputs[s]` is what
-    /// the client gives on stream `s`, which no node writes.
-    pub fn submit(
+    /// `conds[n]` is handed to every step of node `n` untouched.  `clocks[s]`
+    /// dates stream `s`: the first output of its writer, or a stream the
+    /// client gives, whose positions are then due when it says.  `inputs[s]`
+    /// is what the client gives on stream `s`, which no node writes, and is
+    /// whole; a stream given nothing stays open, and the client `append`s to
+    /// it and `close`s it.
+    pub fn open(
         &mut self,
-        id: RequestId,
-        plan: Plan,
+        id: SessionId,
+        pipeline: Pipeline,
         prompts: HashMap<usize, Payload>,
         sampling: HashMap<usize, SamplingParams>,
         clocks: HashMap<usize, Clock>,
@@ -374,13 +418,13 @@ impl Scheduler {
         now_ns: u64,
         inputs: HashMap<usize, Vec<(Payload, u64)>>,
     ) -> Result<(), String> {
-        plan.validate()?;
-        if self.requests.contains_key(&id) {
-            return Err(format!("request {id} already exists"));
+        pipeline.validate()?;
+        if self.sessions.contains_key(&id) {
+            return Err(format!("session {id} already exists"));
         }
-        let mut steppers = Vec::with_capacity(plan.nodes.len());
-        let mut nodes = Vec::with_capacity(plan.nodes.len());
-        for (n, node) in plan.nodes.iter().enumerate() {
+        let mut steppers = Vec::with_capacity(pipeline.nodes.len());
+        let mut nodes = Vec::with_capacity(pipeline.nodes.len());
+        for (n, node) in pipeline.nodes.iter().enumerate() {
             let cond = conds.get(&n).cloned();
             let stepper = self
                 .stepper(&node.stepper)
@@ -396,30 +440,25 @@ impl Scheduler {
             }
             let state = match spec.advance {
                 Advance::Autoregressive => {
-                    let Some((_, tpp)) = spec.kv else {
+                    if spec.kv_class.is_none() {
                         return Err(format!("stepper {} has no KV class", node.stepper));
-                    };
+                    }
+                    let tpp = spec.tokens_per_page;
                     let (tokens, reading) = match (reads, prompts.get(&n)) {
-                        (false, Some(Payload::Tokens(t))) => (t.clone(), None),
-                        // No prompt at submit: it streams in (append, then close).
-                        (false, None) => (Vec::new(), None),
-                        // Tokens, with -1 where a page of the stream it reads goes.
-                        (true, Some(Payload::Tokens(t))) if t.iter().any(|&x| x < 0) => (
+                        (false, Some(Payload::Tokens(t))) if !t.is_empty() => (t.clone(), None),
+                        // Tokens, with -1 where a page of the stream it reads goes, if any: a prompt
+                        // may be whole before the first element is read.
+                        (true, Some(Payload::Tokens(t))) if !t.is_empty() => (
                             t.clone(),
                             Some(Reading {
+                                prompt: t.len(),
                                 warmup: t.iter().filter(|&&x| x < 0).count() as u64,
                                 consumed: 0,
+                                said: 0,
+                                stopped: false,
                             }),
                         ),
-                        (true, _) => {
-                            return Err(format!(
-                                "node {} reads {}: its prompt needs -1 where the pages go",
-                                node.name, plan.streams[node.inputs[0]].name
-                            ))
-                        }
-                        (false, Some(_)) => {
-                            return Err(format!("node {} expects token input", node.name))
-                        }
+                        _ => return Err(format!("node {} needs a prompt of tokens", node.name)),
                     };
                     let hashes = if reads {
                         Vec::new()
@@ -428,13 +467,13 @@ impl Scheduler {
                     };
                     NodeState::Autoregressive {
                         tokens,
-                        computed: 0,
+                        num_computed_tokens: 0,
                         pages: Vec::new(),
+                        base: 0,
                         state: Vec::new(),
                         indexed: 0,
                         hashes,
                         generated: 0,
-                        prompt_closed: reads || prompts.contains_key(&n),
                         sampling: sampling.get(&n).cloned().unwrap_or_default(),
                         reading,
                         cond,
@@ -450,7 +489,7 @@ impl Scheduler {
                     done: false,
                 },
                 Advance::Denoise { .. } => NodeState::Denoise {
-                    step: 0,
+                    denoise_step: 0,
                     pages: Vec::new(),
                     cond: cond.or_else(|| prompts.get(&n).cloned()),
                     done: false,
@@ -459,46 +498,71 @@ impl Scheduler {
             steppers.push(stepper);
             nodes.push(state);
         }
-        if let Some(s) = clocks
-            .keys()
-            .find(|&&s| plan.nodes.iter().all(|n| n.outputs[0] != s))
-        {
+        // A step must have room on every further output for its positions and two more (`runnable`): a prompt
+        // whose smallest chunk has none would wait forever.  Say so now.
+        for (n, node) in pipeline.nodes.iter().enumerate() {
+            let spec = &self.steppers[steppers[n]].spec;
+            if let (Advance::Autoregressive, Some(Payload::Tokens(t))) =
+                (spec.advance, prompts.get(&n))
+            {
+                let step = (t.len() as u64).min(spec.max_num_batched_tokens as u64)
+                    + spec.emit_extra as u64;
+                if let Some(&s) = node.outputs[1..]
+                    .iter()
+                    .find(|&&s| pipeline.streams[s].buffer < step)
+                {
+                    return Err(format!(
+                        "node {} has a prompt of {} tokens, and a step of it would push {} positions on {}, whose buffer is {}",
+                        node.name,
+                        t.len(),
+                        step,
+                        pipeline.streams[s].name,
+                        pipeline.streams[s].buffer
+                    ));
+                }
+            }
+        }
+        if let Some(s) = clocks.keys().find(|&&s| {
+            pipeline
+                .writer(s)
+                .is_some_and(|n| pipeline.nodes[n].outputs[0] != s)
+        }) {
             return Err(format!(
-                "a clock dates {}, which is no node's first output",
-                plan.streams[*s].name
+                "a clock dates {}, which is neither given nor a node's first output",
+                pipeline.streams[*s].name
             ));
         }
-        if let Some(s) = inputs.keys().find(|&&s| plan.writer(s).is_some()) {
+        if let Some(s) = inputs.keys().find(|&&s| pipeline.writer(s).is_some()) {
             return Err(format!(
                 "the client cannot give {}, which a node writes",
-                plan.streams[*s].name
+                pipeline.streams[*s].name
             ));
         }
-        let mut streams = Vec::with_capacity(plan.streams.len());
-        for (s, spec) in plan.streams.iter().enumerate() {
-            let readers = plan.readers(s).count() + plan.outputs.contains(&s) as usize;
-            let stream = if plan.writer(s).is_some() {
-                Stream::new(spec.window, readers.max(1), clocks.get(&s).copied())
-            } else {
-                // Given, not computed: the whole input is there from the start, whatever its window says.
-                let given = inputs
-                    .get(&s)
-                    .filter(|e| !e.is_empty())
-                    .ok_or_else(|| format!("stream {} was given no input", spec.name))?;
+        let mut streams = Vec::with_capacity(pipeline.streams.len());
+        for (s, spec) in pipeline.streams.iter().enumerate() {
+            let readers = pipeline.readers(s).count() + pipeline.outputs.contains(&s) as usize;
+            let clock = clocks.get(&s).copied();
+            let stream = if pipeline.writer(s).is_some() {
+                Stream::new(spec.buffer, readers.max(1), clock)
+            } else if let Some(given) = inputs.get(&s).filter(|e| !e.is_empty()) {
+                // Given whole: it is all there from the start, whatever its window says.
                 let total: u64 = given.iter().map(|(_, len)| len).sum();
-                let mut stream = Stream::new(total.max(1), readers.max(1), None);
+                let mut stream = Stream::new(spec.buffer.max(total), readers.max(1), clock);
                 for (payload, len) in given {
                     stream.push(payload.clone(), *len).expect("sized for it");
                 }
                 stream.close();
                 stream
+            } else {
+                // Given nothing yet: the client appends to it as the world comes in, and closes it.
+                Stream::new(spec.buffer, readers.max(1), clock)
             };
             streams.push(stream);
         }
-        self.requests.insert(
+        self.sessions.insert(
             id,
-            Request {
-                plan,
+            Session {
+                pipeline,
                 steppers,
                 nodes,
                 streams,
@@ -512,63 +576,73 @@ impl Scheduler {
         Ok(())
     }
 
-    /// The plan request `id` runs on.
-    pub fn plan(&self, id: RequestId) -> Option<&Plan> {
-        self.requests.get(&id).map(|r| &r.plan)
+    /// The pipeline session `id` runs on.
+    pub fn pipeline(&self, id: SessionId) -> Option<&Pipeline> {
+        self.sessions.get(&id).map(|r| &r.pipeline)
     }
 
-    /// Append tokens to the prompt of an autoregressive node that is still open (a prompt that streams in).
-    pub fn append(&mut self, id: RequestId, node: usize, tokens: &[i32]) -> Result<(), String> {
-        let req = self.requests.get_mut(&id).ok_or("unknown request")?;
-        let tpp = self.steppers[req.steppers[node]].spec.kv.map_or(1, |k| k.1);
-        match &mut req.nodes[node] {
-            NodeState::Autoregressive {
-                tokens: t,
-                prompt_closed: false,
-                hashes,
-                ..
-            } => {
-                let old = t.len();
-                t.extend_from_slice(tokens);
-                let more = block_hashes(t, tpp as usize, old, hashes);
-                hashes.extend(more);
-                Ok(())
-            }
-            _ => Err("node takes no prompt".into()),
+    /// More of a stream the client gives: `elements`, each a payload and the positions it covers, behind
+    /// what is there.  The stream's window bounds how far the client runs ahead of the slowest reader.
+    pub fn append(
+        &mut self,
+        id: SessionId,
+        s: usize,
+        elements: &[(Payload, u64)],
+    ) -> Result<(), String> {
+        let (name, stream) = Self::given(self.sessions.get_mut(&id), s)?;
+        if stream.closed().is_some() {
+            return Err(format!("stream {name} is closed"));
         }
-    }
-
-    /// The prompt of an autoregressive node is whole: the node may sample.
-    pub fn close(&mut self, id: RequestId, node: usize) -> Result<(), String> {
-        let req = self.requests.get_mut(&id).ok_or("unknown request")?;
-        match &mut req.nodes[node] {
-            NodeState::Autoregressive { tokens, .. } if tokens.is_empty() => {
-                Err("an empty prompt".into())
-            }
-            NodeState::Autoregressive {
-                prompt_closed: closed @ false,
-                ..
-            } => {
-                *closed = true;
-                Ok(())
-            }
-            _ => Err("node takes no prompt".into()),
+        let total: u64 = elements.iter().map(|(_, len)| len).sum();
+        if total > stream.credit() {
+            return Err(format!(
+                "stream {name} has room for {} positions, not {total}",
+                stream.credit()
+            ));
         }
+        for (payload, len) in elements {
+            stream
+                .push(payload.clone(), *len)
+                .expect("credit was checked");
+        }
+        Ok(())
     }
 
-    pub fn abort(&mut self, id: RequestId) {
-        if let Some(mut req) = self.requests.remove(&id) {
+    /// Nothing more comes on a stream the client gives: its readers finish what is there and end.
+    pub fn close(&mut self, id: SessionId, s: usize) -> Result<(), String> {
+        let (name, stream) = Self::given(self.sessions.get_mut(&id), s)?;
+        if stream.closed().is_some() {
+            return Err(format!("stream {name} is already closed"));
+        }
+        stream.close();
+        Ok(())
+    }
+
+    /// Stream `s` of a session, which the client gives: its name and the stream.
+    fn given(session: Option<&mut Session>, s: usize) -> Result<(&str, &mut Stream), String> {
+        let session = session.ok_or("unknown session")?;
+        let name = &session.pipeline.streams[s].name;
+        if session.pipeline.writer(s).is_some() {
+            return Err(format!(
+                "the client cannot give {name}, which a node writes"
+            ));
+        }
+        Ok((name, &mut session.streams[s]))
+    }
+
+    pub fn abort(&mut self, id: SessionId) {
+        if let Some(mut session) = self.sessions.remove(&id) {
             self.order.retain(|&r| r != id);
-            self.release_all(&mut req);
+            self.release_all(&mut session);
         }
     }
 
     pub fn len(&self) -> usize {
-        self.requests.len()
+        self.sessions.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.requests.is_empty()
+        self.sessions.is_empty()
     }
 
     pub fn drain_events(&mut self) -> Vec<Event> {
@@ -577,56 +651,148 @@ impl Scheduler {
 
     // ----- deadlines ---------------------------------------------------------
 
+    /// Seconds a step of `stepper` takes, for the deadlines that inherit through it: its promised period, or
+    /// what the cost model predicts for a step with every live session in it, as a live conversation's steps are.
     fn period(&self, stepper: StepperId) -> f64 {
         let s = &self.steppers[stepper];
         s.spec
             .period
             .or_else(|| {
                 s.cost.predict(Resource {
-                    tokens: 1,
+                    tokens: self.sessions.len().max(1) as u64,
                     ..Default::default()
                 })
             })
             .unwrap_or(0.0)
     }
 
-    /// Deadline for producing position `pos` of node `n`'s first output,
-    /// inherited through the nodes that read what it writes.
-    fn deadline(&self, req: &Request, n: usize, pos: u64) -> Option<u64> {
-        let mut d = deadline_of(&req.streams[req.plan.nodes[n].outputs[0]], pos);
-        for m in req.plan.downstream(n) {
-            let stepper = req.steppers[m];
-            let period = (self.period(stepper) * 1e9) as u64;
-            let dm = match (&req.nodes[m], self.steppers[stepper].spec.advance) {
-                (_, Advance::Window { stride, .. }) => {
-                    let main = &req.streams[req.plan.nodes[m].outputs[0]];
-                    let out = window_out(&req.nodes[m], main, stride, pos);
-                    self.deadline(req, m, out)
+    /// Deadline for producing position `pos` of node `n`'s outputs (they advance together): the earliest
+    /// of what depends on it and of what it depends on.  Downstream, a reader's deadline for what it makes
+    /// of the position, a period of the reader early, as a listener's clock reaches up through the nodes
+    /// before it; upstream, when the input positions the step consumes are due, as a microphone's clock
+    /// reaches down through the nodes after it.  One walk, in each direction.
+    fn deadline(&self, session: &Session, n: usize, pos: u64) -> Option<u64> {
+        earliest(
+            self.due(session, n, pos, Way::Down),
+            self.due(session, n, pos, Way::Up),
+        )
+    }
+
+    fn due(&self, session: &Session, n: usize, pos: u64, way: Way) -> Option<u64> {
+        let mut d = deadline_of(&session.streams[session.pipeline.nodes[n].outputs[0]], pos);
+        match way {
+            Way::Down => {
+                for m in session.pipeline.downstream(n) {
+                    let period = (self.period(session.steppers[m]) * 1e9) as u64;
+                    let out = self.out_of(session, m, pos);
+                    let dm = self
+                        .due(session, m, out, way)
+                        .map(|dm| dm.saturating_sub(period));
+                    d = earliest(d, dm);
                 }
-                (
-                    NodeState::Autoregressive {
-                        reading: Some(r), ..
-                    },
-                    _,
-                ) => {
-                    // The prompt yields output 0; every later position read one more.
-                    self.deadline(req, m, pos.saturating_sub(r.warmup.saturating_sub(1)))
+            }
+            Way::Up => {
+                for &s in &session.pipeline.nodes[n].inputs {
+                    let q = self.in_of(session, n, pos);
+                    let mut ds = deadline_of(&session.streams[s], q);
+                    if let Some(w) = session.pipeline.writer(s) {
+                        ds = earliest(ds, self.due(session, w, q, way));
+                    }
+                    d = earliest(d, ds);
                 }
-                _ => self.deadline(req, m, 0),
-            };
-            if let Some(dm) = dm {
-                let dm = dm.saturating_sub(period);
-                d = Some(d.map_or(dm, |x| x.min(dm)));
             }
         }
         d
     }
 
+    /// Nanoseconds node `n` still runs after its next batch before its next output is made: a denoiser's
+    /// steps after this one, a prompt's chunks after this one, a period each.  The output's deadline is
+    /// the last batch's; the next batch is due that much sooner, and it is the next batch the scheduler
+    /// orders, splits and holds.
+    fn after_batch(&self, session: &Session, n: usize) -> u64 {
+        let spec = &self.steppers[session.steppers[n]].spec;
+        let more = match (&session.nodes[n], spec.advance) {
+            (
+                NodeState::Denoise { denoise_step, .. },
+                Advance::Denoise {
+                    num_inference_steps,
+                },
+            ) => num_inference_steps.saturating_sub(denoise_step + 1) as u64,
+            (
+                NodeState::Autoregressive {
+                    tokens,
+                    num_computed_tokens,
+                    ..
+                },
+                _,
+            ) => (tokens.len().saturating_sub(*num_computed_tokens) as u64)
+                .div_ceil(spec.max_num_batched_tokens.max(1) as u64)
+                .saturating_sub(1),
+            _ => 0,
+        };
+        more * (self.period(session.steppers[n]) * 1e9) as u64
+    }
+
+    /// Position of reader `m`'s outputs that position `pos` of its input goes into.
+    fn out_of(&self, session: &Session, m: usize, pos: u64) -> u64 {
+        let spec = &self.steppers[session.steppers[m]].spec;
+        let main = &session.streams[session.pipeline.nodes[m].outputs[0]];
+        match (&session.nodes[m], spec.advance) {
+            (_, Advance::Window { stride, .. }) => window_out(&session.nodes[m], main, stride, pos),
+            // One token a position: the prompt yields output 0, every later position one more.
+            (
+                NodeState::Autoregressive {
+                    reading: Some(r), ..
+                },
+                _,
+            ) if spec.per_element == 1 => pos.saturating_sub(r.warmup.saturating_sub(1)),
+            // What it says of an element comes after what it has said: from its next output on.
+            (
+                NodeState::Autoregressive {
+                    reading: Some(_), ..
+                },
+                _,
+            ) => main.head(),
+            _ => 0,
+        }
+    }
+
+    /// Position of node `n`'s input that its step producing output position `pos` consumes: the first it
+    /// has not yet, for the next step, since the earliest due of what a step reads binds it.
+    fn in_of(&self, session: &Session, n: usize, pos: u64) -> u64 {
+        let spec = &self.steppers[session.steppers[n]].spec;
+        let main = &session.streams[session.pipeline.nodes[n].outputs[0]];
+        match (&session.nodes[n], spec.advance) {
+            (_, Advance::Window { stride, .. }) => window_in(&session.nodes[n], main, stride, pos),
+            (
+                NodeState::Autoregressive {
+                    reading: Some(r), ..
+                },
+                _,
+            ) => {
+                if pos >= main.head() {
+                    // One token a position reads one more position for every output further on.
+                    r.consumed
+                        + if spec.per_element == 1 {
+                            pos - main.head()
+                        } else {
+                            0
+                        }
+                } else if spec.per_element == 1 {
+                    pos + r.warmup.saturating_sub(1)
+                } else {
+                    r.consumed
+                }
+            }
+            _ => 0,
+        }
+    }
+
     // ----- tick --------------------------------------------------------------
 
-    pub fn tick(&mut self, now_ns: u64) -> Vec<Launch> {
-        let starved: Vec<(RequestId, String)> = self
-            .requests
+    pub fn schedule(&mut self, now_ns: u64) -> Vec<Batch> {
+        let starved: Vec<(SessionId, String)> = self
+            .sessions
             .iter()
             .filter(|(_, r)| !r.failed)
             .filter_map(|(&id, r)| Self::starved(r).map(|why| (id, why)))
@@ -634,86 +800,107 @@ impl Scheduler {
         for (id, why) in starved {
             self.fail(id, why);
         }
-        let mut launches = Vec::new();
+        // A node whose input closed after it said its piece has nothing to read and nothing to say.
+        let settled: Vec<(SessionId, usize)> = self
+            .sessions
+            .iter()
+            .filter(|(_, r)| !r.failed)
+            .flat_map(|(&id, r)| {
+                (0..r.nodes.len())
+                    .filter(move |&n| settled(r, n))
+                    .map(move |n| (id, n))
+            })
+            .collect();
+        for (id, n) in settled {
+            self.finish(id, n);
+        }
+        self.feed();
+        self.held = None;
+        let mut batches = Vec::new();
         for stepper in 0..self.steppers.len() {
             if let Some(l) = self.pack(stepper, now_ns) {
-                launches.push(l);
+                batches.push(l);
             }
         }
-        launches
+        batches
     }
 
-    fn pack(&mut self, stepper: StepperId, now_ns: u64) -> Option<Launch> {
+    fn pack(&mut self, stepper: StepperId, now_ns: u64) -> Option<Batch> {
         if self.steppers[stepper].busy {
             return None;
         }
         let spec = self.steppers[stepper].spec.clone();
-        // Candidates: (deadline, arrival, request, node)
-        let mut cands: Vec<(u64, u64, RequestId, usize)> = Vec::new();
+        // Candidates: (deadline, arrival, session, node)
+        let mut cands: Vec<(u64, u64, SessionId, usize)> = Vec::new();
         for &id in &self.order {
-            let req = &self.requests[&id];
-            if req.failed {
+            let session = &self.sessions[&id];
+            if session.failed {
                 continue;
             }
-            for (n, node) in req.plan.nodes.iter().enumerate() {
-                if req.steppers[n] != stepper || !self.runnable(req, n) {
+            for (n, node) in session.pipeline.nodes.iter().enumerate() {
+                if session.steppers[n] != stepper || !self.runnable(session, n) {
                     continue;
                 }
-                let pos = req.streams[node.outputs[0]].head();
-                let d = self.deadline(req, n, pos).unwrap_or(u64::MAX);
-                cands.push((d, req.arrival, id, n));
+                let pos = session.streams[node.outputs[0]].head();
+                // The output's deadline, less what the node still has to run after this batch to make it.
+                let d = self
+                    .deadline(session, n, pos)
+                    .map(|d| d.saturating_sub(self.after_batch(session, n)))
+                    .unwrap_or(u64::MAX);
+                cands.push((d, session.arrival, id, n));
             }
         }
         if cands.is_empty() {
             return None;
         }
         cands.sort_unstable();
+        let all_dated = cands.last().unwrap().0 != u64::MAX;
 
-        let mut rows: Vec<Row> = Vec::new();
+        let mut steps: Vec<Step> = Vec::new();
         let mut total = Resource::default();
         let mut used_tokens: u32 = 0;
         let mut earliest: u64 = u64::MAX;
         let budget = spec.budget;
         for (deadline, _, id, n) in cands {
-            if !self.requests.contains_key(&id) {
+            if !self.sessions.contains_key(&id) {
                 continue; // failed earlier in this loop
             }
-            if rows.len() as u32 >= spec.max_rows {
+            if steps.len() as u32 >= spec.max_batch_size {
                 break;
             }
-            let room = spec.max_tokens - used_tokens;
+            let room = spec.max_num_batched_tokens - used_tokens;
             if room == 0 {
                 break;
             }
-            // A running request that cannot grow its KV preempts a newer one
+            // A running session that cannot grow its KV preempts a newer one
             // rather than stalling; admission of new work just waits.
-            let running = matches!(self.requests[&id].nodes[n], NodeState::Autoregressive { computed, .. } if computed > 0);
-            let row = match self.make_row(id, n, &spec, room) {
+            let running = matches!(self.sessions[&id].nodes[n], NodeState::Autoregressive { num_computed_tokens, .. } if num_computed_tokens > 0);
+            let step = match self.make_step(id, n, &spec, room) {
                 Some(r) => r,
                 None if running => {
-                    // Preempt a newer request; failing that, fail the newest one that cannot be
+                    // Preempt a newer session; failing that, fail the newest one that cannot be
                     // preempted, so memory comes back and nothing spins forever.
                     if !self.preempt(id) && !self.evict_for(id) {
                         continue;
                     }
-                    match self.make_row(id, n, &spec, room) {
+                    match self.make_step(id, n, &spec, room) {
                         Some(r) => r,
                         None => continue,
                     }
                 }
                 None => continue,
             };
-            let (kind, res) = row;
+            let (kind, res) = step;
             let next = total + res;
-            if !rows.is_empty() {
+            if !steps.is_empty() {
                 let cost = &self.steppers[stepper].cost;
                 if let (Some(t), Some(before)) = (cost.predict(next), cost.predict(total)) {
                     let slack = earliest.min(deadline).saturating_sub(now_ns) as f64 / 1e9;
-                    // A row that would make an on-time batch late waits; a batch that is late
+                    // A step that would make an on-time batch late waits; a batch that is late
                     // anyway takes it, since splitting it would only make the rest later still.
                     let dated = earliest.min(deadline) != u64::MAX;
                     if budget.is_some_and(|b| t > b) || (dated && t > slack && before <= slack) {
-                        self.unmake_row(id, n, &kind);
+                        self.unmake_step(id, n, &kind);
                         break;
                     }
                 }
@@ -721,41 +908,62 @@ impl Scheduler {
             total = next;
             used_tokens += res.tokens as u32;
             earliest = earliest.min(deadline);
-            rows.push(Row {
-                request: id,
+            steps.push(Step {
+                session: id,
                 node: n,
                 kind,
             });
         }
-        if rows.is_empty() {
+        if steps.is_empty() {
             return None;
         }
-        let launch = Launch {
-            id: self.next_launch,
+        // Sooner than the clock is worth nothing.  When every candidate has a deadline and the earliest leaves
+        // more than the batch is predicted to take, the batch waits for what is still coming: the steps ride
+        // along, and a step is paid for once (the weights read once) rather than once per arrival.  It waits
+        // only for steps the world is still to feed (`world_coming`): a step behind another node the scheduler
+        // can feed now, and does, so holding for it would idle the stepper for nothing.  One undated candidate
+        // and the batch goes now, as it always did.  Predicted from the steps as made (a prompt's chunk is
+        // its tokens, not one), so the steps are made first and unmade if they wait.
+        if all_dated && self.world_coming(stepper) {
+            let s = &self.steppers[stepper];
+            // No prediction yet (no samples, no period): nothing to wait on, the batch goes.
+            if let Some(predicted) = s.cost.predict(total).or(s.spec.period) {
+                let go = earliest.saturating_sub((predicted * 1e9) as u64 + HOLD_GUARD_NS);
+                if go > now_ns {
+                    for step in &steps {
+                        self.unmake_step(step.session, step.node, &step.kind);
+                    }
+                    self.held = Some(self.held.map_or(go, |h| h.min(go)));
+                    return None;
+                }
+            }
+        }
+        let batch = Batch {
+            id: self.next_batch,
             stepper,
-            rows,
+            steps,
             resource: total,
         };
-        self.next_launch += 1;
+        self.next_batch += 1;
         self.steppers[stepper].busy = true;
-        self.launches.insert(launch.id, launch.clone());
-        Some(launch)
+        self.batches.insert(batch.id, batch.clone());
+        Some(batch)
     }
 
     /// A node whose input closed before its prompt was whole can never run.
-    fn starved(req: &Request) -> Option<String> {
-        for (n, node) in req.nodes.iter().enumerate() {
+    fn starved(session: &Session) -> Option<String> {
+        for (n, node) in session.nodes.iter().enumerate() {
             if let NodeState::Autoregressive {
-                computed: 0,
+                num_computed_tokens: 0,
                 reading: Some(reading),
                 ..
             } = node
             {
-                let (_, input) = input_of(req, n);
+                let (_, input) = input_of(session, n);
                 if input.closed().is_some() && input.head() < reading.warmup {
                     return Some(format!(
                         "node {} got {} of its {} prompt positions",
-                        req.plan.nodes[n].name,
+                        session.pipeline.nodes[n].name,
                         input.head(),
                         reading.warmup
                     ));
@@ -765,58 +973,126 @@ impl Scheduler {
         None
     }
 
-    fn runnable(&self, req: &Request, n: usize) -> bool {
-        let outputs = &req.plan.nodes[n].outputs;
-        let main = &req.streams[outputs[0]];
-        match &req.nodes[n] {
+    /// A node that has said its piece on what it read takes the next element of its input: the
+    /// element's positions become placeholders of the node's tokens, a page each, and run as a prompt
+    /// chunk does.  A node that samples one token a position takes the page with the token instead,
+    /// in `make_step`, once it has a token: its first element, after a prompt that sampled nothing,
+    /// is a position of its own like any other's.
+    fn feed(&mut self) {
+        for session in self.sessions.values_mut().filter(|r| !r.failed) {
+            for n in 0..session.nodes.len() {
+                let per_element = self.steppers[session.steppers[n]].spec.per_element;
+                let input = match &session.nodes[n] {
+                    NodeState::Autoregressive {
+                        tokens,
+                        num_computed_tokens,
+                        reading: Some(_),
+                        done: false,
+                        ..
+                    } if per_element != 1 || *num_computed_tokens == tokens.len() => {
+                        &session.streams[session.pipeline.nodes[n].inputs[0]]
+                    }
+                    _ => continue,
+                };
+                let NodeState::Autoregressive {
+                    tokens,
+                    num_computed_tokens,
+                    reading: Some(r),
+                    sampling,
+                    ..
+                } = &mut session.nodes[n]
+                else {
+                    unreachable!()
+                };
+                let pending = tokens[*num_computed_tokens..].iter().any(|&t| t < 0);
+                if sampling.max_new == 0
+                    || *num_computed_tokens < r.prompt
+                    || pending
+                    || !r.quiet(per_element)
+                {
+                    continue;
+                }
+                // The element at its cursor, or what is left of one its prompt began.
+                if let Some(e) = input.range(r.consumed, r.consumed + 1).next() {
+                    tokens.extend(std::iter::repeat_n(-1, (e.end() - r.consumed) as usize));
+                }
+            }
+        }
+    }
+
+    /// Whether a batch of `stepper` has steps still to come from the world: a node of it, not done and not
+    /// runnable, behind a stream the client gives and has not closed.  Its next element comes on the world's
+    /// clock, and a batch may wait for it.
+    fn world_coming(&self, stepper: StepperId) -> bool {
+        self.order.iter().any(|id| {
+            let session = &self.sessions[id];
+            !session.failed
+                && (0..session.pipeline.nodes.len()).any(|n| {
+                    session.steppers[n] == stepper
+                        && !session.nodes[n].done()
+                        && !self.runnable(session, n)
+                        && fed_by_world(session, n)
+                })
+        })
+    }
+
+    fn runnable(&self, session: &Session, n: usize) -> bool {
+        let outputs = &session.pipeline.nodes[n].outputs;
+        let main = &session.streams[outputs[0]];
+        match &session.nodes[n] {
             NodeState::Autoregressive {
                 tokens,
-                computed,
-                prompt_closed,
+                num_computed_tokens,
                 sampling,
                 reading,
                 done,
-                generated,
                 ..
             } => {
-                if *done || *computed >= tokens.len() {
+                if *done || *num_computed_tokens >= tokens.len() {
                     return false;
                 }
                 // Further outputs must have room for everything one step can push: its
                 // positions and two more.
-                let spec = &self.steppers[req.steppers[n]].spec;
-                let step = (tokens.len() - *computed).min(spec.max_tokens as usize) as u64
+                let spec = &self.steppers[session.steppers[n]].spec;
+                let step = (tokens.len() - *num_computed_tokens)
+                    .min(spec.max_num_batched_tokens as usize) as u64
                     + spec.emit_extra as u64;
                 let room = outputs[1..]
                     .iter()
-                    .all(|&s| req.streams[s].credit() >= step);
+                    .all(|&s| session.streams[s].credit() >= step);
                 if let Some(reading) = reading {
-                    let (_, input) = input_of(req, n);
-                    let prompt = tokens.len() - *generated as usize;
-                    let ready = if *computed < prompt {
-                        // The prompt runs as far as its input has come, a chunk at a time.
-                        arrived(&tokens[..prompt], *computed, input.head()) > *computed
+                    let (_, input) = input_of(session, n);
+                    let ready = if let Some(scope) = holes(tokens, *num_computed_tokens, reading) {
+                        // Placeholders run as far as their positions have come, a chunk at a time.
+                        arrived(&tokens[..scope], *num_computed_tokens, input.head())
+                            > *num_computed_tokens
+                    } else if !reading.quiet(spec.per_element) {
+                        // It has more to say of what it read.
+                        true
                     } else {
-                        // Decode: needs the next input position, or a closed input (the stepper pads).
-                        input.head() > reading.consumed || input.closed().is_some()
+                        // Its piece is said: the next position, or, the input over, it pads to a stop.
+                        input.head() > reading.consumed
+                            || (input.closed() == Some(reading.consumed)
+                                && reading.consumed > 0
+                                && !reading.stopped)
                     };
                     return ready && main.credit() >= 1 && room;
                 }
                 // Prefill, or decode of the last sampled token.
-                let will_sample = *prompt_closed && sampling.max_new > 0;
+                let will_sample = sampling.max_new > 0;
                 (!will_sample || main.credit() >= 1) && room
             }
             NodeState::Window { done, .. } => {
                 if *done {
                     return false;
                 }
-                let (reader, input) = input_of(req, n);
+                let (reader, input) = input_of(session, n);
                 let Advance::Window { stride, first, .. } =
-                    self.steppers[req.steppers[n]].spec.advance
+                    self.steppers[session.steppers[n]].spec.advance
                 else {
                     unreachable!()
                 };
-                let NodeState::Window { consumed, .. } = &req.nodes[n] else {
+                let NodeState::Window { consumed, .. } = &session.nodes[n] else {
                     unreachable!()
                 };
                 let pending = input.pending(reader);
@@ -826,33 +1102,33 @@ impl Scheduler {
             }
             NodeState::Denoise { cond, done, .. } => {
                 // A node that reads streams sees all of them at every step: it waits for every one to close.
-                let whole = req.plan.nodes[n]
+                let whole = session.pipeline.nodes[n]
                     .inputs
                     .iter()
-                    .all(|&s| req.streams[s].closed().is_some());
+                    .all(|&s| session.streams[s].closed().is_some());
                 !*done && cond.is_some() && whole && main.credit() >= 1
             }
         }
     }
 
-    fn make_row(
+    fn make_step(
         &mut self,
-        id: RequestId,
+        id: SessionId,
         n: usize,
-        spec: &StepperSpec,
+        spec: &Manifest,
         room: u32,
-    ) -> Option<(RowKind, Resource)> {
+    ) -> Option<(StepKind, Resource)> {
         if let Advance::Window {
             stride,
             lookback,
             first,
         } = spec.advance
         {
-            let req = &self.requests[&id];
-            let NodeState::Window { consumed, cond, .. } = &req.nodes[n] else {
+            let session = &self.sessions[&id];
+            let NodeState::Window { consumed, cond, .. } = &session.nodes[n] else {
                 unreachable!()
             };
-            let (reader, input) = input_of(req, n);
+            let (reader, input) = input_of(session, n);
             let n_pos = input
                 .pending(reader)
                 .min(window_step(stride, first, *consumed));
@@ -876,7 +1152,7 @@ impl Scheduler {
                 ..Default::default()
             };
             return Some((
-                RowKind::Window {
+                StepKind::Window {
                     elements,
                     from,
                     to,
@@ -888,21 +1164,27 @@ impl Scheduler {
                 res,
             ));
         }
-        if let Advance::Denoise { steps } = spec.advance {
-            let req = &self.requests[&id];
+        if let Advance::Denoise {
+            num_inference_steps,
+        } = spec.advance
+        {
+            let session = &self.sessions[&id];
             // Every stream it reads, whole, one after another.
-            let elements: Vec<Element> = req.plan.nodes[n]
+            let elements: Vec<Element> = session.pipeline.nodes[n]
                 .inputs
                 .iter()
                 .flat_map(|&s| {
-                    let input = &req.streams[s];
+                    let input = &session.streams[s];
                     input.range(input.oldest(), input.head()).cloned()
                 })
                 .collect();
-            let req = self.requests.get_mut(&id).unwrap();
+            let session = self.sessions.get_mut(&id).unwrap();
             let NodeState::Denoise {
-                step, pages, cond, ..
-            } = &mut req.nodes[n]
+                denoise_step,
+                pages,
+                cond,
+                ..
+            } = &mut session.nodes[n]
             else {
                 unreachable!()
             };
@@ -914,9 +1196,9 @@ impl Scheduler {
                     }
                 }
             }
-            let kind = RowKind::Denoise {
-                step: *step,
-                steps,
+            let kind = StepKind::Denoise {
+                denoise_step: *denoise_step,
+                num_inference_steps,
                 pages: pages.clone(),
                 elements,
                 cond: cond.clone(),
@@ -928,59 +1210,58 @@ impl Scheduler {
             return Some((kind, res));
         }
         // A node that reads pages takes its positions' from its input before anything is borrowed mutably.
-        // With the pages, where a prompt chunk ends: as far as the input has come.
-        let (read_pages, embeds_end): (Option<Vec<PageId>>, usize) = {
-            let req = &self.requests[&id];
-            match &req.nodes[n] {
+        // With the pages, where a chunk of placeholders ends: as far as the input has come.
+        let (read_pages, chunk_end): (Option<Vec<PageId>>, Option<usize>) = {
+            let session = &self.sessions[&id];
+            match &session.nodes[n] {
                 NodeState::Autoregressive {
                     tokens,
-                    computed,
-                    generated,
+                    num_computed_tokens,
                     reading: Some(reading),
                     ..
                 } => {
-                    let (_, input) = input_of(req, n);
-                    let prompt = tokens.len() - *generated as usize;
-                    if *computed < prompt {
+                    let (_, input) = input_of(session, n);
+                    if let Some(scope) = holes(tokens, *num_computed_tokens, reading) {
                         // The pages of the placeholders in this chunk, in order.
-                        let end = (*computed + room as usize).min(arrived(
-                            &tokens[..prompt],
-                            *computed,
+                        let end = (*num_computed_tokens + room as usize).min(arrived(
+                            &tokens[..scope],
+                            *num_computed_tokens,
                             input.head(),
                         ));
-                        let holes = |range: &[i32]| range.iter().filter(|&&t| t < 0).count() as u64;
+                        let count = |range: &[i32]| range.iter().filter(|&&t| t < 0).count() as u64;
                         let pages = pages_at(
                             input,
-                            holes(&tokens[..*computed]),
-                            holes(&tokens[*computed..end]),
+                            count(&tokens[..*num_computed_tokens]),
+                            count(&tokens[*num_computed_tokens..end]),
                         );
-                        (Some(pages), end)
-                    } else if input.head() > reading.consumed {
-                        (Some(pages_at(input, reading.consumed, 1)), 0)
+                        (Some(pages), Some(end))
+                    } else if spec.per_element == 1 && input.head() > reading.consumed {
+                        // One token a position: the page rides with the token.
+                        (Some(pages_at(input, reading.consumed, 1)), None)
                     } else {
-                        (Some(Vec::new()), 0)
+                        (Some(Vec::new()), None)
                     }
                 }
-                _ => (None, 0),
+                _ => (None, None),
             }
         };
-        let req = self.requests.get_mut(&id).unwrap();
-        let outputs = &req.plan.nodes[n].outputs;
-        match &mut req.nodes[n] {
+        let session = self.sessions.get_mut(&id).unwrap();
+        let outputs = &session.pipeline.nodes[n].outputs;
+        match &mut session.nodes[n] {
             NodeState::Autoregressive {
                 tokens,
-                computed,
+                num_computed_tokens,
                 pages,
+                base,
                 state,
                 hashes,
-                prompt_closed,
                 sampling,
                 generated,
                 reading,
                 cond,
                 ..
             } => {
-                let (class, tpp) = spec.kv.unwrap();
+                let (class, tpp) = (spec.kv_class.unwrap(), spec.tokens_per_page);
                 if let Some((state_class, n_pages)) = spec.state_pages {
                     if state.is_empty() {
                         match self.arena.alloc_or_evict(state_class, n_pages as usize) {
@@ -992,7 +1273,7 @@ impl Scheduler {
                 let embeds = read_pages.unwrap_or_default();
                 // Cached KV cannot rebuild recurrent state, nor what a second output
                 // carries, so such nodes skip the index.
-                if *computed == 0
+                if *num_computed_tokens == 0
                     && pages.is_empty()
                     && spec.state_pages.is_none()
                     && reading.is_none()
@@ -1010,35 +1291,30 @@ impl Scheduler {
                         cached = (i + 1) * tpp as usize;
                     }
                     // The last token must be recomputed to produce logits.
-                    *computed = cached.min(tokens.len().saturating_sub(1));
+                    *num_computed_tokens = cached.min(tokens.len().saturating_sub(1));
                 }
-                // A prompt that reads pages runs as far as its input has come (the pages taken above are that far).
-                let n_tok = match reading {
-                    Some(_) if *computed < tokens.len() - *generated as usize => {
-                        embeds_end - *computed
-                    }
-                    _ => (tokens.len() - *computed).min(room as usize),
+                // Placeholders run as far as their positions have come (the pages taken above are that far).
+                let n_tok = match chunk_end {
+                    Some(end) => end - *num_computed_tokens,
+                    None => (tokens.len() - *num_computed_tokens).min(room as usize),
                 };
-                let end = *computed + n_tok;
-                // A decode row may run several steps, each sampled token the next one's input.
-                let decode = n_tok == 1
-                    && *generated > 0
-                    && end == tokens.len()
-                    && reading.is_none()
-                    && *prompt_closed;
+                let end = *num_computed_tokens + n_tok;
+                // A decode step may run several steps, each sampled token the next one's input.
+                let decode =
+                    n_tok == 1 && *generated > 0 && end == tokens.len() && reading.is_none();
                 let steps = if decode && sampling.repetition_penalty == 1.0 {
                     let mut k = spec.decode_steps.min(sampling.max_new - *generated).max(1);
                     if let Some(&second) = outputs.get(1) {
-                        let credit = req.streams[second]
+                        let credit = session.streams[second]
                             .credit()
                             .saturating_sub(spec.emit_extra as u64);
                         k = k.min(credit.max(1) as u32);
                     }
-                    k.min(req.streams[outputs[0]].credit().max(1) as u32)
+                    k.min(session.streams[outputs[0]].credit().max(1) as u32)
                 } else {
                     1
                 };
-                let need = (end + steps as usize - 1).div_ceil(tpp as usize);
+                let need = (end + steps as usize - 1).div_ceil(tpp as usize) - *base / tpp as usize;
                 if pages.len() < need {
                     let want = need - pages.len();
                     match self.arena.alloc_or_evict(class, want) {
@@ -1056,28 +1332,37 @@ impl Scheduler {
                     },
                     _ => Vec::new(),
                 };
-                // A node asked for no tokens (`max_new` 0) runs its prompt and samples nothing.
-                let sample = *prompt_closed && end == tokens.len() && sampling.max_new > 0;
-                let chunk = tokens[*computed..end].to_vec();
+                // A node asked for no tokens (`max_new` 0) runs its prompt and samples nothing; one that
+                // reads a stream samples once it has read something.
+                let sample = end == tokens.len()
+                    && sampling.max_new > 0
+                    && reading
+                        .as_ref()
+                        .is_none_or(|r| r.consumed + embeds.len() as u64 > 0);
+                let chunk = tokens[*num_computed_tokens..end].to_vec();
                 let positions = n_tok + steps as usize - 1;
                 let res = Resource {
                     tokens: positions as u64,
-                    tokens_ctx: (positions * end) as u64,
-                    state_bytes: spec.state_bytes_per_token * *computed as u64,
+                    tokens_ctx: (positions * (end - *base)) as u64,
+                    state_bytes: spec.state_bytes_per_token * *num_computed_tokens as u64,
                 };
-                let prompt_chunk =
-                    reading.is_some() && *computed < tokens.len() - *generated as usize;
+                // A chunk that lays positions out from what came before: the prompt, or an element's
+                // placeholders, of a node that reads pages.
+                let prompt_chunk = reading.as_ref().is_some_and(|r| {
+                    *num_computed_tokens < r.prompt || chunk.iter().any(|&t| t < 0)
+                });
                 let context = if prompt_chunk {
-                    tokens[..*computed].to_vec()
+                    tokens[..*num_computed_tokens].to_vec()
                 } else if sample && sampling.repetition_penalty != 1.0 {
-                    distinct(&tokens[..*computed])
+                    distinct(&tokens[..*num_computed_tokens])
                 } else {
                     Vec::new()
                 };
-                let kind = RowKind::Autoregressive {
+                let kind = StepKind::Autoregressive {
                     tokens: chunk,
-                    start: *computed as u64,
+                    start: *num_computed_tokens as u64,
                     pages: pages.clone(),
+                    base: *base as u64,
                     state: state.clone(),
                     embeds,
                     sample,
@@ -1085,7 +1370,7 @@ impl Scheduler {
                     generated: *generated,
                     warmup: reading.as_ref().map_or(0, |f| f.warmup),
                     emit,
-                    steps,
+                    decode_steps: steps,
                     context,
                     cond: cond.clone(),
                 };
@@ -1095,20 +1380,23 @@ impl Scheduler {
         }
     }
 
-    /// Undo page allocation of a row that did not make it into the launch.
-    fn unmake_row(&mut self, id: RequestId, n: usize, kind: &RowKind) {
-        let req = self.requests.get_mut(&id).unwrap();
-        let spec = &self.steppers[req.steppers[n]].spec;
+    /// Undo page allocation of a step that did not make it into the batch.
+    fn unmake_step(&mut self, id: SessionId, n: usize, kind: &StepKind) {
+        let session = self.sessions.get_mut(&id).unwrap();
+        let spec = &self.steppers[session.steppers[n]].spec;
         if let Some(class) = spec.emit {
             self.arena.free_all(class, emit_pages(kind));
         }
-        if let RowKind::Autoregressive { .. } = kind {
-            let (class, tpp) = spec.kv.unwrap();
+        if let StepKind::Autoregressive { .. } = kind {
+            let (class, tpp) = (spec.kv_class.unwrap(), spec.tokens_per_page);
             if let NodeState::Autoregressive {
-                computed, pages, ..
-            } = &mut req.nodes[n]
+                num_computed_tokens,
+                pages,
+                base,
+                ..
+            } = &mut session.nodes[n]
             {
-                let need = computed.div_ceil(tpp as usize);
+                let need = num_computed_tokens.div_ceil(tpp as usize) - *base / tpp as usize;
                 for p in pages.drain(need..) {
                     self.arena.free(class, p);
                 }
@@ -1120,64 +1408,64 @@ impl Scheduler {
 
     pub fn complete(
         &mut self,
-        launch: u64,
-        outputs: Vec<RowOutput>,
+        batch: u64,
+        outputs: Vec<StepOutput>,
         elapsed_s: f64,
     ) -> Result<(), String> {
-        let l = self.launches.remove(&launch).ok_or("unknown launch")?;
+        let l = self.batches.remove(&batch).ok_or("unknown batch")?;
         self.steppers[l.stepper].busy = false;
-        if outputs.len() != l.rows.len() {
+        if outputs.len() != l.steps.len() {
             return Err(format!(
-                "launch {launch}: {} rows, {} outputs",
-                l.rows.len(),
+                "batch {batch}: {} steps, {} outputs",
+                l.steps.len(),
                 outputs.len()
             ));
         }
         self.steppers[l.stepper].cost.update(l.resource, elapsed_s);
         let emit_class = self.steppers[l.stepper].spec.emit;
-        for (row, out) in l.rows.into_iter().zip(outputs) {
-            if !self.requests.contains_key(&row.request) {
+        for (step, out) in l.steps.into_iter().zip(outputs) {
+            if !self.sessions.contains_key(&step.session) {
                 // Aborted while in flight: nothing of its output has a home.
                 if let Some(class) = emit_class {
-                    self.arena.free_all(class, emit_pages(&row.kind));
+                    self.arena.free_all(class, emit_pages(&step.kind));
                 }
                 continue;
             }
-            if let Err(e) = self.apply(&row, out) {
-                self.fail(row.request, e);
+            if let Err(e) = self.apply(&step, out) {
+                self.fail(step.session, e);
             }
         }
         Ok(())
     }
 
-    fn apply(&mut self, row: &Row, out: RowOutput) -> Result<(), String> {
-        let id = row.request;
-        let n = row.node;
-        let spec = self.steppers[self.requests[&id].steppers[n]].spec.clone();
-        let req = self.requests.get_mut(&id).unwrap();
-        let main = req.plan.nodes[n].outputs[0];
-        let second = req.plan.nodes[n].outputs.get(1).copied();
+    fn apply(&mut self, step: &Step, out: StepOutput) -> Result<(), String> {
+        let id = step.session;
+        let n = step.node;
+        let spec = self.steppers[self.sessions[&id].steppers[n]].spec.clone();
+        let session = self.sessions.get_mut(&id).unwrap();
+        let main = session.pipeline.nodes[n].outputs[0];
+        let second = session.pipeline.nodes[n].outputs.get(1).copied();
         let mut consumed_input: Option<u64> = None;
         let mut finished = false;
-        match (&row.kind, &mut req.nodes[n]) {
+        match (&step.kind, &mut session.nodes[n]) {
             (
-                RowKind::Autoregressive {
+                StepKind::Autoregressive {
                     tokens: chunk,
                     embeds,
                     sample,
                     emit,
-                    steps,
+                    decode_steps: steps,
                     ..
                 },
                 NodeState::Autoregressive {
                     tokens,
-                    computed,
+                    num_computed_tokens,
                     pages,
+                    base,
                     state,
                     indexed,
                     hashes,
                     generated,
-                    prompt_closed,
                     sampling,
                     reading,
                     done,
@@ -1186,18 +1474,20 @@ impl Scheduler {
             ) => {
                 // What each sampled position carries: its token first, then what rides with it.
                 let (sampled, extras): (Vec<Vec<i32>>, _) = match out {
-                    RowOutput::Token(t) => (vec![vec![t]], Vec::new()),
-                    RowOutput::Position(values) if !values.is_empty() => (vec![values], Vec::new()),
-                    RowOutput::Position(_) => return Err("an empty position".into()),
-                    RowOutput::TokenAnd(t, extras) => (vec![vec![t]], extras),
-                    RowOutput::Tokens(ts, extras) => {
+                    StepOutput::Token(t) => (vec![vec![t]], Vec::new()),
+                    StepOutput::Position(values) if !values.is_empty() => {
+                        (vec![values], Vec::new())
+                    }
+                    StepOutput::Position(_) => return Err("an empty position".into()),
+                    StepOutput::TokenAnd(t, extras) => (vec![vec![t]], extras),
+                    StepOutput::Tokens(ts, extras) => {
                         (ts.into_iter().map(|t| vec![t]).collect(), extras)
                     }
-                    RowOutput::Elements(extras) => (Vec::new(), extras),
-                    RowOutput::Nothing => (Vec::new(), Vec::new()),
+                    StepOutput::Elements(extras) => (Vec::new(), extras),
+                    StepOutput::Nothing => (Vec::new(), Vec::new()),
                 };
-                // The step computed the chunk and each sampled token but the last, as the next one's input.
-                *computed += chunk.len() + sampled.len().saturating_sub(1);
+                // The step num_computed_tokens the chunk and each sampled token but the last, as the next one's input.
+                *num_computed_tokens += chunk.len() + sampled.len().saturating_sub(1);
                 // Until the extras are pushed, the step's emit pages are ours to give back.
                 let checked = (|| -> Result<(), &'static str> {
                     if *sample == sampled.is_empty() {
@@ -1208,9 +1498,9 @@ impl Scheduler {
                         });
                     }
                     if sampled.len() > *steps as usize {
-                        return Err("more tokens than the row's steps");
+                        return Err("more tokens than the step's steps");
                     }
-                    if sampled.len() as u64 > req.streams[main].credit() {
+                    if sampled.len() as u64 > session.streams[main].credit() {
                         return Err("output window full");
                     }
                     let total: u64 = extras.iter().map(|(_, len)| len).sum();
@@ -1218,7 +1508,7 @@ impl Scheduler {
                         None if !extras.is_empty() => {
                             return Err("node has no second output for extra elements")
                         }
-                        Some(s) if total > req.streams[s].credit() => {
+                        Some(s) if total > session.streams[s].credit() => {
                             return Err("second output window full")
                         }
                         _ => {}
@@ -1243,46 +1533,68 @@ impl Scheduler {
                 }
                 checked?;
                 for (payload, len) in extras {
-                    req.streams[second.unwrap()]
+                    session.streams[second.unwrap()]
                         .push(payload, len)
                         .expect("credit was checked");
                 }
+                if let Some(f) = reading.as_mut() {
+                    // Every page the step took is an input position consumed, and a new piece to say.
+                    if !embeds.is_empty() {
+                        f.consumed += embeds.len() as u64;
+                        f.said = 0;
+                        f.stopped = false;
+                    }
+                    consumed_input = Some(f.consumed);
+                }
+                // Over when it has nothing left to say and nothing left to read: a node that reads a
+                // stream stops at a stop token until the stream brings more, and ends once it closed.
+                let drained = match (&session.pipeline.nodes[n].inputs[..], reading.as_ref()) {
+                    ([s, ..], Some(f)) => session.streams[*s].closed() == Some(f.consumed),
+                    _ => true,
+                };
                 let mut over = false;
                 for values in sampled {
                     let t = values[0];
                     tokens.push(t);
                     *generated += 1;
-                    let (_, tpp) = spec.kv.unwrap();
+                    let tpp = spec.tokens_per_page;
                     if reading.is_none() {
                         let more = block_hashes(tokens, tpp as usize, tokens.len() - 1, hashes);
                         hashes.extend(more);
                     }
-                    req.streams[main]
+                    session.streams[main]
                         .push(Payload::Tokens(values), 1)
                         .map_err(|_| "output window full")?;
-                    if sampling.eos.contains(&t) || *generated >= sampling.max_new {
+                    let stop = sampling.eos.contains(&t);
+                    if let Some(f) = reading.as_mut() {
+                        f.said += 1;
+                        f.stopped |= stop;
+                    }
+                    if (stop && drained) || *generated >= sampling.max_new {
                         over = true;
-                        break; // what a launch of several steps sampled past the end is not the answer's
+                        break; // what a batch of several steps sampled past the end is not the answer's
+                    }
+                    if stop {
+                        break; // its piece is said: a batch of several steps may not go on past it
                     }
                 }
                 // A node asked for no tokens is over once its whole prompt has run.
-                over |= sampling.max_new == 0 && *prompt_closed && *computed == tokens.len();
+                over |= sampling.max_new == 0 && *num_computed_tokens == tokens.len();
                 if over {
                     *done = true;
                     finished = true;
-                    for &s in &req.plan.nodes[n].outputs {
-                        req.streams[s].close();
+                    for &s in &session.pipeline.nodes[n].outputs {
+                        session.streams[s].close();
                     }
                 }
-                if let Some(f) = reading {
-                    // Every page the step took is an input position consumed.
-                    f.consumed += embeds.len() as u64;
-                    consumed_input = Some(f.consumed);
-                }
                 // Publish newly completed blocks.
-                let (class, tpp) = spec.kv.unwrap();
-                let full = *computed / tpp as usize;
-                while *indexed < full && spec.state_pages.is_none() && reading.is_none() {
+                let (class, tpp) = (spec.kv_class.unwrap(), spec.tokens_per_page);
+                let full = *num_computed_tokens / tpp as usize;
+                while *indexed < full
+                    && spec.state_pages.is_none()
+                    && reading.is_none()
+                    && spec.sliding_window == 0
+                {
                     self.arena
                         .insert(hashes[*indexed], class, &pages[*indexed..*indexed + 1]);
                     *indexed += 1;
@@ -1296,19 +1608,31 @@ impl Scheduler {
                             self.arena.free(state_class, p);
                         }
                     }
+                } else if spec.sliding_window > 0 {
+                    // The next step, at position `num_computed_tokens`, attends to the `context` positions ending
+                    // with its own: the pages wholly before those go back.
+                    let tpp = tpp as usize;
+                    let first = (*num_computed_tokens + 1)
+                        .saturating_sub(spec.sliding_window as usize)
+                        / tpp;
+                    let have = *base / tpp;
+                    for p in pages.drain(..first.saturating_sub(have)) {
+                        self.arena.free(class, p);
+                    }
+                    *base = first.max(have) * tpp;
                 }
             }
-            (RowKind::Window { to, last, emit, .. }, NodeState::Window { consumed, done, .. }) => {
+            (StepKind::Window { to, last, emit, .. }, NodeState::Window { consumed, done, .. }) => {
                 *consumed = *to;
                 let elems = match out {
-                    RowOutput::Elements(e) => Ok(e),
+                    StepOutput::Elements(e) => Ok(e),
                     _ => Err("expected elements"),
                 };
                 let total: u64 = elems
                     .as_ref()
                     .map_or(0, |e| e.iter().map(|(_, len)| len).sum());
                 let checked = elems.and_then(|e| {
-                    if total > req.streams[main].credit() {
+                    if total > session.streams[main].credit() {
                         Err("output window full")
                     } else {
                         Ok(e)
@@ -1332,33 +1656,36 @@ impl Scheduler {
                     self.arena.free_all(class, &back);
                 }
                 for (payload, len) in checked? {
-                    req.streams[main]
+                    session.streams[main]
                         .push(payload, len)
                         .expect("credit was checked");
                 }
                 if *last {
                     *done = true;
                     finished = true;
-                    req.streams[main].close();
+                    session.streams[main].close();
                 }
                 consumed_input = Some(*to);
             }
             (
-                RowKind::Denoise { .. },
+                StepKind::Denoise { .. },
                 NodeState::Denoise {
-                    step,
+                    denoise_step,
                     pages,
                     cond,
                     done,
                 },
             ) => {
-                *step += 1;
-                let Advance::Denoise { steps } = spec.advance else {
+                *denoise_step += 1;
+                let Advance::Denoise {
+                    num_inference_steps,
+                } = spec.advance
+                else {
                     unreachable!()
                 };
-                let last = *step >= steps;
+                let last = *denoise_step >= num_inference_steps;
                 let elems = match out {
-                    RowOutput::Elements(elems) => elems,
+                    StepOutput::Elements(elems) => elems,
                     _ => Vec::new(),
                 };
                 // The state is the output: on its last step a denoiser hands its state pages to the stream
@@ -1384,13 +1711,13 @@ impl Scheduler {
                 if !handed.is_empty() && !last {
                     return Err("a denoiser hands its state on only at its last step".into());
                 }
-                if elems.iter().map(|(_, len)| len).sum::<u64>() > req.streams[main].credit() {
+                if elems.iter().map(|(_, len)| len).sum::<u64>() > session.streams[main].credit() {
                     return Err("output window full".into());
                 }
                 // From here the stream owns what was handed: the node must not free it too.
                 pages.retain(|p| !handed.contains(p));
                 for (payload, len) in elems {
-                    req.streams[main]
+                    session.streams[main]
                         .push(payload, len)
                         .expect("credit was checked");
                 }
@@ -1398,7 +1725,7 @@ impl Scheduler {
                     *done = true;
                     finished = true;
                     *cond = None;
-                    req.streams[main].close();
+                    session.streams[main].close();
                     if let Some((class, _)) = spec.state_pages {
                         for p in pages.drain(..) {
                             self.arena.free(class, p);
@@ -1406,7 +1733,7 @@ impl Scheduler {
                     }
                 }
             }
-            _ => return Err("row kind does not match node state".into()),
+            _ => return Err("step kind does not match node state".into()),
         }
         let mut dropped = Vec::new();
         if let Some(to) = consumed_input {
@@ -1414,14 +1741,14 @@ impl Scheduler {
                 Advance::Window { lookback, .. } => lookback,
                 _ => 0,
             };
-            let (reader, input) = input_reader(req, n);
-            dropped = req.streams[input].advance(reader, to, lookback);
+            let (reader, input) = input_reader(session, n);
+            dropped = session.streams[input].advance(reader, to, lookback);
         }
         if finished {
             // A done node reads no more: its cursors must not hold their writers back.
-            for s in req.plan.nodes[n].inputs.clone() {
-                let reader = req.plan.readers(s).position(|m| m == n).unwrap();
-                dropped.extend(req.streams[s].release(reader));
+            for s in session.pipeline.nodes[n].inputs.clone() {
+                let reader = session.pipeline.readers(s).position(|m| m == n).unwrap();
+                dropped.extend(session.streams[s].release(reader));
             }
         }
         self.release_elements(dropped);
@@ -1430,12 +1757,12 @@ impl Scheduler {
     }
 
     /// Hand client-visible output to the events queue and notice completion.
-    fn emit(&mut self, id: RequestId) {
-        let req = self.requests.get_mut(&id).unwrap();
+    fn emit(&mut self, id: SessionId) {
+        let session = self.sessions.get_mut(&id).unwrap();
         let mut dropped = Vec::new();
-        for &o in &req.plan.outputs {
-            let client = req.plan.readers(o).count();
-            let s = &mut req.streams[o];
+        for &o in &session.pipeline.outputs {
+            let client = session.pipeline.readers(o).count();
+            let s = &mut session.streams[o];
             let elems: Vec<ElementOut> = s
                 .read(client)
                 .map(|e| ElementOut {
@@ -1450,48 +1777,82 @@ impl Scheduler {
             }
             for element in elems {
                 self.events.push(Event::Output {
-                    request: id,
-                    stream: req.plan.streams[o].name.clone(),
+                    session: id,
+                    stream: session.pipeline.streams[o].name.clone(),
                     element,
                 });
             }
         }
-        let finished = req.nodes.iter().all(NodeState::done);
+        let finished = session.nodes.iter().all(NodeState::done);
         self.release_elements(dropped);
         if finished {
-            let mut req = self.requests.remove(&id).unwrap();
+            let mut session = self.sessions.remove(&id).unwrap();
             self.order.retain(|&r| r != id);
-            self.release_all(&mut req);
-            self.events.push(Event::Finished { request: id });
+            self.release_all(&mut session);
+            self.events.push(Event::Finished { session: id });
         }
     }
 
-    /// A launch that could not be executed: every request in it fails.
-    pub fn fail_launch(&mut self, launch: u64, reason: &str) -> Result<(), String> {
-        let l = self.launches.remove(&launch).ok_or("unknown launch")?;
+    /// A batch that could not be executed: every session in it fails.
+    pub fn fail_batch(&mut self, batch: u64, reason: &str) -> Result<(), String> {
+        let l = self.batches.remove(&batch).ok_or("unknown batch")?;
         self.steppers[l.stepper].busy = false;
         let mut seen = Vec::new();
-        for row in &l.rows {
+        for step in &l.steps {
             if let Some(class) = self.steppers[l.stepper].spec.emit {
-                self.arena.free_all(class, emit_pages(&row.kind));
+                self.arena.free_all(class, emit_pages(&step.kind));
             }
-            if !seen.contains(&row.request) {
-                seen.push(row.request);
-                self.fail(row.request, reason.to_string());
+            if !seen.contains(&step.session) {
+                seen.push(step.session);
+                self.fail(step.session, reason.to_string());
             }
         }
         Ok(())
     }
 
-    fn fail(&mut self, id: RequestId, reason: String) {
-        if let Some(mut req) = self.requests.remove(&id) {
+    fn fail(&mut self, id: SessionId, reason: String) {
+        if let Some(mut session) = self.sessions.remove(&id) {
             self.order.retain(|&r| r != id);
-            self.release_all(&mut req);
+            self.release_all(&mut session);
             self.events.push(Event::Failed {
-                request: id,
+                session: id,
                 reason,
             });
         }
+    }
+
+    /// Node `n` of session `id` is over outside a step: its outputs close, its pages go back, and it
+    /// holds nothing of its input back.
+    fn finish(&mut self, id: SessionId, n: usize) {
+        let session = self.sessions.get_mut(&id).unwrap();
+        let spec = &self.steppers[session.steppers[n]].spec;
+        for &s in &session.pipeline.nodes[n].outputs {
+            session.streams[s].close();
+        }
+        match &mut session.nodes[n] {
+            NodeState::Autoregressive {
+                pages, state, done, ..
+            } => {
+                *done = true;
+                let class = spec.kv_class.unwrap();
+                for p in pages.drain(..) {
+                    self.arena.free(class, p);
+                }
+                if let Some((state_class, _)) = spec.state_pages {
+                    for p in state.drain(..) {
+                        self.arena.free(state_class, p);
+                    }
+                }
+            }
+            NodeState::Window { done, .. } | NodeState::Denoise { done, .. } => *done = true,
+        }
+        let mut dropped = Vec::new();
+        for s in session.pipeline.nodes[n].inputs.clone() {
+            let reader = session.pipeline.readers(s).position(|m| m == n).unwrap();
+            dropped.extend(session.streams[s].release(reader));
+        }
+        self.release_elements(dropped);
+        self.emit(id);
     }
 
     fn release_elements(&mut self, elems: Vec<Element>) {
@@ -1502,12 +1863,12 @@ impl Scheduler {
         }
     }
 
-    fn release_all(&mut self, req: &mut Request) {
-        for (n, state) in req.nodes.iter_mut().enumerate() {
-            let spec = &self.steppers[req.steppers[n]].spec;
+    fn release_all(&mut self, session: &mut Session) {
+        for (n, state) in session.nodes.iter_mut().enumerate() {
+            let spec = &self.steppers[session.steppers[n]].spec;
             match state {
                 NodeState::Autoregressive { pages, state, .. } => {
-                    let (class, _) = spec.kv.unwrap();
+                    let class = spec.kv_class.unwrap();
                     for p in pages.drain(..) {
                         self.arena.free(class, p);
                     }
@@ -1527,7 +1888,7 @@ impl Scheduler {
                 NodeState::Window { .. } => {}
             }
         }
-        for s in &mut req.streams {
+        for s in &mut session.streams {
             let dropped = s.truncate(0);
             self.release_elements(dropped);
         }
@@ -1535,12 +1896,12 @@ impl Scheduler {
 
     // ----- preemption and truncation ------------------------------------------
 
-    /// Out of memory with nothing to preempt: fail the newest other request that
+    /// Out of memory with nothing to preempt: fail the newest other session that
     /// holds pages (one that reads pages, which preemption cannot restart), or
     /// `keep` itself when it is alone.  Returns whether `keep` survived.
-    fn evict_for(&mut self, keep: RequestId) -> bool {
+    fn evict_for(&mut self, keep: SessionId) -> bool {
         let victim = self
-            .requests
+            .sessions
             .iter()
             .filter(|(&id, r)| {
                 id != keep
@@ -1555,13 +1916,13 @@ impl Scheduler {
         id != keep
     }
 
-    /// Free the KV of the most recently admitted running request other than
+    /// Free the KV of the most recently admitted running session other than
     /// `keep`; it restarts from its prompt later.  Requests with a node that
     /// reads pages cannot restart (the pages have been consumed) and are never
     /// victims.  Returns whether anything was preempted.
-    pub fn preempt(&mut self, keep: RequestId) -> bool {
+    pub fn preempt(&mut self, keep: SessionId) -> bool {
         let victim = self
-            .requests
+            .sessions
             .iter()
             .filter(|(&id, r)| {
                 id != keep
@@ -1570,23 +1931,24 @@ impl Scheduler {
                         .all(|s| !matches!(s, NodeState::Autoregressive { reading: Some(_), .. }))
                     && r.nodes
                         .iter()
-                        .any(|s| matches!(s, NodeState::Autoregressive { computed, .. } if *computed > 0))
+                        .any(|s| matches!(s, NodeState::Autoregressive { num_computed_tokens, .. } if *num_computed_tokens > 0))
             })
             .max_by_key(|(_, r)| r.seq)
             .map(|(&id, _)| id);
         let Some(id) = victim else { return false };
-        let req = self.requests.get_mut(&id).unwrap();
-        for (n, state) in req.nodes.iter_mut().enumerate() {
+        let session = self.sessions.get_mut(&id).unwrap();
+        for (n, state) in session.nodes.iter_mut().enumerate() {
             if let NodeState::Autoregressive {
-                computed,
+                num_computed_tokens,
                 pages,
+                base,
                 state: resident,
                 indexed,
                 ..
             } = state
             {
-                let spec = &self.steppers[req.steppers[n]].spec;
-                let (class, _) = spec.kv.unwrap();
+                let spec = &self.steppers[session.steppers[n]].spec;
+                let class = spec.kv_class.unwrap();
                 for p in pages.drain(..) {
                     self.arena.free(class, p);
                 }
@@ -1595,7 +1957,8 @@ impl Scheduler {
                         self.arena.free(state_class, p);
                     }
                 }
-                *computed = 0;
+                *num_computed_tokens = 0;
+                *base = 0;
                 *indexed = 0;
             }
         }
@@ -1605,49 +1968,51 @@ impl Scheduler {
     /// Drop stream `s` from `pos` on and roll back its writer and the nodes
     /// downstream of it.  Autoregressive nodes keep their tokens before `pos`
     /// and resume generating from there.
-    pub fn truncate(&mut self, id: RequestId, s: usize, pos: u64) -> Result<(), String> {
-        let req = self.requests.get(&id).ok_or("unknown request")?;
-        let n = req
-            .plan
+    pub fn truncate(&mut self, id: SessionId, s: usize, pos: u64) -> Result<(), String> {
+        let session = self.sessions.get(&id).ok_or("unknown session")?;
+        let n = session
+            .pipeline
             .writer(s)
             .ok_or("cannot truncate a stream the client gives")?;
         // Everything downstream is rewound too: refuse before touching anything.
-        Self::rewindable(req, n)?;
+        Self::rewindable(session, n)?;
         self.rewind(id, n, pos);
         Ok(())
     }
 
     /// Whether node `n` and everything downstream of it can be rewound.
-    fn rewindable(req: &Request, n: usize) -> Result<(), String> {
-        if req.plan.nodes[n].outputs.len() > 1 {
+    fn rewindable(session: &Session, n: usize) -> Result<(), String> {
+        if session.pipeline.nodes[n].outputs.len() > 1 {
             return Err("cannot truncate a node that writes more than one stream".into());
         }
-        match &req.nodes[n] {
+        match &session.nodes[n] {
             NodeState::Autoregressive {
                 reading: Some(_), ..
             } => return Err("cannot truncate a node that reads pages".into()),
             NodeState::Denoise { .. } => return Err("cannot truncate a denoising node".into()),
             _ => {}
         }
-        req.plan
+        session
+            .pipeline
             .downstream(n)
-            .try_for_each(|m| Self::rewindable(req, m))
+            .try_for_each(|m| Self::rewindable(session, m))
     }
 
     /// Rewind node `n` to output position `pos`, and the nodes downstream to what that leaves them.
-    fn rewind(&mut self, id: RequestId, n: usize, pos: u64) {
-        let req = self.requests.get_mut(&id).unwrap();
-        let main = req.plan.nodes[n].outputs[0];
-        let dropped = req.streams[main].truncate(pos);
-        let head = req.streams[main].head();
+    fn rewind(&mut self, id: SessionId, n: usize, pos: u64) {
+        let session = self.sessions.get_mut(&id).unwrap();
+        let main = session.pipeline.nodes[n].outputs[0];
+        let dropped = session.streams[main].truncate(pos);
+        let head = session.streams[main].head();
         self.release_elements(dropped);
-        let req = self.requests.get_mut(&id).unwrap();
-        let spec = self.steppers[req.steppers[n]].spec.clone();
-        match &mut req.nodes[n] {
+        let session = self.sessions.get_mut(&id).unwrap();
+        let spec = self.steppers[session.steppers[n]].spec.clone();
+        match &mut session.nodes[n] {
             NodeState::Autoregressive {
                 tokens,
-                computed,
+                num_computed_tokens,
                 pages,
+                base,
                 state,
                 indexed,
                 hashes,
@@ -1659,19 +2024,27 @@ impl Scheduler {
                 let prompt = tokens.len() - *generated as usize;
                 let keep = prompt + head as usize;
                 tokens.truncate(keep);
-                hashes.truncate(keep / spec.kv.unwrap().1 as usize);
+                hashes.truncate(keep / spec.tokens_per_page as usize);
                 *generated = head as u32;
                 // The kept last token is re-run to regenerate its logits.
-                *computed = (*computed).min(keep - 1);
+                *num_computed_tokens = (*num_computed_tokens).min(keep - 1);
                 if let Some((state_class, _)) = spec.state_pages {
                     // Recurrent state cannot be rewound: recompute from the start.
-                    *computed = 0;
+                    *num_computed_tokens = 0;
                     for p in state.drain(..) {
                         self.arena.free(state_class, p);
                     }
                 }
-                let (class, tpp) = spec.kv.unwrap();
-                let need = computed.div_ceil(tpp as usize);
+                let (class, tpp) = (spec.kv_class.unwrap(), spec.tokens_per_page);
+                if *num_computed_tokens < *base {
+                    // Before what a context bound kept: from the start again.
+                    *num_computed_tokens = 0;
+                    *base = 0;
+                    for p in pages.drain(..) {
+                        self.arena.free(class, p);
+                    }
+                }
+                let need = num_computed_tokens.div_ceil(tpp as usize) - *base / tpp as usize;
                 *indexed = (*indexed).min(need);
                 for p in pages.drain(need..) {
                     self.arena.free(class, p);
@@ -1684,14 +2057,14 @@ impl Scheduler {
             }
             NodeState::Denoise { .. } => unreachable!("refused by rewindable"),
         }
-        let downstream: Vec<(usize, u64)> = req
-            .plan
+        let downstream: Vec<(usize, u64)> = session
+            .pipeline
             .downstream(n)
             .map(|m| {
-                let out = match self.steppers[req.steppers[m]].spec.advance {
+                let out = match self.steppers[session.steppers[m]].spec.advance {
                     Advance::Window { stride, .. } => {
-                        let main = &req.streams[req.plan.nodes[m].outputs[0]];
-                        window_out(&req.nodes[m], main, stride, head)
+                        let main = &session.streams[session.pipeline.nodes[m].outputs[0]];
+                        window_out(&session.nodes[m], main, stride, head)
                     }
                     _ => 0,
                 };
@@ -1705,27 +2078,71 @@ impl Scheduler {
 }
 
 /// Node `n`'s input, the one stream it advances over: (its reader index on the stream, the stream).
-fn input_reader(req: &Request, n: usize) -> (usize, usize) {
-    let s = req.plan.nodes[n].inputs[0];
-    let reader = req.plan.readers(s).position(|m| m == n).unwrap();
+fn input_reader(session: &Session, n: usize) -> (usize, usize) {
+    let s = session.pipeline.nodes[n].inputs[0];
+    let reader = session.pipeline.readers(s).position(|m| m == n).unwrap();
     (reader, s)
 }
 
-/// The pages a row was given for what its step emits.
-fn emit_pages(kind: &RowKind) -> &[PageId] {
+/// The pages a step was given for what its step emits.
+fn emit_pages(kind: &StepKind) -> &[PageId] {
     match kind {
-        RowKind::Autoregressive { emit, .. } | RowKind::Window { emit, .. } => emit,
-        RowKind::Denoise { .. } => &[],
+        StepKind::Autoregressive { emit, .. } | StepKind::Window { emit, .. } => emit,
+        StepKind::Denoise { .. } => &[],
     }
 }
 
 /// Node `n`'s reader index on its input stream, and the stream.
-fn input_of(req: &Request, n: usize) -> (usize, &Stream) {
-    let (reader, s) = input_reader(req, n);
-    (reader, &req.streams[s])
+fn input_of(session: &Session, n: usize) -> (usize, &Stream) {
+    let (reader, s) = input_reader(session, n);
+    (reader, &session.streams[s])
+}
+
+/// How far the placeholders a node that reads pages has to run reach, when it has some: its prompt, as
+/// long as that has not run; then an element it took (`feed`).  A node that samples one token a position
+/// has none pending once it has a token: the page rides with it.
+fn holes(tokens: &[i32], num_computed_tokens: usize, reading: &Reading) -> Option<usize> {
+    if num_computed_tokens < reading.prompt {
+        Some(reading.prompt)
+    } else if tokens[num_computed_tokens..].iter().any(|&t| t < 0) {
+        Some(tokens.len())
+    } else {
+        None
+    }
+}
+
+/// A node that reads a stream with nothing left to read and nothing left to say: its input closed where
+/// it consumed, no placeholders pending, and it stopped (or read nothing, its prompt run).
+fn settled(session: &Session, n: usize) -> bool {
+    let NodeState::Autoregressive {
+        tokens,
+        num_computed_tokens,
+        reading: Some(r),
+        done: false,
+        ..
+    } = &session.nodes[n]
+    else {
+        return false;
+    };
+    let (_, input) = input_of(session, n);
+    input.closed() == Some(r.consumed)
+        && !tokens[*num_computed_tokens..].iter().any(|&t| t < 0)
+        && (r.stopped || (r.consumed == 0 && *num_computed_tokens >= r.prompt))
 }
 
 /// When position `pos` of `stream` must be ready: its clock's time, less the clock's lead.
+/// Whether node `n` is fed by the world: it, or a node before it, reads a stream the client gives and has not
+/// closed.  A node behind only closed streams and other nodes is fed by the scheduler.
+fn fed_by_world(session: &Session, n: usize) -> bool {
+    session.pipeline.nodes[n]
+        .inputs
+        .iter()
+        .any(|&s| match session.pipeline.writer(s) {
+            None => session.streams[s].closed().is_none(),
+            Some(w) => fed_by_world(session, w),
+        })
+}
+
 fn deadline_of(stream: &Stream, pos: u64) -> Option<u64> {
     stream
         .clock
@@ -1746,16 +2163,51 @@ fn pages_at(input: &Stream, from: u64, n: u64) -> Vec<PageId> {
     out
 }
 
-/// Output position of a window node that corresponds to input position `pos`.
-fn window_out(state: &NodeState, out: &Stream, stride: u64, pos: u64) -> u64 {
+/// Output positions a window node has made per step so far (0 before its first).
+fn window_rate(state: &NodeState, out: &Stream, stride: u64) -> u64 {
     let NodeState::Window { consumed, .. } = state else {
         return 0;
     };
-    let per_step = out
-        .head()
+    out.head()
         .checked_div(consumed.div_ceil(stride))
-        .unwrap_or(0);
-    (pos / stride) * per_step
+        .unwrap_or(0)
+}
+
+/// Output position of a window node that corresponds to input position `pos`.
+fn window_out(state: &NodeState, out: &Stream, stride: u64, pos: u64) -> u64 {
+    (pos / stride) * window_rate(state, out, stride)
+}
+
+/// Input position of a window node whose step makes output position `pos`: `window_out` the other
+/// way.  For a position not yet made, the first the next step consumes, and a stride more for every
+/// step's worth beyond it.
+fn window_in(state: &NodeState, out: &Stream, stride: u64, pos: u64) -> u64 {
+    let NodeState::Window { consumed, .. } = state else {
+        return 0;
+    };
+    let per_step = window_rate(state, out, stride);
+    if per_step == 0 {
+        *consumed
+    } else if pos >= out.head() {
+        consumed + (pos - out.head()) / per_step * stride
+    } else {
+        (pos / per_step) * stride
+    }
+}
+
+/// The earlier of two deadlines, when there is one.
+fn earliest(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// Which way a deadline is sought from a node: through what reads its outputs, or what it reads.
+#[derive(Clone, Copy)]
+enum Way {
+    Down,
+    Up,
 }
 
 /// The distinct tokens (placeholders aside), in order of value.
@@ -1766,14 +2218,17 @@ fn distinct(tokens: &[i32]) -> Vec<i32> {
     v
 }
 
-/// The end of the longest prefix of a prompt whose positions are all there: from `computed`, every
+/// The end of the longest prefix of a prompt whose positions are all there: from `num_computed_tokens`, every
 /// placeholder (-1) up to it has one of the `head` input positions that have arrived.
-fn arrived(prompt: &[i32], computed: usize, head: u64) -> usize {
-    let mut holes = prompt[..computed].iter().filter(|&&t| t < 0).count() as u64;
-    for (i, &t) in prompt[computed..].iter().enumerate() {
+fn arrived(prompt: &[i32], num_computed_tokens: usize, head: u64) -> usize {
+    let mut holes = prompt[..num_computed_tokens]
+        .iter()
+        .filter(|&&t| t < 0)
+        .count() as u64;
+    for (i, &t) in prompt[num_computed_tokens..].iter().enumerate() {
         if t < 0 {
             if holes == head {
-                return computed + i;
+                return num_computed_tokens + i;
             }
             holes += 1;
         }
@@ -1810,34 +2265,37 @@ mod tests {
 
     const MB: usize = 1 << 20;
 
-    fn sched(arena_mb: usize, max_tokens: u32) -> (Scheduler, StepperId, ClassId) {
+    fn sched(arena_mb: usize, max_num_batched_tokens: u32) -> (Scheduler, StepperId, ClassId) {
         let mut arena = Arena::new(arena_mb * MB, 2 * MB);
         let kv = arena.class("kv", 512 * 1024);
         let mut s = Scheduler::new(arena);
-        let id = s.register(StepperSpec {
+        let id = s.register(Manifest {
             name: "ar".into(),
             advance: Advance::Autoregressive,
-            kv: Some((kv, 4)),
+            kv_class: Some(kv),
+            tokens_per_page: 4,
             state_bytes_per_token: 1000,
             state_pages: None,
-            max_tokens,
-            max_rows: 8,
+            max_num_batched_tokens,
+            max_batch_size: 8,
             period: None,
             budget: None,
             emit: None,
             emit_extra: 2,
             decode_steps: 1,
+            per_element: 1,
+            sliding_window: 0,
         });
         (s, id, kv)
     }
 
-    fn lm_plan() -> Plan {
-        let mut p = Plan::default();
+    fn lm_pipeline() -> Pipeline {
+        let mut p = Pipeline::default();
         p.outputs = p.add("ar", "ar", None, &["tokens"], 1 << 20);
         p
     }
 
-    fn submit(s: &mut Scheduler, id: u64, prompt: &[i32], max_new: u32) {
+    fn open(s: &mut Scheduler, id: u64, prompt: &[i32], max_new: u32) {
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(prompt.to_vec()));
         let mut sampling = HashMap::new();
@@ -1849,9 +2307,9 @@ mod tests {
                 ..Default::default()
             },
         );
-        s.submit(
+        s.open(
             id,
-            lm_plan(),
+            lm_pipeline(),
             prompts,
             sampling,
             HashMap::new(),
@@ -1866,25 +2324,29 @@ mod tests {
     fn run(s: &mut Scheduler, tok: i32, max_ticks: usize) -> Vec<Event> {
         let mut events = Vec::new();
         for _ in 0..max_ticks {
-            let launches = s.tick(0);
-            if launches.is_empty() {
+            let batches = s.schedule(0);
+            if batches.is_empty() {
                 break;
             }
-            for l in launches {
+            for l in batches {
                 let outs = l
-                    .rows
+                    .steps
                     .iter()
                     .map(|r| match &r.kind {
-                        RowKind::Autoregressive { sample: true, .. } => RowOutput::Token(tok),
-                        RowKind::Autoregressive { .. } => RowOutput::Nothing,
-                        RowKind::Window { elements, .. } => {
+                        StepKind::Autoregressive { sample: true, .. } => StepOutput::Token(tok),
+                        StepKind::Autoregressive { .. } => StepOutput::Nothing,
+                        StepKind::Window { elements, .. } => {
                             let n: usize = elements.iter().map(|e| e.len as usize).sum();
-                            RowOutput::Elements(vec![(Payload::Bytes(vec![0; n]), 2)])
+                            StepOutput::Elements(vec![(Payload::Bytes(vec![0; n]), 2)])
                         }
-                        RowKind::Denoise { step, steps, .. } if step + 1 == *steps => {
-                            RowOutput::Elements(vec![(Payload::Bytes(vec![1]), 1)])
+                        StepKind::Denoise {
+                            denoise_step: step,
+                            num_inference_steps: steps,
+                            ..
+                        } if step + 1 == *steps => {
+                            StepOutput::Elements(vec![(Payload::Bytes(vec![1]), 1)])
                         }
-                        RowKind::Denoise { .. } => RowOutput::Nothing,
+                        StepKind::Denoise { .. } => StepOutput::Nothing,
                     })
                     .collect();
                 s.complete(l.id, outs, 0.001).unwrap();
@@ -1907,9 +2369,9 @@ mod tests {
     #[test]
     fn a_node_advances_as_its_stepper_says_and_reads_what_that_needs() {
         let mut s = window_sched();
-        let mut p = Plan::default();
+        let mut p = Pipeline::default();
         p.outputs = p.add("window", "window", None, &["out"], 8);
-        let err = s.submit(
+        let err = s.open(
             1,
             p,
             HashMap::new(),
@@ -1920,43 +2382,49 @@ mod tests {
             HashMap::new(),
         );
         assert_eq!(err, Err("node window has no stream to step over".into()));
-        let mut p = lm_plan();
+        let mut p = lm_pipeline();
         p.add("downstream", "ar", Some(0), &["tokens"], 8);
-        let err = s.submit(
+        let mut prompts = HashMap::new();
+        prompts.insert(0, Payload::Tokens(vec![1]));
+        let err = s.open(
             1,
             p,
-            HashMap::new(),
+            prompts,
             HashMap::new(),
             HashMap::new(),
             HashMap::new(),
             0,
             HashMap::new(),
         );
-        assert_eq!(
-            err,
-            Err("node downstream reads ar.tokens: its prompt needs -1 where the pages go".into())
-        );
+        assert_eq!(err, Err("node downstream needs a prompt of tokens".into()));
         let bad = Advance::Window {
             stride: 2,
             lookback: 0,
             first: 3,
         };
-        assert!(bad.check().is_err() && Advance::Denoise { steps: 0 }.check().is_err());
+        assert!(
+            bad.check().is_err()
+                && Advance::Denoise {
+                    num_inference_steps: 0
+                }
+                .check()
+                .is_err()
+        );
     }
 
     #[test]
     fn prefill_is_chunked_then_decodes() {
         let (mut s, _, kv) = sched(8, 5);
-        submit(&mut s, 1, &[1, 2, 3, 4, 5, 6, 7], 3);
-        let l = s.tick(0);
+        open(&mut s, 1, &[1, 2, 3, 4, 5, 6, 7], 3);
+        let l = s.schedule(0);
         assert_eq!(l.len(), 1);
-        let RowKind::Autoregressive {
+        let StepKind::Autoregressive {
             tokens,
             start,
             sample,
             pages,
             ..
-        } = &l[0].rows[0].kind
+        } = &l[0].steps[0].kind
         else {
             panic!()
         };
@@ -1965,16 +2433,16 @@ mod tests {
             ([1, 2, 3, 4, 5].as_slice(), 0, false)
         );
         assert_eq!(pages.len(), 2);
-        s.complete(l[0].id, vec![RowOutput::Nothing], 0.001)
+        s.complete(l[0].id, vec![StepOutput::Nothing], 0.001)
             .unwrap();
-        let l = s.tick(0);
-        let RowKind::Autoregressive {
+        let l = s.schedule(0);
+        let StepKind::Autoregressive {
             tokens,
             start,
             sample,
             pages,
             ..
-        } = &l[0].rows[0].kind
+        } = &l[0].steps[0].kind
         else {
             panic!()
         };
@@ -1983,24 +2451,24 @@ mod tests {
             ([6, 7].as_slice(), 5, true)
         );
         assert_eq!(pages.len(), 2);
-        s.complete(l[0].id, vec![RowOutput::Token(9)], 0.001)
+        s.complete(l[0].id, vec![StepOutput::Token(9)], 0.001)
             .unwrap();
-        let l = s.tick(0);
-        let RowKind::Autoregressive {
+        let l = s.schedule(0);
+        let StepKind::Autoregressive {
             tokens,
             start,
             pages,
             ..
-        } = &l[0].rows[0].kind
+        } = &l[0].steps[0].kind
         else {
             panic!()
         };
         assert_eq!((tokens.as_slice(), *start), ([9].as_slice(), 7));
         assert_eq!(pages.len(), 2);
-        s.complete(l[0].id, vec![RowOutput::Token(9)], 0.001)
+        s.complete(l[0].id, vec![StepOutput::Token(9)], 0.001)
             .unwrap();
         let events = run(&mut s, 9, 10);
-        assert_eq!(events.last(), Some(&Event::Finished { request: 1 }));
+        assert_eq!(events.last(), Some(&Event::Finished { session: 1 }));
         assert_eq!(
             events
                 .iter()
@@ -2016,13 +2484,13 @@ mod tests {
     #[test]
     fn eos_and_max_new_finish_the_request() {
         let (mut s, _, _) = sched(8, 64);
-        submit(&mut s, 1, &[1, 2, 3], 100);
+        open(&mut s, 1, &[1, 2, 3], 100);
         let ev = run(&mut s, -1, 10);
         assert_eq!(
             ev,
             vec![
                 Event::Output {
-                    request: 1,
+                    session: 1,
                     stream: "ar.tokens".into(),
                     element: ElementOut {
                         pos: 0,
@@ -2030,10 +2498,10 @@ mod tests {
                         payload: Payload::Tokens(vec![-1])
                     }
                 },
-                Event::Finished { request: 1 }
+                Event::Finished { session: 1 }
             ]
         );
-        submit(&mut s, 2, &[1, 2, 3], 4);
+        open(&mut s, 2, &[1, 2, 3], 4);
         let ev = run(&mut s, 7, 10);
         assert_eq!(
             ev.iter()
@@ -2041,71 +2509,49 @@ mod tests {
                 .count(),
             4
         );
-        assert_eq!(ev.last(), Some(&Event::Finished { request: 2 }));
+        assert_eq!(ev.last(), Some(&Event::Finished { session: 2 }));
     }
 
     #[test]
-    fn a_prompt_given_at_submit_is_whole_and_one_given_later_streams_in() {
+    fn a_prompt_is_whole_at_submit_and_only_a_given_stream_takes_more() {
         let (mut s, _, _) = sched(8, 64);
-        submit(&mut s, 1, &[1, 2], 1);
-        assert_eq!(s.append(1, 0, &[3]), Err("node takes no prompt".into()));
-        s.abort(1);
-        let mut sampling = HashMap::new();
-        sampling.insert(
-            0,
-            SamplingParams {
-                max_new: 1,
-                eos: vec![-1],
-                ..Default::default()
-            },
-        );
-        s.submit(
-            2,
-            lm_plan(),
-            HashMap::new(),
-            sampling,
-            HashMap::new(),
-            HashMap::new(),
-            0,
-            HashMap::new(),
-        )
-        .unwrap();
-        assert!(s.tick(0).is_empty(), "nothing to run before the prompt");
-        assert_eq!(s.close(2, 0), Err("an empty prompt".into()));
-        s.append(2, 0, &[1, 2, 3]).unwrap();
-        // What has come runs, but an open prompt samples nothing.
-        let l = s.tick(0).remove(0);
-        let RowKind::Autoregressive { tokens, sample, .. } = &l.rows[0].kind else {
-            panic!()
-        };
-        assert_eq!((tokens.as_slice(), *sample), ([1, 2, 3].as_slice(), false));
-        s.complete(l.id, vec![RowOutput::Nothing], 0.001).unwrap();
-        s.append(2, 0, &[4]).unwrap();
-        s.close(2, 0).unwrap();
-        let l = s.tick(0).remove(0);
-        let RowKind::Autoregressive { tokens, sample, .. } = &l.rows[0].kind else {
-            panic!()
-        };
-        assert_eq!((tokens.as_slice(), *sample), ([4].as_slice(), true));
-        s.complete(l.id, vec![RowOutput::Token(9)], 0.001).unwrap();
+        open(&mut s, 1, &[1, 2], 1);
         assert_eq!(
-            s.drain_events().last(),
-            Some(&Event::Finished { request: 2 })
+            s.append(1, 0, &[(Payload::Tokens(vec![3]), 1)]),
+            Err("the client cannot give ar.tokens, which a node writes".into())
         );
+        assert_eq!(
+            s.close(1, 0),
+            Err("the client cannot give ar.tokens, which a node writes".into())
+        );
+        for prompt in [None, Some(Payload::Tokens(vec![]))] {
+            let prompts: HashMap<usize, Payload> = prompt.into_iter().map(|p| (0, p)).collect();
+            let err = s.open(
+                2,
+                lm_pipeline(),
+                prompts,
+                HashMap::new(),
+                HashMap::new(),
+                HashMap::new(),
+                0,
+                HashMap::new(),
+            );
+            assert_eq!(err, Err("node ar needs a prompt of tokens".into()));
+        }
     }
 
     #[test]
     fn requests_share_a_launch_and_respect_the_budget() {
         let (mut s, _, _) = sched(8, 6);
-        submit(&mut s, 1, &[1, 2, 3, 4], 1);
-        submit(&mut s, 2, &[5, 6, 7, 8], 1);
-        let l = s.tick(0);
-        assert_eq!(l[0].rows.len(), 2);
-        let RowKind::Autoregressive { tokens, .. } = &l[0].rows[0].kind else {
+        open(&mut s, 1, &[1, 2, 3, 4], 1);
+        open(&mut s, 2, &[5, 6, 7, 8], 1);
+        let l = s.schedule(0);
+        assert_eq!(l[0].steps.len(), 2);
+        let StepKind::Autoregressive { tokens, .. } = &l[0].steps[0].kind else {
             panic!()
         };
         assert_eq!(tokens.len(), 4);
-        let RowKind::Autoregressive { tokens, .. } = &l[0].rows[1].kind else {
+        let StepKind::Autoregressive { tokens, .. } = &l[0].steps[1].kind else {
             panic!()
         };
         assert_eq!(tokens.len(), 2);
@@ -2115,12 +2561,12 @@ mod tests {
     #[test]
     fn a_position_may_carry_several_tokens() {
         let (mut s, _, _) = sched(8, 64);
-        submit(&mut s, 1, &[1, 2], 2);
-        let l = s.tick(0);
-        s.complete(l[0].id, vec![RowOutput::Position(vec![7, 30, 31])], 0.001)
+        open(&mut s, 1, &[1, 2], 2);
+        let l = s.schedule(0);
+        s.complete(l[0].id, vec![StepOutput::Position(vec![7, 30, 31])], 0.001)
             .unwrap();
-        let l = s.tick(0);
-        let RowKind::Autoregressive { tokens, .. } = &l[0].rows[0].kind else {
+        let l = s.schedule(0);
+        let StepKind::Autoregressive { tokens, .. } = &l[0].steps[0].kind else {
             panic!()
         };
         assert_eq!(
@@ -2128,7 +2574,7 @@ mod tests {
             &vec![7],
             "the node continues from the position's first token"
         );
-        s.complete(l[0].id, vec![RowOutput::Position(vec![8, 40, 41])], 0.001)
+        s.complete(l[0].id, vec![StepOutput::Position(vec![8, 40, 41])], 0.001)
             .unwrap();
         let positions: Vec<Payload> = s
             .drain_events()
@@ -2162,9 +2608,9 @@ mod tests {
                 ..Default::default()
             },
         );
-        s.submit(
+        s.open(
             1,
-            lm_plan(),
+            lm_pipeline(),
             prompts,
             sampling,
             HashMap::new(),
@@ -2173,34 +2619,35 @@ mod tests {
             HashMap::new(),
         )
         .unwrap();
-        let steps = |l: &Launch| match &l.rows[0].kind {
-            RowKind::Autoregressive {
-                steps,
+        let shape = |l: &Batch| match &l.steps[0].kind {
+            StepKind::Autoregressive {
+                decode_steps: steps,
                 start,
                 pages,
                 ..
             } => (*steps, *start, pages.len()),
             _ => panic!(),
         };
-        // The prompt samples one token; decode then takes four a launch, with pages for all four.
-        let l = s.tick(0).remove(0);
-        assert_eq!(steps(&l).0, 1);
-        s.complete(l.id, vec![RowOutput::Token(10)], 0.001).unwrap();
-        let l = s.tick(0).remove(0);
-        assert_eq!(steps(&l), (4, 3, 2)); // positions 3..7 over pages of four
+        // The prompt samples one token; decode then takes four a batch, with pages for all four.
+        let l = s.schedule(0).remove(0);
+        assert_eq!(shape(&l).0, 1);
+        s.complete(l.id, vec![StepOutput::Token(10)], 0.001)
+            .unwrap();
+        let l = s.schedule(0).remove(0);
+        assert_eq!(shape(&l), (4, 3, 2)); // positions 3..7 over pages of four
         s.complete(
             l.id,
-            vec![RowOutput::Tokens(vec![11, 12, 13, 14], Vec::new())],
+            vec![StepOutput::Tokens(vec![11, 12, 13, 14], Vec::new())],
             0.001,
         )
         .unwrap();
-        // Four tokens in: the next launch starts after them; nine at most, so four left.
-        let l = s.tick(0).remove(0);
-        assert_eq!(steps(&l), (4, 7, 3));
+        // Four tokens in: the next batch starts after them; nine at most, so four left.
+        let l = s.schedule(0).remove(0);
+        assert_eq!(shape(&l), (4, 7, 3));
         // The end in the middle finishes the answer; what came after it is dropped.
         s.complete(
             l.id,
-            vec![RowOutput::Tokens(vec![15, 99, 16], Vec::new())],
+            vec![StepOutput::Tokens(vec![15, 99, 16], Vec::new())],
             0.001,
         )
         .unwrap();
@@ -2216,7 +2663,7 @@ mod tests {
             })
             .collect();
         assert_eq!(out, [10, 11, 12, 13, 14, 15, 99]);
-        assert!(s.tick(0).is_empty());
+        assert!(s.schedule(0).is_empty());
     }
 
     #[test]
@@ -2234,9 +2681,9 @@ mod tests {
                 ..Default::default()
             },
         );
-        s.submit(
+        s.open(
             1,
-            lm_plan(),
+            lm_pipeline(),
             prompts,
             sampling,
             HashMap::new(),
@@ -2247,12 +2694,12 @@ mod tests {
         .unwrap();
         let mut seen = Vec::new();
         for tok in [3, 7, 7] {
-            let l = s.tick(0).remove(0);
-            let RowKind::Autoregressive { context, .. } = &l.rows[0].kind else {
+            let l = s.schedule(0).remove(0);
+            let StepKind::Autoregressive { context, .. } = &l.steps[0].kind else {
                 panic!()
             };
             seen.push(context.clone());
-            s.complete(l.id, vec![RowOutput::Token(tok)], 0.001)
+            s.complete(l.id, vec![StepOutput::Token(tok)], 0.001)
                 .unwrap();
         }
         // The prompt chunk samples too; then each decode step: the set before its token, not the history.
@@ -2262,7 +2709,7 @@ mod tests {
     #[test]
     fn deadlines_order_the_batch() {
         let (mut s, _, _) = sched(8, 64);
-        submit(&mut s, 1, &[1, 2], 1);
+        open(&mut s, 1, &[1, 2], 1);
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(vec![3, 4]));
         let mut clocks = HashMap::new();
@@ -2274,9 +2721,9 @@ mod tests {
                 lead_ns: 0,
             },
         );
-        s.submit(
+        s.open(
             2,
-            lm_plan(),
+            lm_pipeline(),
             prompts,
             HashMap::new(),
             clocks,
@@ -2285,12 +2732,12 @@ mod tests {
             HashMap::new(),
         )
         .unwrap();
-        let l = s.tick(0);
-        assert_eq!(l[0].rows[0].request, 2);
-        assert_eq!(l[0].rows[1].request, 1);
+        let l = s.schedule(0);
+        assert_eq!(l[0].steps[0].session, 2);
+        assert_eq!(l[0].steps[1].session, 1);
     }
 
-    /// Two prompts of two tokens due at `due_ns`, on a stepper that has learned a row costs 10 ms.
+    /// Two prompts of two tokens due at `due_ns`, on a stepper that has learned a step costs 10 ms.
     fn two_dated_prompts(due_ns: u64) -> Scheduler {
         let (mut s, _, _) = sched(8, 64);
         for k in 1..=12u64 {
@@ -2313,9 +2760,9 @@ mod tests {
                     lead_ns: 0,
                 },
             );
-            s.submit(
+            s.open(
                 id,
-                lm_plan(),
+                lm_pipeline(),
                 prompts,
                 HashMap::new(),
                 clocks,
@@ -2329,36 +2776,106 @@ mod tests {
     }
 
     #[test]
+    fn a_batch_with_slack_but_nothing_coming_goes_now() {
+        let (mut s, _, _) = sched(8, 64);
+        // Two dated sessions: text due at 1 s and 2 s on the clock, each a token a second.
+        for (id, start) in [(1u64, 1_000_000_000u64), (2, 2_000_000_000)] {
+            let mut prompts = HashMap::new();
+            prompts.insert(0, Payload::Tokens(vec![1, 2]));
+            let mut sampling = HashMap::new();
+            sampling.insert(
+                0,
+                SamplingParams {
+                    max_new: 4,
+                    eos: vec![],
+                    ..Default::default()
+                },
+            );
+            let mut clocks = HashMap::new();
+            clocks.insert(
+                0,
+                Clock {
+                    start_ns: start,
+                    rate: 1.0,
+                    lead_ns: 0,
+                },
+            );
+            s.open(
+                id,
+                lm_pipeline(),
+                prompts,
+                sampling,
+                clocks,
+                HashMap::new(),
+                0,
+                HashMap::new(),
+            )
+            .unwrap();
+        }
+        // Without a prediction (no samples, no period) nothing is held: the prompts run at once.
+        let l = s.schedule(0);
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].steps.len(), 2);
+        assert_eq!(s.wake(), None);
+        s.complete(
+            l[0].id,
+            vec![StepOutput::Token(5), StepOutput::Token(5)],
+            0.01,
+        )
+        .unwrap();
+        // The prompts made position 0 of each.  With a period of 10 ms, position 1 (due at 2 s and 3 s) has
+        // slack; but no stream the client gives is open, so nothing more is coming that waiting could take
+        // along, and the batch goes now rather than idle the stepper until 2 s.
+        s.steppers[0].spec.period = Some(0.01);
+        let l = s.schedule(0);
+        assert_eq!(l.len(), 1, "both steps go in one batch");
+        assert_eq!(l[0].steps.len(), 2);
+        assert_eq!(s.wake(), None);
+        s.complete(
+            l[0].id,
+            vec![StepOutput::Token(5), StepOutput::Token(5)],
+            0.01,
+        )
+        .unwrap();
+        // An undated session beside them: the batch goes now, as before, and takes the dated along.
+        open(&mut s, 3, &[7, 8, 9], 2);
+        let l = s.schedule(2_000_000_000);
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].steps.len(), 3);
+        assert_eq!(s.wake(), None);
+    }
+
+    #[test]
     fn a_row_that_would_make_an_on_time_batch_late_waits() {
-        let mut s = two_dated_prompts(1_000_000_000 + 15_000_000); // 15 ms of slack: room for one row
-        assert_eq!(s.tick(1_000_000_000)[0].rows.len(), 1);
+        let mut s = two_dated_prompts(1_000_000_000 + 15_000_000); // 15 ms of slack: room for one step
+        assert_eq!(s.schedule(1_000_000_000)[0].steps.len(), 1);
     }
 
     #[test]
     fn a_batch_late_anyway_still_batches() {
         let mut s = two_dated_prompts(0); // due long ago: splitting would make the second later still
-        assert_eq!(s.tick(1_000_000_000)[0].rows.len(), 2);
+        assert_eq!(s.schedule(1_000_000_000)[0].steps.len(), 2);
     }
 
     #[test]
     fn admission_waits_for_memory() {
         // 2 chunks of 2 MB = 8 pages of 512 KB, 4 tokens each.
         let (mut s, _, kv) = sched(4, 64);
-        submit(&mut s, 1, &(0..20).collect::<Vec<i32>>(), 50);
-        submit(&mut s, 2, &(100..120).collect::<Vec<i32>>(), 50);
-        let l = s.tick(0);
-        assert_eq!(l[0].rows.len(), 1, "second request does not fit");
-        assert_eq!(l[0].rows[0].request, 1);
-        s.complete(l[0].id, vec![RowOutput::Token(1)], 0.001)
+        open(&mut s, 1, &(0..20).collect::<Vec<i32>>(), 50);
+        open(&mut s, 2, &(100..120).collect::<Vec<i32>>(), 50);
+        let l = s.schedule(0);
+        assert_eq!(l[0].steps.len(), 1, "second session does not fit");
+        assert_eq!(l[0].steps[0].session, 1);
+        s.complete(l[0].id, vec![StepOutput::Token(1)], 0.001)
             .unwrap();
         assert_eq!(s.arena.available(kv), 3);
-        // Request 1 keeps decoding; request 2 keeps waiting: its pages are
-        // held by a running request, so nothing is evictable.
+        // Session 1 keeps decoding; session 2 keeps waiting: its pages are
+        // held by a running session, so nothing is evictable.
         for _ in 0..3 {
-            let l = s.tick(0);
-            assert_eq!(l[0].rows.len(), 1);
-            assert_eq!(l[0].rows[0].request, 1);
-            s.complete(l[0].id, vec![RowOutput::Token(1)], 0.001)
+            let l = s.schedule(0);
+            assert_eq!(l[0].steps.len(), 1);
+            assert_eq!(l[0].steps[0].session, 1);
+            s.complete(l[0].id, vec![StepOutput::Token(1)], 0.001)
                 .unwrap();
         }
         assert_eq!(s.arena.available(kv), 2);
@@ -2367,25 +2884,25 @@ mod tests {
     #[test]
     fn preempted_request_recovers_from_the_cache() {
         let (mut s, _, kv) = sched(4, 64);
-        submit(&mut s, 1, &(0..20).collect::<Vec<i32>>(), 50);
+        open(&mut s, 1, &(0..20).collect::<Vec<i32>>(), 50);
         for _ in 0..4 {
-            let l = s.tick(0);
-            s.complete(l[0].id, vec![RowOutput::Token(1)], 0.001)
+            let l = s.schedule(0);
+            s.complete(l[0].id, vec![StepOutput::Token(1)], 0.001)
                 .unwrap();
         }
-        // 23 tokens computed: 5 full blocks in the index plus one partial page.
+        // 23 tokens num_computed_tokens: 5 full blocks in the index plus one partial page.
         assert_eq!(s.arena.available(kv), 2);
         assert!(s.preempt(u64::MAX));
         assert_eq!(s.arena.available(kv), 3);
         assert_eq!(s.arena.index_len(), 5);
         // 24 tokens known, 20 come back from the cache, 4 are recomputed.
-        let l = s.tick(0);
-        let RowKind::Autoregressive {
+        let l = s.schedule(0);
+        let StepKind::Autoregressive {
             tokens,
             start,
             pages,
             ..
-        } = &l[0].rows[0].kind
+        } = &l[0].steps[0].kind
         else {
             panic!()
         };
@@ -2394,70 +2911,72 @@ mod tests {
 
     #[test]
     fn running_request_preempts_a_newer_one_when_memory_runs_out() {
-        // 8 pages.  Two 12-token requests take 3 pages each and both decode;
+        // 8 pages.  Two 12-token sessions take 3 pages each and both decode;
         // at 16 tokens each they need a 5th page and only one can have it.
         let (mut s, _, kv) = sched(4, 64);
-        submit(&mut s, 1, &(0..12).collect::<Vec<i32>>(), 50);
-        submit(&mut s, 2, &(100..112).collect::<Vec<i32>>(), 50);
+        open(&mut s, 1, &(0..12).collect::<Vec<i32>>(), 50);
+        open(&mut s, 2, &(100..112).collect::<Vec<i32>>(), 50);
         for _ in 0..5 {
-            let l = s.tick(0);
-            let outs = l[0].rows.iter().map(|_| RowOutput::Token(1)).collect();
+            let l = s.schedule(0);
+            let outs = l[0].steps.iter().map(|_| StepOutput::Token(1)).collect();
             s.complete(l[0].id, outs, 0.001).unwrap();
         }
         assert_eq!(s.arena.available(kv), 0);
-        // Both need another page for token 17: request 2 is preempted and
-        // request 1 takes its partial page.
-        let l = s.tick(0);
-        assert_eq!(l[0].rows.len(), 1);
-        assert_eq!(l[0].rows[0].request, 1);
-        let RowKind::Autoregressive { pages, .. } = &l[0].rows[0].kind else {
+        // Both need another page for token 17: session 2 is preempted and
+        // session 1 takes its partial page.
+        let l = s.schedule(0);
+        assert_eq!(l[0].steps.len(), 1);
+        assert_eq!(l[0].steps[0].session, 1);
+        let StepKind::Autoregressive { pages, .. } = &l[0].steps[0].kind else {
             panic!()
         };
         assert_eq!(pages.len(), 5);
-        let req = &s.requests[&2];
+        let session = &s.sessions[&2];
         let NodeState::Autoregressive {
-            computed, pages, ..
-        } = &req.nodes[0]
+            num_computed_tokens,
+            pages,
+            ..
+        } = &session.nodes[0]
         else {
             panic!()
         };
-        assert_eq!((*computed, pages.len()), (0, 0));
+        assert_eq!((*num_computed_tokens, pages.len()), (0, 0));
     }
 
     #[test]
     fn prefix_cache_skips_computed_blocks() {
         let (mut s, _, _) = sched(8, 64);
-        submit(&mut s, 1, &[1, 2, 3, 4, 5, 6, 7, 8, 9], 1);
+        open(&mut s, 1, &[1, 2, 3, 4, 5, 6, 7, 8, 9], 1);
         let ev = run(&mut s, 7, 10);
-        assert_eq!(ev.last(), Some(&Event::Finished { request: 1 }));
+        assert_eq!(ev.last(), Some(&Event::Finished { session: 1 }));
         // Same 8-token prefix: two blocks come from the cache.
-        submit(&mut s, 2, &[1, 2, 3, 4, 5, 6, 7, 8, 42], 1);
-        let l = s.tick(0);
-        let RowKind::Autoregressive {
+        open(&mut s, 2, &[1, 2, 3, 4, 5, 6, 7, 8, 42], 1);
+        let l = s.schedule(0);
+        let StepKind::Autoregressive {
             tokens,
             start,
             pages,
             ..
-        } = &l[0].rows[0].kind
+        } = &l[0].steps[0].kind
         else {
             panic!()
         };
         assert_eq!((tokens.as_slice(), *start), ([42].as_slice(), 8));
         assert_eq!(pages.len(), 3);
         // A prompt that is exactly the cached blocks recomputes its last token.
-        s.complete(l[0].id, vec![RowOutput::Token(7)], 0.001)
+        s.complete(l[0].id, vec![StepOutput::Token(7)], 0.001)
             .unwrap();
         run(&mut s, 7, 10);
-        submit(&mut s, 3, &[1, 2, 3, 4, 5, 6, 7, 8], 1);
-        let l = s.tick(0);
-        let RowKind::Autoregressive { tokens, start, .. } = &l[0].rows[0].kind else {
+        open(&mut s, 3, &[1, 2, 3, 4, 5, 6, 7, 8], 1);
+        let l = s.schedule(0);
+        let StepKind::Autoregressive { tokens, start, .. } = &l[0].steps[0].kind else {
             panic!()
         };
         assert_eq!((tokens.as_slice(), *start), ([8].as_slice(), 7));
     }
 
-    fn window_plan() -> Plan {
-        let mut p = Plan::default();
+    fn window_pipeline() -> Pipeline {
+        let mut p = Pipeline::default();
         let ar = p.add("ar", "ar", None, &["tokens"], 4);
         p.outputs = p.add("window", "window", Some(ar[0]), &["out"], 1 << 20);
         p
@@ -2465,23 +2984,26 @@ mod tests {
 
     fn window_sched() -> Scheduler {
         let (mut s, _, _) = sched(8, 64);
-        s.register(StepperSpec {
+        s.register(Manifest {
             name: "window".into(),
             advance: Advance::Window {
                 stride: 2,
                 lookback: 2,
                 first: 0,
             },
-            kv: None,
+            kv_class: None,
+            tokens_per_page: 0,
             state_bytes_per_token: 0,
             state_pages: None,
-            max_tokens: 64,
-            max_rows: 8,
+            max_num_batched_tokens: 64,
+            max_batch_size: 8,
             period: Some(0.01),
             budget: Some(0.005),
             emit: None,
             emit_extra: 2,
             decode_steps: 1,
+            per_element: 1,
+            sliding_window: 0,
         });
         s
     }
@@ -2500,9 +3022,9 @@ mod tests {
                 ..Default::default()
             },
         );
-        s.submit(
+        s.open(
             1,
-            window_plan(),
+            window_pipeline(),
             prompts,
             sampling,
             HashMap::new(),
@@ -2514,21 +3036,21 @@ mod tests {
         let mut seen: Vec<(u64, u64, u64)> = Vec::new(); // (from, to, n elements)
         let mut outputs = 0;
         for _ in 0..20 {
-            let launches = s.tick(0);
-            if launches.is_empty() {
+            let batches = s.schedule(0);
+            if batches.is_empty() {
                 break;
             }
-            for l in launches {
+            for l in batches {
                 let outs = l
-                    .rows
+                    .steps
                     .iter()
                     .map(|r| match &r.kind {
-                        RowKind::Autoregressive { .. } => RowOutput::Token(3),
-                        RowKind::Window {
+                        StepKind::Autoregressive { .. } => StepOutput::Token(3),
+                        StepKind::Window {
                             elements, from, to, ..
                         } => {
                             seen.push((*from, *to, elements.len() as u64));
-                            RowOutput::Elements(vec![(Payload::Bytes(vec![0, 0]), 2)])
+                            StepOutput::Elements(vec![(Payload::Bytes(vec![0, 0]), 2)])
                         }
                         _ => unreachable!(),
                     })
@@ -2549,8 +3071,8 @@ mod tests {
     #[test]
     fn a_stepper_in_flight_gets_no_second_launch_while_others_run_on() {
         let mut s = window_sched();
-        let mut p = window_plan();
-        p.streams[0].window = 64;
+        let mut p = window_pipeline();
+        p.streams[0].buffer = 64;
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(vec![1]));
         let mut sampling = HashMap::new();
@@ -2562,7 +3084,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        s.submit(
+        s.open(
             1,
             p,
             prompts,
@@ -2576,15 +3098,15 @@ mod tests {
         // The window takes its first two tokens and stays out; the ar node goes on without it.
         let mut held = None;
         for _ in 0..8 {
-            for l in s.tick(0) {
-                match &l.rows[0].kind {
-                    RowKind::Autoregressive { .. } => {
-                        s.complete(l.id, vec![RowOutput::Token(3)], 0.001).unwrap()
+            for l in s.schedule(0) {
+                match &l.steps[0].kind {
+                    StepKind::Autoregressive { .. } => {
+                        s.complete(l.id, vec![StepOutput::Token(3)], 0.001).unwrap()
                     }
-                    RowKind::Window { .. } => {
+                    StepKind::Window { .. } => {
                         assert!(
                             held.is_none(),
-                            "a second window launch while the first is in flight"
+                            "a second window batch while the first is in flight"
                         );
                         held = Some(l.id);
                     }
@@ -2595,16 +3117,16 @@ mod tests {
         let held = held.expect("the window ran");
         s.complete(
             held,
-            vec![RowOutput::Elements(vec![(Payload::Bytes(vec![0]), 1)])],
+            vec![StepOutput::Elements(vec![(Payload::Bytes(vec![0]), 1)])],
             0.001,
         )
         .unwrap();
         // Back from flight, it takes everything the ar node made meanwhile.
         let l = s
-            .tick(0)
+            .schedule(0)
             .into_iter()
-            .find(|l| matches!(l.rows[0].kind, RowKind::Window { .. }));
-        let Some(RowKind::Window { from, to, .. }) = l.map(|l| l.rows[0].kind.clone()) else {
+            .find(|l| matches!(l.steps[0].kind, StepKind::Window { .. }));
+        let Some(StepKind::Window { from, to, .. }) = l.map(|l| l.steps[0].kind.clone()) else {
             panic!("the window runs again")
         };
         assert_eq!((from, to), (0, 4));
@@ -2618,7 +3140,7 @@ mod tests {
             lookback: 0,
             first: 2,
         };
-        let mut p = Plan::default();
+        let mut p = Pipeline::default();
         let ar = p.add("ar", "ar", None, &["tokens"], 16);
         p.outputs = p.add("window", "window", Some(ar[0]), &["out"], 1 << 20);
         let mut prompts = HashMap::new();
@@ -2632,7 +3154,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        s.submit(
+        s.open(
             1,
             p,
             prompts,
@@ -2645,19 +3167,19 @@ mod tests {
         .unwrap();
         let mut seen: Vec<(u64, u64)> = Vec::new();
         for _ in 0..40 {
-            let launches = s.tick(0);
-            if launches.is_empty() {
+            let batches = s.schedule(0);
+            if batches.is_empty() {
                 break;
             }
-            for l in launches {
+            for l in batches {
                 let outs = l
-                    .rows
+                    .steps
                     .iter()
                     .map(|r| match &r.kind {
-                        RowKind::Autoregressive { .. } => RowOutput::Token(3),
-                        RowKind::Window { from, to, .. } => {
+                        StepKind::Autoregressive { .. } => StepOutput::Token(3),
+                        StepKind::Window { from, to, .. } => {
                             seen.push((*from, *to));
-                            RowOutput::Elements(vec![(Payload::Bytes(vec![0]), 1)])
+                            StepOutput::Elements(vec![(Payload::Bytes(vec![0]), 1)])
                         }
                         _ => unreachable!(),
                     })
@@ -2676,30 +3198,33 @@ mod tests {
         // ar -> filter (stride 1) -> window (stride 2).  The filter drops the
         // final token, so the window's input closes with nothing pending.
         let mut s = window_sched();
-        s.register(StepperSpec {
+        s.register(Manifest {
             name: "filter".into(),
             advance: Advance::Window {
                 stride: 1,
                 lookback: 0,
                 first: 0,
             },
-            kv: None,
+            kv_class: None,
+            tokens_per_page: 0,
             state_bytes_per_token: 0,
             state_pages: None,
-            max_tokens: 64,
-            max_rows: 8,
+            max_num_batched_tokens: 64,
+            max_batch_size: 8,
             period: None,
             budget: None,
             emit: None,
             emit_extra: 2,
             decode_steps: 1,
+            per_element: 1,
+            sliding_window: 0,
         });
         s.steppers[1].spec.advance = Advance::Window {
             stride: 2,
             lookback: 0,
             first: 0,
         };
-        let mut p = Plan::default();
+        let mut p = Pipeline::default();
         let ar = p.add("ar", "ar", None, &["tokens"], 8);
         let kept = p.add("filter", "filter", Some(ar[0]), &["tokens"], 8);
         p.outputs = p.add("window", "window", Some(kept[0]), &["out"], 1 << 20);
@@ -2714,7 +3239,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        s.submit(
+        s.open(
             1,
             p,
             prompts,
@@ -2728,29 +3253,29 @@ mod tests {
         let mut produced = 0;
         let mut window_launches = Vec::new();
         for _ in 0..30 {
-            let ls = s.tick(0);
+            let ls = s.schedule(0);
             if ls.is_empty() {
                 break;
             }
             for l in ls {
                 let outs = l
-                    .rows
+                    .steps
                     .iter()
                     .map(|r| match (l.stepper, &r.kind) {
-                        (_, RowKind::Autoregressive { .. }) => {
+                        (_, StepKind::Autoregressive { .. }) => {
                             produced += 1;
-                            RowOutput::Token(if produced == 5 { 9 } else { 3 })
+                            StepOutput::Token(if produced == 5 { 9 } else { 3 })
                         }
-                        (2, RowKind::Window { elements, .. }) => RowOutput::Elements(
+                        (2, StepKind::Window { elements, .. }) => StepOutput::Elements(
                             elements
                                 .iter()
                                 .filter(|e| e.payload != Payload::Tokens(vec![9]))
                                 .map(|_| (Payload::Tokens(vec![3]), 1))
                                 .collect(),
                         ),
-                        (_, RowKind::Window { fresh, last, .. }) => {
+                        (_, StepKind::Window { fresh, last, .. }) => {
                             window_launches.push((*fresh, *last));
-                            RowOutput::Elements(if *fresh > 0 {
+                            StepOutput::Elements(if *fresh > 0 {
                                 vec![(Payload::Bytes(vec![0, 0]), 2)]
                             } else {
                                 vec![]
@@ -2765,7 +3290,7 @@ mod tests {
         assert_eq!(window_launches, vec![(2, false), (2, false), (0, true)]);
         assert!(matches!(
             s.drain_events().last(),
-            Some(Event::Finished { request: 1 })
+            Some(Event::Finished { session: 1 })
         ));
         assert!(s.is_empty());
     }
@@ -2773,19 +3298,19 @@ mod tests {
     #[test]
     fn deadline_propagates_upstream() {
         let s = window_sched();
-        let mut req = Request {
-            plan: window_plan(),
+        let mut session = Session {
+            pipeline: window_pipeline(),
             steppers: vec![0, 1],
             nodes: vec![
                 NodeState::Autoregressive {
                     tokens: vec![1],
-                    computed: 1,
+                    num_computed_tokens: 1,
                     pages: vec![],
+                    base: 0,
                     state: vec![],
                     indexed: 0,
                     hashes: vec![],
                     generated: 0,
-                    prompt_closed: true,
                     sampling: Default::default(),
                     reading: None,
                     cond: None,
@@ -2814,14 +3339,16 @@ mod tests {
             failed: false,
         };
         // The window produces 2 positions per step; its period is 10 ms.
-        req.streams[1].push(Payload::Bytes(vec![0, 0]), 2).unwrap();
-        if let NodeState::Window { consumed, .. } = &mut req.nodes[1] {
+        session.streams[1]
+            .push(Payload::Bytes(vec![0, 0]), 2)
+            .unwrap();
+        if let NodeState::Window { consumed, .. } = &mut session.nodes[1] {
             *consumed = 2;
         }
         // Token 2 goes to the window's step 1, whose output starts at position 2 -> 2 s.
-        assert_eq!(s.deadline(&req, 0, 2), Some(2_000_000_000 - 10_000_000));
-        assert_eq!(s.deadline(&req, 0, 3), Some(2_000_000_000 - 10_000_000));
-        assert_eq!(s.deadline(&req, 0, 4), Some(4_000_000_000 - 10_000_000));
+        assert_eq!(s.deadline(&session, 0, 2), Some(2_000_000_000 - 10_000_000));
+        assert_eq!(s.deadline(&session, 0, 3), Some(2_000_000_000 - 10_000_000));
+        assert_eq!(s.deadline(&session, 0, 4), Some(4_000_000_000 - 10_000_000));
     }
 
     #[test]
@@ -2838,9 +3365,9 @@ mod tests {
                 ..Default::default()
             },
         );
-        s.submit(
+        s.open(
             1,
-            window_plan(),
+            window_pipeline(),
             prompts,
             sampling,
             HashMap::new(),
@@ -2851,14 +3378,14 @@ mod tests {
         .unwrap();
         // Prefill + 4 decodes; the window consumes the first 2 tokens.
         for _ in 0..6 {
-            for l in s.tick(0) {
+            for l in s.schedule(0) {
                 let outs = l
-                    .rows
+                    .steps
                     .iter()
                     .map(|r| match &r.kind {
-                        RowKind::Autoregressive { .. } => RowOutput::Token(5),
-                        RowKind::Window { .. } => {
-                            RowOutput::Elements(vec![(Payload::Bytes(vec![0, 0]), 2)])
+                        StepKind::Autoregressive { .. } => StepOutput::Token(5),
+                        StepKind::Window { .. } => {
+                            StepOutput::Elements(vec![(Payload::Bytes(vec![0, 0]), 2)])
                         }
                         _ => unreachable!(),
                     })
@@ -2867,20 +3394,20 @@ mod tests {
             }
         }
         s.drain_events();
-        let req = &s.requests[&1];
-        let NodeState::Autoregressive { generated, .. } = &req.nodes[0] else {
+        let session = &s.sessions[&1];
+        let NodeState::Autoregressive { generated, .. } = &session.nodes[0] else {
             panic!()
         };
         assert!(*generated >= 3, "generated {generated}");
         s.truncate(1, 0, 1).unwrap();
-        let req = &s.requests[&1];
+        let session = &s.sessions[&1];
         let NodeState::Autoregressive {
             tokens,
             generated,
-            computed,
+            num_computed_tokens,
             done,
             ..
-        } = &req.nodes[0]
+        } = &session.nodes[0]
         else {
             panic!()
         };
@@ -2888,19 +3415,83 @@ mod tests {
             (tokens.as_slice(), *generated, *done),
             ([1, 2, 3, 5].as_slice(), 1, false)
         );
-        assert!(*computed <= 4);
-        assert_eq!(req.streams[0].head(), 1);
-        let NodeState::Window { consumed, .. } = &req.nodes[1] else {
+        assert!(*num_computed_tokens <= 4);
+        assert_eq!(session.streams[0].head(), 1);
+        let NodeState::Window { consumed, .. } = &session.nodes[1] else {
             panic!()
         };
         assert_eq!(*consumed, 0);
-        assert_eq!(req.streams[1].head(), 0);
+        assert_eq!(session.streams[1].head(), 0);
         // Generation resumes from the kept token.
-        let l = s.tick(0);
-        let RowKind::Autoregressive { tokens, start, .. } = &l[0].rows[0].kind else {
+        let l = s.schedule(0);
+        let StepKind::Autoregressive { tokens, start, .. } = &l[0].steps[0].kind else {
             panic!()
         };
         assert_eq!(*start + tokens.len() as u64, 4);
+    }
+
+    #[test]
+    fn a_denoiser_with_more_steps_to_go_is_due_sooner() {
+        // Two videos on a denoiser of three steps, a step a period of 10 ms.  The first has one step left and
+        // is due at 1.000 s; the second has all three and is due at 1.010 s.  By their outputs the first is
+        // the earlier; by what each must still run, the second's next step is due at 0.990 s, and goes first.
+        let mut arena = Arena::new(8 * MB, 2 * MB);
+        let resident = arena.class("resident", MB);
+        let mut s = Scheduler::new(arena);
+        s.register(Manifest {
+            name: "denoise".into(),
+            advance: Advance::Denoise {
+                num_inference_steps: 3,
+            },
+            kv_class: None,
+            tokens_per_page: 0,
+            state_bytes_per_token: 0,
+            state_pages: Some((resident, 2)),
+            max_num_batched_tokens: 8,
+            max_batch_size: 8,
+            period: Some(0.01),
+            budget: None,
+            emit: None,
+            emit_extra: 2,
+            decode_steps: 1,
+            per_element: 1,
+            sliding_window: 0,
+        });
+        let video = |s: &mut Scheduler, id: SessionId, due_ns: u64| {
+            let mut p = Pipeline::default();
+            p.outputs = p.add("denoise", "denoise", None, &["out"], 4);
+            let mut prompts = HashMap::new();
+            prompts.insert(0, Payload::Tokens(vec![207]));
+            let mut clocks = HashMap::new();
+            clocks.insert(
+                0,
+                Clock {
+                    start_ns: due_ns,
+                    rate: 1.0,
+                    lead_ns: 0,
+                },
+            );
+            s.open(
+                id,
+                p,
+                prompts,
+                HashMap::new(),
+                clocks,
+                HashMap::new(),
+                0,
+                HashMap::new(),
+            )
+            .unwrap();
+        };
+        video(&mut s, 1, 1_000_000_000);
+        for _ in 0..2 {
+            let l = s.schedule(0).remove(0);
+            s.complete(l.id, vec![StepOutput::Nothing], 0.01).unwrap();
+        }
+        video(&mut s, 2, 1_010_000_000);
+        let l = s.schedule(0).remove(0);
+        let order: Vec<SessionId> = l.steps.iter().map(|r| r.session).collect();
+        assert_eq!(order, vec![2, 1]);
     }
 
     #[test]
@@ -2908,25 +3499,30 @@ mod tests {
         let mut arena = Arena::new(8 * MB, 2 * MB);
         let resident = arena.class("resident", MB);
         let mut s = Scheduler::new(arena);
-        s.register(StepperSpec {
+        s.register(Manifest {
             name: "denoise".into(),
-            advance: Advance::Denoise { steps: 3 },
-            kv: None,
+            advance: Advance::Denoise {
+                num_inference_steps: 3,
+            },
+            kv_class: None,
+            tokens_per_page: 0,
             state_bytes_per_token: 0,
             state_pages: Some((resident, 2)),
-            max_tokens: 8,
-            max_rows: 8,
+            max_num_batched_tokens: 8,
+            max_batch_size: 8,
             period: None,
             budget: None,
             emit: None,
             emit_extra: 2,
             decode_steps: 1,
+            per_element: 1,
+            sliding_window: 0,
         });
-        let mut p = Plan::default();
+        let mut p = Pipeline::default();
         p.outputs = p.add("denoise", "denoise", None, &["out"], 4);
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(vec![207]));
-        s.submit(
+        s.open(
             1,
             p,
             prompts,
@@ -2940,18 +3536,18 @@ mod tests {
         let mut steps = Vec::new();
         let mut events = Vec::new();
         for _ in 0..10 {
-            let launches = s.tick(0);
-            if launches.is_empty() {
+            let batches = s.schedule(0);
+            if batches.is_empty() {
                 break;
             }
-            for l in launches {
+            for l in batches {
                 let outs = l
-                    .rows
+                    .steps
                     .iter()
                     .map(|r| match &r.kind {
-                        RowKind::Denoise {
-                            step,
-                            steps: total,
+                        StepKind::Denoise {
+                            denoise_step: step,
+                            num_inference_steps: total,
                             pages,
                             elements,
                             cond,
@@ -2961,9 +3557,9 @@ mod tests {
                             assert_eq!(cond, &Some(Payload::Tokens(vec![207])));
                             steps.push(*step);
                             if step + 1 == *total {
-                                RowOutput::Elements(vec![(Payload::Bytes(vec![1]), 1)])
+                                StepOutput::Elements(vec![(Payload::Bytes(vec![1]), 1)])
                             } else {
-                                RowOutput::Nothing
+                                StepOutput::Nothing
                             }
                         }
                         _ => unreachable!(),
@@ -2975,18 +3571,18 @@ mod tests {
         }
         assert_eq!(steps, vec![0, 1, 2]);
         assert_eq!(events.len(), 2);
-        assert_eq!(events[1], Event::Finished { request: 1 });
+        assert_eq!(events[1], Event::Finished { session: 1 });
         assert_eq!(s.arena.available(resident), 8);
     }
 
     #[test]
     fn failed_launch_fails_its_requests_and_frees_memory() {
         let (mut s, _, kv) = sched(8, 64);
-        submit(&mut s, 1, &(0..10).collect::<Vec<i32>>(), 50);
-        submit(&mut s, 2, &(0..3).collect::<Vec<i32>>(), 50);
-        let l = s.tick(0);
-        assert_eq!(l[0].rows.len(), 2);
-        s.fail_launch(l[0].id, "kernel exploded").unwrap();
+        open(&mut s, 1, &(0..10).collect::<Vec<i32>>(), 50);
+        open(&mut s, 2, &(0..3).collect::<Vec<i32>>(), 50);
+        let l = s.schedule(0);
+        assert_eq!(l[0].steps.len(), 2);
+        s.fail_batch(l[0].id, "kernel exploded").unwrap();
         let ev = s.drain_events();
         assert_eq!(ev.len(), 2);
         assert!(ev
@@ -2994,15 +3590,15 @@ mod tests {
             .all(|e| matches!(e, Event::Failed { reason, .. } if reason == "kernel exploded")));
         assert!(s.is_empty());
         assert_eq!(s.arena.available(kv), 16);
-        assert!(s.fail_launch(l[0].id, "again").is_err());
+        assert!(s.fail_batch(l[0].id, "again").is_err());
     }
 
     #[test]
     fn abort_frees_everything() {
         let (mut s, _, kv) = sched(8, 64);
-        submit(&mut s, 1, &(0..10).collect::<Vec<i32>>(), 50);
-        let l = s.tick(0);
-        s.complete(l[0].id, vec![RowOutput::Token(1)], 0.001)
+        open(&mut s, 1, &(0..10).collect::<Vec<i32>>(), 50);
+        let l = s.schedule(0);
+        s.complete(l[0].id, vec![StepOutput::Token(1)], 0.001)
             .unwrap();
         s.abort(1);
         assert!(s.is_empty());
@@ -3036,8 +3632,8 @@ mod stateful_tests {
 
     const MB: usize = 1 << 20;
 
-    fn plan() -> Plan {
-        let mut p = Plan::default();
+    fn pipeline() -> Pipeline {
+        let mut p = Pipeline::default();
         p.outputs = p.add("ar", "recurrent", None, &["tokens"], 1 << 20);
         p
     }
@@ -3048,19 +3644,22 @@ mod stateful_tests {
         let kv = arena.class("kv", 512 * 1024);
         let state = arena.class("state", MB);
         let mut s = Scheduler::new(arena);
-        s.register(StepperSpec {
+        s.register(Manifest {
             name: "recurrent".into(),
             advance: Advance::Autoregressive,
-            kv: Some((kv, 4)),
+            kv_class: Some(kv),
+            tokens_per_page: 4,
             state_bytes_per_token: 0,
             state_pages: Some((state, 2)),
-            max_tokens: 64,
-            max_rows: 8,
+            max_num_batched_tokens: 64,
+            max_batch_size: 8,
             period: None,
             budget: None,
             emit: None,
             emit_extra: 2,
             decode_steps: 1,
+            per_element: 1,
+            sliding_window: 0,
         });
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens((0..9).collect()));
@@ -3073,9 +3672,9 @@ mod stateful_tests {
                 ..Default::default()
             },
         );
-        s.submit(
+        s.open(
             1,
-            plan(),
+            pipeline(),
             prompts,
             sampling,
             HashMap::new(),
@@ -3084,37 +3683,37 @@ mod stateful_tests {
             HashMap::new(),
         )
         .unwrap();
-        let l = s.tick(0);
-        let RowKind::Autoregressive {
+        let l = s.schedule(0);
+        let StepKind::Autoregressive {
             state: st, pages, ..
-        } = &l[0].rows[0].kind
+        } = &l[0].steps[0].kind
         else {
             panic!()
         };
         assert_eq!((st.len(), pages.len()), (2, 3));
         // One chunk became a state slab, one a KV slab; two chunks remain free.
         assert_eq!(s.arena.available(state), 4);
-        s.complete(l[0].id, vec![RowOutput::Token(5)], 0.001)
+        s.complete(l[0].id, vec![StepOutput::Token(5)], 0.001)
             .unwrap();
         // Nothing is published to the index: cached KV could not rebuild the state.
         assert_eq!(s.arena.index_len(), 0);
         // Truncating output 0 restarts from the prompt with fresh state.
         s.truncate(1, 0, 0).unwrap();
-        let l = s.tick(0);
-        let RowKind::Autoregressive {
+        let l = s.schedule(0);
+        let StepKind::Autoregressive {
             tokens,
             start,
             state: st,
             ..
-        } = &l[0].rows[0].kind
+        } = &l[0].steps[0].kind
         else {
             panic!()
         };
         assert_eq!((tokens.len(), *start, st.len()), (9, 0, 2));
-        s.complete(l[0].id, vec![RowOutput::Token(5)], 0.001)
+        s.complete(l[0].id, vec![StepOutput::Token(5)], 0.001)
             .unwrap();
-        let l = s.tick(0);
-        s.complete(l[0].id, vec![RowOutput::Token(5)], 0.001)
+        let l = s.schedule(0);
+        s.complete(l[0].id, vec![StepOutput::Token(5)], 0.001)
             .unwrap();
         s.drain_events();
         assert!(s.is_empty());
@@ -3133,30 +3732,33 @@ mod fed_tests {
 
     /// upstream (writes tokens, and pages with `window` positions of room) -> downstream (reads the
     /// pages).
-    fn setup(window: u64) -> (Scheduler, ClassId, Plan) {
+    fn setup(window: u64) -> (Scheduler, ClassId, Pipeline) {
         let mut arena = Arena::new(16 * MB, 2 * MB);
         let kv = arena.class("kv", 512 * 1024);
         let page_class = arena.class("pages", 64 * 1024);
         let mut s = Scheduler::new(arena);
         for name in ["upstream", "downstream"] {
-            s.register(StepperSpec {
+            s.register(Manifest {
                 name: name.into(),
                 advance: Advance::Autoregressive,
-                kv: Some((kv, 4)),
+                kv_class: Some(kv),
+                tokens_per_page: 4,
                 state_bytes_per_token: 0,
                 state_pages: None,
-                max_tokens: 64,
-                max_rows: 8,
+                max_num_batched_tokens: 64,
+                max_batch_size: 8,
                 period: None,
                 budget: None,
                 emit: (name == "upstream").then_some(page_class),
                 emit_extra: 2,
                 decode_steps: 1,
+                per_element: 1,
+                sliding_window: 0,
             });
         }
-        let mut p = Plan::default();
+        let mut p = Pipeline::default();
         let upstream = p.add("upstream", "upstream", None, &["tokens", "pages"], window);
-        p.streams[upstream[0]].window = 1 << 20;
+        p.streams[upstream[0]].buffer = 1 << 20;
         let codes = p.add(
             "downstream",
             "downstream",
@@ -3193,7 +3795,7 @@ mod fed_tests {
         );
         let mut conds = HashMap::new();
         conds.insert(1, Payload::Tokens(vec![42]));
-        s.submit(
+        s.open(
             1,
             p,
             prompts,
@@ -3208,14 +3810,14 @@ mod fed_tests {
         let mut downstream_rows: Vec<(usize, usize, bool, Vec<i32>)> = Vec::new(); // (start, embeds, sample, tokens)
         let mut events = Vec::new();
         for _ in 0..40 {
-            let launches = s.tick(0);
-            if launches.is_empty() {
+            let batches = s.schedule(0);
+            if batches.is_empty() {
                 break;
             }
-            for l in launches {
+            for l in batches {
                 let mut outs = Vec::new();
-                for r in &l.rows {
-                    let RowKind::Autoregressive {
+                for r in &l.steps {
+                    let StepKind::Autoregressive {
                         tokens,
                         start,
                         embeds,
@@ -3239,9 +3841,9 @@ mod fed_tests {
                             tokens.len() as u64,
                         );
                         outs.push(if *sample {
-                            RowOutput::TokenAnd(7, vec![extra])
+                            StepOutput::TokenAnd(7, vec![extra])
                         } else {
-                            RowOutput::Elements(vec![extra])
+                            StepOutput::Elements(vec![extra])
                         });
                     } else {
                         assert_eq!(cond, &Some(Payload::Tokens(vec![42])));
@@ -3252,9 +3854,9 @@ mod fed_tests {
                             tokens.clone(),
                         ));
                         outs.push(if *sample {
-                            RowOutput::Token(9)
+                            StepOutput::Token(9)
                         } else {
-                            RowOutput::Nothing
+                            StepOutput::Nothing
                         });
                     }
                 }
@@ -3266,7 +3868,7 @@ mod fed_tests {
         // there, then the first page after it, sampling at the end.
         assert_eq!(downstream_rows[0], (0, 5, false, vec![-1; 5]));
         assert_eq!(downstream_rows[1], (5, 1, true, vec![-1]));
-        // The upstream computed 7 positions (5 prompt, 2 decode inputs); after the
+        // The upstream num_computed_tokens 7 positions (5 prompt, 2 decode inputs); after the
         // 6 the prompt took, one page remains, then the downstream runs on nothing.
         let decode: Vec<(usize, usize)> = downstream_rows[2..].iter().map(|r| (r.0, r.1)).collect();
         assert_eq!(decode, vec![(6, 1), (7, 0), (8, 0), (9, 0)]);
@@ -3280,13 +3882,13 @@ mod fed_tests {
             .filter(|e| matches!(e, Event::Output { stream, .. } if stream == "downstream.tokens"))
             .count();
         assert_eq!((upstream_out, downstream_out), (3, 5));
-        assert_eq!(events.last(), Some(&Event::Finished { request: 1 }));
+        assert_eq!(events.last(), Some(&Event::Finished { session: 1 }));
         assert!(s.is_empty());
         // Every page was consumed and freed; one chunk stays a KV slab.
         assert_eq!(s.arena.available(page_class), 16 * MB / (64 * 1024) - 32);
     }
 
-    fn submit(s: &mut Scheduler, p: Plan, id: RequestId, prompt: &[i32], upstream_new: u32) {
+    fn open(s: &mut Scheduler, p: Pipeline, id: SessionId, prompt: &[i32], upstream_new: u32) {
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(prompt.to_vec()));
         prompts.insert(1, Payload::Tokens(vec![-1; prompt.len() + 1]));
@@ -3301,7 +3903,7 @@ mod fed_tests {
                 },
             );
         }
-        s.submit(
+        s.open(
             id,
             p,
             prompts,
@@ -3314,21 +3916,21 @@ mod fed_tests {
         .unwrap();
     }
 
-    /// Tick until nothing launches.  Upstream rows emit one page per position when `pages`.
+    /// Tick until nothing batches.  Upstream steps emit one page per position when `pages`.
     fn drive(s: &mut Scheduler, page_class: ClassId, pages: bool) -> Vec<Event> {
         let mut events = Vec::new();
         for _ in 0..40 {
-            let launches = s.tick(0);
+            let batches = s.schedule(0);
             events.extend(s.drain_events());
-            if launches.is_empty() {
+            if batches.is_empty() {
                 break;
             }
-            for l in launches {
+            for l in batches {
                 let outs = l
-                    .rows
+                    .steps
                     .iter()
                     .map(|r| {
-                        let RowKind::Autoregressive {
+                        let StepKind::Autoregressive {
                             tokens,
                             sample,
                             emit,
@@ -3339,9 +3941,9 @@ mod fed_tests {
                         };
                         if l.stepper != 0 {
                             return if *sample {
-                                RowOutput::Token(9)
+                                StepOutput::Token(9)
                             } else {
-                                RowOutput::Nothing
+                                StepOutput::Nothing
                             }; // a downstream chunk before its last samples nothing
                         }
                         let extras = if pages {
@@ -3357,9 +3959,9 @@ mod fed_tests {
                             vec![]
                         };
                         if *sample {
-                            RowOutput::TokenAnd(7, extras)
+                            StepOutput::TokenAnd(7, extras)
                         } else {
-                            RowOutput::Elements(extras)
+                            StepOutput::Elements(extras)
                         }
                     })
                     .collect();
@@ -3373,13 +3975,13 @@ mod fed_tests {
     #[test]
     fn a_cached_prompt_is_recomputed_for_the_node_downstream() {
         let (mut s, page_class, p) = setup(16);
-        submit(&mut s, p.clone(), 1, &[1, 2, 3, 4, 5], 2);
+        open(&mut s, p.clone(), 1, &[1, 2, 3, 4, 5], 2);
         let events = drive(&mut s, page_class, true);
-        assert_eq!(events.last(), Some(&Event::Finished { request: 1 }));
+        assert_eq!(events.last(), Some(&Event::Finished { session: 1 }));
         // The same prompt again: its KV is in the index, but the downstream needs every page.
-        submit(&mut s, p, 2, &[1, 2, 3, 4, 5], 2);
-        let l = s.tick(0);
-        let RowKind::Autoregressive { tokens, start, .. } = &l[0].rows[0].kind else {
+        open(&mut s, p, 2, &[1, 2, 3, 4, 5], 2);
+        let l = s.schedule(0);
+        let StepKind::Autoregressive { tokens, start, .. } = &l[0].steps[0].kind else {
             panic!()
         };
         assert_eq!((*start, tokens.len()), (0, 5));
@@ -3389,11 +3991,11 @@ mod fed_tests {
     fn pages_that_end_short_fail_the_request() {
         let (mut s, page_class, p) = setup(16);
         let before = s.arena.available(page_class);
-        submit(&mut s, p, 1, &[1, 2, 3, 4, 5], 1);
+        open(&mut s, p, 1, &[1, 2, 3, 4, 5], 1);
         let events = drive(&mut s, page_class, false);
         assert!(matches!(
             events.last(),
-            Some(Event::Failed { request: 1, reason }) if reason == "node downstream got 0 of its 6 prompt positions"
+            Some(Event::Failed { session: 1, reason }) if reason == "node downstream got 0 of its 6 prompt positions"
         ));
         assert!(s.is_empty());
         // The pages the upstream did not use went back; one chunk stays a KV slab.
@@ -3404,15 +4006,15 @@ mod fed_tests {
     fn an_abort_in_flight_gives_the_emit_pages_back() {
         let (mut s, page_class, p) = setup(16);
         let before = s.arena.available(page_class);
-        submit(&mut s, p, 1, &[1, 2, 3, 4, 5], 2);
-        let l = s.tick(0).remove(0);
-        let RowKind::Autoregressive { tokens, emit, .. } = &l.rows[0].kind else {
+        open(&mut s, p, 1, &[1, 2, 3, 4, 5], 2);
+        let l = s.schedule(0).remove(0);
+        let StepKind::Autoregressive { tokens, emit, .. } = &l.steps[0].kind else {
             panic!()
         };
         assert_eq!(emit.len(), tokens.len() + 2);
         let pages = emit[..tokens.len()].to_vec();
         s.abort(1);
-        let out = RowOutput::TokenAnd(
+        let out = StepOutput::TokenAnd(
             7,
             vec![(
                 Payload::Pages {
@@ -3435,9 +4037,9 @@ mod fed_tests {
     fn a_failed_launch_gives_the_emit_pages_back() {
         let (mut s, page_class, p) = setup(16);
         let before = s.arena.available(page_class);
-        submit(&mut s, p, 1, &[1, 2, 3, 4, 5], 2);
-        let l = s.tick(0).remove(0);
-        s.fail_launch(l.id, "kernel exploded").unwrap();
+        open(&mut s, p, 1, &[1, 2, 3, 4, 5], 2);
+        let l = s.schedule(0).remove(0);
+        s.fail_batch(l.id, "kernel exploded").unwrap();
         assert!(s.is_empty());
         assert_eq!(
             s.arena.available(page_class),
@@ -3449,21 +4051,21 @@ mod fed_tests {
     #[test]
     fn a_refused_truncate_changes_nothing() {
         let (mut s, page_class, p) = setup(16);
-        submit(&mut s, p, 1, &[1, 2, 3, 4, 5], 3);
+        open(&mut s, p, 1, &[1, 2, 3, 4, 5], 3);
         let events = drive(&mut s, page_class, true);
-        assert_eq!(events.last(), Some(&Event::Finished { request: 1 }));
-        // On a live request: the downstream reads pages, so it cannot be rewound, and its stream stays put.
+        assert_eq!(events.last(), Some(&Event::Finished { session: 1 }));
+        // On a live session: the downstream reads pages, so it cannot be rewound, and its stream stays put.
         let (mut s, page_class, p) = setup(16);
-        submit(&mut s, p, 1, &[1, 2, 3, 4, 5], 8);
-        while s.requests[&1].streams[2].head() == 0 {
-            let launches = s.tick(0);
-            assert!(!launches.is_empty());
-            for l in launches {
+        open(&mut s, p, 1, &[1, 2, 3, 4, 5], 8);
+        while s.sessions[&1].streams[2].head() == 0 {
+            let batches = s.schedule(0);
+            assert!(!batches.is_empty());
+            for l in batches {
                 let outs = l
-                    .rows
+                    .steps
                     .iter()
                     .map(|r| {
-                        let RowKind::Autoregressive {
+                        let StepKind::Autoregressive {
                             tokens,
                             sample,
                             emit,
@@ -3474,9 +4076,9 @@ mod fed_tests {
                         };
                         if l.stepper != 0 {
                             return if *sample {
-                                RowOutput::Token(9)
+                                StepOutput::Token(9)
                             } else {
-                                RowOutput::Nothing
+                                StepOutput::Nothing
                             };
                         }
                         let pages = emit[..tokens.len()].to_vec();
@@ -3488,22 +4090,22 @@ mod fed_tests {
                             tokens.len() as u64,
                         )];
                         if *sample {
-                            RowOutput::TokenAnd(7, extras)
+                            StepOutput::TokenAnd(7, extras)
                         } else {
-                            RowOutput::Elements(extras)
+                            StepOutput::Elements(extras)
                         }
                     })
                     .collect();
                 s.complete(l.id, outs, 0.001).unwrap();
             }
         }
-        let head = s.requests[&1].streams[2].head();
+        let head = s.sessions[&1].streams[2].head();
         assert!(head > 0);
         assert_eq!(
             s.truncate(1, 2, 0),
             Err("cannot truncate a node that reads pages".into())
         );
-        assert_eq!(s.requests[&1].streams[2].head(), head);
+        assert_eq!(s.sessions[&1].streams[2].head(), head);
         assert_eq!(
             s.truncate(1, 0, 0),
             Err("cannot truncate a node that writes more than one stream".into())
@@ -3518,22 +4120,25 @@ mod fed_tests {
         let page_class = arena.class("pages", 64 * 1024);
         let mut s = Scheduler::new(arena);
         for name in ["upstream", "downstream"] {
-            s.register(StepperSpec {
+            s.register(Manifest {
                 name: name.into(),
                 advance: Advance::Autoregressive,
-                kv: Some((kv, 4)),
+                kv_class: Some(kv),
+                tokens_per_page: 4,
                 state_bytes_per_token: 0,
                 state_pages: None,
-                max_tokens: 64,
-                max_rows: 8,
+                max_num_batched_tokens: 64,
+                max_batch_size: 8,
                 period: None,
                 budget: None,
                 emit: (name == "upstream").then_some(page_class),
                 emit_extra: 2,
                 decode_steps: 1,
+                per_element: 1,
+                sliding_window: 0,
             });
         }
-        let mut p = Plan::default();
+        let mut p = Pipeline::default();
         let upstream = p.add("upstream", "upstream", None, &["tokens", "pages"], 1 << 20);
         let codes = p.add(
             "downstream",
@@ -3543,8 +4148,8 @@ mod fed_tests {
             1 << 20,
         );
         p.outputs = vec![upstream[0], codes[0]];
-        submit(&mut s, p.clone(), 1, &[1, 2, 3, 4, 5], 30);
-        submit(&mut s, p, 2, &[1, 2, 3, 4, 5], 30);
+        open(&mut s, p.clone(), 1, &[1, 2, 3, 4, 5], 30);
+        open(&mut s, p, 2, &[1, 2, 3, 4, 5], 30);
         let events = drive(&mut s, page_class, true);
         assert!(
             events
@@ -3552,7 +4157,7 @@ mod fed_tests {
                 .any(|e| matches!(e, Event::Failed { reason, .. } if reason == "out of memory")),
             "{events:?}"
         );
-        assert!(s.is_empty(), "every request ended, none spins");
+        assert!(s.is_empty(), "every session ended, none spins");
     }
 
     /// bytes (the client gives them) -> encoder (a window, emits one page per position) -> upstream (reads:
@@ -3563,39 +4168,45 @@ mod fed_tests {
         let kv = arena.class("kv", 512 * 1024);
         let page_class = arena.class("pages", 64 * 1024);
         let mut s = Scheduler::new(arena);
-        s.register(StepperSpec {
+        s.register(Manifest {
             name: "encoder".into(),
             advance: Advance::Window {
                 stride: 1 << 20,
                 lookback: 0,
                 first: 0,
             },
-            kv: None,
+            kv_class: None,
+            tokens_per_page: 0,
             state_bytes_per_token: 0,
             state_pages: None,
-            max_tokens: 64,
-            max_rows: 8,
+            max_num_batched_tokens: 64,
+            max_batch_size: 8,
             period: None,
             budget: None,
             emit: Some(page_class),
             emit_extra: 2,
             decode_steps: 1,
+            per_element: 1,
+            sliding_window: 0,
         });
-        s.register(StepperSpec {
+        s.register(Manifest {
             name: "upstream".into(),
             advance: Advance::Autoregressive,
-            kv: Some((kv, 4)),
+            kv_class: Some(kv),
+            tokens_per_page: 4,
             state_bytes_per_token: 0,
             state_pages: None,
-            max_tokens: 3, // the prompt takes two chunks
-            max_rows: 8,
+            max_num_batched_tokens: 3, // the prompt takes two chunks
+            max_batch_size: 8,
             period: None,
             budget: None,
             emit: None,
             emit_extra: 2,
             decode_steps: 1,
+            per_element: 1,
+            sliding_window: 0,
         });
-        let mut p = Plan::default();
+        let mut p = Pipeline::default();
         let given = p.input("bytes");
         let embeds = p.add("encoder", "encoder", Some(given), &["pages"], 8);
         p.outputs = p.add(
@@ -3620,7 +4231,7 @@ mod fed_tests {
         let mut inputs = HashMap::new();
         inputs.insert(given, vec![(Payload::Bytes(vec![1, 2, 3]), 3)]); // one element, three positions
         let before = s.arena.available(page_class);
-        s.submit(
+        s.open(
             1,
             p,
             prompts,
@@ -3632,15 +4243,15 @@ mod fed_tests {
         )
         .unwrap();
         // The encoder runs once over the whole element; meanwhile upstream runs the tokens before it.
-        let mut launches = s.tick(0);
-        assert_eq!(launches.len(), 2);
-        let prompt = launches.pop().unwrap();
-        let RowKind::Autoregressive {
+        let mut batches = s.schedule(0);
+        assert_eq!(batches.len(), 2);
+        let prompt = batches.pop().unwrap();
+        let StepKind::Autoregressive {
             tokens,
             embeds,
             sample,
             ..
-        } = &prompt.rows[0].kind
+        } = &prompt.steps[0].kind
         else {
             panic!()
         };
@@ -3648,17 +4259,17 @@ mod fed_tests {
             (tokens.as_slice(), embeds.len(), *sample),
             (&[10][..], 0, false)
         );
-        s.complete(prompt.id, vec![RowOutput::Nothing], 0.001)
+        s.complete(prompt.id, vec![StepOutput::Nothing], 0.001)
             .unwrap();
-        let l = launches.pop().unwrap();
+        let l = batches.pop().unwrap();
         assert_eq!(l.stepper, 0);
-        let RowKind::Window {
+        let StepKind::Window {
             elements,
             fresh,
             last,
             emit,
             ..
-        } = &l.rows[0].kind
+        } = &l.steps[0].kind
         else {
             panic!()
         };
@@ -3666,7 +4277,7 @@ mod fed_tests {
         let pages = emit.clone();
         s.complete(
             l.id,
-            vec![RowOutput::Elements(vec![(
+            vec![StepOutput::Elements(vec![(
                 Payload::Pages {
                     class: page_class,
                     pages: pages.clone(),
@@ -3679,16 +4290,16 @@ mod fed_tests {
         // Now the rest of the upstream's prefill, in chunks of three: each carries the pages of
         // its own placeholders and the tokens before it, since where a prompt's positions
         // go depends on what came before.
-        let l = s.tick(0).into_iter().next().unwrap();
+        let l = s.schedule(0).into_iter().next().unwrap();
         assert_eq!(l.stepper, 1);
-        let RowKind::Autoregressive {
+        let StepKind::Autoregressive {
             tokens,
             embeds,
             warmup,
             sample,
             context,
             ..
-        } = &l.rows[0].kind
+        } = &l.steps[0].kind
         else {
             panic!()
         };
@@ -3702,15 +4313,15 @@ mod fed_tests {
             ),
             (&[-1, -1, -1][..], &pages[..], 3, false, &[10][..])
         );
-        s.complete(l.id, vec![RowOutput::Nothing], 0.001).unwrap();
-        let l = s.tick(0).into_iter().next().unwrap();
-        let RowKind::Autoregressive {
+        s.complete(l.id, vec![StepOutput::Nothing], 0.001).unwrap();
+        let l = s.schedule(0).into_iter().next().unwrap();
+        let StepKind::Autoregressive {
             tokens,
             embeds,
             sample,
             context,
             ..
-        } = &l.rows[0].kind
+        } = &l.steps[0].kind
         else {
             panic!()
         };
@@ -3723,16 +4334,16 @@ mod fed_tests {
             ),
             (&[11][..], &[][..], true, &[10, -1, -1, -1][..])
         );
-        s.complete(l.id, vec![RowOutput::Token(7)], 0.001).unwrap();
+        s.complete(l.id, vec![StepOutput::Token(7)], 0.001).unwrap();
         // Decode: the input is finished, so steps get no page and the upstream goes on alone.
-        let l = s.tick(0).into_iter().next().unwrap();
-        let RowKind::Autoregressive { tokens, embeds, .. } = &l.rows[0].kind else {
+        let l = s.schedule(0).into_iter().next().unwrap();
+        let StepKind::Autoregressive { tokens, embeds, .. } = &l.steps[0].kind else {
             panic!()
         };
         assert_eq!((tokens.as_slice(), embeds.len()), (&[7][..], 0));
-        s.complete(l.id, vec![RowOutput::Token(8)], 0.001).unwrap();
+        s.complete(l.id, vec![StepOutput::Token(8)], 0.001).unwrap();
         let events = s.drain_events();
-        assert_eq!(events.last(), Some(&Event::Finished { request: 1 }));
+        assert_eq!(events.last(), Some(&Event::Finished { session: 1 }));
         assert!(s.is_empty());
         assert_eq!(
             s.arena.available(page_class),
@@ -3747,13 +4358,13 @@ mod fed_tests {
         let kv = arena.class("kv", 512 * 1024);
         let page_class = arena.class("pages", 64 * 1024);
         let mut s = Scheduler::new(arena);
-        for (name, kv, emit) in [
+        for (name, kv_class, emit) in [
             ("encoder", None, Some(page_class)),
-            ("upstream", Some((kv, 4)), None),
+            ("upstream", Some(kv), None),
         ] {
-            s.register(StepperSpec {
+            s.register(Manifest {
                 name: name.into(),
-                advance: if kv.is_some() {
+                advance: if kv_class.is_some() {
                     Advance::Autoregressive
                 } else {
                     Advance::Window {
@@ -3762,19 +4373,22 @@ mod fed_tests {
                         first: 0,
                     }
                 },
-                kv,
+                kv_class,
+                tokens_per_page: 4,
                 state_bytes_per_token: 0,
                 state_pages: None,
-                max_tokens: 64,
-                max_rows: 8,
+                max_num_batched_tokens: 64,
+                max_batch_size: 8,
                 period: None,
                 budget: None,
                 emit,
                 emit_extra: 2,
                 decode_steps: 1,
+                per_element: 1,
+                sliding_window: 0,
             });
         }
-        let mut p = Plan::default();
+        let mut p = Pipeline::default();
         let given = p.input("bytes");
         let embeds = p.add("encoder", "encoder", Some(given), &["pages"], 8)[0];
         p.outputs = p.add("upstream", "upstream", Some(embeds), &["tokens"], 1 << 20);
@@ -3783,7 +4397,7 @@ mod fed_tests {
         prompts.insert(t, Payload::Tokens(vec![10, -1, -1, 11]));
         let mut inputs = HashMap::new();
         inputs.insert(given, vec![(Payload::Bytes(vec![1, 2]), 2)]);
-        s.submit(
+        s.open(
             1,
             p,
             prompts,
@@ -3795,18 +4409,18 @@ mod fed_tests {
         )
         .unwrap();
         // The encoder, and upstream's tokens before the element, which sample nothing.
-        let mut launches = s.tick(0);
-        let prompt = launches.pop().unwrap();
-        s.complete(prompt.id, vec![RowOutput::Nothing], 0.001)
+        let mut batches = s.schedule(0);
+        let prompt = batches.pop().unwrap();
+        s.complete(prompt.id, vec![StepOutput::Nothing], 0.001)
             .unwrap();
-        let l = launches.pop().unwrap();
-        let RowKind::Window { emit, .. } = &l.rows[0].kind else {
+        let l = batches.pop().unwrap();
+        let StepKind::Window { emit, .. } = &l.steps[0].kind else {
             panic!()
         };
         let pages = emit.clone();
         s.complete(
             l.id,
-            vec![RowOutput::Elements(vec![(
+            vec![StepOutput::Elements(vec![(
                 Payload::Pages {
                     class: page_class,
                     pages,
@@ -3820,65 +4434,67 @@ mod fed_tests {
             s.truncate(1, embeds, 0),
             Err("cannot truncate a node that reads pages".into())
         );
-        assert_eq!(s.append(1, e, &[1]), Err("node takes no prompt".into()));
-        assert_eq!(s.close(1, t), Err("node takes no prompt".into()));
+        assert_eq!(
+            s.append(1, embeds, &[(Payload::Bytes(vec![1]), 1)]),
+            Err("the client cannot give encoder.pages, which a node writes".into())
+        );
+        assert_eq!(
+            s.close(1, given),
+            Err("stream bytes is already closed".into())
+        );
         // The encoder is as it was: done, its output whole; the upstream still runs.
-        let req = &s.requests[&1];
+        let session = &s.sessions[&1];
         assert!(matches!(
-            req.nodes[e],
+            session.nodes[e],
             NodeState::Window {
                 consumed: 2,
                 done: true,
                 ..
             }
         ));
-        assert_eq!(req.streams[embeds].head(), 2);
-        assert_eq!(s.tick(0).len(), 1);
+        assert_eq!(session.streams[embeds].head(), 2);
+        assert_eq!(s.schedule(0).len(), 1);
     }
 
-    #[test]
-    fn a_given_stream_needs_its_input_and_cannot_be_truncated() {
+    /// An encoder (a window of `stride`, emitting one page per position) over a stream the client gives.
+    fn encoder_sched(stride: u64) -> (Scheduler, ClassId) {
         let mut arena = Arena::new(16 * MB, 2 * MB);
         let page_class = arena.class("pages", 64 * 1024);
         let mut s = Scheduler::new(arena);
-        s.register(StepperSpec {
+        s.register(Manifest {
             name: "encoder".into(),
             advance: Advance::Window {
-                stride: 1,
+                stride,
                 lookback: 0,
                 first: 0,
             },
-            kv: None,
+            kv_class: None,
+            tokens_per_page: 0,
             state_bytes_per_token: 0,
             state_pages: None,
-            max_tokens: 64,
-            max_rows: 8,
+            max_num_batched_tokens: 64,
+            max_batch_size: 8,
             period: None,
             budget: None,
             emit: Some(page_class),
             emit_extra: 2,
             decode_steps: 1,
+            per_element: 1,
+            sliding_window: 0,
         });
-        let mut p = Plan::default();
+        (s, page_class)
+    }
+
+    #[test]
+    fn a_given_stream_cannot_be_written_by_a_node_or_truncated() {
+        let (mut s, _) = encoder_sched(1);
+        let mut p = Pipeline::default();
         let given = p.input("bytes");
         p.outputs = p.add("encoder", "encoder", Some(given), &["pages"], 8);
-        let err = s
-            .submit(
-                1,
-                p.clone(),
-                HashMap::new(),
-                HashMap::new(),
-                HashMap::new(),
-                HashMap::new(),
-                0,
-                HashMap::new(),
-            )
-            .unwrap_err();
-        assert_eq!(err, "stream bytes was given no input");
         let mut written = HashMap::new();
         written.insert(1, vec![(Payload::Bytes(vec![0]), 2)]);
         let err = s
-            .submit(
+            .open(
                 1,
                 p.clone(),
                 HashMap::new(),
@@ -3895,7 +4511,7 @@ mod fed_tests {
         );
         let mut inputs = HashMap::new();
         inputs.insert(given, vec![(Payload::Bytes(vec![0]), 2)]);
-        s.submit(
+        s.open(
             1,
             p,
             HashMap::new(),
@@ -3909,6 +4525,708 @@ mod fed_tests {
         assert_eq!(
             s.truncate(1, given, 0),
             Err("cannot truncate a stream the client gives".into())
+        );
+    }
+
+    /// The encoder's output for a window step: one page per fresh position, from the pages it was given.
+    fn encode(page_class: ClassId, kind: &StepKind) -> StepOutput {
+        let StepKind::Window { fresh, emit, .. } = kind else {
+            panic!("not a window step")
+        };
+        if *fresh == 0 {
+            return StepOutput::Elements(vec![]);
+        }
+        StepOutput::Elements(vec![(
+            Payload::Pages {
+                class: page_class,
+                pages: emit.clone(),
+            },
+            *fresh,
+        )])
+    }
+
+    #[test]
+    fn a_given_stream_stays_open_and_its_reader_keeps_up_until_it_closes() {
+        let (mut s, page_class) = encoder_sched(1);
+        let mut p = Pipeline::default();
+        let mic = p.input("mic");
+        p.streams[mic].buffer = 4;
+        p.outputs = p.add("encoder", "encoder", Some(mic), &["pages"], 8);
+        s.open(
+            1,
+            p,
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            0,
+            HashMap::new(),
+        )
+        .unwrap();
+        assert!(s.schedule(0).is_empty(), "nothing has come yet");
+        // Elements come one at a time, and the encoder takes each as it comes.
+        for frame in 0..3u64 {
+            s.append(1, mic, &[(Payload::Bytes(vec![frame as u8]), 1)])
+                .unwrap();
+            let l = s.schedule(0).remove(0);
+            let StepKind::Window { from, to, last, .. } = &l.steps[0].kind else {
+                panic!()
+            };
+            assert_eq!((*from, *to, *last), (frame, frame + 1, false));
+            let out = encode(page_class, &l.steps[0].kind);
+            s.complete(l.id, vec![out], 0.001).unwrap();
+            assert!(s.schedule(0).is_empty(), "it waits for the next element");
+        }
+        // The window bounds the client: the reader has them all, so four more fit, five do not.
+        assert_eq!(
+            s.append(1, mic, &[(Payload::Bytes(vec![0; 5]), 5)]),
+            Err("stream mic has room for 4 positions, not 5".into())
+        );
+        s.append(1, mic, &[(Payload::Bytes(vec![0; 4]), 4)])
+            .unwrap();
+        for _ in 0..4 {
+            let l = s.schedule(0).remove(0);
+            let out = encode(page_class, &l.steps[0].kind);
+            s.complete(l.id, vec![out], 0.001).unwrap();
+        }
+        // Closing ends it: one last step flushes, and the node is done.
+        s.close(1, mic).unwrap();
+        assert_eq!(
+            s.append(1, mic, &[(Payload::Bytes(vec![0]), 1)]),
+            Err("stream mic is closed".into())
+        );
+        assert_eq!(s.close(1, mic), Err("stream mic is already closed".into()));
+        let l = s.schedule(0).remove(0);
+        let StepKind::Window { fresh, last, .. } = &l.steps[0].kind else {
+            panic!()
+        };
+        assert_eq!((*fresh, *last), (0, true));
+        let out = encode(page_class, &l.steps[0].kind);
+        s.complete(l.id, vec![out], 0.001).unwrap();
+        let events = s.drain_events();
+        assert_eq!(events.last(), Some(&Event::Finished { session: 1 }));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::Output { .. }))
+                .count(),
+            7
+        );
+        assert!(s.is_empty());
+    }
+
+    /// mic (given, with a clock) -> encoder (window) -> lm (reads a page a step) -> out, with a clock
+    /// of its own: deadlines come down from the microphone and up from the listener, and the earlier
+    /// binds.
+    fn duplex_sched() -> (Scheduler, ClassId, Pipeline) {
+        let (mut s, page_class) = encoder_sched(2);
+        let kv = s.arena.class("kv", 512 * 1024);
+        s.register(Manifest {
+            name: "lm".into(),
+            advance: Advance::Autoregressive,
+            kv_class: Some(kv),
+            tokens_per_page: 4,
+            state_bytes_per_token: 0,
+            state_pages: None,
+            max_num_batched_tokens: 64,
+            max_batch_size: 8,
+            period: Some(0.01),
+            budget: None,
+            emit: None,
+            emit_extra: 2,
+            decode_steps: 1,
+            per_element: 1,
+            sliding_window: 0,
+        });
+        let mut p = Pipeline::default();
+        let mic = p.input("mic");
+        let heard = p.add("encoder", "encoder", Some(mic), &["pages"], 64)[0];
+        p.outputs = p.add("lm", "lm", Some(heard), &["text"], 64);
+        (s, page_class, p)
+    }
+
+    #[test]
+    fn a_batch_waits_for_the_frames_the_world_is_still_to_give_and_says_when_to_wake() {
+        let (mut s, _, p) = duplex_sched();
+        let (mic, text) = (0, 2);
+        s.steppers[0].spec.period = Some(0.01); // the encoder
+        for id in 1..=2 {
+            let mut prompts = HashMap::new();
+            prompts.insert(1, Payload::Tokens(vec![-1]));
+            let mut clocks = HashMap::new();
+            // The microphone's position 0 is due at 2 s; the text much later.
+            clocks.insert(
+                mic,
+                Clock {
+                    start_ns: 2_000_000_000,
+                    rate: 1.0,
+                    lead_ns: 0,
+                },
+            );
+            clocks.insert(
+                text,
+                Clock {
+                    start_ns: 100_000_000_000,
+                    rate: 1.0,
+                    lead_ns: 0,
+                },
+            );
+            s.open(
+                id,
+                p.clone(),
+                prompts,
+                HashMap::new(),
+                clocks,
+                HashMap::new(),
+                0,
+                HashMap::new(),
+            )
+            .unwrap();
+        }
+        // Call 1's frame is here and call 2's is not: the batch waits for it, until the frame is due less
+        // the period and the guard, so that both ride in one batch.
+        s.append(1, mic, &[(Payload::Bytes(vec![0, 0]), 2)])
+            .unwrap();
+        assert!(s.schedule(0).is_empty());
+        assert_eq!(s.wake(), Some(2_000_000_000 - 10_000_000 - HOLD_GUARD_NS));
+        assert!(s.schedule(1_000_000_000).is_empty());
+        // Call 2's frame comes: nothing more is coming, and the batch goes now with both.
+        s.append(2, mic, &[(Payload::Bytes(vec![0, 0]), 2)])
+            .unwrap();
+        let l = s.schedule(1_000_000_000);
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].steps.len(), 2);
+        assert_eq!(s.wake(), None);
+    }
+
+    #[test]
+    fn deadlines_come_down_from_an_input_clock_and_up_from_an_output_clock() {
+        let (mut s, page_class, p) = duplex_sched();
+        let (mic, heard, text) = (0, 1, 2);
+        let mut prompts = HashMap::new();
+        prompts.insert(1, Payload::Tokens(vec![-1]));
+        let mut clocks = HashMap::new();
+        // Position p of the microphone is due at p seconds; of the text, at 100 + p seconds.
+        clocks.insert(
+            mic,
+            Clock {
+                start_ns: 0,
+                rate: 1.0,
+                lead_ns: 0,
+            },
+        );
+        clocks.insert(
+            text,
+            Clock {
+                start_ns: 100_000_000_000,
+                rate: 1.0,
+                lead_ns: 0,
+            },
+        );
+        let mut two = p.clone();
+        let hidden = two.streams.len();
+        two.streams.push(crate::pipeline::Stream {
+            name: "lm.hidden".into(),
+            buffer: 64,
+        });
+        two.nodes[1].outputs.push(hidden);
+        let mut bad = clocks.clone();
+        bad.insert(
+            hidden,
+            Clock {
+                start_ns: 0,
+                rate: 1.0,
+                lead_ns: 0,
+            },
+        );
+        assert_eq!(
+            s.open(
+                1,
+                two,
+                prompts.clone(),
+                HashMap::new(),
+                bad,
+                HashMap::new(),
+                0,
+                HashMap::new()
+            ),
+            Err("a clock dates lm.hidden, which is neither given nor a node's first output".into())
+        );
+        let _ = heard;
+        s.open(
+            1,
+            p,
+            prompts,
+            HashMap::new(),
+            clocks,
+            HashMap::new(),
+            0,
+            HashMap::new(),
+        )
+        .unwrap();
+        let (e, lm) = (0, 1);
+        {
+            let session = &s.sessions[&1];
+            // Nothing has come: the encoder's next step consumes position 0 of the mic, due at 0; the
+            // text it leads to is due far later.  Down the graph the microphone binds, both nodes.
+            assert_eq!(s.deadline(session, e, 0), Some(0));
+            assert_eq!(s.deadline(session, lm, 0), Some(0));
+        }
+        // Once the encoder has stepped, what a step makes of its stride is known (here a page a
+        // position, two a step): the microphone's clock reaches the lm through it.  Text 3 reads page 3,
+        // which the step over mic positions 2 and 3 makes, due when mic 2 is: at 2 s, long before the
+        // listener wants the text (103 s, a period early).
+        s.append(1, mic, &[(Payload::Bytes(vec![0, 0]), 2)])
+            .unwrap();
+        let l = s.schedule(0).remove(0);
+        let out = encode(page_class, &l.steps[0].kind);
+        s.complete(l.id, vec![out], 0.001).unwrap();
+        {
+            let session = &s.sessions[&1];
+            assert_eq!(s.deadline(session, lm, 3), Some(2_000_000_000));
+            assert_eq!(s.deadline(session, lm, 5), Some(4_000_000_000));
+            assert_eq!(s.deadline(session, lm, 0), Some(0), "text 0 reads mic 0");
+        }
+        // Once the microphone runs far ahead, what it says of a position is due when the listener wants
+        // it: the listener's clock, less the lm's period, binds the encoder.
+        let mut late = HashMap::new();
+        late.insert(
+            mic,
+            Clock {
+                start_ns: 1_000_000_000_000,
+                rate: 1.0,
+                lead_ns: 0,
+            },
+        );
+        late.insert(
+            text,
+            Clock {
+                start_ns: 100_000_000_000,
+                rate: 1.0,
+                lead_ns: 0,
+            },
+        );
+        let (mut s, _, p) = duplex_sched();
+        let mut prompts = HashMap::new();
+        prompts.insert(1, Payload::Tokens(vec![-1]));
+        s.open(
+            2,
+            p,
+            prompts,
+            HashMap::new(),
+            late,
+            HashMap::new(),
+            0,
+            HashMap::new(),
+        )
+        .unwrap();
+        let session = &s.sessions[&2];
+        assert_eq!(
+            s.deadline(session, e, 0),
+            Some(100_000_000_000 - 10_000_000),
+            "encoder output 0 is lm's prompt, whose text 0 is due at 100 s, a period early"
+        );
+    }
+
+    /// An encoder of `stride` over a given `mic`, and an lm that reads its pages and samples until a stop
+    /// token (0), up to a hundred, after a prompt.
+    fn talking_sched(stride: u64, prompt: &[i32]) -> (Scheduler, ClassId, ClassId, usize) {
+        let (mut s, page_class) = encoder_sched(stride);
+        let kv = s.arena.class("kv", 512 * 1024);
+        s.register(Manifest {
+            name: "lm".into(),
+            advance: Advance::Autoregressive,
+            kv_class: Some(kv),
+            tokens_per_page: 4,
+            state_bytes_per_token: 0,
+            state_pages: None,
+            max_num_batched_tokens: 64,
+            max_batch_size: 8,
+            period: None,
+            budget: None,
+            emit: None,
+            emit_extra: 2,
+            decode_steps: 1,
+            per_element: 0,
+            sliding_window: 0,
+        });
+        let mut p = Pipeline::default();
+        let mic = p.input("mic");
+        let heard = p.add("encoder", "encoder", Some(mic), &["pages"], 64)[0];
+        p.outputs = p.add("lm", "lm", Some(heard), &["text"], 64);
+        let mut prompts = HashMap::new();
+        prompts.insert(1, Payload::Tokens(prompt.to_vec()));
+        let mut sampling = HashMap::new();
+        sampling.insert(
+            1,
+            SamplingParams {
+                max_new: 100,
+                eos: vec![0],
+                ..Default::default()
+            },
+        );
+        s.open(
+            1,
+            p,
+            prompts,
+            sampling,
+            HashMap::new(),
+            HashMap::new(),
+            0,
+            HashMap::new(),
+        )
+        .unwrap();
+        (s, page_class, kv, mic)
+    }
+
+    /// Tick, running the encoder's batches, until the lm has one; None when nothing runs.
+    fn lm_launch(s: &mut Scheduler, page_class: ClassId) -> Option<Batch> {
+        loop {
+            let batches = s.schedule(0);
+            if batches.is_empty() {
+                return None;
+            }
+            let mut lm = None;
+            for l in batches {
+                if l.stepper == 1 {
+                    lm = Some(l);
+                } else {
+                    let out = encode(page_class, &l.steps[0].kind);
+                    s.complete(l.id, vec![out], 0.001).unwrap();
+                }
+            }
+            if lm.is_some() {
+                return lm;
+            }
+        }
+    }
+
+    #[test]
+    fn a_reader_takes_an_element_whole_says_its_piece_and_waits_for_the_next() {
+        let (mut s, page_class, _, mic) = talking_sched(3, &[5]); // a system prompt; elements follow it
+                                                                  // The prompt runs, reads nothing, and so says nothing.
+        let l = lm_launch(&mut s, page_class).unwrap();
+        let StepKind::Autoregressive { tokens, sample, .. } = &l.steps[0].kind else {
+            panic!()
+        };
+        assert_eq!((tokens.as_slice(), *sample), (&[5][..], false));
+        s.complete(l.id, vec![StepOutput::Nothing], 0.001).unwrap();
+        assert!(
+            lm_launch(&mut s, page_class).is_none(),
+            "nothing to read, nothing to say"
+        );
+        // An element of three positions: the encoder makes one element of three pages of it, and the lm
+        // takes them whole, as three positions of its own, and samples at their end.
+        s.append(1, mic, &[(Payload::Bytes(vec![1, 2, 3]), 3)])
+            .unwrap();
+        let l = lm_launch(&mut s, page_class).unwrap();
+        let StepKind::Autoregressive {
+            tokens,
+            embeds,
+            sample,
+            context,
+            start,
+            ..
+        } = &l.steps[0].kind
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (
+                tokens.as_slice(),
+                embeds.len(),
+                *sample,
+                context.as_slice(),
+                *start
+            ),
+            (&[-1, -1, -1][..], 3, true, &[5][..], 1)
+        );
+        s.complete(l.id, vec![StepOutput::Token(7)], 0.001).unwrap();
+        // It goes on sampling, no page, until it stops; then it waits for the next element.
+        let l = lm_launch(&mut s, page_class).unwrap();
+        let StepKind::Autoregressive { tokens, embeds, .. } = &l.steps[0].kind else {
+            panic!()
+        };
+        assert_eq!((tokens.as_slice(), embeds.len()), (&[7][..], 0));
+        s.complete(l.id, vec![StepOutput::Token(0)], 0.001).unwrap();
+        assert!(lm_launch(&mut s, page_class).is_none(), "its piece is said");
+        assert!(!s.is_empty(), "and the session goes on");
+        // The next element: the stop token and the element's positions run as one chunk, laid out from
+        // everything before.
+        s.append(1, mic, &[(Payload::Bytes(vec![4, 5, 6]), 3)])
+            .unwrap();
+        let l = lm_launch(&mut s, page_class).unwrap();
+        let StepKind::Autoregressive {
+            tokens,
+            embeds,
+            sample,
+            context,
+            ..
+        } = &l.steps[0].kind
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (tokens.as_slice(), embeds.len(), *sample, context.as_slice()),
+            (&[0, -1, -1, -1][..], 3, true, &[5, -1, -1, -1, 7][..])
+        );
+        s.complete(l.id, vec![StepOutput::Token(8)], 0.001).unwrap();
+        // The input closes while it is still talking: it finishes its piece, and the stop ends it.
+        s.close(1, mic).unwrap();
+        let l = lm_launch(&mut s, page_class).unwrap();
+        let StepKind::Autoregressive { tokens, .. } = &l.steps[0].kind else {
+            panic!()
+        };
+        assert_eq!(tokens.as_slice(), &[8][..]);
+        s.complete(l.id, vec![StepOutput::Token(0)], 0.001).unwrap();
+        assert!(lm_launch(&mut s, page_class).is_none());
+        let events = s.drain_events();
+        let text: Vec<i32> = events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Output {
+                    stream, element, ..
+                } if stream == "lm.text" => match &element.payload {
+                    Payload::Tokens(t) => Some(t[0]),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        assert_eq!(text, vec![7, 0, 8, 0]);
+        assert_eq!(
+            events.last(),
+            Some(&Event::Finished { session: 1 }),
+            "{events:?}"
+        );
+        assert!(s.is_empty());
+    }
+
+    #[test]
+    fn a_context_bound_frees_the_pages_before_the_window_and_moves_the_base() {
+        let (mut s, page_class) = encoder_sched(1);
+        let kv = s.arena.class("kv", 512 * 1024);
+        s.register(Manifest {
+            name: "lm".into(),
+            advance: Advance::Autoregressive,
+            kv_class: Some(kv),
+            tokens_per_page: 2,
+            state_bytes_per_token: 0,
+            state_pages: None,
+            max_num_batched_tokens: 64,
+            max_batch_size: 8,
+            period: None,
+            budget: None,
+            emit: None,
+            emit_extra: 2,
+            decode_steps: 1,
+            per_element: 1,
+            sliding_window: 6,
+        });
+        let mut p = Pipeline::default();
+        let mic = p.input("mic");
+        let heard = p.add("encoder", "encoder", Some(mic), &["pages"], 64)[0];
+        p.outputs = p.add("lm", "lm", Some(heard), &["text"], 64);
+        let mut prompts = HashMap::new();
+        prompts.insert(1, Payload::Tokens(vec![5, 6]));
+        let mut sampling = HashMap::new();
+        sampling.insert(
+            1,
+            SamplingParams {
+                max_new: 100,
+                eos: vec![0],
+                ..Default::default()
+            },
+        );
+        s.open(
+            1,
+            p,
+            prompts,
+            sampling,
+            HashMap::new(),
+            HashMap::new(),
+            0,
+            HashMap::new(),
+        )
+        .unwrap();
+        let l = lm_launch(&mut s, page_class).unwrap();
+        s.complete(l.id, vec![StepOutput::Nothing], 0.001).unwrap();
+        // Positions 2.. come one an element.  The step at position q attends to [q - 5, q]: pages of two,
+        // so the first page goes back before the step at 7, the second before the step at 9.
+        let mut seen = Vec::new();
+        for i in 0..9u8 {
+            s.append(1, mic, &[(Payload::Bytes(vec![i]), 1)]).unwrap();
+            let l = lm_launch(&mut s, page_class).unwrap();
+            let StepKind::Autoregressive {
+                start, base, pages, ..
+            } = &l.steps[0].kind
+            else {
+                panic!()
+            };
+            seen.push((*start, *base, pages.len() as u64));
+            assert_eq!(
+                pages.len() as u64,
+                (*start + 1).div_ceil(2) - *base / 2,
+                "the table covers base..=start"
+            );
+            assert_eq!(l.resource.tokens_ctx, start + 1 - base);
+            s.complete(l.id, vec![StepOutput::Token(7)], 0.001).unwrap();
+        }
+        let bases: Vec<u64> = seen.iter().map(|&(_, b, _)| b).collect();
+        assert_eq!(bases, vec![0, 0, 0, 0, 0, 2, 2, 4, 4]);
+        let starts: Vec<u64> = seen.iter().map(|&(s, _, _)| s).collect();
+        assert_eq!(starts, (2..11).collect::<Vec<u64>>());
+    }
+
+    #[test]
+    fn a_reader_of_one_token_a_position_takes_its_first_element_as_a_position_after_a_whole_prompt()
+    {
+        let (mut s, page_class) = encoder_sched(1);
+        let kv = s.arena.class("kv", 512 * 1024);
+        s.register(Manifest {
+            name: "lm".into(),
+            advance: Advance::Autoregressive,
+            kv_class: Some(kv),
+            tokens_per_page: 4,
+            state_bytes_per_token: 0,
+            state_pages: None,
+            max_num_batched_tokens: 64,
+            max_batch_size: 8,
+            period: None,
+            budget: None,
+            emit: None,
+            emit_extra: 2,
+            decode_steps: 1,
+            per_element: 1,
+            sliding_window: 0,
+        });
+        let mut p = Pipeline::default();
+        let mic = p.input("mic");
+        let heard = p.add("encoder", "encoder", Some(mic), &["pages"], 64)[0];
+        p.outputs = p.add("lm", "lm", Some(heard), &["text"], 64);
+        let mut prompts = HashMap::new();
+        prompts.insert(1, Payload::Tokens(vec![5, 6])); // whole: no page in it
+        let mut sampling = HashMap::new();
+        sampling.insert(
+            1,
+            SamplingParams {
+                max_new: 100,
+                eos: vec![0],
+                ..Default::default()
+            },
+        );
+        s.open(
+            1,
+            p,
+            prompts,
+            sampling,
+            HashMap::new(),
+            HashMap::new(),
+            0,
+            HashMap::new(),
+        )
+        .unwrap();
+        // The prompt runs and samples nothing; the first element is a position of its own, sampled at.
+        let l = lm_launch(&mut s, page_class).unwrap();
+        let StepKind::Autoregressive { tokens, sample, .. } = &l.steps[0].kind else {
+            panic!()
+        };
+        assert_eq!((tokens.as_slice(), *sample), (&[5, 6][..], false));
+        s.complete(l.id, vec![StepOutput::Nothing], 0.001).unwrap();
+        assert!(lm_launch(&mut s, page_class).is_none());
+        s.append(1, mic, &[(Payload::Bytes(vec![1]), 1)]).unwrap();
+        let l = lm_launch(&mut s, page_class).unwrap();
+        let StepKind::Autoregressive {
+            tokens,
+            embeds,
+            sample,
+            context,
+            ..
+        } = &l.steps[0].kind
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (tokens.as_slice(), embeds.len(), *sample, context.as_slice()),
+            (&[-1][..], 1, true, &[5, 6][..])
+        );
+        s.complete(l.id, vec![StepOutput::Token(7)], 0.001).unwrap();
+        // From then on the page rides with the token, one a step, as a talker's does.
+        s.append(1, mic, &[(Payload::Bytes(vec![2]), 1)]).unwrap();
+        let l = lm_launch(&mut s, page_class).unwrap();
+        let StepKind::Autoregressive {
+            tokens,
+            embeds,
+            sample,
+            context,
+            ..
+        } = &l.steps[0].kind
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (tokens.as_slice(), embeds.len(), *sample, context.len()),
+            (&[7][..], 1, true, 0)
+        );
+        s.complete(l.id, vec![StepOutput::Token(8)], 0.001).unwrap();
+        assert!(
+            lm_launch(&mut s, page_class).is_none(),
+            "the next position has not come"
+        );
+    }
+
+    #[test]
+    fn a_prompt_that_no_step_could_push_on_a_second_output_is_refused() {
+        let (mut s, page_class, p) = setup(6);
+        let _ = page_class;
+        let mut prompts = HashMap::new();
+        prompts.insert(0, Payload::Tokens(vec![1, 2, 3, 4, 5]));
+        prompts.insert(1, Payload::Tokens(vec![-1; 6]));
+        let err = s.open(
+            1,
+            p,
+            prompts,
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            0,
+            HashMap::new(),
+        );
+        assert_eq!(
+            err,
+            Err("node upstream has a prompt of 5 tokens, and a step of it would push 7 positions on upstream.pages, whose buffer is 6".into())
+        );
+    }
+
+    #[test]
+    fn a_reader_that_stopped_ends_when_its_input_closes() {
+        let (mut s, page_class, kv, mic) = talking_sched(1, &[-1]); // the first element is the prompt
+        s.append(1, mic, &[(Payload::Bytes(vec![1]), 1)]).unwrap();
+        let before = s.arena.available(kv);
+        let l = lm_launch(&mut s, page_class).unwrap();
+        s.complete(l.id, vec![StepOutput::Token(0)], 0.001).unwrap();
+        assert!(
+            lm_launch(&mut s, page_class).is_none(),
+            "stopped: it waits for more"
+        );
+        assert!(!s.is_empty());
+        // Nothing more comes: with nothing to read and nothing to say, it ends, and its KV goes back.
+        s.close(1, mic).unwrap();
+        assert!(
+            lm_launch(&mut s, page_class).is_none(),
+            "the encoder flushes, and the lm settles"
+        );
+        let events = s.drain_events();
+        assert_eq!(
+            events.last(),
+            Some(&Event::Finished { session: 1 }),
+            "{events:?}"
+        );
+        assert!(s.is_empty());
+        assert_eq!(
+            s.arena.available(kv),
+            before - 4,
+            "one chunk stays a slab of the encoder's pages"
         );
     }
 
@@ -3927,7 +5245,7 @@ mod fed_tests {
                 lead_ns: 0,
             },
         );
-        s.submit(
+        s.open(
             1,
             p,
             prompts,
@@ -3938,14 +5256,14 @@ mod fed_tests {
             HashMap::new(),
         )
         .unwrap();
-        let req = &s.requests[&1];
+        let session = &s.sessions[&1];
         let period = (s.period(1) * 1e9) as u64;
         // Position 8 of what the downstream reads is its output 3 (6 prompt positions yield output 0).
         assert_eq!(
-            s.deadline(req, 0, 8),
+            s.deadline(session, 0, 8),
             Some(3_000_000_000u64.saturating_sub(period))
         );
-        assert_eq!(s.deadline(req, 0, 2), Some(0u64.saturating_sub(period)));
+        assert_eq!(s.deadline(session, 0, 2), Some(0u64.saturating_sub(period)));
     }
 
     #[test]
@@ -3963,7 +5281,7 @@ mod fed_tests {
                 ..Default::default()
             },
         );
-        s.submit(
+        s.open(
             1,
             p,
             prompts,
@@ -3977,16 +5295,16 @@ mod fed_tests {
         // Run only the upstream: 3 prompt positions + 3 decode feeds fill the window of 6.
         let mut upstream_launches = 0;
         for _ in 0..10 {
-            let launches = s.tick(0);
-            let Some(l) = launches.into_iter().find(|l| l.stepper == 0) else {
+            let batches = s.schedule(0);
+            let Some(l) = batches.into_iter().find(|l| l.stepper == 0) else {
                 break;
             };
             upstream_launches += 1;
             let outs = l
-                .rows
+                .steps
                 .iter()
                 .map(|r| {
-                    let RowKind::Autoregressive {
+                    let StepKind::Autoregressive {
                         tokens,
                         sample,
                         emit,
@@ -4004,9 +5322,9 @@ mod fed_tests {
                         tokens.len() as u64,
                     );
                     if *sample {
-                        RowOutput::TokenAnd(7, vec![extra])
+                        StepOutput::TokenAnd(7, vec![extra])
                     } else {
-                        RowOutput::Elements(vec![extra])
+                        StepOutput::Elements(vec![extra])
                     }
                 })
                 .collect();
@@ -4029,41 +5347,49 @@ mod denoise_reads_tests {
     const MB: usize = 1 << 20;
 
     /// encoder (autoregressive, writes text and a page per position) -> denoiser (3 steps, reads the pages).
-    fn setup() -> (Scheduler, ClassId, ClassId, Plan) {
+    fn setup() -> (Scheduler, ClassId, ClassId, Pipeline) {
         let mut arena = Arena::new(16 * MB, 2 * MB);
         let kv = arena.class("kv", 512 * 1024);
         let hidden = arena.class("hidden", 64 * 1024);
         let latent = arena.class("latent", MB);
         let mut s = Scheduler::new(arena);
-        s.register(StepperSpec {
+        s.register(Manifest {
             name: "encoder".into(),
             advance: Advance::Autoregressive,
-            kv: Some((kv, 4)),
+            kv_class: Some(kv),
+            tokens_per_page: 4,
             state_bytes_per_token: 0,
             state_pages: None,
-            max_tokens: 4,
-            max_rows: 8,
+            max_num_batched_tokens: 4,
+            max_batch_size: 8,
             period: None,
             budget: None,
             emit: Some(hidden),
             emit_extra: 0,
             decode_steps: 1,
+            per_element: 1,
+            sliding_window: 0,
         });
-        s.register(StepperSpec {
+        s.register(Manifest {
             name: "denoiser".into(),
-            advance: Advance::Denoise { steps: 3 },
-            kv: None,
+            advance: Advance::Denoise {
+                num_inference_steps: 3,
+            },
+            kv_class: None,
+            tokens_per_page: 0,
             state_bytes_per_token: 0,
             state_pages: Some((latent, 1)),
-            max_tokens: 8,
-            max_rows: 8,
+            max_num_batched_tokens: 8,
+            max_batch_size: 8,
             period: None,
             budget: None,
             emit: None,
             emit_extra: 2,
             decode_steps: 1,
+            per_element: 1,
+            sliding_window: 0,
         });
-        let mut p = Plan::default();
+        let mut p = Pipeline::default();
         let encoder = p.add("encoder", "encoder", None, &["text", "hidden"], 1 << 20);
         p.outputs = p.add(
             "denoiser",
@@ -4075,7 +5401,7 @@ mod denoise_reads_tests {
         (s, hidden, latent, p)
     }
 
-    fn submit(s: &mut Scheduler, p: Plan, prompt: &[i32], max_new: u32) {
+    fn open(s: &mut Scheduler, p: Pipeline, prompt: &[i32], max_new: u32) {
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(prompt.to_vec()));
         let mut sampling = HashMap::new();
@@ -4088,7 +5414,7 @@ mod denoise_reads_tests {
         );
         let mut conds = HashMap::new();
         conds.insert(1, Payload::Tokens(vec![42]));
-        s.submit(
+        s.open(
             1,
             p,
             prompts,
@@ -4102,29 +5428,29 @@ mod denoise_reads_tests {
     }
 
     /// The denoiser's output on its last step: a byte.
-    fn a_byte(_: &RowKind) -> RowOutput {
-        RowOutput::Elements(vec![(Payload::Bytes(vec![1]), 1)])
+    fn a_byte(_: &StepKind) -> StepOutput {
+        StepOutput::Elements(vec![(Payload::Bytes(vec![1]), 1)])
     }
 
     /// The encoder fills a page per position (sampling 7 when asked); the denoiser gives `last` on its last
-    /// step.  Returns the launches as (stepper, rows) and the events.
+    /// step.  Returns the batches as (stepper, steps) and the events.
     fn run(
         s: &mut Scheduler,
         hidden: ClassId,
-        last: impl Fn(&RowKind) -> RowOutput,
-    ) -> (Vec<(StepperId, Vec<RowKind>)>, Vec<Event>) {
-        let (mut launches, mut events) = (Vec::new(), Vec::new());
+        last: impl Fn(&StepKind) -> StepOutput,
+    ) -> (Vec<(StepperId, Vec<StepKind>)>, Vec<Event>) {
+        let (mut batches, mut events) = (Vec::new(), Vec::new());
         for _ in 0..20 {
-            let ls = s.tick(0);
+            let ls = s.schedule(0);
             if ls.is_empty() {
                 break;
             }
             for l in ls {
                 let outs = l
-                    .rows
+                    .steps
                     .iter()
                     .map(|r| match &r.kind {
-                        RowKind::Autoregressive {
+                        StepKind::Autoregressive {
                             tokens,
                             sample,
                             emit,
@@ -4138,28 +5464,32 @@ mod denoise_reads_tests {
                                 tokens.len() as u64,
                             );
                             if *sample {
-                                RowOutput::TokenAnd(7, vec![extra])
+                                StepOutput::TokenAnd(7, vec![extra])
                             } else {
-                                RowOutput::Elements(vec![extra])
+                                StepOutput::Elements(vec![extra])
                             }
                         }
-                        RowKind::Denoise { step, steps, .. } if step + 1 == *steps => last(&r.kind),
-                        RowKind::Denoise { .. } => RowOutput::Nothing,
-                        RowKind::Window { .. } => unreachable!(),
+                        StepKind::Denoise {
+                            denoise_step: step,
+                            num_inference_steps: steps,
+                            ..
+                        } if step + 1 == *steps => last(&r.kind),
+                        StepKind::Denoise { .. } => StepOutput::Nothing,
+                        StepKind::Window { .. } => unreachable!(),
                     })
                     .collect();
-                launches.push((l.stepper, l.rows.iter().map(|r| r.kind.clone()).collect()));
+                batches.push((l.stepper, l.steps.iter().map(|r| r.kind.clone()).collect()));
                 s.complete(l.id, outs, 0.001).unwrap();
             }
             events.extend(s.drain_events());
         }
-        (launches, events)
+        (batches, events)
     }
 
-    /// The pages of every element of a denoising row's input, in order.
-    fn input_pages(kind: &RowKind) -> Vec<PageId> {
-        let RowKind::Denoise { elements, .. } = kind else {
-            panic!("not a denoising row")
+    /// The pages of every element of a denoising step's input, in order.
+    fn input_pages(kind: &StepKind) -> Vec<PageId> {
+        let StepKind::Denoise { elements, .. } = kind else {
+            panic!("not a denoising step")
         };
         elements
             .iter()
@@ -4171,26 +5501,95 @@ mod denoise_reads_tests {
     }
 
     #[test]
+    fn a_denoiser_behind_its_encoder_is_not_waited_for() {
+        // Two videos wanted in 100 s, on a denoiser with a period.  The first's encoder is done and its
+        // denoiser ready; the second's denoiser waits on its encoder.  The scheduler feeds that one itself,
+        // so the first's step goes now rather than wait until 100 s for the second to ride along.
+        let (mut s, hidden, _, p) = setup();
+        s.steppers[1].spec.period = Some(0.01);
+        let latents = p.nodes[1].outputs[0];
+        let video = |s: &mut Scheduler, id: SessionId| {
+            let mut prompts = HashMap::new();
+            prompts.insert(0, Payload::Tokens(vec![1, 2, 3, 4]));
+            let mut sampling = HashMap::new();
+            sampling.insert(
+                0,
+                SamplingParams {
+                    max_new: 1,
+                    ..Default::default()
+                },
+            );
+            let mut conds = HashMap::new();
+            conds.insert(1, Payload::Tokens(vec![42]));
+            let mut clocks = HashMap::new();
+            clocks.insert(
+                latents,
+                Clock {
+                    start_ns: 100_000_000_000,
+                    rate: 1.0,
+                    lead_ns: 0,
+                },
+            );
+            s.open(
+                id,
+                p.clone(),
+                prompts,
+                sampling,
+                clocks,
+                conds,
+                0,
+                HashMap::new(),
+            )
+            .unwrap();
+        };
+        video(&mut s, 1);
+        let l = s.schedule(0).remove(0);
+        assert_eq!(l.stepper, 0, "the first video's encoder");
+        let StepKind::Autoregressive { tokens, emit, .. } = &l.steps[0].kind else {
+            unreachable!()
+        };
+        let pages = (
+            Payload::Pages {
+                class: hidden,
+                pages: emit[..tokens.len()].to_vec(),
+            },
+            tokens.len() as u64,
+        );
+        s.complete(l.id, vec![StepOutput::TokenAnd(7, vec![pages])], 0.001)
+            .unwrap();
+        video(&mut s, 2);
+        let batches = s.schedule(0);
+        let steppers: Vec<StepperId> = batches.iter().map(|l| l.stepper).collect();
+        assert_eq!(
+            steppers,
+            vec![0, 1],
+            "the second's encoder, and the first's denoiser, now"
+        );
+        assert_eq!(batches[1].steps[0].session, 1);
+        assert_eq!(s.wake(), None);
+    }
+
+    #[test]
     fn a_denoiser_waits_for_its_stream_to_close_then_sees_all_of_it_every_step() {
         let (mut s, hidden, latent, p) = setup();
-        submit(&mut s, p, &[1, 2, 3, 4, 5, 6], 1);
-        let (launches, events) = run(&mut s, hidden, a_byte);
-        let steppers: Vec<StepperId> = launches.iter().map(|l| l.0).collect();
+        open(&mut s, p, &[1, 2, 3, 4, 5, 6], 1);
+        let (batches, events) = run(&mut s, hidden, a_byte);
+        let steppers: Vec<StepperId> = batches.iter().map(|l| l.0).collect();
         // Two prefill chunks of four and two (the second samples, and the answer is over), then three steps.
         assert_eq!(steppers, vec![0, 0, 1, 1, 1]);
-        let first = input_pages(&launches[2].1[0]);
+        let first = input_pages(&batches[2].1[0]);
         assert_eq!(first.len(), 6);
-        for (_, rows) in &launches[3..] {
-            assert_eq!(input_pages(&rows[0]), first);
+        for (_, steps) in &batches[3..] {
+            assert_eq!(input_pages(&steps[0]), first);
         }
         assert_eq!(
             events.last(),
-            Some(&Event::Finished { request: 1 }),
+            Some(&Event::Finished { session: 1 }),
             "{events:?}"
         );
         // What it read goes back once it is done, and so do its latents.
         assert!(first.iter().all(|&p| s.arena.refcount(hidden, p) == 0));
-        let RowKind::Denoise { pages, .. } = &launches[2].1[0] else {
+        let StepKind::Denoise { pages, .. } = &batches[2].1[0] else {
             unreachable!()
         };
         assert!(pages.iter().all(|&p| s.arena.refcount(latent, p) == 0));
@@ -4215,15 +5614,15 @@ mod denoise_reads_tests {
                 ..Default::default()
             },
         )]);
-        s.submit(1, p, prompts, sampling, HashMap::new(), conds, 0, inputs)
+        s.open(1, p, prompts, sampling, HashMap::new(), conds, 0, inputs)
             .unwrap();
-        let (launches, events) = run(&mut s, hidden, a_byte);
+        let (batches, events) = run(&mut s, hidden, a_byte);
         assert_eq!(
-            launches.iter().map(|l| l.0).collect::<Vec<_>>(),
+            batches.iter().map(|l| l.0).collect::<Vec<_>>(),
             vec![0, 0, 1, 1, 1]
         );
-        for (_, rows) in &launches[2..] {
-            let RowKind::Denoise { elements, .. } = &rows[0] else {
+        for (_, steps) in &batches[2..] {
+            let StepKind::Denoise { elements, .. } = &steps[0] else {
                 unreachable!()
             };
             // Every hidden state (an element a prefill chunk, a page a position), then the bytes.
@@ -4240,7 +5639,7 @@ mod denoise_reads_tests {
         }
         assert_eq!(
             events.last(),
-            Some(&Event::Finished { request: 1 }),
+            Some(&Event::Finished { session: 1 }),
             "{events:?}"
         );
     }
@@ -4252,7 +5651,7 @@ mod denoise_reads_tests {
         p.nodes[0].inputs = vec![given, p.find("denoiser.latents").unwrap()];
         p.nodes[1].inputs.clear();
         let err = s
-            .submit(
+            .open(
                 1,
                 p,
                 HashMap::new(),
@@ -4272,23 +5671,23 @@ mod denoise_reads_tests {
     #[test]
     fn a_node_asked_for_no_tokens_stops_after_its_prompt() {
         let (mut s, hidden, _, p) = setup();
-        submit(&mut s, p, &[1, 2, 3, 4, 5, 6], 0);
-        let (launches, events) = run(&mut s, hidden, a_byte);
+        open(&mut s, p, &[1, 2, 3, 4, 5, 6], 0);
+        let (batches, events) = run(&mut s, hidden, a_byte);
         // Its prompt in two chunks, neither of which samples, and it is done: the denoiser has all six positions.
-        let encoder: Vec<(usize, bool)> = launches
+        let encoder: Vec<(usize, bool)> = batches
             .iter()
             .filter(|l| l.0 == 0)
             .map(|l| match &l.1[0] {
-                RowKind::Autoregressive { tokens, sample, .. } => (tokens.len(), *sample),
+                StepKind::Autoregressive { tokens, sample, .. } => (tokens.len(), *sample),
                 _ => unreachable!(),
             })
             .collect();
         assert_eq!(encoder, vec![(4, false), (2, false)]);
-        assert_eq!(launches.len(), 2 + 3);
-        assert_eq!(input_pages(&launches[2].1[0]).len(), 6);
+        assert_eq!(batches.len(), 2 + 3);
+        assert_eq!(input_pages(&batches[2].1[0]).len(), 6);
         assert_eq!(
             events.last(),
-            Some(&Event::Finished { request: 1 }),
+            Some(&Event::Finished { session: 1 }),
             "{events:?}"
         );
     }
@@ -4296,12 +5695,12 @@ mod denoise_reads_tests {
     #[test]
     fn a_denoiser_hands_its_state_to_its_output() {
         let (mut s, hidden, latent, p) = setup();
-        submit(&mut s, p, &[1, 2, 3, 4, 5, 6], 0);
-        let own = |kind: &RowKind| {
-            let RowKind::Denoise { pages, .. } = kind else {
+        open(&mut s, p, &[1, 2, 3, 4, 5, 6], 0);
+        let own = |kind: &StepKind| {
+            let StepKind::Denoise { pages, .. } = kind else {
                 unreachable!()
             };
-            RowOutput::Elements(vec![(
+            StepOutput::Elements(vec![(
                 Payload::Pages {
                     class: latent,
                     pages: pages.clone(),
@@ -4309,8 +5708,8 @@ mod denoise_reads_tests {
                 1,
             )])
         };
-        let (launches, events) = run(&mut s, hidden, own);
-        let RowKind::Denoise { pages, .. } = &launches.last().unwrap().1[0] else {
+        let (batches, events) = run(&mut s, hidden, own);
+        let StepKind::Denoise { pages, .. } = &batches.last().unwrap().1[0] else {
             unreachable!()
         };
         // The client gets the very page that was denoised, and once it has read it the page goes back.
@@ -4324,7 +5723,7 @@ mod denoise_reads_tests {
                 pages: pages.clone()
             }
         );
-        assert_eq!(events[1], Event::Finished { request: 1 });
+        assert_eq!(events[1], Event::Finished { session: 1 });
         assert!(pages.iter().all(|&p| s.arena.refcount(latent, p) == 0));
     }
 
@@ -4332,21 +5731,21 @@ mod denoise_reads_tests {
     fn a_denoiser_hands_on_only_its_own_state_and_only_at_the_end() {
         for early in [false, true] {
             let (mut s, hidden, latent, p) = setup();
-            submit(&mut s, p, &[1, 2, 3, 4, 5, 6], 0);
+            open(&mut s, p, &[1, 2, 3, 4, 5, 6], 0);
             let other = s.arena.alloc(latent, 1).unwrap();
             let mut events = Vec::new();
             for _ in 0..20 {
-                let ls = s.tick(0);
+                let ls = s.schedule(0);
                 if ls.is_empty() {
                     break;
                 }
                 for l in ls {
                     let outs = l
-                        .rows
+                        .steps
                         .iter()
                         .map(|r| match &r.kind {
-                            RowKind::Autoregressive { tokens, emit, .. } => {
-                                RowOutput::Elements(vec![(
+                            StepKind::Autoregressive { tokens, emit, .. } => {
+                                StepOutput::Elements(vec![(
                                     Payload::Pages {
                                         class: hidden,
                                         pages: emit[..tokens.len()].to_vec(),
@@ -4354,25 +5753,29 @@ mod denoise_reads_tests {
                                     tokens.len() as u64,
                                 )])
                             }
-                            RowKind::Denoise { step, pages, .. } if early && *step == 0 => {
-                                RowOutput::Elements(vec![(
-                                    Payload::Pages {
-                                        class: latent,
-                                        pages: pages.clone(),
-                                    },
-                                    1,
-                                )])
-                            }
-                            RowKind::Denoise { step, steps, .. } if step + 1 == *steps => {
-                                RowOutput::Elements(vec![(
-                                    Payload::Pages {
-                                        class: latent,
-                                        pages: other.clone(),
-                                    },
-                                    1,
-                                )])
-                            }
-                            _ => RowOutput::Nothing,
+                            StepKind::Denoise {
+                                denoise_step: step,
+                                pages,
+                                ..
+                            } if early && *step == 0 => StepOutput::Elements(vec![(
+                                Payload::Pages {
+                                    class: latent,
+                                    pages: pages.clone(),
+                                },
+                                1,
+                            )]),
+                            StepKind::Denoise {
+                                denoise_step: step,
+                                num_inference_steps: steps,
+                                ..
+                            } if step + 1 == *steps => StepOutput::Elements(vec![(
+                                Payload::Pages {
+                                    class: latent,
+                                    pages: other.clone(),
+                                },
+                                1,
+                            )]),
+                            _ => StepOutput::Nothing,
                         })
                         .collect();
                     s.complete(l.id, outs, 0.001).unwrap();
@@ -4387,11 +5790,11 @@ mod denoise_reads_tests {
             assert_eq!(
                 events,
                 vec![Event::Failed {
-                    request: 1,
+                    session: 1,
                     reason: why.into()
                 }]
             );
-            // The page it did not own is untouched; its own went back with the request.
+            // The page it did not own is untouched; its own went back with the session.
             assert_eq!(s.arena.refcount(latent, other[0]), 1);
         }
     }

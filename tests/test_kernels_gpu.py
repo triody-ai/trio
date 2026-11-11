@@ -234,7 +234,7 @@ def test_full_attention_on_hopper_matches_reference(rows):
 
 def dit_case(n=301, hidden=640, seed=0):
     """Residual rows and a block's modulations, as an H3 forward has them: rows in runs, each run its own row of the
-    table, as [text | audio | video] lay them out or a request's conditions interleave them."""
+    table, as [text | audio | video] lay them out or a session's conditions interleave them."""
     g = torch.Generator(device="cuda").manual_seed(seed)
     x = torch.randn(n, hidden, device="cuda", generator=g).bfloat16()
     w = (1 + 0.1 * torch.randn(hidden, device="cuda", generator=g)).bfloat16()

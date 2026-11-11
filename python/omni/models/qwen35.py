@@ -1,9 +1,9 @@
 """Qwen3.5 / Qwen3.8 text decoders: hybrid Gated DeltaNet and gated attention.
 
-Three of every four layers are linear attention with a per-request
+Three of every four layers are linear attention with a per-session
 recurrent state; the fourth is full attention over paged KV with an
 output gate and partial RoPE.  The recurrent states and the convolution
-tails of every linear layer live in one state page per request.
+tails of every linear layer live in one state page per session.
 
 Text only: the vision encoder and the MTP head are not loaded.
 """
@@ -110,7 +110,7 @@ def rms_norm_gated(x: torch.Tensor, weight: torch.Tensor, gate: torch.Tensor, ep
 
 class Qwen35(Stepper):
     def __init__(self, model: str, name: str = "lm", dtype: torch.dtype | None = None, tokens_per_page: int = 16,
-                 max_tokens: int = 8192, max_rows: int = 256):
+                 max_num_batched_tokens: int = 8192, max_batch_size: int = 256):
         self.path = loader.resolve(model)
         self.cfg = Qwen35Config.from_hf(loader.config(self.path))
         self.dtype = dtype
@@ -125,8 +125,8 @@ class Qwen35(Stepper):
         self.conv_bytes = c.conv_dim * (c.conv_kernel - 1) * 4
         state_bytes = n_lin * (self.recurrent_bytes + self.conv_bytes)
         self.manifest = Manifest(
-            name=name, autoregressive=True, max_tokens=max_tokens, max_rows=max_rows,
-            kv=(self.kv_token_bytes * tokens_per_page, tokens_per_page),
+            name=name, autoregressive=True, max_num_batched_tokens=max_num_batched_tokens, max_batch_size=max_batch_size,
+            kv_page_bytes=self.kv_token_bytes * tokens_per_page, tokens_per_page=tokens_per_page,
             state_bytes_per_token=self.kv_token_bytes,
             state_pages=(state_bytes, 1),
         )
@@ -241,7 +241,7 @@ class Qwen35(Stepper):
         self.gdn_chunk = select("gdn_chunk", b.device)
         self.gdn_recurrent = select("gdn_recurrent", b.device)
 
-    # ----- per-request state views -----
+    # ----- per-session state views -----
 
     def _state(self, page: int, j: int) -> tuple[torch.Tensor, torch.Tensor]:
         """(recurrent [Hv, Dk, Dv] fp32, conv [C, K-1] fp32) of linear layer index j on a page."""
@@ -254,7 +254,7 @@ class Qwen35(Stepper):
 
     # ----- the model -----
 
-    def _linear(self, i: int, j: int, h: torch.Tensor, rows: list, batch: ArBatch) -> torch.Tensor:
+    def _linear(self, i: int, j: int, h: torch.Tensor, steps: list, batch: ArBatch) -> torch.Tensor:
         """Gated DeltaNet layer i (the j-th linear layer) over the packed rows."""
         c, w = self.cfg, self.w
         T = h.shape[0]
@@ -267,16 +267,16 @@ class Qwen35(Stepper):
         rep = c.v_heads // c.k_heads
         out = torch.empty(T, c.v_heads, c.v_dim, dtype=h.dtype, device=h.device)
         cu = batch.cu_seqlens_q.tolist()
-        decode = [r for r in range(len(rows)) if cu[r + 1] - cu[r] == 1 and rows[r].start > 0]
-        for r in range(len(rows)):
+        decode = [r for r in range(len(steps)) if cu[r + 1] - cu[r] == 1 and steps[r].start > 0]
+        for r in range(len(steps)):
             if r in decode:
                 continue
             s, e = cu[r], cu[r + 1]
-            if rows[r].start == 0:
-                rec, conv = self._state(rows[r].state[0], j)
+            if steps[r].start == 0:
+                rec, conv = self._state(steps[r].state[0], j)
                 rec.zero_()
                 conv.zero_()
-            rec, conv = self._state(rows[r].state[0], j)
+            rec, conv = self._state(steps[r].state[0], j)
             x, new_conv = self.causal_conv(qkv_all[s:e], conv, w[f"{i}.conv"])
             conv.copy_(new_conv)
             q, k, v = x.split([kd, kd, c.v_heads * c.v_dim], dim=-1)
@@ -287,7 +287,7 @@ class Qwen35(Stepper):
             out[s:e] = o.to(out.dtype)
         if decode:
             idx = torch.tensor([cu[r] for r in decode], device=h.device)
-            recs, convs = zip(*(self._state(rows[r].state[0], j) for r in decode))
+            recs, convs = zip(*(self._state(steps[r].state[0], j) for r in decode))
             conv_state = torch.stack(convs)  # [B, C, K-1]
             x = qkv_all[idx]  # [B, C]
             full = torch.cat([conv_state.to(x.dtype), x[:, :, None]], dim=2)  # [B, C, K]
@@ -321,7 +321,7 @@ class Qwen35(Stepper):
         o = o.reshape(T, -1) * torch.sigmoid(gate.reshape(T, -1))
         return F.linear(o, w[f"{i}.o"])
 
-    def forward(self, batch: ArBatch, rows: list) -> torch.Tensor:
+    def forward(self, batch: ArBatch, steps: list) -> torch.Tensor:
         c, w = self.cfg, self.w
         x = w["embed"][batch.input_ids]
         if self.trace is not None:
@@ -333,7 +333,7 @@ class Qwen35(Stepper):
             if c.layer_types[i] == "full_attention":
                 x = x + self._full(i, h, batch, cos, sin)
             else:
-                x = x + self._linear(i, j, h, rows, batch)
+                x = x + self._linear(i, j, h, steps, batch)
                 j += 1
             h = rms_norm_centered(x, w[f"{i}.ln2"], c.eps)
             gate, up = F.linear(h, w[f"{i}.gate_up"]).chunk(2, dim=-1)
@@ -344,11 +344,11 @@ class Qwen35(Stepper):
         return F.linear(h, w["lm_head"]).float()
 
     @torch.inference_mode()
-    def step(self, rows: list) -> list:
-        batch = ArBatch.build(rows, self.tpp, self.ppc, self.device)
-        logits = self.forward(batch, rows)
+    def step(self, steps: list) -> list:
+        batch = ArBatch.build(steps, self.tpp, self.ppc, self.device)
+        logits = self.forward(batch, steps)
         s: Sampling = batch.sampling
-        outs: list = [None] * len(rows)
+        outs: list = [None] * len(steps)
         if s.rows:
             penalize(logits, s)
             tokens = sample(logits, s, self.generator).tolist()

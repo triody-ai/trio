@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>omni · a call</title>
+<style>
+  :root { color-scheme: light dark; --fg: #111; --bg: #fafafa; --mute: #777; --line: #ddd; --live: #0a7; }
+  @media (prefers-color-scheme: dark) { :root { --fg: #eee; --bg: #111; --mute: #888; --line: #333; } }
+  html, body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.5 -apple-system, "Helvetica Neue", Helvetica, Arial, sans-serif; }
+  main { max-width: 640px; margin: 0 auto; padding: 48px 16px; }
+  h1 { font-size: 28px; font-weight: 500; margin: 0 0 24px; letter-spacing: -0.01em; }
+  label { display: block; color: var(--mute); font-size: 13px; margin: 16px 0 4px; }
+  select, textarea { width: 100%; box-sizing: border-box; font: inherit; color: var(--fg); background: transparent; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  textarea { min-height: 72px; resize: vertical; }
+  button { margin-top: 24px; font: inherit; font-size: 17px; padding: 12px 28px; border-radius: 999px; border: 0; background: var(--fg); color: var(--bg); cursor: pointer; }
+  button[disabled] { opacity: .4; cursor: default; }
+  #state { display: inline-block; margin-left: 16px; color: var(--mute); font-size: 14px; }
+  #state.live { color: var(--live); }
+  #said { margin-top: 32px; min-height: 120px; white-space: pre-wrap; font-size: 20px; line-height: 1.6; }
+  #said .pad { color: var(--mute); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Talk to it. Interrupt it.</h1>
+  <label for="voice">Voice</label>
+  <select id="voice"></select>
+  <label for="role">Who it is</label>
+  <textarea id="role">You are a wise and friendly teacher. Answer questions or provide advice in a clear and engaging way.</textarea>
+  <button id="call">Call</button><span id="state"></span>
+  <div id="said"></div>
+</main>
+<script>
+const RATE = 24000, FRAME = 1920;
+const $ = (id) => document.getElementById(id);
+let ws, ctx, source, worklet, playAt = 0, calling = false;
+
+async function voices() {
+  try {
+    const r = await fetch("/v1/models");
+    const m = (await r.json()).data[0];
+    for (const v of m.voices || ["NATF2"]) { const o = document.createElement("option"); o.textContent = o.value = v; $("voice").append(o); }
+  } catch { const o = document.createElement("option"); o.textContent = o.value = "NATF2"; $("voice").append(o); }
+}
+
+function b64(bytes) { let s = ""; for (const b of bytes) s += String.fromCharCode(b); return btoa(s); }
+function unb64(s) { const b = atob(s), a = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) a[i] = b.charCodeAt(i); return a; }
+
+// The worklet hands 1920 samples of float at a time; here they become PCM16 and go up as a frame.
+const workletCode = `
+class Frames extends AudioWorkletProcessor {
+  constructor() { super(); this.buf = new Float32Array(${FRAME}); this.n = 0; }
+  process(inputs) {
+    const x = inputs[0][0]; if (!x) return true;
+    for (let i = 0; i < x.length; i++) {
+      this.buf[this.n++] = x[i];
+      if (this.n === ${FRAME}) { this.port.postMessage(this.buf); this.buf = new Float32Array(${FRAME}); this.n = 0; }
+    }
+    return true;
+  }
+}
+registerProcessor("frames", Frames);`;
+
+function play(pcm16) {
+  const n = pcm16.length / 2, f = new Float32Array(n), v = new DataView(pcm16.buffer, pcm16.byteOffset);
+  for (let i = 0; i < n; i++) f[i] = v.getInt16(2 * i, true) / 32768;
+  const buf = ctx.createBuffer(1, n, RATE);
+  buf.copyToChannel(f, 0);
+  const s = ctx.createBufferSource();
+  s.buffer = buf; s.connect(ctx.destination);
+  // Each frame plays right after the one before; a gap resets the clock to now plus a frame of headroom.
+  const now = ctx.currentTime;
+  if (playAt < now) playAt = now + FRAME / RATE;
+  s.start(playAt);
+  playAt += n / RATE;
+}
+
+async function start() {
+  ctx = new AudioContext({ sampleRate: RATE });
+  const mic = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, sampleRate: RATE, echoCancellation: true, noiseSuppression: true } });
+  await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([workletCode], { type: "application/javascript" })));
+  source = ctx.createMediaStreamSource(mic);
+  worklet = new AudioWorkletNode(ctx, "frames");
+  source.connect(worklet);
+  const url = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/v1/realtime";
+  ws = new WebSocket(url);
+  ws.onopen = () => {
+    ws.send(JSON.stringify({ type: "session.update", session: { voice: $("voice").value, instructions: $("role").value } }));
+    $("state").textContent = "live"; $("state").className = "live";
+  };
+  worklet.port.onmessage = (e) => {
+    if (ws.readyState !== 1) return;
+    const f = e.data, pcm = new Int16Array(f.length);
+    for (let i = 0; i < f.length; i++) pcm[i] = Math.max(-32768, Math.min(32767, Math.round(f[i] * 32767)));
+    ws.send(JSON.stringify({ type: "input_audio_buffer.append", audio: b64(new Uint8Array(pcm.buffer)) }));
+  };
+  ws.onmessage = (e) => {
+    const m = JSON.parse(e.data);
+    if (m.type === "response.output_audio.delta") play(unb64(m.delta));
+    else if (m.type === "response.output_audio_transcript.delta") $("said").append(document.createTextNode(m.delta));
+    else if (m.type === "error") $("state").textContent = m.error.message;
+    else if (m.type === "response.done") stop();
+  };
+  ws.onclose = () => { if (calling) stop(); };
+}
+
+function stop() {
+  calling = false;
+  if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: "input_audio_buffer.commit" }));
+  if (source) source.mediaStream.getTracks().forEach((t) => t.stop());
+  if (ctx) ctx.close();
+  ws = ctx = source = worklet = null; playAt = 0;
+  $("call").textContent = "Call"; $("state").textContent = ""; $("state").className = "";
+}
+
+$("call").onclick = async () => {
+  if (calling) return stop();
+  calling = true; $("said").textContent = ""; $("call").textContent = "Hang up";
+  try { await start(); } catch (err) { $("state").textContent = String(err); stop(); }
+};
+voices();
+</script>
+</body>
+</html>

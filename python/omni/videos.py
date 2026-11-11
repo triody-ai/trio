@@ -19,7 +19,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
-import logging
 import threading
 import time
 import uuid
@@ -30,9 +29,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
-log = logging.getLogger("omni")
 REF2VA = "h3_ref"  # ref2va's transformer, as omni.models.h3 names it
-MAX_DRAWS = 8  # draws a request may ask for (omni.models.h3.ROWS: as many as a launch takes side by side)
+MAX_DRAWS = 8  # draws a request may ask for (omni.models.h3.ROWS: as many as a batch takes side by side)
 
 
 @dataclass
@@ -48,9 +46,9 @@ class Video:
     done_steps: int = 0
     error: str | None = None
     chunks: list = field(default_factory=list)  # the mp4 so far, a clip's bytes each
-    request: int | None = None
+    session: int | None = None
     stream: str = "decoder.av"  # its mp4's stream: a draw's own
-    draws: int = 1  # how many were made with it, of one request
+    draws: int = 1  # how many were made with it, of one session
     finished: threading.Event = field(default_factory=threading.Event)
     more: threading.Condition = field(default_factory=threading.Condition)
 
@@ -79,10 +77,9 @@ class Videos:
         self.engine, self.requests, self.steps, self.transformer = engine, requests, steps, transformer
         self.Clock = Clock
         self.videos: dict[str, Video] = {}
-        self.by_request: dict[int, list[Video]] = {}  # a request's draws
+        self.by_session: dict[int, list[Video]] = {}  # a session's draws
         self.lock = threading.Lock()
-        log.setLevel(logging.DEBUG)
-        log.addHandler(_Steps(self))
+        engine.on_batch.append(self._batch)
         self._stop = threading.Event()
         self._thread = threading.Thread(target=engine.run, args=(self._stop,), name="omni-videos", daemon=True)
         self._thread.start()
@@ -95,7 +92,7 @@ class Videos:
              image=None, last_image=None, deadline: float | None = None, references: list | None = None,
              n: int = 1) -> list[Video]:
         """A video asked for, or `n` draws of it: resolved and checked (a ValueError says what is wrong), then
-        submitted, one request, a video a draw."""
+        opened, one session, a video a draw."""
         hw = None
         if size:
             w, _, h = size.lower().partition("x")
@@ -106,7 +103,7 @@ class Videos:
                              "this server makes t2va and fl2va; ref2va is served by `omni serve --ref2va`")
         if not 1 <= n <= MAX_DRAWS:
             raise ValueError(f"n is 1 to {MAX_DRAWS} draws, not {n}")
-        from .plan import draw_names
+        from .pipeline import draw_names
 
         r = self.requests.make(prompt, seed, seconds, None, hw, image, last_image, references, draws=n)
         cv = r.canvas
@@ -115,18 +112,18 @@ class Videos:
         clocks = ({v.stream: self.Clock(time.monotonic() + deadline, 1.0) for v in made}
                   if deadline is not None else None)
         with self.lock:
-            rid = r.submit(self.engine, clocks=clocks, on_event=lambda e, vs=made: self._event(vs, e))
+            session = r.open(self.engine, clocks=clocks, on_event=lambda e, vs=made: self._event(vs, e))
             for v in made:
-                v.request = rid
+                v.session = session
                 self.videos[v.id] = v
-            self.by_request[rid] = made
+            self.by_session[session] = made
         return made
 
     def cancel(self, video: Video) -> None:
-        """A video's request stops, and with it every draw it was made with."""
+        """A video's session stops, and with it every draw it was made with."""
         if not video.finished.is_set():
-            self.engine.abort(video.request)
-            for v in self.by_request.get(video.request, [video]):
+            self.engine.abort(video.session)
+            for v in self.by_session.get(video.session, [video]):
                 if not v.finished.is_set():
                     self._end(v, "cancelled")
 
@@ -149,25 +146,16 @@ class Videos:
             video.finished.set()
             video.more.notify_all()
 
-    def _stepped(self, requests: list[int]) -> None:
-        """A launch's rows, a request's id each: every step of every draw counts toward each of its videos."""
+    def _batch(self, stepper: str, sessions: list[int], seconds: float) -> None:
+        """A batch landed: a step done for each of the transformer's videos in it; every step of every draw
+        counts toward each of its session's videos."""
+        if stepper != self.transformer:
+            return
         with self.lock:
-            for rid in requests:
-                for v in self.by_request.get(rid, ()):
+            for session in sessions:
+                for v in self.by_session.get(session, ()):
                     if v.status in ("queued", "in_progress"):
                         v.status, v.done_steps = "in_progress", min(v.done_steps + 1, v.steps * v.draws)
-
-
-class _Steps(logging.Handler):
-    """A video's progress: its transformer's launches, as the engine logs them."""
-
-    def __init__(self, videos: Videos):
-        super().__init__()
-        self.videos = videos
-
-    def emit(self, r: logging.LogRecord) -> None:
-        if r.msg.startswith("%s: %d rows") and len(r.args) > 3 and r.args[0] == self.videos.transformer:
-            self.videos._stepped(r.args[3])
 
 
 async def _picture(value):

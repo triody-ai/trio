@@ -37,7 +37,7 @@ were the first case proved. They will not be the last.
 
 ## What 0.6 did
 
-- **A plan is nodes and streams.** Source nodes, edges and ports are
+- **A pipeline is nodes and streams.** Source nodes, edges and ports are
   gone: a stream no node writes is one the client gives (`p.input`), and
   a node writes named streams, `node.output`.
 - **Streams close.** A prompt is appended and closed (`Engine.append`,
@@ -50,7 +50,7 @@ were the first case proved. They will not be the last.
 
 ## What changes
 
-Five things, all in Stream and Plan. Each is a change to data, so that
+Five things, all in Stream and Pipeline. Each is a change to data, so that
 the scheduler gains no branch for any modality.
 
 ### 1. A clock becomes a time per position and a budget
@@ -78,25 +78,39 @@ with budget `b` are due by `t + b`. A node's deadline is the earliest of
 the two. It is still one number per candidate, and the scheduler orders
 by it as before.
 
+*Built, without the stamp* ([DUPLEX.md](DUPLEX.md)): a microphone is
+real time, so its position `p` is due at `start + p / rate` like any
+other, and a given stream takes the same `Clock`. What changed is the
+direction: `Scheduler::due` walks down through readers and up through
+writers, and the earlier wins.
+
 ### 2. Input streams stay open
 
-A stream the client gives (`p.input("media")`) is filled at submit and
+A stream the client gives (`p.input("media")`) is filled at open and
 closed from the start; only an autoregressive node's prompt takes more
 later (`Engine.append`, tokens only). A camera does not hand over its
-frames at submit.
+frames at open.
 
 An input stream becomes one the client appends to until it closes:
 elements of pages or bytes, each stamped with its arrival. The encoder
 that turns frames into tokens is a window over it, as for clips today.
 The streamed prompt of an autoregressive node may then be the same thing,
 an input stream the client appends to, which removes the one input path
-that is special now: `append` targets a stream, not a node, and `submit`
+that is special now: `append` targets a stream, not a node, and `open`
 becomes `open`.
+
+*Built* ([DUPLEX.md](DUPLEX.md)): a given stream `open` was given
+nothing on stays open, and `Engine.append(rid, stream, elements)` and
+`Engine.close(rid, stream)` are the client's; the streamed prompt is
+gone, a prompt is whole at open. An autoregressive node reading the
+stream takes an element whole and samples until a stop token
+(`Manifest.per_element`), the talker's page a step being the case of
+one token a position.
 
 ### 3. A node may read several streams
 
 A node advances over one stream at most. Qwen-Omni gets by because every clip
-and image is known at submit: one input stream holds them in prompt
+and image is known at open: one input stream holds them in prompt
 order. Live audio and video arrive side by side, each at its own rate,
 and the thinker has to take them in time order. Qwen-Omni's own layout
 already says how: audio-in-video interleaved by chunks of two seconds.
@@ -105,7 +119,7 @@ A node reads several streams with a merge rule, as data on the node:
 `concat` (today's behaviour: one stream, then the next) or `time` with a
 window (each stream's elements up to the window's end, in a fixed order,
 then the next window). A merge window is ready when every open stream
-covers it or has closed. Each stream keeps its own window for flow
+covers it or has closed. Each stream keeps its own buffer for flow
 control, and deadlines flow back through every one of them the same way.
 
 `concat` has a first user where it is simplest: a denoising node, which
@@ -117,7 +131,7 @@ keyframes and references were encoded into. `time` waits for live input.
 ### 4. Advance becomes free fields
 
 `Advance` is `Autoregressive | Window | Denoise`. `Denoise` iterates over
-resident state and emits once per request, so it cannot say what video
+resident state and emits once per session, so it cannot say what video
 models now do: denoise a chunk of frames in k steps, then the next chunk
 conditioned on the ones before. Adding a fourth mode for it would be the
 special case DESIGN.md forbids. The modes are points in a space of three
@@ -136,11 +150,11 @@ fields already (`autoregressive`, `stride`, `steps`); the core keeps the
 enum until a chunked video generator needs a combination that is not one
 of the three.
 
-### 5. A plan may grow
+### 5. A pipeline may grow
 
 An any-to-any model decides mid-answer to draw a picture or to start
-speaking. A plan is data, so growing it is one operation: append nodes
-to a running request, reading streams it already has, and recompute
+speaking. A pipeline is data, so growing it is one operation: append nodes
+to a running session, reading streams it already has, and recompute
 deadlines. This waits until a model needs it.
 
 ## Across machines
@@ -151,17 +165,17 @@ them without a second set of concepts.
 - **A page's address gains a machine.** Within a device a handoff is a
   page reference; across devices it is one copy made by the reader;
   across machines it is the same copy over RDMA.
-- **A stream's transport is not its meaning.** Positions, windows,
+- **A stream's transport is not its meaning.** Positions, buffers,
   truncation and clocks mean the same thing when writer and reader are on
   different machines.
 - **Two time scales, two layers.** A control plane places nodes and
-  admits requests over seconds, with the whole cluster's plans and costs
+  admits sessions over seconds, with the whole cluster's pipelines and costs
   in view. Each machine runs its own scheduler every tick. What crosses
   between machines is deadlines: the only part of the global picture a
   local decision needs is when each position is due, and that is already
   a number on a stream.
 - **A lost machine is preemption.** State is pages and streams are
-  positions, so the requests on a lost machine are what preemption
+  positions, so the sessions on a lost machine are what preemption
   already handles: replayed elsewhere from their readers' cursors, with
   the content index getting most of the prefix back.
 

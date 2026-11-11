@@ -1,16 +1,43 @@
 <h1 align="center">omni</h1>
 <h3 align="center">
-A multimodal inference engine with one scheduler for the whole model graph
+The real-time inference engine for live intelligence
 </h3>
 
 <p align="center">
-| <a href="docs/DESIGN.md"><b>Design</b></a> | <a href="bench/results/qwen3-omni/"><b>Benchmarks</b></a> | <a href="docs/ROADMAP.md"><b>Roadmap</b></a> | <a href="CHANGELOG.md"><b>Changelog</b></a> | <a href="https://github.com/justkyriecai/omni/releases"><b>Releases</b></a> |
+| <a href="docs/DESIGN.md"><b>Design</b></a> | <a href="bench/README.md"><b>Benchmarks</b></a> | <a href="docs/ROADMAP.md"><b>Roadmap</b></a> | <a href="CHANGELOG.md"><b>Changelog</b></a> | <a href="https://github.com/justkyriecai/omni/releases"><b>Releases</b></a> |
 </p>
+
+---
+
+Inference engines are built for turns: a prompt in, an answer out, the
+next one after. The world doesn't take turns. The person on the call
+keeps talking while the model answers. The camera keeps sending frames.
+The song keeps playing while you change it. Live intelligence is a model
+that is there the whole time: listening and watching, answering on time,
+interrupted and interrupting.
+
+omni serves it. A **session** is a call, a conversation, a live edit; it
+stays open as long as the world does. Its **streams** carry what comes
+in and what goes out, each on a clock that says when every piece is due.
+A **pipeline** is the models the session runs through, scheduled as one
+graph by one scheduler: every step of every model placed by when its
+result will be heard. Faster than the clock is worth nothing; late is a failure. The
+scheduler has one job: nothing is late.
+
+On one H100, PersonaPlex-7B holds **128 full-duplex calls at once with no
+frame late**: 46 ms median, 50 ms p99, microphone to speaker
+([bench](bench/results/personaplex/)). Try it:
+
+```bash
+pip install maturin && maturin develop --release
+omni serve nvidia/personaplex-7b-v1 --pipeline personaplex   # then open http://localhost:8000 and talk
+```
 
 ---
 
 *Latest News* 🔥
 
+- [2026/11] [0.8.0](https://github.com/justkyriecai/omni/releases/tag/v0.8.0): PersonaPlex-7B full duplex: one H100 holds 128 calls at once with no frame late, a 46 ms median and a 50 ms p99 from microphone to speaker ([bench](bench/results/personaplex/)).
 - [2026/11] [0.7.0](https://github.com/justkyriecai/omni/releases/tag/v0.7.0): MiniMax-H3, video with sound, from text, keyframes or references, 5 to 15 s. It plays from its first clip, and a short video behind a long one starts playing 1.77x sooner ([bench](bench/results/h3/)).
 - [2026/10] [0.5.0](https://github.com/justkyriecai/omni/releases/tag/v0.5.0): Qwen3-Omni-30B-A3B on two GPUs. At thirty-two spoken answers at once, the first audio arrives 4x sooner than with vLLM-Omni, and with 18x less silence.
 - [2026/10] [0.4.0](https://github.com/justkyriecai/omni/releases/tag/v0.4.0): images in, for Qwen2.5-Omni.
@@ -20,16 +47,16 @@ A multimodal inference engine with one scheduler for the whole model graph
 
 ---
 
-## About
+## How it works
 
 Multimodal inference engines today grow out of an engine for one
 autoregressive model. An omni model (encoders, a thinker, a talker, a
-vocoder) becomes a pipeline of stages: each stage runs its own engine with
+vocoder) becomes a chain of stages: each stage runs its own engine with
 its own scheduler and its own share of GPU memory, connectors carry data
 between them, and an orchestrator sits in front. That shape has limits
 that no amount of tuning removes:
 
-- **No one sees the whole request.** Each stage schedules only itself, so
+- **No one sees the whole session.** Each stage schedules only itself, so
   nothing schedules for the moment a user hears the answer, and every
   stage adds its own queue as load grows.
 - **Resources are split up front.** Each stage's memory is fixed at start,
@@ -40,7 +67,7 @@ that no amount of tuning removes:
   check.
 
 <p align="center">
-  <img alt="A pipeline of stage engines against omni's one graph and one scheduler" src="docs/architecture.svg" width="100%">
+  <img alt="A chain of stage engines, each with its own scheduler and fixed memory and a clock nobody schedules for, against omni: streams with clocks through steppers, deadlines inherited upstream from the speaker, one scheduler, one arena per GPU" src="docs/architecture.svg" width="100%">
 </p>
 
 omni does not orchestrate engines. It starts from one sentence: the real
@@ -50,9 +77,9 @@ else:
 | | |
 |---|---|
 | **Stream** | The world itself: bounded, position-stamped, with a clock. A clock tells when each position is due (when the listener plays it); deadlines are read from it and inherit upstream. |
-| **Stepper** | How a model keeps up with the world, one step at a time: AR decode, a denoising step, an encoder pass, a vocoder window. One scheduler batches steps across requests, whatever the network. |
+| **Stepper** | How a model keeps up with the world, one step at a time: AR decode, a denoising step, an encoder pass, a vocoder window. One scheduler batches steps across sessions, whatever the network. |
 | **Page** | The state a stepper keeps between steps. One arena per device, one allocator over them all; weights, KV cache, latents and recurrent state are pages in it. Memory flows between models instead of being carved up. |
-| **Plan** | Which streams a request joins, and through which steppers. It is data: printable, diffable, transformed by passes. |
+| **Pipeline** | Which streams a session joins, and through which steppers. It is data: printable, diffable, transformed by passes. |
 
 The scheduler does one thing: it keeps every clock on time.
 [docs/NAMING.md](docs/NAMING.md) has the vocabulary that follows.
@@ -60,7 +87,7 @@ The scheduler does one thing: it keeps every clock on time.
 That buys three things:
 
 1. **Scheduling with the whole graph in view.** One scheduler sees every
-   model of every request and packs each tick earliest deadline first,
+   model of every session and packs each round earliest deadline first,
    with each deadline set by when a listener will play the result. That is
    one dimension higher than scheduling each stage on its own.
 2. **A larger space of optimizations that compose.** The scheduler (Rust),
@@ -166,27 +193,27 @@ omni serve MiniMaxAI/MiniMax-H3 --pipeline h3 --device cuda:0,cuda:1,cuda:2,cuda
 ```
 
 The server speaks OpenAI's API, with text and audio streamed. A chat
-request with `"modalities": ["text", "audio"]` gets speech back.
-`--memory 0.9,0.6` sizes each device's arena.
+session with `"modalities": ["text", "audio"]` gets speech back.
+`--gpu-memory-utilization 0.9,0.6` sizes each device's arena (`--memory` still works).
 
 The engine is a library too:
 
 ```python
-from omni import plan
+from omni import pipeline
 from omni.engine import Engine
 from omni.models import decoder
 
 engine = Engine("cuda")
 engine.add(decoder("Qwen/Qwen2.5-0.5B-Instruct"))  # a stepper called "lm"
-engine.submit(plan.llm("lm"), {"lm": ("tokens", prompt_ids)}, {"lm": {"max_new": 64, "temperature": 0.0}},
-              on_event=print)  # ("output", request, "lm.text", position, length, ("tokens", [id])) ...
+engine.open(pipeline.llm("lm"), {"lm": ("tokens", prompt_ids)}, {"lm": {"max_new": 64, "temperature": 0.0}},
+              on_event=print)  # ("output", session, "lm.text", position, length, ("tokens", [id])) ...
 while engine.step():
     pass
 ```
 
-A request names nodes (prompts, sampling) and streams (clocks, the
-client's inputs); `omni explain qwen3-omni` prints a plan, what each node
-reads and writes.
+A session names steppers (prompts, sampling) and streams (clocks, the
+client's inputs); `omni explain qwen3-omni` prints a pipeline, what each
+stepper reads and writes.
 
 Not yet: tensor parallelism, multi-node, speculative decoding,
 quantization, video input to the omni models. See [docs/ROADMAP.md](docs/ROADMAP.md).

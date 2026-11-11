@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from omni import plan
+from omni import pipeline
 from omni.batch import ArBatch
 from omni.engine import Engine
 from omni.models.llama import Llama
@@ -53,14 +53,14 @@ def make(kind: str, path):
     return model
 
 
-def omni_generate(path, prompts, n, max_tokens=64, tokens_per_page=4):
+def omni_generate(path, prompts, n, max_num_batched_tokens=64, tokens_per_page=4):
     engine = Engine("cpu", memory=32 * MB)
-    engine.add(Llama(str(path), dtype=torch.float32, tokens_per_page=tokens_per_page, max_tokens=max_tokens))
+    engine.add(Llama(str(path), dtype=torch.float32, tokens_per_page=tokens_per_page, max_num_batched_tokens=max_num_batched_tokens))
     out = {}
     for p in prompts:
-        rid = engine.submit(plan.llm("lm"), {"lm": ("tokens", p)}, {"lm": {"max_new": n, "eos": [], "temperature": 0.0}},
+        session = engine.open(pipeline.llm("lm"), {"lm": ("tokens", p)}, {"lm": {"max_new": n, "eos": [], "temperature": 0.0}},
                             on_event=lambda e, acc=[]: acc.append(e))
-        out[rid] = engine.callbacks[rid].__defaults__[0]
+        out[session] = engine.callbacks[session].__defaults__[0]
     while engine.step():
         pass
     return [[e[5][1][0] for e in acc if e[0] == "output"] for acc in out.values()]
@@ -87,7 +87,7 @@ def test_a_cut_decoder_leaves_the_hidden_state_of_its_last_layer(tmp_path):
     lm = Llama(str(tmp_path), dtype=torch.float32, tokens_per_page=4, layers=1)
     engine.add(lm)
     assert "lm_head" not in lm.w and "norm" not in lm.w and "1.qkv" not in lm.w
-    row = SimpleNamespace(tokens=prompt, start=0, pages=engine.core.alloc(lm.binding.kv_class, 2), sample=False)
+    row = SimpleNamespace(tokens=prompt, start=0, base=0, pages=engine.core.alloc(lm.binding.kv_class, 2), sample=False)
     with torch.no_grad():
         got = lm.residual(ArBatch.build([row], lm.tpp, lm.ppc, lm.device))
         want = model.model(input_ids=torch.tensor([prompt]), output_hidden_states=True).hidden_states[1][0]
@@ -99,7 +99,7 @@ def test_batching_and_chunked_prefill_do_not_change_results(tmp_path):
     prompts = [[5, 17, 42, 9, 77, 3, 100, 11, 12], [1, 2, 3], [90, 91, 92, 93, 94, 95]]
     expected = [hf_generate(model, p, 6) for p in prompts]
     assert omni_generate(tmp_path, prompts, 6) == expected
-    assert omni_generate(tmp_path, prompts, 6, max_tokens=5) == expected
+    assert omni_generate(tmp_path, prompts, 6, max_num_batched_tokens=5) == expected
 
 
 def test_prefix_cache_reuse_is_exact(tmp_path):
@@ -110,7 +110,7 @@ def test_prefix_cache_reuse_is_exact(tmp_path):
     results = []
     for prompt in (base + [1], base + [2]):
         acc = []
-        engine.submit(plan.llm("lm"), {"lm": ("tokens", prompt)}, {"lm": {"max_new": 4, "eos": [], "temperature": 0.0}}, on_event=acc.append)
+        engine.open(pipeline.llm("lm"), {"lm": ("tokens", prompt)}, {"lm": {"max_new": 4, "eos": [], "temperature": 0.0}}, on_event=acc.append)
         while engine.step():
             pass
         results.append([e[5][1][0] for e in acc if e[0] == "output"])

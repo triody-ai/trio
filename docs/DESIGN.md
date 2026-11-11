@@ -7,7 +7,7 @@ go next.
 ## The problem
 
 Serving engines were built for one autoregressive model. Their core data
-structures say so: a request is a token sequence with a KV block table, a
+structures say so: a session is a token sequence with a KV block table, a
 scheduler batches one model, a worker process owns one model. Every
 "omni" model breaks that assumption: encoders feed a thinker, a thinker
 feeds a talker, a talker feeds a vocoder; a text encoder feeds a diffusion
@@ -30,7 +30,7 @@ follow from that sentence, and every other name follows from them
 
 The world itself: bounded, position-stamped, with a clock. A stream is
 written by one node, or given by the client, and read by any number of
-nodes and the client. The window is the only flow control: a writer whose
+nodes and the client. The buffer is the only flow control: a writer whose
 slowest reader lags stops being scheduled. Lookback is retention. A
 stream closes when nothing more comes. Truncation at a position rolls the
 writer back (for an AR node: fewer tokens, its last kept token re-run for
@@ -46,9 +46,9 @@ needed.
 ### Stepper
 
 How a model keeps up with the world, one step at a time: a function that
-advances a batch of rows by one step over resident state. AR decode, a
+advances a batch of steps by one step over resident state. AR decode, a
 denoising step, an encoder pass, a vocoder window. One scheduler batches
-steps across requests whatever the network is, because batching is the
+steps across sessions whatever the network is, because batching is the
 only thing it does. Like a stepper motor, a stepper never decides when to
 move; the scheduler pulses it.
 
@@ -58,8 +58,8 @@ manifest says one of three ways to advance: autoregressive (one position
 a step, each sampled token the next one's input), a window (`stride` new
 positions a step with `lookback` before them, the first step `first`
 long), or `steps` of denoising over resident state. It says so once; a
-plan never repeats it. A stepper never decides which rows to run, and
-never allocates device memory of its own: a row arrives with its KV
+pipeline never repeats it. A stepper never decides which steps to run, and
+never allocates device memory of its own: a step arrives with its KV
 pages, its resident state and the pages for what the step emits on its
 node's second output, and the scheduler takes back whatever the step did
 not fill. Memory is admission, and admission is the scheduler's.
@@ -83,21 +83,21 @@ Memory flows between models instead of being carved up at startup.
 Preemption is generic: state is pages, so a victim is just freed and
 recomputed later, with the content index getting most of it back.
 
-### Plan
+### Pipeline
 
-Which streams a request joins, and through which steppers. A plan is
+Which streams a session joins, and through which steppers. A pipeline is
 nodes and streams, and plain data: it can be printed (`explain`),
 compared, and rewritten by passes. A node names its stepper, the stream
 it reads, if any, and the streams it writes, called `node.output`; a
-stream no node writes is one the client gives. The plan names steppers,
+stream no node writes is one the client gives. The pipeline names steppers,
 it does not hold them, so how a node advances is read from its stepper
-when a request is submitted.
+when a session is opened.
 
-A request's media are a stream like the rest: the client gives the clips
+A session's media are a stream like the rest: the client gives the clips
 and images in prompt order on `media`, an encoder is a window over it
 that emits one page per token, and the thinker is an autoregressive node
 that reads those pages where its prompt says -1. The scheduler hands the
-encoder its pages with the row and takes back what a step did not fill;
+encoder its pages with the step and takes back what a step did not fill;
 nothing about clips or images is in it. Where an image's tokens sit in
 the thinker's positions is the thinker's business: a prompt chunk that
 reads pages carries the tokens before it, and the batch can give RoPE
@@ -111,19 +111,19 @@ have arrived, and every later step takes the next page, or pads once the
 thinker is done. Nothing about thinkers or talkers is in the scheduler;
 it sees streams, pages and a node that waits for positions.
 
-A request says what it means by name: prompts, sampling and conds by
+A session says what it means by name: prompts, sampling and conds by
 node; clocks and the client's inputs by stream.
 
 ## Scheduling
 
 Every tick, per stepper: collect runnable nodes, order by the deadline of
-what they produce next (earliest first, undated last), pack rows until the
+what they produce next (earliest first, undated last), pack steps until the
 token budget, the time budget or the earliest deadline would be violated.
-Memory is taken as rows are packed; a running request that cannot grow
+Memory is taken as steps are packed; a running session that cannot grow
 preempts the most recently admitted one rather than stalling, while new
 work simply waits.
 
-The cost of a step is additive in a small per-row resource vector
+The cost of a step is additive in a small per-step resource vector
 (tokens, tokens × context, state bytes). The function of the sum is fit
 online by recursive least squares; every executed step is a sample. That
 additivity is what makes packing a scan instead of a search.
@@ -136,35 +136,35 @@ the batch".
 ## Process model
 
 One scheduler, whatever the devices. Each device's steppers run in order
-on a lane, so a page is never reused under a step in flight; a stepper
-whose rows hold no pages may have a lane of its own. A lane that finishes
+on a worker, so a page is never reused under a step in flight; a stepper
+whose steps hold no pages may have a worker of its own. A worker that finishes
 a step ticks the scheduler itself, so the devices keep each other busy
 without a thread in between. Python runs the math (model code, kernels)
 and nothing else; what runs next is decided in Rust.
 
-A lane is a thread of the engine's process, or a worker process of its
+A worker is a thread of the engine's process, or a worker process of its
 own (`Engine(processes=True)`). With threads, everything shares one
 address space: handing a tensor from the LLM to the codec is a page
 reference; across devices it is one copy, made by the consumer. With
 workers, each device has a process, and the scheduler's process never
 touches a device. This changes nothing in the scheduler, because it
 never touched bytes: the arena keeps the accounts and the worker holds
-the memory. What crosses to a worker is a launch, a few hundred bytes of
-rows; what comes back is tokens and page numbers. A stepper is built
+the memory. What crosses to a worker is a batch, a few hundred bytes of
+steps; what comes back is tokens and page numbers. A stepper is built
 where it is described and bound where it runs; while it binds it may ask
 the scheduler for memory, and during a step it asks for nothing.
 
 A stepper may run on a group of devices: `engine.add(h3, device=(0, 1, 2,
-3))`. The scheduler does not see the group. It makes one launch a step,
-as for any stepper; the engine sends that launch to each device of the
+3))`. The scheduler does not see the group. It makes one batch a step,
+as for any stepper; the engine sends that batch to each device of the
 group, where the stepper runs as one rank's program, its share of the
 step, exchanging what the others need through collectives; the leader
 holds the node's pages and reports. A group of one is the identity, so
-the same code runs on one device. Every launch reaches the workers in
+the same code runs on one device. Every batch reaches the workers in
 one order, the engine's, so a group's devices enter their collectives in
 the same order and none waits on another forever. Within a step a group
 is in lockstep; between steps it is the scheduler's again, and the next
-step may be another request's.
+step may be another session's.
 
 A page is read in the process of its device. Pages across worker
 processes (each device's arena exported once, CUDA IPC) are next; then

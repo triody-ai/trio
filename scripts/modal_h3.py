@@ -286,7 +286,7 @@ def check() -> None:
 # Whichever pair is free first: the test needs two devices, not a kind.
 @app.function(image=image, gpu=["L4:2", "A10G:2", "L40S:2", "A100-80GB:2", "H100:2"], timeout=1800)
 def smoke() -> None:
-    """The CUDA paths on tiny models: bfloat16, Triton kernels, fused attention, lanes, and the transformer split
+    """The CUDA paths on tiny models: bfloat16, Triton kernels, fused attention, workers, and the transformer split
     over two devices with NCCL; and the transformer's fused passes against the unfused ones."""
     _pytest("-m", "gpu", "tests/test_h3.py")
     _pytest("tests/test_kernels_gpu.py", "-k", "dit or qkv_heads or rms_norm or fp8")
@@ -444,22 +444,16 @@ def urgent4(prompt: str, after: float, within: float, profile: str) -> dict[str,
 
 
 def _video(engine, request, done: dict) -> dict:
-    """One request run to its mp4, and where its time went, stage by stage, from the engine's launch log."""
-    import logging
+    """One request run to its mp4, and where its time went, stage by stage, from the engine's batches."""
     import time
     from collections import defaultdict
 
-    launches: dict[str, list[float]] = defaultdict(list)
+    batches: dict[str, list[float]] = defaultdict(list)
 
-    class Launches(logging.Handler):
-        def emit(self, r: logging.LogRecord) -> None:
-            if r.msg.startswith("%s: %d rows"):
-                launches[r.args[0]].append(r.args[2] / 1e3)
+    def heard_batch(stepper: str, sessions: list, seconds: float) -> None:
+        batches[stepper].append(seconds)
 
-    log = logging.getLogger("omni")
-    log.setLevel(logging.DEBUG)
-    handler = Launches()
-    log.addHandler(handler)
+    engine.on_batch.append(heard_batch)
     events, first, t0 = [], [], time.perf_counter()
 
     def heard(e) -> None:
@@ -468,22 +462,22 @@ def _video(engine, request, done: dict) -> dict:
             first.append(time.perf_counter() - t0)
 
     try:
-        request.submit(engine, on_event=heard)
+        request.open(engine, on_event=heard)
         while engine.step():
             pass
     finally:
-        log.removeHandler(handler)
+        engine.on_batch.remove(heard_batch)
     total = time.perf_counter() - t0
     if any(e[0] == "failed" for e in events) or not first:
         raise RuntimeError(events[-1][2] if events else "no output")
     cv = request.canvas
-    steps = launches.get("h3") or launches.get("h3_ref")
+    steps = batches.get("h3") or batches.get("h3_ref")
     done["mp4"] = b"".join(e[5][1] for e in events if e[0] == "output")
     return {"frames": cv.frames, "seconds": round(cv.seconds, 3), "size": f"{cv.width}x{cv.height}",
-            "prompt_tokens": len(request.prompts["encoder"][1]), "vision_s": round(sum(launches["vision"]), 2),
-            "encoder_s": round(sum(launches["encoder"]), 2), "steps": len(steps),
+            "prompt_tokens": len(request.prompts["encoder"][1]), "vision_s": round(sum(batches["vision"]), 2),
+            "encoder_s": round(sum(batches["encoder"]), 2), "steps": len(steps),
             "step_s": round(sum(steps[1:]) / max(1, len(steps) - 1), 3), "first_step_s": round(steps[0], 2),
-            "conditioner_s": round(sum(launches["conditioner"]), 2), "decoder_s": round(sum(launches["decoder"]), 2),
+            "conditioner_s": round(sum(batches["conditioner"]), 2), "decoder_s": round(sum(batches["decoder"]), 2),
             "first_bytes_s": round(first[0], 1), "prompt_to_mp4_s": round(total, 1)}
 
 
@@ -573,23 +567,14 @@ def tasks4(prompt: str, keyframes: list[bytes], picture: bytes, ref_prompt: str,
 
 
 def _draws(engine, request) -> tuple[dict, dict[str, bytes]]:
-    """One request run to its end, a draw or several: per draw (its output stream) when its first bytes and its
-    last were out and its mp4; per stepper what its launches took, from the engine's launch log."""
-    import logging
+    """One session run to its end, a draw or several: per draw (its output stream) when its first bytes and its
+    last were out and its mp4; per stepper what its batches took, as the engine reports them (`on_batch`)."""
     import time
     from collections import defaultdict
 
-    launches: dict[str, list[float]] = defaultdict(list)
-
-    class Launches(logging.Handler):
-        def emit(self, r: logging.LogRecord) -> None:
-            if r.msg.startswith("%s: %d rows"):
-                launches[r.args[0]].append(r.args[2] / 1e3)
-
-    log = logging.getLogger("omni")
-    log.setLevel(logging.DEBUG)
-    handler = Launches()
-    log.addHandler(handler)
+    batches: dict[str, list[float]] = defaultdict(list)
+    took = lambda stepper, sessions, seconds: batches[stepper].append(seconds)  # noqa: E731
+    engine.on_batch.append(took)
     chunks, first, last, failed, t0 = defaultdict(list), {}, {}, [], time.perf_counter()
 
     def heard(e) -> None:
@@ -601,15 +586,15 @@ def _draws(engine, request) -> tuple[dict, dict[str, bytes]]:
             failed.append(str(e[2]))
 
     try:
-        request.submit(engine, on_event=heard)
+        request.open(engine, on_event=heard)
         while engine.step():
             pass
     finally:
-        log.removeHandler(handler)
+        engine.on_batch.remove(took)
     if failed or not chunks:
         raise RuntimeError(failed[0] if failed else "no output")
-    stages = {name: {"launches": len(ts), "total_s": round(sum(ts), 3), "mean_s": round(sum(ts) / len(ts), 3)}
-              for name, ts in launches.items()}
+    stages = {name: {"batches": len(ts), "total_s": round(sum(ts), 3), "mean_s": round(sum(ts) / len(ts), 3)}
+              for name, ts in batches.items()}
     report = {"prompt_to_last_mp4_s": round(time.perf_counter() - t0, 2), "stages": stages,
               "draws": {s: {"first_bytes_s": first[s], "out_s": last[s]} for s in sorted(chunks)}}
     return report, {s: b"".join(c) for s, c in chunks.items()}

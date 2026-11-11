@@ -1,6 +1,6 @@
-"""Offline engine throughput: N requests, fixed prompt and output lengths, no HTTP.
+"""Offline engine throughput: N sessions, fixed prompt and output lengths, no HTTP.
 
-    python bench/engine_bench.py Qwen/Qwen2.5-1.5B-Instruct --requests 64 --prompt 170 --new 128
+    python bench/engine_bench.py Qwen/Qwen2.5-1.5B-Instruct --sessions 64 --prompt 170 --new 128
 
 Prints output tokens per second and a per-step breakdown by batch shape,
 which is where scheduling and kernel problems show up first.
@@ -16,7 +16,7 @@ from collections import defaultdict
 
 import torch
 
-from omni import plan
+from omni import pipeline
 from omni.engine import Engine, chunk_for
 from omni.models import decoder
 
@@ -24,7 +24,7 @@ from omni.models import decoder
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("model")
-    p.add_argument("--requests", type=int, default=64)
+    p.add_argument("--sessions", type=int, default=64)
     p.add_argument("--prompt", type=int, default=170, help="prompt tokens")
     p.add_argument("--new", type=int, default=128, help="output tokens")
     p.add_argument("--device", default="cuda")
@@ -48,32 +48,32 @@ def main() -> None:
             if e[0] == "failed":
                 print("FAILED:", e[2], file=sys.stderr)
 
-    for _ in range(a.requests):
+    for _ in range(a.sessions):
         prompt = [rng.randrange(1, min(vocab, 30000)) for _ in range(a.prompt)]
-        engine.submit(plan.llm("lm"), {"lm": ("tokens", prompt)}, {"lm": {"max_new": a.new, "eos": [], "temperature": 0.0}}, on_event=on_event)
+        engine.open(pipeline.llm("lm"), {"lm": ("tokens", prompt)}, {"lm": {"max_new": a.new, "eos": [], "temperature": 0.0}}, on_event=on_event)
 
     steps: dict[tuple[int, int], list[float]] = defaultdict(list)
     t0 = time.perf_counter()
-    while done < a.requests:
+    while done < a.sessions:
         with engine.lock:
-            launches = engine.core.tick(time.monotonic_ns())
-        if not launches:
+            batches = engine.core.schedule(time.monotonic_ns())
+        if not batches:
             break
-        for launch in launches:
-            rows = launch.rows
-            shape = (len(rows), sum(len(r.tokens) for r in rows))
+        for batch in batches:
+            steps = batch.steps
+            shape = (len(steps), sum(len(r.tokens) for r in steps))
             t1 = time.perf_counter()
-            outputs = engine.steppers[launch.stepper].step(rows)
+            outputs = engine.steppers[batch.stepper].step(steps)
             engine._sync()
             dt = time.perf_counter() - t1
             steps[shape].append(dt)
             with engine.lock:
-                engine.core.complete(launch.id, outputs, dt)
+                engine.core.complete(batch.id, outputs, dt)
                 events = engine.core.events()
             engine._dispatch(events)
     wall = time.perf_counter() - t0
-    out_tokens = a.requests * a.new
-    print(f"{a.requests} requests, {a.prompt}+{a.new} tokens: {out_tokens / wall:.1f} output tok/s, {wall:.1f}s wall")
+    out_tokens = a.sessions * a.new
+    print(f"{a.sessions} sessions, {a.prompt}+{a.new} tokens: {out_tokens / wall:.1f} output tok/s, {wall:.1f}s wall")
     print(f"{'rows':>5} {'tokens':>7} {'steps':>6} {'ms/step':>8}")
     for (rows, tokens), times in sorted(steps.items(), key=lambda kv: -len(kv[1]))[:12]:
         print(f"{rows:>5} {tokens:>7} {len(times):>6} {1000 * sum(times) / len(times):>8.2f}")

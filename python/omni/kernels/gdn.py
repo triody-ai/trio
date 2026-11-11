@@ -1,6 +1,6 @@
 """Gated delta rule (linear attention with a forgetting gate), torch references.
 
-State per request and layer: a recurrent matrix per head [H, Dk, Dv] and
+State per session and layer: a recurrent matrix per head [H, Dk, Dv] and
 the last few inputs of the causal convolution.  Both live in the arena;
 these functions take them in and hand them back updated.
 

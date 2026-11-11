@@ -5,7 +5,7 @@ import json
 import pytest
 import torch
 
-from omni import plan
+from omni import pipeline
 from omni.engine import Engine
 from omni.models.dit import Dit
 from omni.stepper import Binding, Manifest, Stepper
@@ -67,14 +67,14 @@ def test_ddim_step_matches_diffusers(tmp_path):
 class LatentStats(Stepper):
     """Stands in for a VAE: reports the latent it was handed."""
 
-    manifest = Manifest(name="stats", stride=1, max_tokens=16, max_rows=16)
+    manifest = Manifest(name="stats", stride=1, max_num_batched_tokens=16, max_batch_size=16)
 
     def bind(self, b: Binding) -> None:
         self.arena = b.arena
 
-    def step(self, rows):
+    def step(self, steps):
         outs = []
-        for r in rows:
+        for r in steps:
             (_, _, (_, cls, pages)), = r.elements
             view = self.arena.pages(cls, (4, 8, 8), torch.float32)
             z = view[pages[0] // view.shape[1], pages[0] % view.shape[1]]
@@ -82,15 +82,15 @@ class LatentStats(Stepper):
         return outs
 
 
-def test_diffusion_plan_hands_the_latent_on(tmp_path):
+def test_diffusion_pipeline_hands_the_latent_on(tmp_path):
     make(tmp_path)
     engine, dit = bound(tmp_path, steps=3)
     engine.add(LatentStats())
     events = []
-    p = plan.diffusion("dit", decoder="stats")
+    p = pipeline.diffusion("dit", decoder="stats")
     before = engine.core.available(dit.binding.state_class)
-    engine.submit(p, {"dit": ("tokens", [7, 123])}, on_event=events.append)
-    engine.submit(p, {"dit": ("tokens", [3])}, on_event=events.append)
+    engine.open(p, {"dit": ("tokens", [7, 123])}, on_event=events.append)
+    engine.open(p, {"dit": ("tokens", [3])}, on_event=events.append)
     while engine.step():
         pass
     out = [e for e in events if e[0] == "output"]

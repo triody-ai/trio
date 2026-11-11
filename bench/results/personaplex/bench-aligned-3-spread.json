@@ -1,0 +1,84 @@
+[
+ {
+  "sessions": 16,
+  "frames_per_session": 375,
+  "seconds": 30.0,
+  "spread": true,
+  "pcm_frames": 1,
+  "missing_pcm_frames": 0,
+  "latency_ms": {
+   "p50": 371.27192200000536,
+   "p90": 371.27192200000536,
+   "p99": 371.27192200000536,
+   "max": 371.27192200000536
+  },
+  "late": 1,
+  "late_fraction": 1.0,
+  "dropped_frames": 0,
+  "ended": [
+   "finished"
+  ],
+  "gc": {
+   "collections": 0,
+   "max_pause_ms": 0.0
+  },
+  "steppers": {
+   "mimi_enc": {
+    "batches": 1,
+    "rows": 16,
+    "ms_per_launch": 4.273683999997502
+   },
+   "moshi": {
+    "batches": 3,
+    "rows": 18,
+    "ms_per_launch": 102.44276100000131
+   },
+   "mimi_dec": {
+    "batches": 3,
+    "rows": 17,
+    "ms_per_launch": 2.8735916666657126
+   }
+  }
+ },
+ {
+  "sessions": 64,
+  "frames_per_session": 375,
+  "seconds": 30.0,
+  "spread": true,
+  "pcm_frames": 15,
+  "missing_pcm_frames": 0,
+  "latency_ms": {
+   "p50": 1443.8687200000118,
+   "p90": 1451.0733519999974,
+   "p99": 1452.4773915599974,
+   "max": 1452.633259999999
+  },
+  "late": 15,
+  "late_fraction": 1.0,
+  "dropped_frames": 0,
+  "ended": [
+   "finished"
+  ],
+  "gc": {
+   "collections": 0,
+   "max_pause_ms": 0.0
+  },
+  "steppers": {
+   "mimi_enc": {
+    "batches": 4,
+    "rows": 64,
+    "ms_per_launch": 12.490345499990951
+   },
+   "moshi": {
+    "batches": 4,
+    "rows": 95,
+    "ms_per_launch": 308.95571049999404
+   },
+   "mimi_dec": {
+    "batches": 4,
+    "rows": 66,
+    "ms_per_launch": 16.061941500005616
+   }
+  }
+ }
+]

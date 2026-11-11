@@ -100,7 +100,7 @@
   <g font-size="10.5" fill="#57606a" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round">
     <text x="508" y="136">deadlines</text><text x="508" y="216">multi-step</text><text x="508" y="296">packing</text>
     <text x="618" y="136">pools</text><text x="618" y="216">page hand-off</text><text x="618" y="296">prefix cache</text>
-    <text x="728" y="136">decode graphs</text><text x="728" y="216">prefill graphs</text><text x="728" y="296">lanes</text>
+    <text x="728" y="136">decode graphs</text><text x="728" y="216">prefill graphs</text><text x="728" y="296">workers</text>
     <text x="838" y="126">split-KV</text><text x="838" y="186">MoE tiles</text><text x="838" y="246">fused norms</text><text x="838" y="306">64-key attn</text>
     <text x="948" y="156">one gather</text><text x="948" y="276">predictor</text>
   </g>

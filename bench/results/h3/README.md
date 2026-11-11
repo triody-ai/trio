@@ -11,8 +11,8 @@ modal run scripts/modal_h3.py::urgent --prompt "$(cat bench/h3/violinist.txt)"  
 modal run scripts/modal_h3.py::mixed --prompt "$(cat bench/h3/violinist.txt)"           # short ones behind a long one, then 15 s
 ```
 
-`runs.json` holds every number below, `urgent.json` every launch of the
-urgent run, `mixed.json` every clip and launch of the mixed-length runs
+`runs.json` holds every number below, `urgent.json` every batch of the
+urgent run, `mixed.json` every clip and batch of the mixed-length runs
 and the fifteen-second video.
 
 ## 73.9 s on four H200s, against SGLang's 75.10
@@ -136,7 +136,7 @@ videos, then alone at its 50 steps (`tasks/h200-15s-ref2va.json`):
   machine's steps were 3% slower, the same work: another node's clocks.
 
 The six-step run was measured on the engine of commit 67560e7, $1.29;
-its clip times come from the run's launches, which the bench as of
+its clip times come from the run's batches, which the bench as of
 e77bdc8 records itself. The fifty-step run used the same engine code,
 started from `modal run scripts/modal_h3.py::tasks --which
 t2va-15s,ref2va --steps 50 --ref-steps 6 --gpu H200:4`, with ref2va

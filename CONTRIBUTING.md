@@ -2,14 +2,14 @@
 
 ## Layout
 
-- `core/` — Rust: arena, streams, plans, cost model, scheduler. No device code.
+- `core/` — Rust: arena, streams, pipelines, cost model, scheduler. No device code.
 - `python/omni/` — Python: engine loop, steppers, kernels, server.
 - `tests/` — pytest. `-m gpu` needs CUDA; `-m model` downloads weights.
 - `scripts/` — Modal scripts for GPU runs and benchmarks.
 
 ## Rules
 
-- A stepper never allocates device memory for weights or per-request
+- A stepper never allocates device memory for weights or per-session
   state; it takes pages from the arena at bind time.
 - The scheduler contains no model-specific code. If a model needs
   something the scheduler cannot express, change the data structures, do

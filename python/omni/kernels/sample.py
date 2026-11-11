@@ -1,7 +1,7 @@
 """Sampling: logits in, tokens out, one set of parameters per row.
 
 The decisions that need the parameters (all greedy? any top-k? any
-top-p?) are made on the CPU from the request parameters, so a decode step
+top-p?) are made on the CPU from the session parameters, so a decode step
 does not wait on the device to learn what it already knows.
 """
 

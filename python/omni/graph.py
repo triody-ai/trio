@@ -29,7 +29,7 @@ def capturing(graph: torch.cuda.CUDAGraph, device: torch.device, pool=None):
 
 
 class DecodeGraphs:
-    def __init__(self, forward, device: torch.device, max_rows: int, max_pages: int, tokens_per_page: int,
+    def __init__(self, forward, device: torch.device, max_batch_size: int, max_pages: int, tokens_per_page: int,
                  pages_per_chunk: int, scratch_page: int, pad_page: int | None = None, rope_axes: int = 0):
         """`forward` returns a tensor or a tuple of tensors with one row per batch row.
 
@@ -39,7 +39,7 @@ class DecodeGraphs:
         """
         self.forward = forward
         self.device = device
-        self.buckets = [b for b in BUCKETS if b <= max_rows]
+        self.buckets = [b for b in BUCKETS if b <= max_batch_size]
         self.tpp = tokens_per_page
         self.ppc = pages_per_chunk
         self.scratch = scratch_page
@@ -80,36 +80,39 @@ class DecodeGraphs:
             g = torch.cuda.CUDAGraph()
             with capturing(g, self.device, pool):
                 out = self.forward(batch)
+            g.replay()  # the first replay uploads the graph: here, not on a call's first step
             self.tuple = isinstance(out, tuple)
             self.graphs[n] = (g, out if self.tuple else (out,), batch)
         torch.cuda.synchronize(self.device)
 
-    def fits(self, rows: list) -> bool:
+    def fits(self, steps: list) -> bool:
         return (
-            len(rows) <= self.buckets[-1]
-            and all(len(r.tokens) == 1 and len(r.pages) <= self.max_pages for r in rows)
+            len(steps) <= self.buckets[-1]
+            and all(len(r.tokens) == 1 and len(r.pages) <= self.max_pages for r in steps)
         )
 
     @torch.inference_mode()
-    def run_steps(self, rows: list, sample) -> torch.Tensor:
+    def run_steps(self, steps: list, sample) -> torch.Tensor:
         """Decode every row up to its `steps` times, each replay's samples the next one's inputs, without the
         host in between: the tokens [k, B].  `sample(outputs)` makes a replay's tokens [B] on the device.  A
         row past its own steps writes to the scratch page; its tokens there are not the answer's."""
         assert self.feed is None and self.rope is None, "positions and inputs from the device only"
-        B, k = len(rows), max(r.steps for r in rows)
+        B, k = len(steps), max(r.decode_steps for r in steps)
         n = next(b for b in self.buckets if b >= B)
         ids = np.zeros(n, dtype=np.int64)
         tables = np.full((n, self.max_pages), self.scratch, dtype=np.int32)
         pos = np.zeros((k, n), dtype=np.int64)
         page = np.full((k, n), self.scratch, dtype=np.int64)
-        for i, r in enumerate(rows):
+        bases = np.zeros(n, dtype=np.int64)
+        for i, r in enumerate(steps):
             ids[i] = r.tokens[0]
+            bases[i] = r.base
             tables[i, : len(r.pages)] = r.pages
             for j in range(k):
-                pos[j, i] = r.start + min(j, r.steps - 1)
-                if j < r.steps:
-                    page[j, i] = r.pages[pos[j, i] // self.tpp]
-        lens = (pos + 1).astype(np.int32)
+                pos[j, i] = r.start + min(j, r.decode_steps - 1)
+                if j < r.decode_steps:
+                    page[j, i] = r.pages[(pos[j, i] - r.base) // self.tpp]
+        lens = (pos + 1 - bases).astype(np.int32)
         lens[:, B:] = 1
         slots = np.stack((page // self.ppc, page % self.ppc, np.where(page == self.scratch, 0, pos % self.tpp)), -1)
         dev = lambda a: torch.from_numpy(a).to(self.device, non_blocking=True)  # noqa: E731
@@ -129,20 +132,22 @@ class DecodeGraphs:
         return torch.stack(made)
 
     @torch.inference_mode()
-    def run(self, rows: list, rope: np.ndarray | None = None):
-        """The forward's outputs for a decode launch, cut to len(rows) rows; `rope` [axes, B] when positions are not slots."""
-        B = len(rows)
+    def run(self, steps: list, rope: np.ndarray | None = None):
+        """The forward's outputs for a decode batch, cut to len(rows) rows; `rope` [axes, B] when positions are not slots."""
+        B = len(steps)
         n = next(b for b in self.buckets if b >= B)
         ids = np.zeros(n, dtype=np.int64)
         pos = np.zeros(n, dtype=np.int64)
         tables = np.full((n, self.max_pages), self.scratch, dtype=np.int32)
         page = np.full(n, self.scratch, dtype=np.int64)
-        for i, r in enumerate(rows):
+        bases = np.zeros(n, dtype=np.int64)
+        for i, r in enumerate(steps):
             ids[i] = r.tokens[0]
             pos[i] = r.start
+            bases[i] = r.base
             tables[i, : len(r.pages)] = r.pages
-            page[i] = r.pages[r.start // self.tpp]
-        lens = pos + 1
+            page[i] = r.pages[(r.start - r.base) // self.tpp]
+        lens = pos + 1 - bases
         lens[B:] = 1
         slots = np.stack((page // self.ppc, page % self.ppc, pos % self.tpp), 1)
         slots[B:] = (self.scratch // self.ppc, self.scratch % self.ppc, 0)
@@ -150,7 +155,7 @@ class DecodeGraphs:
                          (self.block_tables, tables), (self.slots, slots)):
             dst[:n].copy_(torch.from_numpy(src), non_blocking=True)
         if self.feed is not None:
-            feed = np.array([r.embeds[0] if r.embeds else self.pad for r in rows] + [self.pad] * (n - B), dtype=np.int64)
+            feed = np.array([r.embeds[0] if r.embeds else self.pad for r in steps] + [self.pad] * (n - B), dtype=np.int64)
             self.feed[:n].copy_(torch.from_numpy(feed), non_blocking=True)
         if self.rope is not None:
             axes = np.broadcast_to(pos, (self.rope.shape[0], n)).copy()
@@ -163,31 +168,31 @@ class DecodeGraphs:
         return outs if self.tuple else outs[0]
 
 
-#: Tokens a prompt launch may fill: each bucket at most a third more than the one below.
+#: Tokens a prompt batch may fill: each bucket at most a third more than the one below.
 PREFILL_BUCKETS = (64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096, 6144, 8192)
 
 
 class PrefillGraphs:
-    """CUDA graphs for launches of whole prompt chunks: up to `max_rows` rows of any lengths whose tokens fit a
+    """CUDA graphs for batches of whole prompt chunks: up to `max_batch_size` rows of any lengths whose tokens fit a
     bucket of PREFILL_BUCKETS.
 
     An eager launch issues some thirty kernels a layer from Python: a floor of about 40 ms on a 48-layer MoE
     whatever the length, held under the interpreter lock.  Replayed it is the math.  The tokens that pad a
-    launch to its bucket are a row of their own, writing to the scratch page and attending to it.
+    batch to its bucket are a row of their own, writing to the scratch page and attending to it.
     """
 
-    def __init__(self, forward, device: torch.device, max_rows: int, max_tokens: int, max_pages: int,
+    def __init__(self, forward, device: torch.device, max_batch_size: int, max_num_batched_tokens: int, max_pages: int,
                  tokens_per_page: int, pages_per_chunk: int, scratch_page: int, hidden: int = 0,
                  dtype: torch.dtype | None = None):
         """`forward(batch, embeds)` returns a tensor or a tuple of tensors with one row per sampling row
-        (batch.logits_idx); with `hidden`, `run` takes the launch's input vectors [T, hidden] as `embeds`."""
+        (batch.logits_idx); with `hidden`, `run` takes the batch's input vectors [T, hidden] as `embeds`."""
         self.forward = forward
         self.device = device
         # The padding's row holds up to a bucket of positions: a bucket fits the context's pages.
-        self.buckets = [b for b in PREFILL_BUCKETS if b <= min(max_tokens, max_pages * tokens_per_page)]
-        self.rows = max_rows
+        self.buckets = [b for b in PREFILL_BUCKETS if b <= min(max_num_batched_tokens, max_pages * tokens_per_page)]
+        self.rows = max_batch_size
         self.tpp, self.ppc, self.scratch, self.max_pages = tokens_per_page, pages_per_chunk, scratch_page, max_pages
-        T, R = (self.buckets or [0])[-1], max_rows + 1  # and the padding's row
+        T, R = (self.buckets or [0])[-1], max_batch_size + 1  # and the padding's row
         self.input_ids = torch.zeros(T, dtype=torch.int64, device=device)
         self.positions = torch.zeros(T, dtype=torch.int64, device=device)
         # Capturing writes every token's KV: to the scratch page (slot zeros would be page 0, which is weights).
@@ -196,7 +201,7 @@ class PrefillGraphs:
         self.cu_seqlens_q = torch.zeros(R + 1, dtype=torch.int32, device=device)
         self.seq_lens = torch.ones(R, dtype=torch.int32, device=device)
         self.block_tables = torch.full((R, max_pages), scratch_page, dtype=torch.int32, device=device)
-        self.logits_idx = torch.zeros(max_rows, dtype=torch.int64, device=device)
+        self.logits_idx = torch.zeros(max_batch_size, dtype=torch.int64, device=device)
         self.embeds = torch.zeros(T, hidden, dtype=dtype, device=device) if hidden else None
         self.graphs: dict[int, tuple[torch.cuda.CUDAGraph, tuple[torch.Tensor, ...], ArBatch]] = {}
         self.tuple = False
@@ -213,7 +218,7 @@ class PrefillGraphs:
     @torch.inference_mode()
     def capture(self) -> None:
         pool = torch.cuda.graph_pool_handle()
-        # A launch of nothing but padding: the padding's row holds every token.
+        # A batch of nothing but padding: the padding's row holds every token.
         self.cu_seqlens_q[1:] = 0
         for n in reversed(self.buckets):
             self.cu_seqlens_q[-1] = self.seq_lens[-1] = n
@@ -224,21 +229,22 @@ class PrefillGraphs:
             g = torch.cuda.CUDAGraph()
             with capturing(g, self.device, pool):
                 out = self.forward(batch, embeds)
+            g.replay()  # the first replay uploads the graph: here, not on a call's prompt
             self.tuple = isinstance(out, tuple)
             self.graphs[n] = (g, out if self.tuple else (out,), batch)
         torch.cuda.synchronize(self.device)
 
-    def fits(self, rows: list) -> bool:
-        return (bool(self.buckets) and len(rows) <= self.rows and sum(len(r.tokens) for r in rows) <= self.buckets[-1]
-                and all(len(r.pages) <= self.max_pages for r in rows))
+    def fits(self, steps: list) -> bool:
+        return (bool(self.buckets) and len(steps) <= self.rows and sum(len(r.tokens) for r in steps) <= self.buckets[-1]
+                and all(len(r.pages) <= self.max_pages for r in steps))
 
     @torch.inference_mode()
-    def run(self, rows: list, embeds: torch.Tensor | None = None):
-        """The forward's outputs for the launch's sampling rows, in order."""
-        lens = np.fromiter((len(r.tokens) for r in rows), dtype=np.int64, count=len(rows))
+    def run(self, steps: list, embeds: torch.Tensor | None = None):
+        """The forward's outputs for the batch's sampling rows, in order."""
+        lens = np.fromiter((len(r.tokens) for r in steps), dtype=np.int64, count=len(steps))
         T = int(lens.sum())
         n = next(b for b in self.buckets if b >= T)
-        B, R = len(rows), self.rows + 1
+        B, R = len(steps), self.rows + 1
         cu = np.full(R + 1, n, dtype=np.int32)
         cu[0] = 0
         np.cumsum(lens, out=cu[1 : B + 1])
@@ -247,7 +253,7 @@ class PrefillGraphs:
         page = np.full(n, self.scratch, dtype=np.int64)
         tables = np.full((R, self.max_pages), self.scratch, dtype=np.int32)
         seq = np.ones(R, dtype=np.int32)
-        for i, r in enumerate(rows):
+        for i, r in enumerate(steps):
             s, e = cu[i], cu[i + 1]
             ids[s:e] = r.tokens
             p = np.arange(r.start, r.start + lens[i])
@@ -257,7 +263,7 @@ class PrefillGraphs:
             seq[i] = r.start + lens[i]
         seq[B] = n - T  # the padding's row, at position 0 of the scratch page; the rest are empty
         slots = np.stack((page // self.ppc, page % self.ppc, pos % self.tpp), 1)
-        sampling = [int(cu[i + 1]) - 1 for i, r in enumerate(rows) if r.sample]
+        sampling = [int(cu[i + 1]) - 1 for i, r in enumerate(steps) if r.sample]
         logits_idx = np.zeros(self.rows, dtype=np.int64)
         logits_idx[: len(sampling)] = sampling
         for dst, src in ((self.input_ids, ids), (self.positions, pos), (self.slots, slots), (self.cu_seqlens_q, cu),

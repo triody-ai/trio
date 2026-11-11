@@ -1,0 +1,48 @@
+[
+ {
+  "sessions": 64,
+  "allocator": {
+   "num_device_alloc": 0,
+   "num_device_free": 0,
+   "num_alloc_retries": 0
+  },
+  "frames_per_session": 375,
+  "seconds": 30.0,
+  "spread": true,
+  "pcm_frames": 24000,
+  "missing_pcm_frames": 0,
+  "latency_ms": {
+   "p50": 70.20398200000955,
+   "p90": 98.86710150001363,
+   "p99": 1024.6472974499818,
+   "max": 1240.117502000004
+  },
+  "late": 8687,
+  "late_fraction": 0.3619583333333333,
+  "dropped_frames": 0,
+  "ended": [
+   "finished"
+  ],
+  "gc": {
+   "collections": 1,
+   "max_pause_ms": 3.043009999998958
+  },
+  "steppers": {
+   "mimi_enc": {
+    "batches": 441,
+    "rows": 24024,
+    "ms_per_launch": 3.5383681360537955
+   },
+   "moshi": {
+    "batches": 445,
+    "rows": 24129,
+    "ms_per_launch": 22.0081076629212
+   },
+   "mimi_dec": {
+    "batches": 442,
+    "rows": 24064,
+    "ms_per_launch": 7.172048355203091
+   }
+  }
+ }
+]

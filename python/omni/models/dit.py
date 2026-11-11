@@ -1,7 +1,7 @@
 """DiT: class-conditional diffusion transformers (Peebles & Xie), DDIM sampling.
 
-A diffusion stepper's state is its latent, one page per request.  Each
-step denoises every row in the launch by one timestep; rows may be at
+A diffusion stepper's state is its latent, one page per session.  Each
+step denoises every row in the batch by one timestep; rows may be at
 different timesteps, and classifier-free guidance doubles the batch.  On
 the last step the latent's page itself is handed on to the decoder.
 """
@@ -88,7 +88,7 @@ def sincos_2d(dim: int, grid: int) -> torch.Tensor:
 
 class Dit(Stepper):
     def __init__(self, model: str, name: str = "dit", dtype: torch.dtype | None = None, steps: int = 50, guidance: float = 4.0,
-                 max_rows: int = 32):
+                 max_batch_size: int = 32):
         self.path = loader.resolve(model)
         self.cfg = DitConfig.load(self.path)
         self.dtype = dtype
@@ -96,7 +96,7 @@ class Dit(Stepper):
         self.guidance = guidance
         c = self.cfg
         self.latent_bytes = c.in_channels * c.sample * c.sample * 4
-        self.manifest = Manifest(name=name, steps=steps, max_tokens=max_rows, max_rows=max_rows,
+        self.manifest = Manifest(name=name, num_inference_steps=steps, max_num_batched_tokens=max_batch_size, max_batch_size=max_batch_size,
                                  state_pages=(self.latent_bytes, 1))
 
     # ----- weights -----
@@ -220,18 +220,18 @@ class Dit(Stepper):
     # ----- the step -----
 
     @torch.inference_mode()
-    def step(self, rows: list) -> list:
+    def step(self, steps: list) -> list:
         c = self.cfg
-        B = len(rows)
-        pages = torch.tensor([r.pages[0] for r in rows], device=self.device)
+        B = len(steps)
+        pages = torch.tensor([r.pages[0] for r in steps], device=self.device)
         x = self.latents[pages // self.ppc, pages % self.ppc]
-        labels = torch.tensor([r.cond[1][0] for r in rows], device=self.device)
-        for i, r in enumerate(rows):
-            if r.step == 0:
+        labels = torch.tensor([r.cond[1][0] for r in steps], device=self.device)
+        for i, r in enumerate(steps):
+            if r.denoise_step == 0:
                 seed = r.cond[1][1] if len(r.cond[1]) > 1 else None
                 g = torch.Generator(device=self.device).manual_seed(seed) if seed is not None else self.generator
                 x[i] = torch.randn(c.in_channels, c.sample, c.sample, generator=g, device=self.device)
-        t = torch.tensor([self.timesteps[r.step] for r in rows], device=self.device)
+        t = torch.tensor([self.timesteps[r.denoise_step] for r in steps], device=self.device)
         if self.guidance != 1.0:
             out = self.forward(torch.cat([x, x]), torch.cat([t, t]), torch.cat([labels, torch.full_like(labels, c.classes)]))
             cond, uncond = out[:B, : c.in_channels], out[B:, : c.in_channels]
@@ -241,7 +241,7 @@ class Dit(Stepper):
         x = self.ddim(x, eps, t)
         self.latents[pages // self.ppc, pages % self.ppc] = x
         outs: list = [None] * B
-        for i, r in enumerate(rows):
-            if r.step + 1 == r.steps:  # the state is the output: the decoder reads the latent where it is
+        for i, r in enumerate(steps):
+            if r.denoise_step + 1 == r.num_inference_steps:  # the state is the output: the decoder reads the latent where it is
                 outs[i] = [(("pages", self.binding.state_class, list(r.pages)), 1)]
         return outs

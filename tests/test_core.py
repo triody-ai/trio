@@ -5,10 +5,10 @@ from omni._core import PyScheduler
 MB = 1 << 20
 
 
-def lm_scheduler(max_tokens=64):
+def lm_scheduler(max_num_batched_tokens=64):
     s = PyScheduler(8 * MB, 2 * MB)
     kv = s.page_class("kv", 512 * 1024)
-    s.register("lm", max_tokens=max_tokens, max_rows=8, autoregressive=True, kv=(kv, 4), state_bytes_per_token=1000)
+    s.register("lm", max_num_batched_tokens=max_num_batched_tokens, max_batch_size=8, autoregressive=True, kv_class=kv, tokens_per_page=4, state_bytes_per_token=1000)
     return s, kv
 
 
@@ -17,35 +17,40 @@ LM_PLAN = {"nodes": [{"name": "lm", "stepper": "lm", "outputs": ["lm.text"]}],
 
 
 def run(s, token, max_ticks=50):
+    """Tick until nothing batches, the clock jumping to when a held batch is due, as the engine's does."""
     events = []
+    now = 0
     for _ in range(max_ticks):
-        launches = s.tick(0)
-        if not launches:
-            break
-        for l in launches:
+        now = max(now, s.wake_ns() or 0)
+        batches = s.schedule(now)
+        if not batches:
+            if s.wake_ns() is None:
+                break
+            continue  # held: the clock jumps to when it is due
+        for l in batches:
             outs = []
-            for r in l.rows:
+            for r in l.steps:
                 if r.kind == "autoregressive":
                     outs.append(token if r.sample else None)
                 elif r.kind == "window":
                     outs.append([(("bytes", b"\0\0"), 2)])
                 else:
-                    outs.append([(("bytes", b"\1"), 1)] if r.step + 1 == r.steps else None)
+                    outs.append([(("bytes", b"\1"), 1)] if r.denoise_step + 1 == r.num_inference_steps else None)
             s.complete(l.id, outs, 0.001)
         events.extend(s.events())
     return events
 
 
 def test_generation_round_trip():
-    s, kv = lm_scheduler(max_tokens=5)
-    s.submit(1, LM_PLAN, {"lm": ("tokens", [1, 2, 3, 4, 5, 6, 7])}, {"lm": {"max_new": 3, "eos": [-1]}})
-    launches = s.tick(0)
-    assert len(launches) == 1
-    (row,) = launches[0].rows
-    assert (row.kind, row.tokens, row.start, row.sample) == ("autoregressive", [1, 2, 3, 4, 5], 0, False)
-    assert len(row.pages) == 2
-    assert row.sampling["max_new"] == 3
-    s.complete(launches[0].id, [None], 0.001)
+    s, kv = lm_scheduler(max_num_batched_tokens=5)
+    s.open(1, LM_PLAN, {"lm": ("tokens", [1, 2, 3, 4, 5, 6, 7])}, {"lm": {"max_new": 3, "eos": [-1]}})
+    batches = s.schedule(0)
+    assert len(batches) == 1
+    (step,) = batches[0].steps
+    assert (step.kind, step.tokens, step.start, step.sample) == ("autoregressive", [1, 2, 3, 4, 5], 0, False)
+    assert len(step.pages) == 2
+    assert step.sampling["max_new"] == 3
+    s.complete(batches[0].id, [None], 0.001)
     events = run(s, 9)
     outputs = [e for e in events if e[0] == "output"]
     assert len(outputs) == 3
@@ -58,7 +63,7 @@ def test_generation_round_trip():
 def test_eos_finishes_and_cost_model_learns():
     s, _ = lm_scheduler()
     for i in range(12):
-        s.submit(i, LM_PLAN, {"lm": ("tokens", [1, 2, 3])}, {"lm": {"max_new": 4, "eos": [-1]}})
+        s.open(i, LM_PLAN, {"lm": ("tokens", [1, 2, 3])}, {"lm": {"max_new": 4, "eos": [-1]}})
     events = run(s, 7)
     assert sum(e[0] == "finished" for e in events) == 12
     assert s.predict(0, 12, 12 * 4, 0) is not None
@@ -66,8 +71,8 @@ def test_eos_finishes_and_cost_model_learns():
 
 def test_map_pipeline_and_truncate():
     s, _ = lm_scheduler()
-    s.register("codec", max_tokens=64, max_rows=8, stride=2, lookback=2, period=0.01, budget=0.005)
-    plan = {
+    s.register("codec", max_num_batched_tokens=64, max_batch_size=8, stride=2, lookback=2, period=0.01, budget=0.005)
+    pipeline = {
         "nodes": [
             {"name": "lm", "stepper": "lm", "outputs": ["lm.text"]},
             {"name": "codec", "stepper": "codec", "inputs": ["lm.text"], "outputs": ["codec.audio"]},
@@ -75,57 +80,57 @@ def test_map_pipeline_and_truncate():
         "streams": [{"name": "lm.text", "window": 4}, {"name": "codec.audio"}],
         "outputs": ["codec.audio"],
     }
-    s.submit(1, plan, {"lm": ("tokens", [1, 2, 3])}, {"lm": {"max_new": 6, "eos": []}}, {"codec.audio": (0, 1.0, 0)})
+    s.open(1, pipeline, {"lm": ("tokens", [1, 2, 3])}, {"lm": {"max_new": 6, "eos": []}}, {"codec.audio": (0, 1.0, 0)})
     events = run(s, 5)
     outputs = [e for e in events if e[0] == "output"]
     assert [o[3] for o in outputs] == [0, 2, 4]
     assert events[-1] == ("finished", 1)
 
-    s.submit(2, plan, {"lm": ("tokens", [1, 2, 3])}, {"lm": {"max_new": 8, "eos": []}})
+    s.open(2, pipeline, {"lm": ("tokens", [1, 2, 3])}, {"lm": {"max_new": 8, "eos": []}})
     for _ in range(4):
-        for l in s.tick(0):
-            s.complete(l.id, [5 if r.kind == "autoregressive" else [(("bytes", b"\0\0"), 2)] for r in l.rows], 0.001)
+        for l in s.schedule(0):
+            s.complete(l.id, [5 if r.kind == "autoregressive" else [(("bytes", b"\0\0"), 2)] for r in l.steps], 0.001)
     s.events()
     s.truncate(2, "lm.text", 1)
-    (launch,) = s.tick(0)
-    (row,) = launch.rows
+    (batch,) = s.schedule(0)
+    (row,) = batch.steps
     assert row.kind == "autoregressive" and row.start + len(row.tokens) == 4
 
 
 def test_diffusion_node():
     s = PyScheduler(8 * MB, 2 * MB)
     latent = s.page_class("latent", MB)
-    s.register("dit", max_tokens=8, max_rows=8, steps=3, state_pages=(latent, 2))
-    plan = {"nodes": [{"name": "dit", "stepper": "dit", "outputs": ["dit.latents"]}],
+    s.register("dit", max_num_batched_tokens=8, max_batch_size=8, steps=3, state_pages=(latent, 2))
+    pipeline = {"nodes": [{"name": "dit", "stepper": "dit", "outputs": ["dit.latents"]}],
             "streams": [{"name": "dit.latents"}], "outputs": ["dit.latents"]}
-    s.submit(1, plan, {"dit": ("tokens", [207])})
+    s.open(1, pipeline, {"dit": ("tokens", [207])})
     steps = []
     for _ in range(5):
-        launches = s.tick(0)
-        if not launches:
+        batches = s.schedule(0)
+        if not batches:
             break
-        for l in launches:
-            (r,) = l.rows
+        for l in batches:
+            (r,) = l.steps
             assert r.kind == "denoise" and r.cond == ("tokens", [207]) and len(r.pages) == 2
-            steps.append(r.step)
-            s.complete(l.id, [[(("bytes", b"\1"), 1)] if r.step + 1 == r.steps else None], 0.001)
+            steps.append(r.denoise_step)
+            s.complete(l.id, [[(("bytes", b"\1"), 1)] if r.denoise_step + 1 == r.num_inference_steps else None], 0.001)
     assert steps == [0, 1, 2]
     assert s.events()[-1] == ("finished", 1)
     assert s.available(latent) == 8
 
 
-def test_bad_plan_is_rejected():
+def test_bad_pipeline_is_rejected():
     s, _ = lm_scheduler()
     import pytest
 
     a = {"name": "a", "stepper": "lm", "inputs": ["b.out"], "outputs": ["a.out"]}
     b = {"name": "b", "stepper": "lm", "inputs": ["a.out"], "outputs": ["b.out"]}
     with pytest.raises(ValueError, match="cycle"):
-        s.submit(1, {"nodes": [a, b], "streams": [{"name": "a.out"}, {"name": "b.out"}]}, {})
+        s.open(1, {"nodes": [a, b], "streams": [{"name": "a.out"}, {"name": "b.out"}]}, {})
     with pytest.raises(KeyError, match="no stream"):
-        s.submit(1, {"nodes": [a], "streams": [{"name": "a.out"}]}, {})
+        s.open(1, {"nodes": [a], "streams": [{"name": "a.out"}]}, {})
     with pytest.raises(KeyError, match="no node"):
-        s.submit(1, LM_PLAN, {"talker": ("tokens", [1])})
+        s.open(1, LM_PLAN, {"talker": ("tokens", [1])})
 
 
 def test_a_stepper_advances_one_way():
@@ -134,4 +139,4 @@ def test_a_stepper_advances_one_way():
     s, _ = lm_scheduler()
     for bad in ({}, {"autoregressive": True, "stride": 2}, {"steps": 3, "lookback": 1}, {"stride": 2, "first": 3}):
         with pytest.raises(ValueError):
-            s.register("x", max_tokens=8, max_rows=8, **bad)
+            s.register("x", max_num_batched_tokens=8, max_batch_size=8, **bad)

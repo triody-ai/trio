@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from omni import plan
+from omni import pipeline
 from omni.engine import Clock, Engine
 from omni.models.snac import AUDIO_BASE, CODEBOOK, END_OF_SPEECH, FRAME_SAMPLES, OrpheusCodes, Snac
 from omni.stepper import Binding, Manifest, Stepper
@@ -17,14 +17,14 @@ MB = 1 << 20
 class FakeOrpheus(Stepper):
     """Emits a start marker, then a deterministic stream of audio tokens."""
 
-    manifest = Manifest(name="lm", autoregressive=True, max_tokens=64, max_rows=4, kv=(1024, 4))
+    manifest = Manifest(name="lm", autoregressive=True, max_num_batched_tokens=64, max_batch_size=4, kv_page_bytes=1024, tokens_per_page=4)
 
     def bind(self, b: Binding) -> None:
         pass
 
-    def step(self, rows):
+    def step(self, steps):
         outs = []
-        for r in rows:
+        for r in steps:
             if not r.sample:
                 outs.append(None)
                 continue
@@ -41,7 +41,7 @@ def test_tokens_become_audio_frames():
     events = []
     prompt = [1, 2, 3, 4, 5, 6, 7, 8]
     sampling = {"max_new": 1 + 7 * 5, "eos": [END_OF_SPEECH], "temperature": 0.0}
-    engine.submit(plan.orpheus(), {"lm": ("tokens", prompt)}, {"lm": sampling}, clocks={"snac.audio": Clock(0, 24000.0)},
+    engine.open(pipeline.orpheus(), {"lm": ("tokens", prompt)}, {"lm": sampling}, clocks={"snac.audio": Clock(0, 24000.0)},
                   on_event=events.append)
     while engine.step():
         pass

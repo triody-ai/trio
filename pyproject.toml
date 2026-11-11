@@ -4,8 +4,8 @@ build-backend = "maturin"
 
 [project]
 name = "omni-engine"
-version = "0.7.0"
-description = "An inference engine for models that are graphs: LLMs, diffusion, codecs, in one scheduler"
+version = "0.8.0"
+description = "The real-time inference engine for live intelligence"
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
@@ -22,7 +22,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "httpx>=0.27", "transformers>=4.45", "maturin>=1.7", "diffusers>=0.42.1", "accelerate", "av"]
+dev = ["pytest>=8", "httpx>=0.27", "python-multipart>=0.0.9", "transformers>=4.45", "maturin>=1.7", "diffusers>=0.42.1", "accelerate", "av"]
 tts = ["snac>=1.2"]
 h3 = ["diffusers>=0.42.1", "accelerate", "av", "transformers>=5", "python-multipart>=0.0.9"]
 
@@ -31,6 +31,7 @@ omni = "omni.cli:main"
 
 [tool.maturin]
 python-source = "python"
+include = ["python/omni/static/*"]
 module-name = "omni._core"
 manifest-path = "core/Cargo.toml"
 features = ["python"]
