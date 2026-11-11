@@ -63,7 +63,7 @@ class Core:
 
 
 #: Kernels by what they are: the first category whose words a kernel's name has.
-KINDS = (("collectives", ("nccl",)), ("attention", ("flash", "fmha", "attn")),
+KINDS = (("collectives", ("nccl",)), ("attention", ("flash", "fmha", "attn", "attention", "sparse")),
          ("gemm", ("gemm", "nvjet", "cutlass", "xmma", "cublas")))
 
 

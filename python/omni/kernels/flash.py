@@ -1,10 +1,13 @@
-"""FlashAttention-3 for Hopper, as `full_attention`.
+"""FlashAttention for Hopper (3) and data-center Blackwell (4), as `full_attention`.
 
-At MiniMax-H3's sequence (38k rows, 128-wide heads, no mask) it is the
-fastest attention an H200 has; elsewhere the torch reference serves.  Its
-builds are on the Hugging Face hub (kernels-community/flash-attn3), one per
-torch and CUDA: the one this process has is fetched into the Hugging Face
-cache the first time a Hopper device asks for it, from a pinned revision.
+At MiniMax-H3's sequence (38k rows, 128-wide heads, no mask) each is the
+fastest attention its card has; elsewhere the torch reference serves.
+FlashAttention-3's builds are on the Hugging Face hub
+(kernels-community/flash-attn3), one per torch and CUDA: the one this
+process has is fetched into the Hugging Face cache the first time a Hopper
+device asks for it, from a pinned revision.  FlashAttention-4 is the
+`flash-attn-4` package (CuTe DSL, compiled on its first call for a shape:
+the steppers warm at bind).
 """
 
 from __future__ import annotations
@@ -55,3 +58,27 @@ def hopper(device: torch.device) -> bool:
 def full_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
     o = fa3().flash_attn_func(*(x.contiguous()[None] for x in (q, k, v)))
     return (o[0] if isinstance(o, tuple) else o)[0]
+
+
+@cache
+def fa4():
+    """FlashAttention-4's module (flash_attn.cute), or None (the reference serves, and says why)."""
+    try:
+        from flash_attn import cute
+
+        return cute
+    except Exception as e:  # noqa: BLE001
+        log.warning("FlashAttention-4 unavailable (%s: %s); attention runs on torch's", type(e).__name__, e)
+        return None
+
+
+def blackwell(device: torch.device) -> bool:
+    """Data-center Blackwell (B200, B300: compute capability 10.x), where FlashAttention-4 runs."""
+    return device.type == "cuda" and torch.cuda.get_device_capability(device)[0] == 10 and fa4() is not None
+
+
+@register("full_attention", blackwell)
+def full_attention_fa4(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
+    o = fa4().flash_attn_func(*(x.contiguous()[None] for x in (q, k, v)))
+    return (o[0] if isinstance(o, tuple) else o)[0]
+

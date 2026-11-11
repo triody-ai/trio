@@ -56,6 +56,38 @@ class Writer:
         return data
 
 
+class Behind:
+    """A writer kept a clip behind, on a thread of its own: `frames` starts writing a clip and returns the bytes of
+    the clip before it, waiting for them only if they are not done; `close` returns the rest.  Whoever makes the
+    frames makes the next clip meanwhile.  The first clip is the exception, written at once: its bytes are what a
+    viewer waits on to start, so they go now, not a clip later.  The file is the writer's, byte for byte.
+    `frames` may be a callable that gives them, called on that thread (to wait there for a copy from the
+    device)."""
+
+    def __init__(self, writer):
+        from concurrent.futures import ThreadPoolExecutor
+
+        self.writer, self.pending, self.started = writer, None, False
+        self.pool = ThreadPoolExecutor(1, thread_name_prefix="mp4")
+
+    def frames(self, frames) -> bytes:
+        if not self.started:  # the first clip: now
+            self.started = True
+            return self.pool.submit(self._write, frames).result()
+        before, self.pending = self.pending, self.pool.submit(self._write, frames)
+        return before.result() if before is not None else b""
+
+    def close(self) -> bytes:
+        rest = self.pending.result() if self.pending is not None else b""
+        self.pending = None
+        rest += self.writer.close()
+        self.pool.shutdown()
+        return rest
+
+    def _write(self, frames) -> bytes:
+        return self.writer.frames(frames() if callable(frames) else frames)
+
+
 def encode(frames: np.ndarray, fps: int, audio: np.ndarray, rate: int, crf: int = 18, preset: str = "veryfast") -> bytes:
     """frames [F, H, W, 3] uint8 RGB at `fps`, and audio [channels, samples] float in [-1, 1] at `rate` Hz, as an
     mp4, whole."""

@@ -82,6 +82,67 @@ def load(path: Path, targets: dict[str, torch.Tensor], group) -> None:
             group.broadcast(targets[name])
 
 
+#: How FastVideo's `fastvideo-lora-v2` names its edits: a tensor's suffix, what it does, and to which parameter.
+EDITS = {".lora_A.weight": ("A", "weight"), ".lora_B.weight": ("B", "weight"), ".diff": ("diff", "weight"),
+         ".diff_b": ("diff", "bias"), ".set_weight": ("set", "weight")}
+
+
+def edits(file: Path) -> dict[str, dict[str, str]]:
+    """The edits of a `fastvideo-lora-v2` adapter, by the parameter each changes: {"x.weight": {"A": ..., "B": ...,
+    "diff": ..., "set": ...}}, the tensors' names in the file."""
+    with safe_open(file, framework="pt", device="cpu") as f:
+        meta, names = f.metadata() or {}, list(f.keys())
+    if meta.get("format") != "fastvideo-lora-v2":
+        raise ValueError(f"{file} is not a fastvideo-lora-v2 adapter (its format is {meta.get('format')!r})")
+    out: dict[str, dict[str, str]] = {}
+    for name in names:
+        suffix = next((s for s in EDITS if name.endswith(s)), None)
+        if suffix is None:
+            raise ValueError(f"{file.name}: {name} is no edit fastvideo-lora-v2 has")
+        kind, param = EDITS[suffix]
+        out.setdefault(f"{name[: -len(suffix)]}.{param}", {})[kind] = name
+    if bad := sorted(w for w, k in out.items() if ("A" in k) != ("B" in k) or ("set" in k and len(k) > 1)):
+        raise ValueError(f"{file.name}: {bad[:3]} have half a low-rank pair, or are both edited and replaced")
+    return out
+
+
+def fuse(weight: torch.Tensor, kinds: dict[str, torch.Tensor]) -> torch.Tensor:
+    """A weight with its edits, in float32: replaced by `set`, or `W + B @ A`, then `+ diff` (the format's rule)."""
+    if "set" in kinds:
+        return kinds["set"].float()
+    out = weight.float()
+    if "A" in kinds:
+        out = out + kinds["B"].float() @ kinds["A"].float()
+    if "diff" in kinds:
+        out = out + kinds["diff"].float()
+    return out
+
+
+def adapt(file: Path, targets: dict[str, torch.Tensor], group) -> None:
+    """A `fastvideo-lora-v2` adapter's edits onto the weights already in `targets`, on every device of `group`,
+    each fused in float32 on the device and rounded to its weight's dtype once.  The leader reads the adapter and
+    sends each tensor; every device fuses the same, so all hold the same weights.  An edit of a weight `targets`
+    lacks is an adapter for another model, and refused."""
+    todo = edits(file)
+    if unknown := sorted(set(todo) - set(targets)):
+        raise ValueError(f"{file.name} edits weights this model does not have: {unknown[:5]}")
+    with safe_open(file, framework="pt", device="cpu") as f:
+        for weight, names in sorted(todo.items()):
+            target = targets[weight]
+            got = {}
+            for kind, name in sorted(names.items()):
+                if group.leader:
+                    t = f.get_tensor(name).to(target.device)
+                else:
+                    piece = f.get_slice(name)
+                    t = torch.empty(piece.get_shape(), dtype=_DTYPES[piece.get_dtype()], device=target.device)
+                got[kind] = group.broadcast(t)
+            target.copy_(fuse(target, got))
+
+
+_DTYPES = {"BF16": torch.bfloat16, "F16": torch.float16, "F32": torch.float32}
+
+
 def _warm(path: Path, chunk: int = 64 << 20) -> None:
     """Read a file once and drop what was read: it is in the page cache when it is parsed."""
     buf = bytearray(chunk)

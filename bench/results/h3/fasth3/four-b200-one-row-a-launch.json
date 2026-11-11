@@ -1,0 +1,85 @@
+{
+ "gpus": [
+  "NVIDIA B200",
+  "NVIDIA B200",
+  "NVIDIA B200",
+  "NVIDIA B200"
+ ],
+ "load_s": 92.4,
+ "round0": {
+  "prompt_to_last_mp4_s": 61.47,
+  "stages": {
+   "encoder": {
+    "launches": 1,
+    "total_s": 0.055,
+    "mean_s": 0.055
+   },
+   "h3": {
+    "launches": 16,
+    "total_s": 47.884,
+    "mean_s": 2.993
+   },
+   "decoder": {
+    "launches": 28,
+    "total_s": 13.477,
+    "mean_s": 0.481
+   }
+  },
+  "draws": {
+   "decoder.0.av": {
+    "first_bytes_s": 16.6,
+    "out_s": 36.85
+   },
+   "decoder.1.av": {
+    "first_bytes_s": 40.33,
+    "out_s": 54.79
+   },
+   "decoder.2.av": {
+    "first_bytes_s": 55.37,
+    "out_s": 58.12
+   },
+   "decoder.3.av": {
+    "first_bytes_s": 58.73,
+    "out_s": 61.47
+   }
+  }
+ },
+ "round1": {
+  "prompt_to_last_mp4_s": 60.2,
+  "stages": {
+   "encoder": {
+    "launches": 1,
+    "total_s": 0.024,
+    "mean_s": 0.024
+   },
+   "h3": {
+    "launches": 16,
+    "total_s": 46.589,
+    "mean_s": 2.912
+   },
+   "decoder": {
+    "launches": 28,
+    "total_s": 13.551,
+    "mean_s": 0.484
+   }
+  },
+  "draws": {
+   "decoder.0.av": {
+    "first_bytes_s": 15.19,
+    "out_s": 35.49
+   },
+   "decoder.1.av": {
+    "first_bytes_s": 39.04,
+    "out_s": 53.53
+   },
+   "decoder.2.av": {
+    "first_bytes_s": 54.14,
+    "out_s": 56.88
+   },
+   "decoder.3.av": {
+    "first_bytes_s": 57.46,
+    "out_s": 60.2
+   }
+  }
+ }
+}

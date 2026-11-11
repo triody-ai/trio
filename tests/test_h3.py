@@ -258,7 +258,7 @@ def test_denoising_matches_diffusers_step_for_step(checkpoint):
             got.append(transformer.latents[page // transformer.latents.shape[1], page % transformer.latents.shape[1]].clone())
 
     engine.open(p, {"encoder": ("tokens", ids)}, {"encoder": {"max_new": 0}}, conds={"h3": ("tokens", [7])},
-                  on_event=read)
+              on_event=read)
     while engine.step():
         pass
     (page,) = got
@@ -273,6 +273,354 @@ def test_denoising_matches_diffusers_step_for_step(checkpoint):
     torch.testing.assert_close(c.unpatchify(video), want["latents"][0], rtol=1e-4, atol=1e-4)
     torch.testing.assert_close(audio.view(2, c.audio_latents, 32).transpose(1, 2), want["audio_latents"],
                                rtol=1e-4, atol=1e-4)
+
+
+# ----- FastH3 ------------------------------------------------------------------------------------------------------
+
+#: FastH3's rungs, on the 1000-step training clock over 1000: the positions it was distilled to step between.
+RUNGS = (0.999, 0.749, 0.5, 0.25, 0.0)
+
+
+@pytest.fixture(scope="module")
+def fasth3(checkpoint, tmp_path_factory):
+    """A FastH3 bundle laid out as FastVideo's, for the tiny transformer: its manifest, and a dense variant with
+    edits of every kind the real one makes (low-rank pairs on every block's attention, MLP and AdaLN projections,
+    full-rank diffs on the patch, text, time and output projections and on norms, bias diffs).  With it, the
+    fused weights by the format's rule, `W + B @ A + diff` in float32, written out here and not by omni."""
+    from diffusers import MiniMaxH3Transformer3DModel
+    from safetensors.torch import save_file
+
+    root, _ = checkpoint
+    sd = MiniMaxH3Transformer3DModel.from_pretrained(root / "transformer").state_dict()
+    g, edits, fused = torch.Generator().manual_seed(1), {}, {}
+    for name, w in sd.items():
+        module, param = name.rsplit(".", 1)
+        new = w.float()
+        if param == "weight" and module.endswith(("to_q", "to_k", "to_v", "to_out.0", "ff.net.0.proj", "ff.net.2",
+                                                   "adaln_proj.linear")):
+            a = (torch.randn(3, w.shape[1], generator=g) * 0.1).bfloat16()
+            b = (torch.randn(w.shape[0], 3, generator=g) * 0.1).bfloat16()
+            edits[f"{module}.lora_A.weight"], edits[f"{module}.lora_B.weight"] = a, b
+            new = new + b.float() @ a.float()
+        elif param == "weight" and (module in ("proj_in", "context_embedder", "time_embedder.linear_1",
+                                               "norm_out.linear", "audio_proj_out", "norm_out.norm")
+                                    or module.endswith("norm1")):
+            d = (torch.randn(w.shape, generator=g) * 0.02).bfloat16()
+            edits[f"{module}.diff"] = d
+            new = new + d.float()
+        elif param == "bias" and module.endswith(("adaln_proj.linear", "proj_in", "proj_out")):
+            d = (torch.randn(w.shape, generator=g) * 0.02).bfloat16()
+            edits[f"{module}.diff_b"] = d
+            new = new + d.float()
+        fused[name] = new
+    bundle = tmp_path_factory.mktemp("fasth3")
+    for variant in ("dense-datafree", "vsa-datafree"):  # the VSA one sets no gates: it is the dense one's edits
+        (bundle / variant).mkdir()
+        save_file(edits, bundle / variant / "adapter_model.safetensors",
+                  metadata={"format": "fastvideo-lora-v2", "rank": "3", "base_model": "MiniMaxAI/MiniMax-H3"})
+    (bundle / "adapter_manifest.json").write_text(json.dumps({
+        "schema_version": "fasth3-lora-bundle-v1", "base_model": "MiniMaxAI/MiniMax-H3",
+        "sampling": {"transformer_forwards": 4, "scheduler_points": 5, "base_timesteps": [999, 749, 500, 250],
+                     "guidance_scale": 1.0},
+        "variants": [{"slug": "dense-datafree", "adapter_path": "dense-datafree/adapter_model.safetensors",
+                      "attention": "dense"},
+                     {"slug": "vsa-datafree", "adapter_path": "vsa-datafree/adapter_model.safetensors",
+                      "attention": "vsa-h3-90pct-tile64", "requires_vsa": True},
+                     {"slug": "vsa-tile256", "adapter_path": "vsa-datafree/adapter_model.safetensors",
+                      "attention": "vsa-h3-90pct-tile256", "requires_vsa": True}]}))
+    return bundle, fused
+
+
+def vsa_student(root, fused: dict, path: Path, gate: float = 0.1) -> Path:
+    """A VSA student's whole checkpoint: the fused weights, and every block's compression gate (random, times
+    `gate`), in a file of their own as a checkpoint may shard them."""
+    from diffusers import MiniMaxH3Transformer3DModel
+    from safetensors.torch import save_file
+
+    model = MiniMaxH3Transformer3DModel.from_pretrained(root / "transformer")
+    model.load_state_dict(fused)
+    model.save_pretrained(path / "transformer")
+    g, inner = torch.Generator().manual_seed(3), TRANSFORMER["num_attention_heads"] * TRANSFORMER["attention_head_dim"]
+    save_file({h3.H3.gate(i): torch.randn(inner, TRANSFORMER["hidden_size"], generator=g) * gate
+               for i in range(TRANSFORMER["num_layers"])}, path / "transformer" / "gates.safetensors")
+    return path
+
+
+def test_fasth3_steps_between_its_rungs_each_modality_shifted():
+    """The grids vLLM-Omni asserts (test_minimax_h3_fasth3.py): the rungs shifted by 12 for video, by 3 for audio."""
+    torch.testing.assert_close(h3.sigmas(RUNGS, 12.0), torch.tensor([0.999917, 0.972833, 0.923077, 0.8, 0.0]),
+                               rtol=0, atol=1e-6)
+    torch.testing.assert_close(h3.sigmas(RUNGS, 3.0), torch.tensor([0.999666, 0.899520, 0.75, 0.5, 0.0]),
+                               rtol=0, atol=1e-6)
+
+
+def test_a_bundle_names_its_rungs_and_what_it_cannot_be_is_refused(checkpoint, fasth3):
+    """The rungs come from the manifest, and how a variant attends: dense, or VSA with 90% of the video's tiles
+    skipped.  VSA in tiles other than omni's, a VSA adapter that sets no gates, a variant the bundle lacks, and a
+    student put on ref2va's transformer are refused."""
+    root, _ = checkpoint
+    bundle, _ = fasth3
+    a = h3.Student.load(bundle)
+    assert a.positions == RUNGS and a.adapter == bundle / "dense-datafree" / "adapter_model.safetensors"
+    assert a.sparsity is None and h3.Student.load(bundle, "vsa-datafree").sparsity == 0.9
+    with pytest.raises(ValueError, match="64-row tiles"):
+        h3.Student.load(bundle, "vsa-tile256")
+    with pytest.raises(ValueError, match="compression gates"):
+        Engine("cpu", memory=64 * MB).add(h3.H3(str(root), canvas(root), dtype=torch.float32,
+                                                student=h3.Student.load(bundle, "vsa-datafree")))
+    with pytest.raises(ValueError, match="variants"):
+        h3.Student.load(bundle, "dense")
+    with pytest.raises(ValueError, match="t2va transformer"):
+        h3.H3(str(root), canvas(root), weights=h3.REF2VA_WEIGHTS, student=a)
+
+
+def test_the_adapter_is_fused_into_the_weights_as_its_format_says(checkpoint, fasth3):
+    """Every weight after bind is the checkpoint's with its edits, by the format's rule, and the others as they were."""
+    root, _ = checkpoint
+    bundle, fused = fasth3
+    t = h3.H3(str(root), canvas(root), dtype=torch.float32, student=h3.Student.load(bundle))
+    Engine("cpu", memory=64 * MB).add(t)
+    targets = t._targets()
+    assert set(targets) == set(fused)
+    for name, want in fused.items():
+        torch.testing.assert_close(targets[name], want, rtol=0, atol=0, msg=name)
+
+
+def test_the_students_own_weights_are_read_in_place_of_the_teachers(checkpoint, fasth3, tmp_path):
+    """With `whole`, the student's transformer is read as it is, and the adapter not applied over it."""
+    from diffusers import MiniMaxH3Transformer3DModel
+
+    root, _ = checkpoint
+    bundle, fused = fasth3
+    model = MiniMaxH3Transformer3DModel.from_pretrained(root / "transformer")
+    model.load_state_dict({k: v.round(decimals=2) for k, v in fused.items()})  # unlike the teacher plus the edits
+    model.save_pretrained(tmp_path / "transformer")
+    t = h3.H3(str(root), canvas(root), dtype=torch.float32, student=h3.Student.load(bundle, whole=tmp_path))
+    Engine("cpu", memory=64 * MB).add(t)
+    targets = t._targets()
+    for name, want in model.state_dict().items():
+        torch.testing.assert_close(targets[name], want, rtol=0, atol=0, msg=name)
+
+
+def test_fasth3_denoising_matches_diffusers_step_for_step(checkpoint, fasth3):
+    """FastH3 in one engine against diffusers' t2va blocks given the fused weights and the rungs for its schedulers:
+    four forwards, the same noise, layout and Euler steps."""
+    from diffusers import MiniMaxH3Scheduler, MiniMaxH3Transformer3DModel
+
+    class Rungs(MiniMaxH3Scheduler):
+        def set_timesteps(self, num_inference_steps=None, device=None, sigmas=None):
+            u, shift = torch.tensor(RUNGS), self.config.shift
+            super().set_timesteps(device=device, sigmas=shift * u / (1 + (shift - 1) * u))
+
+    root, text_model = checkpoint
+    bundle, fused = fasth3
+    c = canvas(root)
+    engine = Engine("cpu", memory=64 * MB)
+    transformer = h3.H3(str(root), c, dtype=torch.float32, student=h3.Student.load(bundle))
+    assert transformer.manifest.num_inference_steps == 4
+    engine.add(h3.Encoder(str(root), torch.float32, layer=LAYER, tokens_per_page=4))
+    engine.add(transformer)
+    p = Pipeline()
+    _, hidden = p.add("encoder", outputs=("text", "hidden"))
+    p.output(p.add("h3", hidden, outputs=("latents",)))
+    ids = tokens(root)
+    got = []
+
+    def read(e):
+        if e[0] == "output":
+            (page,) = e[5][2]
+            got.append(transformer.latents[page // transformer.latents.shape[1], page % transformer.latents.shape[1]].clone())
+
+    engine.open(p, {"encoder": ("tokens", ids)}, {"encoder": {"max_new": 0}}, conds={"h3": ("tokens", [7])},
+              on_event=read)
+    while engine.step():
+        pass
+    (page,) = got
+    video, audio = c.split(page)
+
+    model = MiniMaxH3Transformer3DModel.from_pretrained(root / "transformer").eval()
+    model.load_state_dict(fused)
+    pipe = MiniMaxH3CoreDenoiseStep().init_pipeline()
+    pipe.update_components(transformer=model, scheduler=Rungs(shift=12.0), audio_scheduler=Rungs(shift=3.0))
+    want = pipe(prompt_embeds=reference_hidden(text_model, ids)[None], text_token_tags=torch.ones(len(ids), dtype=torch.long),
+                num_frames=c.frames, height=c.height, width=c.width, num_inference_steps=5,
+                generator=torch.Generator().manual_seed(7), output=["latents", "audio_latents"])
+    torch.testing.assert_close(c.unpatchify(video), want["latents"][0], rtol=1e-4, atol=1e-4)
+    torch.testing.assert_close(audio.view(2, c.audio_latents, 32).transpose(1, 2), want["audio_latents"],
+                               rtol=1e-4, atol=1e-4)
+
+
+def test_fp8_gemms_stay_near_their_weights_and_off_are_the_weights_themselves(checkpoint, fasth3):
+    """`fp8`: the blocks' GEMMs in float8 a row scaled at a time, near the full-precision ones; with it off, the
+    same model gives exactly what one bound without it does."""
+    from omni.group import Group
+    from omni.kernels.reference import fp8_linear, quantize_rows
+
+    g = torch.Generator().manual_seed(0)
+    x, w = torch.randn(37, 64, generator=g), torch.randn(48, 64, generator=g)
+    q, scale = quantize_rows(w)
+    assert q.dtype == torch.float8_e4m3fn and scale.shape == (48, 1)
+    exact = x @ w.T
+    assert ((fp8_linear(x, q, scale) - exact).norm() / exact.norm()).item() < 0.06
+    from omni.kernels.reference import mx_blocked, quantize_mx
+
+    q, scale = quantize_mx(w)  # MX: a power of two a block of 32, as many of them blocked for cuBLAS
+    assert scale.dtype == torch.float8_e8m0fnu and scale.shape == (48, 2) and mx_blocked(scale).numel() == 128 * 4
+    assert ((fp8_linear(x, q, scale) - exact).norm() / exact.norm()).item() < 0.06
+
+    root, _ = checkpoint
+    bundle, _ = fasth3
+    c = canvas(root)
+    plain, eight = (h3.H3(str(root), c, dtype=torch.float32, student=h3.Student.load(bundle), fp8=f) for f in (False, True))
+    for t in (plain, eight):
+        Engine("cpu", memory=64 * MB).add(t)
+    layout = plain.ready(h3.Layout.t2va(9, c, Group()))
+    args = (torch.randn(9, plain.cfg.text_dim, generator=g), torch.randn(c.video_rows, c.row_width, generator=g),
+            torch.randn(c.audio_rows, c.audio_channels, generator=g), torch.tensor([0.3, 0.5]), layout)
+    with torch.inference_mode():
+        want, got = plain.forward(*args), eight.forward(*args)
+        for a, b in zip(got, want):
+            assert ((a - b).norm() / b.norm()).item() < 0.1
+        eight.fp8 = False
+        for a, b in zip(eight.forward(*args), want):
+            assert torch.equal(a, b)
+        # MX, as on Blackwell: the passes before the GEMMs write MXFP8 themselves, and give what quantizing their
+        # output would; with their weights' scales a block of 32 the GEMMs stay near full precision.
+        eight.fp8 = True
+        eight.w8 = {k: [quantize_mx(eight.w[k])] for k in eight.w8}
+        eight.mx, unfused = False, eight.forward(*args)
+        eight.mx = True
+        for a, b, c in zip(eight.forward(*args), unfused, want):
+            assert torch.equal(a, b) and ((a - c).norm() / c.norm()).item() < 0.1
+    # NVFP4 for the MLP: its inputs written so, ff1's weight scale applied by the SwiGLU, ff2's by the residual add.
+    four = h3.H3(str(root), canvas(root), dtype=torch.float32, student=h3.Student.load(bundle), fp8=True, fp4=True)
+    Engine("cpu", memory=64 * MB).add(four)
+    assert set(four.w4) == {f"{i}.{n}" for i in range(four.cfg.layers) for n in ("ff1", "ff2")}
+    with torch.inference_mode():
+        for a, b in zip(four.forward(*args), want):
+            assert ((a - b).norm() / b.norm()).item() < 0.3
+
+
+def vsa_args(t: h3.H3, c: h3.Canvas, text: int = 9) -> tuple:
+    g = torch.Generator().manual_seed(4)
+    return (torch.randn(text, t.cfg.text_dim, generator=g), torch.randn(c.video_rows, c.row_width, generator=g),
+            torch.randn(c.audio_rows, c.audio_channels, generator=g), torch.tensor([0.3, 0.5]))
+
+
+def test_a_vsa_student_attends_as_fastvideo_s_backend(checkpoint, fasth3, tmp_path, monkeypatch):
+    """A VSA student's forward, its rows in tiles from the embedding to the output heads, against the same weights
+    on the rows as packed with every block's attention FastVideo's backend (`test_vsa.fastvideo_vsa`), gates and
+    all: a 128x256 canvas, 37 x 4 x 8 patches, 20 video tiles of which a video query keeps 2."""
+    from omni.group import Group
+    from omni.kernels import reference
+    from test_vsa import fastvideo_vsa
+
+    root, _ = checkpoint
+    bundle, fused = fasth3
+    c = canvas(root, height=128, width=256)
+    t = h3.H3(str(root), c, dtype=torch.float32,
+              student=h3.Student.load(bundle, "vsa-datafree", whole=vsa_student(root, fused, tmp_path)))
+    Engine("cpu", memory=64 * MB).add(t)
+    args = vsa_args(t, c)
+    tiled = t.ready(h3.Layout.t2va(9, c, Group()))
+    assert (tiled.tiled.n - tiled.tiled.prefix, tiled.tiled.keep) == (20, 2)
+    t.sparsity = None  # the same model, its rows as packed
+    packed = t.ready(h3.Layout.t2va(9, c, Group()))
+    t.sparsity = 0.9
+    with torch.inference_mode():
+        got = t.forward(*args, tiled)
+
+    heads, d = t.cfg.heads, t.cfg.head_dim
+    grid = (c.latent_frames, c.latent_height // 2, c.latent_width // 2)
+    dense = t.attention
+
+    def backend(h, p, rope=None, group=Group(), sizes=None, tiles=None):
+        if p.startswith("refiner"):
+            return dense(h, p, rope, group, sizes)
+        n, w = h.shape[0], t.w
+        y = h @ w[f"{p}.qkv"].T
+        q, k, v = (x[0] for x in reference.qkv_heads(y[:, : 3 * heads * d], w[f"{p}.q_norm"], w[f"{p}.k_norm"],
+                                                     t.cfg.qk_eps, rope, 1))
+        o = fastvideo_vsa(q, k, v, y[:, 3 * heads * d :].view(n, heads, d), (9, c.audio_rows, grid), 0.9)
+        return o.reshape(n, -1) @ w[f"{p}.o"].T
+
+    monkeypatch.setattr(t, "attention", backend)
+    with torch.inference_mode():
+        want = t.forward(*args, packed)
+    for a, b in zip(got, want):
+        torch.testing.assert_close(a, b, rtol=1e-4, atol=1e-4)
+
+
+class NativeVSA:
+    """The native kernel's contract in torch (`kernels.native`): q, k, v [1, heads, slots x 64, d], query tile i
+    over the key tiles idx[i, :num[i]], a key tile's rows past its size not there."""
+
+    @staticmethod
+    def fwd(q, k, v, lse, idx, num, sizes, scale, need_lse):
+        _, heads, rows, d = q.shape
+        slots, n = idx.shape[2], idx.shape[3]
+        allowed = torch.zeros((heads, slots, slots), dtype=torch.bool)
+        for h in range(heads):
+            for i in range(slots):
+                allowed[h, i, idx[0, h, i, : num[0, h, i]].long()] = True
+        tile = torch.arange(rows) // 64
+        there = (torch.arange(rows) % 64) < sizes.long()[tile]
+        mask = allowed[:, tile][:, :, tile] & there[None, None, :]
+        mask[:, :, 0] |= ~mask.any(-1)  # a query tile with no keys (the pair's spare): anything, never read
+        o = torch.nn.functional.scaled_dot_product_attention(q.float(), k.float(), v.float(), attn_mask=mask[None],
+                                                             scale=scale)
+        return [o.to(q.dtype)]
+
+
+def test_a_vsa_student_on_the_native_kernel_s_slots_is_the_same(checkpoint, fasth3, tmp_path, monkeypatch):
+    """With the native fine pass (`kernels.native`, its kernel here its contract in torch), a VSA student's forward
+    is the one on omni's own: q, k and v into 64-row slots, the means from them, every query tile's key tiles a
+    list, the output back where the rows are, gate and all."""
+    from omni.group import Group
+    from omni.kernels import native
+
+    root, _ = checkpoint
+    bundle, fused = fasth3
+    c = canvas(root, height=128, width=256)
+    student = h3.Student.load(bundle, "vsa-datafree", whole=vsa_student(root, fused, tmp_path))
+    own = h3.H3(str(root), c, dtype=torch.float32, student=student)
+    Engine("cpu", memory=64 * MB).add(own)
+    monkeypatch.setattr(native, "available", lambda device: True)
+    monkeypatch.setattr(native, "module", lambda: NativeVSA)
+    slots = h3.H3(str(root), c, dtype=torch.float32, student=student)
+    Engine("cpu", memory=64 * MB).add(slots)
+    assert slots.native
+    args = vsa_args(own, c)
+    with torch.inference_mode():
+        want = own.forward(*args, own.ready(h3.Layout.t2va(9, c, Group())))
+        layout = slots.ready(h3.Layout.t2va(9, c, Group()))
+        assert layout.tiled.padded.slots % 2 == 0
+        got = slots.forward(*args, layout)
+    for a, b in zip(got, want):
+        torch.testing.assert_close(a, b, rtol=1e-4, atol=1e-4)
+
+
+def test_a_vsa_student_keeping_every_tile_without_gates_is_the_dense_one(checkpoint, fasth3, tmp_path):
+    """Sparsity 0 and zero gates: the rows in tiles and back, every tile kept, nothing compressed, is the dense
+    student's forward."""
+    from dataclasses import replace
+
+    from omni.group import Group
+
+    root, _ = checkpoint
+    bundle, fused = fasth3
+    c = canvas(root, height=128, width=256)
+    sparse = replace(h3.Student.load(bundle, "vsa-datafree", whole=vsa_student(root, fused, tmp_path, gate=0.0)),
+                     sparsity=0.0)
+    dense, tiled = (h3.H3(str(root), c, dtype=torch.float32, student=s) for s in (h3.Student.load(bundle), sparse))
+    for t in (dense, tiled):
+        Engine("cpu", memory=64 * MB).add(t)
+    args = vsa_args(dense, c)
+    with torch.inference_mode():
+        want = dense.forward(*args, dense.ready(h3.Layout.t2va(9, c, Group())))
+        got = tiled.forward(*args, tiled.ready(h3.Layout.t2va(9, c, Group())))
+    for a, b in zip(got, want):
+        torch.testing.assert_close(a, b, rtol=1e-4, atol=1e-4)
 
 
 def test_the_decoder_matches_diffusers(checkpoint):
@@ -716,6 +1064,25 @@ def test_a_video_is_posted_followed_and_fetched(service):
     assert done["status"] == "completed" and done["progress"] == 100
 
 
+def test_draws_are_posted_together_and_each_streams_its_own_mp4(service):
+    """n: 3 draws of one prompt, a video each, of seeds 3, 4 and 5; each fetched streams its own mp4."""
+    r = service.post("/v1/videos", json={"prompt": PROMPT, "seconds": 5, "size": "64x32", "seed": 3, "n": 3})
+    assert r.status_code == 200, r.text
+    made = r.json()
+    assert made["object"] == "list" and len(made["data"]) == 3
+    mp4s = []
+    for video in made["data"]:
+        got = service.get(f"/v1/videos/{video['id']}/content")
+        assert got.status_code == 200
+        mp4s.append(got.content)
+        with av.open(io.BytesIO(got.content)) as box:
+            assert sum(1 for _ in box.decode(video=0)) == 124
+        done = service.get(f"/v1/videos/{video['id']}").json()
+        assert done["status"] == "completed" and done["progress"] == 100
+    assert len(set(mp4s)) == 3
+    assert service.post("/v1/videos", json={"prompt": PROMPT, "n": 9}).status_code == 400
+
+
 def test_a_video_between_keyframes_is_posted_as_a_form(service):
     files = {}
     for name, image in zip(("image", "last_image"), keyframe_pair()):
@@ -854,7 +1221,7 @@ class Raw:
 
 
 class Frames(h3.Decoder):
-    """The decoder with tiles small enough that a test canvas has several (three of 32 pixels over its 64), writing
+    """The decoder with tiles small enough that a test canvas has several (three of 32 pixels over 64), writing
     its raw frames and sound rather than an mp4."""
 
     def bind(self, b: Binding) -> None:
@@ -869,8 +1236,9 @@ class Frames(h3.Decoder):
 @functools.cache
 def decoded(root, devices: int) -> bytes:
     """What the decoder makes of three steps' latents, split over `devices` CPU worker processes; on one, in this
-    one.  The transformer is on the first device either way, so the latents are the same."""
-    c = canvas(root)
+    one.  The transformer is on the first device either way, so the latents are the same.  A portrait canvas, so
+    that a clip is three rows of tiles."""
+    c = canvas(root, height=64, width=32)
     with Engine(",".join(["cpu"] * devices), memory=256 * MB, processes=devices > 1) as engine:
         engine.add(h3.H3(str(root), c, steps=4, dtype=torch.float32))
         engine.add(h3.Encoder(str(root), torch.float32, tokens_per_page=4))
@@ -904,9 +1272,108 @@ def test_the_mp4_comes_a_clip_at_a_time(checkpoint):
         assert 0 < sum(1 for _ in box.decode(video=0)) < c.frames
 
 
+def test_draws_read_the_prompt_once_and_each_is_the_video_of_its_seed(checkpoint, fasth3):
+    """Three draws of one prompt in one session, on FastH3: the encoder runs once for them all, and draw i is, byte
+    for byte, the mp4 of a session of its own with seed + i."""
+
+    root, _ = checkpoint
+    bundle, _ = fasth3
+    c = canvas(root)
+    engine = Engine("cpu", memory=256 * MB)
+    engine.add(h3.H3(str(root), c, dtype=torch.float32, student=h3.Student.load(bundle)))
+    engine.add(h3.Encoder(str(root), torch.float32, tokens_per_page=4))
+    engine.add(h3.Decoder(str(root), c, torch.float32))
+    requests = h3.Requests(root)
+    batches = []
+    engine.on_batch.append(lambda stepper, sessions, seconds: batches.append(stepper))
+
+    def run(request) -> dict[str, bytes]:
+        out = {}
+        request.open(engine, on_event=lambda e: e[0] == "output" and out.setdefault(e[2], []).append(e[5][1]))
+        while engine.step():
+            pass
+        return {name: b"".join(chunks) for name, chunks in out.items()}
+
+    draws = run(requests.make(PROMPT, 5, frames=c.frames, size=(c.height, c.width), draws=3))
+    assert batches.count("encoder") == 1 and batches.count("h3") == 3 * 4
+    alone = [run(requests.make(PROMPT, 5 + i, frames=c.frames, size=(c.height, c.width)))["decoder.av"]
+             for i in range(3)]
+    assert sorted(draws) == ["decoder.0.av", "decoder.1.av", "decoder.2.av"]
+    assert [draws[f"decoder.{i}.av"] for i in range(3)] == alone and len(set(alone)) == 3
+
+
+def test_the_vae_s_blocks_on_omni_s_kernels_are_diffusers(checkpoint):
+    """The decoder's blocks on omni's kernels (`FusedAttention`: one projection, the norms and rotation in one
+    pass; the block's norms, SwiGLU and residual updates fused): the clip diffusers' own blocks make."""
+    from diffusers import AutoencoderKLMiniMaxH3
+
+    root, _ = checkpoint
+    vae = AutoencoderKLMiniMaxH3.from_pretrained(root / "vae").eval()
+    z = torch.randn(1, 24, vae.tokens_chunk_size + vae.token_overlap, 2, 4, generator=torch.Generator().manual_seed(0))
+    with torch.inference_mode():
+        want = vae._decode_clip(z)
+        h3.fuse(vae, torch.device("cpu"))
+        got = vae._decode_clip(z)
+    assert isinstance(vae.decoder.transformer_blocks[0].attn.processor, h3.FusedAttention)
+    torch.testing.assert_close(got, want, rtol=1e-5, atol=1e-5)
+
+
+def test_a_clip_decoded_a_row_of_tiles_at_a_time_is_diffusers_tile_by_tile(checkpoint):
+    """Three rows of three tiles, each row one batch: the frames diffusers' loop makes a tile at a time."""
+    from diffusers import AutoencoderKLMiniMaxH3
+
+    from omni.group import Group
+
+    root, _ = checkpoint
+    vae = AutoencoderKLMiniMaxH3.from_pretrained(root / "vae").eval()
+    vae.enable_tiling(tile_sample_min_height=32, tile_sample_min_width=32, tile_sample_min_overlap_height=16,
+                      tile_sample_min_overlap_width=16)
+    z = torch.randn(1, 24, vae.tokens_chunk_size + vae.token_overlap, 4, 4, generator=torch.Generator().manual_seed(0))
+    with torch.inference_mode():
+        want = vae._decode_clip(z)
+        h3.tiled(vae, Group())
+        got = vae._decode_clip(z)
+    torch.testing.assert_close(got, want, rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize("draws", [2, 3])
+def test_draws_side_by_side_a_device_each_are_the_draws_one_device_makes(checkpoint, fasth3, draws):
+    """Split by rows over two CPU worker processes, the transformer and the decoder take a draw a device (three:
+    two on one): every draw's mp4 is, byte for byte, the one a single device makes."""
+    root, _ = checkpoint
+    bundle, _ = fasth3
+    c = canvas(root)
+    request = h3.Requests(root).make(PROMPT, 5, frames=c.frames, size=(c.height, c.width), draws=draws)
+
+    from collections import Counter
+
+    batches = Counter()
+
+    def run(devices: int) -> dict[str, bytes]:
+        split = "rows" if devices > 1 else "sequence"
+        out = {}
+        batches.clear()
+        with Engine(",".join(["cpu"] * devices), memory=256 * MB, processes=devices > 1) as engine:
+            engine.on_batch.append(lambda stepper, sessions, seconds: batches.update([stepper]))
+            every = tuple(range(devices))
+            engine.add(h3.H3(str(root), c, dtype=torch.float32, student=h3.Student.load(bundle), split=split), every)
+            engine.add(h3.Encoder(str(root), torch.float32, tokens_per_page=4))
+            engine.add(h3.Decoder(str(root), c, torch.float32, split="rows" if devices > 1 else "tiles"), every)
+            request.open(engine, on_event=lambda e: e[0] == "output" and out.setdefault(e[2], []).append(e[5][1]))
+            while engine.step():
+                pass
+        return {name: b"".join(chunks) for name, chunks in out.items()}
+
+    apart = run(2)
+    # Every step of every draw in one batch, and every draw's clip i in another: the devices side by side.
+    assert batches["h3"] == 4 and batches["decoder"] == c.clips
+    together = run(1)
+    assert sorted(apart) == [f"decoder.{i}.av" for i in range(draws)] and apart == together
+
+
 @pytest.mark.parametrize("devices", [2, 3])
 def test_the_decoder_split_over_devices_decodes_as_one_does(checkpoint, devices):
-    """Three tiles a clip over two devices (two and one) and over three: the same bytes as one device."""
+    """Three rows of tiles a clip over two devices (two and one) and over three: the same bytes as one device."""
     root, _ = checkpoint
     assert decoded(root, devices) == decoded(root, 1)
 
@@ -939,6 +1406,24 @@ def test_omni_generate_writes_a_video_with_sound(checkpoint, tmp_path, capsys):
 def close(got: torch.Tensor, want: torch.Tensor) -> float:
     """The error of `got` relative to `want`, over the whole tensor."""
     return ((got.float().cpu() - want.float()).norm() / want.float().norm()).item()
+
+
+def test_omni_generate_draws_fasth3_videos(checkpoint, fasth3, tmp_path, capsys):
+    """`--fasth3 --draws 2`: two videos of the prompt from four forwards each, an mp4 apiece."""
+    from omni import cli
+
+    root, _ = checkpoint
+    bundle, _ = fasth3
+    out = tmp_path / "draft.mp4"
+    cli.main(["generate", str(root), "--pipeline", "h3", "--prompt", PROMPT, "--frames", "124", "--height", "32",
+              "--width", "64", "--device", "cpu", "--memory", "1G", "--fasth3", str(bundle), "--draws", "2",
+              "--out", str(out)])
+    said = capsys.readouterr().err
+    assert "h3 8 steps" in said and "draft-0.mp4" in said and "draft-1.mp4" in said
+    for i in range(2):
+        with av.open(str(tmp_path / f"draft-{i}.mp4")) as box:
+            assert sum(1 for _ in box.decode(video=0)) == 124
+    assert (tmp_path / "draft-0.mp4").read_bytes() != (tmp_path / "draft-1.mp4").read_bytes()
 
 
 def test_omni_generate_splits_the_transformer_over_two_devices(checkpoint, tmp_path, capsys):

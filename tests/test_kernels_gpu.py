@@ -285,3 +285,211 @@ def test_qkv_heads_lays_out_the_shares_normed_and_rotated(size, rope):
         # The head's norm sums in another order: an ulp apart, at most, where a rotation nearly cancels.
         torch.testing.assert_close(a, b, atol=2**-7, rtol=2**-7)
     assert torch.equal(got[2], want[2])  # v is moved, not touched
+
+
+@pytest.mark.skipif(torch.cuda.get_device_capability() < (8, 9), reason="float8 e4m3 needs Ada, Hopper or later")
+@pytest.mark.parametrize("k", [5376, 7168, 14336])
+def test_fp8_rows_quantize_as_the_reference_does(k):
+    """The one-pass Triton row quantizer gives the reference's scales exactly, and its float8 codes but for a few
+    in a thousand a step apart (the hardware's conversion and torch's: 0.26-0.32% on an L4); the GEMM over them
+    is near the exact product."""
+    from omni.kernels import dit, reference
+
+    x = torch.randn(1000, k, device="cuda", dtype=torch.bfloat16) * 3
+    q, scale = dit.quantize_rows(x)
+    q_ref, scale_ref = reference.quantize_rows(x)
+    assert torch.equal(scale, scale_ref)
+    apart = (q.view(torch.uint8).int() - q_ref.view(torch.uint8).int()).abs()
+    assert apart.max().item() <= 1 and (apart > 0).float().mean().item() < 1e-2
+    w = torch.randn(512, k, device="cuda", dtype=torch.bfloat16)
+    wq, ws = reference.quantize_rows(w)
+    exact = x.float() @ w.float().T
+    got = dit.fp8_linear(x, wq, ws).float()
+    assert ((got - exact).norm() / exact.norm()).item() < 0.06
+
+
+
+@pytest.mark.parametrize("gated", [False, True])
+def test_tile_attention_matches_the_reference(gated):
+    """VSA's Triton kernels against the references at a sequence like H3's in miniature: text and audio runs (one
+    tile of 64 and partial ones), a video grid partial along every axis, 128-wide heads in bfloat16, the q, k
+    and v heads first as `qkv_heads` lays them out, the gate a strided view of a wider projection."""
+    from omni.kernels import sparse
+    from omni.models import vsa
+
+    g = torch.Generator(device="cuda").manual_seed(0)
+    heads, d = 3, 128
+    t = vsa.Tiles.of([(0, 77), (77, 140)], (217, (9, 6, 11)), 0.75).to("cuda")
+    S = t.order.numel()
+    qkv = torch.randn(3, heads, S, 1, d, device="cuda", dtype=torch.bfloat16, generator=g)
+    q, k, v = (x[:, :, 0] for x in qkv.unbind(0))
+    wide = torch.randn(S, 2 * heads * d, device="cuda", dtype=torch.bfloat16, generator=g)
+    gate = wide[:, heads * d :].view(S, heads, d) if gated else None
+    means = reference.tile_means((q, k, v), t.starts)
+    for got, want in zip(sparse.tile_means((q, k, v), t.starts), means):  # one launch: views of one buffer
+        torch.testing.assert_close(got, want, rtol=1e-5, atol=1e-5)
+    (alone,) = sparse.tile_means((k,), t.starts)
+    torch.testing.assert_close(alone, means[1], rtol=1e-5, atol=1e-5)
+    scores = means[0] @ means[1].transpose(1, 2) / d**0.5
+    top = (scores[:, t.prefix :, t.prefix :].topk(t.keep, dim=-1).indices + t.prefix).int()
+    compressed = torch.randn(heads, t.n, d, device="cuda", dtype=torch.bfloat16, generator=g) if gated else None
+    want = reference.tile_attention(q, k, v, t.starts, top, gate, compressed)
+    for tma, rows in ((True, None), (True, t.rows), (False, t.rows)):  # TMA from Hopper on; FA4's dense rows
+        sparse._tma, was = (lambda _: tma), sparse._tma
+        try:
+            if tma and torch.cuda.get_device_capability()[0] < 9:
+                continue
+            got = sparse.tile_attention(q, k, v, t.starts, top, gate, compressed, rows)
+        finally:
+            sparse._tma = was
+        torch.testing.assert_close(got.float(), want.float(), rtol=2e-2, atol=2e-2)
+        assert (got.float() - want.float()).abs().mean().item() < 2e-3
+
+
+@pytest.mark.skipif(torch.cuda.get_device_capability()[0] != 10, reason="MXFP8 GEMMs: data-center Blackwell")
+def test_mx_quantizes_as_the_reference_does_and_its_gemm_is_near_the_product():
+    """The one-pass MX quantizer gives the reference's scales exactly, laid out as cuBLAS reads them, and its
+    codes but for a few in a thousand; torch._scaled_mm over them is near the exact product, as close as a
+    scale a row."""
+    from omni.kernels import dit, reference
+
+    x = torch.randn(1000, 5376, device="cuda", dtype=torch.bfloat16) * 3
+    x[:, :64] *= 40  # an outlier block per row, which a scale a row would spread over the whole row
+    q, scale = dit.quantize_mx(x)
+    q_ref, scale_ref = reference.quantize_mx(x)
+    assert torch.equal(scale.view(torch.uint8), reference.mx_blocked(scale_ref).view(torch.uint8))
+    apart = (q.view(torch.uint8).int() - q_ref.view(torch.uint8).int()).abs()
+    assert (apart > 0).float().mean().item() < 1e-2
+    w = torch.randn(512, 5376, device="cuda", dtype=torch.bfloat16)
+    exact = x.float() @ w.float().T
+    for wq, ws in (dit.quantize_mx(w), reference.quantize_rows(w)):
+        got = dit.fp8_linear(x, wq, ws).float()
+        assert ((got - exact).norm() / exact.norm()).item() < 0.06
+    torch.testing.assert_close(dit.fp8_linear(x, *dit.quantize_mx(w)).float(),
+                               reference.fp8_linear(x, *reference.quantize_mx(w)).float(), rtol=0.02, atol=0.5)
+
+
+@pytest.mark.skipif(torch.cuda.get_device_capability()[0] != 10, reason="MXFP8 GEMMs: data-center Blackwell")
+def test_the_passes_before_the_gemms_write_mxfp8_as_quantizing_their_output_does():
+    """The modulated norm and SwiGLU writing MXFP8 themselves give exactly the codes and scales that quantizing
+    what they write unfused does: the same roundings, in registers."""
+    from omni.kernels import dit, paged
+
+    g = torch.Generator(device="cuda").manual_seed(0)
+    x = torch.randn(300, 5376, device="cuda", dtype=torch.bfloat16, generator=g) * 2
+    w = torch.rand(5376, device="cuda", dtype=torch.bfloat16, generator=g) + 0.5
+    shift, scale = (torch.randn(3, 5376, device="cuda", dtype=torch.bfloat16, generator=g) for _ in range(2))
+    which = torch.randint(0, 3, (300,), device="cuda", dtype=torch.int32, generator=g)
+    got, want = dit.modulated_norm_mx(x, w, 1e-5, shift, scale, which), \
+        dit.quantize_mx(dit.modulated_norm(x, w, 1e-5, shift, scale, which))
+    for a, b in zip(got, want):
+        assert torch.equal(a.view(torch.uint8), b.view(torch.uint8))
+    ff1 = torch.randn(300, 2 * 14336, device="cuda", dtype=torch.bfloat16, generator=g)
+    value, gate = ff1.chunk(2, dim=-1)
+    got, want = dit.silu_mul_mx(gate, value), dit.quantize_mx(paged.silu_mul(gate, value))
+    for a, b in zip(got, want):
+        assert torch.equal(a.view(torch.uint8), b.view(torch.uint8))
+
+
+@pytest.mark.skipif(torch.cuda.get_device_capability()[0] != 10, reason="NVFP4 GEMMs: data-center Blackwell")
+def test_nvfp4_quantizes_as_the_reference_does_and_its_passes_write_it_alike():
+    """The one-pass NVFP4 quantizer gives the reference's scales and codes, the scales blocked as cuBLAS reads
+    them; the modulated norm writing NVFP4 gives what quantizing its output does, SwiGLU nearly; cuBLAS's GEMM
+    over them is near the exact product."""
+    from omni.kernels import dit, paged, reference
+
+    g = torch.Generator(device="cuda").manual_seed(0)
+    x = torch.randn(300, 5376, device="cuda", dtype=torch.bfloat16, generator=g) * 2
+    q, scale = dit.quantize_fp4(x)
+    q_ref, scale_ref = reference.quantize_fp4(x)
+    assert torch.equal(scale.view(torch.uint8), reference.mx_blocked(scale_ref.view(torch.uint8)).view(torch.uint8))
+    assert torch.equal(q.view(torch.uint8), q_ref.view(torch.uint8))
+    w = torch.rand(5376, device="cuda", dtype=torch.bfloat16, generator=g) + 0.5
+    shift, sc = (torch.randn(3, 5376, device="cuda", dtype=torch.bfloat16, generator=g) for _ in range(2))
+    which = torch.randint(0, 3, (300,), device="cuda", dtype=torch.int32, generator=g)
+    for a, b in zip(dit.modulated_norm_fp4(x, w, 1e-5, shift, sc, which),
+                    dit.quantize_fp4(dit.modulated_norm(x, w, 1e-5, shift, sc, which))):
+        assert torch.equal(a.view(torch.uint8), b.view(torch.uint8))
+    ff1 = torch.randn(300, 2 * 14336, device="cuda", dtype=torch.bfloat16, generator=g)
+    value, gate = ff1.chunk(2, dim=-1)
+    got = dit.silu_mul_fp4(gate, value, 0.5)
+    want = dit.quantize_fp4((torch.nn.functional.silu(gate.float() * 0.5) * (value.float() * 0.5)).to(gate.dtype))
+    assert (got[0].view(torch.uint8) != want[0].view(torch.uint8)).float().mean().item() < 1e-3
+    wt = torch.randn(512, 5376, device="cuda", dtype=torch.bfloat16, generator=g) * 0.02
+    wq, ws, wg = dit.fp4_weights(wt)
+    exact = x.float() @ wt.float().T
+    out = dit.fp4_gemm(q, scale, wq, ws, torch.bfloat16).float() * wg
+    assert ((out - exact).norm() / exact.norm()).item() < 0.2
+
+
+def test_vsa_s_top_k_is_torch_s():
+    """The binary-search top-k picks the same tiles as torch's (ties are measure zero), rows left over a
+    program's included."""
+    from omni.kernels import sparse
+    from omni.models import vsa
+
+    g = torch.Generator(device="cuda").manual_seed(0)
+    t = vsa.Tiles.of([(0, 77), (77, 140)], (217, (9, 6, 11)), 0.75).to("cuda")
+    scores = torch.randn(3, t.n, t.n, device="cuda", generator=g)
+    got = sparse.tile_topk(scores, t.prefix, t.keep)
+    want = reference.tile_topk(scores, t.prefix, t.keep)
+    assert torch.equal(got.sort(-1).values, want.sort(-1).values)
+
+
+def test_a_float32_residual_update_is_addcmul_s():
+    """The video VAE's residual h + y * scale in one pass is torch's addcmul, a bfloat16 y promoted."""
+    from omni.kernels import dit
+
+    g = torch.Generator(device="cuda").manual_seed(0)
+    h = torch.randn(7, 1285, 2048, device="cuda", generator=g)
+    y = torch.randn(7, 1285, 2048, device="cuda", dtype=torch.bfloat16, generator=g)
+    scale = torch.randn(2048, device="cuda", generator=g)
+    torch.testing.assert_close(dit.scaled_add(h, y, scale), torch.addcmul(h, y, scale), rtol=1e-6, atol=1e-6)
+
+
+def test_native_vsa_s_slots_are_the_references_and_its_fine_pass_too():
+    """The native fine pass's slot passes: a block's projection into the slots as `qkv_heads` lays it out (the
+    same pass's rows, exactly; the rest zero), the tiles' means from them, and the output back as the rows are
+    plus the gate times the compressed attention (torch's addcmul).  With the extension built, on a B200, the
+    kernel over the slots against the reference: dense tiles over every tile, video tiles over the dense ones and
+    their picks, an odd count of tiles (a CTA takes a pair) and partial ones."""
+    from omni.kernels import dit, native
+    from omni.models import vsa
+
+    g = torch.Generator(device="cuda").manual_seed(0)
+    heads, d = 3, 128
+    t = vsa.Tiles.of([(0, 77), (77, 140)], (217, (9, 6, 11)), 0.75).to("cuda")
+    S = t.order.numel()
+    y = torch.randn(S, 4 * heads * d, device="cuda", dtype=torch.bfloat16, generator=g)
+    q_norm, k_norm = (torch.rand(d, device="cuda", generator=g).add(0.5).to(torch.bfloat16) for _ in range(2))
+    angle = torch.rand(S, 32, device="cuda", generator=g) * 6
+    rope = (angle.cos(), angle.sin())
+    pad = native.Padded(t, heads, d, torch.bfloat16, "cuda")
+    assert pad.slots % 2 == 0 and pad.slots == t.n + 1
+    native.qkv(y[:, : 3 * heads * d], q_norm, k_norm, 1e-6, rope, pad)
+    q, k, v = (x[:, :, 0] for x in dit.qkv_heads(y[:, : 3 * heads * d], q_norm, k_norm, 1e-6, rope, heads))
+    slot = pad.slot.long()
+    for got, want in zip(pad.qkv[:, 0], (q, k, v)):
+        assert torch.equal(got[:, slot], want)
+        rest = torch.ones(got.shape[1], dtype=torch.bool, device="cuda")
+        rest[slot] = False
+        assert not got[:, rest].any()
+    for got, want in zip(native.means(pad), reference.tile_means((q, k, v), t.starts)):
+        torch.testing.assert_close(got, want, rtol=1e-5, atol=1e-5)
+
+    gate = y[:, 3 * heads * d :].view(S, heads, d)
+    compressed = torch.randn(heads, t.n, d, device="cuda", dtype=torch.bfloat16, generator=g)
+    o = torch.randn(1, heads, pad.slots * native.SLOT, d, device="cuda", dtype=torch.bfloat16, generator=g)
+    want = torch.addcmul(o[0][:, slot].transpose(0, 1).float(), compressed.transpose(0, 1)[pad.tile.long()].float(),
+                         gate.float()).to(torch.bfloat16)
+    torch.testing.assert_close(native.unslot(o, pad, gate, compressed), want, rtol=0, atol=0)
+
+    if not native.available(torch.device("cuda")):
+        pytest.skip("the native kernel: sm_100a, built (scripts/modal_h3.py::build_native_vsa)")
+    mq, mk, _ = native.means(pad)
+    scores = mq @ mk.transpose(1, 2) / d**0.5
+    top = (scores[:, t.prefix :, t.prefix :].topk(t.keep, dim=-1).indices + t.prefix).int()
+    got = native.unslot(native.fine(pad, top), pad, gate, compressed)
+    want = reference.tile_attention(q, k, v, t.starts, top, gate, compressed)
+    torch.testing.assert_close(got.float(), want.float(), rtol=2e-2, atol=2e-2)
+    assert (got.float() - want.float()).abs().mean().item() < 2e-3

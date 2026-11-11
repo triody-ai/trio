@@ -161,27 +161,39 @@ def diffusion(stepper: str, decoder: str | None = None) -> Pipeline:
 
 
 def h3(task: str = "t2va", encoder: str = "encoder", transformer: str | None = None, decoder: str = "decoder",
-       conditioner: str = "conditioner", vision: str = "vision") -> Pipeline:
+       conditioner: str = "conditioner", vision: str = "vision", draws: int = 1) -> Pipeline:
     """MiniMax-H3: the prompt's hidden states, denoised into video and audio latents, decoded into an mp4.
 
     fl2va (keyframes) and ref2va (references) bring media, which come in twice: as the vision tower sees them
     (`pictures`, whose tokens the prompt reads where it says -1) and as the VAEs encode them (`conditions`, into
     rows of condition latents); the transformer reads the hidden states, then the rows.  ref2va's transformer is
-    its own, `h3_ref`.  The decoder makes the mp4 a clip at a time: `decoder.av` is its bytes, in order."""
+    its own, `h3_ref`.  The decoder makes the mp4 a clip at a time: `decoder.av` is its bytes, in order.
+
+    `draws`: as many videos of the one prompt, a seed each.  What they share is read once (the prompt, the media);
+    each draw is a transformer node and a decoder node of its own, `h3.0` and `decoder.0` and on, which read the
+    same streams."""
     if task not in ("t2va", "fl2va", "ref2va"):
         raise ValueError(f"MiniMax-H3's tasks are t2va, fl2va and ref2va, not {task}")
+    if draws < 1:
+        raise ValueError(f"a video is at least one draw, not {draws}")
     transformer = transformer or ("h3_ref" if task == "ref2va" else "h3")
     p = Pipeline()
     if task == "t2va":
         _, hidden = p.add(encoder, outputs=("text", "hidden"))
-        latents = p.add(transformer, hidden, outputs=("latents",))
+        reads = (hidden,)
     else:
         seen = p.add(vision, p.input("pictures"), outputs=("tokens",))
         _, hidden = p.add(encoder, seen, outputs=("text", "hidden"))
-        rows = p.add(conditioner, p.input("conditions"), outputs=("rows",))
-        latents = p.add(transformer, hidden, rows, outputs=("latents",))
-    p.output(p.add(decoder, latents, outputs=("av",)))
+        reads = (hidden, p.add(conditioner, p.input("conditions"), outputs=("rows",)))
+    for d in draw_names(draws):
+        latents = p.add(transformer, *reads, outputs=("latents",), name=transformer + d)
+        p.output(p.add(decoder, latents, outputs=("av",), name=decoder + d))
     return p
+
+
+def draw_names(draws: int) -> list[str]:
+    """What a draw's nodes are named after their stepper: nothing for a single video, ".0", ".1", ... for draws."""
+    return [""] if draws == 1 else [f".{i}" for i in range(draws)]
 
 
 def personaplex(encoder: str = "mimi_enc", lm: str = "moshi", decoder: str = "mimi_dec", buffer: int = 64) -> Pipeline:

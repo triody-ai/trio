@@ -1,0 +1,84 @@
+{
+ "load_s": 98.1,
+ "residuals": [
+  {
+   "after_block_1": 0.2355,
+   "after_block_4": 0.2396,
+   "residual_of_the_rest": 0.9134
+  },
+  {
+   "after_block_1": 0.1889,
+   "after_block_4": 0.1697,
+   "residual_of_the_rest": 0.7405
+  },
+  {
+   "after_block_1": 0.2625,
+   "after_block_4": 0.1999,
+   "residual_of_the_rest": 0.5732
+  }
+ ],
+ "alone": {
+  "prompt_to_last_mp4_s": 16.58,
+  "stages": {
+   "encoder": {
+    "launches": 1,
+    "total_s": 0.018,
+    "mean_s": 0.018
+   },
+   "h3": {
+    "launches": 4,
+    "total_s": 11.739,
+    "mean_s": 2.935
+   },
+   "decoder": {
+    "launches": 7,
+    "total_s": 4.819,
+    "mean_s": 0.688
+   }
+  },
+  "draws": {
+   "decoder.av": {
+    "first_bytes_s": 12.55,
+    "out_s": 16.58
+   }
+  }
+ },
+ "draws4": {
+  "prompt_to_last_mp4_s": 66.6,
+  "stages": {
+   "encoder": {
+    "launches": 1,
+    "total_s": 0.018,
+    "mean_s": 0.018
+   },
+   "h3": {
+    "launches": 16,
+    "total_s": 47.036,
+    "mean_s": 2.94
+   },
+   "decoder": {
+    "launches": 28,
+    "total_s": 19.521,
+    "mean_s": 0.697
+   }
+  },
+  "draws": {
+   "decoder.0.av": {
+    "first_bytes_s": 15.51,
+    "out_s": 37.32
+   },
+   "decoder.1.av": {
+    "first_bytes_s": 41.06,
+    "out_s": 56.96
+   },
+   "decoder.2.av": {
+    "first_bytes_s": 57.75,
+    "out_s": 61.78
+   },
+   "decoder.3.av": {
+    "first_bytes_s": 62.58,
+    "out_s": 66.6
+   }
+  }
+ }
+}

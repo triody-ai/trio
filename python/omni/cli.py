@@ -7,6 +7,7 @@ import sys
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 
 import torch
 
@@ -121,9 +122,15 @@ def h3_engine(a: argparse.Namespace, canvas=None, keyframes: bool = False, large
     media = keyframes or ref2va
     vision, conditioner = (h3.Vision(a.model, dtype), h3.Conditioner(a.model, canvas, dtype)) if media else (None, None)
     which = dict(name=h3.REF2VA, weights=h3.REF2VA_WEIGHTS) if ref2va else {}
+    if getattr(a, "fasth3", None):  # four steps between its rungs, in place of a.steps
+        which["student"] = h3.Student.load(a.fasth3, a.variant, whole=a.student)
+    rows = getattr(a, "split", "sequence") == "rows"  # draws side by side, a device each
     encoder, transformer, decoder = (h3.Encoder(a.model, dtype),
-                                     h3.H3(a.model, canvas, a.steps, dtype, largest=largest, **which),
-                                     h3.Decoder(a.model, canvas, dtype, largest=largest))
+                                     h3.H3(a.model, canvas, a.steps, dtype, largest=largest,
+                                           split="rows" if rows else "sequence", fp8=getattr(a, "fp8", False),
+                                           fp4=getattr(a, "fp4", False),
+                                           **which),
+                                     h3.Decoder(a.model, canvas, dtype, largest=largest, split="rows" if rows else "tiles"))
     steppers = [s for s in (encoder, transformer, decoder, vision, conditioner) if s is not None]
     everyone = tuple(range(len(device.split(","))))
     with Engine(device, _memory(a.memory), chunk_for(steppers), processes=len(everyone) > 1) as engine:
@@ -146,7 +153,8 @@ def generate_h3(a: argparse.Namespace) -> None:
     images = [Image.open(f) if f else None for f in (a.image, a.last_image)]
     size = (a.height or 768, a.width or 1344) if a.height or a.width or not any(images) else None
     refs = [h3.reference(f) for f in a.ref or ()]
-    request = h3.Requests(a.model).make(a.prompt, a.seed, a.seconds, a.frames, size, *images, references=refs)
+    request = h3.Requests(a.model).make(a.prompt, a.seed, a.seconds, a.frames, size, *images, references=refs,
+                                        draws=a.draws)
     with h3_engine(a, request.canvas, keyframes=any(images), ref2va=bool(refs)) as (engine, steppers):
         loaded = time.perf_counter() - t0
         cv, tokens = request.canvas, request.prompts["encoder"][1]
@@ -163,23 +171,52 @@ def _run_h3(a: argparse.Namespace, engine, request, loaded: float, steppers: lis
     batches: dict[str, list[float]] = defaultdict(list)
 
     engine.on_batch.append(lambda stepper, sessions, seconds: batches[stepper].append(seconds))
-    events, first = [], []
+    chunks, first, last = defaultdict(list), {}, {}  # by output stream: a draw each
+    failed = []
     t0 = time.perf_counter()
-    request.open(engine, on_event=lambda e: (events.append(e), e[0] == "output" and not first and
-                                               first.append(time.perf_counter() - t0)))
+
+    def heard(e) -> None:
+        if e[0] == "output":
+            first.setdefault(e[2], time.perf_counter() - t0)
+            last[e[2]] = time.perf_counter() - t0
+            chunks[e[2]].append(e[5][1])
+        elif e[0] == "failed":
+            failed.append(e[2])
+
+    request.open(engine, on_event=heard)
     while engine.step():
         pass
     total = time.perf_counter() - t0
-    if any(e[0] == "failed" for e in events) or not first:
-        sys.exit(f"failed: {events[-1][2] if events else 'no output'}")
-    with open(a.out, "wb") as f:
-        f.write(b"".join(e[5][1] for e in events if e[0] == "output"))  # the mp4, a clip's bytes at a time
+    if failed or not chunks:
+        sys.exit(f"failed: {failed[0] if failed else 'no output'}")
+    out = Path(a.out)
+    written = []
+    for i, stream in enumerate(sorted(chunks)):
+        path = out if len(chunks) == 1 else out.with_name(f"{out.stem}-{i}{out.suffix}")
+        path.write_bytes(b"".join(chunks[stream]))  # the mp4, a clip's bytes at a time
+        written.append(f"{path} (first bytes at {first[stream]:.1f}s, done at {last[stream]:.1f}s)")
     steps = batches[transformer]
     seen = "".join(f" · {s.manifest.name} {sum(batches[s.manifest.name]):.2f}s" for s in steppers[3:] if s)
     print(f"load {loaded:.1f}s{seen} · encoder {sum(batches[encoder]):.2f}s · "
           f"h3 {len(steps)} steps × {sum(steps) / len(steps):.2f}s (the first {steps[0]:.2f}s) · "
-          f"decoder {sum(batches[decoder]):.1f}s · first bytes at {first[0]:.1f}s · {total:.1f}s from prompt to "
-          f"{a.out}", file=sys.stderr)
+          f"decoder {sum(batches[decoder]):.1f}s · {total:.1f}s from prompt to {', '.join(written)}", file=sys.stderr)
+
+
+def _fasth3_options(p) -> None:
+    from .models.h3 import FASTH3
+
+    p.add_argument("--fasth3", nargs="?", const=FASTH3, help=f"h3: FastH3, four steps, a bundle ({FASTH3} unless "
+                                                             "said); t2va only")
+    p.add_argument("--variant", default="dense-datafree", help="the bundle's variant")
+    p.add_argument("--student", help="the student's own checkpoint, whose transformer is read in place of the "
+                                     "teacher's with the adapter (which only approximates it)")
+    p.add_argument("--fp8", action="store_true", help="h3: the blocks' GEMMs in float8: a scale a row, or on "
+                                                       "Blackwell MXFP8, a scale per 32 (lossy)")
+    p.add_argument("--fp4", action="store_true", help="h3: with --fp8, the MLP's GEMMs in NVFP4 (Blackwell; lossier: "
+                                                       "the same scene, its details softer)")
+    p.add_argument("--split", choices=["sequence", "rows"], default="sequence",
+                   help="how several devices share h3: every video over all of them (sequence), or each video, a "
+                        "draw, on one of them (rows), side by side with nothing exchanged")
 
 
 def convert_dit(a: argparse.Namespace) -> None:
@@ -263,6 +300,7 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--steps", type=int, default=50, help="diffusion steps (dit, h3)")
     s.add_argument("--ref2va", action="store_true", help="h3: serve ref2va, on its own transformer, in place of "
                                                          "t2va and fl2va")
+    _fasth3_options(s)
     s.add_argument("--guidance", type=float, default=4.0, help="classifier-free guidance scale (dit)")
     s.add_argument("--sessions", type=int, default=64, help="calls at once (personaplex): a slot each is taken at startup")
     s.set_defaults(fn=serve)
@@ -290,6 +328,9 @@ def main(argv: list[str] | None = None) -> None:
     h.add_argument("--width", type=int, help="1344 by default, or what the first keyframe's aspect gives")
     h.add_argument("--steps", type=int, default=50, help="sigma points, the final 0 among them: a forward fewer")
     h.add_argument("--seed", type=int, default=0)
+    h.add_argument("--draws", type=int, default=1, help="as many videos of the prompt, draw i of seed + i, written "
+                                                        "beside --out as -0, -1, ...; the prompt is read once")
+    _fasth3_options(h)
     g.set_defaults(fn=generate)
 
     a = p.parse_args(argv)

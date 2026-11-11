@@ -43,6 +43,86 @@ HTTP API is untouched. A batch's rows are **steps**, one session's each
 as `step` and `steps` is `denoise_step`, `num_inference_steps` and
 `decode_steps`, so the word means one thing.
 
+FastH3, MiniMax-H3's four-step student, makes drafts: four of a prompt
+on four B200s in 16.0 s, a draft a card, the first bytes of every one at
+13.2 s. One B200 makes one draft in 16.6 s and four in 66.6 s
+(bench/results/h3, `omni generate --fasth3 --draws 4`, `POST /v1/videos`
+with `n`).
+
+- `h3.Student` reads FastVideo's bundle. The rungs (0.999, 0.749, 0.5,
+  0.25, 0) are shifted per modality, which is all a fixed grid needs
+  from `sigmas`, and `euler` is unchanged. The weights are the
+  student's own; or the teacher with its fastvideo-lora-v2 adapter fused
+  at bind (`loader.adapt`), whose low-rank pairs only approximate the
+  student.
+- Draws: `pipeline.h3(draws=n)` reads the prompt once and gives each draw a
+  transformer and a decoder node of its own (h3.0, decoder.0, ...), draw
+  i of seed + i. H3 and the decoder keep state by (session, node).
+- A group may split a step by rows (`split="rows"`, `--split rows`):
+  each device takes whole rows, a draw each, with nothing exchanged in
+  a forward. Inputs are broadcast first and results gathered last, so no
+  device waits on another's forward. Split by rows, a batch takes every
+  draw's step.
+- The decoder decodes a clip's tiles a row at a time, as one batch, and
+  runs the VAE's attention on the DiT's fused `qkv_heads` pass: a clip
+  goes from 0.724 s to 0.421 s on a B200. x264 runs a clip behind, on
+  its own thread (`video.Behind`), fed through pinned memory.
+
+Cache-DiT was measured and not done: between FastH3's steps the
+residual it would reuse moves 57-91%.
+
+One draft at a time on one B200 now starts playing at 10.9 s and is
+whole at 13.05 s, from 12.6 s and 16.6 s:
+- `full_attention` runs FlashAttention-4 on compute capability 10.x:
+  1,347 TFLOPS at H3's sequence, against cuDNN's 1,216.
+- The VAE's blocks run on our norm, SwiGLU and fused-attention passes.
+- The first clip's mp4 bytes go at once.
+- `--fp8` runs the blocks' GEMMs in float8 (`fp8_linear`, with
+  `quantize_rows` in one Triton pass): 2.57 s a step against 2.83 s,
+  the same take with its details moved.
+
+FastH3's VSA student attends as it was trained to: 64-row tiles, each
+video query tile over the dense rows and the 10% of video tiles its
+pooled score ranks highest, plus a gated attention over the tiles' means
+(`--variant vsa-datafree`, `models/vsa.py`). The rows are put in tile
+order once per forward, and the fine pass is a Triton kernel reading
+tiles by TMA: 14.7 ms a layer against FlashAttention-4's 34 ms dense.
+One draft on one B200 now starts playing at 5.93 s and is whole at
+7.92 s with FP8, and at 5.41 s and 7.37 s with the MLP's GEMMs in
+NVFP4 (`--fp4`).
+- On a B200, the fine pass runs on FastVideo's native sm_100a VSA
+  kernel (`kernels/native.py`; `modal_h3.py::build_native_vsa` builds
+  it into the Volume, `OMNI_EXT` finds it): 6.96 ms a layer against
+  12.87 ms. A step's sparse attention goes from 0.68 s to 0.41 s.
+  Without the extension, the Triton fine pass serves.
+- `tile_means` and `tile_attention` are kernel ops with torch
+  references; `H3.gate(i)` names a block's compression gate. The fine
+  pass issues the next block's QK before this block's softmax, and on
+  Blackwell the dense rows' queries go to FlashAttention-4
+  (`dense_rows`, which `Tiles.rows` gives).
+- `--fp4` (with `--fp8`, on Blackwell) runs the MLP's two GEMMs in
+  NVFP4: `fp4_weights`, `quantize_fp4`, `fp4_gemm`,
+  `modulated_norm_fp4`, `silu_mul_fp4`, and `gated_add` taking the
+  factor a GEMM's output is short of. `tile_topk` finds VSA's picks
+  by a binary search on the scores' bits.
+- The video VAE's float32 residual updates are one pass
+  (`scaled_add`), not torch's type-promoting addcmul: a clip decodes in
+  0.299 s, against 0.316.
+- With MX, the modulated norm and SwiGLU write MXFP8 themselves
+  (`modulated_norm_mx`, `silu_mul_mx`), and `fp8_gemm` takes
+  operands already quantized.
+- A VSA student refuses a sequence-split group (split by rows).
+- On compute capability 10, `--fp8` is MXFP8: a power-of-two scale per
+  32 along K (`quantize_mx`, one Triton pass writing cuBLAS's blocked
+  layout), whose GEMMs run at 2.5-2.8 PFLOPS against 1.9-2.2 with a
+  scale a row. Weights are quantized by `fp8_weights`, which picks the
+  scheme per device; `fp8_linear` reads it from the scales' dtype.
+
+For anyone upgrading: `h3.tiles_over` is `h3.tiled`; `H3.step` is
+`take`, `advance` and `put`; `Decoder.start` takes whether it writes;
+`Videos.make` returns a list, a video a draw; `sigmas` takes positions
+as well as a number of points.
+
 ## 0.8.0
 
 Four changes to the core for full duplex, all to data, after
