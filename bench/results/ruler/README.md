@@ -357,6 +357,22 @@ message, nothing asked of the client (`personaplex-call-spread-*-long-48.json`,
 | omni | 48 | 56 / 75 / 81 ms | **4 of 120 001** | 0 |
 | vLLM-Omni | 16 | 105 / 209 / 294 ms | 95% | 2% |
 
+vLLM-Omni at fewer calls, 200 s each, the same callers (`personaplex-call-spread-vllm-omni-NVIDIA-H200-24-long-4-8.json`,
+one run each). **Modal gave this run an H200**, where every other run here had an H100: the H200 has about 40%
+more memory bandwidth, so these two rows flatter vLLM-Omni. The scripts now pin the H100 (`H100!`).
+
+| calls | lateness p50 / p99 / max | frames later than 80 ms | later than 160 ms | goodput at 80 ms / 160 ms |
+|---|---|---|---|---|
+| 4 | 35 / 54 / 88 ms | 6 of 9 996 (0.06%) | 0 | 4.0 / 4.0 |
+| 8 | 62 / 81 / 121 ms | 271 of 19 992 (1.4%) | 0 | 7.9 / 8.0 |
+| 16 (H100, above) | 105 / 209 / 294 ms | 95% | 2% | 0.8 / 15.7 |
+
+Goodput is on-time audio a second, each engine at its best level: calls times the share of frames on time.
+For calls of 200 s, **omni 48 at 80 ms against vLLM-Omni's 7.9, six times, and 48 against 15.7 at 160 ms,
+three times.** By whole calls under 1% late, 48 against 4. vLLM-Omni's peak at 80 ms lies somewhere between
+8 and 16 calls, which were not run, so six times is what was measured and not a bound; and it was measured
+on the faster card.
+
 omni's lateness climbs as the window fills, a median of 49 ms over a call's first 40 s and 62 over its last,
 and stops there. **Forty-eight calls of three minutes, every frame but four inside one frame time; vLLM-Omni
 with a third as many calls has one frame in twenty inside it.** How many calls vLLM-Omni holds within 80 ms

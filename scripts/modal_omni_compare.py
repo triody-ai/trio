@@ -131,7 +131,7 @@ calls_image = image.add_local_file(ROOT / "scripts" / "vllm_omni_calls.py", "/ro
 PERSONAPLEX = "/vol/personaplex-7b-v1"
 
 
-@app.function(image=calls_image, gpu="H100", cpu=8, timeout=2400,
+@app.function(image=calls_image, gpu="H100!", cpu=8, timeout=2400,
               volumes={"/vol": modal.Volume.from_name("hf-models"), "/root/.cache/huggingface": hf_cache})
 def calls(levels: list[int], sessions: int, util: float, seconds: float = 30.0, repeats: int = 1, workload: str = "call") -> dict:
     """PersonaPlex full duplex on vLLM-Omni, one H100: its own deploy (`personaplex.yaml`) with room for `sessions`

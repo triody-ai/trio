@@ -113,7 +113,7 @@ def _voices() -> Path:
     return d
 
 
-@app.function(image=reference_image, gpu="H100", timeout=1800, **common)
+@app.function(image=reference_image, gpu="H100!", timeout=1800, **common)
 def reference(hf_token: str) -> str:
     """NVIDIA's loop, greedy, over the clip: its text tokens, a frame a line, into the volume.  The token is
     for the one small file their script fetches to count the download."""
@@ -411,7 +411,7 @@ def clip(seconds: float = 30.0) -> str:
     return out
 
 
-@app.function(image=omni_image.pip_install("httpx", "uvicorn[standard]"), gpu="H100", cpu=8, timeout=2400, **common)
+@app.function(image=omni_image.pip_install("httpx", "uvicorn[standard]"), gpu="H100!", cpu=8, timeout=2400, **common)
 def ruler(runs: list[dict], slots: int = 128, commit: str = "", journal: bool = True) -> str:
     """`omni bench personaplex` on one H100 (docs/BENCH.md): `omni serve` in a process of its own with `slots`
     calls' room, and the ruler in another, calling it over /v1/realtime.  `runs`: one server, several
@@ -457,7 +457,7 @@ def ruler(runs: list[dict], slots: int = 128, commit: str = "", journal: bool = 
     return json.dumps(out)
 
 
-@app.function(image=omni_image, gpu="H100", cpu=8, timeout=1500, **common)
+@app.function(image=omni_image, gpu="H100!", cpu=8, timeout=1500, **common)
 def evaluate(sessions: str = "1,8,16,32,64", seconds: float = 30.0, slots: int = 128, check: bool = True,
              spread: bool = False, name: str = "bench", also_spread: str = "", profile_at: int = 0) -> str:
     """One H100, the weights loaded once: omni against the reference's transcript, then the calls at once.
