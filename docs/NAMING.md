@@ -4,7 +4,7 @@
 
 > The real world is streams with clocks.
 
-Every name in omni follows from that sentence. There are two root words,
+Every name in cesium follows from that sentence. There are two root words,
 **stream** and **clock**. Every other name is something done to a stream
 (open, append, close, truncate, read) or a quantity of a clock (time,
 rate, lead, deadline). A name that cannot be said in those words names a
@@ -13,15 +13,15 @@ rename it.
 
 ## Borrowed words
 
-Where omni does what vLLM does, it says what vLLM says
+Where cesium does what vLLM does, it says what vLLM says
 (`max_num_batched_tokens`, `sliding_window`, prefix caching, chunked
 prefill, placeholder, `schedule`, worker), so that someone who has read
-vLLM reads omni without a glossary. Where omni does something vLLM does
+vLLM reads cesium without a glossary. Where cesium does something vLLM does
 not, it has a word of its own, and the word is the difference: a
 **session** is not a request, a **stream** is not a connector, a
 **stepper** is not a model runner, a **clock** has no counterpart. A
 borrowed word must mean here exactly what it means there; one that would
-bring in a concept omni does not have (a sequence, a block) is not
+bring in a concept cesium does not have (a sequence, a block) is not
 borrowed, and the thing is named for what it is here (`max_batch_size`,
 `tokens_per_page`).
 
@@ -36,7 +36,7 @@ Three words, in the order a user meets them:
   on a clock that says when it is due. Given by the client (`mic`,
   `media`) or written by a stepper (`thinker.text`, `code2wav.audio`).
 - **Pipeline**: the steppers a session runs through, and the streams
-  between them. Data, printed by `omni explain`.
+  between them. Data, printed by `cesium explain`.
 
 ## What a contributor sees
 
@@ -77,7 +77,7 @@ The scheduler does one thing: it keeps every clock on time.
 | kv_page_bytes, tokens_per_page | A page of KV: its size, and the positions it holds. |
 | sliding_window | The positions of KV an autoregressive stepper keeps; the pages before them go back as it goes. |
 | own_worker | A stepper that runs on a worker of its own, beside its device's others. |
-| `cuda_streams` | A worker's CUDA streams. The only other streams in omni. |
+| `cuda_streams` | A worker's CUDA streams. The only other streams in cesium. |
 
 How a stepper advances is its own to say, once, in its manifest; a
 pipeline only names steppers. A session names what it means: prompts,
@@ -122,7 +122,7 @@ session = engine.open(
 engine.truncate(session, "thinker.text", at=pos)   # barge-in: the talker and code2wav roll back with it
 ```
 
-And a pipeline prints as what it is (`Engine.explain`; `omni explain`
+And a pipeline prints as what it is (`Engine.explain`; `cesium explain`
 prints the wiring without a model loaded):
 
 ```

@@ -56,7 +56,7 @@
   <line x1="430" y1="36" x2="430" y2="524" stroke="#eaeef2" stroke-width="2"/>
 
   <!-- ================= right: orthogonal axes ================= -->
-  <text x="470" y="50" font-size="20" font-weight="700" fill="#0969da">omni: knobs on orthogonal axes</text>
+  <text x="470" y="50" font-size="20" font-weight="700" fill="#0969da">cesium: knobs on orthogonal axes</text>
 
   <!-- five axes at x = 500, 610, 720, 830, 940 ; y from 110 to 330 -->
   <g stroke="#1f2328" stroke-width="2">

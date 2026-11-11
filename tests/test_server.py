@@ -7,7 +7,7 @@ import torch
 from starlette.testclient import TestClient
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from omni.server import Server, create_app
+from cesium.server import Server, create_app
 
 from test_llama import hf_generate, make
 
@@ -105,7 +105,7 @@ def test_a_call_is_cut_to_the_servers_beat():
     """A call's microphone as the beat takes it.  20 ms at a time: the first frame is made up with silence, after
     which every beat finds a frame.  A whole frame at a time: there is nothing to trim, and the call's frame
     waits for the beat."""
-    from omni.server import Mic
+    from cesium.server import Mic
 
     frame, chunk = 3840, 960
     mic = Mic(frame)
@@ -136,7 +136,7 @@ def test_a_call_keeps_step_through_packets_that_do_not():
     call does not miss the beat, and what was late is its margin from then on.  A burst after a missed beat: the
     frame it has no use for is let go at once.  Held and never needed for a window: let go then, down to the
     margin and no further.  Every move is counted, for the client to be told."""
-    from omni.server import Mic
+    from cesium.server import Mic
 
     frame, chunk = 3840, 960
     mic = Mic(frame)
@@ -174,7 +174,7 @@ def test_calls_out_of_step_are_given_on_one_beat():
     import time
     from types import SimpleNamespace
 
-    from omni.server import Mic, duplex_frame
+    from cesium.server import Mic, duplex_frame
 
     frame = 2 * duplex_frame()
     appends, clocks, said = [], [], []
@@ -214,7 +214,7 @@ def test_calls_out_of_step_are_given_on_one_beat():
 def test_a_call_in_step_holds_nothing_back():
     """A call's last message came well before its first beat: all of it goes into the first frame, so the call
     waits for the beat by no more than its messages are apart.  Come only just before, it is kept for the next."""
-    from omni.server import Mic
+    from cesium.server import Mic
 
     frame, chunk = 3840, 960
     settled = Mic(frame)
@@ -237,7 +237,7 @@ def test_a_call_that_listens_is_brought_to_the_beat():
     import time
     from types import SimpleNamespace
 
-    from omni.server import Mic, duplex_frame
+    from cesium.server import Mic, duplex_frame
 
     frame, period = 2 * duplex_frame(), 0.08
     came, taken, told = {}, [], []
@@ -291,7 +291,7 @@ def test_a_beat_missed_is_made_good():
     nothing of its audio is let go.  A call that misses again is not listening: it is kept a frame in hand."""
     import time
 
-    from omni.server import Mic
+    from cesium.server import Mic
 
     frame = 3840
     mic = Mic(frame)

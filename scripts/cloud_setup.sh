@@ -1,12 +1,12 @@
 #!/bin/bash
-# Provisions a Claude Code cloud VM for omni: the toolchain and every
-# dependency except omni itself, in a venv outside the repo so the
+# Provisions a Claude Code cloud VM for cesium: the toolchain and every
+# dependency except cesium itself, in a venv outside the repo so the
 # environment's snapshot keeps it. Paste this file into the environment's
 # "Setup script" field; it runs as root before the repo session starts.
 # cloud_session.sh does the per-session part and works without this, only slower.
 set -euo pipefail
 
-VENV=/opt/omni-venv
+VENV=/opt/cesium-venv
 
 rustup component add clippy rustfmt || true
 

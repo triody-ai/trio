@@ -1,13 +1,13 @@
-"""Qwen3-Omni head to head on a Modal machine: vLLM-Omni, then omni, measured by both engines' clients.
+"""Qwen3-Omni head to head on a Modal machine: vLLM-Omni, then cesium, measured by both engines' clients.
 
-    modal run --detach scripts/modal_omni_compare.py --gpu 'H100!:2' --engines vllm-omni-official,omni
+    modal run --detach scripts/modal_cesium_compare.py --gpu 'H100!:2' --engines vllm-omni-official,cesium
 
-Results are written to the volume as they come, at omni/compare/<GPU>x<count><tag>.json (the run outlives a
+Results are written to the volume as they come, at cesium/compare/<GPU>x<count><tag>.json (the run outlives a
 client that loses its connection); the ones kept are in bench/results/qwen3-omni/.  'H100!' pins the card:
 Modal may serve a plain H100 request with H200s.
 
-vLLM-Omni 0.32.0 lives in its own venv (torch 2.13, CUDA 13) beside omni's (torch 2.8).  Each server is
-started in the container, warmed up, then driven by omni.bench.client (first audio, real-time factor,
+vLLM-Omni 0.32.0 lives in its own venv (torch 2.13, CUDA 13) beside cesium's (torch 2.8).  Each server is
+started in the container, warmed up, then driven by cesium.bench.client (first audio, real-time factor,
 the silence a listener hears) and by `vllm bench serve --omni --backend openai-chat-omni` (vLLM-Omni's own
 TTFP and audio RTF on its random 2500-in / 900-out workload).
 """
@@ -20,13 +20,13 @@ from pathlib import Path
 import modal
 
 from modal_gpu import ROOT, hf_cache
-from modal_gpu import image as omni_image
+from modal_gpu import image as cesium_image
 
 MODEL = "Qwen/Qwen3-Omni-30B-A3B-Instruct"
 VLLM = "/root/vllm-venv"
 image = (
     # Its thinker imports OpenCV, which needs libGL; its audio paths need ffmpeg.
-    omni_image.apt_install("libgl1", "libglib2.0-0", "ffmpeg", "wget", "ninja-build")
+    cesium_image.apt_install("libgl1", "libglib2.0-0", "ffmpeg", "wget", "ninja-build")
     # Its two-GPU deploy compiles kernels when it sizes the KV cache: nvcc, the CUDA 13 headers, ninja.
     .run_commands(
         "wget -q https://developer.download.nvidia.com/compute/cuda/repos/debian12/x86_64/cuda-keyring_1.1-1_all.deb",
@@ -41,10 +41,10 @@ image = (
         f"{VLLM}/bin/python -m pip install -q uv",
         f"{VLLM}/bin/uv pip install --python {VLLM}/bin/python 'vllm==0.32.0' 'vllm-omni==0.32.0' --torch-backend=cu130",
     )
-    .add_local_dir(ROOT / "python" / "omni" / "bench", "/root/bench", ignore=["**/__pycache__"])
+    .add_local_dir(ROOT / "python" / "cesium" / "bench", "/root/bench", ignore=["**/__pycache__"])
     .add_local_python_source("modal_gpu")  # this module imports it in the container too
 )
-app = modal.App("omni-compare", image=image)
+app = modal.App("cesium-compare", image=image)
 PORT = 8091
 WARM = "Say hello in one short sentence."
 PROMPTS = ["In two sentences, what is a page table?",
@@ -148,10 +148,10 @@ def calls(levels: list[int], sessions: int, util: float, seconds: float = 30.0, 
     from bench.workload import Workload
 
     w = Workload.load(workload)
-    # vLLM-Omni numbers its audio one frame behind omni: its frame t is the acoustic frame t, put together from
-    # step t and step t + 1 (stage_input_processors/personaplex.py drops the last frame for it), where omni's
+    # vLLM-Omni numbers its audio one frame behind cesium: its frame t is the acoustic frame t, put together from
+    # step t and step t + 1 (stage_input_processors/personaplex.py drops the last frame for it), where cesium's
     # frame t is what step t made whole, the acoustic frame t - 1, as the reference numbers it.  Both hand a
-    # listener the same sound after the same step, so its position p is due a frame later than omni's p.
+    # listener the same sound after the same step, so its position p is due a frame later than cesium's p.
     period = 1 / w.clocks["audio"].rate
     clocks = {"audio": ruler.Clock(w.clocks["audio"].start + period, w.clocks["audio"].rate, w.clocks["audio"].tolerance)}
     deploy = "/tmp/personaplex.yaml"
@@ -168,7 +168,7 @@ def calls(levels: list[int], sessions: int, util: float, seconds: float = 30.0, 
     )
     version = subprocess.run([f"{VLLM}/bin/python", "-c", edit], capture_output=True, text=True, check=True).stdout.strip()
     out = {"gpu": torch.cuda.get_device_name(), "vllm_omni": version, "workload": {"name": w.name, "hash": w.hash},
-           "clock": "a frame later than the workload's: see the note in scripts/modal_omni_compare.py::calls",
+           "clock": "a frame later than the workload's: see the note in scripts/modal_cesium_compare.py::calls",
            "deploy": Path(deploy).read_text(), "runs": []}
     log = "/tmp/vllm-omni.log"
     cmd = [f"{VLLM}/bin/vllm", "serve", PERSONAPLEX, "--omni", "--deploy-config", deploy, "--host", "127.0.0.1", "--port", str(PORT)]
@@ -230,7 +230,7 @@ def fetch() -> str:
 
 @app.function(gpu="H200", timeout=4 * 3600, volumes={"/root/.cache/huggingface": hf_cache})
 def compare(levels: list[int], engines: list[str], tag: str = "", theirs: bool = True, other_levels: list[int] | None = None) -> dict:
-    """`other_levels`: the levels for the engines that are not omni, when they differ (a level run twice is two runs)."""
+    """`other_levels`: the levels for the engines that are not cesium, when they differ (a level run twice is two runs)."""
     import os
     import subprocess
 
@@ -241,7 +241,7 @@ def compare(levels: list[int], engines: list[str], tag: str = "", theirs: bool =
     hf_cache.commit()
     out = {"gpu": torch.cuda.get_device_name()}
     out["gpus"] = torch.cuda.device_count()
-    where = Path("/root/.cache/huggingface/omni/compare") / f"{out['gpu'].split()[-1]}x{out['gpus']}{tag}.json"
+    where = Path("/root/.cache/huggingface/cesium/compare") / f"{out['gpu'].split()[-1]}x{out['gpus']}{tag}.json"
     where.parent.mkdir(parents=True, exist_ok=True)
     if where.exists():  # what earlier runs measured stays; the engines run now replace theirs
         out = {**json.loads(where.read_text()), **{k: v for k, v in out.items()}}
@@ -258,10 +258,10 @@ def compare(levels: list[int], engines: list[str], tag: str = "", theirs: bool =
     for engine in engines:
         log = f"/tmp/{engine}.log"
         env = dict(os.environ)
-        if engine == "omni":
+        if engine == "cesium":
             # The GPUs vLLM-Omni's deploy has: the thinker on cuda:0, the talker and code2wav on cuda:1.
             device = "cuda:0,cuda:1" if out["gpus"] > 1 else "cuda"
-            cmd = ["omni", "serve", MODEL, "--pipeline", "qwen3-omni", "--device", device, "--host", "127.0.0.1",
+            cmd = ["cesium", "serve", MODEL, "--pipeline", "qwen3-omni", "--device", device, "--host", "127.0.0.1",
                    "--port", str(PORT)]
         elif engine == "vllm-omni-official":
             # Its default deploy, qwen3_omni_moe.yaml, as its recipe serves it: the thinker on cuda:0, the talker
@@ -282,7 +282,7 @@ def compare(levels: list[int], engines: list[str], tag: str = "", theirs: bool =
             proc = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, env=env)
         try:
             _up(proc, log)
-            _ours(levels if engine == "omni" or not other_levels else other_levels, keep(engine, "ours"))
+            _ours(levels if engine == "cesium" or not other_levels else other_levels, keep(engine, "ours"))
             if theirs:
                 _theirs(levels, f"/tmp/bench-{engine}", keep(engine, "theirs"))
         except Exception as e:  # noqa: BLE001  (report it and go on to the next engine)
@@ -292,7 +292,7 @@ def compare(levels: list[int], engines: list[str], tag: str = "", theirs: bool =
         finally:
             proc.terminate()
             proc.wait(timeout=120)
-            _kill("StageEngineCoreProc", "vllm serve", "omni serve")  # vLLM-Omni's stage engines outlive its server
+            _kill("StageEngineCoreProc", "vllm serve", "cesium serve")  # vLLM-Omni's stage engines outlive its server
     return out
 
 
@@ -325,7 +325,7 @@ def start_log(overrides: str) -> str:
 
 
 @app.local_entrypoint()
-def main(levels: str = "1,4,8,16", engines: str = "vllm-omni,omni", gpu: str = "", why: bool = False, tag: str = "",
+def main(levels: str = "1,4,8,16", engines: str = "vllm-omni,cesium", gpu: str = "", why: bool = False, tag: str = "",
          theirs: bool = True, other_levels: str = ""):
     opts = {"gpu": gpu} if gpu else {}
     if why:
@@ -343,7 +343,7 @@ def main(levels: str = "1,4,8,16", engines: str = "vllm-omni,omni", gpu: str = "
 @app.local_entrypoint()
 def personaplex(levels: str = "8,16,24", sessions: int = 24, util: float = 0.75, repeats: int = 1, workload: str = "call",
                 tag: str = "", seconds: float = 30.0):
-    """modal run scripts/modal_omni_compare.py::personaplex: vLLM-Omni's PersonaPlex, full duplex, on one H100."""
+    """modal run scripts/modal_cesium_compare.py::personaplex: vLLM-Omni's PersonaPlex, full duplex, on one H100."""
     result = calls.remote([int(n) for n in levels.split(",")], sessions, util, seconds, repeats, workload)
     out = ROOT / "bench" / "results" / "ruler" / f"personaplex-{workload}-vllm-omni-{result['gpu'].replace(' ', '-')}-{sessions}{tag}.json"
     out.write_text(json.dumps(result, indent=1) + "\n")

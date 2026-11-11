@@ -1,6 +1,6 @@
 # Design
 
-This is the reasoning behind omni's shape. The README says what it is;
+This is the reasoning behind cesium's shape. The README says what it is;
 this says why. [STREAMS.md](STREAMS.md) says where the data structures
 go next.
 

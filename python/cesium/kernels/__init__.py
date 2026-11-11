@@ -25,11 +25,11 @@ def register(op: str, available: Callable[[torch.device], bool]):
 def select(op: str, device: torch.device) -> Callable:
     """The preferred implementation of `op` on `device`.
 
-    OMNI_REFERENCE_KERNELS=1 picks the torch references everywhere, which is
+    CESIUM_REFERENCE_KERNELS=1 picks the torch references everywhere, which is
     how a wrong answer is split into "kernel" or "model".
     """
     candidates = _REGISTRY.get(op, [])
-    if os.environ.get("OMNI_REFERENCE_KERNELS"):
+    if os.environ.get("CESIUM_REFERENCE_KERNELS"):
         candidates = candidates[-1:]
     for available, fn in candidates:
         if available(device):

@@ -23,14 +23,14 @@ import sys
 import time
 from pathlib import Path
 
-from omni import cli
-from omni.models import h3
+from cesium import cli
+from cesium.models import h3
 
 sys.path.insert(0, str(Path(__file__).parent))
 from urgent import Batches, videos  # noqa: E402  (beside this file)
 
-from omni.bench import ruler  # noqa: E402
-from omni.bench.ruler import Record  # noqa: E402
+from cesium.bench import ruler  # noqa: E402
+from cesium.bench.ruler import Record  # noqa: E402
 
 
 def on_time(v: dict) -> bool:

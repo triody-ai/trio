@@ -1,6 +1,6 @@
 """The Rust scheduler driven from Python with a fake model."""
 
-from omni._core import PyScheduler
+from cesium._core import PyScheduler
 
 MB = 1 << 20
 

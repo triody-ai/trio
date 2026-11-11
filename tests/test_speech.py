@@ -3,10 +3,10 @@
 import pytest
 import torch
 
-from omni import pipeline
-from omni.engine import Clock, Engine
-from omni.models.snac import AUDIO_BASE, CODEBOOK, END_OF_SPEECH, FRAME_SAMPLES, OrpheusCodes, Snac
-from omni.stepper import Binding, Manifest, Stepper
+from cesium import pipeline
+from cesium.engine import Clock, Engine
+from cesium.models.snac import AUDIO_BASE, CODEBOOK, END_OF_SPEECH, FRAME_SAMPLES, OrpheusCodes, Snac
+from cesium.stepper import Binding, Manifest, Stepper
 
 pytestmark = pytest.mark.model
 pytest.importorskip("snac")

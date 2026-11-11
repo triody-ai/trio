@@ -10,8 +10,8 @@ import torch
 from starlette.testclient import TestClient
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from omni.models.qwen_omni import SYSTEM_PROMPT
-from omni.server import Server, create_app
+from cesium.models.qwen_omni import SYSTEM_PROMPT
+from cesium.server import Server, create_app
 
 from test_qwen_omni import AUDIO, AUDIO_BOS, AUDIO_EOS, IMAGE, VISION_BOS, VISION_EOS, features, hf_run, make, picture
 
@@ -272,8 +272,8 @@ def test_a_picture_is_turned_upright(served):
     """A camera JPEG's EXIF orientation is applied, as transformers' loader does: the grid is the upright one."""
     from PIL import Image
 
-    from omni.models.qwen_omni import Encoder
-    from omni.server import _image
+    from cesium.models.qwen_omni import Encoder
+    from cesium.server import _image
 
     class Bare:  # what _image reads of a server
         encoder = Encoder(str(served[4]))

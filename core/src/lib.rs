@@ -1,4 +1,4 @@
-//! omni-core: the data structures of the omni inference engine.
+//! cesium-core: the data structures of the cesium inference engine.
 //!
 //! Four things and nothing else:
 //! - `page`:   memory is pages in one arena per device

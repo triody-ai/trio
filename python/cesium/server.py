@@ -129,7 +129,7 @@ class Server:
         #: Where the calls' beat counts from: a frame time every period from here.
         self.epoch = time.monotonic()
         self._stop = threading.Event()
-        self._thread = threading.Thread(target=self.engine.run, args=(self._stop,), name="omni-engine", daemon=True)
+        self._thread = threading.Thread(target=self.engine.run, args=(self._stop,), name="cesium-engine", daemon=True)
 
     def start(self) -> None:
         # The engine thread and the event loop share the interpreter; a long
@@ -145,7 +145,7 @@ class Server:
         # count falls; the cycles left over are swept when nobody is on the line (`rest`).
         gc.disable()
         self.engine.on_events = self._events_from_engine
-        if os.environ.get("OMNI_JOURNAL"):
+        if os.environ.get("CESIUM_JOURNAL"):
             # With a journal, the collector's pauses are written down beside the steps: a step that took twice
             # its time is either the model's or the process stopping under it, and this says which.
             began: list[int] = []
@@ -521,7 +521,7 @@ def create_app(server: Server) -> Starlette:
         inputs = [name for name, p in (("text", server.text_pipeline), ("audio", server.media_pipelines), ("image", server.media_pipelines)) if p]
         if server.duplex_pipeline is not None:
             pipelines.append("realtime")
-        return JSONResponse({"object": "list", "data": [{"id": server.model, "object": "model", "owned_by": "omni",
+        return JSONResponse({"object": "list", "data": [{"id": server.model, "object": "model", "owned_by": "cesium",
                                                          "pipelines": pipelines, "inputs": inputs, "voices": server.voices}]})
 
     async def page(_: Request):
@@ -545,7 +545,7 @@ def create_app(server: Server) -> Starlette:
         if "audio" in (body.get("modalities") or []):
             # OpenAI's audio chat: the text goes into the audio transcript, the speech is base64 in the message.
             if server.omni_pipeline is None:
-                return JSONResponse({"error": "server has no omni pipeline (serve a Qwen-Omni checkpoint with --pipeline qwen-omni)"}, status_code=400)
+                return JSONResponse({"error": "server has no cesium pipeline (serve a Qwen-Omni checkpoint with --pipeline qwen-omni)"}, status_code=400)
             if _stops(body):
                 return JSONResponse({"error": "stop strings cannot cut speech"}, status_code=400)
             audio = body.get("audio") or {}
@@ -750,8 +750,8 @@ def create_app(server: Server) -> Starlette:
                 server.queues.pop(session, None)
 
     async def journal(request: Request):
-        """What the engine did since this was last asked (omni/bench/explain.py: summary), and a fresh page.  Only
-        on a server started with OMNI_JOURNAL set: the journal keeps what every batch made."""
+        """What the engine did since this was last asked (cesium/bench/explain.py: summary), and a fresh page.  Only
+        on a server started with CESIUM_JOURNAL set: the journal keeps what every batch made."""
         from .bench.explain import summary
 
         core = server.engine.core
@@ -782,7 +782,7 @@ def create_app(server: Server) -> Starlette:
         return JSONResponse(out)
 
     return Starlette(routes=[
-        *([Route("/journal", journal)] if os.environ.get("OMNI_JOURNAL") else []),
+        *([Route("/journal", journal)] if os.environ.get("CESIUM_JOURNAL") else []),
         Route("/health", health),
         Route("/v1/models", models),
         Route("/v1/chat/completions", chat, methods=["POST"]),

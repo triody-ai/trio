@@ -1,4 +1,4 @@
-"""omni command line: serve a model, or generate once."""
+"""cesium command line: serve a model, or generate once."""
 
 from __future__ import annotations
 
@@ -92,7 +92,7 @@ def generate(a: argparse.Namespace) -> None:
             sys.stdout.flush()
 
     sampling = {"max_new": a.max_new, "temperature": a.temperature, "eos": sorted(tok.eos | set(lm.cfg.eos))}
-    node = lm.manifest.name  # an omni checkpoint's thinker, too
+    node = lm.manifest.name  # a cesium checkpoint's thinker, too
     engine.open(pipeline.llm(node), {node: ("tokens", prompt)}, {node: sampling}, on_event=on_event)
     while engine.step():
         pass
@@ -103,7 +103,7 @@ def generate(a: argparse.Namespace) -> None:
 @contextmanager
 def h3_engine(a: argparse.Namespace, canvas=None, keyframes: bool = False, largest=None,
               ref2va: bool = False) -> Iterator[tuple]:
-    """An engine with MiniMax-H3's steppers bound, as `omni generate --pipeline h3` runs it: (engine, (encoder,
+    """An engine with MiniMax-H3's steppers bound, as `cesium generate --pipeline h3` runs it: (engine, (encoder,
     transformer, decoder, vision, conditioner)), the last two None without media (`keyframes` or `ref2va`).  On
     several devices the transformer and the decoder are split over all of them, a worker process each; the
     encoder, the vision tower and the conditioner, which see a request once, run on the first, where the
@@ -258,7 +258,7 @@ def bench(a: argparse.Namespace) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    p = argparse.ArgumentParser(prog="omni")
+    p = argparse.ArgumentParser(prog="cesium")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     c = sub.add_parser("convert-dit", help="write a DiT checkpoint as safetensors for the dit pipeline")
@@ -273,7 +273,7 @@ def main(argv: list[str] | None = None) -> None:
     b = sub.add_parser("bench", help="measure a pipeline: the sessions one machine keeps on time, and why (docs/BENCH.md)")
     b.add_argument("pipeline", choices=["llm", "orpheus", "dit", "qwen-omni", "qwen3-omni", "personaplex"])
     b.add_argument("model", nargs="?", help="the pipeline's usual one unless said")
-    b.add_argument("--workload", help="a name from omni/bench/workloads, or a file")
+    b.add_argument("--workload", help="a name from cesium/bench/workloads, or a file")
     b.add_argument("--url", help="measure a server already running (any engine) instead of starting one")
     b.add_argument("--most", type=int, default=256, help="stop looking for capacity here")
     b.add_argument("--levels", help="run these numbers of sessions (1,32,64) instead of searching: when a level is dear")

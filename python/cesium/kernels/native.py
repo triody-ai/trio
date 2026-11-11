@@ -26,7 +26,7 @@ try:  # the passes are Triton's; without it (a CPU) their torch twins serve
 except ImportError:
     triton = None
 
-log = logging.getLogger("omni")
+log = logging.getLogger("cesium")
 
 #: The rows a slot holds: a tile at most.
 SLOT = 64
@@ -34,8 +34,8 @@ SLOT = 64
 
 @cache
 def module():
-    """The built extension (`vsa_sm100a`, found on OMNI_EXT if set), or None."""
-    where = os.environ.get("OMNI_EXT")
+    """The built extension (`vsa_sm100a`, found on CESIUM_EXT if set), or None."""
+    where = os.environ.get("CESIUM_EXT")
     if where and where not in sys.path:
         sys.path.insert(0, where)
     try:

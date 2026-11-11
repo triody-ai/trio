@@ -7,7 +7,7 @@ import wave
 import numpy as np
 import pytest
 
-from omni.audio import decode_wav, resample
+from cesium.audio import decode_wav, resample
 
 
 def tone(rate: int, seconds: float = 0.5, hz: float = 440.0) -> np.ndarray:

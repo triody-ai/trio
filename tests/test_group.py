@@ -8,7 +8,7 @@ import pytest
 import torch
 import torch.distributed as dist
 
-from omni.group import Group
+from cesium.group import Group
 
 ROWS, HEADS, D = 7, 6, 4  # 7 rows split over 2 or 3 ranks do not divide
 
@@ -46,7 +46,7 @@ def _rank(rank: int, size: int, port: int, out, n: int) -> None:
 
 
 def _load(rank: int, size: int, port: int, out, path: str) -> None:
-    from omni.models import loader
+    from cesium.models import loader
 
     dist.init_process_group("gloo", init_method=f"tcp://127.0.0.1:{port}", rank=rank, world_size=size)
     g = Group(rank, size, tuple(range(size)), dist.new_group(list(range(size))))

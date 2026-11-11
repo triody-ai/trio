@@ -5,10 +5,10 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from omni import pipeline
-from omni.batch import ArBatch
-from omni.engine import Engine
-from omni.models.llama import Llama
+from cesium import pipeline
+from cesium.batch import ArBatch
+from cesium.engine import Engine
+from cesium.models.llama import Llama
 
 transformers = pytest.importorskip("transformers")
 
@@ -53,7 +53,7 @@ def make(kind: str, path):
     return model
 
 
-def omni_generate(path, prompts, n, max_num_batched_tokens=64, tokens_per_page=4):
+def cesium_generate(path, prompts, n, max_num_batched_tokens=64, tokens_per_page=4):
     engine = Engine("cpu", memory=32 * MB)
     engine.add(Llama(str(path), dtype=torch.float32, tokens_per_page=tokens_per_page, max_num_batched_tokens=max_num_batched_tokens))
     out = {}
@@ -77,7 +77,7 @@ def hf_generate(model, prompt, n):
 def test_matches_transformers(kind, tmp_path):
     model = make(kind, tmp_path)
     prompt = [5, 17, 42, 9, 77, 3, 100]
-    assert omni_generate(tmp_path, [prompt], 8) == [hf_generate(model, prompt, 8)]
+    assert cesium_generate(tmp_path, [prompt], 8) == [hf_generate(model, prompt, 8)]
 
 
 def test_a_cut_decoder_leaves_the_hidden_state_of_its_last_layer(tmp_path):
@@ -98,8 +98,8 @@ def test_batching_and_chunked_prefill_do_not_change_results(tmp_path):
     model = make("llama", tmp_path)
     prompts = [[5, 17, 42, 9, 77, 3, 100, 11, 12], [1, 2, 3], [90, 91, 92, 93, 94, 95]]
     expected = [hf_generate(model, p, 6) for p in prompts]
-    assert omni_generate(tmp_path, prompts, 6) == expected
-    assert omni_generate(tmp_path, prompts, 6, max_num_batched_tokens=5) == expected
+    assert cesium_generate(tmp_path, prompts, 6) == expected
+    assert cesium_generate(tmp_path, prompts, 6, max_num_batched_tokens=5) == expected
 
 
 def test_prefix_cache_reuse_is_exact(tmp_path):

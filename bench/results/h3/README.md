@@ -20,7 +20,7 @@ and the fifteen-second video.
 SGLang's official figure for the same video on the same four cards
 (t2va, 1344×768, 124 frames, 50 steps, exact mode) is 75.10 s
 ([cookbook](https://docs.sglang.io/cookbook/diffusion/MiniMax/MiniMax-H3)).
-omni's, from the prompt in to the mp4 out, is 73.9 s:
+cesium's, from the prompt in to the mp4 out, is 73.9 s:
 
 | | one H200 | four, at first | four, now | |
 |---|---:|---:|---:|---|
@@ -69,14 +69,14 @@ nondeterminism.
 ## An urgent video behind a long one
 
 A long video comes in; 15 s later an urgent one that wants its mp4
-within 90 s (`bench/h3/urgent.py`). omni's scheduler picks a step at a
+within 90 s (`bench/h3/urgent.py`). cesium's scheduler picks a step at a
 time, earliest deadline first, so the urgent video's steps go ahead of
 the long one's from the next step on. A server that runs each request
 to its end makes it wait out the first:
 
 | | urgent: first step | urgent: mp4 out | urgent: latency | long: mp4 out |
 |---|---:|---:|---:|---:|
-| omni, a step at a time | +1.8 s | 92.8 s | **77.8 s** | 151.3 s |
+| cesium, a step at a time | +1.8 s | 92.8 s | **77.8 s** | 151.3 s |
 | one request at a time | +61.1 s | 152.2 s | 137.2 s | 76.1 s |
 
 The urgent video waits a step instead of a video, 34 times sooner to
@@ -180,7 +180,7 @@ tokens and as many condition rows, so ref2va's sequence is 53k rows to fl2va's 4
 
 FastH3 is FastVideo's four-step student of the t2va transformer. A draw
 is one request with the prompt read once, draw i of seed + i, each its
-own mp4 (`omni generate --fasth3 --draws 4`, or `POST /v1/videos` with
+own mp4 (`cesium generate --fasth3 --draws 4`, or `POST /v1/videos` with
 `n`). On B200s, with the student's own weights, at 1344×768, 124 frames
 and 32 kHz stereo:
 
@@ -212,7 +212,7 @@ What made it:
 
 - **The student's own weights.** The adapter's rank-64 pairs
   approximate them with an error of 0.13-0.65 of the edit; its
-  full-rank diffs match to rounding. omni loads the student where it
+  full-rank diffs match to rounding. cesium loads the student where it
   is.
 - **The decoder, 4.8 s to 3.4 s a draft** (`decoder-b200.json`). In
   the profile, GEMMs were 23% of a clip and attention 14%; the
@@ -289,7 +289,7 @@ one plays (`modal_h3.py::single`, `single-b200-*.json`):
   attends to the text and audio rows and to the 66 of the video's 660
   tiles that its pooled scores rank highest. A gate per row adds an
   attention over every tile's mean. That is 11.5% of full attention's
-  work. omni puts the rows in tile order once, at the embedding, and
+  work. cesium puts the rows in tile order once, at the embedding, and
   back at the output heads. Every op in between except attention is
   per row, so nothing is padded or gathered per layer. Against
   FastVideo's backend ported line for line, the order, the picks and a
@@ -390,7 +390,7 @@ one plays (`modal_h3.py::single`, `single-b200-*.json`):
   (TMEM) and a serial QK → softmax → PV chain held the fine pass at
   about 400 TFLOPS.
 - **The native fine pass** (`single-b200-vsa-native.json`,
-  `omni.kernels.native`). FastVideo ships a Blackwell VSA forward of
+  `cesium.kernels.native`). FastVideo ships a Blackwell VSA forward of
   its own (fastvideo-kernel 0.3.5, `block_sparse_sm100a.cu`,
   Apache-2.0): a CTA takes a pair of 64-row query tiles, each over its
   own key tiles, warp-specialized on tcgen05. `build_native_vsa`

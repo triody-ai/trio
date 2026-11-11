@@ -1,10 +1,10 @@
-"""PersonaPlex on Modal: the weights into a volume, the reference against omni on real weights, and how many
+"""PersonaPlex on Modal: the weights into a volume, the reference against cesium on real weights, and how many
 full-duplex sessions one H100 holds with no frame late.
 
 Usage, from the repository root:
     modal run scripts/modal_personaplex.py::download --hf-token $HF_TOKEN   # once: 17 GB into the hf-models volume
     modal run scripts/modal_personaplex.py::reference --hf-token $HF_TOKEN  # H100: NVIDIA's own loop, greedy, a transcript
-    modal run scripts/modal_personaplex.py::evaluate --sessions 1,8,16,32,64  # H100: omni against that transcript, then
+    modal run scripts/modal_personaplex.py::evaluate --sessions 1,8,16,32,64  # H100: cesium against that transcript, then
                                                                            # N real-time calls at once, frames late per N
     modal run scripts/modal_personaplex.py::peek                           # print what the volume holds of the runs
 
@@ -22,7 +22,7 @@ from pathlib import Path
 import modal
 
 ROOT = Path(__file__).resolve().parents[1]
-REPO = "/workspace/omni"
+REPO = "/workspace/cesium"
 VOLUME_PATH = Path("/vol")
 MODEL = VOLUME_PATH / "personaplex-7b-v1"
 RUNS = VOLUME_PATH / "personaplex-runs"
@@ -37,8 +37,8 @@ common = dict(volumes={str(VOLUME_PATH): volume})
 
 download_image = modal.Image.debian_slim(python_version="3.12").pip_install("huggingface_hub")
 
-# omni with kyutai's moshi for Mimi; the Rust core is built in the image.
-omni_image = (
+# cesium with kyutai's moshi for Mimi; the Rust core is built in the image.
+cesium_image = (
     modal.Image.debian_slim(python_version="3.12")
     .apt_install("git", "curl", "build-essential", "libopus-dev")
     .run_commands("curl https://sh.rustup.rs -sSf | sh -s -- -y --profile minimal")
@@ -65,7 +65,7 @@ reference_image = (
     .run_commands(f"git clone --depth 1 {PERSONAPLEX_GIT} /workspace/personaplex && pip install /workspace/personaplex/moshi")
 )
 
-app = modal.App("personaplex-on-omni")
+app = modal.App("personaplex-on-cesium")
 
 
 @app.function(image=download_image, timeout=3 * 3600, **common)
@@ -138,14 +138,14 @@ def reference(hf_token: str) -> str:
 
 
 def _engine(slots: int, dtype=None, memory: float = 0.8):
-    """omni's engine on the device with the three steppers."""
+    """cesium's engine on the device with the three steppers."""
     import os
 
     import torch
 
 
-    from omni.engine import Engine, chunk_for
-    from omni.models.moshi import MimiDecoder, MimiEncoder, Moshi
+    from cesium.engine import Engine, chunk_for
+    from cesium.models.moshi import MimiDecoder, MimiEncoder, Moshi
 
     moshi = Moshi(str(MODEL), dtype=dtype, max_batch_size=slots)
     steppers = [MimiEncoder(str(MODEL), slots=slots), moshi, MimiDecoder(str(MODEL), slots=slots)]
@@ -163,7 +163,7 @@ def _frames(wav: str, offset_frames: int = 0):
 
     import numpy as np
 
-    from omni.models.moshi import FRAME
+    from cesium.models.moshi import FRAME
 
     with wave.open(wav) as w:
         pcm = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
@@ -173,10 +173,10 @@ def _frames(wav: str, offset_frames: int = 0):
 
 
 def _check(engine, moshi, wav: str) -> dict:
-    """omni, greedy, over the clip the reference ran: how many frames of text agree before they part."""
+    """cesium, greedy, over the clip the reference ran: how many frames of text agree before they part."""
     import sentencepiece
 
-    from omni import pipeline
+    from cesium import pipeline
 
     ref = json.loads((RUNS / "reference.json").read_text())
     sp = sentencepiece.SentencePieceProcessor(str(MODEL / "tokenizer_spm_32k_3.model"))
@@ -208,16 +208,16 @@ def _check(engine, moshi, wav: str) -> dict:
     text = [e[5][1][0] for e in events if e[0] == "output" and e[2] == "moshi.text"]
     names = {0: "EPAD", 1: "BOS", 2: "EOS", 3: "PAD"}
     said = [names.get(t, sp.id_to_piece(t).replace("\u2581", " ")) for t in text if t != moshi.end_token]
-    # The reference writes a frame complete a step after omni says its text: the texts line up shifted by one.
+    # The reference writes a frame complete a step after cesium says its text: the texts line up shifted by one.
     agree = 0
     for a, b in zip(said, ref[1:]):
         if a != b:
             break
         agree += 1
-    result = {"frames": len(frames), "omni_text_frames": len(said), "reference_text_frames": len(ref), "agree_prefix": agree,
+    result = {"frames": len(frames), "cesium_text_frames": len(said), "reference_text_frames": len(ref), "agree_prefix": agree,
               "equal_total": sum(a == b for a, b in zip(said, ref[1:])),
               "pcm_frames": sum(1 for e in events if e[0] == "output" and e[2] == "mimi_dec.pcm"),
-              "seconds_for_clip": took, "omni": said, "reference": ref[1:],
+              "seconds_for_clip": took, "cesium": said, "reference": ref[1:],
               "ended": events[-1][0] if events else None}
     print(json.dumps(result, ensure_ascii=False), flush=True)
     return result
@@ -234,9 +234,9 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
     """
     import numpy as np
 
-    from omni import pipeline
-    from omni.engine import Clock
-    from omni.models.moshi import FRAME, SAMPLE_RATE
+    from cesium import pipeline
+    from cesium.engine import Clock
+    from cesium.models.moshi import FRAME, SAMPLE_RATE
 
     period = FRAME / SAMPLE_RATE
     p = pipeline.personaplex()
@@ -314,7 +314,7 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
 
     gc.callbacks.append(on_gc)
     stop = threading.Event()
-    thread = threading.Thread(target=engine.run, args=(stop,), name="omni-engine", daemon=True)
+    thread = threading.Thread(target=engine.run, args=(stop,), name="cesium-engine", daemon=True)
     thread.start()
     # Frames in time order over every call, those due together given together: (when, [(call, frame)]).
     schedule: dict[float, list] = {}
@@ -411,9 +411,9 @@ def clip(seconds: float = 30.0) -> str:
     return out
 
 
-@app.function(image=omni_image.pip_install("httpx", "uvicorn[standard]"), gpu="H100!", cpu=8, timeout=2400, **common)
+@app.function(image=cesium_image.pip_install("httpx", "uvicorn[standard]"), gpu="H100!", cpu=8, timeout=2400, **common)
 def ruler(runs: list[dict], slots: int = 128, commit: str = "", journal: bool = True) -> str:
-    """`omni bench personaplex` on one H100 (docs/BENCH.md): `omni serve` in a process of its own with `slots`
+    """`cesium bench personaplex` on one H100 (docs/BENCH.md): `cesium serve` in a process of its own with `slots`
     calls' room, and the ruler in another, calling it over /v1/realtime.  `runs`: one server, several
     workloads against it in turn, each {"workload", "levels", "repeats", "request": {...}, "tag"}; the callers
     speak the reference's test clip.  The results, as JSON, by tag."""
@@ -422,11 +422,11 @@ def ruler(runs: list[dict], slots: int = 128, commit: str = "", journal: bool = 
     import time
     import urllib.request
 
-    from omni.bench.workload import HERE
+    from cesium.bench.workload import HERE
 
     _voices()
-    env = {**os.environ, "OMNI_COMMIT": commit, "PYTHONUNBUFFERED": "1"} | ({"OMNI_JOURNAL": "1"} if journal else {})
-    server = subprocess.Popen(["omni", "serve", str(MODEL), "--pipeline", "personaplex", "--sessions", str(slots), "--host", "127.0.0.1",
+    env = {**os.environ, "CESIUM_COMMIT": commit, "PYTHONUNBUFFERED": "1"} | ({"CESIUM_JOURNAL": "1"} if journal else {})
+    server = subprocess.Popen(["cesium", "serve", str(MODEL), "--pipeline", "personaplex", "--sessions", str(slots), "--host", "127.0.0.1",
                                "--port", "8000"], cwd=REPO, env=env)
     out = {}
     try:
@@ -446,21 +446,21 @@ def ruler(runs: list[dict], slots: int = 128, commit: str = "", journal: bool = 
             Path("/tmp/call.json").write_text(json.dumps(workload, indent=2))
             Path("/tmp/result.json").unlink(missing_ok=True)
             print(f"--- {run['tag']}: {run}", flush=True)
-            subprocess.run(["omni", "bench", "personaplex", str(MODEL), "--url", "http://127.0.0.1:8000", "--workload", "/tmp/call.json",
+            subprocess.run(["cesium", "bench", "personaplex", str(MODEL), "--url", "http://127.0.0.1:8000", "--workload", "/tmp/call.json",
                             "--levels", run["levels"], "--repeats", str(run.get("repeats", 1)), "--unchecked", "--out", "/tmp/result.json",
                             *(["--warmed"] if k else [])], check=True, cwd=REPO, env=env)
             result = json.loads(Path("/tmp/result.json").read_text())
-            result["engine"] = {"serve": f"omni serve --pipeline personaplex --sessions {slots}", "request": run.get("request", {})}
+            result["engine"] = {"serve": f"cesium serve --pipeline personaplex --sessions {slots}", "request": run.get("request", {})}
             out[run["tag"]] = result
     finally:
         server.terminate()
     return json.dumps(out)
 
 
-@app.function(image=omni_image, gpu="H100!", cpu=8, timeout=1500, **common)
+@app.function(image=cesium_image, gpu="H100!", cpu=8, timeout=1500, **common)
 def evaluate(sessions: str = "1,8,16,32,64", seconds: float = 30.0, slots: int = 128, check: bool = True,
              spread: bool = False, name: str = "bench", also_spread: str = "", profile_at: int = 0) -> str:
-    """One H100, the weights loaded once: omni against the reference's transcript, then the calls at once.
+    """One H100, the weights loaded once: cesium against the reference's transcript, then the calls at once.
     Should anything stop, every thread's stack goes to stderr every two minutes."""
     import faulthandler
     import sys
@@ -486,7 +486,7 @@ def evaluate(sessions: str = "1,8,16,32,64", seconds: float = 30.0, slots: int =
     return json.dumps(out, indent=1, ensure_ascii=False)
 
 
-@app.function(image=omni_image, gpu="A10G", timeout=900, **common)
+@app.function(image=cesium_image, gpu="A10G", timeout=900, **common)
 def probe(graphs: bool = True) -> str:
     """The check on a small card, with every thread's stack dumped every 60 s should it stop; `graphs` false runs
     kyutai's Mimi without its CUDA graphs."""
@@ -500,7 +500,7 @@ def probe(graphs: bool = True) -> str:
     faulthandler.dump_traceback_later(60, repeat=True, file=sys.stderr)
     logging.basicConfig(level=logging.DEBUG, format="%(threadName)s %(message)s", stream=sys.stdout)
     logging.getLogger("torch").setLevel(logging.WARNING)
-    from omni import pipeline
+    from cesium import pipeline
 
     wav = str(RUNS / f"input_{int(SECONDS)}s.wav")
     engine, moshi = _engine(slots=4, memory=0.7)
@@ -510,7 +510,7 @@ def probe(graphs: bool = True) -> str:
     return json.dumps(result, ensure_ascii=False)
 
 
-@app.function(image=omni_image, timeout=600, **common)
+@app.function(image=cesium_image, timeout=600, **common)
 def peek() -> str:
     out = []
     for f in sorted(RUNS.glob("*")) if RUNS.exists() else []:
@@ -523,7 +523,7 @@ def peek() -> str:
 @app.local_entrypoint()
 def bench(levels: str = "1,32,64,96,128", slots: int = 128, seconds: float = 30.0, tag: str = "", repeats: int = 1,
           workload: str = "call", journal: bool = True, chunk: int = 0, runs: str = ""):
-    """modal run scripts/modal_personaplex.py::bench: omni bench personaplex, its results into bench/results/ruler/.
+    """modal run scripts/modal_personaplex.py::bench: cesium bench personaplex, its results into bench/results/ruler/.
     `runs`: several against one server, as JSON, [{"workload", "levels", "repeats", "request", "tag"}, ...]."""
     commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
     todo = json.loads(runs) if runs else [{"workload": workload, "levels": levels, "repeats": repeats, "tag": tag,

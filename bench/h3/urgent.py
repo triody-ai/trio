@@ -1,7 +1,7 @@
 """An urgent video behind a long one: what scheduling a step at a time buys.
 
 Two MiniMax-H3 videos on the same devices.  The first comes in with no deadline; `--after` seconds later the
-second comes in wanting its mp4 within `--within` seconds (a clock on its output).  omni's scheduler picks what
+second comes in wanting its mp4 within `--within` seconds (a clock on its output).  cesium's scheduler picks what
 runs one step at a time, earliest deadline first, so from the next step on the urgent video's steps run ahead
 of the long one's: it waits out a step, not a video.  A server that runs each session to its end before it
 starts the next makes it wait out the first.
@@ -21,9 +21,9 @@ import threading
 import time
 from pathlib import Path
 
-from omni import cli, pipeline
-from omni.engine import Clock
-from omni.models import h3
+from cesium import cli, pipeline
+from cesium.engine import Clock
+from cesium.models import h3
 
 
 class Batches:

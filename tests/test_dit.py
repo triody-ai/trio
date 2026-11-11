@@ -5,10 +5,10 @@ import json
 import pytest
 import torch
 
-from omni import pipeline
-from omni.engine import Engine
-from omni.models.dit import Dit
-from omni.stepper import Binding, Manifest, Stepper
+from cesium import pipeline
+from cesium.engine import Engine
+from cesium.models.dit import Dit
+from cesium.stepper import Binding, Manifest, Stepper
 
 diffusers = pytest.importorskip("diffusers")
 

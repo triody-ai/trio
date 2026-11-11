@@ -845,7 +845,7 @@
       }
     ]
   },
-  "omni": {
+  "cesium": {
     "ours": [
       {
         "concurrency": 1,

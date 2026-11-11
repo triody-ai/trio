@@ -23,7 +23,7 @@ import torch
 
 from . import register
 
-log = logging.getLogger("omni")
+log = logging.getLogger("cesium")
 
 REPO, REVISION = "kernels-community/flash-attn3", "e29f138fc363b396e5d2706c8a5f6fa7d36f41e0"
 

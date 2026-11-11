@@ -10,10 +10,10 @@
     modal run scripts/modal_h3.py::mixed --prompt "..."          # short videos behind a long one, then 15 s
     modal run scripts/modal_h3.py::tasks                         # fl2va and ref2va (--which: t2va-15s too)
 
-All share the Volume `omni-hf-cache` (the Hugging Face cache). `download`
+All share the Volume `cesium-hf-cache` (the Hugging Face cache). `download`
 writes only what t2va reads: the transformer, both VAEs, the tokenizer,
 and the text encoder's shards up to the layer H3 conditions on.
-`generate` runs `omni generate --pipeline h3` against that cache,
+`generate` runs `cesium generate --pipeline h3` against that cache,
 offline, and brings the mp4 back.
 """
 
@@ -27,11 +27,11 @@ import modal
 ROOT = Path(__file__).resolve().parent.parent
 HF = "/root/.cache/huggingface"
 REPO = "MiniMaxAI/MiniMax-H3"
-#: The text encoder's hidden state H3 reads is the one after this many layers (omni.models.h3.ENCODER_LAYER).
+#: The text encoder's hidden state H3 reads is the one after this many layers (cesium.models.h3.ENCODER_LAYER).
 ENCODER_LAYER = 50
 
-app = modal.App("omni-h3")
-hf_cache = modal.Volume.from_name("omni-hf-cache", create_if_missing=True)
+app = modal.App("cesium-h3")
+hf_cache = modal.Volume.from_name("cesium-hf-cache", create_if_missing=True)
 
 fetch = modal.Image.debian_slim(python_version="3.12").pip_install("huggingface_hub[hf_xet]>=1.0")
 
@@ -44,21 +44,21 @@ image = (
                  "jinja2", "pillow", "starlette", "uvicorn", "httpx", "diffusers==0.42.1", "accelerate",
                  "transformers>=5", "av", "python-multipart", "torchvision==0.23.0", "torchaudio==2.8.0")
     .pip_install("flash-attn-4==4.0.0b38")  # FlashAttention-4 (CuTe DSL) on Blackwell; a layer of its own
-    .add_local_dir(ROOT / "core", "/root/omni/core", copy=True)
-    .add_local_dir(ROOT / "python", "/root/omni/python", copy=True, ignore=["**/__pycache__", "**/*.so"])
-    .add_local_file(ROOT / "Cargo.toml", "/root/omni/Cargo.toml", copy=True)
-    .add_local_file(ROOT / "pyproject.toml", "/root/omni/pyproject.toml", copy=True)
-    .add_local_file(ROOT / "README.md", "/root/omni/README.md", copy=True)
-    .add_local_file(ROOT / "LICENSE", "/root/omni/LICENSE", copy=True)
-    .run_commands("cd /root/omni && pip install --no-build-isolation -e .")
-    .env({"OMNI_EXT": f"{HF}/omni/ext"})  # `build_native_vsa`'s extension, where the Volume is mounted
-    .add_local_dir(ROOT / "tests", "/root/omni/tests", ignore=["**/__pycache__"])
-    .add_local_dir(ROOT / "bench" / "h3", "/root/omni/bench/h3", ignore=["**/__pycache__"])
+    .add_local_dir(ROOT / "core", "/root/cesium/core", copy=True)
+    .add_local_dir(ROOT / "python", "/root/cesium/python", copy=True, ignore=["**/__pycache__", "**/*.so"])
+    .add_local_file(ROOT / "Cargo.toml", "/root/cesium/Cargo.toml", copy=True)
+    .add_local_file(ROOT / "pyproject.toml", "/root/cesium/pyproject.toml", copy=True)
+    .add_local_file(ROOT / "README.md", "/root/cesium/README.md", copy=True)
+    .add_local_file(ROOT / "LICENSE", "/root/cesium/LICENSE", copy=True)
+    .run_commands("cd /root/cesium && pip install --no-build-isolation -e .")
+    .env({"CESIUM_EXT": f"{HF}/cesium/ext"})  # `build_native_vsa`'s extension, where the Volume is mounted
+    .add_local_dir(ROOT / "tests", "/root/cesium/tests", ignore=["**/__pycache__"])
+    .add_local_dir(ROOT / "bench" / "h3", "/root/cesium/bench/h3", ignore=["**/__pycache__"])
 )
 
 
 #: FastVideo's native sm_100a VSA forward (fastvideo-kernel 0.3.5's csrc/attention/block_sparse_sm100a.cu, Apache-2.0)
-#: and the build of it against this image's torch: `omni.kernels.native`.
+#: and the build of it against this image's torch: `cesium.kernels.native`.
 FASTVIDEO_KERNEL = ("https://files.pythonhosted.org/packages/db/5b/b4882ba5273402c1c51d87be79a19838978a7f587bf4a459"
                     "d655ce4b5147/fastvideo_kernel-0.3.5.tar.gz")
 NATIVE_SETUP = r'''
@@ -170,7 +170,7 @@ def download_fasth3() -> None:
         at += len(data)
     blob = json.dumps(meta).encode()
     blob += b" " * (-len(blob) % 8)
-    dest = Path(HF) / "omni" / "fasth3" / "fused-oracle.safetensors"
+    dest = Path(HF) / "cesium" / "fasth3" / "fused-oracle.safetensors"
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(struct.pack("<Q", len(blob)) + blob + b"".join(out.values()))
     hf_cache.commit()
@@ -186,14 +186,14 @@ def check_fasth3() -> dict:
     float32 and rounded once (ours), and the low-rank product taken in bfloat16 first, to see which they did."""
     from safetensors import safe_open
 
-    from omni.models import h3, loader
+    from cesium.models import h3, loader
 
     adapter = h3.Student.load(_fasth3()).adapter
     todo = loader.edits(adapter)
     base = dict(loader.tensors(Path(_snapshot()) / "transformer", set(FASTH3_ORACLE)))
     out = {}
     with safe_open(adapter, "pt") as f, \
-            safe_open(Path(HF) / "omni" / "fasth3" / "fused-oracle.safetensors", "pt") as oracle:
+            safe_open(Path(HF) / "cesium" / "fasth3" / "fused-oracle.safetensors", "pt") as oracle:
         for name in FASTH3_ORACLE:
             kinds = {k: f.get_tensor(n) for k, n in todo[name].items()}
             theirs = oracle.get_tensor(name).float()
@@ -231,7 +231,7 @@ def _whole(vsa: bool = False) -> str:
 @app.function(image=fetch, volumes={HF: hf_cache}, cpu=8, memory=8192, timeout=3600)
 def download_fasth3_whole(vsa: bool = False) -> None:
     """FastH3 itself, the dense student's whole transformer (66 GB): its adapter's low-rank pairs only approximate
-    it (`check_fasth3`: their error is 0.13 to 0.65 of the edit), so omni loads these where they are.  With
+    it (`check_fasth3`: their error is 0.13 to 0.65 of the edit), so cesium loads these where they are.  With
     `vsa`, the student trained with sparse attention (70 GB: its 50 compression gates more)."""
     import os
     import time
@@ -250,13 +250,13 @@ def download_fasth3_whole(vsa: bool = False) -> None:
 @app.function(image=native_build, volumes={HF: hf_cache}, cpu=4, memory=8192, timeout=1800)
 def build_native_vsa() -> str:
     """The native VSA extension, built in the image against torch 2.8 and CUDA 12.8, into the Volume
-    (`{HF}/omni/ext`, the GPU images' OMNI_EXT).  Not imported here: it links the driver, which a CPU lacks."""
+    (`{HF}/cesium/ext`, the GPU images' CESIUM_EXT).  Not imported here: it links the driver, which a CPU lacks."""
     import glob
     import shutil
     import site
 
     (so,) = [p for d in site.getsitepackages() for p in glob.glob(f"{d}/vsa_sm100a*.so")]
-    ext = Path(HF) / "omni" / "ext"
+    ext = Path(HF) / "cesium" / "ext"
     ext.mkdir(parents=True, exist_ok=True)
     shutil.copy(so, ext / Path(so).name)
     hf_cache.commit()
@@ -272,7 +272,7 @@ def _fasth3() -> str:
 def _pytest(*args: str) -> None:
     import subprocess
 
-    code = subprocess.call(["pytest", "-q", "-p", "no:cacheprovider", *args], cwd="/root/omni")
+    code = subprocess.call(["pytest", "-q", "-p", "no:cacheprovider", *args], cwd="/root/cesium")
     if code:
         raise SystemExit(code)
 
@@ -328,7 +328,7 @@ def probe() -> None:
                 with sdpa_kernel([b]):
                     return F.scaled_dot_product_attention(q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2))
             runs[b.name] = timed(sdpa)
-        from omni.kernels.flash import full_attention
+        from cesium.kernels.flash import full_attention
 
         runs["FA3"] = timed(lambda: full_attention(q[0], k[0], v[0]))
         ref = F.scaled_dot_product_attention(q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)).transpose(1, 2)
@@ -362,7 +362,7 @@ def probe() -> None:
               f"{timed(lambda: vae.decode(z, return_dict=False), 1):.2f} s warm, peak {torch.cuda.max_memory_allocated() / 2**30:.1f} GiB")
         a = torch.randn(2, 32, 207, device="cuda")
         print(f"audio VAE: {timed(lambda: audio.decode(a, return_dict=False), 2):.2f} s")
-    from omni import video
+    from cesium import video
 
     pixels = ((frames[0].float().clamp(-1, 1) + 1) * 127.5).to(torch.uint8).permute(1, 2, 3, 0).cpu().numpy()
     sound = np.zeros((2, 165_600), dtype=np.float32)
@@ -386,8 +386,8 @@ def _generate(prompt: str, frames: int, height: int, width: int, steps: int, see
     import time
 
     if profile:
-        os.environ["OMNI_PROFILE"] = profile  # the workers inherit it
-    from omni import cli
+        os.environ["CESIUM_PROFILE"] = profile  # the workers inherit it
+    from cesium import cli
 
     # This process schedules: on several devices it never touches one, so it asks nvidia-smi what there is.
     gpus = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
@@ -400,9 +400,9 @@ def _generate(prompt: str, frames: int, height: int, width: int, steps: int, see
               "--device", devices, "--memory", "0.9", "--out", "/tmp/h3.mp4"])
     print(f"{time.time() - t0:.0f}s in the container", file=sys.stderr)
     mp4 = Path("/tmp/h3.mp4").read_bytes()
-    # Kept in the Volume too, so a video is never lost on its way back: `modal volume get omni-hf-cache omni/h3.mp4`.
-    (Path(HF) / "omni").mkdir(exist_ok=True)
-    (Path(HF) / "omni" / "h3.mp4").write_bytes(mp4)
+    # Kept in the Volume too, so a video is never lost on its way back: `modal volume get cesium-hf-cache cesium/h3.mp4`.
+    (Path(HF) / "cesium").mkdir(exist_ok=True)
+    (Path(HF) / "cesium" / "h3.mp4").write_bytes(mp4)
     hf_cache.commit()
     return mp4
 
@@ -428,17 +428,17 @@ def urgent4(prompt: str, after: float, within: float, profile: str) -> dict[str,
     import sys
 
     if profile:
-        os.environ["OMNI_PROFILE"] = profile
-    sys.path.insert(0, "/root/omni/bench/h3")
+        os.environ["CESIUM_PROFILE"] = profile
+    sys.path.insert(0, "/root/cesium/bench/h3")
     import urgent
 
     out = Path("/tmp/urgent")
     urgent.main([_snapshot(), "--prompt", prompt, "--after", str(after), "--within", str(within), "--memory", "0.9",
                  "--out", str(out), "--json", str(out / "urgent.json")])
     files = {f.name: f.read_bytes() for f in out.iterdir()}
-    (Path(HF) / "omni" / "urgent").mkdir(parents=True, exist_ok=True)  # kept in the Volume too
+    (Path(HF) / "cesium" / "urgent").mkdir(parents=True, exist_ok=True)  # kept in the Volume too
     for name, data in files.items():
-        (Path(HF) / "omni" / "urgent" / name).write_bytes(data)
+        (Path(HF) / "cesium" / "urgent" / name).write_bytes(data)
     hf_cache.commit()
     return files
 
@@ -504,8 +504,8 @@ def tasks4(prompt: str, keyframes: list[bytes], picture: bytes, ref_prompt: str,
     from diffusers.modular_pipelines.minimax_h3.references import MiniMaxH3AudioReference, MiniMaxH3ImageReference
     from PIL import Image
 
-    from omni import cli
-    from omni.models import h3
+    from cesium import cli
+    from cesium.models import h3
 
     gpus = subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True,
                           check=True).stdout.strip().splitlines()
@@ -522,7 +522,7 @@ def tasks4(prompt: str, keyframes: list[bytes], picture: bytes, ref_prompt: str,
     g = h3.Geometry.load(model)
     requests, largest = h3.Requests(model, g.largest()), g.largest()
     results, files = {"gpus": gpus, "steps": steps}, {}
-    out = Path(HF) / "omni" / "tasks"
+    out = Path(HF) / "cesium" / "tasks"
     out.mkdir(parents=True, exist_ok=True)
 
     def keep(name: str, what) -> None:  # every result as it is made, in the Volume too
@@ -655,10 +655,10 @@ def fasth3_b200(prompt: str, draws: int = 4) -> dict:
     import json
     import time
 
-    from omni import cli
-    from omni.models import h3
+    from cesium import cli
+    from cesium.models import h3
 
-    model, out = _snapshot(), Path(HF) / "omni" / "fasth3"
+    model, out = _snapshot(), Path(HF) / "cesium" / "fasth3"
     out.mkdir(parents=True, exist_ok=True)
     a = argparse.Namespace(model=model, device="cuda:0", memory="140G", steps=50, seconds=None, frames=124,
                            height=None, width=None, fasth3=_fasth3(), variant="dense-datafree", student=_whole())
@@ -703,9 +703,9 @@ def probe_decoder() -> dict:
     import torch
     from diffusers import AutoencoderKLMiniMaxH3
 
-    from omni import video
-    from omni.group import Group
-    from omni.models import h3
+    from cesium import video
+    from cesium.group import Group
+    from cesium.models import h3
 
     vae = AutoencoderKLMiniMaxH3.from_pretrained(Path(_snapshot()) / "vae", torch_dtype=torch.bfloat16).cuda().eval()
     n = vae.tokens_chunk_size + vae.token_overlap
@@ -770,9 +770,9 @@ def _step_profile(t, cv) -> dict:
     import torch.nn.functional as F
     from torch.nn.attention import SDPBackend, sdpa_kernel
 
-    from omni.group import Group
-    from omni.models import h3
-    from omni.worker import KINDS
+    from cesium.group import Group
+    from cesium.models import h3
+    from cesium.worker import KINDS
 
     out: dict = {"attention_kernel": f"{t.full_attention.__module__}.{t.full_attention.__name__}"}
     layout = t.ready(h3.Layout.t2va(207, cv, Group()))
@@ -822,8 +822,8 @@ def probe_step() -> dict:
     """Where one FastH3 step goes on one B200: the transformer alone (the student's weights), `_step_profile`."""
     import time
 
-    from omni.engine import Engine, chunk_for
-    from omni.models import h3
+    from cesium.engine import Engine, chunk_for
+    from cesium.models import h3
 
     model = _snapshot()
     cv = h3.Geometry.load(model).canvas()
@@ -863,10 +863,10 @@ def single_b200(prompt: str, fp8: bool = False, vsa: bool = False, fp4: bool = F
     import json
     import time
 
-    from omni import cli
-    from omni.models import h3
+    from cesium import cli
+    from cesium.models import h3
 
-    model, out = _snapshot(), Path(HF) / "omni" / ("fasth3-single-vsa" if vsa else "fasth3-single")
+    model, out = _snapshot(), Path(HF) / "cesium" / ("fasth3-single-vsa" if vsa else "fasth3-single")
     out.mkdir(parents=True, exist_ok=True)
     a = argparse.Namespace(model=model, device="cuda:0", memory="140G", steps=50, seconds=None, frames=124,
                            height=None, width=None, fasth3=_fasth3(),
@@ -884,7 +884,7 @@ def single_b200(prompt: str, fp8: bool = False, vsa: bool = False, fp4: bool = F
         _pytest("tests/test_kernels_gpu.py", "-k", "tile or mx or fp8 or fp4 or nvfp4 or top_k or residual or native")
         import torch
 
-        from omni.kernels import dit, reference
+        from cesium.kernels import dit, reference
 
         x = torch.randn(4096, 14336, device="cuda", dtype=torch.bfloat16) * 3
         (q, scale), (q_ref, scale_ref) = dit.quantize_rows(x), reference.quantize_rows(x)
@@ -945,7 +945,7 @@ def _pair_union(engine, request, t) -> dict:
 
 
 def top_keep(t) -> int:
-    from omni.models import h3
+    from cesium.models import h3
 
     return t.ready(h3.Layout.t2va(207, t.canvas, t.seq)).tiled.keep
 
@@ -990,9 +990,9 @@ def fp4_b200(prompt: str) -> dict:
 
     import torch
 
-    from omni import cli
-    from omni.group import Group
-    from omni.models import h3
+    from cesium import cli
+    from cesium.group import Group
+    from cesium.models import h3
 
     model = _snapshot()
     a = argparse.Namespace(model=model, device="cuda:0", memory="120G", steps=50, seconds=None, frames=124,
@@ -1072,8 +1072,8 @@ def probe_vsa() -> dict:
 
     import torch
 
-    from omni.kernels import select, sparse
-    from omni.models import vsa
+    from cesium.kernels import select, sparse
+    from cesium.models import vsa
 
     _pytest("tests/test_kernels_gpu.py", "-k", "tile")
     dev, H, D, out = torch.device("cuda:0"), 56, 128, {}
@@ -1145,12 +1145,12 @@ def fasth3_draws4(prompt: str, rounds: int = 2) -> dict:
     import subprocess
     import time
 
-    from omni import cli
-    from omni.models import h3
+    from cesium import cli
+    from cesium.models import h3
 
     gpus = subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True,
                           check=True).stdout.strip().splitlines()
-    model, out = _snapshot(), Path(HF) / "omni" / "fasth3-draws4"
+    model, out = _snapshot(), Path(HF) / "cesium" / "fasth3-draws4"
     out.mkdir(parents=True, exist_ok=True)
     a = argparse.Namespace(model=model, device=",".join(f"cuda:{i}" for i in range(len(gpus))), memory="140G",
                            steps=50, seconds=None, frames=124, height=None, width=None, fasth3=_fasth3(),
@@ -1216,15 +1216,15 @@ def mixed4(prompt: str, steps: int) -> dict:
     import time
     import traceback
 
-    sys.path.insert(0, "/root/omni/bench/h3")
+    sys.path.insert(0, "/root/cesium/bench/h3")
     import mixed
 
-    from omni import cli
-    from omni.models import h3
+    from cesium import cli
+    from cesium.models import h3
 
     gpus = subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True,
                           check=True).stdout.strip().splitlines()
-    model, out = _snapshot(), Path(HF) / "omni" / "mixed"
+    model, out = _snapshot(), Path(HF) / "cesium" / "mixed"
     a = mixed.args([model, "--prompt", prompt, "--steps", str(steps), "--out", str(out),
                     "--device", ",".join(f"cuda:{i}" for i in range(len(gpus))),
                     "--memory", "125G" if "B200" in gpus[0] else "0.9"])
@@ -1310,7 +1310,7 @@ def urgent(prompt: str, after: float = 15.0, within: float = 90.0, out: str = "u
 @app.local_entrypoint()
 def main(prompt: str, frames: int = 124, height: int = 768, width: int = 1344, steps: int = 50, seed: int = 0,
          gpus: int = 1, out: str = "h3.mp4", profile: str = ""):
-    """`profile`: "h3:3" times the fourth step kernel by kernel on each device (OMNI_PROFILE)."""
+    """`profile`: "h3:3" times the fourth step kernel by kernel on each device (CESIUM_PROFILE)."""
     run = {1: generate, 4: generate4}[gpus]
     mp4 = run.remote(prompt, frames, height, width, steps, seed, profile)
     Path(out).write_bytes(mp4)

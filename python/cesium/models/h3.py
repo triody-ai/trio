@@ -818,10 +818,10 @@ class Student:
         if v.get("requires_vsa"):  # "vsa-h3-90pct-tile64": 90% of the video's 64-row tiles skipped
             how = re.fullmatch(r"vsa-h3-(\d+)pct-tile(\d+)", v.get("attention", ""))
             if how is None or int(how[2]) != vsa.ROWS:
-                raise ValueError(f"{variant} attends as {v.get('attention')!r}; omni's VSA has {vsa.ROWS}-row tiles")
+                raise ValueError(f"{variant} attends as {v.get('attention')!r}; cesium's VSA has {vsa.ROWS}-row tiles")
             sparsity = int(how[1]) / 100
         if sampling.get("guidance_scale", 1.0) != 1.0:
-            raise ValueError(f"{variant} samples with guidance {sampling['guidance_scale']}; omni's H3 has none")
+            raise ValueError(f"{variant} samples with guidance {sampling['guidance_scale']}; cesium's H3 has none")
         # The rungs are positions on the 1000-step training clock; the last one steps to 0.
         positions = tuple(t / 1000 for t in sampling["base_timesteps"]) + (0.0,)
         if len(positions) != sampling["scheduler_points"]:
@@ -1954,7 +1954,7 @@ class Decoder(Stepper):
 
 
 class FusedAttention:
-    """The video VAE's attention (MiniMaxH3VideoAttnProcessor) on omni's kernels: q, k and v one projection, then
+    """The video VAE's attention (MiniMaxH3VideoAttnProcessor) on cesium's kernels: q, k and v one projection, then
     `qkv_heads`, the DiT's pass that RMS-norms q and k over each head and rotates their first channels, in one read
     and one write.  It rounds where diffusers' processor does (the norms in float32, rounded to the projections'
     dtype; the rotation's products and sums in it), so the frames are the ones it makes; what it saves is the
@@ -1988,7 +1988,7 @@ class FusedAttention:
 
 
 def fuse(vae, device: torch.device) -> None:
-    """Every block of the video VAE's decoder on omni's kernels: its attention on `FusedAttention`, and the rest
+    """Every block of the video VAE's decoder on cesium's kernels: its attention on `FusedAttention`, and the rest
     of it (MiniMaxH3VideoTransformerBlock.forward) on the RMS norm and SwiGLU passes, each residual update one
     pass (`scaled_add`).  The residual stream, the norms and the scales stay in float32, as diffusers keeps them.
     (Its GEMMs in MXFP8 were measured and not kept: slower at its shapes, and 32 dB from bfloat16's frames.)"""
