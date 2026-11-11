@@ -13,6 +13,7 @@ import base64
 import gc
 import io
 import json
+import os
 import sys
 import threading
 import time
@@ -119,7 +120,14 @@ class Server:
             # The thinker's vectors are written where the talker reads them.
             self.engine.add(s, device=where[i], emit_device=where[1] if i == 0 and len(steppers) > 1 else None)
         self.queues: dict[int, asyncio.Queue] = {}
+        #: The calls' microphones, by session, and the task that takes a frame from each on the beat (`beat`).
+        self.allocator: dict[str, int] = {}  # the device allocator's counts when the journal was last read
+        self.cpu: dict[str, float] = {}  # and each thread's CPU seconds
+        self.mics: dict[int, Mic] = {}
+        self.beating: asyncio.Task | None = None
         self.loop: asyncio.AbstractEventLoop | None = None
+        #: Where the calls' beat counts from: a frame time every period from here.
+        self.epoch = time.monotonic()
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self.engine.run, args=(self._stop,), name="omni-engine", daemon=True)
 
@@ -131,8 +139,24 @@ class Server:
         # engine for the length of a frame, and the per-session objects die young.
         gc.collect()
         gc.freeze()
-        gc.set_threshold(50_000, 20, 20)
+        # And nothing is collected while a session is open.  The collector stops every thread: a collection of
+        # the second generation took 25 to 50 ms here, once in thirty seconds, under whatever step was running,
+        # and a hundred calls were late together for a frame time or two.  What a session makes dies when its
+        # count falls; the cycles left over are swept when nobody is on the line (`rest`).
+        gc.disable()
         self.engine.on_events = self._events_from_engine
+        if os.environ.get("OMNI_JOURNAL"):
+            # With a journal, the collector's pauses are written down beside the steps: a step that took twice
+            # its time is either the model's or the process stopping under it, and this says which.
+            began: list[int] = []
+
+            def collected(phase: str, info: dict) -> None:
+                if phase == "start":
+                    began.append(time.monotonic_ns())
+                elif began:
+                    self.engine.core.pauses.append((began.pop(), time.monotonic_ns(), info.get("generation")))
+
+            gc.callbacks.append(collected)
         self._thread.start()
 
     def warm(self, words: int = 1500) -> None:
@@ -151,6 +175,43 @@ class Server:
                                on_event=lambda e: e[0] != "output" and done.set())
             done.wait()
 
+    async def beat(self) -> None:
+        """The calls' one clock.  A frame time has a beat, and on it every call gives the frame it has: they go to
+        the engine together and are one batch, whenever each caller picked up and however its packets came.
+        Nothing is asked of a client but its audio.  Runs while there are calls."""
+        frame, rate = duplex_frame(), self.sample_rate
+        period = frame / rate
+        n = int((time.monotonic() - self.epoch) / period) + 1
+        while self.mics:
+            await asyncio.sleep(max(0.0, self.epoch + n * period - time.monotonic()))
+            now, given = time.monotonic(), []
+            for session, mic in list(self.mics.items()):
+                pcm, moved = mic.take()
+                if pcm is None:
+                    continue
+                if mic.heard == 1:
+                    # The call's clock starts on its first beat: frame f is given at start + f periods and its
+                    # answer is due a period later.  The lead is the wire's (8 ms to a client beside the engine,
+                    # measured): the answer is to be heard by then, not made by then.
+                    clock = Clock(now + period, 1 / period, lead=period / 8)
+                    self.engine.clock(session, "mic", clock)
+                    self.engine.clock(session, "mimi_dec.pcm", clock)
+                if moved or mic.heard == 1:
+                    # Where the call's audio is on that clock: this much silence is in it, so its frames end
+                    # that long before the ones the client counts.  Said whenever it changes.
+                    asyncio.ensure_future(mic.say({"type": "session.updated", "session": {
+                        "id": str(session), "audio_start_ms": round(-1e3 * mic.silence / 2 / rate, 3)}}))
+                if spare := mic.advice():
+                    # The call's frames wait this long for the beat and need not: a client that starts them
+                    # that much later is heard that much sooner.  One that does not listen loses nothing.
+                    asyncio.ensure_future(mic.say({"type": "session.updated", "session": {
+                        "id": str(session), "frame_early_ms": round(1e3 * spare, 1)}}))
+                given.append((session, "mic", [(("bytes", pcm), 1)]))
+            if given:
+                self.engine.append_all(given)
+            n = max(n + 1, int((time.monotonic() - self.epoch) / period) + 1)
+        self.beating = None
+
     def _events_from_engine(self, events: list[tuple]) -> None:
         """Engine thread: one wake-up of the loop per tick, not one per token."""
         if self.loop is not None:
@@ -161,6 +222,11 @@ class Server:
             q = self.queues.get(e[1])
             if q is not None:
                 q.put_nowait(e)
+
+    def rest(self) -> None:
+        """A session has ended: with nobody on the line, the cycles the sessions left are swept."""
+        if not self.queues:
+            gc.collect()
 
     def close(self) -> None:
         self._stop.set()
@@ -185,6 +251,7 @@ class Server:
             self.queues.pop(session, None)
             if not done:
                 self.engine.abort(session)
+            self.rest()
 
     def open(self, pipeline_: pipelines.Pipeline, prompt: list[int], media: list) -> tuple[list[int], dict, list[int]]:
         """The prompt with each clip's and image's token opened into its placeholders; the media as the pipeline's input; the images' grids."""
@@ -639,10 +706,10 @@ def create_app(server: Server) -> Starlette:
             await ws.close(code=1008, reason="server has no full-duplex model")
             return
         await ws.accept()
+        server.loop = asyncio.get_running_loop()  # where the engine's events are delivered: `generate` is not on this path
         duplex = server.duplex
         session = None
-        pcm = b""
-        frame_bytes = 2 * duplex_frame()
+        mic = Mic(2 * duplex_frame(), lambda event: ws.send_text(json.dumps(event)), duplex_frame() / server.sample_rate)
         try:
             while True:
                 msg = json.loads(await ws.receive_text())
@@ -659,14 +726,17 @@ def create_app(server: Server) -> Starlette:
                     asyncio.ensure_future(duplex_out(ws, server, session, duplex))
                     await ws.send_text(json.dumps({"type": "session.updated", "session": {"id": str(session), "voice": voice}}))
                 elif kind == "input_audio_buffer.append" and session is not None:
-                    pcm += base64.b64decode(msg["audio"])
-                    frames = []
-                    while len(pcm) >= frame_bytes:
-                        frames.append((("bytes", pcm[:frame_bytes]), 1))
-                        pcm = pcm[frame_bytes:]
-                    if frames:
-                        server.engine.append(session, "mic", frames)
+                    mic.push(base64.b64decode(msg["audio"]))
+                    if session not in server.mics:  # the beat takes it from here
+                        server.mics[session] = mic
+                        if server.beating is None:
+                            server.beating = asyncio.ensure_future(server.beat())
                 elif kind == "input_audio_buffer.commit" and session is not None:
+                    # What the call gave and no beat has taken goes in before the stream closes.
+                    server.mics.pop(session, None)
+                    rest = [(("bytes", pcm), 1) for pcm in mic.rest()]
+                    if rest:
+                        server.engine.append_all([(session, "mic", rest)])
                     server.engine.close(session, "mic")
                     session = None
                 elif kind == "response.cancel" and session is not None:
@@ -675,10 +745,44 @@ def create_app(server: Server) -> Starlette:
             pass
         finally:
             if session is not None:
+                server.mics.pop(session, None)
                 server.engine.abort(session)
                 server.queues.pop(session, None)
 
+    async def journal(request: Request):
+        """What the engine did since this was last asked (omni/bench/explain.py: summary), and a fresh page.  Only
+        on a server started with OMNI_JOURNAL set: the journal keeps what every batch made."""
+        from .bench.explain import summary
+
+        core = server.engine.core
+        with server.engine.lock:
+            out = summary(core) if core.recording else None
+            core.start()
+        import torch
+
+        if out is not None:
+            # What each thread of this process spent on a CPU since last asked, as the kernel counts it: the
+            # event loop's share and the steppers' are one interpreter's, and this is how much each took of it.
+            from pathlib import Path
+
+            tick, now = os.sysconf("SC_CLK_TCK"), {}
+            for t in threading.enumerate():
+                try:
+                    f = Path(f"/proc/self/task/{t.native_id}/stat").read_text().rsplit(")", 1)[1].split()
+                    now[t.name] = now.get(t.name, 0.0) + (int(f[11]) + int(f[12])) / tick
+                except (OSError, IndexError, ValueError):
+                    pass
+            out["cpu_seconds"] = {n: round(v - server.cpu.get(n, 0.0), 2) for n, v in now.items() if v - server.cpu.get(n, 0.0) >= 0.05}
+            server.cpu = now
+        if out is not None and torch.cuda.is_available():
+            stats = torch.cuda.memory_stats()
+            now = {k: stats.get(k, 0) for k in ("num_device_alloc", "num_alloc_retries", "num_ooms")}
+            out["allocator"] = {k: v - server.allocator.get(k, 0) for k, v in now.items()}  # since last asked
+            server.allocator = now
+        return JSONResponse(out)
+
     return Starlette(routes=[
+        *([Route("/journal", journal)] if os.environ.get("OMNI_JOURNAL") else []),
         Route("/health", health),
         Route("/v1/models", models),
         Route("/v1/chat/completions", chat, methods=["POST"]),
@@ -688,6 +792,124 @@ def create_app(server: Server) -> Starlette:
         WebSocketRoute("/v1/realtime", realtime),
         Route("/", page),
     ])
+
+
+class Mic:
+    """A call's microphone as the server hears it: PCM16 as it comes in, a frame as each beat takes one.
+
+    Where a call's frames begin is the server's to say.  On the call's first beat what has come is short of a
+    frame, and the frame is made up with silence before it: from then on a frame's worth has come by every
+    beat, and the call is in step having waited for nothing.
+
+    Packets do not keep time, so being in step is kept up, a beat at a time, by what the call has in hand
+    beyond a frame: its `margin`.  A beat that finds the call a little short does not go without it: the frame
+    is made up with silence, and what comes late is in hand from then on, so the margin grows by what the
+    network was late by and no more.  A call is also told how long its frames wait for the beat (`advice`): a
+    client that starts them that much later has them come just before it, whatever its path, and one that
+    sends a whole frame at a time, which the server cannot cut, is in step that way and no other.  What a call holds beyond its margin (a burst, a beat it missed) is let go.
+    A call on a steady path holds next to nothing and one on a bad path pays for its own path; neither waits
+    for the other.  A client that sends a whole frame at a time has nothing to trim and waits out its phase."""
+
+    #: How fresh a call's last message may be at its first beat and still be counted on: a message that came
+    #: this close to the beat will, another time, come after it.
+    JITTER = 0.005
+    #: Beats between looks at what a call holds and has not needed: five seconds.
+    WINDOW = 64
+
+    def __init__(self, frame: int, say=None, period: float = 0.08):
+        self.frame = frame  # bytes
+        self.period = period  # seconds a frame, and a beat
+        self.guard = self.JITTER  # how long before a beat the call's frame is to be whole: its path's jitter, as met
+        self.missed: float | None = None  # the beat that went without the call, until its frame comes
+        self.misses = 0
+        self.owed = 0.0  # advice that will not wait for eight beats to agree
+        self.say = say  # tells the client something, once it is known
+        self.pcm = bytearray()
+        self.last = (0, 0.0)  # the last message: its bytes and when it came
+        self.heard = 0  # frames taken
+        self.margin = 0  # bytes beyond a frame the call is to have in hand at a beat
+        self.spare: int | None = None  # the least it had in hand beyond a frame, at the beats since the last look
+        self.beats = 0
+        self.silence = 0  # bytes of silence put into its audio, less the audio let go: where its frames are
+        self.whole: float | None = None  # when the frame the next beat takes became whole
+        self.early: float | None = None  # the least a frame was whole before its beat, over the beats `told` counts
+        self.told = 0
+
+    def push(self, pcm: bytes) -> None:
+        before = len(self.pcm)
+        self.pcm += pcm
+        self.last = (len(pcm), time.monotonic())
+        if before < self.frame <= len(self.pcm):
+            self.whole = self.last[1]
+            if self.missed is not None:
+                # The frame a beat went without, and how long after that beat it came: the call's path is that
+                # much worse than was allowed for.  A call that listens starts its frames later by what brings
+                # the next one that far before a beat; a call that has missed twice is not listening, and is
+                # kept a frame in hand from here, which costs it a frame time and not a beat now and again.
+                late, self.missed = self.last[1] - self.missed, None
+                self.guard = min(self.period / 2, max(self.guard, late + self.JITTER))
+                self.owed = max(0.0, self.period - late - self.guard)
+                if self.misses > 1:
+                    self.margin = self.frame
+
+    def advice(self) -> float:
+        """Seconds the call's frames come before they are taken that they need not: what a client that listens
+        starts its frames later by, once, to be heard that much sooner.  0 while there is nothing to say: eight
+        beats have to agree, and what is left after is the jitter it rode out."""
+        if self.owed:
+            spare, self.owed, self.early, self.told = self.owed, 0.0, None, -8
+            return spare
+        if self.told < 8 or self.early is None or self.early - self.guard < 0.008:
+            return 0.0
+        spare, self.early, self.told = self.early - self.guard, None, -8  # and time for the client to act on it
+        return spare
+
+    def take(self) -> tuple[bytes | None, int]:
+        """This beat's frame, and by how many bytes the call's frames moved against its audio in making it
+        (silence put in, less audio let go); or None, when not half a frame has come: the beat goes without it."""
+        moved = 0
+        if not self.heard:
+            if not self.pcm:
+                return None, 0
+            size, came = self.last
+            self.margin = min(len(self.pcm), size, self.frame // 2) & ~1 if time.monotonic() - came < self.JITTER else 0
+            n = min(self.frame, len(self.pcm) - self.margin)
+            moved = self.frame - n
+            pcm = bytes(moved) + bytes(self.pcm[:n])
+        else:
+            over = len(self.pcm) - self.frame  # in hand beyond a frame
+            if over < -(self.frame // 2):
+                if self.missed is None:
+                    self.missed, self.misses = time.monotonic(), self.misses + 1
+                return None, 0
+            while over - self.margin >= self.frame:  # a whole frame it has no use for: a beat it missed
+                del self.pcm[: self.frame]
+                moved, over = moved - self.frame, over - self.frame
+            self.spare, self.beats = over if self.spare is None else min(self.spare, over), self.beats + 1
+            if self.beats >= self.WINDOW:
+                drop = max(0, self.spare - self.margin) & ~1  # held at every beat of the window, and never needed
+                del self.pcm[:drop]
+                moved, over, self.spare, self.beats = moved - drop, over - drop, None, 0
+            if over < 0:  # short: made up with silence, and what was late is the call's margin from here
+                moved, self.margin, self.spare, self.beats = moved - over, min(self.frame, self.margin - over), None, 0
+            n = min(self.frame, len(self.pcm))
+            pcm = bytes(self.pcm[:n]) + bytes(self.frame - n)
+        del self.pcm[:n]
+        self.heard += 1
+        self.silence += moved
+        if self.whole is not None and not moved:
+            self.early = min(self.early if self.early is not None else 1.0, time.monotonic() - self.whole)
+            self.told += 1
+        else:
+            self.early, self.told = None, min(self.told, 0)  # a beat that moved the call says nothing of its phase
+        self.whole = self.whole if len(self.pcm) >= self.frame else None
+        return pcm, moved
+
+    def rest(self) -> list[bytes]:
+        """The whole frames left, when the call is over."""
+        frames = [bytes(self.pcm[i: i + self.frame]) for i in range(0, len(self.pcm) - self.frame + 1, self.frame)]
+        self.pcm.clear()
+        return frames
 
 
 def duplex_frame() -> int:
@@ -721,3 +943,4 @@ async def duplex_out(ws: WebSocket, server: Server, session: int, duplex) -> Non
         pass
     finally:
         server.queues.pop(session, None)
+        server.rest()

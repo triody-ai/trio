@@ -7,7 +7,7 @@ client that loses its connection); the ones kept are in bench/results/qwen3-omni
 Modal may serve a plain H100 request with H200s.
 
 vLLM-Omni 0.32.0 lives in its own venv (torch 2.13, CUDA 13) beside omni's (torch 2.8).  Each server is
-started in the container, warmed up, then driven by bench/pipelines.py (first audio, real-time factor,
+started in the container, warmed up, then driven by omni.bench.client (first audio, real-time factor,
 the silence a listener hears) and by `vllm bench serve --omni --backend openai-chat-omni` (vLLM-Omni's own
 TTFP and audio RTF on its random 2500-in / 900-out workload).
 """
@@ -41,7 +41,7 @@ image = (
         f"{VLLM}/bin/python -m pip install -q uv",
         f"{VLLM}/bin/uv pip install --python {VLLM}/bin/python 'vllm==0.32.0' 'vllm-omni==0.32.0' --torch-backend=cu130",
     )
-    .add_local_file(ROOT / "bench" / "pipelines.py", "/root/bench/pipelines.py")
+    .add_local_dir(ROOT / "python" / "omni" / "bench", "/root/bench", ignore=["**/__pycache__"])
     .add_local_python_source("modal_gpu")  # this module imports it in the container too
 )
 app = modal.App("omni-compare", image=image)
@@ -56,7 +56,7 @@ def _up(proc, log: str) -> None:
 
     import httpx
 
-    for _ in range(360):
+    for _ in range(180):  # fifteen minutes: two H100s are not cheap to wait on
         try:
             if httpx.get(f"http://127.0.0.1:{PORT}/health", timeout=2).status_code == 200:
                 return
@@ -91,12 +91,12 @@ def _kill(*patterns: str) -> None:
 def _ours(levels: list[int], save) -> list[dict]:
     import subprocess
 
-    base = ["python", "/root/bench/pipelines.py", "omni", MODEL, "--url", f"http://127.0.0.1:{PORT}", "--format", "wav",
-            "--temperature", "0", "--voice", "Ethan"]
-    subprocess.run(base + ["--text", WARM], check=True, capture_output=True)
+    base = ["python", "-m", "bench.client", "--workload", "spoken-chat", "--model", MODEL, "--url", f"http://127.0.0.1:{PORT}",
+            "--set", 'audio={"format": "wav", "voice": "Ethan"}', "--set", 'speaker="Ethan"', "--set", "temperature=0"]
+    subprocess.run(base + ["--sessions", "1", "--text", WARM], check=True, capture_output=True, cwd="/root")
     results = []
     for c in levels:
-        r = subprocess.run(base + ["--concurrency", str(c), "--text", *PROMPTS], capture_output=True, text=True)
+        r = subprocess.run(base + ["--sessions", str(c * len(PROMPTS)), "--text", *PROMPTS], capture_output=True, text=True, cwd="/root")
         results.append(json.loads(r.stdout) if r.returncode == 0 else {"concurrency": c, "error": r.stderr[-3000:]})
         save(results)
     return results
@@ -127,8 +127,110 @@ def _theirs(levels: list[int], out: str, save) -> list[dict]:
     return results
 
 
+calls_image = image.add_local_file(ROOT / "scripts" / "vllm_omni_calls.py", "/root/vllm_omni_calls.py")
+PERSONAPLEX = "/vol/personaplex-7b-v1"
+
+
+@app.function(image=calls_image, gpu="H100!", cpu=8, timeout=2400,
+              volumes={"/vol": modal.Volume.from_name("hf-models"), "/root/.cache/huggingface": hf_cache})
+def calls(levels: list[int], sessions: int, util: float, seconds: float = 30.0, repeats: int = 1, workload: str = "call") -> dict:
+    """PersonaPlex full duplex on vLLM-Omni, one H100: its own deploy (`personaplex.yaml`) with room for `sessions`
+    calls as its notes say to make it (max_sessions and both stages' max_num_seqs raised together, stage 0 to a
+    CUDA-graph size, at `util` of the card), its own client, and the ruler's `call` workload and readings."""
+    import subprocess
+    import sys
+    import uuid
+
+    import torch
+
+    sys.path.insert(0, "/root")
+    from bench import ruler
+    from bench.workload import Workload
+
+    w = Workload.load(workload)
+    # vLLM-Omni numbers its audio one frame behind omni: its frame t is the acoustic frame t, put together from
+    # step t and step t + 1 (stage_input_processors/personaplex.py drops the last frame for it), where omni's
+    # frame t is what step t made whole, the acoustic frame t - 1, as the reference numbers it.  Both hand a
+    # listener the same sound after the same step, so its position p is due a frame later than omni's p.
+    period = 1 / w.clocks["audio"].rate
+    clocks = {"audio": ruler.Clock(w.clocks["audio"].start + period, w.clocks["audio"].rate, w.clocks["audio"].tolerance)}
+    deploy = "/tmp/personaplex.yaml"
+    edit = (
+        "import yaml, vllm_omni, pathlib, sys\n"
+        "d = yaml.safe_load((pathlib.Path(vllm_omni.__file__).parent / 'deploy/personaplex.yaml').read_text())\n"
+        f"d['duplex_session']['max_sessions'] = {sessions}\n"
+        f"d['stages'][0]['max_num_seqs'] = {sessions}\n"
+        f"d['stages'][0]['gpu_memory_utilization'] = {util}\n"
+        f"d['stages'][1]['max_num_seqs'] = {sessions + 2}\n"
+        f"d['stages'][1]['gpu_memory_utilization'] = {round(0.92 - util, 2)}\n"
+        f"pathlib.Path('{deploy}').write_text(yaml.safe_dump(d))\n"
+        "print(vllm_omni.__version__)"
+    )
+    version = subprocess.run([f"{VLLM}/bin/python", "-c", edit], capture_output=True, text=True, check=True).stdout.strip()
+    out = {"gpu": torch.cuda.get_device_name(), "vllm_omni": version, "workload": {"name": w.name, "hash": w.hash},
+           "clock": "a frame later than the workload's: see the note in scripts/modal_omni_compare.py::calls",
+           "deploy": Path(deploy).read_text(), "runs": []}
+    log = "/tmp/vllm-omni.log"
+    cmd = [f"{VLLM}/bin/vllm", "serve", PERSONAPLEX, "--omni", "--deploy-config", deploy, "--host", "127.0.0.1", "--port", str(PORT)]
+    with open(log, "w") as f:
+        proc = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT)
+    try:
+        _up(proc, log)
+        nonce = uuid.uuid4().hex
+        for n in [1, *levels]:  # the first, of one call, is the warm-up; it is kept apart
+            each = []
+            for k in range(1 if n == 1 else repeats):
+                length = min(seconds, 10.0) if n == 1 else seconds  # the warm-up is short whatever the calls are
+                rec = f"/tmp/calls-{n}-{k}.json"
+                r = subprocess.run([f"{VLLM}/bin/python", "/root/vllm_omni_calls.py", "--url", f"ws://127.0.0.1:{PORT}/v1/realtime?duplex=1",
+                                    "--model", PERSONAPLEX, "--sessions", str(n), "--seconds", str(length), "--clip",
+                                    "/vol/personaplex-runs/input_30s.wav", "--persona", w.inputs[0], "--nonce", f"{nonce}/{n}/{k}",
+                                    "--stagger", str(w.stagger), "--within", str(w.within), "--out", rec], capture_output=True, text=True)
+                if r.returncode:
+                    each.append({"error": r.stderr[-2000:]})
+                    continue
+                got = json.loads(Path(rec).read_text())
+                records = [ruler.Record(s, "audio", pos, t, c) for s, pos, t, c in got["records"]]
+                first = sorted((pos, round(t, 4)) for s, pos, t, _ in got["records"] if s == 0)[:4]
+                each.append({"on_time": ruler.on_time(records, clocks, n), "failed": got["failed"],
+                             "lateness": ruler.spread(ruler.lateness(records, clocks)), "late": ruler.late(records, clocks),
+                             "frames": sum(r.n for r in records), "client_lag": ruler.spread(got["lag"]), "first_of_call_0": first})
+                print(n, json.dumps(each[-1])[:500], flush=True)
+            out["runs"].append({"sessions": n, "each": each})
+        out["warm_up"] = out["runs"][0]
+        out["runs"] = out["runs"][1:]
+    except Exception as e:  # noqa: BLE001
+        text = Path(log).read_text()
+        out["error"] = str(e)[-1500:] + "\n--- log ---\n" + text[-6000:]
+    finally:
+        proc.terminate()
+        proc.wait(timeout=120)
+        _kill("StageEngineCoreProc", "vllm serve")
+    return out
+
+
+@app.function(timeout=600)
+def look(command: str) -> str:
+    """A shell command in the image, on a CPU: what vLLM-Omni ships (its deploy files, its clients)."""
+    import subprocess
+
+    r = subprocess.run(command, shell=True, capture_output=True, text=True)
+    return (r.stdout + r.stderr)[-60000:]
+
+
+@app.function(timeout=2 * 3600, volumes={"/root/.cache/huggingface": hf_cache})
+def fetch() -> str:
+    """The weights into the volume, on a CPU: two H100s are not for waiting on a download."""
+    from huggingface_hub import snapshot_download
+
+    path = snapshot_download(MODEL, allow_patterns=["*.json", "*.safetensors", "*.txt", "*.jinja"])
+    hf_cache.commit()
+    return path
+
+
 @app.function(gpu="H200", timeout=4 * 3600, volumes={"/root/.cache/huggingface": hf_cache})
-def compare(levels: list[int], engines: list[str], tag: str = "") -> dict:
+def compare(levels: list[int], engines: list[str], tag: str = "", theirs: bool = True, other_levels: list[int] | None = None) -> dict:
+    """`other_levels`: the levels for the engines that are not omni, when they differ (a level run twice is two runs)."""
     import os
     import subprocess
 
@@ -180,8 +282,9 @@ def compare(levels: list[int], engines: list[str], tag: str = "") -> dict:
             proc = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, env=env)
         try:
             _up(proc, log)
-            _ours(levels, keep(engine, "ours"))
-            _theirs(levels, f"/tmp/bench-{engine}", keep(engine, "theirs"))
+            _ours(levels if engine == "omni" or not other_levels else other_levels, keep(engine, "ours"))
+            if theirs:
+                _theirs(levels, f"/tmp/bench-{engine}", keep(engine, "theirs"))
         except Exception as e:  # noqa: BLE001  (report it and go on to the next engine)
             text = Path(log).read_text()
             hits = [line for line in text.splitlines() if any(w in line for w in ("Error", "error", "CUDA out", "memory"))]
@@ -222,12 +325,26 @@ def start_log(overrides: str) -> str:
 
 
 @app.local_entrypoint()
-def main(levels: str = "1,4,8,16", engines: str = "vllm-omni,omni", gpu: str = "", why: bool = False, tag: str = ""):
+def main(levels: str = "1,4,8,16", engines: str = "vllm-omni,omni", gpu: str = "", why: bool = False, tag: str = "",
+         theirs: bool = True, other_levels: str = ""):
     opts = {"gpu": gpu} if gpu else {}
     if why:
         overrides = {"0": {"devices": "0", "gpu_memory_utilization": 0.60}, "1": {"devices": "0", "gpu_memory_utilization": 0.22},
                      "2": {"devices": "0", "gpu_memory_utilization": 0.10}}
         print(start_log.with_options(**opts).remote(json.dumps(overrides)))
         return
-    result = compare.with_options(**opts).remote([int(c) for c in levels.split(",")], engines.split(","), tag)
-    print(json.dumps(result, indent=2)[:20000])
+    result = compare.with_options(**opts).remote([int(c) for c in levels.split(",")], engines.split(","), tag, theirs,
+                                                    [int(c) for c in other_levels.split(",")] if other_levels else None)
+    out = ROOT / "bench" / "results" / "ruler" / f"qwen3-omni-compare-{result['gpu'].split()[-1]}x{result['gpus']}{tag}.json"
+    out.write_text(json.dumps(result, indent=1) + "\n")
+    print(json.dumps(result, indent=2)[:6000], f"\n{out}")
+
+
+@app.local_entrypoint()
+def personaplex(levels: str = "8,16,24", sessions: int = 24, util: float = 0.75, repeats: int = 1, workload: str = "call",
+                tag: str = "", seconds: float = 30.0):
+    """modal run scripts/modal_omni_compare.py::personaplex: vLLM-Omni's PersonaPlex, full duplex, on one H100."""
+    result = calls.remote([int(n) for n in levels.split(",")], sessions, util, seconds, repeats, workload)
+    out = ROOT / "bench" / "results" / "ruler" / f"personaplex-{workload}-vllm-omni-{result['gpu'].replace(' ', '-')}-{sessions}{tag}.json"
+    out.write_text(json.dumps(result, indent=1) + "\n")
+    print(json.dumps({k: v for k, v in result.items() if k != "deploy"}, indent=1)[:8000], f"\n{out}")

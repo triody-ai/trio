@@ -1,0 +1,16 @@
+{
+  "name": "spoken-chat",
+  "about": "Questions answered aloud: words for the eye, audio for the ear, each on its own clock.",
+  "endpoint": "chat",
+  "streams": {
+    "text": {"start": 1.0, "rate": 20, "tolerance": [0.25, 0.5, 1.0]},
+    "audio": {"start": 2.0, "rate": 24000, "tolerance": [0.05, 0.1, 0.2]}
+  },
+  "request": {"max_tokens": 256, "temperature": 0, "modalities": ["text", "audio"], "audio": {"format": "pcm16"}},
+  "inputs": [
+    "In two sentences, what is a page table?",
+    "In two sentences, why is the sky blue?",
+    "In two sentences, how does a violin make sound?",
+    "In two sentences, what is a deadline?"
+  ]
+}

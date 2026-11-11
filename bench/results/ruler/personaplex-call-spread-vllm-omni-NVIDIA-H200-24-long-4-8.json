@@ -1,0 +1,301 @@
+{
+ "gpu": "NVIDIA H200",
+ "vllm_omni": "0.32.0",
+ "workload": {
+  "name": "call-spread",
+  "hash": "900499a423899339"
+ },
+ "clock": "a frame later than the workload's: see the note in scripts/modal_omni_compare.py::calls",
+ "deploy": "async_chunk: true\nconnectors:\n  connector_of_shared_memory:\n    extra:\n      codec_chunk_frames: 1\n      codec_streaming: true\n      initial_codec_chunk_frames: 1\n    name: SharedMemoryConnector\nduplex_session:\n  max_sessions: 24\npipeline: personaplex\nplatforms:\n  npu:\n    stages:\n    - enforce_eager: false\n      stage_id: 0\nsession_mode: duplex\nstages:\n- async_scheduling: false\n  default_sampling_params:\n    max_tokens: 3000\n    repetition_penalty: 1.0\n    seed: 42\n    temperature: 0.0\n    top_k: 1\n  devices: '0'\n  enable_prefix_caching: false\n  gpu_memory_utilization: 0.75\n  hf_overrides:\n    depformer_cuda_graphs: true\n    mimi_cuda_graphs: true\n  max_model_len: 3000\n  max_num_batched_tokens: 512\n  max_num_seqs: 24\n  output_connectors:\n    to_stage_1: connector_of_shared_memory\n  skip_tokenizer_init: true\n  stage_id: 0\n  trust_remote_code: true\n- async_scheduling: true\n  default_sampling_params:\n    max_tokens: 65536\n    repetition_penalty: 1.0\n    seed: 42\n    temperature: 0.0\n    top_k: -1\n    top_p: 1.0\n  devices: '0'\n  enable_prefix_caching: false\n  enforce_eager: true\n  gpu_memory_utilization: 0.17\n  hf_overrides:\n    mimi_cuda_graphs: true\n  input_connectors:\n    from_stage_0: connector_of_shared_memory\n  max_model_len: 65536\n  max_num_batched_tokens: 65536\n  max_num_seqs: 26\n  skip_tokenizer_init: true\n  stage_id: 1\n  trust_remote_code: true\n",
+ "runs": [
+  {
+   "sessions": 4,
+   "each": [
+    {
+     "on_time": [
+      0,
+      2,
+      4
+     ],
+     "failed": {},
+     "lateness": {
+      "p50": 0.0345895125575737,
+      "p95": 0.042025478943628514,
+      "p99": 0.0539313403573658,
+      "max": 0.08767454994367085
+     },
+     "late": [
+      {
+       "arrivals": 9996,
+       "late": 996,
+       "last": 2498,
+       "where": {
+        "1761": 4,
+        "1766": 4,
+        "1767": 4,
+        "1768": 4,
+        "1769": 4,
+        "1770": 4,
+        "1771": 4,
+        "1773": 4,
+        "1774": 4,
+        "1775": 4,
+        "1776": 4,
+        "1777": 4,
+        "1956": 4,
+        "2328": 4,
+        "2447": 4,
+        "2451": 4,
+        "1722": 3,
+        "1734": 3,
+        "1740": 3,
+        "1741": 3,
+        "1742": 3,
+        "1735": 3,
+        "1736": 3,
+        "1737": 3
+       }
+      },
+      {
+       "arrivals": 9996,
+       "late": 6,
+       "last": 1790,
+       "where": {
+        "1760": 1,
+        "1772": 1,
+        "1782": 1,
+        "1789": 1,
+        "1780": 1,
+        "1790": 1
+       }
+      },
+      {
+       "arrivals": 9996,
+       "late": 0,
+       "last": null,
+       "where": {}
+      }
+     ],
+     "frames": 9996,
+     "client_lag": {
+      "p50": 0.0009211279384260251,
+      "p95": 0.0020235255575613564,
+      "p99": 0.00252393393847683,
+      "max": 0.0032075765575427795
+     },
+     "first_of_call_0": [
+      [
+       0,
+       0.1986
+      ],
+      [
+       1,
+       0.2745
+      ],
+      [
+       2,
+       0.3576
+      ],
+      [
+       3,
+       0.4349
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "sessions": 8,
+   "each": [
+    {
+     "on_time": [
+      0,
+      0,
+      8
+     ],
+     "failed": {},
+     "lateness": {
+      "p50": 0.06184071013393577,
+      "p95": 0.07468848187542676,
+      "p99": 0.08132216813388027,
+      "max": 0.12114348964544774
+     },
+     "late": [
+      {
+       "arrivals": 19992,
+       "late": 19143,
+       "last": 2498,
+       "where": {
+        "15": 8,
+        "16": 8,
+        "17": 8,
+        "18": 8,
+        "19": 8,
+        "22": 8,
+        "23": 8,
+        "24": 8,
+        "25": 8,
+        "30": 8,
+        "31": 8,
+        "32": 8,
+        "35": 8,
+        "36": 8,
+        "37": 8,
+        "38": 8,
+        "40": 8,
+        "41": 8,
+        "42": 8,
+        "47": 8,
+        "48": 8,
+        "50": 8,
+        "51": 8,
+        "52": 8
+       }
+      },
+      {
+       "arrivals": 19992,
+       "late": 271,
+       "last": 2497,
+       "where": {
+        "2408": 5,
+        "2428": 5,
+        "2393": 4,
+        "2409": 4,
+        "2411": 4,
+        "2418": 4,
+        "2431": 4,
+        "2433": 4,
+        "2432": 4,
+        "2435": 4,
+        "2437": 4,
+        "2446": 4,
+        "2447": 4,
+        "2448": 4,
+        "2394": 3,
+        "2410": 3,
+        "2413": 3,
+        "2417": 3,
+        "2421": 3,
+        "2429": 3,
+        "2430": 3,
+        "2434": 3,
+        "2436": 3,
+        "2441": 3
+       }
+      },
+      {
+       "arrivals": 19992,
+       "late": 0,
+       "last": null,
+       "where": {}
+      }
+     ],
+     "frames": 19992,
+     "client_lag": {
+      "p50": 0.0008015931339002691,
+      "p95": 0.001720587499875137,
+      "p99": 0.002104745875357139,
+      "max": 0.0030174534998934632
+     },
+     "first_of_call_0": [
+      [
+       0,
+       0.2089
+      ],
+      [
+       1,
+       0.2837
+      ],
+      [
+       2,
+       0.3662
+      ],
+      [
+       3,
+       0.4513
+      ]
+     ]
+    }
+   ]
+  }
+ ],
+ "warm_up": {
+  "sessions": 1,
+  "each": [
+   {
+    "on_time": [
+     0,
+     0,
+     0
+    ],
+    "failed": {},
+    "lateness": {
+     "p50": 0.030937814816645703,
+     "p95": 0.03375108581662545,
+     "p99": 0.262127388816632,
+     "max": 0.33768050981663233
+    },
+    "late": [
+     {
+      "arrivals": 124,
+      "late": 5,
+      "last": 4,
+      "where": {
+       "0": 1,
+       "1": 1,
+       "2": 1,
+       "3": 1,
+       "4": 1
+      }
+     },
+     {
+      "arrivals": 124,
+      "late": 4,
+      "last": 3,
+      "where": {
+       "0": 1,
+       "1": 1,
+       "2": 1,
+       "3": 1
+      }
+     },
+     {
+      "arrivals": 124,
+      "late": 3,
+      "last": 2,
+      "where": {
+       "0": 1,
+       "1": 1,
+       "2": 1
+      }
+     }
+    ],
+    "frames": 124,
+    "client_lag": {
+     "p50": 0.0010338148166599836,
+     "p95": 0.001782030816625202,
+     "p99": 0.0028192648166531775,
+     "max": 0.0028539478166198506
+    },
+    "first_of_call_0": [
+     [
+      0,
+      0.4977
+     ],
+     [
+      1,
+      0.5021
+     ],
+     [
+      2,
+      0.5166
+     ],
+     [
+      3,
+      0.5302
+     ]
+    ]
+   }
+  ]
+ }
+}

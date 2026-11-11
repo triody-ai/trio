@@ -1,0 +1,17 @@
+{
+  "name": "chat",
+  "about": "Questions answered in text. The clock is a reader's: first token within a second, then twenty a second.",
+  "endpoint": "completions",
+  "streams": {"text": {"start": 1.0, "rate": 20, "tolerance": [0.25, 0.5, 1.0]}},
+  "request": {"max_tokens": 128, "temperature": 0, "ignore_eos": true},
+  "inputs": [
+    "Explain how a page table maps virtual addresses to physical ones.",
+    "Why does a scheduler that orders by earliest deadline meet every deadline that can be met?",
+    "Describe what happens between a key press and a character appearing on screen.",
+    "What makes a stream different from a file?",
+    "How does a clock that drifts get corrected without going backwards?",
+    "Summarize why batching raises throughput and what it costs in latency.",
+    "What is the difference between preempting a task and cancelling it?",
+    "Explain backpressure to someone who has only used queues."
+  ]
+}

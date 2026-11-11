@@ -505,7 +505,6 @@ class Moshi(Stepper):
             raise ValueError(f"{self.encoder} emits {b.arena.page_bytes(emit)}-byte pages, Moshi reads {CODEBOOKS * 4}-byte ones")
         self.feeds = b.arena.pages(emit, (CODEBOOKS,), torch.int32)
         self.feed_ppc = self.feeds.shape[1]
-        self.generator = lm.generator
         self.graphs = self.prefill = None
         self.buckets = [n for n in BUCKETS if n <= lm.manifest.max_batch_size]
         self.inputs = torch.zeros(self.buckets[-1], self.cfg.dim, dtype=self.dtype, device=b.device)
@@ -530,13 +529,14 @@ class Moshi(Stepper):
 
         B = self.buckets[-1]
         for temperature in (self.sampling["temperature"], 0.0):
-            rows = [SimpleNamespace(sample=True, sampling={**self.sampling, "temperature": temperature}, context=[], tokens=[])
+            rows = [SimpleNamespace(sample=True, sampling={**self.sampling, "temperature": temperature}, context=[], tokens=[],
+                                    session=0, start=0)
                     for _ in range(B)]
             sm = Sampling.build(rows, self.device)
             logits = torch.randn(B, self.cfg.text_card, device=self.device, dtype=self.dtype)
-            text = sample(logits, sm, self.generator)
+            text = sample(logits, sm)
             hidden = torch.zeros(B, self.cfg.dim, dtype=self.dtype, device=self.device)
-            self._predict(hidden, text, [temperature <= 0] * B).cpu()
+            self._predict(hidden, text, [temperature <= 0] * B, sm).cpu()
             text.cpu()
         self.feeds[0, :B].cpu()
         torch.cuda.synchronize(self.device)
@@ -561,7 +561,7 @@ class Moshi(Stepper):
             graph.replay()  # the first replay uploads the graph: here, not on a call's first frame
             self.predictions[n] = (graph, buf, out)
 
-    def _predict(self, hidden: torch.Tensor, text: torch.Tensor, greedy: list[bool]) -> torch.Tensor:
+    def _predict(self, hidden: torch.Tensor, text: torch.Tensor, greedy: list[bool], sm: Sampling) -> torch.Tensor:
         """The depformer over B rows: a captured graph for the bucket on CUDA, the same code eagerly elsewhere."""
         B = hidden.shape[0]
         n = next((b for b in self.buckets if b >= B), None) if self.predictions else None
@@ -572,8 +572,9 @@ class Moshi(Stepper):
             buf["greedy"][:B] = self.greedy[:B]
         else:
             buf["greedy"][:B] = torch.tensor(greedy, device=self.device)
-            u = torch.rand(buf["noise"].shape, device=self.device, generator=self.generator).clamp_(1e-20, 1)
-            buf["noise"].copy_(-torch.log(-torch.log(u)))
+            levels, _, k = buf["noise"].shape  # each row's noise is its session's own: Sampling.uniforms
+            u = sm.uniforms(levels, k).transpose(0, 1).to(self.device).clamp_(1e-20, 1)
+            buf["noise"][:, : u.shape[1]].copy_(-torch.log(-torch.log(u)))
         if graph is None:
             codes = self.depformer.predict(buf)
         else:
@@ -640,10 +641,10 @@ class Moshi(Stepper):
         if not sm.rows:
             return outs
         mark("forward")
-        text = sample(logits, sm, self.generator)
+        text = sample(logits, sm)
         mark("sample")
         greedy = [steps[i].sampling["temperature"] <= 0 for i in sm.rows]
-        codes = self._predict(h, text, greedy).cpu().numpy()
+        codes = self._predict(h, text, greedy, sm).cpu().numpy()
         mark("predict")
         said = [steps[i] for i in sm.rows]
         text = text.cpu().numpy()  # one copy for every row's token; a `text[j]` a row is a sync a row

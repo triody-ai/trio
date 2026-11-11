@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Qwen2.5-Omni head to head on this box: vLLM-Omni (as shipped, then with CUDA graphs), then omni,
-# same prompts, same client (bench/pipelines.py omni --url), at 1, 2, 4 and 8 spoken answers at once.
+# same prompts, same client (omni.bench.client, the spoken-chat workload), at 1, 2, 4 and 8 spoken answers at once.
 # Writes bench/results/omni-compare/<engine>-c<N>.json and prints one table.
 #
 #   scripts/pod_omni_compare.sh Qwen/Qwen2.5-Omni-3B
@@ -39,11 +39,11 @@ wait_up() {
 # One engine at every level: a warm-up, then each prompt N times at once.
 sweep() {
     local name=$1 format=$2
-    python bench/pipelines.py omni "$model" --url "http://127.0.0.1:$port" --format "$format" --system "$system" \
-        --temperature 0 --text "$warm" > /dev/null
+    local ask=(python -m omni.bench.client --workload spoken-chat --model "$model" --url "http://127.0.0.1:$port"
+               --set "audio={\"format\": \"$format\"}" --set temperature=0 --system "$system")
+    "${ask[@]}" --sessions 1 --text "$warm" > /dev/null
     for c in $levels; do
-        python bench/pipelines.py omni "$model" --url "http://127.0.0.1:$port" --format "$format" --system "$system" \
-            --temperature 0 --concurrency "$c" --text "${prompts[@]}" > "$out/$name-c$c.json"
+        "${ask[@]}" --sessions $((c * ${#prompts[@]})) --text "${prompts[@]}" > "$out/$name-c$c.json"
     done
 }
 
@@ -73,12 +73,11 @@ kill $server; wait $server 2>/dev/null || true
 python - "$out" "$levels" <<'PY'
 import json, sys
 out, levels = sys.argv[1], sys.argv[2].split()
-print(f"{'engine':>12} {'N':>3} {'first audio':>12} {'worst':>7} {'rtf':>6} {'worst':>6} {'silence':>8}")
+print(f"{'engine':>12} {'N':>3} {'first audio':>12} {'worst':>7} {'rtf':>6} {'worst':>6} {'latest':>8}")
 for engine in ("vllm", "vllm-graphs", "omni"):
     for c in levels:
-        rows = json.load(open(f"{out}/{engine}-c{c}.json"))["results"]
-        mean = lambda k: sum(r[k] or 0 for r in rows) / len(rows)
-        worst = lambda k: max(r[k] or 0 for r in rows)
-        print(f"{engine:>12} {c:>3} {mean('audio_at_s'):>11.2f}s {worst('audio_at_s'):>6.2f}s {mean('rtf'):>6.2f} "
-              f"{worst('rtf'):>6.2f} {mean('stall_s'):>7.2f}s")
+        r = json.load(open(f"{out}/{engine}-c{c}.json"))
+        a = r["streams"]["audio"]
+        print(f"{engine:>12} {c:>3} {a['ttft']['p50']:>11.2f}s {a['ttft']['max']:>6.2f}s {a['rtf']['p50']:>6.2f} "
+              f"{a['rtf']['max']:>6.2f} {max(r['lateness']['max'], 0):>7.2f}s")
 PY

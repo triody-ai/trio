@@ -1,0 +1,128 @@
+{
+ "gpu": "NVIDIA H100 80GB HBM3",
+ "vllm_omni": "0.32.0",
+ "workload": {
+  "name": "call",
+  "hash": "5182e23aaa4ff42a"
+ },
+ "deploy": "async_chunk: true\nconnectors:\n  connector_of_shared_memory:\n    extra:\n      codec_chunk_frames: 1\n      codec_streaming: true\n      initial_codec_chunk_frames: 1\n    name: SharedMemoryConnector\nduplex_session:\n  max_sessions: 24\npipeline: personaplex\nplatforms:\n  npu:\n    stages:\n    - enforce_eager: false\n      stage_id: 0\nsession_mode: duplex\nstages:\n- async_scheduling: false\n  default_sampling_params:\n    max_tokens: 3000\n    repetition_penalty: 1.0\n    seed: 42\n    temperature: 0.0\n    top_k: 1\n  devices: '0'\n  enable_prefix_caching: false\n  gpu_memory_utilization: 0.75\n  hf_overrides:\n    depformer_cuda_graphs: true\n    mimi_cuda_graphs: true\n  max_model_len: 3000\n  max_num_batched_tokens: 512\n  max_num_seqs: 24\n  output_connectors:\n    to_stage_1: connector_of_shared_memory\n  skip_tokenizer_init: true\n  stage_id: 0\n  trust_remote_code: true\n- async_scheduling: true\n  default_sampling_params:\n    max_tokens: 65536\n    repetition_penalty: 1.0\n    seed: 42\n    temperature: 0.0\n    top_k: -1\n    top_p: 1.0\n  devices: '0'\n  enable_prefix_caching: false\n  enforce_eager: true\n  gpu_memory_utilization: 0.17\n  hf_overrides:\n    mimi_cuda_graphs: true\n  input_connectors:\n    from_stage_0: connector_of_shared_memory\n  max_model_len: 65536\n  max_num_batched_tokens: 65536\n  max_num_seqs: 26\n  skip_tokenizer_init: true\n  stage_id: 1\n  trust_remote_code: true\n",
+ "runs": [
+  {
+   "sessions": 8,
+   "on_time": [
+    0,
+    0,
+    0
+   ],
+   "failed": {},
+   "lateness": {
+    "p50": 0.14380787300002318,
+    "p95": 0.1535930970000372,
+    "p99": 0.16321915100002826,
+    "max": 0.184629957000011
+   },
+   "late": [
+    {
+     "arrivals": 2992,
+     "late": 2992,
+     "last": 373
+    },
+    {
+     "arrivals": 2992,
+     "late": 2992,
+     "last": 373
+    },
+    {
+     "arrivals": 2992,
+     "late": 42,
+     "last": 268
+    }
+   ],
+   "frames": 2992,
+   "client_lag": {
+    "p50": 0.0022131950000385814,
+    "p95": 0.0052241370000292164,
+    "p99": 0.006534325000036034,
+    "max": 0.014130432000015958
+   }
+  },
+  {
+   "sessions": 16,
+   "on_time": [
+    0,
+    0,
+    0
+   ],
+   "failed": {},
+   "lateness": {
+    "p50": 0.18584728099999737,
+    "p95": 0.20674663699996643,
+    "p99": 0.21191699899996586,
+    "max": 0.2919237039999825
+   },
+   "late": [
+    {
+     "arrivals": 5984,
+     "late": 5984,
+     "last": 373
+    },
+    {
+     "arrivals": 5984,
+     "late": 5984,
+     "last": 373
+    },
+    {
+     "arrivals": 5984,
+     "late": 4828,
+     "last": 373
+    }
+   ],
+   "frames": 5984,
+   "client_lag": {
+    "p50": 0.002772158999967189,
+    "p95": 0.008786725999998524,
+    "p99": 0.01069523700000019,
+    "max": 0.0130016139999789
+   }
+  },
+  {
+   "sessions": 24,
+   "on_time": [
+    0,
+    0,
+    0
+   ],
+   "failed": {},
+   "lateness": {
+    "p50": 0.21595118799999824,
+    "p95": 0.2562009589999814,
+    "p99": 0.2840239729999787,
+    "max": 0.4116924030000018
+   },
+   "late": [
+    {
+     "arrivals": 8976,
+     "late": 8976,
+     "last": 373
+    },
+    {
+     "arrivals": 8976,
+     "late": 8976,
+     "last": 373
+    },
+    {
+     "arrivals": 8976,
+     "late": 8668,
+     "last": 373
+    }
+   ],
+   "frames": 8976,
+   "client_lag": {
+    "p50": 0.003548596999976894,
+    "p95": 0.012383531999976327,
+    "p99": 0.015140227999992817,
+    "max": 0.01801652899997208
+   }
+  }
+ ]
+}

@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+The ruler, after [docs/BENCH.md](docs/BENCH.md). `omni bench <pipeline>`
+starts the server as `omni serve` would and measures it from outside:
+the client writes down when each position arrived and nothing else, and
+every number is a reading of that record. Lateness against each
+stream's clock, the sessions a machine keeps on time (the capacity, at
+three grades of tolerance), and TTFT, ITL, TPOT, E2EL and RTF as
+`vllm bench serve` defines them. A workload is a file
+(`omni/bench/workloads/`); each session's input opens with a mark of
+its own, so a prompt seen before does not make a second run faster.
+
+The engine keeps a journal of what it told the scheduler
+(`omni/journal.py`). Read, it says where the time before a position
+went, node by node, waiting and computing, and the pieces sum to the
+whole. Replayed into a fresh scheduler on a clock that is only a
+number, it is the run again on a CPU in seconds, with more sessions or
+cheaper steps if asked; `omni bench` reports the capacity the replay
+predicts beside the one it measured.
+
+Sampling no longer depends on the batch. A draw is a function of its
+session, its position and which draw it is (`omni.batch.uniform`),
+where a generator shared by the batch made a session's tokens depend
+on who else was in it. Seeded outputs change once, with this.
+
 The vocabulary, after [docs/NAMING.md](docs/NAMING.md): what omni does
 as vLLM does is said as vLLM says it, and what it does of its own has a
 word of its own. A request is a **session** (`Engine.open`, which returns

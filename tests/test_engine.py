@@ -194,3 +194,44 @@ def test_an_abort_does_not_end_a_request_under_its_step():
     other = engine.open(pipeline.llm("count"), {"count": ("tokens", [1])}, {"count": {"max_new": 2, "eos": []}})
     drive(engine)
     assert session in keeper.ended and other in keeper.ended
+
+
+def test_input_that_comes_while_a_batch_is_held_is_ticked_for_at_once():
+    """Two dated sessions, the second's frame 20 ms behind the first's.  The first's step is held for the second
+    (a step is paid for once), and goes when the second has come, not when the hold would have run out: the
+    wake that input gives a held engine used to be slept through."""
+
+    class Frame(Stepper):
+        manifest = Manifest(name="frame", stride=1, max_num_batched_tokens=64, max_batch_size=4, period=0.001)
+
+        def bind(self, binding: Binding) -> None:
+            self.batches = []
+
+        def step(self, steps):
+            self.batches.append((time.monotonic(), len(steps)))
+            return [[(("bytes", b"\0"), 1)] for _ in steps]
+
+    p = pipeline.Pipeline()
+    p.output(p.add("frame", p.input("mic", 8), outputs=("out",), buffer=8))
+    engine = Engine("cpu", memory=8 * MB, overlap=True)
+    stepper = Frame()
+    engine.add(stepper)
+    a, b = engine.open(p, {}), engine.open(p, {})
+    stop = threading.Event()
+    thread = threading.Thread(target=engine.run, args=(stop,), daemon=True)
+    thread.start()
+    try:
+        for session in (a, b):
+            clock = Clock(time.monotonic() + 0.5, 10.0)  # due in half a second: the hold would last that long
+            engine.clock(session, "mic", clock)
+            engine.clock(session, "frame.out", clock)
+        for session in (a, b):
+            engine.append(session, "mic", [(("bytes", b"\0"), 1)])
+            came = time.monotonic()
+            time.sleep(0.02)
+        time.sleep(0.15)
+        assert [n for _, n in stepper.batches] == [2]  # one step for both
+        assert stepper.batches[0][0] - came < 0.1  # and it went when the second came
+    finally:
+        stop.set()
+        thread.join()

@@ -50,10 +50,11 @@ function unb64(s) { const b = atob(s), a = new Uint8Array(b.length); for (let i 
 // The worklet hands 1920 samples of float at a time; here they become PCM16 and go up as a frame.
 const workletCode = `
 class Frames extends AudioWorkletProcessor {
-  constructor() { super(); this.buf = new Float32Array(${FRAME}); this.n = 0; }
+  constructor() { super(); this.buf = new Float32Array(${FRAME}); this.n = 0; this.skip = 0; this.port.onmessage = (e) => { this.skip += e.data; }; }
   process(inputs) {
     const x = inputs[0][0]; if (!x) return true;
     for (let i = 0; i < x.length; i++) {
+      if (this.skip > 0) { this.skip--; continue; }  // starting the frames later: these samples are let go, once
       this.buf[this.n++] = x[i];
       if (this.n === ${FRAME}) { this.port.postMessage(this.buf); this.buf = new Float32Array(${FRAME}); this.n = 0; }
     }
@@ -97,7 +98,9 @@ async function start() {
   };
   ws.onmessage = (e) => {
     const m = JSON.parse(e.data);
-    if (m.type === "response.output_audio.delta") play(unb64(m.delta));
+    // The server takes every call's frame on one beat and says when ours wait for it: start them that much later.
+    if (m.type === "session.updated" && m.session.frame_early_ms) worklet.port.postMessage(Math.round(m.session.frame_early_ms * RATE / 1000));
+    else if (m.type === "response.output_audio.delta") play(unb64(m.delta));
     else if (m.type === "response.output_audio_transcript.delta") $("said").append(document.createTextNode(m.delta));
     else if (m.type === "error") $("state").textContent = m.error.message;
     else if (m.type === "response.done") stop();

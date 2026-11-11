@@ -1,0 +1,375 @@
+{
+ "gpu": "NVIDIA H100 80GB HBM3",
+ "vllm_omni": "0.32.0",
+ "workload": {
+  "name": "call-spread",
+  "hash": "261538acb8425aac"
+ },
+ "clock": "a frame later than the workload's: see the note in scripts/modal_omni_compare.py::calls",
+ "deploy": "async_chunk: true\nconnectors:\n  connector_of_shared_memory:\n    extra:\n      codec_chunk_frames: 1\n      codec_streaming: true\n      initial_codec_chunk_frames: 1\n    name: SharedMemoryConnector\nduplex_session:\n  max_sessions: 24\npipeline: personaplex\nplatforms:\n  npu:\n    stages:\n    - enforce_eager: false\n      stage_id: 0\nsession_mode: duplex\nstages:\n- async_scheduling: false\n  default_sampling_params:\n    max_tokens: 3000\n    repetition_penalty: 1.0\n    seed: 42\n    temperature: 0.0\n    top_k: 1\n  devices: '0'\n  enable_prefix_caching: false\n  gpu_memory_utilization: 0.75\n  hf_overrides:\n    depformer_cuda_graphs: true\n    mimi_cuda_graphs: true\n  max_model_len: 3000\n  max_num_batched_tokens: 512\n  max_num_seqs: 24\n  output_connectors:\n    to_stage_1: connector_of_shared_memory\n  skip_tokenizer_init: true\n  stage_id: 0\n  trust_remote_code: true\n- async_scheduling: true\n  default_sampling_params:\n    max_tokens: 65536\n    repetition_penalty: 1.0\n    seed: 42\n    temperature: 0.0\n    top_k: -1\n    top_p: 1.0\n  devices: '0'\n  enable_prefix_caching: false\n  enforce_eager: true\n  gpu_memory_utilization: 0.17\n  hf_overrides:\n    mimi_cuda_graphs: true\n  input_connectors:\n    from_stage_0: connector_of_shared_memory\n  max_model_len: 65536\n  max_num_batched_tokens: 65536\n  max_num_seqs: 26\n  skip_tokenizer_init: true\n  stage_id: 1\n  trust_remote_code: true\n",
+ "runs": [
+  {
+   "sessions": 24,
+   "each": [
+    {
+     "on_time": [
+      0,
+      0,
+      0
+     ],
+     "failed": {},
+     "lateness": {
+      "p50": 7.409395204000054,
+      "p95": 12.014719824000025,
+      "p99": 12.228681713999986,
+      "max": 12.252055349000035
+     },
+     "late": [
+      {
+       "arrivals": 7392,
+       "late": 7392,
+       "last": 309,
+       "where": {
+        "0": 24,
+        "1": 24,
+        "2": 24,
+        "3": 24,
+        "4": 24,
+        "5": 24,
+        "6": 24,
+        "7": 24,
+        "8": 24,
+        "9": 24,
+        "10": 24,
+        "11": 24,
+        "12": 24,
+        "13": 24,
+        "14": 24,
+        "15": 24,
+        "16": 24,
+        "17": 24,
+        "18": 24,
+        "19": 24,
+        "20": 24,
+        "21": 24,
+        "22": 24,
+        "23": 24
+       }
+      },
+      {
+       "arrivals": 7392,
+       "late": 7392,
+       "last": 309,
+       "where": {
+        "0": 24,
+        "1": 24,
+        "2": 24,
+        "3": 24,
+        "4": 24,
+        "5": 24,
+        "6": 24,
+        "7": 24,
+        "8": 24,
+        "9": 24,
+        "10": 24,
+        "11": 24,
+        "12": 24,
+        "13": 24,
+        "14": 24,
+        "15": 24,
+        "16": 24,
+        "17": 24,
+        "18": 24,
+        "19": 24,
+        "20": 24,
+        "21": 24,
+        "22": 24,
+        "23": 24
+       }
+      },
+      {
+       "arrivals": 7392,
+       "late": 7385,
+       "last": 309,
+       "where": {
+        "2": 24,
+        "3": 24,
+        "4": 24,
+        "5": 24,
+        "6": 24,
+        "7": 24,
+        "8": 24,
+        "9": 24,
+        "10": 24,
+        "11": 24,
+        "12": 24,
+        "13": 24,
+        "14": 24,
+        "15": 24,
+        "16": 24,
+        "17": 24,
+        "18": 24,
+        "19": 24,
+        "20": 24,
+        "21": 24,
+        "22": 24,
+        "23": 24,
+        "24": 24,
+        "25": 24
+       }
+      }
+     ],
+     "frames": 7392,
+     "client_lag": {
+      "p50": 0.0005720970000204773,
+      "p95": 0.0010860390000146936,
+      "p99": 0.0013440700000302286,
+      "max": 0.017278868000027536
+     },
+     "first_of_call_0": [
+      [
+       0,
+       0.2642
+      ],
+      [
+       1,
+       0.4068
+      ],
+      [
+       2,
+       0.5058
+      ],
+      [
+       3,
+       0.6256
+      ]
+     ]
+    },
+    {
+     "on_time": [
+      0,
+      0,
+      0
+     ],
+     "failed": {},
+     "lateness": {
+      "p50": 9.855944442000059,
+      "p95": 12.857077154000066,
+      "p99": 13.064652832000025,
+      "max": 13.089955188999962
+     },
+     "late": [
+      {
+       "arrivals": 7227,
+       "late": 7227,
+       "last": 302,
+       "where": {
+        "0": 24,
+        "1": 24,
+        "2": 24,
+        "3": 24,
+        "4": 24,
+        "5": 24,
+        "6": 24,
+        "7": 24,
+        "8": 24,
+        "9": 24,
+        "10": 24,
+        "11": 24,
+        "12": 24,
+        "13": 24,
+        "14": 24,
+        "15": 24,
+        "16": 24,
+        "17": 24,
+        "18": 24,
+        "19": 24,
+        "20": 24,
+        "21": 24,
+        "22": 24,
+        "23": 24
+       }
+      },
+      {
+       "arrivals": 7227,
+       "late": 7227,
+       "last": 302,
+       "where": {
+        "0": 24,
+        "1": 24,
+        "2": 24,
+        "3": 24,
+        "4": 24,
+        "5": 24,
+        "6": 24,
+        "7": 24,
+        "8": 24,
+        "9": 24,
+        "10": 24,
+        "11": 24,
+        "12": 24,
+        "13": 24,
+        "14": 24,
+        "15": 24,
+        "16": 24,
+        "17": 24,
+        "18": 24,
+        "19": 24,
+        "20": 24,
+        "21": 24,
+        "22": 24,
+        "23": 24
+       }
+      },
+      {
+       "arrivals": 7227,
+       "late": 7224,
+       "last": 302,
+       "where": {
+        "2": 24,
+        "3": 24,
+        "4": 24,
+        "5": 24,
+        "6": 24,
+        "7": 24,
+        "8": 24,
+        "9": 24,
+        "10": 24,
+        "11": 24,
+        "12": 24,
+        "13": 24,
+        "14": 24,
+        "15": 24,
+        "16": 24,
+        "17": 24,
+        "18": 24,
+        "19": 24,
+        "20": 24,
+        "21": 24,
+        "22": 24,
+        "23": 24,
+        "24": 24,
+        "25": 24
+       }
+      }
+     ],
+     "frames": 7227,
+     "client_lag": {
+      "p50": 0.0005800870000411962,
+      "p95": 0.0010942150000139428,
+      "p99": 0.001338447999996717,
+      "max": 0.011051252999983774
+     },
+     "first_of_call_0": [
+      [
+       0,
+       0.2885
+      ],
+      [
+       1,
+       0.3967
+      ],
+      [
+       2,
+       0.5178
+      ],
+      [
+       3,
+       0.6089
+      ]
+     ]
+    }
+   ]
+  }
+ ],
+ "warm_up": {
+  "sessions": 1,
+  "each": [
+   {
+    "on_time": [
+     0,
+     0,
+     0
+    ],
+    "failed": {},
+    "lateness": {
+     "p50": 0.033555538999991086,
+     "p95": 0.03950341099995258,
+     "p99": 0.20547184699998977,
+     "max": 0.41416850900000324
+    },
+    "late": [
+     {
+      "arrivals": 374,
+      "late": 14,
+      "last": 307,
+      "where": {
+       "0": 1,
+       "1": 1,
+       "2": 1,
+       "3": 1,
+       "4": 1,
+       "5": 1,
+       "61": 1,
+       "62": 1,
+       "269": 1,
+       "273": 1,
+       "274": 1,
+       "289": 1,
+       "299": 1,
+       "307": 1
+      }
+     },
+     {
+      "arrivals": 374,
+      "late": 5,
+      "last": 4,
+      "where": {
+       "0": 1,
+       "1": 1,
+       "2": 1,
+       "3": 1,
+       "4": 1
+      }
+     },
+     {
+      "arrivals": 374,
+      "late": 4,
+      "last": 3,
+      "where": {
+       "0": 1,
+       "1": 1,
+       "2": 1,
+       "3": 1
+      }
+     }
+    ],
+    "frames": 374,
+    "client_lag": {
+     "p50": 0.001036216999970918,
+     "p95": 0.0017890789999945866,
+     "p99": 0.0021186599999687417,
+     "max": 0.0021879159999826925
+    },
+    "first_of_call_0": [
+     [
+      0,
+      0.5742
+     ],
+     [
+      1,
+      0.5838
+     ],
+     [
+      2,
+      0.5914
+     ],
+     [
+      3,
+      0.6055
+     ]
+    ]
+   }
+  ]
+ }
+}
