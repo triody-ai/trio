@@ -16,6 +16,8 @@ CESIUM_REFERENCE_KERNELS=1 pytest ...            # force torch reference kernels
 modal run scripts/modal_gpu.py                 # GPU tests (-m gpu) on Modal; see the script's docstring for --gen/--speech/--voices/--trace etc.
 ```
 
+While working, run the tests of what you touched, not the suite: CONTRIBUTING.md has the table (a change to `core/` is `cargo test` and two Python files). Everything is for once, before a pull request, and CI runs what a change touches (`.github/workflows/ci.yml`). A test that waits a while and looks is not written: see "What a test is for" there.
+
 Test markers: `gpu` needs CUDA, `model` downloads weights. There is no GPU locally; GPU work goes through `scripts/modal_*.py` or the `scripts/pod_*.sh` scripts on a rented box.
 
 CLI (`cesium.cli`): `cesium serve <model>` (the pipeline is read from the checkpoint; `--pipeline` overrides, `--device cuda:0,cuda:1 --gpu-memory-utilization 0.9,0.6` fit a machine), `cesium models` (what is served), `cesium generate`, `cesium explain <pipeline>` (prints a pipeline), `cesium convert-dit`.
