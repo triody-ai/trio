@@ -160,7 +160,10 @@ call's first half-minute it takes 20. An hour of 64 calls there
 no call was dropped, and the server handed no frame over late. Its
 callers, on the same machine, heard a frame 68 ms after the microphone
 gave it (the median; 94 ms at the 99th percentile, 113 ms at worst):
-within two frame times, and for most calls not always within one.
+within two frame times, and for most calls not always within one. An
+hour of 48 calls had none late either, and its callers heard a frame
+52 ms after (67 ms at the 99th percentile, 82 ms at worst): 43 of the
+48 had every frame of the hour within one frame time.
 Measure with calls as long as yours
 (`cesium bench personaplex --workload call-hour`), and set `--sessions`
 to what that says.

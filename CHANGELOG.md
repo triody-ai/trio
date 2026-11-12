@@ -114,8 +114,9 @@ until the weights were rounding error: a server of calls whose windows
 had filled then took a row alone to cost nothing, split every batch into
 its rows, and handed over a ninth of the frames it owed: an hour of 48
 calls on an H200 had half its frames late for it. The fit now forgets
-only along what it is shown, and an hour of 64 calls, which had 0.17% of
-its frames late before, has none in 2 880 000.
+only along what it is shown: that hour of 48 has none late in
+2 160 000, and an hour of 64 calls, which had 0.17% of its frames late
+before, none in 2 880 000.
 
 A call that misses a beat takes its clock with it. A frame of
 microphone that came too late for its beat put every frame after it a
