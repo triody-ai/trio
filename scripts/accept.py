@@ -4,6 +4,7 @@ running calls.
     cesium serve nvidia/personaplex-7b-v1 --sessions 64 &
     python scripts/accept.py --calls 80                       # more calls than it holds
     python scripts/accept.py --calls 64 --then 64 --after 25  # a second wave while the first is talking
+    python scripts/accept.py --calls 64 --then 64 --after 25 --then-settle 0  # and speaking as it picks up
     python scripts/accept.py --calls 64 --scrape 5            # with /metrics read five times a second
     python scripts/accept.py --calls 64 --seconds 3600        # an hour of calls
 
@@ -105,16 +106,16 @@ async def main(a: argparse.Namespace, room) -> dict:
                              int(m.get(f"cesium:positions_late_total{{{STREAM}}}", 0) - before.get(f"cesium:positions_late_total{{{STREAM}}}", 0))))
                 await asyncio.sleep(1 / a.scrape)
 
-        async def ring(calls: int, seconds: float, after: float):
+        async def ring(calls: int, seconds: float, after: float, settle: float | None = None):
             await asyncio.sleep(after)
-            this = replace(w, request=w.request | {"seconds": seconds})
+            this = replace(w, request=w.request | {"seconds": seconds} | ({} if settle is None else {"settle": settle}))
             return this, await drive(a.url, a.model, this, this.sessions(calls, uuid.uuid4().hex))
 
         ready = (await http.get("/ready")).json()
         before = await metrics()
         began = time.monotonic()
         watcher = asyncio.ensure_future(scraping()) if a.scrape else None
-        waves = [ring(a.calls, a.seconds, 0.0)] + ([ring(a.then, a.then_seconds, a.after)] if a.then else [])
+        waves = [ring(a.calls, a.seconds, 0.0)] + ([ring(a.then, a.then_seconds, a.after, a.then_settle)] if a.then else [])
         ran = await asyncio.gather(*waves)
         if watcher is not None:
             watcher.cancel()
@@ -143,6 +144,8 @@ if __name__ == "__main__":
     p.add_argument("--then", type=int, default=0, help="a second wave of this many")
     p.add_argument("--after", type=float, default=25.0, help="seconds after the first: while it is talking")
     p.add_argument("--then-seconds", type=float, default=30.0)
+    p.add_argument("--then-settle", type=float, help="seconds a caller of the second wave waits before speaking, where the workload "
+                                                      "has 15: 0 is a caller that speaks as it picks up, its prompt unread")
     p.add_argument("--spread", action="store_true", help="callers out of step (the call-spread workload)")
     p.add_argument("--message-ms", type=float, default=20.0, help="how much of the microphone a message carries")
     p.add_argument("--scrape", type=float, default=0.0, help="read /metrics this many times a second meanwhile")
