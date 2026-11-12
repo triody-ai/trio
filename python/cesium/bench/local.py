@@ -31,7 +31,8 @@ def serve(server, port: int):
     from ..server import create_app
 
     http = uvicorn.Server(uvicorn.Config(create_app(server), host="127.0.0.1", port=port, log_level="warning"))
-    threading.Thread(target=http.run, daemon=True).start()
+    http.thread = threading.Thread(target=http.run, daemon=True)
+    http.thread.start()
     for _ in range(300):
         try:
             if httpx.get(f"http://127.0.0.1:{port}/health", timeout=1).status_code == 200:
@@ -185,6 +186,7 @@ def bench(pipeline: str, model: str | None = None, device: str = "cuda", workloa
     finally:
         if http is not None:
             http.should_exit = True
+            http.thread.join(timeout=30)  # until the port is free: the next bench in this process takes the same one
             server.close()
 
 
