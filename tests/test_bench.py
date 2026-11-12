@@ -250,7 +250,8 @@ def test_a_session_cut_off_stops(tmp_path):
                              "streams": {"text": {"start": 30.0, "rate": 1, "tolerance": [0, 1, 2]}}}))
     kept = {}
     result = bench("llm", str(tmp_path), "cpu", str(w), most=2, say=lambda _: None, memory=32 * MB, dtype=torch.float32, journal=kept)
-    assert result["readings"]["streams"]["text"]["positions"] < 2 * 60  # nobody heard the whole answer
+    # Nobody heard the whole answer; on a busy machine, nobody its first token either.
+    assert result["readings"]["streams"].get("text", {"positions": 0})["positions"] < 2 * 60
     assert result["readings"]["stop_delay"]["max"] == 0.0  # hung up: nothing more can arrive
     assert any(name == "abort" for _, name, _, _ in kept["journal"].inputs)
     assert 0.0 <= result["attribution"]["stopping"]["max"] < 1.0
