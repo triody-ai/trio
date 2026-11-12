@@ -139,12 +139,29 @@ pub struct Manifest {
 /// A stepper's programs for chunks of prompts: a batch of chunks is at most `rows` of them, run as the
 /// smallest program of `tokens` (ascending) that holds the batch's.  Such a stepper gets a batch of chunks or
 /// a batch of single positions and never one of both, since a batch of both would run every row as the slower
-/// kind.  And what a batch of chunks takes is then what its program takes, whatever is in it, which the
+/// kind; positions go first, so this is for a stepper whose positions come on the world's clock and leave
+/// time between them.  And what a batch of chunks takes is then what its program takes, whatever is in it, which the
 /// scheduler sees once and knows: a batch that has to end by some time is given the program that does.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Chunks {
     pub rows: u32,
     pub tokens: Vec<u32>,
+}
+
+impl NodeState {
+    /// Still in its prompt: nothing said yet, and positions of the prompt left to compute.
+    fn in_prompt(&self) -> bool {
+        match self {
+            NodeState::Autoregressive {
+                tokens,
+                num_computed_tokens,
+                generated,
+                reading,
+                ..
+            } => *generated == 0 && *num_computed_tokens < prompt_of(tokens, *generated, reading),
+            _ => false,
+        }
+    }
 }
 
 impl StepKind {
@@ -367,6 +384,8 @@ enum NodeState {
         /// Full blocks already published to the content index.
         indexed: usize,
         hashes: Vec<u64>,
+        /// What the first block's hash starts from (`build`).
+        seed: u64,
         generated: u32,
         sampling: SamplingParams,
         reading: Option<Reading>,
@@ -783,11 +802,22 @@ impl Scheduler {
                         ),
                         _ => return Err(format!("node {} needs a prompt of tokens", node.name)),
                     };
-                    let hashes = if reads {
-                        Vec::new()
-                    } else {
-                        block_hashes(&tokens, tpp as usize, 0, &[])
-                    };
+                    // What the prompt's pages are found by in the index: the stepper, what conditions the
+                    // node (a voice, a persona), and the tokens so far.  A placeholder is filled from the
+                    // stream the node reads, which the tokens do not say, so the prompt is indexed up to its
+                    // first.  A cond of pages is content no one can name (its pages are another's the
+                    // moment they are freed), so it is named by when it came, which is nobody else's.
+                    let mut seed = DefaultHasher::new();
+                    stepper.hash(&mut seed);
+                    match &cond {
+                        Some(Payload::Tokens(t)) => t.hash(&mut seed),
+                        Some(Payload::Bytes(b)) => b.hash(&mut seed),
+                        Some(Payload::Pages { pages, .. }) => (pages, now_ns).hash(&mut seed),
+                        None => {}
+                    }
+                    let seed = seed.finish();
+                    let plain = tokens.iter().position(|&t| t < 0).unwrap_or(tokens.len());
+                    let hashes = block_hashes(&tokens[..plain], tpp as usize, 0, &[], seed);
                     NodeState::Autoregressive {
                         tokens,
                         num_computed_tokens: 0,
@@ -796,6 +826,7 @@ impl Scheduler {
                         state: Vec::new(),
                         indexed: 0,
                         hashes,
+                        seed,
                         generated: 0,
                         sampling: sampling.get(&n).cloned().unwrap_or_default(),
                         reading,
@@ -1187,6 +1218,12 @@ impl Scheduler {
         }
         cands.sort_unstable();
         let all_dated = cands.last().unwrap().0 != u64::MAX;
+        // On a stepper that runs chunks of prompts apart, a conversation under way goes before a prompt,
+        // whatever their deadlines: a session whose prompt is unread is late of its own making, and the
+        // batch is of the kind of its first step.
+        if spec.chunks.is_some() {
+            cands.sort_by_key(|&(_, _, id, n)| self.sessions[&id].nodes[n].in_prompt());
+        }
 
         let mut steps: Vec<Step> = Vec::new();
         let mut total = Resource::default();
@@ -1224,11 +1261,12 @@ impl Scheduler {
                 None => continue,
             };
             // A stepper that runs chunks of prompts apart (`Manifest::chunks`) gets a batch of chunks or a batch
-            // of positions, whichever its most urgent step is, and of chunks as many rows as a program takes.
-            // A stepper runs a batch to its end, so a chunk that could wait (it has no deadline, or a later
-            // one than the step the world is about to give) goes only in a program that will be over by when
-            // that step has to start: the batch is filled to that program's tokens, and where none will be
-            // over the chunk waits.
+            // of positions, positions when there are any, and of chunks as many rows as a program takes.
+            // A stepper runs a batch to its end, so a chunk goes only in a program that will be over by when
+            // the step the world is about to give has to start: the batch is filled to that program's
+            // tokens, and where none will be over the chunk waits.  Whatever deadline the chunk has: a call
+            // that speaks before its prompt is read is late of its own making, and the calls that are
+            // talking are not made late for it.
             let mut step = step;
             let chunk = spec.chunks.is_some() && step.0.chunk();
             if let Some(programs) = &spec.chunks {
@@ -1244,7 +1282,7 @@ impl Scheduler {
                     break;
                 }
             }
-            if let (true, Some((due, go))) = (chunk, ahead.filter(|&(due, _)| deadline > due)) {
+            if let (true, Some((due, go))) = (chunk, ahead) {
                 let left = go.saturating_sub(now_ns) as f64 / 1e9;
                 let room = self
                     .program(stepper, left)
@@ -1715,13 +1753,14 @@ impl Scheduler {
                     }
                 }
                 let embeds = read_pages.unwrap_or_default();
-                // Cached KV cannot rebuild recurrent state, nor what a second output
-                // carries, so such nodes skip the index.
+                // Cached KV cannot rebuild recurrent state, nor the pages a step emits for its
+                // positions, so such nodes skip the index.  A node that reads a stream does not: its
+                // prompt is positions like any other's, and a call with the voice and the persona of one
+                // before it finds that call's prompt computed.
                 if *num_computed_tokens == 0
                     && pages.is_empty()
                     && spec.state_pages.is_none()
-                    && reading.is_none()
-                    && outputs.len() == 1
+                    && spec.emit.is_none()
                 {
                     // First step: reuse any cached prefix.
                     let mut cached = 0;
@@ -1930,6 +1969,7 @@ impl Scheduler {
                     state,
                     indexed,
                     hashes,
+                    seed,
                     generated,
                     sampling,
                     reading,
@@ -2024,7 +2064,8 @@ impl Scheduler {
                     *generated += 1;
                     let tpp = spec.tokens_per_page;
                     if reading.is_none() {
-                        let more = block_hashes(tokens, tpp as usize, tokens.len() - 1, hashes);
+                        let from = tokens.len() - 1;
+                        let more = block_hashes(tokens, tpp as usize, from, hashes, *seed);
                         hashes.extend(more);
                     }
                     session.streams[main]
@@ -2055,10 +2096,13 @@ impl Scheduler {
                 // Publish newly completed blocks.
                 let (class, tpp) = (spec.kv_class.unwrap(), spec.tokens_per_page);
                 let full = *num_computed_tokens / tpp as usize;
-                while *indexed < full
+                // Blocks that have a name (a node that reads a stream has them for its prompt only), and
+                // while the node still holds its first page: once its window has moved, its pages are no
+                // longer where their blocks say.
+                while *indexed < full.min(hashes.len())
                     && spec.state_pages.is_none()
-                    && reading.is_none()
-                    && spec.sliding_window == 0
+                    && spec.emit.is_none()
+                    && *base == 0
                 {
                     self.arena
                         .insert(hashes[*indexed], class, &pages[*indexed..*indexed + 1]);
@@ -2828,11 +2872,17 @@ fn arrived(prompt: &[i32], num_computed_tokens: usize, head: u64) -> usize {
 }
 
 /// Chained hashes of every full block of `tokens` starting at block
-/// `from_token / tpp`, given the hashes of earlier blocks.
-fn block_hashes(tokens: &[i32], tpp: usize, from_token: usize, prev: &[u64]) -> Vec<u64> {
+/// `from_token / tpp`, given the hashes of earlier blocks; the first block's parent is `seed`.
+fn block_hashes(
+    tokens: &[i32],
+    tpp: usize,
+    from_token: usize,
+    prev: &[u64],
+    seed: u64,
+) -> Vec<u64> {
     let mut out = Vec::new();
     let mut b = from_token / tpp;
-    let mut parent = if b == 0 { 0 } else { prev[b - 1] };
+    let mut parent = if b == 0 { seed } else { prev[b - 1] };
     while (b + 1) * tpp <= tokens.len() {
         if b < prev.len() {
             parent = prev[b];
@@ -4057,6 +4107,7 @@ mod tests {
                     state: vec![],
                     indexed: 0,
                     hashes: vec![],
+                    seed: 0,
                     generated: 0,
                     sampling: Default::default(),
                     reading: None,
@@ -4361,14 +4412,14 @@ mod tests {
     #[test]
     fn block_hashes_chain_and_resume() {
         let t: Vec<i32> = (0..10).collect();
-        let all = block_hashes(&t, 4, 0, &[]);
+        let all = block_hashes(&t, 4, 0, &[], 0);
         assert_eq!(all.len(), 2);
-        let first = block_hashes(&t[..5], 4, 0, &[]);
-        let rest = block_hashes(&t, 4, 5, &first);
+        let first = block_hashes(&t[..5], 4, 0, &[], 0);
+        let rest = block_hashes(&t, 4, 5, &first, 0);
         assert_eq!(first.len(), 1);
         assert_eq!(rest.len(), 1);
         assert_eq!([first, rest].concat(), all);
-        let other = block_hashes(&[0, 1, 2, 3, 9, 9, 9, 9], 4, 0, &[]);
+        let other = block_hashes(&[0, 1, 2, 3, 9, 9, 9, 9], 4, 0, &[], 0);
         assert_eq!(other[0], all[0]);
         assert_ne!(other[1], all[1]);
     }
@@ -6069,7 +6120,8 @@ mod fed_tests {
             s.open(
                 id,
                 whole,
-                HashMap::from([(0, Payload::Tokens(vec![5; tokens]))]),
+                // A prompt of its own: one like another's would find the other's pages (the index).
+                HashMap::from([(0, Payload::Tokens(vec![id as i32; tokens]))]),
                 HashMap::from([(0, sampling)]),
                 HashMap::new(),
                 HashMap::new(),
@@ -6153,6 +6205,14 @@ mod fed_tests {
         // until it has run; it took 30.
         prompt(&mut s, 2, 20);
         assert_eq!(s.took(1), [(2, Some(0.001)), (4, None), (8, None)]);
+        // Nor does a clock of its own change anything, one that is already running: a session whose prompt
+        // is unread is late of its own making, and gives way all the same.
+        let running = Clock {
+            start_ns: 0,
+            rate: 10.0,
+            lead_ns: 0,
+        };
+        s.clock(2, 0, running).unwrap();
         let l = s.schedule(at(50));
         assert_eq!(rows(&l), [(2, 8)]);
         s.complete(l[0].id, vec![StepOutput::Nothing], 0.030)
@@ -6184,6 +6244,66 @@ mod fed_tests {
         // would go as far as the stepper takes: what is late whatever is done holds nothing up.
         assert_eq!(s.ahead(1, due + 100_000_000), None);
         assert_eq!(rows(&s.schedule(due + 100_000_000)), [(2, 8)]);
+    }
+
+    #[test]
+    fn a_call_finds_the_prompt_of_a_call_like_it_computed() {
+        let (mut s, page_class, _) = calls();
+        // A call with a prompt of six positions, three pages of KV, conditioned on a voice.
+        let call = |s: &mut Scheduler, id: u64, voice: &[u8]| {
+            let mut p = Pipeline::default();
+            let mic = p.input("mic");
+            let heard = p.add("encoder", "encoder", Some(mic), &["pages"], 64)[0];
+            p.outputs = p.add("lm", "lm", Some(heard), &["text"], 64);
+            let sampling = SamplingParams {
+                max_new: 1 << 30,
+                eos: vec![0],
+                ..Default::default()
+            };
+            s.open(
+                id,
+                p,
+                HashMap::from([(1, Payload::Tokens(vec![7; 6]))]),
+                HashMap::from([(1, sampling)]),
+                HashMap::new(),
+                HashMap::from([(1, Payload::Bytes(voice.to_vec()))]),
+                0,
+                HashMap::new(),
+            )
+            .unwrap();
+        };
+        // The step of its prompt: (how many tokens, from where, on which pages).
+        let prompt = |s: &mut Scheduler| {
+            let l = s.schedule(0);
+            let read = match &l[0].steps[0].kind {
+                StepKind::Autoregressive {
+                    tokens,
+                    start,
+                    pages,
+                    ..
+                } => (tokens.len(), *start, pages.clone()),
+                _ => unreachable!(),
+            };
+            s.complete(l[0].id, vec![StepOutput::Nothing], 0.001)
+                .unwrap();
+            read
+        };
+        // The first call of a voice reads its prompt whole, and hangs up.
+        call(&mut s, 1, b"alto");
+        let (tokens, start, pages) = prompt(&mut s);
+        assert_eq!((tokens, start, pages.len()), (6, 0, 3));
+        s.abort(1, "aborted");
+        // The next call of that voice finds the prompt's pages and reads its last position only (as a
+        // prompt that is found whole always does); they are the first call's pages, which outlived it.
+        call(&mut s, 2, b"alto");
+        assert_eq!(prompt(&mut s), (1, 5, pages.clone()));
+        s.abort(2, "aborted");
+        // A call of another voice has the same positions and none of the pages.
+        call(&mut s, 3, b"bass");
+        let (tokens, start, other) = prompt(&mut s);
+        assert_eq!((tokens, start), (6, 0));
+        assert!(other.iter().all(|p| !pages.contains(p)));
+        let _ = page_class;
     }
 
     #[test]
