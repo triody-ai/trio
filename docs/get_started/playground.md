@@ -43,10 +43,14 @@ playground/start.sh Qwen/Qwen2.5-0.5B-Instruct
 
 ## What the page is
 
-The playground asks the server what it makes (`/v1/models`) and gives the
-page for it:
+![The playground on a call, with 63 other calls on the same GPU](playground.png)
 
-| The server makes | The page |
+There is one page, with two halves.
+
+**Yours.** The page asks the server what it makes (`/v1/models`) and
+becomes that:
+
+| The server makes | Your half is |
 |---|---|
 | Full-duplex speech (PersonaPlex) | A call: pick a voice, say who the model is, talk, interrupt |
 | Text and speech (Qwen3-Omni, Qwen2.5-Omni) | A conversation that answers aloud, with a WAV or a picture attached where the model takes one |
@@ -55,9 +59,60 @@ page for it:
 | Images (DiT) | A class in, a picture out |
 | Video (MiniMax-H3) | A description in, a video that plays while it is made |
 
-The pages are two files in `playground/frontend/`, plain HTML and
-JavaScript with nothing to build: `realtime.html` is the call and
-`index.html` is everything else.
+**The room.** Everyone else the server holds while you use it. A server's
+claim is not that one session is fast but that many are on time at once,
+so the page lets you fill the server and watch. Move the dial and the
+playground opens that many other sessions against the server, over the
+same API as yours. Every disc is one of them, as large as it is loud.
+Click a disc to listen in; a call is heard with the call it talks to,
+both sides, and both are ringed.
+
+| The server makes | A session in the room is | The page reads |
+|---|---|---|
+| Full-duplex speech | A call. Calls come in pairs and each hears the other, so two of the model talk | How much is on time; calls at once; microphone to speaker, median and 99th percentile |
+| Speech | A sentence to say, then another | How much is on time; voices at once; seconds of audio made a second; time to first sound |
+| Text, or text and speech | A question, then another | Tokens a second; conversations at once; time to first token |
+
+**On time** is yours to say. Under the discs is where every delay of
+the last 30 seconds fell, and a line: what fell within the line is on
+time. The line starts at one frame of audio, 80 ms, which is the
+benchmark's (`cesium bench`), and has a mark at each delay people are
+known to notice:
+
+| Line | |
+|---|---|
+| 80 ms | One frame of audio: the model's frame is here before the next is due |
+| 150 ms | ITU-T G.114: under this, mouth to ear, most callers notice no delay |
+| 200 ms | About the pause people leave between turns when they talk |
+| 400 ms | ITU-T G.114: the most a call should have, end to end |
+
+A call's delay is read as the benchmark reads it: frame k of the
+model's voice is due when the microphone has given its frame k. A call
+is read from its first frame within a frame of when it was due (before
+that it is ringing: the model reads who it is), or from 20 s in at the
+latest, so a server that cannot keep up shows. A piece of speech is
+delayed by as long as its listener had nothing to play. Text has no
+clock. The room's delays are measured where the playground runs; your
+own call's reading, under the button, is through your own connection
+and is not in the room's.
+
+The picture above is one H200 with `nvidia/personaplex-7b-v1`: the call
+on the left and 63 others, every frame of the last 30 seconds within
+80 ms, 40 ms median and 73 ms at the 99th percentile. A single run,
+taken a minute after the room filled; while 63 calls dial at once a
+few frames in a thousand run past 80 ms.
+
+The arrow beside the dial starts every session in the room over: a
+call that has gone on for minutes is not what it was when it began.
+`http://localhost:7860/?others=64` opens the page with the room already
+full. The room is the server's, not a page's: every page open sees the
+same one, and it empties when the last page closes. A PersonaPlex
+server takes as many calls as it was started for (`--sessions`, 64
+unless said); one more is refused by itself, and the room says so.
+
+The page is plain HTML, CSS and JavaScript modules in
+`playground/frontend/`, with nothing to build. `playground/room.py` is
+the room.
 
 ## A server on another machine
 

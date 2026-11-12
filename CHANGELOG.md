@@ -30,6 +30,21 @@ attached, where the model takes them), speech, an image, or a video
 that plays while it is made, by what `/v1/models` says the server
 makes.
 
+Beside what you do on the page is the room: everyone else the server
+holds meanwhile. A dial says how many, the playground opens that many
+sessions against the server (calls in pairs that hear each other,
+questions, sentences to say) and reads each as `cesium bench` does, and
+the page draws every one: a disc as large as its session is loud. The
+large number is how much was on time; what on time means is a line on
+the chart of delays, at one frame (80 ms) unless moved. Click a disc to
+listen in. On one H200, PersonaPlex-7B: a call on the page and 63 in
+the room, every frame of half a minute within 80 ms, 43 ms median from
+microphone to speaker (a single run).
+
+A call more than a PersonaPlex server has slots for is refused by
+itself, with a message. It was taken on, found no slot in the step it
+joined, and failed that step for every call in it.
+
 `docs/` is what is published; the working notes a change was planned in
 (the benchmark's design, full duplex, MiniMax-H3, the first demo, the
 roadmap, streams with clocks) are in `plan/`.
