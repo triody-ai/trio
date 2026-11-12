@@ -563,10 +563,7 @@ impl Scheduler {
     /// client gives, open and dated, brings a step's worth of positions to each of its readers that often.
     /// None when no such stream has a clock (yet: a call's is set at its first frame).
     fn beat(&self, session: &Session) -> Option<u64> {
-        let given = (0..session.streams.len()).filter(|&s| {
-            session.pipeline.writer(s).is_none() && session.streams[s].closed().is_none()
-        });
-        given
+        given(session)
             .filter_map(|s| {
                 let clock = session.streams[s].clock?;
                 let positions = session
@@ -2465,11 +2462,16 @@ fn fed_by_world(session: &Session, n: usize) -> bool {
         })
 }
 
+/// The streams of `session` the world still gives: no node writes them, and the client has not closed them.
+fn given(session: &Session) -> impl Iterator<Item = usize> + '_ {
+    (0..session.streams.len())
+        .filter(|&s| session.pipeline.writer(s).is_none() && session.streams[s].closed().is_none())
+}
+
 /// Whether the world still feeds `session`: a stream the client gives is open.  Its input comes when the world
 /// sends it, and what it needs it needs then.
 fn fed(session: &Session) -> bool {
-    (0..session.streams.len())
-        .any(|s| session.pipeline.writer(s).is_none() && session.streams[s].closed().is_none())
+    given(session).next().is_some()
 }
 
 /// What a step of a node costs once its session is under way, as `make_step` counts it: a stride of a window,
