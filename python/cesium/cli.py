@@ -410,6 +410,10 @@ def main(argv: list[str] | None = None) -> None:
         a.fn(a)
     except (loader.Unavailable, MemoryError) as e:  # said for the one who typed the command: no traceback
         sys.exit(f"cesium: {e}")
+    except torch.cuda.OutOfMemoryError as e:
+        # Not the arena's pages but the device under it: the arena itself did not fit, or what CUDA keeps beside it.
+        sys.exit(f"cesium: {str(e).splitlines()[0]}\nThe device has less free than was asked of it. See what else holds it "
+                 "(nvidia-smi), or give the arena less: --gpu-memory-utilization 0.8")
 
 
 if __name__ == "__main__":
