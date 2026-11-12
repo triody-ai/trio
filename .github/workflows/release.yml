@@ -1,7 +1,7 @@
 name: release
 
 # A release is its tag: push an annotated tag v*, and its subject is the release's title, its body the notes.
-# Its wheels are built and attached to it.  With the repository variable PUBLISH set to "true" they also go to
+# Its wheels are built (package.yml) and attached to it.  With the repository variable PUBLISH set to "true" they also go to
 # PyPI (as a trusted publisher: no token is kept here) and an image of them to ghcr.io.
 on:
   push:
@@ -11,42 +11,11 @@ permissions:
   contents: write
 
 jobs:
-  wheels:
-    # The core is built against Python's stable ABI: one wheel a platform serves every Python from 3.10 on.
-    strategy:
-      matrix:
-        include:
-          - {os: ubuntu-latest, target: x86_64}
-          - {os: ubuntu-24.04-arm, target: aarch64}
-          - {os: macos-14, target: aarch64}
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: PyO3/maturin-action@v1
-        with:
-          target: ${{ matrix.target }}
-          args: --release --out dist
-          manylinux: auto
-      - uses: actions/upload-artifact@v4
-        with:
-          name: wheel-${{ matrix.os }}
-          path: dist
-
-  sdist:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: PyO3/maturin-action@v1
-        with:
-          command: sdist
-          args: --out dist
-      - uses: actions/upload-artifact@v4
-        with:
-          name: sdist
-          path: dist
+  package:
+    uses: ./.github/workflows/package.yml
 
   release:
-    needs: [wheels, sdist]
+    needs: package
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
