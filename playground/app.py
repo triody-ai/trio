@@ -60,7 +60,8 @@ def create_app(api_base: str, client: httpx.AsyncClient | None = None) -> Starle
 
     async def watch(ws: WebSocket):
         """A page watching the room: it is told how every session is doing ten times a second, and what the
-        one it listens to makes as it is made (audio: a byte for the side, then PCM16); it says how many there should be, which it listens to, and when all are to start over.  The
+        one it listens to makes as it is made (audio: a byte for the side, then PCM16); it says how many seats there are, whether the room runs, which session it listens to, and
+        when all are to start over.  The
         room is the server's, so every page sees the same one, and it empties when the last page leaves."""
         await ws.accept()
         await room.describe(http)
@@ -90,6 +91,8 @@ def create_app(api_base: str, client: httpx.AsyncClient | None = None) -> Starle
                 asked = json.loads(await ws.receive_text())
                 if "want" in asked:
                     room.set(asked["want"])
+                if "run" in asked:
+                    room.run(asked["run"])
                 if "listen" in asked:
                     room.listen(asked["listen"])
                 if asked.get("again"):
@@ -102,6 +105,7 @@ def create_app(api_base: str, client: httpx.AsyncClient | None = None) -> Starle
             watching.discard(ws)
             if not watching:
                 room.listen(None)
+                room.run(False)
                 room.set(0)
 
     async def forward(request: Request):

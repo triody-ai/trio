@@ -126,7 +126,7 @@ def watch(url, ask, until, seconds=10.0):
 
 def test_a_room_of_conversations(pair):
     """The page asks for others; the playground opens them against the server and says how they do."""
-    room, heard = watch(pair[0], [{"want": 3}, {"listen": 1}],
+    room, heard = watch(pair[0], [{"want": 3, "run": True}, {"listen": 1}],
                         lambda m, heard: m["live"] == 3 and m["rate"] and m["first"] is not None and heard)
     assert room["kind"] == "chat" and room["want"] == 3 and room["delays"] is None  # text has no clock: no delays
     assert [s[0] for s in room["sessions"]] == [1, 2, 3] and room["heard"] == 1
@@ -140,7 +140,7 @@ def test_a_room_of_calls_reads_each_frame_against_its_microphones(pair):
     Calls come in pairs that hear each other, and to listen to one is to hear both: a byte for the side, then
     its audio."""
     sides = lambda heard: {h[0] for h in heard if isinstance(h, bytes)}  # noqa: E731
-    room, _ = watch(pair[0], [{"want": 2}, {"listen": 2}],
+    room, _ = watch(pair[0], [{"want": 2, "run": True}, {"listen": 2}],
                     lambda m, heard: m["live"] == 2 and sum(m["delays"]) >= 10 and sides(heard) == {0, 1})
     assert room["kind"] == "call" and 0 <= room["p50"] < 0.08
     assert room["heard"] == 2 and room["heard_with"] == 1
@@ -148,16 +148,23 @@ def test_a_room_of_calls_reads_each_frame_against_its_microphones(pair):
     assert sum(room["delays"][within:]) == 0 and all(s[3] < 0.08 for s in room["sessions"])
 
 
-def test_every_session_starts_over_when_asked(pair):
-    """As many as before, none of them the ones that were there."""
-    room, _ = watch(pair[0], [{"want": 3}, {"again": True}], lambda m, _: m["live"] == 3)
-    assert [s[0] for s in room["sessions"]] == [4, 5, 6] and room["want"] == 3 and room["heard"] is None
+def test_a_room_is_set_up_and_then_started(pair):
+    """The dial sets seats, numbered from 1 whatever went before, and nobody sits until the room is started;
+    stopped, every session is hung up on and the seats stay; started over, they fill again."""
+    seen = []
+    room, _ = watch(pair[0], [{"want": 3}], lambda m, _: seen.append(m) or len(seen) >= 5)
+    assert not room["running"] and room["live"] == 0 and [s[:2] for s in room["sessions"]] == [[1, "waiting"], [2, "waiting"], [3, "waiting"]]
+    room, _ = watch(pair[0], [{"want": 5}, {"want": 3, "run": True}, {"again": True}], lambda m, _: m["live"] == 3)
+    assert room["running"] and [s[0] for s in room["sessions"]] == [1, 2, 3] and room["heard"] is None
+    seen.clear()
+    room, _ = watch(pair[0], [{"want": 3, "run": True}, {"run": False}], lambda m, _: seen.append(m) or len(seen) >= 5)
+    assert not room["running"] and room["live"] == 0 and len(room["sessions"]) == 3
 
 
 def test_the_room_empties_when_nobody_watches(pair):
-    watch(pair[0], [{"want": 4}], lambda m, _: len(m["sessions"]) == 4)
+    watch(pair[0], [{"want": 4, "run": True}], lambda m, _: len(m["sessions"]) == 4 and m["live"])
     room, _ = watch(pair[0], [], lambda m, _: True)  # a page that comes later and asks for nothing
-    assert room["want"] == 0 and room["sessions"] == [] and room["rate"] is None
+    assert room["want"] == 0 and room["sessions"] == [] and not room["running"] and room["rate"] is None
 
 
 def test_what_a_page_asks_reaches_the_server(pair):

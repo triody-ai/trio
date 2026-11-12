@@ -130,6 +130,10 @@ select:focus, textarea:focus { outline: none; border-color: var(--line); }
 .dial { margin-top: 16px; }
 .dialhead { display: flex; align-items: center; gap: 6px; }
 .dialhead output { margin-left: auto; }
+.run { height: 28px; padding: 0 14px; margin-left: 6px; border: 0; border-radius: 999px; background: var(--ink); color: var(--bg); font-size: 13px; font-weight: 600; transition: opacity .15s, transform .15s var(--ease); }
+.run:active:not(:disabled) { transform: scale(.96); }
+.run:disabled { opacity: .25; cursor: default; }
+.run[data-on="true"] { background: var(--raise); color: var(--ink); }
 .again { width: 28px; height: 28px; display: grid; place-items: center; border: 0; border-radius: 50%; background: none; color: var(--mute); padding: 0; }
 .again:hover { background: var(--raise); color: var(--ink); }
 .again svg { width: 15px; height: 15px; transition: transform .5s var(--ease); }

@@ -29,16 +29,16 @@ export function canvas(el, draw) {
   requestAnimationFrame(frame);
 }
 
-// `r` is the room the voice has; `level` 0 to 1; `state` opening, live, late or refused.
+// `r` is the room the voice has; `level` 0 to 1; `state` waiting, opening, live, late or refused.
 export function voice(g, x, y, r, level, state, c, t, seed = 0) {
   if (state === "live" || state === "late") {
     g.globalAlpha = state === "late" ? 0.3 : 1;  // it missed its time within the last second: it fades, and comes back
     g.fillStyle = c.ink;
     g.beginPath(); g.arc(x, y, r * (0.3 + 0.7 * level), 0, TAU); g.fill();
   } else {
-    // Ringing: a ring that waits.  Not taken: the same ring, still and faint.
-    g.globalAlpha = state === "refused" ? 0.5 : 0.38 + 0.22 * Math.sin(t * 3.2 + seed);
-    g.strokeStyle = state === "refused" ? c.faint : c.mute;
+    // Ringing: a ring that waits.  An empty seat, or a call not taken: the same ring, still and faint.
+    g.globalAlpha = state === "opening" ? 0.38 + 0.22 * Math.sin(t * 3.2 + seed) : 0.55;
+    g.strokeStyle = state === "opening" ? c.mute : c.faint;
     g.lineWidth = Math.max(1, r * 0.07);
     g.beginPath(); g.arc(x, y, r * 0.3, 0, TAU); g.stroke();
   }

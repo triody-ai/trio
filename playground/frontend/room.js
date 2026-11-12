@@ -51,7 +51,11 @@ export function room(mine) {
     ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/playground/room");
     ws.binaryType = "arraybuffer";
     // The room is the server's, not this page's: a page that asks for nothing takes it as it finds it.
-    ws.onopen = () => { if (wanted) ws.send(JSON.stringify({ want: wanted })); else adopt = true; };
+    ws.onopen = () => {
+      if (!wanted) return void (adopt = true);
+      ws.send(JSON.stringify(start ? { want: wanted, run: true } : { want: wanted }));
+      start = false;
+    };
     ws.onmessage = (e) => {
       if (typeof e.data !== "string") {  // a byte for the side, then its PCM16
         const side = new Uint8Array(e.data, 0, 1)[0];
@@ -125,9 +129,17 @@ export function room(mine) {
       if (r) { $(`r${i + 1}`).innerHTML = r[0]; $(`l${i + 1}`).textContent = r[1]; }
     });
     $("empty").style.opacity = snap.sessions.length ? 0 : 1;
+    $("field").style.cursor = "default";
     const refused = snap.sessions.filter((s) => s[1] === "refused").length;
-    $("fine").textContent = refused && snap.note ? `${refused} not taken: ${snap.note.replace(/^\w+: /, "")}` : "";
+    // A ruler that is itself late says so: past the server's allowance for a caller's path, what it reads is its own.
+    $("fine").textContent = refused && snap.note ? `${refused} not taken: ${snap.note.replace(/^\w+: /, "")}`
+      : snap.lag > 0.005 ? `The playground itself is ${Math.round(snap.lag * 1000)} ms late with the microphones: these delays are partly its own.` : "";
     if (adopt) { adopt = false; dial(snap.want); }
+    // The room is set up, and started when asked: seats first, then whoever sits in them.
+    $("run").disabled = !snap.want;
+    $("run").textContent = snap.running ? "Stop" : "Start";
+    $("run").dataset.on = snap.running;
+    $("again").hidden = !snap.running;
   }
 
   function said() {
@@ -156,6 +168,11 @@ export function room(mine) {
     sending = setTimeout(() => { sending = 0; tell({ want: wanted }); }, 120);  // not a message a pixel
   };
 
+  $("run").onclick = () => {
+    if (snap.running) { heardText = ["", ""]; hush(); $("heard").hidden = true; }
+    tell({ run: !snap.running });
+  };
+
   // Every session over from the start: one that has gone on long is not what it was when it began.
   $("again").onclick = () => {
     heardText = ["", ""]; hush(); $("heard").hidden = true;
@@ -166,18 +183,17 @@ export function room(mine) {
   canvas($("delays"), (g, w, h) => {
     if (!delays || !snap) return;
     // The range's thumb runs from half its width in to half its width short: the chart stands on the same scale.
-    const pad = 9, span = w - 2 * pad, per = snap.bin * 1000, bins = Math.round(MOST / per);
-    const col = (i) => i < bins ? delays[i] : i === bins ? delays.slice(bins).reduce((a, b) => a + b, 0) : 0;  // the last: all beyond
-    let most = 1;
-    for (let i = 0; i <= bins; i++) most = Math.max(most, col(i));
-    const bw = span / bins, first = Math.ceil(after / snap.bin + 1e-9), floor = h - 9;
-    for (let i = 0; i <= bins; i++) {
-      const x = col(i);
-      if (!x) continue;
+    const pad = 9, span = w - 2 * pad, per = snap.bin * 1000;
+    const group = Math.max(1, Math.round(5 / per)), bins = Math.round(MOST / (per * group));  // a column is 5 ms
+    const cols = new Array(bins).fill(0);
+    delays.forEach((x, i) => { cols[Math.min(bins - 1, Math.floor(i / group))] += x; });  // the last: all beyond
+    const most = Math.max(1, ...cols), bw = span / bins, first = Math.ceil(after * 1000 / (per * group) - 1e-9), floor = h - 9;
+    cols.forEach((x, i) => {
+      if (!x) return;
       const bar = (floor - 4) * x / most;  // in proportion: what is rare looks rare
       g.fillStyle = i >= first ? c.faint : c.ink;
-      g.fillRect(pad + Math.min(i, bins - 1) * bw + 0.5, floor - bar, Math.max(1, bw - 1), bar);
-    }
+      g.fillRect(pad + i * bw + 0.5, floor - bar, Math.max(1, bw - 1), bar);
+    });
     const x = pad + span * (after * 1000) / MOST;
     g.fillStyle = c.ink; g.globalAlpha = 0.35; g.fillRect(x - 0.5, 0, 1, h); g.globalAlpha = 1;
   });
@@ -223,7 +239,9 @@ export function room(mine) {
     tell({ listen: next });
   };
 
-  // `?others=64` opens the page with the room already full: a link to show someone.
-  dial(Math.max(0, Math.min(Number($("want").max), Number(new URLSearchParams(location.search).get("others")) || 0)));
+  // `?others=64` opens the page with that many seats; `?others=64&start` starts them too: a link to show someone.
+  const asks = new URLSearchParams(location.search);
+  dial(Math.max(0, Math.min(Number($("want").max), Number(asks.get("others")) || 0)));
+  let start = asks.has("start");
   connect();
 }

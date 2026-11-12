@@ -77,7 +77,7 @@
     </dl>
     <div class="fieldwrap">
       <canvas id="field" aria-hidden="true"></canvas>
-      <p id="empty" class="empty">You are alone on this server.<br>Bring the others in.</p>
+      <p id="empty" class="empty">You are alone on this server.<br>Set how many others, and start.</p>
     </div>
     <p id="heard" class="heard" hidden></p>
     <!-- What late means: where every delay fell, and the line past which it is late.  The line is yours to move. -->
@@ -90,7 +90,8 @@
     <div class="dial">
       <div class="dialhead">
         <label for="want" id="wantLabel">Others</label>
-        <button id="again" class="again" type="button" title="Start them all over" aria-label="Start them all over">
+        <button id="run" class="run" type="button" disabled>Start</button>
+        <button id="again" class="again" type="button" title="Start them all over" aria-label="Start them all over" hidden>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20 4v5h-5"/></svg>
         </button>
         <output id="wantOut" for="want">0</output>

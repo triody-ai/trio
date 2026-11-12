@@ -1,8 +1,8 @@
 """The room: the other sessions a server holds while you use it, opened by the playground and timed as they run.
 
 A server's claim is not that one session is fast but that many are on time at once.  The room is that claim
-made visible: the page asks for `want` sessions, the playground opens that many against the server, over the
-same API as the page's own, and says ten times a second how each is doing.
+made visible: the page sets `want` seats and starts the room, the playground fills them with sessions against
+the server, over the same API as the page's own, and says ten times a second how each is doing.
 
 There is one kind of thing here, a session, and one thing it does, report a position: when a piece of what the
 model makes arrived, and (where what it makes has a clock) how long after it was due.
@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import gc
 import json
 import random
 import time
@@ -37,11 +38,11 @@ import websockets
 RATE, FRAME = 24000, 1920  # a call's audio: PCM16 mono at 24 kHz, 80 ms a frame
 PERIOD = FRAME / RATE
 RING = 20.0  # a call that has had no frame in time for this long is read anyway: a server that cannot keep up shows
-WINDOW = 10.0  # seconds the latencies and the rate are read over
-LATELY = 30  # seconds the count of delays covers: the room as it is, not as it was while it filled
-BIN, BINS = 0.005, 200  # delays are counted in bins of 5 ms, to a second; the last bin is everything beyond
+LATELY = 30  # seconds the readings cover: the room as it is, not as it was while it filled
+BIN, BINS = 0.001, 1000  # delays are counted in bins of 1 ms, to a second; the last bin is everything beyond
 FADE = 0.25  # seconds in which a session that makes nothing fades to half
 MOST = 256
+ARRIVE = 5.0  # groups that come to a room being filled, a second
 
 ROLES = [
     "You are a wise and friendly teacher. Answer questions or provide advice in a clear and engaging way.",
@@ -67,6 +68,66 @@ SAYINGS = [
 ]
 
 
+class Lately:
+    """Counts, bin by bin, of the last `seconds`.  The total is kept as counts come and as seconds leave, so
+    reading it costs the same whatever was counted: a room read ten times a second by every page that watches
+    must not be late with a microphone for having been read."""
+
+    def __init__(self, bins: int, seconds: int = LATELY):
+        self.total = [0] * bins
+        self.seconds = seconds
+        self.by: deque = deque()  # (second, {bin: count}), oldest first
+        self.since = 0.0  # when the first of what is counted came
+
+    def add(self, now: float, i: int, n: float = 1) -> None:
+        self.leave(now)
+        if not self.by:
+            self.since = now
+        if not self.by or self.by[-1][0] != int(now):
+            self.by.append((int(now), {}))
+        i = min(len(self.total) - 1, max(0, i))
+        second = self.by[-1][1]
+        second[i] = second.get(i, 0) + n
+        self.total[i] += n
+
+    def leave(self, now: float) -> None:
+        while self.by and self.by[0][0] <= int(now) - self.seconds:
+            for i, n in self.by.popleft()[1].items():
+                self.total[i] -= n
+
+    def clear(self) -> None:
+        self.by.clear()
+        self.total = [0] * len(self.total)
+
+    def quantile(self, q: float) -> int | None:
+        """The bin under which `q` of what was counted falls."""
+        all_ = sum(self.total)
+        if not all_:
+            return None
+        under = 0
+        for i, n in enumerate(self.total):
+            under += n
+            if under >= q * all_:
+                return i
+        return len(self.total) - 1
+
+    def span(self, now: float) -> float:
+        """Seconds the counts cover."""
+        return min(float(self.seconds), now - self.since) if self.by else 0.0
+
+
+def _quiet() -> list[str]:
+    """A second of a quiet room, a message a frame.  Made once: making it takes tens of milliseconds, and a
+    call that made its own as it came in would hold up every call already on the line by that much."""
+    noise = random.Random(0)
+    return [json.dumps({"type": "input_audio_buffer.append", "audio": base64.b64encode(
+        b"".join(noise.randrange(-64, 64).to_bytes(2, "little", signed=True) for _ in range(FRAME))).decode()})
+        for _ in range(12)]
+
+
+QUIET = _quiet()
+
+
 def kind_of(pipelines: list[str]) -> str | None:
     """What a session of the room is, for what a server makes (`/v1/models`); None: it has no room."""
     if "realtime" in pipelines:
@@ -89,7 +150,7 @@ def loudness(pcm: bytes) -> float:
 @dataclass
 class Session:
     id: int
-    state: str = "opening"  # opening, live, refused
+    state: str = "waiting"  # waiting (nobody sits here yet), opening, live, refused
     level: float = 0.0  # how much it was making when it last made anything, 0 to 1: what the page draws
     at: float = 0.0  # when that was: the level fades from there
     worst: float = 0.0  # its longest delay of about the last second
@@ -104,13 +165,16 @@ class Room:
     model: str = ""
     voices: list[str] = field(default_factory=list)
     want: int = 0
-    sessions: dict[int, Session] = field(default_factory=dict)
-    tasks: dict[int, asyncio.Task] = field(default_factory=dict)
-    next_id: int = 1
-    delays: deque = field(default_factory=deque)  # (second, its delays bin by bin), the last `LATELY` of them
+    sessions: dict[int, Session] = field(default_factory=dict)  # a seat each, 1 to `want`
+    tasks: dict[int, asyncio.Task] = field(default_factory=dict)  # of the seats someone sits at
+    running: bool = False  # whether anyone sits: a room is set up first, and started when asked
+    filling: asyncio.Task | None = None  # the seats being filled, while any is empty
+    delays: Lately = field(default_factory=lambda: Lately(BINS + 1))  # every delay, by the millisecond
+    made: Lately = field(default_factory=lambda: Lately(1))  # what was made: tokens, seconds of audio
+    lags: Lately = field(default_factory=lambda: Lately(101))  # how late the playground itself gave each frame of microphone, by the millisecond
+    said_at: tuple = (0.0, None)  # the last snapshot and when: pages that ask together are told the same
     closing: set = field(default_factory=set)  # sessions hung up on, until their lines are down
-    recent: deque = field(default_factory=deque)  # (when, delay or None, amount)
-    firsts: deque = field(default_factory=deque)  # (when, how long a session waited for its first position)
+    firsts: deque = field(default_factory=lambda: deque(maxlen=256))  # how long the last sessions waited for their first position
     said: dict[int, bytes] = field(default_factory=dict)  # a call's latest frame of voice, until the one it talks to takes it
     heard: int | None = None  # the session someone listens to
     listening: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=256))
@@ -126,66 +190,119 @@ class Room:
         except Exception:
             kind = None
         if kind != self.kind:  # another server at the same address: the room starts over
+            self.run(False)
             self.set(0)
             self.kind = kind
 
     def set(self, want: int) -> None:
-        """Have `want` sessions: open what is missing, hang up on the newest of what is too many."""
+        """Have `want` seats, numbered from 1: the highest leave when there are too many.  A seat is a place a
+        session may be; nobody sits until the room runs."""
         self.want = want = max(0, min(MOST, int(want))) if self.kind else 0
+        self.said_at = (0.0, None)  # what was last said of the room is no longer so
+        for seat in range(len(self.sessions), want, -1):
+            self.leave(seat)
+            del self.sessions[seat]
+        for seat in range(len(self.sessions) + 1, want + 1):
+            self.sessions[seat] = Session(seat)
         if want == 0:
-            self.delays.clear()
-            self.recent.clear()
-            self.firsts.clear()
-            self.note = ""
-        while len(self.tasks) > want:
-            sid = max(self.tasks)
-            task = self.tasks.pop(sid)
+            self.forget()
+        self.fill()
+
+    def run(self, on: bool) -> None:
+        """Start the room, or stop it: every session hung up on, every seat kept."""
+        self.running = bool(on) and self.kind is not None
+        self.said_at = (0.0, None)
+        self.forget()
+        # Nothing is collected while the room runs.  The collector stops the whole process: a collection of the
+        # second generation took 15 to 20 ms here, once a minute, and for that long every call's microphone was
+        # late together, which a server reads as every caller's network failing at once.  What a session makes
+        # dies when its count falls; the cycles left over are swept when the room stops.  (The benchmark's client
+        # and the server do the same, for the same reason.)
+        if self.running:
+            gc.collect()
+            gc.disable()
+        else:
+            gc.enable()
+        if not self.running:
+            for seat in list(self.tasks):
+                self.leave(seat)
+        self.fill()
+
+    def again(self) -> None:
+        """Every session over from the start: all hung up on, and the seats filled anew.  A call that has gone
+        on long is not what it was when it began."""
+        if self.running:
+            self.run(False)
+            self.heard = None
+            self.run(True)
+
+    def leave(self, seat: int) -> None:
+        """Hang up on whoever sits at `seat`."""
+        task = self.tasks.pop(seat, None)
+        if task is not None:
             task.cancel()
             self.closing.add(task)
             task.add_done_callback(self.closing.discard)
-            self.sessions.pop(sid, None)
-        run = {"call": self.call, "speech": self.speech, "chat": self.chat}.get(self.kind)
-        while len(self.tasks) < want:
-            sid, self.next_id = self.next_id, self.next_id + 1
-            self.sessions[sid] = Session(sid)
-            self.tasks[sid] = asyncio.ensure_future(self.forever(run, self.sessions[sid]))
+        self.sessions[seat].state = "waiting"
 
-    def again(self) -> None:
-        """Every session over from the start: all hung up on, as many dialled anew, the count of delays begun
-        again.  A call that has gone on long is not what it was when it began."""
-        want = self.want
-        self.set(0)
-        self.heard = None
-        self.set(want)
+    def forget(self) -> None:
+        for counted in (self.delays, self.made, self.lags, self.firsts):
+            counted.clear()
+        self.note = ""
+
+    def fill(self) -> None:
+        if self.running and len(self.tasks) < len(self.sessions) and (self.filling is None or self.filling.done()):
+            self.filling = asyncio.ensure_future(self.arrive())
+
+    async def arrive(self) -> None:
+        """People come to the empty seats as people come: a group at a time (a call and the call it talks to;
+        one, where sessions are not calls), in no order, some `ARRIVE` groups a second.  A room that fills in
+        one instant is a benchmark, not a room, and its first seconds are all of them reading their prompts."""
+        if self.closing:  # the lines just hung up on come down first: the server has a slot a call, not two
+            await asyncio.wait(list(self.closing), timeout=5)
+        run = {"call": self.call, "speech": self.speech, "chat": self.chat}[self.kind]
+        while self.running:
+            empty = [seat for seat in self.sessions if seat not in self.tasks]
+            if not empty:
+                return
+            seat = random.choice(empty)
+            for sid in (seat, self.other(seat)):
+                if sid is not None and sid not in self.tasks:
+                    self.sessions[sid].state = "opening"
+                    self.tasks[sid] = asyncio.ensure_future(self.forever(run, self.sessions[sid]))
+            await asyncio.sleep(random.expovariate(ARRIVE))
 
     def listen(self, sid: int | None) -> None:
         self.heard = sid if sid in self.sessions else None
+        self.said_at = (0.0, None)
         while not self.listening.empty():
             self.listening.get_nowait()
 
     def snapshot(self) -> dict:
         now = time.monotonic()
-        for d in (self.recent, self.firsts):
-            while d and d[0][0] < now - WINDOW:
-                d.popleft()
-        latencies = sorted(x for _, x, _ in self.recent if x is not None)
-        firsts = sorted(x for _, x in self.firsts)
-        while self.delays and self.delays[0][0] <= int(now) - LATELY:
-            self.delays.popleft()
-        span = min(WINDOW, now - self.recent[0][0]) if self.recent else 0.0
-        return {
-            "kind": self.kind, "model": self.model, "server": self.api_base, "want": self.want, "heard": self.heard,
-            "heard_with": self.other(self.heard), "note": self.note,
+        if now - self.said_at[0] < 0.05:
+            return self.said_at[1]
+        for counted in (self.delays, self.made, self.lags):
+            counted.leave(now)
+        firsts = sorted(self.firsts)
+        ms = lambda i: None if i is None else i * BIN  # noqa: E731
+        span = self.made.span(now)
+        said = {
+            "kind": self.kind, "model": self.model, "server": self.api_base, "want": self.want, "running": self.running,
+            "heard": self.heard, "heard_with": self.other(self.heard), "note": self.note,
             "sessions": [[s.id, s.state, round(s.level * 0.5 ** ((now - s.at) / FADE), 3),
                           round(s.worst, 4) if now - s.worst_at < 1.0 else 0.0] for s in self.sessions.values()],
             "live": sum(s.state == "live" for s in self.sessions.values()),
-            "bin": BIN, "lately": LATELY,
-            "delays": [sum(col) for col in zip(*(bins for _, bins in self.delays))] or [0] * (BINS + 1) if self.kind != "chat" else None,
-            "p50": latencies[len(latencies) // 2] if latencies else None,
-            "p99": latencies[min(len(latencies) - 1, int(len(latencies) * 0.99))] if latencies else None,
+            "bin": BIN, "lately": LATELY, "delays": self.delays.total if self.kind != "chat" else None,
+            "p50": ms(self.delays.quantile(0.5)), "p99": ms(self.delays.quantile(0.99)),
             "first": firsts[len(firsts) // 2] if firsts else None,
-            "rate": sum(a for _, _, a in self.recent) / span if span > 0.5 else None,
+            # How late the playground itself was with the microphones, at the 99th percentile: when this is not
+            # small the delays above are the playground's, and it wants a machine less busy.
+            "lag": ms(self.lags.quantile(0.99)),
+            "rate": self.made.total[0] / span if span > 0.5 else None,
         }
+        self.said_at = (now, said)
+        return said
 
     # ----- what a session reports -----
 
@@ -195,16 +312,14 @@ class Room:
         now = time.monotonic()
         s.level, s.at = max(level, s.level * 0.5 ** ((now - s.at) / FADE)), now
         if delay is not None:
-            if not self.delays or self.delays[-1][0] != int(now):
-                self.delays.append((int(now), [0] * (BINS + 1)))
-            self.delays[-1][1][min(BINS, int(max(0.0, delay) / BIN))] += 1
+            self.delays.add(now, int(max(0.0, delay) / BIN))
             if delay >= s.worst or now - s.worst_at >= 1.0:
                 s.worst, s.worst_at = max(0.0, delay), now
-        self.recent.append((now, delay, amount))
+        self.made.add(now, 0, amount)
 
     def first(self, seconds: float) -> None:
         """How long a session waited for the first of what it asked for: where there is no clock, the one delay."""
-        self.firsts.append((time.monotonic(), seconds))
+        self.firsts.append(seconds)
 
     def other(self, sid: int | None) -> int | None:
         """The call `sid` talks to: calls come in pairs, an odd one and the even one after it.  None where
@@ -225,9 +340,6 @@ class Room:
 
     async def forever(self, run, s: Session) -> None:
         """One seat in the room: a session, and when it ends another, until the seat is taken away."""
-        if self.closing:  # the lines just hung up on come down first: the server has a slot a call, not two
-            await asyncio.wait(list(self.closing), timeout=5)
-        await asyncio.sleep(random.random() * 0.5)  # people do not all dial on the same instant
         while True:
             try:
                 await run(s)
@@ -243,16 +355,12 @@ class Room:
 
     async def call(self, s: Session) -> None:
         url = "ws" + self.api_base[4:] + "/v1/realtime"
-        rng = random.Random(s.id)
         # Calls come in pairs, and each hears the other: what one model says is the other's microphone, so there
         # is always someone to talk to and no recording of anyone.  A call whose other is not there, or has
-        # nothing new, hears a quiet room: a second of it, sent round.
+        # nothing new, hears a quiet room (`QUIET`).
         other = s.id + 1 if s.id % 2 else s.id - 1  # `self.other`, whether or not it has come yet
-        quiet = [json.dumps({"type": "input_audio_buffer.append", "audio": base64.b64encode(
-            b"".join(rng.randrange(-64, 64).to_bytes(2, "little", signed=True) for _ in range(FRAME))).decode()})
-            for _ in range(12)]
-        frames = int(rng.uniform(90, 180) / PERIOD)  # a call lasts a minute and a half to three
-        session = {"instructions": rng.choice(ROLES)} | ({"voice": rng.choice(self.voices)} if self.voices else {})
+        frames = int(random.uniform(90, 180) / PERIOD)  # a call lasts a minute and a half to three
+        session = {"instructions": random.choice(ROLES)}  # in the server's own voice
         async with websockets.connect(url, compression=None, max_size=None) as ws:
             await ws.send(json.dumps({"type": "session.update", "session": session}))
             while (msg := json.loads(await ws.recv())).get("type") != "session.updated":
@@ -260,18 +368,23 @@ class Room:
                     raise RuntimeError(msg["error"]["message"])
             clock = [time.monotonic()]  # when the call's first frame starts
 
+            given: list[float] = []  # when each frame of microphone was given, in fact
+
             async def speak() -> None:
                 for k in range(frames):
-                    await asyncio.sleep(max(0.0, clock[0] + (k + 1) * PERIOD - time.monotonic()))  # a frame is given when it is whole
+                    due = clock[0] + (k + 1) * PERIOD  # a frame is given when it is whole
+                    await asyncio.sleep(max(0.0, due - time.monotonic()))
+                    given.append(time.monotonic())
+                    self.lags.add(given[-1], int((given[-1] - due) / BIN))  # the playground's own lateness: not the server's
                     voice = self.said.pop(other, None)
-                    await ws.send(quiet[k % len(quiet)] if voice is None else json.dumps(
+                    await ws.send(QUIET[k % len(QUIET)] if voice is None else json.dumps(
                         {"type": "input_audio_buffer.append", "audio": base64.b64encode(voice).decode()}))
                 await ws.send(json.dumps({"type": "input_audio_buffer.commit"}))
 
             speaking = asyncio.ensure_future(speak())
             speaking.add_done_callback(lambda t: t.cancelled() or t.exception())  # a line that dropped: the loop below says so
             try:
-                heard, before = 0, 0.0
+                heard, before = 0, 0
                 async for raw in ws:
                     msg = json.loads(raw)
                     kind = msg["type"]
@@ -281,13 +394,18 @@ class Room:
                         # still, and the clock they are read against moves with them.
                         clock[0] += msg["session"]["frame_early_ms"] / 1e3
                     elif kind == "session.updated" and "audio_start_ms" in msg.get("session", {}):
-                        # The server put silence before the call's audio to cut it to its own beat: its frame k
-                        # ends that much before the call's.
-                        before = (-msg["session"]["audio_start_ms"] / 1e3) // PERIOD * PERIOD
+                        # The server put silence before the call's audio to cut it to its own beat (or let a
+                        # frame of it go, after a beat the call missed): its frame k answers the call's frame
+                        # k less that many.
+                        before = int((-msg["session"]["audio_start_ms"] / 1e3) // PERIOD)
                     elif kind == "response.output_audio.delta":
                         now = time.monotonic()
-                        behind = now - clock[0] + before - (heard + 1) * PERIOD  # after the microphone gave its frame
-                        heard += 1
+                        k, heard = heard - before, heard + 1  # the frame of microphone this one answers
+                        if k < 0:
+                            continue  # the silence the server began with
+                        # After the microphone gave that frame; one not given yet (the answer to silence put
+                        # in where a frame came late) is due when it is given, a frame after the one before.
+                        behind = now - (given[k] if k < len(given) else given[-1] + (k - len(given) + 1) * PERIOD)
                         pcm = base64.b64decode(msg["delta"])
                         if s.state != "live" and (behind <= PERIOD or now - clock[0] > RING):
                             s.state = "live"
