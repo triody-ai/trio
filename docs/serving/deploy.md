@@ -1,0 +1,151 @@
+# Fitting a machine
+
+`cesium serve <model>` needs nothing else on a machine it fits. This page
+is what to say when you want it another way: which devices, how much of
+each, how many calls, and how to find out what the machine holds.
+
+```bash
+cesium serve <model> [--device ...] [--gpu-memory-utilization ...] [--host ...] [--port ...]
+```
+
+`<model>` is a Hugging Face repository or a directory. `cesium models`
+lists what cesium serves and a model to try each with.
+
+## Devices
+
+Unless told, cesium takes the machine's GPUs, as many as the model
+spreads over, starting from the first:
+
+| Model | Devices it takes |
+|---|---|
+| Text models, Qwen2.5-Omni, PersonaPlex, Orpheus, DiT | one |
+| Qwen3-Omni | two, when the machine has them: the thinker on the first, the talker and code2wav on the second |
+| MiniMax-H3 | all of them: the transformer and the decoder split over every one |
+
+Without CUDA it uses Apple's MPS if there is one, and the CPU otherwise.
+A CPU is enough for a small text model and for trying things out; the
+other models want a GPU.
+
+`CUDA_VISIBLE_DEVICES` chooses which GPUs cesium sees, and `--device`
+which of those it uses:
+
+```bash
+CUDA_VISIBLE_DEVICES=2,3 cesium serve Qwen/Qwen3-Omni-30B-A3B-Instruct
+cesium serve Qwen/Qwen3-Omni-30B-A3B-Instruct --device cuda:0,cuda:1
+cesium serve Qwen/Qwen3-Omni-30B-A3B-Instruct --device cuda:0       # all of it on one card
+cesium serve Qwen/Qwen2.5-0.5B-Instruct --device cpu
+```
+
+With several devices, the first stepper of the pipeline (the thinker) is
+on the first and the rest share the last.
+
+## Memory
+
+Each device has one arena, and everything a model keeps there is pages in
+it: weights, KV cache, latents, the vectors one model hands another.
+There is no memory to divide between a model's stages, so there is one
+knob, the size of each device's arena:
+
+```bash
+cesium serve <model> --gpu-memory-utilization 0.9       # a fraction of the device
+cesium serve <model> --gpu-memory-utilization 40G       # or bytes
+cesium serve <model> --gpu-memory-utilization 0.9,0.6   # a value a device, in order
+```
+
+The default is `0.9,0.6`: the first device gives its arena 0.9 of its
+memory and every other 0.6. The last value holds for the devices after
+it. `--memory` is the same flag.
+
+What is left outside the arena is for CUDA itself, the captured graphs and
+the kernels' workspaces. If another process holds part of the card, give
+the arena less. If the weights do not fit, cesium says so and stops; see
+[When it does not work](troubleshooting.md).
+
+Sessions are admitted while the arena has pages for them. A running
+session that cannot grow preempts the one admitted last, whose pages are
+freed and computed again later.
+
+## Calls at once
+
+A full-duplex model sets a slot aside for every call it may take, at
+startup:
+
+```bash
+cesium serve nvidia/personaplex-7b-v1 --sessions 128
+```
+
+The default is 64. The other pipelines have no such number: they take
+sessions while there is memory.
+
+`--max-num-batched-tokens` (8192 by default) is how many tokens one batch
+of a language model may hold, as in vLLM.
+
+## A fine-tune under a name of its own
+
+cesium tells what a checkpoint is from the checkpoint: a file only its
+layout has, the `model_type` in its `config.json`, or its name. A
+checkpoint it cannot tell, or tells wrongly, is served as you say:
+
+```bash
+cesium serve ./my-voice --pipeline orpheus
+```
+
+`cesium models` lists the pipelines.
+
+## Where it listens
+
+`--host` (0.0.0.0 by default) and `--port` (8000). The server asks for no
+key and speaks plain HTTP; put it behind your own proxy for either. A
+browser gives a page the microphone only on `localhost` or over HTTPS, so
+the page for a full-duplex model needs one of the two.
+
+`GET /health` answers once the model is loaded and warm.
+
+## Docker
+
+```bash
+docker run --gpus all -p 8000:8000 \
+  -v ~/.cache/huggingface:/root/.cache/huggingface -e HF_TOKEN \
+  ghcr.io/justkyriecai/cesium serve Qwen/Qwen2.5-0.5B-Instruct
+```
+
+The volume keeps downloaded weights between runs. `-e HF_TOKEN` passes
+your token through for gated models. What follows the image name is the
+`cesium` command line.
+
+## How many sessions the machine holds
+
+`cesium bench` answers it. It starts the server as `cesium serve` would,
+drives it over real HTTP with a workload that has a clock, and searches
+for the most sessions that stay on time:
+
+```bash
+cesium bench llm                                   # the pipeline's usual model
+cesium bench llm Qwen/Qwen2.5-1.5B-Instruct        # or one you name
+cesium bench personaplex --url http://localhost:8000   # a server already running
+```
+
+It prints one line, and why:
+
+```text
+Qwen/Qwen2.5-0.5B-Instruct · NVIDIA L4 · 186 sessions on time (chat; 176 tight, 192 loose)
+```
+
+A session is on time when every position of its output came by the time
+its clock said: a token, a chunk of audio, a frame of a call. The three
+numbers are the same run read at three tolerances.
+
+| Flag | |
+|---|---|
+| `--url` | Measure a server already running, cesium's or any engine's that speaks the same API, instead of starting one. |
+| `--workload` | A name from `cesium/bench/workloads` (`chat`, `spoken-chat`, `speech`, `image`, `call`, `call-spread`, `barge-in`), or a file. |
+| `--most` | Stop looking for capacity here. 256 by default. |
+| `--levels 1,32,64` | Run these numbers of sessions instead of searching. |
+| `--repeats` | Run every level this many times. |
+| `--out result.json` | Write the records, the readings, the workload's hash, the commit and the hardware. |
+| `--warmed` | The server at `--url` has answered already: send no session to warm it. |
+| `--device` | As for `serve`. |
+
+Pipelines with a workload: `llm`, `qwen3-omni`, `qwen-omni`,
+`personaplex`, `orpheus`, `dit`. Numbers are single runs unless you ask
+for repeats; differences under about 10% are noise.

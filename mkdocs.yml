@@ -1,0 +1,62 @@
+site_name: cesium
+site_description: The real-time inference engine for live intelligence
+site_url: https://justkyriecai.github.io/cesium/
+repo_url: https://github.com/justkyriecai/cesium
+repo_name: justkyriecai/cesium
+edit_uri: edit/main/docs/
+site_dir: target/site
+
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.footer
+    - content.code.copy
+    - toc.follow
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: black
+      toggle: {icon: material/weather-night, name: Dark}
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: black
+      toggle: {icon: material/weather-sunny, name: Light}
+
+markdown_extensions:
+  - admonition
+  - tables
+  - pymdownx.highlight
+  - pymdownx.superfences
+  - toc: {permalink: true}
+
+# Working notes that live beside the docs and are not part of them.
+exclude_docs: |
+  BENCH.md
+  DUPLEX.md
+  FIRST-DEMO.md
+  H3.md
+  video/
+
+nav:
+  - cesium: index.md
+  - Get started:
+      - Installation: get_started/installation.md
+      - Quickstart: get_started/quickstart.md
+  - Serving:
+      - Fitting your machine: serving/deploy.md
+      - API reference: serving/api.md
+      - Troubleshooting: serving/troubleshooting.md
+  - Cookbook:
+      - PersonaPlex, full duplex: cookbook/personaplex.md
+      - Qwen3-Omni: cookbook/qwen3-omni.md
+      - Qwen2.5-Omni: cookbook/qwen-omni.md
+      - Text models: cookbook/llm.md
+      - Orpheus, speech: cookbook/orpheus.md
+      - DiT, images: cookbook/dit.md
+      - MiniMax-H3, video: cookbook/h3.md
+  - Design:
+      - Design: DESIGN.md
+      - Naming: NAMING.md
+      - Streams with clocks: STREAMS.md
+      - Roadmap: ROADMAP.md

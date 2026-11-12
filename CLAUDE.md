@@ -18,7 +18,9 @@ modal run scripts/modal_gpu.py                 # GPU tests (-m gpu) on Modal; se
 
 Test markers: `gpu` needs CUDA, `model` downloads weights. There is no GPU locally; GPU work goes through `scripts/modal_*.py` or the `scripts/pod_*.sh` scripts on a rented box.
 
-CLI (`cesium.cli`): `cesium serve <model> --pipeline {llm,orpheus,dit,qwen-omni,qwen3-omni} --device cuda:0,cuda:1 --gpu-memory-utilization 0.9,0.6`, `cesium generate`, `cesium explain <pipeline>` (prints a pipeline), `cesium convert-dit`.
+CLI (`cesium.cli`): `cesium serve <model>` (the pipeline is read from the checkpoint; `--pipeline` overrides, `--device cuda:0,cuda:1 --gpu-memory-utilization 0.9,0.6` fit a machine), `cesium models` (what is served), `cesium generate`, `cesium explain <pipeline>` (prints a pipeline), `cesium convert-dit`.
+
+What is served is one table, `python/cesium/catalog.py`: a row a pipeline (how its checkpoints are recognised, its endpoints, its usual model, its workload, its extra). The CLI's choices, `cesium bench`'s defaults, the server's ready message and the table in README and `docs/index.md` are read from it (`tests/test_catalog.py` keeps the docs' copy true); a new pipeline is a row there and a page `docs/cookbook/<pipeline>.md`. User docs are `docs/get_started`, `docs/serving`, `docs/cookbook` (a site: `mkdocs build --strict`); the other files in `docs/` are design notes.
 
 Benchmarks: `cesium bench <pipeline>` (the sessions a machine keeps on time, attribution, TTFT/TPOT/RTF; `docs/BENCH.md` defines the readings, `python/cesium/bench/` is the code), `python -m cesium.bench.client --url ...` (the same readings against a server already running, any engine's), `scripts/modal_cesium_compare.py` (cesium vs vLLM-Omni). Results live in `bench/results/`; numbers are single runs, differences under ~10% are noise.
 

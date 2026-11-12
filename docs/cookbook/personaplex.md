@@ -1,0 +1,165 @@
+# PersonaPlex
+
+PersonaPlex-7B is NVIDIA's full-duplex speech model, built on Moshi. It
+listens and speaks at once: a frame of microphone goes in every 80 ms and
+a frame of speech comes back, whether or not anyone is talking. cesium
+serves it as a call on `/v1/realtime`. Every call's frame is taken on one
+beat, so the calls of a frame time are one batch through Mimi, the model
+and Mimi again.
+
+## What you need
+
+- **A GPU.** Every number below was measured on one H100 80 GB, with bf16
+  weights
+  ([bench/results/personaplex](https://github.com/justkyriecai/cesium/tree/main/bench/results/personaplex)).
+  Smaller cards were not measured.
+- **CPU cores beside it.** The kept runs reserved eight. A run on a
+  container short of cores had every Mimi batch three times slower.
+- **The `duplex` extra.** Mimi, the codec, is kyutai's:
+
+    ```bash
+    pip install 'cesium-engine[duplex]'
+    ```
+
+- **Access to the weights.** `nvidia/personaplex-7b-v1` is gated. Accept
+  its license on its Hugging Face page, then log in on the machine:
+
+    ```bash
+    hf auth login        # or: export HF_TOKEN=...
+    ```
+
+## Serve it
+
+```bash
+cesium serve nvidia/personaplex-7b-v1
+```
+
+cesium reads what the checkpoint is from the checkpoint; there is no
+pipeline to name. When the weights are loaded and the kernels warm, it
+says where to go next:
+
+```text
+  cesium 0.8.0 · nvidia/personaplex-7b-v1
+  Full-duplex speech: a call, both sides at once · ready in 41 s · arena 72.0 GiB
+
+  open     http://localhost:8000
+  serves   ws://localhost:8000/v1/realtime
+  measure  cesium bench personaplex nvidia/personaplex-7b-v1 --url http://localhost:8000
+  docs     https://justkyriecai.github.io/cesium/cookbook/personaplex/
+```
+
+(The seconds and the arena are your machine's; these are an example of
+the shape.)
+
+`--sessions` is how many calls the server takes at once. A slot for each
+is set aside at startup. The default is 64:
+
+```bash
+cesium serve nvidia/personaplex-7b-v1 --sessions 32
+```
+
+## Use it
+
+**In the browser.** Open `http://localhost:8000`, pick a voice, say who
+the model is, and press Call. Talk to it. Interrupt it. A browser gives a
+page the microphone only on `localhost` or over HTTPS.
+
+**From Python.** `examples/realtime.py` sends a WAV file as a caller
+would, a frame every 80 ms, and writes what the model says meanwhile. The
+WAV is mono PCM16 at 24 kHz (`ffmpeg -i in.mp3 -ac 1 -ar 24000
+caller.wav`):
+
+```bash
+pip install websockets
+python examples/realtime.py caller.wav --out reply.wav --url http://localhost:8000
+```
+
+**The protocol**, for a client of your own, is a WebSocket in the shape of
+OpenAI's Realtime API:
+
+```python
+import asyncio, base64, json
+import websockets
+
+async def call(pcm16: bytes):  # 24 kHz, mono, 16-bit
+    async with websockets.connect("ws://localhost:8000/v1/realtime") as ws:
+        await ws.send(json.dumps({"type": "session.update", "session": {
+            "voice": "NATF2",
+            "instructions": "You are a wise and friendly teacher."}}))
+
+        async def speak():
+            frame = 2 * 1920  # 80 ms
+            for i in range(0, len(pcm16), frame):
+                await ws.send(json.dumps({"type": "input_audio_buffer.append",
+                                          "audio": base64.b64encode(pcm16[i:i + frame]).decode()}))
+                await asyncio.sleep(0.08)  # as a microphone gives it
+            await ws.send(json.dumps({"type": "input_audio_buffer.commit"}))  # hang up
+
+        asyncio.ensure_future(speak())
+        async for message in ws:
+            event = json.loads(message)
+            if event["type"] == "response.output_audio.delta":
+                audio = base64.b64decode(event["delta"])  # PCM16, 24 kHz: play it
+            elif event["type"] == "response.output_audio_transcript.delta":
+                print(event["delta"], end="", flush=True)
+            elif event["type"] in ("response.done", "error"):
+                break
+```
+
+[The API reference](../serving/api.md#v1realtime) has every event.
+
+## Request parameters
+
+All of them are in the first message, `session.update`, under `session`.
+
+| Field | Default | |
+|---|---|---|
+| `voice` | the first the checkpoint ships (`NATF2` if it ships none) | One of the checkpoint's voices. `GET /v1/models` lists them. |
+| `instructions` | `""` | Who the model is: its role prompt. |
+| `temperature` | 0.7 | The text's sampling temperature. |
+
+Audio in and out is PCM16, 24 kHz, mono, base64. A frame is 1920 samples,
+80 ms. A client may send audio in pieces of any size; the server cuts the
+frames.
+
+## How many sessions
+
+One H100, calls of 30 s, every caller the same clip:
+
+| | Calls | Latency, microphone to speaker | Late frames |
+|---|---|---|---|
+| The engine, in process | 128 | 46 ms median, 50 ms p99 | 0 of 48 000 |
+| Through `cesium serve`, over WebSockets | 64 | 43 ms median, 50 to 53 ms p99 | 0 of 24 000, in both runs |
+| Through `cesium serve` | 96 | 54 to 56 ms median, 66 ms p99 | 59 and 192 of 36 000 |
+| Through `cesium serve`, calls of 200 s | 48 | 56 ms median, 75 ms p99 | 4 of 120 001 |
+
+A frame is late when its audio comes more than a frame time (80 ms) after
+the microphone gave it. The first row is the engine alone; the others are
+what a client of the server gets
+([bench/results/ruler](https://github.com/justkyriecai/cesium/tree/main/bench/results/ruler)).
+Through the server 128 calls of 30 s stay within two frame times but not
+within one.
+
+A call's KV grows until 2048 frames (2.7 minutes) and then stops. 128
+calls of 30 s fit an H100; about 50 long ones do.
+
+To measure your own machine:
+
+```bash
+cesium bench personaplex                              # starts a server, finds the capacity
+cesium bench personaplex --url http://localhost:8000  # against one already running
+```
+
+## Limits
+
+- A call is admitted while there is memory. Nothing predicts whether
+  everyone stays on time: past the capacity above, frames are late.
+- `response.cancel` is accepted and does nothing. The model yields on its
+  own when it is spoken over; it was trained to.
+- The reference re-encodes the system prompt in front of its context
+  window on a long call; cesium does not yet.
+- Mimi runs as kyutai ships it, a slot a call. Its state is in the
+  package's objects, not in pages.
+- The greedy output agrees with NVIDIA's own loop token for token for the
+  first 106 of 150 frames of the test clip, and then the two part, as two
+  bf16 implementations do.

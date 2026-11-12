@@ -2,6 +2,47 @@
 
 ## Unreleased
 
+One command serves a model. `cesium serve <model>` no longer needs
+`--pipeline`: what a checkpoint is, is read from the checkpoint (a file
+only its layout has, its config's `model_type`, or its name), from a
+table of what cesium serves (`cesium/catalog.py`; `cesium models`
+prints it). The command line's choices, the model `cesium bench`
+measures when none is named, `cesium explain` and the table in the
+docs are that table read another way, so a new pipeline is one row.
+`--pipeline` stays, for a fine-tune under a name of its own. Unless
+`--device` is given, a server takes the machine's GPUs, as many as the
+model spreads over: two for Qwen3-Omni, all of them for MiniMax-H3, one
+for the rest. `cesium generate` reads the checkpoint the same way.
+
+A server that is up says what to do next: where to open it, what it
+serves, a first request, how to measure it, its page in the docs.
+Every server has a page at `/`, not only a full-duplex one: a
+conversation, one that answers aloud (with clips and pictures attached,
+where the model takes them), speech, an image, or a video that plays
+while it is made, by what `/v1/models` says the server makes.
+
+What goes wrong is said in a line, with what to do, in place of a
+traceback: a gated or missing repository, a checkpoint no row serves,
+an extra that is not installed, weights that do not fit the arena.
+Every refusal over HTTP now has OpenAI's shape, `{"error": {"message":
+..., "type": ...}}`, so OpenAI's clients show the message; it was
+`{"error": "..."}`. A chat that names no `max_tokens` is given what the
+context has room for, up to 256, rather than refused.
+
+Fixed: `cesium serve` and `cesium generate` on a CPU sized their pages
+for bfloat16 and bound float32, and failed at startup. A PersonaPlex
+checkpoint fetched by its repository's name came without its voices
+(`voices.tgz` was not among the files asked for).
+
+`pip install cesium-engine`: a release builds wheels (Linux x86_64 and
+aarch64, macOS arm64; one each, for every Python from 3.10) and attaches
+them to it; with the repository variable `PUBLISH` set they go to PyPI,
+and an image with every extra to `ghcr.io/justkyriecai/cesium`. A new
+extra, `duplex`, installs what PersonaPlex needs. The docs are a site
+(`mkdocs.yml`): installation, a quickstart, fitting a machine, the API
+by endpoint, troubleshooting, and a cookbook page a model; `examples/`
+has a client for each kind of model.
+
 omni is now **cesium**, after the atom that defines the second: the
 package is `cesium-engine` (`import cesium`), the command is `cesium`,
 the Rust crate is `cesium-core`, the environment variables are

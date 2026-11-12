@@ -59,6 +59,14 @@ def test_every_row_is_whole():
         assert row.file or row.model_types or row.names or row.pipeline == "llm"
 
 
+def test_the_docs_hold_the_table():
+    """The table in the docs and the README is the catalog's, and every row has its page in the cookbook."""
+    for page in ("README.md", "docs/index.md"):
+        assert catalog.table() in (ROOT / page).read_text(), f"{page}: paste the output of `cesium models`"
+    for row in catalog.ROWS:
+        assert (ROOT / "docs" / "cookbook" / f"{row.pipeline}.md").exists()
+
+
 def test_the_command_line_reads_the_table(tmp_path, capsys):
     cli.main(["models"])
     assert capsys.readouterr().out.strip() == catalog.table()
