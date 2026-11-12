@@ -8,7 +8,10 @@ running calls.
     python scripts/accept.py --calls 64 --seconds 3600        # an hour of calls
 
 Calls are made as `cesium bench` makes them (the `call` workload, callers out of step with `--spread`), and read
-by the same ruler.  What is said of a run:
+by the same ruler.  Every caller is in the same quiet room and sends 20 ms of it at a time, as the playground
+does: a room each would be the client's work while another wave talks, and a client that sends a whole frame at
+a time waits out its phase with the server's beat, up to a frame, which is its own lateness and not the
+server's (`--message-ms 80` to see it).  What is said of a run:
 
 - how many calls were let in, and how many refused, by the door's reason;
 - of the calls let in, how many were on time at each of the ruler's tolerances, and how late a frame was;
@@ -29,14 +32,16 @@ import argparse
 import asyncio
 import json
 import os
+import tempfile
 import time
 import uuid
+import wave
 from collections import Counter
 from dataclasses import replace
 
 import httpx
 
-from cesium.bench.client import drive
+from cesium.bench.client import drive, quiet_room
 from cesium.bench.ruler import lateness, on_time, spread
 from cesium.bench.workload import Workload
 
@@ -77,8 +82,14 @@ def reading(run, w: Workload, asked: int) -> dict:
             "client_lag_ms": {k: None if v is None else round(1e3 * v, 1) for k, v in spread(run.lag).items()}}
 
 
-async def main(a: argparse.Namespace) -> dict:
+async def main(a: argparse.Namespace, room) -> dict:
     w = Workload.load("call-spread" if a.spread else "call")
+    rate = w.request["rate"]
+    with wave.open(room, "wb") as f:  # the callers' one room, as long as the longest call
+        f.setparams((1, 2, rate, 0, "NONE", "NONE"))
+        f.writeframes(quiet_room("accept", int(max(a.seconds, a.then_seconds if a.then else 0) * rate)))
+    room.flush()
+    w = replace(w, request=w.request | {"clip": room.name, "chunk": round(rate * a.message_ms / 1e3)})
     headers = {"Authorization": f"Bearer {os.environ['CESIUM_API_KEY']}"} if os.environ.get("CESIUM_API_KEY") else {}
     seen: list[tuple] = []  # (seconds in, calls open, arena held in GiB, frames late so far), a scrape each
 
@@ -94,7 +105,7 @@ async def main(a: argparse.Namespace) -> dict:
                              int(m.get(f"cesium:positions_late_total{{{STREAM}}}", 0) - before.get(f"cesium:positions_late_total{{{STREAM}}}", 0))))
                 await asyncio.sleep(1 / a.scrape)
 
-        async def wave(calls: int, seconds: float, after: float):
+        async def ring(calls: int, seconds: float, after: float):
             await asyncio.sleep(after)
             this = replace(w, request=w.request | {"seconds": seconds})
             return this, await drive(a.url, a.model, this, this.sessions(calls, uuid.uuid4().hex))
@@ -103,7 +114,7 @@ async def main(a: argparse.Namespace) -> dict:
         before = await metrics()
         began = time.monotonic()
         watcher = asyncio.ensure_future(scraping()) if a.scrape else None
-        waves = [wave(a.calls, a.seconds, 0.0)] + ([wave(a.then, a.then_seconds, a.after)] if a.then else [])
+        waves = [ring(a.calls, a.seconds, 0.0)] + ([ring(a.then, a.then_seconds, a.after)] if a.then else [])
         ran = await asyncio.gather(*waves)
         if watcher is not None:
             watcher.cancel()
@@ -133,10 +144,12 @@ if __name__ == "__main__":
     p.add_argument("--after", type=float, default=25.0, help="seconds after the first: while it is talking")
     p.add_argument("--then-seconds", type=float, default=30.0)
     p.add_argument("--spread", action="store_true", help="callers out of step (the call-spread workload)")
+    p.add_argument("--message-ms", type=float, default=20.0, help="how much of the microphone a message carries")
     p.add_argument("--scrape", type=float, default=0.0, help="read /metrics this many times a second meanwhile")
     p.add_argument("--out", help="write the result here")
     a = p.parse_args()
-    result = asyncio.run(main(a))
+    with tempfile.NamedTemporaryFile(suffix=".wav") as room:
+        result = asyncio.run(main(a, room))
     text = json.dumps(result, indent=1)
     if a.out:
         with open(a.out, "w") as f:
