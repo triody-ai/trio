@@ -94,8 +94,15 @@ class Worker:
                 # and not on the first batch of the run.
                 torch.zeros(1, device=s.device)
                 torch.cuda.synchronize(s.device)
-            while True:
-                self.engine._run(self.batches.get(), self.cuda_streams)
+            try:
+                while True:
+                    self.engine._run(self.batches.get(), self.cuda_streams)
+            except BaseException as e:
+                # A stepper that fails is reported with its batch (`_run`).  What comes out here is the engine's
+                # own, and the batch this thread held never lands: nothing waiting on it would ever go on.
+                log.exception("a worker died")
+                self.engine._break(f"a worker died: {type(e).__name__}: {e}")
+                raise
 
 
 class Engine:
@@ -118,8 +125,11 @@ class Engine:
         self.workers: dict[int, Worker | ProcessWorker] = {}  # stepper -> its worker, when overlapping
         self.device_workers: dict[torch.device, Worker] = {}
         self.flying = 0  # batches out on a worker
-        #: Why the engine cannot go on (a worker died), once it cannot.
+        #: Why the engine cannot go on (its loop or a worker died), once it cannot.  It opens nothing then, and
+        #: no session it has will end: whoever runs the process watches this, and lets the process go.
         self.broken: str | None = None
+        #: The door has shut (`shut`): the engine is leaving.
+        self.closing = False
         memory = list(memory) if isinstance(memory, (list, tuple)) else [memory]
         self.processes = Workers(self.devices, memory, chunk_bytes) if processes else None
         if self.processes is not None:
@@ -243,9 +253,9 @@ class Engine:
         self.shutdown()
 
     def _break(self, why: str) -> None:
-        """The engine cannot go on: the next step says why."""
+        """The engine cannot go on: the next step says why, and `open` refuses.  The first reason stands."""
         with self.wake:
-            self.broken = why
+            self.broken = self.broken or why
             self.wake.notify_all()
 
     def on(self, sid: int) -> str:
@@ -302,6 +312,7 @@ class Engine:
         to their end.  An engine that is leaving empties itself this way."""
         with self.lock:
             self.core.shut()
+            self.closing = True
 
     def room(self) -> int | None:
         """Sessions the door would still let in by their number, where that is bounded: 0 once it has shut, or
@@ -464,8 +475,9 @@ class Engine:
                     # Workers tick when they land, and only an event (a session, input, a landing, a held batch
                     # coming due) makes work.
                     self.wake.wait(timeout=self._nap() if len(self.core) == 0 or self.workers else min(0.001, self._nap()))
-        except BaseException:
+        except BaseException as e:
             log.exception("engine loop died")
+            self._break(f"the engine's loop died: {type(e).__name__}: {e}")
             raise
 
     def _sync(self, cuda_streams: list | None = None) -> None:
