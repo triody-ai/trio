@@ -413,7 +413,7 @@ def clip(seconds: float = 30.0) -> str:
 
 @app.function(image=cesium_image.pip_install("httpx", "uvicorn[standard]"), gpu="H100!", cpu=8, timeout=2400, **common)
 def ruler(runs: list[dict], slots: int = 128, commit: str = "", journal: bool = True) -> str:
-    """`cesium bench personaplex` on one H100 (docs/BENCH.md): `cesium serve` in a process of its own with `slots`
+    """`cesium bench personaplex` on one H100 (plan/BENCH.md): `cesium serve` in a process of its own with `slots`
     calls' room, and the ruler in another, calling it over /v1/realtime.  `runs`: one server, several
     workloads against it in turn, each {"workload", "levels", "repeats", "request": {...}, "tag"}; the callers
     speak the reference's test clip.  The results, as JSON, by tag."""

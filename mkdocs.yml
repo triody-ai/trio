@@ -30,14 +30,6 @@ markdown_extensions:
   - pymdownx.superfences
   - toc: {permalink: true}
 
-# Working notes that live beside the docs and are not part of them.
-exclude_docs: |
-  BENCH.md
-  DUPLEX.md
-  FIRST-DEMO.md
-  H3.md
-  video/
-
 nav:
   - cesium: index.md
   - Get started:
@@ -58,5 +50,3 @@ nav:
   - Design:
       - Design: DESIGN.md
       - Naming: NAMING.md
-      - Streams with clocks: STREAMS.md
-      - Roadmap: ROADMAP.md

@@ -21,6 +21,10 @@ conversation, one that answers aloud (with clips and pictures attached,
 where the model takes them), speech, an image, or a video that plays
 while it is made, by what `/v1/models` says the server makes.
 
+`docs/` is what is published; the working notes a change was planned in
+(the benchmark's design, full duplex, MiniMax-H3, the first demo, the
+roadmap, streams with clocks) are in `plan/`.
+
 What goes wrong is said in a line, with what to do, in place of a
 traceback: a gated or missing repository, a checkpoint no row serves,
 an extra that is not installed, weights that do not fit the arena.
@@ -54,7 +58,7 @@ pipelines), and so does the HTTP API but for `/v1/models`, whose
 `owned_by` is `cesium`. For anyone upgrading: `pip uninstall
 omni-engine`, then install this; `import omni` is gone, with no alias.
 
-The ruler, after [docs/BENCH.md](docs/BENCH.md). `cesium bench <pipeline>`
+The ruler, after [plan/BENCH.md](plan/BENCH.md). `cesium bench <pipeline>`
 starts the server as `cesium serve` would and measures it from outside:
 the client writes down when each position arrived and nothing else, and
 every number is a reading of that record. Lateness against each
@@ -178,7 +182,7 @@ as well as a number of points.
 ## 0.8.0
 
 Four changes to the core for full duplex, all to data, after
-[docs/DUPLEX.md](docs/DUPLEX.md). A stream the client gives may stay
+[plan/DUPLEX.md](plan/DUPLEX.md). A stream the client gives may stay
 open: `submit` given nothing on it leaves it so, and the client
 `append`s elements as the world comes in and `close`s it when done, the
 stream's window bounding how far it runs ahead of its readers. A given
@@ -259,7 +263,7 @@ at once; a frame's seventeen embeddings are one lookup over one table.
 
 MiniMax-H3 makes a video with sound from text, on one H200: 1344x768,
 124 frames at 24 fps and 32 kHz stereo, 49 steps, 330 s from prompt to
-mp4 (`cesium generate MODEL --pipeline h3`, [docs/H3.md](docs/H3.md)).
+mp4 (`cesium generate MODEL --pipeline h3`, [plan/H3.md](plan/H3.md)).
 It is three nodes: Qwen3-VL cut after layer 50, the transformer, and
 both VAEs.
 

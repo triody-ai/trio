@@ -4,7 +4,7 @@ The real-time inference engine for live intelligence
 </h3>
 
 <p align="center">
-| <a href="https://justkyriecai.github.io/cesium/"><b>Docs</b></a> | <a href="docs/get_started/quickstart.md"><b>Quickstart</b></a> | <a href="docs/DESIGN.md"><b>Design</b></a> | <a href="bench/README.md"><b>Benchmarks</b></a> | <a href="docs/ROADMAP.md"><b>Roadmap</b></a> | <a href="CHANGELOG.md"><b>Changelog</b></a> | <a href="https://github.com/justkyriecai/cesium/releases"><b>Releases</b></a> |
+| <a href="https://justkyriecai.github.io/cesium/"><b>Docs</b></a> | <a href="docs/get_started/quickstart.md"><b>Quickstart</b></a> | <a href="docs/DESIGN.md"><b>Design</b></a> | <a href="bench/README.md"><b>Benchmarks</b></a> | <a href="plan/ROADMAP.md"><b>Roadmap</b></a> | <a href="CHANGELOG.md"><b>Changelog</b></a> | <a href="https://github.com/justkyriecai/cesium/releases"><b>Releases</b></a> |
 </p>
 
 ---
@@ -247,7 +247,7 @@ client's inputs); `cesium explain qwen3-omni` prints a pipeline, what each
 stepper reads and writes.
 
 Not yet: tensor parallelism, multi-node, speculative decoding,
-quantization, video input to the omni models. See [docs/ROADMAP.md](docs/ROADMAP.md).
+quantization, video input to the omni models. See [plan/ROADMAP.md](plan/ROADMAP.md).
 
 ## Contributing
 

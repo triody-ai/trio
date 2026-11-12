@@ -1,4 +1,4 @@
-"""The ruler (docs/BENCH.md): its readings on records written by hand, and `cesium bench` whole on a tiny model."""
+"""The ruler (plan/BENCH.md): its readings on records written by hand, and `cesium bench` whole on a tiny model."""
 
 import ast
 import json

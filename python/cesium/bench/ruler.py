@@ -1,4 +1,4 @@
-"""One record, two ways to read it (docs/BENCH.md: 一份记录, 两种读法).
+"""One record, two ways to read it (plan/BENCH.md: 一份记录, 两种读法).
 
 A record is an arrival: `(session, stream, pos, t, n)`, `n` positions from
 `pos` on, `t` seconds on the client's clock after its session opened.  A
@@ -163,5 +163,5 @@ def read(records: list[Record], clocks: dict[str, Clock], sessions: int, truncat
 
 
 def composition_error(predicted: float, measured: float) -> float | None:
-    """How far the layers' numbers, composed, miss the measurement (docs/BENCH.md: 组合误差)."""
+    """How far the layers' numbers, composed, miss the measurement (plan/BENCH.md: 组合误差)."""
     return abs(predicted - measured) / measured if measured else None

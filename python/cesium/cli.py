@@ -311,7 +311,7 @@ def main(argv: list[str] | None = None) -> None:
     e.add_argument("pipeline", choices=list(_explained()))
     e.set_defaults(fn=explain)
 
-    b = sub.add_parser("bench", help="measure a pipeline: the sessions one machine keeps on time, and why (docs/BENCH.md)")
+    b = sub.add_parser("bench", help="measure a pipeline: the sessions one machine keeps on time, and why (plan/BENCH.md)")
     b.add_argument("pipeline", choices=[r.pipeline for r in catalog.ROWS if r.workload])
     b.add_argument("model", nargs="?", help="the pipeline's usual one unless said")
     b.add_argument("--workload", help="a name from cesium/bench/workloads, or a file")
