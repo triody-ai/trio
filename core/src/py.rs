@@ -23,7 +23,7 @@ pyo3::create_exception!(
     _core,
     Refused,
     pyo3::exceptions::PyException,
-    "A session the door did not let in.  Its one argument is why: \"closing\" or \"sessions\"."
+    "A session the door did not let in.  Its one argument is why, in a word: the scheduler's `Refusal`."
 );
 
 fn payload_to_py(py: Python<'_>, p: &Payload) -> PyResult<Py<PyAny>> {

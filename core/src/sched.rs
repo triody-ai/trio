@@ -249,6 +249,8 @@ pub enum Refusal {
     Closing,
     /// As many sessions are open as it was told to hold at once.
     Sessions,
+    /// A session the world feeds, whose pages do not fit beside what the sessions open may still take.
+    Memory,
 }
 
 impl Refusal {
@@ -256,6 +258,7 @@ impl Refusal {
         match self {
             Refusal::Closing => "closing",
             Refusal::Sessions => "sessions",
+            Refusal::Memory => "memory",
         }
     }
 }
@@ -471,14 +474,67 @@ impl Scheduler {
     }
 
     /// The door: whether `session` may join the ones that are open, and if not, why.
-    fn admit(&self, _session: &Session) -> Result<(), Refusal> {
+    ///
+    /// A session whose input is whole can wait for what it needs: it is let in, and takes its memory as its
+    /// steps are packed.  One the world is still feeding cannot: a frame of microphone comes when it comes,
+    /// and a session that could not grow then would fail then, or take a neighbour's pages.  So it is let in
+    /// only if its pages are there with everything the sessions open may still take (`owed`), and from then on
+    /// no session the door let in is short of memory for another's sake.
+    fn admit(&self, session: &Session) -> Result<(), Refusal> {
         if self.shut {
             return Err(Refusal::Closing);
         }
         if self.room() == Some(0) {
             return Err(Refusal::Sessions);
         }
+        if fed(session) {
+            let owed: Vec<(ClassId, usize)> = self
+                .sessions
+                .values()
+                .chain([session])
+                .flat_map(|s| self.owed(s))
+                .collect();
+            if !self.arena.fits(&owed) {
+                return Err(Refusal::Memory);
+            }
+        }
         Ok(())
+    }
+
+    /// Pages `session` may still take, by class, wherever a manifest bounds what a node holds: a window of KV,
+    /// resident state, a stream of pages no longer than its buffer.  A node that keeps every position it
+    /// computes has no bound, and is owed nothing.
+    fn owed(&self, session: &Session) -> Vec<(ClassId, usize)> {
+        let mut owed = Vec::new();
+        for (n, node) in session.nodes.iter().enumerate() {
+            let spec = &self.steppers[session.steppers[n]].spec;
+            let outputs = &session.pipeline.nodes[n].outputs;
+            let (kv, state, emits) = match node {
+                NodeState::Autoregressive {
+                    tokens,
+                    pages,
+                    state,
+                    generated,
+                    ..
+                } => (
+                    kv_bound(spec, tokens.len() - *generated as usize)
+                        .map(|most| (spec.kv_class.unwrap(), most.saturating_sub(pages.len()))),
+                    state.len(),
+                    outputs.get(1),
+                ),
+                NodeState::Denoise { pages, .. } => (None, pages.len(), None),
+                NodeState::Window { .. } => (None, 0, outputs.first()),
+            };
+            owed.extend(kv);
+            if let Some((class, most)) = spec.state_pages {
+                owed.push((class, (most as usize).saturating_sub(state)));
+            }
+            // What is in the stream already is counted again: a buffer's worth is little, and this errs to no.
+            if let (Some(class), Some(&s)) = (spec.emit, emits) {
+                owed.push((class, session.pipeline.streams[s].buffer as usize));
+            }
+        }
+        owed
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2269,6 +2325,29 @@ fn fed_by_world(session: &Session, n: usize) -> bool {
             None => session.streams[s].closed().is_none(),
             Some(w) => fed_by_world(session, w),
         })
+}
+
+/// Whether the world still feeds `session`: a stream the client gives is open.  Its input comes when the world
+/// sends it, and what it needs it needs then.
+fn fed(session: &Session) -> bool {
+    (0..session.streams.len())
+        .any(|s| session.pipeline.writer(s).is_none() && session.streams[s].closed().is_none())
+}
+
+/// Pages of KV a node holds at most, when its stepper keeps a window of it: the window, and the page its
+/// newest position is in.  A step attends to the window and writes what it computes: one position, but for a
+/// chunk of a prompt longer than the window, which is in the table with the window before it.
+fn kv_bound(spec: &Manifest, prompt: usize) -> Option<usize> {
+    let window = spec.sliding_window as usize;
+    if window == 0 {
+        return None;
+    }
+    let chunk = if prompt > window {
+        prompt.min(spec.max_num_batched_tokens as usize)
+    } else {
+        0
+    };
+    Some((window + chunk).div_ceil(spec.tokens_per_page as usize) + 1)
 }
 
 /// Whether what the world still feeds node `n` comes on a clock: every open stream the client gives, behind it,
@@ -5291,6 +5370,172 @@ mod fed_tests {
         assert_eq!(bases, vec![0, 0, 0, 0, 0, 2, 2, 4, 4]);
         let starts: Vec<u64> = seen.iter().map(|&(s, _, _)| s).collect();
         assert_eq!(starts, (2..11).collect::<Vec<u64>>());
+    }
+
+    /// Calls: a microphone left open, an encoder a page a frame, a model that keeps a window of six
+    /// positions, two a page.  A call holds at most four pages of KV, a chunk, and its buffer of the encoder's
+    /// pages is two chunks: three chunks a call, of the arena's eight.
+    fn calls() -> (
+        Scheduler,
+        ClassId,
+        impl Fn(&mut Scheduler, u64) -> Result<(), NotOpened>,
+    ) {
+        let (mut s, page_class) = encoder_sched(1);
+        let kv = s.arena.class("kv", 512 * 1024);
+        s.register(Manifest {
+            name: "lm".into(),
+            advance: Advance::Autoregressive,
+            kv_class: Some(kv),
+            tokens_per_page: 2,
+            state_bytes_per_token: 0,
+            state_pages: None,
+            max_num_batched_tokens: 64,
+            max_batch_size: 8,
+            period: None,
+            budget: None,
+            emit: None,
+            emit_extra: 2,
+            decode_steps: 1,
+            per_element: 1,
+            sliding_window: 6,
+        });
+        let call = |s: &mut Scheduler, id: u64| {
+            let mut p = Pipeline::default();
+            let mic = p.input("mic");
+            let heard = p.add("encoder", "encoder", Some(mic), &["pages"], 64)[0];
+            p.outputs = p.add("lm", "lm", Some(heard), &["text"], 64);
+            let prompts = HashMap::from([(1, Payload::Tokens(vec![5, 6]))]);
+            let sampling = HashMap::from([(
+                1,
+                SamplingParams {
+                    max_new: 1 << 30,
+                    eos: vec![0],
+                    ..Default::default()
+                },
+            )]);
+            s.open(
+                id,
+                p,
+                prompts,
+                sampling,
+                HashMap::new(),
+                HashMap::new(),
+                0,
+                HashMap::new(),
+            )
+        };
+        (s, page_class, call)
+    }
+
+    /// A frame of microphone to each of `ids`, and every step it leads to; the most pages of KV a step held.
+    fn frame(s: &mut Scheduler, page_class: ClassId, ids: &[u64]) -> usize {
+        for &id in ids {
+            s.append(id, 0, &[(Payload::Bytes(vec![0]), 1)]).unwrap();
+        }
+        let mut most = 0;
+        loop {
+            let batches = s.schedule(0);
+            if batches.is_empty() {
+                return most;
+            }
+            for l in batches {
+                let outs = l
+                    .steps
+                    .iter()
+                    .map(|step| match &step.kind {
+                        StepKind::Window { .. } => encode(page_class, &step.kind),
+                        StepKind::Autoregressive { sample, pages, .. } => {
+                            most = most.max(pages.len());
+                            if *sample {
+                                StepOutput::Token(7)
+                            } else {
+                                StepOutput::Nothing
+                            }
+                        }
+                        StepKind::Denoise { .. } => unreachable!(),
+                    })
+                    .collect();
+                s.complete(l.id, outs, 0.001).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_session_the_world_feeds_is_let_in_only_with_its_memory() {
+        let (mut s, page_class, call) = calls();
+        call(&mut s, 1).unwrap();
+        call(&mut s, 2).unwrap();
+        // Neither has taken a page yet, and both are owed all of theirs: there is no third call's worth.
+        assert_eq!(s.arena.free_chunks(), 8);
+        assert_eq!(call(&mut s, 3), Err(NotOpened::Refused(Refusal::Memory)));
+        assert_eq!(s.len(), 2);
+        // What was promised is there: through a window's worth of frames and four more, neither call is
+        // short of a page, and neither holds more than its bound.
+        let most = (0..10)
+            .map(|_| frame(&mut s, page_class, &[1, 2]))
+            .max()
+            .unwrap();
+        assert_eq!(most, 4);
+        assert!(s
+            .drain_events()
+            .iter()
+            .all(|e| matches!(e, Event::Output { .. })));
+        // Under way, they are owed less than at the door, and still there is no room for a third.
+        assert_eq!(call(&mut s, 3), Err(NotOpened::Refused(Refusal::Memory)));
+        // A session whose input is whole waits for its memory, as it always did: the door lets it in.
+        let prompts = HashMap::from([(0, Payload::Tokens(vec![1, 2, 3]))]);
+        let mut whole = Pipeline::default();
+        whole.outputs = whole.add("lm", "lm", None, &["text"], 64);
+        s.open(
+            9,
+            whole,
+            prompts,
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            0,
+            HashMap::new(),
+        )
+        .unwrap();
+        s.abort(9);
+        // A call hangs up, and its place is another's.
+        s.abort(1);
+        call(&mut s, 3).unwrap();
+        frame(&mut s, page_class, &[2, 3]);
+        assert_eq!(s.len(), 2);
+    }
+
+    #[test]
+    fn a_window_of_kv_is_bounded_by_the_window_and_a_prompt_longer_than_it() {
+        let spec = |sliding_window, max_num_batched_tokens| Manifest {
+            name: "lm".into(),
+            advance: Advance::Autoregressive,
+            kv_class: Some(0),
+            tokens_per_page: 16,
+            state_bytes_per_token: 0,
+            state_pages: None,
+            max_num_batched_tokens,
+            max_batch_size: 8,
+            period: None,
+            budget: None,
+            emit: None,
+            emit_extra: 2,
+            decode_steps: 1,
+            per_element: 1,
+            sliding_window,
+        };
+        assert_eq!(kv_bound(&spec(0, 4096), 300), None, "it keeps everything");
+        assert_eq!(kv_bound(&spec(2048, 4096), 300), Some(129));
+        assert_eq!(kv_bound(&spec(2048, 4096), 2048), Some(129));
+        // Longer than the window, a prompt runs a chunk at a time with the window before it.
+        assert_eq!(
+            kv_bound(&spec(2048, 4096), 3000),
+            Some(2048 / 16 + 3000_usize.div_ceil(16) + 1)
+        );
+        assert_eq!(
+            kv_bound(&spec(2048, 512), 3000),
+            Some(2048 / 16 + 512 / 16 + 1)
+        );
     }
 
     #[test]

@@ -214,6 +214,27 @@ impl Arena {
         c.free.len() + self.pools[c.pool].free.len() * c.pages_per_chunk as usize
     }
 
+    /// Whether the classes could each hand out that many pages more, all of them together: `pages` is
+    /// (class, how many), a class as often as it likes.  What a class's free pages do not cover comes out of
+    /// its pool's free chunks, which the pool's classes share.  Nothing is evicted or reclaimed for the
+    /// answer, so where it errs it says no.
+    pub fn fits(&self, pages: &[(ClassId, usize)]) -> bool {
+        let mut want = vec![0; self.classes.len()];
+        for &(class, n) in pages {
+            want[class] += n;
+        }
+        let mut chunks = vec![0; self.pools.len()];
+        for (c, n) in self.classes.iter().zip(want) {
+            chunks[c.pool] += n
+                .saturating_sub(c.free.len())
+                .div_ceil(c.pages_per_chunk as usize);
+        }
+        chunks
+            .iter()
+            .zip(&self.pools)
+            .all(|(n, p)| *n <= p.free.len())
+    }
+
     /// Allocate `n` pages with refcount 1.  Fails without side effects.
     pub fn alloc(&mut self, class: ClassId, n: usize) -> Result<Vec<PageId>, OutOfMemory> {
         if self.available(class) < n {
@@ -449,6 +470,32 @@ mod tests {
         assert_eq!(a.available(small), 0);
         a.free_all(big, &b);
         assert_eq!(a.alloc(small, 32).unwrap().len(), 32);
+    }
+
+    #[test]
+    fn classes_fit_together_or_not_at_all() {
+        // Four chunks: four pages of the one class a chunk, eight of the other.
+        let mut a = arena();
+        let kv = a.class("kv", 512 * 1024);
+        let small = a.class("pages", 256 * 1024);
+        assert!(a.fits(&[(kv, 16)]));
+        assert!(a.fits(&[(small, 32)]));
+        assert!(!a.fits(&[(kv, 17)]));
+        // Each alone has room for these; the chunks are the pool's, and both do not.
+        assert!(a.fits(&[(kv, 8), (small, 16)]));
+        assert!(!a.fits(&[(kv, 9), (small, 16)]));
+        // A class named twice wants the sum.
+        assert!(!a.fits(&[(kv, 9), (small, 8), (small, 8)]));
+        // What a class holds free is its own: a page of an open slab costs no chunk.
+        let held = a.alloc(kv, 1).unwrap();
+        assert!(a.fits(&[(kv, 3), (small, 24)]));
+        assert!(!a.fits(&[(kv, 4), (small, 24)]));
+        a.free_all(kv, &held);
+        // Another pool's chunks are another device's.
+        let other = a.pool(2 * MB);
+        let there = a.class_in("there", MB, other);
+        assert!(a.fits(&[(kv, 16), (there, 2)]));
+        assert!(!a.fits(&[(there, 3)]));
     }
 
     #[test]
