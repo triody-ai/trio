@@ -23,6 +23,7 @@ import uuid
 import weakref
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
+from dataclasses import replace
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -217,6 +218,15 @@ class Server:
         Nothing is asked of a client but its audio.  Runs while there are calls."""
         frame, rate = duplex_frame(), self.sample_rate
         period = frame / rate
+
+        def date(session: int, mic: Mic, clock: Clock, slipped: int = 0) -> None:
+            """The call's clock, for the engine and for whoever reads the call."""
+            mic.clock = clock
+            self.engine.clock(session, "mic", clock)
+            self.engine.clock(session, "mimi_dec.pcm", clock)
+            if (call := self.held.get(session)) is not None:
+                call.clocks["mimi_dec.pcm"], call.slipped = clock, call.slipped + slipped
+
         n = int((time.monotonic() - self.epoch) / period) + 1
         while self.mics:
             await asyncio.sleep(max(0.0, self.epoch + n * period - time.monotonic()))
@@ -229,11 +239,15 @@ class Server:
                     # The call's clock starts on its first beat: frame f is given at start + f periods and its
                     # answer is due a period later.  The lead is the wire's (8 ms to a client beside the engine,
                     # measured): the answer is to be heard by then, not made by then.
-                    clock = Clock(now + period, 1 / period, lead=period / 8)
-                    self.engine.clock(session, "mic", clock)
-                    self.engine.clock(session, "mimi_dec.pcm", clock)
-                    if (call := self.held.get(session)) is not None:
-                        call.clocks["mimi_dec.pcm"] = clock
+                    date(session, mic, Clock(now + period, 1 / period, lead=period / 8))
+                elif (slipped := round((now + period - mic.clock.start) / period) - (mic.heard - 1)) > 0:
+                    # A beat went without the call (its frame came late, or the beat itself did), so this frame
+                    # is given that much later than its clock said, and every frame after it.  The clock is the
+                    # call's and moves with it.  Left where it was, each of the call's frames would be due
+                    # before it could be answered: the scheduler would stop holding a batch for a call it took
+                    # to be late already, and what the wire was late by would be counted the engine's for the
+                    # rest of the call.
+                    date(session, mic, replace(mic.clock, start=mic.clock.start + slipped * period), slipped)
                 if moved or mic.heard == 1:
                     # Where the call's audio is on that clock: this much silence is in it, so its frames end
                     # that long before the ones the client counts.  Said whenever it changes.
@@ -392,6 +406,7 @@ class Session:
         #: Its streams' clocks, by name: an element read after its time is late.  A call's is set at its first frame.
         self.clocks: dict[str, Clock] = dict(clocks or {})
         self.began, self.positions, self.late = time.monotonic(), 0, 0
+        self.slipped = 0  # a call: beats that went without it, each of which moved its clock a frame time
         self.request = front.request.get()  # the request it was opened for, by name
         server.loop = asyncio.get_running_loop()  # where the engine's events are delivered
         # Opened and held in one turn of the loop: its first event is delivered on a later one, and finds it.
@@ -442,7 +457,7 @@ class Session:
             sessions.info(json.dumps({
                 "session": self.id, "request": self.request, "pipeline": self.server.pipeline,
                 "seconds": round(time.monotonic() - self.began, 3), "positions": self.positions, "late": self.late,
-                "ended": self.over or how}))
+                "slipped": self.slipped, "ended": self.over or how}))
             self.server.rest()
 
     __del__ = close
@@ -1058,6 +1073,7 @@ class Mic:
         self.once = False  # the beat it missed was one late message and not its path grown longer: the next came in time
         self.turning = 0.0  # until when a beat the call gives nothing to is its turning as it was told, not a miss
         self.say = say  # tells the client something, once it is known
+        self.clock: Clock | None = None  # the call's, from its first beat: where its frames are due (`Server.beat`)
         self.pcm = bytearray()
         self.last = (0, 0.0)  # the last message: its bytes and when it came
         self.heard = 0  # frames taken

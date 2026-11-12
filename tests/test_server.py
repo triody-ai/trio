@@ -171,7 +171,7 @@ def test_a_session_leaves_a_line_under_its_requests_name(served):
     # A line a session: none for the request that opened none.  Six tokens read, and no clock to be late by.
     whole, cut = lines
     assert whole == {"session": whole["session"], "request": "call-7", "pipeline": "llm", "seconds": whole["seconds"],
-                     "positions": 6, "late": 0, "ended": "finished"}
+                     "positions": 6, "late": 0, "slipped": 0, "ended": "finished"}
     assert whole["seconds"] > 0 and isinstance(whole["session"], int)
     # An answer a stop string cut is finished too, at the string: the session was ended for it, not lost.
     assert (cut["request"], cut["ended"]) == (given, "finished") and cut["positions"] < 6
@@ -443,6 +443,49 @@ def test_a_call_that_listens_is_brought_to_the_beat():
     assert all(w[len(w) // 2] < 0.02 and w[-1] < 0.03 for w in after.values()), after  # none does once told
     assert all(len([t for t, sessions in taken if s in sessions]) >= 56 for s in (1, 2, 3))  # and no beat was missed for it
     assert 1 <= len(told) <= 9  # told, and then left alone
+
+
+def test_a_call_that_misses_a_beat_takes_its_clock_with_it():
+    """A call's clock says frame f is given at its start and f beats, and answered a beat later.  A beat that goes
+    without the call (its frame came late) breaks that for the rest of the call: every frame after is given a
+    beat later than the clock says, so each would be due before it could be answered.  The scheduler would take
+    the call to be late for good and stop holding a batch for it, and what the wire was late by would be counted
+    the engine's.  The clock moves with the call instead, by the beats that went without it."""
+    import asyncio
+    import time
+    from types import SimpleNamespace
+
+    from cesium.server import Mic, duplex_frame
+
+    frame, period = 2 * duplex_frame(), duplex_frame() / 24000
+    dated, given = [], []
+    engine = SimpleNamespace(append_all=lambda frames: given.append(time.monotonic()),
+                             clock=lambda session, stream, clock: dated.append((stream, clock)))
+    call = SimpleNamespace(clocks={}, slipped=0)  # the call as the server holds it: what reads it is told too
+    server = SimpleNamespace(mics={}, held={7: call}, epoch=time.monotonic(), sample_rate=24000, engine=engine, beating=None)
+
+    async def said(event) -> None:
+        pass
+
+    async def run() -> None:
+        mic = server.mics[7] = Mic(frame, said)
+        beat = asyncio.ensure_future(Server.beat(server))
+        for k in range(12):
+            if k != 5:  # a frame that never comes: the beat after it goes without the call
+                mic.push(bytes(frame))
+            await asyncio.sleep(period)
+        server.mics.clear()
+        await beat
+
+    asyncio.run(run())
+    clocks = [clock for stream, clock in dated if stream == "mimi_dec.pcm"]
+    assert [stream for stream, _ in dated] == ["mic", "mimi_dec.pcm"] * 2  # dated once, and moved once
+    assert abs(clocks[1].start - clocks[0].start - period) < 1e-9 and (clocks[1].rate, clocks[1].lead) == (clocks[0].rate, clocks[0].lead)
+    assert call.clocks["mimi_dec.pcm"] == clocks[1] and call.slipped == 1
+    # By the clock it has now, every frame it gave since is answered a beat after it was given: frame f, given
+    # at the f-th time anything was, is due within a beat's jitter of a frame time later.
+    assert len(given) == 11
+    assert all(abs(clocks[1].start + f * period - (at + period)) < 0.03 for f, at in enumerate(given) if f >= 5)
 
 
 def test_a_beat_missed_is_made_good():

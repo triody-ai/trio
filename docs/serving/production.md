@@ -94,7 +94,7 @@ When a session ends, the server writes a line to stderr, beside the line
 a request gets:
 
 ```json
-{"session": 412, "request": "call-7", "pipeline": "personaplex", "seconds": 184.201, "positions": 4605, "late": 0, "ended": "finished"}
+{"session": 412, "request": "call-7", "pipeline": "personaplex", "seconds": 184.201, "positions": 4605, "late": 0, "slipped": 0, "ended": "finished"}
 ```
 
 | Field | |
@@ -104,6 +104,7 @@ a request gets:
 | `pipeline` | What the server serves. |
 | `seconds` | How long it was open. |
 | `positions`, `late` | Elements its reader got, and how many of those after their time. |
+| `slipped` | A call: beats that went without it, because a frame of its microphone came too late for one. Each puts the call a frame time further behind its caller for the rest of the call, and moves its clock with it: it is the wire's lateness, or the client's, and is not counted the server's. |
 | `ended` | `finished`, `failed`, `aborted` (the client went away), or the server's reason for ending it: `idle`, `slow`. |
 
 `late` here is at the reader, a step further out than `/metrics`: it

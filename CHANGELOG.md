@@ -61,6 +61,15 @@ used to take it and fail a call when the memory ran out. A server that
 says how long a call may last (`--max-session-seconds`) owes a call only
 that much, and holds more of them.
 
+A call that misses a beat takes its clock with it. A frame of
+microphone that came too late for its beat put every frame after it a
+beat behind the call's clock, which stayed where it was: each was due
+before it could be answered, so the scheduler took the call to be late
+for good and no longer held a batch for it, and the count of late
+frames, once there was one, counted the wire's lateness as the
+server's for the rest of the call. The clock moves by the beats that
+went without the call, and a session's line says how many (`slipped`).
+
 A call is not silent, unread or open for ever. It holds a slot while it
 is open, so a line that sends no audio for `--idle-timeout` seconds (300
 unless said) is told so and hung up on; a call that has left two seconds
