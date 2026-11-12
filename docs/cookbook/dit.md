@@ -37,8 +37,9 @@ cesium serve ./dit-xl-2-256 --steps 25 --guidance 3.0
 
 ## Use it
 
-**In the browser.** Open `http://localhost:8000`, name a class (207 is a
-golden retriever), and see it.
+**In the browser.** Start the [playground](../get_started/playground.md)
+(`python playground/app.py`) and open `http://localhost:7860`. Name a
+class (207 is a golden retriever), and see it.
 
 **With curl.** The picture comes back as a PNG in base64:
 

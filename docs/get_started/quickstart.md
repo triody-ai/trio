@@ -19,19 +19,27 @@ It downloads the weights, loads them, warms up, and says:
   cesium 0.8.0 · Qwen/Qwen2.5-0.5B-Instruct
   Text: chat and completions · ready in 14 s · arena 20.3 GiB
 
-  open     http://localhost:8000
   serves   http://localhost:8000/v1/chat/completions, http://localhost:8000/v1/completions
   try      curl http://localhost:8000/v1/chat/completions -H 'Content-Type: application/json' -d '{"messages": [{"role": "user", "content": "Hello!"}]}'
+  play     python playground/app.py --api-base http://localhost:8000
   measure  cesium bench llm Qwen/Qwen2.5-0.5B-Instruct --url http://localhost:8000
   docs     https://justkyriecai.github.io/cesium/cookbook/llm/
 ```
 
 ## 2. Use it
 
-**In a browser.** Open <http://localhost:8000>. Every server has a page, and
-the page is whatever the model is: a conversation for a text model, a
-conversation that answers aloud for an omni model, a call for a
-full-duplex one, a video that plays while it is made.
+**In a browser.** The [playground](playground.md) is a program of its own
+that serves the pages and talks to the server as any client does. In a
+clone of the repository, in another terminal:
+
+```bash
+python playground/app.py --api-base http://localhost:8000
+```
+
+Open <http://localhost:7860>. The page is whatever the model is: a
+conversation for a text model, a conversation that answers aloud for an
+omni model, a call for a full-duplex one, a video that plays while it is
+made.
 
 **With curl.** The line after `try` is a first request; paste it.
 

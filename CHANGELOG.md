@@ -14,12 +14,21 @@ docs are that table read another way, so a new pipeline is one row.
 model spreads over: two for Qwen3-Omni, all of them for MiniMax-H3, one
 for the rest. `cesium generate` reads the checkpoint the same way.
 
-A server that is up says what to do next: where to open it, what it
-serves, a first request, how to measure it, its page in the docs.
-Every server has a page at `/`, not only a full-duplex one: a
-conversation, one that answers aloud (with clips and pictures attached,
-where the model takes them), speech, an image, or a video that plays
-while it is made, by what `/v1/models` says the server makes.
+A server that is up says what to do next: what it serves, a first
+request, how to try it in a browser, how to measure it, its page in the
+docs.
+
+The pages for a browser are a program of their own, the playground
+(`playground/`, in the repository and not in the wheel): `python
+playground/app.py --api-base http://localhost:8000` serves them on port
+7860 and passes what they ask to the server over HTTP and WebSocket, as
+any client would. A server no longer has a page at `/`; it serves the
+API and nothing else, so what a page shows is what the API gives a
+stranger. There is a page for every model, not only a full-duplex one:
+a conversation, one that answers aloud (with clips and pictures
+attached, where the model takes them), speech, an image, or a video
+that plays while it is made, by what `/v1/models` says the server
+makes.
 
 `docs/` is what is published; the working notes a change was planned in
 (the benchmark's design, full duplex, MiniMax-H3, the first demo, the

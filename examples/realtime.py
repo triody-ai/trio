@@ -5,7 +5,7 @@ model says meanwhile comes down and is written to --out.  Both flow at once; nei
     cesium serve nvidia/personaplex-7b-v1
     python examples/realtime.py caller.wav --out reply.wav
 
-To talk to it yourself, open the server's page in a browser.  The WAV is mono PCM16 at 24 kHz
+To talk to it yourself, start the playground (`python playground/app.py`) and open its page in a browser.  The WAV is mono PCM16 at 24 kHz
 (`ffmpeg -i in.mp3 -ac 1 -ar 24000 caller.wav`).
 """
 

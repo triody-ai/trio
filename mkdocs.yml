@@ -35,6 +35,7 @@ nav:
   - Get started:
       - Installation: get_started/installation.md
       - Quickstart: get_started/quickstart.md
+      - Playground: get_started/playground.md
   - Serving:
       - Fitting your machine: serving/deploy.md
       - API reference: serving/api.md

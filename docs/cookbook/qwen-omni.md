@@ -29,8 +29,9 @@ It takes one GPU.
 
 ## Use it
 
-**In the browser.** Open `http://localhost:8000`. Pick a voice or "Text
-only", attach a WAV or a picture if you like, and ask.
+**In the browser.** Start the [playground](../get_started/playground.md)
+(`python playground/app.py`) and open `http://localhost:7860`. Pick a
+voice or "Text only", attach a WAV or a picture if you like, and ask.
 
 **With curl.** A spoken answer:
 

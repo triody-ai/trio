@@ -30,7 +30,8 @@ frame late**: 46 ms median, 50 ms p99, microphone to speaker
 
 ```bash
 pip install 'cesium-engine[duplex]'
-cesium serve nvidia/personaplex-7b-v1     # then open http://localhost:8000 and talk
+cesium serve nvidia/personaplex-7b-v1
+python playground/app.py                  # in a clone of this repository; then open http://localhost:7860 and talk
 cesium bench personaplex                  # how many calls your machine keeps on time, and why
 ```
 
@@ -188,25 +189,26 @@ cesium serve Qwen/Qwen2.5-0.5B-Instruct
 One command serves a model: a Hugging Face repository or a directory.
 There is nothing to configure. What the checkpoint is, and so how it is
 served, is read from the checkpoint, and the machine's GPUs are found. When
-the server is up it says where to open it, what it serves, a first request
-to send, and how to measure it:
+the server is up it says what it serves, a first request to send, how to
+try it in a browser, and how to measure it:
 
 ```text
   cesium 0.8.0 · Qwen/Qwen2.5-0.5B-Instruct
   Text: chat and completions · ready in 14 s · arena 20.3 GiB
 
-  open     http://localhost:8000
   serves   http://localhost:8000/v1/chat/completions, http://localhost:8000/v1/completions
   try      curl http://localhost:8000/v1/chat/completions -H 'Content-Type: application/json' -d '{"messages": [{"role": "user", "content": "Hello!"}]}'
+  play     python playground/app.py --api-base http://localhost:8000
   measure  cesium bench llm Qwen/Qwen2.5-0.5B-Instruct --url http://localhost:8000
   docs     https://justkyriecai.github.io/cesium/cookbook/llm/
 ```
 
-Every server has a page at its address, and the page is whatever the model
-is: a conversation, a conversation that answers aloud, a call, a video
-that plays while it is made. The API is OpenAI's, so the client you already
-have works; [examples/](examples/) has a short program for each kind of
-model.
+The API is OpenAI's, so the client you already have works;
+[examples/](examples/) has a short program for each kind of model. To try
+a server from a browser there is the [playground](playground/), a program
+of its own beside the server: `python playground/app.py`, and the page is
+whatever the model is: a conversation, a conversation that answers aloud,
+a call, a video that plays while it is made.
 
 What `cesium serve` serves (`cesium models` prints this):
 

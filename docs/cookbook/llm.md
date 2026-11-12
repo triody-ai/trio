@@ -30,7 +30,8 @@ cesium serve ./my-finetune
 
 ## Use it
 
-**In the browser.** Open `http://localhost:8000` and ask.
+**In the browser.** Start the [playground](../get_started/playground.md)
+(`python playground/app.py`) and open `http://localhost:7860`. Ask.
 
 **With curl.**
 

@@ -9,7 +9,7 @@ A server serves one model. The `model` field of a request is not read.
 
 | Endpoint | Served by |
 |---|---|
-| [`GET /health`](#health), [`GET /v1/models`](#v1models), `GET /` | every server |
+| [`GET /health`](#health), [`GET /v1/models`](#v1models) | every server |
 | [`POST /v1/chat/completions`](#v1chatcompletions) | text models, Qwen3-Omni, Qwen2.5-Omni, Orpheus |
 | [`POST /v1/completions`](#v1completions) | the same |
 | [`POST /v1/audio/speech`](#v1audiospeech) | Orpheus |
@@ -17,7 +17,9 @@ A server serves one model. The `model` field of a request is not read.
 | [`/v1/videos`](#v1videos) | MiniMax-H3 |
 | [`WS /v1/realtime`](#v1realtime) | PersonaPlex |
 
-`GET /` is a page in the browser for whatever the server serves.
+The server serves the API and nothing else. The pages for a browser are
+the [playground](../get_started/playground.md), a client of this API like
+any other.
 
 ## Errors
 

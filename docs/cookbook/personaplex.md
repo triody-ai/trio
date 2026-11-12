@@ -42,8 +42,8 @@ says where to go next:
   cesium 0.8.0 · nvidia/personaplex-7b-v1
   Full-duplex speech: a call, both sides at once · ready in 41 s · arena 72.0 GiB
 
-  open     http://localhost:8000
   serves   ws://localhost:8000/v1/realtime
+  play     python playground/app.py --api-base http://localhost:8000
   measure  cesium bench personaplex nvidia/personaplex-7b-v1 --url http://localhost:8000
   docs     https://justkyriecai.github.io/cesium/cookbook/personaplex/
 ```
@@ -60,9 +60,11 @@ cesium serve nvidia/personaplex-7b-v1 --sessions 32
 
 ## Use it
 
-**In the browser.** Open `http://localhost:8000`, pick a voice, say who
-the model is, and press Call. Talk to it. Interrupt it. A browser gives a
-page the microphone only on `localhost` or over HTTPS.
+**In the browser.** Start the [playground](../get_started/playground.md)
+(`python playground/app.py`) and open `http://localhost:7860`. Pick a
+voice, say who the model is, and press Call. Talk to it. Interrupt it. A
+browser gives a page the microphone only on `localhost` or over HTTPS; the
+playground's page says how to reach it from another machine.
 
 **From Python.** `examples/realtime.py` sends a WAV file as a caller
 would, a frame every 80 ms, and writes what the model says meanwhile. The

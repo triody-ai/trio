@@ -40,9 +40,10 @@ the thinker's card gives its arena 0.9 of its memory, the other 0.6.
 
 ## Use it
 
-**In the browser.** Open `http://localhost:8000`, pick a voice (or "Text
-only"), and ask. The text comes as it is written and the speech as it is
-made.
+**In the browser.** Start the [playground](../get_started/playground.md)
+(`python playground/app.py`) and open `http://localhost:7860`. Pick a
+voice (or "Text only"), and ask. The text comes as it is written and the
+speech as it is made.
 
 **With curl.** Text alone is OpenAI's chat API:
 

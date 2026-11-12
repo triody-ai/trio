@@ -95,9 +95,10 @@ cesium serve ./my-voice --pipeline orpheus
 ## Where it listens
 
 `--host` (0.0.0.0 by default) and `--port` (8000). The server asks for no
-key and speaks plain HTTP; put it behind your own proxy for either. A
-browser gives a page the microphone only on `localhost` or over HTTPS, so
-the page for a full-duplex model needs one of the two.
+key and speaks plain HTTP; put it behind your own proxy for either. The
+[playground](../get_started/playground.md) listens on a port of its own
+(7860); a browser gives a page the microphone only on `localhost` or over
+HTTPS, so its page for a full-duplex model needs one of the two.
 
 `GET /health` answers once the model is loaded and warm.
 

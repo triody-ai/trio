@@ -165,9 +165,10 @@ one or the other.
 ### The page shows no microphone prompt, or the call never starts
 
 A browser gives a page the microphone only on `localhost` or over HTTPS.
-Reaching the server by its address over plain HTTP will not do: forward
-the port (`ssh -L 8000:localhost:8000 host`) and open
-`http://localhost:8000`, or put the server behind HTTPS.
+Reaching the [playground](../get_started/playground.md) by its machine's
+address over plain HTTP will not do: forward its port
+(`ssh -N -L 7860:localhost:7860 host`) and open `http://localhost:7860`,
+or put it behind HTTPS.
 
 ### The audio breaks up as calls are added
 

@@ -31,8 +31,9 @@ cesium serve ./my-voice --pipeline orpheus
 
 ## Use it
 
-**In the browser.** Open `http://localhost:8000`, type what to say, and
-hear it.
+**In the browser.** Start the [playground](../get_started/playground.md)
+(`python playground/app.py`) and open `http://localhost:7860`. Type
+what to say, and hear it.
 
 **With curl.**
 
