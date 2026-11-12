@@ -660,7 +660,7 @@ def serving(a) -> Iterator[tuple]:
     server.start()
     server.warm()
     try:
-        yield create_app(server), server.engine
+        yield create_app(server, a.api_key), server.engine
     finally:
         server.close()
 
@@ -670,7 +670,7 @@ def refuse(message: str, status: int = 400) -> JSONResponse:
     return JSONResponse({"error": {"message": message, "type": "invalid_request_error"}}, status_code=status)
 
 
-def create_app(server: Server) -> Starlette:
+def create_app(server: Server, api_key: str | None = None) -> Starlette:
     def no_text():
         return refuse("server has no language model")
 
@@ -996,7 +996,7 @@ def create_app(server: Server) -> Starlette:
         Route("/v1/audio/speech", speech, methods=["POST"]),
         Route("/v1/images/generations", images, methods=["POST"]),
         WebSocketRoute("/v1/realtime", realtime),
-    ])
+    ], api_key)
     app.state.closing = server.closing
     return app
 

@@ -176,7 +176,7 @@ def serving(a) -> Iterator[tuple]:
     with h3_engine(a, g.canvas(), keyframes=True, largest=largest, ref2va=a.ref2va) as (engine, steppers):
         videos = Videos(engine, h3.Requests(a.model, largest), steppers[1].manifest.num_inference_steps, steppers[1].manifest.name)
         try:
-            yield app(videos), engine
+            yield app(videos, a.api_key), engine
         finally:
             videos.close()
 
@@ -206,7 +206,7 @@ async def _reference(upload):
         return h3.reference(f.name)
 
 
-def app(videos: Videos) -> Starlette:
+def app(videos: Videos, api_key: str | None = None) -> Starlette:
     def missing(vid: str):
         return JSONResponse({"error": {"message": f"no video {vid}"}}, status_code=404)
 
@@ -269,4 +269,4 @@ def app(videos: Videos) -> Starlette:
         Route("/v1/videos/{id}", retrieve, methods=["GET"]),
         Route("/v1/videos/{id}", delete, methods=["DELETE"]),
         Route("/v1/videos/{id}/content", content, methods=["GET"]),
-    ])
+    ], api_key)

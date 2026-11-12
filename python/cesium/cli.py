@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import time
 from collections.abc import Iterator
@@ -50,7 +51,7 @@ def _ready(a: argparse.Namespace, row, seconds: float, engine) -> None:
     from . import __version__, catalog
 
     host = "localhost" if a.host in ("0.0.0.0", "::") else a.host
-    url = f"http://{host}:{a.port}"
+    url = f"{'https' if a.ssl_certfile else 'http'}://{host}:{a.port}"
     arenas = ", ".join(f"{x.nbytes / (1 << 30):.1f} GiB" for x in engine.arenas)
     serves = ", ".join(("ws" + url[4:] if e == "/v1/realtime" else url) + e for e in row.endpoints)
     lines = [("serves", serves)]
@@ -83,7 +84,7 @@ def serve(a: argparse.Namespace) -> None:
     t0 = time.perf_counter()
     with row.serving(a) as (app, engine):
         _ready(a, row, time.perf_counter() - t0, engine)
-        front.serve(app, engine, a.host, a.port, a.shutdown_timeout)
+        front.serve(app, engine, a.host, a.port, a.shutdown_timeout, a.ssl_keyfile, a.ssl_certfile)
 
 
 def generate(a: argparse.Namespace) -> None:
@@ -345,6 +346,11 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--sessions", type=int,
                    help="sessions open at once: one more is refused (503) and may try another server.  Unless said, "
                         "as many as come; of calls, 64, each of which has a slot set aside at startup")
+    s.add_argument("--api-key", default=os.environ.get("CESIUM_API_KEY"),
+                   help="a key every request under /v1 must carry (Authorization: Bearer <key>); $CESIUM_API_KEY unless "
+                        "said.  The probes and /metrics ask for none.  Unless set, the server asks for none")
+    s.add_argument("--ssl-keyfile", help="serve over TLS: the key, and with it --ssl-certfile")
+    s.add_argument("--ssl-certfile", help="serve over TLS: the certificate")
     s.add_argument("--idle-timeout", type=float, default=300.0,
                    help="seconds a call may send no audio before it is hung up on: it holds a slot meanwhile.  0: any")
     s.add_argument("--max-session-seconds", type=float,

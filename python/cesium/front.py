@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import secrets
 import sys
 import time
 import uuid
@@ -74,6 +75,29 @@ class _Named:
         await self.app(scope, receive, named)
 
 
+class _Keyed:
+    """One key for the whole server, as vLLM and SGLang have one: what is under /v1 is asked for with it
+    (`Authorization: Bearer <key>`), or is a 401; a call's socket is refused before it is taken up.  The probes
+    and the metrics are not under /v1 and ask for none: what watches a server is not what uses it.
+
+    It is a lock on a door that is not on the open internet.  Who may come in, how often, and what each may do
+    there are a gateway's to say, which knows who is asking."""
+
+    def __init__(self, app, key: str):
+        self.app, self.asked = app, f"Bearer {key}".encode()
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] in ("http", "websocket") and scope["path"].startswith("/v1/"):
+            if not secrets.compare_digest(dict(scope["headers"]).get(b"authorization", b""), self.asked):
+                if scope["type"] == "websocket":
+                    return await send({"type": "websocket.close", "code": 1008})
+                denied = JSONResponse({"error": {"message": "this server asks for its key: Authorization: Bearer <key>",
+                                                 "type": "invalid_request_error", "code": "invalid_api_key"}},
+                                      status_code=401, headers={"WWW-Authenticate": "Bearer"})
+                return await denied(scope, receive, send)
+        await self.app(scope, receive, send)
+
+
 def exposition(counts: dict) -> str:
     """`Engine.counts()` as Prometheus reads it.  One number is what a server is for, and the one to alarm
     on: `cesium:positions_late_total`, what it handed over after its time.  The rest say why."""
@@ -120,8 +144,9 @@ def exposition(counts: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
-def app(engine: Engine, routes: list) -> Starlette:
-    """The app a server is: its own `routes`, and what every server has.
+def app(engine: Engine, routes: list, api_key: str | None = None) -> Starlette:
+    """The app a server is: its own `routes`, and what every server has.  With `api_key`, what is under /v1
+    asks for it (`_Keyed`).
 
     `GET /health`: whether the process is worth keeping.  200 while the engine runs; 503, and why, once it
     cannot go on, and then nothing will mend it but a new process (a liveness probe).
@@ -148,7 +173,8 @@ def app(engine: Engine, routes: list) -> Starlette:
         return PlainTextResponse(exposition(engine.counts()), media_type="text/plain; version=0.0.4; charset=utf-8")
 
     return Starlette(routes=[Route("/health", health), Route("/ready", ready), Route("/metrics", metrics), *routes],
-                     exception_handlers={Refused: _refused}, middleware=[Middleware(_Named)])
+                     exception_handlers={Refused: _refused},
+                     middleware=[Middleware(_Named), *([Middleware(_Keyed, key=api_key)] if api_key else [])])
 
 
 #: Seconds a server that is going gives what is still being written, once it has waited for its sessions.
@@ -200,16 +226,18 @@ class Leaving(uvicorn.Server):
         self.should_exit = True
 
 
-def serve(app: Starlette, engine: Engine, host: str, port: int, shutdown_timeout: float = 30.0) -> None:
+def serve(app: Starlette, engine: Engine, host: str, port: int, shutdown_timeout: float = 30.0,
+          ssl_keyfile: str | None = None, ssl_certfile: str | None = None) -> None:
     """Serve `app` until the process is told to go or its engine breaks, and leave as `Leaving` does.  A server
-    whose engine broke ends with a status that is not 0, and says why: whoever restarts processes restarts it."""
+    whose engine broke ends with a status that is not 0, and says why: whoever restarts processes restarts it.
+    With `ssl_keyfile` and `ssl_certfile`, over TLS."""
     # A line a session, as each is let go of, beside the line a request uvicorn writes.
     sessions = logging.getLogger("cesium.sessions")
     sessions.addHandler(logging.StreamHandler(sys.stderr))
     sessions.setLevel(logging.INFO)
     # No compression on WebSockets: what a call sends is PCM, which deflate spends a core on for nothing.
     config = uvicorn.Config(app, host=host, port=port, log_level="info", ws_per_message_deflate=False,
-                            timeout_graceful_shutdown=GRACE)
+                            timeout_graceful_shutdown=GRACE, ssl_keyfile=ssl_keyfile, ssl_certfile=ssl_certfile)
     Leaving(config, engine, shutdown_timeout).run()
     if engine.broken:
         raise SystemExit(f"cesium: {engine.broken}")

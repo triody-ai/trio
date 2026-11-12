@@ -11,7 +11,10 @@ import httpx
 import pytest
 import torch
 import uvicorn
+from starlette.responses import JSONResponse
+from starlette.routing import Route, WebSocketRoute
 from starlette.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from cesium import front, pipeline
 from cesium.engine import Clock, Engine, Refused
@@ -254,3 +257,37 @@ def test_a_server_whose_engine_broke_ends_with_a_status_that_says_so():
     with pytest.raises(SystemExit) as status:
         front.serve(front.app(engine, []), engine, "127.0.0.1", 0)
     assert status.value.code == "cesium: a worker died"  # a message is status 1: restarted by whoever restarts
+
+
+def test_a_server_with_a_key_asks_for_it_under_v1_and_nowhere_else():
+    """One key for the whole server, as vLLM and SGLang have one: what uses the server carries it, and what
+    watches the server (the probes, the metrics) is not asked."""
+    engine = Engine("cpu", memory=8 * MB)
+    engine.add(Counter())
+
+    async def models(_):
+        return JSONResponse({"object": "list"})
+
+    async def line(ws):
+        await ws.accept()
+        await ws.send_text("hello")
+        await ws.close()
+
+    routes = [Route("/v1/models", models), WebSocketRoute("/v1/realtime", line)]
+    client = TestClient(front.app(engine, routes, api_key="sesame"))
+    for watched in ("/health", "/ready", "/metrics"):
+        assert client.get(watched).status_code == 200
+    for sent in ({}, {"Authorization": "Bearer mellon"}, {"Authorization": "sesame"}):
+        denied = client.get("/v1/models", headers=sent)
+        assert denied.status_code == 401 and denied.headers["www-authenticate"] == "Bearer"
+        assert denied.json()["error"]["code"] == "invalid_api_key" and "x-request-id" in denied.headers
+    assert client.get("/v1/models", headers={"Authorization": "Bearer sesame"}).json() == {"object": "list"}
+    # A call's socket is refused before it is taken up, and taken up with the key.
+    with pytest.raises(WebSocketDisconnect) as refused:
+        with client.websocket_connect("/v1/realtime"):
+            pass
+    assert refused.value.code == 1008
+    with client.websocket_connect("/v1/realtime", headers={"Authorization": "Bearer sesame"}) as ws:
+        assert ws.receive_text() == "hello"
+    # A server that was given no key asks for none.
+    assert TestClient(front.app(engine, routes)).get("/v1/models").status_code == 200
