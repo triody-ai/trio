@@ -302,7 +302,8 @@ def test_a_call_is_read_frame_by_frame(tmp_path):
 
     app = Starlette(routes=[Route("/health", lambda r: PlainTextResponse("ok")), WebSocketRoute("/v1/realtime", realtime)])
     http = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=8766, log_level="warning"))
-    threading.Thread(target=http.run, daemon=True).start()
+    serving = threading.Thread(target=http.run, daemon=True)
+    serving.start()
     for _ in range(100):
         try:
             httpx.get("http://127.0.0.1:8766/health", timeout=1)
@@ -343,6 +344,7 @@ def test_a_call_is_read_frame_by_frame(tmp_path):
         assert 0.06 < min(lateness(run, w)) and max(lateness(run, w)) < 0.12
     finally:
         http.should_exit = True
+        serving.join(10)  # gone before the test is: a loop left running is still running when the interpreter goes
 
 
 def test_late_counts_arrivals_and_says_where_the_last_one_was():
