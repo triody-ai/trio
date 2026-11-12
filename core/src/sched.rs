@@ -617,9 +617,7 @@ impl Scheduler {
                     reading,
                     ..
                 } => {
-                    let prompt = reading
-                        .as_ref()
-                        .map_or(tokens.len() - *generated as usize, |r| r.prompt);
+                    let prompt = prompt_of(tokens, *generated, reading);
                     (
                         kv_bound(spec, prompt, sampling.max_new as usize)
                             .map(|most| (spec.kv_class.unwrap(), most.saturating_sub(pages.len()))),
@@ -2474,48 +2472,72 @@ fn fed(session: &Session) -> bool {
     given(session).next().is_some()
 }
 
-/// What a step of a node costs once its session is under way, as `make_step` counts it: a stride of a window,
-/// a position of a conversation with the context it keeps (its window, where it has one), a denoising step.
-fn steady(spec: &Manifest, node: &NodeState) -> Resource {
-    match (spec.advance, node) {
-        (Advance::Window { stride, .. }, _) => Resource {
+/// A step of a node as `make_step` counts it: a stride of a window, a position of a conversation with
+/// `context` positions behind it, a denoising step.
+fn a_step(spec: &Manifest, context: u64) -> Resource {
+    match spec.advance {
+        Advance::Window { stride, .. } => Resource {
             tokens: stride,
             ..Default::default()
         },
-        (_, NodeState::Autoregressive { tokens, .. }) => {
-            let context = match spec.sliding_window {
-                0 => tokens.len() as u64,
-                window => window,
-            };
-            Resource {
-                tokens: 1,
-                tokens_ctx: context,
-                state_bytes: spec.state_bytes_per_token * context,
-            }
-        }
-        _ => Resource {
+        Advance::Autoregressive => Resource {
+            tokens: 1,
+            tokens_ctx: context,
+            state_bytes: spec.state_bytes_per_token * context,
+        },
+        Advance::Denoise { .. } => Resource {
             tokens: 1,
             ..Default::default()
         },
     }
 }
 
-/// Pages of KV a node holds at most, when its stepper keeps a window of it: the window, and the page its
-/// newest position is in.  A step attends to the window and writes what it computes: one position, but for a
-/// chunk of a prompt longer than the window, which is in the table with the window before it.  A node that
-/// may say only `max_new` never has a window's worth to keep, and is owed its prompt and that: a call that
-/// may last only so long takes only so much.
-fn kv_bound(spec: &Manifest, prompt: usize, max_new: usize) -> Option<usize> {
+/// The prompt of a conversation: what it was opened with, before it said anything.
+fn prompt_of(tokens: &[i32], generated: u32, reading: &Option<Reading>) -> usize {
+    reading
+        .as_ref()
+        .map_or(tokens.len() - generated as usize, |r| r.prompt)
+}
+
+/// What a step of a node costs once its session is under way: a conversation's, with all the context it will
+/// ever keep (`kept`; every position it has, where its stepper keeps no window).
+fn steady(spec: &Manifest, node: &NodeState) -> Resource {
+    let context = match node {
+        NodeState::Autoregressive {
+            tokens,
+            generated,
+            sampling,
+            reading,
+            ..
+        } => kept(
+            spec,
+            prompt_of(tokens, *generated, reading),
+            sampling.max_new as usize,
+        )
+        .unwrap_or(tokens.len()),
+        _ => 0,
+    };
+    a_step(spec, context as u64)
+}
+
+/// Positions of context a node keeps at most, when its stepper keeps a window of it: the window, or all it
+/// will ever have where that is less.  A node that may say only `max_new` never has a window's worth: a call
+/// that may last only so long is read only so far back.
+fn kept(spec: &Manifest, prompt: usize, max_new: usize) -> Option<usize> {
     let window = spec.sliding_window as usize;
-    if window == 0 {
-        return None;
-    }
-    let chunk = if prompt > window {
+    (window > 0).then(|| window.min(prompt.saturating_add(max_new)))
+}
+
+/// Pages of KV a node holds at most, when its stepper keeps a window of it: what it keeps (`kept`), and the
+/// page its newest position is in.  A step attends to that and writes what it computes: one position, but for
+/// a chunk of a prompt longer than the window, which is in the table with the window before it.
+fn kv_bound(spec: &Manifest, prompt: usize, max_new: usize) -> Option<usize> {
+    let kept = kept(spec, prompt, max_new)?;
+    let chunk = if prompt > spec.sliding_window as usize {
         prompt.min(spec.max_num_batched_tokens as usize)
     } else {
         0
     };
-    let kept = window.min(prompt.saturating_add(max_new));
     Some((kept + chunk).div_ceil(spec.tokens_per_page as usize) + 1)
 }
 
@@ -5853,6 +5875,10 @@ mod fed_tests {
         // A call that may say only 375 frames, half a minute, never fills its window: 675 positions.
         assert_eq!(kv_bound(&spec(2048, 4096), 300, 375), Some(43 + 1));
         assert_eq!(kv_bound(&spec(2048, 4096), 300, 5000), Some(129));
+        // And that is as far back as a step of it ever reads, which is what the door reckons its round with.
+        assert_eq!(kept(&spec(2048, 4096), 300, 375), Some(675));
+        assert_eq!(kept(&spec(2048, 4096), 300, any), Some(2048));
+        assert_eq!(kept(&spec(0, 4096), 300, 375), None);
         // Longer than the window, a prompt runs a chunk at a time with the window before it.
         assert_eq!(
             kv_bound(&spec(2048, 4096), 3000, any),
