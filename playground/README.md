@@ -16,10 +16,10 @@ and the playground opens that many other sessions against the server and
 times each as the benchmark does. The large number is how much of what
 they made was on time, and the line on the chart under them says what
 on time means; it is yours to move. That is the point of it: not that
-one session is fast, but that many are on time at once. `?others=64`
-opens the page with the room full.
+one session is fast, but that many are on time at once. `?others=64&start`
+opens the page with the room filling.
 
-![A call, with 63 others on the same GPU](../docs/get_started/playground.png)
+![The room, with 64 calls on one GPU](../docs/get_started/playground.png)
 
 The playground passes what the page asks (`/v1/...`, the `/v1/realtime`
 WebSocket) to the server at `--api-base`, and opens the room's sessions

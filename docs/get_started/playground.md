@@ -43,7 +43,7 @@ playground/start.sh Qwen/Qwen2.5-0.5B-Instruct
 
 ## What the page is
 
-![The playground on a call, with 63 other calls on the same GPU](playground.png)
+![The playground, with 64 calls in the room on one GPU](playground.png)
 
 There is one page, with two halves.
 
@@ -61,9 +61,10 @@ becomes that:
 
 **The room.** Everyone else the server holds while you use it. A server's
 claim is not that one session is fast but that many are on time at once,
-so the page lets you fill the server and watch. Move the dial and the
-playground opens that many other sessions against the server, over the
-same API as yours. Every disc is one of them, as large as it is loud.
+so the page lets you fill the server and watch. The dial sets how many
+others, and Start brings them in, a few a second in no order, as people
+come: the playground opens that many other sessions against the server,
+over the same API as yours. Stop hangs up on all of them. Every disc is one of them, as large as it is loud.
 Click a disc to listen in; a call is heard with the call it talks to,
 both sides, and both are ringed.
 
@@ -96,16 +97,25 @@ clock. The room's delays are measured where the playground runs; your
 own call's reading, under the button, is through your own connection
 and is not in the room's.
 
-The picture above is one H200 with `nvidia/personaplex-7b-v1`: the call
-on the left and 63 others, every frame of the last 30 seconds within
-80 ms, 40 ms median and 73 ms at the 99th percentile. A single run,
-taken a minute after the room filled; while 63 calls dial at once a
-few frames in a thousand run past 80 ms.
+The playground is one process placing every call, so it has to be on
+time itself: a server allows a caller's messages a few milliseconds
+before its beat, and takes a caller that is late twice for one on a bad
+path. The room counts in bins so that reading it costs nothing, and
+collects no garbage while it runs. If the playground is late with the
+microphones all the same (a busy machine), the page says so under the
+dial, because then the delays are partly its own.
+
+The picture above is one H200 with `nvidia/personaplex-7b-v1`: 64 calls
+in the room, a minute after Start, every frame of the last 30 seconds
+within 80 ms, 44 ms median and 52 ms at the 99th percentile. A single
+run. While the calls come in, a few frames in a hundred run past 80 ms;
+and a call's delay grows by about a millisecond every ten seconds it
+goes on, which is what the arrow beside the dial is for.
 
 The arrow beside the dial starts every session in the room over: a
 call that has gone on for minutes is not what it was when it began.
-`http://localhost:7860/?others=64` opens the page with the room already
-full. The room is the server's, not a page's: every page open sees the
+`http://localhost:7860/?others=64` opens the page with the dial set, and
+`?others=64&start` starts the room too. The room is the server's, not a page's: every page open sees the
 same one, and it empties when the last page closes. A PersonaPlex
 server takes as many calls as it was started for (`--sessions`, 64
 unless said); one more is refused by itself, and the room says so.

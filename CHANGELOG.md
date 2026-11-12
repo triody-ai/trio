@@ -36,10 +36,21 @@ sessions against the server (calls in pairs that hear each other,
 questions, sentences to say) and reads each as `cesium bench` does, and
 the page draws every one: a disc as large as its session is loud. The
 large number is how much was on time; what on time means is a line on
-the chart of delays, at one frame (80 ms) unless moved. Click a disc to
-listen in. On one H200, PersonaPlex-7B: a call on the page and 63 in
-the room, every frame of half a minute within 80 ms, 43 ms median from
-microphone to speaker (a single run).
+the chart of delays, at one frame (80 ms) unless moved. The dial sets
+how many, Start brings them in a few a second, and an arrow starts them
+all over. Click a disc to listen in: a call is heard with the call it
+talks to. On one H200, PersonaPlex-7B: 64 calls in the room, every
+frame of half a minute within 80 ms, 44 ms median from microphone to
+speaker (a single run).
+
+A call that sends a whole frame a message and has one message come
+late is no longer kept a frame in hand for it. The server told it to
+start its frames later, the call did, the beat it gave nothing to in
+doing so was counted as its second miss, and a call that has missed
+twice is held 80 ms back for the rest of its life. That beat is now
+the server's own asking. (Found with the playground's room, whose own
+pauses were the late messages: it no longer collects garbage while it
+runs, and reading it costs nothing that grows with what it counted.)
 
 A call more than a PersonaPlex server has slots for is refused by
 itself, with a message. It was taken on, found no slot in the step it
