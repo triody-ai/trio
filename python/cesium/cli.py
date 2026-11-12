@@ -72,8 +72,10 @@ def generate(a: argparse.Namespace) -> None:
     from .models import decoder
     from .tokenizer import Detokenizer, Tokenizer
 
-    lm = decoder(a.model, max_num_batched_tokens=a.max_num_batched_tokens)
-    engine = Engine(_device(a.device), _memory(a.memory), chunk_for([lm]))
+    device = _device(a.device)
+    lm = decoder(a.model, max_num_batched_tokens=a.max_num_batched_tokens,
+                 dtype=torch.float32 if device.startswith("cpu") else None)  # pages are sized here, before the device is known
+    engine = Engine(device, _memory(a.memory), chunk_for([lm]))
     t0 = time.perf_counter()
     engine.add(lm)
     tok = Tokenizer(lm.path)

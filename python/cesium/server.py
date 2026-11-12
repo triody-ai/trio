@@ -51,6 +51,11 @@ class Server:
         thinker) has the first device and the rest share the last.  `sessions`: calls at once (personaplex)."""
         if pipeline not in PIPELINES:
             raise ValueError(f"pipeline must be one of {PIPELINES}")
+        if dtype is None and device.startswith("cpu"):
+            # A stepper sizes its pages when it is made, before it knows its device: on a CPU they are float32.
+            import torch
+
+            dtype = torch.float32
         self.model = model
         self.pipeline = pipeline
         self.text_pipeline = self.speech_pipeline = self.image_pipeline = self.omni_pipeline = None
