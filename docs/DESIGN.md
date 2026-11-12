@@ -143,6 +143,12 @@ largest program that will be over in time, filled to its tokens. A call
 that picks up while others are talking has its prompt read between their
 frames.
 
+Steps of a token a row are programs too, a captured graph for each of a
+few sizes of batch, and a batch runs as the smallest that holds it. Its
+time is a line in the rows of that graph and a staircase in its own: 64
+calls of PersonaPlex are 18 ms on an H200 and 65 are 23. A stepper says
+the sizes (`position_rows`), and the fit is of the rows that ran.
+
 Reservations give a stepper a period and a budget. Deadline inheritance
 uses the period, not the measured time, which is how real-time systems
 break the circularity between "how long will this take" and "what is in

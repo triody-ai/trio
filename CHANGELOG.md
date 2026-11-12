@@ -118,6 +118,16 @@ only along what it is shown: that hour of 48 has none late in
 2 160 000, and an hour of 64 calls, which had 0.17% of its frames late
 before, none in 2 880 000.
 
+A PersonaPlex server holds any number of calls on a graph. A step of
+frames is captured for a few sizes of batch, and a server told a number
+that was none of them (`--sessions 100`) ran its last calls with no
+graph: a hundred calls on an H200 took 60 ms a step, and 1 700 of 37 500
+frames were late. The number is a size of its own now: 28 ms a step, and
+none late. The scheduler counts a batch of frames as the size that runs
+it (`Manifest.position_rows`), since a step's time is a line in those
+rows and a staircase in the batch's own: the door's `late` no longer
+takes the 65th call, or the 129th, to cost what the 64th did.
+
 A call that misses a beat takes its clock with it. A frame of
 microphone that came too late for its beat put every frame after it a
 beat behind the call's clock, which stayed where it was: each was due
