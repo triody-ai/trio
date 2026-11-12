@@ -1,5 +1,6 @@
 """What every server has, whatever it serves (cesium/front.py), over an engine whose steppers do no math."""
 
+import re
 import signal
 import socket
 import threading
@@ -13,7 +14,7 @@ import uvicorn
 from starlette.testclient import TestClient
 
 from cesium import front, pipeline
-from cesium.engine import Engine, Refused
+from cesium.engine import Clock, Engine, Refused
 from cesium.stepper import Binding, Manifest, Stepper
 
 MB = 1 << 20
@@ -46,6 +47,66 @@ def served(stepper: Stepper, sessions: int | None = None) -> tuple[Engine, TestC
 
 def knock(engine: Engine, max_new: int = 2) -> int:
     return engine.open(pipeline.llm("count"), {"count": ("tokens", [1, 2])}, {"count": {"max_new": max_new, "eos": []}})
+
+
+def samples(text: str) -> dict[str, float]:
+    """What a scrape said: every sample by its name and labels, as written."""
+    lines = text.splitlines()
+    said = [line for line in lines if not line.startswith("#")]
+    assert all(re.fullmatch(r'cesium:[a-z_]+(\{[a-z]+="[^"]*"(,[a-z]+="[^"]*")*\})? \S+', line) for line in said), text
+    # Every metric says what it is and what kind, once, before its samples.
+    names = {line.split("{")[0].split(" ")[0] for line in said}
+    kinds = dict(line.split()[2:4] for line in lines if line.startswith("# TYPE"))
+    helped = {line.split()[2] for line in lines if line.startswith("# HELP")}
+    assert set(kinds) == helped
+    assert all(any(name in (k, f"{k}_bucket", f"{k}_sum", f"{k}_count") for k in kinds) for name in names)
+    return {name: float(value) for name, value in (line.rsplit(" ", 1) for line in said)}
+
+
+def test_metrics_say_what_the_engine_has_seen():
+    engine, client = served(Counter(), sessions=2)
+    now = time.monotonic()
+
+    def ask(due: float | None = None) -> int:
+        """An answer of three tokens; with `due`, to a listener whose first is due then, ten a second."""
+        clocks = {"count.text": Clock(due, 10.0)} if due is not None else None
+        return engine.open(pipeline.llm("count"), {"count": ("tokens", [1, 2])}, {"count": {"max_new": 3, "eos": []}}, clocks)
+
+    ask(now + 60)  # a listener a minute away: every token on time
+    ask(now - 1)  # one whose time has passed: every token late
+    with pytest.raises(Refused):
+        ask()
+    while engine.step():
+        pass
+    scrape = client.get("/metrics")
+    assert scrape.headers["content-type"].startswith("text/plain; version=0.0.4")
+    m = samples(scrape.text)
+    assert (m["cesium:sessions"], m["cesium:sessions_free"], m["cesium:sessions_opened_total"]) == (0, 2, 2)
+    assert m['cesium:sessions_refused_total{reason="sessions"}'] == 1
+    assert m['cesium:sessions_refused_total{reason="late"}'] == 0  # every reason is there from the start, at 0
+    assert m['cesium:sessions_closed_total{how="finished"}'] == 2
+    # The one number: of six tokens handed over, three came after their time.
+    assert m['cesium:positions_total{stream="count.text"}'] == 6
+    assert m['cesium:positions_late_total{stream="count.text"}'] == 3
+    # On time is 0, the first bucket; a second late is over 0.64 s and under 1.28; a bucket holds all under it.
+    assert m['cesium:lateness_seconds_bucket{stream="count.text",le="0.0"}'] == 3
+    assert m['cesium:lateness_seconds_bucket{stream="count.text",le="0.64"}'] == 3
+    assert m['cesium:lateness_seconds_bucket{stream="count.text",le="1.28"}'] == 6
+    assert m['cesium:lateness_seconds_bucket{stream="count.text",le="+Inf"}'] == m['cesium:lateness_seconds_count{stream="count.text"}'] == 6
+    assert m['cesium:first_position_seconds_count{stream="count.text"}'] == 2
+    # Three batches of the two answers' rows.
+    assert m['cesium:step_seconds_count{stepper="count"}'] == m['cesium:batch_size_count{stepper="count"}'] == 3
+    assert m['cesium:batch_size_sum{stepper="count"}'] == 6
+    assert m['cesium:arena_bytes{device="cpu"}'] == 8 * MB >= m['cesium:arena_used_bytes{device="cpu"}'] >= 0
+    assert m["cesium:preemptions_total"] == 0
+    # A session ended from outside is counted over by the word it was ended with.
+    engine.abort(ask(), "idle")
+    assert samples(client.get("/metrics").text)['cesium:sessions_closed_total{how="idle"}'] == 1
+
+
+def test_a_server_with_no_bound_exports_no_room():
+    _, client = served(Counter())
+    assert "cesium:sessions_free" not in samples(client.get("/metrics").text)
 
 
 def test_ready_is_the_door_seen_from_outside():

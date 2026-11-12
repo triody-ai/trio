@@ -4,19 +4,20 @@ A server makes text, speech, pictures, calls or videos, and each of those has it
 videos.py).  Between the engine behind them and the layers outside it (a gateway, a load balancer, whoever
 restarts the process) stands the same thing every time, and it is here: what a session refused at the door
 is told, the two questions a process is asked from outside, whether it is alive and whether it takes
-sessions, and how it leaves.
+sessions, what it has to show for itself, and how it leaves.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 import time
 
 import uvicorn
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, PlainTextResponse
 from starlette.routing import Route
 
 from .engine import Engine, Refused
@@ -43,6 +44,52 @@ async def _refused(_: Request, refused: Refused) -> JSONResponse:
     return JSONResponse({"error": refusal(refused.args[0])}, status_code=503)
 
 
+def exposition(counts: dict) -> str:
+    """`Engine.counts()` as Prometheus reads it.  One number is what a server is for, and the one to alarm
+    on: `cesium:positions_late_total`, what it handed over after its time.  The rest say why."""
+    lines: list[str] = []
+
+    def label(**labels) -> str:
+        return "{" + ",".join(f"{k}={json.dumps(str(v))}" for k, v in labels.items()) + "}"  # quoted as JSON quotes
+
+    def metric(name: str, kind: str, says: str, samples: list[tuple[str, float]]) -> None:
+        lines.extend([f"# HELP cesium:{name} {says}", f"# TYPE cesium:{name} {kind}"])
+        lines.extend(f"cesium:{name}{labels} {value}" for labels, value in samples)
+
+    def histogram(name: str, says: str, by: str, each: dict, key: str) -> None:
+        lines.extend([f"# HELP cesium:{name} {says}", f"# TYPE cesium:{name} histogram"])
+        for who, counted in each.items():
+            h, under = counted[key], 0
+            for bound, n in zip([*h["bounds"], "+Inf"], h["counts"]):
+                under += n
+                lines.append(f"cesium:{name}_bucket{label(**{by: who}, le=bound)} {under}")
+            lines.extend([f"cesium:{name}_sum{label(**{by: who})} {h['sum']}", f"cesium:{name}_count{label(**{by: who})} {under}"])
+
+    streams, steppers = counts["streams"], counts["steppers"]
+    metric("sessions", "gauge", "Sessions open now.", [("", counts["sessions"])])
+    if counts["room"] is not None:
+        metric("sessions_free", "gauge", "Sessions the door would still let in by their number: what to scale on.",
+               [("", counts["room"])])
+    metric("sessions_opened_total", "counter", "Sessions the door let in.", [("", counts["opened"])])
+    metric("sessions_refused_total", "counter", "Sessions the door did not let in, by its reason.",
+           [(label(reason=why), n) for why, n in counts["refused"].items()])
+    metric("sessions_closed_total", "counter", "Sessions over, by how they ended.",
+           [(label(how=how), n) for how, n in counts["closed"].items()])
+    metric("positions_total", "counter", "Elements handed over, by the stream a client reads them on.",
+           [(label(stream=name), s["positions"]) for name, s in streams.items()])
+    metric("positions_late_total", "counter", "Elements handed over after their time by their stream's clock.",
+           [(label(stream=name), s["late"]) for name, s in streams.items()])
+    histogram("lateness_seconds", "How long after its time an element was handed over: 0 for one on time.", "stream", streams, "lateness")
+    histogram("first_position_seconds", "From a session's opening to its first element on a stream.", "stream", streams, "first")
+    histogram("step_seconds", "What a batch took.", "stepper", steppers, "seconds")
+    histogram("batch_size", "Steps in a batch.", "stepper", steppers, "rows")
+    metric("preemptions_total", "counter", "Running sessions whose pages were taken for an older one.", [("", counts["preemptions"])])
+    metric("arena_bytes", "gauge", "A device's arena.", [(label(device=d), size) for d, (size, _) in counts["devices"].items()])
+    metric("arena_used_bytes", "gauge", "What of a device's arena is held: weights, and the sessions' pages.",
+           [(label(device=d), size - free) for d, (size, free) in counts["devices"].items()])
+    return "\n".join(lines) + "\n"
+
+
 def app(engine: Engine, routes: list) -> Starlette:
     """The app a server is: its own `routes`, and what every server has.
 
@@ -52,6 +99,8 @@ def app(engine: Engine, routes: list) -> Starlette:
     would be, whoever came: the server is full, or leaving, or broken.  A balancer sends new sessions elsewhere
     meanwhile (a readiness probe), and the ones that are open are not its concern.  It is the door seen from
     outside and promises no more than the door does: a call may still be refused for its memory or its time.
+    `GET /metrics`: what the engine has seen (`exposition`), for Prometheus.  It is counted where the
+    scheduler already is and read here in one call: a scrape costs the sessions nothing.
     """
 
     async def health(_: Request) -> JSONResponse:
@@ -65,7 +114,10 @@ def app(engine: Engine, routes: list) -> Starlette:
         return JSONResponse({"status": status, "sessions": len(engine), "room": room},
                             status_code=200 if status == "ready" else 503)
 
-    return Starlette(routes=[Route("/health", health), Route("/ready", ready), *routes],
+    async def metrics(_: Request) -> PlainTextResponse:
+        return PlainTextResponse(exposition(engine.counts()), media_type="text/plain; version=0.0.4; charset=utf-8")
+
+    return Starlette(routes=[Route("/health", health), Route("/ready", ready), Route("/metrics", metrics), *routes],
                      exception_handlers={Refused: _refused})
 
 
