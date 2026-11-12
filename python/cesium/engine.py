@@ -21,7 +21,7 @@ from dataclasses import dataclass
 
 import torch
 
-from ._core import PyScheduler
+from ._core import PyScheduler, Refused
 from .arena import Arena
 from .journal import Journal
 from .pipeline import Pipeline
@@ -100,7 +100,8 @@ class Worker:
 
 class Engine:
     def __init__(self, device: str | list[str] = "cuda", memory: int | float | list = (0.9, 0.6),
-                 chunk_bytes: int = 2 << 20, overlap: bool | None = None, processes: bool = False):
+                 chunk_bytes: int = 2 << 20, overlap: bool | None = None, processes: bool = False,
+                 sessions: int | None = None):
         """`device`: one device, or several ("cuda:0,cuda:1").  `memory`: each device's arena, as a fraction of
         it or bytes; a list gives the devices theirs in order, its last for the rest.  By default the first
         device (the thinker's, most of its memory weights and KV) gives 0.9 and the others 0.6: what runs
@@ -108,7 +109,9 @@ class Engine:
         `overlap`: run each device's steppers on a thread of their own, and the steppers that ask for it
         (`Manifest.own_worker`) beside them; on CUDA by default.  Without it everything runs on the caller's thread.
         `processes`: run each device's steppers in a worker process of its own instead; this one then never
-        touches a device.  A page is read only in the process of the device it is on."""
+        touches a device.  A page is read only in the process of the device it is on.
+        `sessions`: how many may be open at once; one more is refused at the door (`open`).  Unless said, as
+        many as come."""
         self.devices = [torch.device(d) for d in (device.split(",") if isinstance(device, str) else device)]
         self.device = self.devices[0]
         self.overlap = processes or (self.device.type == "cuda" if overlap is None else overlap)
@@ -131,6 +134,7 @@ class Engine:
             self.core = Journal(PyScheduler(sizes[0], chunk_bytes), sizes[0], chunk_bytes)
             self.arena = Arena(self.core, self.device, sizes[0], chunk_bytes)
             self.arenas = [self.arena] + [self.arena.beside(d, n) for d, n in zip(self.devices[1:], sizes[1:])]
+        self.core.hold(sessions)
         self.where: list[torch.device] = []  # stepper -> its device (a group's leader)
         self.groups: list[tuple[int, ...]] = []  # stepper -> its devices, by index
         #: Per stepper: sessions over since its last step.  It drops them on its own thread, before its next
@@ -273,17 +277,37 @@ class Engine:
         """A session on `pipeline`.  By stepper name: `prompts`, `sampling` and `conds`, handed to every row of the node.
         By stream name: `clocks`, which date a node's first output or a stream the client gives, and `inputs`,
         what the client gives on a stream no node writes: its elements [(payload, positions), ...], whole.  A
-        given stream left out stays open: the client `append`s to it as the world comes in, and `close`s it."""
+        given stream left out stays open: the client `append`s to it as the world comes in, and `close`s it.
+
+        A session that cannot run is a ValueError, which says what is wrong with it.  One that could, and that
+        the door does not let in, is `Refused`, whose one argument is why: "closing" (the engine has `shut`),
+        "sessions" (as many are open as it holds), "memory" and "late" (a session the world feeds, which would
+        take pages or time the open ones are owed), "broken" (the engine cannot go on).  Either way nothing of
+        it was started."""
         clocks = {s: c.ns() for s, c in (clocks or {}).items()}
         with self.wake:
+            if self.broken:
+                raise Refused("broken")
+            self.core.open(self.next_id, pipeline.to_dict(), prompts, sampling or {}, clocks, conds or {},
+                           time.monotonic_ns(), inputs or {})
             session = self.next_id
             self.next_id += 1
-            self.core.open(session, pipeline.to_dict(), prompts, sampling or {}, clocks, conds or {}, time.monotonic_ns(),
-                             inputs or {})
             if on_event is not None:
                 self.callbacks[session] = on_event
             self.wake.notify()
         return session
+
+    def shut(self) -> None:
+        """Shut the door, for good: every `open` from here on is refused ("closing"), and the sessions open run
+        to their end.  An engine that is leaving empties itself this way."""
+        with self.lock:
+            self.core.shut()
+
+    def room(self) -> int | None:
+        """Sessions the door would still let in by their number, where that is bounded: 0 once it has shut, or
+        the engine is broken.  None: as many as come."""
+        with self.lock:
+            return 0 if self.broken else self.core.room()
 
     def submit(self, *args, **kw) -> int:
         """`open`, by the name it had while a session was whole at once."""

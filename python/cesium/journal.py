@@ -54,7 +54,16 @@ class Journal:
             self.sealed = True
         if not self.recording or name not in INPUT:
             return call
-        return lambda *a, **kw: (self.inputs.append((time.monotonic_ns(), name, a, kw)), call(*a, **kw))[1]
+
+        def told(*a, **kw):
+            # What the scheduler would not take changed nothing and is no part of the run: a session the door
+            # refused, a frame past a stream's buffer.
+            now = time.monotonic_ns()
+            out = call(*a, **kw)
+            self.inputs.append((now, name, a, kw))
+            return out
+
+        return told
 
     def schedule(self, now_ns: int) -> list:
         batches = self.core.schedule(now_ns)

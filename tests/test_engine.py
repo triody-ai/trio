@@ -3,10 +3,11 @@
 import threading
 import time
 
+import pytest
 import torch
 
 from cesium import pipeline
-from cesium.engine import Clock, Engine
+from cesium.engine import Clock, Engine, Refused
 from cesium.stepper import Binding, Manifest, Stepper
 
 MB = 1 << 20
@@ -66,6 +67,46 @@ def test_llm_pipeline_round_trip():
     assert tokens == [4, 5, 6]
     assert events[-1] == ("finished", session)
     assert len(engine) == 0
+
+
+def test_a_session_is_opened_or_refused_at_the_door():
+    engine = Engine("cpu", memory=8 * MB, sessions=2)
+    engine.add(Counter())
+    events = []
+
+    def knock():
+        return engine.open(pipeline.llm("count"), {"count": ("tokens", [1, 2])}, {"count": {"max_new": 2, "eos": []}},
+                           on_event=events.append)
+
+    engine.core.start()  # the journal: what the scheduler was told
+    held = [knock(), knock()]
+    assert engine.room() == 0
+    with pytest.raises(Refused) as refused:
+        knock()
+    assert refused.value.args == ("sessions",)
+    # A session that cannot run is its own to mend, and is told so whether there is room or not.
+    with pytest.raises(ValueError, match="needs a prompt"):
+        engine.open(pipeline.llm("count"), {})
+    # Refused, a session left nothing behind: not in the engine, not in the journal a replay runs again.
+    assert len(engine) == 2 and [name for _, name, *_ in engine.core.inputs] == ["open", "open"]
+    drive(engine)
+    assert [e for e in events if e[0] != "output"] == [("finished", s) for s in held]
+    assert engine.room() == 2
+
+    engine.shut()
+    with pytest.raises(Refused) as refused:
+        knock()
+    assert refused.value.args == ("closing",) and engine.room() == 0
+
+
+def test_a_broken_engine_opens_nothing():
+    engine = Engine("cpu", memory=8 * MB)
+    engine.add(Counter())
+    assert engine.room() is None  # as many as come
+    engine._break("a worker died")
+    with pytest.raises(Refused) as refused:
+        engine.open(pipeline.llm("count"), {"count": ("tokens", [1, 2])})
+    assert refused.value.args == ("broken",) and engine.room() == 0
 
 
 def test_a_given_stream_streams_in_and_is_closed():
