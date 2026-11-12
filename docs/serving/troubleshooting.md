@@ -85,6 +85,15 @@ If it comes later, after the arena was made, the memory left outside the
 arena was too little for the captured graphs and the kernels' workspaces:
 give the arena a little less.
 
+A server of calls takes some of that memory for every slot
+(`--sessions`), whether a call is in it or not. PersonaPlex on an H200
+(140 GiB, an arena of 125) holds 5 GiB outside the arena with 64 slots,
+8 with 128, 10 with 192 and 14 with 256, which leaves under a gigabyte:
+its calls then fail with this error at their first step, and the session
+log says `"ended": "failed"`. Ask for the slots the machine keeps on
+time ([how many](../cookbook/personaplex.md#how-many-sessions)), not for
+more, or give the arena less.
+
 ### It started on `cpu`, or on `mps`
 
 The first line cesium prints says where the model is going:
