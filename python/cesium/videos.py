@@ -259,15 +259,11 @@ def app(videos: Videos) -> Starlette:
         videos.cancel(video)
         return JSONResponse(video.json())
 
-    async def health(_: Request):
-        return JSONResponse({"status": "ok", "videos": sum(not v.finished.is_set() for v in videos.videos.values())})
-
     async def models(_: Request):
         return JSONResponse({"object": "list", "data": [{"id": Video.model, "object": "model", "owned_by": "cesium",
                                                          "pipelines": ["video"], "inputs": ["text", "image"], "voices": []}]})
 
-    return front.app([
-        Route("/health", health),
+    return front.app(videos.engine, [
         Route("/v1/models", models),
         Route("/v1/videos", create, methods=["POST"]),
         Route("/v1/videos/{id}", retrieve, methods=["GET"]),

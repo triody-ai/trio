@@ -575,9 +575,6 @@ def refuse(message: str, status: int = 400) -> JSONResponse:
 
 
 def create_app(server: Server) -> Starlette:
-    async def health(_: Request):
-        return JSONResponse({"status": "ok", "requests": len(server.engine)})
-
     def no_text():
         return refuse("server has no language model")
 
@@ -850,9 +847,8 @@ def create_app(server: Server) -> Starlette:
             server.allocator = now
         return JSONResponse(out)
 
-    return front.app([
+    return front.app(server.engine, [
         *([Route("/journal", journal)] if os.environ.get("CESIUM_JOURNAL") else []),
-        Route("/health", health),
         Route("/v1/models", models),
         Route("/v1/chat/completions", chat, methods=["POST"]),
         Route("/v1/completions", completions, methods=["POST"]),

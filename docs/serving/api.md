@@ -9,7 +9,7 @@ A server serves one model. The `model` field of a request is not read.
 
 | Endpoint | Served by |
 |---|---|
-| [`GET /health`](#health), [`GET /v1/models`](#v1models) | every server |
+| [`GET /health`](#health), [`GET /ready`](#ready), [`GET /v1/models`](#v1models) | every server |
 | [`POST /v1/chat/completions`](#v1chatcompletions) | text models, Qwen3-Omni, Qwen2.5-Omni, Orpheus |
 | [`POST /v1/completions`](#v1completions) | the same |
 | [`POST /v1/audio/speech`](#v1audiospeech) | Orpheus |
@@ -60,13 +60,40 @@ what decides each.
 
 ## /health
 
+Whether the process is worth keeping: what a liveness probe asks.
+
 ```json
-{"status": "ok", "requests": 3}
+{"status": "ok", "sessions": 3}
 ```
 
-`requests` is the sessions open now. A MiniMax-H3 server answers
-`{"status": "ok", "videos": 1}`, the videos not yet finished. The server
-listens only once the model is loaded and warm, so an answer means ready.
+`sessions` is the sessions open now. The server listens only once the
+model is loaded and warm, so the first answer means it is up. Once its
+engine cannot go on, the answer is a 503 that says why, and nothing mends
+it but a new process:
+
+```json
+{"status": "broken", "reason": "the engine's loop died: ..."}
+```
+
+## /ready
+
+Whether the door is open: what a readiness probe asks, and a balancer
+before it sends new sessions elsewhere.
+
+```json
+{"status": "ready", "sessions": 3, "room": 61}
+```
+
+`room` is how many more sessions the server would take by their number,
+`null` when it holds as many as come. When none would be let in, whoever
+came, the answer is a 503 whose `status` says which it is: `full`,
+`closing` (the server is shutting down) or `broken`. The sessions that
+are open are not its concern: a full server is as healthy as an empty
+one.
+
+It is the door seen from outside and promises no more than the door: a
+call may still be [refused](#refused-at-the-door) for its memory or its
+time when it comes.
 
 ## /v1/models
 
