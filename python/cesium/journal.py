@@ -81,9 +81,9 @@ class Journal:
             self.steps.append((*self.batches.pop(batch), end - int(elapsed * 1e9), end, outputs))
 
     def events(self) -> list:
-        events = self.core.events()
+        now = time.monotonic_ns()  # when they are handed over: what comes after its time is late from here
+        events = self.core.events(now)
         if self.recording:
-            now = time.monotonic_ns()
             self.outputs.extend((now, e[1], e[2], e[3], e[4]) for e in events if e[0] == "output")
         return events
 

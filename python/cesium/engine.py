@@ -358,11 +358,25 @@ class Engine:
             self.core.close(session, stream)
             self.wake.notify()
 
-    def abort(self, session: int) -> None:
+    def abort(self, session: int, how: str = "aborted") -> None:
+        """End a session where it stands.  `how`: the word it is counted over by (`counts`), for whoever ends
+        one for a reason of their own."""
         with self.lock:
-            self.core.abort(session)
+            self.core.abort(session, how)
             self.callbacks.pop(session, None)
             self._end(session)
+
+    def counts(self) -> dict:
+        """What the engine holds now and what it has seen since it began, read in one call (core/src/count.rs):
+        "sessions" open and the "room" the door has left; sessions "opened", "refused" by the door's reason,
+        "closed" by how; by "streams" a client reads, "positions" handed over, those "late", and histograms of
+        the "lateness" and of how long a session's "first" took; by "steppers", histograms of its batches'
+        "seconds" and "rows"; "preemptions"; and by "devices", each arena's bytes and those nothing holds.
+        Every count only grows, so two readings subtract."""
+        with self.lock:
+            counts = self.core.counts()
+        counts["devices"] = {str(d): pool for d, pool in zip(self.devices, counts.pop("pools"))}
+        return counts
 
     def _end(self, session: int) -> None:
         """With the lock held."""

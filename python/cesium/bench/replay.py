@@ -113,7 +113,7 @@ def replay(journal, sessions: int | None = None, cost: dict[str, float] | None =
             lands = max(now, free[worker]) + int(seconds * 1e9)
             free[worker] = lands
             heapq.heappush(flying, (lands, b.id, b, seconds))
-        for e in core.events():
+        for e in core.events(now):
             if e[0] == "output":
                 records.append(Record(e[1], e[2], e[3], (now - opened[e[1]]) / 1e9, e[4]))
     return records
