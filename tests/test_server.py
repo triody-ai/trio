@@ -94,6 +94,18 @@ def test_too_long_is_rejected(served):
     assert r.status_code == 400 and "context" in r.json()["error"]["message"]
 
 
+def test_an_answer_with_no_length_fits_the_context(served):
+    """No max_tokens: what the context has room for, not a refusal for a length nobody asked for."""
+    client, _ = served
+    r = client.post("/v1/completions", json={"prompt": words([5] * 200), "temperature": 0, "ignore_eos": True})
+    assert r.status_code == 200 and len(r.json()["choices"][0]["text"].split()) == 56  # the tiny model's context is 256
+
+
+def test_a_server_has_a_page(served):
+    r = served[0].get("/")
+    assert r.status_code == 200 and "/v1/models" in r.text
+
+
 def test_a_text_server_takes_no_clips(served):
     client = served[0]
     part = {"type": "input_audio", "input_audio": {"data": "AAAA", "format": "wav"}}
