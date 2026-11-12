@@ -21,8 +21,12 @@ FROM python:3.12-slim
 RUN apt-get update && apt-get install -y --no-install-recommends build-essential \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /wheels /wheels
-# Every extra: the image serves whatever the catalog has.
-RUN pip install --no-cache-dir "$(ls /wheels/*.whl)[duplex,tts,h3]" && rm -rf /wheels
+# Every extra: the image serves whatever the catalog has.  moshi (the duplex extra) pins a huggingface_hub older
+# than diffusers (the h3 extra) takes, and runs with the newer one: it goes in without its pins, as CI has it.
+RUN pip install --no-cache-dir "cesium-engine[tts,h3] @ file://$(ls /wheels/*.whl)" \
+    && pip install --no-cache-dir --no-deps "moshi==0.2.13" \
+    && pip install --no-cache-dir sentencepiece einops sphn \
+    && rm -rf /wheels
 EXPOSE 8000
 ENTRYPOINT ["cesium"]
 CMD ["--help"]

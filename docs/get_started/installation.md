@@ -29,6 +29,10 @@ pip install 'cesium-engine[duplex]'
 A server asked for a model whose extra is missing says so, and what to
 install, before it loads anything.
 
+`duplex` and `h3` do not install into one environment: `moshi` pins a
+`huggingface_hub` older than `diffusers` takes. Give each its own
+environment, or use the Docker image, which has both.
+
 The fast kernels are compiled on the machine they run on, the first time a
 server starts, so the machine needs a C compiler (`apt install
 build-essential`). The Docker image has one.
