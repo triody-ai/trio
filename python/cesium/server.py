@@ -521,6 +521,12 @@ def refuse(message: str, status: int = 400) -> JSONResponse:
     return JSONResponse({"error": {"message": message, "type": "invalid_request_error"}}, status_code=status)
 
 
+def static(name: str) -> str:
+    from pathlib import Path
+
+    return (Path(__file__).parent / "static" / name).read_text()
+
+
 def create_app(server: Server) -> Starlette:
     async def health(_: Request):
         return JSONResponse({"status": "ok", "requests": len(server.engine)})
@@ -538,12 +544,9 @@ def create_app(server: Server) -> Starlette:
                                                          "pipelines": pipelines, "inputs": inputs, "voices": server.voices}]})
 
     async def page(_: Request):
-        """A call from the browser: the microphone up, the answer down, both at once."""
-        if server.duplex_pipeline is None:
-            return no_text()
-        from pathlib import Path
-
-        return HTMLResponse((Path(__file__).parent / "static" / "realtime.html").read_text())
+        """The model, in the browser.  A call for a full-duplex one: the microphone up, the answer down, both at
+        once; for the others one page, which asks /v1/models what this server makes."""
+        return HTMLResponse(static("realtime.html" if server.duplex_pipeline is not None else "index.html"))
 
     async def chat(request: Request):
         if server.text_pipeline is None:

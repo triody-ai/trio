@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import JSONResponse, StreamingResponse
+from starlette.responses import HTMLResponse, JSONResponse, StreamingResponse
 from starlette.routing import Route
 
 REF2VA = "h3_ref"  # ref2va's transformer, as cesium.models.h3 names it
@@ -51,6 +51,7 @@ class Video:
     draws: int = 1  # how many were made with it, of one session
     finished: threading.Event = field(default_factory=threading.Event)
     more: threading.Condition = field(default_factory=threading.Condition)
+    model = "MiniMaxAI/MiniMax-H3"  # every video's: not a field
 
     def chunk(self, i: int) -> bytes | None:
         """The mp4's i-th chunk, waiting for it; None once there will be none."""
@@ -59,7 +60,7 @@ class Video:
             return self.chunks[i] if len(self.chunks) > i else None
 
     def json(self) -> dict:
-        out = {"id": self.id, "object": "video", "model": "MiniMaxAI/MiniMax-H3", "status": self.status,
+        out = {"id": self.id, "object": "video", "model": self.model, "status": self.status,
                "progress": round(100 * min(1.0, self.done_steps / (self.steps * self.draws))),
                "created_at": self.created_at,
                "seconds": f"{self.seconds:.3f}", "size": self.size, "task": self.task}
@@ -239,8 +240,19 @@ def app(videos: Videos) -> Starlette:
     async def health(_: Request):
         return JSONResponse({"status": "ok", "videos": sum(not v.finished.is_set() for v in videos.videos.values())})
 
+    async def models(_: Request):
+        return JSONResponse({"object": "list", "data": [{"id": Video.model, "object": "model", "owned_by": "cesium",
+                                                         "pipelines": ["video"], "inputs": ["text", "image"], "voices": []}]})
+
+    async def page(_: Request):
+        from .server import static
+
+        return HTMLResponse(static("index.html"))
+
     return Starlette(routes=[
         Route("/health", health),
+        Route("/v1/models", models),
+        Route("/", page),
         Route("/v1/videos", create, methods=["POST"]),
         Route("/v1/videos/{id}", retrieve, methods=["GET"]),
         Route("/v1/videos/{id}", delete, methods=["DELETE"]),
