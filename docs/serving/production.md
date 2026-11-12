@@ -9,9 +9,24 @@ whatever it serves.
 > it could not keep is refused at the door, with the reason, and the ones
 > that are open do not hear of it.
 
-Everything below follows from it. What is late is counted, where anyone
-can see. Whether the door is open is a question with an answer. A server
-that is leaving shuts the door and waits for the sessions inside.
+Everything below follows from it. Who is let in is decided at one place,
+the door. What is late is counted, where anyone can see. Whether the door
+is open is a question with an answer. A server that is leaving shuts the
+door and waits for the sessions inside.
+
+## The door
+
+A server refuses the session it could not keep: one more than
+`--sessions`, a call whose memory is not there, a call with which the
+calls that are open would be late. Refused, a request is a 503 and a
+call an `error` with its socket closed, 1013, and both say why in a
+word. [Sessions at once](deploy.md#sessions-at-once) has what decides
+each and how to set the number; [the API](api.md#refused-at-the-door)
+has what a client sees.
+
+A refusal is the system working. The client, or the balancer before the
+server, tries another server; OpenAI's clients try a 503 again on their
+own.
 
 ## Watching a server
 
@@ -41,7 +56,7 @@ says why the one number is what it is.
 | `cesium:sessions_free` | How many more the door would let in by their number: what to scale on. Not there when the server takes as many as come. |
 | `cesium:sessions_opened_total` | Sessions the door let in. |
 | `cesium:sessions_refused_total{reason}` | Sessions it did not, by [its reason](deploy.md#sessions-at-once): `sessions`, `memory`, `late`, `closing`. |
-| `cesium:sessions_closed_total{how}` | Sessions over, by how: `finished`, `failed`, `aborted` (the client went), and the server's own reasons for ending one. |
+| `cesium:sessions_closed_total{how}` | Sessions over, by how: `finished`, `failed`, `aborted` (the client went), and the server's own reasons for ending a call: `idle`, `slow`. |
 | `cesium:positions_total{stream}` | Elements handed over, by the stream a client reads them on. |
 | `cesium:positions_late_total{stream}` | Those handed over after their time. |
 | `cesium:lateness_seconds{stream}` | A histogram: how long after its time. On time is 0, the first bucket. |
@@ -89,7 +104,7 @@ a request gets:
 | `pipeline` | What the server serves. |
 | `seconds` | How long it was open. |
 | `positions`, `late` | Elements its reader got, and how many of those after their time. |
-| `ended` | `finished`, `failed`, `aborted` (the client went away), or the server's reason for ending it. |
+| `ended` | `finished`, `failed`, `aborted` (the client went away), or the server's reason for ending it: `idle`, `slow`. |
 
 `late` here is at the reader, a step further out than `/metrics`: it
 counts the server's own delay in handing an element to its connection
@@ -99,6 +114,72 @@ GPU.
 
 A MiniMax-H3 server keeps each video's status instead
 ([`GET /v1/videos/{id}`](api.md#get-v1videosid)).
+
+## Alive, and ready
+
+Two questions are asked of a process from outside, and they have
+different answers.
+
+| | Asks | 200 | 503 |
+|---|---|---|---|
+| [`GET /health`](api.md#health) | Is the process worth keeping? | Its engine runs. | Its engine has stopped, and says why. Nothing mends it but a new process. |
+| [`GET /ready`](api.md#ready) | Does it take sessions? | A session that came now might be let in. | None would be: the server is `full`, `closing` or `broken`. |
+
+A liveness probe is `/health`, and a readiness probe `/ready`. A full
+server is alive and not ready: it is not restarted, it is sent no one,
+and the calls it has go on. A server whose engine has stopped also ends
+its own process, with a status that is not 0 and a line that says why.
+
+The server listens only once the model is loaded and warm, which takes
+from seconds to minutes: give a startup probe that long.
+
+## Leaving
+
+Told to stop, a server [shuts its door and waits](deploy.md#stopping-a-server)
+for the sessions it has, `--shutdown-timeout` seconds at most, and goes
+when the last has ended. Whatever stops the process has to wait as long
+before it kills it. A call lasts minutes, so for a server of calls both
+are minutes: a rolling update that gives a pod thirty seconds cuts off
+every call older than that.
+
+## Under Kubernetes
+
+What the above comes to, for a server of calls that may each last five
+minutes:
+
+```yaml
+containers:
+  - name: cesium
+    image: ghcr.io/justkyriecai/cesium
+    args: ["serve", "nvidia/personaplex-7b-v1", "--sessions", "64", "--shutdown-timeout", "300"]
+    ports: [{containerPort: 8000}]
+    startupProbe:   {httpGet: {path: /health, port: 8000}, periodSeconds: 5, failureThreshold: 120}
+    livenessProbe:  {httpGet: {path: /health, port: 8000}, periodSeconds: 10}
+    readinessProbe: {httpGet: {path: /ready,  port: 8000}, periodSeconds: 2, failureThreshold: 1}
+    resources: {limits: {nvidia.com/gpu: 1}}
+terminationGracePeriodSeconds: 330   # --shutdown-timeout, and a little
+```
+
+- **One call, one server.** A call is one socket and stays on the server
+  that took it. Balance by connection (least connections does well), and
+  let `/ready` take a full server out: the sockets it has stay up.
+- **Scale on room.** `sum(cesium:sessions_free)` over the servers is how
+  many more calls the fleet takes. Add a server while there is still
+  room for the calls that come during the minutes one takes to start.
+- **Scale in slowly.** A server taken away waits for its calls; one that
+  is taken away faster than its calls end cuts them off.
+- **CPU beside the GPU.** The steppers' Python and the codec need cores:
+  the measured runs had eight.
+
+## Calls from the world
+
+A cesium server speaks PCM16 at 24 kHz over a WebSocket. A browser's
+WebRTC and a telephone's SIP are a voice framework's, and the repository
+has the piece between cesium and one of them:
+[`integrations/livekit`](https://github.com/justkyriecai/cesium/tree/main/integrations/livekit),
+a LiveKit realtime model that is a full-duplex model on a cesium server.
+The agent needs no speech recognition, turn detection or text-to-speech:
+the model hears and speaks itself.
 
 ## What a gateway is for
 
@@ -115,3 +196,10 @@ engine's, and cesium does not do it:
 | Running the tools a model calls | The client's. |
 
 This is where vLLM and SGLang draw the line too.
+
+## What stays the same
+
+Four things are what the outside holds a server by: the HTTP API, the
+command line's flags, the names of the metrics, and the events of a
+call. A change to one of them keeps the old for a minor release, says so
+when the old is used, and is in the [changelog](https://github.com/justkyriecai/cesium/blob/main/CHANGELOG.md).

@@ -43,6 +43,9 @@ a machine was measured to keep.
   five minutes, on whatever machine you have.
 - [Fitting your machine](serving/deploy.md): devices, memory, how many
   sessions.
+- [In production](serving/production.md): on time, or refused. What a
+  server owes the layers outside it: what to watch, what to probe, how it
+  leaves, and what it leaves to a gateway.
 - [API reference](serving/api.md): every endpoint, OpenAI's where OpenAI
   has one.
 - Cookbook: [PersonaPlex](cookbook/personaplex.md),

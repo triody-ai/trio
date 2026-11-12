@@ -230,7 +230,7 @@ numbers are the same run read at three tolerances.
 | Flag | |
 |---|---|
 | `--url` | Measure a server already running, cesium's or any engine's that speaks the same API, instead of starting one. |
-| `--workload` | A name from `cesium/bench/workloads` (`chat`, `spoken-chat`, `speech`, `image`, `call`, `call-spread`, `barge-in`), or a file. |
+| `--workload` | A name from `cesium/bench/workloads` (`chat`, `spoken-chat`, `speech`, `image`, `call`, `call-spread`, `call-hour`, `barge-in`), or a file. |
 | `--most` | Stop looking for capacity here. 256 by default. |
 | `--levels 1,32,64` | Run these numbers of sessions instead of searching. |
 | `--repeats` | Run every level this many times. |

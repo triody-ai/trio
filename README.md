@@ -229,6 +229,17 @@ each, how many calls at once) see
 [docs/serving/deploy.md](docs/serving/deploy.md); every endpoint is in
 [docs/serving/api.md](docs/serving/api.md).
 
+A server keeps the sessions it has on time and refuses the one it could
+not: a session is let in at a door, or told why not (a 503, with the
+reason), and what is late is a number anyone can read
+(`cesium:positions_late_total`, at `/metrics`). It answers whether it is
+alive and whether it takes sessions (`/health`, `/ready`), and told to
+stop it shuts the door and waits for the calls it has.
+[docs/serving/production.md](docs/serving/production.md) is what it owes
+the layers outside it, and what it leaves to them;
+[integrations/livekit](integrations/livekit/) puts a call from a
+LiveKit room on it.
+
 The engine is a library too:
 
 ```python

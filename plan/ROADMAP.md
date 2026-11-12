@@ -36,7 +36,29 @@ becomes RDMA where its writer and reader are apart.
   replayed elsewhere from their readers' cursors.
 - Before either: the HTTP server and the tokenizer in a process of their
   own. The engine's workers and the event loop share one interpreter lock
-  today.
+  today. What it costs can be read off a running server now: a session's
+  line counts what reached its reader late, `/metrics` what the engine
+  made late, and the difference is the lock's ([PRODUCTION.md](PRODUCTION.md)).
+
+## Long calls
+
+PersonaPlex keeps 2048 frames of a call, 2.7 minutes, and a call's
+memory is bounded by that. Its persona is not: past the window the
+system prompt, the voice and the role, has slid out with everything
+else. The reference keeps it (NVIDIA/personaplex 16419a2, 2026-11-05):
+the prompt's KV is pinned in front of the window, and its keys are
+rotated every step by how far the window has slid, so that the prompt
+always sits just before the oldest frame kept.
+
+- The prompt's pages are shared between calls of one persona here, and
+  each call has slid by its own amount: the rotation cannot be written
+  into the pages. It is a shift a row in the attention kernel.
+- "Endless and stable" is the reference's README and no measurement,
+  and the model was trained on sequences no longer than its window. A
+  call of half an hour needs a reading of its own first (does the role
+  hold, does the voice), or there is nothing to say the change is right.
+- `Manifest.sliding_window` then keeps a prefix as well as a window,
+  which is what DUPLEX.md's lookback said from the start.
 
 ## Goodput at a latency target
 

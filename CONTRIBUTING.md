@@ -27,3 +27,27 @@ cargo fmt --check && cargo clippy --all-targets --all-features -- -D warnings &&
 maturin develop --release && pytest -m "not gpu and not model"
 modal run scripts/modal_gpu.py            # GPU tests
 ```
+
+## What the outside holds a server by
+
+Four things, and a change to any of them is a change to someone's
+deployment: the HTTP API, the flags of `cesium serve`, the names of the
+metrics (`/metrics`), and the events of a call (`/v1/realtime`). Change
+one, and the old stays for a minor release, says so when it is used, and
+the change is in CHANGELOG.md. `python/cesium/front.py` is what every
+server has whatever it serves; a thing every server should do goes there,
+once.
+
+Nothing that serves adds work to the engine's thread, or a Python object
+per token to the interpreter it shares with the server: what is counted
+is counted in the scheduler (`core/src/count.rs`) and read in one call.
+
+## Before a release
+
+The numbers in README.md are true of the release, or they are changed.
+On the machine they were measured on:
+
+```bash
+cesium bench personaplex                                       # the calls a machine keeps on time: not 10% under the last release's
+cesium bench personaplex --workload call-hour --levels 64      # an hour of calls: none late, and the arena flat (cesium:arena_used_bytes)
+```

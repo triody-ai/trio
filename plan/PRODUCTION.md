@@ -1,6 +1,6 @@
 # Production
 
-2026-11-12 · 分支 `production` · 设计稿，一行代码还没写
+2026-11-12 · 分支 `production` · 设计稿。做成了什么、和稿子不一样在哪，见文末「实现」
 
 对标 vLLM 和 SGLang：一个推理引擎凭什么敢接真实流量。先说清引擎的边界，再框定
 要做的事。调研是读四个仓库当天的 HEAD 得来的，没有跑过它们的服务；出处在文末。
@@ -312,3 +312,63 @@ README 上的数必须对发出去的那个版本成立。
 
 没有核实的：四个服务的实际运行行为；PersonaPlex「无限稳定对话」的任何数据；
 OpenAI 更新的 realtime 协议（只在 LiveKit 的类型文件里见过）。
+
+## 实现
+
+2026-11-12，分支 `production`，从 `usability` 开出。上面是设计稿，没有回头改；这里记做
+成了什么、和稿子不一样在哪、还没验的是什么。对外的说法在 `docs/serving/production.md`。
+
+| | 做了什么 | 在哪 |
+|---|---|---|
+| 1 门 | `open` 被拒绝是一个返回值（`NotOpened::Refused(Refusal)`），不是错误；`hold`、`shut`、`room`；四个理由各有测试 | `core/src/sched.rs` 的 `admit`、`owed`、`beat`、`round` |
+| 2 探针 | `/health` 看引擎坏没坏，`/ready` 看门开没开；引擎线程或 worker 线程死了，引擎是 `broken`，进程以非零状态退出 | `engine.py`、`front.py` |
+| 3 离开 | 第一次信号关门、通知、等；第二次立刻走。借 uvicorn 每 0.1 秒一次的 tick，不起线程 | `front.Leaving` |
+| 4 数 | 计数在 `count.rs`，一次 `counts()` 读出；`/metrics`；每路会话一行日志；每个请求有名字（`X-Request-Id`） | `core/src/count.rs`、`front.exposition`、`server.Session.close` |
+| 5 界 | 空闲 300 s、未读 2 s、最长时长（可选） | `server.py` 的 `watch`、`Session.hear` |
+| 6 协议 | `session.created` 带模型自己说的能力；做不到的事回 `not_supported`；每个 `error` 带 `code` 和 `retryable` | `server.py`、`models/moshi.py` 的 `capabilities` |
+| 7 插件 | LiveKit 的 realtime 模型，一个自己的程序 | `integrations/livekit/` |
+| 8 钥匙 | `--api-key`（或 `CESIUM_API_KEY`）、`--ssl-keyfile`、`--ssl-certfile`；playground 和 bench 会带 | `front._Keyed` |
+| 9 文档和发版 | `docs/serving/production.md`（含 Kubernetes 一段）；`CONTRIBUTING.md` 的发版前两条命令；`call-hour` 负载 | |
+
+服务器从此是一个东西持有一路会话（`server.Session`）：开门、读事件、放手都在这一处。
+它替掉了 `Server.generate`、通话处理函数手里的那个队列，和三处各写一遍的清理。
+
+### 和稿子不一样的
+
+- **`memory` 和 `late` 只对「世界还在喂」的会话判断。** 稿子写的是所有会话受
+  `memory` 约束。做的时候清楚了：输入是完整的会话（一个 prompt）可以等内存，和今天
+  一样边跑边拿、没有就等一轮；等不了的是麦克风还开着的会话，一帧来了就是来了。所以
+  划线的不是「有没有时钟」（通话在第一帧之前也没有时钟），是「有没有一条客户端给的流
+  还开着」，这是调度器本来就有的话（`fed`）。
+- **内存不是预留，是门口的一次算术。** 每路开着的会话按 manifest 的界（KV 的窗口、常驻
+  状态、一条页流的缓冲）减去它手里已有的，加起来，加上新来的，问 arena 放不放得下
+  （`Arena::fits`）。没有新的状态要维护；不为这个答案驱逐或回收任何东西，所以它错的
+  时候是往「拒绝」错。
+- **`late` 是「机器没时间了」，不是「不会有人迟到」。** 一拍（世界的时钟两步之间）里每
+  个 stepper 要带着所有会话的行跑一遍；成本模型预测加上这一路之后一轮放不进一拍，就
+  拒绝。它预见不到一步卡住（GC、别的进程抢核），也不知道散开的相位会让一拍发几车。
+  在量出来的容量和这条线之间，帧还是会迟。所以 `--sessions` 仍然要按 `cesium bench`
+  量的数来设，`late` 是它下面的那张网。成本模型没有样本时什么也不预测。
+- **迟到在两处数，两处的意思不同，是故意的。** `/metrics` 的迟到是引擎交出元素的那一刻
+  对着时钟判的，和 journal 记输出是同一刻；日志里一路会话的 `late` 是读者拿到的那一刻
+  判的。两者的差是服务器自己加的（事件循环和引擎线程共用一把解释器锁），这正是
+  `ROADMAP.md` 说的 64 路和 128 路之差，现在看得见了。
+- **没有用 vLLM 的名字另导一份 TTFT 和 ITL。** `cesium:first_position_seconds` 就是
+  首字、首音；同一个数两个名字是多出来的。
+- **没有名字的请求由服务器起一个，不是用会话 id。** 一个请求可以开几路会话（`n` 张图），
+  而名字要在开会话之前就有。
+- **修了两处顺路撞见的。** 一步的成本把一路通话算过的每个位置都算作它读的状态，而它
+  只读窗口里的：通话越长，预测越偏。一个既有测试没等它起的服务器线程退出，解释器走的
+  时候那个事件循环还在转，偶发段错误。
+
+### 还没验的
+
+这台机器没有 GPU，下面这些只在 CPU 上、用小模型和不做数学的编解码器替身验过逻辑：
+
+- **整份文档的验收：开到拒绝为止，进了门的每一路零迟到。** 要在 H100 上跑真的
+  PersonaPlex。`late` 的那条线落在哪、和量出来的容量差多少，只有那时才知道。
+- 开着 `/metrics` 抓取，64 路的中位数和 p99 不变。计数是几次加法，但没量过。
+- 一小时、64 路的浸泡（`--workload call-hour`）。
+- LiveKit 插件对着服务器的协议和一个真的 `AgentSession` 的启动都验了，没有在一个有人的
+  房间里、后面是 GPU 上的 PersonaPlex 时验过。
+- TLS 只是把两个参数交给 uvicorn，没有拿真证书起过。
