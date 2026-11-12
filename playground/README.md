@@ -9,16 +9,31 @@ python playground/app.py --api-base http://localhost:8000    # the pages, on 786
 
 Open <http://localhost:7860>. Or both at once: `playground/start.sh <model>`.
 
-The playground serves the pages in `frontend/` and passes what they ask
-(`/v1/...`, the `/v1/realtime` WebSocket) to the server at `--api-base`.
-It imports nothing of cesium and is not in the wheel: it is a client, and
-what a page shows is what the API gives any client.
+The page has two halves. Yours is whatever the model is: a call, a
+conversation, one that answers aloud, speech, an image, a video. Beside
+it is the room: everyone else the server holds meanwhile. Move the dial
+and the playground opens that many other sessions against the server and
+times each as the benchmark does. The large number is how much of what
+they made was on time, and the line on the chart under them says what
+on time means; it is yours to move. That is the point of it: not that
+one session is fast, but that many are on time at once. `?others=64`
+opens the page with the room full.
+
+![A call, with 63 others on the same GPU](../docs/get_started/playground.png)
+
+The playground passes what the page asks (`/v1/...`, the `/v1/realtime`
+WebSocket) to the server at `--api-base`, and opens the room's sessions
+there itself. It imports nothing of cesium and is not in the wheel: it is
+a client, and what it shows is what the API gives any client.
 
 | File | |
 |---|---|
-| `app.py` | The program: the pages, and the way through to the server |
-| `frontend/realtime.html` | A call, for a full-duplex model |
-| `frontend/index.html` | Every other model: it asks `/v1/models` what the server makes and becomes a conversation, one that answers aloud, speech, an image or a video |
+| `app.py` | The program: the page, the way through to the server, the room's WebSocket |
+| `room.py` | The room: the other sessions, opened and timed |
+| `frontend/index.html`, `style.css` | The page |
+| `frontend/app.js` | Asks `/v1/models` what the server makes and starts the half for it |
+| `frontend/call.js`, `ask.js` | Your half: a call; everything else |
+| `frontend/room.js`, `voice.js`, `audio.js` | The room's half, the disc both halves draw, sound |
 | `start.sh` | A server and its playground in one command |
 | `requirements.txt` | `starlette`, `uvicorn`, `httpx`, `websockets` |
 

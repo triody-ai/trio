@@ -7,9 +7,10 @@ It is a client like any other.  It serves the pages in `frontend/` and passes wh
 machine would.  Nothing here imports cesium, and nothing of it is in the wheel: what a page shows is what the
 API gives a stranger.
 
-Which page: the server is asked what it makes (`/v1/models`).  A full-duplex one gets the call
-(`frontend/realtime.html`); every other gets `frontend/index.html`, which asks the same question and becomes a
-conversation, one that answers aloud, speech, an image or a video.
+There is one page.  It asks the server what it makes (`/v1/models`) and becomes that: a call for a full-duplex
+model, a conversation, one that answers aloud, speech, an image or a video.  Beside it is the room (`room.py`):
+the other sessions the server holds meanwhile, as many as the page asks for, opened here over the same API and
+timed as they run.  `/playground/room` is the WebSocket the page hears of them on.
 
 It needs `starlette`, `uvicorn`, `httpx` and `websockets` (`pip install -r playground/requirements.txt`; an
 environment with cesium in it has them already).
@@ -30,9 +31,13 @@ import uvicorn
 import websockets
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse, StreamingResponse
-from starlette.routing import Route, WebSocketRoute
-from starlette.websockets import WebSocket
+from starlette.responses import JSONResponse, StreamingResponse
+from starlette.routing import Mount, Route, WebSocketRoute
+from starlette.staticfiles import StaticFiles
+from starlette.websockets import WebSocket, WebSocketDisconnect
+
+sys.path.insert(0, str(Path(__file__).parent))  # a program, not a package: its other file is beside it
+from room import Room  # noqa: E402
 
 FRONTEND = Path(__file__).parent / "frontend"
 #: Headers that belong to one connection, not to the message: they are not passed on.
@@ -50,14 +55,54 @@ def create_app(api_base: str, client: httpx.AsyncClient | None = None) -> Starle
     def unreachable(err: Exception) -> str:
         return f"no cesium server answers at {api_base} ({type(err).__name__}: {err})"
 
-    async def page(_: Request):
-        made: list[str] = []
+    room = Room(api_base)
+    watching: set[WebSocket] = set()
+
+    async def watch(ws: WebSocket):
+        """A page watching the room: it is told how every session is doing ten times a second, and what the
+        one it listens to makes as it is made (audio: a byte for the side, then PCM16); it says how many there should be, which it listens to, and when all are to start over.  The
+        room is the server's, so every page sees the same one, and it empties when the last page leaves."""
+        await ws.accept()
+        await room.describe(http)
+        watching.add(ws)
+        one = asyncio.Lock()  # a WebSocket takes one message at a time
+
+        async def say(send, message) -> None:
+            async with one:
+                await send(message)
+
+        async def tell():
+            while True:
+                await say(ws.send_text, json.dumps(room.snapshot()))
+                await asyncio.sleep(0.1)
+
+        async def relay():
+            while True:
+                side, piece = await room.listening.get()  # 0: the session listened to; 1: the call it talks to
+                if isinstance(piece, bytes):
+                    await say(ws.send_bytes, bytes([side]) + piece)
+                else:
+                    await say(ws.send_text, json.dumps({"text": piece, "side": side}))
+
+        tasks = [asyncio.ensure_future(tell()), asyncio.ensure_future(relay())]
         try:
-            made = (await http.get(f"{api_base}/v1/models")).json()["data"][0].get("pipelines") or []
-        except Exception:  # no server yet: the page says so itself, and a reload asks again
+            while True:
+                asked = json.loads(await ws.receive_text())
+                if "want" in asked:
+                    room.set(asked["want"])
+                if "listen" in asked:
+                    room.listen(asked["listen"])
+                if asked.get("again"):
+                    room.again()
+        except (WebSocketDisconnect, RuntimeError):
             pass
-        return FileResponse(FRONTEND / ("realtime.html" if "realtime" in made else "index.html"),
-                            headers={"Cache-Control": "no-store"})
+        finally:
+            for t in tasks:
+                t.cancel()
+            watching.discard(ws)
+            if not watching:
+                room.listen(None)
+                room.set(0)
 
     async def forward(request: Request):
         """One request passed on and its answer passed back as it arrives: a stream stays a stream, and a
@@ -119,10 +164,11 @@ def create_app(api_base: str, client: httpx.AsyncClient | None = None) -> Starle
 
     methods = ["GET", "POST", "DELETE"]
     return Starlette(routes=[
-        Route("/", page),
         WebSocketRoute("/v1/realtime", realtime),
         Route("/v1/{path:path}", forward, methods=methods),
         Route("/health", forward),
+        WebSocketRoute("/playground/room", watch),
+        Mount("/", StaticFiles(directory=FRONTEND, html=True)),
     ])
 
 

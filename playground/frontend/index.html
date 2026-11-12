@@ -2,208 +2,105 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
 <title>cesium</title>
-<style>
-  :root { color-scheme: light dark; --fg: #111; --bg: #fafafa; --mute: #777; --line: #ddd; --live: #0a7; --bad: #c33; }
-  @media (prefers-color-scheme: dark) { :root { --fg: #eee; --bg: #111; --mute: #888; --line: #333; } }
-  html, body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.5 -apple-system, "Helvetica Neue", Helvetica, Arial, sans-serif; }
-  main { max-width: 640px; margin: 0 auto; padding: 48px 16px; }
-  h1 { font-size: 28px; font-weight: 500; margin: 0 0 4px; letter-spacing: -0.01em; }
-  #model { color: var(--mute); font-size: 13px; margin: 0 0 24px; }
-  label { display: block; color: var(--mute); font-size: 13px; margin: 16px 0 4px; }
-  select, textarea, input { width: 100%; box-sizing: border-box; font: inherit; color: var(--fg); background: transparent; border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
-  textarea { min-height: 72px; resize: vertical; }
-  .row { display: flex; gap: 12px; } .row > div { flex: 1; }
-  button { margin-top: 24px; font: inherit; font-size: 17px; padding: 12px 28px; border-radius: 999px; border: 0; background: var(--fg); color: var(--bg); cursor: pointer; }
-  button[disabled] { opacity: .4; cursor: default; }
-  #state { display: inline-block; margin-left: 16px; color: var(--mute); font-size: 14px; }
-  #state.live { color: var(--live); } #state.bad { color: var(--bad); }
-  #out { margin-top: 32px; }
-  .turn { white-space: pre-wrap; font-size: 20px; line-height: 1.6; margin: 0 0 20px; }
-  .turn.user { color: var(--mute); font-size: 16px; }
-  #out img, #out video { display: block; max-width: 100%; border-radius: 8px; }
-  [hidden] { display: none !important; }
-</style>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
 </head>
 <body>
-<main>
-  <h1 id="title">&nbsp;</h1>
-  <p id="model">&nbsp;</p>
-  <div class="row">
-    <div id="voiceBox" hidden><label for="voice">Voice</label><select id="voice"></select><input id="voiceName" hidden></div>
-    <div id="secondsBox" hidden><label for="seconds">Seconds</label><select id="seconds"><option>5</option><option>10</option><option>15</option></select></div>
-    <div id="fileBox" hidden><label for="file" id="fileLabel">Attach</label><input id="file" type="file"></div>
-  </div>
-  <label for="prompt" id="promptLabel">&nbsp;</label>
-  <textarea id="prompt"></textarea>
-  <button id="go" disabled>&nbsp;</button><span id="state"></span>
-  <div id="out"></div>
+<header class="bar">
+  <div class="mark">cesium<span id="model"></span></div>
+  <div class="status" id="status" data-state="wait" role="status" aria-live="polite"><i></i><span id="statusText">Looking for the server</span></div>
+</header>
+
+<main id="main">
+  <section class="stage" aria-label="Your session">
+
+    <!-- A full-duplex model: a call. -->
+    <div id="call" class="call" hidden>
+      <button id="you" class="you" type="button" aria-label="Call">
+        <canvas id="youCanvas" aria-hidden="true"></canvas>
+      </button>
+      <h1 id="callLine">Talk to it. Interrupt it.</h1>
+      <div class="dock">
+        <button id="callBtn" class="primary" type="button">Call</button>
+        <button id="whoBtn" class="quiet" type="button" aria-expanded="false" aria-controls="who">Voice and role</button>
+      </div>
+      <p id="callReading" class="reading">&nbsp;</p>
+      <p id="said" class="caption" aria-live="polite"></p>
+      <div id="who" class="who" hidden>
+        <label for="voice">Voice</label>
+        <select id="voice"></select>
+        <label for="role">Who it is</label>
+        <textarea id="role" rows="3">You are a wise and friendly teacher. Answer questions or provide advice in a clear and engaging way.</textarea>
+      </div>
+    </div>
+
+    <!-- Every other model: something asked, something made. -->
+    <div id="ask" class="ask" hidden>
+      <h1 id="title">&nbsp;</h1>
+      <div id="out" class="out" aria-live="polite"></div>
+      <form id="composer" class="composer">
+        <div class="options">
+          <label id="voiceBox" hidden>Voice<select id="askVoice"></select><input id="voiceName" hidden></label>
+          <label id="secondsBox" hidden>Seconds<select id="seconds"><option>5</option><option>10</option><option>15</option></select></label>
+          <label id="fileBox" hidden><span id="fileLabel">Attach</span><input id="file" type="file"></label>
+        </div>
+        <div class="field">
+          <textarea id="prompt" rows="1" aria-labelledby="promptLabel"></textarea>
+          <button id="go" class="primary" type="submit" disabled>&nbsp;</button>
+        </div>
+        <p class="hint"><span id="promptLabel">&nbsp;</span><span id="state"></span></p>
+      </form>
+    </div>
+
+    <!-- No server. -->
+    <div id="none" class="none" hidden>
+      <h1>No server yet.</h1>
+      <p id="noneWhy"></p>
+      <pre>cesium serve Qwen/Qwen2.5-0.5B-Instruct</pre>
+      <p>This page looks again by itself.</p>
+    </div>
+  </section>
+
+  <!-- The room: everyone else the server holds meanwhile. -->
+  <aside id="room" class="room" aria-label="The other sessions on this server" hidden>
+    <div class="count">
+      <span id="n" class="n">0</span>
+      <span id="nLabel" class="nlabel"></span>
+    </div>
+    <dl class="readings">
+      <div><dd id="r1">–</dd><dt id="l1"></dt></div>
+      <div><dd id="r2">–</dd><dt id="l2"></dt></div>
+      <div><dd id="r3">–</dd><dt id="l3"></dt></div>
+    </dl>
+    <div class="fieldwrap">
+      <canvas id="field" aria-hidden="true"></canvas>
+      <p id="empty" class="empty">You are alone on this server.<br>Bring the others in.</p>
+    </div>
+    <p id="heard" class="heard" hidden></p>
+    <!-- What late means: where every delay fell, and the line past which it is late.  The line is yours to move. -->
+    <div id="lateness" class="lateness" hidden>
+      <canvas id="delays" aria-hidden="true"></canvas>
+      <input id="after" type="range" min="0" max="400" step="10" value="80" aria-label="Late after, in milliseconds">
+      <div id="marks" class="marks"></div>
+      <p id="means" class="means"></p>
+    </div>
+    <div class="dial">
+      <div class="dialhead">
+        <label for="want" id="wantLabel">Others</label>
+        <button id="again" class="again" type="button" title="Start them all over" aria-label="Start them all over">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20 4v5h-5"/></svg>
+        </button>
+        <output id="wantOut" for="want">0</output>
+      </div>
+      <input id="want" type="range" min="0" max="128" step="1" value="0">
+      <div class="ticks" aria-hidden="true"><span>0</span><span>32</span><span>64</span><span>96</span><span>128</span></div>
+    </div>
+    <p id="fine" class="fine"></p>
+  </aside>
 </main>
-<script>
-// One page for every model but a full-duplex one: /v1/models says what this server makes, and that decides what
-// is here.  Each mode is a title, the fields it shows, and what its button does.
-const $ = (id) => document.getElementById(id);
-const state = (text, cls = "") => { $("state").textContent = text; $("state").className = cls; };
-const post = (path, body, signal) => fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal });
-const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
-const read = (file, how) => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result); r.onerror = no; r[how](file); });
-const say = (cls, text = "") => { const p = document.createElement("p"); p.className = "turn " + cls; p.textContent = text; $("out").append(p); return p; };
-
-async function refused(r) {  // an answer that is not a 2xx: its message, whatever shape the error has
-  const text = await r.text();
-  try { const e = JSON.parse(text).error; return e.message || e; } catch { return text || r.statusText; }
-}
-
-// ----- sound: PCM16 as it arrives, each piece right after the one before -----
-let ctx, playAt = 0;
-function play(pcm, rate) {
-  ctx ||= new AudioContext();
-  const n = pcm.length >> 1, f = new Float32Array(n), v = new DataView(pcm.buffer, pcm.byteOffset);
-  for (let i = 0; i < n; i++) f[i] = v.getInt16(2 * i, true) / 32768;
-  if (!n) return;
-  const buf = ctx.createBuffer(1, n, rate);
-  buf.copyToChannel(f, 0);
-  const s = ctx.createBufferSource();
-  s.buffer = buf; s.connect(ctx.destination);
-  if (playAt < ctx.currentTime + 0.01) playAt = ctx.currentTime + 0.05;  // the first piece, or after a gap: a little headroom
-  s.start(playAt);
-  playAt += n / rate;
-}
-
-// ----- chat: text as it is written; with a voice, the answer spoken as it is -----
-const messages = [];
-async function chat(m, signal) {
-  const text = $("prompt").value.trim(), file = $("file").files[0];
-  if (!text && !file) return;
-  let content = text;
-  if (file) {
-    const part = file.type.startsWith("image/")
-      ? { type: "image_url", image_url: { url: await read(file, "readAsDataURL") } }
-      : { type: "input_audio", input_audio: { data: (await read(file, "readAsDataURL")).split(",")[1], format: "wav" } };
-    content = [part, ...(text ? [{ type: "text", text }] : [])];
-  }
-  messages.push({ role: "user", content });
-  const asked = say("user", (file ? `[${file.name}] ` : "") + text);
-  $("prompt").value = ""; $("file").value = "";
-  const voice = $("voice").value, body = { messages, stream: true };
-  if (voice) Object.assign(body, { modalities: ["text", "audio"], audio: { voice, format: "wav" } });
-  const r = await post("/v1/chat/completions", body, signal);
-  if (!r.ok) { messages.pop(); asked.remove(); $("prompt").value = text; throw new Error(await refused(r)); }
-  const p = say("assistant"), reader = r.body.getReader(), decoder = new TextDecoder();
-  let pending = "";
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    pending += decoder.decode(value, { stream: true });
-    const lines = pending.split("\n");
-    pending = lines.pop();
-    for (const line of lines) {
-      if (!line.startsWith("data: ") || line === "data: [DONE]") continue;
-      const delta = JSON.parse(line.slice(6)).choices[0].delta;
-      p.textContent += delta.content || delta.audio?.transcript || "";
-      if (delta.audio?.data) {  // a wav of its own a chunk: its rate is in its header, its samples after it
-        const wav = unb64(delta.audio.data);
-        play(wav.subarray(44), new DataView(wav.buffer).getUint32(24, true));
-      }
-    }
-  }
-  messages.push({ role: "assistant", content: p.textContent });
-}
-
-// ----- speech: the words, heard as they are made -----
-async function speech(m, signal) {
-  const r = await post("/v1/audio/speech", { input: $("prompt").value, voice: $("voiceName").value || "tara", response_format: "pcm" }, signal);
-  if (!r.ok) throw new Error(await refused(r));
-  const reader = r.body.getReader();
-  let odd = new Uint8Array(0);
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    const all = new Uint8Array(odd.length + value.length);  // a sample may be cut in two by a chunk's edge
-    all.set(odd); all.set(value, odd.length);
-    play(all.subarray(0, all.length & ~1), 24000);
-    odd = all.subarray(all.length & ~1);
-  }
-}
-
-// ----- an image -----
-async function image() {
-  const r = await post("/v1/images/generations", { prompt: $("prompt").value.trim() });
-  if (!r.ok) throw new Error(await refused(r));
-  const img = new Image();
-  img.src = "data:image/png;base64," + (await r.json()).data[0].b64_json;
-  $("out").replaceChildren(img);
-}
-
-// ----- a video: it plays from its first clip, while the rest is made -----
-async function video(m, signal) {
-  const r = await post("/v1/videos", { prompt: $("prompt").value, seconds: Number($("seconds").value) }, signal);
-  if (!r.ok) throw new Error(await refused(r));
-  const made = await r.json(), v = document.createElement("video");
-  v.controls = v.autoplay = true; v.src = `/v1/videos/${made.id}/content`;
-  $("out").replaceChildren(v);
-  signal.addEventListener("abort", () => fetch(`/v1/videos/${made.id}`, { method: "DELETE" }));
-  for (;;) {
-    const now = await (await fetch(`/v1/videos/${made.id}`, { signal })).json();
-    if (now.status === "failed") throw new Error(now.error?.message || "failed");
-    if (now.status !== "queued" && now.status !== "in_progress") return;
-    state(`${now.progress}%`, "live");
-    await new Promise((ok) => setTimeout(ok, 1000));
-  }
-}
-
-const MODES = {
-  video: { title: "Describe a video. Watch it arrive.", label: "What happens in it, and what it sounds like", go: "Make it", run: video, show: ["secondsBox"],
-           prompt: "A lighthouse at dusk, waves breaking below, a foghorn in the distance." },
-  image: { title: "Name a class. See it.", label: "An ImageNet class, 0 to 999", go: "Draw it", run: image, show: [], prompt: "207" },
-  speech: { title: "Give it words. Hear them.", label: "What to say", go: "Say it", run: speech, show: ["voiceBox"],
-            prompt: "The lighthouse keeper found a bottle on the rocks, and in it a letter with his own name." },
-  chat: { title: "Ask it.", label: "You", go: "Send", run: chat, show: [], prompt: "" },
-};
-
-let mode, running;
-async function go() {
-  if (running) return running.abort();
-  running = new AbortController();
-  $("go").textContent = "Stop"; state("live", "live");
-  try { await mode.run(mode, running.signal); state(""); }
-  catch (err) { state(err.name === "AbortError" ? "" : err.message, "bad"); }
-  running = null; $("go").textContent = mode.go;
-}
-
-async function open() {
-  let m;
-  try {
-    const r = await fetch("/v1/models");
-    if (!r.ok) throw new Error(await refused(r));
-    m = (await r.json()).data[0];
-  } catch (err) { $("title").textContent = "No server yet."; return state(err.message + " Reload when it is up.", "bad"); }
-  const made = m.pipelines || [];
-  mode = MODES[["video", "image", "speech"].find((k) => made.includes(k)) || "chat"];
-  mode.show.forEach((id) => { $(id).hidden = false; });
-  if (mode === MODES.chat) $("promptLabel").before($("out"));  // a conversation grows toward where it is typed
-  if (mode === MODES.chat && made.includes("omni")) {  // an omni model: the answer in a voice, or in text alone
-    MODES.chat.title = "Ask it. Hear it answer.";
-    for (const v of [...(m.voices || []), ""]) { const o = document.createElement("option"); o.value = v; o.textContent = v || "Text only"; $("voice").append(o); }
-    $("voiceBox").hidden = false;
-  }
-  if (mode === MODES.speech) { $("voice").hidden = true; $("voiceName").hidden = false; $("voiceName").value = (m.voices || [])[0] || "tara"; }
-  const takes = (m.inputs || []).filter((k) => k !== "text");
-  if (mode === MODES.chat && takes.length) {
-    $("fileBox").hidden = false; $("fileLabel").textContent = "Attach " + takes.map((k) => k === "audio" ? "a WAV" : "a picture").join(" or ");
-    $("file").accept = takes.map((k) => k === "audio" ? ".wav,audio/wav" : "image/*").join(",");
-  }
-  document.title = `cesium · ${m.id}`;
-  $("title").textContent = mode.title; $("model").textContent = m.id;
-  $("promptLabel").textContent = mode.label; $("prompt").value = mode.prompt;
-  $("go").textContent = mode.go; $("go").disabled = false;
-  $("prompt").focus();
-}
-
-$("go").onclick = go;
-$("prompt").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); go(); } };
-open();
-</script>
+<script type="module" src="app.js"></script>
 </body>
 </html>

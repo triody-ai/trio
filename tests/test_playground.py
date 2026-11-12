@@ -50,9 +50,15 @@ def stub(pipelines):
         await ws.accept()
         await ws.send_text(json.dumps({"type": "session.created"}))
         async for text in ws.iter_text():
-            if json.loads(text)["type"] == "input_audio_buffer.commit":
+            m = json.loads(text)
+            if m["type"] == "input_audio_buffer.commit":
                 break
-            await ws.send_text(text)
+            if m["type"] == "session.update":
+                await ws.send_text(json.dumps({"type": "session.updated", "session": {"id": "1"}}))
+            elif m.get("audio", "").isdigit():  # the test's own frames, said back
+                await ws.send_text(text)
+            else:  # a frame of microphone: a frame of voice
+                await ws.send_text(json.dumps({"type": "response.output_audio.delta", "delta": m["audio"]}))
         await ws.send_text(json.dumps({"type": "response.done"}))
         await ws.close()
 
@@ -90,14 +96,68 @@ def pair(request):
     stop_server()
 
 
-def test_the_page_is_the_one_for_what_the_server_makes(pair):
+def test_the_page_and_what_it_loads_are_served(pair):
     r = httpx.get(pair[0] + "/")
-    assert r.status_code == 200 and "Ask it." in r.text and "Talk to it" not in r.text
+    assert r.status_code == 200 and "<html" in r.text
+    for name in ("app.js", "ask.js", "call.js", "room.js", "audio.js", "voice.js", "style.css"):
+        assert httpx.get(f"{pair[0]}/{name}").status_code == 200
+
+
+def watch(url, ask, until, seconds=10.0):
+    """Watch the room at `url`: say `ask`, and give back the first word of it for which `until` holds, with what
+    was heard of the session listened to."""
+    async def go():
+        heard = []
+        async with websockets.connect("ws" + url[4:] + "/playground/room") as ws:
+            for a in ask:
+                await ws.send(json.dumps(a))
+            end = time.monotonic() + seconds
+            while time.monotonic() < end:
+                m = await asyncio.wait_for(ws.recv(), seconds)
+                if isinstance(m, bytes) or "text" in (m := json.loads(m)):
+                    heard.append(m)
+                    continue
+                if until(m, heard):
+                    return m, heard
+        raise AssertionError("the room never got there")
+
+    return asyncio.run(go())
+
+
+def test_a_room_of_conversations(pair):
+    """The page asks for others; the playground opens them against the server and says how they do."""
+    room, heard = watch(pair[0], [{"want": 3}, {"listen": 1}],
+                        lambda m, heard: m["live"] == 3 and m["rate"] and m["first"] is not None and heard)
+    assert room["kind"] == "chat" and room["want"] == 3 and room["delays"] is None  # text has no clock: no delays
+    assert [s[0] for s in room["sessions"]] == [1, 2, 3] and room["heard"] == 1
+    assert any(h.get("text") in ("a", "b", "c") for h in heard)  # what the one listened to makes, as it is made
 
 
 @pytest.mark.parametrize("pair", [["realtime"]], indirect=True)
-def test_a_full_duplex_server_gets_the_call(pair):
-    assert "Talk to it. Interrupt it." in httpx.get(pair[0] + "/").text
+def test_a_room_of_calls_reads_each_frame_against_its_microphones(pair):
+    """The stub answers each frame of microphone at once, so every frame of voice comes a few ms after it was
+    due.  The room keeps every delay, in bins, and passes no verdict: what is late is the reader's to say.
+    Calls come in pairs that hear each other, and to listen to one is to hear both: a byte for the side, then
+    its audio."""
+    sides = lambda heard: {h[0] for h in heard if isinstance(h, bytes)}  # noqa: E731
+    room, _ = watch(pair[0], [{"want": 2}, {"listen": 2}],
+                    lambda m, heard: m["live"] == 2 and sum(m["delays"]) >= 10 and sides(heard) == {0, 1})
+    assert room["kind"] == "call" and 0 <= room["p50"] < 0.08
+    assert room["heard"] == 2 and room["heard_with"] == 1
+    within = int(0.08 / room["bin"])
+    assert sum(room["delays"][within:]) == 0 and all(s[3] < 0.08 for s in room["sessions"])
+
+
+def test_every_session_starts_over_when_asked(pair):
+    """As many as before, none of them the ones that were there."""
+    room, _ = watch(pair[0], [{"want": 3}, {"again": True}], lambda m, _: m["live"] == 3)
+    assert [s[0] for s in room["sessions"]] == [4, 5, 6] and room["want"] == 3 and room["heard"] is None
+
+
+def test_the_room_empties_when_nobody_watches(pair):
+    watch(pair[0], [{"want": 4}], lambda m, _: len(m["sessions"]) == 4)
+    room, _ = watch(pair[0], [], lambda m, _: True)  # a page that comes later and asks for nothing
+    assert room["want"] == 0 and room["sessions"] == [] and room["rate"] is None
 
 
 def test_what_a_page_asks_reaches_the_server(pair):

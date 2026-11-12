@@ -7,7 +7,7 @@ For each case the server is started as the docs say to start it (no --pipeline, 
 process of its own; what it said it is serving and on what is read from its first line, and checked; when it
 answers /health the example from examples/ is run against it and what it wrote is looked at, and the playground
 is started against it as a user starts it.  A case passes when the checkpoint was told for what it is, the
-devices taken are the ones its row spreads over, the playground gave the page for what the server makes, and the
+devices taken are the ones its row spreads over, the playground gave its page and reached the server, and the
 example got an answer of the right kind.  The ready message of each is printed, as its user would see it.
 """
 
@@ -74,9 +74,9 @@ def caller(path: str, seconds: float = 6.0) -> None:
                                for i in range(int(seconds * rate))))
 
 
-def played(marks: str) -> bool:
-    """The playground, started as its user starts it against the server that is up: its page is the one for what
-    the server makes (`marks` is in it), and what the page asks first reaches the server through it."""
+def played() -> bool:
+    """The playground, started as its user starts it against the server that is up: its page comes, and what
+    the page asks first reaches the server through it."""
     import subprocess
     import time
 
@@ -93,7 +93,7 @@ def played(marks: str) -> bool:
         else:
             return False
         models = httpx.get("http://localhost:7860/v1/models", timeout=10)
-        return page.status_code == 200 and "<html" in page.text and marks in page.text and models.status_code == 200
+        return page.status_code == 200 and "<html" in page.text and models.status_code == 200
     finally:
         playground.terminate()
         playground.wait()
@@ -147,7 +147,7 @@ def serve(names: list[str]) -> list[dict]:
                 continue
             result["pipeline_ok"] = f" as {pipeline} on " in first
             result["devices_ok"] = f" on {devices} (" in first
-            result["page_ok"] = played("realtime" if pipeline == "personaplex" else "/v1/models")
+            result["page_ok"] = played()
             t1 = time.perf_counter()
             run = subprocess.run(["python", f"examples/{example[0]}", *example[1:]], cwd=REPO, capture_output=True, text=True,
                                  timeout=900)
