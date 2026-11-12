@@ -405,7 +405,10 @@ class Moshi(Stepper):
                                  # A batch is the captured decode graph or a prefill graph: frames beside a prompt
                                  # would all run as a prefill, and more rows of prompt than a graph has, as none.
                                  chunk_rows=min(m.max_batch_size, PREFILL_ROWS),
-                                 chunk_tokens=tuple(b for b in PREFILL_BUCKETS if b <= m.max_num_batched_tokens))
+                                 chunk_tokens=tuple(b for b in PREFILL_BUCKETS if b <= m.max_num_batched_tokens),
+                                 # And a batch of frames is the decode graph, and the depformer's, of the size
+                                 # that holds it.
+                                 position_rows=position_rows(m.max_batch_size))
         self.trace: list | None = None  # a bench sets a list: the first steps' parts, timed
         #: What a call may ask of the model, in the words voice-agent frameworks ask in (LiveKit's
         #: RealtimeCapabilities): the server says them when a line opens, and refuses what is not among them

@@ -79,6 +79,11 @@ class Manifest:
     #: prompt that has to be over before a frame's step is given the program that will be.  0: one kind of batch.
     chunk_rows: int = 0
     chunk_tokens: tuple[int, ...] = ()
+    #: A stepper that runs a batch of single positions as a program of fixed rows (a captured graph a size): the
+    #: sizes.  A batch runs as the smallest that holds it, the rows it is short of made up, and takes what that
+    #: many take, which is how the scheduler then counts it: one call more may be a program more, and a step a
+    #: third longer.  (): a batch takes what its own rows do.
+    position_rows: tuple[int, ...] = ()
     #: Steps run beside the others of its device, on a worker (a thread and
     #: CUDA streams) of their own, so a long step (a vocoder chunk) does not
     #: hold up the decoders.  Only for steppers whose steps hold no arena

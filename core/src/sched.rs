@@ -134,6 +134,10 @@ pub struct Manifest {
     pub sliding_window: u64,
     /// The programs the stepper runs chunks of prompts as, if it runs them apart from single positions.
     pub chunks: Option<Chunks>,
+    /// The programs the stepper runs a batch of single positions as, by their rows (ascending): a batch is run
+    /// as the smallest that holds it, the rows it is short of made up, and takes what that many take.  Empty:
+    /// a batch takes what its own rows do.
+    pub position_rows: Vec<u32>,
 }
 
 /// A stepper's programs for chunks of prompts: a batch of chunks is at most `rows` of them, run as the
@@ -460,6 +464,29 @@ struct StepperState {
     busy: bool,
 }
 
+impl StepperState {
+    /// What a batch of `r` is taken to cost as.  One of single positions, on a stepper that runs those as
+    /// programs of fixed rows (`Manifest::position_rows`), ran as the smallest program that holds it: in the
+    /// rows that ran its time is a line, where in the batch's own it is a staircase, which a line through
+    /// two batches foresees nothing of.
+    fn as_run(&self, r: Resource) -> Resource {
+        let holds = |rows: &&u32| r.tokens == r.rows && **rows as u64 >= r.rows;
+        match self.spec.position_rows.iter().find(holds) {
+            Some(&rows) => Resource {
+                rows: rows as u64,
+                tokens: rows as u64,
+                ..r
+            },
+            None => r,
+        }
+    }
+
+    /// Seconds a batch of `r` is predicted to take, once enough batches have been seen.
+    fn predict(&self, r: Resource) -> Option<f64> {
+        self.cost.predict(self.as_run(r))
+    }
+}
+
 pub struct Scheduler {
     pub arena: Arena,
     steppers: Vec<StepperState>,
@@ -549,6 +576,11 @@ impl Scheduler {
 
     pub fn cost(&self, stepper: StepperId) -> &CostModel {
         &self.steppers[stepper].cost
+    }
+
+    /// Seconds a batch of `stepper` that asks for `r` is predicted to take.
+    pub fn predict(&self, stepper: StepperId, r: Resource) -> Option<f64> {
+        self.steppers[stepper].predict(r)
     }
 
     /// Seconds each of `stepper`'s programs of chunks was last seen to take, by its tokens.
@@ -675,7 +707,7 @@ impl Scheduler {
         through.dedup();
         through
             .into_iter()
-            .map(|stepper| self.steppers[stepper].cost.predict(rows[stepper]))
+            .map(|stepper| self.steppers[stepper].predict(rows[stepper]))
             .sum()
     }
 
@@ -1031,7 +1063,7 @@ impl Scheduler {
             .period
             .or_else(|| {
                 let rows = self.sessions.len().max(1) as u64;
-                s.cost.predict(Resource {
+                s.predict(Resource {
                     rows,
                     tokens: rows,
                     ..Default::default()
@@ -1317,7 +1349,7 @@ impl Scheduler {
             let (kind, res) = step;
             let next = total + res;
             if !steps.is_empty() && !chunk {
-                let cost = &self.steppers[stepper].cost;
+                let cost = &self.steppers[stepper];
                 if let (Some(t), Some(before)) = (cost.predict(next), cost.predict(total)) {
                     let slack = earliest.min(deadline).saturating_sub(now_ns) as f64 / 1e9;
                     // A step that would make an on-time batch late waits; a batch that is late
@@ -1359,7 +1391,7 @@ impl Scheduler {
         // and the batch goes now, as it always did.  Predicted from the steps as made (a prompt's chunk is
         // its tokens, not one), so the steps are made first and unmade if they wait.
         if all_dated && self.world_coming(stepper) {
-            let cost = &self.steppers[stepper].cost;
+            let cost = &self.steppers[stepper];
             // No prediction yet (no samples, no period): nothing to wait on, the batch goes.
             if let Some(predicted) = cost.predict(total).or(spec.period) {
                 let go = earliest.saturating_sub((predicted * 1e9) as u64 + HOLD_GUARD_NS);
@@ -1522,7 +1554,7 @@ impl Scheduler {
         if due == u64::MAX {
             return None;
         }
-        let predicted = s.cost.predict(rows).or(s.spec.period)?;
+        let predicted = s.predict(rows).or(s.spec.period)?;
         let go = start.saturating_sub((predicted * 1e9) as u64 + HOLD_GUARD_NS);
         Some((due, go))
     }
@@ -1932,7 +1964,10 @@ impl Scheduler {
                     }));
                 }
             }
-            _ => ran.cost.update(l.resource, elapsed_s),
+            _ => {
+                let ran_as = ran.as_run(l.resource);
+                ran.cost.update(ran_as, elapsed_s)
+            }
         }
         let ran = &mut self.counts.steppers[l.stepper];
         ran.seconds.observe(elapsed_s);
@@ -2939,6 +2974,7 @@ mod tests {
             per_element: 1,
             sliding_window: 0,
             chunks: None,
+            position_rows: Vec::new(),
         });
         (s, id, kv)
     }
@@ -3811,6 +3847,7 @@ mod tests {
             per_element: 1,
             sliding_window: 0,
             chunks: None,
+            position_rows: Vec::new(),
         });
         s
     }
@@ -4026,6 +4063,7 @@ mod tests {
             per_element: 1,
             sliding_window: 0,
             chunks: None,
+            position_rows: Vec::new(),
         });
         s.steppers[1].spec.advance = Advance::Window {
             stride: 2,
@@ -4266,6 +4304,7 @@ mod tests {
             per_element: 1,
             sliding_window: 0,
             chunks: None,
+            position_rows: Vec::new(),
         });
         let video = |s: &mut Scheduler, id: SessionId, due_ns: u64| {
             let mut p = Pipeline::default();
@@ -4328,6 +4367,7 @@ mod tests {
             per_element: 1,
             sliding_window: 0,
             chunks: None,
+            position_rows: Vec::new(),
         });
         let mut p = Pipeline::default();
         p.outputs = p.add("denoise", "denoise", None, &["out"], 4);
@@ -4472,6 +4512,7 @@ mod stateful_tests {
             per_element: 1,
             sliding_window: 0,
             chunks: None,
+            position_rows: Vec::new(),
         });
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens((0..9).collect()));
@@ -4567,6 +4608,7 @@ mod fed_tests {
                 per_element: 1,
                 sliding_window: 0,
                 chunks: None,
+                position_rows: Vec::new(),
             });
         }
         let mut p = Pipeline::default();
@@ -4950,6 +4992,7 @@ mod fed_tests {
                 per_element: 1,
                 sliding_window: 0,
                 chunks: None,
+                position_rows: Vec::new(),
             });
         }
         let mut p = Pipeline::default();
@@ -5003,6 +5046,7 @@ mod fed_tests {
             per_element: 1,
             sliding_window: 0,
             chunks: None,
+            position_rows: Vec::new(),
         });
         s.register(Manifest {
             name: "upstream".into(),
@@ -5021,6 +5065,7 @@ mod fed_tests {
             per_element: 1,
             sliding_window: 0,
             chunks: None,
+            position_rows: Vec::new(),
         });
         let mut p = Pipeline::default();
         let given = p.input("bytes");
@@ -5203,6 +5248,7 @@ mod fed_tests {
                 per_element: 1,
                 sliding_window: 0,
                 chunks: None,
+                position_rows: Vec::new(),
             });
         }
         let mut p = Pipeline::default();
@@ -5299,6 +5345,7 @@ mod fed_tests {
             per_element: 1,
             sliding_window: 0,
             chunks: None,
+            position_rows: Vec::new(),
         });
         (s, page_class)
     }
@@ -5456,6 +5503,7 @@ mod fed_tests {
             per_element: 1,
             sliding_window: 0,
             chunks: None,
+            position_rows: Vec::new(),
         });
         let mut p = Pipeline::default();
         let mic = p.input("mic");
@@ -5669,6 +5717,7 @@ mod fed_tests {
             per_element: 0,
             sliding_window: 0,
             chunks: None,
+            position_rows: Vec::new(),
         });
         let mut p = Pipeline::default();
         let mic = p.input("mic");
@@ -5843,6 +5892,7 @@ mod fed_tests {
             per_element: 1,
             sliding_window: 6,
             chunks: None,
+            position_rows: Vec::new(),
         });
         let mut p = Pipeline::default();
         let mic = p.input("mic");
@@ -5931,6 +5981,7 @@ mod fed_tests {
             per_element: 1,
             sliding_window: 6,
             chunks: None,
+            position_rows: Vec::new(),
         });
         let call = |s: &mut Scheduler, id: u64| {
             let mut p = Pipeline::default();
@@ -6104,6 +6155,60 @@ mod fed_tests {
         s.abort(1, "aborted");
         call(&mut s, 2).unwrap();
         call(&mut s, 3).unwrap();
+    }
+
+    #[test]
+    fn a_batch_of_positions_takes_what_the_program_that_runs_it_takes() {
+        let (mut s, _, call) = calls();
+        // The model runs single positions as programs of one row and of four.
+        s.steppers[1].spec.position_rows = vec![1, 4];
+        let positions = |rows: u64| Resource {
+            rows,
+            tokens: rows,
+            tokens_ctx: 6 * rows,
+            state_bytes: 0,
+        };
+        let model = &s.steppers[1];
+        let rows = |asked: u64| model.as_run(positions(asked)).rows;
+        assert_eq!((rows(1), rows(2), rows(4)), (1, 4, 4));
+        // The rows made up read nothing: the context is the batch's own.
+        assert_eq!(model.as_run(positions(2)).tokens_ctx, 12);
+        // More rows than any program holds run as none, and a chunk of a prompt is not a position.
+        assert_eq!(model.as_run(positions(5)), positions(5));
+        let chunk = Resource {
+            rows: 2,
+            tokens: 6,
+            ..Default::default()
+        };
+        assert_eq!(model.as_run(chunk), chunk);
+        // The program of one takes 10 ms and the program of four 70, whatever the rows in it; a step of the
+        // encoder, 20.
+        for _ in 0..4 {
+            for k in 1..=4u64 {
+                let frames = Resource {
+                    rows: k,
+                    tokens: k,
+                    ..Default::default()
+                };
+                s.steppers[0].cost.update(frames, 0.020);
+                let ran_as = s.steppers[1].as_run(positions(k));
+                let took = if k == 1 { 0.010 } else { 0.070 };
+                s.steppers[1].cost.update(ran_as, took);
+            }
+        }
+        // One call is talking, ten frames a second, each ready 10 ms early: a beat of 90 ms.  A second makes
+        // two rows, which a line through one row and four puts at 30 ms; they run as the program of four, a
+        // round is 90 ms, and the door says so.
+        call(&mut s, 1).unwrap();
+        let clock = Clock {
+            start_ns: 1_000_000_000,
+            rate: 10.0,
+            lead_ns: 10_000_000,
+        };
+        s.clock(1, 0, clock).unwrap();
+        assert_eq!(call(&mut s, 2), Err(NotOpened::Refused(Refusal::Late)));
+        s.steppers[1].spec.position_rows.clear();
+        call(&mut s, 2).unwrap();
     }
 
     /// `calls`, on a model that runs chunks of prompts apart, two rows at most, in programs of 2, 4 and 8
@@ -6354,6 +6459,7 @@ mod fed_tests {
             per_element: 1,
             sliding_window,
             chunks: None,
+            position_rows: Vec::new(),
         };
         let any = 1 << 30; // a call that may go on as long as it likes
         assert_eq!(
@@ -6403,6 +6509,7 @@ mod fed_tests {
             per_element: 1,
             sliding_window: 0,
             chunks: None,
+            position_rows: Vec::new(),
         });
         let mut p = Pipeline::default();
         let mic = p.input("mic");
@@ -6674,6 +6781,7 @@ mod denoise_reads_tests {
             per_element: 1,
             sliding_window: 0,
             chunks: None,
+            position_rows: Vec::new(),
         });
         s.register(Manifest {
             name: "denoiser".into(),
@@ -6694,6 +6802,7 @@ mod denoise_reads_tests {
             per_element: 1,
             sliding_window: 0,
             chunks: None,
+            position_rows: Vec::new(),
         });
         let mut p = Pipeline::default();
         let encoder = p.add("encoder", "encoder", None, &["text", "hidden"], 1 << 20);

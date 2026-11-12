@@ -242,6 +242,7 @@ def follow_the_reference(tmp_path, monkeypatch, context: int = 64, n_frames: int
 
     stepper = pp.Moshi(str(tmp_path), dtype=torch.float32, tokens_per_page=tokens_per_page, max_batch_size=4)
     assert stepper.manifest.sliding_window == context
+    assert stepper.manifest.position_rows == (1, 2, 4)  # the sizes a batch of frames runs as, for the scheduler
     steppers = [CodesEncoder(), stepper]
     engine = Engine("cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
     for s in steppers:

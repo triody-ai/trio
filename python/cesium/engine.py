@@ -207,6 +207,7 @@ class Engine:
             sliding_window=m.sliding_window,
             chunk_rows=m.chunk_rows,
             chunk_tokens=list(m.chunk_tokens),
+            position_rows=list(m.position_rows),
         )
         assert sid == len(self.steppers)
         self.steppers.append(stepper)

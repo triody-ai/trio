@@ -425,7 +425,7 @@ impl PyScheduler {
     /// `lookback` before them and a first step of `first`; or `steps` steps of denoising.  Exactly one.
     #[pyo3(signature = (name, max_num_batched_tokens, max_batch_size, autoregressive=false, stride=0, lookback=0, first=0, steps=0,
                         kv_class=None, tokens_per_page=16, state_bytes_per_token=0, state_pages=None, period=None, budget=None, emit=None,
-                        emit_extra=2, decode_steps=1, per_element=1, sliding_window=0, chunk_rows=0, chunk_tokens=vec![]))]
+                        emit_extra=2, decode_steps=1, per_element=1, sliding_window=0, chunk_rows=0, chunk_tokens=vec![], position_rows=vec![]))]
     #[allow(clippy::too_many_arguments)]
     fn register(
         &mut self,
@@ -450,9 +450,12 @@ impl PyScheduler {
         sliding_window: u64,
         chunk_rows: u32,
         mut chunk_tokens: Vec<u32>,
+        mut position_rows: Vec<u32>,
     ) -> PyResult<usize> {
         chunk_tokens.sort_unstable();
         chunk_tokens.dedup();
+        position_rows.sort_unstable();
+        position_rows.dedup();
         let chunks = (chunk_rows > 0 && !chunk_tokens.is_empty()).then_some(Chunks {
             rows: chunk_rows,
             tokens: chunk_tokens,
@@ -498,6 +501,7 @@ impl PyScheduler {
             per_element,
             sliding_window,
             chunks,
+            position_rows,
         }))
     }
 
@@ -520,12 +524,13 @@ impl PyScheduler {
         state_bytes: u64,
         rows: u64,
     ) -> Option<f64> {
-        self.inner.cost(stepper).predict(Resource {
+        let asked = Resource {
             rows,
             tokens,
             tokens_ctx,
             state_bytes,
-        })
+        };
+        self.inner.predict(stepper, asked)
     }
 
     // ----- sessions -----
