@@ -235,7 +235,8 @@ def serve(app: Starlette, engine: Engine, host: str, port: int, shutdown_timeout
     With `ssl_keyfile` and `ssl_certfile`, over TLS."""
     # A line a session, as each is let go of, beside the line a request uvicorn writes.
     sessions = logging.getLogger("cesium.sessions")
-    sessions.addHandler(logging.StreamHandler(sys.stderr))
+    if not sessions.handlers:
+        sessions.addHandler(logging.StreamHandler(sys.stderr))
     sessions.setLevel(logging.INFO)
     # No compression on WebSockets: what a call sends is PCM, which deflate spends a core on for nothing.
     config = uvicorn.Config(app, host=host, port=port, log_level="info", ws_per_message_deflate=False,

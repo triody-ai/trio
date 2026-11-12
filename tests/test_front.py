@@ -1,8 +1,12 @@
 """What every server has, whatever it serves (cesium/front.py), over an engine whose steppers do no math."""
 
+import asyncio
 import re
+import shutil
 import signal
 import socket
+import ssl
+import subprocess
 import threading
 import time
 from contextlib import contextmanager
@@ -291,3 +295,72 @@ def test_a_server_with_a_key_asks_for_it_under_v1_and_nowhere_else():
         assert ws.receive_text() == "hello"
     # A server that was given no key asks for none.
     assert TestClient(front.app(engine, routes)).get("/v1/models").status_code == 200
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")  # the engine's loop, broken to end the test
+def test_a_server_given_a_certificate_speaks_tls(tmp_path):
+    """--ssl-keyfile and --ssl-certfile, with a certificate made for the test: the probes, a request under the
+    key and a call's socket all go over TLS, to a client that checks the certificate, and plain HTTP gets no
+    answer."""
+    websockets = pytest.importorskip("websockets")
+    if shutil.which("openssl") is None:
+        pytest.skip("no openssl to make a certificate with")
+    key, cert = tmp_path / "key.pem", tmp_path / "cert.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(key), "-out", str(cert),
+                    "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1"],
+                   check=True, capture_output=True)
+    engine = Engine("cpu", memory=8 * MB)
+    engine.add(Counter())
+    stop = threading.Event()
+    threading.Thread(target=engine.run, args=(stop,), daemon=True).start()
+
+    async def models(_):
+        return JSONResponse({"object": "list"})
+
+    async def line(ws):
+        await ws.accept()
+        await ws.send_text("hello")
+        await ws.close()
+
+    app = front.app(engine, [Route("/v1/models", models), WebSocketRoute("/v1/realtime", line)], api_key="sesame")
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    ended = []
+
+    def serve():
+        try:
+            front.serve(app, engine, "127.0.0.1", port, 0.0, str(key), str(cert))
+        except SystemExit as status:
+            ended.append(status.code)
+
+    serving = threading.Thread(target=serve, daemon=True)
+    serving.start()
+    trusted = ssl.create_default_context(cafile=str(cert))  # a client that trusts this certificate and no other
+    url, sesame = f"https://localhost:{port}", {"Authorization": "Bearer sesame"}
+    try:
+        with httpx.Client(verify=trusted) as client:
+            for _ in range(200):
+                try:
+                    if client.get(f"{url}/health").status_code == 200:
+                        break
+                except httpx.TransportError:
+                    time.sleep(0.02)
+            assert client.get(f"{url}/ready").json()["status"] == "ready"
+            assert client.get(f"{url}/v1/models").status_code == 401
+            assert client.get(f"{url}/v1/models", headers=sesame).json() == {"object": "list"}
+        with pytest.raises(httpx.TransportError):  # it speaks TLS and nothing else
+            httpx.get(f"http://localhost:{port}/health", timeout=2)
+        with pytest.raises(httpx.ConnectError):  # and a client that does not know the certificate does not trust it
+            httpx.get(f"{url}/health", timeout=2)
+
+        async def dial():
+            async with websockets.connect(f"wss://localhost:{port}/v1/realtime", ssl=trusted, additional_headers=sesame) as ws:
+                return await ws.recv()
+
+        assert asyncio.run(dial()) == "hello"
+    finally:
+        engine._break("the test is over")
+        serving.join(10)
+        stop.set()
+    assert ended == ["cesium: the test is over"]
