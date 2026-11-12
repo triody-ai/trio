@@ -356,3 +356,17 @@ that clock. A client may ignore both.
 | `session.frame_early_ms` | How long the call's frames wait for the beat. A client that starts its frames this much later (once, by dropping that many milliseconds of samples) is heard that much sooner. |
 
 A frame's answer is due one frame time after the frame was given.
+
+### When the server leaves
+
+A server told to stop [waits for its calls](deploy.md#stopping-a-server),
+and tells each how long it has, once, in a `session.updated`:
+
+| Field | |
+|---|---|
+| `session.closing_ms` | The server is shutting down, and the call will be cut off in this many milliseconds if it is still open. A client that can end the conversation gracefully does it now; one that cannot may ignore it. |
+
+A call still open when the time is up gets an `error` whose
+`error.code` is `closing`, with `"retryable": true`, and its socket is
+closed with code 1001: the server went away, and another will take the
+call.

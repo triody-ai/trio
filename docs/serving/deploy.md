@@ -135,6 +135,34 @@ HTTPS, so its page for a full-duplex model needs one of the two.
 
 `GET /health` answers once the model is loaded and warm.
 
+## Stopping a server
+
+A server told to stop (`SIGTERM`, or Ctrl-C) does not drop the sessions
+it has. It shuts its door first, and waits for them:
+
+1. It opens nothing more: a session that comes is refused, `closing`, and
+   [`/ready`](api.md#ready) is a 503, so a balancer sends no one.
+2. Every call is told how long it has (`closing_ms`,
+   [the API](api.md#when-the-server-leaves)).
+3. The sessions that are open run to their end, for at most
+   `--shutdown-timeout` seconds: 30 unless said.
+4. A call still open then is told it is over and its socket is closed
+   (1001); the process ends, with status 0.
+
+```bash
+cesium serve nvidia/personaplex-7b-v1 --shutdown-timeout 300   # five minutes for calls to finish
+cesium serve Qwen/Qwen2.5-0.5B-Instruct --shutdown-timeout 0   # go at once
+```
+
+It goes as soon as the last session has ended, not when the time is up.
+Told a second time, it goes now. A call cut off by the timeout is cut
+off; to let calls finish, give them as long as a call may last, and tell
+whatever stops the process to wait that long before it kills it.
+
+A server whose engine has stopped does not wait, since no session of its
+will end: it says why, and the process ends with a status that is not 0,
+so that whatever restarts processes restarts it.
+
 ## Docker
 
 ```bash

@@ -29,6 +29,25 @@ The reasons:
 - `closing` and `broken`: the server is leaving, or its engine has
   stopped.
 
+A server answers the two questions a process is asked from outside.
+`GET /health` is whether it is worth keeping: 200 while its engine runs,
+a 503 that says why once it cannot go on. `GET /ready` is the door seen
+from outside: 200 while a session that came might be let in, a 503 that
+says `full`, `closing` or `broken` when none would be. `/health` said
+`ok` whatever state the server was in, and an engine whose loop had died
+went on taking sessions no step would run; the loop's death, or a
+worker's, now breaks the engine, and the process ends with a status that
+is not 0 and a line that says why. `/health`'s count is `sessions`, on
+every server: it was `requests`, and `videos` on a MiniMax-H3 one.
+
+A server told to stop (`SIGTERM`) does not drop its sessions. It shuts
+its door, tells every call how long it has (`session.updated` with
+`closing_ms`), waits for the sessions that are open to end, at most
+`cesium serve --shutdown-timeout` seconds (30 unless said), and goes
+when the last has; a call still open then is told `closing` and its
+socket closed with 1001. A rolling update cut every call off in the
+middle of a word.
+
 A full call was refused with `invalid_request_error`, which blames the
 client; it is `server_error` now, with the code. Fixed with it: a
 request the engine would not open left its queue behind in the server
