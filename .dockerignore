@@ -1,0 +1,11 @@
+*
+!pyproject.toml
+!Cargo.toml
+!Cargo.lock
+!README.md
+!LICENSE
+!core
+!python
+core/target
+**/__pycache__
+**/*.so

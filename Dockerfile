@@ -1,0 +1,28 @@
+# cesium, ready to serve:
+#
+#   docker run --gpus all -p 8000:8000 -v ~/.cache/huggingface:/root/.cache/huggingface -e HF_TOKEN \
+#       ghcr.io/justkyriecai/cesium serve nvidia/personaplex-7b-v1
+#
+# What follows the image's name is the `cesium` command line.
+
+FROM python:3.12-slim AS build
+RUN apt-get update && apt-get install -y --no-install-recommends curl build-essential \
+    && rm -rf /var/lib/apt/lists/* \
+    && curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+ENV PATH=/root/.cargo/bin:$PATH
+WORKDIR /src
+COPY pyproject.toml Cargo.toml Cargo.lock README.md LICENSE ./
+COPY core core
+COPY python python
+RUN pip install --no-cache-dir "maturin>=1.7,<2" && maturin build --release --out /wheels
+
+FROM python:3.12-slim
+# The fast kernels are compiled on the machine they run on, the first time a server starts: a C compiler.
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=build /wheels /wheels
+# Every extra: the image serves whatever the catalog has.
+RUN pip install --no-cache-dir "$(ls /wheels/*.whl)[duplex,tts,h3]" && rm -rf /wheels
+EXPOSE 8000
+ENTRYPOINT ["cesium"]
+CMD ["--help"]
