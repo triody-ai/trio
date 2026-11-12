@@ -251,6 +251,8 @@ pub enum Refusal {
     Sessions,
     /// A session the world feeds, whose pages do not fit beside what the sessions open may still take.
     Memory,
+    /// A session the world feeds, with which a round of steps would no longer fit a beat of the world's clock.
+    Late,
 }
 
 impl Refusal {
@@ -259,6 +261,7 @@ impl Refusal {
             Refusal::Closing => "closing",
             Refusal::Sessions => "sessions",
             Refusal::Memory => "memory",
+            Refusal::Late => "late",
         }
     }
 }
@@ -480,6 +483,12 @@ impl Scheduler {
     /// and a session that could not grow then would fail then, or take a neighbour's pages.  So it is let in
     /// only if its pages are there with everything the sessions open may still take (`owed`), and from then on
     /// no session the door let in is short of memory for another's sake.
+    ///
+    /// Nor can it wait for time.  The world's clock has a beat, the time between two steps it asks for
+    /// (`beat`), and in a beat every session's step has to run through every stepper once (`round`).  A
+    /// session with which the round is predicted not to fit would fall behind a little more every beat, and
+    /// take every other with it: it is not let in.  This is what the cost model can foresee, a machine with
+    /// no time left; it does not foresee a step that stalls, and where it has no samples it foresees nothing.
     fn admit(&self, session: &Session) -> Result<(), Refusal> {
         if self.shut {
             return Err(Refusal::Closing);
@@ -488,17 +497,62 @@ impl Scheduler {
             return Err(Refusal::Sessions);
         }
         if fed(session) {
-            let owed: Vec<(ClassId, usize)> = self
-                .sessions
-                .values()
-                .chain([session])
-                .flat_map(|s| self.owed(s))
-                .collect();
+            let open = || self.sessions.values().chain([session]);
+            let owed: Vec<(ClassId, usize)> = open().flat_map(|s| self.owed(s)).collect();
             if !self.arena.fits(&owed) {
                 return Err(Refusal::Memory);
             }
+            let beat = open().filter_map(|s| self.beat(s)).min();
+            if let (Some(beat), Some(round)) = (beat, self.round(session)) {
+                if (round * 1e9) as u64 + HOLD_GUARD_NS > beat {
+                    return Err(Refusal::Late);
+                }
+            }
         }
         Ok(())
+    }
+
+    /// The time between two steps the world's clock asks of `session`, less the clock's lead: a stream the
+    /// client gives, open and dated, brings a step's worth of positions to each of its readers that often.
+    /// None when no such stream has a clock (yet: a call's is set at its first frame).
+    fn beat(&self, session: &Session) -> Option<u64> {
+        let given = (0..session.streams.len()).filter(|&s| {
+            session.pipeline.writer(s).is_none() && session.streams[s].closed().is_none()
+        });
+        given
+            .filter_map(|s| {
+                let clock = session.streams[s].clock?;
+                let positions = session
+                    .pipeline
+                    .readers(s)
+                    .filter_map(|n| match self.steppers[session.steppers[n]].spec.advance {
+                        Advance::Window { stride, .. } => Some(stride),
+                        Advance::Autoregressive => Some(1),
+                        Advance::Denoise { .. } => None, // it reads a stream once it has closed
+                    })
+                    .min()?;
+                Some(((positions as f64 * 1e9 / clock.rate) as u64).saturating_sub(clock.lead_ns))
+            })
+            .min()
+    }
+
+    /// Seconds a round is predicted to take with `session` in it: a step of each stepper the session runs
+    /// through, with a row of every node that is open on it and of the session's own.  None where a stepper
+    /// has no prediction yet.
+    fn round(&self, session: &Session) -> Option<f64> {
+        let mut rows = vec![Resource::default(); self.steppers.len()];
+        for s in self.sessions.values().chain([session]) {
+            for (n, node) in s.nodes.iter().enumerate().filter(|(_, node)| !node.done()) {
+                rows[s.steppers[n]] += steady(&self.steppers[s.steppers[n]].spec, node);
+            }
+        }
+        let mut through = session.steppers.clone();
+        through.sort_unstable();
+        through.dedup();
+        through
+            .into_iter()
+            .map(|stepper| self.steppers[stepper].cost.predict(rows[stepper]))
+            .sum()
     }
 
     /// Pages `session` may still take, by class, wherever a manifest bounds what a node holds: a window of KV,
@@ -515,13 +569,19 @@ impl Scheduler {
                     pages,
                     state,
                     generated,
+                    reading,
                     ..
-                } => (
-                    kv_bound(spec, tokens.len() - *generated as usize)
-                        .map(|most| (spec.kv_class.unwrap(), most.saturating_sub(pages.len()))),
-                    state.len(),
-                    outputs.get(1),
-                ),
+                } => {
+                    let prompt = reading
+                        .as_ref()
+                        .map_or(tokens.len() - *generated as usize, |r| r.prompt);
+                    (
+                        kv_bound(spec, prompt)
+                            .map(|most| (spec.kv_class.unwrap(), most.saturating_sub(pages.len()))),
+                        state.len(),
+                        outputs.get(1),
+                    )
+                }
                 NodeState::Denoise { pages, .. } => (None, pages.len(), None),
                 NodeState::Window { .. } => (None, 0, outputs.first()),
             };
@@ -2332,6 +2392,32 @@ fn fed_by_world(session: &Session, n: usize) -> bool {
 fn fed(session: &Session) -> bool {
     (0..session.streams.len())
         .any(|s| session.pipeline.writer(s).is_none() && session.streams[s].closed().is_none())
+}
+
+/// What a step of a node costs once its session is under way, as `make_step` counts it: a stride of a window,
+/// a position of a conversation with the context it keeps (its window, where it has one), a denoising step.
+fn steady(spec: &Manifest, node: &NodeState) -> Resource {
+    match (spec.advance, node) {
+        (Advance::Window { stride, .. }, _) => Resource {
+            tokens: stride,
+            ..Default::default()
+        },
+        (_, NodeState::Autoregressive { tokens, .. }) => {
+            let context = match spec.sliding_window {
+                0 => tokens.len() as u64,
+                window => window,
+            };
+            Resource {
+                tokens: 1,
+                tokens_ctx: context,
+                state_bytes: spec.state_bytes_per_token * context,
+            }
+        }
+        _ => Resource {
+            tokens: 1,
+            ..Default::default()
+        },
+    }
 }
 
 /// Pages of KV a node holds at most, when its stepper keeps a window of it: the window, and the page its
@@ -5503,6 +5589,72 @@ mod fed_tests {
         call(&mut s, 3).unwrap();
         frame(&mut s, page_class, &[2, 3]);
         assert_eq!(s.len(), 2);
+    }
+
+    #[test]
+    fn a_session_the_world_feeds_is_not_let_in_when_a_round_would_no_longer_fit_the_beat() {
+        let (mut s, _, call) = calls();
+        call(&mut s, 1).unwrap();
+        // A step of the encoder takes 10 ms and 10 a row; one of the model, 35 ms a row, each row a window.
+        let learn = |s: &mut Scheduler| {
+            for _ in 0..4 {
+                for k in 1..=4u64 {
+                    let frames = Resource {
+                        tokens: k,
+                        ..Default::default()
+                    };
+                    s.steppers[0].cost.update(frames, 0.010 + 0.010 * k as f64);
+                    let positions = Resource {
+                        tokens: k,
+                        tokens_ctx: 6 * k,
+                        state_bytes: 0,
+                    };
+                    s.steppers[1].cost.update(positions, 0.035 * k as f64);
+                }
+            }
+        };
+        let frames_a_second = |s: &mut Scheduler, rate| {
+            let clock = Clock {
+                start_ns: 1_000_000_000,
+                rate,
+                lead_ns: 10_000_000,
+            };
+            s.clock(1, 0, clock).unwrap();
+        };
+        // Ten frames a second, each ready 10 ms early: a beat of 90 ms.  But nothing is known yet of what
+        // a step takes, and where nothing is foreseen nothing is refused.
+        frames_a_second(&mut s, 10.0);
+        call(&mut s, 2).unwrap();
+        s.abort(2);
+        // Known: a round of two calls is 30 ms and 70, and does not fit.  The call that is open is not
+        // touched; the one that came is told.
+        learn(&mut s);
+        assert_eq!(call(&mut s, 2), Err(NotOpened::Refused(Refusal::Late)));
+        assert_eq!(s.len(), 1);
+        // A session whose input is whole is no part of the beat: it waits its turn, as it always did.
+        let mut whole = Pipeline::default();
+        whole.outputs = whole.add("lm", "lm", None, &["text"], 64);
+        s.open(
+            9,
+            whole,
+            HashMap::from([(0, Payload::Tokens(vec![1, 2, 3]))]),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            0,
+            HashMap::new(),
+        )
+        .unwrap();
+        s.abort(9);
+        // At five frames a second the beat is 190 ms, and there is time for two.
+        frames_a_second(&mut s, 5.0);
+        call(&mut s, 2).unwrap();
+        s.abort(2);
+        // Before its first frame a call has no clock, and with no clock open there is no beat to miss.
+        frames_a_second(&mut s, 10.0);
+        s.abort(1);
+        call(&mut s, 2).unwrap();
+        call(&mut s, 3).unwrap();
     }
 
     #[test]
