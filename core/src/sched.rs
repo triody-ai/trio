@@ -1928,7 +1928,7 @@ impl Scheduler {
                     .position(|&t| t as u64 >= l.resource.tokens);
                 if let Some(took) = program.map(|i| &mut ran.took[i]) {
                     *took = Some(took.map_or(elapsed_s, |was| {
-                        was.max(was + 0.1 * (elapsed_s - was)).max(elapsed_s)
+                        (was + 0.1 * (elapsed_s - was)).max(elapsed_s)
                     }));
                 }
             }
@@ -6188,6 +6188,24 @@ mod fed_tests {
         // (The call's own prompt was the program of two.)
         assert_eq!(s.took(1), [(2, Some(0.001)), (4, None), (8, Some(0.5))]);
         assert_eq!(rows(&s.schedule(0)), [(4, 3)]);
+    }
+
+    #[test]
+    fn what_a_program_took_is_believed_at_once_when_longer_and_a_little_at_a_time_when_shorter() {
+        let (mut s, _, _, prompt) = programs();
+        let run = |s: &mut Scheduler, id: u64, seconds: f64| {
+            prompt(s, id, 8);
+            let l = s.schedule(0);
+            assert_eq!(rows(&l), [(id, 8)]);
+            s.complete(l[0].id, vec![StepOutput::Nothing], seconds)
+                .unwrap();
+            s.took(1)[2].1.unwrap()
+        };
+        assert_eq!(run(&mut s, 1, 0.030), 0.030);
+        assert_eq!(run(&mut s, 2, 0.050), 0.050);
+        // One slow run (a kernel compiled, a neighbour on the device) is not what it takes for good.
+        assert!((run(&mut s, 3, 0.030) - 0.048).abs() < 1e-9);
+        assert!((run(&mut s, 4, 0.030) - 0.0462).abs() < 1e-9);
     }
 
     #[test]
