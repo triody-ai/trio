@@ -217,13 +217,15 @@ class Leaving(uvicorn.Server):
         left = 0.0 if engine.broken else self.timeout
         print(f"cesium: leaving: {engine.broken}" if engine.broken else
               f"cesium: leaving: {len(engine)} sessions open, {left:g} s for them to end", file=sys.stderr)
-        if left:
-            tell(left)
-        until = time.monotonic() + left
-        while len(engine) and not engine.broken and time.monotonic() < until:
-            await asyncio.sleep(0.05)
-        tell(0.0)
-        self.should_exit = True
+        try:
+            if left:
+                tell(left)
+            until = time.monotonic() + left
+            while len(engine) and not engine.broken and time.monotonic() < until:
+                await asyncio.sleep(0.05)
+            tell(0.0)
+        finally:
+            self.should_exit = True  # whatever went wrong in the telling, a server told to go goes
 
 
 def serve(app: Starlette, engine: Engine, host: str, port: int, shutdown_timeout: float = 30.0,
