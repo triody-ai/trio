@@ -110,9 +110,12 @@ it:
   takes longer than a frame time falls further behind at every frame. The
   server learns what a step costs as it runs, and refuses the call with
   which a round of steps would no longer fit. This is the machine out of
-  time, which can be foreseen; a step that stalls cannot, so set
-  `--sessions` to what `cesium bench` measured and leave this as the net
-  under it.
+  time, which can be foreseen; a step that stalls cannot. Nor is a batch
+  much larger than any the server has run foreseen well: calls that come
+  one after another are each one more than it has run, but of 128 that
+  came at once to an H200 with 64 talking, it let in between 43 and 117
+  from one run to the next. So set `--sessions` to what `cesium bench`
+  measured and leave this as the net under it.
 
 ### How long a call may hold its slot
 

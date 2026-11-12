@@ -193,6 +193,7 @@ engine's, and cesium does not do it:
 |---|---|
 | Who may use the server, per-key limits, quotas, billing | A gateway's. cesium has [one key](deploy.md#where-it-listens) for the whole server, and gives every session's count and length in [its log](#a-line-a-session). |
 | Which server a session goes to, and how many servers there are | A balancer's and an autoscaler's. cesium tells them what they need: [`/ready`](api.md#ready), `cesium:sessions_free`, and a refusal that says try another. |
+| How fast new connections come | A balancer's. A server answers a line on the loop its calls' audio passes through: 128 lines opened in the same 15 ms held it for 30 ms, and in about one such burst in three the 64 calls that were talking had a frame late, by under 20 ms. Clients that all come back at once, after a failover, are spread out before the server. |
 | WebRTC, SIP, telephone codecs, resampling | A voice framework's. cesium speaks one wire format, and is a backend to one. |
 | Running the tools a model calls | The client's. |
 
