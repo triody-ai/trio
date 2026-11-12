@@ -2,6 +2,7 @@
 checkpoint in the checkpoint's own layout, and Mimi, as kyutai streams it, on its real weights when they are at
 hand (CESIUM_MIMI=/path/to/tokenizer-e351c8d8-checkpoint125.safetensors)."""
 
+import copy
 import json
 import os
 from pathlib import Path
@@ -231,9 +232,12 @@ def follow_the_reference(tmp_path, monkeypatch, context: int = 64, n_frames: int
     g = torch.Generator().manual_seed(3)
     frames = torch.randint(0, CARD, (n_frames, pp.CODEBOOKS), generator=g).tolist()
 
-    ref = Reference(m)
-    ref.system_prompt(v, text_tokens)
-    expected = [ref.step(f) for f in frames]
+    def reference(text: list[int]) -> list:
+        ref = Reference(copy.deepcopy(m))  # the reference streams the model it is given, once
+        ref.system_prompt(v, text)
+        return [ref.step(f) for f in frames]
+
+    expected = reference(text_tokens)
 
     stepper = pp.Moshi(str(tmp_path), dtype=torch.float32, tokens_per_page=tokens_per_page, max_batch_size=4)
     assert stepper.manifest.sliding_window == context
@@ -245,11 +249,13 @@ def follow_the_reference(tmp_path, monkeypatch, context: int = 64, n_frames: int
     p.nodes.pop()  # no decoder here: the codes are the output
     p.streams = [s for s in p.streams if s.name != "mimi_dec.pcm"]
     p.outputs = [p.stream("moshi.text"), p.stream("moshi.codes")]
-    prompt, cond = stepper.prompt("TEST", tokens=text_tokens)
-    assert len(prompt) == VOICE_FRAMES + 2 * pp.SILENCE_FRAMES + len(text_tokens)
-    # Twice: the voice's part of the prompt is made once and is every call's that uses it, and the second call
-    # must find it as the first did.
-    for _ in range(2):
+    assert len(stepper.prompt("TEST", tokens=text_tokens)[0]) == VOICE_FRAMES + 2 * pp.SILENCE_FRAMES + len(text_tokens)
+    # Three calls of one voice.  The second is told to be what the first was, and finds the first's prompt
+    # computed (the index of pages by content): it reads its last position alone.  The third is told to be
+    # someone else, and finds the pages of the voice's frames and of nothing after them.  Each is the
+    # reference's, frame for frame.
+    for text, expected in ((text_tokens, expected), (text_tokens, expected), ([9, 8], reference([9, 8]))):
+        prompt, cond = stepper.prompt("TEST", tokens=text)
         events = []
         session = engine.open(p, {"moshi": ("tokens", prompt)}, {"moshi": {**stepper.sampling, "temperature": 0.0}},
                             conds={"moshi": cond}, on_event=events.append)

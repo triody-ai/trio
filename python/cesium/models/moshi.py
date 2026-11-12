@@ -422,7 +422,7 @@ class Moshi(Stepper):
         self.sampling = {**SAMPLING, "eos": [self.end_token]}
         self.buffers: dict[int, DelayBuffer] = {}
         self.table = DelayBuffers(max_batch_size)
-        self.prefixes: dict[int, torch.Tensor] = {}
+        self.prompted: dict[int, int] = {}  # by session: the positions of its prompt its delay buffer has run through
         self.voiced: dict[str, tuple[torch.Tensor, DelayBuffer]] = {}  # by voice: `_voiced`
         self.voices: dict[str, dict] = {}
         self._tokenizer = None
@@ -463,13 +463,15 @@ class Moshi(Stepper):
         return self._tokenizer.id_to_piece(token).replace("\u2581", " ")
 
     def prompt(self, voice: str, text: str = "", tokens: list[int] | None = None) -> tuple[list[int], tuple]:
-        """A session's prompt and cond for `voice` and `text` (or its `tokens`): indices of the system prompt's
-        frames as the model is fed them (the voice's embeddings, then a frame for every forced one but the
-        first, which only seeds the delays), and what the stepper rebuilds them from."""
+        """A session's prompt and cond for `voice` and `text` (or its `tokens`).  The prompt says what is at
+        each position of the system prompt: a frame of the voice by its number, then a frame the model is made
+        to say by its text token (half a second of padding, the text, half a second of padding).  The cond is
+        the voice.  So the prompt names its own content, as a prompt of text does, and two calls of a voice
+        share the pages of its frames whatever each is told to be."""
         if tokens is None:
             tokens = self.tokenize(text) if text else []
-        frames = len(self.voice(voice)["embeddings"]) + 2 * SILENCE_FRAMES + len(tokens)
-        return list(range(frames)), ("bytes", json.dumps({"voice": voice, "text": tokens}).encode())
+        said = [TEXT_PAD] * SILENCE_FRAMES + list(tokens) + [TEXT_PAD] * SILENCE_FRAMES
+        return list(range(len(self.voice(voice)["embeddings"]))) + said, ("bytes", voice.encode())
 
     def _voiced(self, name: str) -> tuple[torch.Tensor, DelayBuffer]:
         """A voice's part of every prompt that uses it, made once: its embeddings on the device, and the delay
@@ -488,27 +490,34 @@ class Moshi(Stepper):
             self.voiced[name] = embeddings, delay
         return self.voiced[name]
 
-    def _open(self, session: int, cond) -> DelayBuffer:
-        """A session's delay: its delay buffer run through the system prompt, and the prompt's embeddings."""
-        spec = json.loads(bytes(cond[1]))
-        voice, delay = self._voiced(spec["voice"])
-        delay = delay.copy()
-        columns = []
-        for text in [TEXT_PAD] * SILENCE_FRAMES + list(spec["text"]) + [TEXT_PAD] * SILENCE_FRAMES:
-            column = delay.frame(user=SINE, moshi=SILENCE, text=text)
-            if column is not None:
-                delay.advance()
+    def _open(self, session: int, cond) -> None:
+        """A session's delay buffer, as its voice leaves it: the frames it is made to say are still to run."""
+        voice, delay = self._voiced(bytes(cond[1]).decode())
+        self.buffers[session], self.prompted[session] = delay.copy(), len(voice)
+
+    def _chunk(self, r) -> torch.Tensor:
+        """The model's input for a chunk of a session's prompt, [positions, dim]: the voice's embeddings for
+        its frames, and for a frame the session is made to say the column its delay buffer gives.  The buffer
+        runs through every such frame in order, whether or not its position is in a chunk: a prompt whose
+        pages were found computed (the index) comes as its last position alone, with the rest as `context`."""
+        voice, _ = self._voiced(bytes(r.cond[1]).decode())
+        delay, end = self.buffers[r.session], r.start + len(r.tokens)
+        said, columns = r.context + r.tokens, []
+        for position in range(self.prompted[r.session], end):
+            column = delay.frame(user=SINE, moshi=SILENCE, text=said[position])
+            delay.advance()
+            if position >= r.start:
                 columns.append(column)
-        # The frames it is made to say, embedded together: as many at once as the bag has offsets for.
-        said = torch.from_numpy(np.stack(columns)).to(self.device) if columns else None
-        most = len(self.offsets)
-        self.prefixes[session] = torch.cat([voice] + [self.embed(said[i: i + most]) for i in range(0, len(columns), most)])
-        self.buffers[session] = delay
-        return delay
+        self.prompted[r.session] = max(self.prompted[r.session], end)
+        # Embedded together: as many at once as the bag has offsets for.
+        most, parts = len(self.offsets), [voice[r.start: end]] if r.start < len(voice) else []
+        for i in range(0, len(columns), most):
+            parts.append(self.embed(torch.from_numpy(np.stack(columns[i: i + most])).to(self.device)))
+        return torch.cat(parts)
 
     def end(self, session: int) -> None:
         self.buffers.pop(session, None)
-        self.prefixes.pop(session, None)
+        self.prompted.pop(session, None)
         self.table.leave(session)
 
     def _slots(self, steps: list) -> np.ndarray:
@@ -660,7 +669,7 @@ class Moshi(Stepper):
                 if r.sample:
                     x[s:e] = self._heard([r])
                 else:
-                    x[s:e] = self.prefixes[r.session][r.tokens]  # a prompt chunk: the system prompt's frames
+                    x[s:e] = self._chunk(r)  # the system prompt's frames
             if self.prefill is not None and self.prefill.fits(steps):
                 logits, h = self.prefill.run(steps, embeds=x)
             else:
