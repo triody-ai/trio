@@ -3,7 +3,8 @@
 #   docker run --gpus all -p 8000:8000 -v ~/.cache/huggingface:/root/.cache/huggingface -e HF_TOKEN \
 #       ghcr.io/justkyriecai/cesium serve nvidia/personaplex-7b-v1
 #
-# What follows the image's name is the `cesium` command line.
+# What follows the image's name is the `cesium` command line.  Built for linux/amd64, where a GPU server is: sphn,
+# which moshi reads audio with, ships no wheel for arm64 (`docker build --platform linux/amd64 .` on a Mac).
 
 FROM python:3.12-slim AS build
 RUN apt-get update && apt-get install -y --no-install-recommends curl build-essential \
