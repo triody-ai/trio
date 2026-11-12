@@ -13,6 +13,7 @@ lands, and none of them is published; what the outside reads is
 | [FIRST-DEMO.md](FIRST-DEMO.md) | 2026-11-04 | Which model the first demo is, across five directions |
 | [DUPLEX.md](DUPLEX.md) | 2026-11-09 | Full duplex: PersonaPlex and MiniCPM-o in one scheduler |
 | [BENCH.md](BENCH.md) | 2026-11-10 | The ruler `cesium bench` reads from; the code cites its sections |
+| [PRODUCTION.md](PRODUCTION.md) | 2026-11-12 | What an engine owes the layers outside it: on time, or refused |
 
 A note that becomes true of the product is rewritten into `docs/`, not
 linked from it.
