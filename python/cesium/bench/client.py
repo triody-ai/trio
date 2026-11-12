@@ -108,10 +108,24 @@ def _voiced(pcm: bytes, level: int) -> bool:
     return len(samples) > 0 and sum(map(abs, samples)) / len(samples) > level
 
 
+# A byte of noise as a sample of PCM16 under 64, its low byte and its high.
+_LOW = bytes(((b & 127) - 64) & 255 for b in range(256))
+_HIGH = bytes(255 * ((b & 127) < 64) for b in range(256))
+
+
+def quiet_room(who: str, samples: int) -> bytes:
+    """A quiet room, PCM16: noise under 64, `who`'s own.  The library makes it, a call's worth at once: made a
+    sample at a time here, sixty-four callers' rooms took longer than their calls take to be picked up."""
+    import random
+
+    raw, pcm = random.Random(who).randbytes(samples), bytearray(2 * samples)
+    pcm[0::2], pcm[1::2] = raw.translate(_LOW), raw.translate(_HIGH)
+    return bytes(pcm)
+
+
 def _microphone(w: Workload, s: Session) -> list[str]:
     """The call's microphone, a message a chunk (a frame unless the workload says less): the workload's clip (a
     mono PCM16 wav, the same for every caller), or with none a quiet room, each caller's own."""
-    import random
     import wave
 
     frame, rate, seconds = w.request.get("frame", 1920), w.request.get("rate", 24000), w.request["seconds"]
@@ -122,8 +136,7 @@ def _microphone(w: Workload, s: Session) -> list[str]:
             pcm = f.readframes(samples)
         pcm += bytes(2 * samples - len(pcm))
     else:
-        noise = random.Random(s.input)
-        pcm = b"".join(noise.randrange(-64, 64).to_bytes(2, "little", signed=True) for _ in range(samples))
+        pcm = quiet_room(s.input, samples)
     return [json.dumps({"type": "input_audio_buffer.append", "audio": base64.b64encode(pcm[2 * k: 2 * (k + chunk)]).decode()})
             for k in range(0, samples, chunk)]
 
@@ -229,9 +242,12 @@ async def drive(url: str, model: str, w: Workload, sessions: list[Session]) -> R
 async def _drive(url: str, model: str, w: Workload, sessions: list[Session]) -> Run:
     run = Run()
     if w.endpoint == "realtime":
-        t0 = time.perf_counter()
+        # The microphones are made before the calls' time starts: what a room takes to make is the client's,
+        # and taken out of a call's `settle` it has the callers speak while the model still reads its prompt.
         shared = _microphone(w, sessions[0]) if w.request.get("clip") else None
-        await asyncio.gather(*(call(url, w, i, s, t0, run, shared or _microphone(w, s)) for i, s in enumerate(sessions)))
+        mics = [shared or _microphone(w, s) for s in sessions]
+        t0 = time.perf_counter()
+        await asyncio.gather(*(call(url, w, i, s, t0, run, mic) for (i, s), mic in zip(enumerate(sessions), mics)))
         run.records.sort(key=lambda r: (r.session, r.stream, r.pos))
         return run
     limits = httpx.Limits(max_connections=None, max_keepalive_connections=0)
