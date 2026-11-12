@@ -150,7 +150,9 @@ async def call(url: str, w: Workload, i: int, s: Session, t0: float, run: Run, m
         async with websockets.connect(url.replace("http", "ws", 1) + "/v1/realtime", max_size=None, **keyed) as ws:
             await ws.send(json.dumps({"type": "session.update", "session": session}))
             while (msg := json.loads(await ws.recv())).get("type") != "session.updated":
-                pass
+                if msg.get("type") == "error":  # refused at the door: the reason in a word, where the server gives one
+                    run.failed[i] = f"refused: {msg['error'].get('code') or msg['error']['message']}"
+                    return
             opened = max(opened, time.perf_counter())
 
             clock = [opened]  # when the call's first frame starts: the server may ask for it later
