@@ -247,26 +247,29 @@ def follow_the_reference(tmp_path, monkeypatch, context: int = 64, n_frames: int
     p.outputs = [p.stream("moshi.text"), p.stream("moshi.codes")]
     prompt, cond = stepper.prompt("TEST", tokens=text_tokens)
     assert len(prompt) == VOICE_FRAMES + 2 * pp.SILENCE_FRAMES + len(text_tokens)
-    events = []
-    session = engine.open(p, {"moshi": ("tokens", prompt)}, {"moshi": {**stepper.sampling, "temperature": 0.0}},
-                        conds={"moshi": cond}, on_event=events.append)
-    # The microphone, a frame at a time, the way a call comes in.
-    for f in frames:
-        engine.append(session, "mic", [(("tokens", f), 1)])
+    # Twice: the voice's part of the prompt is made once and is every call's that uses it, and the second call
+    # must find it as the first did.
+    for _ in range(2):
+        events = []
+        session = engine.open(p, {"moshi": ("tokens", prompt)}, {"moshi": {**stepper.sampling, "temperature": 0.0}},
+                            conds={"moshi": cond}, on_event=events.append)
+        # The microphone, a frame at a time, the way a call comes in.
+        for f in frames:
+            engine.append(session, "mic", [(("tokens", f), 1)])
+            while engine.step():
+                pass
+        engine.close(session, "mic")
         while engine.step():
             pass
-    engine.close(session, "mic")
-    while engine.step():
-        pass
-    assert events[-1] == ("finished", session), events[-3:]
+        assert events[-1] == ("finished", session), events[-3:]
 
-    text = [e[5][1][0] for e in events if e[0] == "output" and e[2] == "moshi.text"]
-    codes = [e[5][1] for e in events if e[0] == "output" and e[2] == "moshi.codes"]
-    assert text[-1] == stepper.end_token and len(text) == len(frames) + 1
-    assert (text[:2], codes[:2]) == ([t for t, _ in expected[:2]], [f for _, f in expected[:2]])
-    assert text[:-1] == [t for t, _ in expected]
-    assert codes == [f for _, f in expected]
-    assert len(engine) == 0
+        text = [e[5][1][0] for e in events if e[0] == "output" and e[2] == "moshi.text"]
+        codes = [e[5][1] for e in events if e[0] == "output" and e[2] == "moshi.codes"]
+        assert text[-1] == stepper.end_token and len(text) == len(frames) + 1
+        assert (text[:2], codes[:2]) == ([t for t, _ in expected[:2]], [f for _, f in expected[:2]])
+        assert text[:-1] == [t for t, _ in expected]
+        assert codes == [f for _, f in expected]
+        assert len(engine) == 0
 
 
 MIMI = os.environ.get("CESIUM_MIMI")

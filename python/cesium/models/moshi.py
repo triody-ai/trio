@@ -26,6 +26,7 @@ session's state stays its own through the package's execution masks.
 
 from __future__ import annotations
 
+import copy
 import json
 import tarfile
 from dataclasses import dataclass
@@ -151,6 +152,12 @@ class DelayBuffer:
     def forced(self) -> tuple[np.ndarray, np.ndarray]:
         """The column being written: its tokens and which of them were given rather than left to the model."""
         return self.cache[:, self.target], self.provided[:, self.target]
+
+    def copy(self) -> DelayBuffer:
+        """Another session's, from here on its own."""
+        other = copy.copy(self)
+        other.cache, other.provided = self.cache.copy(), self.provided.copy()
+        return other
 
     def advance(self) -> None:
         """The frame is over without the model: what was read is spent."""
@@ -411,6 +418,7 @@ class Moshi(Stepper):
         self.buffers: dict[int, DelayBuffer] = {}
         self.table = DelayBuffers(max_batch_size)
         self.prefixes: dict[int, torch.Tensor] = {}
+        self.voiced: dict[str, tuple[torch.Tensor, DelayBuffer]] = {}  # by voice: `_voiced`
         self.voices: dict[str, dict] = {}
         self._tokenizer = None
 
@@ -458,33 +466,38 @@ class Moshi(Stepper):
         frames = len(self.voice(voice)["embeddings"]) + 2 * SILENCE_FRAMES + len(tokens)
         return list(range(frames)), ("bytes", json.dumps({"voice": voice, "text": tokens}).encode())
 
+    def _voiced(self, name: str) -> tuple[torch.Tensor, DelayBuffer]:
+        """A voice's part of every prompt that uses it, made once: its embeddings on the device, and the delay
+        buffer after its frames.  Made a session at a time it was a copy to the device a frame, 5 ms of every
+        call's first step, which is a step every call that is talking waits for."""
+        if name not in self.voiced:
+            voice = self.voice(name)
+            delay = DelayBuffer(self.cfg)
+            initial = [self.cfg.audio_initial] * CODEBOOKS
+            for _ in voice["embeddings"]:
+                while delay.frame(user=initial, moshi=initial, text=TEXT_PAD) is None:
+                    pass
+                delay.advance()
+            delay.cache[:] = voice["cache"].reshape(STREAMS, DelayBuffer.COLUMNS).numpy()
+            embeddings = torch.cat([e.reshape(1, -1) for e in voice["embeddings"]]).to(self.device, self.dtype)
+            self.voiced[name] = embeddings, delay
+        return self.voiced[name]
+
     def _open(self, session: int, cond) -> DelayBuffer:
         """A session's delay: its delay buffer run through the system prompt, and the prompt's embeddings."""
         spec = json.loads(bytes(cond[1]))
-        voice = self.voice(spec["voice"])
-        delay = DelayBuffer(self.cfg)
-        initial = [self.cfg.audio_initial] * CODEBOOKS
-        embeddings: list[torch.Tensor] = []
-        for e in voice["embeddings"]:
-            while delay.frame(user=initial, moshi=initial, text=TEXT_PAD) is None:
-                pass
-            delay.advance()
-            embeddings.append(e.reshape(1, -1).to(self.device, self.dtype))
-        delay.cache[:] = voice["cache"].reshape(STREAMS, DelayBuffer.COLUMNS).numpy()
-
-        def forced(text: int) -> None:
+        voice, delay = self._voiced(spec["voice"])
+        delay = delay.copy()
+        columns = []
+        for text in [TEXT_PAD] * SILENCE_FRAMES + list(spec["text"]) + [TEXT_PAD] * SILENCE_FRAMES:
             column = delay.frame(user=SINE, moshi=SILENCE, text=text)
             if column is not None:
                 delay.advance()
-                embeddings.append(self.embed(torch.from_numpy(column[None]).to(self.device)))
-
-        for _ in range(SILENCE_FRAMES):
-            forced(TEXT_PAD)
-        for t in spec["text"]:
-            forced(t)
-        for _ in range(SILENCE_FRAMES):
-            forced(TEXT_PAD)
-        self.prefixes[session] = torch.cat(embeddings)
+                columns.append(column)
+        # The frames it is made to say, embedded together: as many at once as the bag has offsets for.
+        said = torch.from_numpy(np.stack(columns)).to(self.device) if columns else None
+        most = len(self.offsets)
+        self.prefixes[session] = torch.cat([voice] + [self.embed(said[i: i + most]) for i in range(0, len(columns), most)])
         self.buffers[session] = delay
         return delay
 
