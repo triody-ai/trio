@@ -9,7 +9,7 @@ A server serves one model. The `model` field of a request is not read.
 
 | Endpoint | Served by |
 |---|---|
-| [`GET /health`](#health), [`GET /ready`](#ready), [`GET /v1/models`](#v1models) | every server |
+| [`GET /health`](#health), [`GET /ready`](#ready), [`GET /metrics`](#metrics), [`GET /v1/models`](#v1models) | every server |
 | [`POST /v1/chat/completions`](#v1chatcompletions) | text models, Qwen3-Omni, Qwen2.5-Omni, Orpheus |
 | [`POST /v1/completions`](#v1completions) | the same |
 | [`POST /v1/audio/speech`](#v1audiospeech) | Orpheus |
@@ -94,6 +94,21 @@ one.
 It is the door seen from outside and promises no more than the door: a
 call may still be [refused](#refused-at-the-door) for its memory or its
 time when it comes.
+
+## /metrics
+
+What the server has seen, in Prometheus' format: sessions open, opened,
+refused and over; what was handed over and what of it came after its
+time; what a batch took. [In production](production.md#metrics) lists
+every metric and how to read them.
+
+## X-Request-Id
+
+Every request has a name. A request that comes with an `X-Request-Id`
+header keeps it; one that does not is given one. The answer carries the
+name back in the same header, on every endpoint, and the server's log has
+[a line for each of the request's sessions](production.md#a-line-a-session)
+under it.
 
 ## /v1/models
 

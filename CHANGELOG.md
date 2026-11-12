@@ -40,6 +40,20 @@ worker's, now breaks the engine, and the process ends with a status that
 is not 0 and a line that says why. `/health`'s count is `sessions`, on
 every server: it was `requests`, and `videos` on a MiniMax-H3 one.
 
+What is late is counted, where anyone can see. `GET /metrics`, on every
+server, in Prometheus' format: `cesium:positions_late_total`, what the
+server handed over after its time, is the one number to alarm on, and
+beside it sessions open, opened, refused by the door's reason and over
+by how they ended, how late and how long a first position took by
+stream, what a batch took by stepper, and each arena. The scheduler
+keeps the count where it already is (`core/src/count.rs`) and a scrape
+reads it in one call. A session that ends leaves a line of JSON on
+stderr: which it was, how long it was open, what its reader got and how
+much of that late, how it ended. Every request has a name, the
+`X-Request-Id` it came with or one given it, which its answer carries
+back and its sessions are logged under. The docs have a page for all of
+it, [In production](docs/serving/production.md).
+
 A server told to stop (`SIGTERM`) does not drop its sessions. It shuts
 its door, tells every call how long it has (`session.updated` with
 `closing_ms`), waits for the sessions that are open to end, at most

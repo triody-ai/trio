@@ -38,6 +38,7 @@ nav:
       - Playground: get_started/playground.md
   - Serving:
       - Fitting your machine: serving/deploy.md
+      - In production: serving/production.md
       - API reference: serving/api.md
       - Troubleshooting: serving/troubleshooting.md
   - Cookbook:
