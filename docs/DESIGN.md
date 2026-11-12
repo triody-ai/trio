@@ -123,9 +123,22 @@ preempts the most recently admitted one rather than stalling, while new
 work simply waits.
 
 The cost of a step is additive in a small per-step resource vector
-(tokens, tokens × context, state bytes). The function of the sum is fit
-online by recursive least squares; every executed step is a sample. That
-additivity is what makes packing a scan instead of a search.
+(rows, tokens, tokens × context, state bytes). The function of the sum is
+fit online by recursive least squares; every executed step is a sample.
+That additivity is what makes packing a scan instead of a search.
+
+A fit is an estimate, and good for the batches it has seen many of: steps
+of a token a row. It is not asked what it cannot know. A stepper runs a
+batch to its end, so a step that can wait (a prompt, which has no
+deadline) must be over before the step the world is about to give has to
+start, and that needs a bound, not an estimate. A stepper that runs
+chunks of prompts as programs of fixed sizes (a captured graph a size)
+says so in its manifest (`chunk_rows`, `chunk_tokens`). The scheduler
+then never makes one batch of chunks and positions, writes down what each
+program was seen to take, and gives a prompt that has to give way the
+largest program that will be over in time, filled to its tokens. A call
+that picks up while others are talking has its prompt read between their
+frames.
 
 Reservations give a stepper a period and a budget. Deadline inheritance
 uses the period, not the measured time, which is how real-time systems

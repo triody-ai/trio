@@ -61,6 +61,39 @@ used to take it and fail a call when the memory ran out. A server that
 says how long a call may last (`--max-session-seconds`) owes a call only
 that much, and holds more of them.
 
+The calls that are talking do not hear a call pick up. A call's system
+prompt is read by the model that answers every call's frames, and a batch
+once begun runs to its end: sixty-four calls talking on an H200, and
+twenty more picking up, were each two to ten frames late, by up to 0.64 s,
+while a third of a second of prompts ran ahead of their frames or in the
+same batch (which PersonaPlex then runs whole as the slower of its two
+programs). A stepper now says what it runs chunks of prompts as
+(`Manifest.chunk_rows`, `chunk_tokens`: at most so many rows, in programs
+of these many tokens), the scheduler gives it a batch of prompts or a
+batch of frames and never one of both, writes down what each program was
+seen to take, and lets a prompt go before a frame only in a program that
+will be over by when the frame's step has to start. The same run: one
+frame of each call late, by under 20 ms, once (the first time a program
+is run while calls talk it takes longer than it was seen to). A call's
+first step no longer sets its session up at 5 ms a call: a voice's part
+of the prompt is made once. Sixty-four calls that pick up together have
+their prompts read in a quarter of a second, where it took half.
+
+The door's `late` read every call at a whole window of context, and
+refused calls of at most a minute (`--max-session-seconds 60`) from the
+85th where 110 of any length ran without a late frame. It reads a call as
+far back as the call will ever keep, as the door's `memory` does. A
+step's cost counts its rows beside its tokens.
+
+`cesium bench`'s calls made their callers' quiet rooms after the run's
+time had started, a sample at a time: with 64 callers that took longer
+than the 15 s a call waits before speaking, so every caller spoke as its
+line opened, and the first ten frames of every call read late on a
+server that was on time. The rooms are made first.
+`scripts/accept.py` puts the sentence to a server that is running calls:
+more calls than it holds, calls that come while others talk, an hour of
+them, what `/metrics` said meanwhile.
+
 A call that misses a beat takes its clock with it. A frame of
 microphone that came too late for its beat put every frame after it a
 beat behind the call's clock, which stayed where it was: each was due
