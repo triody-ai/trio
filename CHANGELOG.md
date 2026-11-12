@@ -107,6 +107,16 @@ server that was on time. The rooms are made first.
 more calls than it holds, calls that come while others talk, an hour of
 them, what `/metrics` said meanwhile.
 
+A server that runs the same batch for ten minutes no longer loses its
+cost model. The fit forgot everything at one rate, so of every batch but
+the one it was shown it knew less at each step, and its covariance grew
+until the weights were rounding error: a server of calls whose windows
+had filled then took a row alone to cost nothing, split every batch into
+its rows, and handed over a ninth of the frames it owed: an hour of 48
+calls on an H200 had half its frames late for it. The fit now forgets
+only along what it is shown, and an hour of 64 calls, which had 0.17% of
+its frames late before, has none in 2 880 000.
+
 A call that misses a beat takes its clock with it. A frame of
 microphone that came too late for its beat put every frame after it a
 beat behind the call's clock, which stayed where it was: each was due

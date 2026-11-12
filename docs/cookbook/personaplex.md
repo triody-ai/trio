@@ -157,10 +157,13 @@ How many calls a machine keeps on time depends on how long they are. With
 its window full a step of 64 calls takes 35 ms on an H200, where in a
 call's first half-minute it takes 20. An hour of 64 calls there
 (2 880 000 frames): the arena was the same at three minutes and at sixty,
-no call was dropped, and 0.17% of the frames were handed over late, half
-of them by under 20 ms and none by 160. Measure with calls as long as
-yours (`cesium bench personaplex --workload call-hour`), and set
-`--sessions` to what that says.
+no call was dropped, and the server handed no frame over late. Its
+callers, on the same machine, heard a frame 68 ms after the microphone
+gave it (the median; 94 ms at the 99th percentile, 113 ms at worst):
+within two frame times, and for most calls not always within one.
+Measure with calls as long as yours
+(`cesium bench personaplex --workload call-hour`), and set `--sessions`
+to what that says.
 
 To measure your own machine:
 

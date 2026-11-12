@@ -125,7 +125,10 @@ work simply waits.
 The cost of a step is additive in a small per-step resource vector
 (rows, tokens, tokens × context, state bytes). The function of the sum is
 fit online by recursive least squares; every executed step is a sample.
-That additivity is what makes packing a scan instead of a search.
+That additivity is what makes packing a scan instead of a search. The fit
+forgets, to follow a machine that changes, and only along what it is
+shown: a server in a steady state runs the same batch for an hour, and
+what it knew of every other batch it keeps.
 
 A fit is an estimate, and good for the batches it has seen many of: steps
 of a token a row. It is not asked what it cannot know. A stepper runs a
