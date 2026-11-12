@@ -484,6 +484,11 @@ pub struct Scheduler {
 /// What a held batch leaves itself over its prediction: the cost model's error, and the engine's.
 const HOLD_GUARD_NS: u64 = 8_000_000;
 
+/// How much longer than it was seen to take a program of chunks is taken to take.  It is first seen when
+/// nothing else is running, and trusted when frames are: on an H200 a program that took 58 ms alone took 68
+/// beside the frames of sixty-four calls, and the calls were a frame late for it, once.
+const PROGRAM_ALLOWANCE: f64 = 1.25;
+
 impl Scheduler {
     pub fn new(arena: Arena) -> Scheduler {
         Scheduler {
@@ -569,9 +574,8 @@ impl Scheduler {
                 .or_else(|| (0..i).rev().find_map(scaled))
                 .or_else(|| s.took[i..].iter().flatten().next().copied())
         };
-        let fits = (0..tokens.len())
-            .rev()
-            .find(|&i| expected(i).is_some_and(|t| t <= left));
+        let within = |i: usize| expected(i).is_some_and(|t| t * PROGRAM_ALLOWANCE <= left);
+        let fits = (0..tokens.len()).rev().find(|&i| within(i));
         match fits {
             Some(i) => Some(tokens[i]),
             None => s.took.iter().all(Option::is_none).then(|| tokens[0]),
