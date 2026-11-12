@@ -179,10 +179,14 @@ cesium bench personaplex --url http://localhost:8000  # against one already runn
   stalls it does not, and between the capacity above and that, frames are
   late. Set `--sessions` to what `cesium bench` measures.
 - A call that picks up while others are talking has its prompt read
-  between their frames, a few calls a frame time, and they do not hear of
-  it. On a server at the edge of what it holds there is no room between
-  frames, and a call that picks up waits: one more reason to set
-  `--sessions` to what the machine keeps on time, not to what it fits.
+  between their frames, and they do not hear of it. The caller is told
+  the line is up (`session.updated`) when the prompt has been read, a few
+  tens of milliseconds on a server with room, and speaks then. On a
+  server at the edge of what it holds there is no room between frames:
+  the line rings, and after five seconds the call is refused (`late`).
+  One more reason to set `--sessions` to what the machine keeps on time,
+  not to what it fits. A call with the voice and the instructions of one
+  before it finds that call's prompt computed, and reads none of it.
 - A call that sends no audio for five minutes is hung up on
   (`--idle-timeout`), and so is one that has stopped reading what the
   model says. A call may last as long as it likes unless the server sets
