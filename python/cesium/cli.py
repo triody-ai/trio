@@ -44,17 +44,19 @@ def _row(a: argparse.Namespace):
 
 
 def _ready(a: argparse.Namespace, row, seconds: float, engine) -> None:
-    """What someone who has just started a server needs next, and nothing else: where to open it, what it
-    serves, a first request, how to measure it, where its page in the docs is."""
+    """What someone who has just started a server needs next, and nothing else: what it serves, a first
+    request, how to try it in a browser (the playground, a program of its own in the repository), how to
+    measure it, where its page in the docs is."""
     from . import __version__, catalog
 
     host = "localhost" if a.host in ("0.0.0.0", "::") else a.host
     url = f"http://{host}:{a.port}"
     arenas = ", ".join(f"{x.nbytes / (1 << 30):.1f} GiB" for x in engine.arenas)
     serves = ", ".join(("ws" + url[4:] if e == "/v1/realtime" else url) + e for e in row.endpoints)
-    lines = [("open", url), ("serves", serves)]
+    lines = [("serves", serves)]
     if row.curl:
         lines.append(("try", f"curl {url}{row.curl}"))
+    lines.append(("play", f"python playground/app.py --api-base {url}"))
     if row.workload:
         lines.append(("measure", f"cesium bench {row.pipeline} {a.model} --url {url}"))
     lines.append(("docs", f"{catalog.DOCS}/cookbook/{row.pipeline}/"))

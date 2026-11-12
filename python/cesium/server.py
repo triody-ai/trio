@@ -23,7 +23,7 @@ from contextlib import contextmanager
 
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, JSONResponse, StreamingResponse
+from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
@@ -534,12 +534,6 @@ def refuse(message: str, status: int = 400) -> JSONResponse:
     return JSONResponse({"error": {"message": message, "type": "invalid_request_error"}}, status_code=status)
 
 
-def static(name: str) -> str:
-    from pathlib import Path
-
-    return (Path(__file__).parent / "static" / name).read_text()
-
-
 def create_app(server: Server) -> Starlette:
     async def health(_: Request):
         return JSONResponse({"status": "ok", "requests": len(server.engine)})
@@ -555,11 +549,6 @@ def create_app(server: Server) -> Starlette:
             pipelines.append("realtime")
         return JSONResponse({"object": "list", "data": [{"id": server.model, "object": "model", "owned_by": "cesium",
                                                          "pipelines": pipelines, "inputs": inputs, "voices": server.voices}]})
-
-    async def page(_: Request):
-        """The model, in the browser.  A call for a full-duplex one: the microphone up, the answer down, both at
-        once; for the others one page, which asks /v1/models what this server makes."""
-        return HTMLResponse(static("realtime.html" if server.duplex_pipeline is not None else "index.html"))
 
     async def chat(request: Request):
         if server.text_pipeline is None:
@@ -819,7 +808,6 @@ def create_app(server: Server) -> Starlette:
         Route("/v1/audio/speech", speech, methods=["POST"]),
         Route("/v1/images/generations", images, methods=["POST"]),
         WebSocketRoute("/v1/realtime", realtime),
-        Route("/", page),
     ])
 
 

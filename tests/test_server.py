@@ -101,11 +101,6 @@ def test_an_answer_with_no_length_fits_the_context(served):
     assert r.status_code == 200 and len(r.json()["choices"][0]["text"].split()) == 56  # the tiny model's context is 256
 
 
-def test_a_server_has_a_page(served):
-    r = served[0].get("/")
-    assert r.status_code == 200 and "/v1/models" in r.text
-
-
 def test_a_text_server_takes_no_clips(served):
     client = served[0]
     part = {"type": "input_audio", "input_audio": {"data": "AAAA", "format": "wav"}}

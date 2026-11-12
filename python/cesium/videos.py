@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, JSONResponse, StreamingResponse
+from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
 REF2VA = "h3_ref"  # ref2va's transformer, as cesium.models.h3 names it
@@ -264,15 +264,9 @@ def app(videos: Videos) -> Starlette:
         return JSONResponse({"object": "list", "data": [{"id": Video.model, "object": "model", "owned_by": "cesium",
                                                          "pipelines": ["video"], "inputs": ["text", "image"], "voices": []}]})
 
-    async def page(_: Request):
-        from .server import static
-
-        return HTMLResponse(static("index.html"))
-
     return Starlette(routes=[
         Route("/health", health),
         Route("/v1/models", models),
-        Route("/", page),
         Route("/v1/videos", create, methods=["POST"]),
         Route("/v1/videos/{id}", retrieve, methods=["GET"]),
         Route("/v1/videos/{id}", delete, methods=["DELETE"]),

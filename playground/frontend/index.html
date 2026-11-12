@@ -174,8 +174,11 @@ async function go() {
 
 async function open() {
   let m;
-  try { m = (await (await fetch("/v1/models")).json()).data[0]; }
-  catch (err) { return state("no server here: " + err.message, "bad"); }
+  try {
+    const r = await fetch("/v1/models");
+    if (!r.ok) throw new Error(await refused(r));
+    m = (await r.json()).data[0];
+  } catch (err) { $("title").textContent = "No server yet."; return state(err.message + " Reload when it is up.", "bad"); }
   const made = m.pipelines || [];
   mode = MODES[["video", "image", "speech"].find((k) => made.includes(k)) || "chat"];
   mode.show.forEach((id) => { $(id).hidden = false; });

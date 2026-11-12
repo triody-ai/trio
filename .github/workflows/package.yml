@@ -37,7 +37,7 @@ jobs:
         run: |
           python3 -m venv /tmp/venv
           /tmp/venv/bin/pip install --quiet --no-deps dist/*.whl
-          /tmp/venv/bin/python -c "import cesium._core, importlib.resources as r; assert (r.files('cesium') / 'static' / 'index.html').is_file(); print(cesium.__version__)"
+          /tmp/venv/bin/python -c "import cesium._core, importlib.resources as r; assert (r.files('cesium') / 'bench' / 'workloads' / 'call.json').is_file(); print(cesium.__version__)"
       - uses: actions/upload-artifact@v4
         with:
           name: wheel-${{ matrix.os }}

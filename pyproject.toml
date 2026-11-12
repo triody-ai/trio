@@ -33,7 +33,7 @@ cesium = "cesium.cli:main"
 
 [tool.maturin]
 python-source = "python"
-include = ["python/cesium/static/*", "python/cesium/bench/workloads/*.json"]
+include = ["python/cesium/bench/workloads/*.json"]
 module-name = "cesium._core"
 manifest-path = "core/Cargo.toml"
 features = ["python"]

@@ -5,9 +5,10 @@
 
 For each case the server is started as the docs say to start it (no --pipeline, no --device, no memory), as a
 process of its own; what it said it is serving and on what is read from its first line, and checked; when it
-answers /health the example from examples/ is run against it and what it wrote is looked at.  A case passes when
-the checkpoint was told for what it is, the devices taken are the ones its row spreads over, and the example
-got an answer of the right kind.  The ready message of each is printed, as its user would see it.
+answers /health the example from examples/ is run against it and what it wrote is looked at, and the playground
+is started against it as a user starts it.  A case passes when the checkpoint was told for what it is, the
+devices taken are the ones its row spreads over, the playground gave the page for what the server makes, and the
+example got an answer of the right kind.  The ready message of each is printed, as its user would see it.
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ image = (
     .add_local_dir(ROOT / "core", f"{REPO}/core", copy=True, ignore=["**/target/**"])
     .add_local_dir(ROOT / "python", f"{REPO}/python", copy=True, ignore=["**/__pycache__", "**/*.so"])
     .add_local_dir(ROOT / "examples", f"{REPO}/examples", copy=True)
+    .add_local_dir(ROOT / "playground", f"{REPO}/playground", copy=True)
     .run_commands(f"cd {REPO} && pip install --no-build-isolation --no-deps -e .")
 )
 
@@ -70,6 +72,31 @@ def caller(path: str, seconds: float = 6.0) -> None:
         f.setparams((1, 2, rate, 0, "NONE", "NONE"))
         f.writeframes(b"".join(struct.pack("<h", int(6000 * math.sin(2 * math.pi * 180 * i / rate) * (i < 2 * rate)))
                                for i in range(int(seconds * rate))))
+
+
+def played(marks: str) -> bool:
+    """The playground, started as its user starts it against the server that is up: its page is the one for what
+    the server makes (`marks` is in it), and what the page asks first reaches the server through it."""
+    import subprocess
+    import time
+
+    import httpx
+
+    playground = subprocess.Popen(["python", "playground/app.py", "--api-base", "http://localhost:8000"], cwd=REPO)
+    try:
+        for _ in range(50):
+            try:
+                page = httpx.get("http://localhost:7860/", timeout=10)
+                break
+            except httpx.TransportError:
+                time.sleep(0.2)
+        else:
+            return False
+        models = httpx.get("http://localhost:7860/v1/models", timeout=10)
+        return page.status_code == 200 and "<html" in page.text and marks in page.text and models.status_code == 200
+    finally:
+        playground.terminate()
+        playground.wait()
 
 
 def seconds_of(path: str) -> float:
@@ -120,8 +147,7 @@ def serve(names: list[str]) -> list[dict]:
                 continue
             result["pipeline_ok"] = f" as {pipeline} on " in first
             result["devices_ok"] = f" on {devices} (" in first
-            page = httpx.get("http://localhost:8000/", timeout=10)
-            result["page_ok"] = page.status_code == 200 and "<html" in page.text
+            result["page_ok"] = played("realtime" if pipeline == "personaplex" else "/v1/models")
             t1 = time.perf_counter()
             run = subprocess.run(["python", f"examples/{example[0]}", *example[1:]], cwd=REPO, capture_output=True, text=True,
                                  timeout=900)

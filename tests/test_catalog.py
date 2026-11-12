@@ -88,6 +88,7 @@ def test_ready_says_where_to_go(capsys):
         cli._ready(argparse.Namespace(host="0.0.0.0", port=8000, model=row.model), row, 3.0, Engine())
         said = capsys.readouterr().err
         assert "http://localhost:8000" in said and f"/cookbook/{row.pipeline}/" in said
+        assert "playground/app.py --api-base http://localhost:8000" in said and "open " not in said
         assert all(e in said for e in row.endpoints)
         assert ("ws://localhost:8000/v1/realtime" in said) == (row.pipeline == "personaplex")
 
