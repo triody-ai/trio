@@ -1452,7 +1452,8 @@ impl Scheduler {
                 let res = Resource {
                     tokens: positions as u64,
                     tokens_ctx: (positions * (end - *base)) as u64,
-                    state_bytes: spec.state_bytes_per_token * *num_computed_tokens as u64,
+                    // What the step reads: the positions it still has, from `base`, not every one it ever made.
+                    state_bytes: spec.state_bytes_per_token * (*num_computed_tokens - *base) as u64,
                 };
                 // A chunk that lays positions out from what came before: the prompt, or an element's
                 // placeholders, of a node that reads pages.
@@ -5220,7 +5221,7 @@ mod fed_tests {
             advance: Advance::Autoregressive,
             kv_class: Some(kv),
             tokens_per_page: 2,
-            state_bytes_per_token: 0,
+            state_bytes_per_token: 10,
             state_pages: None,
             max_num_batched_tokens: 64,
             max_batch_size: 8,
@@ -5279,6 +5280,11 @@ mod fed_tests {
                 "the table covers base..=start"
             );
             assert_eq!(l.resource.tokens_ctx, start + 1 - base);
+            assert_eq!(
+                l.resource.state_bytes,
+                10 * (start - base),
+                "it reads the state it still has, not all it ever made"
+            );
             s.complete(l.id, vec![StepOutput::Token(7)], 0.001).unwrap();
         }
         let bases: Vec<u64> = seen.iter().map(|&(_, b, _)| b).collect();
