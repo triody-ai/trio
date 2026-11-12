@@ -480,6 +480,15 @@ impl Scheduler {
         id
     }
 
+    /// Count from here.  What came before is not what was served: a server warms itself with sessions of its
+    /// own, whose first token waits for a kernel to compile.
+    pub fn recount(&mut self) {
+        self.counts = Counts {
+            steppers: vec![Default::default(); self.steppers.len()],
+            ..Default::default()
+        };
+    }
+
     /// The steppers' names, in the order they were registered.
     pub fn steppers(&self) -> impl Iterator<Item = &str> {
         self.steppers.iter().map(|s| s.spec.name.as_str())
@@ -3039,6 +3048,14 @@ mod tests {
         s.abort(4, "idle"); // gone already: once
         assert_eq!(s.counts.closed["idle"], 1);
         assert_eq!(s.counts.preemptions, 0);
+        // Counted from here, nothing has happened yet, to the same steppers.
+        s.recount();
+        assert_eq!(s.counts.opened, 0);
+        assert!(s.counts.closed.is_empty() && s.counts.streams.is_empty());
+        assert_eq!(
+            (s.counts.steppers.len(), s.counts.steppers[0].rows.count()),
+            (1, 0)
+        );
     }
 
     #[test]

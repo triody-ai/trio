@@ -209,6 +209,7 @@ class Server:
             self.engine.open(pipeline_, prompts, sampling, clocks, conds=conds, inputs=inputs,
                                on_event=lambda e: e[0] != "output" and done.set())
             done.wait()
+        self.engine.recount()  # what is counted is what was served: not these, whose first token waited for a compiler
 
     async def beat(self) -> None:
         """The calls' one clock.  A frame time has a beat, and on it every call gives the frame it has: they go to

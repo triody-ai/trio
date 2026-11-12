@@ -722,6 +722,11 @@ impl PyScheduler {
             .collect()
     }
 
+    /// Count from here: what came before (a server warming itself) is not what it served.
+    fn recount(&mut self) {
+        self.inner.recount()
+    }
+
     /// What the scheduler holds now and what it has seen since it began (count.rs), read in one call, as plain
     /// data: the sessions open and the room the door has left; sessions opened, refused by reason, closed by
     /// how; by stream the client reads, elements handed over, those late, and histograms of how late and of

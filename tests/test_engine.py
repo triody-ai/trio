@@ -97,6 +97,14 @@ def test_a_session_is_opened_or_refused_at_the_door():
     with pytest.raises(Refused) as refused:
         knock()
     assert refused.value.args == ("closing",) and engine.room() == 0
+    # What it has seen, read in one call; and counted from here, nothing yet.
+    counted = engine.counts()
+    assert (counted["opened"], counted["refused"]["sessions"], counted["refused"]["closing"]) == (2, 1, 1)
+    assert counted["closed"] == {"finished": 2} and counted["streams"]["count.text"]["positions"] == 4
+    assert list(counted["devices"]) == ["cpu"]
+    engine.recount()
+    counted = engine.counts()
+    assert counted["opened"] == 0 and counted["closed"] == {} and list(counted["steppers"]) == ["count"]
 
 
 def test_a_broken_engine_opens_nothing():
