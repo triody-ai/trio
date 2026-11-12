@@ -24,7 +24,7 @@ class Unavailable(RuntimeError):
 @contextmanager
 def hub(model: str) -> Iterator[None]:
     """Around a call to Hugging Face for `model`: what the hub refuses is said as what to do about it."""
-    from huggingface_hub import errors
+    from huggingface_hub import utils as errors  # where every version cesium runs with keeps them
 
     try:
         yield
