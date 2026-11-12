@@ -134,6 +134,11 @@ impl Arena {
         self.pools.iter().map(|p| p.free.len()).sum()
     }
 
+    /// Each pool's chunks, and how many of them nothing holds: a device's arena, and what is left of it.
+    pub fn pools(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        self.pools.iter().map(|p| (p.len as usize, p.free.len()))
+    }
+
     /// Register a page class in pool 0.
     pub fn class(&mut self, name: &str, page_bytes: usize) -> ClassId {
         self.class_in(name, page_bytes, 0)

@@ -12,10 +12,11 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyTuple};
 
 use crate::cost::Resource;
+use crate::count::Histogram;
 use crate::page::Arena;
 use crate::pipeline::{Node, Pipeline, Stream};
 use crate::sched::{
-    Advance, Event, Manifest, NotOpened, SamplingParams, Scheduler, StepKind, StepOutput,
+    Advance, Event, Manifest, NotOpened, Refusal, SamplingParams, Scheduler, StepKind, StepOutput,
 };
 use crate::stream::{Clock, Element, Payload};
 
@@ -580,8 +581,10 @@ impl PyScheduler {
         self.inner.close(id, s).map_err(PyValueError::new_err)
     }
 
-    fn abort(&mut self, id: u64) {
-        self.inner.abort(id)
+    /// End a session where it stands.  `how`: the word it is counted over by.
+    #[pyo3(signature = (id, how="aborted"))]
+    fn abort(&mut self, id: u64, how: &str) {
+        self.inner.abort(id, how)
     }
 
     /// Date a stream of a session that is open: `clock` is (start_ns, rate, lead_ns), as `open` takes them.
@@ -675,9 +678,11 @@ impl PyScheduler {
     ///   ("output", session, stream, pos, len, payload)
     ///   ("finished", session)
     ///   ("failed", session, reason)
-    fn events(&mut self, py: Python<'_>) -> PyResult<Vec<Py<PyAny>>> {
+    /// They are handed over at `now_ns`: an output that comes after its stream's clock says is counted late.
+    #[pyo3(signature = (now_ns=0))]
+    fn events(&mut self, py: Python<'_>, now_ns: u64) -> PyResult<Vec<Py<PyAny>>> {
         self.inner
-            .drain_events()
+            .drain_events(now_ns)
             .iter()
             .map(|e| {
                 let t = match e {
@@ -716,6 +721,62 @@ impl PyScheduler {
             })
             .collect()
     }
+
+    /// What the scheduler holds now and what it has seen since it began (count.rs), read in one call, as plain
+    /// data: the sessions open and the room the door has left; sessions opened, refused by reason, closed by
+    /// how; by stream the client reads, elements handed over, those late, and histograms of how late and of
+    /// how long a session's first took; by stepper, histograms of its batches' seconds and rows; and each
+    /// pool's bytes with those nothing holds.  A histogram is {"bounds", "counts", "sum"}, a count a bound and
+    /// one more for what is over them all.
+    fn counts<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let c = &self.inner.counts;
+        let d = PyDict::new(py);
+        d.set_item("sessions", self.inner.len())?;
+        d.set_item("room", self.inner.room())?;
+        d.set_item("opened", c.opened)?;
+        let refused = PyDict::new(py);
+        for why in Refusal::ALL {
+            refused.set_item(why.as_str(), c.refused[why as usize])?;
+        }
+        d.set_item("refused", refused)?;
+        d.set_item("closed", c.closed.clone())?;
+        d.set_item("preemptions", c.preemptions)?;
+        let streams = PyDict::new(py);
+        for (name, s) in &c.streams {
+            let stream = PyDict::new(py);
+            stream.set_item("positions", s.positions)?;
+            stream.set_item("late", s.late)?;
+            stream.set_item("lateness", histogram_to_py(py, &s.lateness)?)?;
+            stream.set_item("first", histogram_to_py(py, &s.first)?)?;
+            streams.set_item(name, stream)?;
+        }
+        d.set_item("streams", streams)?;
+        let steppers = PyDict::new(py);
+        for (name, s) in self.inner.steppers().zip(&c.steppers) {
+            let stepper = PyDict::new(py);
+            stepper.set_item("seconds", histogram_to_py(py, &s.seconds)?)?;
+            stepper.set_item("rows", histogram_to_py(py, &s.rows)?)?;
+            steppers.set_item(name, stepper)?;
+        }
+        d.set_item("steppers", steppers)?;
+        let chunk = self.inner.arena.chunk_bytes();
+        let pools: Vec<(usize, usize)> = self
+            .inner
+            .arena
+            .pools()
+            .map(|(chunks, free)| (chunks * chunk, free * chunk))
+            .collect();
+        d.set_item("pools", pools)?;
+        Ok(d)
+    }
+}
+
+fn histogram_to_py<'py>(py: Python<'py>, h: &Histogram) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    d.set_item("bounds", h.bounds.to_vec())?;
+    d.set_item("counts", h.counts.clone())?;
+    d.set_item("sum", h.sum)?;
+    Ok(d)
 }
 
 #[pymodule]

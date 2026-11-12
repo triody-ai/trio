@@ -16,6 +16,7 @@ use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 
 use crate::cost::{CostModel, Resource};
+use crate::count::Counts;
 use crate::page::{Arena, ClassId, OutOfMemory, PageId};
 use crate::pipeline::Pipeline;
 use crate::stream::{Clock, Element, Payload, Stream};
@@ -256,6 +257,14 @@ pub enum Refusal {
 }
 
 impl Refusal {
+    /// Every reason, in the order of its number (`as usize`): what is counted by reason is counted so.
+    pub const ALL: [Refusal; 4] = [
+        Refusal::Closing,
+        Refusal::Sessions,
+        Refusal::Memory,
+        Refusal::Late,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Refusal::Closing => "closing",
@@ -366,6 +375,26 @@ impl NodeState {
     }
 }
 
+/// An event as it waits to be read.  Whether an output is late is known only when it is handed over, and by
+/// then its session may be over: so what that takes rides with it.
+struct Made {
+    event: Event,
+    /// An output's time by its stream's clock, where the stream has one: that of its first position.
+    due: Option<u64>,
+    /// For a session's first output on a stream: when the session opened.
+    opened: Option<u64>,
+}
+
+impl From<Event> for Made {
+    fn from(event: Event) -> Made {
+        Made {
+            event,
+            due: None,
+            opened: None,
+        }
+    }
+}
+
 struct Session {
     pipeline: Pipeline,
     /// The stepper of each node.
@@ -398,7 +427,9 @@ pub struct Scheduler {
     batches: HashMap<u64, Batch>,
     next_batch: u64,
     next_seq: u64,
-    events: Vec<Event>,
+    /// Events not yet read, each with what the count needs of an output when it is (`Made`).
+    events: Vec<Made>,
+    pub counts: Counts,
     /// When a batch the last tick held back should go: the earliest deadline among its steps, less the time
     /// the batch is predicted to take.  None when nothing was held.
     held: Option<u64>,
@@ -422,6 +453,7 @@ impl Scheduler {
             next_batch: 0,
             next_seq: 0,
             events: Vec::new(),
+            counts: Counts::default(),
             held: None,
             max_sessions: None,
             shut: false,
@@ -438,6 +470,7 @@ impl Scheduler {
         assert!(spec.max_num_batched_tokens > 0 && spec.max_batch_size > 0);
         spec.advance.check().unwrap();
         let id = self.steppers.len();
+        self.counts.steppers.push(Default::default());
         self.stepper_by_name.insert(spec.name.clone(), id);
         self.steppers.push(StepperState {
             spec,
@@ -445,6 +478,11 @@ impl Scheduler {
             busy: false,
         });
         id
+    }
+
+    /// The steppers' names, in the order they were registered.
+    pub fn steppers(&self) -> impl Iterator<Item = &str> {
+        self.steppers.iter().map(|s| s.spec.name.as_str())
     }
 
     pub fn stepper(&self, name: &str) -> Option<StepperId> {
@@ -621,7 +659,11 @@ impl Scheduler {
             return Err(format!("session {id} already exists").into());
         }
         let session = self.build(pipeline, prompts, sampling, clocks, conds, now_ns, inputs)?;
-        self.admit(&session).map_err(NotOpened::Refused)?;
+        if let Err(why) = self.admit(&session) {
+            self.counts.refused[why as usize] += 1;
+            return Err(NotOpened::Refused(why));
+        }
+        self.counts.opened += 1;
         self.sessions.insert(id, session);
         self.next_seq += 1;
         self.order.push_back(id);
@@ -843,10 +885,13 @@ impl Scheduler {
         Ok((name, &mut session.streams[s]))
     }
 
-    pub fn abort(&mut self, id: SessionId) {
+    /// End session `id` where it stands.  `how` is the word it is counted over by: whoever ends a session
+    /// knows why (its client went, it sat idle), and the scheduler only keeps the tally.
+    pub fn abort(&mut self, id: SessionId, how: &str) {
         if let Some(mut session) = self.sessions.remove(&id) {
             self.order.retain(|&r| r != id);
             self.release_all(&mut session);
+            self.counts.closed(how);
         }
     }
 
@@ -858,8 +903,18 @@ impl Scheduler {
         self.sessions.is_empty()
     }
 
-    pub fn drain_events(&mut self) -> Vec<Event> {
-        std::mem::take(&mut self.events)
+    /// The events since the last call, handed over at `now_ns`: an output that comes after its time is late
+    /// from this moment, and is counted so.
+    pub fn drain_events(&mut self, now_ns: u64) -> Vec<Event> {
+        let made = std::mem::take(&mut self.events);
+        made.into_iter()
+            .map(|m| {
+                if let Event::Output { stream, .. } = &m.event {
+                    self.counts.stream(stream).handed(now_ns, m.due, m.opened);
+                }
+                m.event
+            })
+            .collect()
     }
 
     // ----- deadlines ---------------------------------------------------------
@@ -1647,6 +1702,9 @@ impl Scheduler {
             ));
         }
         self.steppers[l.stepper].cost.update(l.resource, elapsed_s);
+        let ran = &mut self.counts.steppers[l.stepper];
+        ran.seconds.observe(elapsed_s);
+        ran.rows.observe(l.steps.len() as f64);
         let emit_class = self.steppers[l.stepper].spec.emit;
         for (step, out) in l.steps.into_iter().zip(outputs) {
             if !self.sessions.contains_key(&step.session) {
@@ -2001,10 +2059,14 @@ impl Scheduler {
                 dropped.extend(s.advance(client, end, 0));
             }
             for element in elems {
-                self.events.push(Event::Output {
-                    session: id,
-                    stream: session.pipeline.streams[o].name.clone(),
-                    element,
+                self.events.push(Made {
+                    due: s.clock.map(|c| c.time_ns(element.pos)),
+                    opened: (element.pos == 0).then_some(session.arrival),
+                    event: Event::Output {
+                        session: id,
+                        stream: session.pipeline.streams[o].name.clone(),
+                        element,
+                    },
                 });
             }
         }
@@ -2014,7 +2076,8 @@ impl Scheduler {
             let mut session = self.sessions.remove(&id).unwrap();
             self.order.retain(|&r| r != id);
             self.release_all(&mut session);
-            self.events.push(Event::Finished { session: id });
+            self.events.push(Event::Finished { session: id }.into());
+            self.counts.closed("finished");
         }
     }
 
@@ -2039,10 +2102,14 @@ impl Scheduler {
         if let Some(mut session) = self.sessions.remove(&id) {
             self.order.retain(|&r| r != id);
             self.release_all(&mut session);
-            self.events.push(Event::Failed {
-                session: id,
-                reason,
-            });
+            self.events.push(
+                Event::Failed {
+                    session: id,
+                    reason,
+                }
+                .into(),
+            );
+            self.counts.closed("failed");
         }
     }
 
@@ -2161,6 +2228,7 @@ impl Scheduler {
             .max_by_key(|(_, r)| r.seq)
             .map(|(&id, _)| id);
         let Some(id) = victim else { return false };
+        self.counts.preemptions += 1;
         let session = self.sessions.get_mut(&id).unwrap();
         for (n, state) in session.nodes.iter_mut().enumerate() {
             if let NodeState::Autoregressive {
@@ -2568,6 +2636,7 @@ fn block_hashes(tokens: &[i32], tpp: usize, from_token: usize, prev: &[u64]) -> 
 mod tests {
     use super::*;
     use crate::page::Arena;
+    use std::collections::BTreeMap;
 
     const MB: usize = 1 << 20;
 
@@ -2661,7 +2730,7 @@ mod tests {
                     .collect();
                 s.complete(l.id, outs, 0.001).unwrap();
             }
-            events.extend(s.drain_events());
+            events.extend(s.drain_events(0));
         }
         events
     }
@@ -2873,7 +2942,7 @@ mod tests {
         assert_eq!(l[0].steps.len(), 2);
         s.complete(l[0].id, vec![StepOutput::Token(7); 2], 0.001)
             .unwrap();
-        assert!(s.drain_events().contains(&Event::Finished { session: 1 }));
+        assert!(s.drain_events(0).contains(&Event::Finished { session: 1 }));
         // One ended: there is room for one.
         assert_eq!(s.room(), Some(1));
         open(&mut s, 3, &[1, 2], 1);
@@ -2896,6 +2965,80 @@ mod tests {
             Err(NotOpened::Refused(Refusal::Closing)),
             "shut is for good"
         );
+    }
+
+    #[test]
+    fn what_is_handed_over_is_counted_and_what_comes_after_its_time_is_late() {
+        let (mut s, _, _) = sched(8, 64);
+        s.hold(Some(2));
+        // Two answers of three tokens.  One has a listener: its tokens are due at 1.0 s, 1.1, 1.2.
+        let dated = |s: &mut Scheduler, id, clock: Option<Clock>| {
+            s.open(
+                id,
+                lm_pipeline(),
+                HashMap::from([(0, Payload::Tokens(vec![1, 2]))]),
+                HashMap::from([(
+                    0,
+                    SamplingParams {
+                        max_new: 3,
+                        eos: vec![-1],
+                        ..Default::default()
+                    },
+                )]),
+                clock.into_iter().map(|c| (0, c)).collect(),
+                HashMap::new(),
+                500_000_000, // opened at 0.5 s
+                HashMap::new(),
+            )
+        };
+        let clock = Clock {
+            start_ns: 1_000_000_000,
+            rate: 10.0,
+            lead_ns: 0,
+        };
+        dated(&mut s, 1, Some(clock)).unwrap();
+        dated(&mut s, 2, None).unwrap();
+        assert_eq!(
+            dated(&mut s, 3, None),
+            Err(NotOpened::Refused(Refusal::Sessions))
+        );
+        // A batch a token, both sessions in each; the tokens are read at 0.9 s, 1.1 and 1.35.
+        for read_at in [900_000_000, 1_100_000_000, 1_350_000_000] {
+            let l = s.schedule(0);
+            s.complete(l[0].id, vec![StepOutput::Token(7); 2], 0.003)
+                .unwrap();
+            s.drain_events(read_at);
+        }
+        assert!(s.is_empty());
+        let c = &s.counts;
+        assert_eq!(c.opened, 2);
+        assert_eq!(c.refused[Refusal::Sessions as usize], 1);
+        assert_eq!(c.refused.iter().sum::<u64>(), 1);
+        assert_eq!(c.closed, BTreeMap::from([("finished".to_string(), 2)]));
+        // Six tokens on the one stream.  Three had a time: two met it (on the stroke is on time), and the
+        // last came 150 ms after, between 80 and 160.
+        let tokens = &c.streams["ar.tokens"];
+        assert_eq!((tokens.positions, tokens.late), (6, 1));
+        assert_eq!(tokens.lateness.count(), 3);
+        assert_eq!(
+            (tokens.lateness.counts[0], tokens.lateness.counts[6]),
+            (2, 1)
+        );
+        assert!((tokens.lateness.sum - 0.15).abs() < 1e-9);
+        // A first token a session, 0.4 s after it opened.
+        assert_eq!(tokens.first.count(), 2);
+        assert_eq!(tokens.first.counts[4], 2, "at 0.4 s");
+        // Three batches of two rows, 3 ms each.
+        let ran = &c.steppers[0];
+        assert_eq!((ran.rows.count(), ran.rows.counts[1]), (3, 3));
+        assert_eq!(ran.seconds.counts[2], 3, "under 4 ms");
+        // A session ended from outside is counted over by the word it was ended with.
+        s.hold(None);
+        dated(&mut s, 4, None).unwrap();
+        s.abort(4, "idle");
+        s.abort(4, "idle"); // gone already: once
+        assert_eq!(s.counts.closed["idle"], 1);
+        assert_eq!(s.counts.preemptions, 0);
     }
 
     #[test]
@@ -2935,7 +3078,7 @@ mod tests {
         s.complete(l[0].id, vec![StepOutput::Position(vec![8, 40, 41])], 0.001)
             .unwrap();
         let positions: Vec<Payload> = s
-            .drain_events()
+            .drain_events(0)
             .into_iter()
             .filter_map(|e| match e {
                 Event::Output { element, .. } => Some(element.payload),
@@ -3010,7 +3153,7 @@ mod tests {
         )
         .unwrap();
         let out: Vec<i32> = s
-            .drain_events()
+            .drain_events(0)
             .into_iter()
             .filter_map(|e| match e {
                 Event::Output { element, .. } => match element.payload {
@@ -3432,7 +3575,7 @@ mod tests {
                     .collect();
                 s.complete(l.id, outs, 0.001).unwrap();
             }
-            for e in s.drain_events() {
+            for e in s.drain_events(0) {
                 if matches!(e, Event::Output { stream, .. } if stream == "window.out") {
                     outputs += 1;
                 }
@@ -3561,7 +3704,7 @@ mod tests {
                     .collect();
                 s.complete(l.id, outs, 0.001).unwrap();
             }
-            s.drain_events();
+            s.drain_events(0);
         }
         // 2, then what came before (2, 4), then the stride (8), then the tail.
         assert_eq!(seen, vec![(0, 2), (2, 4), (4, 8), (8, 16), (16, 22)]);
@@ -3664,7 +3807,7 @@ mod tests {
         }
         assert_eq!(window_launches, vec![(2, false), (2, false), (0, true)]);
         assert!(matches!(
-            s.drain_events().last(),
+            s.drain_events(0).last(),
             Some(Event::Finished { session: 1 })
         ));
         assert!(s.is_empty());
@@ -3768,7 +3911,7 @@ mod tests {
                 s.complete(l.id, outs, 0.001).unwrap();
             }
         }
-        s.drain_events();
+        s.drain_events(0);
         let session = &s.sessions[&1];
         let NodeState::Autoregressive { generated, .. } = &session.nodes[0] else {
             panic!()
@@ -3942,7 +4085,7 @@ mod tests {
                     .collect();
                 s.complete(l.id, outs, 0.001).unwrap();
             }
-            events.extend(s.drain_events());
+            events.extend(s.drain_events(0));
         }
         assert_eq!(steps, vec![0, 1, 2]);
         assert_eq!(events.len(), 2);
@@ -3958,7 +4101,7 @@ mod tests {
         let l = s.schedule(0);
         assert_eq!(l[0].steps.len(), 2);
         s.fail_batch(l[0].id, "kernel exploded").unwrap();
-        let ev = s.drain_events();
+        let ev = s.drain_events(0);
         assert_eq!(ev.len(), 2);
         assert!(ev
             .iter()
@@ -3975,7 +4118,7 @@ mod tests {
         let l = s.schedule(0);
         s.complete(l[0].id, vec![StepOutput::Token(1)], 0.001)
             .unwrap();
-        s.abort(1);
+        s.abort(1, "aborted");
         assert!(s.is_empty());
         // Two full blocks stay in the index; the rest is free.
         assert_eq!(s.arena.available(kv), 14);
@@ -4090,7 +4233,7 @@ mod stateful_tests {
         let l = s.schedule(0);
         s.complete(l[0].id, vec![StepOutput::Token(5)], 0.001)
             .unwrap();
-        s.drain_events();
+        s.drain_events(0);
         assert!(s.is_empty());
         // Everything is free again; the slabs stay with their classes until reclaimed.
         assert_eq!(s.arena.available(state), 6);
@@ -4237,7 +4380,7 @@ mod fed_tests {
                 }
                 s.complete(l.id, outs, 0.001).unwrap();
             }
-            events.extend(s.drain_events());
+            events.extend(s.drain_events(0));
         }
         // Prefill as the upstream's pages come: its 5 prompt positions as soon as they are
         // there, then the first page after it, sampling at the end.
@@ -4296,7 +4439,7 @@ mod fed_tests {
         let mut events = Vec::new();
         for _ in 0..40 {
             let batches = s.schedule(0);
-            events.extend(s.drain_events());
+            events.extend(s.drain_events(0));
             if batches.is_empty() {
                 break;
             }
@@ -4342,7 +4485,7 @@ mod fed_tests {
                     .collect();
                 s.complete(l.id, outs, 0.001).unwrap();
             }
-            events.extend(s.drain_events());
+            events.extend(s.drain_events(0));
         }
         events
     }
@@ -4388,7 +4531,7 @@ mod fed_tests {
         };
         assert_eq!(emit.len(), tokens.len() + 2);
         let pages = emit[..tokens.len()].to_vec();
-        s.abort(1);
+        s.abort(1, "aborted");
         let out = StepOutput::TokenAnd(
             7,
             vec![(
@@ -4717,7 +4860,7 @@ mod fed_tests {
         };
         assert_eq!((tokens.as_slice(), embeds.len()), (&[7][..], 0));
         s.complete(l.id, vec![StepOutput::Token(8)], 0.001).unwrap();
-        let events = s.drain_events();
+        let events = s.drain_events(0);
         assert_eq!(events.last(), Some(&Event::Finished { session: 1 }));
         assert!(s.is_empty());
         assert_eq!(
@@ -4978,7 +5121,7 @@ mod fed_tests {
         assert_eq!((*fresh, *last), (0, true));
         let out = encode(page_class, &l.steps[0].kind);
         s.complete(l.id, vec![out], 0.001).unwrap();
-        let events = s.drain_events();
+        let events = s.drain_events(0);
         assert_eq!(events.last(), Some(&Event::Finished { session: 1 }));
         assert_eq!(
             events
@@ -5355,7 +5498,7 @@ mod fed_tests {
         assert_eq!(tokens.as_slice(), &[8][..]);
         s.complete(l.id, vec![StepOutput::Token(0)], 0.001).unwrap();
         assert!(lm_launch(&mut s, page_class).is_none());
-        let events = s.drain_events();
+        let events = s.drain_events(0);
         let text: Vec<i32> = events
             .iter()
             .filter_map(|e| match e {
@@ -5563,7 +5706,7 @@ mod fed_tests {
             .unwrap();
         assert_eq!(most, 4);
         assert!(s
-            .drain_events()
+            .drain_events(0)
             .iter()
             .all(|e| matches!(e, Event::Output { .. })));
         // Under way, they are owed less than at the door, and still there is no room for a third.
@@ -5583,9 +5726,9 @@ mod fed_tests {
             HashMap::new(),
         )
         .unwrap();
-        s.abort(9);
+        s.abort(9, "aborted");
         // A call hangs up, and its place is another's.
-        s.abort(1);
+        s.abort(1, "aborted");
         call(&mut s, 3).unwrap();
         frame(&mut s, page_class, &[2, 3]);
         assert_eq!(s.len(), 2);
@@ -5625,7 +5768,7 @@ mod fed_tests {
         // a step takes, and where nothing is foreseen nothing is refused.
         frames_a_second(&mut s, 10.0);
         call(&mut s, 2).unwrap();
-        s.abort(2);
+        s.abort(2, "aborted");
         // Known: a round of two calls is 30 ms and 70, and does not fit.  The call that is open is not
         // touched; the one that came is told.
         learn(&mut s);
@@ -5645,14 +5788,14 @@ mod fed_tests {
             HashMap::new(),
         )
         .unwrap();
-        s.abort(9);
+        s.abort(9, "aborted");
         // At five frames a second the beat is 190 ms, and there is time for two.
         frames_a_second(&mut s, 5.0);
         call(&mut s, 2).unwrap();
-        s.abort(2);
+        s.abort(2, "aborted");
         // Before its first frame a call has no clock, and with no clock open there is no beat to miss.
         frames_a_second(&mut s, 10.0);
-        s.abort(1);
+        s.abort(1, "aborted");
         call(&mut s, 2).unwrap();
         call(&mut s, 3).unwrap();
     }
@@ -5828,7 +5971,7 @@ mod fed_tests {
             lm_launch(&mut s, page_class).is_none(),
             "the encoder flushes, and the lm settles"
         );
-        let events = s.drain_events();
+        let events = s.drain_events(0);
         assert_eq!(
             events.last(),
             Some(&Event::Finished { session: 1 }),
@@ -6093,7 +6236,7 @@ mod denoise_reads_tests {
                 batches.push((l.stepper, l.steps.iter().map(|r| r.kind.clone()).collect()));
                 s.complete(l.id, outs, 0.001).unwrap();
             }
-            events.extend(s.drain_events());
+            events.extend(s.drain_events(0));
         }
         (batches, events)
     }
@@ -6393,7 +6536,7 @@ mod denoise_reads_tests {
                         .collect();
                     s.complete(l.id, outs, 0.001).unwrap();
                 }
-                events.extend(s.drain_events());
+                events.extend(s.drain_events(0));
             }
             let why = if early {
                 "a denoiser hands its state on only at its last step"
