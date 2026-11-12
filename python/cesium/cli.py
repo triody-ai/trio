@@ -63,8 +63,11 @@ def _ready(a: argparse.Namespace, row, seconds: float, engine) -> None:
           + "\n".join(f"  {k:<8} {v}" for k, v in lines) + "\n", file=sys.stderr)
 
 
-def _memory(arg: str) -> list[int | float]:
-    """Per device, in order: a fraction ("0.9") or bytes ("8G"); the last holds for the rest."""
+def _memory(arg: str | list) -> list[int | float]:
+    """Per device, in order: a fraction ("0.9") or bytes ("8G"); the last holds for the rest.  What is already
+    read is itself."""
+    if not isinstance(arg, str):
+        return list(arg)
     return [int(float(a[:-1]) * (1 << 30)) if a.endswith(("G", "g")) else float(a) for a in arg.split(",")]
 
 
@@ -76,40 +79,10 @@ def serve(a: argparse.Namespace) -> None:
     a.device = _device(a.device, row.devices)
     print(f"cesium: {a.model} as {row.pipeline} on {_hardware(a.device)}", file=sys.stderr)
     t0 = time.perf_counter()
-    if row.pipeline == "h3":
-        return serve_h3(a, row, t0)
-    from .server import Server, create_app
-
-    server = Server(a.model, a.device, _memory(a.memory), a.max_num_batched_tokens, pipeline=row.pipeline, steps=a.steps,
-                    guidance=a.guidance, sessions=a.sessions)
-    server.start()
-    server.warm()
-    _ready(a, row, time.perf_counter() - t0, server.engine)
-    try:
-        # No compression on WebSockets: what a call sends is PCM, which deflate spends a core on for nothing.
-        uvicorn.run(create_app(server), host=a.host, port=a.port, log_level="info", ws_per_message_deflate=False)
-    finally:
-        server.close()
-
-
-def serve_h3(a: argparse.Namespace, row, t0: float) -> None:
-    """MiniMax-H3 behind /v1/videos: t2va and fl2va, or with --ref2va ref2va, its own transformer; 5 to 15 seconds
-    at any aspect the model takes.  Its pages are sized for the largest video; it warms at the most common one,
-    five seconds of 16:9."""
-    import uvicorn
-
-    from .models import h3
-    from .videos import Videos, app
-
-    g = h3.Geometry.load(a.model)
-    canvas, largest = g.canvas(), g.largest()
-    with h3_engine(a, canvas, keyframes=True, largest=largest, ref2va=a.ref2va) as (engine, steppers):
-        videos = Videos(engine, h3.Requests(a.model, largest), steppers[1].manifest.num_inference_steps, steppers[1].manifest.name)
+    with row.serving(a) as (app, engine):
         _ready(a, row, time.perf_counter() - t0, engine)
-        try:
-            uvicorn.run(app(videos), host=a.host, port=a.port, log_level="info")
-        finally:
-            videos.close()
+        # No compression on WebSockets: what a call sends is PCM, which deflate spends a core on for nothing.
+        uvicorn.run(app, host=a.host, port=a.port, log_level="info", ws_per_message_deflate=False)
 
 
 def generate(a: argparse.Namespace) -> None:
@@ -125,7 +98,7 @@ def generate(a: argparse.Namespace) -> None:
 
     lm = decoder(a.model, max_num_batched_tokens=a.max_num_batched_tokens,
                  dtype=torch.float32 if a.device.startswith("cpu") else None)  # pages are sized here, before the device is known
-    engine = Engine(a.device, _memory(a.memory), chunk_for([lm]))
+    engine = Engine(a.device, a.memory, chunk_for([lm]))
     t0 = time.perf_counter()
     engine.add(lm)
     tok = Tokenizer(lm.path)
@@ -155,7 +128,7 @@ def generate(a: argparse.Namespace) -> None:
 @contextmanager
 def h3_engine(a: argparse.Namespace, canvas=None, keyframes: bool = False, largest=None,
               ref2va: bool = False) -> Iterator[tuple]:
-    """An engine with MiniMax-H3's steppers bound, as `cesium generate --pipeline h3` runs it: (engine, (encoder,
+    """An engine with MiniMax-H3's steppers bound, as `cesium generate` and `cesium serve` run it: (engine, (encoder,
     transformer, decoder, vision, conditioner)), the last two None without media (`keyframes` or `ref2va`).  On
     several devices the transformer and the decoder are split over all of them, a worker process each; the
     encoder, the vision tower and the conditioner, which see a request once, run on the first, where the
@@ -165,7 +138,7 @@ def h3_engine(a: argparse.Namespace, canvas=None, keyframes: bool = False, large
     from .engine import Engine, chunk_for
     from .models import h3
 
-    device = a.device
+    device = _device(a.device)
     dtype = torch.float32 if device.startswith("cpu") else torch.bfloat16
     if canvas is None:
         geometry = h3.Geometry.load(a.model)
@@ -360,7 +333,7 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--port", type=int, default=8000)
     s.add_argument("--device", help="cuda, cpu, mps; or several, like cuda:0,cuda:1: the thinker on the first, the rest on "
                                     "the last.  Unless said: the machine's GPUs, as many as the model spreads over")
-    s.add_argument("--gpu-memory-utilization", "--memory", dest="memory", default="0.9,0.6",
+    s.add_argument("--gpu-memory-utilization", "--memory", dest="memory", default="0.9,0.6", type=_memory,
                    help="each device's arena: a fraction of it or bytes like 8G; "
                    "the last for the rest")
     s.add_argument("--max-num-batched-tokens", "--max-tokens", dest="max_num_batched_tokens", type=int, default=8192,
@@ -386,7 +359,7 @@ def main(argv: list[str] | None = None) -> None:
     g.add_argument("--max-new", type=int, default=128)
     g.add_argument("--temperature", type=float, default=0.0)
     g.add_argument("--device")
-    g.add_argument("--gpu-memory-utilization", "--memory", dest="memory", default="0.9")
+    g.add_argument("--gpu-memory-utilization", "--memory", dest="memory", default="0.9", type=_memory)
     g.add_argument("--max-num-batched-tokens", "--max-tokens", dest="max_num_batched_tokens", type=int, default=8192)
     h = g.add_argument_group("h3")
     h.add_argument("--out", default="h3.mp4")

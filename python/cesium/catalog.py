@@ -8,6 +8,7 @@ A new pipeline is a row here.
 
 from __future__ import annotations
 
+import importlib
 import importlib.util
 import json
 from collections.abc import Callable
@@ -41,6 +42,11 @@ class Row:
     #: What it imports that cesium alone does not install, and the extra that does: ("snac", "tts").
     extra: tuple[str, str] | None = None
     workload: str | None = None  # what `cesium bench` drives it with
+    #: The module that serves it: its `serving(a)` gives the app and the engine behind it.
+    server: str = "server"
+
+    def serving(self, a):
+        return importlib.import_module(f".{self.server}", __package__).serving(a)
 
     def check(self) -> None:
         """Refuse now, in a line, what would otherwise fail after the weights are loaded."""
@@ -69,7 +75,7 @@ ROWS = (
         file="scheduler_config.json", workload="image"),
     Row("h3", "Video with sound, 5 to 15 s", "MiniMaxAI/MiniMax-H3", ("/v1/videos",), pipelines.h3,
         curl=f"/v1/videos {JSON} -d '{{\"prompt\": \"A lighthouse at dusk, waves below.\", \"seconds\": 5}}'",
-        file="audio_vae/config.json", devices=None, extra=("diffusers", "h3")),
+        file="audio_vae/config.json", devices=None, extra=("diffusers", "h3"), server="videos"),
 )
 BY = {r.pipeline: r for r in ROWS}
 

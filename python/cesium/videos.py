@@ -22,6 +22,8 @@ import io
 import threading
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 from starlette.applications import Starlette
@@ -157,6 +159,24 @@ class Videos:
                 for v in self.by_session.get(session, ()):
                     if v.status in ("queued", "in_progress"):
                         v.status, v.done_steps = "in_progress", min(v.done_steps + 1, v.steps * v.draws)
+
+
+@contextmanager
+def serving(a) -> Iterator[tuple]:
+    """MiniMax-H3 as `cesium serve` serves it, from its arguments: (the app, its engine).  t2va and fl2va, or with
+    --ref2va ref2va, its own transformer; 5 to 15 seconds at any aspect the model takes.  Its pages are sized for
+    the largest video; it warms at the most common one, five seconds of 16:9."""
+    from .cli import h3_engine  # the engine `cesium generate` makes its video on
+    from .models import h3
+
+    g = h3.Geometry.load(a.model)
+    largest = g.largest()
+    with h3_engine(a, g.canvas(), keyframes=True, largest=largest, ref2va=a.ref2va) as (engine, steppers):
+        videos = Videos(engine, h3.Requests(a.model, largest), steppers[1].manifest.num_inference_steps, steppers[1].manifest.name)
+        try:
+            yield app(videos), engine
+        finally:
+            videos.close()
 
 
 async def _picture(value):

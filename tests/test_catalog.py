@@ -90,3 +90,29 @@ def test_ready_says_where_to_go(capsys):
         assert "http://localhost:8000" in said and f"/cookbook/{row.pipeline}/" in said
         assert all(e in said for e in row.endpoints)
         assert ("ws://localhost:8000/v1/realtime" in said) == (row.pipeline == "personaplex")
+
+
+@pytest.mark.parametrize("gpus, expected", [
+    (0, {"llm": "cpu", "qwen3-omni": "cpu", "h3": "cpu"}),
+    (1, {"llm": "cuda", "qwen3-omni": "cuda", "h3": "cuda"}),
+    (2, {"llm": "cuda", "qwen3-omni": "cuda:0,cuda:1", "h3": "cuda:0,cuda:1"}),
+    (4, {"llm": "cuda", "qwen3-omni": "cuda:0,cuda:1", "h3": "cuda:0,cuda:1,cuda:2,cuda:3", "personaplex": "cuda"}),
+])
+def test_a_server_takes_the_devices_its_row_spreads_over(monkeypatch, gpus, expected):
+    """Unless told: one GPU, two for Qwen3-Omni, all of them for MiniMax-H3; what is said is taken as said."""
+    import torch
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: gpus > 0)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: gpus)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
+    for pipeline, device in expected.items():
+        assert cli._device(None, catalog.BY[pipeline].devices) == device
+    assert cli._device("cuda:3", catalog.BY["h3"].devices) == "cuda:3"
+
+
+def test_every_row_has_a_server():
+    """What a row names to serve it is a module with `serving`."""
+    import importlib
+
+    for row in catalog.ROWS:
+        assert callable(importlib.import_module(f"cesium.{row.server}").serving)

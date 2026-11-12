@@ -18,7 +18,8 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import contextmanager
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -513,6 +514,19 @@ def wav_header(rate: int, channels: int = 1, bits: int = 16, data_bytes: int = 0
         rate.to_bytes(4, "little"), (rate * block).to_bytes(4, "little"), block.to_bytes(2, "little"), bits.to_bytes(2, "little"),
         b"data", data_bytes.to_bytes(4, "little"),
     ])
+
+
+@contextmanager
+def serving(a) -> Iterator[tuple]:
+    """A model as `cesium serve` serves it, from its arguments, loaded and warm: (the app, its engine)."""
+    server = Server(a.model, a.device, a.memory, a.max_num_batched_tokens, pipeline=a.pipeline, steps=a.steps,
+                    guidance=a.guidance, sessions=a.sessions)
+    server.start()
+    server.warm()
+    try:
+        yield create_app(server), server.engine
+    finally:
+        server.close()
 
 
 def refuse(message: str, status: int = 400) -> JSONResponse:
