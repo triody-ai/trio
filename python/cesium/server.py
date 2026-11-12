@@ -114,6 +114,7 @@ class Server:
             from .models import moshi
 
             self.duplex = moshi.Moshi(model, dtype=dtype, max_batch_size=sessions)
+            self.sessions = sessions  # calls at once: a slot each
             steppers += [moshi.MimiEncoder(model, slots=sessions), self.duplex, moshi.MimiDecoder(model, slots=sessions)]
             self.duplex_pipeline = pipelines.personaplex()
             self.sample_rate = moshi.SAMPLE_RATE
@@ -733,6 +734,14 @@ def create_app(server: Server) -> Starlette:
                 msg = json.loads(await ws.receive_text())
                 kind = msg.get("type")
                 if kind == "session.update" and session is None:
+                    if len(server.queues) >= server.sessions:
+                        # One call more than there are slots is refused here, alone.  Taken on, it would find no
+                        # slot in the step it joined, and that step is every call's.
+                        await ws.send_text(json.dumps({"type": "error", "error": {
+                            "message": f"the server takes {server.sessions} calls at once and all are taken "
+                                       f"(cesium serve --sessions)", "type": "invalid_request_error"}}))
+                        await ws.close()
+                        return
                     session = msg.get("session", {})
                     voice = session.get("voice") or (server.voices[0] if server.voices else "NATF2")
                     prompt, cond = duplex.prompt(voice, session.get("instructions", ""))
