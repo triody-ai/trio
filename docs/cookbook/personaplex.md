@@ -143,8 +143,15 @@ what a client of the server gets
 Through the server 128 calls of 30 s stay within two frame times but not
 within one.
 
-A call's KV grows until 2048 frames (2.7 minutes) and then stops. 128
-calls of 30 s fit an H100; about 50 long ones do.
+A call's KV grows until 2048 frames (2.7 minutes) and then stops: about
+a gigabyte. A call is let in only with all of that there, since a server
+does not know how long a call will last, so an H100 takes about 50 calls
+of any length, and refuses the next for its memory. The rows above are
+calls of half a minute. To hold that many, say how long a call may be:
+
+```bash
+cesium serve nvidia/personaplex-7b-v1 --sessions 128 --max-session-seconds 60
+```
 
 To measure your own machine:
 

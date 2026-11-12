@@ -101,7 +101,11 @@ it:
 - **Memory.** A call's memory has a bound, the model's context, and all
   of it is counted at the door with all that the open calls may still
   take. A call that is let in is never short of memory for another's
-  sake, and never preempted.
+  sake, and never preempted. A call may last as long as it likes, so the
+  bound is a whole context: for PersonaPlex 2.7 minutes of KV, about a
+  gigabyte. A server that says how long a call may last
+  (`--max-session-seconds`) owes a call only that much, and holds more
+  of them: a call of a minute is a third of the memory.
 - **Time.** The calls of a frame time are one batch, and a batch that
   takes longer than a frame time falls further behind at every frame. The
   server learns what a step costs as it runs, and refuses the call with
@@ -119,7 +123,7 @@ where it is there to hear:
 | | Default | |
 |---|---|---|
 | `--idle-timeout` | 300 s | A line that sends no audio this long is hung up on. 0: any. |
-| `--max-session-seconds` | none | A call that has lasted this long is told, and hung up on once the model has been heard out. |
+| `--max-session-seconds` | none | A call that has lasted this long is told, and hung up on once the model has been heard out. A call is then let in with the memory of that long and no more, so a server of short calls holds more of them. |
 | (no flag) | 2 s | A call that leaves this much of what the model said unread has stopped listening, and is let go of. |
 
 `--max-num-batched-tokens` (8192 by default) is how many tokens one batch

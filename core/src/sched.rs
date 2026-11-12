@@ -616,6 +616,7 @@ impl Scheduler {
                     pages,
                     state,
                     generated,
+                    sampling,
                     reading,
                     ..
                 } => {
@@ -623,7 +624,7 @@ impl Scheduler {
                         .as_ref()
                         .map_or(tokens.len() - *generated as usize, |r| r.prompt);
                     (
-                        kv_bound(spec, prompt)
+                        kv_bound(spec, prompt, sampling.max_new as usize)
                             .map(|most| (spec.kv_class.unwrap(), most.saturating_sub(pages.len()))),
                         state.len(),
                         outputs.get(1),
@@ -2499,8 +2500,10 @@ fn steady(spec: &Manifest, node: &NodeState) -> Resource {
 
 /// Pages of KV a node holds at most, when its stepper keeps a window of it: the window, and the page its
 /// newest position is in.  A step attends to the window and writes what it computes: one position, but for a
-/// chunk of a prompt longer than the window, which is in the table with the window before it.
-fn kv_bound(spec: &Manifest, prompt: usize) -> Option<usize> {
+/// chunk of a prompt longer than the window, which is in the table with the window before it.  A node that
+/// may say only `max_new` never has a window's worth to keep, and is owed its prompt and that: a call that
+/// may last only so long takes only so much.
+fn kv_bound(spec: &Manifest, prompt: usize, max_new: usize) -> Option<usize> {
     let window = spec.sliding_window as usize;
     if window == 0 {
         return None;
@@ -2510,7 +2513,8 @@ fn kv_bound(spec: &Manifest, prompt: usize) -> Option<usize> {
     } else {
         0
     };
-    Some((window + chunk).div_ceil(spec.tokens_per_page as usize) + 1)
+    let kept = window.min(prompt.saturating_add(max_new));
+    Some((kept + chunk).div_ceil(spec.tokens_per_page as usize) + 1)
 }
 
 /// Whether what the world still feeds node `n` comes on a clock: every open stream the client gives, behind it,
@@ -5836,16 +5840,24 @@ mod fed_tests {
             per_element: 1,
             sliding_window,
         };
-        assert_eq!(kv_bound(&spec(0, 4096), 300), None, "it keeps everything");
-        assert_eq!(kv_bound(&spec(2048, 4096), 300), Some(129));
-        assert_eq!(kv_bound(&spec(2048, 4096), 2048), Some(129));
+        let any = 1 << 30; // a call that may go on as long as it likes
+        assert_eq!(
+            kv_bound(&spec(0, 4096), 300, any),
+            None,
+            "it keeps everything"
+        );
+        assert_eq!(kv_bound(&spec(2048, 4096), 300, any), Some(129));
+        assert_eq!(kv_bound(&spec(2048, 4096), 2048, any), Some(129));
+        // A call that may say only 375 frames, half a minute, never fills its window: 675 positions.
+        assert_eq!(kv_bound(&spec(2048, 4096), 300, 375), Some(43 + 1));
+        assert_eq!(kv_bound(&spec(2048, 4096), 300, 5000), Some(129));
         // Longer than the window, a prompt runs a chunk at a time with the window before it.
         assert_eq!(
-            kv_bound(&spec(2048, 4096), 3000),
+            kv_bound(&spec(2048, 4096), 3000, any),
             Some(2048 / 16 + 3000_usize.div_ceil(16) + 1)
         );
         assert_eq!(
-            kv_bound(&spec(2048, 512), 3000),
+            kv_bound(&spec(2048, 512), 3000, any),
             Some(2048 / 16 + 512 / 16 + 1)
         );
     }

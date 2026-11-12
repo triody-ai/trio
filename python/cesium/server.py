@@ -927,6 +927,10 @@ def create_app(server: Server, api_key: str | None = None) -> Starlette:
                     prompt, cond = duplex.prompt(voice, said.get("instructions", ""))
                     temperature = float(said.get("temperature", duplex.sampling["temperature"]))
                     sampling = {**duplex.sampling, "temperature": temperature}
+                    if server.max_session_seconds:
+                        # A call that may last only so long says only so many frames, and the door owes it only
+                        # their memory, not a whole window's: a server of short calls holds more of them.
+                        sampling["max_new"] = math.ceil(server.max_session_seconds / period)
                     try:
                         # What it may leave unread: `LAG_S` of frames, on each of the streams it reads.
                         call = Session(server, server.duplex_pipeline, {"moshi": ("tokens", prompt)}, {"moshi": sampling},

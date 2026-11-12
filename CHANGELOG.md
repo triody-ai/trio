@@ -54,6 +54,13 @@ much of that late, how it ended. Every request has a name, the
 back and its sessions are logged under. The docs have a page for all of
 it, [In production](docs/serving/production.md).
 
+A call's memory is its whole window, about a gigabyte for PersonaPlex,
+since a server does not know how long a call will last: an H100 takes
+about 50 calls of any length, and refuses the next (`memory`) where it
+used to take it and fail a call when the memory ran out. A server that
+says how long a call may last (`--max-session-seconds`) owes a call only
+that much, and holds more of them.
+
 A call is not silent, unread or open for ever. It holds a slot while it
 is open, so a line that sends no audio for `--idle-timeout` seconds (300
 unless said) is told so and hung up on; a call that has left two seconds
