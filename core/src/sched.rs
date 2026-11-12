@@ -931,8 +931,10 @@ impl Scheduler {
         s.spec
             .period
             .or_else(|| {
+                let rows = self.sessions.len().max(1) as u64;
                 s.cost.predict(Resource {
-                    tokens: self.sessions.len().max(1) as u64,
+                    rows,
+                    tokens: rows,
                     ..Default::default()
                 })
             })
@@ -1432,6 +1434,7 @@ impl Scheduler {
                 _ => Vec::new(),
             };
             let res = Resource {
+                rows: 1,
                 tokens: n_pos.max(1),
                 ..Default::default()
             };
@@ -1488,6 +1491,7 @@ impl Scheduler {
                 cond: cond.clone(),
             };
             let res = Resource {
+                rows: 1,
                 tokens: 1,
                 ..Default::default()
             };
@@ -1626,6 +1630,7 @@ impl Scheduler {
                 let chunk = tokens[*num_computed_tokens..end].to_vec();
                 let positions = n_tok + steps as usize - 1;
                 let res = Resource {
+                    rows: 1,
                     tokens: positions as u64,
                     tokens_ctx: (positions * (end - *base)) as u64,
                     // What the step reads: the positions it still has, from `base`, not every one it ever made.
@@ -2477,15 +2482,18 @@ fn fed(session: &Session) -> bool {
 fn a_step(spec: &Manifest, context: u64) -> Resource {
     match spec.advance {
         Advance::Window { stride, .. } => Resource {
+            rows: 1,
             tokens: stride,
             ..Default::default()
         },
         Advance::Autoregressive => Resource {
+            rows: 1,
             tokens: 1,
             tokens_ctx: context,
             state_bytes: spec.state_bytes_per_token * context,
         },
         Advance::Denoise { .. } => Resource {
+            rows: 1,
             tokens: 1,
             ..Default::default()
         },
@@ -3295,6 +3303,7 @@ mod tests {
             for k in 1..=12u64 {
                 // Rows of one token or of three, so the fit can tell a row's cost from a step's.
                 let r = Resource {
+                    rows: k,
                     tokens: 2 * k,
                     tokens_ctx: 4 * k + 2 * round * k,
                     state_bytes: 0,
@@ -5788,11 +5797,13 @@ mod fed_tests {
             for _ in 0..4 {
                 for k in 1..=4u64 {
                     let frames = Resource {
+                        rows: k,
                         tokens: k,
                         ..Default::default()
                     };
                     s.steppers[0].cost.update(frames, 0.010 + 0.010 * k as f64);
                     let positions = Resource {
+                        rows: k,
                         tokens: k,
                         tokens_ctx: 6 * k,
                         state_bytes: 0,

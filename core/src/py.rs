@@ -495,14 +495,17 @@ impl PyScheduler {
         self.inner.stepper(name)
     }
 
+    #[pyo3(signature = (stepper, tokens, tokens_ctx, state_bytes, rows=1))]
     fn predict(
         &self,
         stepper: usize,
         tokens: u64,
         tokens_ctx: u64,
         state_bytes: u64,
+        rows: u64,
     ) -> Option<f64> {
         self.inner.cost(stepper).predict(Resource {
+            rows,
             tokens,
             tokens_ctx,
             state_bytes,

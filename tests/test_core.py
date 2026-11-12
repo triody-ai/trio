@@ -63,8 +63,8 @@ def test_generation_round_trip():
 def test_eos_finishes_and_cost_model_learns():
     s, _ = lm_scheduler()
     for i in range(12):
-        s.open(i, LM_PLAN, {"lm": ("tokens", [1, 2, 3])}, {"lm": {"max_new": 4, "eos": [-1]}})
-    events = run(s, 7)
+        s.open(i, LM_PLAN, {"lm": ("tokens", [1, 2, 3])}, {"lm": {"max_new": 6, "eos": [-1]}})
+    events = run(s, 9)
     assert sum(e[0] == "finished" for e in events) == 12
     assert s.predict(0, 12, 12 * 4, 0) is not None
 

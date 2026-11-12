@@ -146,7 +146,7 @@ def test_requests_batch_within_the_token_budget():
     engine.add(Counter())
     done = []
     for i in range(3):
-        engine.open(pipeline.llm("count"), {"count": ("tokens", [i] * 5)}, {"count": {"max_new": 8, "eos": []}}, on_event=done.append)
+        engine.open(pipeline.llm("count"), {"count": ("tokens", [i] * 5)}, {"count": {"max_new": 10, "eos": []}}, on_event=done.append)
     drive(engine)
     assert sum(e[0] == "finished" for e in done) == 3
     # Enough batches went by for the cost model to have an opinion.
