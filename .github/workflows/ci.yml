@@ -29,4 +29,6 @@ jobs:
       - run: pip install -e ".[dev]"
       # moshi pins an older torch than the suite runs on; its reference loop only needs these.
       - run: pip install --no-deps moshi && pip install sentencepiece einops sphn
+      # The LiveKit plugin (integrations/livekit) is a program of its own; its test calls a server through it.
+      - run: pip install -r integrations/livekit/requirements.txt
       - run: pytest -m "not gpu and not model"
