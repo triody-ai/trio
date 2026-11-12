@@ -345,8 +345,9 @@ class Server:
 def _error(code: str, message: str | None = None) -> dict:
     """An error as a call is told one.  `code` says which, in a word, and `retryable` whether the same call is
     worth making again: it is when the door refused it or the server is leaving (another server takes it), and
-    is not when the call or its time ended it (`ENDS`), when it asked for what this model does not do
-    ("not_supported": the call goes on), or when the engine failed it ("failed")."""
+    is not when the call or its time ended it (`ENDS`), when it sent what cannot be read ("invalid_event") or
+    asked for what this model does not do ("not_supported"), after either of which the call goes on, or when
+    the engine failed it ("failed")."""
     if code in front.REFUSALS:
         return {"type": "error", "error": {**front.refusal(code), "retryable": True}}
     return {"type": "error", "error": {"message": message or ENDS[code], "code": code, "retryable": False,
@@ -869,7 +870,11 @@ def create_app(server: Server, api_key: str | None = None) -> Starlette:
             "object": "realtime.session", "model": server.model, "voices": server.voices, "capabilities": duplex.capabilities}}))
         call: Session | None = None  # the call, from when it says who is being called until it hangs up
         listener: asyncio.Task | None = None  # reads the call out to its client (`duplex_out`)
-        mic = Mic(2 * duplex_frame(), lambda event: ws.send_text(json.dumps(event)), period)
+
+        def microphone() -> Mic:
+            return Mic(2 * duplex_frame(), lambda event: ws.send_text(json.dumps(event)), period)
+
+        mic = microphone()  # a call's own: a line that makes another call has another
         since = time.monotonic()  # when the line last began something: it opened, a call began on it, or hung up
 
         def hang_up() -> None:
@@ -906,8 +911,15 @@ def create_app(server: Server, api_key: str | None = None) -> Starlette:
         watching = asyncio.ensure_future(watch())
         try:
             while ws.application_state == WebSocketState.CONNECTED:  # until the server hangs up, or the client does
-                msg = json.loads(await ws.receive_text())
-                kind = msg.get("type")
+                text = await ws.receive_text()
+                try:
+                    msg = json.loads(text)
+                    kind = msg["type"]
+                except (ValueError, TypeError, KeyError):
+                    await _say(ws, _error("invalid_event", "a message is a JSON object with a type"))
+                    continue
+                if call is not None and not call.open:
+                    call = None  # the server let go of it (it failed): the line is free for another
                 if kind == "session.update" and call is None:
                     said = msg.get("session", {})
                     voice = said.get("voice") or (server.voices[0] if server.voices else "NATF2")
@@ -923,13 +935,17 @@ def create_app(server: Server, api_key: str | None = None) -> Starlette:
                         # are open do not hear of it.  1013, try again later: here, or at another server.
                         await _say(ws, _error(refused.args[0]), close=1013)
                         return
-                    call.line, since = ws, call.began
+                    call.line, since, mic = ws, call.began, microphone()
                     listener = asyncio.ensure_future(duplex_out(ws, call, duplex))
                     watching.cancel()  # a call has begun, and may have an end sooner than the line's silence
                     watching = asyncio.ensure_future(watch())
                     await ws.send_text(json.dumps({"type": "session.updated", "session": {"id": str(call.id), "voice": voice}}))
                 elif kind == "input_audio_buffer.append" and call is not None:
-                    mic.push(base64.b64decode(msg["audio"]))
+                    try:
+                        mic.push(base64.b64decode(msg["audio"]))
+                    except (KeyError, TypeError, ValueError):
+                        await _say(ws, _error("invalid_event", "input_audio_buffer.append carries audio: PCM16 in base64"))
+                        continue
                     if call.id not in server.mics:  # the beat takes it from here
                         server.mics[call.id] = mic
                         if server.beating is None:

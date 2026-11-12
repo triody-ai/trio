@@ -398,6 +398,7 @@ worth making again: here, a little later, or at another server.
 | `sessions`, `memory`, `late` | yes | [Refused at the door](#refused-at-the-door). | was never begun; the socket closes, 1013 |
 | `closing` | yes | The server is shutting down. | is over; the socket closes, 1013 if it was refused, 1001 if it was cut off |
 | `not_supported` | no | It asked for what this model does not do. | goes on |
+| `invalid_event` | no | It sent what cannot be read: not JSON, no `type`, audio that is not base64. | goes on |
 | `idle` | no | It sent no audio for `--idle-timeout` seconds (300 unless said). A line that never opens a call is as quiet. | is over; the socket closes, 1008 |
 | `session_expired` | no | It has lasted `--max-session-seconds`, where the server has set that. | is hung up on as it would hang up itself: the model is heard out, then `response.done`, and the socket closes, 1000 |
 | `failed` | no | The engine failed it; `message` says how. | is over |

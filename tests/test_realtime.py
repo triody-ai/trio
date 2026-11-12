@@ -162,7 +162,17 @@ def test_a_line_says_what_it_can_do_and_what_it_will_not(calls):
             assert told["type"] == "error" and told["error"]["code"] == "not_supported"
             assert (told["error"]["type"], told["error"]["retryable"]) == ("invalid_request_error", False)
         assert "conversation.item.create" in told["error"]["message"]  # what is not known is named
+        # What cannot be read is said to be that, and is no reason to drop the line.
+        for unreadable in ("not json", "[]", '{"no": "type"}', '{"type": "input_audio_buffer.append", "audio": 7}'):
+            ws.send_text(unreadable)
+            assert ws.receive_json()["error"]["code"] == "invalid_event"
         assert all(e["type"] != "error" for e in talk(ws))  # and the call is a call still
+        # Hung up, the line may make another call, which is a call of its own: its frames are answered.
+        ws.send_json({"type": "input_audio_buffer.commit"})
+        until(ws, "response.done")
+        ws.send_json({"type": "session.update", "session": {}})
+        assert until(ws, "session.updated")[0]["session"]["voice"] == "TEST"
+        assert all(e["type"] != "error" for e in talk(ws))
     assert emptied(server)
 
 
