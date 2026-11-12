@@ -91,14 +91,14 @@ def test_health_and_models(served):
 def test_too_long_is_rejected(served):
     client, _ = served
     r = client.post("/v1/completions", json={"prompt": words([5] * 200), "max_tokens": 100})
-    assert r.status_code == 400 and "context" in r.json()["error"]
+    assert r.status_code == 400 and "context" in r.json()["error"]["message"]
 
 
 def test_a_text_server_takes_no_clips(served):
     client = served[0]
     part = {"type": "input_audio", "input_audio": {"data": "AAAA", "format": "wav"}}
     r = client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": [part]}]})
-    assert r.status_code == 400 and "no clips or images" in r.json()["error"]
+    assert r.status_code == 400 and "no clips or images" in r.json()["error"]["message"]
 
 
 def test_a_call_is_cut_to_the_servers_beat():

@@ -445,6 +445,9 @@ def _request(server: Server, prompt: list[int], body: dict, voice: str | None, m
     else:
         pipeline_ = server.text_pipeline if voice is None else server.omni_pipeline
     limit = server.lm.cfg.max_position
+    if not (body.get("max_tokens") or body.get("max_completion_tokens")) and len(prompt) < limit:
+        # An answer nobody put a length on is as long as the default, or as the context has room for.
+        sampling["max_new"] = min(sampling["max_new"], limit - len(prompt))
     if len(prompt) + sampling["max_new"] > limit:
         raise TooLong(f"prompt ({len(prompt)}) plus max_tokens ({sampling['max_new']}) exceeds the context of {limit}")
     if voice is not None:
@@ -513,12 +516,17 @@ def wav_header(rate: int, channels: int = 1, bits: int = 16, data_bytes: int = 0
     ])
 
 
+def refuse(message: str, status: int = 400) -> JSONResponse:
+    """A request refused, in OpenAI's shape: its clients show the message."""
+    return JSONResponse({"error": {"message": message, "type": "invalid_request_error"}}, status_code=status)
+
+
 def create_app(server: Server) -> Starlette:
     async def health(_: Request):
         return JSONResponse({"status": "ok", "requests": len(server.engine)})
 
     def no_text():
-        return JSONResponse({"error": "server has no language model"}, status_code=400)
+        return refuse("server has no language model")
 
     async def models(_: Request):
         pipelines = [name for name, p in (("text", server.text_pipeline), ("speech", server.speech_pipeline), ("image", server.image_pipeline),
@@ -546,21 +554,21 @@ def create_app(server: Server) -> Starlette:
             # Decoding and resampling media is work: off the event loop, so other streams keep flowing.
             messages, media = await asyncio.to_thread(_media, server, body.get("messages"))
         except ValueError as e:
-            return JSONResponse({"error": str(e)}, status_code=400)
+            return refuse(str(e))
         if "audio" in (body.get("modalities") or []):
             # OpenAI's audio chat: the text goes into the audio transcript, the speech is base64 in the message.
             if server.omni_pipeline is None:
-                return JSONResponse({"error": "server has no cesium pipeline (serve a Qwen-Omni checkpoint with --pipeline qwen-omni)"}, status_code=400)
+                return refuse("server has no cesium pipeline (serve a Qwen-Omni checkpoint with --pipeline qwen-omni)")
             if _stops(body):
-                return JSONResponse({"error": "stop strings cannot cut speech"}, status_code=400)
+                return refuse("stop strings cannot cut speech")
             audio = body.get("audio") or {}
             fmt = audio.get("format", "wav")
             if fmt not in ("wav", "pcm16"):
-                return JSONResponse({"error": "audio.format must be wav or pcm16"}, status_code=400)
+                return refuse("audio.format must be wav or pcm16")
             want = str(audio.get("voice", server.voices[0]))
             voice = next((n for n in server.voices if n.lower() == want.lower()), None)
             if voice is None:
-                return JSONResponse({"error": f"audio.voice must be one of {server.voices}"}, status_code=400)
+                return refuse(f"audio.voice must be one of {server.voices}")
             if server.system_prompt and not any(m["role"] == "system" for m in messages):
                 messages = [{"role": "system", "content": server.system_prompt}, *messages]
         text = server.tok.chat(messages, add_generation_prompt=True)
@@ -568,7 +576,7 @@ def create_app(server: Server) -> Starlette:
         try:
             submission = _request(server, prompt, body, voice, media)
         except ValueError as e:
-            return JSONResponse({"error": str(e)}, status_code=400)
+            return refuse(str(e))
         n_prompt = len(submission[1][_lm(submission[0])][1])  # with the clips' and images' positions
         session = f"chatcmpl-{uuid.uuid4().hex[:24]}"
         aid = f"audio_{uuid.uuid4().hex[:24]}"
@@ -625,7 +633,7 @@ def create_app(server: Server) -> Starlette:
         try:
             submission = _request(server, prompt, body, None)
         except TooLong as e:
-            return JSONResponse({"error": str(e)}, status_code=400)
+            return refuse(str(e))
         session = f"cmpl-{uuid.uuid4().hex[:24]}"
         created = int(time.time())
 
@@ -650,7 +658,7 @@ def create_app(server: Server) -> Starlette:
 
     async def speech(request: Request):
         if server.speech_pipeline is None:
-            return JSONResponse({"error": "server has no speech pipeline"}, status_code=400)
+            return refuse("server has no speech pipeline")
         from .models.snac import ORPHEUS_SAMPLING, SAMPLE_RATE, orpheus_prompt
 
         body = await request.json()
@@ -661,7 +669,7 @@ def create_app(server: Server) -> Starlette:
                 sampling[k] = float(body[k])
         fmt = body.get("response_format", "wav")
         if fmt not in ("wav", "pcm"):
-            return JSONResponse({"error": "response_format must be wav or pcm"}, status_code=400)
+            return refuse("response_format must be wav or pcm")
         # Every sample inherits a deadline from when playback starts.
         clocks = {server.speech_pipeline.outputs[0].name: server.playback()}
         lm = server.lm.manifest.name
@@ -679,13 +687,13 @@ def create_app(server: Server) -> Starlette:
 
     async def images(request: Request):
         if server.image_pipeline is None:
-            return JSONResponse({"error": "server has no image pipeline"}, status_code=400)
+            return refuse("server has no image pipeline")
         body = await request.json()
         # Class-conditional DiT: the prompt is an ImageNet class index.
         try:
             label = int(body["prompt"])
         except (KeyError, ValueError):
-            return JSONResponse({"error": "prompt must be an ImageNet class index"}, status_code=400)
+            return refuse("prompt must be an ImageNet class index")
         n = int(body.get("n", 1))
         seed = body.get("seed")
         results = [None] * n
