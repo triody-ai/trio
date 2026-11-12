@@ -14,6 +14,7 @@ import gc
 import io
 import json
 import logging
+import math
 import os
 import sys
 import threading
@@ -27,7 +28,7 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route, WebSocketRoute
-from starlette.websockets import WebSocket, WebSocketDisconnect
+from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
 
 import numpy as np
 
@@ -50,6 +51,17 @@ PLAYBACK_S = 0.3
 #: stderr; nothing does unless told.
 sessions = logging.getLogger("cesium.sessions")
 
+#: Seconds of what the model said that a call may leave unread before it is taken to have stopped listening.
+LAG_S = 2.0
+
+#: What ends a call the door let in, when the call does not: said to it as an error whose code is the word.
+#: They are the call's doing or its time's, not the server's, and trying again at once changes nothing.
+ENDS = {
+    "idle": "the call sent no audio for as long as a call may be silent (cesium serve --idle-timeout)",
+    "slow": "the call was not listening: what the model said was left unread",
+    "session_expired": "the call has lasted as long as a call may (cesium serve --max-session-seconds)",
+}
+
 #: Calls a full-duplex server takes at once unless told (`cesium serve --sessions`): each has a slot set aside
 #: for it when the server starts.
 CALLS = 64
@@ -58,11 +70,14 @@ CALLS = 64
 class Server:
     def __init__(self, model: str, device: str = "cuda", memory: int | float | list = (0.9, 0.6), max_num_batched_tokens: int = 8192, dtype=None,
                  pipeline: str | None = None, steps: int = 50, guidance: float = 4.0, placement: list[int] | None = None,
-                 sessions: int | None = None):
+                 sessions: int | None = None, idle_timeout: float | None = 300.0, max_session_seconds: float | None = None):
         """`pipeline`: a row of the catalog; the checkpoint's own unless said.  `placement`: each stepper's device
         (an index into `device`); by default the first stepper (the thinker) has the first device and the rest
         share the last.  `sessions`: how many may be open at once; one more is refused at the door.  Unless
-        said, as many as come; of calls, which each have a slot set aside for them, `CALLS`."""
+        said, as many as come; of calls, which each have a slot set aside for them, `CALLS`.  A call holds its
+        slot while it is open, so it may not be silent for ever, nor go on for ever unless let: `idle_timeout`,
+        seconds it may send no audio, and `max_session_seconds`, seconds it may last (None, or 0: any)."""
+        self.idle_timeout, self.max_session_seconds = idle_timeout, max_session_seconds
         pipeline = catalog.BY[pipeline].pipeline if pipeline else catalog.find(model).pipeline
         if dtype is None and device.startswith("cpu"):
             # A stepper sizes its pages when it is made, before it knows its device: on a CPU they are float32.
@@ -243,7 +258,7 @@ class Server:
         for e in events:
             session = self.held.get(e[1])
             if session is not None:
-                session.events.put_nowait(e)
+                session.hear(e)
 
     def rest(self) -> None:
         """A session has ended: with nobody on the line, the cycles the sessions left are swept."""
@@ -328,8 +343,10 @@ class Server:
 
 
 def _error(why: str) -> dict:
-    """What a call is told when the server will not have it, or not any longer: the door's reason, as a 503
-    carries it, and that it is worth trying again."""
+    """What a call is told when the server will not have it, or not any longer: one of the door's reasons, as a
+    503 carries it, which is worth trying again; or what ended it (`ENDS`), which is not."""
+    if why in ENDS:
+        return {"type": "error", "error": {"message": ENDS[why], "type": "invalid_request_error", "code": why, "retryable": False}}
     return {"type": "error", "error": {**front.refusal(why), "retryable": True}}
 
 
@@ -353,12 +370,17 @@ class Session:
     stops one nobody is.
 
     Let go of, a session leaves a line in the log (`sessions`): what it was, how long it was open, how much of
-    it was read and how much of that after its time, and how it ended."""
+    it was read and how much of that after its time, and how it ended.
+
+    `lag`: events it may hold unread.  An answer has an end, and unread it is no more than the answer; a call
+    has none, and one whose listener has stopped reading would be held, a frame after a frame, for as long as
+    the caller talks.  Past its lag such a session is let go of, "slow"."""
 
     def __init__(self, server: Server, pipeline_: pipelines.Pipeline, prompts: dict, sampling: dict | None = None,
-                 clocks: dict | None = None, conds: dict | None = None, inputs: dict | None = None):
+                 clocks: dict | None = None, conds: dict | None = None, inputs: dict | None = None, lag: int = 0):
         self.server, self.pipeline, self.prompts, self.sampling = server, pipeline_, prompts, sampling or {}
         self.events: asyncio.Queue = asyncio.Queue()
+        self.lag = lag
         self.over: str | None = None  # how it ended, once its last event has been read: "finished" or "failed"
         self.open = False  # the engine has it, under `id`
         self.line: WebSocket | None = None  # a call's socket: where the server says what it has to say to it
@@ -393,14 +415,25 @@ class Session:
             self.close()
         return e
 
+    def hear(self, e: tuple) -> None:
+        """An event of the engine's, for whoever reads the session."""
+        if self.lag and self.events.qsize() >= self.lag:
+            self.close("slow")
+            if self.line is not None:  # it is not listening, and is not told: the socket closes
+                asyncio.ensure_future(_say(self.line, close=1008))
+        else:
+            self.events.put_nowait(e)
+
     def close(self, how: str = "aborted") -> None:
         """Let go of it, once: the server holds it no more, and the engine stops it if it has not ended.  `how`:
-        why, if it had not, in a word: it is counted and logged as over by that."""
+        why, if it had not, in a word: it is counted and logged as over by that, and whoever was still reading
+        it reads, last, that it was closed."""
         if self.open:
             self.open = False
             self.server.held.pop(self.id, None)
             if not self.over:
                 self.server.engine.abort(self.id, how)
+                self.events.put_nowait(("closed", self.id, how))
             sessions.info(json.dumps({
                 "session": self.id, "request": self.request, "pipeline": self.server.pipeline,
                 "seconds": round(time.monotonic() - self.began, 3), "positions": self.positions, "late": self.late,
@@ -619,7 +652,8 @@ def wav_header(rate: int, channels: int = 1, bits: int = 16, data_bytes: int = 0
 def serving(a) -> Iterator[tuple]:
     """A model as `cesium serve` serves it, from its arguments, loaded and warm: (the app, its engine)."""
     server = Server(a.model, a.device, a.memory, a.max_num_batched_tokens, pipeline=a.pipeline, steps=a.steps,
-                    guidance=a.guidance, sessions=a.sessions)
+                    guidance=a.guidance, sessions=a.sessions, idle_timeout=a.idle_timeout,
+                    max_session_seconds=a.max_session_seconds)
     server.start()
     server.warm()
     try:
@@ -826,11 +860,46 @@ def create_app(server: Server) -> Starlette:
             await ws.close(code=1008, reason="server has no full-duplex model")
             return
         await ws.accept()
-        duplex = server.duplex
+        duplex, period = server.duplex, duplex_frame() / server.sample_rate
         call: Session | None = None  # the call, from when it says who is being called until it hangs up
-        mic = Mic(2 * duplex_frame(), lambda event: ws.send_text(json.dumps(event)), duplex_frame() / server.sample_rate)
-        try:
+        listener: asyncio.Task | None = None  # reads the call out to its client (`duplex_out`)
+        mic = Mic(2 * duplex_frame(), lambda event: ws.send_text(json.dumps(event)), period)
+        since = time.monotonic()  # when the line last began something: it opened, a call began on it, or hung up
+
+        def hang_up() -> None:
+            """The call gives no more: what it gave and no beat has taken goes in, and its microphone closes.
+            The call is then its listener's, which hears the model out and lets go of it."""
+            nonlocal call, since
+            server.mics.pop(call.id, None)
+            rest = [(("bytes", pcm), 1) for pcm in mic.rest()]
+            if rest:
+                server.engine.append_all([(call.id, "mic", rest)])
+            server.engine.close(call.id, "mic")
+            call, since = None, time.monotonic()
+
+        async def watch() -> None:
+            """What a line may not do for ever: say nothing, and go on.  It sleeps until the sooner of the two
+            could be so and looks then, so a frame that comes costs it nothing."""
             while True:
+                now = time.monotonic()
+                quiet = max(since, mic.last[1]) + (server.idle_timeout or math.inf) - now
+                left = call.began + (server.max_session_seconds or math.inf) - now if call is not None else math.inf
+                if quiet <= 0:
+                    if call is not None:
+                        call.close("idle")
+                    return await _say(ws, _error("idle"), close=1008)
+                if left <= 0:
+                    # Told, the call is hung up on as it would hang up itself: the model is heard out first.
+                    heard_out = listener
+                    await _say(ws, _error("session_expired"))
+                    hang_up()
+                    await asyncio.wait([heard_out], timeout=front.GRACE)
+                    return await _say(ws, close=1000)
+                await asyncio.sleep(min(quiet, left, 3600.0))
+
+        watching = asyncio.ensure_future(watch())
+        try:
+            while ws.application_state == WebSocketState.CONNECTED:  # until the server hangs up, or the client does
                 msg = json.loads(await ws.receive_text())
                 kind = msg.get("type")
                 if kind == "session.update" and call is None:
@@ -840,15 +909,18 @@ def create_app(server: Server) -> Starlette:
                     temperature = float(said.get("temperature", duplex.sampling["temperature"]))
                     sampling = {**duplex.sampling, "temperature": temperature}
                     try:
+                        # What it may leave unread: `LAG_S` of frames, on each of the streams it reads.
                         call = Session(server, server.duplex_pipeline, {"moshi": ("tokens", prompt)}, {"moshi": sampling},
-                                       conds={"moshi": cond})
+                                       conds={"moshi": cond}, lag=round(LAG_S / period) * len(server.duplex_pipeline.outputs))
                     except Refused as refused:
                         # One call more than the server keeps on time is refused here, alone: the calls that
                         # are open do not hear of it.  1013, try again later: here, or at another server.
                         await _say(ws, _error(refused.args[0]), close=1013)
                         return
-                    call.line = ws
-                    asyncio.ensure_future(duplex_out(ws, call, duplex))
+                    call.line, since = ws, call.began
+                    listener = asyncio.ensure_future(duplex_out(ws, call, duplex))
+                    watching.cancel()  # a call has begun, and may have an end sooner than the line's silence
+                    watching = asyncio.ensure_future(watch())
                     await ws.send_text(json.dumps({"type": "session.updated", "session": {"id": str(call.id), "voice": voice}}))
                 elif kind == "input_audio_buffer.append" and call is not None:
                     mic.push(base64.b64decode(msg["audio"]))
@@ -857,19 +929,13 @@ def create_app(server: Server) -> Starlette:
                         if server.beating is None:
                             server.beating = asyncio.ensure_future(server.beat())
                 elif kind == "input_audio_buffer.commit" and call is not None:
-                    # What the call gave and no beat has taken goes in before the stream closes.  The call is
-                    # then its listener's (`duplex_out`), which hears the model out and lets go of it.
-                    server.mics.pop(call.id, None)
-                    rest = [(("bytes", pcm), 1) for pcm in mic.rest()]
-                    if rest:
-                        server.engine.append_all([(call.id, "mic", rest)])
-                    server.engine.close(call.id, "mic")
-                    call = None
+                    hang_up()
                 elif kind == "response.cancel" and call is not None:
                     pass  # the model yields on its own when spoken over: it was trained to
         except WebSocketDisconnect:
             pass
         finally:
+            watching.cancel()
             if call is not None:
                 server.mics.pop(call.id, None)
                 call.close()
@@ -1073,10 +1139,12 @@ async def duplex_out(ws: WebSocket, call: Session, duplex) -> None:
                     if t not in names and t != duplex.end_token:
                         word = duplex.piece(t)
                         await ws.send_text(json.dumps({"type": "response.output_audio_transcript.delta", "delta": word}))
-            else:
-                if e[0] == "failed":
-                    await ws.send_text(json.dumps({"type": "error", "error": {"message": e[2]}}))
+            elif e[0] == "failed":
+                await ws.send_text(json.dumps({"type": "error", "error": {"message": e[2]}}))
                 await ws.send_text(json.dumps({"type": "response.done"}))
+            elif e[0] == "finished":
+                await ws.send_text(json.dumps({"type": "response.done"}))
+            # Closed by the server, which has said why to whoever is there to hear it.
     except Exception:  # noqa: BLE001  (the client went away)
         pass
     finally:

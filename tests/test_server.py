@@ -203,6 +203,27 @@ def test_a_session_nobody_reads_is_let_go_of(server):
     asyncio.run(main())
 
 
+def test_a_session_left_unread_past_its_lag_is_let_go_of(server):
+    """A session with no end of its own (a call) would be held, event after event, for as long as its other
+    side goes on: one may hold only so many unread.  Past that it is stopped, and what its reader finds, if
+    it comes back, is what was there and that the session was closed."""
+    import asyncio
+
+    lm = server.lm.manifest.name
+
+    async def main():
+        with session_log() as lines:
+            session = Session(server, server.text_pipeline, {lm: ("tokens", [5, 17, 42])}, {lm: {"max_new": 64, "eos": []}}, lag=4)
+            while session.open:
+                await asyncio.sleep(0.01)
+            assert len(server.engine) == 0 and not server.held
+            events = [e async for e in session]
+        assert [e[0] for e in events] == ["output"] * 4 + ["closed"] and events[-1][2] == "slow"
+        assert [line["ended"] for line in lines] == ["slow"]
+
+    asyncio.run(asyncio.wait_for(main(), 10))
+
+
 def test_a_call_is_cut_to_the_servers_beat():
     """A call's microphone as the beat takes it.  20 ms at a time: the first frame is made up with silence, after
     which every beat finds a frame.  A whole frame at a time: there is nothing to trim, and the call's frame

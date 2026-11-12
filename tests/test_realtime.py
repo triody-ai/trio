@@ -14,7 +14,7 @@ pytest.importorskip("moshi")
 
 from cesium.front import REFUSALS  # noqa: E402
 from cesium.models import moshi as pp  # noqa: E402
-from cesium.server import Server, create_app  # noqa: E402
+from cesium.server import ENDS, Server, create_app  # noqa: E402
 from cesium.stepper import Binding, Manifest, Stepper  # noqa: E402
 
 from test_moshi import CARD, checkpoint, tiny_lm, voice  # noqa: E402
@@ -97,6 +97,22 @@ def talk(ws, frames: int = 3) -> list[dict]:
     while sum(e["type"] == "response.output_audio.delta" for e in heard) < frames - 1:
         heard.append(ws.receive_json())
     return heard
+
+
+def until(ws, kind: str) -> tuple[dict, list[dict]]:
+    """The next event of `kind` the call is sent, and the ones before it."""
+    before = []
+    while (event := ws.receive_json())["type"] != kind:
+        before.append(event)
+    return event, before
+
+
+def hung_up_on(ws) -> int:
+    """The code the server closes the call's socket with, whatever it still says first."""
+    with pytest.raises(WebSocketDisconnect) as closed:
+        while True:
+            ws.receive_json()
+    return closed.value.code
 
 
 def emptied(server: Server, within: float = 2.0) -> bool:
@@ -184,3 +200,56 @@ def test_a_server_that_is_leaving_tells_its_calls(calls):
                 ws.receive_json()
         assert closed.value.code == 1001
     assert emptied(server)
+
+
+@pytest.fixture
+def impatient(calls):
+    """The server, for a test that sets how long a call may be silent or may last: as it was, afterwards."""
+    client, server = calls
+    was = server.idle_timeout, server.max_session_seconds
+    try:
+        yield client, server
+    finally:
+        server.idle_timeout, server.max_session_seconds = was
+
+
+def test_a_call_that_sends_nothing_is_hung_up_on(impatient):
+    """A call holds a slot while it is open, and a line that has gone quiet holds it for nobody: after
+    --idle-timeout without audio it is told so and hung up on, and the slot is another's."""
+    client, server = impatient
+    server.idle_timeout = 0.4
+    told = {"message": ENDS["idle"], "type": "invalid_request_error", "code": "idle", "retryable": False}
+    with session_log() as lines:
+        with client.websocket_connect("/v1/realtime") as ws:
+            call(ws)
+            began = time.monotonic()
+            talk(ws, 4)  # a third of a second of talk, and then nothing
+            error, _ = until(ws, "error")
+            assert error["error"] == told and 0.4 < time.monotonic() - began < 2
+            assert hung_up_on(ws) == 1008
+        assert emptied(server)
+        # A line that never picks up at all is as quiet.
+        with client.websocket_connect("/v1/realtime") as ws:
+            assert ws.receive_json()["error"] == told and hung_up_on(ws) == 1008
+    assert [line["ended"] for line in lines] == ["idle"]
+
+
+def test_a_call_lasts_as_long_as_a_call_may(impatient):
+    """With --max-session-seconds a call that reaches it is told, and then hung up on as it would hang up
+    itself: its microphone closes, the model is heard out, and the socket closes as one that is done."""
+    client, server = impatient
+    server.max_session_seconds = 0.5
+    with session_log() as lines:
+        with client.websocket_connect("/v1/realtime") as ws:
+            call(ws)
+            for _ in range(10):  # talking on past the half second
+                ws.send_json({"type": "input_audio_buffer.append", "audio": base64.b64encode(FRAME).decode()})
+                time.sleep(PERIOD)
+            error, before = until(ws, "error")
+            assert error["error"] == {"message": ENDS["session_expired"], "type": "invalid_request_error",
+                                      "code": "session_expired", "retryable": False}
+            assert any(e["type"] == "response.output_audio.delta" for e in before)  # it was a call until then
+            until(ws, "response.done")
+            assert hung_up_on(ws) == 1000
+        assert emptied(server)
+    assert [line["ended"] for line in lines] == ["finished"]

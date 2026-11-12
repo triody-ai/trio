@@ -345,6 +345,11 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--sessions", type=int,
                    help="sessions open at once: one more is refused (503) and may try another server.  Unless said, "
                         "as many as come; of calls, 64, each of which has a slot set aside at startup")
+    s.add_argument("--idle-timeout", type=float, default=300.0,
+                   help="seconds a call may send no audio before it is hung up on: it holds a slot meanwhile.  0: any")
+    s.add_argument("--max-session-seconds", type=float,
+                   help="seconds a call may last: then it is told, and hung up on once the model has been heard out.  "
+                        "Unless said, any")
     s.add_argument("--shutdown-timeout", type=float, default=30.0,
                    help="seconds a server told to stop (SIGTERM) gives the sessions that are open to end, having "
                         "shut its door; 0 ends them at once")
