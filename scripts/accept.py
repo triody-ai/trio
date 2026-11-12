@@ -108,11 +108,14 @@ async def main(a: argparse.Namespace) -> dict:
         if watcher is not None:
             watcher.cancel()
         await asyncio.sleep(2)  # the lines are down, and the server has let go of the calls
-        after = await metrics()
+        try:
+            after = await metrics()
+        except httpx.HTTPError:
+            after = None  # the server has gone, as one told to leave while its calls talked does
 
     read = [reading(run, this, calls) for (this, run), calls in zip(ran, [a.calls, a.then])]
     out = {"url": a.url, "workload": w.name, "ready_before": ready, "seconds": round(time.monotonic() - began, 1),
-           "waves": read, "server": since(before, after), "scrapes": len(seen),
+           "waves": read, "server": since(before, after) if after else None, "scrapes": len(seen),
            "during": seen[:: max(1, len(seen) // 60)]}
     # Every call was let in or refused, and every call let in was on time, a frame time's tolerance.
     out["kept"] = all(r["let_in"] + sum(r["refused"].values()) == r["asked"] and not r["failed"] and r["on_time"]["frame"] == r["let_in"]
