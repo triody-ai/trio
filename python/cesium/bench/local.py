@@ -19,14 +19,10 @@ from pathlib import Path
 
 import httpx
 
+from .. import catalog
 from . import ruler
 from .client import Run, drive
-from .workload import DEFAULT, Workload
-
-#: What a pipeline is measured on when no model is named.
-MODELS = {"llm": "Qwen/Qwen2.5-0.5B-Instruct", "dit": "facebook/DiT-XL-2-256", "orpheus": "unsloth/orpheus-3b-0.1-ft", "qwen-omni": "Qwen/Qwen2.5-Omni-3B",
-          "qwen3-omni": "Qwen/Qwen3-Omni-30B-A3B-Instruct", "personaplex": "nvidia/personaplex-7b-v1"}
-
+from .workload import Workload
 
 def serve(server, port: int):
     """The real HTTP server on a thread: an in-process transport buffers bodies and would hide streaming."""
@@ -101,8 +97,9 @@ def bench(pipeline: str, model: str | None = None, device: str = "cuda", workloa
           server=None, levels: list[int] | None = None, warm: bool = True, check: bool = True, **serve_args) -> dict:
     """`serve_args`: the server's, for tests on a CPU; `cesium bench` passes none, so what is measured is what `cesium serve`
     gives; or `server`, one already made.  `journal`: a dict to leave the engine's journal in."""
-    w = Workload.load(workload or DEFAULT[pipeline])
-    model = model or MODELS[pipeline]
+    row = catalog.BY[pipeline]  # the workload and the model a pipeline is measured with when none is named
+    w = Workload.load(workload or row.workload)
+    model = model or row.model
     nonce = uuid.uuid4().hex
     http = None
     remote = url is not None

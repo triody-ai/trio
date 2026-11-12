@@ -28,14 +28,13 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 import numpy as np
 
+from . import catalog
 from . import pipeline as pipelines
 from .audio import decode_wav, resample
 from .engine import Clock, Engine, chunk_for
 from .models import decoder
 from .tokenizer import Detokenizer, Tokenizer
 
-
-PIPELINES = ("llm", "orpheus", "dit", "qwen-omni", "qwen3-omni", "personaplex")
 
 #: When a spoken answer's playback is taken to start, after its session; every sample is due
 #: then plus its place in the speech, and the deadline is inherited up the graph.  The scheduler
@@ -45,12 +44,12 @@ PLAYBACK_S = 0.3
 
 class Server:
     def __init__(self, model: str, device: str = "cuda", memory: int | float | list = (0.9, 0.6), max_num_batched_tokens: int = 8192, dtype=None,
-                 pipeline: str = "llm", steps: int = 50, guidance: float = 4.0, placement: list[int] | None = None,
+                 pipeline: str | None = None, steps: int = 50, guidance: float = 4.0, placement: list[int] | None = None,
                  sessions: int = 64):
-        """`placement`: each stepper's device (an index into `device`); by default the first stepper (the
-        thinker) has the first device and the rest share the last.  `sessions`: calls at once (personaplex)."""
-        if pipeline not in PIPELINES:
-            raise ValueError(f"pipeline must be one of {PIPELINES}")
+        """`pipeline`: a row of the catalog; the checkpoint's own unless said.  `placement`: each stepper's device
+        (an index into `device`); by default the first stepper (the thinker) has the first device and the rest
+        share the last.  `sessions`: calls at once (personaplex)."""
+        pipeline = catalog.BY[pipeline].pipeline if pipeline else catalog.find(model).pipeline
         if dtype is None and device.startswith("cpu"):
             # A stepper sizes its pages when it is made, before it knows its device: on a CPU they are float32.
             import torch
@@ -422,7 +421,7 @@ def _media(server: Server, messages: list) -> tuple[list, list]:
                     raise ValueError("video input is not supported")
                 if kind in ("input_audio", "image_url"):
                     if not server.media_pipelines:
-                        raise ValueError("server takes no clips or images (serve a Qwen-Omni checkpoint with --pipeline qwen-omni)")
+                        raise ValueError(f"{server.model} takes no clips or images (Qwen2.5-Omni does: cesium serve {catalog.BY['qwen-omni'].model})")
                     if kind == "input_audio":
                         media.append(_clip(server, part.get("input_audio")))
                         part = {"type": "audio"}
@@ -561,7 +560,7 @@ def create_app(server: Server) -> Starlette:
         if "audio" in (body.get("modalities") or []):
             # OpenAI's audio chat: the text goes into the audio transcript, the speech is base64 in the message.
             if server.omni_pipeline is None:
-                return refuse("server has no cesium pipeline (serve a Qwen-Omni checkpoint with --pipeline qwen-omni)")
+                return refuse(f"{server.model} does not speak (an omni model does: cesium serve {catalog.BY['qwen3-omni'].model})")
             if _stops(body):
                 return refuse("stop strings cannot cut speech")
             audio = body.get("audio") or {}

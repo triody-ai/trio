@@ -1,4 +1,4 @@
-"""cesium command line: serve a model, or generate once."""
+"""cesium command line: serve a model, measure it, or generate once."""
 
 from __future__ import annotations
 
@@ -12,14 +12,55 @@ from pathlib import Path
 import torch
 
 
-def _device(arg: str | None) -> str:
+def _device(arg: str | None, most: int | None = 1) -> str:
+    """The devices asked for; unless said, the machine's: as many of its GPUs as the pipeline spreads over
+    (`most`; all of them if None), the first ones CUDA_VISIBLE_DEVICES shows."""
     if arg:
         return arg
     if torch.cuda.is_available():
-        return "cuda"
+        n = torch.cuda.device_count() if most is None else min(most, torch.cuda.device_count())
+        return ",".join(f"cuda:{i}" for i in range(n)) if n > 1 else "cuda"
     if torch.backends.mps.is_available():
         return "mps"
     return "cpu"
+
+
+def _hardware(device: str) -> str:
+    """The devices by name: "cuda:0,cuda:1 (2 × NVIDIA H100 80GB HBM3)"."""
+    cuda = [torch.device(d) for d in device.split(",") if d.startswith("cuda")]
+    if not cuda:
+        return device
+    names = [torch.cuda.get_device_name(d) for d in cuda]
+    return f"{device} ({f'{len(names)} × ' if len(names) > 1 else ''}{names[0]})"
+
+
+def _row(a: argparse.Namespace):
+    """The catalog's row for what was asked: the pipeline named, or the one the checkpoint is."""
+    from . import catalog
+
+    row = catalog.BY[a.pipeline] if a.pipeline else catalog.find(a.model)
+    a.pipeline = row.pipeline
+    return row
+
+
+def _ready(a: argparse.Namespace, row, seconds: float, engine) -> None:
+    """What someone who has just started a server needs next, and nothing else: where to open it, what it
+    serves, a first request, how to measure it, where its page in the docs is."""
+    from . import __version__, catalog
+
+    host = "localhost" if a.host in ("0.0.0.0", "::") else a.host
+    url = f"http://{host}:{a.port}"
+    arenas = ", ".join(f"{x.nbytes / (1 << 30):.1f} GiB" for x in engine.arenas)
+    serves = ", ".join(("ws" + url[4:] if e == "/v1/realtime" else url) + e for e in row.endpoints)
+    lines = [("open", url), ("serves", serves)]
+    if row.curl:
+        lines.append(("try", f"curl {url}{row.curl}"))
+    if row.workload:
+        lines.append(("measure", f"cesium bench {row.pipeline} {a.model} --url {url}"))
+    lines.append(("docs", f"{catalog.DOCS}/cookbook/{row.pipeline}/"))
+    print(f"\n  cesium {__version__} · {a.model}\n  {row.makes} · ready in {seconds:.0f} s"
+          + (f" · arena {arenas}" if arenas else "") + "\n\n"
+          + "\n".join(f"  {k:<8} {v}" for k, v in lines) + "\n", file=sys.stderr)
 
 
 def _memory(arg: str) -> list[int | float]:
@@ -30,14 +71,20 @@ def _memory(arg: str) -> list[int | float]:
 def serve(a: argparse.Namespace) -> None:
     import uvicorn
 
-    if a.pipeline == "h3":
-        return serve_h3(a)
+    row = _row(a)
+    row.check()
+    a.device = _device(a.device, row.devices)
+    print(f"cesium: {a.model} as {row.pipeline} on {_hardware(a.device)}", file=sys.stderr)
+    t0 = time.perf_counter()
+    if row.pipeline == "h3":
+        return serve_h3(a, row, t0)
     from .server import Server, create_app
 
-    server = Server(a.model, _device(a.device), _memory(a.memory), a.max_num_batched_tokens, pipeline=a.pipeline, steps=a.steps,
+    server = Server(a.model, a.device, _memory(a.memory), a.max_num_batched_tokens, pipeline=row.pipeline, steps=a.steps,
                     guidance=a.guidance, sessions=a.sessions)
     server.start()
     server.warm()
+    _ready(a, row, time.perf_counter() - t0, server.engine)
     try:
         # No compression on WebSockets: what a call sends is PCM, which deflate spends a core on for nothing.
         uvicorn.run(create_app(server), host=a.host, port=a.port, log_level="info", ws_per_message_deflate=False)
@@ -45,7 +92,7 @@ def serve(a: argparse.Namespace) -> None:
         server.close()
 
 
-def serve_h3(a: argparse.Namespace) -> None:
+def serve_h3(a: argparse.Namespace, row, t0: float) -> None:
     """MiniMax-H3 behind /v1/videos: t2va and fl2va, or with --ref2va ref2va, its own transformer; 5 to 15 seconds
     at any aspect the model takes.  Its pages are sized for the largest video; it warms at the most common one,
     five seconds of 16:9."""
@@ -58,6 +105,7 @@ def serve_h3(a: argparse.Namespace) -> None:
     canvas, largest = g.canvas(), g.largest()
     with h3_engine(a, canvas, keyframes=True, largest=largest, ref2va=a.ref2va) as (engine, steppers):
         videos = Videos(engine, h3.Requests(a.model, largest), steppers[1].manifest.num_inference_steps, steppers[1].manifest.name)
+        _ready(a, row, time.perf_counter() - t0, engine)
         try:
             uvicorn.run(app(videos), host=a.host, port=a.port, log_level="info")
         finally:
@@ -65,17 +113,19 @@ def serve_h3(a: argparse.Namespace) -> None:
 
 
 def generate(a: argparse.Namespace) -> None:
-    if a.pipeline == "h3":
+    row = _row(a)
+    row.check()
+    a.device = _device(a.device, row.devices)
+    if row.pipeline == "h3":
         return generate_h3(a)
     from . import pipeline
     from .engine import Engine, chunk_for
     from .models import decoder
     from .tokenizer import Detokenizer, Tokenizer
 
-    device = _device(a.device)
     lm = decoder(a.model, max_num_batched_tokens=a.max_num_batched_tokens,
-                 dtype=torch.float32 if device.startswith("cpu") else None)  # pages are sized here, before the device is known
-    engine = Engine(device, _memory(a.memory), chunk_for([lm]))
+                 dtype=torch.float32 if a.device.startswith("cpu") else None)  # pages are sized here, before the device is known
+    engine = Engine(a.device, _memory(a.memory), chunk_for([lm]))
     t0 = time.perf_counter()
     engine.add(lm)
     tok = Tokenizer(lm.path)
@@ -115,7 +165,7 @@ def h3_engine(a: argparse.Namespace, canvas=None, keyframes: bool = False, large
     from .engine import Engine, chunk_for
     from .models import h3
 
-    device = _device(a.device)
+    device = a.device
     dtype = torch.float32 if device.startswith("cpu") else torch.bfloat16
     if canvas is None:
         geometry = h3.Geometry.load(a.model)
@@ -242,26 +292,42 @@ def convert_dit(a: argparse.Namespace) -> None:
     print(out)
 
 
-def explain(a: argparse.Namespace) -> None:
-    from . import pipeline
+def _explained() -> dict:
+    """What `cesium explain` prints, by name: every row's pipeline, and H3's two other tasks."""
+    from . import catalog, pipeline
 
-    pipelines = {"llm": pipeline.llm("lm"), "orpheus": pipeline.orpheus(), "dit": pipeline.diffusion("dit", decoder="vae"),
-             "qwen-omni": pipeline.qwen_omni(), "qwen3-omni": pipeline.qwen3_omni(), "h3": pipeline.h3(),
-             "h3-fl2va": pipeline.h3("fl2va"), "h3-ref2va": pipeline.h3("ref2va"), "personaplex": pipeline.personaplex()}
-    print(pipelines[a.pipeline].explain())
+    return {**{r.pipeline: r.build for r in catalog.ROWS},
+            "h3-fl2va": lambda: pipeline.h3("fl2va"), "h3-ref2va": lambda: pipeline.h3("ref2va")}
+
+
+def explain(a: argparse.Namespace) -> None:
+    print(_explained()[a.pipeline]().explain())
+
+
+def models(a: argparse.Namespace) -> None:
+    from . import catalog
+
+    print(catalog.table())
 
 
 def bench(a: argparse.Namespace) -> None:
+    from . import catalog
     from .bench.local import bench
 
     levels = [int(n) for n in a.levels.split(",")] if a.levels else None
-    bench(a.pipeline, a.model, _device(a.device), a.workload, a.url, a.most, a.repeats, a.out, levels=levels, warm=not a.warmed,
-          check=not a.unchecked)
+    bench(a.pipeline, a.model, _device(a.device, catalog.BY[a.pipeline].devices), a.workload, a.url, a.most, a.repeats, a.out,
+          levels=levels, warm=not a.warmed, check=not a.unchecked)
 
 
 def main(argv: list[str] | None = None) -> None:
+    from . import catalog
+    from .models import loader
+
     p = argparse.ArgumentParser(prog="cesium")
     sub = p.add_subparsers(dest="cmd", required=True)
+
+    m = sub.add_parser("models", help="what cesium serves: each pipeline, and a model to try it with")
+    m.set_defaults(fn=models)
 
     c = sub.add_parser("convert-dit", help="write a DiT checkpoint as safetensors for the dit pipeline")
     c.add_argument("repo", nargs="?", default="facebook/DiT-XL-2-256")
@@ -269,11 +335,11 @@ def main(argv: list[str] | None = None) -> None:
     c.set_defaults(fn=convert_dit)
 
     e = sub.add_parser("explain", help="print a pipeline: what each node reads and writes")
-    e.add_argument("pipeline", choices=["llm", "orpheus", "dit", "qwen-omni", "qwen3-omni", "h3", "h3-fl2va", "h3-ref2va", "personaplex"])
+    e.add_argument("pipeline", choices=list(_explained()))
     e.set_defaults(fn=explain)
 
     b = sub.add_parser("bench", help="measure a pipeline: the sessions one machine keeps on time, and why (docs/BENCH.md)")
-    b.add_argument("pipeline", choices=["llm", "orpheus", "dit", "qwen-omni", "qwen3-omni", "personaplex"])
+    b.add_argument("pipeline", choices=[r.pipeline for r in catalog.ROWS if r.workload])
     b.add_argument("model", nargs="?", help="the pipeline's usual one unless said")
     b.add_argument("--workload", help="a name from cesium/bench/workloads, or a file")
     b.add_argument("--url", help="measure a server already running (any engine) instead of starting one")
@@ -286,32 +352,36 @@ def main(argv: list[str] | None = None) -> None:
     b.add_argument("--device")
     b.set_defaults(fn=bench)
 
-    s = sub.add_parser("serve", help="serve a model over an OpenAI-compatible API")
+    s = sub.add_parser("serve", help="serve a model over an OpenAI-compatible API",
+                       description="Serve a model: a Hugging Face repository or a directory.  What it is, and so how it "
+                                   "is served, is read from the checkpoint; `cesium models` lists what there is.")
     s.add_argument("model")
     s.add_argument("--host", default="0.0.0.0")
     s.add_argument("--port", type=int, default=8000)
-    s.add_argument("--device", help="cuda, cpu, mps; or several, like cuda:0,cuda:1: the thinker on the first, the rest on the last")
+    s.add_argument("--device", help="cuda, cpu, mps; or several, like cuda:0,cuda:1: the thinker on the first, the rest on "
+                                    "the last.  Unless said: the machine's GPUs, as many as the model spreads over")
     s.add_argument("--gpu-memory-utilization", "--memory", dest="memory", default="0.9,0.6",
                    help="each device's arena: a fraction of it or bytes like 8G; "
                    "the last for the rest")
     s.add_argument("--max-num-batched-tokens", "--max-tokens", dest="max_num_batched_tokens", type=int, default=8192,
                    help="tokens one batch may hold")
-    s.add_argument("--pipeline", default="llm", choices=["llm", "orpheus", "dit", "qwen-omni", "qwen3-omni", "h3", "personaplex"],
-                   help="orpheus adds /v1/audio/speech; qwen-omni adds speech to chat (modalities: [text, audio]); "
-                        "dit serves /v1/images/generations instead of text; h3 serves /v1/videos")
-    s.add_argument("--steps", type=int, default=50, help="diffusion steps (dit, h3)")
-    s.add_argument("--ref2va", action="store_true", help="h3: serve ref2va, on its own transformer, in place of "
+    s.add_argument("--pipeline", choices=list(catalog.BY),
+                   help="serve the checkpoint as this, whatever it looks like: for a fine-tune under a name of its own")
+    g = s.add_argument_group("personaplex")
+    g.add_argument("--sessions", type=int, default=64, help="calls at once: a slot each is taken at startup")
+    g = s.add_argument_group("dit, h3")
+    g.add_argument("--steps", type=int, default=50, help="denoising steps")
+    g.add_argument("--guidance", type=float, default=4.0, help="classifier-free guidance scale (dit)")
+    g = s.add_argument_group("h3")
+    g.add_argument("--ref2va", action="store_true", help="serve ref2va, on its own transformer, in place of "
                                                          "t2va and fl2va")
-    _fasth3_options(s)
-    s.add_argument("--guidance", type=float, default=4.0, help="classifier-free guidance scale (dit)")
-    s.add_argument("--sessions", type=int, default=64, help="calls at once (personaplex): a slot each is taken at startup")
+    _fasth3_options(g)
     s.set_defaults(fn=serve)
 
     g = sub.add_parser("generate", help="generate once from the command line")
     g.add_argument("model")
     g.add_argument("--prompt", required=True)
-    g.add_argument("--pipeline", default="llm", choices=["llm", "h3"],
-                   help="h3: a MiniMax-H3 video with sound (text to video and audio), written to --out")
+    g.add_argument("--pipeline", choices=list(catalog.BY), help="what the checkpoint is, when it does not say")
     g.add_argument("--chat", action="store_true", help="wrap the prompt in the chat template")
     g.add_argument("--max-new", type=int, default=128)
     g.add_argument("--temperature", type=float, default=0.0)
@@ -336,7 +406,10 @@ def main(argv: list[str] | None = None) -> None:
     g.set_defaults(fn=generate)
 
     a = p.parse_args(argv)
-    a.fn(a)
+    try:
+        a.fn(a)
+    except (loader.Unavailable, MemoryError) as e:  # said for the one who typed the command: no traceback
+        sys.exit(f"cesium: {e}")
 
 
 if __name__ == "__main__":
