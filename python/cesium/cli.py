@@ -74,7 +74,7 @@ def _memory(arg: str | list) -> list[int | float]:
 
 
 def serve(a: argparse.Namespace) -> None:
-    import uvicorn
+    from . import front
 
     row = _row(a)
     row.check()
@@ -83,8 +83,7 @@ def serve(a: argparse.Namespace) -> None:
     t0 = time.perf_counter()
     with row.serving(a) as (app, engine):
         _ready(a, row, time.perf_counter() - t0, engine)
-        # No compression on WebSockets: what a call sends is PCM, which deflate spends a core on for nothing.
-        uvicorn.run(app, host=a.host, port=a.port, log_level="info", ws_per_message_deflate=False)
+        front.serve(app, engine, a.host, a.port, a.shutdown_timeout)
 
 
 def generate(a: argparse.Namespace) -> None:
@@ -346,6 +345,9 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--sessions", type=int,
                    help="sessions open at once: one more is refused (503) and may try another server.  Unless said, "
                         "as many as come; of calls, 64, each of which has a slot set aside at startup")
+    s.add_argument("--shutdown-timeout", type=float, default=30.0,
+                   help="seconds a server told to stop (SIGTERM) gives the sessions that are open to end, having "
+                        "shut its door; 0 ends them at once")
     g = s.add_argument_group("dit, h3")
     g.add_argument("--steps", type=int, default=50, help="denoising steps")
     g.add_argument("--guidance", type=float, default=4.0, help="classifier-free guidance scale (dit)")

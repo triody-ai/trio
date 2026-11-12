@@ -20,7 +20,7 @@ import time
 import uuid
 import weakref
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -241,6 +241,20 @@ class Server:
         if not self.held:
             gc.collect()
 
+    def closing(self, seconds: float) -> None:
+        """The server is leaving (`front.Leaving`), and its calls are told: how long they have, in the way a
+        call is told anything about its place on the server (`session.updated`); and with no time left, that
+        it is over, and why, before the socket is closed as one going away is (1001).  A request with an
+        answer on its way needs no telling: it gets its answer, or the connection ends."""
+        for call in list(self.held.values()):
+            if call.line is None:
+                continue
+            if seconds > 0:
+                said = _say(call.line, {"type": "session.updated", "session": {"id": str(call.id), "closing_ms": round(1e3 * seconds)}})
+            else:
+                said = _say(call.line, _error("closing"), close=1001)
+            asyncio.ensure_future(said)
+
     def close(self) -> None:
         self._stop.set()
         self._thread.join()
@@ -304,6 +318,21 @@ class Server:
         )
 
 
+def _error(why: str) -> dict:
+    """What a call is told when the server will not have it, or not any longer: the door's reason, as a 503
+    carries it, and that it is worth trying again."""
+    return {"type": "error", "error": {**front.refusal(why), "retryable": True}}
+
+
+async def _say(ws: WebSocket, *events: dict, close: int | None = None) -> None:
+    """Say `events` to a call, and with `close` hang up with that code.  A call that has gone is not told."""
+    with suppress(Exception):
+        for event in events:
+            await ws.send_text(json.dumps(event))
+        if close is not None:
+            await ws.close(code=close)
+
+
 class Session:
     """A session as the server holds it: opened at the door, read as its events come, let go of with its reader.
 
@@ -320,6 +349,7 @@ class Session:
         self.events: asyncio.Queue = asyncio.Queue()
         self.over = False  # its last event has been read
         self.open = False  # the engine has it, under `id`
+        self.line: WebSocket | None = None  # a call's socket: where the server says what it has to say to it
         server.loop = asyncio.get_running_loop()  # where the engine's events are delivered
         # Opened and held in one turn of the loop: its first event is delivered on a later one, and finds it.
         self.id = server.engine.open(pipeline_, prompts, sampling, clocks, conds=conds, inputs=inputs)
@@ -786,9 +816,9 @@ def create_app(server: Server) -> Starlette:
                     except Refused as refused:
                         # One call more than the server keeps on time is refused here, alone: the calls that
                         # are open do not hear of it.  1013, try again later: here, or at another server.
-                        await ws.send_text(json.dumps({"type": "error", "error": {**front.refusal(refused), "retryable": True}}))
-                        await ws.close(code=1013)
+                        await _say(ws, _error(refused.args[0]), close=1013)
                         return
+                    call.line = ws
                     asyncio.ensure_future(duplex_out(ws, call, duplex))
                     await ws.send_text(json.dumps({"type": "session.updated", "session": {"id": str(call.id), "voice": voice}}))
                 elif kind == "input_audio_buffer.append" and call is not None:
@@ -847,7 +877,7 @@ def create_app(server: Server) -> Starlette:
             server.allocator = now
         return JSONResponse(out)
 
-    return front.app(server.engine, [
+    app = front.app(server.engine, [
         *([Route("/journal", journal)] if os.environ.get("CESIUM_JOURNAL") else []),
         Route("/v1/models", models),
         Route("/v1/chat/completions", chat, methods=["POST"]),
@@ -856,6 +886,8 @@ def create_app(server: Server) -> Starlette:
         Route("/v1/images/generations", images, methods=["POST"]),
         WebSocketRoute("/v1/realtime", realtime),
     ])
+    app.state.closing = server.closing
+    return app
 
 
 class Mic:

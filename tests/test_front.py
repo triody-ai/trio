@@ -1,9 +1,15 @@
 """What every server has, whatever it serves (cesium/front.py), over an engine whose steppers do no math."""
 
+import signal
+import socket
 import threading
+import time
+from contextlib import contextmanager
 
+import httpx
 import pytest
 import torch
+import uvicorn
 from starlette.testclient import TestClient
 
 from cesium import front, pipeline
@@ -91,3 +97,99 @@ def test_an_engine_whose_loop_died_says_so_and_opens_nothing():
     why = engine.broken
     engine._break("something later")
     assert engine.broken == why
+
+
+class Slow(Counter):
+    """A step takes a moment: a session of some tokens is open for a while."""
+
+    def step(self, steps):
+        time.sleep(0.02)
+        return super().step(steps)
+
+
+@contextmanager
+def leaving(timeout: float):
+    """A server on a port of its own over a running engine, as `front.serve` runs one: the engine, the server,
+    the thread it runs on, its address, and what its calls were told as it left."""
+    engine = Engine("cpu", memory=8 * MB)
+    engine.add(Slow())
+    stop = threading.Event()
+    threading.Thread(target=engine.run, args=(stop,), daemon=True).start()
+    app, told = front.app(engine, []), []
+    app.state.closing = told.append
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", timeout_graceful_shutdown=front.GRACE)
+    server = front.Leaving(config, engine, timeout)
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    while not server.started:
+        time.sleep(0.01)
+    try:
+        yield engine, server, thread, f"http://127.0.0.1:{port}", told
+    finally:
+        server.should_exit = True
+        thread.join(5)
+        stop.set()
+
+
+def test_a_server_told_to_go_shuts_its_door_and_waits_for_its_sessions():
+    with leaving(timeout=10.0) as (engine, server, thread, url, told):
+        knock(engine, max_new=25)  # half a second of steps
+        began = time.monotonic()
+        server.handle_exit(signal.SIGTERM, None)
+        while httpx.get(f"{url}/ready").status_code == 200:
+            assert time.monotonic() - began < 1
+        # The door has shut, and says so to whoever asks and whoever comes; the session that is open runs on.
+        assert httpx.get(f"{url}/ready").json()["status"] == "closing"
+        assert httpx.get(f"{url}/health").status_code == 200
+        with pytest.raises(Refused) as refused:
+            knock(engine)
+        assert refused.value.args == ("closing",)
+        assert thread.is_alive() and len(engine) == 1 and told == [10.0]
+        thread.join(5)
+        # It went when its last session ended, not when its time was up: and its calls were told both.
+        assert not thread.is_alive() and len(engine) == 0 and time.monotonic() - began < 5
+        assert told == [10.0, 0.0]
+
+
+def test_a_server_told_to_go_does_not_wait_for_ever():
+    with leaving(timeout=0.3) as (engine, server, thread, url, told):
+        knock(engine, max_new=1 << 20)  # hours
+        began = time.monotonic()
+        server.handle_exit(signal.SIGTERM, None)
+        thread.join(5)
+        assert not thread.is_alive() and 0.3 <= time.monotonic() - began < 3
+        assert told == [0.3, 0.0] and len(engine) == 1  # cut off, having been told
+
+
+def test_a_server_told_twice_goes_now():
+    with leaving(timeout=60.0) as (engine, server, thread, url, told):
+        knock(engine, max_new=1 << 20)
+        began = time.monotonic()
+        server.handle_exit(signal.SIGTERM, None)
+        server.handle_exit(signal.SIGTERM, None)
+        thread.join(5)
+        assert not thread.is_alive() and time.monotonic() - began < 3
+
+
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")  # the engine's loop, which says why and ends
+def test_a_server_whose_engine_broke_goes_at_once():
+    """No session of a broken engine will ever end: there is nothing to wait for, and nothing to tell a call
+    but that it is over."""
+    with leaving(timeout=60.0) as (engine, server, thread, url, told):
+        knock(engine, max_new=1 << 20)
+        began = time.monotonic()
+        engine._break("a worker died")
+        thread.join(5)
+        assert not thread.is_alive() and time.monotonic() - began < 3
+        assert told == [0.0]
+
+
+def test_a_server_whose_engine_broke_ends_with_a_status_that_says_so():
+    engine, _ = served(Counter())
+    engine._break("a worker died")
+    with pytest.raises(SystemExit) as status:
+        front.serve(front.app(engine, []), engine, "127.0.0.1", 0)
+    assert status.value.code == "cesium: a worker died"  # a message is status 1: restarted by whoever restarts

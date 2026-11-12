@@ -140,3 +140,25 @@ def test_a_call_more_than_the_server_holds_is_refused_alone(calls):
     with client.websocket_connect("/v1/realtime") as c:
         assert call(c)["type"] == "session.updated"
     assert emptied(server)
+
+
+def test_a_server_that_is_leaving_tells_its_calls(calls):
+    """What `front.Leaving` has a server say as it goes: how long a call has, in the way a call is told anything
+    of its place on the server, and when that is up, that it is over and why, on a socket closed as one going
+    away is."""
+    client, server = calls
+    with client.websocket_connect("/v1/realtime") as ws:
+        session = call(ws)["session"]["id"]
+        client.portal.call(server.closing, 5.0)
+        assert ws.receive_json() == {"type": "session.updated", "session": {"id": session, "closing_ms": 5000}}
+        assert all(e["type"] != "error" for e in talk(ws))  # the call goes on meanwhile
+        client.portal.call(server.closing, 0.0)
+        heard = ws.receive_json()
+        while heard["type"] != "error":
+            heard = ws.receive_json()
+        assert heard["error"] == {"message": REFUSALS["closing"], "type": "server_error", "code": "closing", "retryable": True}
+        with pytest.raises(WebSocketDisconnect) as closed:
+            while True:
+                ws.receive_json()
+        assert closed.value.code == 1001
+    assert emptied(server)
