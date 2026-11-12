@@ -395,6 +395,16 @@ class Moshi(Stepper):
                                  state_bytes_per_token=m.state_bytes_per_token,
                                  sliding_window=self.cfg.context)
         self.trace: list | None = None  # a bench sets a list: the first steps' parts, timed
+        #: What a call may ask of the model, in the words voice-agent frameworks ask in (LiveKit's
+        #: RealtimeCapabilities): the server says them when a line opens, and refuses what is not among them
+        #: out loud.  It speaks, and may be spoken over, yielding on its own; and that is all.  Who it is is said
+        #: once, in its system prompt: nothing of a call's session changes while it is open.
+        self.capabilities = {
+            "audio_output": True, "supports_overlapping_speech": True,
+            "turn_detection": False, "user_transcription": False, "message_truncation": False,
+            "mutable_instructions": False, "mutable_chat_context": False, "mutable_tools": False,
+            "manual_function_calls": False, "auto_tool_reply_generation": False,
+        }
         #: The token that ends a conversation, and the text's default sampling.
         self.end_token = self.cfg.text_initial
         self.sampling = {**SAMPLING, "eos": [self.end_token]}

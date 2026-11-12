@@ -82,7 +82,8 @@ def calls(tmp_path_factory):
 
 
 def call(ws, session: dict | None = None) -> dict:
-    """Pick up: say who is called, and what the server answers."""
+    """Pick up: the line says what it is, the caller who is called, and the server answers."""
+    assert ws.receive_json()["type"] == "session.created"
     ws.send_json({"type": "session.update", "session": session or {}})
     return ws.receive_json()
 
@@ -135,6 +136,33 @@ def test_a_call_is_answered_frame_for_frame(calls):
         ws.send_json({"type": "input_audio_buffer.commit"})
         while ws.receive_json()["type"] != "response.done":
             pass
+    assert emptied(server)
+
+
+def test_a_line_says_what_it_can_do_and_what_it_will_not(calls):
+    """Nothing a call asks is met with silence.  The line says what the model can do before it is asked, and
+    what is asked beyond that is refused out loud, with a code, while the call goes on: a client that heard
+    nothing back would take it that its instructions had changed, or its response had been cancelled."""
+    client, server = calls
+    frame = {"type": "input_audio_buffer.append", "audio": base64.b64encode(FRAME).decode()}
+    with client.websocket_connect("/v1/realtime") as ws:
+        created = ws.receive_json()
+        assert created == {"type": "session.created", "session": {
+            "object": "realtime.session", "model": server.model, "voices": ["TEST"], "capabilities": server.duplex.capabilities}}
+        can = {name for name, it_can in created["session"]["capabilities"].items() if it_can}
+        assert can == {"audio_output", "supports_overlapping_speech"}  # it speaks, and may be spoken over
+        ws.send_json(frame)  # audio to no call is no call's, and no error either
+        ws.send_json({"type": "session.update", "session": {"instructions": ""}})
+        assert ws.receive_json()["type"] == "session.updated"
+        asked = [{"type": "session.update", "session": {"instructions": "You are a pirate."}}, {"type": "response.cancel"},
+                 {"type": "conversation.item.create", "item": {"type": "message", "role": "user"}}]
+        for ask in asked:
+            ws.send_json(ask)
+            told = ws.receive_json()
+            assert told["type"] == "error" and told["error"]["code"] == "not_supported"
+            assert (told["error"]["type"], told["error"]["retryable"]) == ("invalid_request_error", False)
+        assert "conversation.item.create" in told["error"]["message"]  # what is not known is named
+        assert all(e["type"] != "error" for e in talk(ws))  # and the call is a call still
     assert emptied(server)
 
 
@@ -230,7 +258,7 @@ def test_a_call_that_sends_nothing_is_hung_up_on(impatient):
         assert emptied(server)
         # A line that never picks up at all is as quiet.
         with client.websocket_connect("/v1/realtime") as ws:
-            assert ws.receive_json()["error"] == told and hung_up_on(ws) == 1008
+            assert until(ws, "error")[0]["error"] == told and hung_up_on(ws) == 1008
     assert [line["ended"] for line in lines] == ["idle"]
 
 

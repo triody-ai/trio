@@ -55,10 +55,10 @@ sessions = logging.getLogger("cesium.sessions")
 LAG_S = 2.0
 
 #: What ends a call the door let in, when the call does not: said to it as an error whose code is the word.
-#: They are the call's doing or its time's, not the server's, and trying again at once changes nothing.
+#: They are the call's doing or its time's, not the server's, and trying again at once changes nothing.  (A
+#: call that has stopped listening, "slow", is ended too, and not told.)
 ENDS = {
     "idle": "the call sent no audio for as long as a call may be silent (cesium serve --idle-timeout)",
-    "slow": "the call was not listening: what the model said was left unread",
     "session_expired": "the call has lasted as long as a call may (cesium serve --max-session-seconds)",
 }
 
@@ -342,12 +342,15 @@ class Server:
         )
 
 
-def _error(why: str) -> dict:
-    """What a call is told when the server will not have it, or not any longer: one of the door's reasons, as a
-    503 carries it, which is worth trying again; or what ended it (`ENDS`), which is not."""
-    if why in ENDS:
-        return {"type": "error", "error": {"message": ENDS[why], "type": "invalid_request_error", "code": why, "retryable": False}}
-    return {"type": "error", "error": {**front.refusal(why), "retryable": True}}
+def _error(code: str, message: str | None = None) -> dict:
+    """An error as a call is told one.  `code` says which, in a word, and `retryable` whether the same call is
+    worth making again: it is when the door refused it or the server is leaving (another server takes it), and
+    is not when the call or its time ended it (`ENDS`), when it asked for what this model does not do
+    ("not_supported": the call goes on), or when the engine failed it ("failed")."""
+    if code in front.REFUSALS:
+        return {"type": "error", "error": {**front.refusal(code), "retryable": True}}
+    return {"type": "error", "error": {"message": message or ENDS[code], "code": code, "retryable": False,
+                                       "type": "server_error" if code == "failed" else "invalid_request_error"}}
 
 
 async def _say(ws: WebSocket, *events: dict, close: int | None = None) -> None:
@@ -861,6 +864,9 @@ def create_app(server: Server) -> Starlette:
             return
         await ws.accept()
         duplex, period = server.duplex, duplex_frame() / server.sample_rate
+        # What the line can be asked for, before it is asked: the model's own account of itself.
+        await ws.send_text(json.dumps({"type": "session.created", "session": {
+            "object": "realtime.session", "model": server.model, "voices": server.voices, "capabilities": duplex.capabilities}}))
         call: Session | None = None  # the call, from when it says who is being called until it hangs up
         listener: asyncio.Task | None = None  # reads the call out to its client (`duplex_out`)
         mic = Mic(2 * duplex_frame(), lambda event: ws.send_text(json.dumps(event)), period)
@@ -930,8 +936,18 @@ def create_app(server: Server) -> Starlette:
                             server.beating = asyncio.ensure_future(server.beat())
                 elif kind == "input_audio_buffer.commit" and call is not None:
                     hang_up()
-                elif kind == "response.cancel" and call is not None:
-                    pass  # the model yields on its own when spoken over: it was trained to
+                elif kind in ("input_audio_buffer.append", "input_audio_buffer.commit"):
+                    pass  # audio to no call: what a client was still sending as its call ended
+                # Whatever else is asked is not done, and is said not to be: a client that was told nothing
+                # would take silence for consent.  The call goes on.
+                elif kind == "session.update":
+                    await _say(ws, _error("not_supported", "a call's session is what it began with: its voice, its instructions "
+                                                           "and its temperature are not changed while it is open"))
+                elif kind == "response.cancel":
+                    await _say(ws, _error("not_supported", "the model yields on its own when it is spoken over: there is no "
+                                                           "response to cancel"))
+                else:
+                    await _say(ws, _error("not_supported", f"{kind} is not an event this model takes"))
         except WebSocketDisconnect:
             pass
         finally:
@@ -1140,7 +1156,7 @@ async def duplex_out(ws: WebSocket, call: Session, duplex) -> None:
                         word = duplex.piece(t)
                         await ws.send_text(json.dumps({"type": "response.output_audio_transcript.delta", "delta": word}))
             elif e[0] == "failed":
-                await ws.send_text(json.dumps({"type": "error", "error": {"message": e[2]}}))
+                await ws.send_text(json.dumps(_error("failed", e[2])))
                 await ws.send_text(json.dumps({"type": "response.done"}))
             elif e[0] == "finished":
                 await ws.send_text(json.dumps({"type": "response.done"}))
