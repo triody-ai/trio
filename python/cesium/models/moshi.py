@@ -39,7 +39,7 @@ import torch
 import torch.nn.functional as F
 
 from ..batch import ArBatch, Sampling
-from ..graph import BUCKETS, PREFILL_BUCKETS, DecodeGraphs, PrefillGraphs, capturing
+from ..graph import PREFILL_BUCKETS, DecodeGraphs, PrefillGraphs, capturing, position_rows
 from ..kernels import select
 from ..kernels.sample import sample
 from ..stepper import Binding, Manifest, Stepper
@@ -543,7 +543,7 @@ class Moshi(Stepper):
         self.feeds = b.arena.pages(emit, (CODEBOOKS,), torch.int32)
         self.feed_ppc = self.feeds.shape[1]
         self.graphs = self.prefill = None
-        self.buckets = [n for n in BUCKETS if n <= lm.manifest.max_batch_size]
+        self.buckets = list(position_rows(lm.manifest.max_batch_size))
         self.inputs = torch.zeros(self.buckets[-1], self.cfg.dim, dtype=self.dtype, device=b.device)
         self.predictions: dict[int, tuple] = {}
         if b.device.type == "cuda":
