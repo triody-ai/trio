@@ -360,6 +360,11 @@ class Engine:
             self.core.close(session, stream)
             self.wake.notify()
 
+    def prompted(self, sessions: list[int]) -> list[bool]:
+        """Of each session, whether it has read its prompts: what it is given from then on it answers at once."""
+        with self.lock:
+            return self.core.prompted(sessions)
+
     def abort(self, session: int, how: str = "aborted") -> None:
         """End a session where it stands.  `how`: the word it is counted over by (`counts`), for whoever ends
         one for a reason of their own."""

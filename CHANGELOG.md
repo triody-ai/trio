@@ -79,6 +79,19 @@ first step no longer sets its session up at 5 ms a call: a voice's part
 of the prompt is made once. Sixty-four calls that pick up together have
 their prompts read in a quarter of a second, where it took half.
 
+A line is picked up when the model has read the call's prompt, and a
+caller is told then (`session.updated`), not when the call was let in. A
+caller who spoke at once was behind from its first frame, and the frames
+it was behind by took the time other calls' prompts were to be read in:
+84 calls picking up and speaking while 64 talked were late by 13 s at
+the 95th percentile. A server that does not find the time to read a
+prompt in five seconds refuses the call after all (`late`). And a call
+finds the prompt of a call like it computed: a call with the voice and
+the persona of one before it reads the last position of its prompt, where
+every call read all of it (a node that reads a stream was kept out of the
+index of pages by content, and a prompt was named by its tokens alone,
+whatever conditioned it).
+
 The door's `late` read every call at a whole window of context, and
 refused calls of at most a minute (`--max-session-seconds 60`) from the
 85th where 110 of any length ran without a late frame. It reads a call as

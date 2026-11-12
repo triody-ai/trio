@@ -67,6 +67,10 @@ ENDS = {
 #: for it when the server starts.
 CALLS = 64
 
+#: How long a line may ring: seconds from a call saying who is called to the model having read its prompt, which
+#: is when it is picked up.  A server that is that long finding the time has none for the call (`late`).
+RING_S = 5.0
+
 
 class Server:
     def __init__(self, model: str, device: str = "cuda", memory: int | float | list = (0.9, 0.6), max_num_batched_tokens: int = 8192, dtype=None,
@@ -160,6 +164,9 @@ class Server:
         self.allocator: dict[str, int] = {}  # the device allocator's counts when the journal was last read
         self.cpu: dict[str, float] = {}  # and each thread's CPU seconds
         self.mics: dict[int, Mic] = {}
+        #: The calls whose lines are ringing, by session, and the task that asks the engine about them (`picked_up`).
+        self.ringing: dict[int, asyncio.Future] = {}
+        self.asking: asyncio.Task | None = None
         self.beating: asyncio.Task | None = None
         self.loop: asyncio.AbstractEventLoop | None = None
         #: Where the calls' beat counts from: a frame time every period from here.
@@ -211,6 +218,31 @@ class Server:
                                on_event=lambda e: e[0] != "output" and done.set())
             done.wait()
         self.engine.recount()  # what is counted is what was served: not these, whose first token waited for a compiler
+
+    async def picked_up(self, call: Session) -> bool:
+        """The line rings until the model has read the call's prompt, and is picked up then: whether that came
+        within `RING_S`.  A caller who is told the line is up before, and speaks, is answered late from the
+        first frame and stays behind, and on a server with many calls the frames it is behind by take the time
+        other calls' prompts were to be read in."""
+        answered = self.ringing[call.id] = asyncio.get_running_loop().create_future()
+        if self.asking is None:
+            self.asking = asyncio.ensure_future(self._ask())
+        try:
+            return await asyncio.wait_for(answered, RING_S)
+        except asyncio.TimeoutError:
+            return False
+        finally:
+            self.ringing.pop(call.id, None)
+
+    async def _ask(self) -> None:
+        """While lines ring: the engine is asked about all of them at once, a hundred times a second."""
+        while self.ringing:
+            ringing = [(session, answered) for session, answered in self.ringing.items() if not answered.done()]
+            for (_, answered), read in zip(ringing, self.engine.prompted([session for session, _ in ringing])):
+                if read:
+                    answered.set_result(True)
+            await asyncio.sleep(0.01)
+        self.asking = None
 
     async def beat(self) -> None:
         """The calls' one clock.  A frame time has a beat, and on it every call gives the frame it has: they go to
@@ -956,6 +988,13 @@ def create_app(server: Server, api_key: str | None = None) -> Starlette:
                         await _say(ws, _error(refused.args[0]), close=1013)
                         return
                     call.line, since, mic = ws, call.began, microphone()
+                    if not await server.picked_up(call):
+                        # Let in, and no time found to read its prompt: it is refused after all, as late as
+                        # a line may ring, and the calls that are talking were not made late for it.
+                        call.close("late")
+                        call = None
+                        await _say(ws, _error("late"), close=1013)
+                        return
                     listener = asyncio.ensure_future(duplex_out(ws, call, duplex))
                     watching.cancel()  # a call has begun, and may have an end sooner than the line's silence
                     watching = asyncio.ensure_future(watch())

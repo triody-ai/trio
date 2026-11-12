@@ -53,7 +53,7 @@ clients try a 503 again on their own.
 |---|---|
 | `sessions` | As many sessions are open as the server holds (`--sessions`). |
 | `memory` | A call: the server has no memory for it beside the calls that are open. |
-| `late` | A call: with it, the calls that are open would be late. |
+| `late` | A call: with it, the calls that are open would be late; or it was let in, and the server found no time to read its prompt while a line may ring. |
 | `closing` | The server is shutting down. |
 | `broken` | The server's engine has stopped. |
 
@@ -378,7 +378,7 @@ does for a moment after it hangs up, is dropped without remark.
 | `type` | |
 |---|---|
 | `session.created` | When the line opens: what it is and what it can do, above. |
-| `session.updated` | After `session.update`: `session.id` and `session.voice`. Later ones tell the call where it stands, below. |
+| `session.updated` | The line is picked up: the model has read who it is, and what the caller says from now is answered from its first frame. `session.id` and `session.voice`. It comes as soon as that is so, a few tens of milliseconds on a server with room, and a caller speaks after it, not before. A server that has not found the time in five seconds refuses the call after all (`late`, 1013). Later ones tell the call where it stands, below. |
 | `response.output_audio.delta` | `delta`: a frame of the model's speech, 80 ms. One for every frame of microphone, whether or not the model is talking. |
 | `response.output_audio_transcript.delta` | `delta`: a piece of what the model is saying, as text. |
 | `error` | Below. |

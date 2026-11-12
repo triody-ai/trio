@@ -978,6 +978,13 @@ impl Scheduler {
         Ok((name, &mut session.streams[s]))
     }
 
+    /// Whether session `id` has read its prompts: it is open, and no node of it is still in one.  What it is
+    /// given from then on it answers; before, what it is given waits for the prompt.
+    pub fn prompted(&self, id: SessionId) -> bool {
+        let read = |s: &Session| !s.failed && !s.nodes.iter().any(NodeState::in_prompt);
+        self.sessions.get(&id).is_some_and(read)
+    }
+
     /// End session `id` where it stands.  `how` is the word it is counted over by: whoever ends a session
     /// knows why (its client went, it sat idle), and the scheduler only keeps the tally.
     pub fn abort(&mut self, id: SessionId, how: &str) {

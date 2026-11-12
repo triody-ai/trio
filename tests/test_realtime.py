@@ -251,6 +251,29 @@ def impatient(calls):
         server.idle_timeout, server.max_session_seconds = was
 
 
+def test_a_line_is_picked_up_when_its_prompt_is_read(calls, monkeypatch):
+    """A caller is told the line is up (`session.updated`) once the model has read the call's prompt, and not
+    before: what it says from then is answered from the first frame.  A server that does not find the time
+    within what a line may ring refuses the call after all, as it refuses at the door."""
+    import cesium.server as serving
+
+    client, server = calls
+    with client.websocket_connect("/v1/realtime") as ws:
+        assert server.engine.prompted([int(call(ws)["session"]["id"])]) == [True]
+    assert emptied(server)
+    monkeypatch.setattr(serving, "RING_S", 0.2)
+    monkeypatch.setattr(server.engine, "prompted", lambda sessions: [False] * len(sessions))  # an engine with no time for prompts
+    with session_log() as lines:
+        with client.websocket_connect("/v1/realtime") as ws:
+            assert ws.receive_json()["type"] == "session.created"
+            ws.send_json({"type": "session.update", "session": {}})
+            told = ws.receive_json()
+            assert (told["type"], told["error"]["code"], told["error"]["retryable"]) == ("error", "late", True)
+            assert hung_up_on(ws) == 1013
+        assert emptied(server)
+    assert [line["ended"] for line in lines] == ["late"]
+
+
 def test_a_call_that_sends_nothing_is_hung_up_on(impatient):
     """A call holds a slot while it is open, and a line that has gone quiet holds it for nobody: after
     --idle-timeout without audio it is told so and hung up on, and the slot is another's."""

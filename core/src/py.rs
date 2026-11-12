@@ -600,6 +600,11 @@ impl PyScheduler {
         self.inner.close(id, s).map_err(PyValueError::new_err)
     }
 
+    /// Of each session, whether it has read its prompts (false for one that is not open).
+    fn prompted(&self, ids: Vec<u64>) -> Vec<bool> {
+        ids.into_iter().map(|id| self.inner.prompted(id)).collect()
+    }
+
     /// End a session where it stands.  `how`: the word it is counted over by.
     #[pyo3(signature = (id, how="aborted"))]
     fn abort(&mut self, id: u64, how: &str) {
