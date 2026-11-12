@@ -14,8 +14,17 @@ use pyo3::types::{PyBytes, PyDict, PyTuple};
 use crate::cost::Resource;
 use crate::page::Arena;
 use crate::pipeline::{Node, Pipeline, Stream};
-use crate::sched::{Advance, Event, Manifest, SamplingParams, Scheduler, StepKind, StepOutput};
+use crate::sched::{
+    Advance, Event, Manifest, NotOpened, SamplingParams, Scheduler, StepKind, StepOutput,
+};
 use crate::stream::{Clock, Element, Payload};
+
+pyo3::create_exception!(
+    _core,
+    Refused,
+    pyo3::exceptions::PyException,
+    "A session the door did not let in.  Its one argument is why: \"closing\" or \"sessions\"."
+);
 
 fn payload_to_py(py: Python<'_>, p: &Payload) -> PyResult<Py<PyAny>> {
     let t = match p {
@@ -534,7 +543,26 @@ impl PyScheduler {
             .open(
                 id, pipeline, prompts, sampling, clocks, conds, now_ns, inputs,
             )
-            .map_err(PyValueError::new_err)
+            .map_err(|e| match e {
+                NotOpened::Invalid(why) => PyValueError::new_err(why),
+                NotOpened::Refused(why) => Refused::new_err(why.as_str()),
+            })
+    }
+
+    /// Let at most `sessions` be open at once; None, as many as come.
+    #[pyo3(signature = (sessions=None))]
+    fn hold(&mut self, sessions: Option<usize>) {
+        self.inner.hold(sessions)
+    }
+
+    /// Shut the door, for good: every `open` from here on is refused, and what is open runs to its end.
+    fn shut(&mut self) {
+        self.inner.shut()
+    }
+
+    /// Sessions the door would still let in by their number, where that is bounded: 0 once it has shut.
+    fn room(&self) -> Option<usize> {
+        self.inner.room()
     }
 
     /// More of a stream the client gives: its elements, [(payload, positions), ...].
@@ -695,5 +723,6 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyScheduler>()?;
     m.add_class::<Batch>()?;
     m.add_class::<Step>()?;
+    m.add("Refused", m.py().get_type::<Refused>())?;
     Ok(())
 }

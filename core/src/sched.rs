@@ -241,6 +241,54 @@ pub enum Event {
     },
 }
 
+/// Why the door did not let a session in.  It is no fault of the session's: another engine takes it, or
+/// this one later.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// The scheduler has shut: what is open runs to its end, and nothing more opens.
+    Closing,
+    /// As many sessions are open as it was told to hold at once.
+    Sessions,
+}
+
+impl Refusal {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Refusal::Closing => "closing",
+            Refusal::Sessions => "sessions",
+        }
+    }
+}
+
+/// Why `open` opened nothing: the session cannot run, and what is wrong with it; or it could, and the door
+/// refused it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NotOpened {
+    Invalid(String),
+    Refused(Refusal),
+}
+
+impl std::fmt::Display for NotOpened {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NotOpened::Invalid(why) => f.write_str(why),
+            NotOpened::Refused(why) => f.write_str(why.as_str()),
+        }
+    }
+}
+
+impl From<String> for NotOpened {
+    fn from(why: String) -> NotOpened {
+        NotOpened::Invalid(why)
+    }
+}
+
+impl From<&str> for NotOpened {
+    fn from(why: &str) -> NotOpened {
+        NotOpened::Invalid(why.into())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ElementOut {
     pub pos: u64,
@@ -348,6 +396,9 @@ pub struct Scheduler {
     /// When a batch the last tick held back should go: the earliest deadline among its steps, less the time
     /// the batch is predicted to take.  None when nothing was held.
     held: Option<u64>,
+    /// The door (`open`): sessions it lets be open at once, if that is bounded, and whether it has shut.
+    max_sessions: Option<usize>,
+    shut: bool,
 }
 
 /// What a held batch leaves itself over its prediction: the cost model's error, and the engine's.
@@ -366,6 +417,8 @@ impl Scheduler {
             next_seq: 0,
             events: Vec::new(),
             held: None,
+            max_sessions: None,
+            shut: false,
         }
     }
 
@@ -396,10 +449,40 @@ impl Scheduler {
         &self.steppers[stepper].cost
     }
 
-    // ----- admission ---------------------------------------------------------
+    // ----- the door ----------------------------------------------------------
+
+    /// Let at most `sessions` be open at once; None, as many as come.  The ones open stay.
+    pub fn hold(&mut self, sessions: Option<usize>) {
+        self.max_sessions = sessions;
+    }
+
+    /// Shut the door, for good: every `open` from here on is refused, and the sessions open run to their
+    /// end.  A scheduler that is leaving empties itself this way.
+    pub fn shut(&mut self) {
+        self.shut = true;
+    }
+
+    /// Sessions the door would still let in by their number, where that is bounded: none once it has shut.
+    pub fn room(&self) -> Option<usize> {
+        match (self.shut, self.max_sessions) {
+            (true, _) => Some(0),
+            (false, most) => most.map(|most| most.saturating_sub(self.sessions.len())),
+        }
+    }
+
+    /// The door: whether `session` may join the ones that are open, and if not, why.
+    fn admit(&self, _session: &Session) -> Result<(), Refusal> {
+        if self.shut {
+            return Err(Refusal::Closing);
+        }
+        if self.room() == Some(0) {
+            return Err(Refusal::Sessions);
+        }
+        Ok(())
+    }
 
     #[allow(clippy::too_many_arguments)]
-    /// Admit a session.  `prompts[n]` is node `n`'s prompt (for a node that
+    /// Open a session, if it can run and the door lets it in.  `prompts[n]` is node `n`'s prompt (for a node that
     /// reads pages: tokens, with -1 where its input supplies the position);
     /// `conds[n]` is handed to every step of node `n` untouched.  `clocks[s]`
     /// dates stream `s`: the first output of its writer, or a stream the
@@ -417,11 +500,31 @@ impl Scheduler {
         conds: HashMap<usize, Payload>,
         now_ns: u64,
         inputs: HashMap<usize, Vec<(Payload, u64)>>,
-    ) -> Result<(), String> {
-        pipeline.validate()?;
+    ) -> Result<(), NotOpened> {
         if self.sessions.contains_key(&id) {
-            return Err(format!("session {id} already exists"));
+            return Err(format!("session {id} already exists").into());
         }
+        let session = self.build(pipeline, prompts, sampling, clocks, conds, now_ns, inputs)?;
+        self.admit(&session).map_err(NotOpened::Refused)?;
+        self.sessions.insert(id, session);
+        self.next_seq += 1;
+        self.order.push_back(id);
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    /// The session `open` was asked for, as it stands before its first step; or what is wrong with it.
+    fn build(
+        &self,
+        pipeline: Pipeline,
+        prompts: HashMap<usize, Payload>,
+        sampling: HashMap<usize, SamplingParams>,
+        clocks: HashMap<usize, Clock>,
+        conds: HashMap<usize, Payload>,
+        now_ns: u64,
+        inputs: HashMap<usize, Vec<(Payload, u64)>>,
+    ) -> Result<Session, String> {
+        pipeline.validate()?;
         let mut steppers = Vec::with_capacity(pipeline.nodes.len());
         let mut nodes = Vec::with_capacity(pipeline.nodes.len());
         for (n, node) in pipeline.nodes.iter().enumerate() {
@@ -559,21 +662,15 @@ impl Scheduler {
             };
             streams.push(stream);
         }
-        self.sessions.insert(
-            id,
-            Session {
-                pipeline,
-                steppers,
-                nodes,
-                streams,
-                arrival: now_ns,
-                seq: self.next_seq,
-                failed: false,
-            },
-        );
-        self.next_seq += 1;
-        self.order.push_back(id);
-        Ok(())
+        Ok(Session {
+            pipeline,
+            steppers,
+            nodes,
+            streams,
+            arrival: now_ns,
+            seq: self.next_seq,
+            failed: false,
+        })
     }
 
     /// The pipeline session `id` runs on.
@@ -2339,6 +2436,11 @@ mod tests {
     }
 
     fn open(s: &mut Scheduler, id: u64, prompt: &[i32], max_new: u32) {
+        knock(s, id, prompt, max_new).unwrap();
+    }
+
+    /// `open`, with what the door said.
+    fn knock(s: &mut Scheduler, id: u64, prompt: &[i32], max_new: u32) -> Result<(), NotOpened> {
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens(prompt.to_vec()));
         let mut sampling = HashMap::new();
@@ -2360,7 +2462,6 @@ mod tests {
             0,
             HashMap::new(),
         )
-        .unwrap();
     }
 
     /// Run the scheduler with a fake model that always samples `tok`.
@@ -2581,6 +2682,54 @@ mod tests {
             );
             assert_eq!(err, Err("node ar needs a prompt of tokens".into()));
         }
+    }
+
+    #[test]
+    fn the_door_holds_as_many_sessions_as_it_was_told_and_none_once_it_has_shut() {
+        let (mut s, _, _) = sched(8, 64);
+        assert_eq!(s.room(), None, "unless told, as many as come");
+        s.hold(Some(2));
+        open(&mut s, 1, &[1, 2], 1);
+        open(&mut s, 2, &[1, 2], 3);
+        assert_eq!(s.room(), Some(0));
+        assert_eq!(
+            knock(&mut s, 3, &[1, 2], 1),
+            Err(NotOpened::Refused(Refusal::Sessions))
+        );
+        // A session that cannot run is told so, full or not: that is its own to mend.
+        assert_eq!(
+            knock(&mut s, 3, &[], 1),
+            Err("node ar needs a prompt of tokens".into())
+        );
+        // Refused, it left nothing behind, and the two that are open run as if it had never come.
+        assert_eq!(s.len(), 2);
+        let l = s.schedule(0);
+        assert_eq!(l[0].steps.len(), 2);
+        s.complete(l[0].id, vec![StepOutput::Token(7); 2], 0.001)
+            .unwrap();
+        assert!(s.drain_events().contains(&Event::Finished { session: 1 }));
+        // One ended: there is room for one.
+        assert_eq!(s.room(), Some(1));
+        open(&mut s, 3, &[1, 2], 1);
+
+        s.shut();
+        assert_eq!(s.room(), Some(0));
+        assert_eq!(
+            knock(&mut s, 4, &[1, 2], 1),
+            Err(NotOpened::Refused(Refusal::Closing))
+        );
+        // Shut, it empties: what is open runs to its end.
+        let events = run(&mut s, 7, 10);
+        for id in [2, 3] {
+            assert!(events.contains(&Event::Finished { session: id }));
+        }
+        assert!(s.is_empty());
+        s.hold(None);
+        assert_eq!(
+            knock(&mut s, 5, &[1, 2], 1),
+            Err(NotOpened::Refused(Refusal::Closing)),
+            "shut is for good"
+        );
     }
 
     #[test]
@@ -4567,7 +4716,7 @@ mod fed_tests {
             .unwrap_err();
         assert_eq!(
             err,
-            "the client cannot give encoder.pages, which a node writes"
+            "the client cannot give encoder.pages, which a node writes".into()
         );
         let mut inputs = HashMap::new();
         inputs.insert(given, vec![(Payload::Bytes(vec![0]), 2)]);
@@ -5721,7 +5870,8 @@ mod denoise_reads_tests {
                 0,
                 HashMap::new(),
             )
-            .unwrap_err();
+            .unwrap_err()
+            .to_string();
         assert!(
             err.contains("only a denoising node reads more than one"),
             "{err}"
