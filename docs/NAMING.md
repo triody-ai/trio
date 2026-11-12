@@ -77,6 +77,7 @@ The scheduler does one thing: it keeps every clock on time.
 | kv_page_bytes, tokens_per_page | A page of KV: its size, and the positions it holds. |
 | sliding_window | The positions of KV an autoregressive stepper keeps; the pages before them go back as it goes. |
 | own_worker | A stepper that runs on a worker of its own, beside its device's others. |
+| chunk_rows, chunk_tokens | A stepper that runs chunks of prompts apart from single positions, as programs of fixed sizes: how many rows a batch of chunks may have, and the sizes in tokens. The scheduler never makes one batch of both kinds, and bounds a batch of chunks by what its program was seen to take. |
 | `cuda_streams` | A worker's CUDA streams. The only other streams in cesium. |
 
 How a stepper advances is its own to say, once, in its manifest; a

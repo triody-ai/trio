@@ -205,6 +205,8 @@ class Engine:
             decode_steps=m.decode_steps,
             per_element=m.per_element,
             sliding_window=m.sliding_window,
+            chunk_rows=m.chunk_rows,
+            chunk_tokens=list(m.chunk_tokens),
         )
         assert sid == len(self.steppers)
         self.steppers.append(stepper)

@@ -132,6 +132,27 @@ pub struct Manifest {
     /// before its window are freed and `base` moves up, so a conversation's memory is bounded.  The node's
     /// step attends to its pages from `base`; positions stay absolute.
     pub sliding_window: u64,
+    /// The programs the stepper runs chunks of prompts as, if it runs them apart from single positions.
+    pub chunks: Option<Chunks>,
+}
+
+/// A stepper's programs for chunks of prompts: a batch of chunks is at most `rows` of them, run as the
+/// smallest program of `tokens` (ascending) that holds the batch's.  Such a stepper gets a batch of chunks or
+/// a batch of single positions and never one of both, since a batch of both would run every row as the slower
+/// kind.  And what a batch of chunks takes is then what its program takes, whatever is in it, which the
+/// scheduler sees once and knows: a batch that has to end by some time is given the program that does.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Chunks {
+    pub rows: u32,
+    pub tokens: Vec<u32>,
+}
+
+impl StepKind {
+    /// A chunk of a prompt, or of an element's positions: more than one position of a conversation, or
+    /// positions nothing is sampled after.  Not the one position a step that is under way takes and answers.
+    fn chunk(&self) -> bool {
+        matches!(self, StepKind::Autoregressive { tokens, sample, .. } if tokens.len() != 1 || !sample)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -413,6 +434,9 @@ struct Session {
 struct StepperState {
     spec: Manifest,
     cost: CostModel,
+    /// Seconds each program of chunks was seen to take (`Manifest::chunks`, in its order), None until it has
+    /// run: the longest of late, since it is asked whether a batch will be over by some time (`program`).
+    took: Vec<Option<f64>>,
     /// A batch of this stepper is in flight: it gets no other until that one is back.
     busy: bool,
 }
@@ -473,6 +497,7 @@ impl Scheduler {
         self.counts.steppers.push(Default::default());
         self.stepper_by_name.insert(spec.name.clone(), id);
         self.steppers.push(StepperState {
+            took: vec![None; spec.chunks.as_ref().map_or(0, |c| c.tokens.len())],
             spec,
             cost: CostModel::new(0.995),
             busy: false,
@@ -500,6 +525,38 @@ impl Scheduler {
 
     pub fn cost(&self, stepper: StepperId) -> &CostModel {
         &self.steppers[stepper].cost
+    }
+
+    /// Seconds each of `stepper`'s programs of chunks was last seen to take, by its tokens.
+    pub fn took(&self, stepper: StepperId) -> Vec<(u32, Option<f64>)> {
+        let s = &self.steppers[stepper];
+        let tokens = s.spec.chunks.iter().flat_map(|c| c.tokens.iter().copied());
+        tokens.zip(s.took.iter().copied()).collect()
+    }
+
+    /// The largest of `stepper`'s programs of chunks that will be over within `left` seconds, in tokens.  One
+    /// that has not run is taken for its nearest smaller one that has, token for token, which is more than
+    /// it will take; or with none, for the nearest larger.  Where none has run at all the smallest goes, which
+    /// is how the first is found out.  None when not even the smallest will be over.
+    fn program(&self, stepper: StepperId, left: f64) -> Option<u32> {
+        let s = &self.steppers[stepper];
+        let tokens = &s.spec.chunks.as_ref()?.tokens;
+        if left <= 0.0 {
+            return None;
+        }
+        let expected = |i: usize| {
+            let scaled = |j: usize| s.took[j].map(|t| t * tokens[i] as f64 / tokens[j] as f64);
+            s.took[i]
+                .or_else(|| (0..i).rev().find_map(scaled))
+                .or_else(|| s.took[i..].iter().flatten().next().copied())
+        };
+        let fits = (0..tokens.len())
+            .rev()
+            .find(|&i| expected(i).is_some_and(|t| t <= left));
+        match fits {
+            Some(i) => Some(tokens[i]),
+            None => s.took.iter().all(Option::is_none).then(|| tokens[0]),
+        }
     }
 
     // ----- the door ----------------------------------------------------------
@@ -1136,6 +1193,7 @@ impl Scheduler {
         let mut used_tokens: u32 = 0;
         let mut earliest: u64 = u64::MAX;
         let budget = spec.budget;
+        let ahead = self.ahead(stepper, now_ns);
         for (deadline, _, id, n) in cands {
             if !self.sessions.contains_key(&id) {
                 continue; // failed earlier in this loop
@@ -1165,9 +1223,51 @@ impl Scheduler {
                 }
                 None => continue,
             };
+            // A stepper that runs chunks of prompts apart (`Manifest::chunks`) gets a batch of chunks or a batch
+            // of positions, whichever its most urgent step is, and of chunks as many rows as a program takes.
+            // A stepper runs a batch to its end, so a chunk that could wait (it has no deadline, or a later
+            // one than the step the world is about to give) goes only in a program that will be over by when
+            // that step has to start: the batch is filled to that program's tokens, and where none will be
+            // over the chunk waits.
+            let mut step = step;
+            let chunk = spec.chunks.is_some() && step.0.chunk();
+            if let Some(programs) = &spec.chunks {
+                if steps
+                    .first()
+                    .is_some_and(|first| first.kind.chunk() != chunk)
+                {
+                    self.unmake_step(id, n, &step.0);
+                    continue;
+                }
+                if chunk && steps.len() as u32 >= programs.rows {
+                    self.unmake_step(id, n, &step.0);
+                    break;
+                }
+            }
+            if let (true, Some((due, go))) = (chunk, ahead.filter(|&(due, _)| deadline > due)) {
+                let left = go.saturating_sub(now_ns) as f64 / 1e9;
+                let room = self
+                    .program(stepper, left)
+                    .map(|tokens| tokens.saturating_sub(used_tokens));
+                if room.is_none_or(|room| (step.1.tokens as u32) > room) {
+                    self.unmake_step(id, n, &step.0);
+                    step = match room
+                        .filter(|&room| room > 0)
+                        .and_then(|room| self.make_step(id, n, &spec, room))
+                    {
+                        Some(shorter) => shorter,
+                        None => {
+                            // What it gave way to may never come: the scheduler is woken when that can no
+                            // longer be on time, and waits for it no more.
+                            self.held = Some(self.held.map_or(due, |h| h.min(due)));
+                            continue;
+                        }
+                    };
+                }
+            }
             let (kind, res) = step;
             let next = total + res;
-            if !steps.is_empty() {
+            if !steps.is_empty() && !chunk {
                 let cost = &self.steppers[stepper].cost;
                 if let (Some(t), Some(before)) = (cost.predict(next), cost.predict(total)) {
                     let slack = earliest.min(deadline).saturating_sub(now_ns) as f64 / 1e9;
@@ -1210,9 +1310,9 @@ impl Scheduler {
         // and the batch goes now, as it always did.  Predicted from the steps as made (a prompt's chunk is
         // its tokens, not one), so the steps are made first and unmade if they wait.
         if all_dated && self.world_coming(stepper) {
-            let s = &self.steppers[stepper];
+            let cost = &self.steppers[stepper].cost;
             // No prediction yet (no samples, no period): nothing to wait on, the batch goes.
-            if let Some(predicted) = s.cost.predict(total).or(s.spec.period) {
+            if let Some(predicted) = cost.predict(total).or(spec.period) {
                 let go = earliest.saturating_sub((predicted * 1e9) as u64 + HOLD_GUARD_NS);
                 if go > now_ns {
                     for step in &steps {
@@ -1305,21 +1405,77 @@ impl Scheduler {
         }
     }
 
-    /// Whether a batch of `stepper` has steps still to come from the world: a node of it, not done and not
+    /// Whether node `n` of `session` is a step of `stepper` still to come from the world: not done and not
     /// runnable, behind a stream the client gives and has not closed.  Its next element comes on the world's
-    /// clock, and a batch may wait for it.
+    /// clock.
+    fn coming(&self, session: &Session, n: usize, stepper: StepperId) -> bool {
+        !session.failed
+            && session.steppers[n] == stepper
+            && !session.nodes[n].done()
+            && !self.runnable(session, n)
+            && fed_by_world(session, n)
+            && dated_by_world(session, n)
+    }
+
+    /// Whether a batch of `stepper` has steps still to come from the world, which it may wait for.
     fn world_coming(&self, stepper: StepperId) -> bool {
         self.order.iter().any(|id| {
             let session = &self.sessions[id];
-            !session.failed
-                && (0..session.pipeline.nodes.len()).any(|n| {
-                    session.steppers[n] == stepper
-                        && !session.nodes[n].done()
-                        && !self.runnable(session, n)
-                        && fed_by_world(session, n)
-                        && dated_by_world(session, n)
-                })
+            (0..session.nodes.len()).any(|n| self.coming(session, n, stepper))
         })
+    }
+
+    /// What runs between an element coming from the world and node `n`'s step on it: a step of each node the
+    /// element goes through first.
+    fn upstream(&self, session: &Session, n: usize) -> u64 {
+        let through = session.pipeline.nodes[n].inputs.iter();
+        through
+            .filter_map(|&s| session.pipeline.writer(s))
+            .map(|w| (self.period(session.steppers[w]) * 1e9) as u64 + self.upstream(session, w))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// When a batch of `stepper` has to be over, for the steps the world is about to give it (`coming`): the
+    /// earliest of their deadlines, and when a batch of them has to start to meet it, which is that less what
+    /// they are predicted to take together and the guard, and less what has to run first on what the world
+    /// gives (a stepper that shares its worker with this one waits for this batch too).  A step whose deadline
+    /// has passed is late whatever is done now, and is not waited for: one that never comes holds nothing up
+    /// for longer than that.  None when nothing is coming that can still be on time, or when nothing is known
+    /// of what a step takes.
+    fn ahead(&self, stepper: StepperId, now_ns: u64) -> Option<(u64, u64)> {
+        let s = &self.steppers[stepper];
+        let (mut due, mut start, mut rows) = (u64::MAX, u64::MAX, Resource::default());
+        for id in &self.order {
+            let session = &self.sessions[id];
+            for n in (0..session.nodes.len()).filter(|&n| self.coming(session, n, stepper)) {
+                let pos = session.streams[session.pipeline.nodes[n].outputs[0]].head();
+                if let Some(d) = self.deadline(session, n, pos) {
+                    let d = d.saturating_sub(self.after_batch(session, n));
+                    if d <= now_ns {
+                        continue;
+                    }
+                    due = due.min(d);
+                    start = start.min(d.saturating_sub(self.upstream(session, n)));
+                    // The step as it will be made: with the context the node has now, not all it may come to.
+                    let context = match &session.nodes[n] {
+                        NodeState::Autoregressive {
+                            num_computed_tokens,
+                            base,
+                            ..
+                        } => num_computed_tokens - base,
+                        _ => 0,
+                    };
+                    rows += a_step(&s.spec, context as u64);
+                }
+            }
+        }
+        if due == u64::MAX {
+            return None;
+        }
+        let predicted = s.cost.predict(rows).or(s.spec.period)?;
+        let go = start.saturating_sub((predicted * 1e9) as u64 + HOLD_GUARD_NS);
+        Some((due, go))
     }
 
     fn runnable(&self, session: &Session, n: usize) -> bool {
@@ -1711,7 +1867,23 @@ impl Scheduler {
                 outputs.len()
             ));
         }
-        self.steppers[l.stepper].cost.update(l.resource, elapsed_s);
+        let ran = &mut self.steppers[l.stepper];
+        match &ran.spec.chunks {
+            // A batch of chunks ran as a program, and took what that program takes: longer than before is
+            // believed at once, shorter a little at a time, since it is a bound that is wanted and not a mean.
+            Some(programs) if l.steps.first().is_some_and(|step| step.kind.chunk()) => {
+                let program = programs
+                    .tokens
+                    .iter()
+                    .position(|&t| t as u64 >= l.resource.tokens);
+                if let Some(took) = program.map(|i| &mut ran.took[i]) {
+                    *took = Some(took.map_or(elapsed_s, |was| {
+                        was.max(was + 0.1 * (elapsed_s - was)).max(elapsed_s)
+                    }));
+                }
+            }
+            _ => ran.cost.update(l.resource, elapsed_s),
+        }
         let ran = &mut self.counts.steppers[l.stepper];
         ran.seconds.observe(elapsed_s);
         ran.rows.observe(l.steps.len() as f64);
@@ -2705,6 +2877,7 @@ mod tests {
             decode_steps: 1,
             per_element: 1,
             sliding_window: 0,
+            chunks: None,
         });
         (s, id, kv)
     }
@@ -3576,6 +3749,7 @@ mod tests {
             decode_steps: 1,
             per_element: 1,
             sliding_window: 0,
+            chunks: None,
         });
         s
     }
@@ -3790,6 +3964,7 @@ mod tests {
             decode_steps: 1,
             per_element: 1,
             sliding_window: 0,
+            chunks: None,
         });
         s.steppers[1].spec.advance = Advance::Window {
             stride: 2,
@@ -4028,6 +4203,7 @@ mod tests {
             decode_steps: 1,
             per_element: 1,
             sliding_window: 0,
+            chunks: None,
         });
         let video = |s: &mut Scheduler, id: SessionId, due_ns: u64| {
             let mut p = Pipeline::default();
@@ -4089,6 +4265,7 @@ mod tests {
             decode_steps: 1,
             per_element: 1,
             sliding_window: 0,
+            chunks: None,
         });
         let mut p = Pipeline::default();
         p.outputs = p.add("denoise", "denoise", None, &["out"], 4);
@@ -4232,6 +4409,7 @@ mod stateful_tests {
             decode_steps: 1,
             per_element: 1,
             sliding_window: 0,
+            chunks: None,
         });
         let mut prompts = HashMap::new();
         prompts.insert(0, Payload::Tokens((0..9).collect()));
@@ -4326,6 +4504,7 @@ mod fed_tests {
                 decode_steps: 1,
                 per_element: 1,
                 sliding_window: 0,
+                chunks: None,
             });
         }
         let mut p = Pipeline::default();
@@ -4708,6 +4887,7 @@ mod fed_tests {
                 decode_steps: 1,
                 per_element: 1,
                 sliding_window: 0,
+                chunks: None,
             });
         }
         let mut p = Pipeline::default();
@@ -4760,6 +4940,7 @@ mod fed_tests {
             decode_steps: 1,
             per_element: 1,
             sliding_window: 0,
+            chunks: None,
         });
         s.register(Manifest {
             name: "upstream".into(),
@@ -4777,6 +4958,7 @@ mod fed_tests {
             decode_steps: 1,
             per_element: 1,
             sliding_window: 0,
+            chunks: None,
         });
         let mut p = Pipeline::default();
         let given = p.input("bytes");
@@ -4958,6 +5140,7 @@ mod fed_tests {
                 decode_steps: 1,
                 per_element: 1,
                 sliding_window: 0,
+                chunks: None,
             });
         }
         let mut p = Pipeline::default();
@@ -5053,6 +5236,7 @@ mod fed_tests {
             decode_steps: 1,
             per_element: 1,
             sliding_window: 0,
+            chunks: None,
         });
         (s, page_class)
     }
@@ -5209,6 +5393,7 @@ mod fed_tests {
             decode_steps: 1,
             per_element: 1,
             sliding_window: 0,
+            chunks: None,
         });
         let mut p = Pipeline::default();
         let mic = p.input("mic");
@@ -5421,6 +5606,7 @@ mod fed_tests {
             decode_steps: 1,
             per_element: 0,
             sliding_window: 0,
+            chunks: None,
         });
         let mut p = Pipeline::default();
         let mic = p.input("mic");
@@ -5594,6 +5780,7 @@ mod fed_tests {
             decode_steps: 1,
             per_element: 1,
             sliding_window: 6,
+            chunks: None,
         });
         let mut p = Pipeline::default();
         let mic = p.input("mic");
@@ -5681,6 +5868,7 @@ mod fed_tests {
             decode_steps: 1,
             per_element: 1,
             sliding_window: 6,
+            chunks: None,
         });
         let call = |s: &mut Scheduler, id: u64| {
             let mut p = Pipeline::default();
@@ -5856,6 +6044,148 @@ mod fed_tests {
         call(&mut s, 3).unwrap();
     }
 
+    /// `calls`, on a model that runs chunks of prompts apart, two rows at most, in programs of 2, 4 and 8
+    /// tokens; and a session with `tokens` of prompt and no clock.
+    #[allow(clippy::type_complexity)]
+    fn programs() -> (
+        Scheduler,
+        ClassId,
+        impl Fn(&mut Scheduler, u64) -> Result<(), NotOpened>,
+        impl Fn(&mut Scheduler, u64, usize),
+    ) {
+        let (mut s, page_class, call) = calls();
+        s.steppers[1].spec.chunks = Some(Chunks {
+            rows: 2,
+            tokens: vec![2, 4, 8],
+        });
+        s.steppers[1].took = vec![None; 3];
+        let prompt = |s: &mut Scheduler, id: u64, tokens: usize| {
+            let mut whole = Pipeline::default();
+            whole.outputs = whole.add("lm", "lm", None, &["text"], 64);
+            let sampling = SamplingParams {
+                max_new: 0,
+                ..Default::default()
+            };
+            s.open(
+                id,
+                whole,
+                HashMap::from([(0, Payload::Tokens(vec![5; tokens]))]),
+                HashMap::from([(0, sampling)]),
+                HashMap::new(),
+                HashMap::new(),
+                0,
+                HashMap::new(),
+            )
+            .unwrap();
+        };
+        (s, page_class, call, prompt)
+    }
+
+    /// The batch of the model in `l`, as (session, tokens) a step.
+    fn rows(l: &[Batch]) -> Vec<(u64, usize)> {
+        let of = |step: &Step| match &step.kind {
+            StepKind::Autoregressive { tokens, .. } => (step.session, tokens.len()),
+            _ => unreachable!(),
+        };
+        let model = l.iter().find(|b| b.stepper == 1);
+        model.map_or(Vec::new(), |b| b.steps.iter().map(of).collect())
+    }
+
+    #[test]
+    fn a_stepper_that_runs_chunks_apart_gets_batches_of_one_kind_and_of_a_programs_rows() {
+        let (mut s, page_class, call, prompt) = programs();
+        // Call 1 is under way and has a frame for the model; three sessions have just come, prompts unread.
+        call(&mut s, 1).unwrap();
+        frame(&mut s, page_class, &[1]);
+        s.append(1, 0, &[(Payload::Bytes(vec![0]), 1)]).unwrap();
+        let l = s.schedule(0);
+        s.complete(
+            l[0].id,
+            vec![encode(page_class, &l[0].steps[0].kind)],
+            0.001,
+        )
+        .unwrap();
+        for id in 2..=4 {
+            prompt(&mut s, id, 3);
+        }
+        // The frame's step first, since it came first, and alone; then prompts, two rows at a time.
+        let l = s.schedule(0);
+        assert_eq!(rows(&l), [(1, 1)]);
+        let positions = s.steppers[1].cost.samples();
+        s.complete(l[0].id, vec![StepOutput::Token(7)], 0.001)
+            .unwrap();
+        assert_eq!(s.steppers[1].cost.samples(), positions + 1);
+        let l = s.schedule(0);
+        assert_eq!(rows(&l), [(2, 3), (3, 3)]);
+        // What the prompts took is their program's, the one of eight tokens that holds six, and no part of
+        // what a step of positions is known to take.
+        s.complete(l[0].id, vec![StepOutput::Nothing; 2], 0.5)
+            .unwrap();
+        assert_eq!(s.steppers[1].cost.samples(), positions + 1);
+        // (The call's own prompt was the program of two.)
+        assert_eq!(s.took(1), [(2, Some(0.001)), (4, None), (8, Some(0.5))]);
+        assert_eq!(rows(&s.schedule(0)), [(4, 3)]);
+    }
+
+    #[test]
+    fn a_chunk_gives_way_to_the_frame_a_call_is_about_to_give() {
+        let (mut s, page_class, call, prompt) = programs();
+        // Nothing is known of what a program takes: the smallest goes, which is how it is found out.
+        assert_eq!((s.program(1, 0.050), s.program(1, 0.0)), (Some(2), None));
+        // Call 1 is talking: ten frames a second, frame p due at 1 s and p tenths.  It has given one, and a
+        // step of the model is promised in 10 ms: the next has to start that and the guard before 1.1 s.
+        s.steppers[1].spec.period = Some(0.010);
+        call(&mut s, 1).unwrap();
+        let clock = Clock {
+            start_ns: 1_000_000_000,
+            rate: 10.0,
+            lead_ns: 0,
+        };
+        s.clock(1, 0, clock).unwrap();
+        frame(&mut s, page_class, &[1]);
+        let (due, go) = s.ahead(1, 0).unwrap();
+        assert_eq!(due, 1_100_000_000);
+        assert!(go.abs_diff(due - 10_000_000 - HOLD_GUARD_NS) < 1_000_000);
+        // `at(n)`: n milliseconds before the frame's step has to start.
+        let at = |before: u64| go - before * 1_000_000;
+        // A session comes with twenty tokens of prompt and no clock.  The call's own prompt ran as the
+        // smallest program and took 1 ms.  With 50 ms left the largest goes, taken for four of the smallest
+        // until it has run; it took 30.
+        prompt(&mut s, 2, 20);
+        assert_eq!(s.took(1), [(2, Some(0.001)), (4, None), (8, None)]);
+        let l = s.schedule(at(50));
+        assert_eq!(rows(&l), [(2, 8)]);
+        s.complete(l[0].id, vec![StepOutput::Nothing], 0.030)
+            .unwrap();
+        // With 20 ms, then, not that one, but the one of four tokens, taken for two of the smallest.
+        let l = s.schedule(at(20));
+        assert_eq!(rows(&l), [(2, 4)]);
+        s.complete(l[0].id, vec![StepOutput::Nothing], 0.006)
+            .unwrap();
+        // With half a millisecond none will be over; nor once the frame's step should have started, while
+        // the frame can still be on time.  The scheduler asks to be woken when it no longer can.
+        assert_eq!(rows(&s.schedule(go - 500_000)), []);
+        assert_eq!(rows(&s.schedule(go + 5_000_000)), []);
+        assert_eq!(s.wake(), Some(due));
+        // The frame comes, and its step goes: the prompt is not put before it, nor in its batch.
+        s.append(1, 0, &[(Payload::Bytes(vec![0]), 1)]).unwrap();
+        let l = s.schedule(go - 500_000);
+        s.complete(
+            l[0].id,
+            vec![encode(page_class, &l[0].steps[0].kind)],
+            0.001,
+        )
+        .unwrap();
+        let l = s.schedule(go - 400_000);
+        assert_eq!(rows(&l), [(1, 1)]);
+        s.complete(l[0].id, vec![StepOutput::Token(7)], 0.010)
+            .unwrap();
+        // Had the frame not come by its deadline, nothing would be waited for, and the rest of the prompt
+        // would go as far as the stepper takes: what is late whatever is done holds nothing up.
+        assert_eq!(s.ahead(1, due + 100_000_000), None);
+        assert_eq!(rows(&s.schedule(due + 100_000_000)), [(2, 8)]);
+    }
+
     #[test]
     fn a_window_of_kv_is_bounded_by_the_window_and_a_prompt_longer_than_it() {
         let spec = |sliding_window, max_num_batched_tokens| Manifest {
@@ -5874,6 +6204,7 @@ mod fed_tests {
             decode_steps: 1,
             per_element: 1,
             sliding_window,
+            chunks: None,
         };
         let any = 1 << 30; // a call that may go on as long as it likes
         assert_eq!(
@@ -5922,6 +6253,7 @@ mod fed_tests {
             decode_steps: 1,
             per_element: 1,
             sliding_window: 0,
+            chunks: None,
         });
         let mut p = Pipeline::default();
         let mic = p.input("mic");
@@ -6192,6 +6524,7 @@ mod denoise_reads_tests {
             decode_steps: 1,
             per_element: 1,
             sliding_window: 0,
+            chunks: None,
         });
         s.register(Manifest {
             name: "denoiser".into(),
@@ -6211,6 +6544,7 @@ mod denoise_reads_tests {
             decode_steps: 1,
             per_element: 1,
             sliding_window: 0,
+            chunks: None,
         });
         let mut p = Pipeline::default();
         let encoder = p.add("encoder", "encoder", None, &["text", "hidden"], 1 << 20);

@@ -16,7 +16,8 @@ use crate::count::Histogram;
 use crate::page::Arena;
 use crate::pipeline::{Node, Pipeline, Stream};
 use crate::sched::{
-    Advance, Event, Manifest, NotOpened, Refusal, SamplingParams, Scheduler, StepKind, StepOutput,
+    Advance, Chunks, Event, Manifest, NotOpened, Refusal, SamplingParams, Scheduler, StepKind,
+    StepOutput,
 };
 use crate::stream::{Clock, Element, Payload};
 
@@ -424,7 +425,7 @@ impl PyScheduler {
     /// `lookback` before them and a first step of `first`; or `steps` steps of denoising.  Exactly one.
     #[pyo3(signature = (name, max_num_batched_tokens, max_batch_size, autoregressive=false, stride=0, lookback=0, first=0, steps=0,
                         kv_class=None, tokens_per_page=16, state_bytes_per_token=0, state_pages=None, period=None, budget=None, emit=None,
-                        emit_extra=2, decode_steps=1, per_element=1, sliding_window=0))]
+                        emit_extra=2, decode_steps=1, per_element=1, sliding_window=0, chunk_rows=0, chunk_tokens=vec![]))]
     #[allow(clippy::too_many_arguments)]
     fn register(
         &mut self,
@@ -447,7 +448,15 @@ impl PyScheduler {
         decode_steps: u32,
         per_element: u32,
         sliding_window: u64,
+        chunk_rows: u32,
+        mut chunk_tokens: Vec<u32>,
     ) -> PyResult<usize> {
+        chunk_tokens.sort_unstable();
+        chunk_tokens.dedup();
+        let chunks = (chunk_rows > 0 && !chunk_tokens.is_empty()).then_some(Chunks {
+            rows: chunk_rows,
+            tokens: chunk_tokens,
+        });
         let advance = match (autoregressive, stride, steps) {
             (true, 0, 0) => Advance::Autoregressive,
             (false, 1.., 0) => Advance::Window {
@@ -488,11 +497,18 @@ impl PyScheduler {
             decode_steps,
             per_element,
             sliding_window,
+            chunks,
         }))
     }
 
     fn stepper(&self, name: &str) -> Option<usize> {
         self.inner.stepper(name)
+    }
+
+    /// Seconds each of a stepper's programs of chunks was last seen to take, by its tokens: [(tokens, seconds
+    /// or None)].  Empty for a stepper that has none.
+    fn took(&self, stepper: usize) -> Vec<(u32, Option<f64>)> {
+        self.inner.took(stepper)
     }
 
     #[pyo3(signature = (stepper, tokens, tokens_ctx, state_bytes, rows=1))]

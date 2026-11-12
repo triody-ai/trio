@@ -39,7 +39,7 @@ import torch
 import torch.nn.functional as F
 
 from ..batch import ArBatch, Sampling
-from ..graph import BUCKETS, DecodeGraphs, PrefillGraphs, capturing
+from ..graph import BUCKETS, PREFILL_BUCKETS, DecodeGraphs, PrefillGraphs, capturing
 from ..kernels import select
 from ..kernels.sample import sample
 from ..stepper import Binding, Manifest, Stepper
@@ -61,6 +61,7 @@ SILENCE = (948, 243, 1178, 546, 1736, 1030, 1978, 2008)
 SINE = (430, 1268, 381, 1611, 1095, 1495, 56, 472)
 #: Half a second of silence either side of the text prompt.
 SILENCE_FRAMES = int(0.5 * FRAME_RATE)
+PREFILL_ROWS = 16  # the rows of prompt a prefill graph is captured for
 
 MOSHI_NAME = "model.safetensors"
 MIMI_NAME = "tokenizer-e351c8d8-checkpoint125.safetensors"
@@ -400,7 +401,11 @@ class Moshi(Stepper):
         # holds `context` frames of KV (the reference's ring cache, without its pinning of the system prompt).
         self.manifest = Manifest(name=m.name, autoregressive=True, max_num_batched_tokens=m.max_num_batched_tokens, max_batch_size=m.max_batch_size, kv_page_bytes=m.kv_page_bytes, tokens_per_page=m.tokens_per_page,
                                  state_bytes_per_token=m.state_bytes_per_token,
-                                 sliding_window=self.cfg.context)
+                                 sliding_window=self.cfg.context,
+                                 # A batch is the captured decode graph or a prefill graph: frames beside a prompt
+                                 # would all run as a prefill, and more rows of prompt than a graph has, as none.
+                                 chunk_rows=min(m.max_batch_size, PREFILL_ROWS),
+                                 chunk_tokens=tuple(b for b in PREFILL_BUCKETS if b <= m.max_num_batched_tokens))
         self.trace: list | None = None  # a bench sets a list: the first steps' parts, timed
         #: What a call may ask of the model, in the words voice-agent frameworks ask in (LiveKit's
         #: RealtimeCapabilities): the server says them when a line opens, and refuses what is not among them
@@ -537,7 +542,7 @@ class Moshi(Stepper):
             max_pages = min(-(-lm.cfg.max_position // lm.tpp), 8192)
             self.graphs = DecodeGraphs(self._decode, b.device, lm.manifest.max_batch_size, max_pages, lm.tpp, lm.ppc, scratch)
             self.graphs.capture()
-            self.prefill = PrefillGraphs(self._prompt, b.device, min(lm.manifest.max_batch_size, 16), lm.manifest.max_num_batched_tokens,
+            self.prefill = PrefillGraphs(self._prompt, b.device, min(lm.manifest.max_batch_size, PREFILL_ROWS), lm.manifest.max_num_batched_tokens,
                                          max_pages, lm.tpp, lm.ppc, scratch, hidden=self.cfg.dim, dtype=self.dtype)
             self.prefill.capture()
             self._capture_depformer()
