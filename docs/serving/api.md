@@ -331,29 +331,77 @@ Every message is a JSON object with a `type`. Audio both ways is PCM16,
 
 A server without a full-duplex model closes the socket with code 1008.
 
-A call the server cannot take is [refused at the door](#refused-at-the-door)
-when it sends `session.update`: an `error` whose `error` is the same
-object a 503 carries, with `"retryable": true`, and the socket closed with
-code 1013 (try again later).
+Nothing a client sends is met with silence. The line says what the model
+can do before it is asked, and what is asked beyond that is refused out
+loud while the call goes on.
+
+### What the server says first
+
+```json
+{"type": "session.created", "session": {
+  "object": "realtime.session", "model": "nvidia/personaplex-7b-v1", "voices": ["NATF0", "NATF1"],
+  "capabilities": {"audio_output": true, "supports_overlapping_speech": true,
+                   "turn_detection": false, "user_transcription": false, "message_truncation": false,
+                   "mutable_instructions": false, "mutable_chat_context": false, "mutable_tools": false,
+                   "manual_function_calls": false, "auto_tool_reply_generation": false}}}
+```
+
+`capabilities` is the model's own account of itself, in the words
+voice-agent frameworks ask in (LiveKit's `RealtimeCapabilities`), so a
+client can tell what it may use without trying it. PersonaPlex speaks,
+and may be spoken over, yielding on its own; and that is all. It detects
+no turns, because a full-duplex model has none; it does not transcribe
+the caller; who it is is said once, when the call begins, and nothing of
+a call's session changes while it is open; it calls no tools.
 
 ### What the client sends
 
 | `type` | |
 |---|---|
-| `session.update` | The first message, once. `session` holds `voice` (the server's first unless said), `instructions` (who the model is; empty unless said) and `temperature` (0.7). It opens the call. Later ones are not read. |
+| `session.update` | Once: it opens the call. `session` holds `voice` (the server's first unless said), `instructions` (who the model is; empty unless said) and `temperature` (0.7). The call may be [refused at the door](#refused-at-the-door): an `error` with `"retryable": true`, and the socket closed with code 1013 (try again later). |
 | `input_audio_buffer.append` | `audio`: the microphone, as it is heard. Pieces of any size; the server cuts frames of 80 ms (1920 samples) from them on its own beat. |
 | `input_audio_buffer.commit` | Hangs up: what was given goes in, and the call ends when the model has answered it. Closing the socket also ends the call, at once. |
-| `response.cancel` | Accepted, and does nothing: the model yields on its own when spoken over. |
+
+Anything else is answered with an `error` whose `code` is
+`not_supported`, and the call goes on: a second `session.update` (a
+call's session is what it began with), `response.cancel` (the model
+yields on its own when it is spoken over, so there is no response to
+cancel), an event this model has no use for (`conversation.item.create`,
+a tool's result). Audio sent when no call is open, as a client still
+does for a moment after it hangs up, is dropped without remark.
 
 ### What the server sends
 
 | `type` | |
 |---|---|
-| `session.updated` | After `session.update`: `session.id` and `session.voice`. Later ones carry advice, below. |
+| `session.created` | When the line opens: what it is and what it can do, above. |
+| `session.updated` | After `session.update`: `session.id` and `session.voice`. Later ones tell the call where it stands, below. |
 | `response.output_audio.delta` | `delta`: a frame of the model's speech, 80 ms. One for every frame of microphone, whether or not the model is talking. |
 | `response.output_audio_transcript.delta` | `delta`: a piece of what the model is saying, as text. |
-| `error` | `error.message`: the call failed. |
+| `error` | Below. |
 | `response.done` | The call is over. |
+
+### A call's errors
+
+```json
+{"type": "error", "error": {"message": "...", "type": "invalid_request_error", "code": "not_supported", "retryable": false}}
+```
+
+`code` says which in a word, and `retryable` whether the same call is
+worth making again: here, a little later, or at another server.
+
+| `code` | `retryable` | | The call |
+|---|---|---|---|
+| `sessions`, `memory`, `late` | yes | [Refused at the door](#refused-at-the-door). | was never begun; the socket closes, 1013 |
+| `closing` | yes | The server is shutting down. | is over; the socket closes, 1013 if it was refused, 1001 if it was cut off |
+| `not_supported` | no | It asked for what this model does not do. | goes on |
+| `idle` | no | It sent no audio for `--idle-timeout` seconds (300 unless said). A line that never opens a call is as quiet. | is over; the socket closes, 1008 |
+| `session_expired` | no | It has lasted `--max-session-seconds`, where the server has set that. | is hung up on as it would hang up itself: the model is heard out, then `response.done`, and the socket closes, 1000 |
+| `failed` | no | The engine failed it; `message` says how. | is over |
+
+A call that has stopped reading, with two seconds of what the model said
+left unread, is hung up on without being told, since it is not
+listening: the socket closes, 1008.
 
 ### Keeping time
 

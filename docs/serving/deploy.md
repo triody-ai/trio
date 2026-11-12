@@ -110,6 +110,18 @@ it:
   `--sessions` to what `cesium bench` measured and leave this as the net
   under it.
 
+### How long a call may hold its slot
+
+A call holds a slot while it is open, and three kinds held theirs for
+nobody. Each is ended, and what ends it is [said to it](api.md#a-calls-errors)
+where it is there to hear:
+
+| | Default | |
+|---|---|---|
+| `--idle-timeout` | 300 s | A line that sends no audio this long is hung up on. 0: any. |
+| `--max-session-seconds` | none | A call that has lasted this long is told, and hung up on once the model has been heard out. |
+| (no flag) | 2 s | A call that leaves this much of what the model said unread has stopped listening, and is let go of. |
+
 `--max-num-batched-tokens` (8192 by default) is how many tokens one batch
 of a language model may hold, as in vLLM.
 

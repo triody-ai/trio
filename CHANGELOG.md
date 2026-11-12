@@ -54,6 +54,22 @@ much of that late, how it ended. Every request has a name, the
 back and its sessions are logged under. The docs have a page for all of
 it, [In production](docs/serving/production.md).
 
+A call is not silent, unread or open for ever. It holds a slot while it
+is open, so a line that sends no audio for `--idle-timeout` seconds (300
+unless said) is told so and hung up on; a call that has left two seconds
+of what the model said unread is let go of, where its frames were queued
+without end; and with `--max-session-seconds` a call that reaches it is
+told (`session_expired`) and hung up on as it would hang up itself.
+
+Nothing a call asks is met with silence. A line says what it is when it
+opens (`session.created`): the model, its voices, and what the model can
+do, in the words voice-agent frameworks ask in. What is asked beyond
+that, a second `session.update`, `response.cancel`, an event the model
+has no use for, was taken and dropped; it is refused out loud now, an
+`error` whose `code` is `not_supported`, and the call goes on. Every
+`error` a call is told has a `code` and says whether trying again is
+worth it (`retryable`).
+
 A server told to stop (`SIGTERM`) does not drop its sessions. It shuts
 its door, tells every call how long it has (`session.updated` with
 `closing_ms`), waits for the sessions that are open to end, at most

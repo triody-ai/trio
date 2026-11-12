@@ -162,10 +162,19 @@ cesium bench personaplex --url http://localhost:8000  # against one already runn
   last is the machine out of time, which the server foresees; a step that
   stalls it does not, and between the capacity above and that, frames are
   late. Set `--sessions` to what `cesium bench` measures.
-- `response.cancel` is accepted and does nothing. The model yields on its
-  own when it is spoken over; it was trained to.
-- The reference re-encodes the system prompt in front of its context
-  window on a long call; cesium does not yet.
+- A call that sends no audio for five minutes is hung up on
+  (`--idle-timeout`), and so is one that has stopped reading what the
+  model says. A call may last as long as it likes unless the server sets
+  `--max-session-seconds`.
+- The model speaks, and may be spoken over, and that is all it does: the
+  line says so when it opens (`session.created`, `capabilities`).
+  `response.cancel` is refused, `not_supported`: the model yields on its
+  own when it is spoken over; it was trained to. So is a second
+  `session.update`: who the model is is said once, when the call begins.
+- A call keeps the last 2.7 minutes in mind, and after that the system
+  prompt, the voice and the role, is no longer among them. The reference
+  now keeps the prompt's KV in front of its window on a long call;
+  cesium does not yet, so a persona weakens as a call goes on.
 - Mimi runs as kyutai ships it, a slot a call. Its state is in the
   package's objects, not in pages.
 - The greedy output agrees with NVIDIA's own loop token for token for the
