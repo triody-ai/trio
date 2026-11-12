@@ -158,9 +158,15 @@ class Session:
     note: str = ""
 
 
+def bearer(api_key: str | None) -> dict:
+    """What a server that asks for a key is asked with."""
+    return {"Authorization": f"Bearer {api_key}"} if api_key else {}
+
+
 @dataclass
 class Room:
     api_base: str
+    api_key: str | None = None  # the server's, if it asks for one
     kind: str | None = None  # None: the server makes nothing a room can hold many of at once (or is not there)
     model: str = ""
     voices: list[str] = field(default_factory=list)
@@ -361,7 +367,9 @@ class Room:
         other = s.id + 1 if s.id % 2 else s.id - 1  # `self.other`, whether or not it has come yet
         frames = int(random.uniform(90, 180) / PERIOD)  # a call lasts a minute and a half to three
         session = {"instructions": random.choice(ROLES)}  # in the server's own voice
-        async with websockets.connect(url, compression=None, max_size=None) as ws:
+        # The key rides in a header only where there is one: a websockets without the argument still calls.
+        keyed = {"additional_headers": bearer(self.api_key)} if self.api_key else {}
+        async with websockets.connect(url, compression=None, max_size=None, **keyed) as ws:
             await ws.send(json.dumps({"type": "session.update", "session": session}))
             while (msg := json.loads(await ws.recv())).get("type") != "session.updated":
                 if msg.get("type") == "error":
@@ -427,7 +435,7 @@ class Room:
         body = {"model": self.model, "messages": [{"role": "user", "content": random.choice(QUESTIONS)}], "stream": True,
                 "max_tokens": 256}
         asked = time.monotonic()
-        async with httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10)) as http:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10), headers=bearer(self.api_key)) as http:
             async with http.stream("POST", f"{self.api_base}/v1/chat/completions", json=body) as r:
                 if r.status_code != 200:
                     raise RuntimeError(refusal(await r.aread()))
@@ -450,7 +458,7 @@ class Room:
         if self.voices:
             body["voice"] = random.choice(self.voices)
         asked = time.monotonic()
-        async with httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10)) as http:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10), headers=bearer(self.api_key)) as http:
             async with http.stream("POST", f"{self.api_base}/v1/audio/speech", json=body) as r:
                 if r.status_code != 200:
                     raise RuntimeError(refusal(await r.aread()))

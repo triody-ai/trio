@@ -139,11 +139,29 @@ cesium serve ./my-voice --pipeline orpheus
 
 ## Where it listens
 
-`--host` (0.0.0.0 by default) and `--port` (8000). The server asks for no
-key and speaks plain HTTP; put it behind your own proxy for either. The
-[playground](../get_started/playground.md) listens on a port of its own
-(7860); a browser gives a page the microphone only on `localhost` or over
-HTTPS, so its page for a full-duplex model needs one of the two.
+`--host` (0.0.0.0 by default) and `--port` (8000). Unless told, the
+server asks for no key and speaks plain HTTP.
+
+```bash
+cesium serve <model> --api-key "$KEY"                               # or CESIUM_API_KEY in the environment
+cesium serve <model> --ssl-keyfile key.pem --ssl-certfile cert.pem
+```
+
+With `--api-key`, everything under `/v1` is asked for with it
+(`Authorization: Bearer <key>`, which is what OpenAI's clients send as
+`api_key`), and is a 401 without. The probes and `/metrics` are not under
+`/v1` and ask for none: what watches a server is not what uses it. It is
+one key for the whole server, a lock on a door that is not on the open
+internet; who may come in, how often, and what each may do are
+[a gateway's](production.md#what-a-gateway-is-for). With the two `--ssl`
+flags the server speaks HTTPS, and calls are `wss://`.
+
+The [playground](../get_started/playground.md) listens on a port of its
+own (7860), and carries the server's key for its pages
+(`python playground/app.py --api-key`); a browser gives a page the
+microphone only on `localhost` or over HTTPS, so its page for a
+full-duplex model needs one of the two. `cesium bench --url` reads the
+key from `CESIUM_API_KEY`.
 
 `GET /health` answers once the model is loaded and warm.
 

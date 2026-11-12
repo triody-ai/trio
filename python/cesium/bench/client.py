@@ -14,6 +14,7 @@ import asyncio
 import base64
 import gc
 import json
+import os
 import time
 import uuid
 from dataclasses import dataclass, field, replace
@@ -22,6 +23,9 @@ import httpx
 
 from .ruler import Record, read
 from .workload import Session, Workload
+
+#: What a server that asks for a key is asked with: $CESIUM_API_KEY, the server's `cesium serve --api-key`.
+KEY = {"Authorization": f"Bearer {os.environ['CESIUM_API_KEY']}"} if os.environ.get("CESIUM_API_KEY") else {}
 
 
 @dataclass
@@ -142,7 +146,8 @@ async def call(url: str, w: Workload, i: int, s: Session, t0: float, run: Run, m
     opened = t0 + s.at + w.request.get("settle", 0.0)
     heard = 0
     try:
-        async with websockets.connect(url.replace("http", "ws", 1) + "/v1/realtime", max_size=None) as ws:
+        keyed = {"additional_headers": KEY} if KEY else {}
+        async with websockets.connect(url.replace("http", "ws", 1) + "/v1/realtime", max_size=None, **keyed) as ws:
             await ws.send(json.dumps({"type": "session.update", "session": session}))
             while (msg := json.loads(await ws.recv())).get("type") != "session.updated":
                 pass
@@ -228,7 +233,7 @@ async def _drive(url: str, model: str, w: Workload, sessions: list[Session]) -> 
         run.records.sort(key=lambda r: (r.session, r.stream, r.pos))
         return run
     limits = httpx.Limits(max_connections=None, max_keepalive_connections=0)
-    async with httpx.AsyncClient(limits=limits) as client:
+    async with httpx.AsyncClient(limits=limits, headers=KEY) as client:
         t0 = time.perf_counter()
         await asyncio.gather(*(session(client, url, model, w, i, s, t0, run) for i, s in enumerate(sessions)))
     run.records.sort(key=lambda r: (r.session, r.stream, r.pos))

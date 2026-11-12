@@ -38,6 +38,7 @@ playground/start.sh Qwen/Qwen2.5-0.5B-Instruct
 | Argument | Default | |
 |---|---|---|
 | `--api-base` | `$CESIUM_API_BASE`, or `http://localhost:8000` | The server. It may be on another machine. |
+| `--api-key` | `$CESIUM_API_KEY` | The server's key, if it was started with one (`cesium serve --api-key`). The playground carries it; the pages never have it. |
 | `--host` | `127.0.0.1` | The address the pages are served on. |
 | `--port` | `7860` | |
 

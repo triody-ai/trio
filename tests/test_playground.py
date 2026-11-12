@@ -96,6 +96,37 @@ def pair(request):
     stop_server()
 
 
+def test_a_server_that_asks_for_a_key_is_asked_with_it():
+    """The key is the playground's to carry (`--api-key`): what a page asks goes on to the server with it, a
+    request or a call, and the page never has it."""
+    asked = []
+
+    async def models(request):
+        asked.append(request.headers.get("authorization"))
+        return JSONResponse({"object": "list", "data": [{"id": "tiny", "pipelines": ["realtime"], "inputs": [], "voices": []}]})
+
+    async def call(ws):
+        asked.append(ws.headers.get("authorization"))
+        await ws.accept()
+        await ws.send_text(json.dumps({"type": "response.done"}))
+        await ws.close()
+
+    server, stop_server = up(Starlette(routes=[Route("/v1/models", models), WebSocketRoute("/v1/realtime", call)]))
+    url, stop = up(playground.create_app(server, api_key="sesame"))
+
+    async def dial():
+        async with websockets.connect("ws" + url[4:] + "/v1/realtime") as ws:
+            return json.loads(await ws.recv())
+
+    try:
+        assert httpx.get(url + "/v1/models").status_code == 200
+        assert asyncio.run(dial()) == {"type": "response.done"}
+    finally:
+        stop()
+        stop_server()
+    assert asked == ["Bearer sesame", "Bearer sesame"]
+
+
 def test_the_page_and_what_it_loads_are_served(pair):
     r = httpx.get(pair[0] + "/")
     assert r.status_code == 200 and "<html" in r.text

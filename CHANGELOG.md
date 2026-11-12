@@ -70,6 +70,14 @@ has no use for, was taken and dropped; it is refused out loud now, an
 `error` a call is told has a `code` and says whether trying again is
 worth it (`retryable`).
 
+One key, and TLS, as vLLM and SGLang have them. `cesium serve
+--api-key` (or `CESIUM_API_KEY`) is asked for under `/v1`
+(`Authorization: Bearer`), a 401 without; the probes and `/metrics` ask
+for none. `--ssl-keyfile` and `--ssl-certfile` serve over HTTPS. The
+playground carries the key for its pages (`--api-key`), and `cesium
+bench --url` reads it from the environment. Who may use a server, how
+much, and what a key may do stay a gateway's.
+
 A server told to stop (`SIGTERM`) does not drop its sessions. It shuts
 its door, tells every call how long it has (`session.updated` with
 `closing_ms`), waits for the sessions that are open to end, at most

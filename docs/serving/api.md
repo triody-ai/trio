@@ -3,7 +3,10 @@
 The server speaks OpenAI's API where OpenAI has one for the job: chat,
 completions, speech, images, videos and realtime. OpenAI's clients work
 against it with `base_url="http://localhost:8000/v1"` and any key; the
-server asks for none.
+server asks for none unless it was started with one
+([`--api-key`](deploy.md#where-it-listens)), and then everything under
+`/v1` is a 401 without it: `Authorization: Bearer <key>`, which is what
+OpenAI's clients send.
 
 A server serves one model. The `model` field of a request is not read.
 

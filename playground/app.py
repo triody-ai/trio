@@ -37,7 +37,7 @@ from starlette.staticfiles import StaticFiles
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 sys.path.insert(0, str(Path(__file__).parent))  # a program, not a package: its other file is beside it
-from room import Room  # noqa: E402
+from room import Room, bearer  # noqa: E402
 
 FRONTEND = Path(__file__).parent / "frontend"
 #: Headers that belong to one connection, not to the message: they are not passed on.
@@ -45,17 +45,17 @@ HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", 
        "transfer-encoding", "upgrade", "host", "content-length"}
 
 
-def create_app(api_base: str, client: httpx.AsyncClient | None = None) -> Starlette:
+def create_app(api_base: str, client: httpx.AsyncClient | None = None, api_key: str | None = None) -> Starlette:
     """The playground of the server at `api_base`.  `client` is how that server is reached, when it is not over
-    the network (a test's)."""
+    the network (a test's).  `api_key`: the server's, if it asks for one; the pages never see it."""
     api_base = api_base.rstrip("/")
     # No read timeout: an answer takes as long as it takes, and a video is minutes.
-    http = client or httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10))
+    http = client or httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10), headers=bearer(api_key))
 
     def unreachable(err: Exception) -> str:
         return f"no cesium server answers at {api_base} ({type(err).__name__}: {err})"
 
-    room = Room(api_base)
+    room = Room(api_base, api_key)
     watching: set[WebSocket] = set()
 
     async def watch(ws: WebSocket):
@@ -136,7 +136,8 @@ def create_app(api_base: str, client: httpx.AsyncClient | None = None) -> Starle
         url = "ws" + api_base[4:] + ws.url.path + (f"?{ws.url.query}" if ws.url.query else "")
         try:
             # No compression, as the server has none: what a call sends is PCM.
-            server = await websockets.connect(url, compression=None, max_size=None)
+            keyed = {"additional_headers": bearer(api_key)} if api_key else {}
+            server = await websockets.connect(url, compression=None, max_size=None, **keyed)
         except Exception as err:
             await ws.send_text(json.dumps({"type": "error", "error": {"message": unreachable(err)}}))
             return await ws.close()
@@ -180,6 +181,8 @@ def main() -> None:
     p = argparse.ArgumentParser(description="The cesium playground: a server tried from a browser.")
     p.add_argument("--api-base", default=os.environ.get("CESIUM_API_BASE", "http://localhost:8000"),
                    help="the cesium server (default: $CESIUM_API_BASE, or http://localhost:8000)")
+    p.add_argument("--api-key", default=os.environ.get("CESIUM_API_KEY"),
+                   help="the server's key, if it asks for one (cesium serve --api-key): $CESIUM_API_KEY unless said")
     p.add_argument("--host", default="127.0.0.1", help="the address the pages are served on")
     p.add_argument("--port", type=int, default=7860)
     a = p.parse_args()
@@ -187,7 +190,7 @@ def main() -> None:
         sys.exit(f"--api-base is a URL, like http://localhost:8000; got {a.api_base!r}")
     host = "localhost" if a.host in ("0.0.0.0", "::") else a.host
     print(f"\n  cesium playground\n\n  open     http://{host}:{a.port}\n  server   {a.api_base}\n", file=sys.stderr)
-    uvicorn.run(create_app(a.api_base), host=a.host, port=a.port, log_level="warning", ws_per_message_deflate=False)
+    uvicorn.run(create_app(a.api_base, api_key=a.api_key), host=a.host, port=a.port, log_level="warning", ws_per_message_deflate=False)
 
 
 if __name__ == "__main__":

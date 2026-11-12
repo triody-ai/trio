@@ -99,3 +99,19 @@ GPU.
 
 A MiniMax-H3 server keeps each video's status instead
 ([`GET /v1/videos/{id}`](api.md#get-v1videosid)).
+
+## What a gateway is for
+
+cesium keeps what needs a session's state and its clock: who is let in,
+what is late, when the server may go. What needs to know who is asking,
+how many servers there are, or what network a call comes over is not an
+engine's, and cesium does not do it:
+
+| | Whose |
+|---|---|
+| Who may use the server, per-key limits, quotas, billing | A gateway's. cesium has [one key](deploy.md#where-it-listens) for the whole server, and gives every session's count and length in [its log](#a-line-a-session). |
+| Which server a session goes to, and how many servers there are | A balancer's and an autoscaler's. cesium tells them what they need: [`/ready`](api.md#ready), `cesium:sessions_free`, and a refusal that says try another. |
+| WebRTC, SIP, telephone codecs, resampling | A voice framework's. cesium speaks one wire format, and is a backend to one. |
+| Running the tools a model calls | The client's. |
+
+This is where vLLM and SGLang draw the line too.
