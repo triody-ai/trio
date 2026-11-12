@@ -18,6 +18,7 @@ from cesium.server import Server, create_app  # noqa: E402
 from cesium.stepper import Binding, Manifest, Stepper  # noqa: E402
 
 from test_moshi import CARD, checkpoint, tiny_lm, voice  # noqa: E402
+from test_server import session_log  # noqa: E402
 
 MB = 1 << 20
 FRAME = bytes(2 * pp.FRAME)  # 80 ms of silence, PCM16
@@ -119,6 +120,27 @@ def test_a_call_is_answered_frame_for_frame(calls):
         while ws.receive_json()["type"] != "response.done":
             pass
     assert emptied(server)
+
+
+def test_a_call_leaves_a_line_that_says_how_it_ended(calls):
+    client, server = calls
+    with session_log() as lines:
+        with client.websocket_connect("/v1/realtime", headers={"X-Request-Id": "dial-1"}) as ws:
+            call(ws)
+            talk(ws, 4)
+            ws.send_json({"type": "input_audio_buffer.commit"})  # hung up as the protocol has it
+            while ws.receive_json()["type"] != "response.done":
+                pass
+        with client.websocket_connect("/v1/realtime") as ws:
+            call(ws)
+            talk(ws, 4)  # and by going away
+        assert emptied(server)
+    heard_out, gone = lines
+    assert (heard_out["request"], heard_out["pipeline"], heard_out["ended"]) == ("dial-1", "personaplex", "finished")
+    assert gone["ended"] == "aborted" and len(gone["request"]) == 32
+    # A call's frames have a clock from its first, so what its listener got after its time is counted.
+    for line in lines:
+        assert line["positions"] >= 6 and 0 <= line["late"] <= line["positions"] and line["seconds"] > 0.2
 
 
 def test_a_call_more_than_the_server_holds_is_refused_alone(calls):

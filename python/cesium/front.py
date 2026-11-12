@@ -11,11 +11,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import sys
 import time
+import uuid
+from contextvars import ContextVar
 
 import uvicorn
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse
 from starlette.routing import Route
@@ -42,6 +46,32 @@ def refusal(why: str) -> dict:
 async def _refused(_: Request, refused: Refused) -> JSONResponse:
     # 503, as vLLM and SGLang answer a full queue: the client, or the balancer before it, tries another server.
     return JSONResponse({"error": refusal(refused.args[0])}, status_code=503)
+
+
+#: The request being answered, by name: its client's (the X-Request-Id it sent) or one given it here.  What a
+#: request's sessions are logged under, and what its answer carries back.
+request: ContextVar[str | None] = ContextVar("request", default=None)
+
+
+class _Named:
+    """Every request has a name, so that what a client saw and what the server wrote down can be put together:
+    the X-Request-Id it came with, or one made for it, is the request's (`request`) and goes back on its answer."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] not in ("http", "websocket"):
+            return await self.app(scope, receive, send)
+        name = dict(scope["headers"]).get(b"x-request-id", b"").decode("latin-1") or uuid.uuid4().hex
+        request.set(name)
+
+        async def named(message) -> None:
+            if message["type"] in ("http.response.start", "websocket.accept"):
+                message = {**message, "headers": [*message.get("headers", []), (b"x-request-id", name.encode("latin-1"))]}
+            await send(message)
+
+        await self.app(scope, receive, named)
 
 
 def exposition(counts: dict) -> str:
@@ -118,7 +148,7 @@ def app(engine: Engine, routes: list) -> Starlette:
         return PlainTextResponse(exposition(engine.counts()), media_type="text/plain; version=0.0.4; charset=utf-8")
 
     return Starlette(routes=[Route("/health", health), Route("/ready", ready), Route("/metrics", metrics), *routes],
-                     exception_handlers={Refused: _refused})
+                     exception_handlers={Refused: _refused}, middleware=[Middleware(_Named)])
 
 
 #: Seconds a server that is going gives what is still being written, once it has waited for its sessions.
@@ -173,6 +203,10 @@ class Leaving(uvicorn.Server):
 def serve(app: Starlette, engine: Engine, host: str, port: int, shutdown_timeout: float = 30.0) -> None:
     """Serve `app` until the process is told to go or its engine breaks, and leave as `Leaving` does.  A server
     whose engine broke ends with a status that is not 0, and says why: whoever restarts processes restarts it."""
+    # A line a session, as each is let go of, beside the line a request uvicorn writes.
+    sessions = logging.getLogger("cesium.sessions")
+    sessions.addHandler(logging.StreamHandler(sys.stderr))
+    sessions.setLevel(logging.INFO)
     # No compression on WebSockets: what a call sends is PCM, which deflate spends a core on for nothing.
     config = uvicorn.Config(app, host=host, port=port, log_level="info", ws_per_message_deflate=False,
                             timeout_graceful_shutdown=GRACE)

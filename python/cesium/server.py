@@ -13,6 +13,7 @@ import base64
 import gc
 import io
 import json
+import logging
 import os
 import sys
 import threading
@@ -42,6 +43,12 @@ from .tokenizer import Detokenizer, Tokenizer
 #: then plus its place in the speech, and the deadline is inherited up the graph.  The scheduler
 #: then serves first the stream about to run dry, and a new session's first words.
 PLAYBACK_S = 0.3
+
+#: A line a session, when the server lets go of it (`Session.close`): JSON, for whoever looks one up afterwards.
+#: `late` is what its reader got after its time, so it counts the server's own delay with the engine's:
+#: /metrics counts the engine's alone, and the two apart are the server's.  `cesium serve` writes them to
+#: stderr; nothing does unless told.
+sessions = logging.getLogger("cesium.sessions")
 
 #: Calls a full-duplex server takes at once unless told (`cesium serve --sessions`): each has a slot set aside
 #: for it when the server starts.
@@ -209,6 +216,8 @@ class Server:
                     clock = Clock(now + period, 1 / period, lead=period / 8)
                     self.engine.clock(session, "mic", clock)
                     self.engine.clock(session, "mimi_dec.pcm", clock)
+                    if (call := self.held.get(session)) is not None:
+                        call.clocks["mimi_dec.pcm"] = clock
                 if moved or mic.heard == 1:
                     # Where the call's audio is on that clock: this much silence is in it, so its frames end
                     # that long before the ones the client counts.  Said whenever it changes.
@@ -341,15 +350,22 @@ class Session:
     Reading it (`async for`) gives the engine's events to the last, "finished" or "failed".  Whoever is done
     with it lets go of it (`close`), and whoever drops it has: the server knows its sessions without keeping
     them (`Server.held` is weak), so a session lives as long as someone is there to hear it, and the engine
-    stops one nobody is."""
+    stops one nobody is.
+
+    Let go of, a session leaves a line in the log (`sessions`): what it was, how long it was open, how much of
+    it was read and how much of that after its time, and how it ended."""
 
     def __init__(self, server: Server, pipeline_: pipelines.Pipeline, prompts: dict, sampling: dict | None = None,
                  clocks: dict | None = None, conds: dict | None = None, inputs: dict | None = None):
         self.server, self.pipeline, self.prompts, self.sampling = server, pipeline_, prompts, sampling or {}
         self.events: asyncio.Queue = asyncio.Queue()
-        self.over = False  # its last event has been read
+        self.over: str | None = None  # how it ended, once its last event has been read: "finished" or "failed"
         self.open = False  # the engine has it, under `id`
         self.line: WebSocket | None = None  # a call's socket: where the server says what it has to say to it
+        #: Its streams' clocks, by name: an element read after its time is late.  A call's is set at its first frame.
+        self.clocks: dict[str, Clock] = dict(clocks or {})
+        self.began, self.positions, self.late = time.monotonic(), 0, 0
+        self.request = front.request.get()  # the request it was opened for, by name
         server.loop = asyncio.get_running_loop()  # where the engine's events are delivered
         # Opened and held in one turn of the loop: its first event is delivered on a later one, and finds it.
         self.id = server.engine.open(pipeline_, prompts, sampling, clocks, conds=conds, inputs=inputs)
@@ -367,18 +383,28 @@ class Session:
         except BaseException:  # its reader was cancelled: the client has gone
             self.close()
             raise
-        self.over = e[0] != "output"
-        if self.over:
+        if e[0] == "output":
+            self.positions += 1
+            clock = self.clocks.get(e[2])
+            if clock is not None and time.monotonic() > clock.start + e[3] / clock.rate:
+                self.late += 1
+        else:
+            self.over = e[0]
             self.close()
         return e
 
-    def close(self) -> None:
-        """Let go of it, once: the server holds it no more, and the engine stops it if it has not ended."""
+    def close(self, how: str = "aborted") -> None:
+        """Let go of it, once: the server holds it no more, and the engine stops it if it has not ended.  `how`:
+        why, if it had not, in a word: it is counted and logged as over by that."""
         if self.open:
             self.open = False
             self.server.held.pop(self.id, None)
             if not self.over:
-                self.server.engine.abort(self.id)
+                self.server.engine.abort(self.id, how)
+            sessions.info(json.dumps({
+                "session": self.id, "request": self.request, "pipeline": self.server.pipeline,
+                "seconds": round(time.monotonic() - self.began, 3), "positions": self.positions, "late": self.late,
+                "ended": self.over or how}))
             self.server.rest()
 
     __del__ = close
@@ -540,6 +566,7 @@ async def _run(server: Server, request: Request, session: Session, body: dict):
     speaking = len(session.prompts) > 1  # a talker node has a prompt too
     c = Completion(server, _stops(body))
     text_done = False
+    how = "aborted"  # unless the answer ends of itself, short of the session: the client went
     try:
         async for e in session:
             if e[0] == "output" and e[2] != text:
@@ -552,11 +579,13 @@ async def _run(server: Server, request: Request, session: Session, body: dict):
                     text_done = True
                     yield c.flush(), "stop", c.tokens, None
                     if not speaking:
+                        how = "finished"
                         return
                     continue
                 delta = c.push(token)
                 if c.finish:
                     yield delta, "stop", c.tokens, None
+                    how = "finished"
                     return
                 if delta:
                     yield delta, None, c.tokens, None
@@ -568,7 +597,7 @@ async def _run(server: Server, request: Request, session: Session, body: dict):
             else:
                 raise RuntimeError(e[2])
     finally:
-        session.close()  # an answer that stops short of the session (a stop string, a client gone) ends it
+        session.close(how)  # an answer that stops short of the session (a stop string, a client gone) ends it
 
 
 def _sse(obj) -> bytes:

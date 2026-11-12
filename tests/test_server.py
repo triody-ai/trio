@@ -1,6 +1,8 @@
 """The OpenAI-compatible server on a tiny random model with a word-level tokenizer."""
 
 import json
+import logging
+from contextlib import contextmanager
 
 import pytest
 import torch
@@ -45,6 +47,21 @@ def served(server):
 
 def words(ids):
     return " ".join(f"t{i}" for i in ids)
+
+
+@contextmanager
+def session_log():
+    """The lines sessions leave as they are let go of, while this is open: each as the JSON it is."""
+    lines, log, handler = [], logging.getLogger("cesium.sessions"), logging.Handler()
+    handler.emit = lambda record: lines.append(json.loads(record.getMessage()))
+    level = log.level
+    log.addHandler(handler)
+    log.setLevel(logging.INFO)
+    try:
+        yield lines
+    finally:
+        log.removeHandler(handler)
+        log.setLevel(level)
 
 
 def test_completions(served):
@@ -138,6 +155,30 @@ def test_a_session_the_door_refuses_is_a_503_and_was_never_begun(served, server)
         assert client.post(path, json={**ask, **body}).status_code == 200
 
 
+def test_a_session_leaves_a_line_under_its_requests_name(served):
+    """What a client saw and what the server wrote down are put together by the request's name: the client's
+    own (X-Request-Id), or one the server gave it, on the answer and in the line each of its sessions leaves."""
+    client, model = served
+    prompt = [5, 17, 42, 9, 77, 3, 100]
+    ask = {"prompt": words(prompt), "max_tokens": 6, "temperature": 0, "ignore_eos": True}
+    with session_log() as lines:
+        named = client.post("/v1/completions", json=ask, headers={"X-Request-Id": "call-7"})
+        unnamed = client.post("/v1/completions", json={**ask, "stop": f"t{hf_generate(model, prompt, 6)[3]}"})
+        assert client.post("/v1/completions", json={**ask, "prompt": words([5] * 200), "max_tokens": 100}).status_code == 400
+    assert named.headers["x-request-id"] == "call-7"
+    given = unnamed.headers["x-request-id"]
+    assert len(given) == 32 and given != "call-7"
+    # A line a session: none for the request that opened none.  Six tokens read, and no clock to be late by.
+    whole, cut = lines
+    assert whole == {"session": whole["session"], "request": "call-7", "pipeline": "llm", "seconds": whole["seconds"],
+                     "positions": 6, "late": 0, "ended": "finished"}
+    assert whole["seconds"] > 0 and isinstance(whole["session"], int)
+    # An answer a stop string cut is finished too, at the string: the session was ended for it, not lost.
+    assert (cut["request"], cut["ended"]) == (given, "finished") and cut["positions"] < 6
+    # Every server's own answers carry the name as well.
+    assert client.get("/health", headers={"X-Request-Id": "probe"}).headers["x-request-id"] == "probe"
+
+
 def test_a_session_nobody_reads_is_let_go_of(server):
     """A session is opened before its answer is begun, so there is a moment when it is open and unread.  A
     client that goes away in that moment leaves nothing running: dropped, the session is stopped."""
@@ -149,8 +190,10 @@ def test_a_session_nobody_reads_is_let_go_of(server):
     async def main():
         session = Session(server, server.text_pipeline, prompt, sampling)
         assert len(server.engine) == 1 and server.held == {session.id: session}
-        del session
+        with session_log() as lines:
+            del session
         assert len(server.engine) == 0 and not server.held
+        assert [(line["ended"], line["positions"]) for line in lines] == [("aborted", 0)]
         # Read to its end, it is let go of by its last event, and letting go of it again is nothing.
         session = Session(server, server.text_pipeline, prompt, {lm: {"max_new": 2, "eos": []}})
         events = [e async for e in session]
@@ -276,7 +319,7 @@ def test_calls_out_of_step_are_given_on_one_beat():
     appends, clocks, said = [], [], []
     engine = SimpleNamespace(append_all=lambda given: appends.append((time.monotonic(), [s for s, _, _ in given])),
                              clock=lambda session, stream, clock: clocks.append((session, stream)))
-    server = SimpleNamespace(mics={}, epoch=time.monotonic(), sample_rate=24000, engine=engine, beating=None)
+    server = SimpleNamespace(mics={}, held={}, epoch=time.monotonic(), sample_rate=24000, engine=engine, beating=None)
 
     async def caller(session: int, after: float) -> None:
         await asyncio.sleep(after)
@@ -339,7 +382,7 @@ def test_a_call_that_listens_is_brought_to_the_beat():
     came, taken, told = {}, [], []
     engine = SimpleNamespace(append_all=lambda given: taken.append((time.monotonic(), [s for s, _, _ in given])),
                              clock=lambda *a: None)
-    server = SimpleNamespace(mics={}, epoch=time.monotonic(), sample_rate=24000, engine=engine, beating=None)
+    server = SimpleNamespace(mics={}, held={}, epoch=time.monotonic(), sample_rate=24000, engine=engine, beating=None)
 
     async def caller(session: int, phase: float, path: float) -> None:
         jitter, later = random.Random(session), [0.0]
