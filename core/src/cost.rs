@@ -5,6 +5,11 @@
 //! the sum.  That additivity is what makes scheduling a scan instead of a
 //! search.  The function itself is fitted online with recursive least
 //! squares; every executed step is a sample.
+//!
+//! The fit follows a machine that changes, so it forgets, and it forgets
+//! only along what it is shown.  A server in a steady state runs the same
+//! batch for an hour and is shown nothing of any other: what it knew of
+//! them it keeps.
 
 use std::ops::{Add, AddAssign};
 
@@ -53,6 +58,25 @@ fn dot(a: &[f64; DIM], b: &[f64; DIM]) -> f64 {
     a.iter().zip(b).map(|(a, b)| a * b).sum()
 }
 
+/// `a⁻¹ b` for a symmetric positive definite `a` (Cholesky).
+fn solve(a: &[[f64; DIM]; DIM], b: &[f64; DIM]) -> [f64; DIM] {
+    let mut l = [[0.0; DIM]; DIM];
+    for i in 0..DIM {
+        for j in 0..=i {
+            let rest = a[i][j] - dot(&l[i], &l[j]); // the columns before j: l[i] is nothing yet from j on
+            l[i][j] = if i == j { rest.sqrt() } else { rest / l[j][j] };
+        }
+    }
+    let mut x = *b;
+    for i in 0..DIM {
+        x[i] = (x[i] - (0..i).map(|k| l[i][k] * x[k]).sum::<f64>()) / l[i][i];
+    }
+    for i in (0..DIM).rev() {
+        x[i] = (x[i] - (i + 1..DIM).map(|k| l[k][i] * x[k]).sum::<f64>()) / l[i][i];
+    }
+    x
+}
+
 fn features(r: Resource) -> [f64; DIM] {
     // Scaled so typical values are O(1); keeps the covariance well conditioned.  But not rows: the fit starts
     // from weights of nothing and leaves them small where it can, and a row of a prompt costs milliseconds (a
@@ -67,11 +91,15 @@ fn features(r: Resource) -> [f64; DIM] {
 }
 
 /// Linear model `time = w . features(resource)`, fitted by recursive least
-/// squares with exponential forgetting.
+/// squares with directional forgetting (Cao and Schwartz, 2000).
 #[derive(Clone, Debug)]
 pub struct CostModel {
     w: [f64; DIM],
-    p: [[f64; DIM]; DIM],
+    /// What the samples have said, as information: the inverse of the fit's covariance.  A sample fades what
+    /// was seen along it and adds itself; what was seen across it stays.  Faded all at one rate, as the
+    /// textbook has it, what is not shown again goes to nothing, and in a covariance nothing known is
+    /// growth without end: ten minutes of one batch and the weights were rounding error.
+    seen: [[f64; DIM]; DIM],
     forget: f64,
     n: u64,
 }
@@ -79,13 +107,14 @@ pub struct CostModel {
 impl CostModel {
     pub fn new(forget: f64) -> CostModel {
         assert!(forget > 0.0 && forget <= 1.0);
-        let mut p = [[0.0; DIM]; DIM];
-        for (i, row) in p.iter_mut().enumerate() {
-            row[i] = 1e3;
+        // Next to nothing in every direction: weights of nothing, held to loosely.
+        let mut seen = [[0.0; DIM]; DIM];
+        for (i, row) in seen.iter_mut().enumerate() {
+            row[i] = 1e-3;
         }
         CostModel {
             w: [0.0; DIM],
-            p,
+            seen,
             forget,
             n: 0,
         }
@@ -98,23 +127,18 @@ impl CostModel {
     /// Record that a step with this total resource took `time` seconds.
     pub fn update(&mut self, r: Resource, time: f64) {
         let x = features(r);
-        // k = P x / (forget + x' P x)
-        let px: [f64; DIM] = self.p.map(|row| dot(&row, &x));
-        let denom = self.forget + dot(&x, &px);
-        let k = px.map(|v| v / denom);
         let err = time - self.predict_raw(&x);
-        for (w, k) in self.w.iter_mut().zip(k) {
-            *w += k * err;
-        }
-        // P = (P - k x' P) / forget
-        let mut xp = [0.0; DIM];
-        for (j, xp) in xp.iter_mut().enumerate() {
-            *xp = (0..DIM).map(|i| x[i] * self.p[i][j]).sum();
-        }
-        for (row, k) in self.p.iter_mut().zip(k) {
-            for (p, xp) in row.iter_mut().zip(xp) {
-                *p = (*p - k * xp) / self.forget;
+        // seen = seen - (1 - forget) s s' / (x' s) + x x', with s = seen x
+        let s: [f64; DIM] = self.seen.map(|row| dot(&row, &x));
+        let fade = (1.0 - self.forget) / dot(&x, &s);
+        for (i, row) in self.seen.iter_mut().enumerate() {
+            for (j, seen) in row.iter_mut().enumerate() {
+                *seen += x[i] * x[j] - fade * s[i] * s[j];
             }
+        }
+        // w += seen⁻¹ x err
+        for (w, k) in self.w.iter_mut().zip(solve(&self.seen, &x)) {
+            *w += k * err;
         }
         self.n += 1;
     }
@@ -255,6 +279,49 @@ mod tests {
             (predicted - truth(cut)).abs() < 0.1 * truth(cut),
             "predicted {predicted}, takes {}",
             truth(cut)
+        );
+    }
+
+    #[test]
+    fn an_hour_of_one_batch_forgets_nothing_of_the_others() {
+        // A step takes 14 ms and 0.15 ms a row.  A server of calls learns that from the batches of its first
+        // seconds, of every size as the calls come, and then runs forty-eight calls for an hour: one batch,
+        // 45000 times, taking what it takes to within a few percent.
+        let truth = |r: Resource| 0.014 + 0.00015 * r.rows as f64;
+        let frames = |rows: u64| Resource {
+            rows,
+            tokens: rows,
+            tokens_ctx: rows * 2048,
+            state_bytes: rows * 2048 * 600_000,
+        };
+        let mut m = CostModel::new(0.995);
+        for rows in [1, 2, 4, 8, 16, 32, 48, 4, 24, 12] {
+            m.update(frames(rows), truth(frames(rows)));
+        }
+        let mut seed = 7u64;
+        for _ in 0..45_000 {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let jitter = 1.0 + 0.05 * (((seed >> 33) % 1000) as f64 / 1000.0 - 0.5);
+            m.update(frames(48), truth(frames(48)) * jitter);
+        }
+        // It was shown nothing of any other batch in that hour, and knows of them what it knew: a row alone
+        // is still a step, 14 ms, so a batch split in two is still a step more.  Forgetting everything at one
+        // rate, the fit had a row cost nothing after ten minutes, and every batch was split into its rows.
+        let alone = m.predict(frames(1)).unwrap();
+        assert!(
+            (alone - truth(frames(1))).abs() < 0.1 * truth(frames(1)),
+            "a row alone: predicted {alone}, takes {}",
+            truth(frames(1))
+        );
+        // What it is shown it still follows: the machine slows by a fifth, and so does the batch.
+        (0..1000).for_each(|_| m.update(frames(48), 1.2 * truth(frames(48))));
+        let slowed = m.predict(frames(48)).unwrap();
+        assert!(
+            (slowed - 1.2 * truth(frames(48))).abs() < 0.02 * truth(frames(48)),
+            "slowed: predicted {slowed}, takes {}",
+            1.2 * truth(frames(48))
         );
     }
 
