@@ -5,14 +5,37 @@ from __future__ import annotations
 import json
 from collections.abc import Container, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 import torch
 from safetensors import safe_open
 
-PATTERNS = ["*.json", "*.safetensors", "*.txt", "*.model", "*.tiktoken", "*.jinja", "spk_dict.pt"]
+PATTERNS = ["*.json", "*.safetensors", "*.txt", "*.model", "*.tiktoken", "*.jinja", "spk_dict.pt", "voices.tgz"]
 #: Files read ahead of the one being parsed.  A network filesystem gives one reader a fraction of what it gives four.
 AHEAD = 4
+
+
+class Unavailable(RuntimeError):
+    """A model that cannot be served as asked, said in words its user can act on: the command line prints the
+    message and nothing else."""
+
+
+@contextmanager
+def hub(model: str) -> Iterator[None]:
+    """Around a call to Hugging Face for `model`: what the hub refuses is said as what to do about it."""
+    from huggingface_hub import errors
+
+    try:
+        yield
+    except errors.GatedRepoError:
+        raise Unavailable(f"{model} is gated. Accept its license at https://huggingface.co/{model}, then log in "
+                          "on this machine: `hf auth login`, or set HF_TOKEN") from None
+    except (errors.RepositoryNotFoundError, errors.HFValidationError):
+        raise Unavailable(f"{model} is not a directory here, nor a model Hugging Face shows this machine. "
+                          "If it is private, log in first: `hf auth login`, or set HF_TOKEN") from None
+    except errors.LocalEntryNotFoundError:
+        raise Unavailable(f"cannot reach Hugging Face, and {model} is not in this machine's cache") from None
 
 
 def resolve(model: str) -> Path:
@@ -22,7 +45,8 @@ def resolve(model: str) -> Path:
         return p
     from huggingface_hub import snapshot_download
 
-    return Path(snapshot_download(model, allow_patterns=PATTERNS))
+    with hub(model):
+        return Path(snapshot_download(model, allow_patterns=PATTERNS))
 
 
 def config(path: Path) -> dict:
