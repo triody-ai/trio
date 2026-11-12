@@ -31,6 +31,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
+from . import front
+
 REF2VA = "h3_ref"  # ref2va's transformer, as cesium.models.h3 names it
 MAX_DRAWS = 8  # draws a request may ask for (cesium.models.h3.ROWS: as many as a batch takes side by side)
 
@@ -264,7 +266,7 @@ def app(videos: Videos) -> Starlette:
         return JSONResponse({"object": "list", "data": [{"id": Video.model, "object": "model", "owned_by": "cesium",
                                                          "pipelines": ["video"], "inputs": ["text", "image"], "voices": []}]})
 
-    return Starlette(routes=[
+    return front.app([
         Route("/health", health),
         Route("/v1/models", models),
         Route("/v1/videos", create, methods=["POST"]),

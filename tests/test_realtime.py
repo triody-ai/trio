@@ -1,0 +1,142 @@
+"""Calls over /v1/realtime, on a server as `cesium serve` makes one: a tiny random PersonaPlex, and in place of
+Mimi's two ends, which need its weights, a codec that does no math (a frame of microphone is eight codes, eight
+codes are a frame of silence).  What is under test is the server: who is let in, what a call is told."""
+
+import base64
+import time
+
+import pytest
+import torch
+from starlette.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+pytest.importorskip("moshi")
+
+from cesium.front import REFUSALS  # noqa: E402
+from cesium.models import moshi as pp  # noqa: E402
+from cesium.server import Server, create_app  # noqa: E402
+from cesium.stepper import Binding, Manifest, Stepper  # noqa: E402
+
+from test_moshi import CARD, checkpoint, tiny_lm, voice  # noqa: E402
+
+MB = 1 << 20
+FRAME = bytes(2 * pp.FRAME)  # 80 ms of silence, PCM16
+PERIOD = pp.FRAME / pp.SAMPLE_RATE
+
+
+class Heard(Stepper):
+    """In place of Mimi's encoder: a frame of microphone is a page of eight codes, whatever was said."""
+
+    def __init__(self, model: str, slots: int = 64):
+        self.manifest = Manifest(name="mimi_enc", stride=1, max_num_batched_tokens=1 << 20, max_batch_size=slots, emit=pp.CODEBOOKS * 4)
+
+    def bind(self, b: Binding) -> None:
+        self.cls = b.emit_class
+        self.pages = b.arena.pages(b.emit_class, (pp.CODEBOOKS,), torch.int32)
+        self.ppc = self.pages.shape[1]
+
+    def step(self, steps):
+        outs = []
+        for r in steps:
+            if r.fresh:
+                page = r.emit[0]
+                self.pages[page // self.ppc, page % self.ppc] = 1
+                outs.append([(("pages", self.cls, [page]), 1)])
+            else:
+                outs.append([])
+        return outs
+
+
+class Said(Stepper):
+    """In place of Mimi's decoder: a frame of codes is a frame of silence."""
+
+    def __init__(self, model: str, slots: int = 64):
+        self.manifest = Manifest(name="mimi_dec", stride=1, max_num_batched_tokens=1 << 20, max_batch_size=slots)
+
+    def bind(self, b: Binding) -> None:
+        pass
+
+    def step(self, steps):
+        return [[(("bytes", FRAME), 1)] if r.fresh else [] for r in steps]
+
+
+@pytest.fixture(scope="module")
+def calls(tmp_path_factory):
+    """A server that holds two calls, and a client of it."""
+    path = tmp_path_factory.mktemp("personaplex")
+    with pytest.MonkeyPatch.context() as patch:
+        # The prompt's fixed frames are real Mimi codes; the tiny model's codebooks are smaller.
+        patch.setattr(pp, "SINE", tuple(c % CARD for c in pp.SINE))
+        patch.setattr(pp, "SILENCE", tuple(c % CARD for c in pp.SILENCE))
+        patch.setattr(pp, "MimiEncoder", Heard)
+        patch.setattr(pp, "MimiDecoder", Said)
+        checkpoint(tiny_lm(), path)
+        voice(path)
+        server = Server(str(path), device="cpu", memory=64 * MB, dtype=torch.float32, pipeline="personaplex", sessions=2)
+        server.duplex.piece = lambda token: f" t{token}"  # a word for every token: the checkpoint has no tokenizer
+        server.start()
+        with TestClient(create_app(server)) as client:
+            yield client, server
+        server.close()
+
+
+def call(ws, session: dict | None = None) -> dict:
+    """Pick up: say who is called, and what the server answers."""
+    ws.send_json({"type": "session.update", "session": session or {}})
+    return ws.receive_json()
+
+
+def talk(ws, frames: int = 3) -> list[dict]:
+    """Give `frames` of microphone as a caller would, a frame time apart; what the model said by the last."""
+    audio = base64.b64encode(FRAME).decode()
+    for _ in range(frames):
+        ws.send_json({"type": "input_audio_buffer.append", "audio": audio})
+        time.sleep(PERIOD)
+    heard = []
+    while sum(e["type"] == "response.output_audio.delta" for e in heard) < frames - 1:
+        heard.append(ws.receive_json())
+    return heard
+
+
+def emptied(server: Server, within: float = 2.0) -> bool:
+    """Whether the server lets go of every call, within a moment of their hanging up."""
+    until = time.monotonic() + within
+    while time.monotonic() < until and (server.held or len(server.engine)):
+        time.sleep(0.01)
+    return not server.held and len(server.engine) == 0 and not server.mics
+
+
+def test_a_call_is_answered_frame_for_frame(calls):
+    client, server = calls
+    with client.websocket_connect("/v1/realtime") as ws:
+        opened = call(ws)
+        assert opened["type"] == "session.updated" and opened["session"]["voice"] == "TEST"
+        heard = talk(ws, 4)
+        frames = [e for e in heard if e["type"] == "response.output_audio.delta"]
+        assert frames and all(base64.b64decode(e["delta"]) == FRAME for e in frames)
+        # Hanging up as the protocol has it: the model is heard out, and the call is over.
+        ws.send_json({"type": "input_audio_buffer.commit"})
+        while ws.receive_json()["type"] != "response.done":
+            pass
+    assert emptied(server)
+
+
+def test_a_call_more_than_the_server_holds_is_refused_alone(calls):
+    client, server = calls
+    with client.websocket_connect("/v1/realtime") as a, client.websocket_connect("/v1/realtime") as b:
+        assert call(a)["type"] == call(b)["type"] == "session.updated"
+        with client.websocket_connect("/v1/realtime") as c:
+            assert call(c) == {"type": "error", "error": {
+                "message": REFUSALS["sessions"], "type": "server_error", "code": "sessions", "retryable": True}}
+            with pytest.raises(WebSocketDisconnect) as closed:
+                c.receive_json()
+            assert closed.value.code == 1013  # try again later: here, or at another server
+        # The calls that are open did not hear of it.
+        assert len(server.engine) == 2
+        for ws in (a, b):
+            assert all(e["type"] != "error" for e in talk(ws))
+    assert emptied(server)
+    # And with a call gone there is room for one.
+    with client.websocket_connect("/v1/realtime") as c:
+        assert call(c)["type"] == "session.updated"
+    assert emptied(server)

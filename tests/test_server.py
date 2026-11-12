@@ -7,7 +7,8 @@ import torch
 from starlette.testclient import TestClient
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from cesium.server import Server, create_app
+from cesium.front import REFUSALS
+from cesium.server import Server, Session, create_app
 
 from test_llama import hf_generate, make
 
@@ -25,15 +26,21 @@ def make_tokenizer(path):
 
 
 @pytest.fixture(scope="module")
-def served(tmp_path_factory):
+def server(tmp_path_factory):
     path = tmp_path_factory.mktemp("model")
     model = make("llama", path)
     make_tokenizer(path)
     server = Server(str(path), device="cpu", memory=32 * MB, dtype=torch.float32)
+    server.model_reference = model
     server.start()
-    with TestClient(create_app(server)) as client:
-        yield client, model
+    yield server
     server.close()
+
+
+@pytest.fixture(scope="module")
+def served(server):
+    with TestClient(create_app(server)) as client:
+        yield client, server.model_reference
 
 
 def words(ids):
@@ -106,6 +113,51 @@ def test_a_text_server_takes_no_clips(served):
     part = {"type": "input_audio", "input_audio": {"data": "AAAA", "format": "wav"}}
     r = client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": [part]}]})
     assert r.status_code == 400 and "no clips or images" in r.json()["error"]["message"]
+
+
+def test_a_session_the_door_refuses_is_a_503_and_was_never_begun(served, server):
+    """The door's refusal is the request's answer, whole or streamed: a 503 that says why, before a byte of an
+    answer.  It is not the client's doing (a 400 is), and nothing of the session is left in the server."""
+    client, _ = served
+    ask = {"max_tokens": 4, "temperature": 0}
+    asked = [("/v1/completions", {"prompt": "t5 t17"}), ("/v1/chat/completions", {"messages": [{"role": "user", "content": "t5 t17"}]})]
+    server.engine.core.hold(0)  # full, whoever comes
+    try:
+        for path, body in asked:
+            for stream in (False, True):
+                r = client.post(path, json={**ask, **body, "stream": stream})
+                assert r.status_code == 503
+                assert r.json() == {"error": {"message": REFUSALS["sessions"], "type": "server_error", "code": "sessions"}}
+        # What is wrong with a request is still said first: that one would be refused anywhere.
+        r = client.post("/v1/completions", json={"prompt": words([5] * 200), "max_tokens": 100})
+        assert r.status_code == 400 and r.json()["error"]["type"] == "invalid_request_error"
+        assert len(server.engine) == 0 and not server.held
+    finally:
+        server.engine.core.hold(None)
+    for path, body in asked:
+        assert client.post(path, json={**ask, **body}).status_code == 200
+
+
+def test_a_session_nobody_reads_is_let_go_of(server):
+    """A session is opened before its answer is begun, so there is a moment when it is open and unread.  A
+    client that goes away in that moment leaves nothing running: dropped, the session is stopped."""
+    import asyncio
+
+    lm = server.lm.manifest.name
+    prompt, sampling = {lm: ("tokens", [5, 17, 42])}, {lm: {"max_new": 64, "eos": []}}
+
+    async def main():
+        session = Session(server, server.text_pipeline, prompt, sampling)
+        assert len(server.engine) == 1 and server.held == {session.id: session}
+        del session
+        assert len(server.engine) == 0 and not server.held
+        # Read to its end, it is let go of by its last event, and letting go of it again is nothing.
+        session = Session(server, server.text_pipeline, prompt, {lm: {"max_new": 2, "eos": []}})
+        events = [e async for e in session]
+        assert events[-1] == ("finished", session.id) and not server.held
+        session.close()
+
+    asyncio.run(main())
 
 
 def test_a_call_is_cut_to_the_servers_beat():

@@ -160,7 +160,8 @@ def h3_engine(a: argparse.Namespace, canvas=None, keyframes: bool = False, large
                                      h3.Decoder(a.model, canvas, dtype, largest=largest, split="rows" if rows else "tiles"))
     steppers = [s for s in (encoder, transformer, decoder, vision, conditioner) if s is not None]
     everyone = tuple(range(len(device.split(","))))
-    with Engine(device, _memory(a.memory), chunk_for(steppers), processes=len(everyone) > 1) as engine:
+    with Engine(device, _memory(a.memory), chunk_for(steppers), processes=len(everyone) > 1,
+                sessions=getattr(a, "sessions", None)) as engine:
         engine.add(transformer, everyone)
         if media:
             engine.add(vision, 0)  # before the encoder, which reads its pages
@@ -342,8 +343,9 @@ def main(argv: list[str] | None = None) -> None:
                    help="tokens one batch may hold")
     s.add_argument("--pipeline", choices=list(catalog.BY),
                    help="serve the checkpoint as this, whatever it looks like: for a fine-tune under a name of its own")
-    g = s.add_argument_group("personaplex")
-    g.add_argument("--sessions", type=int, default=64, help="calls at once: a slot each is taken at startup")
+    s.add_argument("--sessions", type=int,
+                   help="sessions open at once: one more is refused (503) and may try another server.  Unless said, "
+                        "as many as come; of calls, 64, each of which has a slot set aside at startup")
     g = s.add_argument_group("dit, h3")
     g.add_argument("--steps", type=int, default=50, help="denoising steps")
     g.add_argument("--guidance", type=float, default=4.0, help="classifier-free guidance scale (dit)")

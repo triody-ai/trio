@@ -18,7 +18,8 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import AsyncIterator, Iterator
+import weakref
+from collections.abc import Iterator
 from contextlib import contextmanager
 
 from starlette.applications import Starlette
@@ -29,10 +30,10 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 import numpy as np
 
-from . import catalog
+from . import catalog, front
 from . import pipeline as pipelines
 from .audio import decode_wav, resample
-from .engine import Clock, Engine, chunk_for
+from .engine import Clock, Engine, Refused, chunk_for
 from .models import decoder
 from .tokenizer import Detokenizer, Tokenizer
 
@@ -42,14 +43,19 @@ from .tokenizer import Detokenizer, Tokenizer
 #: then serves first the stream about to run dry, and a new session's first words.
 PLAYBACK_S = 0.3
 
+#: Calls a full-duplex server takes at once unless told (`cesium serve --sessions`): each has a slot set aside
+#: for it when the server starts.
+CALLS = 64
+
 
 class Server:
     def __init__(self, model: str, device: str = "cuda", memory: int | float | list = (0.9, 0.6), max_num_batched_tokens: int = 8192, dtype=None,
                  pipeline: str | None = None, steps: int = 50, guidance: float = 4.0, placement: list[int] | None = None,
-                 sessions: int = 64):
+                 sessions: int | None = None):
         """`pipeline`: a row of the catalog; the checkpoint's own unless said.  `placement`: each stepper's device
         (an index into `device`); by default the first stepper (the thinker) has the first device and the rest
-        share the last.  `sessions`: calls at once (personaplex)."""
+        share the last.  `sessions`: how many may be open at once; one more is refused at the door.  Unless
+        said, as many as come; of calls, which each have a slot set aside for them, `CALLS`."""
         pipeline = catalog.BY[pipeline].pipeline if pipeline else catalog.find(model).pipeline
         if dtype is None and device.startswith("cpu"):
             # A stepper sizes its pages when it is made, before it knows its device: on a CPU they are float32.
@@ -113,19 +119,20 @@ class Server:
         if pipeline == "personaplex":
             from .models import moshi
 
+            sessions = sessions or CALLS  # a slot each, in the model's batch and in the codec's two ends
             self.duplex = moshi.Moshi(model, dtype=dtype, max_batch_size=sessions)
-            self.sessions = sessions  # calls at once: a slot each
             steppers += [moshi.MimiEncoder(model, slots=sessions), self.duplex, moshi.MimiDecoder(model, slots=sessions)]
             self.duplex_pipeline = pipelines.personaplex()
             self.sample_rate = moshi.SAMPLE_RATE
             self.voices = sorted(f.stem for f in (self.duplex.path / "voices").rglob("*.pt")) if (self.duplex.path / "voices").exists() else []
-        self.engine = Engine(device, memory, chunk_for(steppers))
+        self.engine = Engine(device, memory, chunk_for(steppers), sessions=sessions)
         last = len(self.engine.devices) - 1
         where = [p % (last + 1) for p in placement] if placement else [min(i, 1) * last for i in range(len(steppers))]
         for i, s in enumerate(steppers):
             # The thinker's vectors are written where the talker reads them.
             self.engine.add(s, device=where[i], emit_device=where[1] if i == 0 and len(steppers) > 1 else None)
-        self.queues: dict[int, asyncio.Queue] = {}
+        #: The sessions the server holds, by the engine's name for each: held weakly, each is its reader's.
+        self.held: weakref.WeakValueDictionary[int, Session] = weakref.WeakValueDictionary()
         #: The calls' microphones, by session, and the task that takes a frame from each on the beat (`beat`).
         self.allocator: dict[str, int] = {}  # the device allocator's counts when the journal was last read
         self.cpu: dict[str, float] = {}  # and each thread's CPU seconds
@@ -225,39 +232,18 @@ class Server:
 
     def _deliver(self, events: list[tuple]) -> None:
         for e in events:
-            q = self.queues.get(e[1])
-            if q is not None:
-                q.put_nowait(e)
+            session = self.held.get(e[1])
+            if session is not None:
+                session.events.put_nowait(e)
 
     def rest(self) -> None:
         """A session has ended: with nobody on the line, the cycles the sessions left are swept."""
-        if not self.queues:
+        if not self.held:
             gc.collect()
 
     def close(self) -> None:
         self._stop.set()
         self._thread.join()
-
-    async def generate(self, pipeline_: pipelines.Pipeline, prompts: dict, sampling: dict, clocks: dict | None = None,
-                       conds: dict | None = None, inputs: dict | None = None) -> AsyncIterator[tuple]:
-        """Yield engine events for one session; abort it if the consumer goes away."""
-        self.loop = asyncio.get_running_loop()
-        queue: asyncio.Queue = asyncio.Queue()
-        with self.engine.lock:
-            session = self.engine.next_id
-            self.queues[session] = queue
-        session = self.engine.open(pipeline_, prompts, sampling, clocks, conds=conds, inputs=inputs)
-        done = False
-        try:
-            while not done:
-                e = await queue.get()
-                done = e[0] != "output"
-                yield e
-        finally:
-            self.queues.pop(session, None)
-            if not done:
-                self.engine.abort(session)
-            self.rest()
 
     def open(self, pipeline_: pipelines.Pipeline, prompt: list[int], media: list) -> tuple[list[int], dict, list[int]]:
         """The prompt with each clip's and image's token opened into its placeholders; the media as the pipeline's input; the images' grids."""
@@ -316,6 +302,56 @@ class Server:
             {t: ("tokens", [*prompt[-3:], *spans]), k: ("tokens", [self.talker.speakers[voice.lower()]])},
             None,
         )
+
+
+class Session:
+    """A session as the server holds it: opened at the door, read as its events come, let go of with its reader.
+
+    Making one opens it, and the door may refuse it (`Refused`): then nothing was started and nothing is held,
+    which is why a session is opened before its answer is begun, while a refusal can still be the answer.
+    Reading it (`async for`) gives the engine's events to the last, "finished" or "failed".  Whoever is done
+    with it lets go of it (`close`), and whoever drops it has: the server knows its sessions without keeping
+    them (`Server.held` is weak), so a session lives as long as someone is there to hear it, and the engine
+    stops one nobody is."""
+
+    def __init__(self, server: Server, pipeline_: pipelines.Pipeline, prompts: dict, sampling: dict | None = None,
+                 clocks: dict | None = None, conds: dict | None = None, inputs: dict | None = None):
+        self.server, self.pipeline, self.prompts, self.sampling = server, pipeline_, prompts, sampling or {}
+        self.events: asyncio.Queue = asyncio.Queue()
+        self.over = False  # its last event has been read
+        self.open = False  # the engine has it, under `id`
+        server.loop = asyncio.get_running_loop()  # where the engine's events are delivered
+        # Opened and held in one turn of the loop: its first event is delivered on a later one, and finds it.
+        self.id = server.engine.open(pipeline_, prompts, sampling, clocks, conds=conds, inputs=inputs)
+        server.held[self.id] = self
+        self.open = True
+
+    def __aiter__(self) -> Session:
+        return self
+
+    async def __anext__(self) -> tuple:
+        if self.over:
+            raise StopAsyncIteration
+        try:
+            e = await self.events.get()
+        except BaseException:  # its reader was cancelled: the client has gone
+            self.close()
+            raise
+        self.over = e[0] != "output"
+        if self.over:
+            self.close()
+        return e
+
+    def close(self) -> None:
+        """Let go of it, once: the server holds it no more, and the engine stops it if it has not ended."""
+        if self.open:
+            self.open = False
+            self.server.held.pop(self.id, None)
+            if not self.over:
+                self.server.engine.abort(self.id)
+            self.server.rest()
+
+    __del__ = close
 
 
 def _sampling(body: dict, eos: list[int]) -> dict:
@@ -462,44 +498,47 @@ def _lm(pipeline_: pipelines.Pipeline) -> str:
     return pipeline_.writer(pipeline_.outputs[0]).name
 
 
-async def _run(server: Server, request: Request, submission: tuple, body: dict):
+async def _run(server: Server, request: Request, session: Session, body: dict):
     """Drive one generation; yields (delta_text, finish_reason | None, tokens so far, pcm | None).
 
     Text comes as it is generated.  With a voice, the speech comes in
     chunks of its own, each a little behind the text, the last one possibly
     after the text's finish.
     """
-    text = submission[0].outputs[0].name
-    sampling = submission[2][_lm(submission[0])]
-    speaking = len(submission[1]) > 1  # a talker node has a prompt too
+    text = session.pipeline.outputs[0].name
+    sampling = session.sampling[_lm(session.pipeline)]
+    speaking = len(session.prompts) > 1  # a talker node has a prompt too
     c = Completion(server, _stops(body))
     text_done = False
-    async for e in server.generate(*submission):
-        if e[0] == "output" and e[2] != text:
-            yield "", None, c.tokens, e[5][1]
-            if await request.is_disconnected():
-                return
-        elif e[0] == "output":
-            token = e[5][1][0]
-            if token in sampling["eos"]:
-                text_done = True
-                yield c.flush(), "stop", c.tokens, None
-                if not speaking:
+    try:
+        async for e in session:
+            if e[0] == "output" and e[2] != text:
+                yield "", None, c.tokens, e[5][1]
+                if await request.is_disconnected():
                     return
-                continue
-            delta = c.push(token)
-            if c.finish:
-                yield delta, "stop", c.tokens, None
-                return
-            if delta:
-                yield delta, None, c.tokens, None
-            if await request.is_disconnected():
-                return
-        elif e[0] == "finished":
-            if not text_done:
-                yield c.flush(), "length" if c.tokens >= sampling["max_new"] else "stop", c.tokens, None
-        else:
-            raise RuntimeError(e[2])
+            elif e[0] == "output":
+                token = e[5][1][0]
+                if token in sampling["eos"]:
+                    text_done = True
+                    yield c.flush(), "stop", c.tokens, None
+                    if not speaking:
+                        return
+                    continue
+                delta = c.push(token)
+                if c.finish:
+                    yield delta, "stop", c.tokens, None
+                    return
+                if delta:
+                    yield delta, None, c.tokens, None
+                if await request.is_disconnected():
+                    return
+            elif e[0] == "finished":
+                if not text_done:
+                    yield c.flush(), "length" if c.tokens >= sampling["max_new"] else "stop", c.tokens, None
+            else:
+                raise RuntimeError(e[2])
+    finally:
+        session.close()  # an answer that stops short of the session (a stop string, a client gone) ends it
 
 
 def _sse(obj) -> bytes:
@@ -583,7 +622,8 @@ def create_app(server: Server) -> Starlette:
             submission = _request(server, prompt, body, voice, media)
         except ValueError as e:
             return refuse(str(e))
-        n_prompt = len(submission[1][_lm(submission[0])][1])  # with the clips' and images' positions
+        opened = Session(server, *submission)
+        n_prompt = len(opened.prompts[_lm(opened.pipeline)][1])  # with the clips' and images' positions
         session = f"chatcmpl-{uuid.uuid4().hex[:24]}"
         aid = f"audio_{uuid.uuid4().hex[:24]}"
         created = int(time.time())
@@ -601,7 +641,7 @@ def create_app(server: Server) -> Starlette:
             async def stream():
                 yield _sse(chunk({"role": "assistant", "content": ""}, None))
                 finish = "stop"
-                async for delta, f, _, pcm in _run(server, request, submission, body):
+                async for delta, f, _, pcm in _run(server, request, opened, body):
                     if delta:
                         yield _sse(chunk({"content": delta} if voice is None else {"audio": {"id": aid, "transcript": delta}},
                                          None, "text"))
@@ -616,7 +656,7 @@ def create_app(server: Server) -> Starlette:
             return StreamingResponse(stream(), media_type="text/event-stream")
 
         text, finish, n, speech = "", "stop", 0, b""
-        async for delta, f, n, pcm in _run(server, request, submission, body):
+        async for delta, f, n, pcm in _run(server, request, opened, body):
             text += delta
             finish = f or finish
             speech += pcm or b""
@@ -640,6 +680,7 @@ def create_app(server: Server) -> Starlette:
             submission = _request(server, prompt, body, None)
         except TooLong as e:
             return refuse(str(e))
+        opened = Session(server, *submission)
         session = f"cmpl-{uuid.uuid4().hex[:24]}"
         created = int(time.time())
 
@@ -649,7 +690,7 @@ def create_app(server: Server) -> Starlette:
 
         if body.get("stream"):
             async def stream():
-                async for delta, finish, _, _ in _run(server, request, submission, body):
+                async for delta, finish, _, _ in _run(server, request, opened, body):
                     if delta or finish:
                         yield _sse(obj(delta, finish))
                 yield b"data: [DONE]\n\n"
@@ -657,7 +698,7 @@ def create_app(server: Server) -> Starlette:
             return StreamingResponse(stream(), media_type="text/event-stream")
 
         text, finish = "", "stop"
-        async for delta, f, _, _ in _run(server, request, submission, body):
+        async for delta, f, _, _ in _run(server, request, opened, body):
             text += delta
             finish = f or finish
         return JSONResponse(obj(text, finish))
@@ -679,11 +720,12 @@ def create_app(server: Server) -> Starlette:
         # Every sample inherits a deadline from when playback starts.
         clocks = {server.speech_pipeline.outputs[0].name: server.playback()}
         lm = server.lm.manifest.name
+        opened = Session(server, server.speech_pipeline, {lm: ("tokens", prompt)}, {lm: sampling}, clocks)
 
         async def stream():
             if fmt == "wav":
                 yield wav_header(SAMPLE_RATE)
-            async for e in server.generate(server.speech_pipeline, {lm: ("tokens", prompt)}, {lm: sampling}, clocks):
+            async for e in opened:
                 if e[0] == "output":
                     yield e[5][1]
                 elif e[0] == "failed":
@@ -703,10 +745,13 @@ def create_app(server: Server) -> Starlette:
         n = int(body.get("n", 1))
         seed = body.get("seed")
         results = [None] * n
+        # Every picture's session is opened before any is waited for: refused one, the request is refused, and
+        # the ones that were opened are dropped with the list.
+        opened = [Session(server, server.image_pipeline, {"dit": ("tokens", [label] if seed is None else [label, int(seed) + i])})
+                  for i in range(n)]
 
         async def one(i: int):
-            cond = [label] if seed is None else [label, int(seed) + i]
-            async for e in server.generate(server.image_pipeline, {"dit": ("tokens", cond)}, {}):
+            async for e in opened[i]:
                 if e[0] == "output":
                     results[i] = base64.b64encode(e[5][1]).decode()
                 elif e[0] == "failed":
@@ -725,56 +770,53 @@ def create_app(server: Server) -> Starlette:
             await ws.close(code=1008, reason="server has no full-duplex model")
             return
         await ws.accept()
-        server.loop = asyncio.get_running_loop()  # where the engine's events are delivered: `generate` is not on this path
         duplex = server.duplex
-        session = None
+        call: Session | None = None  # the call, from when it says who is being called until it hangs up
         mic = Mic(2 * duplex_frame(), lambda event: ws.send_text(json.dumps(event)), duplex_frame() / server.sample_rate)
         try:
             while True:
                 msg = json.loads(await ws.receive_text())
                 kind = msg.get("type")
-                if kind == "session.update" and session is None:
-                    if len(server.queues) >= server.sessions:
-                        # One call more than there are slots is refused here, alone.  Taken on, it would find no
-                        # slot in the step it joined, and that step is every call's.
-                        await ws.send_text(json.dumps({"type": "error", "error": {
-                            "message": f"the server takes {server.sessions} calls at once and all are taken "
-                                       f"(cesium serve --sessions)", "type": "invalid_request_error"}}))
-                        await ws.close()
-                        return
-                    session = msg.get("session", {})
-                    voice = session.get("voice") or (server.voices[0] if server.voices else "NATF2")
-                    prompt, cond = duplex.prompt(voice, session.get("instructions", ""))
-                    temperature = float(session.get("temperature", duplex.sampling["temperature"]))
+                if kind == "session.update" and call is None:
+                    said = msg.get("session", {})
+                    voice = said.get("voice") or (server.voices[0] if server.voices else "NATF2")
+                    prompt, cond = duplex.prompt(voice, said.get("instructions", ""))
+                    temperature = float(said.get("temperature", duplex.sampling["temperature"]))
                     sampling = {**duplex.sampling, "temperature": temperature}
-                    session = server.engine.open(server.duplex_pipeline, {"moshi": ("tokens", prompt)}, {"moshi": sampling},
-                                               conds={"moshi": cond})
-                    server.queues[session] = asyncio.Queue()
-                    asyncio.ensure_future(duplex_out(ws, server, session, duplex))
-                    await ws.send_text(json.dumps({"type": "session.updated", "session": {"id": str(session), "voice": voice}}))
-                elif kind == "input_audio_buffer.append" and session is not None:
+                    try:
+                        call = Session(server, server.duplex_pipeline, {"moshi": ("tokens", prompt)}, {"moshi": sampling},
+                                       conds={"moshi": cond})
+                    except Refused as refused:
+                        # One call more than the server keeps on time is refused here, alone: the calls that
+                        # are open do not hear of it.  1013, try again later: here, or at another server.
+                        await ws.send_text(json.dumps({"type": "error", "error": {**front.refusal(refused), "retryable": True}}))
+                        await ws.close(code=1013)
+                        return
+                    asyncio.ensure_future(duplex_out(ws, call, duplex))
+                    await ws.send_text(json.dumps({"type": "session.updated", "session": {"id": str(call.id), "voice": voice}}))
+                elif kind == "input_audio_buffer.append" and call is not None:
                     mic.push(base64.b64decode(msg["audio"]))
-                    if session not in server.mics:  # the beat takes it from here
-                        server.mics[session] = mic
+                    if call.id not in server.mics:  # the beat takes it from here
+                        server.mics[call.id] = mic
                         if server.beating is None:
                             server.beating = asyncio.ensure_future(server.beat())
-                elif kind == "input_audio_buffer.commit" and session is not None:
-                    # What the call gave and no beat has taken goes in before the stream closes.
-                    server.mics.pop(session, None)
+                elif kind == "input_audio_buffer.commit" and call is not None:
+                    # What the call gave and no beat has taken goes in before the stream closes.  The call is
+                    # then its listener's (`duplex_out`), which hears the model out and lets go of it.
+                    server.mics.pop(call.id, None)
                     rest = [(("bytes", pcm), 1) for pcm in mic.rest()]
                     if rest:
-                        server.engine.append_all([(session, "mic", rest)])
-                    server.engine.close(session, "mic")
-                    session = None
-                elif kind == "response.cancel" and session is not None:
+                        server.engine.append_all([(call.id, "mic", rest)])
+                    server.engine.close(call.id, "mic")
+                    call = None
+                elif kind == "response.cancel" and call is not None:
                     pass  # the model yields on its own when spoken over: it was trained to
         except WebSocketDisconnect:
             pass
         finally:
-            if session is not None:
-                server.mics.pop(session, None)
-                server.engine.abort(session)
-                server.queues.pop(session, None)
+            if call is not None:
+                server.mics.pop(call.id, None)
+                call.close()
 
     async def journal(request: Request):
         """What the engine did since this was last asked (cesium/bench/explain.py: summary), and a fresh page.  Only
@@ -808,7 +850,7 @@ def create_app(server: Server) -> Starlette:
             server.allocator = now
         return JSONResponse(out)
 
-    return Starlette(routes=[
+    return front.app([
         *([Route("/journal", journal)] if os.environ.get("CESIUM_JOURNAL") else []),
         Route("/health", health),
         Route("/v1/models", models),
@@ -960,13 +1002,11 @@ def duplex_frame() -> int:
     return FRAME
 
 
-async def duplex_out(ws: WebSocket, server: Server, session: int, duplex) -> None:
+async def duplex_out(ws: WebSocket, call: Session, duplex) -> None:
     """What the model says on a call, to the client as it comes: its audio, and its words."""
-    q = server.queues[session]
     names = {0, 1, 2, 3}  # EPAD, BOS, EOS, PAD: not words
     try:
-        while True:
-            e = await q.get()
+        async for e in call:
             if e[0] == "output":
                 if e[2] == "mimi_dec.pcm":
                     await ws.send_text(json.dumps({"type": "response.output_audio.delta",
@@ -980,9 +1020,7 @@ async def duplex_out(ws: WebSocket, server: Server, session: int, duplex) -> Non
                 if e[0] == "failed":
                     await ws.send_text(json.dumps({"type": "error", "error": {"message": e[2]}}))
                 await ws.send_text(json.dumps({"type": "response.done"}))
-                break
     except Exception:  # noqa: BLE001  (the client went away)
         pass
     finally:
-        server.queues.pop(session, None)
-        server.rest()
+        call.close()
