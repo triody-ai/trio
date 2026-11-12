@@ -174,6 +174,43 @@ def test_a_call_keeps_step_through_packets_that_do_not():
     assert moves[:-1] == [0] * (Mic.WINDOW - 1) and moves[-1] == -(chunk // 2) and not steady.pcm
 
 
+def test_a_call_turning_as_it_was_told_has_not_missed_again():
+    """A whole frame a message, and one of them comes after its beat, the next in time again: one late message.
+    The beat goes without the call, and the call is told to start its frames later, to have more to spare.
+    Doing so it gives one beat nothing.  That beat is the server's own asking and not a second miss: the call
+    keeps no frame in hand.  A beat missed when nothing was asked is a miss as before, and the second of them
+    costs the frame (so does the path grown longer of `test_a_beat_missed_is_made_good`, where turning costs no
+    beat and one missed after it is the call's own)."""
+    from cesium.server import Mic
+
+    frame = 3840
+
+    def late_once() -> Mic:
+        mic = Mic(frame)
+        mic.push(b"\1" * frame)
+        mic.last = (frame, mic.last[1] - 1.0)
+        assert mic.take() == (b"\1" * frame, 0)  # in step
+        assert mic.take() == (None, 0) and mic.misses == 1  # its frame is late: the beat goes without it
+        mic.push(b"\2" * frame)  # and comes just after
+        mic.push(b"\3" * frame)  # the next is in time: it was one late message, not a longer path
+        assert mic.take() == (b"\3" * frame, -frame)  # two in hand: the one whose beat has gone is let go
+        assert mic.advice() > mic.period / 2  # start your frames most of a beat later
+        return mic
+
+    mic = late_once()
+    assert mic.take() == (None, 0)  # the beat its turning costs
+    assert mic.misses == 1 and mic.missed is None
+    mic.push(b"\4" * frame)
+    assert mic.take() == (b"\4" * frame, 0) and mic.margin == 0 and not mic.pcm  # in step, nothing in hand
+    assert mic.take() == (None, 0) and mic.misses == 2  # late again, and nobody asked: that is a miss
+    mic.push(b"\5" * frame)
+    assert mic.margin == frame
+
+    deaf = late_once()
+    deaf.turning = 0.0  # long after it was told, and it never turned
+    assert deaf.take() == (None, 0) and deaf.misses == 2
+
+
 def test_calls_out_of_step_are_given_on_one_beat():
     """Three callers who picked up 23 ms apart and send 20 ms at a time.  Each is dated on its first beat, and
     from then on a beat gives the engine a frame from every one of them together, one append for all."""
