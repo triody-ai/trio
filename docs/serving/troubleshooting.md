@@ -160,6 +160,16 @@ The server does not fetch pictures. Send the picture itself:
 MiniMax-H3's reference task has a transformer of its own. A server makes
 one or the other.
 
+### A 503: `the server holds as many sessions as it was told to, and all are taken`
+
+Nothing is wrong with the request: the server is full, and said so
+rather than take a session it could not keep on time. The sessions that
+are open are untouched. Send it again (OpenAI's clients do, on their
+own), or to another server; `error.code` says which of the door's reasons
+it was ([the API](api.md#refused-at-the-door)). To take more on this
+server, give it more (`--sessions`), having measured that the machine
+holds them: [Sessions at once](deploy.md#sessions-at-once).
+
 ## Calls
 
 ### The page shows no microphone prompt, or the call never starts
@@ -182,6 +192,15 @@ cesium bench personaplex --url http://localhost:8000
 The steppers' Python needs CPU cores beside the GPU. A container short of
 cores ran every Mimi batch three times slower; the measured runs had
 eight.
+
+### The socket closes with code 1013, after an `error`
+
+The server refused the call when it picked up, and the `error` says why
+in `error.code`: `sessions` (as many calls are open as `--sessions`
+allows), `memory` or `late` (the machine has no room, or no time, for
+another). The calls that are open are untouched. Try again, or try
+another server; to take more on this one, see
+[Sessions at once](deploy.md#sessions-at-once).
 
 ### The socket closes with code 1008
 

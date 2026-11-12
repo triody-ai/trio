@@ -61,21 +61,54 @@ the kernels' workspaces. If another process holds part of the card, give
 the arena less. If the weights do not fit, cesium says so and stops; see
 [When it does not work](troubleshooting.md).
 
-Sessions are admitted while the arena has pages for them. A running
-session that cannot grow preempts the one admitted last, whose pages are
-freed and computed again later.
+A session whose input is whole (a prompt, a chat) takes its pages as it
+runs, and waits when there are none. A running session that cannot grow
+preempts the one admitted last, whose pages are freed and computed again
+later.
 
-## Calls at once
+## Sessions at once
 
-A full-duplex model sets a slot aside for every call it may take, at
-startup:
+A server keeps the sessions it has on time, and refuses the one it could
+not: a session is let in at the door, or told why not, and one that is
+refused changes nothing for the ones that are open. Refused, a request
+gets a 503 and a call an `error` and a close with code 1013; both say why
+in a word ([the API](api.md#refused-at-the-door)). The answer to each is
+another server, or this one a little later.
+
+| Reason | The door refuses when |
+|---|---|
+| `sessions` | As many sessions are open as `--sessions` says. |
+| `memory` | A call's memory is not there. |
+| `late` | With the call, the calls that are open would be late. |
+
+`--sessions` is how many sessions may be open at once:
 
 ```bash
+cesium serve Qwen/Qwen3-Omni-30B-A3B-Instruct --sessions 32
 cesium serve nvidia/personaplex-7b-v1 --sessions 128
 ```
 
-The default is 64. The other pipelines have no such number: they take
-sessions while there is memory.
+Unless said, a server takes as many as come. A full-duplex model sets a
+slot aside for every call at startup, so it has a number always: 64
+unless said. [`cesium bench`](#how-many-sessions-the-machine-holds) finds
+the number a machine keeps on time.
+
+The other two reasons need no flag, and are for calls: a session the
+world is still feeding, a microphone that stays open. Such a session
+cannot wait for what it needs as a prompt can, so it is let in only with
+it:
+
+- **Memory.** A call's memory has a bound, the model's context, and all
+  of it is counted at the door with all that the open calls may still
+  take. A call that is let in is never short of memory for another's
+  sake, and never preempted.
+- **Time.** The calls of a frame time are one batch, and a batch that
+  takes longer than a frame time falls further behind at every frame. The
+  server learns what a step costs as it runs, and refuses the call with
+  which a round of steps would no longer fit. This is the machine out of
+  time, which can be foreseen; a step that stalls cannot, so set
+  `--sessions` to what `cesium bench` measured and leave this as the net
+  under it.
 
 `--max-num-batched-tokens` (8192 by default) is how many tokens one batch
 of a language model may hold, as in vLLM.

@@ -51,8 +51,9 @@ says where to go next:
 (The seconds and the arena are your machine's; these are an example of
 the shape.)
 
-`--sessions` is how many calls the server takes at once. A slot for each
-is set aside at startup. The default is 64:
+`--sessions` is how many calls the server takes at once; one more is
+refused, and may try another server. A slot for each is set aside at
+startup. The default is 64:
 
 ```bash
 cesium serve nvidia/personaplex-7b-v1 --sessions 32
@@ -154,8 +155,13 @@ cesium bench personaplex --url http://localhost:8000  # against one already runn
 
 ## Limits
 
-- A call is admitted while there is memory. Nothing predicts whether
-  everyone stays on time: past the capacity above, frames are late.
+- A call the server cannot keep is refused when it picks up (an `error`,
+  and the socket closed with 1013), and the calls that are open do not
+  hear of it: one more than `--sessions`, one whose memory is not there,
+  one with which a frame's batch would no longer fit a frame time. The
+  last is the machine out of time, which the server foresees; a step that
+  stalls it does not, and between the capacity above and that, frames are
+  late. Set `--sessions` to what `cesium bench` measures.
 - `response.cancel` is accepted and does nothing. The model yields on its
   own when it is spoken over; it was trained to.
 - The reference re-encodes the system prompt in front of its context

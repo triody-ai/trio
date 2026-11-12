@@ -32,6 +32,32 @@ A request the server refuses gets a 4xx and OpenAI's error shape:
 Everything a request can get wrong is checked before anything runs. Each
 endpoint below lists its refusals.
 
+### Refused at the door
+
+A request with nothing wrong with it may still find the server unable to
+take it. That is a 503, before a byte of an answer, streamed or not:
+
+```json
+{"error": {"message": "the server holds as many sessions as it was told to, and all are taken (cesium serve --sessions)",
+           "type": "server_error", "code": "sessions"}}
+```
+
+`code` says why, in a word. None is the client's doing, and each is
+answered by another server, or by this one a little later; OpenAI's
+clients try a 503 again on their own.
+
+| `code` | |
+|---|---|
+| `sessions` | As many sessions are open as the server holds (`--sessions`). |
+| `memory` | A call: the server has no memory for it beside the calls that are open. |
+| `late` | A call: with it, the calls that are open would be late. |
+| `closing` | The server is shutting down. |
+| `broken` | The server's engine has stopped. |
+
+A session that is refused was never begun, and the sessions that are open
+do not hear of it. [Fitting a machine](deploy.md#sessions-at-once) has
+what decides each.
+
 ## /health
 
 ```json
@@ -262,6 +288,11 @@ Every message is a JSON object with a `type`. Audio both ways is PCM16,
 24 kHz, mono, in base64. Both directions flow at once.
 
 A server without a full-duplex model closes the socket with code 1008.
+
+A call the server cannot take is [refused at the door](#refused-at-the-door)
+when it sends `session.update`: an `error` whose `error` is the same
+object a 503 carries, with `"retryable": true`, and the socket closed with
+code 1013 (try again later).
 
 ### What the client sends
 

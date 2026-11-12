@@ -2,6 +2,40 @@
 
 ## Unreleased
 
+On time, or refused. A server took every session that came, and one more
+than the machine keeps on time made every session late, with nothing
+outside able to know. A session is now let in at a door, or told why not
+(`Engine.open` raises `Refused`, whose argument is the reason in a
+word), and one that is refused was never begun: the sessions that are
+open do not hear of it. Over HTTP that is a 503 in OpenAI's shape,
+`{"error": {"message", "type": "server_error", "code"}}`, before a byte
+of an answer, streamed or not; on `/v1/realtime`, an `error` with the
+same object and `"retryable": true`, and the socket closed with 1013.
+The reasons:
+
+- `sessions`: as many are open as `cesium serve --sessions` says. The
+  flag is every pipeline's now, not PersonaPlex's alone: unless said, as
+  many as come (of calls, 64, as before).
+- `memory` and `late`, for a session the world is still feeding (a call,
+  whose microphone stays open), which cannot wait for what it needs as a
+  prompt can. Its memory has a bound (a window of KV, resident state),
+  and it is let in only if that fits with all the open sessions may
+  still take: a call that is let in is never short of memory for
+  another's sake, where before the newest call was failed for it. And
+  it is let in only if a round of steps, with its row in every batch,
+  is predicted to fit the time between two frames: past that a machine
+  falls further behind at every frame. This is what the cost model can
+  foresee; where it has no samples it refuses nothing.
+- `closing` and `broken`: the server is leaving, or its engine has
+  stopped.
+
+A full call was refused with `invalid_request_error`, which blames the
+client; it is `server_error` now, with the code. Fixed with it: a
+request the engine would not open left its queue behind in the server
+for good, and a step's cost counted the state of every position a call
+had ever computed, not the window it reads, so a long call's steps were
+predicted dearer than they are.
+
 One command serves a model. `cesium serve <model>` no longer needs
 `--pipeline`: what a checkpoint is, is read from the checkpoint (a file
 only its layout has, its config's `model_type`, or its name), from a
