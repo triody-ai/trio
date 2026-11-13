@@ -40,7 +40,9 @@ def line(calls):  # noqa: F811
     http = uvicorn.Server(uvicorn.Config(create_app(server), host="127.0.0.1", port=port, log_level="warning"))
     serving = threading.Thread(target=http.run, daemon=True)
     serving.start()
+    by = time.monotonic() + 60
     while not http.started:
+        assert serving.is_alive() and time.monotonic() < by, "the server did not come up"
         time.sleep(0.01)
     yield f"http://127.0.0.1:{port}", server
     http.should_exit = True

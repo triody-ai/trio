@@ -5,6 +5,8 @@ import asyncio
 import importlib.util
 import json
 import socket
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -36,10 +38,13 @@ def stub(pipelines):
     async def chat(request):
         seen["body"] = await request.json()
         seen["query"] = request.url.query
+        first = seen.get("first")  # a test's, set when it has the first piece: nothing more is made until then
 
         async def pieces():
             for word in ("a", "b", "c"):
                 yield f'data: {{"choices": [{{"delta": {{"content": "{word}"}}}}]}}\n\n'.encode()
+                while first is not None and not first.is_set():
+                    await asyncio.sleep(0.01)
                 await asyncio.sleep(0.05)
             yield b"data: [DONE]\n\n"
 
@@ -59,7 +64,8 @@ def stub(pipelines):
                 await ws.send_text(json.dumps({"type": "session.updated", "session": {"id": "1"}}))
             elif m.get("audio", "").isdigit():  # the test's own frames, said back
                 await ws.send_text(text)
-            else:  # a frame of microphone: a frame of voice
+            else:  # a frame of microphone: a frame of voice, 30 ms after
+                await asyncio.sleep(0.03)
                 await ws.send_text(json.dumps({"type": "response.output_audio.delta", "delta": m["audio"]}))
         await ws.send_text(json.dumps({"type": "response.done"}))
         await ws.close()
@@ -83,12 +89,15 @@ def up(app):
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
+    by = time.monotonic() + 60
     while not server.started:
+        assert thread.is_alive() and time.monotonic() < by, "the server did not come up"
         time.sleep(0.01)
 
     def stop():
         server.should_exit = True
-        thread.join()
+        thread.join(60)
+        assert not thread.is_alive(), "the server did not go"
 
     return f"http://127.0.0.1:{port}", stop
 
@@ -180,62 +189,75 @@ def test_a_room_of_conversations(pair):
 
 @pytest.mark.parametrize("pair", [["realtime"]], indirect=True)
 def test_a_room_of_calls_reads_each_frame_against_its_microphones(pair):
-    """The stub answers each frame of microphone at once, so every frame of voice comes a few ms after it was
-    due.  The room keeps every delay, in bins, and passes no verdict: what is late is the reader's to say.
-    Calls come in pairs that hear each other, and to listen to one is to hear both: a byte for the side, then
-    its audio."""
+    """The stub answers each frame of microphone 30 ms after it has it (a loop's timer may be a millisecond
+    short), so no frame of voice comes within 25 ms of its own frame of microphone being given, whatever the
+    machine: a frame read against a later one would.  How much longer a frame takes is the machine's to say.
+    The room keeps every delay, in bins, and passes no verdict: what is late is the reader's to say.  Calls come
+    in pairs that hear each other, and to listen to one is to hear both: a byte for the side, then its audio."""
     sides = lambda heard: {h[0] for h in heard if isinstance(h, bytes)}  # noqa: E731
     room, _ = watch(
         pair[0],
         [{"want": 2, "run": True}, {"listen": 2}],
         lambda m, heard: m["live"] == 2 and sum(m["delays"]) >= 10 and sides(heard) == {0, 1},
     )
-    assert room["kind"] == "call" and 0 <= room["p50"] < 0.08
-    assert room["heard"] == 2 and room["heard_with"] == 1
-    within = int(0.08 / room["bin"])
-    assert sum(room["delays"][within:]) == 0 and all(s[3] < 0.08 for s in room["sessions"])
+    assert room["kind"] == "call" and room["heard"] == 2 and room["heard_with"] == 1
+    sooner = int(0.025 / room["bin"])
+    assert sum(room["delays"][:sooner]) == 0 and room["p50"] >= 0.025
 
 
 def test_a_room_is_set_up_and_then_started(pair):
     """The dial sets seats, numbered from 1 whatever went before, and nobody sits until the room is started;
-    stopped, every session is hung up on and the seats stay; started over, they fill again."""
-    seen = []
-    room, _ = watch(pair[0], [{"want": 3}], lambda m, _: seen.append(m) or len(seen) >= 5)
+    stopped, every session is hung up on and the seats stay; started over, nobody is listened to any more and
+    the seats fill again.  What the room is said to be is read once it says what was asked of it."""
+    room, _ = watch(pair[0], [{"want": 3}], lambda m, _: m["want"] == 3)
     assert (
         not room["running"]
         and room["live"] == 0
         and [s[:2] for s in room["sessions"]] == [[1, "waiting"], [2, "waiting"], [3, "waiting"]]
     )
-    room, _ = watch(pair[0], [{"want": 5}, {"want": 3, "run": True}, {"again": True}], lambda m, _: m["live"] == 3)
-    assert room["running"] and [s[0] for s in room["sessions"]] == [1, 2, 3] and room["heard"] is None
-    seen.clear()
-    room, _ = watch(pair[0], [{"want": 3, "run": True}, {"run": False}], lambda m, _: seen.append(m) or len(seen) >= 5)
-    assert not room["running"] and room["live"] == 0 and len(room["sessions"]) == 3
+    room, _ = watch(
+        pair[0],
+        [{"want": 5}, {"want": 3, "run": True}, {"listen": 1}, {"again": True}],
+        lambda m, _: m["live"] == 3 and m["heard"] is None,
+    )
+    assert room["running"] and [s[0] for s in room["sessions"]] == [1, 2, 3]
+    # The seats and the start come in one word, so three seats in a room that does not run is the room stopped.
+    room, _ = watch(
+        pair[0], [{"want": 3, "run": True}, {"run": False}], lambda m, _: m["want"] == 3 and not m["running"]
+    )
+    assert room["live"] == 0 and len(room["sessions"]) == 3
 
 
 def test_the_room_empties_when_nobody_watches(pair):
     watch(pair[0], [{"want": 4, "run": True}], lambda m, _: len(m["sessions"]) == 4 and m["live"])
-    room, _ = watch(pair[0], [], lambda m, _: True)  # a page that comes later and asks for nothing
-    assert room["want"] == 0 and room["sessions"] == [] and not room["running"] and room["rate"] is None
+    room, _ = watch(pair[0], [], lambda m, _: m["want"] == 0)  # a page that comes later and asks for nothing
+    assert room["sessions"] == [] and not room["running"] and room["rate"] is None
 
 
 def test_what_a_page_asks_reaches_the_server(pair):
-    url, seen = pair
+    url, _ = pair
     assert httpx.get(url + "/v1/models").json()["data"][0]["id"] == "tiny"
     r = httpx.post(url + "/v1/images/generations", json={"prompt": "207"})
     assert r.status_code == 400 and r.json()["error"]["message"] == "no such thing"  # a refusal is passed back as it is
 
 
 def test_a_stream_arrives_as_it_is_made(pair):
+    """The stub makes the rest of its answer only when the first piece of it has come out of the playground: one
+    that held an answer back until it was whole would never give this one."""
     url, seen = pair
-    at = []
-    with httpx.stream("POST", url + "/v1/chat/completions?x=1", json={"messages": [], "stream": True}) as r:
-        assert r.headers["content-type"].startswith("text/event-stream")
-        for line in r.iter_lines():
-            if line.startswith("data: {"):
-                at.append(time.perf_counter())
+    seen["first"] = threading.Event()
+    got = []
+    try:
+        with httpx.stream("POST", url + "/v1/chat/completions?x=1", json={"messages": [], "stream": True}) as r:
+            assert r.headers["content-type"].startswith("text/event-stream")
+            for line in r.iter_lines():
+                if line.startswith("data: {"):
+                    got.append(json.loads(line[6:])["choices"][0]["delta"]["content"])
+                    seen["first"].set()
+    finally:
+        seen["first"].set()  # whatever came of it, the stub is not left waiting
     assert seen["body"] == {"messages": [], "stream": True} and seen["query"] == "x=1"
-    assert len(at) == 3 and at[-1] - at[0] > 0.05  # not held back until the end
+    assert got == ["a", "b", "c"]
 
 
 def test_a_call_goes_both_ways(pair):
@@ -270,7 +292,18 @@ def test_no_server_is_said_not_thrown():
 
 
 def test_the_playground_is_not_cesium():
-    """It is a client: it imports nothing of the package, and the package holds none of it."""
-    source = (Path(playground.__file__)).read_text()
-    assert "import cesium" not in source and "from cesium" not in source
+    """It is a client: none of its files names the package, an interpreter in which the package cannot be imported
+    loads it all the same, `room.py` and whatever else it loads with it, and the package holds none of it."""
+    program = Path(playground.__file__)
+    for source in (f.read_text() for f in sorted(program.parent.glob("*.py"))):
+        assert "import cesium" not in source and "from cesium" not in source
+    load = (
+        "import importlib.util, sys\n"
+        "sys.modules['cesium'] = None\n"  # an import of it, or of anything in it, raises from here on
+        f"spec = importlib.util.spec_from_file_location('playground_app', {str(program)!r})\n"
+        "spec.loader.exec_module(importlib.util.module_from_spec(spec))\n"
+        "assert 'room' in sys.modules\n"
+    )
+    fresh = subprocess.run([sys.executable, "-c", load], capture_output=True, text=True)
+    assert fresh.returncode == 0, fresh.stderr
     assert not (Path(__file__).parent.parent / "python" / "cesium" / "static").exists()
