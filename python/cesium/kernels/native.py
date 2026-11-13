@@ -64,8 +64,11 @@ class Padded:
         self.sizes = torch.zeros(self.slots, dtype=torch.int32, device=device)
         self.sizes[:n] = sizes
         self.tile = torch.repeat_interleave(torch.arange(n, device=device, dtype=torch.int32), sizes.long())
-        self.slot = (self.tile.long() * SLOT + torch.arange(self.tile.numel(), device=device)
-                     - tiles.starts[:-1].long()[self.tile.long()]).to(torch.int32)
+        self.slot = (
+            self.tile.long() * SLOT
+            + torch.arange(self.tile.numel(), device=device)
+            - tiles.starts[:-1].long()[self.tile.long()]
+        ).to(torch.int32)
         self.qkv = torch.zeros((3, 1, heads, self.slots * SLOT, d), dtype=dtype, device=device)
         self.idx = torch.full((1, heads, self.slots, n), -1, dtype=torch.int32, device=device)
         self.num = torch.zeros((1, heads, self.slots), dtype=torch.int32, device=device)
@@ -80,9 +83,27 @@ class Padded:
 # ----- the passes -----
 
 if triton is not None:
+
     @triton.jit(do_not_specialize=["n"])
-    def _qkv_slots(QKV, QN, KN, COS, SIN, OUT, SLOTS, eps, n, rows_out, stride_row, stride_rope, HEADS: tl.constexpr,
-                   D: tl.constexpr, ROT: tl.constexpr, BLOCK_R: tl.constexpr, BLOCK_D: tl.constexpr):
+    def _qkv_slots(
+        QKV,
+        QN,
+        KN,
+        COS,
+        SIN,
+        OUT,
+        SLOTS,
+        eps,
+        n,
+        rows_out,
+        stride_row,
+        stride_rope,
+        HEADS: tl.constexpr,
+        D: tl.constexpr,
+        ROT: tl.constexpr,
+        BLOCK_R: tl.constexpr,
+        BLOCK_D: tl.constexpr,
+    ):
         """`dit._qkv_heads`'s rows of one head of q, k or v, each to its slot: out [3, heads, rows_out, d]."""
         j = tl.program_id(1)
         which, head = j // HEADS, j % HEADS
@@ -109,8 +130,21 @@ if triton is not None:
         tl.store(OUT + ((w * HEADS + h) * n + t) * D + d, tl.sum(x.to(tl.float32), 0) / size)
 
     @triton.jit
-    def _unslot(O, SLOTS, TILES, GATE, COMP, OUT, S, rows_out, n, stride_g, HEADS: tl.constexpr, D: tl.constexpr,
-                BLOCK_R: tl.constexpr):
+    def _unslot(
+        O,
+        SLOTS,
+        TILES,
+        GATE,
+        COMP,
+        OUT,
+        S,
+        rows_out,
+        n,
+        stride_g,
+        HEADS: tl.constexpr,
+        D: tl.constexpr,
+        BLOCK_R: tl.constexpr,
+    ):
         """Rows of one head of the native kernel's output back where the rows are, plus the gate times the tile's
         compressed attention (`sparse._finish`'s, the fine output as its dtype first)."""
         h = tl.program_id(1).to(tl.int64)
@@ -137,10 +171,26 @@ def qkv(y: torch.Tensor, q_norm: torch.Tensor, k_norm: torch.Tensor, eps: float,
             pad.qkv[w, 0][:, pad.slot.long()] = x[:, :, 0]
         return
     cos, sin = rope if rope is not None else (y, y)
-    _qkv_slots[(triton.cdiv(n, 16), 3 * heads)](y, q_norm, k_norm, cos, sin, pad.qkv, pad.slot, eps, n,
-                                                pad.slots * SLOT, y.stride(0), cos.stride(0), HEADS=heads, D=d,
-                                                ROT=cos.shape[-1] if rope is not None else 0, BLOCK_R=16,
-                                                BLOCK_D=triton.next_power_of_2(d), num_warps=4)
+    _qkv_slots[(triton.cdiv(n, 16), 3 * heads)](
+        y,
+        q_norm,
+        k_norm,
+        cos,
+        sin,
+        pad.qkv,
+        pad.slot,
+        eps,
+        n,
+        pad.slots * SLOT,
+        y.stride(0),
+        cos.stride(0),
+        HEADS=heads,
+        D=d,
+        ROT=cos.shape[-1] if rope is not None else 0,
+        BLOCK_R=16,
+        BLOCK_D=triton.next_power_of_2(d),
+        num_warps=4,
+    )
 
 
 def means(pad: Padded) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -163,8 +213,22 @@ def unslot(o: torch.Tensor, pad: Padded, gate: torch.Tensor, compressed: torch.T
         c = compressed.transpose(0, 1)[pad.tile.long()].float()
         return torch.addcmul(x, c, gate.float()).to(o.dtype).contiguous()
     out = torch.empty((S, heads, d), dtype=o.dtype, device=o.device)
-    _unslot[(triton.cdiv(S, 16), heads)](o, pad.slot, pad.tile, gate, compressed, out, S, rows, pad.n, gate.stride(0),
-                                         HEADS=heads, D=d, BLOCK_R=16, num_warps=4)
+    _unslot[(triton.cdiv(S, 16), heads)](
+        o,
+        pad.slot,
+        pad.tile,
+        gate,
+        compressed,
+        out,
+        S,
+        rows,
+        pad.n,
+        gate.stride(0),
+        HEADS=heads,
+        D=d,
+        BLOCK_R=16,
+        num_warps=4,
+    )
     return out
 
 

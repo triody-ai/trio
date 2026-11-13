@@ -29,11 +29,15 @@ def hub(model: str) -> Iterator[None]:
     try:
         yield
     except errors.GatedRepoError:
-        raise Unavailable(f"{model} is gated. Accept its license at https://huggingface.co/{model}, then log in "
-                          "on this machine: `hf auth login`, or set HF_TOKEN") from None
+        raise Unavailable(
+            f"{model} is gated. Accept its license at https://huggingface.co/{model}, then log in "
+            "on this machine: `hf auth login`, or set HF_TOKEN"
+        ) from None
     except (errors.RepositoryNotFoundError, errors.HFValidationError):
-        raise Unavailable(f"{model} is not a directory here, nor a model Hugging Face shows this machine. "
-                          "If it is private, log in first: `hf auth login`, or set HF_TOKEN") from None
+        raise Unavailable(
+            f"{model} is not a directory here, nor a model Hugging Face shows this machine. "
+            "If it is private, log in first: `hf auth login`, or set HF_TOKEN"
+        ) from None
     except errors.LocalEntryNotFoundError:
         raise Unavailable(f"cannot reach Hugging Face, and {model} is not in this machine's cache") from None
 
@@ -107,8 +111,13 @@ def load(path: Path, targets: dict[str, torch.Tensor], group) -> None:
 
 
 #: How FastVideo's `fastvideo-lora-v2` names its edits: a tensor's suffix, what it does, and to which parameter.
-EDITS = {".lora_A.weight": ("A", "weight"), ".lora_B.weight": ("B", "weight"), ".diff": ("diff", "weight"),
-         ".diff_b": ("diff", "bias"), ".set_weight": ("set", "weight")}
+EDITS = {
+    ".lora_A.weight": ("A", "weight"),
+    ".lora_B.weight": ("B", "weight"),
+    ".diff": ("diff", "weight"),
+    ".diff_b": ("diff", "bias"),
+    ".set_weight": ("set", "weight"),
+}
 
 
 def edits(file: Path) -> dict[str, dict[str, str]]:

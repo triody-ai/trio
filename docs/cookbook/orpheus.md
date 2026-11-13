@@ -56,7 +56,10 @@ from openai import OpenAI
 
 client = OpenAI(base_url="http://localhost:8000/v1", api_key="none")
 with client.audio.speech.with_streaming_response.create(
-    model="unsloth/orpheus-3b-0.1-ft", voice="tara", input="Hello there.", response_format="wav",
+    model="unsloth/orpheus-3b-0.1-ft",
+    voice="tara",
+    input="Hello there.",
+    response_format="wav",
 ) as speech:
     speech.stream_to_file("hello.wav")
 ```

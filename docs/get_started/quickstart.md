@@ -52,7 +52,8 @@ from openai import OpenAI
 client = OpenAI(base_url="http://localhost:8000/v1", api_key="none")
 model = client.models.list().data[0].id
 stream = client.chat.completions.create(
-    model=model, messages=[{"role": "user", "content": "Why is the sky blue?"}], stream=True)
+    model=model, messages=[{"role": "user", "content": "Why is the sky blue?"}], stream=True
+)
 for chunk in stream:
     print(chunk.choices[0].delta.content or "", end="", flush=True)
 ```

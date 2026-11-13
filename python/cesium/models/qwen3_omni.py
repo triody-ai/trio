@@ -47,8 +47,12 @@ def projection_shapes(p: str, inp: int, inner: int, out: int) -> list:
 
 
 def projection_targets(w: dict, p: str, name: str) -> dict:
-    return {f"{name}.linear_fc1.weight": w[f"{p}.w1"], f"{name}.linear_fc1.bias": w[f"{p}.b1"],
-            f"{name}.linear_fc2.weight": w[f"{p}.w2"], f"{name}.linear_fc2.bias": w[f"{p}.b2"]}
+    return {
+        f"{name}.linear_fc1.weight": w[f"{p}.w1"],
+        f"{name}.linear_fc1.bias": w[f"{p}.b1"],
+        f"{name}.linear_fc2.weight": w[f"{p}.w2"],
+        f"{name}.linear_fc2.bias": w[f"{p}.b2"],
+    }
 
 
 class Thinker(Llama):
@@ -73,7 +77,9 @@ class Thinker(Llama):
         self.manifest = replace(self.manifest, emit=self.talker_hidden * size, emit_extra=9, decode_steps=4)
 
     def _shapes(self):
-        return super()._shapes() + projection_shapes("text_proj", self.cfg.hidden, self.talker_inner, self.talker_hidden)
+        return super()._shapes() + projection_shapes(
+            "text_proj", self.cfg.hidden, self.talker_inner, self.talker_hidden
+        )
 
     def _targets(self):
         t = super()._targets()
@@ -101,8 +107,12 @@ class Thinker(Llama):
     @torch.inference_mode()
     def step(self, steps: list) -> list:
         # Each sampling row's tokens: one, or several from a batch of decode steps on the device.
-        several = (any(r.decode_steps > 1 for r in steps) and all(r.sample for r in steps) and self.graphs is not None
-                   and self.graphs.fits(steps))
+        several = (
+            any(r.decode_steps > 1 for r in steps)
+            and all(r.sample for r in steps)
+            and self.graphs is not None
+            and self.graphs.fits(steps)
+        )
         if several:
             s = Sampling.build(steps, self.device)
             made = self.graphs.run_steps(steps, lambda logits: sample(logits, s)).t().tolist()
@@ -213,9 +223,16 @@ class CodePredictor:
         out = [("cp.norm", (h,))]
         for i in range(self.layers):
             p = f"cp.{i}"
-            out += [(f"{p}.ln1", (h,)), (f"{p}.qkv", (q + 2 * kv, h)), (f"{p}.o", (h, q)), (f"{p}.q_norm", (self.head_dim,)),
-                    (f"{p}.k_norm", (self.head_dim,)), (f"{p}.ln2", (h,)), (f"{p}.gate_up", (2 * self.inter, h)),
-                    (f"{p}.down", (h, self.inter))]
+            out += [
+                (f"{p}.ln1", (h,)),
+                (f"{p}.qkv", (q + 2 * kv, h)),
+                (f"{p}.o", (h, q)),
+                (f"{p}.q_norm", (self.head_dim,)),
+                (f"{p}.k_norm", (self.head_dim,)),
+                (f"{p}.ln2", (h,)),
+                (f"{p}.gate_up", (2 * self.inter, h)),
+                (f"{p}.down", (h, self.inter)),
+            ]
         for g in range(self.groups - 1):
             out += [(f"cp.embed.{g}", (self.vocab, h)), (f"cp.head.{g}", (self.vocab, h))]
         return out
@@ -265,12 +282,29 @@ class CodePredictor:
         h = self.rms_norm(x, w["cp.0.ln1"], self.eps)
         for i in range(self.layers):
             p = f"cp.{i}"
-            q = self.qk_norm_rope_kv(F.linear(h, w[f"{p}.qkv"]), w[f"{p}.q_norm"], w[f"{p}.k_norm"], self.cos, self.sin,
-                                     self.eps, self.heads, kv[0][i], kv[1][i], lo, T)
-            o = F.scaled_dot_product_attention(q.view(B, T, self.heads, d).transpose(1, 2),
-                                               kv[0][i, :, :hi].transpose(1, 2), kv[1][i, :, :hi].transpose(1, 2),
-                                               attn_mask=mask, enable_gqa=True)
-            x, h = self.add_rms_norm(x, F.linear(o.transpose(1, 2).reshape(B * T, q_dim), w[f"{p}.o"]), w[f"{p}.ln2"], self.eps)
+            q = self.qk_norm_rope_kv(
+                F.linear(h, w[f"{p}.qkv"]),
+                w[f"{p}.q_norm"],
+                w[f"{p}.k_norm"],
+                self.cos,
+                self.sin,
+                self.eps,
+                self.heads,
+                kv[0][i],
+                kv[1][i],
+                lo,
+                T,
+            )
+            o = F.scaled_dot_product_attention(
+                q.view(B, T, self.heads, d).transpose(1, 2),
+                kv[0][i, :, :hi].transpose(1, 2),
+                kv[1][i, :, :hi].transpose(1, 2),
+                attn_mask=mask,
+                enable_gqa=True,
+            )
+            x, h = self.add_rms_norm(
+                x, F.linear(o.transpose(1, 2).reshape(B * T, q_dim), w[f"{p}.o"]), w[f"{p}.ln2"], self.eps
+            )
             gate, up = F.linear(h, w[f"{p}.gate_up"]).chunk(2, dim=-1)
             after = w[f"cp.{i + 1}.ln1"] if i + 1 < self.layers else w["cp.norm"]
             x, h = self.add_rms_norm(x, F.linear(self.silu_mul(gate, up), w[f"{p}.down"]), after, self.eps)
@@ -280,11 +314,16 @@ class CodePredictor:
         """The static inputs, cache and outputs of `predict` for `rows` rows."""
         dev, g = self.device, self.groups
         cache = (rows, g + 1, self.kv_heads, self.head_dim)
-        return {"kv": (torch.zeros(self.layers, *cache, dtype=dtype, device=dev), torch.zeros(self.layers, *cache, dtype=dtype, device=dev)),
-                "hidden": torch.zeros(rows, self.hidden, dtype=dtype, device=dev),
-                "first": torch.zeros(rows, self.hidden, dtype=dtype, device=dev),
-                "greedy": torch.ones(rows, dtype=torch.bool, device=dev),
-                "noise": torch.zeros(g - 1, rows, self.top_k, device=dev)}
+        return {
+            "kv": (
+                torch.zeros(self.layers, *cache, dtype=dtype, device=dev),
+                torch.zeros(self.layers, *cache, dtype=dtype, device=dev),
+            ),
+            "hidden": torch.zeros(rows, self.hidden, dtype=dtype, device=dev),
+            "first": torch.zeros(rows, self.hidden, dtype=dtype, device=dev),
+            "greedy": torch.ones(rows, dtype=torch.bool, device=dev),
+            "noise": torch.zeros(g - 1, rows, self.top_k, device=dev),
+        }
 
     def predict(self, buf: dict) -> tuple[torch.Tensor, torch.Tensor]:
         """The residual codes [B, groups - 1] of frames whose talker state is buf["hidden"] and whose first code's
@@ -302,7 +341,9 @@ class CodePredictor:
             v, i = logits.topk(self.top_k, dim=-1)
             p = v.softmax(-1)
             keep = (p.cumsum(-1) - p) < TOP_P
-            drawn = i.gather(-1, torch.where(keep, p.log() + buf["noise"][g], float("-inf")).argmax(-1, keepdim=True))[:, 0]
+            drawn = i.gather(-1, torch.where(keep, p.log() + buf["noise"][g], float("-inf")).argmax(-1, keepdim=True))[
+                :, 0
+            ]
             c = torch.where(buf["greedy"], i[:, 0], drawn)
             codes.append(c)
             e = self.w[f"cp.embed.{g}"][c]
@@ -326,8 +367,15 @@ class Talker(Stepper):
     the frame it made last.  A row's cond is the speaker's codec token.
     """
 
-    def __init__(self, model: str, dtype: torch.dtype | None = None, tokens_per_page: int = 16, max_num_batched_tokens: int = 4096,
-                 max_batch_size: int = 64, thinker: str = "thinker"):
+    def __init__(
+        self,
+        model: str,
+        dtype: torch.dtype | None = None,
+        tokens_per_page: int = 16,
+        max_num_batched_tokens: int = 4096,
+        max_batch_size: int = 64,
+        thinker: str = "thinker",
+    ):
         self.path = loader.resolve(model)
         c = config(self.path)
         t = c["talker_config"]
@@ -340,13 +388,28 @@ class Talker(Stepper):
         self.text_pad = c["tts_pad_token_id"]
         text = {**t["text_config"], "model_type": "qwen3_omni_moe_talker_text"}
         self.vocab = text["vocab_size"]
-        self.lm = TalkerLM(model, name="talker", dtype=dtype, tokens_per_page=tokens_per_page, max_num_batched_tokens=max_num_batched_tokens,
-                           max_batch_size=max_batch_size, config=text, prefix="talker.")
+        self.lm = TalkerLM(
+            model,
+            name="talker",
+            dtype=dtype,
+            tokens_per_page=tokens_per_page,
+            max_num_batched_tokens=max_num_batched_tokens,
+            max_batch_size=max_batch_size,
+            config=text,
+            prefix="talker.",
+        )
         self.predictor = CodePredictor(t["code_predictor_config"], self.groups)
         self.sampling = {**TALKER_SAMPLING, "eos": [self.eos]}
         m = self.lm.manifest
-        self.manifest = Manifest(name=m.name, autoregressive=True, max_num_batched_tokens=m.max_num_batched_tokens, max_batch_size=m.max_batch_size, kv_page_bytes=m.kv_page_bytes, tokens_per_page=m.tokens_per_page,
-                                 state_bytes_per_token=m.state_bytes_per_token)
+        self.manifest = Manifest(
+            name=m.name,
+            autoregressive=True,
+            max_num_batched_tokens=m.max_num_batched_tokens,
+            max_batch_size=m.max_batch_size,
+            kv_page_bytes=m.kv_page_bytes,
+            tokens_per_page=m.tokens_per_page,
+            state_bytes_per_token=m.state_bytes_per_token,
+        )
         #: Per session: the sum of the residual codebooks' embeddings of the last frame, for the next step.
         self.last: dict[int, torch.Tensor] = {}
 
@@ -371,11 +434,16 @@ class Talker(Stepper):
         self.feed_ppc = self.feeds.shape[1]
         # One page holds the pad marker (the thinker's tts_pad through the text projection): rows past the
         # text read it, so every decode row has a page.
-        want = {"thinker.model.embed_tokens.weight"} | {f"talker.text_projection.linear_fc{i}.{k}" for i in (1, 2)
-                                                         for k in ("weight", "bias")}
+        want = {"thinker.model.embed_tokens.weight"} | {
+            f"talker.text_projection.linear_fc{i}.{k}" for i in (1, 2) for k in ("weight", "bias")
+        }
         got = {name: t.to(b.device, self.dtype) for name, t in loader.tensors(lm.path) if name in want}
-        w = {"p.w1": got["talker.text_projection.linear_fc1.weight"], "p.b1": got["talker.text_projection.linear_fc1.bias"],
-             "p.w2": got["talker.text_projection.linear_fc2.weight"], "p.b2": got["talker.text_projection.linear_fc2.bias"]}
+        w = {
+            "p.w1": got["talker.text_projection.linear_fc1.weight"],
+            "p.b1": got["talker.text_projection.linear_fc1.bias"],
+            "p.w2": got["talker.text_projection.linear_fc2.weight"],
+            "p.b2": got["talker.text_projection.linear_fc2.bias"],
+        }
         with torch.inference_mode():
             pad = project(got["thinker.model.embed_tokens.weight"][self.text_pad], w, "p")
         self.pad_page = b.arena.core.alloc(b.arena.of(emit).page_class("talker.pad", bytes_per_vector), 1)[0]
@@ -393,10 +461,22 @@ class Talker(Stepper):
         if b.device.type == "cuda":
             scratch = b.arena.core.alloc(b.kv_class, 1)[0]
             max_pages = min(-(-lm.cfg.max_position // lm.tpp), 8192)
-            self.graphs = DecodeGraphs(self._decode, b.device, lm.manifest.max_batch_size, max_pages, lm.tpp, lm.ppc, scratch)
+            self.graphs = DecodeGraphs(
+                self._decode, b.device, lm.manifest.max_batch_size, max_pages, lm.tpp, lm.ppc, scratch
+            )
             self.graphs.capture()
-            self.prefill = PrefillGraphs(self._prompt, b.device, min(lm.manifest.max_batch_size, 16), lm.manifest.max_num_batched_tokens,
-                                         max_pages, lm.tpp, lm.ppc, scratch, hidden=hidden, dtype=self.dtype)
+            self.prefill = PrefillGraphs(
+                self._prompt,
+                b.device,
+                min(lm.manifest.max_batch_size, 16),
+                lm.manifest.max_num_batched_tokens,
+                max_pages,
+                lm.tpp,
+                lm.ppc,
+                scratch,
+                hidden=hidden,
+                dtype=self.dtype,
+            )
             self.prefill.capture()
             self._capture_predictor()
 
@@ -421,7 +501,9 @@ class Talker(Stepper):
                 out = self.predictor.predict(buf)
             self.predictions[n] = (graph, buf, out)
 
-    def _predict(self, hidden: torch.Tensor, first: torch.Tensor, greedy: list[bool], sm: Sampling) -> tuple[torch.Tensor, torch.Tensor]:
+    def _predict(
+        self, hidden: torch.Tensor, first: torch.Tensor, greedy: list[bool], sm: Sampling
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """The code predictor over B rows: a captured graph for the bucket on CUDA, the same code eagerly elsewhere."""
         B = hidden.shape[0]
         n = next((b for b in self.buckets if b >= B), None) if self.predictions else None
@@ -453,7 +535,9 @@ class Talker(Stepper):
         self.last) and the next text vector, or the pad once the text is spoken."""
         ids = torch.tensor([r.tokens[0] for r in steps], device=self.device)
         last = torch.stack([self.last[r.session] for r in steps])
-        return self.lm.w["embed"][ids] + last + self._vectors([r.embeds[0] if r.embeds else self.pad_page for r in steps])
+        return (
+            self.lm.w["embed"][ids] + last + self._vectors([r.embeds[0] if r.embeds else self.pad_page for r in steps])
+        )
 
     @torch.inference_mode()
     def step(self, steps: list) -> list:
@@ -518,8 +602,15 @@ class Code2Wav(Stepper):
 
     def __init__(self, model: str, chunk: int = 25, context: int = 25, first: int = 1):
         self.path = loader.resolve(model)
-        self.manifest = Manifest(name="code2wav", stride=chunk, lookback=context, first=first, max_num_batched_tokens=1 << 20,
-                                 max_batch_size=16, own_worker=True)
+        self.manifest = Manifest(
+            name="code2wav",
+            stride=chunk,
+            lookback=context,
+            first=first,
+            max_num_batched_tokens=1 << 20,
+            max_batch_size=16,
+            own_worker=True,
+        )
         # On CUDA each window's length, for every batch bucket, replays a captured decode; so does a lone frame.
         self.lengths = sorted({1, *self.manifest.windows()})
         c = config(self.path)
@@ -533,7 +624,7 @@ class Code2Wav(Stepper):
         self.device = b.device
         model = Qwen3OmniMoeCode2Wav._from_config(Qwen3OmniMoeCode2WavConfig.from_dict(self.cfg)).float().eval()
         model.requires_grad_(False)
-        state = {n[len("code2wav."):]: t for n, t in loader.tensors(self.path) if n.startswith("code2wav.")}
+        state = {n[len("code2wav.") :]: t for n, t in loader.tensors(self.path) if n.startswith("code2wav.")}
         missing, _ = model.load_state_dict(state, strict=False)
         if missing:
             raise ValueError(f"checkpoint lacks {missing[:5]}")

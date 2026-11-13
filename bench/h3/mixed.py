@@ -45,8 +45,15 @@ def run(engine, requests, a, deadlines: bool, out: Path) -> dict:
     """The long video, then the short ones, with or without deadlines: every video's numbers and the run's.  Without
     deadlines each is still held to the clock it would have had, so the two runs are judged alike."""
     long = ("long", 0.0, requests.make(a.prompt, 1, a.long, size=(a.height, a.width)), a.within * a.long)
-    shorts = [(f"short{i + 1}", a.every * (i + 1), requests.make(a.prompt, 2 + i, a.short, size=(a.height, a.width)),
-               a.within * a.short) for i in range(a.count)]
+    shorts = [
+        (
+            f"short{i + 1}",
+            a.every * (i + 1),
+            requests.make(a.prompt, 2 + i, a.short, size=(a.height, a.width)),
+            a.within * a.short,
+        )
+        for i in range(a.count)
+    ]
     arrivals = [(name, at, r, within if deadlines else None) for name, at, r, within in [long, *shorts]]
     got = videos(engine, arrivals, out / ("deadlines" if deadlines else "one-at-a-time"))
     return summary(got, {name: within for name, *_, within in [long, *shorts]})
@@ -59,11 +66,14 @@ def summary(got: dict, wanted: dict) -> dict:
         v["waited"] = round(v["first_bytes"] - v["came"], 2)
         v["on_time"] = on_time(v)
     shorts = [v for name, v in got.items() if name != "long"]
-    return {"videos": got, "on_time": sum(v["on_time"] for v in got.values()),
-            "short_waited": round(statistics.mean(v["waited"] for v in shorts), 2),
-            "short_latency": round(statistics.mean(v["latency"] for v in shorts), 2),
-            "mean_latency": round(statistics.mean(v["latency"] for v in got.values()), 2),
-            "last_out": max(v["out"] for v in got.values())}
+    return {
+        "videos": got,
+        "on_time": sum(v["on_time"] for v in got.values()),
+        "short_waited": round(statistics.mean(v["waited"] for v in shorts), 2),
+        "short_latency": round(statistics.mean(v["latency"] for v in shorts), 2),
+        "mean_latency": round(statistics.mean(v["latency"] for v in got.values()), 2),
+        "last_out": max(v["out"] for v in got.values()),
+    }
 
 
 def bench(engine, requests, a, out: Path) -> dict:
@@ -79,11 +89,17 @@ def bench(engine, requests, a, out: Path) -> dict:
             engine.on_batch.remove(batches)
         r["timeline"] = batches.seen
         for who, v in r["videos"].items():
-            print(f"{name}: {who:7} {v['seconds']:4.1f} s, came at {v['came']:4.1f} s: playing after {v['waited']:4.1f} s, "
-                  f"whole after {v['latency']:4.1f} s, {'on time' if v['on_time'] else 'late'} (wanted within "
-                  f"{v['wanted_within']:.0f} s)", file=sys.stderr)
-        print(f"{name}: the short ones playing after {r['short_waited']:.1f} s, whole after {r['short_latency']:.1f}; "
-              f"{r['on_time']} of {a.count + 1} on time; the last out at {r['last_out']:.1f} s", file=sys.stderr)
+            print(
+                f"{name}: {who:7} {v['seconds']:4.1f} s, came at {v['came']:4.1f} s: playing after {v['waited']:4.1f} s, "
+                f"whole after {v['latency']:4.1f} s, {'on time' if v['on_time'] else 'late'} (wanted within "
+                f"{v['wanted_within']:.0f} s)",
+                file=sys.stderr,
+            )
+        print(
+            f"{name}: the short ones playing after {r['short_waited']:.1f} s, whole after {r['short_latency']:.1f}; "
+            f"{r['on_time']} of {a.count + 1} on time; the last out at {r['last_out']:.1f} s",
+            file=sys.stderr,
+        )
     return results
 
 

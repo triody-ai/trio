@@ -67,9 +67,15 @@ client = OpenAI(base_url="http://localhost:8000/v1", api_key="none")
 clip = base64.b64encode(open("question.wav", "rb").read()).decode()
 answer = client.chat.completions.create(
     model="Qwen/Qwen2.5-Omni-3B",
-    messages=[{"role": "user", "content": [
-        {"type": "input_audio", "input_audio": {"data": clip, "format": "wav"}},
-        {"type": "text", "text": "Answer what the speaker asks."}]}],
+    messages=[
+        {
+            "role": "user",
+            "content": [
+                {"type": "input_audio", "input_audio": {"data": clip, "format": "wav"}},
+                {"type": "text", "text": "Answer what the speaker asks."},
+            ],
+        }
+    ],
 )
 print(answer.choices[0].message.content)
 ```

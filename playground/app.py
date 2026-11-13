@@ -41,8 +41,18 @@ from room import Room, bearer  # noqa: E402
 
 FRONTEND = Path(__file__).parent / "frontend"
 #: Headers that belong to one connection, not to the message: they are not passed on.
-HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailers",
-       "transfer-encoding", "upgrade", "host", "content-length"}
+HOP = {
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailers",
+    "transfer-encoding",
+    "upgrade",
+    "host",
+    "content-length",
+}
 
 
 def create_app(api_base: str, client: httpx.AsyncClient | None = None, api_key: str | None = None) -> Starlette:
@@ -114,8 +124,9 @@ def create_app(api_base: str, client: httpx.AsyncClient | None = None, api_key: 
         url = f"{api_base}{request.url.path}" + (f"?{request.url.query}" if request.url.query else "")
         headers = [(k, v) for k, v in request.headers.items() if k.lower() not in HOP]
         try:
-            answer = await http.send(http.build_request(request.method, url, headers=headers, content=await request.body()),
-                                     stream=True)
+            answer = await http.send(
+                http.build_request(request.method, url, headers=headers, content=await request.body()), stream=True
+            )
         except httpx.HTTPError as err:
             return JSONResponse({"error": {"message": unreachable(err), "type": "playground_error"}}, status_code=502)
 
@@ -168,21 +179,29 @@ def create_app(api_base: str, client: httpx.AsyncClient | None = None, api_key: 
         await asyncio.gather(down(), up())
 
     methods = ["GET", "POST", "DELETE"]
-    return Starlette(routes=[
-        WebSocketRoute("/v1/realtime", realtime),
-        Route("/v1/{path:path}", forward, methods=methods),
-        Route("/health", forward),
-        WebSocketRoute("/playground/room", watch),
-        Mount("/", StaticFiles(directory=FRONTEND, html=True)),
-    ])
+    return Starlette(
+        routes=[
+            WebSocketRoute("/v1/realtime", realtime),
+            Route("/v1/{path:path}", forward, methods=methods),
+            Route("/health", forward),
+            WebSocketRoute("/playground/room", watch),
+            Mount("/", StaticFiles(directory=FRONTEND, html=True)),
+        ]
+    )
 
 
 def main() -> None:
     p = argparse.ArgumentParser(description="The cesium playground: a server tried from a browser.")
-    p.add_argument("--api-base", default=os.environ.get("CESIUM_API_BASE", "http://localhost:8000"),
-                   help="the cesium server (default: $CESIUM_API_BASE, or http://localhost:8000)")
-    p.add_argument("--api-key", default=os.environ.get("CESIUM_API_KEY"),
-                   help="the server's key, if it asks for one (cesium serve --api-key): $CESIUM_API_KEY unless said")
+    p.add_argument(
+        "--api-base",
+        default=os.environ.get("CESIUM_API_BASE", "http://localhost:8000"),
+        help="the cesium server (default: $CESIUM_API_BASE, or http://localhost:8000)",
+    )
+    p.add_argument(
+        "--api-key",
+        default=os.environ.get("CESIUM_API_KEY"),
+        help="the server's key, if it asks for one (cesium serve --api-key): $CESIUM_API_KEY unless said",
+    )
     p.add_argument("--host", default="127.0.0.1", help="the address the pages are served on")
     p.add_argument("--port", type=int, default=7860)
     a = p.parse_args()
@@ -190,7 +209,13 @@ def main() -> None:
         sys.exit(f"--api-base is a URL, like http://localhost:8000; got {a.api_base!r}")
     host = "localhost" if a.host in ("0.0.0.0", "::") else a.host
     print(f"\n  cesium playground\n\n  open     http://{host}:{a.port}\n  server   {a.api_base}\n", file=sys.stderr)
-    uvicorn.run(create_app(a.api_base, api_key=a.api_key), host=a.host, port=a.port, log_level="warning", ws_per_message_deflate=False)
+    uvicorn.run(
+        create_app(a.api_base, api_key=a.api_key),
+        host=a.host,
+        port=a.port,
+        log_level="warning",
+        ws_per_message_deflate=False,
+    )
 
 
 if __name__ == "__main__":

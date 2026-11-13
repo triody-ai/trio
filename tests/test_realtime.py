@@ -30,7 +30,9 @@ class Heard(Stepper):
     """In place of Mimi's encoder: a frame of microphone is a page of eight codes, whatever was said."""
 
     def __init__(self, model: str, slots: int = 64):
-        self.manifest = Manifest(name="mimi_enc", stride=1, max_num_batched_tokens=1 << 20, max_batch_size=slots, emit=pp.CODEBOOKS * 4)
+        self.manifest = Manifest(
+            name="mimi_enc", stride=1, max_num_batched_tokens=1 << 20, max_batch_size=slots, emit=pp.CODEBOOKS * 4
+        )
 
     def bind(self, b: Binding) -> None:
         self.cls = b.emit_class
@@ -74,7 +76,9 @@ def calls(tmp_path_factory):
         patch.setattr(pp, "MimiDecoder", Said)
         checkpoint(tiny_lm(), path)
         voice(path)
-        server = Server(str(path), device="cpu", memory=64 * MB, dtype=torch.float32, pipeline="personaplex", sessions=2)
+        server = Server(
+            str(path), device="cpu", memory=64 * MB, dtype=torch.float32, pipeline="personaplex", sessions=2
+        )
         server.duplex.piece = lambda token: f" t{token}"  # a word for every token: the checkpoint has no tokenizer
         server.start()
         with TestClient(create_app(server)) as client:
@@ -177,15 +181,25 @@ def test_a_line_says_what_it_can_do_and_what_it_will_not(calls):
     frame = {"type": "input_audio_buffer.append", "audio": base64.b64encode(FRAME).decode()}
     with client.websocket_connect("/v1/realtime") as ws:
         created = ws.receive_json()
-        assert created == {"type": "session.created", "session": {
-            "object": "realtime.session", "model": server.model, "voices": ["TEST"], "capabilities": server.duplex.capabilities}}
+        assert created == {
+            "type": "session.created",
+            "session": {
+                "object": "realtime.session",
+                "model": server.model,
+                "voices": ["TEST"],
+                "capabilities": server.duplex.capabilities,
+            },
+        }
         can = {name for name, it_can in created["session"]["capabilities"].items() if it_can}
         assert can == {"audio_output", "supports_overlapping_speech"}  # it speaks, and may be spoken over
         ws.send_json(frame)  # audio to no call is no call's, and no error either
         ws.send_json({"type": "session.update", "session": {"instructions": ""}})
         assert ws.receive_json()["type"] == "session.updated"
-        asked = [{"type": "session.update", "session": {"instructions": "You are a pirate."}}, {"type": "response.cancel"},
-                 {"type": "conversation.item.create", "item": {"type": "message", "role": "user"}}]
+        asked = [
+            {"type": "session.update", "session": {"instructions": "You are a pirate."}},
+            {"type": "response.cancel"},
+            {"type": "conversation.item.create", "item": {"type": "message", "role": "user"}},
+        ]
         for ask in asked:
             ws.send_json(ask)
             told = ws.receive_json()
@@ -232,8 +246,15 @@ def test_a_call_more_than_the_server_holds_is_refused_alone(calls):
     with client.websocket_connect("/v1/realtime") as a, client.websocket_connect("/v1/realtime") as b:
         assert call(a)["type"] == call(b)["type"] == "session.updated"
         with client.websocket_connect("/v1/realtime") as c:
-            assert call(c) == {"type": "error", "error": {
-                "message": REFUSALS["sessions"], "type": "server_error", "code": "sessions", "retryable": True}}
+            assert call(c) == {
+                "type": "error",
+                "error": {
+                    "message": REFUSALS["sessions"],
+                    "type": "server_error",
+                    "code": "sessions",
+                    "retryable": True,
+                },
+            }
             with pytest.raises(WebSocketDisconnect) as closed:
                 c.receive_json()
             assert closed.value.code == 1013  # try again later: here, or at another server
@@ -262,7 +283,12 @@ def test_a_server_that_is_leaving_tells_its_calls(calls):
         heard = ws.receive_json()
         while heard["type"] != "error":
             heard = ws.receive_json()
-        assert heard["error"] == {"message": REFUSALS["closing"], "type": "server_error", "code": "closing", "retryable": True}
+        assert heard["error"] == {
+            "message": REFUSALS["closing"],
+            "type": "server_error",
+            "code": "closing",
+            "retryable": True,
+        }
         with pytest.raises(WebSocketDisconnect) as closed:
             while True:
                 ws.receive_json()
@@ -292,7 +318,9 @@ def test_a_line_is_picked_up_when_its_prompt_is_read(calls, monkeypatch):
         assert server.engine.prompted([int(call(ws)["session"]["id"])]) == [True]
     assert emptied(server)
     monkeypatch.setattr(serving, "RING_S", 0.2)
-    monkeypatch.setattr(server.engine, "prompted", lambda sessions: [False] * len(sessions))  # an engine with no time for prompts
+    monkeypatch.setattr(
+        server.engine, "prompted", lambda sessions: [False] * len(sessions)
+    )  # an engine with no time for prompts
     with session_log() as lines:
         with client.websocket_connect("/v1/realtime") as ws:
             assert ws.receive_json()["type"] == "session.created"
@@ -341,8 +369,12 @@ def test_a_call_lasts_as_long_as_a_call_may(impatient):
                 ws.send_json({"type": "input_audio_buffer.append", "audio": base64.b64encode(FRAME).decode()})
                 time.sleep(PERIOD)
             error, before = until(ws, "error")
-            assert error["error"] == {"message": ENDS["session_expired"], "type": "invalid_request_error",
-                                      "code": "session_expired", "retryable": False}
+            assert error["error"] == {
+                "message": ENDS["session_expired"],
+                "type": "invalid_request_error",
+                "code": "session_expired",
+                "retryable": False,
+            }
             _, after = until(ws, "response.done")
             # It was a call, and the model is heard out: what it said came before it was told or after,
             # whichever the machine had time for.

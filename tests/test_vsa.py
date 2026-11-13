@@ -37,7 +37,9 @@ def fastvideo_geometry(segments: tuple) -> tuple:
         for t in range(math.ceil(T / ts)):
             for h in range(math.ceil(H / hs)):
                 for w in range(math.ceil(W / ws)):
-                    cube = indices[t * ts:min(t * ts + ts, T), h * hs:min(h * hs + hs, H), w * ws:min(w * ws + ws, W)]
+                    cube = indices[
+                        t * ts : min(t * ts + ts, T), h * hs : min(h * hs + hs, H), w * ws : min(w * ws + ws, W)
+                    ]
                     ls.append(cube.flatten())
                     region.append(cube.numel())
         parts.append(torch.cat(ls) + start)

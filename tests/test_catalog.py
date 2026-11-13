@@ -22,17 +22,20 @@ def checkpoint(path: Path, model_type: str | None = None, *files: str) -> str:
     return str(path)
 
 
-@pytest.mark.parametrize("name, model_type, files, pipeline", [
-    ("a", "qwen2", (), "llm"),
-    ("b", "qwen3_5", (), "llm"),
-    ("c", "qwen2_5_omni", (), "qwen-omni"),
-    ("d", "qwen3_omni_moe", (), "qwen3-omni"),
-    ("e", None, ("tokenizer-e351c8d8-checkpoint125.safetensors",), "personaplex"),
-    ("f", "personaplex", (), "personaplex"),
-    ("my-orpheus-3b", "llama", (), "orpheus"),  # a Llama by its config: its name says what it is for
-    ("g", None, ("scheduler_config.json", "transformer/config.json"), "dit"),
-    ("h", None, ("audio_vae/config.json", "transformer/config.json"), "h3"),
-])
+@pytest.mark.parametrize(
+    "name, model_type, files, pipeline",
+    [
+        ("a", "qwen2", (), "llm"),
+        ("b", "qwen3_5", (), "llm"),
+        ("c", "qwen2_5_omni", (), "qwen-omni"),
+        ("d", "qwen3_omni_moe", (), "qwen3-omni"),
+        ("e", None, ("tokenizer-e351c8d8-checkpoint125.safetensors",), "personaplex"),
+        ("f", "personaplex", (), "personaplex"),
+        ("my-orpheus-3b", "llama", (), "orpheus"),  # a Llama by its config: its name says what it is for
+        ("g", None, ("scheduler_config.json", "transformer/config.json"), "dit"),
+        ("h", None, ("audio_vae/config.json", "transformer/config.json"), "h3"),
+    ],
+)
 def test_a_checkpoint_says_what_it_is(tmp_path, name, model_type, files, pipeline):
     assert catalog.find(checkpoint(tmp_path / name, model_type, *files)).pipeline == pipeline
 
@@ -51,7 +54,9 @@ def test_a_missing_extra_is_refused_with_its_fix():
 
 def test_every_row_is_whole():
     """A row's pipeline builds and prints, its workload is a file, and its extra is one pyproject has."""
-    extras = (ROOT / "pyproject.toml").read_text().split("[project.optional-dependencies]")[1].split("[project.scripts]")[0]
+    extras = (
+        (ROOT / "pyproject.toml").read_text().split("[project.optional-dependencies]")[1].split("[project.scripts]")[0]
+    )
     for row in catalog.ROWS:
         assert row.build().explain()
         assert row.workload is None or (HERE / f"{row.workload}.json").exists()
@@ -100,12 +105,15 @@ def test_ready_says_where_to_go(capsys):
         assert ("wss://localhost:8000/v1/realtime" in said) == (row.pipeline == "personaplex")
 
 
-@pytest.mark.parametrize("gpus, expected", [
-    (0, {"llm": "cpu", "qwen3-omni": "cpu", "h3": "cpu"}),
-    (1, {"llm": "cuda", "qwen3-omni": "cuda", "h3": "cuda"}),
-    (2, {"llm": "cuda", "qwen3-omni": "cuda:0,cuda:1", "h3": "cuda:0,cuda:1"}),
-    (4, {"llm": "cuda", "qwen3-omni": "cuda:0,cuda:1", "h3": "cuda:0,cuda:1,cuda:2,cuda:3", "personaplex": "cuda"}),
-])
+@pytest.mark.parametrize(
+    "gpus, expected",
+    [
+        (0, {"llm": "cpu", "qwen3-omni": "cpu", "h3": "cpu"}),
+        (1, {"llm": "cuda", "qwen3-omni": "cuda", "h3": "cuda"}),
+        (2, {"llm": "cuda", "qwen3-omni": "cuda:0,cuda:1", "h3": "cuda:0,cuda:1"}),
+        (4, {"llm": "cuda", "qwen3-omni": "cuda:0,cuda:1", "h3": "cuda:0,cuda:1,cuda:2,cuda:3", "personaplex": "cuda"}),
+    ],
+)
 def test_a_server_takes_the_devices_its_row_spreads_over(monkeypatch, gpus, expected):
     """Unless told: one GPU, two for Qwen3-Omni, all of them for MiniMax-H3; what is said is taken as said."""
     import torch

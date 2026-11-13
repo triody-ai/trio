@@ -17,7 +17,14 @@ MB = 1 << 20
 class FakeOrpheus(Stepper):
     """Emits a start marker, then a deterministic stream of audio tokens."""
 
-    manifest = Manifest(name="lm", autoregressive=True, max_num_batched_tokens=64, max_batch_size=4, kv_page_bytes=1024, tokens_per_page=4)
+    manifest = Manifest(
+        name="lm",
+        autoregressive=True,
+        max_num_batched_tokens=64,
+        max_batch_size=4,
+        kv_page_bytes=1024,
+        tokens_per_page=4,
+    )
 
     def bind(self, b: Binding) -> None:
         pass
@@ -41,8 +48,13 @@ def test_tokens_become_audio_frames():
     events = []
     prompt = [1, 2, 3, 4, 5, 6, 7, 8]
     sampling = {"max_new": 1 + 7 * 5, "eos": [END_OF_SPEECH], "temperature": 0.0}
-    engine.open(pipeline.orpheus(), {"lm": ("tokens", prompt)}, {"lm": sampling}, clocks={"snac.audio": Clock(0, 24000.0)},
-                  on_event=events.append)
+    engine.open(
+        pipeline.orpheus(),
+        {"lm": ("tokens", prompt)},
+        {"lm": sampling},
+        clocks={"snac.audio": Clock(0, 24000.0)},
+        on_event=events.append,
+    )
     while engine.step():
         pass
     out = [e for e in events if e[0] == "output"]

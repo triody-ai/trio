@@ -31,11 +31,31 @@ def tiny_lm(dep_q: int = 16, context: int = 64) -> kyutai.LMModel:
     """kyutai's Moshi, small, with PersonaPlex's depformer of sixteen codebooks."""
     torch.manual_seed(0)
     m = kyutai.LMModel(
-        delays=list(pp.DELAYS), n_q=16, dep_q=dep_q, card=CARD, text_card=TEXT_CARD, dim=DIM, num_heads=HEADS,
-        hidden_scale=4.125, norm="rms_norm_f32", gating="silu", positional_embedding="rope", depformer_dim=DEP_DIM,
-        depformer_dim_feedforward=int(4.125 * DEP_DIM), depformer_num_heads=DEP_HEADS, depformer_num_layers=DEP_LAYERS,
-        depformer_multi_linear=True, depformer_weights_per_step=True, depformer_pos_emb="none", depformer_context=8,
-        context=context, causal=True, max_period=10000, num_layers=LAYERS, existing_text_padding_id=3, device="cpu",
+        delays=list(pp.DELAYS),
+        n_q=16,
+        dep_q=dep_q,
+        card=CARD,
+        text_card=TEXT_CARD,
+        dim=DIM,
+        num_heads=HEADS,
+        hidden_scale=4.125,
+        norm="rms_norm_f32",
+        gating="silu",
+        positional_embedding="rope",
+        depformer_dim=DEP_DIM,
+        depformer_dim_feedforward=int(4.125 * DEP_DIM),
+        depformer_num_heads=DEP_HEADS,
+        depformer_num_layers=DEP_LAYERS,
+        depformer_multi_linear=True,
+        depformer_weights_per_step=True,
+        depformer_pos_emb="none",
+        depformer_context=8,
+        context=context,
+        causal=True,
+        max_period=10000,
+        num_layers=LAYERS,
+        existing_text_padding_id=3,
+        device="cpu",
         dtype=torch.float32,
     ).eval()
     with torch.no_grad():
@@ -66,9 +86,23 @@ def checkpoint(m: kyutai.LMModel, path: Path, context: int = 64) -> None:
             state[f"{name}.out_proj.weight"] = torch.cat([lin.weight for lin in mod.out_projs]).contiguous()
     path.mkdir(parents=True, exist_ok=True)
     save_file(state, str(path / pp.MOSHI_NAME))
-    (path / "moshi.json").write_text(json.dumps(dict(
-        dim=DIM, layers=LAYERS, heads=HEADS, ffn=FFN, text_card=TEXT_CARD, card=CARD, dep_dim=DEP_DIM,
-        dep_layers=DEP_LAYERS, dep_heads=DEP_HEADS, dep_ffn=DEP_FFN, context=context)))
+    (path / "moshi.json").write_text(
+        json.dumps(
+            dict(
+                dim=DIM,
+                layers=LAYERS,
+                heads=HEADS,
+                ffn=FFN,
+                text_card=TEXT_CARD,
+                card=CARD,
+                dep_dim=DEP_DIM,
+                dep_layers=DEP_LAYERS,
+                dep_heads=DEP_HEADS,
+                dep_ffn=DEP_FFN,
+                context=context,
+            )
+        )
+    )
     (path / "config.json").write_text(json.dumps({"model_type": "personaplex"}))
 
 
@@ -191,7 +225,9 @@ class Reference:
 class CodesEncoder(Stepper):
     """Stands in for Mimi's encoder: the microphone's elements are frames of eight codes already, one a page."""
 
-    manifest = Manifest(name="mimi_enc", stride=1, max_num_batched_tokens=1 << 20, max_batch_size=8, emit=pp.CODEBOOKS * 4)
+    manifest = Manifest(
+        name="mimi_enc", stride=1, max_num_batched_tokens=1 << 20, max_batch_size=8, emit=pp.CODEBOOKS * 4
+    )
 
     def bind(self, b: Binding) -> None:
         self.cls = b.emit_class
@@ -259,8 +295,13 @@ def follow_the_reference(tmp_path, monkeypatch, context: int = 64, n_frames: int
     for text, expected in ((text_tokens, expected), (text_tokens, expected), ([9, 8], reference([9, 8]))):
         prompt, cond = stepper.prompt("TEST", tokens=text)
         events = []
-        session = engine.open(p, {"moshi": ("tokens", prompt)}, {"moshi": {**stepper.sampling, "temperature": 0.0}},
-                            conds={"moshi": cond}, on_event=events.append)
+        session = engine.open(
+            p,
+            {"moshi": ("tokens", prompt)},
+            {"moshi": {**stepper.sampling, "temperature": 0.0}},
+            conds={"moshi": cond},
+            on_event=events.append,
+        )
         # The microphone, a frame at a time, the way a call comes in.
         for f in frames:
             engine.append(session, "mic", [(("tokens", f), 1)])
@@ -307,8 +348,13 @@ def test_mimi_steppers_stream_as_kyutai_does():
         x = (w.float() / 32768.0).view(1, 1, -1)
         with torch.no_grad(), mimi.streaming(1):
             codes = [mimi.encode(x[:, :, i * pp.FRAME : (i + 1) * pp.FRAME])[0, :, 0].tolist() for i in range(frames)]
-            pcm = [(mimi.decode(torch.tensor(c).view(1, 8, 1))[0, 0].clamp(-1, 1) * 32767).to(torch.int16).numpy().tobytes()
-                   for c in codes]
+            pcm = [
+                (mimi.decode(torch.tensor(c).view(1, 8, 1))[0, 0].clamp(-1, 1) * 32767)
+                .to(torch.int16)
+                .numpy()
+                .tobytes()
+                for c in codes
+            ]
         want.append((codes, pcm))
 
     steppers = [pp.MimiEncoder("", slots=4, weights=MIMI), pp.MimiDecoder("", slots=4, weights=MIMI)]
@@ -330,6 +376,7 @@ def test_mimi_steppers_stream_as_kyutai_does():
             if e[0] == "output":
                 (p,) = e[5][2]
                 codes[i].append(pages[p // ppc, p % ppc].tolist())
+
         return on
 
     sessions = []

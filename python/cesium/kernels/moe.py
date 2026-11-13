@@ -18,10 +18,29 @@ from .routing import route
 
 
 @triton.jit(do_not_specialize=["n_pairs"])  # it changes with the batch; see paged._attention
-def _gemm(A, B, C, PAIRS, EXPERT, WEIGHTS, n_pairs, n_experts, N, K, top_k,
-          stride_am, stride_be, stride_bn, stride_cm,
-          BY_PAIR: tl.constexpr, WEIGH: tl.constexpr, IEEE: tl.constexpr, BLOCK_M: tl.constexpr,
-          BLOCK_N: tl.constexpr, BLOCK_K: tl.constexpr):
+def _gemm(
+    A,
+    B,
+    C,
+    PAIRS,
+    EXPERT,
+    WEIGHTS,
+    n_pairs,
+    n_experts,
+    N,
+    K,
+    top_k,
+    stride_am,
+    stride_be,
+    stride_bn,
+    stride_cm,
+    BY_PAIR: tl.constexpr,
+    WEIGH: tl.constexpr,
+    IEEE: tl.constexpr,
+    BLOCK_M: tl.constexpr,
+    BLOCK_N: tl.constexpr,
+    BLOCK_K: tl.constexpr,
+):
     """C[pair] = A[row of pair] @ B[expert of the block]^T, times the pair's weight if WEIGH."""
     pid_m = tl.program_id(0)
     pid_n = tl.program_id(1)
@@ -36,14 +55,22 @@ def _gemm(A, B, C, PAIRS, EXPERT, WEIGHTS, n_pairs, n_experts, N, K, top_k,
     acc = tl.zeros((BLOCK_M, BLOCK_N), dtype=tl.float32)
     for k0 in range(0, K, BLOCK_K):
         offs_k = k0 + tl.arange(0, BLOCK_K)
-        a = tl.load(A + row[:, None] * stride_am + offs_k[None, :], mask=valid[:, None] & (offs_k[None, :] < K), other=0.0)
-        b = tl.load(B + e * stride_be + offs_n[None, :] * stride_bn + offs_k[:, None],
-                    mask=(offs_k[:, None] < K) & (offs_n[None, :] < N), other=0.0)
+        a = tl.load(
+            A + row[:, None] * stride_am + offs_k[None, :], mask=valid[:, None] & (offs_k[None, :] < K), other=0.0
+        )
+        b = tl.load(
+            B + e * stride_be + offs_n[None, :] * stride_bn + offs_k[:, None],
+            mask=(offs_k[:, None] < K) & (offs_n[None, :] < N),
+            other=0.0,
+        )
         acc += tl.dot(a, b, input_precision="ieee" if IEEE else "tf32")
     if WEIGH:
         acc *= tl.load(WEIGHTS + pair, mask=valid, other=0.0).to(tl.float32)[:, None]
-    tl.store(C + pair[:, None] * stride_cm + offs_n[None, :], acc.to(C.dtype.element_ty),
-             mask=valid[:, None] & (offs_n[None, :] < N))
+    tl.store(
+        C + pair[:, None] * stride_cm + offs_n[None, :],
+        acc.to(C.dtype.element_ty),
+        mask=valid[:, None] & (offs_n[None, :] < N),
+    )
 
 
 def align(idx: torch.Tensor, n_experts: int, block: int) -> tuple[torch.Tensor, torch.Tensor]:
@@ -80,10 +107,31 @@ def _launch(a, b, c, pairs, expert, weights, n_pairs, top_k, by_pair, weigh, til
     block_m, block_n, block_k, warps, stages = tile
     E, N, K = b.shape
     grid = (pairs.numel() // block_m, triton.cdiv(N, block_n))
-    _gemm[grid](a, b, c, pairs, expert, weights, n_pairs, E, N, K, top_k,
-                a.stride(0), b.stride(0), b.stride(1), c.stride(0),
-                BY_PAIR=by_pair, WEIGH=weigh, IEEE=a.dtype == torch.float32, BLOCK_M=block_m, BLOCK_N=block_n,
-                BLOCK_K=block_k, num_warps=warps, num_stages=stages)
+    _gemm[grid](
+        a,
+        b,
+        c,
+        pairs,
+        expert,
+        weights,
+        n_pairs,
+        E,
+        N,
+        K,
+        top_k,
+        a.stride(0),
+        b.stride(0),
+        b.stride(1),
+        c.stride(0),
+        BY_PAIR=by_pair,
+        WEIGH=weigh,
+        IEEE=a.dtype == torch.float32,
+        BLOCK_M=block_m,
+        BLOCK_N=block_n,
+        BLOCK_K=block_k,
+        num_warps=warps,
+        num_stages=stages,
+    )
 
 
 @register("moe", cuda)

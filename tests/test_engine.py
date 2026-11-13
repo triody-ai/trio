@@ -16,7 +16,15 @@ MB = 1 << 20
 class Counter(Stepper):
     """Autoregressive: the next token is the last token plus one."""
 
-    manifest = Manifest(name="count", autoregressive=True, max_num_batched_tokens=8, max_batch_size=4, kv_page_bytes=1024, tokens_per_page=4, state_bytes_per_token=256)
+    manifest = Manifest(
+        name="count",
+        autoregressive=True,
+        max_num_batched_tokens=8,
+        max_batch_size=4,
+        kv_page_bytes=1024,
+        tokens_per_page=4,
+        state_bytes_per_token=256,
+    )
 
     def bind(self, binding: Binding) -> None:
         self.kv = binding.arena.pages(binding.kv_class, (4, 256), torch.uint8)
@@ -60,8 +68,12 @@ def test_llm_pipeline_round_trip():
     engine = Engine("cpu", memory=8 * MB)
     engine.add(Counter())
     events = []
-    session = engine.open(pipeline.llm("count"), {"count": ("tokens", [1, 2, 3])}, {"count": {"max_new": 3, "eos": []}},
-                        on_event=events.append)
+    session = engine.open(
+        pipeline.llm("count"),
+        {"count": ("tokens", [1, 2, 3])},
+        {"count": {"max_new": 3, "eos": []}},
+        on_event=events.append,
+    )
     drive(engine)
     tokens = [e[5][1][0] for e in events if e[0] == "output"]
     assert tokens == [4, 5, 6]
@@ -75,8 +87,12 @@ def test_a_session_is_opened_or_refused_at_the_door():
     events = []
 
     def knock():
-        return engine.open(pipeline.llm("count"), {"count": ("tokens", [1, 2])}, {"count": {"max_new": 2, "eos": []}},
-                           on_event=events.append)
+        return engine.open(
+            pipeline.llm("count"),
+            {"count": ("tokens", [1, 2])},
+            {"count": {"max_new": 2, "eos": []}},
+            on_event=events.append,
+        )
 
     engine.core.start()  # the journal: what the scheduler was told
     held = [knock(), knock()]
@@ -146,7 +162,12 @@ def test_requests_batch_within_the_token_budget():
     engine.add(Counter())
     done = []
     for i in range(3):
-        engine.open(pipeline.llm("count"), {"count": ("tokens", [i] * 5)}, {"count": {"max_new": 10, "eos": []}}, on_event=done.append)
+        engine.open(
+            pipeline.llm("count"),
+            {"count": ("tokens", [i] * 5)},
+            {"count": {"max_new": 10, "eos": []}},
+            on_event=done.append,
+        )
     drive(engine)
     assert sum(e[0] == "finished" for e in done) == 3
     # Enough batches went by for the cost model to have an opinion.
@@ -159,8 +180,13 @@ def test_speech_pipeline_streams_through_the_codec():
     engine.add(Tenfold())
     events = []
     p = pipeline.speech("count", "tenfold", buffer=4)
-    engine.open(p, {"count": ("tokens", [7])}, {"count": {"max_new": 5, "eos": []}}, clocks={"tenfold.audio": Clock(0, 1.0)},
-                  on_event=events.append)
+    engine.open(
+        p,
+        {"count": ("tokens", [7])},
+        {"count": {"max_new": 5, "eos": []}},
+        clocks={"tenfold.audio": Clock(0, 1.0)},
+        on_event=events.append,
+    )
     drive(engine)
     out = [e for e in events if e[0] == "output"]
     assert [e[2] for e in out] == ["tenfold.audio"] * 3
@@ -169,7 +195,14 @@ def test_speech_pipeline_streams_through_the_codec():
 
 
 class Broken(Stepper):
-    manifest = Manifest(name="broken", autoregressive=True, max_num_batched_tokens=8, max_batch_size=4, kv_page_bytes=1024, tokens_per_page=4)
+    manifest = Manifest(
+        name="broken",
+        autoregressive=True,
+        max_num_batched_tokens=8,
+        max_batch_size=4,
+        kv_page_bytes=1024,
+        tokens_per_page=4,
+    )
 
     def bind(self, binding: Binding) -> None:
         pass
@@ -183,8 +216,18 @@ def test_a_failing_stepper_fails_only_its_requests():
     engine.add(Counter())
     engine.add(Broken())
     events = []
-    engine.open(pipeline.llm("broken"), {"broken": ("tokens", [1, 2])}, {"broken": {"max_new": 2, "eos": []}}, on_event=events.append)
-    engine.open(pipeline.llm("count"), {"count": ("tokens", [1, 2])}, {"count": {"max_new": 2, "eos": []}}, on_event=events.append)
+    engine.open(
+        pipeline.llm("broken"),
+        {"broken": ("tokens", [1, 2])},
+        {"broken": {"max_new": 2, "eos": []}},
+        on_event=events.append,
+    )
+    engine.open(
+        pipeline.llm("count"),
+        {"count": ("tokens", [1, 2])},
+        {"count": {"max_new": 2, "eos": []}},
+        on_event=events.append,
+    )
     drive(engine)
     kinds = sorted(e[0] for e in events)
     assert kinds == ["failed", "finished", "output", "output"]
@@ -194,20 +237,24 @@ def test_a_failing_stepper_fails_only_its_requests():
 
 def test_explain_is_readable():
     """A pipeline prints what each node reads and writes; the engine adds how its stepper advances it."""
-    assert pipeline.orpheus().explain() == "\n".join([
-        "lm                        -> lm.text",
-        "filter   <- lm.text       -> filter.codes",
-        "snac     <- filter.codes  -> snac.audio",
-        "outputs  snac.audio",
-    ])
+    assert pipeline.orpheus().explain() == "\n".join(
+        [
+            "lm                        -> lm.text",
+            "filter   <- lm.text       -> filter.codes",
+            "snac     <- filter.codes  -> snac.audio",
+            "outputs  snac.audio",
+        ]
+    )
     engine = Engine("cpu", memory=8 * MB)
     engine.add(Counter())
     engine.add(Tenfold())
-    assert engine.explain(pipeline.speech("count", "tenfold", buffer=4)) == "\n".join([
-        "count    autoregressive                       -> count.text",
-        "tenfold  stride 2, lookback 0  <- count.text  -> tenfold.audio",
-        "outputs  tenfold.audio",
-    ])
+    assert engine.explain(pipeline.speech("count", "tenfold", buffer=4)) == "\n".join(
+        [
+            "count    autoregressive                       -> count.text",
+            "tenfold  stride 2, lookback 0  <- count.text  -> tenfold.audio",
+            "outputs  tenfold.audio",
+        ]
+    )
 
 
 class Keeper(Counter):
@@ -236,7 +283,9 @@ def test_an_abort_does_not_end_a_request_under_its_step():
     engine = Engine("cpu", memory=8 * MB, overlap=True)
     keeper = Keeper()
     engine.add(keeper)
-    session = engine.open(pipeline.llm("count"), {"count": ("tokens", [1, 2, 3])}, {"count": {"max_new": 50, "eos": []}})
+    session = engine.open(
+        pipeline.llm("count"), {"count": ("tokens", [1, 2, 3])}, {"count": {"max_new": 50, "eos": []}}
+    )
     engine.step()
     assert keeper.stepping.wait(1)
     engine.abort(session)

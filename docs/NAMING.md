@@ -94,8 +94,10 @@ class Code2Wav(Stepper):
     def __init__(self, model, chunk=25, context=25, first=1):
         self.manifest = Manifest(name="code2wav", stride=chunk, lookback=context, first=first, own_worker=True)
 
+
 class Talker(Stepper):
     manifest = Manifest(name="talker", autoregressive=True, kv_page_bytes=..., tokens_per_page=16, emit=...)
+
 
 class Dit(Stepper):
     manifest = Manifest(name="dit", num_inference_steps=50, state_pages=...)
@@ -121,7 +123,7 @@ session = engine.open(
     sampling={"thinker": {"temperature": 0.0}, "talker": {"temperature": 0.9}},
     clocks={"code2wav.audio": Clock(start=time.monotonic() + 0.3, rate=24_000, lead=0.05)},
 )
-engine.truncate(session, "thinker.text", at=pos)   # barge-in: the talker and code2wav roll back with it
+engine.truncate(session, "thinker.text", at=pos)  # barge-in: the talker and code2wav roll back with it
 ```
 
 And a pipeline prints as what it is (`Engine.explain`; `cesium explain`

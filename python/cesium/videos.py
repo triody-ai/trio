@@ -64,10 +64,17 @@ class Video:
             return self.chunks[i] if len(self.chunks) > i else None
 
     def json(self) -> dict:
-        out = {"id": self.id, "object": "video", "model": self.model, "status": self.status,
-               "progress": round(100 * min(1.0, self.done_steps / (self.steps * self.draws))),
-               "created_at": self.created_at,
-               "seconds": f"{self.seconds:.3f}", "size": self.size, "task": self.task}
+        out = {
+            "id": self.id,
+            "object": "video",
+            "model": self.model,
+            "status": self.status,
+            "progress": round(100 * min(1.0, self.done_steps / (self.steps * self.draws))),
+            "created_at": self.created_at,
+            "seconds": f"{self.seconds:.3f}",
+            "size": self.size,
+            "task": self.task,
+        }
         if self.error:
             out["error"] = {"message": self.error}
         return out
@@ -93,9 +100,18 @@ class Videos:
         self._stop.set()
         self._thread.join(timeout=10)
 
-    def make(self, prompt: str, seconds: float | None = None, size: str | None = None, seed: int = 0,
-             image=None, last_image=None, deadline: float | None = None, references: list | None = None,
-             n: int = 1) -> list[Video]:
+    def make(
+        self,
+        prompt: str,
+        seconds: float | None = None,
+        size: str | None = None,
+        seed: int = 0,
+        image=None,
+        last_image=None,
+        deadline: float | None = None,
+        references: list | None = None,
+        n: int = 1,
+    ) -> list[Video]:
         """A video asked for, or `n` draws of it: resolved and checked (a ValueError says what is wrong), then
         opened, one session, a video a draw."""
         hw = None
@@ -104,18 +120,33 @@ class Videos:
             hw = (int(h), int(w))
         task = "ref2va" if references else "fl2va" if image is not None or last_image is not None else "t2va"
         if (task == "ref2va") != (self.transformer == REF2VA):
-            raise ValueError("this server makes ref2va: give references" if task != "ref2va" else
-                             "this server makes t2va and fl2va; ref2va is served by `cesium serve --ref2va`")
+            raise ValueError(
+                "this server makes ref2va: give references"
+                if task != "ref2va"
+                else "this server makes t2va and fl2va; ref2va is served by `cesium serve --ref2va`"
+            )
         if not 1 <= n <= MAX_DRAWS:
             raise ValueError(f"n is 1 to {MAX_DRAWS} draws, not {n}")
         from .pipeline import draw_names
 
         r = self.requests.make(prompt, seed, seconds, None, hw, image, last_image, references, draws=n)
         cv = r.canvas
-        made = [Video(uuid.uuid4().hex, prompt, cv.seconds, f"{cv.width}x{cv.height}", task, self.steps,
-                      stream=f"decoder{d}.av", draws=n) for d in draw_names(n)]
-        clocks = ({v.stream: self.Clock(time.monotonic() + deadline, 1.0) for v in made}
-                  if deadline is not None else None)
+        made = [
+            Video(
+                uuid.uuid4().hex,
+                prompt,
+                cv.seconds,
+                f"{cv.width}x{cv.height}",
+                task,
+                self.steps,
+                stream=f"decoder{d}.av",
+                draws=n,
+            )
+            for d in draw_names(n)
+        ]
+        clocks = (
+            {v.stream: self.Clock(time.monotonic() + deadline, 1.0) for v in made} if deadline is not None else None
+        )
         with self.lock:
             session = r.open(self.engine, clocks=clocks, on_event=lambda e, vs=made: self._event(vs, e))
             for v in made:
@@ -174,7 +205,9 @@ def serving(a) -> Iterator[tuple]:
     g = h3.Geometry.load(a.model)
     largest = g.largest()
     with h3_engine(a, g.canvas(), keyframes=True, largest=largest, ref2va=a.ref2va) as (engine, steppers):
-        videos = Videos(engine, h3.Requests(a.model, largest), steppers[1].manifest.num_inference_steps, steppers[1].manifest.name)
+        videos = Videos(
+            engine, h3.Requests(a.model, largest), steppers[1].manifest.num_inference_steps, steppers[1].manifest.name
+        )
         try:
             yield app(videos, a.api_key), engine
         finally:
@@ -220,10 +253,17 @@ def app(videos: Videos, api_key: str | None = None) -> Starlette:
             if not body.get("prompt"):
                 raise ValueError("a video needs a prompt")
             n = int(body.get("n", 1))
-            made = videos.make(str(body["prompt"]), float(body["seconds"]) if body.get("seconds") else None,
-                               body.get("size") or None, int(body.get("seed", 0)), images["image"],
-                               images["last_image"], float(body["deadline"]) if body.get("deadline") else None, refs,
-                               n)
+            made = videos.make(
+                str(body["prompt"]),
+                float(body["seconds"]) if body.get("seconds") else None,
+                body.get("size") or None,
+                int(body.get("seed", 0)),
+                images["image"],
+                images["last_image"],
+                float(body["deadline"]) if body.get("deadline") else None,
+                refs,
+                n,
+            )
         except (ValueError, KeyError, OSError) as e:
             return JSONResponse({"error": {"message": str(e)}}, status_code=400)
         if n == 1:
@@ -260,13 +300,30 @@ def app(videos: Videos, api_key: str | None = None) -> Starlette:
         return JSONResponse(video.json())
 
     async def models(_: Request):
-        return JSONResponse({"object": "list", "data": [{"id": Video.model, "object": "model", "owned_by": "cesium",
-                                                         "pipelines": ["video"], "inputs": ["text", "image"], "voices": []}]})
+        return JSONResponse(
+            {
+                "object": "list",
+                "data": [
+                    {
+                        "id": Video.model,
+                        "object": "model",
+                        "owned_by": "cesium",
+                        "pipelines": ["video"],
+                        "inputs": ["text", "image"],
+                        "voices": [],
+                    }
+                ],
+            }
+        )
 
-    return front.app(videos.engine, [
-        Route("/v1/models", models),
-        Route("/v1/videos", create, methods=["POST"]),
-        Route("/v1/videos/{id}", retrieve, methods=["GET"]),
-        Route("/v1/videos/{id}", delete, methods=["DELETE"]),
-        Route("/v1/videos/{id}/content", content, methods=["GET"]),
-    ], api_key)
+    return front.app(
+        videos.engine,
+        [
+            Route("/v1/models", models),
+            Route("/v1/videos", create, methods=["POST"]),
+            Route("/v1/videos/{id}", retrieve, methods=["GET"]),
+            Route("/v1/videos/{id}", delete, methods=["DELETE"]),
+            Route("/v1/videos/{id}/content", content, methods=["GET"]),
+        ],
+        api_key,
+    )

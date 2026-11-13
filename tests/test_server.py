@@ -67,7 +67,9 @@ def session_log():
 def test_completions(served):
     client, model = served
     prompt = [5, 17, 42, 9, 77, 3, 100]
-    r = client.post("/v1/completions", json={"prompt": words(prompt), "max_tokens": 6, "temperature": 0, "ignore_eos": True})
+    r = client.post(
+        "/v1/completions", json={"prompt": words(prompt), "max_tokens": 6, "temperature": 0, "ignore_eos": True}
+    )
     assert r.status_code == 200
     body = r.json()
     assert body["choices"][0]["text"].split() == words(hf_generate(model, prompt, 6)).split()
@@ -77,9 +79,15 @@ def test_completions(served):
 def test_streaming_matches_non_streaming(served):
     client, model = served
     prompt = words([5, 17, 42, 9, 77, 3, 100])
-    whole = client.post("/v1/completions", json={"prompt": prompt, "max_tokens": 5, "temperature": 0, "ignore_eos": True})
+    whole = client.post(
+        "/v1/completions", json={"prompt": prompt, "max_tokens": 5, "temperature": 0, "ignore_eos": True}
+    )
     pieces = []
-    with client.stream("POST", "/v1/completions", json={"prompt": prompt, "max_tokens": 5, "temperature": 0, "ignore_eos": True, "stream": True}) as r:
+    with client.stream(
+        "POST",
+        "/v1/completions",
+        json={"prompt": prompt, "max_tokens": 5, "temperature": 0, "ignore_eos": True, "stream": True},
+    ) as r:
         for line in r.iter_lines():
             if line.startswith("data: ") and line != "data: [DONE]":
                 pieces.append(json.loads(line[6:])["choices"][0])
@@ -92,14 +100,25 @@ def test_stop_string_cuts_the_output(served):
     prompt = [5, 17, 42, 9, 77, 3, 100]
     expected = words(hf_generate(model, prompt, 6)).split()
     stop = expected[3]
-    r = client.post("/v1/completions", json={"prompt": words(prompt), "max_tokens": 6, "temperature": 0, "ignore_eos": True, "stop": stop})
+    r = client.post(
+        "/v1/completions",
+        json={"prompt": words(prompt), "max_tokens": 6, "temperature": 0, "ignore_eos": True, "stop": stop},
+    )
     assert r.json()["choices"][0]["text"].split() == expected[:3]
     assert r.json()["choices"][0]["finish_reason"] == "stop"
 
 
 def test_chat_completions(served):
     client, model = served
-    r = client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": "t5 t17 t42"}], "max_tokens": 4, "temperature": 0, "ignore_eos": True})
+    r = client.post(
+        "/v1/chat/completions",
+        json={
+            "messages": [{"role": "user", "content": "t5 t17 t42"}],
+            "max_tokens": 4,
+            "temperature": 0,
+            "ignore_eos": True,
+        },
+    )
     body = r.json()
     assert body["object"] == "chat.completion"
     assert body["usage"] == {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7}
@@ -137,14 +156,19 @@ def test_a_session_the_door_refuses_is_a_503_and_was_never_begun(served, server)
     answer.  It is not the client's doing (a 400 is), and nothing of the session is left in the server."""
     client, _ = served
     ask = {"max_tokens": 4, "temperature": 0}
-    asked = [("/v1/completions", {"prompt": "t5 t17"}), ("/v1/chat/completions", {"messages": [{"role": "user", "content": "t5 t17"}]})]
+    asked = [
+        ("/v1/completions", {"prompt": "t5 t17"}),
+        ("/v1/chat/completions", {"messages": [{"role": "user", "content": "t5 t17"}]}),
+    ]
     server.engine.core.hold(0)  # full, whoever comes
     try:
         for path, body in asked:
             for stream in (False, True):
                 r = client.post(path, json={**ask, **body, "stream": stream})
                 assert r.status_code == 503
-                assert r.json() == {"error": {"message": REFUSALS["sessions"], "type": "server_error", "code": "sessions"}}
+                assert r.json() == {
+                    "error": {"message": REFUSALS["sessions"], "type": "server_error", "code": "sessions"}
+                }
         # What is wrong with a request is still said first: that one would be refused anywhere.
         r = client.post("/v1/completions", json={"prompt": words([5] * 200), "max_tokens": 100})
         assert r.status_code == 400 and r.json()["error"]["type"] == "invalid_request_error"
@@ -164,14 +188,25 @@ def test_a_session_leaves_a_line_under_its_requests_name(served):
     with session_log() as lines:
         named = client.post("/v1/completions", json=ask, headers={"X-Request-Id": "call-7"})
         unnamed = client.post("/v1/completions", json={**ask, "stop": f"t{hf_generate(model, prompt, 6)[3]}"})
-        assert client.post("/v1/completions", json={**ask, "prompt": words([5] * 200), "max_tokens": 100}).status_code == 400
+        assert (
+            client.post("/v1/completions", json={**ask, "prompt": words([5] * 200), "max_tokens": 100}).status_code
+            == 400
+        )
     assert named.headers["x-request-id"] == "call-7"
     given = unnamed.headers["x-request-id"]
     assert len(given) == 32 and given != "call-7"
     # A line a session: none for the request that opened none.  Six tokens read, and no clock to be late by.
     whole, cut = lines
-    assert whole == {"session": whole["session"], "request": "call-7", "pipeline": "llm", "seconds": whole["seconds"],
-                     "positions": 6, "late": 0, "slipped": 0, "ended": "finished"}
+    assert whole == {
+        "session": whole["session"],
+        "request": "call-7",
+        "pipeline": "llm",
+        "seconds": whole["seconds"],
+        "positions": 6,
+        "late": 0,
+        "slipped": 0,
+        "ended": "finished",
+    }
     assert whole["seconds"] > 0 and isinstance(whole["session"], int)
     # An answer a stop string cut is finished too, at the string: the session was ended for it, not lost.
     assert (cut["request"], cut["ended"]) == (given, "finished") and cut["positions"] < 6
@@ -213,7 +248,9 @@ def test_a_session_left_unread_past_its_lag_is_let_go_of(server):
 
     async def main():
         with session_log() as lines:
-            session = Session(server, server.text_pipeline, {lm: ("tokens", [5, 17, 42])}, {lm: {"max_new": 64, "eos": []}}, lag=4)
+            session = Session(
+                server, server.text_pipeline, {lm: ("tokens", [5, 17, 42])}, {lm: {"max_new": 64, "eos": []}}, lag=4
+            )
             while session.open:
                 await asyncio.sleep(0.01)
             assert len(server.engine) == 0 and not server.held
@@ -340,10 +377,20 @@ def test_calls_out_of_step_are_given_on_one_beat():
 
     frame = 2 * FRAME
     appends, clocks, said = [], [], []
-    engine = SimpleNamespace(append_all=lambda given: appends.append((time.monotonic(), [s for s, _, _ in given])),
-                             clock=lambda session, stream, clock: clocks.append((session, stream)))
-    server = SimpleNamespace(mics={}, held={}, epoch=time.monotonic(), sample_rate=24000, frame=FRAME, duplex_pipeline=pipeline.personaplex(),
-                             engine=engine, beating=None)
+    engine = SimpleNamespace(
+        append_all=lambda given: appends.append((time.monotonic(), [s for s, _, _ in given])),
+        clock=lambda session, stream, clock: clocks.append((session, stream)),
+    )
+    server = SimpleNamespace(
+        mics={},
+        held={},
+        epoch=time.monotonic(),
+        sample_rate=24000,
+        frame=FRAME,
+        duplex_pipeline=pipeline.personaplex(),
+        engine=engine,
+        beating=None,
+    )
 
     async def caller(session: int, after: float) -> None:
         await asyncio.sleep(after)
@@ -406,10 +453,19 @@ def test_a_call_that_listens_is_brought_to_the_beat():
 
     frame, period = 2 * FRAME, 0.08
     came, taken, told = {}, [], []
-    engine = SimpleNamespace(append_all=lambda given: taken.append((time.monotonic(), [s for s, _, _ in given])),
-                             clock=lambda *a: None)
-    server = SimpleNamespace(mics={}, held={}, epoch=time.monotonic(), sample_rate=24000, frame=FRAME, duplex_pipeline=pipeline.personaplex(),
-                             engine=engine, beating=None)
+    engine = SimpleNamespace(
+        append_all=lambda given: taken.append((time.monotonic(), [s for s, _, _ in given])), clock=lambda *a: None
+    )
+    server = SimpleNamespace(
+        mics={},
+        held={},
+        epoch=time.monotonic(),
+        sample_rate=24000,
+        frame=FRAME,
+        duplex_pipeline=pipeline.personaplex(),
+        engine=engine,
+        beating=None,
+    )
 
     async def caller(session: int, phase: float, path: float) -> None:
         jitter, later = random.Random(session), [0.0]
@@ -422,14 +478,26 @@ def test_a_call_that_listens_is_brought_to_the_beat():
 
         mic = server.mics[session] = Mic(frame, say)
         for k in range(60):
-            await asyncio.sleep(max(0.0, server.epoch + phase + later[0] + k * period + path + jitter.uniform(-0.002, 0.002)
-                                    - time.monotonic()))
+            await asyncio.sleep(
+                max(
+                    0.0,
+                    server.epoch
+                    + phase
+                    + later[0]
+                    + k * period
+                    + path
+                    + jitter.uniform(-0.002, 0.002)
+                    - time.monotonic(),
+                )
+            )
             mic.push(bytes(frame))
             came.setdefault(session, []).append(time.monotonic())
 
     async def run() -> None:
-        callers = [asyncio.ensure_future(caller(s, phase, path)) for s, phase, path in ((1, 0.015, 0.005), (2, 0.040, 0.025),
-                                                                                          (3, 0.065, 0.045))]
+        callers = [
+            asyncio.ensure_future(caller(s, phase, path))
+            for s, phase, path in ((1, 0.015, 0.005), (2, 0.040, 0.025), (3, 0.065, 0.045))
+        ]
         await asyncio.sleep(0.03)
         beat = asyncio.ensure_future(Server.beat(server))
         await asyncio.gather(*callers)
@@ -447,7 +515,9 @@ def test_a_call_that_listens_is_brought_to_the_beat():
     after = {s: waits(s, slice(-15, None)) for s in (1, 2, 3)}
     assert max(w[len(w) // 2] for w in before.values()) > 0.03  # some call waited most of a frame time
     assert all(w[len(w) // 2] < 0.02 and w[-1] < 0.03 for w in after.values()), after  # none does once told
-    assert all(len([t for t, sessions in taken if s in sessions]) >= 56 for s in (1, 2, 3))  # and no beat was missed for it
+    assert all(
+        len([t for t, sessions in taken if s in sessions]) >= 56 for s in (1, 2, 3)
+    )  # and no beat was missed for it
     assert 1 <= len(told) <= 9  # told, and then left alone
 
 
@@ -467,11 +537,21 @@ def test_a_call_that_misses_a_beat_takes_its_clock_with_it():
 
     frame, period = 2 * FRAME, FRAME / 24000
     dated, given = [], []
-    engine = SimpleNamespace(append_all=lambda frames: given.append(time.monotonic()),
-                             clock=lambda session, stream, clock: dated.append((stream, clock)))
+    engine = SimpleNamespace(
+        append_all=lambda frames: given.append(time.monotonic()),
+        clock=lambda session, stream, clock: dated.append((stream, clock)),
+    )
     call = SimpleNamespace(clocks={}, slipped=0)  # the call as the server holds it: what reads it is told too
-    server = SimpleNamespace(mics={}, held={7: call}, epoch=time.monotonic(), sample_rate=24000, frame=FRAME, duplex_pipeline=pipeline.personaplex(),
-                             engine=engine, beating=None)
+    server = SimpleNamespace(
+        mics={},
+        held={7: call},
+        epoch=time.monotonic(),
+        sample_rate=24000,
+        frame=FRAME,
+        duplex_pipeline=pipeline.personaplex(),
+        engine=engine,
+        beating=None,
+    )
 
     async def said(event) -> None:
         pass
@@ -489,7 +569,10 @@ def test_a_call_that_misses_a_beat_takes_its_clock_with_it():
     asyncio.run(run())
     clocks = [clock for stream, clock in dated if stream == "mimi_dec.pcm"]
     assert [stream for stream, _ in dated] == ["mic", "mimi_dec.pcm"] * 2  # dated once, and moved once
-    assert abs(clocks[1].start - clocks[0].start - period) < 1e-9 and (clocks[1].rate, clocks[1].lead) == (clocks[0].rate, clocks[0].lead)
+    assert abs(clocks[1].start - clocks[0].start - period) < 1e-9 and (clocks[1].rate, clocks[1].lead) == (
+        clocks[0].rate,
+        clocks[0].lead,
+    )
     assert call.clocks["mimi_dec.pcm"] == clocks[1] and call.slipped == 1
     # By the clock it has now, every frame it gave since is answered a beat after it was given: frame f, given
     # at the f-th time anything was, is due within a beat's jitter of a frame time later.
@@ -534,7 +617,9 @@ def test_nothing_is_collected_while_a_session_is_open(served):
     seen = []
     gc.callbacks.append(lambda phase, info: seen.append(phase))
     try:
-        r = client.post("/v1/completions", json={"prompt": "t5 t17 t42", "max_tokens": 4, "temperature": 0, "ignore_eos": True})
+        r = client.post(
+            "/v1/completions", json={"prompt": "t5 t17 t42", "max_tokens": 4, "temperature": 0, "ignore_eos": True}
+        )
         assert r.status_code == 200 and "start" in seen  # swept, after the session
     finally:
         gc.callbacks.pop()

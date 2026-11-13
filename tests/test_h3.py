@@ -38,9 +38,21 @@ from diffusers.modular_pipelines.minimax_h3.modular_blocks_minimax_h3 import (  
 
 MB = 1 << 20
 #: The real geometry (24 video and 32 audio latent channels, a 16x VAE, (1, 2, 2) patches) at toy widths.
-TRANSFORMER = dict(num_attention_heads=4, attention_head_dim=16, hidden_size=24, num_layers=2, num_refiner_layers=1,
-                   ffn_dim=40, in_channels=24, audio_in_channels=32, text_dim=64, freq_dim=8, time_embed_hidden_dim=20,
-                   time_embed_dim=10, rope_freq_dim=2)
+TRANSFORMER = dict(
+    num_attention_heads=4,
+    attention_head_dim=16,
+    hidden_size=24,
+    num_layers=2,
+    num_refiner_layers=1,
+    ffn_dim=40,
+    in_channels=24,
+    audio_in_channels=32,
+    text_dim=64,
+    freq_dim=8,
+    time_embed_hidden_dim=20,
+    time_embed_dim=10,
+    rope_freq_dim=2,
+)
 PROMPT = "a red fox runs through deep snow at dawn"  # 9 words: 497 rows, which 2 and 4 do not divide
 LAYER = h3.ENCODER_LAYER  # of the text encoder's 51: the real cut
 IMAGE = 120  # the tiny vocabulary's image token; then its video, vision start and vision end tokens
@@ -49,8 +61,12 @@ IMAGE = 120  # the tiny vocabulary's image token; then its video, vision start a
 @pytest.fixture(scope="module")
 def checkpoint(tmp_path_factory):
     """A MiniMax-H3 checkpoint laid out as the real one: transformer, schedulers, both VAEs, text encoder, tokenizer."""
-    from diffusers import (AutoencoderKLMiniMaxH3, AutoencoderKLMiniMaxH3Audio, MiniMaxH3Scheduler,
-                           MiniMaxH3Transformer3DModel)
+    from diffusers import (
+        AutoencoderKLMiniMaxH3,
+        AutoencoderKLMiniMaxH3Audio,
+        MiniMaxH3Scheduler,
+        MiniMaxH3Transformer3DModel,
+    )
     from tokenizers import Tokenizer, models, pre_tokenizers
 
     root = tmp_path_factory.mktemp("h3")
@@ -60,27 +76,66 @@ def checkpoint(tmp_path_factory):
     MiniMaxH3Scheduler(shift=12.0).save_pretrained(root / "scheduler")
     MiniMaxH3Scheduler(shift=3.0).save_pretrained(root / "audio_scheduler")
     AutoencoderKLMiniMaxH3(
-        latent_channels=24, block_out_channels=(8,) * 6, layers_per_block=1, norm_num_groups=4, decoder_num_layers=1,
-        decoder_num_attention_heads=2, decoder_attention_head_dim=16, decoder_num_register_tokens=1, decoder_ffn_mult=1,
-        latents_mean=torch.randn(24).tolist(), latents_std=(torch.rand(24) + 0.5).tolist(),
+        latent_channels=24,
+        block_out_channels=(8,) * 6,
+        layers_per_block=1,
+        norm_num_groups=4,
+        decoder_num_layers=1,
+        decoder_num_attention_heads=2,
+        decoder_attention_head_dim=16,
+        decoder_num_register_tokens=1,
+        decoder_ffn_mult=1,
+        latents_mean=torch.randn(24).tolist(),
+        latents_std=(torch.rand(24) + 0.5).tolist(),
     ).eval().save_pretrained(root / "vae")
     AutoencoderKLMiniMaxH3Audio(
-        encoder_dim=4, latent_dim=64, latent_channels=32, decoder_dim=128, num_attention_heads=2,
-        latents_mean=torch.randn(32).tolist(), latents_std=(torch.rand(32) + 0.5).tolist(),
+        encoder_dim=4,
+        latent_dim=64,
+        latent_channels=32,
+        decoder_dim=128,
+        num_attention_heads=2,
+        latents_mean=torch.randn(32).tolist(),
+        latents_std=(torch.rand(32) + 0.5).tolist(),
     ).eval().save_pretrained(root / "audio_vae")
-    text = transformers.Qwen3VLForConditionalGeneration(transformers.Qwen3VLConfig(
-        text_config=dict(vocab_size=128, hidden_size=64, intermediate_size=96, num_hidden_layers=LAYER + 1, num_attention_heads=4,
-                         num_key_value_heads=2, head_dim=16, max_position_embeddings=256, rope_theta=5e6,
-                         rope_scaling={"rope_type": "default", "mrope_section": [2, 3, 3], "mrope_interleaved": True}),
-        vision_config=dict(depth=1, hidden_size=32, intermediate_size=64, num_heads=2, out_hidden_size=64,
-                           deepstack_visual_indexes=[0]),
-        image_token_id=IMAGE, video_token_id=IMAGE + 1, vision_start_token_id=IMAGE + 2, vision_end_token_id=IMAGE + 3,
-        tie_word_embeddings=False)).eval()
+    text = transformers.Qwen3VLForConditionalGeneration(
+        transformers.Qwen3VLConfig(
+            text_config=dict(
+                vocab_size=128,
+                hidden_size=64,
+                intermediate_size=96,
+                num_hidden_layers=LAYER + 1,
+                num_attention_heads=4,
+                num_key_value_heads=2,
+                head_dim=16,
+                max_position_embeddings=256,
+                rope_theta=5e6,
+                rope_scaling={"rope_type": "default", "mrope_section": [2, 3, 3], "mrope_interleaved": True},
+            ),
+            vision_config=dict(
+                depth=1,
+                hidden_size=32,
+                intermediate_size=64,
+                num_heads=2,
+                out_hidden_size=64,
+                deepstack_visual_indexes=[0],
+            ),
+            image_token_id=IMAGE,
+            video_token_id=IMAGE + 1,
+            vision_start_token_id=IMAGE + 2,
+            vision_end_token_id=IMAGE + 3,
+            tie_word_embeddings=False,
+        )
+    ).eval()
     text.save_pretrained(root / "text_encoder")
     # The real processor's, but for its least picture: a test canvas is smaller than the real one's 256x256.
-    transformers.Qwen2VLImageProcessor(patch_size=16, merge_size=2, temporal_patch_size=2, image_mean=[0.5] * 3,
-                                       image_std=[0.5] * 3, size={"shortest_edge": 1024, "longest_edge": 1 << 24},
-                                       ).save_pretrained(root / "processor")
+    transformers.Qwen2VLImageProcessor(
+        patch_size=16,
+        merge_size=2,
+        temporal_patch_size=2,
+        image_mean=[0.5] * 3,
+        image_std=[0.5] * 3,
+        size={"shortest_edge": 1024, "longest_edge": 1 << 24},
+    ).save_pretrained(root / "processor")
     words = sorted(set(PROMPT.split()))
     tok = Tokenizer(models.WordLevel({w: i + 3 for i, w in enumerate(words)} | {"[UNK]": 1}, unk_token="[UNK]"))
     tok.pre_tokenizer = pre_tokenizers.Whitespace()
@@ -117,8 +172,16 @@ def test_canvas_and_positions_match_diffusers(checkpoint, frames, height, width)
     assert c.audio_latents == mp.audio_latent_num_frames(aligned)
     for text in (1, 77):
         pos, tags, video, audio, words, _, _ = MiniMaxH3PrepareLayoutStep.build_packed_sequence(
-            torch.ones(text, dtype=torch.long), c.latent_frames, c.latent_height, c.latent_width, c.audio_latents,
-            c.patch, h3.STEREO, h3.AUDIO, h3.VIDEO)
+            torch.ones(text, dtype=torch.long),
+            c.latent_frames,
+            c.latent_height,
+            c.latent_width,
+            c.audio_latents,
+            c.patch,
+            h3.STEREO,
+            h3.AUDIO,
+            h3.VIDEO,
+        )
         # The sequence is [text | audio | video], each a contiguous block.
         S = pos.shape[0]
         assert torch.equal(words, torch.arange(text))
@@ -197,13 +260,31 @@ def test_the_transformer_matches_diffusers(checkpoint):
     text, video, audio = torch.randn(T, 64), torch.randn(c.video_rows, c.row_width), torch.randn(c.audio_rows, 32)
     tv, ta = torch.tensor(0.3), torch.tensor(0.6)
     pos, tags, vidx, aidx, widx, _, _ = MiniMaxH3PrepareLayoutStep.build_packed_sequence(
-        torch.ones(T, dtype=torch.long), c.latent_frames, c.latent_height, c.latent_width, c.audio_latents, c.patch,
-        h3.STEREO, h3.AUDIO, h3.VIDEO)
+        torch.ones(T, dtype=torch.long),
+        c.latent_frames,
+        c.latent_height,
+        c.latent_width,
+        c.audio_latents,
+        c.patch,
+        h3.STEREO,
+        h3.AUDIO,
+        h3.VIDEO,
+    )
     times, which = MiniMaxH3SetTimestepsStep.build_row_timesteps(vidx, aidx, 0, 0, T, float(tv), float(ta), 1.0, 1.0)
     with torch.no_grad():
-        want = reference(hidden_states=video[None], audio_hidden_states=audio[None], encoder_hidden_states=text[None],
-                         timestep=times, timestep_indices=which, token_tags=tags, position_ids=pos, video_indices=vidx,
-                         audio_indices=aidx, text_indices=widx, return_dict=False)
+        want = reference(
+            hidden_states=video[None],
+            audio_hidden_states=audio[None],
+            encoder_hidden_states=text[None],
+            timestep=times,
+            timestep_indices=which,
+            token_tags=tags,
+            position_ids=pos,
+            video_indices=vidx,
+            audio_indices=aidx,
+            text_indices=widx,
+            return_dict=False,
+        )
         got = model.forward(text, video, audio, torch.stack([tv, ta]), model.ready(h3.Layout.t2va(T, c)))
     torch.testing.assert_close(got[0], want[0][0], rtol=1e-5, atol=1e-5)
     torch.testing.assert_close(got[1], want[1][0], rtol=1e-5, atol=1e-5)
@@ -213,7 +294,9 @@ def test_the_transformer_matches_diffusers(checkpoint):
 def test_the_encoder_gives_qwen3_vl_s_hidden_state_at_its_layer(checkpoint, max_num_batched_tokens):
     root, text_model = checkpoint
     engine = Engine("cpu", memory=64 * MB)
-    encoder = h3.Encoder(str(root), torch.float32, layer=LAYER, tokens_per_page=4, max_num_batched_tokens=max_num_batched_tokens)
+    encoder = h3.Encoder(
+        str(root), torch.float32, layer=LAYER, tokens_per_page=4, max_num_batched_tokens=max_num_batched_tokens
+    )
     engine.add(encoder)
     p = Pipeline()
     _, hidden = p.add("encoder", outputs=("text", "hidden"))
@@ -224,8 +307,11 @@ def test_the_encoder_gives_qwen3_vl_s_hidden_state_at_its_layer(checkpoint, max_
     def read(e):  # the pages go back once the client has them: read them now
         if e[0] == "output":
             _, cls, pages = e[5]
-            got.append(encoder.hidden[torch.tensor(pages) // encoder.hidden.shape[1],
-                                      torch.tensor(pages) % encoder.hidden.shape[1]].clone())
+            got.append(
+                encoder.hidden[
+                    torch.tensor(pages) // encoder.hidden.shape[1], torch.tensor(pages) % encoder.hidden.shape[1]
+                ].clone()
+            )
 
     engine.open(p, {"encoder": ("tokens", ids)}, {"encoder": {"max_new": 0}}, on_event=read)
     while engine.step():
@@ -255,24 +341,38 @@ def test_denoising_matches_diffusers_step_for_step(checkpoint):
     def read(e):
         if e[0] == "output":
             (page,) = e[5][2]
-            got.append(transformer.latents[page // transformer.latents.shape[1], page % transformer.latents.shape[1]].clone())
+            got.append(
+                transformer.latents[page // transformer.latents.shape[1], page % transformer.latents.shape[1]].clone()
+            )
 
-    engine.open(p, {"encoder": ("tokens", ids)}, {"encoder": {"max_new": 0}}, conds={"h3": ("tokens", [7])},
-              on_event=read)
+    engine.open(
+        p, {"encoder": ("tokens", ids)}, {"encoder": {"max_new": 0}}, conds={"h3": ("tokens", [7])}, on_event=read
+    )
     while engine.step():
         pass
     (page,) = got
     video, audio = c.split(page)
 
     pipe = MiniMaxH3CoreDenoiseStep().init_pipeline()
-    pipe.update_components(transformer=MiniMaxH3Transformer3DModel.from_pretrained(root / "transformer").eval(),
-                           scheduler=MiniMaxH3Scheduler(shift=12.0), audio_scheduler=MiniMaxH3Scheduler(shift=3.0))
-    want = pipe(prompt_embeds=reference_hidden(text_model, ids)[None], text_token_tags=torch.ones(len(ids), dtype=torch.long),
-                num_frames=c.frames, height=c.height, width=c.width, num_inference_steps=4,
-                generator=torch.Generator().manual_seed(7), output=["latents", "audio_latents"])
+    pipe.update_components(
+        transformer=MiniMaxH3Transformer3DModel.from_pretrained(root / "transformer").eval(),
+        scheduler=MiniMaxH3Scheduler(shift=12.0),
+        audio_scheduler=MiniMaxH3Scheduler(shift=3.0),
+    )
+    want = pipe(
+        prompt_embeds=reference_hidden(text_model, ids)[None],
+        text_token_tags=torch.ones(len(ids), dtype=torch.long),
+        num_frames=c.frames,
+        height=c.height,
+        width=c.width,
+        num_inference_steps=4,
+        generator=torch.Generator().manual_seed(7),
+        output=["latents", "audio_latents"],
+    )
     torch.testing.assert_close(c.unpatchify(video), want["latents"][0], rtol=1e-4, atol=1e-4)
-    torch.testing.assert_close(audio.view(2, c.audio_latents, 32).transpose(1, 2), want["audio_latents"],
-                               rtol=1e-4, atol=1e-4)
+    torch.testing.assert_close(
+        audio.view(2, c.audio_latents, 32).transpose(1, 2), want["audio_latents"], rtol=1e-4, atol=1e-4
+    )
 
 
 # ----- FastH3 ------------------------------------------------------------------------------------------------------
@@ -296,15 +396,25 @@ def fasth3(checkpoint, tmp_path_factory):
     for name, w in sd.items():
         module, param = name.rsplit(".", 1)
         new = w.float()
-        if param == "weight" and module.endswith(("to_q", "to_k", "to_v", "to_out.0", "ff.net.0.proj", "ff.net.2",
-                                                   "adaln_proj.linear")):
+        if param == "weight" and module.endswith(
+            ("to_q", "to_k", "to_v", "to_out.0", "ff.net.0.proj", "ff.net.2", "adaln_proj.linear")
+        ):
             a = (torch.randn(3, w.shape[1], generator=g) * 0.1).bfloat16()
             b = (torch.randn(w.shape[0], 3, generator=g) * 0.1).bfloat16()
             edits[f"{module}.lora_A.weight"], edits[f"{module}.lora_B.weight"] = a, b
             new = new + b.float() @ a.float()
-        elif param == "weight" and (module in ("proj_in", "context_embedder", "time_embedder.linear_1",
-                                               "norm_out.linear", "audio_proj_out", "norm_out.norm")
-                                    or module.endswith("norm1")):
+        elif param == "weight" and (
+            module
+            in (
+                "proj_in",
+                "context_embedder",
+                "time_embedder.linear_1",
+                "norm_out.linear",
+                "audio_proj_out",
+                "norm_out.norm",
+            )
+            or module.endswith("norm1")
+        ):
             d = (torch.randn(w.shape, generator=g) * 0.02).bfloat16()
             edits[f"{module}.diff"] = d
             new = new + d.float()
@@ -316,18 +426,44 @@ def fasth3(checkpoint, tmp_path_factory):
     bundle = tmp_path_factory.mktemp("fasth3")
     for variant in ("dense-datafree", "vsa-datafree"):  # the VSA one sets no gates: it is the dense one's edits
         (bundle / variant).mkdir()
-        save_file(edits, bundle / variant / "adapter_model.safetensors",
-                  metadata={"format": "fastvideo-lora-v2", "rank": "3", "base_model": "MiniMaxAI/MiniMax-H3"})
-    (bundle / "adapter_manifest.json").write_text(json.dumps({
-        "schema_version": "fasth3-lora-bundle-v1", "base_model": "MiniMaxAI/MiniMax-H3",
-        "sampling": {"transformer_forwards": 4, "scheduler_points": 5, "base_timesteps": [999, 749, 500, 250],
-                     "guidance_scale": 1.0},
-        "variants": [{"slug": "dense-datafree", "adapter_path": "dense-datafree/adapter_model.safetensors",
-                      "attention": "dense"},
-                     {"slug": "vsa-datafree", "adapter_path": "vsa-datafree/adapter_model.safetensors",
-                      "attention": "vsa-h3-90pct-tile64", "requires_vsa": True},
-                     {"slug": "vsa-tile256", "adapter_path": "vsa-datafree/adapter_model.safetensors",
-                      "attention": "vsa-h3-90pct-tile256", "requires_vsa": True}]}))
+        save_file(
+            edits,
+            bundle / variant / "adapter_model.safetensors",
+            metadata={"format": "fastvideo-lora-v2", "rank": "3", "base_model": "MiniMaxAI/MiniMax-H3"},
+        )
+    (bundle / "adapter_manifest.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "fasth3-lora-bundle-v1",
+                "base_model": "MiniMaxAI/MiniMax-H3",
+                "sampling": {
+                    "transformer_forwards": 4,
+                    "scheduler_points": 5,
+                    "base_timesteps": [999, 749, 500, 250],
+                    "guidance_scale": 1.0,
+                },
+                "variants": [
+                    {
+                        "slug": "dense-datafree",
+                        "adapter_path": "dense-datafree/adapter_model.safetensors",
+                        "attention": "dense",
+                    },
+                    {
+                        "slug": "vsa-datafree",
+                        "adapter_path": "vsa-datafree/adapter_model.safetensors",
+                        "attention": "vsa-h3-90pct-tile64",
+                        "requires_vsa": True,
+                    },
+                    {
+                        "slug": "vsa-tile256",
+                        "adapter_path": "vsa-datafree/adapter_model.safetensors",
+                        "attention": "vsa-h3-90pct-tile256",
+                        "requires_vsa": True,
+                    },
+                ],
+            }
+        )
+    )
     return bundle, fused
 
 
@@ -341,17 +477,24 @@ def vsa_student(root, fused: dict, path: Path, gate: float = 0.1) -> Path:
     model.load_state_dict(fused)
     model.save_pretrained(path / "transformer")
     g, inner = torch.Generator().manual_seed(3), TRANSFORMER["num_attention_heads"] * TRANSFORMER["attention_head_dim"]
-    save_file({h3.H3.gate(i): torch.randn(inner, TRANSFORMER["hidden_size"], generator=g) * gate
-               for i in range(TRANSFORMER["num_layers"])}, path / "transformer" / "gates.safetensors")
+    save_file(
+        {
+            h3.H3.gate(i): torch.randn(inner, TRANSFORMER["hidden_size"], generator=g) * gate
+            for i in range(TRANSFORMER["num_layers"])
+        },
+        path / "transformer" / "gates.safetensors",
+    )
     return path
 
 
 def test_fasth3_steps_between_its_rungs_each_modality_shifted():
     """The grids vLLM-Omni asserts (test_minimax_h3_fasth3.py): the rungs shifted by 12 for video, by 3 for audio."""
-    torch.testing.assert_close(h3.sigmas(RUNGS, 12.0), torch.tensor([0.999917, 0.972833, 0.923077, 0.8, 0.0]),
-                               rtol=0, atol=1e-6)
-    torch.testing.assert_close(h3.sigmas(RUNGS, 3.0), torch.tensor([0.999666, 0.899520, 0.75, 0.5, 0.0]),
-                               rtol=0, atol=1e-6)
+    torch.testing.assert_close(
+        h3.sigmas(RUNGS, 12.0), torch.tensor([0.999917, 0.972833, 0.923077, 0.8, 0.0]), rtol=0, atol=1e-6
+    )
+    torch.testing.assert_close(
+        h3.sigmas(RUNGS, 3.0), torch.tensor([0.999666, 0.899520, 0.75, 0.5, 0.0]), rtol=0, atol=1e-6
+    )
 
 
 def test_a_bundle_names_its_rungs_and_what_it_cannot_be_is_refused(checkpoint, fasth3):
@@ -366,8 +509,9 @@ def test_a_bundle_names_its_rungs_and_what_it_cannot_be_is_refused(checkpoint, f
     with pytest.raises(ValueError, match="64-row tiles"):
         h3.Student.load(bundle, "vsa-tile256")
     with pytest.raises(ValueError, match="compression gates"):
-        Engine("cpu", memory=64 * MB).add(h3.H3(str(root), canvas(root), dtype=torch.float32,
-                                                student=h3.Student.load(bundle, "vsa-datafree")))
+        Engine("cpu", memory=64 * MB).add(
+            h3.H3(str(root), canvas(root), dtype=torch.float32, student=h3.Student.load(bundle, "vsa-datafree"))
+        )
     with pytest.raises(ValueError, match="variants"):
         h3.Student.load(bundle, "dense")
     with pytest.raises(ValueError, match="t2va transformer"):
@@ -429,10 +573,13 @@ def test_fasth3_denoising_matches_diffusers_step_for_step(checkpoint, fasth3):
     def read(e):
         if e[0] == "output":
             (page,) = e[5][2]
-            got.append(transformer.latents[page // transformer.latents.shape[1], page % transformer.latents.shape[1]].clone())
+            got.append(
+                transformer.latents[page // transformer.latents.shape[1], page % transformer.latents.shape[1]].clone()
+            )
 
-    engine.open(p, {"encoder": ("tokens", ids)}, {"encoder": {"max_new": 0}}, conds={"h3": ("tokens", [7])},
-              on_event=read)
+    engine.open(
+        p, {"encoder": ("tokens", ids)}, {"encoder": {"max_new": 0}}, conds={"h3": ("tokens", [7])}, on_event=read
+    )
     while engine.step():
         pass
     (page,) = got
@@ -442,12 +589,20 @@ def test_fasth3_denoising_matches_diffusers_step_for_step(checkpoint, fasth3):
     model.load_state_dict(fused)
     pipe = MiniMaxH3CoreDenoiseStep().init_pipeline()
     pipe.update_components(transformer=model, scheduler=Rungs(shift=12.0), audio_scheduler=Rungs(shift=3.0))
-    want = pipe(prompt_embeds=reference_hidden(text_model, ids)[None], text_token_tags=torch.ones(len(ids), dtype=torch.long),
-                num_frames=c.frames, height=c.height, width=c.width, num_inference_steps=5,
-                generator=torch.Generator().manual_seed(7), output=["latents", "audio_latents"])
+    want = pipe(
+        prompt_embeds=reference_hidden(text_model, ids)[None],
+        text_token_tags=torch.ones(len(ids), dtype=torch.long),
+        num_frames=c.frames,
+        height=c.height,
+        width=c.width,
+        num_inference_steps=5,
+        generator=torch.Generator().manual_seed(7),
+        output=["latents", "audio_latents"],
+    )
     torch.testing.assert_close(c.unpatchify(video), want["latents"][0], rtol=1e-4, atol=1e-4)
-    torch.testing.assert_close(audio.view(2, c.audio_latents, 32).transpose(1, 2), want["audio_latents"],
-                               rtol=1e-4, atol=1e-4)
+    torch.testing.assert_close(
+        audio.view(2, c.audio_latents, 32).transpose(1, 2), want["audio_latents"], rtol=1e-4, atol=1e-4
+    )
 
 
 def test_fp8_gemms_stay_near_their_weights_and_off_are_the_weights_themselves(checkpoint, fasth3):
@@ -471,12 +626,19 @@ def test_fp8_gemms_stay_near_their_weights_and_off_are_the_weights_themselves(ch
     root, _ = checkpoint
     bundle, _ = fasth3
     c = canvas(root)
-    plain, eight = (h3.H3(str(root), c, dtype=torch.float32, student=h3.Student.load(bundle), fp8=f) for f in (False, True))
+    plain, eight = (
+        h3.H3(str(root), c, dtype=torch.float32, student=h3.Student.load(bundle), fp8=f) for f in (False, True)
+    )
     for t in (plain, eight):
         Engine("cpu", memory=64 * MB).add(t)
     layout = plain.ready(h3.Layout.t2va(9, c, Group()))
-    args = (torch.randn(9, plain.cfg.text_dim, generator=g), torch.randn(c.video_rows, c.row_width, generator=g),
-            torch.randn(c.audio_rows, c.audio_channels, generator=g), torch.tensor([0.3, 0.5]), layout)
+    args = (
+        torch.randn(9, plain.cfg.text_dim, generator=g),
+        torch.randn(c.video_rows, c.row_width, generator=g),
+        torch.randn(c.audio_rows, c.audio_channels, generator=g),
+        torch.tensor([0.3, 0.5]),
+        layout,
+    )
     with torch.inference_mode():
         want, got = plain.forward(*args), eight.forward(*args)
         for a, b in zip(got, want):
@@ -503,8 +665,12 @@ def test_fp8_gemms_stay_near_their_weights_and_off_are_the_weights_themselves(ch
 
 def vsa_args(t: h3.H3, c: h3.Canvas, text: int = 9) -> tuple:
     g = torch.Generator().manual_seed(4)
-    return (torch.randn(text, t.cfg.text_dim, generator=g), torch.randn(c.video_rows, c.row_width, generator=g),
-            torch.randn(c.audio_rows, c.audio_channels, generator=g), torch.tensor([0.3, 0.5]))
+    return (
+        torch.randn(text, t.cfg.text_dim, generator=g),
+        torch.randn(c.video_rows, c.row_width, generator=g),
+        torch.randn(c.audio_rows, c.audio_channels, generator=g),
+        torch.tensor([0.3, 0.5]),
+    )
 
 
 def test_a_vsa_student_attends_as_fastvideo_s_backend(checkpoint, fasth3, tmp_path, monkeypatch):
@@ -518,8 +684,12 @@ def test_a_vsa_student_attends_as_fastvideo_s_backend(checkpoint, fasth3, tmp_pa
     root, _ = checkpoint
     bundle, fused = fasth3
     c = canvas(root, height=128, width=256)
-    t = h3.H3(str(root), c, dtype=torch.float32,
-              student=h3.Student.load(bundle, "vsa-datafree", whole=vsa_student(root, fused, tmp_path)))
+    t = h3.H3(
+        str(root),
+        c,
+        dtype=torch.float32,
+        student=h3.Student.load(bundle, "vsa-datafree", whole=vsa_student(root, fused, tmp_path)),
+    )
     Engine("cpu", memory=64 * MB).add(t)
     args = vsa_args(t, c)
     tiled = t.ready(h3.Layout.t2va(9, c, Group()))
@@ -539,8 +709,12 @@ def test_a_vsa_student_attends_as_fastvideo_s_backend(checkpoint, fasth3, tmp_pa
             return dense(h, p, rope, group, sizes)
         n, w = h.shape[0], t.w
         y = h @ w[f"{p}.qkv"].T
-        q, k, v = (x[0] for x in reference.qkv_heads(y[:, : 3 * heads * d], w[f"{p}.q_norm"], w[f"{p}.k_norm"],
-                                                     t.cfg.qk_eps, rope, 1))
+        q, k, v = (
+            x[0]
+            for x in reference.qkv_heads(
+                y[:, : 3 * heads * d], w[f"{p}.q_norm"], w[f"{p}.k_norm"], t.cfg.qk_eps, rope, 1
+            )
+        )
         o = fastvideo_vsa(q, k, v, y[:, 3 * heads * d :].view(n, heads, d), (9, c.audio_rows, grid), 0.9)
         return o.reshape(n, -1) @ w[f"{p}.o"].T
 
@@ -567,8 +741,9 @@ class NativeVSA:
         there = (torch.arange(rows) % 64) < sizes.long()[tile]
         mask = allowed[:, tile][:, :, tile] & there[None, None, :]
         mask[:, :, 0] |= ~mask.any(-1)  # a query tile with no keys (the pair's spare): anything, never read
-        o = torch.nn.functional.scaled_dot_product_attention(q.float(), k.float(), v.float(), attn_mask=mask[None],
-                                                             scale=scale)
+        o = torch.nn.functional.scaled_dot_product_attention(
+            q.float(), k.float(), v.float(), attn_mask=mask[None], scale=scale
+        )
         return [o.to(q.dtype)]
 
 
@@ -610,8 +785,9 @@ def test_a_vsa_student_keeping_every_tile_without_gates_is_the_dense_one(checkpo
     root, _ = checkpoint
     bundle, fused = fasth3
     c = canvas(root, height=128, width=256)
-    sparse = replace(h3.Student.load(bundle, "vsa-datafree", whole=vsa_student(root, fused, tmp_path, gate=0.0)),
-                     sparsity=0.0)
+    sparse = replace(
+        h3.Student.load(bundle, "vsa-datafree", whole=vsa_student(root, fused, tmp_path, gate=0.0)), sparsity=0.0
+    )
     dense, tiled = (h3.H3(str(root), c, dtype=torch.float32, student=s) for s in (h3.Student.load(bundle), sparse))
     for t in (dense, tiled):
         Engine("cpu", memory=64 * MB).add(t)
@@ -636,8 +812,12 @@ def test_the_decoder_matches_diffusers(checkpoint):
 
     pipe = MiniMaxH3DecodeStep().init_pipeline()
     pipe.update_components(vae=decoder.vae, audio_vae=decoder.audio_vae)
-    want = pipe(latents=c.unpatchify(video)[None], audio_latents=audio.view(2, c.audio_latents, 32).transpose(1, 2),
-                output_type="np", output=["videos", "audio"])
+    want = pipe(
+        latents=c.unpatchify(video)[None],
+        audio_latents=audio.view(2, c.audio_latents, 32).transpose(1, 2),
+        output_type="np",
+        output=["videos", "audio"],
+    )
     assert frames.shape == (c.frames, c.height, c.width, 3)
     assert abs(frames.astype(int) - (want["videos"][0] * 255).round().astype(int)).max() <= 1
     torch.testing.assert_close(torch.from_numpy(sound), want["audio"][0])
@@ -646,7 +826,9 @@ def test_the_decoder_matches_diffusers(checkpoint):
 class Latents(Stepper):
     """A latent page as bytes the client can read, from whichever process holds it."""
 
-    manifest = Manifest(name="latents", stride=1 << 20, max_num_batched_tokens=1 << 20, max_batch_size=1)  # the latents, whole
+    manifest = Manifest(
+        name="latents", stride=1 << 20, max_num_batched_tokens=1 << 20, max_batch_size=1
+    )  # the latents, whole
 
     def __init__(self, floats: int):
         self.floats = floats
@@ -657,7 +839,7 @@ class Latents(Stepper):
     def step(self, steps):
         outs = []
         for r in steps:
-            (_, _, (_, cls, (page,))), = r.elements
+            ((_, _, (_, cls, (page,))),) = r.elements
             view = self.arena.pages(cls, (self.floats,), torch.float32)
             outs.append([(("bytes", view[page // view.shape[1], page % view.shape[1]].cpu().numpy().tobytes()), 1)])
         return outs
@@ -675,8 +857,13 @@ def denoised(root, devices: int, kind: str = "cpu", dtype: torch.dtype = torch.f
         _, hidden = p.add("encoder", outputs=("text", "hidden"))
         p.output(p.add("latents", p.add("h3", hidden, outputs=("latents",)), outputs=("bytes",)))
         events = []
-        engine.open(p, {"encoder": ("tokens", tokens(root))}, {"encoder": {"max_new": 0}},
-                      conds={"h3": ("tokens", [7])}, on_event=events.append)
+        engine.open(
+            p,
+            {"encoder": ("tokens", tokens(root))},
+            {"encoder": {"max_new": 0}},
+            conds={"h3": ("tokens", [7])},
+            on_event=events.append,
+        )
         while engine.step():
             pass
     (out,) = [e for e in events if e[0] == "output"]
@@ -706,10 +893,13 @@ def qwen3_vl_hidden(root, text_model, request: h3.Request) -> tuple[torch.Tensor
     processor = transformers.Qwen2VLImageProcessor.from_pretrained(root / "processor")
     vision = processor(images=h3.keyframes(keyframe_pair(), 32, 64), return_tensors="pt")
     with torch.no_grad():
-        out = text_model.model(input_ids=torch.tensor([[IMAGE if t < 0 else t for t in ids]]),
-                               mm_token_type_ids=torch.tensor([[int(t < 0) for t in ids]]),
-                               pixel_values=vision["pixel_values"], image_grid_thw=vision["image_grid_thw"],
-                               output_hidden_states=True)
+        out = text_model.model(
+            input_ids=torch.tensor([[IMAGE if t < 0 else t for t in ids]]),
+            mm_token_type_ids=torch.tensor([[int(t < 0) for t in ids]]),
+            pixel_values=vision["pixel_values"],
+            image_grid_thw=vision["image_grid_thw"],
+            output_hidden_states=True,
+        )
     tags = [1] * len(ids)
     for start, n in h3.Conditions.parse(request.conds["h3"][1]).vision:
         tags[start : start + n] = [0] * n
@@ -748,8 +938,14 @@ def test_the_encoder_sees_pictures_as_qwen3_vl_does(checkpoint):
             ppc = encoder.hidden.shape[1]
             rows.extend(encoder.hidden[q // ppc, q % ppc].clone() for q in e[5][2])
 
-    engine.open(p, request.prompts, request.sampling, conds={"encoder": request.conds["encoder"]},
-                  inputs={"pictures": request.inputs["pictures"]}, on_event=read)
+    engine.open(
+        p,
+        request.prompts,
+        request.sampling,
+        conds={"encoder": request.conds["encoder"]},
+        inputs={"pictures": request.inputs["pictures"]},
+        on_event=read,
+    )
     while engine.step():
         pass
     got = torch.stack(rows)
@@ -784,29 +980,52 @@ def test_fl2va_denoising_matches_diffusers_step_for_step(checkpoint):
     def read(e):
         if e[0] == "output":
             (page,) = e[5][2]
-            got.append(transformer.latents[page // transformer.latents.shape[1], page % transformer.latents.shape[1]].clone())
+            got.append(
+                transformer.latents[page // transformer.latents.shape[1], page % transformer.latents.shape[1]].clone()
+            )
         assert e[0] != "failed", e
 
-    engine.open(p, request.prompts, request.sampling, conds={k: request.conds[k] for k in ("encoder", "h3")},
-                  inputs=request.inputs, on_event=read)
+    engine.open(
+        p,
+        request.prompts,
+        request.sampling,
+        conds={k: request.conds[k] for k in ("encoder", "h3")},
+        inputs=request.inputs,
+        on_event=read,
+    )
     while engine.step():
         pass
     (page,) = got
     video, audio = c.split(page[: c.page_floats])
 
     vae = AutoencoderKLMiniMaxH3.from_pretrained(root / "vae").eval()
-    conditions = [encode_vae_condition(vae, torch.from_numpy(k).permute(2, 0, 1)[None, :, None], h3.PIXEL_MEAN,
-                                       h3.PIXEL_STD) for k in h3.keyframes(keyframe_pair(), 32, 64)]
+    conditions = [
+        encode_vae_condition(vae, torch.from_numpy(k).permute(2, 0, 1)[None, :, None], h3.PIXEL_MEAN, h3.PIXEL_STD)
+        for k in h3.keyframes(keyframe_pair(), 32, 64)
+    ]
     embeds, tags = qwen3_vl_hidden(root, text_model, request)
     pipe = MiniMaxH3FL2VACoreDenoiseStep().init_pipeline()
-    pipe.update_components(transformer=MiniMaxH3Transformer3DModel.from_pretrained(root / "transformer").eval(),
-                           scheduler=MiniMaxH3Scheduler(shift=12.0), audio_scheduler=MiniMaxH3Scheduler(shift=3.0))
-    want = pipe(prompt_embeds=embeds[None], text_token_tags=torch.tensor(tags), keyframe_anchors=("first", "last"),
-                condition_latents=conditions, num_frames=c.frames, height=c.height, width=c.width,
-                num_inference_steps=4, generator=torch.Generator().manual_seed(7), output=["latents", "audio_latents"])
+    pipe.update_components(
+        transformer=MiniMaxH3Transformer3DModel.from_pretrained(root / "transformer").eval(),
+        scheduler=MiniMaxH3Scheduler(shift=12.0),
+        audio_scheduler=MiniMaxH3Scheduler(shift=3.0),
+    )
+    want = pipe(
+        prompt_embeds=embeds[None],
+        text_token_tags=torch.tensor(tags),
+        keyframe_anchors=("first", "last"),
+        condition_latents=conditions,
+        num_frames=c.frames,
+        height=c.height,
+        width=c.width,
+        num_inference_steps=4,
+        generator=torch.Generator().manual_seed(7),
+        output=["latents", "audio_latents"],
+    )
     torch.testing.assert_close(c.unpatchify(video), want["latents"][0], rtol=1e-4, atol=1e-4)
-    torch.testing.assert_close(audio.view(2, c.audio_latents, 32).transpose(1, 2), want["audio_latents"],
-                               rtol=1e-4, atol=1e-4)
+    torch.testing.assert_close(
+        audio.view(2, c.audio_latents, 32).transpose(1, 2), want["audio_latents"], rtol=1e-4, atol=1e-4
+    )
 
 
 def fl2va_latents(root, devices: int) -> torch.Tensor:
@@ -826,8 +1045,14 @@ def fl2va_latents(root, devices: int) -> torch.Tensor:
         rows = p.add("conditioner", p.input("conditions"), outputs=("rows",))
         p.output(p.add("latents", p.add("h3", hidden, rows, outputs=("latents",)), outputs=("bytes",)))
         events = []
-        engine.open(p, request.prompts, request.sampling, conds={k: request.conds[k] for k in ("encoder", "h3")},
-                      inputs=request.inputs, on_event=events.append)
+        engine.open(
+            p,
+            request.prompts,
+            request.sampling,
+            conds={k: request.conds[k] for k in ("encoder", "h3")},
+            inputs=request.inputs,
+            on_event=events.append,
+        )
         while engine.step():
             pass
     (out,) = [e for e in events if e[0] == "output"]
@@ -848,9 +1073,32 @@ def test_cesium_generate_makes_a_video_between_two_keyframes(checkpoint, tmp_pat
     first.save(tmp_path / "first.png")
     last.save(tmp_path / "last.png")
     out = tmp_path / "fl2va.mp4"
-    cli.main(["generate", str(root), "--pipeline", "h3", "--prompt", PROMPT, "--height", "32", "--width", "64",
-              "--image", str(tmp_path / "first.png"), "--last-image", str(tmp_path / "last.png"), "--steps", "3",
-              "--device", "cpu,cpu", "--memory", "1G", "--out", str(out)])
+    cli.main(
+        [
+            "generate",
+            str(root),
+            "--pipeline",
+            "h3",
+            "--prompt",
+            PROMPT,
+            "--height",
+            "32",
+            "--width",
+            "64",
+            "--image",
+            str(tmp_path / "first.png"),
+            "--last-image",
+            str(tmp_path / "last.png"),
+            "--steps",
+            "3",
+            "--device",
+            "cpu,cpu",
+            "--memory",
+            "1G",
+            "--out",
+            str(out),
+        ]
+    )
     with av.open(io.BytesIO(out.read_bytes())) as box:
         v = box.streams.video[0]
         assert (v.width, v.height) == (64, 32) and sum(1 for _ in box.decode(video=0)) == 124
@@ -863,16 +1111,22 @@ def test_cesium_generate_makes_a_video_between_two_keyframes(checkpoint, tmp_pat
 
 def reference_trio() -> list:
     """An image, a video with its soundtrack, a sound: neither of the sizes nor the lengths the models take."""
-    from diffusers.modular_pipelines.minimax_h3.references import (MiniMaxH3AudioReference, MiniMaxH3ImageReference,
-                                                                   MiniMaxH3VideoReference)
+    from diffusers.modular_pipelines.minimax_h3.references import (
+        MiniMaxH3AudioReference,
+        MiniMaxH3ImageReference,
+        MiniMaxH3VideoReference,
+    )
     from PIL import Image
 
     g = np.random.default_rng(1)
     noise = lambda *shape: torch.from_numpy(0.1 * g.standard_normal(shape).astype(np.float32))  # noqa: E731
-    return [MiniMaxH3ImageReference(image=Image.fromarray(g.integers(0, 256, (40, 40, 3), dtype=np.uint8))),
-            MiniMaxH3VideoReference(frames=g.integers(0, 256, (13, 24, 24, 3), dtype=np.uint8), fps=12,
-                                    audio=noise(2, 16000), sample_rate=32000),
-            MiniMaxH3AudioReference(audio=noise(1, 24000), sample_rate=32000)]
+    return [
+        MiniMaxH3ImageReference(image=Image.fromarray(g.integers(0, 256, (40, 40, 3), dtype=np.uint8))),
+        MiniMaxH3VideoReference(
+            frames=g.integers(0, 256, (13, 24, 24, 3), dtype=np.uint8), fps=12, audio=noise(2, 16000), sample_rate=32000
+        ),
+        MiniMaxH3AudioReference(audio=noise(1, 24000), sample_rate=32000),
+    ]
 
 
 def diffusers_references(root, frames: int) -> list:
@@ -880,8 +1134,7 @@ def diffusers_references(root, frames: int) -> list:
 
     setup = MiniMaxH3Ref2VASetupStep().init_pipeline()
     setup.load_components()
-    return setup(references=reference_trio(), num_frames=frames, height=32, width=64,
-                 output="normalized_references")
+    return setup(references=reference_trio(), num_frames=frames, height=32, width=64, output="normalized_references")
 
 
 def test_references_are_normalized_as_diffusers_normalizes_them(checkpoint):
@@ -907,11 +1160,24 @@ def test_the_ref2va_presentation_is_diffusers(checkpoint):
     theirs = diffusers_references(root, 124)
     picked, times = Step._sample_video_condition_frames(theirs[1].frames, 24.0, 2.0, 2)
     ours = h3.sampled(theirs[1].frames, 2)
-    assert times == ours[1] and all(np.array_equal(a, b) for a, b in zip(picked + picked[-1:] * (len(picked) % 2), ours[0]))
+    assert times == ours[1] and all(
+        np.array_equal(a, b) for a, b in zip(picked + picked[-1:] * (len(picked) % 2), ours[0])
+    )
     tok = Tokenizer(root / "tokenizer")
-    special = {"<|vision_start|>": IMAGE + 2, "<|vision_end|>": IMAGE + 3, "<|image_pad|>": IMAGE, "<|video_pad|>": IMAGE + 1}
-    tokenizer = type("T", (), {"__call__": lambda self, text, add_special_tokens: {"input_ids": tok.encode(text)},
-                              "convert_tokens_to_ids": lambda self, t: special[t]})()
+    special = {
+        "<|vision_start|>": IMAGE + 2,
+        "<|vision_end|>": IMAGE + 3,
+        "<|image_pad|>": IMAGE,
+        "<|video_pad|>": IMAGE + 1,
+    }
+    tokenizer = type(
+        "T",
+        (),
+        {
+            "__call__": lambda self, text, add_special_tokens: {"input_ids": tok.encode(text)},
+            "convert_tokens_to_ids": lambda self, t: special[t],
+        },
+    )()
     ids, tags = Step._build_presentation(tokenizer, PROMPT, theirs, [64 * 64], [24 * 24], [times])
     got = request.prompts["encoder"][1]
     assert [t if t >= 0 else None for t in got] == [None if t in (IMAGE, IMAGE + 1) else t for t in ids]
@@ -925,8 +1191,12 @@ def test_ref2va_denoising_matches_diffusers_step_for_step(checkpoint):
     """An image, a video with sound and a sound, all the way: their latents and rows, their positions on the clock
     the references move, the visual ones' noise drawn first, the audio clean, every forward; against diffusers'
     ref2va blocks on transformer_ref."""
-    from diffusers import (AutoencoderKLMiniMaxH3, AutoencoderKLMiniMaxH3Audio, MiniMaxH3Scheduler,
-                           MiniMaxH3Transformer3DModel)
+    from diffusers import (
+        AutoencoderKLMiniMaxH3,
+        AutoencoderKLMiniMaxH3Audio,
+        MiniMaxH3Scheduler,
+        MiniMaxH3Transformer3DModel,
+    )
     from diffusers.modular_pipelines.minimax_h3.encoders import MiniMaxH3Ref2VAReferenceEncoderStep
     from diffusers.modular_pipelines.minimax_h3.modular_blocks_minimax_h3 import MiniMaxH3Ref2VACoreDenoiseStep
 
@@ -952,10 +1222,18 @@ def test_ref2va_denoising_matches_diffusers_step_for_step(checkpoint):
         assert e[0] != "failed", e
         if e[0] == "output":
             (page,) = e[5][2]
-            got.append(transformer.latents[page // transformer.latents.shape[1], page % transformer.latents.shape[1]].clone())
+            got.append(
+                transformer.latents[page // transformer.latents.shape[1], page % transformer.latents.shape[1]].clone()
+            )
 
-    engine.open(p, request.prompts, request.sampling, conds={k: request.conds[k] for k in ("encoder", h3.REF2VA)},
-                  inputs=request.inputs, on_event=read)
+    engine.open(
+        p,
+        request.prompts,
+        request.sampling,
+        conds={k: request.conds[k] for k in ("encoder", h3.REF2VA)},
+        inputs=request.inputs,
+        on_event=read,
+    )
     while engine.step():
         pass
     (page,) = got
@@ -963,40 +1241,69 @@ def test_ref2va_denoising_matches_diffusers_step_for_step(checkpoint):
 
     theirs = diffusers_references(root, 124)
     encode = MiniMaxH3Ref2VAReferenceEncoderStep().init_pipeline()
-    encode.update_components(vae=AutoencoderKLMiniMaxH3.from_pretrained(root / "vae").eval(),
-                             audio_vae=AutoencoderKLMiniMaxH3Audio.from_pretrained(root / "audio_vae").eval())
+    encode.update_components(
+        vae=AutoencoderKLMiniMaxH3.from_pretrained(root / "vae").eval(),
+        audio_vae=AutoencoderKLMiniMaxH3Audio.from_pretrained(root / "audio_vae").eval(),
+    )
     latents = encode(normalized_references=theirs, output=["condition_latents", "audio_condition_latents"])
     ids = request.prompts["encoder"][1]
     kinds = []  # which pad each vision run is: the image's first, then the video's pairs
     for start, n in h3.Conditions.parse(request.conds[h3.REF2VA][1]).vision:
-        kinds += [None] * (start - len(kinds)) + [None] + [IMAGE if not kinds or IMAGE not in kinds else IMAGE + 1] * (n - 2) + [None]
+        kinds += (
+            [None] * (start - len(kinds))
+            + [None]
+            + [IMAGE if not kinds or IMAGE not in kinds else IMAGE + 1] * (n - 2)
+            + [None]
+        )
     ref_ids = [t if t >= 0 else kinds[i] for i, t in enumerate(ids)]
-    images = transformers.Qwen2VLImageProcessor.from_pretrained(root / "processor")(images=[np.asarray(theirs[0].image)],
-                                                                                    return_tensors="pt")
+    images = transformers.Qwen2VLImageProcessor.from_pretrained(root / "processor")(
+        images=[np.asarray(theirs[0].image)], return_tensors="pt"
+    )
     picked, _ = h3.sampled(theirs[1].frames, 2)
-    videos = transformers.Qwen3VLVideoProcessor(patch_size=16, temporal_patch_size=2, merge_size=2, image_mean=[0.5] * 3,
-                                                image_std=[0.5] * 3, size={"shortest_edge": 1024, "longest_edge": 1 << 26})(
-        videos=[np.stack(picked)], do_sample_frames=False, return_tensors="pt")
+    videos = transformers.Qwen3VLVideoProcessor(
+        patch_size=16,
+        temporal_patch_size=2,
+        merge_size=2,
+        image_mean=[0.5] * 3,
+        image_std=[0.5] * 3,
+        size={"shortest_edge": 1024, "longest_edge": 1 << 26},
+    )(videos=[np.stack(picked)], do_sample_frames=False, return_tensors="pt")
     with torch.no_grad():
-        embeds = text_model.model(input_ids=torch.tensor([ref_ids]),
-                                  mm_token_type_ids=torch.tensor([[1 if t == IMAGE else 2 if t == IMAGE + 1 else 0
-                                                                   for t in ref_ids]]),
-                                  pixel_values=images["pixel_values"], image_grid_thw=images["image_grid_thw"],
-                                  pixel_values_videos=videos["pixel_values_videos"],
-                                  video_grid_thw=videos["video_grid_thw"], output_hidden_states=True).hidden_states[LAYER]
+        embeds = text_model.model(
+            input_ids=torch.tensor([ref_ids]),
+            mm_token_type_ids=torch.tensor([[1 if t == IMAGE else 2 if t == IMAGE + 1 else 0 for t in ref_ids]]),
+            pixel_values=images["pixel_values"],
+            image_grid_thw=images["image_grid_thw"],
+            pixel_values_videos=videos["pixel_values_videos"],
+            video_grid_thw=videos["video_grid_thw"],
+            output_hidden_states=True,
+        ).hidden_states[LAYER]
     tags = [1] * len(ids)
     for start, n in h3.Conditions.parse(request.conds[h3.REF2VA][1]).vision:
         tags[start : start + n] = [0] * n
     pipe = MiniMaxH3Ref2VACoreDenoiseStep().init_pipeline()
-    pipe.update_components(transformer_ref=MiniMaxH3Transformer3DModel.from_pretrained(root / "transformer_ref").eval(),
-                           scheduler=MiniMaxH3Scheduler(shift=12.0), audio_scheduler=MiniMaxH3Scheduler(shift=3.0))
-    want = pipe(prompt_embeds=embeds, text_token_tags=torch.tensor(tags), normalized_references=theirs,
-                condition_latents=latents["condition_latents"], audio_condition_latents=latents["audio_condition_latents"],
-                num_frames=c.frames, height=c.height, width=c.width, num_inference_steps=4,
-                generator=torch.Generator().manual_seed(7), output=["latents", "audio_latents"])
+    pipe.update_components(
+        transformer_ref=MiniMaxH3Transformer3DModel.from_pretrained(root / "transformer_ref").eval(),
+        scheduler=MiniMaxH3Scheduler(shift=12.0),
+        audio_scheduler=MiniMaxH3Scheduler(shift=3.0),
+    )
+    want = pipe(
+        prompt_embeds=embeds,
+        text_token_tags=torch.tensor(tags),
+        normalized_references=theirs,
+        condition_latents=latents["condition_latents"],
+        audio_condition_latents=latents["audio_condition_latents"],
+        num_frames=c.frames,
+        height=c.height,
+        width=c.width,
+        num_inference_steps=4,
+        generator=torch.Generator().manual_seed(7),
+        output=["latents", "audio_latents"],
+    )
     torch.testing.assert_close(c.unpatchify(video), want["latents"][0], rtol=1e-4, atol=1e-4)
-    torch.testing.assert_close(audio.view(2, c.audio_latents, 32).transpose(1, 2), want["audio_latents"],
-                               rtol=1e-4, atol=1e-4)
+    torch.testing.assert_close(
+        audio.view(2, c.audio_latents, 32).transpose(1, 2), want["audio_latents"], rtol=1e-4, atol=1e-4
+    )
 
 
 def test_cesium_generate_makes_a_video_of_its_references(checkpoint, tmp_path, capsys):
@@ -1009,19 +1316,51 @@ def test_cesium_generate_makes_a_video_of_its_references(checkpoint, tmp_path, c
     root, _ = checkpoint
     g = np.random.default_rng(2)
     Image.fromarray(g.integers(0, 256, (40, 40, 3), dtype=np.uint8)).save(tmp_path / "picture.png")
-    (tmp_path / "clip.mp4").write_bytes(mp4.encode(g.integers(0, 256, (13, 32, 32, 3), dtype=np.uint8), 12,
-                                                   (0.1 * g.standard_normal((2, 16000))).astype(np.float32), 32000))
+    (tmp_path / "clip.mp4").write_bytes(
+        mp4.encode(
+            g.integers(0, 256, (13, 32, 32, 3), dtype=np.uint8),
+            12,
+            (0.1 * g.standard_normal((2, 16000))).astype(np.float32),
+            32000,
+        )
+    )
     with av.open(str(tmp_path / "sound.wav"), "w") as box:
         a = box.add_stream("pcm_s16le", rate=32000, layout="mono")
-        frame = av.AudioFrame.from_ndarray((3000 * g.standard_normal((1, 24000))).astype(np.int16), format="s16",
-                                           layout="mono")
+        frame = av.AudioFrame.from_ndarray(
+            (3000 * g.standard_normal((1, 24000))).astype(np.int16), format="s16", layout="mono"
+        )
         frame.sample_rate = 32000
         box.mux(a.encode(frame))
         box.mux(a.encode())
     out = tmp_path / "ref2va.mp4"
-    cli.main(["generate", str(root), "--pipeline", "h3", "--prompt", PROMPT, "--height", "32", "--width", "64",
-              "--ref", str(tmp_path / "picture.png"), "--ref", str(tmp_path / "clip.mp4"), "--ref",
-              str(tmp_path / "sound.wav"), "--steps", "3", "--device", "cpu,cpu", "--memory", "1G", "--out", str(out)])
+    cli.main(
+        [
+            "generate",
+            str(root),
+            "--pipeline",
+            "h3",
+            "--prompt",
+            PROMPT,
+            "--height",
+            "32",
+            "--width",
+            "64",
+            "--ref",
+            str(tmp_path / "picture.png"),
+            "--ref",
+            str(tmp_path / "clip.mp4"),
+            "--ref",
+            str(tmp_path / "sound.wav"),
+            "--steps",
+            "3",
+            "--device",
+            "cpu,cpu",
+            "--memory",
+            "1G",
+            "--out",
+            str(out),
+        ]
+    )
     with av.open(io.BytesIO(out.read_bytes())) as box:
         assert sum(1 for _ in box.decode(video=0)) == 124
     err = capsys.readouterr().err
@@ -1097,11 +1436,16 @@ def test_a_video_between_keyframes_is_posted_as_a_form(service):
         assert (box.streams.video[0].width, box.streams.video[0].height) == (64, 32)
 
 
-@pytest.mark.parametrize("body,why", [({"prompt": PROMPT, "seconds": 20}, "5 to 15 seconds"),
-                                      ({"prompt": PROMPT, "seconds": 4}, "5 to 15 seconds"),
-                                      ({"prompt": PROMPT, "size": "64x48"}, "multiple of 32"),
-                                      ({"prompt": PROMPT, "seconds": 6, "size": "128x64"}, "larger than"),
-                                      ({"seconds": 5}, "needs a prompt")])
+@pytest.mark.parametrize(
+    "body,why",
+    [
+        ({"prompt": PROMPT, "seconds": 20}, "5 to 15 seconds"),
+        ({"prompt": PROMPT, "seconds": 4}, "5 to 15 seconds"),
+        ({"prompt": PROMPT, "size": "64x48"}, "multiple of 32"),
+        ({"prompt": PROMPT, "seconds": 6, "size": "128x64"}, "larger than"),
+        ({"seconds": 5}, "needs a prompt"),
+    ],
+)
 def test_what_cannot_be_made_is_refused_when_posted(service, body, why):
     r = service.post("/v1/videos", json=body)
     assert r.status_code == 400 and why in r.json()["error"]["message"], r.text
@@ -1127,8 +1471,9 @@ def test_the_conditioner_encodes_a_keyframe_as_diffusers_does(checkpoint):
     engine.add(vae)
     reference = AutoencoderKLMiniMaxH3.from_pretrained(root / "vae").eval()
     for rgb in h3.keyframes(keyframe_pair(), 32, 64):
-        want = encode_vae_condition(reference, torch.from_numpy(rgb).permute(2, 0, 1)[None, :, None], h3.PIXEL_MEAN,
-                                    h3.PIXEL_STD)
+        want = encode_vae_condition(
+            reference, torch.from_numpy(rgb).permute(2, 0, 1)[None, :, None], h3.PIXEL_MEAN, h3.PIXEL_STD
+        )
         torch.testing.assert_close(vae.condition(torch.from_numpy(rgb)), want, rtol=1e-5, atol=1e-5)
 
 
@@ -1142,19 +1487,30 @@ def test_fl2va_positions_and_tags_are_diffusers_layout(checkpoint):
     for start, n in want_.vision:
         tags[start : start + n] = 0
     pos, row_tags, *_ = MiniMaxH3PrepareLayoutStep.build_packed_sequence(
-        tags, c.latent_frames, c.latent_height, c.latent_width, c.audio_latents, c.patch, h3.STEREO, h3.AUDIO,
-        h3.VIDEO, keyframe_anchors=("first", "last"))
+        tags,
+        c.latent_frames,
+        c.latent_height,
+        c.latent_width,
+        c.audio_latents,
+        c.patch,
+        h3.STEREO,
+        h3.AUDIO,
+        h3.VIDEO,
+        keyframe_anchors=("first", "last"),
+    )
     assert torch.equal(layout.positions, pos)
     assert [t for s in layout.segments for t in [s.tag] * s.rows] == row_tags.tolist()
 
 
-def denoised_each(root, default: h3.Canvas, conds: list[list[int]], largest: h3.Canvas | None = None,
-                  devices: int = 1) -> list[torch.Tensor]:
+def denoised_each(
+    root, default: h3.Canvas, conds: list[list[int]], largest: h3.Canvas | None = None, devices: int = 1
+) -> list[torch.Tensor]:
     """The latents three steps make of each session, all in one engine: cond [seed] or [seed, frames, h, w]."""
     big = largest or default
     with Engine(",".join(["cpu"] * devices), memory=256 * MB, processes=devices > 1) as engine:
-        engine.add(h3.H3(str(root), default, steps=4, dtype=torch.float32, largest=largest),
-                   device=tuple(range(devices)))
+        engine.add(
+            h3.H3(str(root), default, steps=4, dtype=torch.float32, largest=largest), device=tuple(range(devices))
+        )
         engine.add(h3.Encoder(str(root), torch.float32, tokens_per_page=4))
         engine.add(Latents(big.page_floats))
         p = Pipeline()
@@ -1162,8 +1518,13 @@ def denoised_each(root, default: h3.Canvas, conds: list[list[int]], largest: h3.
         p.output(p.add("latents", p.add("h3", hidden, outputs=("latents",)), outputs=("bytes",)))
         events = {i: [] for i in range(len(conds))}
         for i, cond in enumerate(conds):
-            engine.open(p, {"encoder": ("tokens", tokens(root))}, {"encoder": {"max_new": 0}},
-                          conds={"h3": ("tokens", cond)}, on_event=events[i].append)
+            engine.open(
+                p,
+                {"encoder": ("tokens", tokens(root))},
+                {"encoder": {"max_new": 0}},
+                conds={"h3": ("tokens", cond)},
+                on_event=events[i].append,
+            )
         while engine.step():
             pass
     out = []
@@ -1171,7 +1532,9 @@ def denoised_each(root, default: h3.Canvas, conds: list[list[int]], largest: h3.
         failed = [e[2] for e in events[i] if e[0] == "failed"]
         if failed:
             raise RuntimeError(failed[0])
-        out.append(torch.frombuffer(bytearray(next(e for e in events[i] if e[0] == "output")[5][1]), dtype=torch.float32))
+        out.append(
+            torch.frombuffer(bytearray(next(e for e in events[i] if e[0] == "output")[5][1]), dtype=torch.float32)
+        )
     return out
 
 
@@ -1226,8 +1589,12 @@ class Frames(h3.Decoder):
 
     def bind(self, b: Binding) -> None:
         super().bind(b)
-        self.vae.enable_tiling(tile_sample_min_height=32, tile_sample_min_width=32, tile_sample_min_overlap_height=16,
-                               tile_sample_min_overlap_width=16)
+        self.vae.enable_tiling(
+            tile_sample_min_height=32,
+            tile_sample_min_width=32,
+            tile_sample_min_overlap_height=16,
+            tile_sample_min_overlap_width=16,
+        )
 
     def open(self, cv, sound):
         return Raw(sound)
@@ -1244,8 +1611,13 @@ def decoded(root, devices: int) -> bytes:
         engine.add(h3.Encoder(str(root), torch.float32, tokens_per_page=4))
         engine.add(Frames(str(root), c, torch.float32), device=tuple(range(devices)))
         events = []
-        engine.open(pipeline.h3(), {"encoder": ("tokens", tokens(root))}, {"encoder": {"max_new": 0}},
-                      conds={"h3": ("tokens", [7])}, on_event=events.append)
+        engine.open(
+            pipeline.h3(),
+            {"encoder": ("tokens", tokens(root))},
+            {"encoder": {"max_new": 0}},
+            conds={"h3": ("tokens", [7])},
+            on_event=events.append,
+        )
         while engine.step():
             pass
     return b"".join(e[5][1] for e in events if e[0] == "output")  # a clip's frames at a time, the sound last
@@ -1261,8 +1633,13 @@ def test_the_mp4_comes_a_clip_at_a_time(checkpoint):
     engine.add(h3.Encoder(str(root), torch.float32, tokens_per_page=4))
     engine.add(h3.Decoder(str(root), c, torch.float32))
     chunks = []
-    engine.open(pipeline.h3(), {"encoder": ("tokens", tokens(root))}, {"encoder": {"max_new": 0}},
-                  conds={"h3": ("tokens", [7])}, on_event=lambda e: e[0] == "output" and chunks.append(e[5][1]))
+    engine.open(
+        pipeline.h3(),
+        {"encoder": ("tokens", tokens(root))},
+        {"encoder": {"max_new": 0}},
+        conds={"h3": ("tokens", [7])},
+        on_event=lambda e: e[0] == "output" and chunks.append(e[5][1]),
+    )
     while engine.step():
         pass
     assert c.clips > 2 and len(chunks) == c.clips
@@ -1296,8 +1673,9 @@ def test_draws_read_the_prompt_once_and_each_is_the_video_of_its_seed(checkpoint
 
     draws = run(requests.make(PROMPT, 5, frames=c.frames, size=(c.height, c.width), draws=3))
     assert batches.count("encoder") == 1 and batches.count("h3") == 3 * 4
-    alone = [run(requests.make(PROMPT, 5 + i, frames=c.frames, size=(c.height, c.width)))["decoder.av"]
-             for i in range(3)]
+    alone = [
+        run(requests.make(PROMPT, 5 + i, frames=c.frames, size=(c.height, c.width)))["decoder.av"] for i in range(3)
+    ]
     assert sorted(draws) == ["decoder.0.av", "decoder.1.av", "decoder.2.av"]
     assert [draws[f"decoder.{i}.av"] for i in range(3)] == alone and len(set(alone)) == 3
 
@@ -1326,8 +1704,12 @@ def test_a_clip_decoded_a_row_of_tiles_at_a_time_is_diffusers_tile_by_tile(check
 
     root, _ = checkpoint
     vae = AutoencoderKLMiniMaxH3.from_pretrained(root / "vae").eval()
-    vae.enable_tiling(tile_sample_min_height=32, tile_sample_min_width=32, tile_sample_min_overlap_height=16,
-                      tile_sample_min_overlap_width=16)
+    vae.enable_tiling(
+        tile_sample_min_height=32,
+        tile_sample_min_width=32,
+        tile_sample_min_overlap_height=16,
+        tile_sample_min_overlap_width=16,
+    )
     z = torch.randn(1, 24, vae.tokens_chunk_size + vae.token_overlap, 4, 4, generator=torch.Generator().manual_seed(0))
     with torch.inference_mode():
         want = vae._decode_clip(z)
@@ -1392,8 +1774,30 @@ def test_cesium_generate_writes_a_video_with_sound(checkpoint, tmp_path, capsys)
 
     root, _ = checkpoint
     out = tmp_path / "h3.mp4"
-    cli.main(["generate", str(root), "--pipeline", "h3", "--prompt", PROMPT, "--frames", "124", "--height", "32",
-              "--width", "64", "--steps", "3", "--device", "cpu", "--memory", "1G", "--out", str(out)])
+    cli.main(
+        [
+            "generate",
+            str(root),
+            "--pipeline",
+            "h3",
+            "--prompt",
+            PROMPT,
+            "--frames",
+            "124",
+            "--height",
+            "32",
+            "--width",
+            "64",
+            "--steps",
+            "3",
+            "--device",
+            "cpu",
+            "--memory",
+            "1G",
+            "--out",
+            str(out),
+        ]
+    )
     with av.open(io.BytesIO(out.read_bytes())) as box:
         v, a = box.streams.video[0], box.streams.audio[0]
         assert (v.width, v.height, v.average_rate) == (64, 32, 24)
@@ -1415,9 +1819,32 @@ def test_cesium_generate_draws_fasth3_videos(checkpoint, fasth3, tmp_path, capsy
     root, _ = checkpoint
     bundle, _ = fasth3
     out = tmp_path / "draft.mp4"
-    cli.main(["generate", str(root), "--pipeline", "h3", "--prompt", PROMPT, "--frames", "124", "--height", "32",
-              "--width", "64", "--device", "cpu", "--memory", "1G", "--fasth3", str(bundle), "--draws", "2",
-              "--out", str(out)])
+    cli.main(
+        [
+            "generate",
+            str(root),
+            "--pipeline",
+            "h3",
+            "--prompt",
+            PROMPT,
+            "--frames",
+            "124",
+            "--height",
+            "32",
+            "--width",
+            "64",
+            "--device",
+            "cpu",
+            "--memory",
+            "1G",
+            "--fasth3",
+            str(bundle),
+            "--draws",
+            "2",
+            "--out",
+            str(out),
+        ]
+    )
     said = capsys.readouterr().err
     assert "h3 8 steps" in said and "draft-0.mp4" in said and "draft-1.mp4" in said
     for i in range(2):
@@ -1431,8 +1858,30 @@ def test_cesium_generate_splits_the_transformer_over_two_devices(checkpoint, tmp
 
     root, _ = checkpoint
     out = tmp_path / "h3.mp4"
-    cli.main(["generate", str(root), "--pipeline", "h3", "--prompt", PROMPT, "--frames", "124", "--height", "32",
-              "--width", "64", "--steps", "3", "--device", "cpu,cpu", "--memory", "1G", "--out", str(out)])
+    cli.main(
+        [
+            "generate",
+            str(root),
+            "--pipeline",
+            "h3",
+            "--prompt",
+            PROMPT,
+            "--frames",
+            "124",
+            "--height",
+            "32",
+            "--width",
+            "64",
+            "--steps",
+            "3",
+            "--device",
+            "cpu,cpu",
+            "--memory",
+            "1G",
+            "--out",
+            str(out),
+        ]
+    )
     with av.open(io.BytesIO(out.read_bytes())) as box:
         assert sum(1 for _ in box.decode(video=0)) == 124
     err = capsys.readouterr().err
@@ -1447,12 +1896,40 @@ def test_an_urgent_video_overtakes_a_long_one(checkpoint, tmp_path):
     urgent = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(urgent)
     root, _ = checkpoint
-    urgent.main([str(root), "--prompt", PROMPT, "--frames", "124", "--height", "32", "--width", "64", "--steps", "6",
-                 "--device", "cpu,cpu", "--memory", "1G", "--after", "0", "--within", "60", "--out", str(tmp_path),
-                 "--json", str(tmp_path / "urgent.json")])
+    urgent.main(
+        [
+            str(root),
+            "--prompt",
+            PROMPT,
+            "--frames",
+            "124",
+            "--height",
+            "32",
+            "--width",
+            "64",
+            "--steps",
+            "6",
+            "--device",
+            "cpu,cpu",
+            "--memory",
+            "1G",
+            "--after",
+            "0",
+            "--within",
+            "60",
+            "--out",
+            str(tmp_path),
+            "--json",
+            str(tmp_path / "urgent.json"),
+        ]
+    )
     r = json.loads((tmp_path / "urgent.json").read_text())
     assert r["urgent"]["out"] < r["long"]["out"], r
-    assert r["stages"]["h3 steps"] == 5 and {p.name for p in tmp_path.glob("*.mp4")} == {"alone.mp4", "long.mp4", "urgent.mp4"}
+    assert r["stages"]["h3 steps"] == 5 and {p.name for p in tmp_path.glob("*.mp4")} == {
+        "alone.mp4",
+        "long.mp4",
+        "urgent.mp4",
+    }
     # The long video's steps wait while the urgent one's run: none of its after the urgent one's first, until its last.
     steps = [sessions[0] for _, name, sessions, _ in r["timeline"] if name == "h3"]
     first = steps.index(r["urgent"]["session"])
@@ -1493,15 +1970,35 @@ def test_on_cuda_in_bfloat16_the_encoder_and_transformer_stay_close(checkpoint):
     T = 5
     text, video, audio = torch.randn(T, 64), torch.randn(c.video_rows, c.row_width), torch.randn(c.audio_rows, 32)
     pos, tags, vidx, aidx, widx, _, _ = MiniMaxH3PrepareLayoutStep.build_packed_sequence(
-        torch.ones(T, dtype=torch.long), c.latent_frames, c.latent_height, c.latent_width, c.audio_latents, c.patch,
-        h3.STEREO, h3.AUDIO, h3.VIDEO)
+        torch.ones(T, dtype=torch.long),
+        c.latent_frames,
+        c.latent_height,
+        c.latent_width,
+        c.audio_latents,
+        c.patch,
+        h3.STEREO,
+        h3.AUDIO,
+        h3.VIDEO,
+    )
     times, which = MiniMaxH3SetTimestepsStep.build_row_timesteps(vidx, aidx, 0, 0, T, 0.3, 0.6, 1.0, 1.0)
     with torch.no_grad():
-        want = reference(hidden_states=video[None], audio_hidden_states=audio[None], encoder_hidden_states=text[None],
-                         timestep=times, timestep_indices=which, token_tags=tags, position_ids=pos, video_indices=vidx,
-                         audio_indices=aidx, text_indices=widx, return_dict=False)
+        want = reference(
+            hidden_states=video[None],
+            audio_hidden_states=audio[None],
+            encoder_hidden_states=text[None],
+            timestep=times,
+            timestep_indices=which,
+            token_tags=tags,
+            position_ids=pos,
+            video_indices=vidx,
+            audio_indices=aidx,
+            text_indices=widx,
+            return_dict=False,
+        )
         cuda = lambda x: x.cuda()  # noqa: E731
-        ours = model.forward(*map(cuda, (text, video, audio, torch.tensor([0.3, 0.6]))), model.ready(h3.Layout.t2va(T, c)))
+        ours = model.forward(
+            *map(cuda, (text, video, audio, torch.tensor([0.3, 0.6]))), model.ready(h3.Layout.t2va(T, c))
+        )
     assert close(ours[0], want[0][0]) < 0.05 and close(ours[1], want[1][0]) < 0.05
 
 
@@ -1512,8 +2009,30 @@ def test_cesium_generate_on_cuda(checkpoint, tmp_path, capsys):
 
     root, _ = checkpoint
     out = tmp_path / "h3.mp4"
-    cli.main(["generate", str(root), "--pipeline", "h3", "--prompt", PROMPT, "--frames", "124", "--height", "32",
-              "--width", "64", "--steps", "3", "--device", "cuda", "--memory", "2G", "--out", str(out)])
+    cli.main(
+        [
+            "generate",
+            str(root),
+            "--pipeline",
+            "h3",
+            "--prompt",
+            PROMPT,
+            "--frames",
+            "124",
+            "--height",
+            "32",
+            "--width",
+            "64",
+            "--steps",
+            "3",
+            "--device",
+            "cuda",
+            "--memory",
+            "2G",
+            "--out",
+            str(out),
+        ]
+    )
     with av.open(io.BytesIO(out.read_bytes())) as box:
         assert sum(1 for _ in box.decode(video=0)) == 124
     assert "h3 2 steps" in capsys.readouterr().err
@@ -1528,9 +2047,31 @@ def test_short_videos_with_deadlines_go_ahead_of_a_long_one(checkpoint, tmp_path
     mixed = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mixed)
     root, _ = checkpoint
-    mixed.main([str(root), "--prompt", PROMPT, "--height", "32", "--width", "64", "--steps", "6", "--device",
-                "cpu,cpu", "--memory", "1G", "--every", "0.01", "--within", "60", "--out", str(tmp_path),
-                "--json", str(tmp_path / "mixed.json")])
+    mixed.main(
+        [
+            str(root),
+            "--prompt",
+            PROMPT,
+            "--height",
+            "32",
+            "--width",
+            "64",
+            "--steps",
+            "6",
+            "--device",
+            "cpu,cpu",
+            "--memory",
+            "1G",
+            "--every",
+            "0.01",
+            "--within",
+            "60",
+            "--out",
+            str(tmp_path),
+            "--json",
+            str(tmp_path / "mixed.json"),
+        ]
+    )
     r = json.loads((tmp_path / "mixed.json").read_text())
     fifo, edf = r["one at a time"], r["deadlines"]
     assert edf["short_waited"] < fifo["short_waited"] and edf["short_latency"] < fifo["short_latency"]
@@ -1555,11 +2096,35 @@ def test_keyframes_and_references_on_two_gpus(checkpoint, tmp_path, task):
     g = np.random.default_rng(3)
     for name in ("a", "b"):
         Image.fromarray(g.integers(0, 256, (40, 70, 3), dtype=np.uint8)).save(tmp_path / f"{name}.png")
-    media = (["--image", str(tmp_path / "a.png"), "--last-image", str(tmp_path / "b.png")] if task == "fl2va" else
-             ["--ref", str(tmp_path / "a.png")])
+    media = (
+        ["--image", str(tmp_path / "a.png"), "--last-image", str(tmp_path / "b.png")]
+        if task == "fl2va"
+        else ["--ref", str(tmp_path / "a.png")]
+    )
     out = tmp_path / f"{task}.mp4"
-    cli.main(["generate", str(root), "--pipeline", "h3", "--prompt", PROMPT, "--height", "32", "--width", "64",
-              *media, "--steps", "3", "--device", "cuda:0,cuda:1", "--memory", "2G", "--out", str(out)])
+    cli.main(
+        [
+            "generate",
+            str(root),
+            "--pipeline",
+            "h3",
+            "--prompt",
+            PROMPT,
+            "--height",
+            "32",
+            "--width",
+            "64",
+            *media,
+            "--steps",
+            "3",
+            "--device",
+            "cuda:0,cuda:1",
+            "--memory",
+            "2G",
+            "--out",
+            str(out),
+        ]
+    )
     with av.open(io.BytesIO(out.read_bytes())) as box:
         assert sum(1 for _ in box.decode(video=0)) == 124
 
@@ -1574,8 +2139,30 @@ def test_on_two_gpus_the_split_transformer_stays_close(checkpoint, tmp_path, cap
     root, _ = checkpoint
     assert close(denoised(root, 2, "cuda", torch.bfloat16), denoised(root, 1)) < 0.05
     out = tmp_path / "h3.mp4"
-    cli.main(["generate", str(root), "--pipeline", "h3", "--prompt", PROMPT, "--frames", "124", "--height", "32",
-              "--width", "64", "--steps", "3", "--device", "cuda:0,cuda:1", "--memory", "2G", "--out", str(out)])
+    cli.main(
+        [
+            "generate",
+            str(root),
+            "--pipeline",
+            "h3",
+            "--prompt",
+            PROMPT,
+            "--frames",
+            "124",
+            "--height",
+            "32",
+            "--width",
+            "64",
+            "--steps",
+            "3",
+            "--device",
+            "cuda:0,cuda:1",
+            "--memory",
+            "2G",
+            "--out",
+            str(out),
+        ]
+    )
     with av.open(io.BytesIO(out.read_bytes())) as box:
         assert sum(1 for _ in box.decode(video=0)) == 124
     assert "sequence over cuda:0,1" in capsys.readouterr().err
@@ -1586,20 +2173,20 @@ def test_explain_prints_three_nodes_and_fl2va_five(capsys):
 
     cli.main(["explain", "h3"])
     assert capsys.readouterr().out.splitlines() == [
-        'encoder                     -> encoder.text, encoder.hidden',
-        'h3       <- encoder.hidden  -> h3.latents',
-        'decoder  <- h3.latents      -> decoder.av',
-        'outputs  decoder.av',
+        "encoder                     -> encoder.text, encoder.hidden",
+        "h3       <- encoder.hidden  -> h3.latents",
+        "decoder  <- h3.latents      -> decoder.av",
+        "outputs  decoder.av",
     ]
     cli.main(["explain", "h3-fl2va"])
     assert capsys.readouterr().out.splitlines() == [
-        'inputs       pictures, conditions',
-        'vision       <- pictures                          -> vision.tokens',
-        'encoder      <- vision.tokens                     -> encoder.text, encoder.hidden',
-        'conditioner  <- conditions                        -> conditioner.rows',
-        'h3           <- encoder.hidden, conditioner.rows  -> h3.latents',
-        'decoder      <- h3.latents                        -> decoder.av',
-        'outputs      decoder.av',
+        "inputs       pictures, conditions",
+        "vision       <- pictures                          -> vision.tokens",
+        "encoder      <- vision.tokens                     -> encoder.text, encoder.hidden",
+        "conditioner  <- conditions                        -> conditioner.rows",
+        "h3           <- encoder.hidden, conditioner.rows  -> h3.latents",
+        "decoder      <- h3.latents                        -> decoder.av",
+        "outputs      decoder.av",
     ]
 
 

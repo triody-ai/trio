@@ -61,9 +61,14 @@ def test_the_ruler_does_not_import_the_engine():
     for name in ("ruler", "workload", "client"):
         for node in ast.walk(ast.parse((BENCH / f"{name}.py").read_text())):
             if isinstance(node, ast.ImportFrom):
-                assert node.level <= 1 and (node.level == 0 or node.module in ("ruler", "workload")), (name, node.module)
+                assert node.level <= 1 and (node.level == 0 or node.module in ("ruler", "workload")), (
+                    name,
+                    node.module,
+                )
             if isinstance(node, ast.Import | ast.ImportFrom):
-                assert "cesium" not in (getattr(node, "module", None) or "") and all("cesium" not in a.name for a in node.names)
+                assert "cesium" not in (getattr(node, "module", None) or "") and all(
+                    "cesium" not in a.name for a in node.names
+                )
 
 
 def test_workloads_load_and_no_two_sessions_share_a_first_input():
@@ -96,12 +101,31 @@ def benched(tmp_path_factory):
     make("llama", path)
     make_tokenizer(path)
     w = path / "tiny.json"
-    w.write_text(json.dumps({"name": "tiny", "endpoint": "completions", "request": {"max_tokens": 6, "temperature": 0, "ignore_eos": True},
-                             "streams": {"text": {"start": 30.0, "rate": 1, "tolerance": [0, 1, 2]}}, "audit": 0.0,
-                             "inputs": ["t5 t17 t42 t9", "t77 t3 t100"]}))
+    w.write_text(
+        json.dumps(
+            {
+                "name": "tiny",
+                "endpoint": "completions",
+                "request": {"max_tokens": 6, "temperature": 0, "ignore_eos": True},
+                "streams": {"text": {"start": 30.0, "rate": 1, "tolerance": [0, 1, 2]}},
+                "audit": 0.0,
+                "inputs": ["t5 t17 t42 t9", "t77 t3 t100"],
+            }
+        )
+    )
     kept = {}
-    result = bench("llm", str(path), "cpu", str(w), most=3, out=str(path / "result.json"), say=lambda _: None,
-                   memory=32 * MB, dtype=torch.float32, journal=kept)
+    result = bench(
+        "llm",
+        str(path),
+        "cpu",
+        str(w),
+        most=3,
+        out=str(path / "result.json"),
+        say=lambda _: None,
+        memory=32 * MB,
+        dtype=torch.float32,
+        journal=kept,
+    )
     return result, kept["journal"], path
 
 
@@ -122,7 +146,9 @@ def test_attribution_sums_to_the_whole(benched):
     for session in sorted({a[0] for _, name, a, _ in journal.inputs if name == "open"}):
         for pos in (0, 5):
             a = attribute(journal, session, "lm.text", pos)
-            assert sum(r["scheduling"] + r["computing"] for r in a["nodes"].values()) == pytest.approx(a["total"], abs=1e-9)
+            assert sum(r["scheduling"] + r["computing"] for r in a["nodes"].values()) == pytest.approx(
+                a["total"], abs=1e-9
+            )
             assert a["nodes"]["lm"]["computing"] > 0
     first = result["attribution"]["lm.text"]
     assert 0 < first["total"] <= first["client"]
@@ -164,8 +190,12 @@ def test_what_a_session_samples_does_not_depend_on_its_batch(tmp_path):
         said = {s: [] for s in prompts}
         for s, p in sorted(prompts.items()):
             engine.next_id = s
-            engine.open(pipeline.llm("lm"), {"lm": ("tokens", p)}, {"lm": {"max_new": 12, "eos": [], "temperature": 1.0, "top_k": 20}},
-                        on_event=lambda e: e[0] == "output" and said[e[1]].extend(e[5][1]))
+            engine.open(
+                pipeline.llm("lm"),
+                {"lm": ("tokens", p)},
+                {"lm": {"max_new": 12, "eos": [], "temperature": 1.0, "top_k": 20}},
+                on_event=lambda e: e[0] == "output" and said[e[1]].extend(e[5][1]),
+            )
         while engine.step():
             pass
         return said
@@ -184,8 +214,12 @@ def test_a_node_waits_for_input_as_long_as_those_upstream_took():
 
     j = Journal(None)
     j.setup = [("register", ("lm",), {}), ("register", ("codec",), {})]
-    pipeline = {"nodes": [{"name": "lm", "stepper": "lm", "outputs": ["lm.text"]},
-                          {"name": "codec", "stepper": "codec", "inputs": ["lm.text"], "outputs": ["codec.audio"]}]}
+    pipeline = {
+        "nodes": [
+            {"name": "lm", "stepper": "lm", "outputs": ["lm.text"]},
+            {"name": "codec", "stepper": "codec", "inputs": ["lm.text"], "outputs": ["codec.audio"]},
+        ]
+    }
     ms = 1_000_000
     j.inputs = [(0, "open", (7, pipeline), {})]
     j.steps = [(0, [7], 4, 2 * ms, 5 * ms, [1]), (0, [7], 1, 5 * ms, 7 * ms, [2]), (1, [7], 2, 10 * ms, 14 * ms, [b""])]
@@ -211,10 +245,26 @@ def test_bench_on_a_pipeline_of_several_nodes(tmp_path):
     make(tmp_path)
     make_tokenizer(tmp_path, 255)
     w = tmp_path / "spoken.json"
-    w.write_text(json.dumps({
-        "name": "spoken", "endpoint": "chat", "audit": 0.0, "inputs": ["t5 t17 t42"],
-        "request": {"max_tokens": 5, "temperature": 0, "modalities": ["text", "audio"], "audio": {"format": "pcm16"}},
-        "streams": {"text": {"start": 60.0, "rate": 1, "tolerance": [0, 1, 2]}, "audio": {"start": 60.0, "rate": 24000, "tolerance": [0, 1, 2]}}}))
+    w.write_text(
+        json.dumps(
+            {
+                "name": "spoken",
+                "endpoint": "chat",
+                "audit": 0.0,
+                "inputs": ["t5 t17 t42"],
+                "request": {
+                    "max_tokens": 5,
+                    "temperature": 0,
+                    "modalities": ["text", "audio"],
+                    "audio": {"format": "pcm16"},
+                },
+                "streams": {
+                    "text": {"start": 60.0, "rate": 1, "tolerance": [0, 1, 2]},
+                    "audio": {"start": 60.0, "rate": 24000, "tolerance": [0, 1, 2]},
+                },
+            }
+        )
+    )
     server = Server(str(tmp_path), device="cpu", memory=64 * MB, dtype=torch.float32, pipeline="qwen-omni")
     server.talker.sampling.update(temperature=0.0, max_new=6)
     kept = {}
@@ -230,7 +280,9 @@ def test_bench_on_a_pipeline_of_several_nodes(tmp_path):
     assert a["nodes"][writer]["input"] > 0
     opens = [a[0] for _, name, a, _ in journal.inputs if name == "open"]
     again = replay(journal)
-    assert sorted((opens[r.session - 1], r.stream, r.pos, r.n) for r in again) == sorted((s, st, p, n) for _, s, st, p, n in journal.outputs)
+    assert sorted((opens[r.session - 1], r.stream, r.pos, r.n) for r in again) == sorted(
+        (s, st, p, n) for _, s, st, p, n in journal.outputs
+    )
 
 
 def test_a_session_cut_off_stops(tmp_path):
@@ -245,11 +297,30 @@ def test_a_session_cut_off_stops(tmp_path):
     make("llama", tmp_path)
     make_tokenizer(tmp_path)
     w = tmp_path / "cut.json"
-    w.write_text(json.dumps({"name": "cut", "endpoint": "completions", "truncate": 0.03, "inputs": ["t5 t17 t42 t9"],
-                             "request": {"max_tokens": 60, "temperature": 0, "ignore_eos": True},
-                             "streams": {"text": {"start": 30.0, "rate": 1, "tolerance": [0, 1, 2]}}}))
+    w.write_text(
+        json.dumps(
+            {
+                "name": "cut",
+                "endpoint": "completions",
+                "truncate": 0.03,
+                "inputs": ["t5 t17 t42 t9"],
+                "request": {"max_tokens": 60, "temperature": 0, "ignore_eos": True},
+                "streams": {"text": {"start": 30.0, "rate": 1, "tolerance": [0, 1, 2]}},
+            }
+        )
+    )
     kept = {}
-    result = bench("llm", str(tmp_path), "cpu", str(w), most=2, say=lambda _: None, memory=32 * MB, dtype=torch.float32, journal=kept)
+    result = bench(
+        "llm",
+        str(tmp_path),
+        "cpu",
+        str(w),
+        most=2,
+        say=lambda _: None,
+        memory=32 * MB,
+        dtype=torch.float32,
+        journal=kept,
+    )
     # Nobody heard the whole answer; on a busy machine, nobody its first token either.
     assert result["readings"]["streams"].get("text", {"positions": 0})["positions"] < 2 * 60
     assert result["readings"]["stop_delay"]["max"] == 0.0  # hung up: nothing more can arrive
@@ -287,7 +358,9 @@ def test_a_call_is_read_frame_by_frame(tmp_path):
                 await ws.send_text(json.dumps({"type": "session.updated", "session": {}}))
             elif msg["type"] == "input_audio_buffer.append":
                 if not got and before[0]:
-                    await ws.send_text(json.dumps({"type": "session.updated", "session": {"audio_start_ms": -1e3 * before[0]}}))
+                    await ws.send_text(
+                        json.dumps({"type": "session.updated", "session": {"audio_start_ms": -1e3 * before[0]}})
+                    )
                 got += len(base64.b64decode(msg["audio"])) // 2
                 while got >= 1920 * (sent + 1):  # a frame of microphone is whole
                     sent += 1
@@ -301,7 +374,9 @@ def test_a_call_is_read_frame_by_frame(tmp_path):
                 await ws.send_text(json.dumps({"type": "response.done"}))
                 return
 
-    app = Starlette(routes=[Route("/health", lambda r: PlainTextResponse("ok")), WebSocketRoute("/v1/realtime", realtime)])
+    app = Starlette(
+        routes=[Route("/health", lambda r: PlainTextResponse("ok")), WebSocketRoute("/v1/realtime", realtime)]
+    )
     http = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=8766, log_level="warning"))
     serving = threading.Thread(target=http.run, daemon=True)
     serving.start()
@@ -311,11 +386,20 @@ def test_a_call_is_read_frame_by_frame(tmp_path):
             break
         except httpx.HTTPError:
             time.sleep(0.05)
-    spec = {"name": "call", "endpoint": "realtime", "inputs": ["be brief"], "request": {"seconds": 0.8, "frame": 1920, "rate": 24000},
-            "streams": {"audio": {"start": 0.08, "rate": 12.5, "tolerance": [0.01, 0.08, 0.16], "engine": "mimi_dec.pcm"}}}
+    spec = {
+        "name": "call",
+        "endpoint": "realtime",
+        "inputs": ["be brief"],
+        "request": {"seconds": 0.8, "frame": 1920, "rate": 24000},
+        "streams": {"audio": {"start": 0.08, "rate": 12.5, "tolerance": [0.01, 0.08, 0.16], "engine": "mimi_dec.pcm"}},
+    }
 
     def load(name: str, **more) -> Workload:
-        d = spec | {k: v for k, v in more.items() if k != "request"} | {"request": spec["request"] | more.get("request", {})}
+        d = (
+            spec
+            | {k: v for k, v in more.items() if k != "request"}
+            | {"request": spec["request"] | more.get("request", {})}
+        )
         (tmp_path / f"{name}.json").write_text(json.dumps(d))
         return Workload.load(str(tmp_path / f"{name}.json"))
 

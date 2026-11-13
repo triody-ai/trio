@@ -52,7 +52,9 @@ class Core:
 
         def call(*args):
             if not self.open:
-                raise RuntimeError(f"{name} during a step: a step never asks the scheduler, its rows bring what it needs")
+                raise RuntimeError(
+                    f"{name} during a step: a step never asks the scheduler, its rows bring what it needs"
+                )
             self.conn.send(("core", name, args))
             ok, value = self.conn.recv()
             if not ok:
@@ -63,8 +65,11 @@ class Core:
 
 
 #: Kernels by what they are: the first category whose words a kernel's name has.
-KINDS = (("collectives", ("nccl",)), ("attention", ("flash", "fmha", "attn", "attention", "sparse")),
-         ("gemm", ("gemm", "nvjet", "cutlass", "xmma", "cublas")))
+KINDS = (
+    ("collectives", ("nccl",)),
+    ("attention", ("flash", "fmha", "attn", "attention", "sparse")),
+    ("gemm", ("gemm", "nvjet", "cutlass", "xmma", "cublas")),
+)
 
 
 def profiled(stepper, steps, device: torch.device) -> list:
@@ -76,14 +81,19 @@ def profiled(stepper, steps, device: torch.device) -> list:
         outputs = stepper.step(steps)
         torch.cuda.synchronize(device)
     wall = time.perf_counter() - t0
-    kernels = [(e.key, getattr(e, "device_time_total", 0) or e.cuda_time_total) for e in prof.key_averages()
-               if e.device_type == torch.autograd.DeviceType.CUDA]
+    kernels = [
+        (e.key, getattr(e, "device_time_total", 0) or e.cuda_time_total)
+        for e in prof.key_averages()
+        if e.device_type == torch.autograd.DeviceType.CUDA
+    ]
     kinds: dict[str, float] = {}
     for name, us in kernels:
         kind = next((k for k, words in KINDS if any(w in name.lower() for w in words)), "other")
         kinds[kind] = kinds.get(kind, 0.0) + us / 1e6
-    lines = [f"{device}: {stepper.manifest.name} step in {wall:.3f} s; on the device "
-             + ", ".join(f"{k} {v:.3f} s" for k, v in sorted(kinds.items(), key=lambda kv: -kv[1]))]
+    lines = [
+        f"{device}: {stepper.manifest.name} step in {wall:.3f} s; on the device "
+        + ", ".join(f"{k} {v:.3f} s" for k, v in sorted(kinds.items(), key=lambda kv: -kv[1]))
+    ]
     lines += [f"  {us / 1e3:9.1f} ms  {name[:110]}" for name, us in sorted(kernels, key=lambda k: -k[1])[:15]]
     print("\n".join(lines), file=sys.stderr, flush=True)
     return outputs
@@ -101,8 +111,9 @@ def serve(rank: int, device: str, memory: int | float, chunk_bytes: int, port: i
     dev = torch.device(device)
     if dev.type == "cuda":
         torch.cuda.set_device(dev)
-    dist.init_process_group("nccl" if dev.type == "cuda" else "gloo", init_method=f"tcp://127.0.0.1:{port}",
-                            rank=rank, world_size=world)
+    dist.init_process_group(
+        "nccl" if dev.type == "cuda" else "gloo", init_method=f"tcp://127.0.0.1:{port}", rank=rank, world_size=world
+    )
     nbytes = _arena_bytes(dev, memory)
     conn.send(("ready", nbytes - nbytes % chunk_bytes))
     _, pool, base = conn.recv()
@@ -177,8 +188,12 @@ class Workers:
         self.conns, self.procs = [], []
         for i, d in enumerate(devices):
             ours, theirs = ctx.Pipe()
-            p = ctx.Process(target=serve, name=f"cesium-{d}", daemon=True,
-                            args=(i, str(d), memory[min(i, len(memory) - 1)], chunk_bytes, port, len(devices), theirs))
+            p = ctx.Process(
+                target=serve,
+                name=f"cesium-{d}",
+                daemon=True,
+                args=(i, str(d), memory[min(i, len(memory) - 1)], chunk_bytes, port, len(devices), theirs),
+            )
             p.start()
             theirs.close()  # the worker's end lives in the worker: its death ends our recv
             self.conns.append(ours)
@@ -195,7 +210,9 @@ class Workers:
         try:
             msg = self.conns[i].recv()
         except EOFError:
-            raise RuntimeError(f"the worker on {self.devices[i]} died starting (exit code {self.procs[i].exitcode})") from None
+            raise RuntimeError(
+                f"the worker on {self.devices[i]} died starting (exit code {self.procs[i].exitcode})"
+            ) from None
         assert msg[0] == kind, msg
         return msg
 
@@ -263,7 +280,9 @@ class Workers:
                 why = f"{reason} (on {self.devices[i]})"
                 if len(devices) > 1 or batch is None:
                     # The rest of its group may be waiting in a collective for this device: nothing can go on.
-                    engine._break(f"{engine.steppers[batch.stepper].manifest.name if batch else 'a step'} failed: {why}")
+                    engine._break(
+                        f"{engine.steppers[batch.stepper].manifest.name if batch else 'a step'} failed: {why}"
+                    )
                 else:
                     engine._report(batch, RuntimeError(why), 0.0)
 

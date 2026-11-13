@@ -81,16 +81,22 @@ class Group:
     def _trade(self, out: torch.Tensor, x: torch.Tensor, receive: list[int], send: list[int]):
         """All-to-all, under way: runs of x's rows [send[i] for rank i] out, runs of out's [receive[i] from rank i]
         in.  The work to wait on."""
-        return dist.all_to_all_single(out, x, output_split_sizes=receive, input_split_sizes=send, group=self.handle,
-                                      async_op=True)
+        return dist.all_to_all_single(
+            out, x, output_split_sizes=receive, input_split_sizes=send, group=self.handle, async_op=True
+        )
 
     def all_gather(self, x: torch.Tensor, sizes: list[int]) -> torch.Tensor:
         """Every rank's x [its rows, ...] on every rank, ranks in order: [sum(sizes), ...]."""
         if self.size == 1:
             return x
         out = x.new_empty((sum(sizes), *x.shape[1:]))
-        dist.all_to_all_single(out, torch.cat([x] * self.size), output_split_sizes=sizes,
-                               input_split_sizes=[x.shape[0]] * self.size, group=self.handle)
+        dist.all_to_all_single(
+            out,
+            torch.cat([x] * self.size),
+            output_split_sizes=sizes,
+            input_split_sizes=[x.shape[0]] * self.size,
+            group=self.handle,
+        )
         return out
 
     def gather(self, x: torch.Tensor, sizes: list[int]) -> torch.Tensor | None:

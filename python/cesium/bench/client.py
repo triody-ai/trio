@@ -45,8 +45,12 @@ def _body(w: Workload, model: str, s: Session) -> tuple[str, dict]:
         return "/v1/audio/speech", {"model": model, "input": s.input, **w.request}
     if w.endpoint == "chat":
         system = [{"role": "system", "content": w.system}] if w.system else []
-        return "/v1/chat/completions", {"model": model, "messages": system + [{"role": "user", "content": s.input}], "stream": True,
-                                        **w.request}
+        return "/v1/chat/completions", {
+            "model": model,
+            "messages": system + [{"role": "user", "content": s.input}],
+            "stream": True,
+            **w.request,
+        }
     return "/v1/completions", {"model": model, "prompt": s.input, "stream": True, **w.request}
 
 
@@ -66,7 +70,9 @@ def _deltas(line: str) -> tuple[str, bytes]:
     return content or audio.get("transcript") or "", pcm[44:] if pcm[:4] == b"RIFF" else pcm
 
 
-async def session(client: httpx.AsyncClient, url: str, model: str, w: Workload, i: int, s: Session, t0: float, run: Run) -> None:
+async def session(
+    client: httpx.AsyncClient, url: str, model: str, w: Workload, i: int, s: Session, t0: float, run: Run
+) -> None:
     await asyncio.sleep(max(0.0, t0 + s.at - time.perf_counter()))
     path, body = _body(w, model, s)
     opened = time.perf_counter()
@@ -104,7 +110,9 @@ async def session(client: httpx.AsyncClient, url: str, model: str, w: Workload, 
 def _voiced(pcm: bytes, level: int) -> bool:
     """Whether a frame of PCM16 has a voice in it: its mean magnitude is over `level`.  The model sends a frame
     every frame, silence too, so "the model answered" is the first frame that is not silence."""
-    samples = memoryview(pcm[: len(pcm) & ~1]).cast("h")[::32]  # a glance is enough, and the client must not be what is slow
+    samples = memoryview(pcm[: len(pcm) & ~1]).cast("h")[
+        ::32
+    ]  # a glance is enough, and the client must not be what is slow
     return len(samples) > 0 and sum(map(abs, samples)) / len(samples) > level
 
 
@@ -137,11 +145,25 @@ def _microphone(w: Workload, s: Session) -> list[str]:
         pcm += bytes(2 * samples - len(pcm))
     else:
         pcm = quiet_room(s.input, samples)
-    return [json.dumps({"type": "input_audio_buffer.append", "audio": base64.b64encode(pcm[2 * k: 2 * (k + chunk)]).decode()})
-            for k in range(0, samples, chunk)]
+    return [
+        json.dumps(
+            {"type": "input_audio_buffer.append", "audio": base64.b64encode(pcm[2 * k : 2 * (k + chunk)]).decode()}
+        )
+        for k in range(0, samples, chunk)
+    ]
 
 
-CALL = ("frame", "rate", "seconds", "voiced", "clip", "settle", "grace", "chunk", "listens")  # the request's fields that are the client's own
+CALL = (
+    "frame",
+    "rate",
+    "seconds",
+    "voiced",
+    "clip",
+    "settle",
+    "grace",
+    "chunk",
+    "listens",
+)  # the request's fields that are the client's own
 
 
 async def call(url: str, w: Workload, i: int, s: Session, t0: float, run: Run, mic: list[str]) -> None:
@@ -172,7 +194,9 @@ async def call(url: str, w: Workload, i: int, s: Session, t0: float, run: Run, m
 
             async def speak() -> None:
                 for k, frame in enumerate(mic):
-                    await asyncio.sleep(max(0.0, clock[0] + (k + 1) * period - time.perf_counter()))  # a frame is given when it is whole
+                    await asyncio.sleep(
+                        max(0.0, clock[0] + (k + 1) * period - time.perf_counter())
+                    )  # a frame is given when it is whole
                     if s.truncate is not None and time.perf_counter() - clock[0] >= s.truncate:
                         run.truncated[i] = time.perf_counter() - clock[0]
                         break
@@ -188,14 +212,21 @@ async def call(url: str, w: Workload, i: int, s: Session, t0: float, run: Run, m
             try:
                 while True:
                     try:
-                        raw = await asyncio.wait_for(ws.recv(), max(0.0, clock[0] + len(mic) * period + w.request.get("grace", 5.0) - time.perf_counter()))
+                        raw = await asyncio.wait_for(
+                            ws.recv(),
+                            max(0.0, clock[0] + len(mic) * period + w.request.get("grace", 5.0) - time.perf_counter()),
+                        )
                     except asyncio.TimeoutError:
                         run.failed.setdefault(i, "the line stayed open past the end of the call")
                         break
                     except websockets.ConnectionClosed:
                         break
                     msg = json.loads(raw)
-                    if msg["type"] == "session.updated" and "frame_early_ms" in msg.get("session", {}) and w.request.get("listens"):
+                    if (
+                        msg["type"] == "session.updated"
+                        and "frame_early_ms" in msg.get("session", {})
+                        and w.request.get("listens")
+                    ):
                         # The server says the call's frames wait for it and need not.  A caller that listens (the
                         # workload says whether these do; most clients will not) starts them that much later from
                         # here.  They are the call's own frames still, and the clock they are read against moves
@@ -209,8 +240,12 @@ async def call(url: str, w: Workload, i: int, s: Session, t0: float, run: Run, m
                     elif msg["type"] == "response.output_audio.delta":
                         at = time.perf_counter() - clock[0] + before
                         run.records.append(Record(i, "audio", heard, at))
-                        if s.truncate is not None and _voiced(base64.b64decode(msg["delta"]), w.request.get("voiced", 500)):
-                            run.records.append(Record(i, "voice", heard, at))  # the frames with someone speaking in them
+                        if s.truncate is not None and _voiced(
+                            base64.b64decode(msg["delta"]), w.request.get("voiced", 500)
+                        ):
+                            run.records.append(
+                                Record(i, "voice", heard, at)
+                            )  # the frames with someone speaking in them
                         heard += 1
                     elif msg["type"] == "response.output_audio_transcript.delta":
                         said.append(msg["delta"])
@@ -266,7 +301,9 @@ def main(argv: list[str] | None = None) -> dict:
     p.add_argument("--sessions", type=int, default=32)
     p.add_argument("--records", help="write every record here, a JSON object a line")
     p.add_argument("--wav", help="write the first session's audio here")
-    p.add_argument("--set", action="append", default=[], metavar="KEY=JSON", help="a field of every request, over the workload's")
+    p.add_argument(
+        "--set", action="append", default=[], metavar="KEY=JSON", help="a field of every request, over the workload's"
+    )
     p.add_argument("--text", nargs="+", help="the inputs, in place of the workload's")
     p.add_argument("--system", help="a system message before every input (chat)")
     a = p.parse_args(argv)
@@ -283,7 +320,12 @@ def main(argv: list[str] | None = None) -> dict:
     if a.records:
         with open(a.records, "w") as f:
             f.writelines(json.dumps(r.json()) + "\n" for r in run.records)
-    out = {"workload": w.name, "hash": w.hash, "failed": run.failed, **read(run.records, w.clocks, a.sessions, run.truncated)}
+    out = {
+        "workload": w.name,
+        "hash": w.hash,
+        "failed": run.failed,
+        **read(run.records, w.clocks, a.sessions, run.truncated),
+    }
     print(json.dumps(out, indent=2))
     return out
 

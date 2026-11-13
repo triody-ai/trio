@@ -40,7 +40,9 @@ class Workload:
     audit: float  # the same input sent again may not be faster than this share of the first time
     hash: str
     system: str | None = None
-    engine: tuple[tuple[str, str], ...] = ()  # (the engine's name for a stream, the client's), where the suffix does not say
+    engine: tuple[
+        tuple[str, str], ...
+    ] = ()  # (the engine's name for a stream, the client's), where the suffix does not say
 
     @classmethod
     def load(cls, name: str) -> Workload:
@@ -49,8 +51,19 @@ class Workload:
         d = json.loads(text)
         clocks = {s: Clock(c["start"], c["rate"], tuple(c["tolerance"])) for s, c in d["streams"].items()}
         engine = tuple((c["engine"], s) for s, c in d["streams"].items() if "engine" in c)
-        return cls(d["name"], d["endpoint"], clocks, tuple(d["inputs"]), d.get("request", {}), d.get("stagger", 0.0), d.get("within", 0.0),
-                   d.get("truncate"), d.get("audit", 0.5), hashlib.sha256(text.encode()).hexdigest()[:16], engine=engine)
+        return cls(
+            d["name"],
+            d["endpoint"],
+            clocks,
+            tuple(d["inputs"]),
+            d.get("request", {}),
+            d.get("stagger", 0.0),
+            d.get("within", 0.0),
+            d.get("truncate"),
+            d.get("audit", 0.5),
+            hashlib.sha256(text.encode()).hexdigest()[:16],
+            engine=engine,
+        )
 
     def sessions(self, n: int, nonce: str) -> list[Session]:
         """`n` sessions.  Each one's input opens with a mark no other session of any run has: pages are indexed
@@ -59,5 +72,9 @@ class Workload:
         mark = lambda i: f"[{hashlib.sha256(f'{nonce}/{i}'.encode()).hexdigest()[:12]}] "  # noqa: E731
         if self.endpoint == "images":  # a class label has no room for a mark, and a seeded image is not cached
             mark = lambda i: ""  # noqa: E731
-        return [Session(arrival(self.stagger, self.within, nonce, i), mark(i) + self.inputs[i % len(self.inputs)], self.truncate)
-                for i in range(n)]
+        return [
+            Session(
+                arrival(self.stagger, self.within, nonce, i), mark(i) + self.inputs[i % len(self.inputs)], self.truncate
+            )
+            for i in range(n)
+        ]

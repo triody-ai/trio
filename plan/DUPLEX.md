@@ -33,16 +33,17 @@ MiniCPM-o 4.5（每 1 s 一拍的决策式）。先单路做对，再多路。�
 ```python
 def personaplex(enc="mimi_enc", lm="moshi", dec="mimi_dec") -> Pipeline:
     p = Pipeline()
-    heard = p.add(enc, p.input("mic"), outputs=("codes",))            # 窗：1920 个采样点一步，常驻卷积状态
-    text, said = p.add(lm, heard, outputs=("text", "codes"))         # 自回归：一步读一页，出一帧
-    p.output(text, p.add(dec, said, outputs=("pcm",)))               # 窗，播放时钟
+    heard = p.add(enc, p.input("mic"), outputs=("codes",))  # 窗：1920 个采样点一步，常驻卷积状态
+    text, said = p.add(lm, heard, outputs=("text", "codes"))  # 自回归：一步读一页，出一帧
+    p.output(text, p.add(dec, said, outputs=("pcm",)))  # 窗，播放时钟
     return p
+
 
 def minicpm_o(perceive="perceive", lm="omni", speech="speech", flow="flow") -> Pipeline:
     p = Pipeline()
-    seen = p.add(perceive, p.input("mic"), p.input("cam"), outputs=("tokens",))   # 窗：16000 个采样点一步，读两条流
-    text, hidden = p.add(lm, seen, outputs=("text", "hidden"))                     # 自回归：一拍读一个元素，采到停
-    pcm = p.add(flow, p.add(speech, hidden, outputs=("s3",)), outputs=("pcm",))    # 读页采到停；窗，播放时钟
+    seen = p.add(perceive, p.input("mic"), p.input("cam"), outputs=("tokens",))  # 窗：16000 个采样点一步，读两条流
+    text, hidden = p.add(lm, seen, outputs=("text", "hidden"))  # 自回归：一拍读一个元素，采到停
+    pcm = p.add(flow, p.add(speech, hidden, outputs=("s3",)), outputs=("pcm",))  # 读页采到停；窗，播放时钟
     p.output(text, pcm)
     return p
 ```
@@ -94,8 +95,8 @@ STREAMS.md 第 1 条设想给输入元素盖到达时间戳、再加一个预算
 请求里这样说：
 
 ```python
-clocks={"mic": Clock(start=t0 + 0.08, rate=12.5, lead=0.0)}     # PersonaPlex：每帧 80 ms 内消费完
-clocks={"mic": Clock(start=t0 + 1.0, rate=1.0, lead=0.0)}       # MiniCPM-o：每拍 1 s 内消费完
+clocks = {"mic": Clock(start=t0 + 0.08, rate=12.5, lead=0.0)}  # PersonaPlex：每帧 80 ms 内消费完
+clocks = {"mic": Clock(start=t0 + 1.0, rate=1.0, lead=0.0)}  # MiniCPM-o：每拍 1 s 内消费完
 ```
 
 MiniCPM-o 的 `pcm` 不给时钟，它的截止日全部从 `mic` 继承。PersonaPlex 的 `pcm`

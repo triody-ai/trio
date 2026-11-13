@@ -51,8 +51,20 @@ def modulated_norm(x, weight, eps, shift, scale, which):
     if x.stride(1) != 1:
         x = x.contiguous()
     y = torch.empty(n, hidden, dtype=x.dtype, device=x.device)
-    _modulated_norm[(n,)](x, weight, shift, scale, which, y, eps, x.stride(0), shift.stride(0), N=hidden,
-                          BLOCK=triton.next_power_of_2(hidden), num_warps=4 if hidden <= 1024 else 8)  # as rms_norm
+    _modulated_norm[(n,)](
+        x,
+        weight,
+        shift,
+        scale,
+        which,
+        y,
+        eps,
+        x.stride(0),
+        shift.stride(0),
+        N=hidden,
+        BLOCK=triton.next_power_of_2(hidden),
+        num_warps=4 if hidden <= 1024 else 8,
+    )  # as rms_norm
     return y
 
 
@@ -98,21 +110,49 @@ def scaled_add(h, y, scale):
 @register("gated_add", cuda)
 def gated_add(x, h, gate, which, alpha=1.0):
     n, hidden = x.shape
-    _gated_add[(triton.cdiv(hidden, 1024), n)](x, h, gate, which, x.stride(0), h.stride(0), gate.stride(0), hidden,
-                                               float(alpha), BLOCK=1024, SCALED=alpha != 1.0)
+    _gated_add[(triton.cdiv(hidden, 1024), n)](
+        x,
+        h,
+        gate,
+        which,
+        x.stride(0),
+        h.stride(0),
+        gate.stride(0),
+        hidden,
+        float(alpha),
+        BLOCK=1024,
+        SCALED=alpha != 1.0,
+    )
 
 
 @triton.jit
-def _qkv_rows(QKV, QN, KN, COS, SIN, rows, ok, i, which, j, eps, stride_row, stride_rope, D: tl.constexpr,
-              ROT: tl.constexpr, dt: tl.constexpr):
+def _qkv_rows(
+    QKV,
+    QN,
+    KN,
+    COS,
+    SIN,
+    rows,
+    ok,
+    i,
+    which,
+    j,
+    eps,
+    stride_row,
+    stride_rope,
+    D: tl.constexpr,
+    ROT: tl.constexpr,
+    dt: tl.constexpr,
+):
     """Rows of one head of q, k or v (j: which * heads + head), as `qkv_heads` writes them, in float32: q and k
     RMS-normed over the head, then rotated."""
     src = QKV + rows[:, None] * stride_row + j * D
     x = tl.load(src + i[None, :], mask=ok, other=0.0).to(tl.float32)
     if which < 2:  # q or k: RMS-normed over the head, then rotated
         q = (which == 0).to(tl.float32)
-        w = q * tl.load(QN + i, mask=i < D, other=0.0).to(tl.float32) + \
-            (1.0 - q) * tl.load(KN + i, mask=i < D, other=0.0).to(tl.float32)
+        w = q * tl.load(QN + i, mask=i < D, other=0.0).to(tl.float32) + (1.0 - q) * tl.load(
+            KN + i, mask=i < D, other=0.0
+        ).to(tl.float32)
         inv = tl.rsqrt(tl.sum(x * x, 1) / D + eps)[:, None]
         y = _rounded(x * inv * w[None, :], dt)
         if ROT > 0:
@@ -120,8 +160,9 @@ def _qkv_rows(QKV, QN, KN, COS, SIN, rows, ok, i, which, j, eps, stride_row, str
             turned = i < 2 * ROT
             other = tl.where(first, i + ROT, i - ROT)  # the channel each rotates with
             xo = tl.load(src + other[None, :], mask=ok & turned[None, :], other=0.0).to(tl.float32)
-            wo = q * tl.load(QN + other, mask=turned, other=0.0).to(tl.float32) + \
-                (1.0 - q) * tl.load(KN + other, mask=turned, other=0.0).to(tl.float32)
+            wo = q * tl.load(QN + other, mask=turned, other=0.0).to(tl.float32) + (1.0 - q) * tl.load(
+                KN + other, mask=turned, other=0.0
+            ).to(tl.float32)
             yo = _rounded(xo * inv * wo[None, :], dt)
             f = tl.where(first, i, i - ROT)[None, :]
             on = ok & turned[None, :]
@@ -135,8 +176,24 @@ def _qkv_rows(QKV, QN, KN, COS, SIN, rows, ok, i, which, j, eps, stride_row, str
 
 
 @triton.jit(do_not_specialize=["n"])
-def _qkv_heads(QKV, QN, KN, COS, SIN, OUT, eps, n, stride_row, stride_rope, HEADS: tl.constexpr,
-               SHARE: tl.constexpr, D: tl.constexpr, ROT: tl.constexpr, BLOCK_R: tl.constexpr, BLOCK_D: tl.constexpr):
+def _qkv_heads(
+    QKV,
+    QN,
+    KN,
+    COS,
+    SIN,
+    OUT,
+    eps,
+    n,
+    stride_row,
+    stride_rope,
+    HEADS: tl.constexpr,
+    SHARE: tl.constexpr,
+    D: tl.constexpr,
+    ROT: tl.constexpr,
+    BLOCK_R: tl.constexpr,
+    BLOCK_D: tl.constexpr,
+):
     """Rows [BLOCK_R] of one head of q, k or v (program axis 1: which * HEADS + head), to where they are sent."""
     j = tl.program_id(1)
     which, head = j // HEADS, j % HEADS
@@ -146,8 +203,13 @@ def _qkv_heads(QKV, QN, KN, COS, SIN, OUT, eps, n, stride_row, stride_rope, HEAD
     dt = OUT.dtype.element_ty
     x = _qkv_rows(QKV, QN, KN, COS, SIN, rows, ok, i, which, j, eps, stride_row, stride_rope, D, ROT, dt)
     # out [3, HEADS / SHARE, n, SHARE, D]: block (which, head // SHARE) is what that device attends with.
-    dst = OUT + which * (n * HEADS * D) + (head // SHARE) * (n * SHARE * D) + rows[:, None] * (SHARE * D) + \
-        (head % SHARE) * D
+    dst = (
+        OUT
+        + which * (n * HEADS * D)
+        + (head // SHARE) * (n * SHARE * D)
+        + rows[:, None] * (SHARE * D)
+        + (head % SHARE) * D
+    )
     tl.store(dst + i[None, :], x.to(dt), mask=ok)
 
 
@@ -158,9 +220,25 @@ def qkv_heads(qkv, q_norm, k_norm, eps, rope, size):
     out = torch.empty(3, size, n, heads // size, d, dtype=qkv.dtype, device=qkv.device)
     cos, sin = rope if rope is not None else (qkv, qkv)
     rot = cos.shape[-1] if rope is not None else 0
-    _qkv_heads[(triton.cdiv(n, 16), 3 * heads)](qkv, q_norm, k_norm, cos, sin, out, eps, n, qkv.stride(0),
-                                                cos.stride(0), HEADS=heads, SHARE=heads // size, D=d, ROT=rot,
-                                                BLOCK_R=16, BLOCK_D=triton.next_power_of_2(d), num_warps=4)
+    _qkv_heads[(triton.cdiv(n, 16), 3 * heads)](
+        qkv,
+        q_norm,
+        k_norm,
+        cos,
+        sin,
+        out,
+        eps,
+        n,
+        qkv.stride(0),
+        cos.stride(0),
+        HEADS=heads,
+        SHARE=heads // size,
+        D=d,
+        ROT=rot,
+        BLOCK_R=16,
+        BLOCK_D=triton.next_power_of_2(d),
+        num_warps=4,
+    )
     return out.unbind(0)
 
 
@@ -211,8 +289,11 @@ def _mx(x, row, c0, Q, S, K, tiles, MAX: tl.constexpr, BLOCK: tl.constexpr):
     e = tl.minimum(tl.maximum(e, -126), 126)
     inv = ((127 - e) << 23).to(tl.float32, bitcast=True)  # 2^-e
     q = tl.minimum(tl.maximum(blocks * inv[:, None], -MAX), MAX)
-    tl.store(Q + row.to(tl.int64) * K + cols, tl.reshape(q, [BLOCK]).to(Q.dtype.element_ty, fp_downcast_rounding="rtne"),
-             mask=cols < K)
+    tl.store(
+        Q + row.to(tl.int64) * K + cols,
+        tl.reshape(q, [BLOCK]).to(Q.dtype.element_ty, fp_downcast_rounding="rtne"),
+        mask=cols < K,
+    )
     c = c0 // 32 + tl.arange(0, G)
     r = row % 128
     at = ((row // 128) * tiles + c // 4).to(tl.int64) * 512 + (r % 32) * 16 + (r // 32) * 4 + c % 4
@@ -235,8 +316,11 @@ def _mx_out(m: int, k: int, device: torch.device) -> tuple[torch.Tensor, torch.T
 
     assert k % MX_BLOCK == 0
     tiles = -(-(k // MX_BLOCK) // 4)
-    return (torch.empty((m, k), dtype=torch.float8_e4m3fn, device=device),
-            torch.zeros(-(-m // 128) * 128 * tiles * 4, dtype=torch.uint8, device=device), tiles)
+    return (
+        torch.empty((m, k), dtype=torch.float8_e4m3fn, device=device),
+        torch.zeros(-(-m // 128) * 128 * tiles * 4, dtype=torch.uint8, device=device),
+        tiles,
+    )
 
 
 def quantize_mx(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -250,8 +334,22 @@ def quantize_mx(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
 
 
 @triton.jit
-def _modulated_norm_mx(X, W, SHIFT, SCALE, WHICH, Q, S, eps, stride_x, stride_m, tiles, N: tl.constexpr,
-                       BLOCK: tl.constexpr, MAX: tl.constexpr):
+def _modulated_norm_mx(
+    X,
+    W,
+    SHIFT,
+    SCALE,
+    WHICH,
+    Q,
+    S,
+    eps,
+    stride_x,
+    stride_m,
+    tiles,
+    N: tl.constexpr,
+    BLOCK: tl.constexpr,
+    MAX: tl.constexpr,
+):
     """`_modulated_norm`'s row, as its dtype, then as MXFP8 (`_mx`): the GEMM after it is all that reads it."""
     row = tl.program_id(0)
     i = tl.arange(0, BLOCK)
@@ -276,8 +374,17 @@ def _silu_mul_mx(G, U, Q, S, stride_g, stride_u, n, tiles, BLOCK: tl.constexpr, 
     ok = i < n
     g = tl.load(G + row * stride_g + i, mask=ok, other=0.0).to(tl.float32)
     u = tl.load(U + row * stride_u + i, mask=ok, other=0.0).to(tl.float32)
-    _mx(tl.where(ok, _rounded(g * tl.sigmoid(g) * u, G.dtype.element_ty), 0.0), row, tl.program_id(0) * BLOCK, Q,
-        S, n, tiles, MAX, BLOCK)
+    _mx(
+        tl.where(ok, _rounded(g * tl.sigmoid(g) * u, G.dtype.element_ty), 0.0),
+        row,
+        tl.program_id(0) * BLOCK,
+        Q,
+        S,
+        n,
+        tiles,
+        MAX,
+        BLOCK,
+    )
 
 
 @triton.jit
@@ -293,8 +400,13 @@ def _fp4(x, row, c0, Q, S, K, tiles, BLOCK: tl.constexpr):
     lo, hi = tl.split(tl.reshape(y, [BLOCK // 2, 2]))
     # Blackwell rounds two float32s to E2M1 and packs them in one instruction: nearest, ties to even, saturating.
     packed = tl.inline_asm_elementwise(
-        "{ .reg .b8 t; cvt.rn.satfinite.e2m1x2.f32 t, $2, $1; cvt.u32.u8 $0, t; }", "=r,r,r", [lo, hi],
-        dtype=tl.int32, is_pure=True, pack=1)
+        "{ .reg .b8 t; cvt.rn.satfinite.e2m1x2.f32 t, $2, $1; cvt.u32.u8 $0, t; }",
+        "=r,r,r",
+        [lo, hi],
+        dtype=tl.int32,
+        is_pure=True,
+        pack=1,
+    )
     cols = c0 // 2 + tl.arange(0, BLOCK // 2)
     tl.store(Q + row.to(tl.int64) * (K // 2) + cols, packed.to(tl.uint8), mask=cols < K // 2)
     c = c0 // 16 + tl.arange(0, G)
@@ -306,8 +418,11 @@ def _fp4(x, row, c0, Q, S, K, tiles, BLOCK: tl.constexpr):
 def _fp4_out(m: int, k: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor, int]:
     assert k % 64 == 0
     tiles = -(-(k // 16) // 4)
-    return (torch.empty((m, k // 2), dtype=torch.uint8, device=device),
-            torch.zeros(-(-m // 128) * 128 * tiles * 4, dtype=torch.uint8, device=device), tiles)
+    return (
+        torch.empty((m, k // 2), dtype=torch.uint8, device=device),
+        torch.zeros(-(-m // 128) * 128 * tiles * 4, dtype=torch.uint8, device=device),
+        tiles,
+    )
 
 
 @triton.jit
@@ -327,8 +442,9 @@ def quantize_fp4(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
 
 
 @triton.jit
-def _modulated_norm_fp4(X, W, SHIFT, SCALE, WHICH, Q, S, eps, stride_x, stride_m, tiles, N: tl.constexpr,
-                        BLOCK: tl.constexpr):
+def _modulated_norm_fp4(
+    X, W, SHIFT, SCALE, WHICH, Q, S, eps, stride_x, stride_m, tiles, N: tl.constexpr, BLOCK: tl.constexpr
+):
     """`_modulated_norm`'s row, as its dtype, then as NVFP4 (`_fp4`)."""
     row = tl.program_id(0)
     i = tl.arange(0, BLOCK)
@@ -353,8 +469,16 @@ def _silu_mul_fp4(G, U, Q, S, stride_g, stride_u, n, tiles, alpha, BLOCK: tl.con
     ok = i < n
     g = tl.load(G + row * stride_g + i, mask=ok, other=0.0).to(tl.float32) * alpha
     u = tl.load(U + row * stride_u + i, mask=ok, other=0.0).to(tl.float32) * alpha
-    _fp4(tl.where(ok, _rounded(g * tl.sigmoid(g) * u, G.dtype.element_ty), 0.0), row, tl.program_id(0) * BLOCK, Q,
-         S, n, tiles, BLOCK)
+    _fp4(
+        tl.where(ok, _rounded(g * tl.sigmoid(g) * u, G.dtype.element_ty), 0.0),
+        row,
+        tl.program_id(0) * BLOCK,
+        Q,
+        S,
+        n,
+        tiles,
+        BLOCK,
+    )
 
 
 def mx(device: torch.device) -> bool:
@@ -380,8 +504,23 @@ def modulated_norm_mx(x, weight, eps, shift, scale, which):
     if x.stride(1) != 1:
         x = x.contiguous()
     q, scales, tiles = _mx_out(n, hidden, x.device)
-    _modulated_norm_mx[(n,)](x, weight, shift, scale, which, q, scales, eps, x.stride(0), shift.stride(0), tiles,
-                             N=hidden, BLOCK=triton.next_power_of_2(hidden), MAX=FP8_MAX, num_warps=8)
+    _modulated_norm_mx[(n,)](
+        x,
+        weight,
+        shift,
+        scale,
+        which,
+        q,
+        scales,
+        eps,
+        x.stride(0),
+        shift.stride(0),
+        tiles,
+        N=hidden,
+        BLOCK=triton.next_power_of_2(hidden),
+        MAX=FP8_MAX,
+        num_warps=8,
+    )
     return q, scales.view(torch.float8_e8m0fnu)
 
 
@@ -394,8 +533,9 @@ def silu_mul_mx(gate, up):
     if gate.stride(-1) != 1 or up.stride(-1) != 1:
         gate, up = gate.contiguous(), up.contiguous()
     q, scales, tiles = _mx_out(gate.shape[0], n, gate.device)
-    _silu_mul_mx[(triton.cdiv(n, 2048), gate.shape[0])](gate, up, q, scales, gate.stride(0), up.stride(0), n, tiles,
-                                                        BLOCK=2048, MAX=FP8_MAX, num_warps=4)
+    _silu_mul_mx[(triton.cdiv(n, 2048), gate.shape[0])](
+        gate, up, q, scales, gate.stride(0), up.stride(0), n, tiles, BLOCK=2048, MAX=FP8_MAX, num_warps=4
+    )
     return q, scales.view(torch.float8_e8m0fnu)
 
 
@@ -411,8 +551,22 @@ def modulated_norm_fp4(x, weight, eps, shift, scale, which):
     if x.stride(1) != 1:
         x = x.contiguous()
     q, scales, tiles = _fp4_out(n, hidden, x.device)
-    _modulated_norm_fp4[(n,)](x, weight, shift, scale, which, q, scales, eps, x.stride(0), shift.stride(0), tiles,
-                              N=hidden, BLOCK=triton.next_power_of_2(hidden), num_warps=8)
+    _modulated_norm_fp4[(n,)](
+        x,
+        weight,
+        shift,
+        scale,
+        which,
+        q,
+        scales,
+        eps,
+        x.stride(0),
+        shift.stride(0),
+        tiles,
+        N=hidden,
+        BLOCK=triton.next_power_of_2(hidden),
+        num_warps=8,
+    )
     return q.view(torch.float4_e2m1fn_x2), scales.view(torch.float8_e4m3fn)
 
 
@@ -421,8 +575,9 @@ def silu_mul_fp4(gate, up, alpha):
     n = gate.shape[-1]
     gate, up = gate.reshape(-1, n), up.reshape(-1, n)
     q, scales, tiles = _fp4_out(gate.shape[0], n, gate.device)
-    _silu_mul_fp4[(triton.cdiv(n, 2048), gate.shape[0])](gate, up, q, scales, gate.stride(0), up.stride(0), n, tiles,
-                                                         float(alpha), BLOCK=2048, num_warps=4)
+    _silu_mul_fp4[(triton.cdiv(n, 2048), gate.shape[0])](
+        gate, up, q, scales, gate.stride(0), up.stride(0), n, tiles, float(alpha), BLOCK=2048, num_warps=4
+    )
     return q.view(torch.float4_e2m1fn_x2), scales.view(torch.float8_e4m3fn)
 
 
@@ -433,8 +588,9 @@ def fp4_gemm(x, x_scale, w, w_scale, dtype):
 
 
 @register("fp8_gemm", cuda)
-def fp8_gemm(x: torch.Tensor, x_scale: torch.Tensor, w: torch.Tensor, w_scale: torch.Tensor,
-             dtype: torch.dtype) -> torch.Tensor:
+def fp8_gemm(
+    x: torch.Tensor, x_scale: torch.Tensor, w: torch.Tensor, w_scale: torch.Tensor, dtype: torch.dtype
+) -> torch.Tensor:
     """`reference.fp8_gemm` on the tensor cores, torch._scaled_mm: MX (blocked scales, 1-D) or a scale a row."""
     if w_scale.dtype == torch.float8_e8m0fnu:
         return torch._scaled_mm(x, w.T, scale_a=x_scale, scale_b=w_scale, out_dtype=dtype)
@@ -450,4 +606,3 @@ def fp8_linear(x: torch.Tensor, w: torch.Tensor, w_scale: torch.Tensor) -> torch
         return torch._scaled_mm(q, w.T, scale_a=scale, scale_b=w_scale, out_dtype=x.dtype)
     q, scale = quantize_rows(x)
     return torch._scaled_mm(q, w.T, scale_a=scale, scale_b=w_scale.T, out_dtype=x.dtype)
-

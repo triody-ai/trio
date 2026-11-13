@@ -51,31 +51,88 @@ class Row:
     def check(self) -> None:
         """Refuse now, in a line, what would otherwise fail after the weights are loaded."""
         if self.extra and importlib.util.find_spec(self.extra[0]) is None:
-            raise loader.Unavailable(f"the {self.pipeline} pipeline needs {self.extra[0]}: "
-                                     f"pip install 'cesium-engine[{self.extra[1]}]'")
+            raise loader.Unavailable(
+                f"the {self.pipeline} pipeline needs {self.extra[0]}: pip install 'cesium-engine[{self.extra[1]}]'"
+            )
 
 
-CHAT = f"/v1/chat/completions {JSON} -d '{{\"messages\": [{{\"role\": \"user\", \"content\": \"Hello!\"}}]}}'"
+CHAT = f'/v1/chat/completions {JSON} -d \'{{"messages": [{{"role": "user", "content": "Hello!"}}]}}\''
 
 ROWS = (
-    Row("personaplex", "Full-duplex speech: a call, both sides at once", "nvidia/personaplex-7b-v1", ("/v1/realtime",),
-        pipelines.personaplex, file="tokenizer-e351c8d8-checkpoint125.safetensors", model_types=("personaplex",),
-        extra=("moshi", "duplex"), workload="call"),
-    Row("qwen3-omni", "Text in; text and speech out", "Qwen/Qwen3-Omni-30B-A3B-Instruct", ("/v1/chat/completions",),
-        pipelines.qwen3_omni, curl=CHAT, model_types=("qwen3_omni_moe",), devices=2, workload="spoken-chat"),
-    Row("qwen-omni", "Text, speech and pictures in; text and speech out", "Qwen/Qwen2.5-Omni-3B", ("/v1/chat/completions",),
-        pipelines.qwen_omni, curl=CHAT, model_types=("qwen2_5_omni",), workload="spoken-chat"),
-    Row("llm", "Text: chat and completions", "Qwen/Qwen2.5-0.5B-Instruct", ("/v1/chat/completions", "/v1/completions"),
-        lambda: pipelines.llm("lm"), curl=CHAT, workload="chat"),
-    Row("orpheus", "Speech from text", "unsloth/orpheus-3b-0.1-ft", ("/v1/audio/speech", "/v1/chat/completions"),
-        pipelines.orpheus, curl=f"/v1/audio/speech {JSON} -d '{{\"input\": \"Hello there.\"}}' -o hello.wav",
-        names=("orpheus",), extra=("snac", "tts"), workload="speech"),
-    Row("dit", "Images, from an ImageNet class", "facebook/DiT-XL-2-256", ("/v1/images/generations",),
-        lambda: pipelines.diffusion("dit", decoder="vae"), curl=f"/v1/images/generations {JSON} -d '{{\"prompt\": \"207\"}}'",
-        file="scheduler_config.json", workload="image"),
-    Row("h3", "Video with sound, 5 to 15 s", "MiniMaxAI/MiniMax-H3", ("/v1/videos",), pipelines.h3,
-        curl=f"/v1/videos {JSON} -d '{{\"prompt\": \"A lighthouse at dusk, waves below.\", \"seconds\": 5}}'",
-        file="audio_vae/config.json", devices=None, extra=("diffusers", "h3"), server="videos"),
+    Row(
+        "personaplex",
+        "Full-duplex speech: a call, both sides at once",
+        "nvidia/personaplex-7b-v1",
+        ("/v1/realtime",),
+        pipelines.personaplex,
+        file="tokenizer-e351c8d8-checkpoint125.safetensors",
+        model_types=("personaplex",),
+        extra=("moshi", "duplex"),
+        workload="call",
+    ),
+    Row(
+        "qwen3-omni",
+        "Text in; text and speech out",
+        "Qwen/Qwen3-Omni-30B-A3B-Instruct",
+        ("/v1/chat/completions",),
+        pipelines.qwen3_omni,
+        curl=CHAT,
+        model_types=("qwen3_omni_moe",),
+        devices=2,
+        workload="spoken-chat",
+    ),
+    Row(
+        "qwen-omni",
+        "Text, speech and pictures in; text and speech out",
+        "Qwen/Qwen2.5-Omni-3B",
+        ("/v1/chat/completions",),
+        pipelines.qwen_omni,
+        curl=CHAT,
+        model_types=("qwen2_5_omni",),
+        workload="spoken-chat",
+    ),
+    Row(
+        "llm",
+        "Text: chat and completions",
+        "Qwen/Qwen2.5-0.5B-Instruct",
+        ("/v1/chat/completions", "/v1/completions"),
+        lambda: pipelines.llm("lm"),
+        curl=CHAT,
+        workload="chat",
+    ),
+    Row(
+        "orpheus",
+        "Speech from text",
+        "unsloth/orpheus-3b-0.1-ft",
+        ("/v1/audio/speech", "/v1/chat/completions"),
+        pipelines.orpheus,
+        curl=f'/v1/audio/speech {JSON} -d \'{{"input": "Hello there."}}\' -o hello.wav',
+        names=("orpheus",),
+        extra=("snac", "tts"),
+        workload="speech",
+    ),
+    Row(
+        "dit",
+        "Images, from an ImageNet class",
+        "facebook/DiT-XL-2-256",
+        ("/v1/images/generations",),
+        lambda: pipelines.diffusion("dit", decoder="vae"),
+        curl=f'/v1/images/generations {JSON} -d \'{{"prompt": "207"}}\'',
+        file="scheduler_config.json",
+        workload="image",
+    ),
+    Row(
+        "h3",
+        "Video with sound, 5 to 15 s",
+        "MiniMaxAI/MiniMax-H3",
+        ("/v1/videos",),
+        pipelines.h3,
+        curl=f'/v1/videos {JSON} -d \'{{"prompt": "A lighthouse at dusk, waves below.", "seconds": 5}}\'',
+        file="audio_vae/config.json",
+        devices=None,
+        extra=("diffusers", "h3"),
+        server="videos",
+    ),
 )
 BY = {r.pipeline: r for r in ROWS}
 
@@ -91,7 +148,11 @@ def look(model: str) -> tuple[Callable[[str], bool], dict]:
         try:
             with loader.hub(model):
                 files = set(hub.list_repo_files(model))
-                config = json.loads(Path(hub.hf_hub_download(model, "config.json")).read_text()) if "config.json" in files else {}
+                config = (
+                    json.loads(Path(hub.hf_hub_download(model, "config.json")).read_text())
+                    if "config.json" in files
+                    else {}
+                )
             return files.__contains__, config
         except loader.Unavailable:
             raise
@@ -99,7 +160,9 @@ def look(model: str) -> tuple[Callable[[str], bool], dict]:
             try:
                 path = Path(hub.snapshot_download(model, allow_patterns=loader.PATTERNS, local_files_only=True))
             except Exception:
-                raise loader.Unavailable(f"cannot reach Hugging Face, and {model} is not in this machine's cache") from None
+                raise loader.Unavailable(
+                    f"cannot reach Hugging Face, and {model} is not in this machine's cache"
+                ) from None
     config = path / "config.json"
     return (lambda f: (path / f).exists()), json.loads(config.read_text()) if config.exists() else {}
 
@@ -110,20 +173,28 @@ def find(model: str) -> Row:
     has, config = look(model)
     kind = config.get("model_type")
     name = Path(model).name.lower()
-    for known in (lambda r: r.file and has(r.file), lambda r: kind in r.model_types, lambda r: any(n in name for n in r.names)):
+    for known in (
+        lambda r: r.file and has(r.file),
+        lambda r: kind in r.model_types,
+        lambda r: any(n in name for n in r.names),
+    ):
         if row := next((r for r in ROWS if known(r)), None):
             return row
     if kind in DECODERS:
         return BY["llm"]
     raise loader.Unavailable(
-        f"cesium does not know how to serve {model}" + (f" (its model_type is {kind})" if kind else "") +
-        f".\nIf it is a fine-tune of a model below, say which: --pipeline {{{','.join(BY)}}}\n\n{table()}")
+        f"cesium does not know how to serve {model}"
+        + (f" (its model_type is {kind})" if kind else "")
+        + f".\nIf it is a fine-tune of a model below, say which: --pipeline {{{','.join(BY)}}}\n\n{table()}"
+    )
 
 
 def table() -> str:
     """The rows as a Markdown table: `cesium models` prints it, and the docs hold a copy a test keeps true."""
-    rows = [("Pipeline", "A session is", "Try it with", "Serves"),
-            *((f"`{r.pipeline}`", r.makes, f"`{r.model}`", ", ".join(f"`{e}`" for e in r.endpoints)) for r in ROWS)]
+    rows = [
+        ("Pipeline", "A session is", "Try it with", "Serves"),
+        *((f"`{r.pipeline}`", r.makes, f"`{r.model}`", ", ".join(f"`{e}`" for e in r.endpoints)) for r in ROWS),
+    ]
     widths = [max(len(row[i]) for row in rows) for i in range(4)]
     lines = ["| " + " | ".join(c.ljust(w) for c, w in zip(row, widths)) + " |" for row in rows]
     lines.insert(1, "|" + "|".join("-" * (w + 2) for w in widths) + "|")

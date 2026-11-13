@@ -51,8 +51,14 @@ class Pipeline:
         self.streams.append(s)
         return s
 
-    def add(self, stepper: str, *inputs: Stream | None, outputs: tuple[str, ...], name: str | None = None,
-            buffer: int = BUFFER) -> Stream | tuple[Stream, ...]:
+    def add(
+        self,
+        stepper: str,
+        *inputs: Stream | None,
+        outputs: tuple[str, ...],
+        name: str | None = None,
+        buffer: int = BUFFER,
+    ) -> Stream | tuple[Stream, ...]:
         """A node `name` (the stepper's, unless said) that reads `inputs` and writes a stream per name in `outputs`,
         at most `buffer` positions ahead of its readers.  Returns the stream it writes, or a tuple of them."""
         if isinstance(outputs, str):
@@ -81,8 +87,15 @@ class Pipeline:
 
     def to_dict(self) -> dict:
         return {
-            "nodes": [{"name": n.name, "stepper": n.stepper, "inputs": [s.name for s in n.inputs],
-                       "outputs": [s.name for s in n.outputs]} for n in self.nodes],
+            "nodes": [
+                {
+                    "name": n.name,
+                    "stepper": n.stepper,
+                    "inputs": [s.name for s in n.inputs],
+                    "outputs": [s.name for s in n.outputs],
+                }
+                for n in self.nodes
+            ],
             "streams": [{"name": s.name, "buffer": s.buffer} for s in self.streams],
             "outputs": [s.name for s in self.outputs],
         }
@@ -94,8 +107,14 @@ class Pipeline:
         nodes = []
         for n in self.nodes:
             name = n.name if n.name == n.stepper else f"{n.name} ({n.stepper})"
-            nodes.append((name, (advance or {}).get(n.stepper, ""), f"<- {', '.join(s.name for s in n.inputs)}" if n.inputs else "",
-                          "-> " + ", ".join(s.name for s in n.outputs)))
+            nodes.append(
+                (
+                    name,
+                    (advance or {}).get(n.stepper, ""),
+                    f"<- {', '.join(s.name for s in n.inputs)}" if n.inputs else "",
+                    "-> " + ", ".join(s.name for s in n.outputs),
+                )
+            )
         ends = [("inputs", ", ".join(given))] if given else []
         ends.append(("outputs", ", ".join(s.name for s in self.outputs)))
         label = max(len(r[0]) for r in nodes + ends)
@@ -131,7 +150,9 @@ def orpheus(lm: str = "lm", codes: str = "filter", codec: str = "snac", buffer: 
     return p
 
 
-def qwen_omni(thinker: str = "thinker", talker: str = "talker", wav: str = "token2wav", encoder: str | None = None) -> Pipeline:
+def qwen_omni(
+    thinker: str = "thinker", talker: str = "talker", wav: str = "token2wav", encoder: str | None = None
+) -> Pipeline:
     """Thinker text, and its hidden states read by the talker, whose codec tokens become audio.
 
     The talker's prompt is the whole thinker prompt, so the hidden states'
@@ -165,8 +186,15 @@ def diffusion(stepper: str, decoder: str | None = None) -> Pipeline:
     return p
 
 
-def h3(task: str = "t2va", encoder: str = "encoder", transformer: str | None = None, decoder: str = "decoder",
-       conditioner: str = "conditioner", vision: str = "vision", draws: int = 1) -> Pipeline:
+def h3(
+    task: str = "t2va",
+    encoder: str = "encoder",
+    transformer: str | None = None,
+    decoder: str = "decoder",
+    conditioner: str = "conditioner",
+    vision: str = "vision",
+    draws: int = 1,
+) -> Pipeline:
     """MiniMax-H3: the prompt's hidden states, denoised into video and audio latents, decoded into an mp4.
 
     fl2va (keyframes) and ref2va (references) bring media, which come in twice: as the vision tower sees them

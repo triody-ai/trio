@@ -51,8 +51,10 @@ def _load(rank: int, size: int, port: int, out, path: str) -> None:
     dist.init_process_group("gloo", init_method=f"tcp://127.0.0.1:{port}", rank=rank, world_size=size)
     g = Group(rank, size, tuple(range(size)), dist.new_group(list(range(size))))
     if not g.leader:
+
         def never(*_):
             raise AssertionError("only the leader reads the checkpoint")
+
         loader.tensors = never
     targets = {"a": torch.zeros(3, 2), "b": torch.zeros(5)}
     loader.load(Path(path), targets, g)

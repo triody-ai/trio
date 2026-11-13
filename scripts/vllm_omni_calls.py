@@ -30,7 +30,7 @@ def microphone(clip: str, seconds: float) -> list[bytes]:
     with wave.open(clip) as f:
         pcm = f.readframes(n * FRAME)
     samples = struct.unpack(f"<{len(pcm) // 2}h", pcm) + (0,) * (n * FRAME - len(pcm) // 2)
-    return [struct.pack(f"<{FRAME}f", *(s / 32768.0 for s in samples[k * FRAME:(k + 1) * FRAME])) for k in range(n)]
+    return [struct.pack(f"<{FRAME}f", *(s / 32768.0 for s in samples[k * FRAME : (k + 1) * FRAME])) for k in range(n)]
 
 
 async def call(a, i: int, t0: float, mic: list[bytes], out: dict) -> None:
@@ -40,7 +40,9 @@ async def call(a, i: int, t0: float, mic: list[bytes], out: dict) -> None:
     mark = hashlib.sha256(f"{a.nonce}/{i}".encode()).hexdigest()[:12]
     config = create_duplex_session_config(voice="NATF2.pt", persona=f"[{mark}] {a.persona}")
     try:
-        async with DuplexClient(a.url, model=a.model, config=config, reconnect=None, heartbeat_interval_s=None) as client:
+        async with DuplexClient(
+            a.url, model=a.model, config=config, reconnect=None, heartbeat_interval_s=None
+        ) as client:
             opened = max(t0 + at + a.settle, time.perf_counter())
 
             async def hear() -> None:

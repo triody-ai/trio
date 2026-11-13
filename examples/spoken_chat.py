@@ -23,8 +23,12 @@ a = p.parse_args()
 client = OpenAI(base_url=f"{a.url}/v1", api_key="none")
 model = client.models.list().data[0]
 stream = client.chat.completions.create(
-    model=model.id, messages=[{"role": "user", "content": a.prompt}], stream=True,
-    modalities=["text", "audio"], audio={"voice": a.voice or model.voices[0], "format": "pcm16"})
+    model=model.id,
+    messages=[{"role": "user", "content": a.prompt}],
+    stream=True,
+    modalities=["text", "audio"],
+    audio={"voice": a.voice or model.voices[0], "format": "pcm16"},
+)
 with wave.open(a.out, "wb") as wav:
     wav.setparams((1, 2, 24000, 0, "NONE", "NONE"))  # mono PCM16 at 24 kHz
     for chunk in stream:

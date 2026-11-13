@@ -62,7 +62,13 @@ class Tokenizer:
             raise ValueError("tokenizer has no chat template")
         bos = self.bos_token["content"] if isinstance(self.bos_token, dict) else self.bos_token
         eos = self.eos_token["content"] if isinstance(self.eos_token, dict) else self.eos_token
-        return self.template.render(messages=messages, add_generation_prompt=add_generation_prompt, bos_token=bos or "", eos_token=eos or "", **kw)
+        return self.template.render(
+            messages=messages,
+            add_generation_prompt=add_generation_prompt,
+            bos_token=bos or "",
+            eos_token=eos or "",
+            **kw,
+        )
 
 
 def _raise(msg: str):

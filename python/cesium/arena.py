@@ -18,8 +18,16 @@ ALIGN = 256
 
 
 class Arena:
-    def __init__(self, core, device: torch.device, nbytes: int, chunk_bytes: int, pool: int = 0,
-                 classes: dict | None = None, named: dict | None = None):
+    def __init__(
+        self,
+        core,
+        device: torch.device,
+        nbytes: int,
+        chunk_bytes: int,
+        pool: int = 0,
+        classes: dict | None = None,
+        named: dict | None = None,
+    ):
         """Pool `pool` of `core`; a new pool comes from `beside`."""
         self.core = core
         self.device = device
@@ -63,8 +71,9 @@ class Arena:
         """
         arena, page_bytes = self.classes[cls]
         if arena is None:
-            raise ValueError(f"page class {cls} lives on a device another process holds: a page is read in the "
-                             "process of its device")
+            raise ValueError(
+                f"page class {cls} lives on a device another process holds: a page is read in the process of its device"
+            )
         item = torch.tensor([], dtype=dtype).element_size()
         assert math.prod(shape) * item == page_bytes, (shape, dtype, page_bytes)
         assert self.chunk_bytes % item == 0 and page_bytes % item == 0
@@ -88,7 +97,8 @@ class Arena:
             raise MemoryError(
                 f"{nbytes / gib:.1f} GiB of weights do not fit what is left of {self.device}'s arena "
                 f"({self.nbytes / gib:.1f} GiB in all). Give the arena more of the device "
-                "(--gpu-memory-utilization), or the model a second device (--device cuda:0,cuda:1)") from None
+                "(--gpu-memory-utilization), or the model a second device (--device cuda:0,cuda:1)"
+            ) from None
         return Run(self, start, chunks)
 
 

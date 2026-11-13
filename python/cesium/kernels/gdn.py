@@ -68,7 +68,11 @@ def gdn_chunk(q, k, v, g, beta, state, chunk: int = 64) -> tuple[torch.Tensor, t
     q, k, v = (x.view(H, n, chunk, -1) for x in (q, k, v))
     g, beta = (x.view(H, n, chunk) for x in (g, beta))
     cum = g.cumsum(-1)
-    pair = (cum[..., :, None] - cum[..., None, :]).masked_fill(torch.ones(chunk, chunk, dtype=torch.bool, device=q.device).triu(1), float("-inf")).exp()
+    pair = (
+        (cum[..., :, None] - cum[..., None, :])
+        .masked_fill(torch.ones(chunk, chunk, dtype=torch.bool, device=q.device).triu(1), float("-inf"))
+        .exp()
+    )
     k_beta = k * beta[..., None]
     v_beta = v * beta[..., None]
     ut = (k_beta @ k.transpose(-1, -2)) * pair
@@ -99,7 +103,13 @@ else:
         # kernel returns outputs that match the reference but a final state
         # that does not (checked at head sizes 32 to 128), so it is not used.
         out, s = chunk_gated_delta_rule(
-            q[:, None], k[:, None], v[:, None], g[:, None], beta[:, None], initial_state=state, output_final_state=True,
+            q[:, None],
+            k[:, None],
+            v[:, None],
+            g[:, None],
+            beta[:, None],
+            initial_state=state,
+            output_final_state=True,
             use_qk_l2norm_in_kernel=True,
         )
         return out[:, 0], s
@@ -107,7 +117,13 @@ else:
     @register("gdn_chunk", cuda)
     def gdn_chunk_fla(q, k, v, g, beta, state, chunk: int = 64):
         out, s = chunk_gated_delta_rule(
-            q[None], k[None], v[None], g[None], beta[None], initial_state=state[None], output_final_state=True,
+            q[None],
+            k[None],
+            v[None],
+            g[None],
+            beta[None],
+            initial_state=state[None],
+            output_final_state=True,
             use_qk_l2norm_in_kernel=True,
         )
         return out[0], s[0]

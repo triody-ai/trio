@@ -84,17 +84,26 @@ OpenAI's Realtime API:
 import asyncio, base64, json
 import websockets
 
+
 async def call(pcm16: bytes):  # 24 kHz, mono, 16-bit
     async with websockets.connect("ws://localhost:8000/v1/realtime") as ws:
-        await ws.send(json.dumps({"type": "session.update", "session": {
-            "voice": "NATF2",
-            "instructions": "You are a wise and friendly teacher."}}))
+        await ws.send(
+            json.dumps(
+                {
+                    "type": "session.update",
+                    "session": {"voice": "NATF2", "instructions": "You are a wise and friendly teacher."},
+                }
+            )
+        )
 
         async def speak():
             frame = 2 * 1920  # 80 ms
             for i in range(0, len(pcm16), frame):
-                await ws.send(json.dumps({"type": "input_audio_buffer.append",
-                                          "audio": base64.b64encode(pcm16[i:i + frame]).decode()}))
+                await ws.send(
+                    json.dumps(
+                        {"type": "input_audio_buffer.append", "audio": base64.b64encode(pcm16[i : i + frame]).decode()}
+                    )
+                )
                 await asyncio.sleep(0.08)  # as a microphone gives it
             await ws.send(json.dumps({"type": "input_audio_buffer.commit"}))  # hang up
 

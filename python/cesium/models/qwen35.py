@@ -57,7 +57,8 @@ class Qwen35Config:
         partial = rope.get("partial_rotary_factor", t.get("partial_rotary_factor", 1.0))
         layers = t["num_hidden_layers"]
         types = t.get("layer_types") or tuple(
-            "linear_attention" if (i + 1) % t.get("full_attention_interval", 4) else "full_attention" for i in range(layers)
+            "linear_attention" if (i + 1) % t.get("full_attention_interval", 4) else "full_attention"
+            for i in range(layers)
         )
         eos = t.get("eos_token_id", eos)
         return cls(
@@ -109,8 +110,15 @@ def rms_norm_gated(x: torch.Tensor, weight: torch.Tensor, gate: torch.Tensor, ep
 
 
 class Qwen35(Stepper):
-    def __init__(self, model: str, name: str = "lm", dtype: torch.dtype | None = None, tokens_per_page: int = 16,
-                 max_num_batched_tokens: int = 8192, max_batch_size: int = 256):
+    def __init__(
+        self,
+        model: str,
+        name: str = "lm",
+        dtype: torch.dtype | None = None,
+        tokens_per_page: int = 16,
+        max_num_batched_tokens: int = 8192,
+        max_batch_size: int = 256,
+    ):
         self.path = loader.resolve(model)
         self.cfg = Qwen35Config.from_hf(loader.config(self.path))
         self.dtype = dtype
@@ -125,8 +133,12 @@ class Qwen35(Stepper):
         self.conv_bytes = c.conv_dim * (c.conv_kernel - 1) * 4
         state_bytes = n_lin * (self.recurrent_bytes + self.conv_bytes)
         self.manifest = Manifest(
-            name=name, autoregressive=True, max_num_batched_tokens=max_num_batched_tokens, max_batch_size=max_batch_size,
-            kv_page_bytes=self.kv_token_bytes * tokens_per_page, tokens_per_page=tokens_per_page,
+            name=name,
+            autoregressive=True,
+            max_num_batched_tokens=max_num_batched_tokens,
+            max_batch_size=max_batch_size,
+            kv_page_bytes=self.kv_token_bytes * tokens_per_page,
+            tokens_per_page=tokens_per_page,
             state_bytes_per_token=self.kv_token_bytes,
             state_pages=(state_bytes, 1),
         )
@@ -139,14 +151,19 @@ class Qwen35(Stepper):
         if not c.tie_embeddings:
             shapes.append(("lm_head", (c.vocab, c.hidden)))
         for i in range(c.layers):
-            shapes += [(f"{i}.ln1", (c.hidden,)), (f"{i}.ln2", (c.hidden,)),
-                       (f"{i}.gate_up", (2 * c.intermediate, c.hidden)), (f"{i}.down", (c.hidden, c.intermediate))]
+            shapes += [
+                (f"{i}.ln1", (c.hidden,)),
+                (f"{i}.ln2", (c.hidden,)),
+                (f"{i}.gate_up", (2 * c.intermediate, c.hidden)),
+                (f"{i}.down", (c.hidden, c.intermediate)),
+            ]
             if c.layer_types[i] == "full_attention":
                 shapes += [
                     (f"{i}.q", (c.heads * c.head_dim * 2, c.hidden)),
                     (f"{i}.kv", (2 * c.kv_heads * c.head_dim, c.hidden)),
                     (f"{i}.o", (c.hidden, c.heads * c.head_dim)),
-                    (f"{i}.q_norm", (c.head_dim,)), (f"{i}.k_norm", (c.head_dim,)),
+                    (f"{i}.q_norm", (c.head_dim,)),
+                    (f"{i}.k_norm", (c.head_dim,)),
                 ]
             else:
                 shapes += [
@@ -154,7 +171,8 @@ class Qwen35(Stepper):
                     (f"{i}.z", (c.v_heads * c.v_dim, c.hidden)),
                     (f"{i}.ba", (2 * c.v_heads, c.hidden)),
                     (f"{i}.conv", (c.conv_dim, c.conv_kernel)),
-                    (f"{i}.A_log", (c.v_heads,)), (f"{i}.dt_bias", (c.v_heads,)),
+                    (f"{i}.A_log", (c.v_heads,)),
+                    (f"{i}.dt_bias", (c.v_heads,)),
                     (f"{i}.gnorm", (c.v_dim,)),
                     (f"{i}.out", (c.hidden, c.v_heads * c.v_dim)),
                 ]
@@ -248,7 +266,11 @@ class Qwen35(Stepper):
         raw = self.states[page // self.state_ppc, page % self.state_ppc]
         off = j * (self.recurrent_bytes + self.conv_bytes)
         rec = raw[off : off + self.recurrent_bytes].view(torch.float32).view(c.v_heads, c.k_dim, c.v_dim)
-        conv = raw[off + self.recurrent_bytes : off + self.recurrent_bytes + self.conv_bytes].view(torch.float32).view(c.conv_dim, c.conv_kernel - 1)
+        conv = (
+            raw[off + self.recurrent_bytes : off + self.recurrent_bytes + self.conv_bytes]
+            .view(torch.float32)
+            .view(c.conv_dim, c.conv_kernel - 1)
+        )
         return rec, conv
 
     # ----- the model -----
@@ -296,7 +318,9 @@ class Qwen35(Stepper):
             q, k, v = act.split([kd, kd, c.v_heads * c.v_dim], dim=-1)
             q = q.view(-1, c.k_heads, c.k_dim).repeat_interleave(rep, dim=1)
             k = k.view(-1, c.k_heads, c.k_dim).repeat_interleave(rep, dim=1)
-            o, new_rec = self.gdn_recurrent(q, k, v.view(-1, c.v_heads, c.v_dim), g_all[idx], beta_all[idx], torch.stack(recs))
+            o, new_rec = self.gdn_recurrent(
+                q, k, v.view(-1, c.v_heads, c.v_dim), g_all[idx], beta_all[idx], torch.stack(recs)
+            )
             for rec, s_new in zip(recs, new_rec):
                 rec.copy_(s_new)
             out[idx] = o.to(out.dtype)
@@ -316,7 +340,17 @@ class Qwen35(Stepper):
         q = torch.cat([q_rot, q[..., rd:]], dim=-1)
         k = torch.cat([k_rot, k[..., rd:]], dim=-1)
         self.write_kv(self.k_cache[i], self.v_cache[i], k, v, batch.slots)
-        o = self.attention(q, self.k_cache[i], self.v_cache[i], batch.cu_seqlens_q, batch.seq_lens, batch.block_tables, self.tpp, self.scale, batch.max_seqlen_q)
+        o = self.attention(
+            q,
+            self.k_cache[i],
+            self.v_cache[i],
+            batch.cu_seqlens_q,
+            batch.seq_lens,
+            batch.block_tables,
+            self.tpp,
+            self.scale,
+            batch.max_seqlen_q,
+        )
         o = o.reshape(T, -1) * torch.sigmoid(gate.reshape(T, -1))
         return F.linear(o, w[f"{i}.o"])
 

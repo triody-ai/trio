@@ -20,8 +20,14 @@ def attribute(journal, session: int, stream: str, pos: int = 0) -> dict:
     names = journal.names()
     nodes = {n["name"]: n for n in pipeline["nodes"]}
     writer = {o: n["name"] for n in pipeline["nodes"] for o in n.get("outputs", ())}
-    steps = {name: sorted((start, end) for stepper, sessions, _, start, end, _ in journal.steps
-                          if names[stepper] == n["stepper"] and session in sessions) for name, n in nodes.items()}
+    steps = {
+        name: sorted(
+            (start, end)
+            for stepper, sessions, _, start, end, _ in journal.steps
+            if names[stepper] == n["stepper"] and session in sessions
+        )
+        for name, n in nodes.items()
+    }
     ends = {name: [e for _, e in s] for name, s in steps.items()}
 
     def last(node: str, by: int) -> int:
@@ -38,8 +44,11 @@ def attribute(journal, session: int, stream: str, pos: int = 0) -> dict:
         start, end = steps[node][i]
         # What the step waited for: the node's own step before it, or a node upstream landing.
         before = [(ends[node][i - 1], node, i - 1)] if i else []
-        before += [(ends[n][k], n, k) for n in (writer[x] for x in nodes[node].get("inputs", ()) if x in writer)
-                   if (k := last(n, start)) >= 0]
+        before += [
+            (ends[n][k], n, k)
+            for n in (writer[x] for x in nodes[node].get("inputs", ()) if x in writer)
+            if (k := last(n, start)) >= 0
+        ]
         ready, nxt, k = max(before) if before else (opened, None, -1)
         rows[node]["computing"] += (end - start) / 1e9
         rows[node]["scheduling"] += (t - end + start - ready) / 1e9
@@ -81,8 +90,10 @@ def summary(journal) -> dict:
     by = defaultdict(list)
     for stepper, sessions, _, start, end, _ in journal.steps:
         by[names[stepper]].append((len(sessions), (end - start) / 1e9))
-    steppers = {n: {"batches": len(b), "rows": spread([float(r) for r, _ in b]), "seconds": spread([t for _, t in b])}
-                for n, b in by.items()}
+    steppers = {
+        n: {"batches": len(b), "rows": spread([float(r) for r, _ in b]), "seconds": spread([t for _, t in b])}
+        for n, b in by.items()
+    }
     given = defaultdict(list)  # session -> when each position it was given came
     for ns, name, a, _ in journal.inputs:
         if name == "append":
@@ -106,20 +117,41 @@ def summary(journal) -> dict:
         took = (end - start) / 1e9
         if took > 2 * usual[names[stepper]] and len(sessions) > 1:
             under = sum(min(end, b) - max(start, a) for a, b, _ in pauses if a < end and b > start) / 1e9
-            slow.append({"stepper": names[stepper], "at": round((start - first) / 1e9, 3), "seconds": round(took, 4),
-                         "rows": len(sessions), "collecting": round(under, 4)})
-    collected = {"pauses": len(pauses), "seconds": spread([(b - a) / 1e9 for a, b, _ in pauses]),
-                 "by_generation": {str(g): sum(1 for *_, x in pauses if x == g) for g in sorted({x for *_, x in pauses if x is not None})}}
-    return {"seconds": span, "steppers": steppers, "given_to_made": {s: spread(t) for s, t in answers.items()},
-            "slow": sorted(slow, key=lambda x: -x["seconds"])[:24], "slow_steps": len(slow), "collector": collected}
+            slow.append(
+                {
+                    "stepper": names[stepper],
+                    "at": round((start - first) / 1e9, 3),
+                    "seconds": round(took, 4),
+                    "rows": len(sessions),
+                    "collecting": round(under, 4),
+                }
+            )
+    collected = {
+        "pauses": len(pauses),
+        "seconds": spread([(b - a) / 1e9 for a, b, _ in pauses]),
+        "by_generation": {
+            str(g): sum(1 for *_, x in pauses if x == g) for g in sorted({x for *_, x in pauses if x is not None})
+        },
+    }
+    return {
+        "seconds": span,
+        "steppers": steppers,
+        "given_to_made": {s: spread(t) for s, t in answers.items()},
+        "slow": sorted(slow, key=lambda x: -x["seconds"])[:24],
+        "slow_steps": len(slow),
+        "collector": collected,
+    }
 
 
 def table(a: dict, client: float | None = None) -> str:
     """The attribution as text; `client`: when the client saw the position, the rest being the wire and the server."""
     ms = lambda x: f"{x * 1e3:>10.1f}ms"  # noqa: E731
     lines = [f"  {'':<12}{'input':>12}{'scheduling':>12}{'computing':>12}"]
-    lines += [f"  {n:<12}{ms(r['input'])}{ms(r['scheduling'])}{ms(r['computing'])}" for n, r in a["nodes"].items()
-              if r["scheduling"] or r["computing"]]
+    lines += [
+        f"  {n:<12}{ms(r['input'])}{ms(r['scheduling'])}{ms(r['computing'])}"
+        for n, r in a["nodes"].items()
+        if r["scheduling"] or r["computing"]
+    ]
     if client is not None:
         lines.append(f"  {'wire':<12}{ms(client - a['total'])}")
     return "\n".join(lines)

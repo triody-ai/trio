@@ -28,15 +28,25 @@ def paged_case(seed, rows, tpp=16, kvh=2, G=4, D=64, chunks=8, ppc=3, dtype=torc
     P = max(len(t) for t in tables)
     tables = torch.tensor([t + [0] * (P - len(t)) for t in tables], device="cuda", dtype=torch.int32)
     q = torch.randn(cu[-1], H, D, device="cuda", dtype=dtype, generator=g)
-    return q, k_cache, v_cache, torch.tensor(cu, device="cuda", dtype=torch.int32), torch.tensor(lens, device="cuda", dtype=torch.int32), tables
+    return (
+        q,
+        k_cache,
+        v_cache,
+        torch.tensor(cu, device="cuda", dtype=torch.int32),
+        torch.tensor(lens, device="cuda", dtype=torch.int32),
+        tables,
+    )
 
 
-@pytest.mark.parametrize("rows", [
-    [(1, 1)],
-    [(1, 17), (1, 48), (1, 5)],
-    [(37, 37)],
-    [(20, 50), (1, 33), (7, 7), (64, 70)],
-])
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [(1, 1)],
+        [(1, 17), (1, 48), (1, 5)],
+        [(37, 37)],
+        [(20, 50), (1, 33), (7, 7), (64, 70)],
+    ],
+)
 def test_attention_matches_reference(rows):
     q, kc, vc, cu, lens, tables = paged_case(0, rows)
     max_q = max(nq for nq, _ in rows)
@@ -52,10 +62,13 @@ def test_attention_head_dim_128_and_fp16():
     torch.testing.assert_close(got, want, atol=2e-2, rtol=2e-2)
 
 
-@pytest.mark.parametrize("rows", [
-    [(300, 300), (1, 90), (129, 400)],  # 128 query rows a program, keys from many pages
-    [(0, 1), (200, 260), (0, 1)],  # rows with no queries, as a graph's spare rows are
-])
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [(300, 300), (1, 90), (129, 400)],  # 128 query rows a program, keys from many pages
+        [(0, 1), (200, 260), (0, 1)],  # rows with no queries, as a graph's spare rows are
+    ],
+)
 def test_attention_long_prompts(rows):
     q, kc, vc, cu, lens, tables = paged_case(7, rows, kvh=4, G=8, D=128, chunks=64, ppc=4)
     max_q = max(nq for nq, _ in rows)
@@ -142,8 +155,13 @@ def test_fused_layer_ops_match_reference(dtype):
         torch.testing.assert_close(a, b, **tol)
     B, T, H, kvh, D, P, lo = 3, 2, 8, 2, 64, 17, 5
     qkv = torch.randn(B * T, (H + 2 * kvh) * D, device="cuda", dtype=dtype, generator=g)
-    qn, kn = torch.rand(D, device="cuda", dtype=dtype, generator=g), torch.rand(D, device="cuda", dtype=dtype, generator=g)
-    angles = torch.arange(P, device="cuda", dtype=torch.float32)[:, None] * torch.rand(D // 2, device="cuda", generator=g)
+    qn, kn = (
+        torch.rand(D, device="cuda", dtype=dtype, generator=g),
+        torch.rand(D, device="cuda", dtype=dtype, generator=g),
+    )
+    angles = torch.arange(P, device="cuda", dtype=torch.float32)[:, None] * torch.rand(
+        D // 2, device="cuda", generator=g
+    )
     cos, sin = angles.cos(), angles.sin()
     caches = [torch.zeros(B, P, kvh, D, device="cuda", dtype=dtype) for _ in range(4)]
     q = paged.qk_norm_rope_kv(qkv, qn, kn, cos, sin, 1e-6, H, caches[0], caches[1], lo, T)
@@ -182,7 +200,9 @@ def test_gated_delta_rule_fla_matches_reference():
     torch.testing.assert_close(s_fla.float(), s_ref, atol=5e-2, rtol=5e-2)
 
 
-@pytest.mark.parametrize("tokens, experts, top_k", [(1, 128, 8), (7, 128, 8), (64, 128, 8), (300, 128, 6), (3000, 16, 4)])
+@pytest.mark.parametrize(
+    "tokens, experts, top_k", [(1, 128, 8), (7, 128, 8), (64, 128, 8), (300, 128, 6), (3000, 16, 4)]
+)
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_moe_matches_reference(tokens, experts, top_k, dtype):
     from cesium.kernels import moe
@@ -217,7 +237,9 @@ def test_moe_captures_into_a_graph():
         out = moe.moe(x, router, gate_up, down, 4, True)
     x.copy_(torch.randn(8, 128, device="cuda", dtype=torch.bfloat16, generator=g))
     graph.replay()
-    torch.testing.assert_close(out.float(), reference.moe(x, router, gate_up, down, 4, True).float(), atol=2e-2, rtol=2e-2)
+    torch.testing.assert_close(
+        out.float(), reference.moe(x, router, gate_up, down, 4, True).float(), atol=2e-2, rtol=2e-2
+    )
 
 
 @pytest.mark.skipif(torch.cuda.get_device_capability() != (9, 0), reason="FlashAttention-3 is Hopper's")
@@ -239,8 +261,9 @@ def dit_case(n=301, hidden=640, seed=0):
     x = torch.randn(n, hidden, device="cuda", generator=g).bfloat16()
     w = (1 + 0.1 * torch.randn(hidden, device="cuda", generator=g)).bfloat16()
     mod = (0.5 * torch.randn(5, 6, hidden, device="cuda", generator=g)).bfloat16()
-    which = torch.tensor([0] * 7 + [1] * 33 + [2] * 200 + [3] * 3 + [4] * 4 + [0] * 54, device="cuda",
-                         dtype=torch.int32)
+    which = torch.tensor(
+        [0] * 7 + [1] * 33 + [2] * 200 + [3] * 3 + [4] * 4 + [0] * 54, device="cuda", dtype=torch.int32
+    )
     return x, w, mod, which
 
 
@@ -257,8 +280,9 @@ def test_dit_passes_fused_make_what_the_unfused_ones_do():
     # An ulp apart, where the norm's sum adds in another order and lands the other side of a rounding.
     torch.testing.assert_close(got, want, atol=2**-6, rtol=2**-7)
     assert (got != want).float().mean() < 0.02
-    torch.testing.assert_close(got, reference.modulated_norm(x, w, 1e-5, mod[:, 0], mod[:, 1], which.long()),
-                               atol=2**-6, rtol=2**-7)
+    torch.testing.assert_close(
+        got, reference.modulated_norm(x, w, 1e-5, mod[:, 0], mod[:, 1], which.long()), atol=2**-6, rtol=2**-7
+    )
 
     h = torch.randn_like(x)
     want = x.clone()
@@ -306,7 +330,6 @@ def test_fp8_rows_quantize_as_the_reference_does(k):
     exact = x.float() @ w.float().T
     got = dit.fp8_linear(x, wq, ws).float()
     assert ((got - exact).norm() / exact.norm()).item() < 0.06
-
 
 
 @pytest.mark.parametrize("gated", [False, True])
@@ -365,8 +388,12 @@ def test_mx_quantizes_as_the_reference_does_and_its_gemm_is_near_the_product():
     for wq, ws in (dit.quantize_mx(w), reference.quantize_rows(w)):
         got = dit.fp8_linear(x, wq, ws).float()
         assert ((got - exact).norm() / exact.norm()).item() < 0.06
-    torch.testing.assert_close(dit.fp8_linear(x, *dit.quantize_mx(w)).float(),
-                               reference.fp8_linear(x, *reference.quantize_mx(w)).float(), rtol=0.02, atol=0.5)
+    torch.testing.assert_close(
+        dit.fp8_linear(x, *dit.quantize_mx(w)).float(),
+        reference.fp8_linear(x, *reference.quantize_mx(w)).float(),
+        rtol=0.02,
+        atol=0.5,
+    )
 
 
 @pytest.mark.skipif(torch.cuda.get_device_capability()[0] != 10, reason="MXFP8 GEMMs: data-center Blackwell")
@@ -380,8 +407,10 @@ def test_the_passes_before_the_gemms_write_mxfp8_as_quantizing_their_output_does
     w = torch.rand(5376, device="cuda", dtype=torch.bfloat16, generator=g) + 0.5
     shift, scale = (torch.randn(3, 5376, device="cuda", dtype=torch.bfloat16, generator=g) for _ in range(2))
     which = torch.randint(0, 3, (300,), device="cuda", dtype=torch.int32, generator=g)
-    got, want = dit.modulated_norm_mx(x, w, 1e-5, shift, scale, which), \
-        dit.quantize_mx(dit.modulated_norm(x, w, 1e-5, shift, scale, which))
+    got, want = (
+        dit.modulated_norm_mx(x, w, 1e-5, shift, scale, which),
+        dit.quantize_mx(dit.modulated_norm(x, w, 1e-5, shift, scale, which)),
+    )
     for a, b in zip(got, want):
         assert torch.equal(a.view(torch.uint8), b.view(torch.uint8))
     ff1 = torch.randn(300, 2 * 14336, device="cuda", dtype=torch.bfloat16, generator=g)
@@ -407,8 +436,10 @@ def test_nvfp4_quantizes_as_the_reference_does_and_its_passes_write_it_alike():
     w = torch.rand(5376, device="cuda", dtype=torch.bfloat16, generator=g) + 0.5
     shift, sc = (torch.randn(3, 5376, device="cuda", dtype=torch.bfloat16, generator=g) for _ in range(2))
     which = torch.randint(0, 3, (300,), device="cuda", dtype=torch.int32, generator=g)
-    for a, b in zip(dit.modulated_norm_fp4(x, w, 1e-5, shift, sc, which),
-                    dit.quantize_fp4(dit.modulated_norm(x, w, 1e-5, shift, sc, which))):
+    for a, b in zip(
+        dit.modulated_norm_fp4(x, w, 1e-5, shift, sc, which),
+        dit.quantize_fp4(dit.modulated_norm(x, w, 1e-5, shift, sc, which)),
+    ):
         assert torch.equal(a.view(torch.uint8), b.view(torch.uint8))
     ff1 = torch.randn(300, 2 * 14336, device="cuda", dtype=torch.bfloat16, generator=g)
     value, gate = ff1.chunk(2, dim=-1)
@@ -480,8 +511,9 @@ def test_native_vsa_s_slots_are_the_references_and_its_fine_pass_too():
     gate = y[:, 3 * heads * d :].view(S, heads, d)
     compressed = torch.randn(heads, t.n, d, device="cuda", dtype=torch.bfloat16, generator=g)
     o = torch.randn(1, heads, pad.slots * native.SLOT, d, device="cuda", dtype=torch.bfloat16, generator=g)
-    want = torch.addcmul(o[0][:, slot].transpose(0, 1).float(), compressed.transpose(0, 1)[pad.tile.long()].float(),
-                         gate.float()).to(torch.bfloat16)
+    want = torch.addcmul(
+        o[0][:, slot].transpose(0, 1).float(), compressed.transpose(0, 1)[pad.tile.long()].float(), gate.float()
+    ).to(torch.bfloat16)
     torch.testing.assert_close(native.unslot(o, pad, gate, compressed), want, rtol=0, atol=0)
 
     if not native.available(torch.device("cuda")):

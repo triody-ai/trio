@@ -21,7 +21,9 @@ from cesium.server import create_app  # noqa: E402
 
 from test_realtime import calls, emptied  # noqa: E402, F401  (the server, and its fixture)
 
-spec = importlib.util.spec_from_file_location("cesium_livekit", Path(__file__).parent.parent / "integrations" / "livekit" / "cesium_livekit.py")
+spec = importlib.util.spec_from_file_location(
+    "cesium_livekit", Path(__file__).parent.parent / "integrations" / "livekit" / "cesium_livekit.py"
+)
 plugin = sys.modules["cesium_livekit"] = importlib.util.module_from_spec(spec)  # its dataclasses look it up there
 spec.loader.exec_module(plugin)
 

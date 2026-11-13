@@ -13,16 +13,33 @@ from cesium.stepper import Binding, Manifest, Stepper
 diffusers = pytest.importorskip("diffusers")
 
 MB = 1 << 20
-SCHEDULER = {"num_train_timesteps": 1000, "beta_start": 0.0001, "beta_end": 0.02, "beta_schedule": "linear",
-             "clip_sample": False, "set_alpha_to_one": True, "steps_offset": 0, "prediction_type": "epsilon"}
+SCHEDULER = {
+    "num_train_timesteps": 1000,
+    "beta_start": 0.0001,
+    "beta_end": 0.02,
+    "beta_schedule": "linear",
+    "clip_sample": False,
+    "set_alpha_to_one": True,
+    "steps_offset": 0,
+    "prediction_type": "epsilon",
+}
 
 
 def make(path):
     torch.manual_seed(0)
     model = diffusers.DiTTransformer2DModel(
-        num_attention_heads=2, attention_head_dim=8, in_channels=4, out_channels=8, num_layers=2, sample_size=8,
-        patch_size=2, num_embeds_ada_norm=10, norm_type="ada_norm_zero", attention_bias=True,
-        activation_fn="gelu-approximate", norm_elementwise_affine=False,
+        num_attention_heads=2,
+        attention_head_dim=8,
+        in_channels=4,
+        out_channels=8,
+        num_layers=2,
+        sample_size=8,
+        patch_size=2,
+        num_embeds_ada_norm=10,
+        norm_type="ada_norm_zero",
+        attention_bias=True,
+        activation_fn="gelu-approximate",
+        norm_elementwise_affine=False,
     ).eval()
     # diffusers keeps a copy of the conditioning embedder in every block;
     # trained checkpoints have identical copies, random init does not.
@@ -75,7 +92,7 @@ class LatentStats(Stepper):
     def step(self, steps):
         outs = []
         for r in steps:
-            (_, _, (_, cls, pages)), = r.elements
+            ((_, _, (_, cls, pages)),) = r.elements
             view = self.arena.pages(cls, (4, 8, 8), torch.float32)
             z = view[pages[0] // view.shape[1], pages[0] % view.shape[1]]
             outs.append([(("bytes", f"{z.abs().mean():.3f}".encode()), 1)])

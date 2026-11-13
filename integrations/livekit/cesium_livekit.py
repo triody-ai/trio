@@ -43,8 +43,14 @@ RETRY_S = (1.0, 30.0)  # the wait before calling again, doubling from the first 
 
 #: What a full-duplex model is before its server has said: it speaks, and may be spoken over.
 DUPLEX = llm.RealtimeCapabilities(
-    message_truncation=False, turn_detection=False, user_transcription=False, auto_tool_reply_generation=False,
-    audio_output=True, manual_function_calls=False, supports_overlapping_speech=True)
+    message_truncation=False,
+    turn_detection=False,
+    user_transcription=False,
+    auto_tool_reply_generation=False,
+    audio_output=True,
+    manual_function_calls=False,
+    supports_overlapping_speech=True,
+)
 
 
 @dataclass
@@ -83,9 +89,16 @@ class Refused(APIConnectionError):
 class RealtimeModel(llm.RealtimeModel):
     """A full-duplex model on a cesium server (`cesium serve nvidia/personaplex-7b-v1`)."""
 
-    def __init__(self, *, base_url: str | None = None, api_key: str | None = None, voice: str | None = None,
-                 instructions: str = "", temperature: float | None = None,
-                 http_session: aiohttp.ClientSession | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        base_url: str | None = None,
+        api_key: str | None = None,
+        voice: str | None = None,
+        instructions: str = "",
+        temperature: float | None = None,
+        http_session: aiohttp.ClientSession | None = None,
+    ) -> None:
         """`base_url`: the server, or a balancer before several ($CESIUM_API_BASE, or http://localhost:8000).
         `api_key`: the server's, if it asks for one ($CESIUM_API_KEY).  `voice`: one of the server's
         (`GET /v1/models` lists them; its first unless said).  `instructions`: who the model is.  An agent's
@@ -95,8 +108,13 @@ class RealtimeModel(llm.RealtimeModel):
         if not base.startswith(("http://", "https://", "ws://", "wss://")):
             raise ValueError(f"base_url is a URL, like http://localhost:8000; got {base!r}")
         scheme, address = base.split("://", 1)
-        self._opts = _Options(f"{'wss' if scheme in ('https', 'wss') else 'ws'}://{address}/v1/realtime",
-                              api_key or os.environ.get("CESIUM_API_KEY"), voice, instructions, temperature)
+        self._opts = _Options(
+            f"{'wss' if scheme in ('https', 'wss') else 'ws'}://{address}/v1/realtime",
+            api_key or os.environ.get("CESIUM_API_KEY"),
+            voice,
+            instructions,
+            temperature,
+        )
         self._http_session, self._owned = http_session, False
 
     @property
@@ -166,15 +184,19 @@ class RealtimeSession(llm.RealtimeSession):
         if self._task is None:  # the first audio: the call is made
             self._task = asyncio.create_task(self._call(), name="cesium_livekit.call")
         if self._resampler is None and (frame.sample_rate, frame.num_channels) != (SAMPLE_RATE, 1):
-            self._resampler = rtc.AudioResampler(input_rate=frame.sample_rate, output_rate=SAMPLE_RATE,
-                                                 num_channels=frame.num_channels)
-        for heard in (self._resampler.push(frame) if self._resampler else [frame]):
+            self._resampler = rtc.AudioResampler(
+                input_rate=frame.sample_rate, output_rate=SAMPLE_RATE, num_channels=frame.num_channels
+            )
+        for heard in self._resampler.push(frame) if self._resampler else [frame]:
             pcm = _mono(heard)
             drop = min(self._skip, len(pcm)) & ~1
             self._skip -= drop
             for whole in self._frames.push(pcm[drop:]):
-                self._up.put_nowait(json.dumps({"type": "input_audio_buffer.append",
-                                                "audio": base64.b64encode(bytes(whole.data)).decode()}))
+                self._up.put_nowait(
+                    json.dumps(
+                        {"type": "input_audio_buffer.append", "audio": base64.b64encode(bytes(whole.data)).decode()}
+                    )
+                )
 
     def push_video(self, frame: rtc.VideoFrame) -> None:
         pass  # the model hears
@@ -187,15 +209,26 @@ class RealtimeSession(llm.RealtimeSession):
 
     # ----- what a full-duplex model is not asked -----
 
-    def generate_reply(self, *, instructions: NotGivenOr[str] = NOT_GIVEN, tool_choice: NotGivenOr[llm.ToolChoice] = NOT_GIVEN,
-                       tools: NotGivenOr[list[llm.Tool]] = NOT_GIVEN) -> asyncio.Future[llm.GenerationCreatedEvent]:
+    def generate_reply(
+        self,
+        *,
+        instructions: NotGivenOr[str] = NOT_GIVEN,
+        tool_choice: NotGivenOr[llm.ToolChoice] = NOT_GIVEN,
+        tools: NotGivenOr[list[llm.Tool]] = NOT_GIVEN,
+    ) -> asyncio.Future[llm.GenerationCreatedEvent]:
         raise llm.RealtimeError("a full-duplex model speaks when it will: it cannot be asked for a reply")
 
     def interrupt(self) -> None:
         pass  # the model yields on its own when it is spoken over
 
-    def truncate(self, *, message_id: str, modalities: list[Literal["text", "audio"]], audio_end_ms: int,
-                 audio_transcript: NotGivenOr[str] = NOT_GIVEN) -> None:
+    def truncate(
+        self,
+        *,
+        message_id: str,
+        modalities: list[Literal["text", "audio"]],
+        audio_end_ms: int,
+        audio_transcript: NotGivenOr[str] = NOT_GIVEN,
+    ) -> None:
         pass
 
     async def update_instructions(self, instructions: str) -> None:
@@ -237,10 +270,18 @@ class RealtimeSession(llm.RealtimeSession):
                     return  # hung up, or the model ended the call
                 self.emit("session_reconnected", llm.RealtimeSessionReconnectedEvent())
             except Exception as e:  # noqa: BLE001  (said to the agent, which decides)
-                error = e if isinstance(e, APIConnectionError) else APIConnectionError(f"the call to {self._opts.url} failed: {e}")
+                error = (
+                    e
+                    if isinstance(e, APIConnectionError)
+                    else APIConnectionError(f"the call to {self._opts.url} failed: {e}")
+                )
                 again = isinstance(e, (aiohttp.ClientError, asyncio.TimeoutError)) or getattr(e, "retryable", False)
-                self.emit("error", llm.RealtimeModelError(timestamp=time.time(), label=self._realtime_model.label,
-                                                          error=error, recoverable=again))
+                self.emit(
+                    "error",
+                    llm.RealtimeModelError(
+                        timestamp=time.time(), label=self._realtime_model.label, error=error, recoverable=again
+                    ),
+                )
                 if not again or self._closed:
                     return
                 await asyncio.sleep(wait)
@@ -255,8 +296,9 @@ class RealtimeSession(llm.RealtimeSession):
         async with self._realtime_model._http().ws_connect(self._opts.url, headers=headers) as ws:
             created = await self._expect(ws, "session.created")
             said = created["session"].get("capabilities", {})
-            self._capabilities = llm.RealtimeCapabilities(**{f.name: bool(said.get(f.name, False))
-                                                             for f in fields(llm.RealtimeCapabilities)})
+            self._capabilities = llm.RealtimeCapabilities(
+                **{f.name: bool(said.get(f.name, False)) for f in fields(llm.RealtimeCapabilities)}
+            )
             session = {"instructions": self._opts.instructions}
             if self._opts.voice is not None:
                 session["voice"] = self._opts.voice
@@ -300,8 +342,9 @@ class RealtimeSession(llm.RealtimeSession):
             kind = event["type"]
             if kind == "response.output_audio.delta":
                 pcm = base64.b64decode(event["delta"])
-                self._speaking().audio.send_nowait(rtc.AudioFrame(
-                    data=pcm, sample_rate=SAMPLE_RATE, num_channels=1, samples_per_channel=len(pcm) // 2))
+                self._speaking().audio.send_nowait(
+                    rtc.AudioFrame(data=pcm, sample_rate=SAMPLE_RATE, num_channels=1, samples_per_channel=len(pcm) // 2)
+                )
             elif kind == "response.output_audio_transcript.delta":
                 generation = self._speaking()
                 generation.said += event["delta"]
@@ -322,7 +365,9 @@ class RealtimeSession(llm.RealtimeSession):
             elif kind == "response.done":
                 return
         if ws.close_code not in (1000, None):
-            raise APIConnectionError(f"the server closed the line ({ws.close_code})", retryable=ws.close_code in (1001, 1013))
+            raise APIConnectionError(
+                f"the server closed the line ({ws.close_code})", retryable=ws.close_code in (1001, 1013)
+            )
 
     # ----- what the model says -----
 
@@ -332,11 +377,23 @@ class RealtimeSession(llm.RealtimeSession):
             generation = self._generation = _Generation(utils.shortuuid("cesium-"))
             modalities: asyncio.Future[list[Literal["text", "audio"]]] = asyncio.Future()
             modalities.set_result(["audio", "text"])
-            generation.messages.send_nowait(llm.MessageGeneration(
-                message_id=generation.id, text_stream=generation.text, audio_stream=generation.audio, modalities=modalities))
-            self.emit("generation_created", llm.GenerationCreatedEvent(
-                message_stream=generation.messages, function_stream=generation.functions, user_initiated=False,
-                response_id=generation.id))
+            generation.messages.send_nowait(
+                llm.MessageGeneration(
+                    message_id=generation.id,
+                    text_stream=generation.text,
+                    audio_stream=generation.audio,
+                    modalities=modalities,
+                )
+            )
+            self.emit(
+                "generation_created",
+                llm.GenerationCreatedEvent(
+                    message_stream=generation.messages,
+                    function_stream=generation.functions,
+                    user_initiated=False,
+                    response_id=generation.id,
+                ),
+            )
         return self._generation
 
     def _end_generation(self) -> None:

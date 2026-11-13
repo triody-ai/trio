@@ -26,30 +26,106 @@ def make(path, head_dim=8):
     torch.manual_seed(0)
     # Text-only positions: the three mrope axes coincide, their sections just have to add up to the rotary half.
     mrope = {"mrope_section": [head_dim // 4, head_dim // 8, head_dim // 8], "rope_type": "default", "type": "default"}
-    text = dict(vocab_size=256, hidden_size=4 * head_dim, intermediate_size=64, num_hidden_layers=2, num_attention_heads=4,
-                num_key_value_heads=2, max_position_embeddings=512, rope_theta=10000.0, rope_scaling=mrope)
-    audio = dict(num_mel_bins=8, encoder_layers=1, encoder_attention_heads=2, encoder_ffn_dim=16, d_model=16,
-                 output_dim=32, max_source_positions=16, n_window=4)
-    vision = dict(depth=1, embed_dim=16, hidden_size=16, intermediate_size=16, num_heads=2, out_hidden_size=32,
-                  patch_size=14, spatial_merge_size=2, temporal_patch_size=2, in_chans=3, hidden_act="silu",
-                  fullatt_block_indexes=[0], window_size=28)
-    talker = dict(vocab_size=40, embedding_size=4 * head_dim, hidden_size=2 * head_dim, intermediate_size=32, num_hidden_layers=2,
-                  num_attention_heads=2, num_key_value_heads=1, head_dim=head_dim, max_position_embeddings=512,
-                  rope_theta=10000.0, rope_scaling=mrope,
-                  tts_text_start_token_id=TEXT_BOS, tts_text_end_token_id=TEXT_EOS, tts_text_pad_token_id=TEXT_PAD,
-                  tts_codec_start_token_id=CODEC_BOS, tts_codec_end_token_id=CODEC_END, tts_codec_pad_token_id=CODEC_PAD,
-                  tts_codec_mask_token_id=CODEC_MASK)
-    dit = dict(hidden_size=16, num_hidden_layers=2, num_attention_heads=2, ff_mult=2, emb_dim=8, head_dim=8,
-               max_position_embeddings=512, block_size=4, look_ahead_layers=[1], look_backward_layers=[0], repeats=2,
-               num_embeds=41, mel_dim=8, dropout=0.0, enc_emb_dim=8, enc_dim=8, enc_channels=[8, 8, 8, 8, 24],
-               enc_kernel_sizes=[5, 3, 3, 3, 1], enc_dilations=[1, 2, 3, 4, 1], enc_attention_channels=8,
-               enc_res2net_scale=2, enc_se_channels=8)
-    bigvgan = dict(mel_dim=8, upsample_initial_channel=16, resblock_kernel_sizes=[3], resblock_dilation_sizes=[[1, 3, 5]],
-                   upsample_rates=[2, 2], upsample_kernel_sizes=[4, 4])
+    text = dict(
+        vocab_size=256,
+        hidden_size=4 * head_dim,
+        intermediate_size=64,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        max_position_embeddings=512,
+        rope_theta=10000.0,
+        rope_scaling=mrope,
+    )
+    audio = dict(
+        num_mel_bins=8,
+        encoder_layers=1,
+        encoder_attention_heads=2,
+        encoder_ffn_dim=16,
+        d_model=16,
+        output_dim=32,
+        max_source_positions=16,
+        n_window=4,
+    )
+    vision = dict(
+        depth=1,
+        embed_dim=16,
+        hidden_size=16,
+        intermediate_size=16,
+        num_heads=2,
+        out_hidden_size=32,
+        patch_size=14,
+        spatial_merge_size=2,
+        temporal_patch_size=2,
+        in_chans=3,
+        hidden_act="silu",
+        fullatt_block_indexes=[0],
+        window_size=28,
+    )
+    talker = dict(
+        vocab_size=40,
+        embedding_size=4 * head_dim,
+        hidden_size=2 * head_dim,
+        intermediate_size=32,
+        num_hidden_layers=2,
+        num_attention_heads=2,
+        num_key_value_heads=1,
+        head_dim=head_dim,
+        max_position_embeddings=512,
+        rope_theta=10000.0,
+        rope_scaling=mrope,
+        tts_text_start_token_id=TEXT_BOS,
+        tts_text_end_token_id=TEXT_EOS,
+        tts_text_pad_token_id=TEXT_PAD,
+        tts_codec_start_token_id=CODEC_BOS,
+        tts_codec_end_token_id=CODEC_END,
+        tts_codec_pad_token_id=CODEC_PAD,
+        tts_codec_mask_token_id=CODEC_MASK,
+    )
+    dit = dict(
+        hidden_size=16,
+        num_hidden_layers=2,
+        num_attention_heads=2,
+        ff_mult=2,
+        emb_dim=8,
+        head_dim=8,
+        max_position_embeddings=512,
+        block_size=4,
+        look_ahead_layers=[1],
+        look_backward_layers=[0],
+        repeats=2,
+        num_embeds=41,
+        mel_dim=8,
+        dropout=0.0,
+        enc_emb_dim=8,
+        enc_dim=8,
+        enc_channels=[8, 8, 8, 8, 24],
+        enc_kernel_sizes=[5, 3, 3, 3, 1],
+        enc_dilations=[1, 2, 3, 4, 1],
+        enc_attention_channels=8,
+        enc_res2net_scale=2,
+        enc_se_channels=8,
+    )
+    bigvgan = dict(
+        mel_dim=8,
+        upsample_initial_channel=16,
+        resblock_kernel_sizes=[3],
+        resblock_dilation_sizes=[[1, 3, 5]],
+        upsample_rates=[2, 2],
+        upsample_kernel_sizes=[4, 4],
+    )
     cfg = Qwen2_5OmniConfig(
-        thinker_config=dict(text_config=text, audio_config=audio, vision_config=vision,
-                            vision_start_token_id=VISION_BOS, vision_end_token_id=VISION_EOS, image_token_index=IMAGE,
-                            audio_token_index=AUDIO, audio_start_token_id=AUDIO_BOS, audio_end_token_id=AUDIO_EOS),
+        thinker_config=dict(
+            text_config=text,
+            audio_config=audio,
+            vision_config=vision,
+            vision_start_token_id=VISION_BOS,
+            vision_end_token_id=VISION_EOS,
+            image_token_index=IMAGE,
+            audio_token_index=AUDIO,
+            audio_start_token_id=AUDIO_BOS,
+            audio_end_token_id=AUDIO_EOS,
+        ),
         talker_config=talker,
         token2wav_config=dict(dit_config=dit, bigvgan_config=bigvgan),
     )
@@ -57,11 +133,28 @@ def make(path, head_dim=8):
     model.speaker_map = {"tiny": {"bos_token": TEXT_BOS, "cond": torch.randn(1, 8), "ref_mel": torch.randn(1, 12, 8)}}
     model.save_pretrained(path, safe_serialization=True)
     torch.save(model.speaker_map, path / "spk_dict.pt")
-    (path / "preprocessor_config.json").write_text(json.dumps(dict(
-        feature_extractor_type="WhisperFeatureExtractor", feature_size=audio["num_mel_bins"], sampling_rate=16000,
-        hop_length=160, chunk_length=300, n_fft=400, padding_value=0.0, return_attention_mask=True,
-        image_processor_type="Qwen2VLImageProcessor", patch_size=vision["patch_size"], merge_size=vision["spatial_merge_size"],
-        temporal_patch_size=vision["temporal_patch_size"], min_pixels=PIXELS[0], max_pixels=PIXELS[1], image_mean=MEAN, image_std=STD)))
+    (path / "preprocessor_config.json").write_text(
+        json.dumps(
+            dict(
+                feature_extractor_type="WhisperFeatureExtractor",
+                feature_size=audio["num_mel_bins"],
+                sampling_rate=16000,
+                hop_length=160,
+                chunk_length=300,
+                n_fft=400,
+                padding_value=0.0,
+                return_attention_mask=True,
+                image_processor_type="Qwen2VLImageProcessor",
+                patch_size=vision["patch_size"],
+                merge_size=vision["spatial_merge_size"],
+                temporal_patch_size=vision["temporal_patch_size"],
+                min_pixels=PIXELS[0],
+                max_pixels=PIXELS[1],
+                image_mean=MEAN,
+                image_std=STD,
+            )
+        )
+    )
     return model
 
 
@@ -71,9 +164,14 @@ def picture(path, rgb):
     from transformers.models.qwen2_vl.image_processing_pil_qwen2_vl import Qwen2VLImageProcessorPil
 
     pp = json.loads((path / "preprocessor_config.json").read_text())
-    proc = Qwen2VLImageProcessorPil(size={"shortest_edge": pp["min_pixels"], "longest_edge": pp["max_pixels"]},
-                                    patch_size=pp["patch_size"], merge_size=pp["merge_size"],
-                                    temporal_patch_size=pp["temporal_patch_size"], image_mean=pp["image_mean"], image_std=pp["image_std"])
+    proc = Qwen2VLImageProcessorPil(
+        size={"shortest_edge": pp["min_pixels"], "longest_edge": pp["max_pixels"]},
+        patch_size=pp["patch_size"],
+        merge_size=pp["merge_size"],
+        temporal_patch_size=pp["temporal_patch_size"],
+        image_mean=pp["image_mean"],
+        image_std=pp["image_std"],
+    )
     out = proc(images=[Image.fromarray(rgb)], return_tensors="pt")
     return out["pixel_values"], out["image_grid_thw"]
 
@@ -97,27 +195,49 @@ def hf_run(model, prompt, thinker_new, talker_new, eos=255, audio=None, image=No
     torch.manual_seed(1)
     extra = {}
     if audio is not None:
-        extra = {"input_features": audio[None].to(model.device),
-                 "feature_attention_mask": torch.ones(1, audio.shape[1], dtype=torch.long, device=model.device)}
+        extra = {
+            "input_features": audio[None].to(model.device),
+            "feature_attention_mask": torch.ones(1, audio.shape[1], dtype=torch.long, device=model.device),
+        }
     if image is not None:
         # generate() shares plain kwargs with the talker, whose forward takes no pixels; the prefix routes them.
         extra.update(thinker_pixel_values=image[0].to(model.device), image_grid_thw=image[1].to(model.device))
     with torch.no_grad():
         text, wav = model.generate(
-            input_ids=torch.tensor([prompt], device=model.device), speaker="tiny", thinker_max_new_tokens=thinker_new,
-            talker_max_new_tokens=talker_new, talker_do_sample=False, thinker_do_sample=False,
-            talker_eos_token_id=[CODEC_PAD, CODEC_END], thinker_eos_token_id=eos, **extra,
+            input_ids=torch.tensor([prompt], device=model.device),
+            speaker="tiny",
+            thinker_max_new_tokens=thinker_new,
+            talker_max_new_tokens=talker_new,
+            talker_do_sample=False,
+            thinker_do_sample=False,
+            talker_eos_token_id=[CODEC_PAD, CODEC_END],
+            thinker_eos_token_id=eos,
+            **extra,
         )
-    return text[0, len(prompt):].tolist(), wav.cpu()
+    return text[0, len(prompt) :].tolist(), wav.cpu()
 
 
-def cesium_run(path, prompt, thinker_new, talker_new, max_num_batched_tokens=64, device="cpu", wav=None, chunk=120, tpp=4,
-             eos=(CODEC_PAD, CODEC_END), media=None, first=0):
+def cesium_run(
+    path,
+    prompt,
+    thinker_new,
+    talker_new,
+    max_num_batched_tokens=64,
+    device="cpu",
+    wav=None,
+    chunk=120,
+    tpp=4,
+    eos=(CODEC_PAD, CODEC_END),
+    media=None,
+    first=0,
+):
     """Run the pipeline; `media` are the encoder's elements for the prompt's AUDIO and IMAGE tokens, in order.  The
     vocoder is `wav`, or token2wav in chunks of `chunk` codes, the first of `first`."""
-    steppers = [Thinker(str(path), dtype=torch.float32, tokens_per_page=tpp, max_num_batched_tokens=max_num_batched_tokens),
-                Talker(str(path), dtype=torch.float32, tokens_per_page=tpp, max_num_batched_tokens=max_num_batched_tokens),
-                wav or Token2Wav(str(path), chunk=chunk, first=first, dit_dtype=torch.float32)]  # float32 throughout, as transformers
+    steppers = [
+        Thinker(str(path), dtype=torch.float32, tokens_per_page=tpp, max_num_batched_tokens=max_num_batched_tokens),
+        Talker(str(path), dtype=torch.float32, tokens_per_page=tpp, max_num_batched_tokens=max_num_batched_tokens),
+        wav or Token2Wav(str(path), chunk=chunk, first=first, dit_dtype=torch.float32),
+    ]  # float32 throughout, as transformers
     if media:
         steppers.insert(0, Encoder(str(path), dtype=torch.float32))
     engine = Engine(device, memory=64 * MB, chunk_bytes=chunk_for(steppers))
@@ -135,8 +255,10 @@ def cesium_run(path, prompt, thinker_new, talker_new, max_num_batched_tokens=64,
     engine.open(
         p,
         {t: ("tokens", prompt), k: ("tokens", [-1] * (len(prompt) + 2))},
-        {t: {"max_new": thinker_new, "eos": [255], "temperature": 0.0},
-         k: {"max_new": talker_new, "eos": list(eos), "temperature": 0.0, "repetition_penalty": 1.05}},
+        {
+            t: {"max_new": thinker_new, "eos": [255], "temperature": 0.0},
+            k: {"max_new": talker_new, "eos": list(eos), "temperature": 0.0, "repetition_penalty": 1.05},
+        },
         conds={t: ("tokens", [TEXT_BOS, *grids]), w: ("tokens", [0])},
         on_event=events.append,
         inputs=inputs,
@@ -153,8 +275,11 @@ def cesium_run(path, prompt, thinker_new, talker_new, max_num_batched_tokens=64,
 
 def cesium_runs(path, prompts, thinker_new, talker_new, device="cpu", tpp=4, overlap=False, first=0):
     """Several sessions through one engine at once; (text, wav) per session, in order."""
-    steppers = [Thinker(str(path), dtype=torch.float32, tokens_per_page=tpp),
-                Talker(str(path), dtype=torch.float32, tokens_per_page=tpp), Token2Wav(str(path), chunk=48, first=first)]
+    steppers = [
+        Thinker(str(path), dtype=torch.float32, tokens_per_page=tpp),
+        Talker(str(path), dtype=torch.float32, tokens_per_page=tpp),
+        Token2Wav(str(path), chunk=48, first=first),
+    ]
     engine = Engine(device, memory=64 * MB, chunk_bytes=chunk_for(steppers), overlap=overlap)
     for s in steppers:
         engine.add(s)
@@ -165,8 +290,15 @@ def cesium_runs(path, prompts, thinker_new, talker_new, device="cpu", tpp=4, ove
         engine.open(
             p,
             {t: ("tokens", prompt), k: ("tokens", [-1] * (len(prompt) + 2))},
-            {t: {"max_new": thinker_new, "eos": [255], "temperature": 0.0},
-             k: {"max_new": talker_new, "eos": [CODEC_PAD, CODEC_END], "temperature": 0.0, "repetition_penalty": 1.05}},
+            {
+                t: {"max_new": thinker_new, "eos": [255], "temperature": 0.0},
+                k: {
+                    "max_new": talker_new,
+                    "eos": [CODEC_PAD, CODEC_END],
+                    "temperature": 0.0,
+                    "repetition_penalty": 1.05,
+                },
+            },
             conds={t: ("tokens", [TEXT_BOS]), w: ("tokens", [0])},
             on_event=events.append,
         )
@@ -197,7 +329,10 @@ class CodeStamp(Token2Wav):
         return None
 
     def synthesize(self, chunks):
-        return [torch.tensor(c.codes[c.start : c.end], dtype=torch.int16).repeat_interleave(STAMP).numpy().tobytes() for c in chunks]
+        return [
+            torch.tensor(c.codes[c.start : c.end], dtype=torch.int16).repeat_interleave(STAMP).numpy().tobytes()
+            for c in chunks
+        ]
 
 
 @pytest.mark.parametrize("samples, n", [(5920, 9), (6081, 10)])  # 37 frames, and 39
@@ -217,7 +352,9 @@ def test_audio_in_matches_transformers(tmp_path, samples, n):
     torch.testing.assert_close(wav, hf_wav.float(), atol=2e-3, rtol=0)
 
 
-@pytest.mark.parametrize("samples", [4_800_000, 4_799_900, 4_800_100])  # filling the processor's window, nearly, and past it
+@pytest.mark.parametrize(
+    "samples", [4_800_000, 4_799_900, 4_800_100]
+)  # filling the processor's window, nearly, and past it
 def test_mel_at_the_edge_of_the_window(tmp_path, samples):
     """A clip as long as the processor takes: the same frames as its extractor, the last one too."""
     make(tmp_path)
@@ -246,7 +383,9 @@ def test_image_in_matches_transformers(tmp_path, max_num_batched_tokens):
     assert grid.tolist() == [[1, 4, 6]] and (element.tokens, element.grid) == (6, (2, 3))
     prompt = [5, 17, VISION_BOS] + [IMAGE] * 6 + [VISION_EOS, 42, 9]
     hf_text, hf_wav = hf_run(model, prompt, thinker_new=5, talker_new=6, image=(patches, grid))
-    text, wav = cesium_run(tmp_path, prompt, thinker_new=5, talker_new=6, media=[element], max_num_batched_tokens=max_num_batched_tokens)
+    text, wav = cesium_run(
+        tmp_path, prompt, thinker_new=5, talker_new=6, media=[element], max_num_batched_tokens=max_num_batched_tokens
+    )
     assert text == hf_text
     assert wav.numel() == hf_wav.numel() > 0
     torch.testing.assert_close(wav, hf_wav.float(), atol=2e-3, rtol=0)
@@ -263,7 +402,9 @@ def test_a_clip_and_a_picture(tmp_path):
     patches, grid = picture(tmp_path, rgb)
     prompt = [5, AUDIO_BOS] + [AUDIO] * n + [AUDIO_EOS, 17, VISION_BOS] + [IMAGE] * 4 + [VISION_EOS, 42]
     hf_text, hf_wav = hf_run(model, prompt, thinker_new=5, talker_new=6, audio=mel, image=(patches, grid))
-    text, wav = cesium_run(tmp_path, prompt, thinker_new=5, talker_new=6, media=[encoder.clip(clip.numpy()), encoder.image(rgb)])
+    text, wav = cesium_run(
+        tmp_path, prompt, thinker_new=5, talker_new=6, media=[encoder.clip(clip.numpy()), encoder.image(rgb)]
+    )
     assert text == hf_text
     torch.testing.assert_close(wav, hf_wav.float(), atol=2e-3, rtol=0)
 
@@ -271,14 +412,25 @@ def test_a_clip_and_a_picture(tmp_path):
 def test_positions_match_transformers(tmp_path):
     """TM-RoPE positions of text, clips and pictures in any order, and the decode shift, are transformers' get_rope_index."""
     model = make(tmp_path)
-    ids = [5, VISION_BOS] + [IMAGE] * 6 + [VISION_EOS, 7, AUDIO_BOS] + [AUDIO] * 9 + [AUDIO_EOS, VISION_BOS] + [IMAGE] * 2 + [VISION_EOS, 9, 11]
+    ids = (
+        [5, VISION_BOS]
+        + [IMAGE] * 6
+        + [VISION_EOS, 7, AUDIO_BOS]
+        + [AUDIO] * 9
+        + [AUDIO_EOS, VISION_BOS]
+        + [IMAGE] * 2
+        + [VISION_EOS, 9, 11]
+    )
     grids = torch.tensor([[1, 4, 6], [1, 2, 4]])
     pos, delta = model.thinker.model.get_rope_index(
-        torch.tensor([ids]), grids, None, torch.ones(1, len(ids), dtype=torch.long), False, torch.tensor([37]), None)
+        torch.tensor([ids]), grids, None, torch.ones(1, len(ids), dtype=torch.long), False, torch.tensor([37]), None
+    )
     opened = [-1 if t in (AUDIO, IMAGE) else t for t in ids]
     ours = positions(opened, [(2, 3), (1, 2)], VISION_BOS)
     assert ours.tolist() == pos[:, 0].tolist()
-    assert behind([(2, 3), (1, 2)]) == int(delta[0, 0]) == -3  # a 2x3 plane holds six tokens in three positions; a 1x2 one two in two
+    assert (
+        behind([(2, 3), (1, 2)]) == int(delta[0, 0]) == -3
+    )  # a 2x3 plane holds six tokens in three positions; a 1x2 one two in two
     # A prefix ending inside the first picture, before the second: the same positions as far as it goes.
     assert positions(opened[:5], [(2, 3), (1, 2)], VISION_BOS).tolist() == pos[:, 0, :5].tolist()
     plain = positions([5, AUDIO_BOS] + [-1] * 9 + [AUDIO_EOS], [], VISION_BOS)
@@ -289,7 +441,9 @@ def test_positions_match_transformers(tmp_path):
 def test_chunks_cover_the_codes_once(tmp_path, chunk):
     make(tmp_path)
     prompt = [5, 17, 42, 9, 77, 3, 100]
-    _, wav = cesium_run(tmp_path, prompt, thinker_new=5, talker_new=9, wav=CodeStamp(str(tmp_path), chunk=chunk, first=0))
+    _, wav = cesium_run(
+        tmp_path, prompt, thinker_new=5, talker_new=9, wav=CodeStamp(str(tmp_path), chunk=chunk, first=0)
+    )
     codes = cesium_run.codes
     spoken = codes[: next((i for i, t in enumerate(codes) if t in (CODEC_PAD, CODEC_END)), len(codes))]
     assert len(spoken) >= 3
@@ -343,8 +497,9 @@ def test_chunks_are_the_whole_sequence(tmp_path, chunk, first):
     make(tmp_path)
     prompt = [5, 17, 42, 9, 77, 3, 100]
     # The tiny DiT's block is two codes; small chunks with 84 codes of context exercise many seams.
-    chunked = cesium_run(tmp_path, prompt, thinker_new=4, talker_new=60, eos=[],
-                       wav=NoEos(str(tmp_path), chunk=chunk, first=first))[1]
+    chunked = cesium_run(
+        tmp_path, prompt, thinker_new=4, talker_new=60, eos=[], wav=NoEos(str(tmp_path), chunk=chunk, first=first)
+    )[1]
     codes = cesium_run.codes
     wav = vocoder(tmp_path)
     mel = wav.mel([Chunk(codes, 0, len(codes), "tiny", False, wav.noise(1, 0, len(codes)))])[0]
@@ -364,7 +519,9 @@ def test_sampling_loop_matches_transformers(tmp_path):
     expected = wav.model.code2wav_dit_model.sample(spk["cond"], spk["ref_mel"], codes, num_steps=10, guidance_scale=0.5)
     torch.manual_seed(3)
     noise = torch.randn(18, 8)
-    torch.testing.assert_close(wav.mel([Chunk(codes[0].tolist(), 0, 9, "tiny", False, noise)])[0], expected, atol=1e-5, rtol=1e-5)
+    torch.testing.assert_close(
+        wav.mel([Chunk(codes[0].tolist(), 0, 9, "tiny", False, noise)])[0], expected, atol=1e-5, rtol=1e-5
+    )
 
 
 @torch.inference_mode()
@@ -373,7 +530,9 @@ def test_chunks_synthesized_together_match_alone(tmp_path):
     make(tmp_path)
     wav = vocoder(tmp_path)
     torch.manual_seed(6)
-    chunks = [Chunk(torch.randint(0, 40, (n,)).tolist(), 0, n, "tiny", True, torch.randn(2 * n, 8)) for n in (12, 9, 12)]
+    chunks = [
+        Chunk(torch.randint(0, 40, (n,)).tolist(), 0, n, "tiny", True, torch.randn(2 * n, 8)) for n in (12, 9, 12)
+    ]
     alone = [wav.mel([c])[0] for c in chunks]
     together = wav.mel(chunks)
     for a, b in zip(alone, together):
@@ -423,7 +582,9 @@ def test_a_bf16_dit_is_close_to_float32(tmp_path):
     assert half.dit_dtype == torch.bfloat16
     torch.manual_seed(8)
     n = half.chunk + half.context
-    c = Chunk(torch.randint(0, 40, (n,)).tolist(), 48, 48 + half.chunk, "tiny", True, torch.randn(2 * n, 8, device="cuda"))
+    c = Chunk(
+        torch.randint(0, 40, (n,)).tolist(), 48, 48 + half.chunk, "tiny", True, torch.randn(2 * n, 8, device="cuda")
+    )
     a, b = wide.mel([c], graph=True)[0], half.mel([c], graph=True)[0]
     assert ((b - a).norm() / a.norm()).item() < 0.05
 
@@ -445,7 +606,9 @@ def test_graphs_match_transformers_on_cuda(tmp_path):
     model = make(tmp_path, head_dim=16).cuda()
     prompt = [5, 17, 42, 9, 77, 3, 100]
     hf_text, hf_wav = hf_run(model, prompt, thinker_new=6, talker_new=8)
-    text, wav = cesium_run(tmp_path, prompt, thinker_new=6, talker_new=8, device="cuda", tpp=16)  # the kernels' smallest page
+    text, wav = cesium_run(
+        tmp_path, prompt, thinker_new=6, talker_new=8, device="cuda", tpp=16
+    )  # the kernels' smallest page
     assert text == hf_text
     assert wav.numel() == hf_wav.numel()
     torch.testing.assert_close(wav, hf_wav.float(), atol=2e-3, rtol=0)

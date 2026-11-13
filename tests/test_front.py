@@ -30,7 +30,14 @@ MB = 1 << 20
 class Counter(Stepper):
     """Autoregressive: the next token is the last token plus one."""
 
-    manifest = Manifest(name="count", autoregressive=True, max_num_batched_tokens=8, max_batch_size=4, kv_page_bytes=1024, tokens_per_page=4)
+    manifest = Manifest(
+        name="count",
+        autoregressive=True,
+        max_num_batched_tokens=8,
+        max_batch_size=4,
+        kv_page_bytes=1024,
+        tokens_per_page=4,
+    )
 
     def bind(self, binding: Binding) -> None:
         self.kv = binding.arena.pages(binding.kv_class, (4, 256), torch.uint8)
@@ -77,7 +84,9 @@ def test_metrics_say_what_the_engine_has_seen():
     def ask(due: float | None = None) -> int:
         """An answer of three tokens; with `due`, to a listener whose first is due then, ten a second."""
         clocks = {"count.text": Clock(due, 10.0)} if due is not None else None
-        return engine.open(pipeline.llm("count"), {"count": ("tokens", [1, 2])}, {"count": {"max_new": 3, "eos": []}}, clocks)
+        return engine.open(
+            pipeline.llm("count"), {"count": ("tokens", [1, 2])}, {"count": {"max_new": 3, "eos": []}}, clocks
+        )
 
     ask(now + 60)  # a listener a minute away: every token on time
     ask(now - 1)  # one whose time has passed: every token late
@@ -99,7 +108,11 @@ def test_metrics_say_what_the_engine_has_seen():
     assert m['cesium:lateness_seconds_bucket{stream="count.text",le="0.0"}'] == 3
     assert m['cesium:lateness_seconds_bucket{stream="count.text",le="0.64"}'] == 3
     assert m['cesium:lateness_seconds_bucket{stream="count.text",le="1.28"}'] == 6
-    assert m['cesium:lateness_seconds_bucket{stream="count.text",le="+Inf"}'] == m['cesium:lateness_seconds_count{stream="count.text"}'] == 6
+    assert (
+        m['cesium:lateness_seconds_bucket{stream="count.text",le="+Inf"}']
+        == m['cesium:lateness_seconds_count{stream="count.text"}']
+        == 6
+    )
     assert m['cesium:first_position_seconds_count{stream="count.text"}'] == 2
     # Three batches of the two answers' rows.
     assert m['cesium:step_seconds_count{stepper="count"}'] == m['cesium:batch_size_count{stepper="count"}'] == 3
@@ -142,7 +155,9 @@ def test_a_server_that_holds_as_many_as_come_is_ready_while_it_runs():
     assert client.get("/ready").json() == {"status": "ready", "sessions": 3, "room": None}
 
 
-@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")  # the loop's death, which is the test
+@pytest.mark.filterwarnings(
+    "ignore::pytest.PytestUnhandledThreadExceptionWarning"
+)  # the loop's death, which is the test
 def test_an_engine_whose_loop_died_says_so_and_opens_nothing():
     """The worst a server can do is die and go on answering.  The loop's death is the engine's state from then
     on: /health is a 503 that says why, the door refuses, and whoever restarts processes has something to see."""
@@ -188,7 +203,9 @@ def leaving(timeout: float):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", timeout_graceful_shutdown=front.GRACE)
+    config = uvicorn.Config(
+        app, host="127.0.0.1", port=port, log_level="warning", timeout_graceful_shutdown=front.GRACE
+    )
     server = front.Leaving(config, engine, timeout)
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -242,7 +259,9 @@ def test_a_server_told_twice_goes_now():
         assert not thread.is_alive() and time.monotonic() - began < 3
 
 
-@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")  # the engine's loop, which says why and ends
+@pytest.mark.filterwarnings(
+    "ignore::pytest.PytestUnhandledThreadExceptionWarning"
+)  # the engine's loop, which says why and ends
 def test_a_server_whose_engine_broke_goes_at_once():
     """No session of a broken engine will ever end: there is nothing to wait for, and nothing to tell a call
     but that it is over."""
@@ -297,7 +316,9 @@ def test_a_server_with_a_key_asks_for_it_under_v1_and_nowhere_else():
     assert TestClient(front.app(engine, routes)).get("/v1/models").status_code == 200
 
 
-@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")  # the engine's loop, broken to end the test
+@pytest.mark.filterwarnings(
+    "ignore::pytest.PytestUnhandledThreadExceptionWarning"
+)  # the engine's loop, broken to end the test
 def test_a_server_given_a_certificate_speaks_tls(tmp_path):
     """--ssl-keyfile and --ssl-certfile, with a certificate made for the test: the probes, a request under the
     key and a call's socket all go over TLS, to a client that checks the certificate, and plain HTTP gets no
@@ -306,9 +327,28 @@ def test_a_server_given_a_certificate_speaks_tls(tmp_path):
     if shutil.which("openssl") is None:
         pytest.skip("no openssl to make a certificate with")
     key, cert = tmp_path / "key.pem", tmp_path / "cert.pem"
-    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(key), "-out", str(cert),
-                    "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1"],
-                   check=True, capture_output=True)
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            str(key),
+            "-out",
+            str(cert),
+            "-days",
+            "1",
+            "-subj",
+            "/CN=localhost",
+            "-addext",
+            "subjectAltName=DNS:localhost,IP:127.0.0.1",
+        ],
+        check=True,
+        capture_output=True,
+    )
     engine = Engine("cpu", memory=8 * MB)
     engine.add(Counter())
     stop = threading.Event()
@@ -355,7 +395,9 @@ def test_a_server_given_a_certificate_speaks_tls(tmp_path):
             httpx.get(f"{url}/health", timeout=2)
 
         async def dial():
-            async with websockets.connect(f"wss://localhost:{port}/v1/realtime", ssl=trusted, additional_headers=sesame) as ws:
+            async with websockets.connect(
+                f"wss://localhost:{port}/v1/realtime", ssl=trusted, additional_headers=sesame
+            ) as ws:
                 return await ws.recv()
 
         assert asyncio.run(dial()) == "hello"

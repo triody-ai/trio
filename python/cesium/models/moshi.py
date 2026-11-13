@@ -244,32 +244,70 @@ class Temporal(Llama):
     use_graphs = False
     head = "text_linear.weight"
 
-    def __init__(self, path: Path, cfg: MoshiConfig, dtype: torch.dtype | None, tokens_per_page: int,
-                 max_num_batched_tokens: int, max_batch_size: int):
+    def __init__(
+        self,
+        path: Path,
+        cfg: MoshiConfig,
+        dtype: torch.dtype | None,
+        tokens_per_page: int,
+        max_num_batched_tokens: int,
+        max_batch_size: int,
+    ):
         self.moshi = cfg
-        hf = {"model_type": "llama", "hidden_size": cfg.dim, "num_hidden_layers": cfg.layers,
-              "num_attention_heads": cfg.heads, "num_key_value_heads": cfg.heads, "head_dim": cfg.dim // cfg.heads,
-              "intermediate_size": cfg.ffn, "vocab_size": cfg.text_card, "rms_norm_eps": cfg.eps,
-              "rope_theta": cfg.rope_theta, "max_position_embeddings": 1 << 16, "tie_word_embeddings": False}
-        super().__init__(str(path), name="moshi", dtype=dtype, tokens_per_page=tokens_per_page, max_num_batched_tokens=max_num_batched_tokens,
-                         max_batch_size=max_batch_size, config=hf)
+        hf = {
+            "model_type": "llama",
+            "hidden_size": cfg.dim,
+            "num_hidden_layers": cfg.layers,
+            "num_attention_heads": cfg.heads,
+            "num_key_value_heads": cfg.heads,
+            "head_dim": cfg.dim // cfg.heads,
+            "intermediate_size": cfg.ffn,
+            "vocab_size": cfg.text_card,
+            "rms_norm_eps": cfg.eps,
+            "rope_theta": cfg.rope_theta,
+            "max_position_embeddings": 1 << 16,
+            "tie_word_embeddings": False,
+        }
+        super().__init__(
+            str(path),
+            name="moshi",
+            dtype=dtype,
+            tokens_per_page=tokens_per_page,
+            max_num_batched_tokens=max_num_batched_tokens,
+            max_batch_size=max_batch_size,
+            config=hf,
+        )
 
     def _shapes(self):
         c, m = self.cfg, self.moshi
         d, dd = c.hidden, m.dep_dim
         # The seventeen embedding tables as one, the text's first: a frame's input is one lookup summed over them.
-        shapes = [("tables", (c.vocab + 1 + 2 * CODEBOOKS * (m.card + 1), d)), ("norm", (d,)), ("lm_head", (c.vocab, d))]
+        shapes = [
+            ("tables", (c.vocab + 1 + 2 * CODEBOOKS * (m.card + 1), d)),
+            ("norm", (d,)),
+            ("lm_head", (c.vocab, d)),
+        ]
         for i in range(c.layers):
-            shapes += [(f"{i}.ln1", (d,)), (f"{i}.qkv", (3 * d, d)), (f"{i}.o", (d, d)), (f"{i}.ln2", (d,)),
-                       (f"{i}.gate_up", (2 * c.intermediate, d)), (f"{i}.down", (d, c.intermediate))]
+            shapes += [
+                (f"{i}.ln1", (d,)),
+                (f"{i}.qkv", (3 * d, d)),
+                (f"{i}.o", (d, d)),
+                (f"{i}.ln2", (d,)),
+                (f"{i}.gate_up", (2 * c.intermediate, d)),
+                (f"{i}.down", (d, c.intermediate)),
+            ]
         # The depformer: what spells a frame's codes out, its own weights for every codebook it says.
         shapes += [(f"dep.in.{k}", (dd, d)) for k in range(CODEBOOKS)]
         shapes += [("dep.temb", (c.vocab + 1, dd))]
         shapes += [(f"dep.emb.{k}", (m.card + 1, dd)) for k in range(CODEBOOKS - 1)]
         shapes += [(f"dep.head.{k}", (m.card, dd)) for k in range(CODEBOOKS)]
         for i in range(m.dep_layers):
-            shapes += [(f"dep.{i}.ln1", (dd,)), (f"dep.{i}.ln2", (dd,)), (f"dep.{i}.qkv", (CODEBOOKS * 3 * dd, dd)),
-                       (f"dep.{i}.o", (CODEBOOKS * dd, dd))]
+            shapes += [
+                (f"dep.{i}.ln1", (dd,)),
+                (f"dep.{i}.ln2", (dd,)),
+                (f"dep.{i}.qkv", (CODEBOOKS * 3 * dd, dd)),
+                (f"dep.{i}.o", (CODEBOOKS * dd, dd)),
+            ]
             shapes += [(f"dep.{i}.gate_up.{k}", (2 * m.dep_ffn, dd)) for k in range(CODEBOOKS)]
             shapes += [(f"dep.{i}.down.{k}", (dd, m.dep_ffn)) for k in range(CODEBOOKS)]
         return shapes
@@ -337,11 +375,14 @@ class Depformer:
         """The static inputs, cache and noise of `predict` for `rows` rows."""
         c, dev = self.cfg, self.device
         cache = (c.dep_layers, rows, CODEBOOKS, c.dep_heads, self.head_dim)
-        return {"k": torch.zeros(cache, dtype=dtype, device=dev), "v": torch.zeros(cache, dtype=dtype, device=dev),
-                "hidden": torch.zeros(rows, c.dim, dtype=dtype, device=dev),
-                "text": torch.zeros(rows, dtype=torch.int64, device=dev),
-                "greedy": torch.ones(rows, dtype=torch.bool, device=dev),
-                "noise": torch.zeros(CODEBOOKS, rows, self.top_k, device=dev)}
+        return {
+            "k": torch.zeros(cache, dtype=dtype, device=dev),
+            "v": torch.zeros(cache, dtype=dtype, device=dev),
+            "hidden": torch.zeros(rows, c.dim, dtype=dtype, device=dev),
+            "text": torch.zeros(rows, dtype=torch.int64, device=dev),
+            "greedy": torch.ones(rows, dtype=torch.bool, device=dev),
+            "noise": torch.zeros(CODEBOOKS, rows, self.top_k, device=dev),
+        }
 
     def _layer_step(self, k: int, x: torch.Tensor, buf: dict) -> torch.Tensor:
         """Codebook `k`'s pass through the layers: x [B, dd] in, the residual out."""
@@ -352,8 +393,9 @@ class Depformer:
             q, key, v = F.linear(h, w[f"dep.{i}.qkv"][k * 3 * dd : (k + 1) * 3 * dd]).view(B, 3, H, hd).unbind(1)
             buf["k"][i, :, k] = key
             buf["v"][i, :, k] = v
-            o = F.scaled_dot_product_attention(q[:, :, None], buf["k"][i, :, : k + 1].transpose(1, 2),
-                                               buf["v"][i, :, : k + 1].transpose(1, 2))
+            o = F.scaled_dot_product_attention(
+                q[:, :, None], buf["k"][i, :, : k + 1].transpose(1, 2), buf["v"][i, :, : k + 1].transpose(1, 2)
+            )
             x = x + F.linear(o.reshape(B, dd), w[f"dep.{i}.o"][k * dd : (k + 1) * dd])
             h = self.rms_norm(x, w[f"dep.{i}.ln2"], c.eps)
             gate, up = F.linear(h, w[f"dep.{i}.gate_up.{k}"]).chunk(2, dim=-1)
@@ -390,8 +432,15 @@ class Moshi(Stepper):
     microphone has closed the stepper says `end`, and the session is over.
     """
 
-    def __init__(self, model: str, dtype: torch.dtype | None = None, tokens_per_page: int = 16, max_num_batched_tokens: int = 4096,
-                 max_batch_size: int = 64, encoder: str = "mimi_enc"):
+    def __init__(
+        self,
+        model: str,
+        dtype: torch.dtype | None = None,
+        tokens_per_page: int = 16,
+        max_num_batched_tokens: int = 4096,
+        max_batch_size: int = 64,
+        encoder: str = "mimi_enc",
+    ):
         self.path = loader.resolve(model)
         self.cfg = MoshiConfig.load(self.path)
         self.encoder = encoder
@@ -399,26 +448,39 @@ class Moshi(Stepper):
         m = self.lm.manifest
         # The model's context: the KV pages before it go back as the call goes on, so a call of any length
         # holds `context` frames of KV (the reference's ring cache, without its pinning of the system prompt).
-        self.manifest = Manifest(name=m.name, autoregressive=True, max_num_batched_tokens=m.max_num_batched_tokens, max_batch_size=m.max_batch_size, kv_page_bytes=m.kv_page_bytes, tokens_per_page=m.tokens_per_page,
-                                 state_bytes_per_token=m.state_bytes_per_token,
-                                 sliding_window=self.cfg.context,
-                                 # A batch is the captured decode graph or a prefill graph: frames beside a prompt
-                                 # would all run as a prefill, and more rows of prompt than a graph has, as none.
-                                 chunk_rows=min(m.max_batch_size, PREFILL_ROWS),
-                                 chunk_tokens=tuple(b for b in PREFILL_BUCKETS if b <= m.max_num_batched_tokens),
-                                 # And a batch of frames is the decode graph, and the depformer's, of the size
-                                 # that holds it.
-                                 position_rows=position_rows(m.max_batch_size))
+        self.manifest = Manifest(
+            name=m.name,
+            autoregressive=True,
+            max_num_batched_tokens=m.max_num_batched_tokens,
+            max_batch_size=m.max_batch_size,
+            kv_page_bytes=m.kv_page_bytes,
+            tokens_per_page=m.tokens_per_page,
+            state_bytes_per_token=m.state_bytes_per_token,
+            sliding_window=self.cfg.context,
+            # A batch is the captured decode graph or a prefill graph: frames beside a prompt
+            # would all run as a prefill, and more rows of prompt than a graph has, as none.
+            chunk_rows=min(m.max_batch_size, PREFILL_ROWS),
+            chunk_tokens=tuple(b for b in PREFILL_BUCKETS if b <= m.max_num_batched_tokens),
+            # And a batch of frames is the decode graph, and the depformer's, of the size
+            # that holds it.
+            position_rows=position_rows(m.max_batch_size),
+        )
         self.trace: list | None = None  # a bench sets a list: the first steps' parts, timed
         #: What a call may ask of the model, in the words voice-agent frameworks ask in (LiveKit's
         #: RealtimeCapabilities): the server says them when a line opens, and refuses what is not among them
         #: out loud.  It speaks, and may be spoken over, yielding on its own; and that is all.  Who it is is said
         #: once, in its system prompt: nothing of a call's session changes while it is open.
         self.capabilities = {
-            "audio_output": True, "supports_overlapping_speech": True,
-            "turn_detection": False, "user_transcription": False, "message_truncation": False,
-            "mutable_instructions": False, "mutable_chat_context": False, "mutable_tools": False,
-            "manual_function_calls": False, "auto_tool_reply_generation": False,
+            "audio_output": True,
+            "supports_overlapping_speech": True,
+            "turn_detection": False,
+            "user_transcription": False,
+            "message_truncation": False,
+            "mutable_instructions": False,
+            "mutable_chat_context": False,
+            "mutable_tools": False,
+            "manual_function_calls": False,
+            "auto_tool_reply_generation": False,
         }
         #: The token that ends a conversation, and the text's default sampling.
         self.end_token = self.cfg.text_initial
@@ -515,9 +577,9 @@ class Moshi(Stepper):
                 columns.append(column)
         self.prompted[r.session] = max(self.prompted[r.session], end)
         # Embedded together: as many at once as the bag has offsets for.
-        most, parts = len(self.offsets), [voice[r.start: end]] if r.start < len(voice) else []
+        most, parts = len(self.offsets), [voice[r.start : end]] if r.start < len(voice) else []
         for i in range(0, len(columns), most):
-            parts.append(self.embed(torch.from_numpy(np.stack(columns[i: i + most])).to(self.device)))
+            parts.append(self.embed(torch.from_numpy(np.stack(columns[i : i + most])).to(self.device)))
         return torch.cat(parts)
 
     def end(self, session: int) -> None:
@@ -528,7 +590,9 @@ class Moshi(Stepper):
     def _slots(self, steps: list) -> np.ndarray:
         """The rows' slots in the table; a row's first conversation step brings its delay over."""
         of = self.table.of
-        return np.array([of[r.session] if r.session in of else self.table.join(r.session, self.buffers[r.session]) for r in steps])
+        return np.array(
+            [of[r.session] if r.session in of else self.table.join(r.session, self.buffers[r.session]) for r in steps]
+        )
 
     # ----- binding -----
 
@@ -544,7 +608,9 @@ class Moshi(Stepper):
         self.depformer = Depformer(self.cfg, lm.w, b.device)
         emit = b.arena.named[f"{self.encoder}.emit"]
         if b.arena.page_bytes(emit) != CODEBOOKS * 4:
-            raise ValueError(f"{self.encoder} emits {b.arena.page_bytes(emit)}-byte pages, Moshi reads {CODEBOOKS * 4}-byte ones")
+            raise ValueError(
+                f"{self.encoder} emits {b.arena.page_bytes(emit)}-byte pages, Moshi reads {CODEBOOKS * 4}-byte ones"
+            )
         self.feeds = b.arena.pages(emit, (CODEBOOKS,), torch.int32)
         self.feed_ppc = self.feeds.shape[1]
         self.graphs = self.prefill = None
@@ -554,10 +620,22 @@ class Moshi(Stepper):
         if b.device.type == "cuda":
             scratch = b.arena.core.alloc(b.kv_class, 1)[0]
             max_pages = min(-(-lm.cfg.max_position // lm.tpp), 8192)
-            self.graphs = DecodeGraphs(self._decode, b.device, lm.manifest.max_batch_size, max_pages, lm.tpp, lm.ppc, scratch)
+            self.graphs = DecodeGraphs(
+                self._decode, b.device, lm.manifest.max_batch_size, max_pages, lm.tpp, lm.ppc, scratch
+            )
             self.graphs.capture()
-            self.prefill = PrefillGraphs(self._prompt, b.device, min(lm.manifest.max_batch_size, PREFILL_ROWS), lm.manifest.max_num_batched_tokens,
-                                         max_pages, lm.tpp, lm.ppc, scratch, hidden=self.cfg.dim, dtype=self.dtype)
+            self.prefill = PrefillGraphs(
+                self._prompt,
+                b.device,
+                min(lm.manifest.max_batch_size, PREFILL_ROWS),
+                lm.manifest.max_num_batched_tokens,
+                max_pages,
+                lm.tpp,
+                lm.ppc,
+                scratch,
+                hidden=self.cfg.dim,
+                dtype=self.dtype,
+            )
             self.prefill.capture()
             self._capture_depformer()
             self._warm()
@@ -571,9 +649,17 @@ class Moshi(Stepper):
 
         B = self.buckets[-1]
         for temperature in (self.sampling["temperature"], 0.0):
-            rows = [SimpleNamespace(sample=True, sampling={**self.sampling, "temperature": temperature}, context=[], tokens=[],
-                                    session=0, start=0)
-                    for _ in range(B)]
+            rows = [
+                SimpleNamespace(
+                    sample=True,
+                    sampling={**self.sampling, "temperature": temperature},
+                    context=[],
+                    tokens=[],
+                    session=0,
+                    start=0,
+                )
+                for _ in range(B)
+            ]
             sm = Sampling.build(rows, self.device)
             logits = torch.randn(B, self.cfg.text_card, device=self.device, dtype=self.dtype)
             text = sample(logits, sm)
@@ -702,8 +788,10 @@ class Moshi(Stepper):
         """A timer over the parts of a step, when `self.trace` is a list with room: `mark(name)` syncs the
         device and records the milliseconds since the last mark in `mark.parts`."""
         if trace is None:
+
             def mark(name):
                 pass
+
             mark.parts = None
             return mark
         last = [time.perf_counter()]
@@ -821,7 +909,9 @@ class MimiEncoder(Stepper):
 
     def __init__(self, model: str, slots: int = 64, weights: str | None = None):
         self.path = _mimi_path(model, weights)
-        self.manifest = Manifest(name="mimi_enc", stride=1, max_num_batched_tokens=1 << 20, max_batch_size=slots, emit=CODEBOOKS * 4)
+        self.manifest = Manifest(
+            name="mimi_enc", stride=1, max_num_batched_tokens=1 << 20, max_batch_size=slots, emit=CODEBOOKS * 4
+        )
 
     def bind(self, b: Binding) -> None:
         self.device = b.device
@@ -870,7 +960,9 @@ class MimiDecoder(Stepper):
         # The numbers in bench/results/personaplex came so.  With the engine on a thread of its own and 128 calls
         # the device once hung with both workers waiting on it (bench-aligned-2), and on one worker the next run
         # crawled (bench-aligned-3): what happens between the workers' streams at that scale is not understood yet.
-        self.manifest = Manifest(name="mimi_dec", stride=1, max_num_batched_tokens=1 << 20, max_batch_size=slots, own_worker=True)
+        self.manifest = Manifest(
+            name="mimi_dec", stride=1, max_num_batched_tokens=1 << 20, max_batch_size=slots, own_worker=True
+        )
 
     def bind(self, b: Binding) -> None:
         self.device = b.device
@@ -885,7 +977,11 @@ class MimiDecoder(Stepper):
         codes = np.zeros((self.batch.slots, CODEBOOKS, 1), dtype=np.int64)
         live = []
         for i, r in enumerate(steps):
-            frames = [v for pos, _, (tag, v) in r.elements if pos >= r.to_pos - r.fresh and tag == "tokens" and len(v) == CODEBOOKS]
+            frames = [
+                v
+                for pos, _, (tag, v) in r.elements
+                if pos >= r.to_pos - r.fresh and tag == "tokens" and len(v) == CODEBOOKS
+            ]
             if not frames:
                 continue
             s = self.batch.slot(r.session)

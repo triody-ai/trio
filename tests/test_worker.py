@@ -19,7 +19,14 @@ MB = 1 << 20
 class Echo(Stepper):
     """Autoregressive: the next token is the last one plus one; `how` makes its step misbehave."""
 
-    manifest = Manifest(name="echo", autoregressive=True, max_num_batched_tokens=8, max_batch_size=4, kv_page_bytes=1024, tokens_per_page=4)
+    manifest = Manifest(
+        name="echo",
+        autoregressive=True,
+        max_num_batched_tokens=8,
+        max_batch_size=4,
+        kv_page_bytes=1024,
+        tokens_per_page=4,
+    )
 
     def __init__(self, how: str = ""):
         self.how = how
@@ -43,7 +50,15 @@ class Ranks(Stepper):
     """Autoregressive on a group: every device gives (its rank + 1) times the last token, the leader sums them.
     On two devices each token is three times the last; `fail` makes the last device fail its step."""
 
-    manifest = Manifest(name="ranks", autoregressive=True, max_num_batched_tokens=8, max_batch_size=4, kv_page_bytes=1024, tokens_per_page=4, parallel="sequence")
+    manifest = Manifest(
+        name="ranks",
+        autoregressive=True,
+        max_num_batched_tokens=8,
+        max_batch_size=4,
+        kv_page_bytes=1024,
+        tokens_per_page=4,
+        parallel="sequence",
+    )
 
     def __init__(self, fail: bool = False):
         self.fail = fail
@@ -64,8 +79,12 @@ class Ranks(Stepper):
 
 def run(engine, prompt, n=3, node="echo"):
     events = []
-    engine.open(pipeline.llm(node), {node: ("tokens", prompt)}, {node: {"max_new": n, "eos": [], "temperature": 0.0}},
-                  on_event=events.append)
+    engine.open(
+        pipeline.llm(node),
+        {node: ("tokens", prompt)},
+        {node: {"max_new": n, "eos": [], "temperature": 0.0}},
+        on_event=events.append,
+    )
     while engine.step():
         pass
     return [e[5][1][0] for e in events if e[0] == "output"], events[-1]
@@ -109,7 +128,10 @@ def test_a_dead_worker_stops_the_engine_and_says_which():
 def test_a_stepper_on_a_group_is_one_rank_s_program_and_its_leader_reports():
     with Engine("cpu,cpu", memory=8 * MB, processes=True) as engine:
         engine.add(Ranks(), device=(0, 1))
-        assert engine.explain(pipeline.llm("ranks")) == "ranks    autoregressive, sequence over cpu,cpu  -> ranks.text\noutputs  ranks.text"
+        assert (
+            engine.explain(pipeline.llm("ranks"))
+            == "ranks    autoregressive, sequence over cpu,cpu  -> ranks.text\noutputs  ranks.text"
+        )
         tokens, last = run(engine, [1, 2], 3, "ranks")
     assert tokens == [6, 18, 54] and last[0] == "finished"
 

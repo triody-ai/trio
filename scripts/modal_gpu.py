@@ -57,7 +57,9 @@ def tests(args: str) -> int:
 def generate(model: str, prompt: str, max_new: int) -> None:
     import subprocess
 
-    subprocess.call(["cesium", "generate", model, "--prompt", prompt, "--chat", "--max-new", str(max_new)], cwd="/root/cesium")
+    subprocess.call(
+        ["cesium", "generate", model, "--prompt", prompt, "--chat", "--max-new", str(max_new)], cwd="/root/cesium"
+    )
     hf_cache.commit()
 
 
@@ -78,8 +80,9 @@ def _serve(model: str, pipeline: str, memory: float = 0.9, **kw):
 
     # Two GPUs or more: the thinker on the first, the rest on the second, as cesium serve --device puts them.
     two = torch.cuda.device_count() > 1
-    server = Server(model, device="cuda:0,cuda:1" if two else "cuda", memory=(0.9, 0.6) if two else memory,
-                    pipeline=pipeline, **kw)
+    server = Server(
+        model, device="cuda:0,cuda:1" if two else "cuda", memory=(0.9, 0.6) if two else memory, pipeline=pipeline, **kw
+    )
     server.start()
     server.warm()
     http = uvicorn.Server(uvicorn.Config(create_app(server), host="127.0.0.1", port=8000, log_level="warning"))
@@ -111,8 +114,13 @@ async def speak(model: str, text: str) -> dict:
         out = Path(HF) / "cesium" / "orpheus-sample.pcm"
         out.write_bytes(pcm)
         await hf_cache.commit.aio()
-        return {"first_audio_s": first, "total_s": total, "audio_s": seconds, "rtf": total / seconds if seconds else None,
-                "text": text}
+        return {
+            "first_audio_s": first,
+            "total_s": total,
+            "audio_s": seconds,
+            "rtf": total / seconds if seconds else None,
+            "text": text,
+        }
     finally:
         server.close()
 
@@ -148,28 +156,62 @@ async def listen(model: str) -> dict:
 
     import torch
 
-    server, client = _serve(model, "qwen-omni", memory=0.8)  # the smallest of GPUS has 22 GB; graph pools live outside the arena
+    server, client = _serve(
+        model, "qwen-omni", memory=0.8
+    )  # the smallest of GPUS has 22 GB; graph pools live outside the arena
     said = "The quick brown fox jumps over the lazy dog, and the lighthouse keeper counted seven ships."
     try:
-        r = await client.post("/v1/chat/completions", json={
-            "messages": [{"role": "user", "content": f"Repeat this sentence exactly, and say nothing else: {said}"}],
-            "modalities": ["text", "audio"], "audio": {"voice": "Chelsie", "format": "wav"}, "max_tokens": 64, "temperature": 0})
+        r = await client.post(
+            "/v1/chat/completions",
+            json={
+                "messages": [
+                    {"role": "user", "content": f"Repeat this sentence exactly, and say nothing else: {said}"}
+                ],
+                "modalities": ["text", "audio"],
+                "audio": {"voice": "Chelsie", "format": "wav"},
+                "max_tokens": 64,
+                "temperature": 0,
+            },
+        )
         r.raise_for_status()
         spoken = r.json()["choices"][0]["message"]["audio"]
         clip = {"type": "input_audio", "input_audio": {"data": spoken["data"], "format": "wav"}}
         t0 = time.perf_counter()
-        r = await client.post("/v1/chat/completions", json={
-            "messages": [{"role": "user", "content": [clip, {"type": "text", "text": "Transcribe the recording word for word."}]}],
-            "max_tokens": 64, "temperature": 0})
+        r = await client.post(
+            "/v1/chat/completions",
+            json={
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [clip, {"type": "text", "text": "Transcribe the recording word for word."}],
+                    }
+                ],
+                "max_tokens": 64,
+                "temperature": 0,
+            },
+        )
         r.raise_for_status()
         heard = r.json()
         listen_s = time.perf_counter() - t0
         t0 = time.perf_counter()
         first, transcript, pcm = None, "", 0
-        async with client.stream("POST", "/v1/chat/completions", json={
-                "messages": [{"role": "user", "content": [clip, {"type": "text", "text": "What was said in the recording? Answer briefly."}]}],
-                "modalities": ["text", "audio"], "audio": {"voice": "Ethan", "format": "pcm16"}, "max_tokens": 64,
-                "temperature": 0, "stream": True}) as r:
+        async with client.stream(
+            "POST",
+            "/v1/chat/completions",
+            json={
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [clip, {"type": "text", "text": "What was said in the recording? Answer briefly."}],
+                    }
+                ],
+                "modalities": ["text", "audio"],
+                "audio": {"voice": "Ethan", "format": "pcm16"},
+                "max_tokens": 64,
+                "temperature": 0,
+                "stream": True,
+            },
+        ) as r:
             r.raise_for_status()
             async for line in r.aiter_lines():
                 if not line.startswith("data: ") or line == "data: [DONE]":
@@ -182,10 +224,18 @@ async def listen(model: str) -> dict:
         answer_s = time.perf_counter() - t0
         (Path(HF) / "cesium" / "cesium-said.wav").write_bytes(base64.b64decode(spoken["data"]))
         await hf_cache.commit.aio()
-        return {"gpu": torch.cuda.get_device_name(), "said": said, "spoken_transcript": spoken["transcript"],
-                "heard": heard["choices"][0]["message"]["content"], "heard_prompt_tokens": heard["usage"]["prompt_tokens"],
-                "listen_s": listen_s, "answer": transcript, "answer_first_audio_s": first, "answer_s": answer_s,
-                "answer_audio_s": pcm / 2 / 24000}
+        return {
+            "gpu": torch.cuda.get_device_name(),
+            "said": said,
+            "spoken_transcript": spoken["transcript"],
+            "heard": heard["choices"][0]["message"]["content"],
+            "heard_prompt_tokens": heard["usage"]["prompt_tokens"],
+            "listen_s": listen_s,
+            "answer": transcript,
+            "answer_first_audio_s": first,
+            "answer_s": answer_s,
+            "answer_audio_s": pcm / 2 / 24000,
+        }
     finally:
         server.close()
 
@@ -207,22 +257,54 @@ async def look(model: str) -> dict:
     draw.rectangle((250, 250, 400, 400), fill="blue")
     buf = io.BytesIO()
     img.save(buf, format="PNG")
-    picture = {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()}}
+    picture = {
+        "type": "image_url",
+        "image_url": {"url": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()},
+    }
     server, client = _serve(model, "qwen-omni", memory=0.8)
     try:
         t0 = time.perf_counter()
-        r = await client.post("/v1/chat/completions", json={
-            "messages": [{"role": "user", "content": [picture, {"type": "text", "text": "What shapes are in this picture, what color is each, and where is it?"}]}],
-            "max_tokens": 96, "temperature": 0})
+        r = await client.post(
+            "/v1/chat/completions",
+            json={
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            picture,
+                            {
+                                "type": "text",
+                                "text": "What shapes are in this picture, what color is each, and where is it?",
+                            },
+                        ],
+                    }
+                ],
+                "max_tokens": 96,
+                "temperature": 0,
+            },
+        )
         r.raise_for_status()
         seen = r.json()
         see_s = time.perf_counter() - t0
         t0 = time.perf_counter()
         first, transcript, pcm = None, "", 0
-        async with client.stream("POST", "/v1/chat/completions", json={
-                "messages": [{"role": "user", "content": [picture, {"type": "text", "text": "Describe this picture in one sentence."}]}],
-                "modalities": ["text", "audio"], "audio": {"voice": "Chelsie", "format": "pcm16"}, "max_tokens": 64,
-                "temperature": 0, "stream": True}) as r:
+        async with client.stream(
+            "POST",
+            "/v1/chat/completions",
+            json={
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [picture, {"type": "text", "text": "Describe this picture in one sentence."}],
+                    }
+                ],
+                "modalities": ["text", "audio"],
+                "audio": {"voice": "Chelsie", "format": "pcm16"},
+                "max_tokens": 64,
+                "temperature": 0,
+                "stream": True,
+            },
+        ) as r:
             r.raise_for_status()
             async for line in r.aiter_lines():
                 if not line.startswith("data: ") or line == "data: [DONE]":
@@ -233,14 +315,25 @@ async def look(model: str) -> dict:
                     first = first or time.perf_counter() - t0
                     pcm += len(base64.b64decode(audio["data"]))
         answer_s = time.perf_counter() - t0
-        return {"gpu": torch.cuda.get_device_name(), "seen": seen["choices"][0]["message"]["content"],
-                "seen_prompt_tokens": seen["usage"]["prompt_tokens"], "see_s": see_s, "spoken": transcript,
-                "first_audio_s": first, "answer_s": answer_s, "audio_s": pcm / 2 / 24000}
+        return {
+            "gpu": torch.cuda.get_device_name(),
+            "seen": seen["choices"][0]["message"]["content"],
+            "seen_prompt_tokens": seen["usage"]["prompt_tokens"],
+            "see_s": see_s,
+            "spoken": transcript,
+            "first_audio_s": first,
+            "answer_s": answer_s,
+            "audio_s": pcm / 2 / 24000,
+        }
     finally:
         server.close()
 
 
-@app.function(image=image.add_local_dir(ROOT / "python" / "cesium" / "bench", "/root/bench", ignore=["**/__pycache__"]), gpu=GPUS, **common)
+@app.function(
+    image=image.add_local_dir(ROOT / "python" / "cesium" / "bench", "/root/bench", ignore=["**/__pycache__"]),
+    gpu=GPUS,
+    **common,
+)
 def chorus(model: str, concurrencies: list[int], pipeline: str = "qwen-omni") -> dict:
     """Spoken answers to one prompt, several at once: every stream's first audio and real-time factor, per concurrency."""
     import subprocess
@@ -253,8 +346,20 @@ def chorus(model: str, concurrencies: list[int], pipeline: str = "qwen-omni") ->
     server, _ = _serve(model, pipeline, memory=0.8 if pipeline == "qwen-omni" else 0.92)
     try:
         runs = []
-        ask = ["python", "-m", "bench.client", "--workload", "spoken-chat", "--model", model, "--url", "http://127.0.0.1:8000"]
-        subprocess.run(ask + ["--sessions", "1", "--text", "Say hello."], capture_output=True, check=True, cwd="/root")  # compile and autotune before anything is measured
+        ask = [
+            "python",
+            "-m",
+            "bench.client",
+            "--workload",
+            "spoken-chat",
+            "--model",
+            model,
+            "--url",
+            "http://127.0.0.1:8000",
+        ]
+        subprocess.run(
+            ask + ["--sessions", "1", "--text", "Say hello."], capture_output=True, check=True, cwd="/root"
+        )  # compile and autotune before anything is measured
         for c in concurrencies:
             cmd = ask + ["--sessions", str(c), "--set", "temperature=0", "--set", "max_tokens=128"]
             runs.append(json.loads(subprocess.run(cmd, capture_output=True, text=True, check=True, cwd="/root").stdout))
@@ -278,10 +383,16 @@ async def timeline(model: str, n: int) -> dict:
     batches = []
 
     server.engine.on_batch.append(
-        lambda name, sessions, s: batches.append((time.perf_counter() - s, name, len(sessions), s * 1e3)))
-    body = {"messages": [{"role": "user", "content": "In two sentences, what is a page table?"}],
-            "modalities": ["text", "audio"], "audio": {"voice": "Ethan" if qwen3 else "Chelsie", "format": "pcm16"},
-            "max_tokens": 128, "temperature": 0, "stream": True}
+        lambda name, sessions, s: batches.append((time.perf_counter() - s, name, len(sessions), s * 1e3))
+    )
+    body = {
+        "messages": [{"role": "user", "content": "In two sentences, what is a page table?"}],
+        "modalities": ["text", "audio"],
+        "audio": {"voice": "Ethan" if qwen3 else "Chelsie", "format": "pcm16"},
+        "max_tokens": 128,
+        "temperature": 0,
+        "stream": True,
+    }
 
     async def one():
         t0, first_text, audio = time.perf_counter(), None, []
@@ -309,10 +420,16 @@ async def timeline(model: str, n: int) -> dict:
                 s[0] += 1
                 s[1] += ms
                 s[2] += rows
-        return {"gpu": torch.cuda.get_device_name(), "streams": n,
-                "first_text_s": [round(r[1], 3) for r in runs], "chunks": [r[2] for r in runs],
-                "before_last_first_audio": {k: {"batches": v[0], "ms": round(v[1]), "rows": v[2]} for k, v in steps.items()},
-                "batches": [(round(at - t0, 3), name, rows, round(ms, 1)) for at, name, rows, ms in batches][:400]}
+        return {
+            "gpu": torch.cuda.get_device_name(),
+            "streams": n,
+            "first_text_s": [round(r[1], 3) for r in runs],
+            "chunks": [r[2] for r in runs],
+            "before_last_first_audio": {
+                k: {"batches": v[0], "ms": round(v[1]), "rows": v[2]} for k, v in steps.items()
+            },
+            "batches": [(round(at - t0, 3), name, rows, round(ms, 1)) for at, name, rows, ms in batches][:400],
+        }
     finally:
         server.close()
 
@@ -363,7 +480,9 @@ def _ditbench(model: str) -> dict:
                 a = torch.frombuffer(bytearray(p), dtype=torch.int16).float()
                 bb = torch.frombuffer(bytearray(pcm[0]), dtype=torch.int16).float()
                 times[f"len{length}_mel_rel_err"] = round(((mel - m).norm() / m.norm()).item(), 4)
-                times[f"len{length}_wav_snr_db"] = round((10 * torch.log10(a.pow(2).sum() / (a - bb).pow(2).sum())).item(), 1)
+                times[f"len{length}_wav_snr_db"] = round(
+                    (10 * torch.log10(a.pow(2).sum() / (a - bb).pow(2).sum())).item(), 1
+                )
         out[str(dtype)] = times
         del engine, wav
         gc.collect()
@@ -385,7 +504,9 @@ def probe3(model: str, question: str) -> dict:
     server = Server(model, device="cuda", memory=0.92, pipeline="qwen3-omni")
     server.engine.on_batch.append(lambda name, sessions, s: batches.update([name]))
     prompt = server.tok.encode(server.tok.chat([{"role": "user", "content": question}], add_generation_prompt=True))
-    sub = server.omni_request(server.omni_pipeline, prompt, _sampling({"max_tokens": 64, "temperature": 0}, server.eos), "Ethan", None, [])
+    sub = server.omni_request(
+        server.omni_pipeline, prompt, _sampling({"max_tokens": 64, "temperature": 0}, server.eos), "Ethan", None, []
+    )
     events = []
     t0 = time.perf_counter()
     server.engine.open(*sub[:3], clocks=sub[3], conds=sub[4], on_event=events.append)
@@ -393,11 +514,18 @@ def probe3(model: str, question: str) -> dict:
         pass
     by_stream = collections.Counter(e[2] for e in events if e[0] == "output")
     talker = [e[5][1] for e in events if e[0] == "output" and e[2] == "talker.codes"]
-    return {"gpu": torch.cuda.get_device_name(), "prompt_len": len(prompt), "talker_prompt": len(sub[1]["talker"][1]),
-            "outputs_by_stream": dict(by_stream), "batches": dict(batches), "first_frames": talker[:4],
-            "last_frames": talker[-2:], "end": [e for e in events if e[0] != "output"][:3],
-            "text": server.tok.decode([e[5][1][0] for e in events if e[0] == "output" and e[2] == "thinker.text"]),
-            "seconds": round(time.perf_counter() - t0, 1)}
+    return {
+        "gpu": torch.cuda.get_device_name(),
+        "prompt_len": len(prompt),
+        "talker_prompt": len(sub[1]["talker"][1]),
+        "outputs_by_stream": dict(by_stream),
+        "batches": dict(batches),
+        "first_frames": talker[:4],
+        "last_frames": talker[-2:],
+        "end": [e for e in events if e[0] != "output"][:3],
+        "text": server.tok.decode([e[5][1][0] for e in events if e[0] == "output" and e[2] == "thinker.text"]),
+        "seconds": round(time.perf_counter() - t0, 1),
+    }
 
 
 @app.function(gpu="H100:2", **common)
@@ -432,7 +560,15 @@ def costs(model: str) -> dict:
         for _ in range(3):  # random tokens: nothing in the prefix cache
             prompt = [rng.randrange(1000, 100000) for _ in range(n)]
             ms.clear()
-            run((server.text_pipeline, {"thinker": ("tokens", prompt)}, {"thinker": {**_sampling({"max_tokens": 1}, []), "max_new": 1}}, None, None))
+            run(
+                (
+                    server.text_pipeline,
+                    {"thinker": ("tokens", prompt)},
+                    {"thinker": {**_sampling({"max_tokens": 1}, []), "max_new": 1}},
+                    None,
+                    None,
+                )
+            )
             prefill.setdefault(n, []).append(round(ms["thinker"][0], 1))
 
     talker = server.talker
@@ -449,6 +585,7 @@ def costs(model: str) -> dict:
             parts[name] += (time.perf_counter() - t) * 1e3
             counts[name] += 1
             return out
+
         return g
 
     talker._next = timed("inputs", talker._next)
@@ -460,17 +597,36 @@ def costs(model: str) -> dict:
     question = "Tell me a short story about a lighthouse keeper who finds a message in a bottle."
     prompt = server.tok.encode(server.tok.chat([{"role": "user", "content": question}], add_generation_prompt=True))
     ms.clear()
-    run(server.omni_request(server.omni_pipeline, prompt, _sampling({"max_tokens": 128, "temperature": 0}, server.eos), "Ethan", None, []))
+    run(
+        server.omni_request(
+            server.omni_pipeline,
+            prompt,
+            _sampling({"max_tokens": 128, "temperature": 0}, server.eos),
+            "Ethan",
+            None,
+            [],
+        )
+    )
     steps = max(counts["whole step"], 1)
-    return {"gpu": torch.cuda.get_device_name(), "thinker_prefill_ms": prefill,
-            "talker_ms_per_step": {k: round(v / steps, 2) for k, v in parts.items()}, "talker_steps": steps,
-            "thinker_decode_ms": round(sorted(ms["thinker"])[len(ms["thinker"]) // 2], 2),
-            "code2wav_ms": round(sorted(ms["code2wav"])[len(ms["code2wav"]) // 2], 2)}
+    return {
+        "gpu": torch.cuda.get_device_name(),
+        "thinker_prefill_ms": prefill,
+        "talker_ms_per_step": {k: round(v / steps, 2) for k, v in parts.items()},
+        "talker_steps": steps,
+        "thinker_decode_ms": round(sorted(ms["thinker"])[len(ms["thinker"]) // 2], 2),
+        "code2wav_ms": round(sorted(ms["code2wav"])[len(ms["code2wav"]) // 2], 2),
+    }
 
 
 @app.function(gpu="H100:2", **common)
-def saturate(model: str, streams: int, prompt_len: int, text_len: int, placement: list[int] | None = None,
-             max_num_batched_tokens: int = 8192) -> dict:
+def saturate(
+    model: str,
+    streams: int,
+    prompt_len: int,
+    text_len: int,
+    placement: list[int] | None = None,
+    max_num_batched_tokens: int = 8192,
+) -> dict:
     """`streams` spoken answers at once, shaped as vllm bench serve shapes them (random prompts of `prompt_len`,
     `text_len` text tokens past the end): every batch's rows and time, and the talker's step by part."""
     import collections
@@ -483,14 +639,21 @@ def saturate(model: str, streams: int, prompt_len: int, text_len: int, placement
     from cesium.models import qwen3_omni
     from cesium.server import Server, _sampling
 
-    server = Server(model, device="cuda:0,cuda:1", memory=(0.9, 0.6), pipeline="qwen3-omni", placement=placement,
-                    max_num_batched_tokens=max_num_batched_tokens)
+    server = Server(
+        model,
+        device="cuda:0,cuda:1",
+        memory=(0.9, 0.6),
+        pipeline="qwen3-omni",
+        placement=placement,
+        max_num_batched_tokens=max_num_batched_tokens,
+    )
     server.start()
     server.warm()
     batches = []
 
     server.engine.on_batch.append(
-        lambda name, sessions, s: batches.append((time.perf_counter(), name, len(sessions), s * 1e3, sessions)))
+        lambda name, sessions, s: batches.append((time.perf_counter(), name, len(sessions), s * 1e3, sessions))
+    )
     talker, dev = server.talker, server.talker.device
     parts = collections.defaultdict(lambda: collections.defaultdict(float))  # rows -> part -> ms
     steps = collections.Counter()
@@ -508,6 +671,7 @@ def saturate(model: str, streams: int, prompt_len: int, text_len: int, placement
             torch.cuda.synchronize(dev)
             parts[rows][name] += (time.perf_counter() - t) * 1e3
             return out
+
         return g
 
     step = talker.step
@@ -536,14 +700,21 @@ def saturate(model: str, streams: int, prompt_len: int, text_len: int, placement
     for _ in range(streams):
         prompt = server.tok.encode(server.tok.chat([{"role": "user", "content": "x"}], add_generation_prompt=True))
         prompt = prompt[:3] + [rng.randrange(1000, 100000) for _ in range(prompt_len)] + prompt[3:]
-        sub = server.omni_request(server.omni_pipeline, prompt, _sampling({"max_tokens": text_len, "ignore_eos": True}, server.eos),
-                                  "Ethan", None, [])
+        sub = server.omni_request(
+            server.omni_pipeline,
+            prompt,
+            _sampling({"max_tokens": text_len, "ignore_eos": True}, server.eos),
+            "Ethan",
+            None,
+            [],
+        )
 
         def on(e, at=time.perf_counter()):
             if e[0] == "output" and e[2] == "code2wav.audio" and e[1] not in firsts:
                 firsts[e[1]] = time.perf_counter() - at
             if e[0] != "output":
                 done.release()
+
         server.engine.open(*sub[:3], clocks=sub[3], conds=sub[4], on_event=on)
     for _ in range(streams):
         done.acquire()
@@ -552,9 +723,12 @@ def saturate(model: str, streams: int, prompt_len: int, text_len: int, placement
     for _, name, rows, ms in batches:
         by[(name, rows)][0] += 1
         by[(name, rows)][1] += ms
-    return {"seconds": round(total, 1), "first_audio_s": sorted(round(v, 3) for v in firsts.values()),
-            "batches": {f"{n}x{r}": [c, round(ms / c, 1)] for (n, r), (c, ms) in sorted(by.items())},
-            "talker_parts_ms": {r: {k: round(v / steps[r], 2) for k, v in p.items()} for r, p in sorted(parts.items())}}
+    return {
+        "seconds": round(total, 1),
+        "first_audio_s": sorted(round(v, 3) for v in firsts.values()),
+        "batches": {f"{n}x{r}": [c, round(ms / c, 1)] for (n, r), (c, ms) in sorted(by.items())},
+        "talker_parts_ms": {r: {k: round(v / steps[r], 2) for k, v in p.items()} for r, p in sorted(parts.items())},
+    }
 
 
 @app.function(gpu="H100", **common)
@@ -573,7 +747,9 @@ def predbench(model: str) -> dict:
     for name in ("fused",):
         cp = CodePredictor(t["code_predictor_config"], t["num_code_groups"])
         g = torch.Generator(device="cuda").manual_seed(0)
-        w = {k: torch.randn(*shape, device="cuda", dtype=torch.bfloat16, generator=g) * 0.02 for k, shape in cp.shapes()}
+        w = {
+            k: torch.randn(*shape, device="cuda", dtype=torch.bfloat16, generator=g) * 0.02 for k, shape in cp.shapes()
+        }
         for k in w:
             if k.endswith(("ln1", "ln2", "norm", "q_norm", "k_norm")):
                 w[k] = torch.ones_like(w[k])
@@ -627,8 +803,11 @@ def moebench(sizes: tuple = (512, 2500, 7500)) -> dict:
         ref = moe.moe(x, router, gate_up, down, k, True)
         rows = []
         decode = T * k <= 32 * E  # an expert gets a pair or two: BLOCK_M 16, and the rest are the choice
-        grid = (itertools.product((16,), (32, 64, 128), (64, 128, 256), (2, 4, 8), (2, 3, 4, 5)) if decode else
-                itertools.product((16, 32, 64, 128), (64, 128), (64, 128), (4, 8), (2, 3, 4)))
+        grid = (
+            itertools.product((16,), (32, 64, 128), (64, 128, 256), (2, 4, 8), (2, 3, 4, 5))
+            if decode
+            else itertools.product((16, 32, 64, 128), (64, 128), (64, 128), (4, 8), (2, 3, 4))
+        )
         for tile in grid:
             try:
                 y = moe.moe(x, router, gate_up, down, k, True, tile)
@@ -675,6 +854,7 @@ def decode_gap(model: str) -> dict:
             out = f(*a, **k)
             parts[name] += (time.perf_counter() - t) * 1e3
             return out
+
         return g
 
     thinker.graphs.run = timed("graph fill + replay batch", thinker.graphs.run)
@@ -682,18 +862,29 @@ def decode_gap(model: str) -> dict:
     thinker.text = timed("text projection", thinker.text)
     engine.core_tick = engine.core.tick
     rng = random.Random(0)
-    prompt = server.tok.encode(server.tok.chat([{"role": "user", "content": "Tell me a long story."}], add_generation_prompt=True))
-    sub = server.omni_request(server.omni_pipeline, prompt, _sampling({"max_tokens": 120, "ignore_eos": True, "temperature": 0}, server.eos),
-                              "Ethan", None, [])
+    prompt = server.tok.encode(
+        server.tok.chat([{"role": "user", "content": "Tell me a long story."}], add_generation_prompt=True)
+    )
+    sub = server.omni_request(
+        server.omni_pipeline,
+        prompt,
+        _sampling({"max_tokens": 120, "ignore_eos": True, "temperature": 0}, server.eos),
+        "Ethan",
+        None,
+        [],
+    )
     engine.open(*sub[:3], clocks=sub[3], conds=sub[4])
     steps = 0
     t_total = 0.0
     import types
+
     orig_run = engine._run
+
     def run(self, batch, cuda_streams=None):
         t = time.perf_counter()
         orig_run(batch, cuda_streams)
         parts[f"{self.steppers[batch.stepper].manifest.name} batch (all of it)"] += (time.perf_counter() - t) * 1e3
+
     engine._run = types.MethodType(run, engine)
     tick = engine.core.tick
     t0 = time.perf_counter()
@@ -706,7 +897,11 @@ def decode_gap(model: str) -> dict:
             break
     wall = (time.perf_counter() - t0) * 1e3
     n = steps - 40
-    return {"ticks": n, "wall_ms_per_tick": round(wall / n, 2), "ms_per_tick": {k: round(v / n, 3) for k, v in parts.items()}}
+    return {
+        "ticks": n,
+        "wall_ms_per_tick": round(wall / n, 2),
+        "ms_per_tick": {k: round(v / n, 3) for k, v in parts.items()},
+    }
 
 
 @app.function(gpu="H100", **common)
@@ -729,7 +924,9 @@ def prefill_profile(model: str) -> dict:
     for n in (1,):
         for _ in range(n):
             prompt = [rng.randrange(1000, 100000) for _ in range(2500)]
-            engine.open(pipeline.llm("thinker"), {"thinker": ("tokens", prompt)}, {"thinker": {"max_new": 1, "eos": []}})
+            engine.open(
+                pipeline.llm("thinker"), {"thinker": ("tokens", prompt)}, {"thinker": {"max_new": 1, "eos": []}}
+            )
         torch.cuda.synchronize()
         with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CUDA]) as prof:
             t = time.perf_counter()
@@ -739,11 +936,16 @@ def prefill_profile(model: str) -> dict:
         while engine.step():
             pass
         top = sorted(prof.key_averages(), key=lambda e: -e.device_time_total)[:8]
-        out[f"{n}x2500"] = {"launch_ms": round(ms, 1),
-                            "kernels_ms": {e.key[:60]: round(e.device_time_total / 1e3, 1) for e in top}}
+        out[f"{n}x2500"] = {
+            "launch_ms": round(ms, 1),
+            "kernels_ms": {e.key[:60]: round(e.device_time_total / 1e3, 1) for e in top},
+        }
     # Decode: one row, twenty steps from the graph, by kernel.
-    engine.open(pipeline.llm("thinker"), {"thinker": ("tokens", [rng.randrange(1000, 100000) for _ in range(200)])},
-                  {"thinker": {"max_new": 60, "eos": []}})
+    engine.open(
+        pipeline.llm("thinker"),
+        {"thinker": ("tokens", [rng.randrange(1000, 100000) for _ in range(200)])},
+        {"thinker": {"max_new": 60, "eos": []}},
+    )
     for _ in range(10):
         engine.step()
     torch.cuda.synchronize()
@@ -755,9 +957,13 @@ def prefill_profile(model: str) -> dict:
         ms = (time.perf_counter() - t) * 1e3 / 20
     events = sorted(prof.key_averages(), key=lambda e: -e.device_time_total)
     gpu = sum(e.device_time_total for e in events) / 1e3 / 20
-    out["decode"] = {"step_ms": round(ms, 2), "gpu_busy_ms": round(gpu, 2),
-                     "kernels_ms_per_step": {e.key[:60]: [round(e.device_time_total / 1e3 / 20, 3), e.count // 20]
-                                             for e in events[:14]}}
+    out["decode"] = {
+        "step_ms": round(ms, 2),
+        "gpu_busy_ms": round(gpu, 2),
+        "kernels_ms_per_step": {
+            e.key[:60]: [round(e.device_time_total / 1e3 / 20, 3), e.count // 20] for e in events[:14]
+        },
+    }
     while engine.step():
         pass
     return out
@@ -768,27 +974,77 @@ def ruler(pipeline: str, model: str, most: int, repeats: int, workload: str, com
     """`cesium bench`, as anyone would run it: the result it writes."""
     import subprocess
 
-    cmd = ["cesium", "bench", pipeline, *([model] if model else []), "--most", str(most), "--repeats", str(repeats), "--out", "/tmp/result.json"]
+    cmd = [
+        "cesium",
+        "bench",
+        pipeline,
+        *([model] if model else []),
+        "--most",
+        str(most),
+        "--repeats",
+        str(repeats),
+        "--out",
+        "/tmp/result.json",
+    ]
     import os
 
-    subprocess.run(cmd + (["--workload", workload] if workload else []), cwd="/root/cesium", check=True, env={**os.environ, "CESIUM_COMMIT": commit})
+    subprocess.run(
+        cmd + (["--workload", workload] if workload else []),
+        cwd="/root/cesium",
+        check=True,
+        env={**os.environ, "CESIUM_COMMIT": commit},
+    )
     hf_cache.commit()
     return json.loads(Path("/tmp/result.json").read_text())
 
 
 @app.local_entrypoint()
-def main(bench: str = "", most: int = 256, repeats: int = 1, workload: str = "", gen: bool = False, speech: bool = False, image: bool = False, hear: bool = False, see: bool = False,
-         voices: bool = False, trace: bool = False, streams: int = 1, dit: bool = False, probe: bool = False, gpu: str = "", levels: str = "1,2,4,8", model: str = "Qwen/Qwen2.5-0.5B-Instruct", args: str = "tests -m gpu",
-         steps: int = 50, cost: bool = False, saturation: int = 0, prefill: bool = False, placement: str = "",
-         tokens: int = 8192):
+def main(
+    bench: str = "",
+    most: int = 256,
+    repeats: int = 1,
+    workload: str = "",
+    gen: bool = False,
+    speech: bool = False,
+    image: bool = False,
+    hear: bool = False,
+    see: bool = False,
+    voices: bool = False,
+    trace: bool = False,
+    streams: int = 1,
+    dit: bool = False,
+    probe: bool = False,
+    gpu: str = "",
+    levels: str = "1,2,4,8",
+    model: str = "Qwen/Qwen2.5-0.5B-Instruct",
+    args: str = "tests -m gpu",
+    steps: int = 50,
+    cost: bool = False,
+    saturation: int = 0,
+    prefill: bool = False,
+    placement: str = "",
+    tokens: int = 8192,
+):
     opts = {"gpu": gpu} if gpu else {}
     if bench:
         import subprocess
 
-        commit = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True).stdout.strip()
-        result = ruler.with_options(**opts).remote(bench, model if model != "Qwen/Qwen2.5-0.5B-Instruct" else "", most, repeats, workload, commit)
-        out = ROOT / "bench" / "results" / "ruler" / f"{bench}-{result['workload']['name']}-{result['hardware'].replace(' ', '-')}.json"
-        head = json.dumps({k: v for k, v in result.items() if k != "records"}, indent=1)  # as cesium bench --out writes it
+        commit = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True, text=True
+        ).stdout.strip()
+        result = ruler.with_options(**opts).remote(
+            bench, model if model != "Qwen/Qwen2.5-0.5B-Instruct" else "", most, repeats, workload, commit
+        )
+        out = (
+            ROOT
+            / "bench"
+            / "results"
+            / "ruler"
+            / f"{bench}-{result['workload']['name']}-{result['hardware'].replace(' ', '-')}.json"
+        )
+        head = json.dumps(
+            {k: v for k, v in result.items() if k != "records"}, indent=1
+        )  # as cesium bench --out writes it
         records = ",\n".join(json.dumps(r, separators=(",", ":")) for r in result["records"])
         out.write_text(f'{head[:-2]},\n "records": [\n{records}\n]}}\n')
         print(json.dumps({k: v for k, v in result.items() if k != "records"}, indent=2), f"\n{out}")
@@ -814,16 +1070,31 @@ def main(bench: str = "", most: int = 256, repeats: int = 1, workload: str = "",
     elif see:
         print(json.dumps(look.with_options(**opts).remote(model), indent=2))
     elif probe:
-        print(json.dumps(probe3.with_options(**opts).remote(model, "In two sentences, what is a page table?"), indent=2, default=str))
+        print(
+            json.dumps(
+                probe3.with_options(**opts).remote(model, "In two sentences, what is a page table?"),
+                indent=2,
+                default=str,
+            )
+        )
     elif dit:
         print(json.dumps(ditbench.with_options(**opts).remote(model), indent=2))
     elif trace:
         print(json.dumps(timeline.with_options(**opts).remote(model, streams)))
     elif voices:
         pipeline = "qwen3-omni" if "Qwen3-Omni" in model else "qwen-omni"
-        print(json.dumps(chorus.with_options(**opts).remote(model, [int(c) for c in levels.split(",")], pipeline), indent=2))
+        print(
+            json.dumps(
+                chorus.with_options(**opts).remote(model, [int(c) for c in levels.split(",")], pipeline), indent=2
+            )
+        )
     elif speech:
-        print(speak.with_options(**opts).remote("canopylabs/orpheus-3b-0.1-ft", "Pages, streams and pipelines: an engine that treats a model as a graph."))
+        print(
+            speak.with_options(**opts).remote(
+                "canopylabs/orpheus-3b-0.1-ft",
+                "Pages, streams and pipelines: an engine that treats a model as a graph.",
+            )
+        )
     elif image:
         print(draw.with_options(**opts).remote([207, 360, 980], steps))
     else:

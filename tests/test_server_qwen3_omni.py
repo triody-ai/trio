@@ -15,14 +15,22 @@ from test_qwen3_omni import ASSISTANT, IM_END, IM_START, NEWLINE, SYSTEM, USER, 
 transformers = pytest.importorskip("transformers")
 
 MB = 1 << 20
-TEMPLATE = ("{% for m in messages %}<|im_start|> {{ m['role'] }} nl {{ m['content'] }} <|im_end|> nl {% endfor %}"
-            "{% if add_generation_prompt %}<|im_start|> assistant nl {% endif %}")
+TEMPLATE = (
+    "{% for m in messages %}<|im_start|> {{ m['role'] }} nl {{ m['content'] }} <|im_end|> nl {% endfor %}"
+    "{% if add_generation_prompt %}<|im_start|> assistant nl {% endif %}"
+)
 
 
 def make_tokenizer(path):
     vocab = {f"t{i}": i for i in range(256)}
-    for name, i in {"<|im_start|>": IM_START, "<|im_end|>": IM_END, "user": USER, "assistant": ASSISTANT,
-                    "system": SYSTEM, "nl": NEWLINE}.items():
+    for name, i in {
+        "<|im_start|>": IM_START,
+        "<|im_end|>": IM_END,
+        "user": USER,
+        "assistant": ASSISTANT,
+        "system": SYSTEM,
+        "nl": NEWLINE,
+    }.items():
         vocab.pop(f"t{i}")
         vocab[name] = i
     tok = Tokenizer(models.WordLevel(vocab, unk_token="t0"))
@@ -51,13 +59,20 @@ def test_a_spoken_answer_is_transformers(served, stream):
     client, model = served
     prompt = chat(("user", [17, 42, 9]))
     text, _, wav = hf_run(model, prompt, thinker_new=5, talker_new=8)
-    body = {"messages": [{"role": "user", "content": "t17 t42 t9"}], "max_tokens": 5, "temperature": 0,
-            "modalities": ["text", "audio"], "audio": {"voice": "Ethan", "format": "pcm16"}, "stream": stream}
+    body = {
+        "messages": [{"role": "user", "content": "t17 t42 t9"}],
+        "max_tokens": 5,
+        "temperature": 0,
+        "modalities": ["text", "audio"],
+        "audio": {"voice": "Ethan", "format": "pcm16"},
+        "stream": stream,
+    }
     r = client.post("/v1/chat/completions", json=body)
     assert r.status_code == 200, r.text
     if stream:
-        deltas = [json.loads(line[6:])["choices"][0]["delta"] for line in r.text.splitlines()
-                  if line.startswith("data: {")]
+        deltas = [
+            json.loads(line[6:])["choices"][0]["delta"] for line in r.text.splitlines() if line.startswith("data: {")
+        ]
         transcript = "".join(d.get("audio", {}).get("transcript", "") for d in deltas)
         pcm = b"".join(base64.b64decode(d["audio"]["data"]) for d in deltas if "data" in d.get("audio", {}))
     else:
@@ -70,6 +85,12 @@ def test_a_spoken_answer_is_transformers(served, stream):
 
 def test_voices(served):
     client, _ = served
-    body = {"messages": [{"role": "user", "content": "t5"}], "modalities": ["text", "audio"], "audio": {"voice": "nobody"}}
+    body = {
+        "messages": [{"role": "user", "content": "t5"}],
+        "modalities": ["text", "audio"],
+        "audio": {"voice": "nobody"},
+    }
     r = client.post("/v1/chat/completions", json=body)
-    assert r.status_code == 400 and "Ethan" in r.json()["error"]["message"] and "Chelsie" in r.json()["error"]["message"]
+    assert (
+        r.status_code == 400 and "Ethan" in r.json()["error"]["message"] and "Chelsie" in r.json()["error"]["message"]
+    )

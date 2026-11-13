@@ -69,7 +69,10 @@ class _Named:
 
         async def named(message) -> None:
             if message["type"] in ("http.response.start", "websocket.accept"):
-                message = {**message, "headers": [*message.get("headers", []), (b"x-request-id", name.encode("latin-1"))]}
+                message = {
+                    **message,
+                    "headers": [*message.get("headers", []), (b"x-request-id", name.encode("latin-1"))],
+                }
             await send(message)
 
         await self.app(scope, receive, named)
@@ -91,9 +94,17 @@ class _Keyed:
             if not secrets.compare_digest(dict(scope["headers"]).get(b"authorization", b""), self.asked):
                 if scope["type"] == "websocket":
                     return await send({"type": "websocket.close", "code": 1008})
-                denied = JSONResponse({"error": {"message": "this server asks for its key: Authorization: Bearer <key>",
-                                                 "type": "invalid_request_error", "code": "invalid_api_key"}},
-                                      status_code=401, headers={"WWW-Authenticate": "Bearer"})
+                denied = JSONResponse(
+                    {
+                        "error": {
+                            "message": "this server asks for its key: Authorization: Bearer <key>",
+                            "type": "invalid_request_error",
+                            "code": "invalid_api_key",
+                        }
+                    },
+                    status_code=401,
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
                 return await denied(scope, receive, send)
         await self.app(scope, receive, send)
 
@@ -117,30 +128,81 @@ def exposition(counts: dict) -> str:
             for bound, n in zip([*h["bounds"], "+Inf"], h["counts"]):
                 under += n
                 lines.append(f"cesium:{name}_bucket{label(**{by: who}, le=bound)} {under}")
-            lines.extend([f"cesium:{name}_sum{label(**{by: who})} {h['sum']}", f"cesium:{name}_count{label(**{by: who})} {under}"])
+            lines.extend(
+                [
+                    f"cesium:{name}_sum{label(**{by: who})} {h['sum']}",
+                    f"cesium:{name}_count{label(**{by: who})} {under}",
+                ]
+            )
 
     streams, steppers = counts["streams"], counts["steppers"]
     metric("sessions", "gauge", "Sessions open now.", [("", counts["sessions"])])
     if counts["room"] is not None:
-        metric("sessions_free", "gauge", "Sessions the door would still let in by their number: what to scale on.",
-               [("", counts["room"])])
+        metric(
+            "sessions_free",
+            "gauge",
+            "Sessions the door would still let in by their number: what to scale on.",
+            [("", counts["room"])],
+        )
     metric("sessions_opened_total", "counter", "Sessions the door let in.", [("", counts["opened"])])
-    metric("sessions_refused_total", "counter", "Sessions the door did not let in, by its reason.",
-           [(label(reason=why), n) for why, n in counts["refused"].items()])
-    metric("sessions_closed_total", "counter", "Sessions over, by how they ended.",
-           [(label(how=how), n) for how, n in counts["closed"].items()])
-    metric("positions_total", "counter", "Elements handed over, by the stream a client reads them on.",
-           [(label(stream=name), s["positions"]) for name, s in streams.items()])
-    metric("positions_late_total", "counter", "Elements handed over after their time by their stream's clock.",
-           [(label(stream=name), s["late"]) for name, s in streams.items()])
-    histogram("lateness_seconds", "How long after its time an element was handed over: 0 for one on time.", "stream", streams, "lateness")
-    histogram("first_position_seconds", "From a session's opening to its first element on a stream.", "stream", streams, "first")
+    metric(
+        "sessions_refused_total",
+        "counter",
+        "Sessions the door did not let in, by its reason.",
+        [(label(reason=why), n) for why, n in counts["refused"].items()],
+    )
+    metric(
+        "sessions_closed_total",
+        "counter",
+        "Sessions over, by how they ended.",
+        [(label(how=how), n) for how, n in counts["closed"].items()],
+    )
+    metric(
+        "positions_total",
+        "counter",
+        "Elements handed over, by the stream a client reads them on.",
+        [(label(stream=name), s["positions"]) for name, s in streams.items()],
+    )
+    metric(
+        "positions_late_total",
+        "counter",
+        "Elements handed over after their time by their stream's clock.",
+        [(label(stream=name), s["late"]) for name, s in streams.items()],
+    )
+    histogram(
+        "lateness_seconds",
+        "How long after its time an element was handed over: 0 for one on time.",
+        "stream",
+        streams,
+        "lateness",
+    )
+    histogram(
+        "first_position_seconds",
+        "From a session's opening to its first element on a stream.",
+        "stream",
+        streams,
+        "first",
+    )
     histogram("step_seconds", "What a batch took.", "stepper", steppers, "seconds")
     histogram("batch_size", "Steps in a batch.", "stepper", steppers, "rows")
-    metric("preemptions_total", "counter", "Running sessions whose pages were taken for an older one.", [("", counts["preemptions"])])
-    metric("arena_bytes", "gauge", "A device's arena.", [(label(device=d), size) for d, (size, _) in counts["devices"].items()])
-    metric("arena_used_bytes", "gauge", "What of a device's arena is held: weights, and the sessions' pages.",
-           [(label(device=d), size - free) for d, (size, free) in counts["devices"].items()])
+    metric(
+        "preemptions_total",
+        "counter",
+        "Running sessions whose pages were taken for an older one.",
+        [("", counts["preemptions"])],
+    )
+    metric(
+        "arena_bytes",
+        "gauge",
+        "A device's arena.",
+        [(label(device=d), size) for d, (size, _) in counts["devices"].items()],
+    )
+    metric(
+        "arena_used_bytes",
+        "gauge",
+        "What of a device's arena is held: weights, and the sessions' pages.",
+        [(label(device=d), size - free) for d, (size, free) in counts["devices"].items()],
+    )
     return "\n".join(lines) + "\n"
 
 
@@ -166,15 +228,18 @@ def app(engine: Engine, routes: list, api_key: str | None = None) -> Starlette:
     async def ready(_: Request) -> JSONResponse:
         room = engine.room()
         status = "broken" if engine.broken else "closing" if engine.closing else "full" if room == 0 else "ready"
-        return JSONResponse({"status": status, "sessions": len(engine), "room": room},
-                            status_code=200 if status == "ready" else 503)
+        return JSONResponse(
+            {"status": status, "sessions": len(engine), "room": room}, status_code=200 if status == "ready" else 503
+        )
 
     async def metrics(_: Request) -> PlainTextResponse:
         return PlainTextResponse(exposition(engine.counts()), media_type="text/plain; version=0.0.4; charset=utf-8")
 
-    return Starlette(routes=[Route("/health", health), Route("/ready", ready), Route("/metrics", metrics), *routes],
-                     exception_handlers={Refused: _refused},
-                     middleware=[Middleware(_Named), *([Middleware(_Keyed, key=api_key)] if api_key else [])])
+    return Starlette(
+        routes=[Route("/health", health), Route("/ready", ready), Route("/metrics", metrics), *routes],
+        exception_handlers={Refused: _refused},
+        middleware=[Middleware(_Named), *([Middleware(_Keyed, key=api_key)] if api_key else [])],
+    )
 
 
 #: Seconds a server that is going gives what is still being written, once it has waited for its sessions.
@@ -215,8 +280,12 @@ class Leaving(uvicorn.Server):
         engine, tell = self.engine, getattr(self.config.app.state, "closing", lambda seconds: None)
         engine.shut()
         left = 0.0 if engine.broken else self.timeout
-        print(f"cesium: leaving: {engine.broken}" if engine.broken else
-              f"cesium: leaving: {len(engine)} sessions open, {left:g} s for them to end", file=sys.stderr)
+        print(
+            f"cesium: leaving: {engine.broken}"
+            if engine.broken
+            else f"cesium: leaving: {len(engine)} sessions open, {left:g} s for them to end",
+            file=sys.stderr,
+        )
         try:
             if left:
                 tell(left)
@@ -228,8 +297,15 @@ class Leaving(uvicorn.Server):
             self.should_exit = True  # whatever went wrong in the telling, a server told to go goes
 
 
-def serve(app: Starlette, engine: Engine, host: str, port: int, shutdown_timeout: float = 30.0,
-          ssl_keyfile: str | None = None, ssl_certfile: str | None = None) -> None:
+def serve(
+    app: Starlette,
+    engine: Engine,
+    host: str,
+    port: int,
+    shutdown_timeout: float = 30.0,
+    ssl_keyfile: str | None = None,
+    ssl_certfile: str | None = None,
+) -> None:
     """Serve `app` until the process is told to go or its engine breaks, and leave as `Leaving` does.  A server
     whose engine broke ends with a status that is not 0, and says why: whoever restarts processes restarts it.
     With `ssl_keyfile` and `ssl_certfile`, over TLS."""
@@ -239,8 +315,16 @@ def serve(app: Starlette, engine: Engine, host: str, port: int, shutdown_timeout
         sessions.addHandler(logging.StreamHandler(sys.stderr))
     sessions.setLevel(logging.INFO)
     # No compression on WebSockets: what a call sends is PCM, which deflate spends a core on for nothing.
-    config = uvicorn.Config(app, host=host, port=port, log_level="info", ws_per_message_deflate=False,
-                            timeout_graceful_shutdown=GRACE, ssl_keyfile=ssl_keyfile, ssl_certfile=ssl_certfile)
+    config = uvicorn.Config(
+        app,
+        host=host,
+        port=port,
+        log_level="info",
+        ws_per_message_deflate=False,
+        timeout_graceful_shutdown=GRACE,
+        ssl_keyfile=ssl_keyfile,
+        ssl_certfile=ssl_certfile,
+    )
     Leaving(config, engine, shutdown_timeout).run()
     if engine.broken:
         raise SystemExit(f"cesium: {engine.broken}")

@@ -8,12 +8,23 @@ MB = 1 << 20
 def lm_scheduler(max_num_batched_tokens=64):
     s = PyScheduler(8 * MB, 2 * MB)
     kv = s.page_class("kv", 512 * 1024)
-    s.register("lm", max_num_batched_tokens=max_num_batched_tokens, max_batch_size=8, autoregressive=True, kv_class=kv, tokens_per_page=4, state_bytes_per_token=1000)
+    s.register(
+        "lm",
+        max_num_batched_tokens=max_num_batched_tokens,
+        max_batch_size=8,
+        autoregressive=True,
+        kv_class=kv,
+        tokens_per_page=4,
+        state_bytes_per_token=1000,
+    )
     return s, kv
 
 
-LM_PLAN = {"nodes": [{"name": "lm", "stepper": "lm", "outputs": ["lm.text"]}],
-           "streams": [{"name": "lm.text"}], "outputs": ["lm.text"]}
+LM_PLAN = {
+    "nodes": [{"name": "lm", "stepper": "lm", "outputs": ["lm.text"]}],
+    "streams": [{"name": "lm.text"}],
+    "outputs": ["lm.text"],
+}
 
 
 def run(s, token, max_ticks=50):
@@ -101,8 +112,11 @@ def test_diffusion_node():
     s = PyScheduler(8 * MB, 2 * MB)
     latent = s.page_class("latent", MB)
     s.register("dit", max_num_batched_tokens=8, max_batch_size=8, steps=3, state_pages=(latent, 2))
-    pipeline = {"nodes": [{"name": "dit", "stepper": "dit", "outputs": ["dit.latents"]}],
-            "streams": [{"name": "dit.latents"}], "outputs": ["dit.latents"]}
+    pipeline = {
+        "nodes": [{"name": "dit", "stepper": "dit", "outputs": ["dit.latents"]}],
+        "streams": [{"name": "dit.latents"}],
+        "outputs": ["dit.latents"],
+    }
     s.open(1, pipeline, {"dit": ("tokens", [207])})
     steps = []
     for _ in range(5):
@@ -147,8 +161,11 @@ def test_a_stream_dated_after_open_holds_its_batch_for_who_is_still_coming():
     comes.  Dated (a call's clock starts with its first frame, and these are later ones), the first waits for the
     second and the two ride one batch: a step is paid for once."""
     ms = 1_000_000
-    pipeline = {"nodes": [{"name": "enc", "stepper": "enc", "inputs": ["mic"], "outputs": ["enc.codes"]}],
-                "streams": [{"name": "mic", "buffer": 8}, {"name": "enc.codes"}], "outputs": ["enc.codes"]}
+    pipeline = {
+        "nodes": [{"name": "enc", "stepper": "enc", "inputs": ["mic"], "outputs": ["enc.codes"]}],
+        "streams": [{"name": "mic", "buffer": 8}, {"name": "enc.codes"}],
+        "outputs": ["enc.codes"],
+    }
     frame = [(("bytes", b"\0\0"), 1)]
 
     def calls(dated: bool) -> list[int]:
@@ -185,8 +202,11 @@ def test_nobody_waits_for_a_call_that_has_not_spoken():
     """A dated call's frame, and a second call open beside it whose microphone has no clock yet (nobody has spoken
     on it).  The step is not held for the silent call: an undated stream promises nothing."""
     ms = 1_000_000
-    pipeline = {"nodes": [{"name": "enc", "stepper": "enc", "inputs": ["mic"], "outputs": ["enc.codes"]}],
-                "streams": [{"name": "mic", "buffer": 8}, {"name": "enc.codes"}], "outputs": ["enc.codes"]}
+    pipeline = {
+        "nodes": [{"name": "enc", "stepper": "enc", "inputs": ["mic"], "outputs": ["enc.codes"]}],
+        "streams": [{"name": "mic", "buffer": 8}, {"name": "enc.codes"}],
+        "outputs": ["enc.codes"],
+    }
     frame = [(("bytes", b"\0\0"), 1)]
     s = PyScheduler(8 * MB, 2 * MB)
     s.register("enc", max_num_batched_tokens=64, max_batch_size=8, stride=1, period=0.01, budget=0.005)

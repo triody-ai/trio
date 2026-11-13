@@ -38,7 +38,13 @@ def orpheus_prompt(tokenizer, text: str, voice: str = "tara") -> list[int]:
     return [START, *tokenizer.encode(f"{voice}: {text}", special=True), END_OF_TEXT, END_OF_PROMPT]
 
 
-ORPHEUS_SAMPLING = {"temperature": 0.6, "top_p": 0.8, "repetition_penalty": 1.3, "max_new": 1200, "eos": [END_OF_SPEECH]}
+ORPHEUS_SAMPLING = {
+    "temperature": 0.6,
+    "top_p": 0.8,
+    "repetition_penalty": 1.3,
+    "max_new": 1200,
+    "eos": [END_OF_SPEECH],
+}
 
 
 class OrpheusCodes(Stepper):
@@ -52,7 +58,9 @@ class OrpheusCodes(Stepper):
     def step(self, steps: list) -> list:
         outs = []
         for r in steps:
-            kept = [t for _, _, (_, v) in r.elements for t in v if AUDIO_BASE <= t < AUDIO_BASE + FRAME_TOKENS * CODEBOOK]
+            kept = [
+                t for _, _, (_, v) in r.elements for t in v if AUDIO_BASE <= t < AUDIO_BASE + FRAME_TOKENS * CODEBOOK
+            ]
             outs.append([(("tokens", [t]), 1) for t in kept])
         return outs
 
@@ -60,7 +68,9 @@ class OrpheusCodes(Stepper):
 class Snac(Stepper):
     """Decode frames of seven codes to 24 kHz PCM16, a frame a step with three frames before it."""
 
-    manifest = Manifest(name="snac", stride=FRAME_TOKENS, lookback=3 * FRAME_TOKENS, max_num_batched_tokens=4096, max_batch_size=64)
+    manifest = Manifest(
+        name="snac", stride=FRAME_TOKENS, lookback=3 * FRAME_TOKENS, max_num_batched_tokens=4096, max_batch_size=64
+    )
 
     def __init__(self, repo: str = "hubertsiuzdak/snac_24khz"):
         self.repo = repo
@@ -83,7 +93,11 @@ class Snac(Stepper):
                 groups[frames].append((i, codes[: frames * FRAME_TOKENS]))
         for frames, items in groups.items():
             c = torch.tensor([codes for _, codes in items], device=self.device).view(len(items), frames, FRAME_TOKENS)
-            layers = [c[:, :, 0], c[:, :, [1, 4]].reshape(len(items), -1), c[:, :, [2, 3, 5, 6]].reshape(len(items), -1)]
+            layers = [
+                c[:, :, 0],
+                c[:, :, [1, 4]].reshape(len(items), -1),
+                c[:, :, [2, 3, 5, 6]].reshape(len(items), -1),
+            ]
             audio = self.model.decode(layers)[:, 0]
             for (i, _), wave in zip(items, audio):
                 pieces = []

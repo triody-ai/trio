@@ -17,10 +17,22 @@ MB = 1 << 20
 def make(path):
     torch.manual_seed(0)
     cfg = transformers.Qwen3_5TextConfig(
-        vocab_size=128, hidden_size=64, intermediate_size=96, num_hidden_layers=4, num_attention_heads=4,
-        num_key_value_heads=2, head_dim=16, max_position_embeddings=256, tie_word_embeddings=False,
-        linear_num_value_heads=4, linear_num_key_heads=2, linear_key_head_dim=8, linear_value_head_dim=8,
-        linear_conv_kernel_dim=4, full_attention_interval=4, attn_output_gate=True,
+        vocab_size=128,
+        hidden_size=64,
+        intermediate_size=96,
+        num_hidden_layers=4,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=16,
+        max_position_embeddings=256,
+        tie_word_embeddings=False,
+        linear_num_value_heads=4,
+        linear_num_key_heads=2,
+        linear_key_head_dim=8,
+        linear_value_head_dim=8,
+        linear_conv_kernel_dim=4,
+        full_attention_interval=4,
+        attn_output_gate=True,
         rope_parameters={"rope_type": "default", "rope_theta": 10000.0, "partial_rotary_factor": 0.5},
     )
     model = transformers.Qwen3_5ForCausalLM(cfg).eval()
@@ -41,7 +53,12 @@ def cesium_generate(path, prompts, n, max_num_batched_tokens=64):
     accs = []
     for p in prompts:
         acc = []
-        engine.open(pipeline.llm("lm"), {"lm": ("tokens", p)}, {"lm": {"max_new": n, "eos": [], "temperature": 0.0}}, on_event=acc.append)
+        engine.open(
+            pipeline.llm("lm"),
+            {"lm": ("tokens", p)},
+            {"lm": {"max_new": n, "eos": [], "temperature": 0.0}},
+            on_event=acc.append,
+        )
         accs.append(acc)
     while engine.step():
         pass

@@ -45,8 +45,13 @@ def produces(r) -> bool:
     return r.kind == "window" or r.denoise_step + 1 == r.num_inference_steps
 
 
-def replay(journal, sessions: int | None = None, cost: dict[str, float] | None = None, pattern: int | None = None,
-           stagger: float = 0.0) -> list[Record]:
+def replay(
+    journal,
+    sessions: int | None = None,
+    cost: dict[str, float] | None = None,
+    pattern: int | None = None,
+    stagger: float = 0.0,
+) -> list[Record]:
     """The records of the journal's run, replayed.  `cost`: by stepper name, what to multiply its steps' cost by.
     `sessions`: that many, the journal's first `pattern` (all of them unless said) taken round and round, each
     round `stagger` seconds after the one before."""
@@ -103,12 +108,19 @@ def replay(journal, sessions: int | None = None, cost: dict[str, float] | None =
             for r in batch.steps:
                 key = (source.get(r.session), batch.stepper)
                 have = made[key]
-                outs.append(pages(core, have[min(taken[r.session, batch.stepper], len(have) - 1)]) if produces(r) and have else None)
+                outs.append(
+                    pages(core, have[min(taken[r.session, batch.stepper], len(have) - 1)])
+                    if produces(r) and have
+                    else None
+                )
                 taken[r.session, batch.stepper] += produces(r)
             core.complete(batch.id, outs, seconds)
         for b in core.schedule(now):
             a, per_row, per_token, least = model[b.stepper]
-            seconds = max(least, a + per_row * len(b.steps) + per_token * sum(len(r.tokens) for r in b.steps)) * scale[b.stepper]
+            seconds = (
+                max(least, a + per_row * len(b.steps) + per_token * sum(len(r.tokens) for r in b.steps))
+                * scale[b.stepper]
+            )
             worker = journal.workers.get(b.stepper, 0)
             lands = max(now, free[worker]) + int(seconds * 1e9)
             free[worker] = lands

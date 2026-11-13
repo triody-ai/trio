@@ -21,40 +21,142 @@ def make(path, head_dim=8):
 
     torch.manual_seed(0)
     # The Triton attention needs heads of 16 or more; the sections split the rotary half (interleaved, text: equal).
-    mrope = {"mrope_section": [head_dim // 4, head_dim // 8, head_dim // 8], "interleaved": True, "mrope_interleaved": True,
-             "rope_type": "default"}
-    text = dict(vocab_size=256, hidden_size=32, intermediate_size=48, num_hidden_layers=2, num_attention_heads=4,
-                num_key_value_heads=2, head_dim=head_dim, max_position_embeddings=512, rope_theta=10000.0, rope_scaling=mrope,
-                num_experts=8, num_experts_per_tok=2, moe_intermediate_size=16, norm_topk_prob=True,
-                decoder_sparse_step=1, mlp_only_layers=[])
-    audio = dict(num_mel_bins=8, encoder_layers=1, encoder_attention_heads=2, encoder_ffn_dim=16, d_model=16,
-                 output_dim=32, n_window=4, n_window_infer=8, conv_chunksize=16, downsample_hidden_size=8)
-    vision = dict(depth=1, hidden_size=16, intermediate_size=16, num_heads=2, out_hidden_size=32, patch_size=16,
-                  spatial_merge_size=2, temporal_patch_size=2, in_channels=3, deepstack_visual_indexes=[0],
-                  num_position_embeddings=16)
-    talker_text = dict(vocab_size=TALKER_VOCAB, hidden_size=16, intermediate_size=24, num_hidden_layers=2,
-                       num_attention_heads=2, num_key_value_heads=1, head_dim=head_dim, max_position_embeddings=512,
-                       rope_theta=10000.0, rope_scaling=mrope, num_experts=8, num_experts_per_tok=2,
-                       moe_intermediate_size=8, norm_topk_prob=True, shared_expert_intermediate_size=12)
-    predictor = dict(vocab_size=CODES, hidden_size=16, intermediate_size=24, num_hidden_layers=2, num_attention_heads=2,
-                     num_key_value_heads=1, head_dim=8, max_position_embeddings=64, rope_theta=10000.0,
-                     num_code_groups=GROUPS)
-    talker = dict(text_config=talker_text, code_predictor_config=predictor, num_code_groups=GROUPS, thinker_hidden_size=32,
-                  accept_hidden_layer=1, codec_pad_id=PAD, codec_bos_id=BOS, codec_eos_token_id=EOS,
-                  codec_nothink_id=NOTHINK, codec_think_bos_id=THINK_BOS, codec_think_eos_id=THINK_EOS,
-                  speaker_id=SPEAKERS, audio_token_id=250, image_token_id=251, video_token_id=252,
-                  vision_start_token_id=253, audio_start_token_id=254, spatial_merge_size=2, position_id_per_seconds=13,
-                  seconds_per_chunk=2)
-    code2wav = dict(codebook_size=CODES, hidden_size=16, intermediate_size=32, num_hidden_layers=1, num_attention_heads=2,
-                    num_key_value_heads=2, num_quantizers=GROUPS, upsample_rates=[2, 2], upsampling_ratios=[2, 2],
-                    decoder_dim=16, sliding_window=72, max_position_embeddings=512)
+    mrope = {
+        "mrope_section": [head_dim // 4, head_dim // 8, head_dim // 8],
+        "interleaved": True,
+        "mrope_interleaved": True,
+        "rope_type": "default",
+    }
+    text = dict(
+        vocab_size=256,
+        hidden_size=32,
+        intermediate_size=48,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=head_dim,
+        max_position_embeddings=512,
+        rope_theta=10000.0,
+        rope_scaling=mrope,
+        num_experts=8,
+        num_experts_per_tok=2,
+        moe_intermediate_size=16,
+        norm_topk_prob=True,
+        decoder_sparse_step=1,
+        mlp_only_layers=[],
+    )
+    audio = dict(
+        num_mel_bins=8,
+        encoder_layers=1,
+        encoder_attention_heads=2,
+        encoder_ffn_dim=16,
+        d_model=16,
+        output_dim=32,
+        n_window=4,
+        n_window_infer=8,
+        conv_chunksize=16,
+        downsample_hidden_size=8,
+    )
+    vision = dict(
+        depth=1,
+        hidden_size=16,
+        intermediate_size=16,
+        num_heads=2,
+        out_hidden_size=32,
+        patch_size=16,
+        spatial_merge_size=2,
+        temporal_patch_size=2,
+        in_channels=3,
+        deepstack_visual_indexes=[0],
+        num_position_embeddings=16,
+    )
+    talker_text = dict(
+        vocab_size=TALKER_VOCAB,
+        hidden_size=16,
+        intermediate_size=24,
+        num_hidden_layers=2,
+        num_attention_heads=2,
+        num_key_value_heads=1,
+        head_dim=head_dim,
+        max_position_embeddings=512,
+        rope_theta=10000.0,
+        rope_scaling=mrope,
+        num_experts=8,
+        num_experts_per_tok=2,
+        moe_intermediate_size=8,
+        norm_topk_prob=True,
+        shared_expert_intermediate_size=12,
+    )
+    predictor = dict(
+        vocab_size=CODES,
+        hidden_size=16,
+        intermediate_size=24,
+        num_hidden_layers=2,
+        num_attention_heads=2,
+        num_key_value_heads=1,
+        head_dim=8,
+        max_position_embeddings=64,
+        rope_theta=10000.0,
+        num_code_groups=GROUPS,
+    )
+    talker = dict(
+        text_config=talker_text,
+        code_predictor_config=predictor,
+        num_code_groups=GROUPS,
+        thinker_hidden_size=32,
+        accept_hidden_layer=1,
+        codec_pad_id=PAD,
+        codec_bos_id=BOS,
+        codec_eos_token_id=EOS,
+        codec_nothink_id=NOTHINK,
+        codec_think_bos_id=THINK_BOS,
+        codec_think_eos_id=THINK_EOS,
+        speaker_id=SPEAKERS,
+        audio_token_id=250,
+        image_token_id=251,
+        video_token_id=252,
+        vision_start_token_id=253,
+        audio_start_token_id=254,
+        spatial_merge_size=2,
+        position_id_per_seconds=13,
+        seconds_per_chunk=2,
+    )
+    code2wav = dict(
+        codebook_size=CODES,
+        hidden_size=16,
+        intermediate_size=32,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        num_key_value_heads=2,
+        num_quantizers=GROUPS,
+        upsample_rates=[2, 2],
+        upsampling_ratios=[2, 2],
+        decoder_dim=16,
+        sliding_window=72,
+        max_position_embeddings=512,
+    )
     cfg = Qwen3OmniMoeConfig(
-        thinker_config=dict(text_config=text, audio_config=audio, vision_config=vision, audio_token_id=250,
-                            image_token_id=251, video_token_id=252, vision_start_token_id=253, audio_start_token_id=254,
-                            user_token_id=USER),
-        talker_config=talker, code2wav_config=code2wav,
-        im_start_token_id=IM_START, im_end_token_id=IM_END, tts_pad_token_id=TTS_PAD, tts_bos_token_id=TTS_BOS,
-        tts_eos_token_id=TTS_EOS, system_token_id=SYSTEM, user_token_id=USER, assistant_token_id=ASSISTANT,
+        thinker_config=dict(
+            text_config=text,
+            audio_config=audio,
+            vision_config=vision,
+            audio_token_id=250,
+            image_token_id=251,
+            video_token_id=252,
+            vision_start_token_id=253,
+            audio_start_token_id=254,
+            user_token_id=USER,
+        ),
+        talker_config=talker,
+        code2wav_config=code2wav,
+        im_start_token_id=IM_START,
+        im_end_token_id=IM_END,
+        tts_pad_token_id=TTS_PAD,
+        tts_bos_token_id=TTS_BOS,
+        tts_eos_token_id=TTS_EOS,
+        system_token_id=SYSTEM,
+        user_token_id=USER,
+        assistant_token_id=ASSISTANT,
     )
     model = Qwen3OmniMoeForConditionalGeneration(cfg).eval()
     with torch.no_grad():
@@ -93,16 +195,31 @@ def hf_run(model, prompt, thinker_new, talker_new, speaker="Ethan"):
     try:
         with torch.no_grad():
             text, wav = model.generate(
-                input_ids=torch.tensor([prompt]), speaker=speaker, thinker_max_new_tokens=thinker_new,
-                talker_max_new_tokens=talker_new, talker_do_sample=False, thinker_do_sample=False,
+                input_ids=torch.tensor([prompt]),
+                speaker=speaker,
+                thinker_max_new_tokens=thinker_new,
+                talker_max_new_tokens=talker_new,
+                talker_do_sample=False,
+                thinker_do_sample=False,
             )
     finally:
         model.code2wav.chunked_decode = decode
-    return text[0, len(prompt):].tolist(), codes[0][0], wav.reshape(-1)
+    return text[0, len(prompt) :].tolist(), codes[0][0], wav.reshape(-1)
 
 
-def cesium_run(path, prompt, thinker_new, talker_new, speaker="ethan", context=64, chunk=25, first=1, tpp=4,
-             device="cpu", overlap=None):
+def cesium_run(
+    path,
+    prompt,
+    thinker_new,
+    talker_new,
+    speaker="ethan",
+    context=64,
+    chunk=25,
+    first=1,
+    tpp=4,
+    device="cpu",
+    overlap=None,
+):
     """Run the pipeline, greedy everywhere: the text, the codes [groups, frames] and the audio.  code2wav decodes
     `chunk` frames a step, the first `first`, each with `context` frames before it (by default more than any
     test's answer: every chunk sees all that came before, as transformers' one decode does).  On several
@@ -111,9 +228,11 @@ def cesium_run(path, prompt, thinker_new, talker_new, speaker="ethan", context=6
     from cesium.engine import Engine, chunk_for
     from cesium.models.qwen3_omni import Code2Wav, Talker, Thinker
 
-    steppers = [Thinker(str(path), dtype=torch.float32, tokens_per_page=tpp),
-                Talker(str(path), dtype=torch.float32, tokens_per_page=tpp),
-                Code2Wav(str(path), chunk=chunk, context=context, first=first)]
+    steppers = [
+        Thinker(str(path), dtype=torch.float32, tokens_per_page=tpp),
+        Talker(str(path), dtype=torch.float32, tokens_per_page=tpp),
+        Code2Wav(str(path), chunk=chunk, context=context, first=first),
+    ]
     engine = Engine(device, memory=64 * MB, chunk_bytes=chunk_for(steppers), overlap=overlap)
     last = len(engine.devices) - 1
     for i, s in enumerate(steppers):
@@ -126,8 +245,10 @@ def cesium_run(path, prompt, thinker_new, talker_new, speaker="ethan", context=6
     engine.open(
         p,
         {t: ("tokens", prompt), k: ("tokens", [-1] * (sum(e - s for s, e in zip(users[::2], users[1::2])) + 9))},
-        {t: {"max_new": thinker_new, "eos": [IM_END], "temperature": 0.0},
-         k: {"max_new": talker_new, "eos": [EOS], "temperature": 0.0, "repetition_penalty": 1.05}},
+        {
+            t: {"max_new": thinker_new, "eos": [IM_END], "temperature": 0.0},
+            k: {"max_new": talker_new, "eos": [EOS], "temperature": 0.0, "repetition_penalty": 1.05},
+        },
         conds={t: ("tokens", [*prompt[-3:], *users]), k: ("tokens", [SPEAKERS[speaker]])},
         on_event=events.append,
     )
@@ -221,7 +342,6 @@ def test_two_gpus_match_transformers(tmp_path):
     torch.testing.assert_close(wav, hf_wav.clamp(-1, 1), atol=2e-3, rtol=0)
 
 
-
 @pytest.mark.gpu
 @torch.inference_mode()
 def test_predictor_graph_matches_eager(tmp_path):
@@ -230,7 +350,10 @@ def test_predictor_graph_matches_eager(tmp_path):
     from cesium.models.qwen3_omni import Talker, Thinker
 
     make(tmp_path, head_dim=16)
-    thinker, talker = Thinker(str(tmp_path), dtype=torch.float32, tokens_per_page=16), Talker(str(tmp_path), dtype=torch.float32, tokens_per_page=16)
+    thinker, talker = (
+        Thinker(str(tmp_path), dtype=torch.float32, tokens_per_page=16),
+        Talker(str(tmp_path), dtype=torch.float32, tokens_per_page=16),
+    )
     engine = Engine("cuda", memory=64 * MB, chunk_bytes=chunk_for([thinker, talker]))
     engine.add(thinker)
     engine.add(talker)
@@ -254,8 +377,11 @@ def test_requests_together_sound_as_alone(tmp_path):
     make(tmp_path)
     prompts = [PROMPT, chat(("user", [61, 2, 9, 9]))]
     alone = [cesium_run(tmp_path, p, thinker_new=6, talker_new=10, context=4, chunk=4) for p in prompts]
-    steppers = [Thinker(str(tmp_path), dtype=torch.float32, tokens_per_page=4),
-                Talker(str(tmp_path), dtype=torch.float32, tokens_per_page=4), Code2Wav(str(tmp_path), chunk=4, context=4)]
+    steppers = [
+        Thinker(str(tmp_path), dtype=torch.float32, tokens_per_page=4),
+        Talker(str(tmp_path), dtype=torch.float32, tokens_per_page=4),
+        Code2Wav(str(tmp_path), chunk=4, context=4),
+    ]
     engine = Engine("cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
     for s in steppers:
         engine.add(s)
@@ -265,16 +391,23 @@ def test_requests_together_sound_as_alone(tmp_path):
     for prompt in prompts:
         users = user_spans(prompt)
         engine.open(
-            p, {t: ("tokens", prompt), k: ("tokens", [-1] * (sum(e - s for s, e in zip(users[::2], users[1::2])) + 9))},
-            {t: {"max_new": 6, "eos": [IM_END], "temperature": 0.0},
-             k: {"max_new": 10, "eos": [EOS], "temperature": 0.0, "repetition_penalty": 1.05}},
-            conds={t: ("tokens", [*prompt[-3:], *users]), k: ("tokens", [SPEAKERS["ethan"]])}, on_event=events.append)
+            p,
+            {t: ("tokens", prompt), k: ("tokens", [-1] * (sum(e - s for s, e in zip(users[::2], users[1::2])) + 9))},
+            {
+                t: {"max_new": 6, "eos": [IM_END], "temperature": 0.0},
+                k: {"max_new": 10, "eos": [EOS], "temperature": 0.0, "repetition_penalty": 1.05},
+            },
+            conds={t: ("tokens", [*prompt[-3:], *users]), k: ("tokens", [SPEAKERS["ethan"]])},
+            on_event=events.append,
+        )
     while engine.step():
         pass
     for session, (text, _, wav) in zip(sorted({e[1] for e in events}), alone):
         assert [e[5][1][0] for e in events if e[0] == "output" and e[1] == session and e[2] == "thinker.text"] == text
         pcm = b"".join(e[5][1] for e in events if e[0] == "output" and e[1] == session and e[2] == "code2wav.audio")
-        torch.testing.assert_close(torch.frombuffer(bytearray(pcm), dtype=torch.int16).float() / 32767, wav, atol=1e-4, rtol=0)
+        torch.testing.assert_close(
+            torch.frombuffer(bytearray(pcm), dtype=torch.int16).float() / 32767, wav, atol=1e-4, rtol=0
+        )
 
 
 @pytest.mark.gpu
@@ -293,4 +426,3 @@ def test_code2wav_graphs_are_the_eager_decode(tmp_path):
         codes = torch.randint(0, CODES, (B, GROUPS, L), device="cuda", generator=g)
         eager = wav.model(codes).reshape(B, -1)
         torch.testing.assert_close(wav.decode(codes), eager, atol=1e-4, rtol=0)
-
