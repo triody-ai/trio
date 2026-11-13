@@ -56,7 +56,7 @@ touched; they are a few seconds where the whole is minutes:
 | Touched | Run |
 |---|---|
 | `core/` | `cargo test`, then `pytest tests/core tests/engine` |
-| a model (`python/cesium/models/x.py`) | its file: `pytest tests/models/test_x.py` |
+| a model (`python/cesium/models/x.py`, or `x/`) | its file, or files: `pytest tests/models/test_x.py`, `pytest tests/models -k x` |
 | a kernel | the model tests that select it, with and without `CESIUM_REFERENCE_KERNELS=1`; on a GPU, `pytest tests/kernels` |
 | the engine, a worker, `graph.py` | `pytest tests/engine` |
 | `server.py`, `front.py`, `videos.py`, a call | `pytest tests/serving` |
