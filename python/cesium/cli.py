@@ -357,10 +357,11 @@ def bench(a: argparse.Namespace) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    from . import catalog
+    from . import __version__, catalog
     from .models import loader
 
     p = argparse.ArgumentParser(prog="cesium")
+    p.add_argument("--version", action="version", version=f"cesium {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     m = sub.add_parser("models", help="what cesium serves: each pipeline, and a model to try it with")

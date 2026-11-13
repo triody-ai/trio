@@ -82,3 +82,12 @@ def test_this_tree_states_its_version_once_and_shows_it_where_a_server_is_shown(
     """The version is core/Cargo.toml's; pyproject.toml takes it from there, and the pages that show what a
     server prints show that version.  (Whether it is tagged already is the release's to ask, not a test's.)"""
     assert release.problems(ROOT) == []
+
+
+def test_cesium_says_its_version(capsys):
+    from cesium import __version__, cli
+
+    with pytest.raises(SystemExit) as left:
+        cli.main(["--version"])
+    assert left.value.code == 0 and capsys.readouterr().out.strip() == f"cesium {__version__}"
+    assert __version__ == release.version()  # the package that is installed was built from this tree
