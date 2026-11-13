@@ -26,7 +26,7 @@ def decode_wav(data: bytes) -> tuple[np.ndarray, int]:
     elif width == 1:
         x = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128) / 128
     elif width == 4:
-        x = np.frombuffer(raw, dtype=np.int32).astype(np.float32) / 2147483648
+        x = np.frombuffer(raw, dtype=np.int32).astype(np.float32) / np.float32(2147483648)
     else:
         raise ValueError(f"{width * 8}-bit WAV is not supported")
     if channels > 1:
