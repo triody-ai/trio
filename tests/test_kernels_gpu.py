@@ -214,10 +214,13 @@ def test_moe_matches_reference(tokens, experts, top_k, dtype):
     gate_up = torch.randn(experts, 2 * I, H, device="cuda", dtype=dtype, generator=g) / 16
     down = torch.randn(experts, H, I, device="cuda", dtype=dtype, generator=g) / 10
     expected = reference.moe(x, router, gate_up, down, top_k, True)
-    assert select("attention", torch.device("cuda")) is paged.attention, "a reference registered ahead of a kernel"
     got = moe.moe(x, router, gate_up, down, top_k, True)
     tol = 2e-2 if dtype == torch.bfloat16 else 1e-3
     torch.testing.assert_close(got.float(), expected.float(), atol=tol, rtol=tol)
+
+
+def test_a_kernel_is_selected_ahead_of_its_reference():
+    assert select("attention", torch.device("cuda")) is paged.attention, "a reference registered ahead of a kernel"
 
 
 @torch.inference_mode()  # as the engine captures
@@ -284,12 +287,13 @@ def test_dit_passes_fused_make_what_the_unfused_ones_do():
         got, reference.modulated_norm(x, w, 1e-5, mod[:, 0], mod[:, 1], which.long()), atol=2**-6, rtol=2**-7
     )
 
-    h = torch.randn_like(x)
-    want = x.clone()
-    for m, lo, hi in zip(runs.tolist(), bounds, bounds[1:]):
-        want[lo:hi].add_(h[lo:hi].clone().mul_(mod[m, 2]))
-    dit.gated_add(x, h, mod[:, 2], which)
-    assert torch.equal(x, want)
+    g = torch.Generator(device="cuda").manual_seed(1)
+    h = torch.randn(x.shape, device="cuda", generator=g).bfloat16()
+    for alpha in (1.0, 0.5):  # 0.5: h a GEMM's output short of its weight's scale
+        want = x.clone()
+        reference.gated_add(want, h, mod[:, 2], which.long(), alpha)
+        dit.gated_add(x, h, mod[:, 2], which, alpha)
+        assert torch.equal(x, want)
 
 
 @pytest.mark.parametrize("size,rope", [(1, False), (1, True), (2, True), (4, True), (7, True)])
@@ -316,20 +320,21 @@ def test_qkv_heads_lays_out_the_shares_normed_and_rotated(size, rope):
 def test_fp8_rows_quantize_as_the_reference_does(k):
     """The one-pass Triton row quantizer gives the reference's scales exactly, and its float8 codes but for a few
     in a thousand a step apart (the hardware's conversion and torch's: 0.26-0.32% on an L4); the GEMM over them
-    is near the exact product."""
-    from cesium.kernels import dit, reference
+    is near the reference's, the codes a step apart all that is between the two."""
+    from cesium.kernels import dit
 
-    x = torch.randn(1000, k, device="cuda", dtype=torch.bfloat16) * 3
+    g = torch.Generator(device="cuda").manual_seed(k)
+    x = torch.randn(1000, k, device="cuda", dtype=torch.bfloat16, generator=g) * 3
     q, scale = dit.quantize_rows(x)
     q_ref, scale_ref = reference.quantize_rows(x)
     assert torch.equal(scale, scale_ref)
     apart = (q.view(torch.uint8).int() - q_ref.view(torch.uint8).int()).abs()
     assert apart.max().item() <= 1 and (apart > 0).float().mean().item() < 1e-2
-    w = torch.randn(512, k, device="cuda", dtype=torch.bfloat16)
+    w = torch.randn(512, k, device="cuda", dtype=torch.bfloat16, generator=g)
     wq, ws = reference.quantize_rows(w)
-    exact = x.float() @ w.float().T
     got = dit.fp8_linear(x, wq, ws).float()
-    assert ((got - exact).norm() / exact.norm()).item() < 0.06
+    want = reference.fp8_linear(x, wq, ws).float()
+    assert ((got - want).norm() / want.norm()).item() < 0.03
 
 
 @pytest.mark.parametrize("gated", [False, True])
@@ -468,14 +473,15 @@ def test_vsa_s_top_k_is_torch_s():
 
 
 def test_a_float32_residual_update_is_addcmul_s():
-    """The video VAE's residual h + y * scale in one pass is torch's addcmul, a bfloat16 y promoted."""
+    """The video VAE's residual h + y * scale in one pass is the reference's, torch's addcmul, a bfloat16 y
+    promoted."""
     from cesium.kernels import dit
 
     g = torch.Generator(device="cuda").manual_seed(0)
     h = torch.randn(7, 1285, 2048, device="cuda", generator=g)
     y = torch.randn(7, 1285, 2048, device="cuda", dtype=torch.bfloat16, generator=g)
     scale = torch.randn(2048, device="cuda", generator=g)
-    torch.testing.assert_close(dit.scaled_add(h, y, scale), torch.addcmul(h, y, scale), rtol=1e-6, atol=1e-6)
+    torch.testing.assert_close(dit.scaled_add(h, y, scale), reference.scaled_add(h, y, scale), rtol=1e-6, atol=1e-6)
 
 
 def test_native_vsa_s_slots_are_the_references_and_its_fine_pass_too():
