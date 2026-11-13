@@ -81,10 +81,24 @@ def test_ddim_step_matches_diffusers(tmp_path):
         torch.testing.assert_close(dit.ddim(x, eps, torch.tensor([t, t])), want, atol=1e-5, rtol=1e-5)
 
 
-class LatentStats(Stepper):
-    """Stands in for a VAE: reports the latent it was handed."""
+def diffusers_denoise(model, label, seed, steps, guidance):
+    """The latent diffusers' loop leaves from the noise of `seed`, as its DiTPipeline runs it: the class and the
+    null one side by side, their predictions guided, the learned variance dropped, a DDIM step."""
+    sched = diffusers.DDIMScheduler(**SCHEDULER)
+    sched.set_timesteps(steps)
+    x = torch.randn(4, 8, 8, generator=torch.Generator().manual_seed(seed))[None]
+    labels = torch.tensor([label, model.config.num_embeds_ada_norm])  # the null class is the one past the last
+    with torch.no_grad():
+        for t in sched.timesteps:
+            cond, uncond = model(torch.cat([x, x]), timestep=t.expand(2), class_labels=labels).sample[:, :4].chunk(2)
+            x = sched.step(uncond + guidance * (cond - uncond), t, x).prev_sample
+    return x[0]
 
-    manifest = Manifest(name="stats", stride=1, max_num_batched_tokens=16, max_batch_size=16)
+
+class Latent(Stepper):
+    """Stands in for a VAE: gives back the latent it was handed."""
+
+    manifest = Manifest(name="latent", stride=1, max_num_batched_tokens=16, max_batch_size=16)
 
     def bind(self, b: Binding) -> None:
         self.arena = b.arena
@@ -95,22 +109,32 @@ class LatentStats(Stepper):
             ((_, _, (_, cls, pages)),) = r.elements
             view = self.arena.pages(cls, (4, 8, 8), torch.float32)
             z = view[pages[0] // view.shape[1], pages[0] % view.shape[1]]
-            outs.append([(("bytes", f"{z.abs().mean():.3f}".encode()), 1)])
+            outs.append([(("bytes", z.numpy().tobytes()), 1)])
         return outs
 
 
-def test_diffusion_pipeline_hands_the_latent_on(tmp_path):
-    make(tmp_path)
-    engine, dit = bound(tmp_path, steps=3)
-    engine.add(LatentStats())
+def test_the_latent_handed_on_is_the_one_diffusers_denoises(tmp_path):
+    """Two sessions denoised side by side, each from its seed's noise toward its class: the latent the decoder is
+    handed is the one diffusers' loop leaves, and the pages of state go back."""
+    model = make(tmp_path)
+    engine, dit = bound(tmp_path, steps=3, guidance=4.0)
+    engine.add(Latent())
     events = []
-    p = pipeline.diffusion("dit", decoder="stats")
+    p = pipeline.diffusion("dit", decoder="latent")
     before = engine.core.available(dit.binding.state_class)
-    engine.open(p, {"dit": ("tokens", [7, 123])}, on_event=events.append)
-    engine.open(p, {"dit": ("tokens", [3])}, on_event=events.append)
+    asked = {
+        engine.open(p, {"dit": ("tokens", [label, seed])}, on_event=events.append): (label, seed)
+        for label, seed in [(7, 123), (3, 5)]
+    }
     while engine.step():
         pass
     out = [e for e in events if e[0] == "output"]
-    assert len(out) == 2 and all(float(e[5][1]) > 0 for e in out)
+    assert sorted(e[1] for e in out) == sorted(asked)
+    for e in out:
+        label, seed = asked[e[1]]
+        got = torch.frombuffer(bytearray(e[5][1]), dtype=torch.float32).view(4, 8, 8)
+        want = diffusers_denoise(model, label, seed, steps=3, guidance=4.0)
+        # A random model's latent grows to tens over the steps, and float32's rounding with it.
+        torch.testing.assert_close(got, want, atol=2e-3, rtol=1e-4)
     assert sum(e[0] == "finished" for e in events) == 2
     assert engine.core.available(dit.binding.state_class) == before

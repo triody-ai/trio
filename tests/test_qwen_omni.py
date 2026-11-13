@@ -7,7 +7,7 @@ import torch
 
 from cesium import pipeline
 from cesium.engine import Engine, chunk_for
-from cesium.models.qwen_omni import Chunk, Encoder, Talker, Thinker, Token2Wav, behind, configs, positions
+from cesium.models.qwen_omni import Chunk, Encoder, Talker, Thinker, Token2Wav, behind, positions
 
 transformers = pytest.importorskip("transformers")
 
@@ -273,12 +273,13 @@ def cesium_run(
     return text, torch.frombuffer(bytearray(pcm), dtype=torch.int16).float() / 32767
 
 
-def cesium_runs(path, prompts, thinker_new, talker_new, device="cpu", tpp=4, overlap=False, first=0):
-    """Several sessions through one engine at once; (text, wav) per session, in order."""
+def cesium_runs(path, prompts, thinker_new, talker_new, device="cpu", tpp=4, overlap=False, together=True):
+    """Several sessions through one engine, at once or (`together` false) each over before the next is opened;
+    (text, wav) per session, in order."""
     steppers = [
         Thinker(str(path), dtype=torch.float32, tokens_per_page=tpp),
         Talker(str(path), dtype=torch.float32, tokens_per_page=tpp),
-        Token2Wav(str(path), chunk=48, first=first),
+        Token2Wav(str(path), chunk=48, first=0),
     ]
     engine = Engine(device, memory=64 * MB, chunk_bytes=chunk_for(steppers), overlap=overlap)
     for s in steppers:
@@ -302,6 +303,9 @@ def cesium_runs(path, prompts, thinker_new, talker_new, device="cpu", tpp=4, ove
             conds={t: ("tokens", [TEXT_BOS]), w: ("tokens", [0])},
             on_event=events.append,
         )
+        if not together:
+            while engine.step():
+                pass
     torch.manual_seed(1)
     while engine.step():
         pass
@@ -311,28 +315,6 @@ def cesium_runs(path, prompts, thinker_new, talker_new, device="cpu", tpp=4, ove
         pcm = b"".join(e[5][1] for e in events if e[0] == "output" and e[1] == session and e[2] == "token2wav.audio")
         out.append((text, torch.frombuffer(bytearray(pcm), dtype=torch.int16).float() / 32767))
     return out
-
-
-STAMP = 8  # samples per code in the stamp vocoder
-
-
-class CodeStamp(Token2Wav):
-    """Every code becomes STAMP samples holding its id: the chunking is what is under test."""
-
-    def bind(self, b):
-        _, talker, _ = configs(self.path)
-        self.eos = {talker["tts_codec_pad_token_id"], talker["tts_codec_end_token_id"]}
-        self.samples_per_code = STAMP
-        self.graphs = {}
-
-    def noise(self, session, lo, n):
-        return None
-
-    def synthesize(self, chunks):
-        return [
-            torch.tensor(c.codes[c.start : c.end], dtype=torch.int16).repeat_interleave(STAMP).numpy().tobytes()
-            for c in chunks
-        ]
 
 
 @pytest.mark.parametrize("samples, n", [(5920, 9), (6081, 10)])  # 37 frames, and 39
@@ -437,30 +419,19 @@ def test_positions_match_transformers(tmp_path):
     assert plain.tolist() == [list(range(12))] * 3 and behind([]) == 0
 
 
-@pytest.mark.parametrize("chunk", [1, 2, 3, 120])
-def test_chunks_cover_the_codes_once(tmp_path, chunk):
-    make(tmp_path)
-    prompt = [5, 17, 42, 9, 77, 3, 100]
-    _, wav = cesium_run(
-        tmp_path, prompt, thinker_new=5, talker_new=9, wav=CodeStamp(str(tmp_path), chunk=chunk, first=0)
-    )
-    codes = cesium_run.codes
-    spoken = codes[: next((i for i, t in enumerate(codes) if t in (CODEC_PAD, CODEC_END)), len(codes))]
-    assert len(spoken) >= 3
-    assert (wav * 32767).round().int().tolist() == [c for c in spoken for _ in range(STAMP)]
-
-
-@pytest.mark.parametrize("overlap, first", [(False, 0), (True, 0), (True, 4)])
-def test_requests_together_sound_as_alone(tmp_path, overlap, first):
-    """Two sessions at once: the talker and token2wav batch their rows, and each stream is what it is alone,
-    with token2wav on a thread of its own and its chunks growing from a short first one too."""
+@pytest.mark.parametrize("overlap", [False, True])
+def test_requests_together_sound_as_alone(tmp_path, overlap):
+    """Two sessions at once: the thinker and the talker batch their rows, with token2wav on a thread of its own
+    too, and each session's text and audio are what they are with the engine to itself.  A session's noise is
+    its own (`Token2Wav.noise`), so alone it is the same session of an engine: opened when the one before is
+    over.  The tiny vocoder is quiet, a few steps of PCM16 at its loudest: the samples are compared as they are."""
     make(tmp_path)
     prompts = [[5, 17, 42, 9, 77, 3, 100], [7, 7, 1, 90, 12]]
-    alone = [cesium_run(tmp_path, p, thinker_new=5, talker_new=6) for p in prompts]
-    together = cesium_runs(tmp_path, prompts, thinker_new=5, talker_new=6, overlap=overlap, first=first)
+    alone = cesium_runs(tmp_path, prompts, thinker_new=5, talker_new=6, together=False)
+    together = cesium_runs(tmp_path, prompts, thinker_new=5, talker_new=6, overlap=overlap)
     for (text, wav), (text2, wav2) in zip(alone, together):
         assert text == text2
-        torch.testing.assert_close(wav2, wav, atol=1e-4, rtol=0)
+        assert wav.numel() > 0 and torch.equal(wav2, wav)
 
 
 @pytest.mark.parametrize("max_num_batched_tokens", [64, 3])

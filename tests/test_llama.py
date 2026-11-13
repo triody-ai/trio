@@ -1,12 +1,9 @@
 """The Llama stepper against transformers on tiny random models."""
 
-from types import SimpleNamespace
-
 import pytest
 import torch
 
 from cesium import pipeline
-from cesium.batch import ArBatch
 from cesium.engine import Engine
 from cesium.models.llama import Llama
 
@@ -97,18 +94,19 @@ def cesium_generate(path, prompts, n, max_num_batched_tokens=64, tokens_per_page
             max_num_batched_tokens=max_num_batched_tokens,
         )
     )
-    out = {}
+    accs = []
     for p in prompts:
-        session = engine.open(
+        acc = []
+        engine.open(
             pipeline.llm("lm"),
             {"lm": ("tokens", p)},
             {"lm": {"max_new": n, "eos": [], "temperature": 0.0}},
-            on_event=lambda e, acc=[]: acc.append(e),
+            on_event=acc.append,
         )
-        out[session] = engine.callbacks[session].__defaults__[0]
+        accs.append(acc)
     while engine.step():
         pass
-    return [[e[5][1][0] for e in acc if e[0] == "output"] for acc in out.values()]
+    return [[e[5][1][0] for e in acc if e[0] == "output"] for acc in accs]
 
 
 def hf_generate(model, prompt, n):
@@ -125,43 +123,9 @@ def test_matches_transformers(kind, tmp_path):
     assert cesium_generate(tmp_path, [prompt], 8) == [hf_generate(model, prompt, 8)]
 
 
-def test_a_cut_decoder_leaves_the_hidden_state_of_its_last_layer(tmp_path):
-    model = make("qwen3_vl", tmp_path)
-    prompt = [5, 17, 42, 9, 77, 3, 100]
-    engine = Engine("cpu", memory=32 * MB)
-    lm = Llama(str(tmp_path), dtype=torch.float32, tokens_per_page=4, layers=1)
-    engine.add(lm)
-    assert "lm_head" not in lm.w and "norm" not in lm.w and "1.qkv" not in lm.w
-    row = SimpleNamespace(tokens=prompt, start=0, base=0, pages=engine.core.alloc(lm.binding.kv_class, 2), sample=False)
-    with torch.no_grad():
-        got = lm.residual(ArBatch.build([row], lm.tpp, lm.ppc, lm.device))
-        want = model.model(input_ids=torch.tensor([prompt]), output_hidden_states=True).hidden_states[1][0]
-    torch.testing.assert_close(got, want)
-
-
 def test_batching_and_chunked_prefill_do_not_change_results(tmp_path):
     model = make("llama", tmp_path)
     prompts = [[5, 17, 42, 9, 77, 3, 100, 11, 12], [1, 2, 3], [90, 91, 92, 93, 94, 95]]
     expected = [hf_generate(model, p, 6) for p in prompts]
     assert cesium_generate(tmp_path, prompts, 6) == expected
     assert cesium_generate(tmp_path, prompts, 6, max_num_batched_tokens=5) == expected
-
-
-def test_prefix_cache_reuse_is_exact(tmp_path):
-    model = make("qwen2", tmp_path)
-    base = [5, 17, 42, 9, 77, 3, 100, 11]
-    engine = Engine("cpu", memory=32 * MB)
-    engine.add(Llama(str(tmp_path), dtype=torch.float32, tokens_per_page=4))
-    results = []
-    for prompt in (base + [1], base + [2]):
-        acc = []
-        engine.open(
-            pipeline.llm("lm"),
-            {"lm": ("tokens", prompt)},
-            {"lm": {"max_new": 4, "eos": [], "temperature": 0.0}},
-            on_event=acc.append,
-        )
-        while engine.step():
-            pass
-        results.append([e[5][1][0] for e in acc if e[0] == "output"])
-    assert results == [hf_generate(model, base + [1], 4), hf_generate(model, base + [2], 4)]

@@ -11,14 +11,14 @@ import numpy as np
 import pytest
 import torch
 
-moshi_pkg = pytest.importorskip("moshi")
-from moshi.models import lm as kyutai  # noqa: E402
+pytest.importorskip("moshi")
+from moshi.models import lm as kyutai
 
-from cesium import pipeline  # noqa: E402
-from cesium.engine import Engine, chunk_for  # noqa: E402
-from cesium.graph import position_rows  # noqa: E402
-from cesium.models import moshi as pp  # noqa: E402
-from cesium.stepper import Binding, Manifest, Stepper  # noqa: E402
+from cesium import pipeline
+from cesium.engine import Engine, chunk_for
+from cesium.graph import position_rows
+from cesium.models import moshi as pp
+from cesium.stepper import Binding, Manifest, Stepper
 
 MB = 1 << 20
 DIM, LAYERS, HEADS, FFN = 64, 2, 4, 176

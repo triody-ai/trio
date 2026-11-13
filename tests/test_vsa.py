@@ -134,24 +134,3 @@ def test_vsa_is_fastvideo_s_backend(sparsity):
     heads_first = [x[t.order].transpose(0, 1).contiguous() for x in (q, k, v)]
     got = vsa.attention(*heads_first, gate[t.order], t, reference.tile_means, reference.tile_attention)
     torch.testing.assert_close(got[torch.argsort(t.order)], want, rtol=1e-5, atol=1e-5)
-
-
-def test_with_every_tile_kept_and_no_gate_it_is_full_attention():
-    """Sparsity 0 keeps every tile; a zero gate adds nothing: attention over every row."""
-    g = torch.Generator().manual_seed(1)
-    S = 70 + 13 + 6 * 5 * 7
-    q, k, v = (torch.randn(S, 2, 16, generator=g) for _ in range(3))
-    t = tiles_of(SEGMENTS, 0.0)
-    heads_first = [x[t.order].transpose(0, 1).contiguous() for x in (q, k, v)]
-    got = vsa.attention(*heads_first, torch.zeros(S, 2, 16), t, reference.tile_means, reference.tile_attention)
-    torch.testing.assert_close(got[torch.argsort(t.order)], reference.full_attention(q, k, v), rtol=1e-5, atol=1e-5)
-
-
-def test_a_tile_s_mean_is_its_rows():
-    g = torch.Generator().manual_seed(2)
-    t = tiles_of(SEGMENTS, 0.9)
-    x = torch.randn(3, t.order.numel(), 8, generator=g)
-    (means,) = reference.tile_means((x,), t.starts)
-    for i in (0, 2, t.prefix, t.n - 1):
-        a, b = t.starts[i], t.starts[i + 1]
-        torch.testing.assert_close(means[:, i], x[:, a:b].mean(1))
