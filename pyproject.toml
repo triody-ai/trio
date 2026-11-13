@@ -48,8 +48,8 @@ target-version = "py310"
 src = ["python"]
 
 [tool.ruff.lint]
-# A rule is here because it finds a defect (F, B) or ends an argument (E, W, I, UP).  A rule of taste is not.
-select = ["E", "F", "W", "I", "B", "UP", "RUF100"]
+# A rule is here because it finds a defect (F, B, BLE) or ends an argument (E, W, I, UP).  A rule of taste is not.
+select = ["E", "F", "W", "I", "B", "BLE", "UP", "RUF100"]
 ignore = [
     "E501",  # the formatter keeps the lines; a comment or a string it leaves long is its author's
     "E741",  # l, O, I: the names the math has

@@ -73,10 +73,10 @@ def _serve(model: str, pipeline: str, memory: float = 0.9, **kw):
     import time
 
     import httpx
-    import uvicorn
-    from cesium.server import Server, create_app
-
     import torch
+    import uvicorn
+
+    from cesium.server import Server, create_app
 
     # Two GPUs or more: the thinker on the first, the rest on the second, as cesium serve --device puts them.
     two = torch.cuda.device_count() > 1
@@ -449,6 +449,7 @@ def _ditbench(model: str) -> dict:
     import time
 
     import torch
+
     from cesium.engine import Engine
     from cesium.models.qwen_omni import RIGHT, Chunk, Token2Wav
 
@@ -497,6 +498,7 @@ def probe3(model: str, question: str) -> dict:
     import time
 
     import torch
+
     from cesium.server import Server, _sampling
 
     batches = collections.Counter()
@@ -534,13 +536,13 @@ def costs(model: str) -> dict:
     decode step by part (each part synchronized, so the parts add up to a little more than a step)."""
     import collections
     import random
+    import threading
     import time
 
     import torch
+
     from cesium.models import qwen3_omni
     from cesium.server import Server, _sampling
-
-    import threading
 
     server = Server(model, device="cuda:0,cuda:1", memory=(0.9, 0.6), pipeline="qwen3-omni")
     server.start()
@@ -635,7 +637,7 @@ def saturate(
     import time
 
     import torch
-    from cesium.kernels import sample as sampling_kernels
+
     from cesium.models import qwen3_omni
     from cesium.server import Server, _sampling
 
@@ -709,7 +711,7 @@ def saturate(
             [],
         )
 
-        def on(e, at=time.perf_counter()):
+        def on(e, at=time.perf_counter()):  # noqa: B008  (the moment it was asked)
             if e[0] == "output" and e[2] == "code2wav.audio" and e[1] not in firsts:
                 firsts[e[1]] = time.perf_counter() - at
             if e[0] != "output":
@@ -738,6 +740,7 @@ def predbench(model: str) -> dict:
     import time
 
     import torch
+
     from cesium.kernels import reference
     from cesium.models import loader
     from cesium.models.qwen3_omni import CodePredictor, config
@@ -789,6 +792,7 @@ def moebench(sizes: tuple = (512, 2500, 7500)) -> dict:
     import itertools
 
     import torch
+
     from cesium.kernels import moe
 
     E, H, I, k = 128, 2048, 768, 8
@@ -834,13 +838,8 @@ def decode_gap(model: str) -> dict:
     arena on the second GPU as served): each piece timed on the host, the GPU synchronized only where the
     step itself waits for it."""
     import collections
-    import random
     import time
 
-    import torch
-    from cesium import pipeline
-    from cesium.engine import Engine, chunk_for
-    from cesium.models.qwen3_omni import Thinker
     from cesium.server import Server, _sampling
 
     server = Server(model, device="cuda:0,cuda:1", memory=(0.9, 0.6), pipeline="qwen3-omni")
@@ -861,7 +860,6 @@ def decode_gap(model: str) -> dict:
     thinker._emit = timed("emit to talker", thinker._emit)
     thinker.text = timed("text projection", thinker.text)
     engine.core_tick = engine.core.tick
-    rng = random.Random(0)
     prompt = server.tok.encode(
         server.tok.chat([{"role": "user", "content": "Tell me a long story."}], add_generation_prompt=True)
     )
@@ -875,7 +873,6 @@ def decode_gap(model: str) -> dict:
     )
     engine.open(*sub[:3], clocks=sub[3], conds=sub[4])
     steps = 0
-    t_total = 0.0
     import types
 
     orig_run = engine._run
@@ -886,7 +883,6 @@ def decode_gap(model: str) -> dict:
         parts[f"{self.steppers[batch.stepper].manifest.name} batch (all of it)"] += (time.perf_counter() - t) * 1e3
 
     engine._run = types.MethodType(run, engine)
-    tick = engine.core.tick
     t0 = time.perf_counter()
     while engine.step():
         steps += 1
@@ -912,6 +908,7 @@ def prefill_profile(model: str) -> dict:
     import time
 
     import torch
+
     from cesium import pipeline
     from cesium.engine import Engine, chunk_for
     from cesium.models.qwen3_omni import Thinker

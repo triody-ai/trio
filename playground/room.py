@@ -207,7 +207,7 @@ class Room:
         try:
             m = (await http.get(f"{self.api_base}/v1/models")).json()["data"][0]
             kind, self.model, self.voices = kind_of(m.get("pipelines") or []), m["id"], m.get("voices") or []
-        except Exception:
+        except Exception:  # noqa: BLE001  (no server there, or not one of these: a room of no kind)
             kind = None
         if kind != self.kind:  # another server at the same address: the room starts over
             self.run(False)
@@ -382,7 +382,7 @@ class Room:
                 wait = 0.5 + random.random()
             except asyncio.CancelledError:
                 raise
-            except Exception as err:  # the server refused it, or is gone: say so, and try again in a while
+            except Exception as err:  # noqa: BLE001  (the server refused it, or is gone: say so, and try again)
                 s.state, s.note = "refused", f"{type(err).__name__}: {err}"[:200]
                 self.note = s.note
                 wait = 5.0
@@ -520,5 +520,5 @@ class Room:
 def refusal(body: bytes) -> str:
     try:
         return json.loads(body)["error"]["message"]
-    except Exception:
+    except (ValueError, KeyError, TypeError):  # not JSON, or not an error's shape
         return body.decode(errors="replace")[:200] or "refused"

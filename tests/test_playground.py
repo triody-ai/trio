@@ -17,7 +17,7 @@ from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route, WebSocketRoute
 
 pytest.importorskip("websockets")
-import websockets  # noqa: E402
+import websockets
 
 spec = importlib.util.spec_from_file_location("playground_app", Path(__file__).parent.parent / "playground" / "app.py")
 playground = importlib.util.module_from_spec(spec)

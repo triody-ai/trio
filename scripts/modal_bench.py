@@ -13,8 +13,8 @@ import json
 from pathlib import Path
 
 import modal
-
-from modal_gpu import hf_cache, image as cesium_image
+from modal_gpu import hf_cache
+from modal_gpu import image as cesium_image
 
 ROOT = Path(__file__).resolve().parent.parent
 RULER = ROOT / "python" / "cesium" / "bench"  # the ruler imports no engine: it goes into vLLM's image as it is

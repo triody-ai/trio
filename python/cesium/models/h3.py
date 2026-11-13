@@ -35,12 +35,12 @@ import torch
 import torch.nn.functional as F
 
 from .. import video
-from ..video import Behind
 from ..arena import weight_bytes
 from ..batch import ArBatch
 from ..group import Group
 from ..kernels import native, select
 from ..stepper import Binding, Manifest, Stepper
+from ..video import Behind
 from . import loader, vsa
 from .llama import Llama
 from .snac import adopt

@@ -6,11 +6,10 @@ import json
 import pytest
 import torch
 from starlette.testclient import TestClient
+from test_qwen3_omni import ASSISTANT, IM_END, IM_START, NEWLINE, SYSTEM, USER, chat, hf_run, make
 from tokenizers import Tokenizer, models, pre_tokenizers
 
 from cesium.server import Server, create_app
-
-from test_qwen3_omni import ASSISTANT, IM_END, IM_START, NEWLINE, SYSTEM, USER, chat, hf_run, make
 
 transformers = pytest.importorskip("transformers")
 

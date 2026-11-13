@@ -188,9 +188,6 @@ def reference(hf_token: str) -> str:
 
 def _engine(slots: int, dtype=None, memory: float = 0.8):
     """cesium's engine on the device with the three steppers."""
-    import os
-
-    import torch
 
     from cesium.engine import Engine, chunk_for
     from cesium.models.moshi import MimiDecoder, MimiEncoder, Moshi
@@ -649,7 +646,6 @@ def probe(graphs: bool = True) -> str:
     faulthandler.dump_traceback_later(60, repeat=True, file=sys.stderr)
     logging.basicConfig(level=logging.DEBUG, format="%(threadName)s %(message)s", stream=sys.stdout)
     logging.getLogger("torch").setLevel(logging.WARNING)
-    from cesium import pipeline
 
     wav = str(RUNS / f"input_{int(SECONDS)}s.wav")
     engine, moshi = _engine(slots=4, memory=0.7)

@@ -30,7 +30,6 @@ from typing import Literal
 
 import aiohttp
 import numpy as np
-
 from livekit import rtc
 from livekit.agents import APIConnectionError, llm, utils
 from livekit.agents.types import NOT_GIVEN, NotGivenOr

@@ -19,7 +19,7 @@ from pathlib import Path
 from livekit.agents import Agent, AgentSession, JobContext, WorkerOptions, cli
 
 sys.path.insert(0, str(Path(__file__).parent))  # a program, not a package: the plugin is beside it
-from cesium_livekit import RealtimeModel  # noqa: E402
+from cesium_livekit import RealtimeModel
 
 #: Who the model is.  A call's instructions are said once, when it begins.
 INSTRUCTIONS = os.environ.get("CESIUM_INSTRUCTIONS", "You are a wise and friendly teacher.")

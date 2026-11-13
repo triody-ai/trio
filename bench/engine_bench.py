@@ -14,8 +14,6 @@ import sys
 import time
 from collections import defaultdict
 
-import torch
-
 from cesium import pipeline
 from cesium.engine import Engine, chunk_for
 from cesium.models import decoder

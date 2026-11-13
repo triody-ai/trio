@@ -494,7 +494,7 @@ class Engine:
             with _on(self.where[batch.stepper]):
                 outputs = stepper.step(batch.steps)
             self._sync(cuda_streams)
-        except Exception as e:  # noqa: BLE001  (a model bug must not take the engine down)
+        except Exception as e:  # a model bug must not take the engine down
             log.exception("%s failed on %d steps", stepper.manifest.name, len(batch.steps))
             outputs = e
         self._report(batch, outputs, time.perf_counter() - t0, worker=cuda_streams is not None)

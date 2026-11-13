@@ -7,12 +7,11 @@ from contextlib import contextmanager
 import pytest
 import torch
 from starlette.testclient import TestClient
+from test_llama import hf_generate, make
 from tokenizers import Tokenizer, models, pre_tokenizers
 
 from cesium.front import REFUSALS
 from cesium.server import Server, Session, create_app
-
-from test_llama import hf_generate, make
 
 transformers = pytest.importorskip("transformers")
 

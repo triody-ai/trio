@@ -25,13 +25,12 @@ from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import replace
 
+import numpy as np
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
-
-import numpy as np
 
 from . import catalog, front
 from . import pipeline as pipelines
@@ -39,7 +38,6 @@ from .audio import decode_wav, resample
 from .engine import Clock, Engine, Refused, chunk_for
 from .models import decoder
 from .tokenizer import Detokenizer, Tokenizer
-
 
 #: When a spoken answer's playback is taken to start, after its session; every sample is due
 #: then plus its place in the speech, and the deadline is inherited up the graph.  The scheduler
@@ -248,7 +246,7 @@ class Server:
                 clocks,
                 conds=conds,
                 inputs=inputs,
-                on_event=lambda e: e[0] != "output" and done.set(),
+                on_event=lambda e: e[0] != "output" and done.set(),  # noqa: B023
             )
             done.wait()
         self.engine.recount()  # what is counted is what was served: not these, whose first token waited for a compiler
@@ -959,7 +957,7 @@ def create_app(server: Server, api_key: str | None = None) -> Starlette:
             return StreamingResponse(stream(), media_type="text/event-stream")
 
         text, finish, n, speech = "", "stop", 0, b""
-        async for delta, f, n, pcm in _run(server, request, opened, body):
+        async for delta, f, n, pcm in _run(server, request, opened, body):  # noqa: B007  (the last n is the count)
             text += delta
             finish = f or finish
             speech += pcm or b""

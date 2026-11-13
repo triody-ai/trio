@@ -37,7 +37,7 @@ from starlette.staticfiles import StaticFiles
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 sys.path.insert(0, str(Path(__file__).parent))  # a program, not a package: its other file is beside it
-from room import Room, bearer  # noqa: E402
+from room import Room, bearer
 
 FRONTEND = Path(__file__).parent / "frontend"
 #: Headers that belong to one connection, not to the message: they are not passed on.
@@ -149,7 +149,7 @@ def create_app(api_base: str, client: httpx.AsyncClient | None = None, api_key: 
             # No compression, as the server has none: what a call sends is PCM.
             keyed = {"additional_headers": bearer(api_key)} if api_key else {}
             server = await websockets.connect(url, compression=None, max_size=None, **keyed)
-        except Exception as err:
+        except Exception as err:  # noqa: BLE001  (whatever kept it from the server is said to the page)
             await ws.send_text(json.dumps({"type": "error", "error": {"message": unreachable(err)}}))
             return await ws.close()
 

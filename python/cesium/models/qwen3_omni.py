@@ -276,7 +276,7 @@ class CodePredictor:
         """x [B, T, H] at positions lo.., written into the static cache kv = (k, v) [layers, B, positions, kvh, D]
         and attending to everything before; the normed last state [B, H].  Every shape is fixed by (B, T, lo)."""
         w, B, T = self.w, x.shape[0], x.shape[1]
-        q_dim, kv_dim, d, hi = self.heads * self.head_dim, self.kv_heads * self.head_dim, self.head_dim, lo + T
+        q_dim, d, hi = self.heads * self.head_dim, self.head_dim, lo + T
         mask = None if T == 1 else torch.ones(T, hi, dtype=torch.bool, device=x.device).tril(lo)
         x = x.reshape(B * T, -1).contiguous()  # the residual, updated in place
         h = self.rms_norm(x, w["cp.0.ln1"], self.eps)
@@ -680,7 +680,7 @@ class Code2Wav(Stepper):
             end = min(r.to_pos, lo + len(frames))
             if end > start:
                 groups.setdefault(end - lo, []).append((i, frames[: end - lo], start - lo))
-        for length, members in groups.items():
+        for members in groups.values():
             codes = torch.tensor([f for _, f, _ in members], device=self.device).transpose(1, 2)  # [B, groups, frames]
             wavs = self.decode(codes)
             for (i, _, new), wav in zip(members, wavs):

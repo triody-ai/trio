@@ -677,9 +677,10 @@ def test_a_vsa_student_attends_as_fastvideo_s_backend(checkpoint, fasth3, tmp_pa
     """A VSA student's forward, its rows in tiles from the embedding to the output heads, against the same weights
     on the rows as packed with every block's attention FastVideo's backend (`test_vsa.fastvideo_vsa`), gates and
     all: a 128x256 canvas, 37 x 4 x 8 patches, 20 video tiles of which a video query keeps 2."""
+    from test_vsa import fastvideo_vsa
+
     from cesium.group import Group
     from cesium.kernels import reference
-    from test_vsa import fastvideo_vsa
 
     root, _ = checkpoint
     bundle, fused = fasth3
@@ -732,7 +733,7 @@ class NativeVSA:
     @staticmethod
     def fwd(q, k, v, lse, idx, num, sizes, scale, need_lse):
         _, heads, rows, d = q.shape
-        slots, n = idx.shape[2], idx.shape[3]
+        slots = idx.shape[2]
         allowed = torch.zeros((heads, slots, slots), dtype=torch.bool)
         for h in range(heads):
             for i in range(slots):

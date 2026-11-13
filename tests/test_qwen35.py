@@ -2,12 +2,11 @@
 
 import pytest
 import torch
+from test_llama import hf_generate
 
 from cesium import pipeline
 from cesium.engine import Engine
 from cesium.models.qwen35 import Qwen35
-
-from test_llama import hf_generate
 
 transformers = pytest.importorskip("transformers")
 

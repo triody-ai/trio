@@ -395,7 +395,7 @@ def probe() -> None:
             )
             + f"; FA3 against SDPA {err:.1e}"
         )
-        del q, k, v, ref, out
+        q = k = v = ref = out = None  # let go of them: a closure above still names three
     rows = -(-S // 4)
     total = 0.0
     for name, n, kk in (("qkv", 3 * 7168, D), ("o", D, 7168), ("ff1", 2 * 14336, D), ("ff2", D, 14336)):
@@ -982,7 +982,7 @@ def _step_profile(t, cv) -> dict:
             "tflops": round(flops / s / 1e12),
             "mean_abs_vs_cudnn": round((got.float() - want.float()).abs().mean().item(), 6),
         }
-        del q, k, v, want, got  # room for the GEMM's 2 GiB out, beside the layouts' native slots
+        q = k = v = want = got = None  # room for the GEMM's 2 GiB out, beside the layouts' native slots
         torch.cuda.empty_cache()
         a, w = torch.randn(S, t.cfg.hidden, device="cuda", dtype=torch.bfloat16), t.w["0.ff1"]
         s = _timed(lambda: F.linear(a, w))

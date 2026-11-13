@@ -99,7 +99,7 @@ def summary(journal) -> dict:
         if name == "append":
             given[a[0]] += [ns] * sum(n for _, n in a[2])
     made = defaultdict(dict)
-    for ns, session, stream, pos, n in journal.outputs:
+    for ns, session, stream, pos, _ in journal.outputs:
         made[session, stream].setdefault(pos, ns)
     answers = {}
     for (session, stream), at in made.items():

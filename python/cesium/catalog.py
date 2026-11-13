@@ -156,10 +156,10 @@ def look(model: str) -> tuple[Callable[[str], bool], dict]:
             return files.__contains__, config
         except loader.Unavailable:
             raise
-        except Exception:  # no way to the hub: the cache, if the model is in it
+        except Exception:  # noqa: BLE001  (no way to the hub: the cache, if the model is in it)
             try:
                 path = Path(hub.snapshot_download(model, allow_patterns=loader.PATTERNS, local_files_only=True))
-            except Exception:
+            except Exception:  # noqa: BLE001  (whatever the cache lacks, the answer is the same)
                 raise loader.Unavailable(
                     f"cannot reach Hugging Face, and {model} is not in this machine's cache"
                 ) from None

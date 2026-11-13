@@ -12,14 +12,14 @@ from starlette.websockets import WebSocketDisconnect
 
 pytest.importorskip("moshi")
 
-from cesium.front import REFUSALS  # noqa: E402
-from cesium.models import moshi as pp  # noqa: E402
-from cesium.pipeline import Pipeline  # noqa: E402
-from cesium.server import ENDS, Server, create_app  # noqa: E402
-from cesium.stepper import Binding, Manifest, Stepper  # noqa: E402
+from test_moshi import CARD, checkpoint, tiny_lm, voice
+from test_server import session_log
 
-from test_moshi import CARD, checkpoint, tiny_lm, voice  # noqa: E402
-from test_server import session_log  # noqa: E402
+from cesium.front import REFUSALS
+from cesium.models import moshi as pp
+from cesium.pipeline import Pipeline
+from cesium.server import ENDS, Server, create_app
+from cesium.stepper import Binding, Manifest, Stepper
 
 MB = 1 << 20
 FRAME = bytes(2 * pp.FRAME)  # 80 ms of silence, PCM16

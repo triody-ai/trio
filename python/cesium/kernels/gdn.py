@@ -27,7 +27,6 @@ def causal_conv(x: torch.Tensor, state: torch.Tensor, weight: torch.Tensor) -> t
     Returns the activations [T, C] and the new state.
     """
     T = x.shape[0]
-    K = weight.shape[1]
     full = torch.cat([state.to(x.dtype), x.t()], dim=1)  # [C, K-1+T]
     out = F.conv1d(full[None], weight[:, None, :].to(x.dtype), groups=weight.shape[0])[0]  # [C, T]
     return F.silu(out.t()), full[:, T:]

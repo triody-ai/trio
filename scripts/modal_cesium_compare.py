@@ -18,7 +18,6 @@ import json
 from pathlib import Path
 
 import modal
-
 from modal_gpu import ROOT, hf_cache
 from modal_gpu import image as cesium_image
 

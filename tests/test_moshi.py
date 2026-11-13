@@ -292,7 +292,7 @@ def follow_the_reference(tmp_path, monkeypatch, context: int = 64, n_frames: int
     # computed (the index of pages by content): it reads its last position alone.  The third is told to be
     # someone else, and finds the pages of the voice's frames and of nothing after them.  Each is the
     # reference's, frame for frame.
-    for text, expected in ((text_tokens, expected), (text_tokens, expected), ([9, 8], reference([9, 8]))):
+    for text, want in ((text_tokens, expected), (text_tokens, expected), ([9, 8], reference([9, 8]))):
         prompt, cond = stepper.prompt("TEST", tokens=text)
         events = []
         session = engine.open(
@@ -315,9 +315,9 @@ def follow_the_reference(tmp_path, monkeypatch, context: int = 64, n_frames: int
         text = [e[5][1][0] for e in events if e[0] == "output" and e[2] == "moshi.text"]
         codes = [e[5][1] for e in events if e[0] == "output" and e[2] == "moshi.codes"]
         assert text[-1] == stepper.end_token and len(text) == len(frames) + 1
-        assert (text[:2], codes[:2]) == ([t for t, _ in expected[:2]], [f for _, f in expected[:2]])
-        assert text[:-1] == [t for t, _ in expected]
-        assert codes == [f for _, f in expected]
+        assert (text[:2], codes[:2]) == ([t for t, _ in want[:2]], [f for _, f in want[:2]])
+        assert text[:-1] == [t for t, _ in want]
+        assert codes == [f for _, f in want]
         assert len(engine) == 0
 
 
@@ -380,7 +380,7 @@ def test_mimi_steppers_stream_as_kyutai_does():
         return on
 
     sessions = []
-    for i, w in enumerate(pcm16):
+    for i in range(len(pcm16)):
         codes[i] = []
         sessions.append(engine.open(enc, {}, on_event=read(i)))
     for f in range(frames):
@@ -397,7 +397,7 @@ def test_mimi_steppers_stream_as_kyutai_does():
     # Decode the codes back, two sessions side by side again.
     outs = {}
     sessions = []
-    for i, (c, _) in enumerate(want):
+    for i in range(len(want)):
         ev = []
         outs[i] = ev
         sessions.append(engine.open(dec, {}, on_event=ev.append))

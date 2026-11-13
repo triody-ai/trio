@@ -15,11 +15,10 @@ import uvicorn
 
 pytest.importorskip("moshi")
 pytest.importorskip("livekit.agents")
-from livekit import rtc  # noqa: E402
+from livekit import rtc
+from test_realtime import calls, emptied  # noqa: F401  (the server, and its fixture)
 
-from cesium.server import create_app  # noqa: E402
-
-from test_realtime import calls, emptied  # noqa: E402, F401  (the server, and its fixture)
+from cesium.server import create_app
 
 spec = importlib.util.spec_from_file_location(
     "cesium_livekit", Path(__file__).parent.parent / "integrations" / "livekit" / "cesium_livekit.py"

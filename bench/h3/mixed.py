@@ -27,10 +27,10 @@ from cesium import cli
 from cesium.models import h3
 
 sys.path.insert(0, str(Path(__file__).parent))
-from urgent import Batches, videos  # noqa: E402  (beside this file)
+from urgent import Batches, videos
 
-from cesium.bench import ruler  # noqa: E402
-from cesium.bench.ruler import Record  # noqa: E402
+from cesium.bench import ruler
+from cesium.bench.ruler import Record
 
 
 def on_time(v: dict) -> bool:

@@ -8,12 +8,11 @@ import wave
 import pytest
 import torch
 from starlette.testclient import TestClient
+from test_qwen_omni import AUDIO, AUDIO_BOS, AUDIO_EOS, IMAGE, VISION_BOS, VISION_EOS, features, hf_run, make, picture
 from tokenizers import Tokenizer, models, pre_tokenizers
 
 from cesium.models.qwen_omni import SYSTEM_PROMPT
 from cesium.server import Server, create_app
-
-from test_qwen_omni import AUDIO, AUDIO_BOS, AUDIO_EOS, IMAGE, VISION_BOS, VISION_EOS, features, hf_run, make, picture
 
 transformers = pytest.importorskip("transformers")
 

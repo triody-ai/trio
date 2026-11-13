@@ -172,7 +172,7 @@ def test_fused_layer_ops_match_reference(dtype):
 
 
 def test_gated_delta_rule_fla_matches_reference():
-    fla = pytest.importorskip("fla")
+    pytest.importorskip("fla")
     from cesium.kernels import gdn
 
     g = torch.Generator(device="cuda").manual_seed(4)
@@ -358,7 +358,7 @@ def test_tile_attention_matches_the_reference(gated):
     compressed = torch.randn(heads, t.n, d, device="cuda", dtype=torch.bfloat16, generator=g) if gated else None
     want = reference.tile_attention(q, k, v, t.starts, top, gate, compressed)
     for tma, rows in ((True, None), (True, t.rows), (False, t.rows)):  # TMA from Hopper on; FA4's dense rows
-        sparse._tma, was = (lambda _: tma), sparse._tma
+        sparse._tma, was = (lambda _, tma=tma: tma), sparse._tma
         try:
             if tma and torch.cuda.get_device_capability()[0] < 9:
                 continue
@@ -425,7 +425,7 @@ def test_nvfp4_quantizes_as_the_reference_does_and_its_passes_write_it_alike():
     """The one-pass NVFP4 quantizer gives the reference's scales and codes, the scales blocked as cuBLAS reads
     them; the modulated norm writing NVFP4 gives what quantizing its output does, SwiGLU nearly; cuBLAS's GEMM
     over them is near the exact product."""
-    from cesium.kernels import dit, paged, reference
+    from cesium.kernels import dit, reference
 
     g = torch.Generator(device="cuda").manual_seed(0)
     x = torch.randn(300, 5376, device="cuda", dtype=torch.bfloat16, generator=g) * 2
