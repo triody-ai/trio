@@ -39,7 +39,7 @@ pipeline to name. When the weights are loaded and the kernels warm, it
 says where to go next:
 
 ```text
-  cesium 0.8.0 · nvidia/personaplex-7b-v1
+  cesium 0.9.0 · nvidia/personaplex-7b-v1
   Full-duplex speech: a call, both sides at once · ready in 41 s · arena 72.0 GiB
 
   serves   ws://localhost:8000/v1/realtime

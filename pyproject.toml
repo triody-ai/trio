@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "cesium-engine"
-version = "0.8.0"
+version = "0.9.0"
 description = "The real-time inference engine for live intelligence"
 readme = "README.md"
 license = { file = "LICENSE" }

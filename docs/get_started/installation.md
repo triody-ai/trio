@@ -51,7 +51,7 @@ name is the `cesium` command line. The volume keeps downloaded weights
 between runs, and `HF_TOKEN` is passed through for gated models. It needs
 the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html).
 
-A release's image is tagged with its version (`:0.8.0`); `:latest` is the
+A release's image is tagged with its version (`:0.9.0`); `:latest` is the
 last release.
 
 ## From source
