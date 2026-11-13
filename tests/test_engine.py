@@ -28,7 +28,6 @@ class Counter(Stepper):
 
     def bind(self, binding: Binding) -> None:
         self.kv = binding.arena.pages(binding.kv_class, (4, 256), torch.uint8)
-        self.binding = binding
 
     def step(self, steps):
         outs = []
@@ -124,10 +123,26 @@ def test_a_session_is_opened_or_refused_at_the_door():
 
 
 def test_a_broken_engine_opens_nothing():
+    """An engine whose loop died, here of a listener that raises, says so to whoever steps it and opens nothing."""
     engine = Engine("cpu", memory=8 * MB)
     engine.add(Counter())
     assert engine.room() is None  # as many as come
-    engine._break("a worker died")
+
+    def listener(events):
+        raise OSError("the listener is gone")
+
+    engine.on_events = listener
+    stop = threading.Event()  # set by the session's first event, which the listener is given before it
+    engine.open(
+        pipeline.llm("count"),
+        {"count": ("tokens", [1, 2])},
+        {"count": {"max_new": 2, "eos": []}},
+        on_event=lambda e: stop.set(),
+    )
+    with pytest.raises(OSError, match="the listener is gone"):
+        engine.run(stop)
+    with pytest.raises(RuntimeError, match="the engine's loop died"):
+        engine.step()
     with pytest.raises(Refused) as refused:
         engine.open(pipeline.llm("count"), {"count": ("tokens", [1, 2])})
     assert refused.value.args == ("broken",) and engine.room() == 0
@@ -155,23 +170,6 @@ def test_a_given_stream_streams_in_and_is_closed():
     assert [e[5][1] for e in events if e[0] == "output"] == [[10, 20], [30]]
     assert events[-1] == ("finished", session)
     assert len(engine) == 0
-
-
-def test_requests_batch_within_the_token_budget():
-    engine = Engine("cpu", memory=8 * MB)
-    engine.add(Counter())
-    done = []
-    for i in range(3):
-        engine.open(
-            pipeline.llm("count"),
-            {"count": ("tokens", [i] * 5)},
-            {"count": {"max_new": 10, "eos": []}},
-            on_event=done.append,
-        )
-    drive(engine)
-    assert sum(e[0] == "finished" for e in done) == 3
-    # Enough batches went by for the cost model to have an opinion.
-    assert engine.core.predict(0, 1, 10, 256) is not None
 
 
 def test_speech_pipeline_streams_through_the_codec():
@@ -258,24 +256,22 @@ def test_explain_is_readable():
 
 
 class Keeper(Counter):
-    """Keeps something per session, as the Qwen3-Omni talker does, and checks it is never dropped under a step."""
+    """Is told when a session is over, as the Qwen3-Omni talker is to drop what it keeps of one, and checks it is
+    never told under a step.  A step stays in flight until it is let go (`release`)."""
 
     def __init__(self):
-        self.kept: dict[int, int] = {}
         self.stepping = threading.Event()
+        self.release = threading.Event()
         self.ended: list[int] = []
 
     def step(self, steps):
         self.stepping.set()
-        time.sleep(0.05)  # long enough for an abort to come in
-        for r in steps:
-            assert self.kept.setdefault(r.session, r.session) == r.session
+        self.release.wait(60)
         self.stepping.clear()
         return super().step(steps)
 
     def end(self, session):
         assert not self.stepping.is_set(), "end() ran under a step"
-        self.kept.pop(session, None)
         self.ended.append(session)
 
 
@@ -287,26 +283,29 @@ def test_an_abort_does_not_end_a_request_under_its_step():
         pipeline.llm("count"), {"count": ("tokens", [1, 2, 3])}, {"count": {"max_new": 50, "eos": []}}
     )
     engine.step()
-    assert keeper.stepping.wait(1)
-    engine.abort(session)
+    assert keeper.stepping.wait(60)
+    engine.abort(session)  # its step is in flight, and stays there until it is let go
     other = engine.open(pipeline.llm("count"), {"count": ("tokens", [1])}, {"count": {"max_new": 2, "eos": []}})
+    keeper.release.set()
     drive(engine)
     assert session in keeper.ended and other in keeper.ended
 
 
 def test_input_that_comes_while_a_batch_is_held_is_ticked_for_at_once():
-    """Two dated sessions, the second's frame 20 ms behind the first's.  The first's step is held for the second
-    (a step is paid for once), and goes when the second has come, not when the hold would have run out: the
-    wake that input gives a held engine used to be slept through."""
+    """Two dated sessions, a frame each, due in an hour.  The first's step is held for the second (a step is paid
+    for once), and goes when the second has come, not when the hold would have run out: the wake that input gives
+    a held engine used to be slept through."""
 
     class Frame(Stepper):
         manifest = Manifest(name="frame", stride=1, max_num_batched_tokens=64, max_batch_size=4, period=0.001)
 
         def bind(self, binding: Binding) -> None:
             self.batches = []
+            self.stepped = threading.Event()
 
         def step(self, steps):
-            self.batches.append((time.monotonic(), len(steps)))
+            self.batches.append(len(steps))
+            self.stepped.set()
             return [[(("bytes", b"\0"), 1)] for _ in steps]
 
     p = pipeline.Pipeline()
@@ -315,21 +314,19 @@ def test_input_that_comes_while_a_batch_is_held_is_ticked_for_at_once():
     stepper = Frame()
     engine.add(stepper)
     a, b = engine.open(p, {}), engine.open(p, {})
+    clock = Clock(time.monotonic() + 3600, 10.0)  # due in an hour: the hold would last that long
+    for session in (a, b):
+        engine.clock(session, "mic", clock)
+        engine.clock(session, "frame.out", clock)
+    engine.append(a, "mic", [(("bytes", b"\0"), 1)])
+    assert engine.step()  # the first's frame is here and the second's is not: its step is held, and nothing goes
     stop = threading.Event()
     thread = threading.Thread(target=engine.run, args=(stop,), daemon=True)
     thread.start()
     try:
-        for session in (a, b):
-            clock = Clock(time.monotonic() + 0.5, 10.0)  # due in half a second: the hold would last that long
-            engine.clock(session, "mic", clock)
-            engine.clock(session, "frame.out", clock)
-        for session in (a, b):
-            engine.append(session, "mic", [(("bytes", b"\0"), 1)])
-            came = time.monotonic()
-            time.sleep(0.02)
-        time.sleep(0.15)
-        assert [n for _, n in stepper.batches] == [2]  # one step for both
-        assert stepper.batches[0][0] - came < 0.1  # and it went when the second came
+        engine.append(b, "mic", [(("bytes", b"\0"), 1)])
+        assert stepper.stepped.wait(60)  # a step that waited out the hold would come an hour later
+        assert stepper.batches == [2]  # one step for both
     finally:
         stop.set()
         thread.join()

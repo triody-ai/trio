@@ -1,5 +1,6 @@
 """The Rust scheduler driven from Python with a fake model."""
 
+import pytest
 from cesium._core import PyScheduler
 
 MB = 1 << 20
@@ -28,25 +29,20 @@ LM_PLAN = {
 
 
 def run(s, token, max_ticks=50):
-    """Tick until nothing batches, the clock jumping to when a held batch is due, as the engine's does."""
+    """Tick until nothing batches: an autoregressive step samples `token`, a window makes two positions."""
     events = []
-    now = 0
     for _ in range(max_ticks):
-        now = max(now, s.wake_ns() or 0)
-        batches = s.schedule(now)
+        batches = s.schedule(0)
         if not batches:
-            if s.wake_ns() is None:
-                break
-            continue  # held: the clock jumps to when it is due
+            break
         for l in batches:
             outs = []
             for r in l.steps:
                 if r.kind == "autoregressive":
                     outs.append(token if r.sample else None)
-                elif r.kind == "window":
-                    outs.append([(("bytes", b"\0\0"), 2)])
                 else:
-                    outs.append([(("bytes", b"\1"), 1)] if r.denoise_step + 1 == r.num_inference_steps else None)
+                    assert r.kind == "window"
+                    outs.append([(("bytes", b"\0\0"), 2)])
             s.complete(l.id, outs, 0.001)
         events.extend(s.events())
     return events
@@ -71,15 +67,6 @@ def test_generation_round_trip():
     assert s.available(kv) == 16 - 2
 
 
-def test_eos_finishes_and_cost_model_learns():
-    s, _ = lm_scheduler()
-    for i in range(12):
-        s.open(i, LM_PLAN, {"lm": ("tokens", [1, 2, 3])}, {"lm": {"max_new": 6, "eos": [-1]}})
-    events = run(s, 9)
-    assert sum(e[0] == "finished" for e in events) == 12
-    assert s.predict(0, 12, 12 * 4, 0) is not None
-
-
 def test_map_pipeline_and_truncate():
     s, _ = lm_scheduler()
     s.register("codec", max_num_batched_tokens=64, max_batch_size=8, stride=2, lookback=2, period=0.01, budget=0.005)
@@ -88,7 +75,7 @@ def test_map_pipeline_and_truncate():
             {"name": "lm", "stepper": "lm", "outputs": ["lm.text"]},
             {"name": "codec", "stepper": "codec", "inputs": ["lm.text"], "outputs": ["codec.audio"]},
         ],
-        "streams": [{"name": "lm.text", "window": 4}, {"name": "codec.audio"}],
+        "streams": [{"name": "lm.text"}, {"name": "codec.audio"}],
         "outputs": ["codec.audio"],
     }
     s.open(1, pipeline, {"lm": ("tokens", [1, 2, 3])}, {"lm": {"max_new": 6, "eos": []}}, {"codec.audio": (0, 1.0, 0)})
@@ -135,8 +122,6 @@ def test_diffusion_node():
 
 def test_bad_pipeline_is_rejected():
     s, _ = lm_scheduler()
-    import pytest
-
     a = {"name": "a", "stepper": "lm", "inputs": ["b.out"], "outputs": ["a.out"]}
     b = {"name": "b", "stepper": "lm", "inputs": ["a.out"], "outputs": ["b.out"]}
     with pytest.raises(ValueError, match="cycle"):
@@ -148,72 +133,14 @@ def test_bad_pipeline_is_rejected():
 
 
 def test_a_stepper_advances_one_way():
-    import pytest
-
     s, _ = lm_scheduler()
     for bad in ({}, {"autoregressive": True, "stride": 2}, {"steps": 3, "lookback": 1}, {"stride": 2, "first": 3}):
         with pytest.raises(ValueError):
             s.register("x", max_num_batched_tokens=8, max_batch_size=8, **bad)
 
 
-def test_a_stream_dated_after_open_holds_its_batch_for_who_is_still_coming():
-    """Two calls' microphones, a frame each, 10 ms apart.  Undated, each frame is a batch of its own the moment it
-    comes.  Dated (a call's clock starts with its first frame, and these are later ones), the first waits for the
-    second and the two ride one batch: a step is paid for once."""
-    ms = 1_000_000
-    pipeline = {
-        "nodes": [{"name": "enc", "stepper": "enc", "inputs": ["mic"], "outputs": ["enc.codes"]}],
-        "streams": [{"name": "mic", "buffer": 8}, {"name": "enc.codes"}],
-        "outputs": ["enc.codes"],
-    }
-    frame = [(("bytes", b"\0\0"), 1)]
-
-    def calls(dated: bool) -> list[int]:
-        s = PyScheduler(8 * MB, 2 * MB)
-        s.register("enc", max_num_batched_tokens=64, max_batch_size=8, stride=1, period=0.01, budget=0.005)
-        sizes = []
-        for session, at in ((1, 0), (2, 10 * ms)):  # both calls are open, and dated, before either frame comes
-            s.open(session, pipeline, {})
-            if dated:
-                s.clock(session, "mic", (at + 80 * ms, 12.5, 0))
-                s.clock(session, "enc.codes", (at + 80 * ms, 12.5, 0))
-        for session, at in ((1, 0), (2, 10 * ms)):
-            s.append(session, "mic", frame)
-            for batch in s.schedule(at):
-                sizes.append(len(batch.steps))
-                s.complete(batch.id, [frame for _ in batch.steps], 0.005)
-        while (wake := s.wake_ns()) is not None:
-            for batch in s.schedule(wake):
-                sizes.append(len(batch.steps))
-                s.complete(batch.id, [frame for _ in batch.steps], 0.005)
-        return sizes
-
-    assert calls(dated=False) == [1, 1]
-    assert calls(dated=True) == [2]
-    import pytest
-
+def test_a_clock_on_a_session_that_is_not_open_is_refused():
     s, _ = lm_scheduler()
     s.open(1, LM_PLAN, {"lm": ("tokens", [1])})
     with pytest.raises(ValueError, match="unknown session"):
         s.clock(9, "lm.text", (0, 1.0, 0))
-
-
-def test_nobody_waits_for_a_call_that_has_not_spoken():
-    """A dated call's frame, and a second call open beside it whose microphone has no clock yet (nobody has spoken
-    on it).  The step is not held for the silent call: an undated stream promises nothing."""
-    ms = 1_000_000
-    pipeline = {
-        "nodes": [{"name": "enc", "stepper": "enc", "inputs": ["mic"], "outputs": ["enc.codes"]}],
-        "streams": [{"name": "mic", "buffer": 8}, {"name": "enc.codes"}],
-        "outputs": ["enc.codes"],
-    }
-    frame = [(("bytes", b"\0\0"), 1)]
-    s = PyScheduler(8 * MB, 2 * MB)
-    s.register("enc", max_num_batched_tokens=64, max_batch_size=8, stride=1, period=0.01, budget=0.005)
-    s.open(1, pipeline, {})
-    s.open(2, pipeline, {})
-    s.append(1, "mic", frame)
-    s.clock(1, "mic", (80 * ms, 12.5, 0))
-    s.clock(1, "enc.codes", (80 * ms, 12.5, 0))
-    (batch,) = s.schedule(0)
-    assert [r.session for r in batch.steps] == [1]

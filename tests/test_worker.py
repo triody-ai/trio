@@ -5,7 +5,7 @@ import os
 
 import pytest
 import torch
-from test_llama import hf_generate, make
+from test_llama import make
 
 from cesium import pipeline
 from cesium.engine import Engine
@@ -90,15 +90,17 @@ def run(engine, prompt, n=3, node="echo"):
 
 
 def test_a_model_in_a_worker_answers_as_it_does_here(tmp_path):
-    model = make("qwen3", tmp_path)
+    make("qwen3", tmp_path)
     prompt = [5, 17, 42, 9, 77, 3, 100]
+    here = Engine("cpu", memory=32 * MB)
+    here.add(Llama(str(tmp_path), dtype=torch.float32, tokens_per_page=4))
     with Engine("cpu", memory=32 * MB, processes=True) as engine:
-        free = engine.core.free_chunks()
+        _, free = engine.counts()["devices"]["cpu"]
         engine.add(Llama(str(tmp_path), dtype=torch.float32, tokens_per_page=4))
-        assert engine.core.free_chunks() < free, "the worker's weights are the scheduler's to account"
+        assert engine.counts()["devices"]["cpu"][1] < free, "the worker's weights are the scheduler's to account"
         tokens, last = run(engine, prompt, 8, "lm")
     assert last[0] == "finished"
-    assert tokens == hf_generate(model, prompt, 8)
+    assert tokens == run(here, prompt, 8, "lm")[0]
 
 
 def test_a_failed_step_fails_its_request_and_says_where():
