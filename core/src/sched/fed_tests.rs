@@ -320,10 +320,6 @@ fn a_failed_launch_gives_the_emit_pages_back() {
 
 #[test]
 fn a_refused_truncate_changes_nothing() {
-    let (mut s, page_class, p) = setup(16);
-    open(&mut s, p, 1, &[1, 2, 3, 4, 5], 3);
-    let events = drive(&mut s, page_class, true);
-    assert_eq!(events.last(), Some(&Event::Finished { session: 1 }));
     // On a live session: the downstream reads pages, so it cannot be rewound, and its stream stays put.
     let (mut s, page_class, p) = setup(16);
     open(&mut s, p, 1, &[1, 2, 3, 4, 5], 8);

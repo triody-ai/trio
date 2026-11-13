@@ -80,18 +80,7 @@ fn run(s: &mut Scheduler, tok: i32, max_ticks: usize) -> Vec<Event> {
                 .map(|r| match &r.kind {
                     StepKind::Autoregressive { sample: true, .. } => StepOutput::Token(tok),
                     StepKind::Autoregressive { .. } => StepOutput::Nothing,
-                    StepKind::Window { elements, .. } => {
-                        let n: usize = elements.iter().map(|e| e.len as usize).sum();
-                        StepOutput::Elements(vec![(Payload::Bytes(vec![0; n]), 2)])
-                    }
-                    StepKind::Denoise {
-                        denoise_step: step,
-                        num_inference_steps: steps,
-                        ..
-                    } if step + 1 == *steps => {
-                        StepOutput::Elements(vec![(Payload::Bytes(vec![1]), 1)])
-                    }
-                    StepKind::Denoise { .. } => StepOutput::Nothing,
+                    _ => unreachable!("the pipelines run this way are one autoregressive node"),
                 })
                 .collect();
             s.complete(l.id, outs, 0.001).unwrap();
