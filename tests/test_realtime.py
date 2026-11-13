@@ -3,7 +3,9 @@ Mimi's two ends, which need its weights, a codec that does no math (a frame of m
 codes are a frame of silence).  What is under test is the server: who is let in, what a call is told."""
 
 import base64
+import gc
 import time
+from contextlib import contextmanager
 
 import pytest
 import torch
@@ -64,6 +66,29 @@ class Said(Stepper):
         return [[(("bytes", FRAME), 1)] if r.fresh else [] for r in steps]
 
 
+@contextmanager
+def server_of(path: str, **limits):
+    """A server of the checkpoint at `path` that holds two calls, and a client of it, while the codec that does no
+    math stands in for Mimi's (`calls`).  `limits`: how long a call of its may be silent or may last, as
+    `cesium serve` is told them."""
+    server = Server(
+        path, device="cpu", memory=64 * MB, dtype=torch.float32, pipeline="personaplex", sessions=2, **limits
+    )
+    server.duplex.piece = lambda token: f" t{token}"  # a word for every token: the checkpoint has no tokenizer
+    collecting = gc.isenabled()
+    server.start()
+    try:
+        with TestClient(create_app(server)) as client:
+            yield client, server
+    finally:
+        server.close()
+        # A server that starts turns the collector off for the whole process, and keeps from it all there is:
+        # after the first of them to start, it is on again and has it all.
+        if collecting:
+            gc.unfreeze()
+            gc.enable()
+
+
 @pytest.fixture(scope="module")
 def calls(tmp_path_factory):
     """A server that holds two calls, and a client of it."""
@@ -76,14 +101,8 @@ def calls(tmp_path_factory):
         patch.setattr(pp, "MimiDecoder", Said)
         checkpoint(tiny_lm(), path)
         voice(path)
-        server = Server(
-            str(path), device="cpu", memory=64 * MB, dtype=torch.float32, pipeline="personaplex", sessions=2
-        )
-        server.duplex.piece = lambda token: f" t{token}"  # a word for every token: the checkpoint has no tokenizer
-        server.start()
-        with TestClient(create_app(server)) as client:
-            yield client, server
-        server.close()
+        with server_of(str(path)) as served:
+            yield served
 
 
 def call(ws, session: dict | None = None) -> dict:
@@ -121,8 +140,9 @@ def hung_up_on(ws) -> int:
     return closed.value.code
 
 
-def emptied(server: Server, within: float = 2.0) -> bool:
-    """Whether the server lets go of every call, within a moment of their hanging up."""
+def emptied(server: Server, within: float = 60.0) -> bool:
+    """Whether the server lets go of every call once they have hung up.  It is waited for as long as it takes:
+    `within` is there so that a server that never does fails, and says nothing of how soon one does."""
     until = time.monotonic() + within
     while time.monotonic() < until and (server.held or len(server.engine)):
         time.sleep(0.01)
@@ -232,6 +252,9 @@ def test_a_call_leaves_a_line_that_says_how_it_ended(calls):
         with client.websocket_connect("/v1/realtime") as ws:
             call(ws)
             talk(ws, 4)  # and by going away
+        written = time.monotonic() + 60
+        while len(lines) < 2 and time.monotonic() < written:  # the line of a call that went is written after it
+            time.sleep(0.01)
         assert emptied(server)
     heard_out, gone = lines
     assert (heard_out["request"], heard_out["pipeline"], heard_out["ended"]) == ("dial-1", "personaplex", "finished")
@@ -298,13 +321,10 @@ def test_a_server_that_is_leaving_tells_its_calls(calls):
 
 @pytest.fixture
 def impatient(calls):
-    """The server, for a test that sets how long a call may be silent or may last: as it was, afterwards."""
-    client, server = calls
-    was = server.idle_timeout, server.max_session_seconds
-    try:
-        yield client, server
-    finally:
-        server.idle_timeout, server.max_session_seconds = was
+    """A server of its own beside the module's, of the same checkpoint, for a test that says how long a call may
+    be silent or may last: `impatient(idle_timeout=...)` is that server and a client of it, while it is open."""
+    _, server = calls
+    return lambda **limits: server_of(server.model, **limits)
 
 
 def test_a_line_is_picked_up_when_its_prompt_is_read(calls, monkeypatch):
@@ -335,20 +355,20 @@ def test_a_line_is_picked_up_when_its_prompt_is_read(calls, monkeypatch):
 def test_a_call_that_sends_nothing_is_hung_up_on(impatient):
     """A call holds a slot while it is open, and a line that has gone quiet holds it for nobody: after
     --idle-timeout without audio it is told so and hung up on, and the slot is another's."""
-    client, server = impatient
-    server.idle_timeout = 0.4
     told = {"message": ENDS["idle"], "type": "invalid_request_error", "code": "idle", "retryable": False}
-    with session_log() as lines:
+    frame = {"type": "input_audio_buffer.append", "audio": base64.b64encode(FRAME).decode()}
+    with impatient(idle_timeout=0.4) as (client, server), session_log() as lines:
         with client.websocket_connect("/v1/realtime") as ws:
             call(ws)
-            for _ in range(4):  # a third of a second of talk, and then nothing
-                ws.send_json({"type": "input_audio_buffer.append", "audio": base64.b64encode(FRAME).decode()})
+            for _ in range(3):  # a third of a second of talk, and then nothing
+                ws.send_json(frame)
                 time.sleep(PERIOD)
-            quiet = time.monotonic()
+            quiet = time.monotonic()  # before its last frame is sent: the call is heard from once more after this
+            ws.send_json(frame)
             error, _ = until(ws, "error")
             # Not before its time.  How long after is the machine's to say, and a test on a busy one is not
             # where that is measured.
-            assert error["error"] == told and time.monotonic() - quiet > 0.4 - PERIOD
+            assert error["error"] == told and time.monotonic() - quiet >= 0.4
             assert hung_up_on(ws) == 1008
         assert emptied(server)
         # A line that never picks up at all is as quiet.
@@ -360,9 +380,7 @@ def test_a_call_that_sends_nothing_is_hung_up_on(impatient):
 def test_a_call_lasts_as_long_as_a_call_may(impatient):
     """With --max-session-seconds a call that reaches it is told, and then hung up on as it would hang up
     itself: its microphone closes, the model is heard out, and the socket closes as one that is done."""
-    client, server = impatient
-    server.max_session_seconds = 0.5
-    with session_log() as lines:
+    with impatient(max_session_seconds=0.5) as (client, server), session_log() as lines:
         with client.websocket_connect("/v1/realtime") as ws:
             call(ws)
             for _ in range(10):  # talking on past the half second

@@ -25,6 +25,8 @@ from cesium.engine import Clock, Engine, Refused
 from cesium.stepper import Binding, Manifest, Stepper
 
 MB = 1 << 20
+#: Seconds a thread is waited for before it is taken never to end: so that a hang fails, and says nothing else.
+HANG = 60.0
 
 
 class Counter(Stepper):
@@ -89,7 +91,7 @@ def test_metrics_say_what_the_engine_has_seen():
         )
 
     ask(now + 60)  # a listener a minute away: every token on time
-    ask(now - 1)  # one whose time has passed: every token late
+    ask(now - 10)  # one whose time passed ten seconds ago: every token late, by more than the last bound
     with pytest.raises(Refused):
         ask()
     while engine.step():
@@ -104,10 +106,10 @@ def test_metrics_say_what_the_engine_has_seen():
     # The one number: of six tokens handed over, three came after their time.
     assert m['cesium:positions_total{stream="count.text"}'] == 6
     assert m['cesium:positions_late_total{stream="count.text"}'] == 3
-    # On time is 0, the first bucket; a second late is over 0.64 s and under 1.28; a bucket holds all under it.
+    # On time is 0, the first bucket; ten seconds late is under no bound but the last, which has none; a bucket
+    # holds all under it.
     assert m['cesium:lateness_seconds_bucket{stream="count.text",le="0.0"}'] == 3
-    assert m['cesium:lateness_seconds_bucket{stream="count.text",le="0.64"}'] == 3
-    assert m['cesium:lateness_seconds_bucket{stream="count.text",le="1.28"}'] == 6
+    assert m['cesium:lateness_seconds_bucket{stream="count.text",le="2.56"}'] == 3
     assert (
         m['cesium:lateness_seconds_bucket{stream="count.text",le="+Inf"}']
         == m['cesium:lateness_seconds_count{stream="count.text"}']
@@ -167,7 +169,7 @@ def test_an_engine_whose_loop_died_says_so_and_opens_nothing():
     loop.start()
     assert client.get("/health").status_code == 200
     knock(engine)
-    loop.join(5)
+    loop.join(HANG)
     assert not loop.is_alive() and engine.broken.startswith("the engine's loop died: ")
     r = client.get("/health")
     assert (r.status_code, r.json()) == (503, {"status": "broken", "reason": engine.broken})
@@ -176,26 +178,34 @@ def test_an_engine_whose_loop_died_says_so_and_opens_nothing():
     with pytest.raises(Refused) as refused:
         knock(engine)
     assert refused.value.args == ("broken",)
-    # The first reason stands: what broke it, not what came of that.
+    # The first reason stands: what broke it, not what came of that.  A loop started again dies of it in its turn.
     why = engine.broken
-    engine._break("something later")
+    with pytest.raises(RuntimeError):
+        engine.run(stop)
     assert engine.broken == why
 
 
-class Slow(Counter):
-    """A step takes a moment: a session of some tokens is open for a while."""
+class Gated(Counter):
+    """A step waits at a gate: a session is open until the gate is, however long that is."""
+
+    def __init__(self):
+        self.gate = threading.Event()
 
     def step(self, steps):
-        time.sleep(0.02)
+        self.gate.wait()
         return super().step(steps)
 
 
+#: Seconds no run of these tests lasts: a server that waits this long for its sessions waits for them, not for it.
+HOURS = 3600.0
+
+
 @contextmanager
-def leaving(timeout: float):
-    """A server on a port of its own over a running engine, as `front.serve` runs one: the engine, the server,
-    the thread it runs on, its address, and what its calls were told as it left."""
+def leaving(timeout: float, stepper: Stepper):
+    """A server on a port of its own over a running engine of `stepper`, as `front.serve` runs one: the engine,
+    the server, the thread it runs on, its address, and what its calls were told as it left."""
     engine = Engine("cpu", memory=8 * MB)
-    engine.add(Slow())
+    engine.add(stepper)
     stop = threading.Event()
     threading.Thread(target=engine.run, args=(stop,), daemon=True).start()
     app, told = front.app(engine, []), []
@@ -209,54 +219,59 @@ def leaving(timeout: float):
     server = front.Leaving(config, engine, timeout)
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
+    up = time.monotonic() + HANG
     while not server.started:
+        assert time.monotonic() < up, "the server did not come up"
         time.sleep(0.01)
     try:
         yield engine, server, thread, f"http://127.0.0.1:{port}", told
     finally:
         server.should_exit = True
-        thread.join(5)
+        thread.join(HANG)
         stop.set()
+        if isinstance(stepper, Gated):
+            stepper.gate.set()  # the engine's thread, if it waits there, goes on to see it was stopped
 
 
 def test_a_server_told_to_go_shuts_its_door_and_waits_for_its_sessions():
-    with leaving(timeout=10.0) as (engine, server, thread, url, told):
-        knock(engine, max_new=25)  # half a second of steps
-        began = time.monotonic()
+    held = Gated()
+    with leaving(HOURS, held) as (engine, server, thread, url, told):
+        knock(engine)  # open until the gate is
         server.handle_exit(signal.SIGTERM, None)
+        shut = time.monotonic() + HANG
         while httpx.get(f"{url}/ready").status_code == 200:
-            assert time.monotonic() - began < 1
+            assert time.monotonic() < shut, "the door did not shut"
         # The door has shut, and says so to whoever asks and whoever comes; the session that is open runs on.
         assert httpx.get(f"{url}/ready").json()["status"] == "closing"
         assert httpx.get(f"{url}/health").status_code == 200
         with pytest.raises(Refused) as refused:
             knock(engine)
         assert refused.value.args == ("closing",)
-        assert thread.is_alive() and len(engine) == 1 and told == [10.0]
-        thread.join(5)
+        assert thread.is_alive() and len(engine) == 1 and told == [HOURS]
+        held.gate.set()
+        thread.join(HANG)
         # It went when its last session ended, not when its time was up: and its calls were told both.
-        assert not thread.is_alive() and len(engine) == 0 and time.monotonic() - began < 5
-        assert told == [10.0, 0.0]
+        assert not thread.is_alive() and len(engine) == 0
+        assert told == [HOURS, 0.0]
 
 
 def test_a_server_told_to_go_does_not_wait_for_ever():
-    with leaving(timeout=0.3) as (engine, server, thread, url, told):
-        knock(engine, max_new=1 << 20)  # hours
+    with leaving(0.3, Gated()) as (engine, server, thread, url, told):
+        knock(engine)  # open for good: the gate stays shut
         began = time.monotonic()
         server.handle_exit(signal.SIGTERM, None)
-        thread.join(5)
-        assert not thread.is_alive() and 0.3 <= time.monotonic() - began < 3
+        thread.join(HANG)
+        assert not thread.is_alive() and time.monotonic() - began >= 0.3  # not before its time was up
         assert told == [0.3, 0.0] and len(engine) == 1  # cut off, having been told
 
 
 def test_a_server_told_twice_goes_now():
-    with leaving(timeout=60.0) as (engine, server, thread, url, told):
-        knock(engine, max_new=1 << 20)
-        began = time.monotonic()
+    with leaving(HOURS, Gated()) as (engine, server, thread, url, told):
+        knock(engine)
         server.handle_exit(signal.SIGTERM, None)
         server.handle_exit(signal.SIGTERM, None)
-        thread.join(5)
-        assert not thread.is_alive() and time.monotonic() - began < 3
+        thread.join(HANG)
+        assert not thread.is_alive() and len(engine) == 1  # with its session open, and hours of its time left
 
 
 @pytest.mark.filterwarnings(
@@ -265,21 +280,26 @@ def test_a_server_told_twice_goes_now():
 def test_a_server_whose_engine_broke_goes_at_once():
     """No session of a broken engine will ever end: there is nothing to wait for, and nothing to tell a call
     but that it is over."""
-    with leaving(timeout=60.0) as (engine, server, thread, url, told):
-        knock(engine, max_new=1 << 20)
-        began = time.monotonic()
-        engine._break("a worker died")
-        thread.join(5)
-        assert not thread.is_alive() and time.monotonic() - began < 3
+    with leaving(HOURS, Liar()) as (engine, server, thread, url, told):
+        knock(engine)  # the engine's loop dies of its first step
+        thread.join(HANG)
+        assert not thread.is_alive() and engine.broken
         assert told == [0.0]
 
 
+@pytest.mark.filterwarnings(
+    "ignore::pytest.PytestUnhandledThreadExceptionWarning"
+)  # the engine's loop, which says why and ends
 def test_a_server_whose_engine_broke_ends_with_a_status_that_says_so():
-    engine, _ = served(Counter())
-    engine._break("a worker died")
+    engine, _ = served(Liar())
+    loop = threading.Thread(target=engine.run, args=(threading.Event(),), daemon=True)
+    loop.start()
+    knock(engine)
+    loop.join(HANG)
+    assert not loop.is_alive() and engine.broken
     with pytest.raises(SystemExit) as status:
         front.serve(front.app(engine, []), engine, "127.0.0.1", 0)
-    assert status.value.code == "cesium: a worker died"  # a message is status 1: restarted by whoever restarts
+    assert status.value.code == f"cesium: {engine.broken}"  # a message is status 1: restarted by whoever restarts
 
 
 def test_a_server_with_a_key_asks_for_it_under_v1_and_nowhere_else():
@@ -350,7 +370,7 @@ def test_a_server_given_a_certificate_speaks_tls(tmp_path):
         capture_output=True,
     )
     engine = Engine("cpu", memory=8 * MB)
-    engine.add(Counter())
+    engine.add(Liar())  # an engine that runs until a session is opened on it: that is how the test ends
     stop = threading.Event()
     threading.Thread(target=engine.run, args=(stop,), daemon=True).start()
 
@@ -380,7 +400,8 @@ def test_a_server_given_a_certificate_speaks_tls(tmp_path):
     url, sesame = f"https://localhost:{port}", {"Authorization": "Bearer sesame"}
     try:
         with httpx.Client(verify=trusted) as client:
-            for _ in range(200):
+            up = time.monotonic() + HANG
+            while time.monotonic() < up:
                 try:
                     if client.get(f"{url}/health").status_code == 200:
                         break
@@ -402,7 +423,7 @@ def test_a_server_given_a_certificate_speaks_tls(tmp_path):
 
         assert asyncio.run(dial()) == "hello"
     finally:
-        engine._break("the test is over")
-        serving.join(10)
+        knock(engine)
+        serving.join(HANG)
         stop.set()
-    assert ended == ["cesium: the test is over"]
+    assert engine.broken and ended == [f"cesium: {engine.broken}"]

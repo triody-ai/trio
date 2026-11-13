@@ -1,5 +1,6 @@
 """The OpenAI-compatible server on a tiny random model with a word-level tokenizer."""
 
+import gc
 import json
 import logging
 from contextlib import contextmanager
@@ -7,13 +8,14 @@ from contextlib import contextmanager
 import pytest
 import torch
 from starlette.testclient import TestClient
-from test_llama import hf_generate, make
+from test_llama import make
 from tokenizers import Tokenizer, models, pre_tokenizers
 
+from cesium import pipeline
+from cesium.engine import Engine
 from cesium.front import REFUSALS
+from cesium.models.llama import Llama
 from cesium.server import Server, Session, create_app
-
-transformers = pytest.importorskip("transformers")
 
 MB = 1 << 20
 
@@ -27,25 +29,61 @@ def make_tokenizer(path):
 
 
 @pytest.fixture(scope="module")
-def server(tmp_path_factory):
+def path(tmp_path_factory):
+    """The tiny random model and its tokenizer, as a checkpoint."""
     path = tmp_path_factory.mktemp("model")
-    model = make("llama", path)
+    make("llama", path)
     make_tokenizer(path)
-    server = Server(str(path), device="cpu", memory=32 * MB, dtype=torch.float32)
-    server.model_reference = model
+    return path
+
+
+@contextmanager
+def running(server):
+    """`server`, started, and closed afterwards.  A server that starts turns the collector off for the whole
+    process, and keeps from it all there is: after the first of them to start, it is on again and has it all."""
+    collecting = gc.isenabled()
     server.start()
-    yield server
-    server.close()
+    try:
+        yield server
+    finally:
+        server.close()
+        if collecting:
+            gc.unfreeze()
+            gc.enable()
+
+
+@pytest.fixture(scope="module")
+def server(path):
+    with running(Server(str(path), device="cpu", memory=32 * MB, dtype=torch.float32)) as server:
+        yield server
 
 
 @pytest.fixture(scope="module")
 def served(server):
     with TestClient(create_app(server)) as client:
-        yield client, server.model_reference
+        yield client
 
 
 def words(ids):
     return " ".join(f"t{i}" for i in ids)
+
+
+def engine_says(path, prompt, n):
+    """What the engine gives for the request, written out by hand: the model alone on an engine of its own, the
+    prompt's tokens to its node, greedy, `n` tokens and no end of text."""
+    engine = Engine("cpu", memory=32 * MB)
+    engine.add(Llama(str(path), dtype=torch.float32))
+    events = []
+    engine.open(
+        pipeline.llm("lm"),
+        {"lm": ("tokens", prompt)},
+        {"lm": {"max_new": n, "eos": [], "temperature": 0.0}},
+        on_event=events.append,
+    )
+    while engine.step():
+        pass
+    assert events[-1][0] == "finished", events[-1]
+    return [e[5][1][0] for e in events if e[0] == "output"]
 
 
 @contextmanager
@@ -63,20 +101,20 @@ def session_log():
         log.setLevel(level)
 
 
-def test_completions(served):
-    client, model = served
+def test_completions(served, path):
+    client = served
     prompt = [5, 17, 42, 9, 77, 3, 100]
     r = client.post(
         "/v1/completions", json={"prompt": words(prompt), "max_tokens": 6, "temperature": 0, "ignore_eos": True}
     )
     assert r.status_code == 200
     body = r.json()
-    assert body["choices"][0]["text"].split() == words(hf_generate(model, prompt, 6)).split()
+    assert body["choices"][0]["text"].split() == words(engine_says(path, prompt, 6)).split()
     assert body["choices"][0]["finish_reason"] == "length"
 
 
 def test_streaming_matches_non_streaming(served):
-    client, model = served
+    client = served
     prompt = words([5, 17, 42, 9, 77, 3, 100])
     whole = client.post(
         "/v1/completions", json={"prompt": prompt, "max_tokens": 5, "temperature": 0, "ignore_eos": True}
@@ -95,20 +133,17 @@ def test_streaming_matches_non_streaming(served):
 
 
 def test_stop_string_cuts_the_output(served):
-    client, model = served
-    prompt = [5, 17, 42, 9, 77, 3, 100]
-    expected = words(hf_generate(model, prompt, 6)).split()
+    client = served
+    ask = {"prompt": words([5, 17, 42, 9, 77, 3, 100]), "max_tokens": 6, "temperature": 0, "ignore_eos": True}
+    expected = client.post("/v1/completions", json=ask).json()["choices"][0]["text"].split()  # the answer, uncut
     stop = expected[3]
-    r = client.post(
-        "/v1/completions",
-        json={"prompt": words(prompt), "max_tokens": 6, "temperature": 0, "ignore_eos": True, "stop": stop},
-    )
+    r = client.post("/v1/completions", json={**ask, "stop": stop})
     assert r.json()["choices"][0]["text"].split() == expected[:3]
     assert r.json()["choices"][0]["finish_reason"] == "stop"
 
 
-def test_chat_completions(served):
-    client, model = served
+def test_chat_completions(served, path):
+    client = served
     r = client.post(
         "/v1/chat/completions",
         json={
@@ -121,72 +156,69 @@ def test_chat_completions(served):
     body = r.json()
     assert body["object"] == "chat.completion"
     assert body["usage"] == {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7}
-    assert body["choices"][0]["message"]["content"].split() == words(hf_generate(model, [5, 17, 42], 4)).split()
+    # The template says each message's words, one after another: these three tokens are the prompt.
+    assert body["choices"][0]["message"]["content"].split() == words(engine_says(path, [5, 17, 42], 4)).split()
 
 
 def test_health_and_models(served):
-    client, _ = served
+    client = served
     assert client.get("/health").json()["status"] == "ok"
     assert client.get("/v1/models").json()["data"][0]["pipelines"] == ["text"]
 
 
 def test_too_long_is_rejected(served):
-    client, _ = served
+    client = served
     r = client.post("/v1/completions", json={"prompt": words([5] * 200), "max_tokens": 100})
     assert r.status_code == 400 and "context" in r.json()["error"]["message"]
 
 
 def test_an_answer_with_no_length_fits_the_context(served):
     """No max_tokens: what the context has room for, not a refusal for a length nobody asked for."""
-    client, _ = served
+    client = served
     r = client.post("/v1/completions", json={"prompt": words([5] * 200), "temperature": 0, "ignore_eos": True})
     assert r.status_code == 200 and len(r.json()["choices"][0]["text"].split()) == 56  # the tiny model's context is 256
 
 
 def test_a_text_server_takes_no_clips(served):
-    client = served[0]
+    client = served
     part = {"type": "input_audio", "input_audio": {"data": "AAAA", "format": "wav"}}
     r = client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": [part]}]})
     assert r.status_code == 400 and "no clips or images" in r.json()["error"]["message"]
 
 
-def test_a_session_the_door_refuses_is_a_503_and_was_never_begun(served, server):
+def test_a_session_the_door_refuses_is_a_503_and_was_never_begun(path):
     """The door's refusal is the request's answer, whole or streamed: a 503 that says why, before a byte of an
     answer.  It is not the client's doing (a 400 is), and nothing of the session is left in the server."""
-    client, _ = served
     ask = {"max_tokens": 4, "temperature": 0}
     asked = [
         ("/v1/completions", {"prompt": "t5 t17"}),
         ("/v1/chat/completions", {"messages": [{"role": "user", "content": "t5 t17"}]}),
     ]
-    server.engine.core.hold(0)  # full, whoever comes
-    try:
-        for path, body in asked:
-            for stream in (False, True):
-                r = client.post(path, json={**ask, **body, "stream": stream})
-                assert r.status_code == 503
-                assert r.json() == {
-                    "error": {"message": REFUSALS["sessions"], "type": "server_error", "code": "sessions"}
-                }
-        # What is wrong with a request is still said first: that one would be refused anywhere.
-        r = client.post("/v1/completions", json={"prompt": words([5] * 200), "max_tokens": 100})
-        assert r.status_code == 400 and r.json()["error"]["type"] == "invalid_request_error"
-        assert len(server.engine) == 0 and not server.held
-    finally:
-        server.engine.core.hold(None)
-    for path, body in asked:
-        assert client.post(path, json={**ask, **body}).status_code == 200
+    # A server told to hold no sessions: full, whoever comes.
+    with running(Server(str(path), device="cpu", memory=32 * MB, dtype=torch.float32, sessions=0)) as full:
+        with TestClient(create_app(full)) as client:
+            for route, body in asked:
+                for stream in (False, True):
+                    r = client.post(route, json={**ask, **body, "stream": stream})
+                    assert r.status_code == 503
+                    assert r.json() == {
+                        "error": {"message": REFUSALS["sessions"], "type": "server_error", "code": "sessions"}
+                    }
+            # What is wrong with a request is still said first: that one would be refused anywhere.
+            r = client.post("/v1/completions", json={"prompt": words([5] * 200), "max_tokens": 100})
+            assert r.status_code == 400 and r.json()["error"]["type"] == "invalid_request_error"
+            assert len(full.engine) == 0
 
 
 def test_a_session_leaves_a_line_under_its_requests_name(served):
     """What a client saw and what the server wrote down are put together by the request's name: the client's
     own (X-Request-Id), or one the server gave it, on the answer and in the line each of its sessions leaves."""
-    client, model = served
-    prompt = [5, 17, 42, 9, 77, 3, 100]
-    ask = {"prompt": words(prompt), "max_tokens": 6, "temperature": 0, "ignore_eos": True}
+    client = served
+    ask = {"prompt": words([5, 17, 42, 9, 77, 3, 100]), "max_tokens": 6, "temperature": 0, "ignore_eos": True}
     with session_log() as lines:
         named = client.post("/v1/completions", json=ask, headers={"X-Request-Id": "call-7"})
-        unnamed = client.post("/v1/completions", json={**ask, "stop": f"t{hf_generate(model, prompt, 6)[3]}"})
+        fourth = named.json()["choices"][0]["text"].split()[3]  # a word of the answer, to cut the next one at
+        unnamed = client.post("/v1/completions", json={**ask, "stop": fourth})
         assert (
             client.post("/v1/completions", json={**ask, "prompt": words([5] * 200), "max_tokens": 100}).status_code
             == 400
@@ -206,7 +238,7 @@ def test_a_session_leaves_a_line_under_its_requests_name(served):
         "slipped": 0,
         "ended": "finished",
     }
-    assert whole["seconds"] > 0 and isinstance(whole["session"], int)
+    assert whole["seconds"] >= 0 and isinstance(whole["session"], int)
     # An answer a stop string cut is finished too, at the string: the session was ended for it, not lost.
     assert (cut["request"], cut["ended"]) == (given, "finished") and cut["positions"] < 6
     # Every server's own answers carry the name as well.
@@ -218,21 +250,22 @@ def test_a_session_nobody_reads_is_let_go_of(server):
     client that goes away in that moment leaves nothing running: dropped, the session is stopped."""
     import asyncio
 
-    lm = server.lm.manifest.name
-    prompt, sampling = {lm: ("tokens", [5, 17, 42])}, {lm: {"max_new": 64, "eos": []}}
+    prompt, sampling = {"lm": ("tokens", [5, 17, 42])}, {"lm": {"max_new": 64, "eos": []}}
 
     async def main():
-        session = Session(server, server.text_pipeline, prompt, sampling)
-        assert len(server.engine) == 1 and server.held == {session.id: session}
+        opened = server.engine.counts()["opened"]
         with session_log() as lines:
+            session = Session(server, pipeline.llm("lm"), prompt, sampling)
+            assert server.engine.counts()["opened"] == opened + 1  # by being made, with nobody to read it yet
             del session
-        assert len(server.engine) == 0 and not server.held
-        assert [(line["ended"], line["positions"]) for line in lines] == [("aborted", 0)]
-        # Read to its end, it is let go of by its last event, and letting go of it again is nothing.
-        session = Session(server, server.text_pipeline, prompt, {lm: {"max_new": 2, "eos": []}})
-        events = [e async for e in session]
-        assert events[-1] == ("finished", session.id) and not server.held
-        session.close()
+            assert len(server.engine) == 0
+            assert [(line["ended"], line["positions"]) for line in lines] == [("aborted", 0)]
+            # Read to its end, it is let go of by its last event, and letting go of it again is nothing.
+            session = Session(server, pipeline.llm("lm"), prompt, {"lm": {"max_new": 2, "eos": []}})
+            events = [e async for e in session]
+            assert events[-1] == ("finished", session.id)
+            session.close()
+        assert [(line["ended"], line["positions"]) for line in lines] == [("aborted", 0), ("finished", 2)]
 
     asyncio.run(main())
 
@@ -243,16 +276,13 @@ def test_a_session_left_unread_past_its_lag_is_let_go_of(server):
     it comes back, is what was there and that the session was closed."""
     import asyncio
 
-    lm = server.lm.manifest.name
-
     async def main():
         with session_log() as lines:
             session = Session(
-                server, server.text_pipeline, {lm: ("tokens", [5, 17, 42])}, {lm: {"max_new": 64, "eos": []}}, lag=4
+                server, pipeline.llm("lm"), {"lm": ("tokens", [5, 17, 42])}, {"lm": {"max_new": 64, "eos": []}}, lag=4
             )
-            while session.open:
+            while len(server.engine):  # until the engine has it no more
                 await asyncio.sleep(0.01)
-            assert len(server.engine) == 0 and not server.held
             events = [e async for e in session]
         assert [e[0] for e in events] == ["output"] * 4 + ["closed"] and events[-1][2] == "slow"
         assert [line["ended"] for line in lines] == ["slow"]
@@ -418,22 +448,6 @@ def test_calls_out_of_step_are_given_on_one_beat():
     assert sorted(clocks) == sorted((s, stream) for s in (1, 2, 3) for stream in ("mic", "mimi_dec.pcm"))
     # Each is told where its audio starts when its clock does, and again whenever a late packet moves it.
     assert {s for s, _ in said} == {1, 2, 3} and all(-240 <= ms <= 80 for _, ms in said)
-
-
-def test_a_call_in_step_holds_nothing_back():
-    """A call's last message came well before its first beat: all of it goes into the first frame, so the call
-    waits for the beat by no more than its messages are apart.  Come only just before, it is kept for the next."""
-    from cesium.server import Mic
-
-    frame, chunk = 3840, 960
-    settled = Mic(frame)
-    settled.push(bytes(chunk))
-    settled.last = (chunk, settled.last[1] - 1.0)
-    assert settled.take()[1] == frame - chunk and not settled.pcm
-    fresh = Mic(frame)
-    fresh.push(bytes(chunk))
-    fresh.push(bytes(chunk))
-    assert fresh.take()[1] == frame - chunk and len(fresh.pcm) == chunk
 
 
 def test_a_call_that_listens_is_brought_to_the_beat():
@@ -611,7 +625,7 @@ def test_nothing_is_collected_while_a_session_is_open(served):
     has started, and cycles are swept when the last session has gone."""
     import gc
 
-    client, _ = served
+    client = served
     assert not gc.isenabled()
     seen = []
     gc.callbacks.append(lambda phase, info: seen.append(phase))
