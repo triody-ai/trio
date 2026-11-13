@@ -1,8 +1,9 @@
 name: package
 
-# What a release is made of, built: the wheels, the sdist, and (on a pull request) the image.  A release calls
-# this and publishes what it built; a pull request that touches what goes into them runs it, so that the first
-# time the packaging is built is not the day of a release.
+# What a release is made of, built: the wheels, the sdist, and the image.  A release calls this and publishes
+# what it built; a pull request that changes how they are made runs it, and every night runs it on main
+# (nightly.yml), so that the first time the packaging is built is not the day of a release.  A change to the
+# core alone does not: its wheel is built by the tests, and the other platforms' at night.
 on:
   workflow_call:
   pull_request:
@@ -10,7 +11,7 @@ on:
       - "pyproject.toml"
       - "Cargo.toml"
       - "Cargo.lock"
-      - "core/**"
+      - "rust-toolchain.toml"
       - "Dockerfile"
       - ".dockerignore"
       - ".github/workflows/package.yml"
@@ -57,8 +58,8 @@ jobs:
           path: dist
 
   image:
-    # Built and run, not pushed: a release pushes its own.
-    if: github.event_name == 'pull_request'
+    # Built and run, not pushed: a release (the push of a tag) pushes its own.
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

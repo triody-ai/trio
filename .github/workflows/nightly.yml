@@ -1,0 +1,60 @@
+name: nightly
+
+# What a pull request is not made to wait for, run on main every night: the whole CPU suite on the oldest Python
+# cesium takes and the newest it is tested with, and the wheels, the sdist and the image a release would be made
+# of.  A pull request runs the tests its labels select, once; what several of them broke together, or what only
+# another Python or another platform shows, is found here the next morning and fixed before anything else merges.
+on:
+  schedule:
+    - cron: "0 18 * * *"  # 02:00 in Singapore
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.12"]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            integrations/livekit/requirements.txt
+      - run: scripts/dev_setup.sh --cpu
+      - run: pytest -m "not gpu and not model"
+        env:
+          CUDA_VISIBLE_DEVICES: ""
+
+  package:
+    uses: ./.github/workflows/package.yml
+
+  # No GPU test runs at night (a card every night is money for nothing merged).  What does run is the sweep: a
+  # pod a cancelled GPU run left behind is not paid for past the morning.
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: gpu-ci
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: No card is kept
+        run: |
+          [ -n "$RUNPOD_API_KEY" ] || { echo "no key: nothing was ever rented"; exit 0; }
+          curl -sSL -o runpodctl "https://github.com/runpod/runpodctl/releases/download/v3.1.1/runpodctl-linux-amd64"
+          chmod +x runpodctl && sudo mv runpodctl /usr/local/bin/
+          scripts/ci/runpod_gpu.sh sweep 60
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
