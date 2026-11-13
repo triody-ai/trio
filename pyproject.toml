@@ -22,7 +22,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "httpx>=0.27", "websockets>=12", "python-multipart>=0.0.9", "transformers>=4.45", "maturin>=1.7", "diffusers>=0.42.1", "accelerate", "av"]
+dev = ["pytest>=8", "pre-commit>=4", "httpx>=0.27", "websockets>=12", "python-multipart>=0.0.9", "transformers>=4.45", "maturin>=1.7", "diffusers>=0.42.1", "accelerate", "av"]
 tts = ["snac>=1.2"]
 # Mimi, the codec a full-duplex call is heard and spoken through, is kyutai's.
 duplex = ["moshi>=0.2.13", "sentencepiece>=0.2"]
@@ -41,3 +41,24 @@ features = ["python"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = ["gpu: needs a CUDA device", "model: downloads model weights"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+src = ["python"]
+
+[tool.ruff.lint]
+# A rule is here because it finds a defect (F, B) or ends an argument (E, W, I, UP).  A rule of taste is not.
+select = ["E", "F", "W", "I", "B", "UP", "RUF100"]
+ignore = [
+    "E501",  # the formatter keeps the lines; a comment or a string it leaves long is its author's
+    "E741",  # l, O, I: the names the math has
+    "B905",  # zip() stops at the shorter of two, and is used to
+]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["cesium.group.Group"]  # frozen: one as a default is shared by nobody
+
+[tool.ruff.lint.per-file-ignores]
+# A script times closures in the loop that makes them.
+"scripts/*" = ["B023"]
