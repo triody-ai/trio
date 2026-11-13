@@ -21,7 +21,7 @@ while the user speaks and opens with the same word. From there the two
 part, as two bf16 implementations do once they sample over a long
 context; both answer the question about rice. On a tiny random checkpoint
 in the release's layout the pipeline follows a port of the reference's loop
-frame for frame, text and codes (`tests/test_moshi.py`).
+frame for frame, text and codes (`tests/models/test_moshi.py`).
 
 ## Calls at once
 

@@ -64,7 +64,7 @@ your path.
 
 ## How far it has been taken
 
-`tests/test_livekit.py` runs the plugin against a server as `cesium
+`tests/programs/test_livekit.py` runs the plugin against a server as `cesium
 serve` makes one for calls (a tiny model on a CPU), over a real socket:
 a room's 48 kHz goes up and the model's frames come down, a full server
 is called again until there is room, new instructions are a new call.

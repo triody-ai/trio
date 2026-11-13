@@ -331,7 +331,15 @@ def _pytest(*args: str) -> None:
 @app.function(image=image, cpu=4, memory=16384, timeout=1800)
 def check() -> None:
     """What H3 touches, tested on CPU against this image's torch, diffusers and transformers."""
-    _pytest("-m", "not gpu and not model", "tests/test_h3.py", "tests/test_llama.py", "tests/test_core.py")
+    _pytest(
+        "-m",
+        "not gpu and not model",
+        "tests/models",
+        "tests/serving/test_videos.py",
+        "tests/core",
+        "-k",
+        "h3 or llama or core or videos",
+    )
 
 
 # Whichever pair is free first: the test needs two devices, not a kind.
@@ -339,14 +347,14 @@ def check() -> None:
 def smoke() -> None:
     """The CUDA paths on tiny models: bfloat16, Triton kernels, fused attention, workers, and the transformer split
     over two devices with NCCL; and the transformer's fused passes against the unfused ones."""
-    _pytest("-m", "gpu", "tests/test_h3.py")
-    _pytest("tests/test_kernels_gpu.py", "-k", "dit or qkv_heads or rms_norm or fp8")
+    _pytest("-m", "gpu", "tests/models/test_h3_on_cuda.py")
+    _pytest("tests/kernels/test_kernels.py", "-k", "dit or qkv_heads or rms_norm or fp8")
 
 
 @app.function(image=image, gpu=["L4", "L40S", "H100"], timeout=900)
 def check_fp8() -> None:
     """The float8 kernels on a card that has float8 (Ada or later)."""
-    _pytest("tests/test_kernels_gpu.py", "-k", "fp8")
+    _pytest("tests/kernels/test_kernels.py", "-k", "fp8")
 
 
 @app.function(image=image, gpu="H200", volumes={HF: hf_cache}, memory=65536, timeout=1800)
@@ -1066,7 +1074,9 @@ def single_b200(prompt: str, fp8: bool = False, vsa: bool = False, fp4: bool = F
         hf_cache.commit()
 
     if fp8 or fp4:  # the one-pass quantizers against the references, on this card, before anything is timed
-        _pytest("tests/test_kernels_gpu.py", "-k", "tile or mx or fp8 or fp4 or nvfp4 or top_k or residual or native")
+        _pytest(
+            "tests/kernels/test_kernels.py", "-k", "tile or mx or fp8 or fp4 or nvfp4 or top_k or residual or native"
+        )
         import torch
 
         from cesium.kernels import dit, reference
@@ -1287,7 +1297,7 @@ def probe_vsa() -> dict:
     from cesium.kernels import select, sparse
     from cesium.models import vsa
 
-    _pytest("tests/test_kernels_gpu.py", "-k", "tile")
+    _pytest("tests/kernels/test_kernels.py", "-k", "tile")
     dev, H, D, out = torch.device("cuda:0"), 56, 128, {}
     for sparsity in (0.9, 0.0):
         t = vsa.Tiles.of([(0, 207), (207, 414)], (621, (37, 24, 42)), sparsity).to(dev)

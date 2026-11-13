@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 spec = importlib.util.spec_from_file_location(
-    "resolve_ci_labels", Path(__file__).resolve().parents[1] / ".github" / "scripts" / "resolve_ci_labels.py"
+    "resolve_ci_labels", Path(__file__).resolve().parents[2] / ".github" / "scripts" / "resolve_ci_labels.py"
 )
 rules = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = rules

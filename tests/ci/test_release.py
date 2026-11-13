@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("release", ROOT / ".github" / "scripts" / "release.py")
 release = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = release

@@ -40,6 +40,8 @@ features = ["python"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests"]  # tests/support: what tests share
+addopts = "--strict-markers"
 markers = ["gpu: needs a CUDA device", "model: downloads model weights"]
 
 [tool.ruff]
@@ -65,3 +67,5 @@ known-first-party = ["support"]  # tests/support: what tests share
 [tool.ruff.lint.per-file-ignores]
 # A script times closures in the loop that makes them.
 "scripts/*" = ["B023"]
+# A fixture imported from tests/support is named again by the test that asks for it.
+"tests/*" = ["F811"]

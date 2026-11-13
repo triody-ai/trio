@@ -9,7 +9,7 @@ from cesium import catalog, cli
 from cesium.bench.workload import HERE
 from cesium.models import loader
 
-ROOT = Path(__file__).parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def checkpoint(path: Path, model_type: str | None = None, *files: str) -> str:
@@ -132,3 +132,23 @@ def test_every_row_has_a_server():
 
     for row in catalog.ROWS:
         assert callable(importlib.import_module(f"cesium.{row.server}").serving)
+
+
+def test_explain_prints_three_nodes_and_fl2va_five(capsys):
+    cli.main(["explain", "h3"])
+    assert capsys.readouterr().out.splitlines() == [
+        "encoder                     -> encoder.text, encoder.hidden",
+        "h3       <- encoder.hidden  -> h3.latents",
+        "decoder  <- h3.latents      -> decoder.av",
+        "outputs  decoder.av",
+    ]
+    cli.main(["explain", "h3-fl2va"])
+    assert capsys.readouterr().out.splitlines() == [
+        "inputs       pictures, conditions",
+        "vision       <- pictures                          -> vision.tokens",
+        "encoder      <- vision.tokens                     -> encoder.text, encoder.hidden",
+        "conditioner  <- conditions                        -> conditioner.rows",
+        "h3           <- encoder.hidden, conditioner.rows  -> h3.latents",
+        "decoder      <- h3.latents                        -> decoder.av",
+        "outputs      decoder.av",
+    ]

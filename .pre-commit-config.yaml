@@ -27,3 +27,9 @@ repos:
         language: system
         files: \.rs$
         pass_filenames: false
+      - id: tests-layout
+        name: a test is in its layer's directory and imports no test
+        entry: python .github/scripts/check_tests.py
+        language: system
+        files: ^tests/
+        pass_filenames: false

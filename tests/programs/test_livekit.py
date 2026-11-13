@@ -21,7 +21,7 @@ from cesium.server import create_app
 from support.calls import emptied
 
 spec = importlib.util.spec_from_file_location(
-    "cesium_livekit", Path(__file__).parent.parent / "integrations" / "livekit" / "cesium_livekit.py"
+    "cesium_livekit", Path(__file__).resolve().parents[2] / "integrations" / "livekit" / "cesium_livekit.py"
 )
 plugin = sys.modules["cesium_livekit"] = importlib.util.module_from_spec(spec)  # its dataclasses look it up there
 spec.loader.exec_module(plugin)

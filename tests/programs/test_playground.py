@@ -21,7 +21,9 @@ from starlette.routing import Route, WebSocketRoute
 pytest.importorskip("websockets")
 import websockets
 
-spec = importlib.util.spec_from_file_location("playground_app", Path(__file__).parent.parent / "playground" / "app.py")
+spec = importlib.util.spec_from_file_location(
+    "playground_app", Path(__file__).resolve().parents[2] / "playground" / "app.py"
+)
 playground = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(playground)
 
@@ -306,4 +308,4 @@ def test_the_playground_is_not_cesium():
     )
     fresh = subprocess.run([sys.executable, "-c", load], capture_output=True, text=True)
     assert fresh.returncode == 0, fresh.stderr
-    assert not (Path(__file__).parent.parent / "python" / "cesium" / "static").exists()
+    assert not (Path(__file__).resolve().parents[2] / "python" / "cesium" / "static").exists()
