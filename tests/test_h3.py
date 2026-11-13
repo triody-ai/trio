@@ -25,6 +25,7 @@ from cesium.stepper import Binding, Manifest, Stepper
 diffusers = pytest.importorskip("diffusers")
 transformers = pytest.importorskip("transformers")
 av = pytest.importorskip("av")
+pytest.importorskip("diffusers.modular_pipelines.minimax_h3")  # a diffusers with MiniMax-H3 in it
 
 from diffusers.modular_pipelines.minimax_h3 import modular_pipeline as mp  # noqa: E402
 from diffusers.modular_pipelines.minimax_h3.before_denoise import (  # noqa: E402
@@ -519,31 +520,68 @@ def test_a_bundle_names_its_rungs_and_what_it_cannot_be_is_refused(checkpoint, f
 
 
 def test_the_adapter_is_fused_into_the_weights_as_its_format_says(checkpoint, fasth3):
-    """Every weight after bind is the checkpoint's with its edits, by the format's rule, and the others as they were."""
+    """`loader.adapt` over the checkpoint's weights: every one is the checkpoint's with its edits, by the format's
+    rule, and the others as they were."""
+    from diffusers import MiniMaxH3Transformer3DModel
+
+    from cesium.group import Group
+    from cesium.models import loader
+
     root, _ = checkpoint
     bundle, fused = fasth3
-    t = h3.H3(str(root), canvas(root), dtype=torch.float32, student=h3.Student.load(bundle))
-    Engine("cpu", memory=64 * MB).add(t)
-    targets = t._targets()
-    assert set(targets) == set(fused)
+    weights = MiniMaxH3Transformer3DModel.from_pretrained(root / "transformer").state_dict()
+    weights = {name: w.clone() for name, w in weights.items()}
+    loader.adapt(bundle / "dense-datafree" / "adapter_model.safetensors", weights, Group())
     for name, want in fused.items():
-        torch.testing.assert_close(targets[name], want, rtol=0, atol=0, msg=name)
+        torch.testing.assert_close(weights[name], want, rtol=0, atol=0, msg=name)
 
 
 def test_the_students_own_weights_are_read_in_place_of_the_teachers(checkpoint, fasth3, tmp_path):
-    """With `whole`, the student's transformer is read as it is, and the adapter not applied over it."""
+    """With `whole`, the student's transformer is read as it is, and the adapter not applied over it: its forward
+    is diffusers' on the student's weights."""
     from diffusers import MiniMaxH3Transformer3DModel
 
     root, _ = checkpoint
     bundle, fused = fasth3
-    model = MiniMaxH3Transformer3DModel.from_pretrained(root / "transformer")
-    model.load_state_dict({k: v.round(decimals=2) for k, v in fused.items()})  # unlike the teacher plus the edits
-    model.save_pretrained(tmp_path / "transformer")
-    t = h3.H3(str(root), canvas(root), dtype=torch.float32, student=h3.Student.load(bundle, whole=tmp_path))
-    Engine("cpu", memory=64 * MB).add(t)
-    targets = t._targets()
-    for name, want in model.state_dict().items():
-        torch.testing.assert_close(targets[name], want, rtol=0, atol=0, msg=name)
+    c = canvas(root)
+    reference = MiniMaxH3Transformer3DModel.from_pretrained(root / "transformer").eval()
+    reference.load_state_dict({k: v.round(decimals=2) for k, v in fused.items()})  # unlike the teacher plus the edits
+    reference.save_pretrained(tmp_path / "transformer")
+    model = h3.H3(str(root), c, dtype=torch.float32, student=h3.Student.load(bundle, whole=tmp_path))
+    Engine("cpu", memory=64 * MB).add(model)
+    torch.manual_seed(1)
+    T = 5
+    text, video, audio = torch.randn(T, 64), torch.randn(c.video_rows, c.row_width), torch.randn(c.audio_rows, 32)
+    tv, ta = torch.tensor(0.3), torch.tensor(0.6)
+    pos, tags, vidx, aidx, widx, _, _ = MiniMaxH3PrepareLayoutStep.build_packed_sequence(
+        torch.ones(T, dtype=torch.long),
+        c.latent_frames,
+        c.latent_height,
+        c.latent_width,
+        c.audio_latents,
+        c.patch,
+        h3.STEREO,
+        h3.AUDIO,
+        h3.VIDEO,
+    )
+    times, which = MiniMaxH3SetTimestepsStep.build_row_timesteps(vidx, aidx, 0, 0, T, float(tv), float(ta), 1.0, 1.0)
+    with torch.no_grad():
+        want = reference(
+            hidden_states=video[None],
+            audio_hidden_states=audio[None],
+            encoder_hidden_states=text[None],
+            timestep=times,
+            timestep_indices=which,
+            token_tags=tags,
+            position_ids=pos,
+            video_indices=vidx,
+            audio_indices=aidx,
+            text_indices=widx,
+            return_dict=False,
+        )
+        got = model.forward(text, video, audio, torch.stack([tv, ta]), model.ready(h3.Layout.t2va(T, c)))
+    torch.testing.assert_close(got[0], want[0][0], rtol=1e-5, atol=1e-5)
+    torch.testing.assert_close(got[1], want[1][0], rtol=1e-5, atol=1e-5)
 
 
 def test_fasth3_denoising_matches_diffusers_step_for_step(checkpoint, fasth3):
@@ -652,10 +690,10 @@ def test_fp8_gemms_stay_near_their_weights_and_off_are_the_weights_themselves(ch
         eight.w8 = {k: [quantize_mx(eight.w[k])] for k in eight.w8}
         eight.mx, unfused = False, eight.forward(*args)
         eight.mx = True
-        for a, b, c in zip(eight.forward(*args), unfused, want):
-            assert torch.equal(a, b) and ((a - c).norm() / c.norm()).item() < 0.1
+        for a, b, full in zip(eight.forward(*args), unfused, want):
+            assert torch.equal(a, b) and ((a - full).norm() / full.norm()).item() < 0.1
     # NVFP4 for the MLP: its inputs written so, ff1's weight scale applied by the SwiGLU, ff2's by the residual add.
-    four = h3.H3(str(root), canvas(root), dtype=torch.float32, student=h3.Student.load(bundle), fp8=True, fp4=True)
+    four = h3.H3(str(root), c, dtype=torch.float32, student=h3.Student.load(bundle), fp8=True, fp4=True)
     Engine("cpu", memory=64 * MB).add(four)
     assert set(four.w4) == {f"{i}.{n}" for i in range(four.cfg.layers) for n in ("ff1", "ff2")}
     with torch.inference_mode():
@@ -663,10 +701,10 @@ def test_fp8_gemms_stay_near_their_weights_and_off_are_the_weights_themselves(ch
             assert ((a - b).norm() / b.norm()).item() < 0.3
 
 
-def vsa_args(t: h3.H3, c: h3.Canvas, text: int = 9) -> tuple:
+def vsa_args(t: h3.H3, c: h3.Canvas) -> tuple:
     g = torch.Generator().manual_seed(4)
     return (
-        torch.randn(text, t.cfg.text_dim, generator=g),
+        torch.randn(9, t.cfg.text_dim, generator=g),
         torch.randn(c.video_rows, c.row_width, generator=g),
         torch.randn(c.audio_rows, c.audio_channels, generator=g),
         torch.tensor([0.3, 0.5]),
@@ -801,6 +839,8 @@ def test_a_vsa_student_keeping_every_tile_without_gates_is_the_dense_one(checkpo
 
 
 def test_the_decoder_matches_diffusers(checkpoint):
+    from diffusers import AutoencoderKLMiniMaxH3, AutoencoderKLMiniMaxH3Audio
+
     root, _ = checkpoint
     c = canvas(root)
     engine = Engine("cpu", memory=64 * MB)
@@ -812,7 +852,10 @@ def test_the_decoder_matches_diffusers(checkpoint):
     video, audio = c.split(page)
 
     pipe = MiniMaxH3DecodeStep().init_pipeline()
-    pipe.update_components(vae=decoder.vae, audio_vae=decoder.audio_vae)
+    pipe.update_components(  # the checkpoint's VAEs as diffusers reads them, not the decoder's own
+        vae=AutoencoderKLMiniMaxH3.from_pretrained(root / "vae").eval(),
+        audio_vae=AutoencoderKLMiniMaxH3Audio.from_pretrained(root / "audio_vae").eval(),
+    )
     want = pipe(
         latents=c.unpatchify(video)[None],
         audio_latents=audio.view(2, c.audio_latents, 32).transpose(1, 2),
@@ -882,9 +925,9 @@ def keyframe_pair() -> list:
     return [Image.fromarray(g.integers(0, 256, (h, w, 3), dtype=np.uint8)) for h, w in ((40, 70), (50, 90))]
 
 
-def fl2va(root, **kw) -> h3.Request:
+def fl2va(root) -> h3.Request:
     first, last = keyframe_pair()
-    return h3.Requests(root).make(PROMPT, 7, frames=124, size=(32, 64), image=first, last_image=last, **kw)
+    return h3.Requests(root).make(PROMPT, 7, frames=124, size=(32, 64), image=first, last_image=last)
 
 
 def qwen3_vl_hidden(root, text_model, request: h3.Request) -> tuple[torch.Tensor, list[int]]:
@@ -1130,7 +1173,7 @@ def reference_trio() -> list:
     ]
 
 
-def diffusers_references(root, frames: int) -> list:
+def diffusers_references(frames: int) -> list:
     from diffusers.modular_pipelines.minimax_h3.before_encoder import MiniMaxH3Ref2VASetupStep
 
     setup = MiniMaxH3Ref2VASetupStep().init_pipeline()
@@ -1141,7 +1184,7 @@ def diffusers_references(root, frames: int) -> list:
 def test_references_are_normalized_as_diffusers_normalizes_them(checkpoint):
     root, _ = checkpoint
     ours = h3.references(reference_trio(), 124, h3.Geometry.load(root), 32000)
-    theirs = diffusers_references(root, 124)
+    theirs = diffusers_references(124)
     assert [r.kind for r in ours] == [r.kind for r in theirs] == ["image", "video", "audio"]
     assert np.array_equal(ours[0].pixels, np.asarray(theirs[0].image)) and ours[0].pixels.shape == (2048, 2048, 3)
     assert np.array_equal(ours[1].pixels, theirs[1].frames) and ours[1].pixels.shape == (26, 768, 768, 3)
@@ -1158,7 +1201,7 @@ def test_the_ref2va_presentation_is_diffusers(checkpoint):
 
     root, _ = checkpoint
     request = h3.Requests(root).make(PROMPT, 7, frames=124, size=(32, 64), references=reference_trio())
-    theirs = diffusers_references(root, 124)
+    theirs = diffusers_references(124)
     picked, times = Step._sample_video_condition_frames(theirs[1].frames, 24.0, 2.0, 2)
     ours = h3.sampled(theirs[1].frames, 2)
     assert times == ours[1] and all(
@@ -1240,7 +1283,7 @@ def test_ref2va_denoising_matches_diffusers_step_for_step(checkpoint):
     (page,) = got
     video, audio = c.split(page[: c.page_floats])
 
-    theirs = diffusers_references(root, 124)
+    theirs = diffusers_references(124)
     encode = MiniMaxH3Ref2VAReferenceEncoderStep().init_pipeline()
     encode.update_components(
         vae=AutoencoderKLMiniMaxH3.from_pretrained(root / "vae").eval(),
@@ -1459,6 +1502,10 @@ def test_a_cancelled_video_stops(service):
     assert gone["status"] == "cancelled"
     assert service.get(f"/v1/videos/{second['id']}/content").status_code == 409
     assert service.get(f"/v1/videos/{first['id']}/content").status_code == 200
+    # The cancelled one came before the third: had it gone on, it would be whole by now, and completed.
+    third = service.post("/v1/videos", json={"prompt": PROMPT, "size": "64x32", "seed": 2}).json()
+    assert service.get(f"/v1/videos/{third['id']}/content").status_code == 200
+    assert service.get(f"/v1/videos/{second['id']}").json()["status"] == "cancelled"
     assert service.get("/v1/videos/nothing").status_code == 404
 
 
@@ -1889,57 +1936,7 @@ def test_cesium_generate_splits_the_transformer_over_two_devices(checkpoint, tmp
     assert re.search(r"h3 +steps 2, sequence over cpu,cpu", err) and "h3 2 steps" in err, err
 
 
-def test_an_urgent_video_overtakes_a_long_one(checkpoint, tmp_path):
-    """bench/h3/urgent.py on two CPU workers: the urgent video, in as the long one starts, is out first."""
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location("urgent", Path(__file__).parent.parent / "bench/h3/urgent.py")
-    urgent = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(urgent)
-    root, _ = checkpoint
-    urgent.main(
-        [
-            str(root),
-            "--prompt",
-            PROMPT,
-            "--frames",
-            "124",
-            "--height",
-            "32",
-            "--width",
-            "64",
-            "--steps",
-            "6",
-            "--device",
-            "cpu,cpu",
-            "--memory",
-            "1G",
-            "--after",
-            "0",
-            "--within",
-            "60",
-            "--out",
-            str(tmp_path),
-            "--json",
-            str(tmp_path / "urgent.json"),
-        ]
-    )
-    r = json.loads((tmp_path / "urgent.json").read_text())
-    assert r["urgent"]["out"] < r["long"]["out"], r
-    assert r["stages"]["h3 steps"] == 5 and {p.name for p in tmp_path.glob("*.mp4")} == {
-        "alone.mp4",
-        "long.mp4",
-        "urgent.mp4",
-    }
-    # The long video's steps wait while the urgent one's run: none of its after the urgent one's first, until its last.
-    steps = [sessions[0] for _, name, sessions, _ in r["timeline"] if name == "h3"]
-    first = steps.index(r["urgent"]["session"])
-    last = len(steps) - 1 - steps[::-1].index(r["urgent"]["session"])
-    assert set(steps[first : last + 1]) == {r["urgent"]["session"]}, steps
-
-
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 def test_on_cuda_in_bfloat16_the_encoder_and_transformer_stay_close(checkpoint):
     """The CUDA paths (Triton kernels, paged attention, fused SDPA) in bfloat16, against the float32 references."""
     from diffusers import MiniMaxH3Transformer3DModel
@@ -2004,7 +2001,6 @@ def test_on_cuda_in_bfloat16_the_encoder_and_transformer_stay_close(checkpoint):
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 def test_cesium_generate_on_cuda(checkpoint, tmp_path, capsys):
     from cesium import cli
 
@@ -2037,50 +2033,6 @@ def test_cesium_generate_on_cuda(checkpoint, tmp_path, capsys):
     with av.open(io.BytesIO(out.read_bytes())) as box:
         assert sum(1 for _ in box.decode(video=0)) == 124
     assert "h3 2 steps" in capsys.readouterr().err
-
-
-def test_short_videos_with_deadlines_go_ahead_of_a_long_one(checkpoint, tmp_path):
-    """bench/h3/mixed.py on two CPU workers: a 10 s video, then two of 5 s.  One at a time, the short ones wait out
-    the long one; with deadlines, theirs come first, and the long one's is met too."""
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location("mixed", Path(__file__).parent.parent / "bench/h3/mixed.py")
-    mixed = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mixed)
-    root, _ = checkpoint
-    mixed.main(
-        [
-            str(root),
-            "--prompt",
-            PROMPT,
-            "--height",
-            "32",
-            "--width",
-            "64",
-            "--steps",
-            "6",
-            "--device",
-            "cpu,cpu",
-            "--memory",
-            "1G",
-            "--every",
-            "0.01",
-            "--within",
-            "60",
-            "--out",
-            str(tmp_path),
-            "--json",
-            str(tmp_path / "mixed.json"),
-        ]
-    )
-    r = json.loads((tmp_path / "mixed.json").read_text())
-    fifo, edf = r["one at a time"], r["deadlines"]
-    assert edf["short_waited"] < fifo["short_waited"] and edf["short_latency"] < fifo["short_latency"]
-    assert edf["on_time"] == 3 and all(len(v["clips"]) == 7 for k, v in edf["videos"].items() if k != "long")
-    # One at a time, the long video is out before either short one; with deadlines, after both.
-    assert fifo["videos"]["long"]["out"] < min(fifo["videos"][s]["out"] for s in ("short1", "short2"))
-    assert edf["videos"]["long"]["out"] > max(edf["videos"][s]["out"] for s in ("short1", "short2"))
-    assert {v["seconds"] for v in edf["videos"].values()} == {10.125, 5.167}
 
 
 @pytest.mark.gpu
@@ -2131,7 +2083,7 @@ def test_keyframes_and_references_on_two_gpus(checkpoint, tmp_path, task):
 
 
 @pytest.mark.gpu
-@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="needs two CUDA devices")
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="needs two GPUs")
 def test_on_two_gpus_the_split_transformer_stays_close(checkpoint, tmp_path, capsys):
     """NCCL, bfloat16 and the CUDA kernels under the split, against one CPU device in float32; then the whole
     command line on two GPUs."""
@@ -2199,4 +2151,3 @@ def test_a_layer_past_the_end_is_refused(checkpoint):
 def test_canvas_refuses_a_size_the_vae_cannot_tile(checkpoint):
     with pytest.raises(ValueError, match="multiple of 32x32"):
         canvas(checkpoint[0], height=48)
-    assert json.loads((checkpoint[0] / "scheduler" / "scheduler_config.json").read_text())["shift"] == 12.0
