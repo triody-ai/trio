@@ -334,13 +334,16 @@ def test_calls_out_of_step_are_given_on_one_beat():
     import time
     from types import SimpleNamespace
 
-    from cesium.server import Mic, duplex_frame
+    from cesium import pipeline
+    from cesium.models.moshi import FRAME
+    from cesium.server import Mic
 
-    frame = 2 * duplex_frame()
+    frame = 2 * FRAME
     appends, clocks, said = [], [], []
     engine = SimpleNamespace(append_all=lambda given: appends.append((time.monotonic(), [s for s, _, _ in given])),
                              clock=lambda session, stream, clock: clocks.append((session, stream)))
-    server = SimpleNamespace(mics={}, held={}, epoch=time.monotonic(), sample_rate=24000, engine=engine, beating=None)
+    server = SimpleNamespace(mics={}, held={}, epoch=time.monotonic(), sample_rate=24000, frame=FRAME, duplex_pipeline=pipeline.personaplex(),
+                             engine=engine, beating=None)
 
     async def caller(session: int, after: float) -> None:
         await asyncio.sleep(after)
@@ -397,13 +400,16 @@ def test_a_call_that_listens_is_brought_to_the_beat():
     import time
     from types import SimpleNamespace
 
-    from cesium.server import Mic, duplex_frame
+    from cesium import pipeline
+    from cesium.models.moshi import FRAME
+    from cesium.server import Mic
 
-    frame, period = 2 * duplex_frame(), 0.08
+    frame, period = 2 * FRAME, 0.08
     came, taken, told = {}, [], []
     engine = SimpleNamespace(append_all=lambda given: taken.append((time.monotonic(), [s for s, _, _ in given])),
                              clock=lambda *a: None)
-    server = SimpleNamespace(mics={}, held={}, epoch=time.monotonic(), sample_rate=24000, engine=engine, beating=None)
+    server = SimpleNamespace(mics={}, held={}, epoch=time.monotonic(), sample_rate=24000, frame=FRAME, duplex_pipeline=pipeline.personaplex(),
+                             engine=engine, beating=None)
 
     async def caller(session: int, phase: float, path: float) -> None:
         jitter, later = random.Random(session), [0.0]
@@ -455,14 +461,17 @@ def test_a_call_that_misses_a_beat_takes_its_clock_with_it():
     import time
     from types import SimpleNamespace
 
-    from cesium.server import Mic, duplex_frame
+    from cesium import pipeline
+    from cesium.models.moshi import FRAME
+    from cesium.server import Mic
 
-    frame, period = 2 * duplex_frame(), duplex_frame() / 24000
+    frame, period = 2 * FRAME, FRAME / 24000
     dated, given = [], []
     engine = SimpleNamespace(append_all=lambda frames: given.append(time.monotonic()),
                              clock=lambda session, stream, clock: dated.append((stream, clock)))
     call = SimpleNamespace(clocks={}, slipped=0)  # the call as the server holds it: what reads it is told too
-    server = SimpleNamespace(mics={}, held={7: call}, epoch=time.monotonic(), sample_rate=24000, engine=engine, beating=None)
+    server = SimpleNamespace(mics={}, held={7: call}, epoch=time.monotonic(), sample_rate=24000, frame=FRAME, duplex_pipeline=pipeline.personaplex(),
+                             engine=engine, beating=None)
 
     async def said(event) -> None:
         pass

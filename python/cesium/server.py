@@ -141,8 +141,10 @@ class Server:
 
             steppers += [Dit(model, dtype=dtype, steps=steps, guidance=guidance), VaeDecoder(model, dtype=dtype)]
             self.image_pipeline = pipelines.diffusion("dit", decoder="vae")
-        #: Full duplex: the pipeline a call runs on, and its model, behind /v1/realtime.
+        #: Full duplex: the pipeline a call runs on and its model, behind /v1/realtime, and the samples in a
+        #: frame of a call.  What a call is given and what it hears are the pipeline's to name.
         self.duplex_pipeline = self.duplex = None
+        self.frame = 0
         if pipeline == "personaplex":
             from .models import moshi
 
@@ -150,7 +152,7 @@ class Server:
             self.duplex = moshi.Moshi(model, dtype=dtype, max_batch_size=sessions)
             steppers += [moshi.MimiEncoder(model, slots=sessions), self.duplex, moshi.MimiDecoder(model, slots=sessions)]
             self.duplex_pipeline = pipelines.personaplex()
-            self.sample_rate = moshi.SAMPLE_RATE
+            self.sample_rate, self.frame = moshi.SAMPLE_RATE, moshi.FRAME
             self.voices = sorted(f.stem for f in (self.duplex.path / "voices").rglob("*.pt")) if (self.duplex.path / "voices").exists() else []
         self.engine = Engine(device, memory, chunk_for(steppers), sessions=sessions)
         last = len(self.engine.devices) - 1
@@ -248,16 +250,17 @@ class Server:
         """The calls' one clock.  A frame time has a beat, and on it every call gives the frame it has: they go to
         the engine together and are one batch, whenever each caller picked up and however its packets came.
         Nothing is asked of a client but its audio.  Runs while there are calls."""
-        frame, rate = duplex_frame(), self.sample_rate
+        frame, rate = self.frame, self.sample_rate
         period = frame / rate
+        source, audio = self.duplex_pipeline.inputs[0].name, _audio(self.duplex_pipeline)
 
         def date(session: int, mic: Mic, clock: Clock, slipped: int = 0) -> None:
             """The call's clock, for the engine and for whoever reads the call."""
             mic.clock = clock
-            self.engine.clock(session, "mic", clock)
-            self.engine.clock(session, "mimi_dec.pcm", clock)
+            self.engine.clock(session, source, clock)
+            self.engine.clock(session, audio, clock)
             if (call := self.held.get(session)) is not None:
-                call.clocks["mimi_dec.pcm"], call.slipped = clock, call.slipped + slipped
+                call.clocks[audio], call.slipped = clock, call.slipped + slipped
 
         n = int((time.monotonic() - self.epoch) / period) + 1
         while self.mics:
@@ -290,7 +293,7 @@ class Server:
                     # that much later is heard that much sooner.  One that does not listen loses nothing.
                     asyncio.ensure_future(mic.say({"type": "session.updated", "session": {
                         "id": str(session), "frame_early_ms": round(1e3 * spare, 1)}}))
-                given.append((session, "mic", [(("bytes", pcm), 1)]))
+                given.append((session, source, [(("bytes", pcm), 1)]))
             if given:
                 self.engine.append_all(given)
             n = max(n + 1, int((time.monotonic() - self.epoch) / period) + 1)
@@ -639,6 +642,11 @@ def _lm(pipeline_: pipelines.Pipeline) -> str:
     return pipeline_.writer(pipeline_.outputs[0]).name
 
 
+def _audio(pipeline_: pipelines.Pipeline) -> str:
+    """What is heard of a pipeline that speaks: its last output, after its text."""
+    return pipeline_.outputs[-1].name
+
+
 async def _run(server: Server, request: Request, session: Session, body: dict):
     """Drive one generation; yields (delta_text, finish_reason | None, tokens so far, pcm | None).
 
@@ -912,7 +920,8 @@ def create_app(server: Server, api_key: str | None = None) -> Starlette:
             await ws.close(code=1008, reason="server has no full-duplex model")
             return
         await ws.accept()
-        duplex, period = server.duplex, duplex_frame() / server.sample_rate
+        duplex, period = server.duplex, server.frame / server.sample_rate
+        lm, source = _lm(server.duplex_pipeline), server.duplex_pipeline.inputs[0].name
         # What the line can be asked for, before it is asked: the model's own account of itself.
         await ws.send_text(json.dumps({"type": "session.created", "session": {
             "object": "realtime.session", "model": server.model, "voices": server.voices, "capabilities": duplex.capabilities}}))
@@ -920,7 +929,7 @@ def create_app(server: Server, api_key: str | None = None) -> Starlette:
         listener: asyncio.Task | None = None  # reads the call out to its client (`duplex_out`)
 
         def microphone() -> Mic:
-            return Mic(2 * duplex_frame(), lambda event: ws.send_text(json.dumps(event)), period)
+            return Mic(2 * server.frame, lambda event: ws.send_text(json.dumps(event)), period)
 
         mic = microphone()  # a call's own: a line that makes another call has another
         since = time.monotonic()  # when the line last began something: it opened, a call began on it, or hung up
@@ -932,8 +941,8 @@ def create_app(server: Server, api_key: str | None = None) -> Starlette:
             server.mics.pop(call.id, None)
             rest = [(("bytes", pcm), 1) for pcm in mic.rest()]
             if rest:
-                server.engine.append_all([(call.id, "mic", rest)])
-            server.engine.close(call.id, "mic")
+                server.engine.append_all([(call.id, source, rest)])
+            server.engine.close(call.id, source)
             call, since = None, time.monotonic()
 
         async def watch() -> None:
@@ -980,8 +989,8 @@ def create_app(server: Server, api_key: str | None = None) -> Starlette:
                         sampling["max_new"] = math.ceil(server.max_session_seconds / period)
                     try:
                         # What it may leave unread: `LAG_S` of frames, on each of the streams it reads.
-                        call = Session(server, server.duplex_pipeline, {"moshi": ("tokens", prompt)}, {"moshi": sampling},
-                                       conds={"moshi": cond}, lag=round(LAG_S / period) * len(server.duplex_pipeline.outputs))
+                        call = Session(server, server.duplex_pipeline, {lm: ("tokens", prompt)}, {lm: sampling},
+                                       conds={lm: cond}, lag=round(LAG_S / period) * len(server.duplex_pipeline.outputs))
                     except Refused as refused:
                         # One call more than the server keeps on time is refused here, alone: the calls that
                         # are open do not hear of it.  1013, try again later: here, or at another server.
@@ -1211,26 +1220,19 @@ class Mic:
         return frames
 
 
-def duplex_frame() -> int:
-    from .models.moshi import FRAME
-
-    return FRAME
-
-
 async def duplex_out(ws: WebSocket, call: Session, duplex) -> None:
     """What the model says on a call, to the client as it comes: its audio, and its words."""
-    names = {0, 1, 2, 3}  # EPAD, BOS, EOS, PAD: not words
+    text, audio = call.pipeline.outputs[0].name, _audio(call.pipeline)
     try:
         async for e in call:
             if e[0] == "output":
-                if e[2] == "mimi_dec.pcm":
+                if e[2] == audio:
                     await ws.send_text(json.dumps({"type": "response.output_audio.delta",
                                                    "delta": base64.b64encode(e[5][1]).decode()}))
-                elif e[2] == "moshi.text":
+                elif e[2] == text:
                     t = e[5][1][0]
-                    if t not in names and t != duplex.end_token:
-                        word = duplex.piece(t)
-                        await ws.send_text(json.dumps({"type": "response.output_audio_transcript.delta", "delta": word}))
+                    if t not in duplex.wordless:
+                        await ws.send_text(json.dumps({"type": "response.output_audio_transcript.delta", "delta": duplex.piece(t)}))
             elif e[0] == "failed":
                 await ws.send_text(json.dumps(_error("failed", e[2])))
                 await ws.send_text(json.dumps({"type": "response.done"}))

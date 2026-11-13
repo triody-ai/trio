@@ -423,6 +423,8 @@ class Moshi(Stepper):
         #: The token that ends a conversation, and the text's default sampling.
         self.end_token = self.cfg.text_initial
         self.sampling = {**SAMPLING, "eos": [self.end_token]}
+        #: The text tokens that are no word: the tokenizer's EPAD, BOS, EOS and PAD, and the one that ends.
+        self.wordless = frozenset({0, 1, 2, 3, self.end_token})
         self.buffers: dict[int, DelayBuffer] = {}
         self.table = DelayBuffers(max_batch_size)
         self.prompted: dict[int, int] = {}  # by session: the positions of its prompt its delay buffer has run through

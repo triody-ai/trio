@@ -14,6 +14,7 @@ pytest.importorskip("moshi")
 
 from cesium.front import REFUSALS  # noqa: E402
 from cesium.models import moshi as pp  # noqa: E402
+from cesium.pipeline import Pipeline  # noqa: E402
 from cesium.server import ENDS, Server, create_app  # noqa: E402
 from cesium.stepper import Binding, Manifest, Stepper  # noqa: E402
 
@@ -137,6 +138,35 @@ def test_a_call_is_answered_frame_for_frame(calls):
         while ws.receive_json()["type"] != "response.done":
             pass
     assert emptied(server)
+
+
+def test_a_call_is_named_by_its_pipeline(calls):
+    """What a call is given, who is told who it is, what is heard and what is read: the server has the names
+    from the pipeline, and knows none of its own.  The same steppers under other names are the same call."""
+    client, server = calls
+
+    def rested() -> None:  # no call, and no beat still running on the names of the last one
+        assert emptied(server)
+        while server.beating is not None:
+            time.sleep(0.01)
+
+    p = Pipeline()
+    codes = p.add("mimi_enc", p.input("line", 64), outputs=("codes",), name="ear", buffer=64)
+    words, said = p.add("moshi", codes, outputs=("words", "codes"), name="mind")
+    p.output(words, p.add("mimi_dec", said, outputs=("sound",), name="mouth", buffer=64))
+    rested()
+    was, server.duplex_pipeline = server.duplex_pipeline, p
+    try:
+        with client.websocket_connect("/v1/realtime") as ws:
+            assert call(ws)["type"] == "session.updated"
+            heard = [e["type"] for e in talk(ws, 4)]
+            assert "response.output_audio.delta" in heard and "response.output_audio_transcript.delta" in heard
+            ws.send_json({"type": "input_audio_buffer.commit"})
+            while ws.receive_json()["type"] != "response.done":
+                pass
+        rested()
+    finally:
+        server.duplex_pipeline = was
 
 
 def test_a_line_says_what_it_can_do_and_what_it_will_not(calls):
