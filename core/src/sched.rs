@@ -574,10 +574,6 @@ impl Scheduler {
         self.stepper_by_name.get(name).copied()
     }
 
-    pub fn cost(&self, stepper: StepperId) -> &CostModel {
-        &self.steppers[stepper].cost
-    }
-
     /// Seconds a batch of `stepper` that asks for `r` is predicted to take.
     pub fn predict(&self, stepper: StepperId, r: Resource) -> Option<f64> {
         self.steppers[stepper].predict(r)
