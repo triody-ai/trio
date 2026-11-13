@@ -1,0 +1,23 @@
+name: Bug report
+description: Something cesium does that it should not, or does not do that it should
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: What happened, and what you expected
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: How to see it
+      description: The command or the request, as short as shows it, and what came back (a server's log line for the session, if there is one).
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Where
+      description: "`cesium --version` (or the commit), the model, the GPUs (`nvidia-smi --query-gpu=name --format=csv`), torch and Python."
+      render: shell
+    validations:
+      required: true

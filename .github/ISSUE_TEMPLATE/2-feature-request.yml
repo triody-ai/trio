@@ -1,0 +1,14 @@
+name: Feature request
+description: A model, an endpoint or a behaviour cesium should have
+labels: [enhancement]
+body:
+  - type: textarea
+    attributes:
+      label: What you want to do
+      description: The use it is for comes first; how it might be done second.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: What it would take
+      description: "For a model: its checkpoint and its reference implementation. If it needs something the scheduler cannot say today, which of the four data structures (stream, stepper, page, pipeline) would change."

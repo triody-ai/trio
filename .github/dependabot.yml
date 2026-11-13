@@ -1,0 +1,14 @@
+# The actions the workflows use and the crates the core is built with, moved by pull requests of their own.
+# Each comes with the CI label it needs: nobody has to decide what a version bump runs.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    labels: [run-unit-test-ci-only]
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: monthly
+    labels: [run-unit-test-ci-only]
