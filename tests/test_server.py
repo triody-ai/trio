@@ -2,30 +2,21 @@
 
 import gc
 import json
-import logging
 from contextlib import contextmanager
 
 import pytest
 import torch
 from starlette.testclient import TestClient
-from test_llama import make
-from tokenizers import Tokenizer, models, pre_tokenizers
 
 from cesium import pipeline
 from cesium.engine import Engine
 from cesium.front import REFUSALS
 from cesium.models.llama import Llama
 from cesium.server import Server, Session, create_app
+from support.llama import make
+from support.serving import make_tokenizer, session_log
 
 MB = 1 << 20
-
-
-def make_tokenizer(path):
-    tok = Tokenizer(models.WordLevel({f"t{i}": i for i in range(128)}, unk_token="t0"))
-    tok.pre_tokenizer = pre_tokenizers.Whitespace()
-    tok.save(str(path / "tokenizer.json"))
-    cfg = {"eos_token": "t1", "chat_template": "{% for m in messages %}{{ m['content'] }} {% endfor %}"}
-    (path / "tokenizer_config.json").write_text(json.dumps(cfg))
 
 
 @pytest.fixture(scope="module")
@@ -84,21 +75,6 @@ def engine_says(path, prompt, n):
         pass
     assert events[-1][0] == "finished", events[-1]
     return [e[5][1][0] for e in events if e[0] == "output"]
-
-
-@contextmanager
-def session_log():
-    """The lines sessions leave as they are let go of, while this is open: each as the JSON it is."""
-    lines, log, handler = [], logging.getLogger("cesium.sessions"), logging.Handler()
-    handler.emit = lambda record: lines.append(json.loads(record.getMessage()))
-    level = log.level
-    log.addHandler(handler)
-    log.setLevel(logging.INFO)
-    try:
-        yield lines
-    finally:
-        log.removeHandler(handler)
-        log.setLevel(level)
 
 
 def test_completions(served, path):

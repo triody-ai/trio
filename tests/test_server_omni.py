@@ -9,7 +9,12 @@ import wave
 import pytest
 import torch
 from starlette.testclient import TestClient
-from test_qwen_omni import (
+
+from cesium import pipeline
+from cesium.engine import Engine, chunk_for
+from cesium.models.qwen_omni import SYSTEM_PROMPT, Encoder, Talker, Thinker, Token2Wav
+from cesium.server import Server, create_app
+from support.qwen_omni import (
     AUDIO,
     AUDIO_BOS,
     AUDIO_EOS,
@@ -20,13 +25,8 @@ from test_qwen_omni import (
     VISION_BOS,
     VISION_EOS,
     make,
+    make_tokenizer,
 )
-from tokenizers import Tokenizer, models, pre_tokenizers
-
-from cesium import pipeline
-from cesium.engine import Engine, chunk_for
-from cesium.models.qwen_omni import SYSTEM_PROMPT, Encoder, Talker, Thinker, Token2Wav
-from cesium.server import Server, create_app
 
 MB = 1 << 20
 
@@ -34,35 +34,6 @@ MB = 1 << 20
 PROMPT = f"{SYSTEM_PROMPT} t5 t17 t42"
 HEARD = f"{SYSTEM_PROMPT} <|audio_bos|><|AUDIO|><|audio_eos|> t5 t17 t42"
 SEEN = f"{SYSTEM_PROMPT} <|vision_bos|><|IMAGE|><|vision_eos|> t5 t17 t42"
-# A clip's or a picture's part in a message renders as the real template renders it.
-TEMPLATE = (
-    "{% for m in messages %}{% if m['content'] is string %}{{ m['content'] }} {% else %}{% for c in m['content'] %}"
-    "{% if c['type'] == 'audio' %}<|audio_bos|><|AUDIO|><|audio_eos|> {% elif c['type'] == 'image' %}"
-    "<|vision_bos|><|IMAGE|><|vision_eos|> {% else %}{{ c['text'] }} {% endif %}"
-    "{% endfor %}{% endif %}{% endfor %}"
-)
-
-
-def make_tokenizer(path, eos):
-    vocab = {f"t{i}": i for i in range(256)}
-    special = {
-        "<|AUDIO|>": AUDIO,
-        "<|audio_bos|>": AUDIO_BOS,
-        "<|audio_eos|>": AUDIO_EOS,
-        "<|IMAGE|>": IMAGE,
-        "<|vision_bos|>": VISION_BOS,
-        "<|vision_eos|>": VISION_EOS,
-    }
-    for name, i in special.items():
-        del vocab[f"t{i}"]
-        vocab[name] = i
-    tok = Tokenizer(models.WordLevel(vocab, unk_token="t0"))
-    tok.pre_tokenizer = pre_tokenizers.Whitespace()
-    tok.add_special_tokens(list(special))
-    tok.save(str(path / "tokenizer.json"))
-    cfg = {"eos_token": f"t{eos}", "chat_template": TEMPLATE}
-    (path / "tokenizer_config.json").write_text(json.dumps(cfg))
-    return tok
 
 
 def engine_says(engine, prompt, eos, speak, media=()):

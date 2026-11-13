@@ -7,13 +7,13 @@ import json
 import pytest
 import torch
 from starlette.testclient import TestClient
-from test_qwen3_omni import ASSISTANT, EOS, IM_END, IM_START, NEWLINE, SPEAKERS, SYSTEM, USER, chat, make
 from tokenizers import Tokenizer, models, pre_tokenizers
 
 from cesium import pipeline
 from cesium.engine import Engine, chunk_for
 from cesium.models.qwen3_omni import Code2Wav, Talker, Thinker
 from cesium.server import Server, create_app
+from support.qwen3_omni import ASSISTANT, EOS, IM_END, IM_START, NEWLINE, SPEAKERS, SYSTEM, USER, chat, make
 
 MB = 1 << 20
 TEMPLATE = (

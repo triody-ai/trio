@@ -16,9 +16,9 @@ import uvicorn
 pytest.importorskip("moshi")
 pytest.importorskip("livekit.agents")
 from livekit import rtc
-from test_realtime import calls, emptied  # noqa: F401  (the server, and its fixture)
 
 from cesium.server import create_app
+from support.calls import emptied
 
 spec = importlib.util.spec_from_file_location(
     "cesium_livekit", Path(__file__).parent.parent / "integrations" / "livekit" / "cesium_livekit.py"
@@ -31,7 +31,7 @@ ROOM = rtc.AudioFrame(data=bytes(2 * 480), sample_rate=48000, num_channels=1, sa
 
 
 @pytest.fixture
-def line(calls):  # noqa: F811
+def line(calls):
     """The server on a port of its own: (its address, the server)."""
     _, server = calls
     with socket.socket() as s:

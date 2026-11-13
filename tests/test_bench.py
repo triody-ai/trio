@@ -117,10 +117,9 @@ def test_search_doubles_then_bisects():
 @pytest.fixture(scope="module")
 def benched(tmp_path_factory):
     pytest.importorskip("transformers")
-    from test_server import make_tokenizer
-
     from cesium.bench.local import bench
     from support.llama import make
+    from support.serving import make_tokenizer
 
     path = tmp_path_factory.mktemp("model")
     make("llama", path)
@@ -258,13 +257,11 @@ def test_bench_on_a_pipeline_of_several_nodes(tmp_path):
     """qwen-omni, tiny and random: text and audio each on its clock, the audio's time attributed through the
     talker to the thinker, and the replay (pages between nodes and all) making what the engine made."""
     pytest.importorskip("transformers")
-    from test_qwen_omni import make
-    from test_server_omni import make_tokenizer
-
     from cesium.bench.explain import attribute
     from cesium.bench.local import bench
     from cesium.bench.replay import replay
     from cesium.server import Server
+    from support.qwen_omni import make, make_tokenizer
 
     make(tmp_path)
     make_tokenizer(tmp_path, 255)
@@ -323,10 +320,9 @@ def test_a_session_cut_off_stops(tmp_path):
     """barge-in on the tiny model: the client hangs up at the first word of an answer that would be long, nothing
     of the answer is in its records, and the journal says how long the engine ran on."""
     pytest.importorskip("transformers")
-    from test_server import make_tokenizer
-
     from cesium.bench.local import bench
     from support.llama import make
+    from support.serving import make_tokenizer
 
     make("llama", tmp_path)
     make_tokenizer(tmp_path)
