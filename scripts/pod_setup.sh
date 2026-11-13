@@ -15,4 +15,4 @@ python -m pip install -q maturin pytest "transformers>=4.51" httpx snac "diffuse
 python -m pip install -q --no-build-isolation -e .
 
 python -c "import torch, triton; print(torch.__version__, triton.__version__, torch.cuda.get_device_name())"
-pytest -q tests -m "gpu" -x -p faulthandler -o faulthandler_timeout=300
+pytest -q tests -m "gpu" -p faulthandler -o faulthandler_timeout=300
