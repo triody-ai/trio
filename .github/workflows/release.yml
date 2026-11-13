@@ -1,26 +1,66 @@
 name: release
 
-# A release is its tag: push an annotated tag v*, and its subject is the release's title, its body the notes.
-# Its wheels are built (package.yml) and attached to it.  With the repository variable PUBLISH set to "true" they also go to
-# PyPI (as a trusted publisher: no token is kept here) and an image of them to ghcr.io.
+# A release is made here, by hand, from main: Actions → release → Run workflow.  Nothing else makes a tag.
+#
+# The commit it is run on is `release: version X.Y.Z`: the version is core/Cargo.toml's, and CHANGELOG.md has
+# its section, `## X.Y.Z: title`.  This checks that (.github/scripts/release.py check says everything that is
+# wrong at once), tags the commit `vX.Y.Z` with the section's title as the tag's subject and the section as its
+# body, builds the wheels from it (package.yml) and publishes the tag as a release with them attached.  With
+# the repository variable PUBLISH set to "true" they also go to PyPI (as a trusted publisher: no token is kept
+# here) and an image of them to ghcr.io.
+#
+# A tag is never moved and never made twice: a release that was wrong is followed by another.
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  package:
-    uses: ./.github/workflows/package.yml
-
-  release:
-    needs: package
+  tag:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - run: python .github/scripts/release.py check
+      - name: The commit, tagged with its release's title and notes
+        id: tag
+        run: |
+          version=$(python .github/scripts/release.py version)
+          python .github/scripts/release.py notes > notes.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "v$version" --cleanup=verbatim -m "$(python .github/scripts/release.py title)" -m "$(cat notes.md)"
+          git push origin "refs/tags/v$version"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  package:
+    needs: tag
+    uses: ./.github/workflows/package.yml
+
+  release:
+    needs: [tag, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -28,20 +68,17 @@ jobs:
       - name: The tag, as a release, with what was built from it
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.tag.outputs.tag }}
         run: |
-          if ! gh release view "$TAG" >/dev/null 2>&1; then  # unless published by hand, with its tag
-            git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
-            git tag -l --format='%(contents:body)' "$TAG" > notes.md
-            gh release create "$TAG" --verify-tag --title "$(git tag -l --format='%(contents:subject)' "$TAG")" \
-              --notes-file notes.md
-          fi
-          gh release upload "$TAG" dist/* --clobber
+          python .github/scripts/release.py notes > notes.md
+          gh release create "$TAG" --verify-tag --title "$(python .github/scripts/release.py title)" \
+            --notes-file notes.md dist/*
 
   pypi:
     if: vars.PUBLISH == 'true'
     needs: release
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     environment: pypi
     permissions:
       id-token: write
@@ -54,25 +91,25 @@ jobs:
 
   image:
     if: vars.PUBLISH == 'true'
-    needs: release
+    needs: [tag, release]
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - name: The version, as the image's tag
-        id: tags
-        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@v6
         with:
           context: .
           push: true
           tags: |
-            ghcr.io/${{ github.repository }}:${{ steps.tags.outputs.version }}
+            ghcr.io/${{ github.repository }}:${{ needs.tag.outputs.version }}
             ghcr.io/${{ github.repository }}:latest
