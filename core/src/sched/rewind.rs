@@ -76,25 +76,6 @@ impl Scheduler {
     /// Drop stream `s` from `pos` on and roll back its writer and the nodes
     /// downstream of it.  Autoregressive nodes keep their tokens before `pos`
     /// and resume generating from there.
-    /// Date stream `s` of session `id`: from now on its positions are due by `clock`.  `open` dates a stream
-    /// whose time is known when the session comes in; a stream the world gives tells its time only when the
-    /// world starts giving it (a call's microphone, at its first frame), and is dated then.
-    pub fn clock(&mut self, id: SessionId, s: usize, clock: Clock) -> Result<(), String> {
-        let session = self.sessions.get_mut(&id).ok_or("unknown session")?;
-        let pipeline = &session.pipeline;
-        if pipeline
-            .writer(s)
-            .is_some_and(|n| pipeline.nodes[n].outputs[0] != s)
-        {
-            return Err(format!(
-                "a clock dates {}, which is neither given nor a node's first output",
-                pipeline.streams[s].name
-            ));
-        }
-        session.streams[s].clock = Some(clock);
-        Ok(())
-    }
-
     pub fn truncate(&mut self, id: SessionId, s: usize, pos: u64) -> Result<(), String> {
         let session = self.sessions.get(&id).ok_or("unknown session")?;
         let n = session

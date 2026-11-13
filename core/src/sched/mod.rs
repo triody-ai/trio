@@ -670,7 +670,6 @@ fn settled(session: &Session, n: usize) -> bool {
         && (r.stopped || (r.consumed == 0 && *num_computed_tokens >= r.prompt))
 }
 
-/// When position `pos` of `stream` must be ready: its clock's time, less the clock's lead.
 /// Whether node `n` is fed by the world: it, or a node before it, reads a stream the client gives and has not
 /// closed.  A node behind only closed streams and other nodes is fed by the scheduler.
 fn fed_by_world(session: &Session, n: usize) -> bool {
@@ -780,6 +779,7 @@ fn dated_by_world(session: &Session, n: usize) -> bool {
         })
 }
 
+/// When position `pos` of `stream` must be ready: its clock's time, less the clock's lead.
 fn deadline_of(stream: &Stream, pos: u64) -> Option<u64> {
     stream
         .clock
