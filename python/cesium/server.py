@@ -246,7 +246,7 @@ class Server:
                 clocks,
                 conds=conds,
                 inputs=inputs,
-                on_event=lambda e: e[0] != "output" and done.set(),  # noqa: B023
+                on_event=lambda e, done=done: e[0] != "output" and done.set(),
             )
             done.wait()
         self.engine.recount()  # what is counted is what was served: not these, whose first token waited for a compiler
