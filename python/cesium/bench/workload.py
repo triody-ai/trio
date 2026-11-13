@@ -1,5 +1,5 @@
 """A workload is a file: which sessions, what each is given and when, where it is truncated, and the clock of
-every stream it reads (docs/BENCH.md: Workload 是数据).  It has no concept a session lacks."""
+every stream it reads (plan/BENCH.md: Workload 是数据).  It has no concept a session lacks."""
 
 from __future__ import annotations
 
@@ -11,9 +11,6 @@ from pathlib import Path
 from .ruler import Clock
 
 HERE = Path(__file__).parent / "workloads"
-#: The workload a pipeline is measured with when none is named.
-DEFAULT = {"llm": "chat", "dit": "image", "orpheus": "speech", "qwen-omni": "spoken-chat", "qwen3-omni": "spoken-chat",
-           "personaplex": "call"}
 
 
 def arrival(stagger: float, within: float, nonce: str, i: int) -> float:

@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>cesium</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="bar">
+  <div class="mark">cesium<span id="model"></span></div>
+  <div class="status" id="status" data-state="wait" role="status" aria-live="polite"><i></i><span id="statusText">Looking for the server</span></div>
+</header>
+
+<main id="main">
+  <section class="stage" aria-label="Your session">
+
+    <!-- A full-duplex model: a call. -->
+    <div id="call" class="call" hidden>
+      <button id="you" class="you" type="button" aria-label="Call">
+        <canvas id="youCanvas" aria-hidden="true"></canvas>
+      </button>
+      <h1 id="callLine">Talk to it. Interrupt it.</h1>
+      <div class="dock">
+        <button id="callBtn" class="primary" type="button">Call</button>
+        <button id="whoBtn" class="quiet" type="button" aria-expanded="false" aria-controls="who">Voice and role</button>
+      </div>
+      <p id="callReading" class="reading">&nbsp;</p>
+      <p id="said" class="caption" aria-live="polite"></p>
+      <div id="who" class="who" hidden>
+        <label for="voice">Voice</label>
+        <select id="voice"></select>
+        <label for="role">Who it is</label>
+        <textarea id="role" rows="3">You are a wise and friendly teacher. Answer questions or provide advice in a clear and engaging way.</textarea>
+      </div>
+    </div>
+
+    <!-- Every other model: something asked, something made. -->
+    <div id="ask" class="ask" hidden>
+      <h1 id="title">&nbsp;</h1>
+      <div id="out" class="out" aria-live="polite"></div>
+      <form id="composer" class="composer">
+        <div class="options">
+          <label id="voiceBox" hidden>Voice<select id="askVoice"></select><input id="voiceName" hidden></label>
+          <label id="secondsBox" hidden>Seconds<select id="seconds"><option>5</option><option>10</option><option>15</option></select></label>
+          <label id="fileBox" hidden><span id="fileLabel">Attach</span><input id="file" type="file"></label>
+        </div>
+        <div class="field">
+          <textarea id="prompt" rows="1" aria-labelledby="promptLabel"></textarea>
+          <button id="go" class="primary" type="submit" disabled>&nbsp;</button>
+        </div>
+        <p class="hint"><span id="promptLabel">&nbsp;</span><span id="state"></span></p>
+      </form>
+    </div>
+
+    <!-- No server. -->
+    <div id="none" class="none" hidden>
+      <h1>No server yet.</h1>
+      <p id="noneWhy"></p>
+      <pre>cesium serve Qwen/Qwen2.5-0.5B-Instruct</pre>
+      <p>This page looks again by itself.</p>
+    </div>
+  </section>
+
+  <!-- The room: everyone else the server holds meanwhile. -->
+  <aside id="room" class="room" aria-label="The other sessions on this server" hidden>
+    <div class="count">
+      <span id="n" class="n">0</span>
+      <span id="nLabel" class="nlabel"></span>
+    </div>
+    <dl class="readings">
+      <div><dd id="r1">–</dd><dt id="l1"></dt></div>
+      <div><dd id="r2">–</dd><dt id="l2"></dt></div>
+      <div><dd id="r3">–</dd><dt id="l3"></dt></div>
+    </dl>
+    <div class="fieldwrap">
+      <canvas id="field" aria-hidden="true"></canvas>
+      <p id="empty" class="empty">You are alone on this server.<br>Set how many others, and start.</p>
+    </div>
+    <p id="heard" class="heard" hidden></p>
+    <!-- What late means: where every delay fell, and the line past which it is late.  The line is yours to move. -->
+    <div id="lateness" class="lateness" hidden>
+      <canvas id="delays" aria-hidden="true"></canvas>
+      <input id="after" type="range" min="0" max="400" step="10" value="80" aria-label="Late after, in milliseconds">
+      <div id="marks" class="marks"></div>
+      <p id="means" class="means"></p>
+    </div>
+    <div class="dial">
+      <div class="dialhead">
+        <label for="want" id="wantLabel">Others</label>
+        <button id="run" class="run" type="button" disabled>Start</button>
+        <button id="again" class="again" type="button" title="Start them all over" aria-label="Start them all over" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20 4v5h-5"/></svg>
+        </button>
+        <output id="wantOut" for="want">0</output>
+      </div>
+      <input id="want" type="range" min="0" max="128" step="1" value="0">
+      <div class="ticks" aria-hidden="true"><span>0</span><span>32</span><span>64</span><span>96</span><span>128</span></div>
+    </div>
+    <p id="fine" class="fine"></p>
+  </aside>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>

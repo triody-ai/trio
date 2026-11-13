@@ -18,7 +18,7 @@
 - `bench/pipelines.py`：首字、首音、RTF，走真 HTTP。
 - `bench/h3/`、`bench/results/personaplex/`：按时钟数准时和迟到（「128 路没有一帧
   迟到」）。
-- `docs/ROADMAP.md` 的「Goodput at a latency target」：每张卡守住目标的流数。
+- `plan/ROADMAP.md` 的「Goodput at a latency target」：每张卡守住目标的流数。
 
 每个脚本自己起 server、自己定指标、自己写结果。数字是单次运行，10% 以内算噪声。
 调度器没有回放，时间花在哪一层要靠人读 trace。

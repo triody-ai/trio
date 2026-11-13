@@ -19,7 +19,7 @@ import torch
 import torch.nn.functional as F
 
 from ..batch import ArBatch, Sampling
-from ..graph import BUCKETS, DecodeGraphs, PrefillGraphs, capturing
+from ..graph import DecodeGraphs, PrefillGraphs, capturing, position_rows
 from ..kernels import select
 from ..kernels.sample import penalize, sample
 from ..stepper import Binding, Manifest, Stepper
@@ -383,7 +383,7 @@ class Talker(Stepper):
         # Decode steps on CUDA replay graphs: the talker's forward over a static input buffer, and the code
         # predictor's fifteen steps; the inputs are assembled outside them.
         self.graphs = self.prefill = None
-        self.buckets = [n for n in BUCKETS if n <= lm.manifest.max_batch_size]
+        self.buckets = list(position_rows(lm.manifest.max_batch_size))
         self.inputs = torch.zeros(self.buckets[-1], hidden, dtype=self.dtype, device=b.device)
         self.predictions: dict[int, tuple] = {}
         # Only codes and the end may come first: transformers suppresses the vocabulary's last 1024 but the end.

@@ -81,7 +81,14 @@ class Arena:
     def reserve(self, nbytes: int) -> Run:
         """Pin a contiguous run large enough for `nbytes`."""
         chunks = math.ceil(nbytes / self.chunk_bytes)
-        start = self.core.reserve(chunks, self.pool)
+        try:
+            start = self.core.reserve(chunks, self.pool)
+        except ValueError:
+            gib = 1 << 30
+            raise MemoryError(
+                f"{nbytes / gib:.1f} GiB of weights do not fit what is left of {self.device}'s arena "
+                f"({self.nbytes / gib:.1f} GiB in all). Give the arena more of the device "
+                "(--gpu-memory-utilization), or the model a second device (--device cuda:0,cuda:1)") from None
         return Run(self, start, chunks)
 
 

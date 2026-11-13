@@ -2,6 +2,7 @@
 checkpoint in the checkpoint's own layout, and Mimi, as kyutai streams it, on its real weights when they are at
 hand (CESIUM_MIMI=/path/to/tokenizer-e351c8d8-checkpoint125.safetensors)."""
 
+import copy
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ from moshi.models import lm as kyutai  # noqa: E402
 
 from cesium import pipeline  # noqa: E402
 from cesium.engine import Engine, chunk_for  # noqa: E402
+from cesium.graph import position_rows  # noqa: E402
 from cesium.models import moshi as pp  # noqa: E402
 from cesium.stepper import Binding, Manifest, Stepper  # noqa: E402
 
@@ -231,12 +233,16 @@ def follow_the_reference(tmp_path, monkeypatch, context: int = 64, n_frames: int
     g = torch.Generator().manual_seed(3)
     frames = torch.randint(0, CARD, (n_frames, pp.CODEBOOKS), generator=g).tolist()
 
-    ref = Reference(m)
-    ref.system_prompt(v, text_tokens)
-    expected = [ref.step(f) for f in frames]
+    def reference(text: list[int]) -> list:
+        ref = Reference(copy.deepcopy(m))  # the reference streams the model it is given, once
+        ref.system_prompt(v, text)
+        return [ref.step(f) for f in frames]
+
+    expected = reference(text_tokens)
 
     stepper = pp.Moshi(str(tmp_path), dtype=torch.float32, tokens_per_page=tokens_per_page, max_batch_size=4)
     assert stepper.manifest.sliding_window == context
+    assert stepper.manifest.position_rows == (1, 2, 4)  # the sizes a batch of frames runs as, for the scheduler
     steppers = [CodesEncoder(), stepper]
     engine = Engine("cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
     for s in steppers:
@@ -245,28 +251,40 @@ def follow_the_reference(tmp_path, monkeypatch, context: int = 64, n_frames: int
     p.nodes.pop()  # no decoder here: the codes are the output
     p.streams = [s for s in p.streams if s.name != "mimi_dec.pcm"]
     p.outputs = [p.stream("moshi.text"), p.stream("moshi.codes")]
-    prompt, cond = stepper.prompt("TEST", tokens=text_tokens)
-    assert len(prompt) == VOICE_FRAMES + 2 * pp.SILENCE_FRAMES + len(text_tokens)
-    events = []
-    session = engine.open(p, {"moshi": ("tokens", prompt)}, {"moshi": {**stepper.sampling, "temperature": 0.0}},
-                        conds={"moshi": cond}, on_event=events.append)
-    # The microphone, a frame at a time, the way a call comes in.
-    for f in frames:
-        engine.append(session, "mic", [(("tokens", f), 1)])
+    assert len(stepper.prompt("TEST", tokens=text_tokens)[0]) == VOICE_FRAMES + 2 * pp.SILENCE_FRAMES + len(text_tokens)
+    # Three calls of one voice.  The second is told to be what the first was, and finds the first's prompt
+    # computed (the index of pages by content): it reads its last position alone.  The third is told to be
+    # someone else, and finds the pages of the voice's frames and of nothing after them.  Each is the
+    # reference's, frame for frame.
+    for text, expected in ((text_tokens, expected), (text_tokens, expected), ([9, 8], reference([9, 8]))):
+        prompt, cond = stepper.prompt("TEST", tokens=text)
+        events = []
+        session = engine.open(p, {"moshi": ("tokens", prompt)}, {"moshi": {**stepper.sampling, "temperature": 0.0}},
+                            conds={"moshi": cond}, on_event=events.append)
+        # The microphone, a frame at a time, the way a call comes in.
+        for f in frames:
+            engine.append(session, "mic", [(("tokens", f), 1)])
+            while engine.step():
+                pass
+        engine.close(session, "mic")
         while engine.step():
             pass
-    engine.close(session, "mic")
-    while engine.step():
-        pass
-    assert events[-1] == ("finished", session), events[-3:]
+        assert events[-1] == ("finished", session), events[-3:]
 
-    text = [e[5][1][0] for e in events if e[0] == "output" and e[2] == "moshi.text"]
-    codes = [e[5][1] for e in events if e[0] == "output" and e[2] == "moshi.codes"]
-    assert text[-1] == stepper.end_token and len(text) == len(frames) + 1
-    assert (text[:2], codes[:2]) == ([t for t, _ in expected[:2]], [f for _, f in expected[:2]])
-    assert text[:-1] == [t for t, _ in expected]
-    assert codes == [f for _, f in expected]
-    assert len(engine) == 0
+        text = [e[5][1][0] for e in events if e[0] == "output" and e[2] == "moshi.text"]
+        codes = [e[5][1] for e in events if e[0] == "output" and e[2] == "moshi.codes"]
+        assert text[-1] == stepper.end_token and len(text) == len(frames) + 1
+        assert (text[:2], codes[:2]) == ([t for t, _ in expected[:2]], [f for _, f in expected[:2]])
+        assert text[:-1] == [t for t, _ in expected]
+        assert codes == [f for _, f in expected]
+        assert len(engine) == 0
+
+
+def test_a_full_batch_is_a_graph_whatever_the_server_holds():
+    """`cesium serve --sessions 100` runs its hundred calls as a graph of a hundred rows.  The largest was the
+    bucket below, 96, and the four calls more ran the model a kernel at a time."""
+    assert position_rows(64) == (1, 2, 4, 8, 16, 24, 32, 48, 64)
+    assert position_rows(100)[-2:] == (96, 100)
 
 
 MIMI = os.environ.get("CESIUM_MIMI")

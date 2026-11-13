@@ -18,6 +18,12 @@ BUCKETS = (1, 2, 4, 8, 16, 24, 32, 48, 64, 96, 128, 192, 256)
 _capture_cuda_streams: dict[int, torch.cuda.Stream] = {}
 
 
+def position_rows(most: int) -> tuple[int, ...]:
+    """The batch sizes a step of single positions is captured for when a batch holds at most `most` rows: the
+    buckets below it, and `most` itself, so that a full batch is a graph too whatever `most` is."""
+    return *(b for b in BUCKETS if b < most), most
+
+
 def capturing(graph: torch.cuda.CUDAGraph, device: torch.device, pool=None):
     """`torch.cuda.graph` on a capture stream of `device`'s own: torch's default one is made once, on whichever
     device asks first, and capturing on it makes that device current."""
@@ -39,7 +45,7 @@ class DecodeGraphs:
         """
         self.forward = forward
         self.device = device
-        self.buckets = [b for b in BUCKETS if b <= max_batch_size]
+        self.buckets = list(position_rows(max_batch_size))
         self.tpp = tokens_per_page
         self.ppc = pages_per_chunk
         self.scratch = scratch_page

@@ -72,6 +72,18 @@ class Manifest:
     #: `sliding_window` positions are freed as it goes (`step.base` is where its table starts; positions stay
     #: absolute), so a conversation's memory is bounded.
     sliding_window: int = 0
+    #: A stepper that runs chunks of prompts apart from single positions, as programs of fixed sizes (a captured
+    #: graph a size): a batch of chunks is at most `chunk_rows` of them, run as the smallest of `chunk_tokens`
+    #: that holds the batch's.  The scheduler then never makes one batch of both kinds, where every row would
+    #: run as the slower; and it knows what a batch of chunks takes from having seen its program run, so a
+    #: prompt that has to be over before a frame's step is given the program that will be.  0: one kind of batch.
+    chunk_rows: int = 0
+    chunk_tokens: tuple[int, ...] = ()
+    #: A stepper that runs a batch of single positions as a program of fixed rows (a captured graph a size): the
+    #: sizes.  A batch runs as the smallest that holds it, the rows it is short of made up, and takes what that
+    #: many take, which is how the scheduler then counts it: one call more may be a program more, and a step a
+    #: third longer.  (): a batch takes what its own rows do.
+    position_rows: tuple[int, ...] = ()
     #: Steps run beside the others of its device, on a worker (a thread and
     #: CUDA streams) of their own, so a long step (a vocoder chunk) does not
     #: hold up the decoders.  Only for steppers whose steps hold no arena

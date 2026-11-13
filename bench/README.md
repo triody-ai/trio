@@ -2,7 +2,7 @@
 
 `cesium bench <pipeline>` is the ruler: how many sessions one machine keeps on
 time, where the first position's time went, and TTFT / TPOT / E2EL / RTF read
-from the same records.  [docs/BENCH.md](../docs/BENCH.md) defines every
+from the same records.  [plan/BENCH.md](../plan/BENCH.md) defines every
 reading; the code is `python/cesium/bench/`.  Against a server that is already
 running, any engine's: `python -m cesium.bench.client --url ... --model ...`.
 

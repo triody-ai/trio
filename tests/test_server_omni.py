@@ -138,7 +138,7 @@ def test_too_long_is_rejected_before_streaming(served):
     client, model, tok, eos, _ = served
     r = client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": " ".join(["t5"] * 300)}],
                                                    "max_tokens": 300, "stream": True})
-    assert r.status_code == 400 and "context" in r.json()["error"]
+    assert r.status_code == 400 and "context" in r.json()["error"]["message"]
 
 
 def test_text_only_and_errors(served):
@@ -196,10 +196,10 @@ def test_a_clip_must_be_wav(served):
     client = served[0]
     part = {"type": "input_audio", "input_audio": {"data": base64.b64encode(b"not a wav").decode(), "format": "wav"}}
     r = client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": [part]}]})
-    assert r.status_code == 400 and "WAV" in r.json()["error"]
+    assert r.status_code == 400 and "WAV" in r.json()["error"]["message"]
     part["input_audio"]["format"] = "mp3"
     r = client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": [part]}]})
-    assert r.status_code == 400 and "wav" in r.json()["error"]
+    assert r.status_code == 400 and "wav" in r.json()["error"]["message"]
 
 
 def png_bytes(rgb) -> bytes:
@@ -234,10 +234,10 @@ def test_a_picture_must_be_an_image(served):
     client = served[0]
     part = {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(b"not a png").decode()}}
     r = client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": [part]}]})
-    assert r.status_code == 400 and "image" in r.json()["error"]
+    assert r.status_code == 400 and "image" in r.json()["error"]["message"]
     part["image_url"]["url"] = "https://example.com/a.png"
     r = client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": [part]}]})
-    assert r.status_code == 400 and "data URL" in r.json()["error"]
+    assert r.status_code == 400 and "data URL" in r.json()["error"]["message"]
 
 
 @pytest.mark.parametrize("content", [
@@ -265,7 +265,7 @@ def test_malformed_messages_are_refused(served):
 def test_odd_sample_rates_are_refused(served):
     part = {"type": "input_audio", "input_audio": {"data": base64.b64encode(wav_bytes(torch.zeros(8), 44101)).decode()}}
     r = served[0].post("/v1/chat/completions", json={"messages": [{"role": "user", "content": [part]}]})
-    assert r.status_code == 400 and "44101 Hz" in r.json()["error"]
+    assert r.status_code == 400 and "44101 Hz" in r.json()["error"]["message"]
 
 
 def test_a_picture_is_turned_upright(served):
@@ -296,4 +296,4 @@ def test_a_decompression_bomb_is_refused(served, monkeypatch):
     rgb = torch.randint(0, 256, (56, 84, 3), dtype=torch.uint8).numpy()
     url = "data:image/png;base64," + base64.b64encode(png_bytes(rgb)).decode()
     r = served[0].post("/v1/chat/completions", json={"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": url}}]}]})
-    assert r.status_code == 400 and "too large" in r.json()["error"]
+    assert r.status_code == 400 and "too large" in r.json()["error"]["message"]

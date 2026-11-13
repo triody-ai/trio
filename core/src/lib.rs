@@ -7,8 +7,12 @@
 //! - `sched`:  per-device scheduling of steps under deadlines and a cost model
 //!
 //! No device code lives here.  Execution happens in Python on top of these.
+//!
+//! Beside them, what the scheduler learns (`cost`: what a step takes) and what it tells (`count`: what it
+//! has seen, for whoever watches from outside).
 
 pub mod cost;
+pub mod count;
 pub mod page;
 pub mod pipeline;
 pub mod sched;

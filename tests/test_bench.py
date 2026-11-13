@@ -1,4 +1,4 @@
-"""The ruler (docs/BENCH.md): its readings on records written by hand, and `cesium bench` whole on a tiny model."""
+"""The ruler (plan/BENCH.md): its readings on records written by hand, and `cesium bench` whole on a tiny model."""
 
 import ast
 import json
@@ -250,7 +250,8 @@ def test_a_session_cut_off_stops(tmp_path):
                              "streams": {"text": {"start": 30.0, "rate": 1, "tolerance": [0, 1, 2]}}}))
     kept = {}
     result = bench("llm", str(tmp_path), "cpu", str(w), most=2, say=lambda _: None, memory=32 * MB, dtype=torch.float32, journal=kept)
-    assert result["readings"]["streams"]["text"]["positions"] < 2 * 60  # nobody heard the whole answer
+    # Nobody heard the whole answer; on a busy machine, nobody its first token either.
+    assert result["readings"]["streams"].get("text", {"positions": 0})["positions"] < 2 * 60
     assert result["readings"]["stop_delay"]["max"] == 0.0  # hung up: nothing more can arrive
     assert any(name == "abort" for _, name, _, _ in kept["journal"].inputs)
     assert 0.0 <= result["attribution"]["stopping"]["max"] < 1.0
@@ -302,7 +303,8 @@ def test_a_call_is_read_frame_by_frame(tmp_path):
 
     app = Starlette(routes=[Route("/health", lambda r: PlainTextResponse("ok")), WebSocketRoute("/v1/realtime", realtime)])
     http = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=8766, log_level="warning"))
-    threading.Thread(target=http.run, daemon=True).start()
+    serving = threading.Thread(target=http.run, daemon=True)
+    serving.start()
     for _ in range(100):
         try:
             httpx.get("http://127.0.0.1:8766/health", timeout=1)
@@ -343,6 +345,7 @@ def test_a_call_is_read_frame_by_frame(tmp_path):
         assert 0.06 < min(lateness(run, w)) and max(lateness(run, w)) < 0.12
     finally:
         http.should_exit = True
+        serving.join(10)  # gone before the test is: a loop left running is still running when the interpreter goes
 
 
 def test_late_counts_arrivals_and_says_where_the_last_one_was():

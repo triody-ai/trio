@@ -1,6 +1,260 @@
 # Changelog
 
-## Unreleased
+## 0.9.0
+
+On time, or refused. A server took every session that came, and one more
+than the machine keeps on time made every session late, with nothing
+outside able to know. A session is now let in at a door, or told why not
+(`Engine.open` raises `Refused`, whose argument is the reason in a
+word), and one that is refused was never begun: the sessions that are
+open do not hear of it. Over HTTP that is a 503 in OpenAI's shape,
+`{"error": {"message", "type": "server_error", "code"}}`, before a byte
+of an answer, streamed or not; on `/v1/realtime`, an `error` with the
+same object and `"retryable": true`, and the socket closed with 1013.
+The reasons:
+
+- `sessions`: as many are open as `cesium serve --sessions` says. The
+  flag is every pipeline's now, not PersonaPlex's alone: unless said, as
+  many as come (of calls, 64, as before).
+- `memory` and `late`, for a session the world is still feeding (a call,
+  whose microphone stays open), which cannot wait for what it needs as a
+  prompt can. Its memory has a bound (a window of KV, resident state),
+  and it is let in only if that fits with all the open sessions may
+  still take: a call that is let in is never short of memory for
+  another's sake, where before the newest call was failed for it. And
+  it is let in only if a round of steps, with its row in every batch,
+  is predicted to fit the time between two frames: past that a machine
+  falls further behind at every frame. This is what the cost model can
+  foresee; where it has no samples it refuses nothing.
+- `closing` and `broken`: the server is leaving, or its engine has
+  stopped.
+
+A server answers the two questions a process is asked from outside.
+`GET /health` is whether it is worth keeping: 200 while its engine runs,
+a 503 that says why once it cannot go on. `GET /ready` is the door seen
+from outside: 200 while a session that came might be let in, a 503 that
+says `full`, `closing` or `broken` when none would be. `/health` said
+`ok` whatever state the server was in, and an engine whose loop had died
+went on taking sessions no step would run; the loop's death, or a
+worker's, now breaks the engine, and the process ends with a status that
+is not 0 and a line that says why. `/health`'s count is `sessions`, on
+every server: it was `requests`, and `videos` on a MiniMax-H3 one.
+
+What is late is counted, where anyone can see. `GET /metrics`, on every
+server, in Prometheus' format: `cesium:positions_late_total`, what the
+server handed over after its time, is the one number to alarm on, and
+beside it sessions open, opened, refused by the door's reason and over
+by how they ended, how late and how long a first position took by
+stream, what a batch took by stepper, and each arena. The scheduler
+keeps the count where it already is (`core/src/count.rs`) and a scrape
+reads it in one call. A session that ends leaves a line of JSON on
+stderr: which it was, how long it was open, what its reader got and how
+much of that late, how it ended. Every request has a name, the
+`X-Request-Id` it came with or one given it, which its answer carries
+back and its sessions are logged under. The docs have a page for all of
+it, [In production](docs/serving/production.md).
+
+A call's memory is its whole window, about a gigabyte for PersonaPlex,
+since a server does not know how long a call will last: an H100 takes
+about 50 calls of any length, and refuses the next (`memory`) where it
+used to take it and fail a call when the memory ran out. A server that
+says how long a call may last (`--max-session-seconds`) owes a call only
+that much, and holds more of them.
+
+The calls that are talking do not hear a call pick up. A call's system
+prompt is read by the model that answers every call's frames, and a batch
+once begun runs to its end: sixty-four calls talking on an H200, and
+twenty more picking up, were each two to ten frames late, by up to 0.64 s,
+while a third of a second of prompts ran ahead of their frames or in the
+same batch (which PersonaPlex then runs whole as the slower of its two
+programs). A stepper now says what it runs chunks of prompts as
+(`Manifest.chunk_rows`, `chunk_tokens`: at most so many rows, in programs
+of these many tokens), the scheduler gives it a batch of prompts or a
+batch of frames and never one of both, writes down what each program was
+seen to take, and lets a prompt go before a frame only in a program that
+will be over by when the frame's step has to start. The same run: one
+frame of each call late, by under 20 ms, once (the first time a program
+is run while calls talk it takes longer than it was seen to). A call's
+first step no longer sets its session up at 5 ms a call: a voice's part
+of the prompt is made once. Sixty-four calls that pick up together have
+their prompts read in a quarter of a second, where it took half.
+
+A line is picked up when the model has read the call's prompt, and a
+caller is told then (`session.updated`), not when the call was let in. A
+caller who spoke at once was behind from its first frame, and the frames
+it was behind by took the time other calls' prompts were to be read in:
+84 calls picking up and speaking while 64 talked were late by 13 s at
+the 95th percentile. A server that does not find the time to read a
+prompt in five seconds refuses the call after all (`late`). And a call
+finds the prompt of a call like it computed: a call with the voice and
+the persona of one before it reads the last position of its prompt, where
+every call read all of it (a node that reads a stream was kept out of the
+index of pages by content, and a prompt was named by its tokens alone,
+whatever conditioned it).
+
+The door's `late` read every call at a whole window of context, and
+refused calls of at most a minute (`--max-session-seconds 60`) from the
+85th where 110 of any length ran without a late frame. It reads a call as
+far back as the call will ever keep, as the door's `memory` does. A
+step's cost counts its rows beside its tokens.
+
+`cesium bench`'s calls made their callers' quiet rooms after the run's
+time had started, a sample at a time: with 64 callers that took longer
+than the 15 s a call waits before speaking, so every caller spoke as its
+line opened, and the first ten frames of every call read late on a
+server that was on time. The rooms are made first.
+`scripts/accept.py` puts the sentence to a server that is running calls:
+more calls than it holds, calls that come while others talk, an hour of
+them, what `/metrics` said meanwhile.
+
+A server that runs the same batch for ten minutes no longer loses its
+cost model. The fit forgot everything at one rate, so of every batch but
+the one it was shown it knew less at each step, and its covariance grew
+until the weights were rounding error: a server of calls whose windows
+had filled then took a row alone to cost nothing, split every batch into
+its rows, and handed over a ninth of the frames it owed: an hour of 48
+calls on an H200 had half its frames late for it. The fit now forgets
+only along what it is shown: that hour of 48 has none late in
+2 160 000, and an hour of 64 calls, which had 0.17% of its frames late
+before, none in 2 880 000.
+
+A PersonaPlex server holds any number of calls on a graph. A step of
+frames is captured for a few sizes of batch, and a server told a number
+that was none of them (`--sessions 100`) ran its last calls with no
+graph: a hundred calls on an H200 took 60 ms a step, and 1 700 of 37 500
+frames were late. The number is a size of its own now: 28 ms a step, and
+none late. The scheduler counts a batch of frames as the size that runs
+it (`Manifest.position_rows`), since a step's time is a line in those
+rows and a staircase in the batch's own: the door's `late` no longer
+takes the 65th call, or the 129th, to cost what the 64th did.
+
+A call that misses a beat takes its clock with it. A frame of
+microphone that came too late for its beat put every frame after it a
+beat behind the call's clock, which stayed where it was: each was due
+before it could be answered, so the scheduler took the call to be late
+for good and no longer held a batch for it, and the count of late
+frames, once there was one, counted the wire's lateness as the
+server's for the rest of the call. The clock moves by the beats that
+went without the call, and a session's line says how many (`slipped`).
+
+A call is not silent, unread or open for ever. It holds a slot while it
+is open, so a line that sends no audio for `--idle-timeout` seconds (300
+unless said) is told so and hung up on; a call that has left two seconds
+of what the model said unread is let go of, where its frames were queued
+without end; and with `--max-session-seconds` a call that reaches it is
+told (`session_expired`) and hung up on as it would hang up itself.
+
+Nothing a call asks is met with silence. A line says what it is when it
+opens (`session.created`): the model, its voices, and what the model can
+do, in the words voice-agent frameworks ask in. What is asked beyond
+that, a second `session.update`, `response.cancel`, an event the model
+has no use for, was taken and dropped; it is refused out loud now, an
+`error` whose `code` is `not_supported`, and the call goes on. Every
+`error` a call is told has a `code` and says whether trying again is
+worth it (`retryable`).
+
+One key, and TLS, as vLLM and SGLang have them. `cesium serve
+--api-key` (or `CESIUM_API_KEY`) is asked for under `/v1`
+(`Authorization: Bearer`), a 401 without; the probes and `/metrics` ask
+for none. `--ssl-keyfile` and `--ssl-certfile` serve over HTTPS. The
+playground carries the key for its pages (`--api-key`), and `cesium
+bench --url` reads it from the environment. Who may use a server, how
+much, and what a key may do stay a gateway's.
+
+A server told to stop (`SIGTERM`) does not drop its sessions. It shuts
+its door, tells every call how long it has (`session.updated` with
+`closing_ms`), waits for the sessions that are open to end, at most
+`cesium serve --shutdown-timeout` seconds (30 unless said), and goes
+when the last has; a call still open then is told `closing` and its
+socket closed with 1001. A rolling update cut every call off in the
+middle of a word.
+
+A full call was refused with `invalid_request_error`, which blames the
+client; it is `server_error` now, with the code. Fixed with it: a
+request the engine would not open left its queue behind in the server
+for good, and a step's cost counted the state of every position a call
+had ever computed, not the window it reads, so a long call's steps were
+predicted dearer than they are.
+
+One command serves a model. `cesium serve <model>` no longer needs
+`--pipeline`: what a checkpoint is, is read from the checkpoint (a file
+only its layout has, its config's `model_type`, or its name), from a
+table of what cesium serves (`cesium/catalog.py`; `cesium models`
+prints it). The command line's choices, the model `cesium bench`
+measures when none is named, `cesium explain` and the table in the
+docs are that table read another way, so a new pipeline is one row.
+`--pipeline` stays, for a fine-tune under a name of its own. Unless
+`--device` is given, a server takes the machine's GPUs, as many as the
+model spreads over: two for Qwen3-Omni, all of them for MiniMax-H3, one
+for the rest. `cesium generate` reads the checkpoint the same way.
+
+A server that is up says what to do next: what it serves, a first
+request, how to try it in a browser, how to measure it, its page in the
+docs.
+
+The pages for a browser are a program of their own, the playground
+(`playground/`, in the repository and not in the wheel): `python
+playground/app.py --api-base http://localhost:8000` serves them on port
+7860 and passes what they ask to the server over HTTP and WebSocket, as
+any client would. A server no longer has a page at `/`; it serves the
+API and nothing else, so what a page shows is what the API gives a
+stranger. There is a page for every model, not only a full-duplex one:
+a conversation, one that answers aloud (with clips and pictures
+attached, where the model takes them), speech, an image, or a video
+that plays while it is made, by what `/v1/models` says the server
+makes.
+
+Beside what you do on the page is the room: everyone else the server
+holds meanwhile. A dial says how many, the playground opens that many
+sessions against the server (calls in pairs that hear each other,
+questions, sentences to say) and reads each as `cesium bench` does, and
+the page draws every one: a disc as large as its session is loud. The
+large number is how much was on time; what on time means is a line on
+the chart of delays, at one frame (80 ms) unless moved. The dial sets
+how many, Start brings them in a few a second, and an arrow starts them
+all over. Click a disc to listen in: a call is heard with the call it
+talks to. On one H200, PersonaPlex-7B: 64 calls in the room, every
+frame of half a minute within 80 ms, 44 ms median from microphone to
+speaker (a single run).
+
+A call that sends a whole frame a message and has one message come
+late is no longer kept a frame in hand for it. The server told it to
+start its frames later, the call did, the beat it gave nothing to in
+doing so was counted as its second miss, and a call that has missed
+twice is held 80 ms back for the rest of its life. That beat is now
+the server's own asking. (Found with the playground's room, whose own
+pauses were the late messages: it no longer collects garbage while it
+runs, and reading it costs nothing that grows with what it counted.)
+
+A call more than a PersonaPlex server has slots for is refused by
+itself, with a message. It was taken on, found no slot in the step it
+joined, and failed that step for every call in it.
+
+`docs/` is what is published; the working notes a change was planned in
+(the benchmark's design, full duplex, MiniMax-H3, the first demo, the
+roadmap, streams with clocks) are in `plan/`.
+
+What goes wrong is said in a line, with what to do, in place of a
+traceback: a gated or missing repository, a checkpoint no row serves,
+an extra that is not installed, weights that do not fit the arena.
+Every refusal over HTTP now has OpenAI's shape, `{"error": {"message":
+..., "type": ...}}`, so OpenAI's clients show the message; it was
+`{"error": "..."}`. A chat that names no `max_tokens` is given what the
+context has room for, up to 256, rather than refused.
+
+Fixed: `cesium serve` and `cesium generate` on a CPU sized their pages
+for bfloat16 and bound float32, and failed at startup. A PersonaPlex
+checkpoint fetched by its repository's name came without its voices
+(`voices.tgz` was not among the files asked for).
+
+`pip install cesium-engine`: a release builds wheels (Linux x86_64 and
+aarch64, macOS arm64; one each, for every Python from 3.10) and attaches
+them to it; with the repository variable `PUBLISH` set they go to PyPI,
+and an image with every extra to `ghcr.io/justkyriecai/cesium`. A new
+extra, `duplex`, installs what PersonaPlex needs. The docs are a site
+(`mkdocs.yml`): installation, a quickstart, fitting a machine, the API
+by endpoint, troubleshooting, and a cookbook page a model; `examples/`
+has a client for each kind of model.
 
 omni is now **cesium**, after the atom that defines the second: the
 package is `cesium-engine` (`import cesium`), the command is `cesium`,
@@ -13,7 +267,7 @@ pipelines), and so does the HTTP API but for `/v1/models`, whose
 `owned_by` is `cesium`. For anyone upgrading: `pip uninstall
 omni-engine`, then install this; `import omni` is gone, with no alias.
 
-The ruler, after [docs/BENCH.md](docs/BENCH.md). `cesium bench <pipeline>`
+The ruler, after [plan/BENCH.md](plan/BENCH.md). `cesium bench <pipeline>`
 starts the server as `cesium serve` would and measures it from outside:
 the client writes down when each position arrived and nothing else, and
 every number is a reading of that record. Lateness against each
@@ -137,7 +391,7 @@ as well as a number of points.
 ## 0.8.0
 
 Four changes to the core for full duplex, all to data, after
-[docs/DUPLEX.md](docs/DUPLEX.md). A stream the client gives may stay
+[plan/DUPLEX.md](plan/DUPLEX.md). A stream the client gives may stay
 open: `submit` given nothing on it leaves it so, and the client
 `append`s elements as the world comes in and `close`s it when done, the
 stream's window bounding how far it runs ahead of its readers. A given
@@ -218,7 +472,7 @@ at once; a frame's seventeen embeddings are one lookup over one table.
 
 MiniMax-H3 makes a video with sound from text, on one H200: 1344x768,
 124 frames at 24 fps and 32 kHz stereo, 49 steps, 330 s from prompt to
-mp4 (`cesium generate MODEL --pipeline h3`, [docs/H3.md](docs/H3.md)).
+mp4 (`cesium generate MODEL --pipeline h3`, [plan/H3.md](plan/H3.md)).
 It is three nodes: Qwen3-VL cut after layer 50, the transformer, and
 both VAEs.
 

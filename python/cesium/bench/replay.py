@@ -1,4 +1,4 @@
-"""Replay: a journal run again through a fresh scheduler, on a clock that is only a number (docs/BENCH.md: 回放).
+"""Replay: a journal run again through a fresh scheduler, on a clock that is only a number (plan/BENCH.md: 回放).
 
 No device and no model: a step costs what the cost model fit to the journal says, and makes what the journal
 says it made.  The same inputs give the same run, every time, in seconds; a different policy, a cheaper step
@@ -113,7 +113,7 @@ def replay(journal, sessions: int | None = None, cost: dict[str, float] | None =
             lands = max(now, free[worker]) + int(seconds * 1e9)
             free[worker] = lands
             heapq.heappush(flying, (lands, b.id, b, seconds))
-        for e in core.events():
+        for e in core.events(now):
             if e[0] == "output":
                 records.append(Record(e[1], e[2], e[3], (now - opened[e[1]]) / 1e9, e[4]))
     return records

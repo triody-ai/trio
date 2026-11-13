@@ -12,10 +12,21 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyTuple};
 
 use crate::cost::Resource;
+use crate::count::Histogram;
 use crate::page::Arena;
 use crate::pipeline::{Node, Pipeline, Stream};
-use crate::sched::{Advance, Event, Manifest, SamplingParams, Scheduler, StepKind, StepOutput};
+use crate::sched::{
+    Advance, Chunks, Event, Manifest, NotOpened, Refusal, SamplingParams, Scheduler, StepKind,
+    StepOutput,
+};
 use crate::stream::{Clock, Element, Payload};
+
+pyo3::create_exception!(
+    _core,
+    Refused,
+    pyo3::exceptions::PyException,
+    "A session the door did not let in.  Its one argument is why, in a word: the scheduler's `Refusal`."
+);
 
 fn payload_to_py(py: Python<'_>, p: &Payload) -> PyResult<Py<PyAny>> {
     let t = match p {
@@ -414,7 +425,7 @@ impl PyScheduler {
     /// `lookback` before them and a first step of `first`; or `steps` steps of denoising.  Exactly one.
     #[pyo3(signature = (name, max_num_batched_tokens, max_batch_size, autoregressive=false, stride=0, lookback=0, first=0, steps=0,
                         kv_class=None, tokens_per_page=16, state_bytes_per_token=0, state_pages=None, period=None, budget=None, emit=None,
-                        emit_extra=2, decode_steps=1, per_element=1, sliding_window=0))]
+                        emit_extra=2, decode_steps=1, per_element=1, sliding_window=0, chunk_rows=0, chunk_tokens=vec![], position_rows=vec![]))]
     #[allow(clippy::too_many_arguments)]
     fn register(
         &mut self,
@@ -437,7 +448,18 @@ impl PyScheduler {
         decode_steps: u32,
         per_element: u32,
         sliding_window: u64,
+        chunk_rows: u32,
+        mut chunk_tokens: Vec<u32>,
+        mut position_rows: Vec<u32>,
     ) -> PyResult<usize> {
+        chunk_tokens.sort_unstable();
+        chunk_tokens.dedup();
+        position_rows.sort_unstable();
+        position_rows.dedup();
+        let chunks = (chunk_rows > 0 && !chunk_tokens.is_empty()).then_some(Chunks {
+            rows: chunk_rows,
+            tokens: chunk_tokens,
+        });
         let advance = match (autoregressive, stride, steps) {
             (true, 0, 0) => Advance::Autoregressive,
             (false, 1.., 0) => Advance::Window {
@@ -478,6 +500,8 @@ impl PyScheduler {
             decode_steps,
             per_element,
             sliding_window,
+            chunks,
+            position_rows,
         }))
     }
 
@@ -485,18 +509,28 @@ impl PyScheduler {
         self.inner.stepper(name)
     }
 
+    /// Seconds each of a stepper's programs of chunks was last seen to take, by its tokens: [(tokens, seconds
+    /// or None)].  Empty for a stepper that has none.
+    fn took(&self, stepper: usize) -> Vec<(u32, Option<f64>)> {
+        self.inner.took(stepper)
+    }
+
+    #[pyo3(signature = (stepper, tokens, tokens_ctx, state_bytes, rows=1))]
     fn predict(
         &self,
         stepper: usize,
         tokens: u64,
         tokens_ctx: u64,
         state_bytes: u64,
+        rows: u64,
     ) -> Option<f64> {
-        self.inner.cost(stepper).predict(Resource {
+        let asked = Resource {
+            rows,
             tokens,
             tokens_ctx,
             state_bytes,
-        })
+        };
+        self.inner.predict(stepper, asked)
     }
 
     // ----- sessions -----
@@ -534,7 +568,26 @@ impl PyScheduler {
             .open(
                 id, pipeline, prompts, sampling, clocks, conds, now_ns, inputs,
             )
-            .map_err(PyValueError::new_err)
+            .map_err(|e| match e {
+                NotOpened::Invalid(why) => PyValueError::new_err(why),
+                NotOpened::Refused(why) => Refused::new_err(why.as_str()),
+            })
+    }
+
+    /// Let at most `sessions` be open at once; None, as many as come.
+    #[pyo3(signature = (sessions=None))]
+    fn hold(&mut self, sessions: Option<usize>) {
+        self.inner.hold(sessions)
+    }
+
+    /// Shut the door, for good: every `open` from here on is refused, and what is open runs to its end.
+    fn shut(&mut self) {
+        self.inner.shut()
+    }
+
+    /// Sessions the door would still let in by their number, where that is bounded: 0 once it has shut.
+    fn room(&self) -> Option<usize> {
+        self.inner.room()
     }
 
     /// More of a stream the client gives: its elements, [(payload, positions), ...].
@@ -552,8 +605,15 @@ impl PyScheduler {
         self.inner.close(id, s).map_err(PyValueError::new_err)
     }
 
-    fn abort(&mut self, id: u64) {
-        self.inner.abort(id)
+    /// Of each session, whether it has read its prompts (false for one that is not open).
+    fn prompted(&self, ids: Vec<u64>) -> Vec<bool> {
+        ids.into_iter().map(|id| self.inner.prompted(id)).collect()
+    }
+
+    /// End a session where it stands.  `how`: the word it is counted over by.
+    #[pyo3(signature = (id, how="aborted"))]
+    fn abort(&mut self, id: u64, how: &str) {
+        self.inner.abort(id, how)
     }
 
     /// Date a stream of a session that is open: `clock` is (start_ns, rate, lead_ns), as `open` takes them.
@@ -647,9 +707,11 @@ impl PyScheduler {
     ///   ("output", session, stream, pos, len, payload)
     ///   ("finished", session)
     ///   ("failed", session, reason)
-    fn events(&mut self, py: Python<'_>) -> PyResult<Vec<Py<PyAny>>> {
+    /// They are handed over at `now_ns`: an output that comes after its stream's clock says is counted late.
+    #[pyo3(signature = (now_ns=0))]
+    fn events(&mut self, py: Python<'_>, now_ns: u64) -> PyResult<Vec<Py<PyAny>>> {
         self.inner
-            .drain_events()
+            .drain_events(now_ns)
             .iter()
             .map(|e| {
                 let t = match e {
@@ -688,6 +750,67 @@ impl PyScheduler {
             })
             .collect()
     }
+
+    /// Count from here: what came before (a server warming itself) is not what it served.
+    fn recount(&mut self) {
+        self.inner.recount()
+    }
+
+    /// What the scheduler holds now and what it has seen since it began (count.rs), read in one call, as plain
+    /// data: the sessions open and the room the door has left; sessions opened, refused by reason, closed by
+    /// how; by stream the client reads, elements handed over, those late, and histograms of how late and of
+    /// how long a session's first took; by stepper, histograms of its batches' seconds and rows; and each
+    /// pool's bytes with those nothing holds.  A histogram is {"bounds", "counts", "sum"}, a count a bound and
+    /// one more for what is over them all.
+    fn counts<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let c = &self.inner.counts;
+        let d = PyDict::new(py);
+        d.set_item("sessions", self.inner.len())?;
+        d.set_item("room", self.inner.room())?;
+        d.set_item("opened", c.opened)?;
+        let refused = PyDict::new(py);
+        for why in Refusal::ALL {
+            refused.set_item(why.as_str(), c.refused[why as usize])?;
+        }
+        d.set_item("refused", refused)?;
+        d.set_item("closed", c.closed.clone())?;
+        d.set_item("preemptions", c.preemptions)?;
+        let streams = PyDict::new(py);
+        for (name, s) in &c.streams {
+            let stream = PyDict::new(py);
+            stream.set_item("positions", s.positions)?;
+            stream.set_item("late", s.late)?;
+            stream.set_item("lateness", histogram_to_py(py, &s.lateness)?)?;
+            stream.set_item("first", histogram_to_py(py, &s.first)?)?;
+            streams.set_item(name, stream)?;
+        }
+        d.set_item("streams", streams)?;
+        let steppers = PyDict::new(py);
+        for (name, s) in self.inner.steppers().zip(&c.steppers) {
+            let stepper = PyDict::new(py);
+            stepper.set_item("seconds", histogram_to_py(py, &s.seconds)?)?;
+            stepper.set_item("rows", histogram_to_py(py, &s.rows)?)?;
+            steppers.set_item(name, stepper)?;
+        }
+        d.set_item("steppers", steppers)?;
+        let chunk = self.inner.arena.chunk_bytes();
+        let pools: Vec<(usize, usize)> = self
+            .inner
+            .arena
+            .pools()
+            .map(|(chunks, free)| (chunks * chunk, free * chunk))
+            .collect();
+        d.set_item("pools", pools)?;
+        Ok(d)
+    }
+}
+
+fn histogram_to_py<'py>(py: Python<'py>, h: &Histogram) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    d.set_item("bounds", h.bounds.to_vec())?;
+    d.set_item("counts", h.counts.clone())?;
+    d.set_item("sum", h.sum)?;
+    Ok(d)
 }
 
 #[pymodule]
@@ -695,5 +818,6 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyScheduler>()?;
     m.add_class::<Batch>()?;
     m.add_class::<Step>()?;
+    m.add("Refused", m.py().get_type::<Refused>())?;
     Ok(())
 }

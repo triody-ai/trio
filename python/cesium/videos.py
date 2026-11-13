@@ -22,12 +22,16 @@ import io
 import threading
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
+
+from . import front
 
 REF2VA = "h3_ref"  # ref2va's transformer, as cesium.models.h3 names it
 MAX_DRAWS = 8  # draws a request may ask for (cesium.models.h3.ROWS: as many as a batch takes side by side)
@@ -51,6 +55,7 @@ class Video:
     draws: int = 1  # how many were made with it, of one session
     finished: threading.Event = field(default_factory=threading.Event)
     more: threading.Condition = field(default_factory=threading.Condition)
+    model = "MiniMaxAI/MiniMax-H3"  # every video's: not a field
 
     def chunk(self, i: int) -> bytes | None:
         """The mp4's i-th chunk, waiting for it; None once there will be none."""
@@ -59,7 +64,7 @@ class Video:
             return self.chunks[i] if len(self.chunks) > i else None
 
     def json(self) -> dict:
-        out = {"id": self.id, "object": "video", "model": "MiniMaxAI/MiniMax-H3", "status": self.status,
+        out = {"id": self.id, "object": "video", "model": self.model, "status": self.status,
                "progress": round(100 * min(1.0, self.done_steps / (self.steps * self.draws))),
                "created_at": self.created_at,
                "seconds": f"{self.seconds:.3f}", "size": self.size, "task": self.task}
@@ -158,6 +163,24 @@ class Videos:
                         v.status, v.done_steps = "in_progress", min(v.done_steps + 1, v.steps * v.draws)
 
 
+@contextmanager
+def serving(a) -> Iterator[tuple]:
+    """MiniMax-H3 as `cesium serve` serves it, from its arguments: (the app, its engine).  t2va and fl2va, or with
+    --ref2va ref2va, its own transformer; 5 to 15 seconds at any aspect the model takes.  Its pages are sized for
+    the largest video; it warms at the most common one, five seconds of 16:9."""
+    from .cli import h3_engine  # the engine `cesium generate` makes its video on
+    from .models import h3
+
+    g = h3.Geometry.load(a.model)
+    largest = g.largest()
+    with h3_engine(a, g.canvas(), keyframes=True, largest=largest, ref2va=a.ref2va) as (engine, steppers):
+        videos = Videos(engine, h3.Requests(a.model, largest), steppers[1].manifest.num_inference_steps, steppers[1].manifest.name)
+        try:
+            yield app(videos, a.api_key), engine
+        finally:
+            videos.close()
+
+
 async def _picture(value):
     """A picture a client sent: an uploaded file, or base64 (a data URL or bare); None for none."""
     from PIL import Image
@@ -183,7 +206,7 @@ async def _reference(upload):
         return h3.reference(f.name)
 
 
-def app(videos: Videos) -> Starlette:
+def app(videos: Videos, api_key: str | None = None) -> Starlette:
     def missing(vid: str):
         return JSONResponse({"error": {"message": f"no video {vid}"}}, status_code=404)
 
@@ -236,13 +259,14 @@ def app(videos: Videos) -> Starlette:
         videos.cancel(video)
         return JSONResponse(video.json())
 
-    async def health(_: Request):
-        return JSONResponse({"status": "ok", "videos": sum(not v.finished.is_set() for v in videos.videos.values())})
+    async def models(_: Request):
+        return JSONResponse({"object": "list", "data": [{"id": Video.model, "object": "model", "owned_by": "cesium",
+                                                         "pipelines": ["video"], "inputs": ["text", "image"], "voices": []}]})
 
-    return Starlette(routes=[
-        Route("/health", health),
+    return front.app(videos.engine, [
+        Route("/v1/models", models),
         Route("/v1/videos", create, methods=["POST"]),
         Route("/v1/videos/{id}", retrieve, methods=["GET"]),
         Route("/v1/videos/{id}", delete, methods=["DELETE"]),
         Route("/v1/videos/{id}/content", content, methods=["GET"]),
-    ])
+    ], api_key)

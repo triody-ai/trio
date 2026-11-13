@@ -72,4 +72,4 @@ def test_voices(served):
     client, _ = served
     body = {"messages": [{"role": "user", "content": "t5"}], "modalities": ["text", "audio"], "audio": {"voice": "nobody"}}
     r = client.post("/v1/chat/completions", json=body)
-    assert r.status_code == 400 and "Ethan" in r.json()["error"] and "Chelsie" in r.json()["error"]
+    assert r.status_code == 400 and "Ethan" in r.json()["error"]["message"] and "Chelsie" in r.json()["error"]["message"]

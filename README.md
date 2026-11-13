@@ -4,7 +4,7 @@ The real-time inference engine for live intelligence
 </h3>
 
 <p align="center">
-| <a href="docs/DESIGN.md"><b>Design</b></a> | <a href="bench/README.md"><b>Benchmarks</b></a> | <a href="docs/ROADMAP.md"><b>Roadmap</b></a> | <a href="CHANGELOG.md"><b>Changelog</b></a> | <a href="https://github.com/justkyriecai/cesium/releases"><b>Releases</b></a> |
+| <a href="https://justkyriecai.github.io/cesium/"><b>Docs</b></a> | <a href="docs/get_started/quickstart.md"><b>Quickstart</b></a> | <a href="docs/DESIGN.md"><b>Design</b></a> | <a href="bench/README.md"><b>Benchmarks</b></a> | <a href="plan/ROADMAP.md"><b>Roadmap</b></a> | <a href="CHANGELOG.md"><b>Changelog</b></a> | <a href="https://github.com/justkyriecai/cesium/releases"><b>Releases</b></a> |
 </p>
 
 ---
@@ -29,15 +29,17 @@ frame late**: 46 ms median, 50 ms p99, microphone to speaker
 ([bench](bench/results/personaplex/)). Try it:
 
 ```bash
-pip install maturin && maturin develop --release
-cesium serve nvidia/personaplex-7b-v1 --pipeline personaplex   # then open http://localhost:8000 and talk
-cesium bench llm                                               # how many sessions your machine keeps on time, and why
+pip install 'cesium-engine[duplex]'
+cesium serve nvidia/personaplex-7b-v1
+python playground/app.py                  # in a clone of this repository; then open http://localhost:7860 and talk
+cesium bench personaplex                  # how many calls your machine keeps on time, and why
 ```
 
 ---
 
 *Latest News* 🔥
 
+- [2026/11] [0.9.0](https://github.com/justkyriecai/cesium/releases/tag/v0.9.0): on time, or refused. A server lets a session in at a door or says why not, counts what it hands over late (`/metrics`), answers whether it is alive and whether it takes sessions, and leaves when its calls are over. An hour of 64 PersonaPlex calls on one H200: none of 2 880 000 frames late ([in production](docs/serving/production.md)).
 - [2026/11] [0.8.0](https://github.com/justkyriecai/cesium/releases/tag/v0.8.0): PersonaPlex-7B full duplex: one H100 holds 128 calls at once with no frame late, a 46 ms median and a 50 ms p99 from microphone to speaker ([bench](bench/results/personaplex/)).
 - [2026/11] [0.7.0](https://github.com/justkyriecai/cesium/releases/tag/v0.7.0): MiniMax-H3, video with sound, from text, keyframes or references, 5 to 15 s. It plays from its first clip, and a short video behind a long one starts playing 1.77x sooner ([bench](bench/results/h3/)).
 - [2026/10] [0.5.0](https://github.com/justkyriecai/cesium/releases/tag/v0.5.0): Qwen3-Omni-30B-A3B on two GPUs. At thirty-two spoken answers at once, the first audio arrives 4x sooner than with vLLM-Omni, and with 18x less silence.
@@ -140,7 +142,7 @@ modal run --detach scripts/modal_cesium_compare.py --gpu 'H100!:2' --engines vll
 or by hand on any machine with two GPUs:
 
 ```bash
-cesium serve Qwen/Qwen3-Omni-30B-A3B-Instruct --pipeline qwen3-omni --device cuda:0,cuda:1 --port 8091
+cesium serve Qwen/Qwen3-Omni-30B-A3B-Instruct --device cuda:0,cuda:1 --port 8091
 python -m cesium.bench.client --workload spoken-chat --model Qwen/Qwen3-Omni-30B-A3B-Instruct --url http://127.0.0.1:8091 --set 'audio={"format": "wav", "voice": "Ethan"}' --set temperature=0 --sessions 32 --text "In two sentences, what is a page table?" "Tell me a short story about a lighthouse keeper who finds a message in a bottle."
 ```
 
@@ -181,21 +183,63 @@ GPUs.
 ## Getting Started
 
 ```bash
-pip install maturin && maturin develop --release          # or: pip install .
-
-cesium serve Qwen/Qwen3-Omni-30B-A3B-Instruct --pipeline qwen3-omni --device cuda:0,cuda:1
-                                                           # text and speech; the thinker on one GPU, the talker and code2wav on the other
-cesium serve Qwen/Qwen2.5-Omni-3B --pipeline qwen-omni       # text, clips and pictures in; text and speech out
-cesium serve Qwen/Qwen2.5-1.5B-Instruct                      # /v1/chat/completions, /v1/completions
-cesium serve canopylabs/orpheus-3b-0.1-ft --pipeline orpheus # + /v1/audio/speech
-cesium serve path/to/dit-xl-2-256 --pipeline dit             # /v1/images/generations
-cesium serve MiniMaxAI/MiniMax-H3 --pipeline h3 --device cuda:0,cuda:1,cuda:2,cuda:3
-                                                           # /v1/videos, the mp4 streamed; --ref2va for references
+pip install cesium-engine                 # or the Docker image, or from source: docs/get_started/installation.md
+cesium serve Qwen/Qwen2.5-0.5B-Instruct
 ```
 
-The server speaks OpenAI's API, with text and audio streamed. A chat
-session with `"modalities": ["text", "audio"]` gets speech back.
-`--gpu-memory-utilization 0.9,0.6` sizes each device's arena (`--memory` still works).
+One command serves a model: a Hugging Face repository or a directory.
+There is nothing to configure. What the checkpoint is, and so how it is
+served, is read from the checkpoint, and the machine's GPUs are found. When
+the server is up it says what it serves, a first request to send, how to
+try it in a browser, and how to measure it:
+
+```text
+  cesium 0.9.0 · Qwen/Qwen2.5-0.5B-Instruct
+  Text: chat and completions · ready in 14 s · arena 20.3 GiB
+
+  serves   http://localhost:8000/v1/chat/completions, http://localhost:8000/v1/completions
+  try      curl http://localhost:8000/v1/chat/completions -H 'Content-Type: application/json' -d '{"messages": [{"role": "user", "content": "Hello!"}]}'
+  play     python playground/app.py --api-base http://localhost:8000
+  measure  cesium bench llm Qwen/Qwen2.5-0.5B-Instruct --url http://localhost:8000
+  docs     https://justkyriecai.github.io/cesium/cookbook/llm/
+```
+
+The API is OpenAI's, so the client you already have works;
+[examples/](examples/) has a short program for each kind of model. To try
+a server from a browser there is the [playground](playground/), a program
+of its own beside the server: `python playground/app.py`, and the page is
+whatever the model is: a conversation, a conversation that answers aloud,
+a call, a video that plays while it is made.
+
+What `cesium serve` serves (`cesium models` prints this):
+
+| Pipeline      | A session is                                      | Try it with                        | Serves                                     |
+|---------------|---------------------------------------------------|------------------------------------|--------------------------------------------|
+| `personaplex` | Full-duplex speech: a call, both sides at once    | `nvidia/personaplex-7b-v1`         | `/v1/realtime`                             |
+| `qwen3-omni`  | Text in; text and speech out                      | `Qwen/Qwen3-Omni-30B-A3B-Instruct` | `/v1/chat/completions`                     |
+| `qwen-omni`   | Text, speech and pictures in; text and speech out | `Qwen/Qwen2.5-Omni-3B`             | `/v1/chat/completions`                     |
+| `llm`         | Text: chat and completions                        | `Qwen/Qwen2.5-0.5B-Instruct`       | `/v1/chat/completions`, `/v1/completions`  |
+| `orpheus`     | Speech from text                                  | `unsloth/orpheus-3b-0.1-ft`        | `/v1/audio/speech`, `/v1/chat/completions` |
+| `dit`         | Images, from an ImageNet class                    | `facebook/DiT-XL-2-256`            | `/v1/images/generations`                   |
+| `h3`          | Video with sound, 5 to 15 s                       | `MiniMaxAI/MiniMax-H3`             | `/v1/videos`                               |
+
+Each row has a page in the [cookbook](docs/cookbook/): what the model
+needs, how to serve and use it, and how many sessions a machine was
+measured to keep. To fit a model to a machine (which GPUs, how much of
+each, how many calls at once) see
+[docs/serving/deploy.md](docs/serving/deploy.md); every endpoint is in
+[docs/serving/api.md](docs/serving/api.md).
+
+A server keeps the sessions it has on time and refuses the one it could
+not: a session is let in at a door, or told why not (a 503, with the
+reason), and what is late is a number anyone can read
+(`cesium:positions_late_total`, at `/metrics`). It answers whether it is
+alive and whether it takes sessions (`/health`, `/ready`), and told to
+stop it shuts the door and waits for the calls it has.
+[docs/serving/production.md](docs/serving/production.md) is what it owes
+the layers outside it, and what it leaves to them;
+[integrations/livekit](integrations/livekit/) puts a call from a
+LiveKit room on it.
 
 The engine is a library too:
 
@@ -217,7 +261,7 @@ client's inputs); `cesium explain qwen3-omni` prints a pipeline, what each
 stepper reads and writes.
 
 Not yet: tensor parallelism, multi-node, speculative decoding,
-quantization, video input to the omni models. See [docs/ROADMAP.md](docs/ROADMAP.md).
+quantization, video input to the omni models. See [plan/ROADMAP.md](plan/ROADMAP.md).
 
 ## Contributing
 

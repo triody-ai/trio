@@ -1,0 +1,70 @@
+name: package
+
+# What a release is made of, built: the wheels, the sdist, and (on a pull request) the image.  A release calls
+# this and publishes what it built; a pull request that touches what goes into them runs it, so that the first
+# time the packaging is built is not the day of a release.
+on:
+  workflow_call:
+  pull_request:
+    paths:
+      - "pyproject.toml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "core/**"
+      - "Dockerfile"
+      - ".dockerignore"
+      - ".github/workflows/package.yml"
+      - ".github/workflows/release.yml"
+
+jobs:
+  wheels:
+    # The core is built against Python's stable ABI: one wheel a platform serves every Python from 3.10 on.
+    strategy:
+      matrix:
+        include:
+          - {os: ubuntu-latest, target: x86_64}
+          - {os: ubuntu-24.04-arm, target: aarch64}
+          - {os: macos-latest, target: aarch64}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          args: --release --out dist
+          manylinux: auto
+      - name: The wheel installs, and is cesium
+        run: |
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install --quiet --no-deps dist/*.whl
+          /tmp/venv/bin/python -c "import cesium._core, importlib.resources as r; assert (r.files('cesium') / 'bench' / 'workloads' / 'call.json').is_file(); print(cesium.__version__)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.os }}
+          path: dist
+
+  sdist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          args: --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdist
+          path: dist
+
+  image:
+    # Built and run, not pushed: a release pushes its own.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: cesium:check
+      - run: docker run --rm cesium:check models

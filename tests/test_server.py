@@ -1,13 +1,16 @@
 """The OpenAI-compatible server on a tiny random model with a word-level tokenizer."""
 
 import json
+import logging
+from contextlib import contextmanager
 
 import pytest
 import torch
 from starlette.testclient import TestClient
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from cesium.server import Server, create_app
+from cesium.front import REFUSALS
+from cesium.server import Server, Session, create_app
 
 from test_llama import hf_generate, make
 
@@ -25,19 +28,40 @@ def make_tokenizer(path):
 
 
 @pytest.fixture(scope="module")
-def served(tmp_path_factory):
+def server(tmp_path_factory):
     path = tmp_path_factory.mktemp("model")
     model = make("llama", path)
     make_tokenizer(path)
     server = Server(str(path), device="cpu", memory=32 * MB, dtype=torch.float32)
+    server.model_reference = model
     server.start()
-    with TestClient(create_app(server)) as client:
-        yield client, model
+    yield server
     server.close()
+
+
+@pytest.fixture(scope="module")
+def served(server):
+    with TestClient(create_app(server)) as client:
+        yield client, server.model_reference
 
 
 def words(ids):
     return " ".join(f"t{i}" for i in ids)
+
+
+@contextmanager
+def session_log():
+    """The lines sessions leave as they are let go of, while this is open: each as the JSON it is."""
+    lines, log, handler = [], logging.getLogger("cesium.sessions"), logging.Handler()
+    handler.emit = lambda record: lines.append(json.loads(record.getMessage()))
+    level = log.level
+    log.addHandler(handler)
+    log.setLevel(logging.INFO)
+    try:
+        yield lines
+    finally:
+        log.removeHandler(handler)
+        log.setLevel(level)
 
 
 def test_completions(served):
@@ -91,14 +115,113 @@ def test_health_and_models(served):
 def test_too_long_is_rejected(served):
     client, _ = served
     r = client.post("/v1/completions", json={"prompt": words([5] * 200), "max_tokens": 100})
-    assert r.status_code == 400 and "context" in r.json()["error"]
+    assert r.status_code == 400 and "context" in r.json()["error"]["message"]
+
+
+def test_an_answer_with_no_length_fits_the_context(served):
+    """No max_tokens: what the context has room for, not a refusal for a length nobody asked for."""
+    client, _ = served
+    r = client.post("/v1/completions", json={"prompt": words([5] * 200), "temperature": 0, "ignore_eos": True})
+    assert r.status_code == 200 and len(r.json()["choices"][0]["text"].split()) == 56  # the tiny model's context is 256
 
 
 def test_a_text_server_takes_no_clips(served):
     client = served[0]
     part = {"type": "input_audio", "input_audio": {"data": "AAAA", "format": "wav"}}
     r = client.post("/v1/chat/completions", json={"messages": [{"role": "user", "content": [part]}]})
-    assert r.status_code == 400 and "no clips or images" in r.json()["error"]
+    assert r.status_code == 400 and "no clips or images" in r.json()["error"]["message"]
+
+
+def test_a_session_the_door_refuses_is_a_503_and_was_never_begun(served, server):
+    """The door's refusal is the request's answer, whole or streamed: a 503 that says why, before a byte of an
+    answer.  It is not the client's doing (a 400 is), and nothing of the session is left in the server."""
+    client, _ = served
+    ask = {"max_tokens": 4, "temperature": 0}
+    asked = [("/v1/completions", {"prompt": "t5 t17"}), ("/v1/chat/completions", {"messages": [{"role": "user", "content": "t5 t17"}]})]
+    server.engine.core.hold(0)  # full, whoever comes
+    try:
+        for path, body in asked:
+            for stream in (False, True):
+                r = client.post(path, json={**ask, **body, "stream": stream})
+                assert r.status_code == 503
+                assert r.json() == {"error": {"message": REFUSALS["sessions"], "type": "server_error", "code": "sessions"}}
+        # What is wrong with a request is still said first: that one would be refused anywhere.
+        r = client.post("/v1/completions", json={"prompt": words([5] * 200), "max_tokens": 100})
+        assert r.status_code == 400 and r.json()["error"]["type"] == "invalid_request_error"
+        assert len(server.engine) == 0 and not server.held
+    finally:
+        server.engine.core.hold(None)
+    for path, body in asked:
+        assert client.post(path, json={**ask, **body}).status_code == 200
+
+
+def test_a_session_leaves_a_line_under_its_requests_name(served):
+    """What a client saw and what the server wrote down are put together by the request's name: the client's
+    own (X-Request-Id), or one the server gave it, on the answer and in the line each of its sessions leaves."""
+    client, model = served
+    prompt = [5, 17, 42, 9, 77, 3, 100]
+    ask = {"prompt": words(prompt), "max_tokens": 6, "temperature": 0, "ignore_eos": True}
+    with session_log() as lines:
+        named = client.post("/v1/completions", json=ask, headers={"X-Request-Id": "call-7"})
+        unnamed = client.post("/v1/completions", json={**ask, "stop": f"t{hf_generate(model, prompt, 6)[3]}"})
+        assert client.post("/v1/completions", json={**ask, "prompt": words([5] * 200), "max_tokens": 100}).status_code == 400
+    assert named.headers["x-request-id"] == "call-7"
+    given = unnamed.headers["x-request-id"]
+    assert len(given) == 32 and given != "call-7"
+    # A line a session: none for the request that opened none.  Six tokens read, and no clock to be late by.
+    whole, cut = lines
+    assert whole == {"session": whole["session"], "request": "call-7", "pipeline": "llm", "seconds": whole["seconds"],
+                     "positions": 6, "late": 0, "slipped": 0, "ended": "finished"}
+    assert whole["seconds"] > 0 and isinstance(whole["session"], int)
+    # An answer a stop string cut is finished too, at the string: the session was ended for it, not lost.
+    assert (cut["request"], cut["ended"]) == (given, "finished") and cut["positions"] < 6
+    # Every server's own answers carry the name as well.
+    assert client.get("/health", headers={"X-Request-Id": "probe"}).headers["x-request-id"] == "probe"
+
+
+def test_a_session_nobody_reads_is_let_go_of(server):
+    """A session is opened before its answer is begun, so there is a moment when it is open and unread.  A
+    client that goes away in that moment leaves nothing running: dropped, the session is stopped."""
+    import asyncio
+
+    lm = server.lm.manifest.name
+    prompt, sampling = {lm: ("tokens", [5, 17, 42])}, {lm: {"max_new": 64, "eos": []}}
+
+    async def main():
+        session = Session(server, server.text_pipeline, prompt, sampling)
+        assert len(server.engine) == 1 and server.held == {session.id: session}
+        with session_log() as lines:
+            del session
+        assert len(server.engine) == 0 and not server.held
+        assert [(line["ended"], line["positions"]) for line in lines] == [("aborted", 0)]
+        # Read to its end, it is let go of by its last event, and letting go of it again is nothing.
+        session = Session(server, server.text_pipeline, prompt, {lm: {"max_new": 2, "eos": []}})
+        events = [e async for e in session]
+        assert events[-1] == ("finished", session.id) and not server.held
+        session.close()
+
+    asyncio.run(main())
+
+
+def test_a_session_left_unread_past_its_lag_is_let_go_of(server):
+    """A session with no end of its own (a call) would be held, event after event, for as long as its other
+    side goes on: one may hold only so many unread.  Past that it is stopped, and what its reader finds, if
+    it comes back, is what was there and that the session was closed."""
+    import asyncio
+
+    lm = server.lm.manifest.name
+
+    async def main():
+        with session_log() as lines:
+            session = Session(server, server.text_pipeline, {lm: ("tokens", [5, 17, 42])}, {lm: {"max_new": 64, "eos": []}}, lag=4)
+            while session.open:
+                await asyncio.sleep(0.01)
+            assert len(server.engine) == 0 and not server.held
+            events = [e async for e in session]
+        assert [e[0] for e in events] == ["output"] * 4 + ["closed"] and events[-1][2] == "slow"
+        assert [line["ended"] for line in lines] == ["slow"]
+
+    asyncio.run(asyncio.wait_for(main(), 10))
 
 
 def test_a_call_is_cut_to_the_servers_beat():
@@ -167,6 +290,43 @@ def test_a_call_keeps_step_through_packets_that_do_not():
     assert moves[:-1] == [0] * (Mic.WINDOW - 1) and moves[-1] == -(chunk // 2) and not steady.pcm
 
 
+def test_a_call_turning_as_it_was_told_has_not_missed_again():
+    """A whole frame a message, and one of them comes after its beat, the next in time again: one late message.
+    The beat goes without the call, and the call is told to start its frames later, to have more to spare.
+    Doing so it gives one beat nothing.  That beat is the server's own asking and not a second miss: the call
+    keeps no frame in hand.  A beat missed when nothing was asked is a miss as before, and the second of them
+    costs the frame (so does the path grown longer of `test_a_beat_missed_is_made_good`, where turning costs no
+    beat and one missed after it is the call's own)."""
+    from cesium.server import Mic
+
+    frame = 3840
+
+    def late_once() -> Mic:
+        mic = Mic(frame)
+        mic.push(b"\1" * frame)
+        mic.last = (frame, mic.last[1] - 1.0)
+        assert mic.take() == (b"\1" * frame, 0)  # in step
+        assert mic.take() == (None, 0) and mic.misses == 1  # its frame is late: the beat goes without it
+        mic.push(b"\2" * frame)  # and comes just after
+        mic.push(b"\3" * frame)  # the next is in time: it was one late message, not a longer path
+        assert mic.take() == (b"\3" * frame, -frame)  # two in hand: the one whose beat has gone is let go
+        assert mic.advice() > mic.period / 2  # start your frames most of a beat later
+        return mic
+
+    mic = late_once()
+    assert mic.take() == (None, 0)  # the beat its turning costs
+    assert mic.misses == 1 and mic.missed is None
+    mic.push(b"\4" * frame)
+    assert mic.take() == (b"\4" * frame, 0) and mic.margin == 0 and not mic.pcm  # in step, nothing in hand
+    assert mic.take() == (None, 0) and mic.misses == 2  # late again, and nobody asked: that is a miss
+    mic.push(b"\5" * frame)
+    assert mic.margin == frame
+
+    deaf = late_once()
+    deaf.turning = 0.0  # long after it was told, and it never turned
+    assert deaf.take() == (None, 0) and deaf.misses == 2
+
+
 def test_calls_out_of_step_are_given_on_one_beat():
     """Three callers who picked up 23 ms apart and send 20 ms at a time.  Each is dated on its first beat, and
     from then on a beat gives the engine a frame from every one of them together, one append for all."""
@@ -174,13 +334,16 @@ def test_calls_out_of_step_are_given_on_one_beat():
     import time
     from types import SimpleNamespace
 
-    from cesium.server import Mic, duplex_frame
+    from cesium import pipeline
+    from cesium.models.moshi import FRAME
+    from cesium.server import Mic
 
-    frame = 2 * duplex_frame()
+    frame = 2 * FRAME
     appends, clocks, said = [], [], []
     engine = SimpleNamespace(append_all=lambda given: appends.append((time.monotonic(), [s for s, _, _ in given])),
                              clock=lambda session, stream, clock: clocks.append((session, stream)))
-    server = SimpleNamespace(mics={}, epoch=time.monotonic(), sample_rate=24000, engine=engine, beating=None)
+    server = SimpleNamespace(mics={}, held={}, epoch=time.monotonic(), sample_rate=24000, frame=FRAME, duplex_pipeline=pipeline.personaplex(),
+                             engine=engine, beating=None)
 
     async def caller(session: int, after: float) -> None:
         await asyncio.sleep(after)
@@ -237,13 +400,16 @@ def test_a_call_that_listens_is_brought_to_the_beat():
     import time
     from types import SimpleNamespace
 
-    from cesium.server import Mic, duplex_frame
+    from cesium import pipeline
+    from cesium.models.moshi import FRAME
+    from cesium.server import Mic
 
-    frame, period = 2 * duplex_frame(), 0.08
+    frame, period = 2 * FRAME, 0.08
     came, taken, told = {}, [], []
     engine = SimpleNamespace(append_all=lambda given: taken.append((time.monotonic(), [s for s, _, _ in given])),
                              clock=lambda *a: None)
-    server = SimpleNamespace(mics={}, epoch=time.monotonic(), sample_rate=24000, engine=engine, beating=None)
+    server = SimpleNamespace(mics={}, held={}, epoch=time.monotonic(), sample_rate=24000, frame=FRAME, duplex_pipeline=pipeline.personaplex(),
+                             engine=engine, beating=None)
 
     async def caller(session: int, phase: float, path: float) -> None:
         jitter, later = random.Random(session), [0.0]
@@ -283,6 +449,52 @@ def test_a_call_that_listens_is_brought_to_the_beat():
     assert all(w[len(w) // 2] < 0.02 and w[-1] < 0.03 for w in after.values()), after  # none does once told
     assert all(len([t for t, sessions in taken if s in sessions]) >= 56 for s in (1, 2, 3))  # and no beat was missed for it
     assert 1 <= len(told) <= 9  # told, and then left alone
+
+
+def test_a_call_that_misses_a_beat_takes_its_clock_with_it():
+    """A call's clock says frame f is given at its start and f beats, and answered a beat later.  A beat that goes
+    without the call (its frame came late) breaks that for the rest of the call: every frame after is given a
+    beat later than the clock says, so each would be due before it could be answered.  The scheduler would take
+    the call to be late for good and stop holding a batch for it, and what the wire was late by would be counted
+    the engine's.  The clock moves with the call instead, by the beats that went without it."""
+    import asyncio
+    import time
+    from types import SimpleNamespace
+
+    from cesium import pipeline
+    from cesium.models.moshi import FRAME
+    from cesium.server import Mic
+
+    frame, period = 2 * FRAME, FRAME / 24000
+    dated, given = [], []
+    engine = SimpleNamespace(append_all=lambda frames: given.append(time.monotonic()),
+                             clock=lambda session, stream, clock: dated.append((stream, clock)))
+    call = SimpleNamespace(clocks={}, slipped=0)  # the call as the server holds it: what reads it is told too
+    server = SimpleNamespace(mics={}, held={7: call}, epoch=time.monotonic(), sample_rate=24000, frame=FRAME, duplex_pipeline=pipeline.personaplex(),
+                             engine=engine, beating=None)
+
+    async def said(event) -> None:
+        pass
+
+    async def run() -> None:
+        mic = server.mics[7] = Mic(frame, said)
+        beat = asyncio.ensure_future(Server.beat(server))
+        for k in range(12):
+            if k != 5:  # a frame that never comes: the beat after it goes without the call
+                mic.push(bytes(frame))
+            await asyncio.sleep(period)
+        server.mics.clear()
+        await beat
+
+    asyncio.run(run())
+    clocks = [clock for stream, clock in dated if stream == "mimi_dec.pcm"]
+    assert [stream for stream, _ in dated] == ["mic", "mimi_dec.pcm"] * 2  # dated once, and moved once
+    assert abs(clocks[1].start - clocks[0].start - period) < 1e-9 and (clocks[1].rate, clocks[1].lead) == (clocks[0].rate, clocks[0].lead)
+    assert call.clocks["mimi_dec.pcm"] == clocks[1] and call.slipped == 1
+    # By the clock it has now, every frame it gave since is answered a beat after it was given: frame f, given
+    # at the f-th time anything was, is due within a beat's jitter of a frame time later.
+    assert len(given) == 11
+    assert all(abs(clocks[1].start + f * period - (at + period)) < 0.03 for f, at in enumerate(given) if f >= 5)
 
 
 def test_a_beat_missed_is_made_good():

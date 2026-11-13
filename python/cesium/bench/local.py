@@ -1,4 +1,4 @@
-"""`cesium bench <pipeline>`: one machine's capacity, why, and the old numbers, from one command (docs/BENCH.md: 第一眼).
+"""`cesium bench <pipeline>`: one machine's capacity, why, and the old numbers, from one command (plan/BENCH.md: 第一眼).
 
 Starts the server as `cesium serve` would, with its defaults and nothing else, and measures it from outside over
 real HTTP.  The engine's journal explains the result (attribution) and predicts it (replay); neither decides it.
@@ -19,14 +19,10 @@ from pathlib import Path
 
 import httpx
 
+from .. import catalog
 from . import ruler
 from .client import Run, drive
-from .workload import DEFAULT, Workload
-
-#: What a pipeline is measured on when no model is named.
-MODELS = {"llm": "Qwen/Qwen2.5-0.5B-Instruct", "dit": "facebook/DiT-XL-2-256", "orpheus": "unsloth/orpheus-3b-0.1-ft", "qwen-omni": "Qwen/Qwen2.5-Omni-3B",
-          "qwen3-omni": "Qwen/Qwen3-Omni-30B-A3B-Instruct", "personaplex": "nvidia/personaplex-7b-v1"}
-
+from .workload import Workload
 
 def serve(server, port: int):
     """The real HTTP server on a thread: an in-process transport buffers bodies and would hide streaming."""
@@ -35,7 +31,8 @@ def serve(server, port: int):
     from ..server import create_app
 
     http = uvicorn.Server(uvicorn.Config(create_app(server), host="127.0.0.1", port=port, log_level="warning"))
-    threading.Thread(target=http.run, daemon=True).start()
+    http.thread = threading.Thread(target=http.run, daemon=True)
+    http.thread.start()
     for _ in range(300):
         try:
             if httpx.get(f"http://127.0.0.1:{port}/health", timeout=1).status_code == 200:
@@ -101,8 +98,9 @@ def bench(pipeline: str, model: str | None = None, device: str = "cuda", workloa
           server=None, levels: list[int] | None = None, warm: bool = True, check: bool = True, **serve_args) -> dict:
     """`serve_args`: the server's, for tests on a CPU; `cesium bench` passes none, so what is measured is what `cesium serve`
     gives; or `server`, one already made.  `journal`: a dict to leave the engine's journal in."""
-    w = Workload.load(workload or DEFAULT[pipeline])
-    model = model or MODELS[pipeline]
+    row = catalog.BY[pipeline]  # the workload and the model a pipeline is measured with when none is named
+    w = Workload.load(workload or row.workload)
+    model = model or row.model
     nonce = uuid.uuid4().hex
     http = None
     remote = url is not None
@@ -188,11 +186,12 @@ def bench(pipeline: str, model: str | None = None, device: str = "cuda", workloa
     finally:
         if http is not None:
             http.should_exit = True
+            http.thread.join(timeout=30)  # until the port is free: the next bench in this process takes the same one
             server.close()
 
 
 def audit(url: str, model: str, w: Workload, nonce: str, first: Run) -> dict:
-    """Two checks nobody should pass by accident (docs/BENCH.md: 尺子不能被改).  The lone session's input sent
+    """Two checks nobody should pass by accident (plan/BENCH.md: 尺子不能被改).  The lone session's input sent
     again, mark and all: what it says must be what it said (a run under load may not answer differently), and
     it may not come back faster than the workload tolerates (a cache that remembers the benchmark)."""
     again = asyncio.run(drive(url, model, w, w.sessions(1, f"{nonce}/1/0")))

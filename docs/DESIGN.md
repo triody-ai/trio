@@ -1,8 +1,7 @@
 # Design
 
 This is the reasoning behind cesium's shape. The README says what it is;
-this says why. [STREAMS.md](STREAMS.md) says where the data structures
-go next.
+this says why.
 
 ## The problem
 
@@ -124,9 +123,31 @@ preempts the most recently admitted one rather than stalling, while new
 work simply waits.
 
 The cost of a step is additive in a small per-step resource vector
-(tokens, tokens × context, state bytes). The function of the sum is fit
-online by recursive least squares; every executed step is a sample. That
-additivity is what makes packing a scan instead of a search.
+(rows, tokens, tokens × context, state bytes). The function of the sum is
+fit online by recursive least squares; every executed step is a sample.
+That additivity is what makes packing a scan instead of a search. The fit
+forgets, to follow a machine that changes, and only along what it is
+shown: a server in a steady state runs the same batch for an hour, and
+what it knew of every other batch it keeps.
+
+A fit is an estimate, and good for the batches it has seen many of: steps
+of a token a row. It is not asked what it cannot know. A stepper runs a
+batch to its end, so a step that can wait (a prompt, which has no
+deadline) must be over before the step the world is about to give has to
+start, and that needs a bound, not an estimate. A stepper that runs
+chunks of prompts as programs of fixed sizes (a captured graph a size)
+says so in its manifest (`chunk_rows`, `chunk_tokens`). The scheduler
+then never makes one batch of chunks and positions, writes down what each
+program was seen to take, and gives a prompt that has to give way the
+largest program that will be over in time, filled to its tokens. A call
+that picks up while others are talking has its prompt read between their
+frames.
+
+Steps of a token a row are programs too, a captured graph for each of a
+few sizes of batch, and a batch runs as the smallest that holds it. Its
+time is a line in the rows of that graph and a staircase in its own: 64
+calls of PersonaPlex are 18 ms on an H200 and 65 are 23. A stepper says
+the sizes (`position_rows`), and the fit is of the rows that ran.
 
 Reservations give a stepper a period and a budget. Deadline inheritance
 uses the period, not the measured time, which is how real-time systems

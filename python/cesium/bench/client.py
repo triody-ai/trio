@@ -14,6 +14,7 @@ import asyncio
 import base64
 import gc
 import json
+import os
 import time
 import uuid
 from dataclasses import dataclass, field, replace
@@ -22,6 +23,9 @@ import httpx
 
 from .ruler import Record, read
 from .workload import Session, Workload
+
+#: What a server that asks for a key is asked with: $CESIUM_API_KEY, the server's `cesium serve --api-key`.
+KEY = {"Authorization": f"Bearer {os.environ['CESIUM_API_KEY']}"} if os.environ.get("CESIUM_API_KEY") else {}
 
 
 @dataclass
@@ -104,10 +108,24 @@ def _voiced(pcm: bytes, level: int) -> bool:
     return len(samples) > 0 and sum(map(abs, samples)) / len(samples) > level
 
 
+# A byte of noise as a sample of PCM16 under 64, its low byte and its high.
+_LOW = bytes(((b & 127) - 64) & 255 for b in range(256))
+_HIGH = bytes(255 * ((b & 127) < 64) for b in range(256))
+
+
+def quiet_room(who: str, samples: int) -> bytes:
+    """A quiet room, PCM16: noise under 64, `who`'s own.  The library makes it, a call's worth at once: made a
+    sample at a time here, sixty-four callers' rooms took longer than their calls take to be picked up."""
+    import random
+
+    raw, pcm = random.Random(who).randbytes(samples), bytearray(2 * samples)
+    pcm[0::2], pcm[1::2] = raw.translate(_LOW), raw.translate(_HIGH)
+    return bytes(pcm)
+
+
 def _microphone(w: Workload, s: Session) -> list[str]:
     """The call's microphone, a message a chunk (a frame unless the workload says less): the workload's clip (a
     mono PCM16 wav, the same for every caller), or with none a quiet room, each caller's own."""
-    import random
     import wave
 
     frame, rate, seconds = w.request.get("frame", 1920), w.request.get("rate", 24000), w.request["seconds"]
@@ -118,8 +136,7 @@ def _microphone(w: Workload, s: Session) -> list[str]:
             pcm = f.readframes(samples)
         pcm += bytes(2 * samples - len(pcm))
     else:
-        noise = random.Random(s.input)
-        pcm = b"".join(noise.randrange(-64, 64).to_bytes(2, "little", signed=True) for _ in range(samples))
+        pcm = quiet_room(s.input, samples)
     return [json.dumps({"type": "input_audio_buffer.append", "audio": base64.b64encode(pcm[2 * k: 2 * (k + chunk)]).decode()})
             for k in range(0, samples, chunk)]
 
@@ -142,10 +159,13 @@ async def call(url: str, w: Workload, i: int, s: Session, t0: float, run: Run, m
     opened = t0 + s.at + w.request.get("settle", 0.0)
     heard = 0
     try:
-        async with websockets.connect(url.replace("http", "ws", 1) + "/v1/realtime", max_size=None) as ws:
+        keyed = {"additional_headers": KEY} if KEY else {}
+        async with websockets.connect(url.replace("http", "ws", 1) + "/v1/realtime", max_size=None, **keyed) as ws:
             await ws.send(json.dumps({"type": "session.update", "session": session}))
             while (msg := json.loads(await ws.recv())).get("type") != "session.updated":
-                pass
+                if msg.get("type") == "error":  # refused at the door: the reason in a word, where the server gives one
+                    run.failed[i] = f"refused: {msg['error'].get('code') or msg['error']['message']}"
+                    return
             opened = max(opened, time.perf_counter())
 
             clock = [opened]  # when the call's first frame starts: the server may ask for it later
@@ -222,13 +242,16 @@ async def drive(url: str, model: str, w: Workload, sessions: list[Session]) -> R
 async def _drive(url: str, model: str, w: Workload, sessions: list[Session]) -> Run:
     run = Run()
     if w.endpoint == "realtime":
-        t0 = time.perf_counter()
+        # The microphones are made before the calls' time starts: what a room takes to make is the client's,
+        # and taken out of a call's `settle` it has the callers speak while the model still reads its prompt.
         shared = _microphone(w, sessions[0]) if w.request.get("clip") else None
-        await asyncio.gather(*(call(url, w, i, s, t0, run, shared or _microphone(w, s)) for i, s in enumerate(sessions)))
+        mics = [shared or _microphone(w, s) for s in sessions]
+        t0 = time.perf_counter()
+        await asyncio.gather(*(call(url, w, i, s, t0, run, mic) for (i, s), mic in zip(enumerate(sessions), mics)))
         run.records.sort(key=lambda r: (r.session, r.stream, r.pos))
         return run
     limits = httpx.Limits(max_connections=None, max_keepalive_connections=0)
-    async with httpx.AsyncClient(limits=limits) as client:
+    async with httpx.AsyncClient(limits=limits, headers=KEY) as client:
         t0 = time.perf_counter()
         await asyncio.gather(*(session(client, url, model, w, i, s, t0, run) for i, s in enumerate(sessions)))
     run.records.sort(key=lambda r: (r.session, r.stream, r.pos))

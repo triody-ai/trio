@@ -1,0 +1,439 @@
+# The API
+
+The server speaks OpenAI's API where OpenAI has one for the job: chat,
+completions, speech, images, videos and realtime. OpenAI's clients work
+against it with `base_url="http://localhost:8000/v1"` and any key; the
+server asks for none unless it was started with one
+([`--api-key`](deploy.md#where-it-listens)), and then everything under
+`/v1` is a 401 without it: `Authorization: Bearer <key>`, which is what
+OpenAI's clients send.
+
+A server serves one model. The `model` field of a request is not read.
+
+| Endpoint | Served by |
+|---|---|
+| [`GET /health`](#health), [`GET /ready`](#ready), [`GET /metrics`](#metrics), [`GET /v1/models`](#v1models) | every server |
+| [`POST /v1/chat/completions`](#v1chatcompletions) | text models, Qwen3-Omni, Qwen2.5-Omni, Orpheus |
+| [`POST /v1/completions`](#v1completions) | the same |
+| [`POST /v1/audio/speech`](#v1audiospeech) | Orpheus |
+| [`POST /v1/images/generations`](#v1imagesgenerations) | DiT |
+| [`/v1/videos`](#v1videos) | MiniMax-H3 |
+| [`WS /v1/realtime`](#v1realtime) | PersonaPlex |
+
+The server serves the API and nothing else. The pages for a browser are
+the [playground](../get_started/playground.md), a client of this API like
+any other.
+
+## Errors
+
+A request the server refuses gets a 4xx and OpenAI's error shape:
+
+```json
+{"error": {"message": "prompt (7000) plus max_tokens (2000) exceeds the context of 8192", "type": "invalid_request_error"}}
+```
+
+Everything a request can get wrong is checked before anything runs. Each
+endpoint below lists its refusals.
+
+### Refused at the door
+
+A request with nothing wrong with it may still find the server unable to
+take it. That is a 503, before a byte of an answer, streamed or not:
+
+```json
+{"error": {"message": "the server holds as many sessions as it was told to, and all are taken (cesium serve --sessions)",
+           "type": "server_error", "code": "sessions"}}
+```
+
+`code` says why, in a word. None is the client's doing, and each is
+answered by another server, or by this one a little later; OpenAI's
+clients try a 503 again on their own.
+
+| `code` | |
+|---|---|
+| `sessions` | As many sessions are open as the server holds (`--sessions`). |
+| `memory` | A call: the server has no memory for it beside the calls that are open. |
+| `late` | A call: with it, the calls that are open would be late; or it was let in, and the server found no time to read its prompt while a line may ring. |
+| `closing` | The server is shutting down. |
+| `broken` | The server's engine has stopped. |
+
+A session that is refused was never begun, and the sessions that are open
+do not hear of it. [Fitting a machine](deploy.md#sessions-at-once) has
+what decides each.
+
+## /health
+
+Whether the process is worth keeping: what a liveness probe asks.
+
+```json
+{"status": "ok", "sessions": 3}
+```
+
+`sessions` is the sessions open now. The server listens only once the
+model is loaded and warm, so the first answer means it is up. Once its
+engine cannot go on, the answer is a 503 that says why, and nothing mends
+it but a new process:
+
+```json
+{"status": "broken", "reason": "the engine's loop died: ..."}
+```
+
+## /ready
+
+Whether the door is open: what a readiness probe asks, and a balancer
+before it sends new sessions elsewhere.
+
+```json
+{"status": "ready", "sessions": 3, "room": 61}
+```
+
+`room` is how many more sessions the server would take by their number,
+`null` when it holds as many as come. When none would be let in, whoever
+came, the answer is a 503 whose `status` says which it is: `full`,
+`closing` (the server is shutting down) or `broken`. The sessions that
+are open are not its concern: a full server is as healthy as an empty
+one.
+
+It is the door seen from outside and promises no more than the door: a
+call may still be [refused](#refused-at-the-door) for its memory or its
+time when it comes.
+
+## /metrics
+
+What the server has seen, in Prometheus' format: sessions open, opened,
+refused and over; what was handed over and what of it came after its
+time; what a batch took. [In production](production.md#metrics) lists
+every metric and how to read them.
+
+## X-Request-Id
+
+Every request has a name. A request that comes with an `X-Request-Id`
+header keeps it; one that does not is given one. The answer carries the
+name back in the same header, on every endpoint, and the server's log has
+[a line for each of the request's sessions](production.md#a-line-a-session)
+under it.
+
+## /v1/models
+
+```json
+{"object": "list", "data": [{
+  "id": "Qwen/Qwen2.5-Omni-3B", "object": "model", "owned_by": "cesium",
+  "pipelines": ["text", "omni"], "inputs": ["text", "audio", "image"],
+  "voices": ["Chelsie", "Ethan"]}]}
+```
+
+| Field | |
+|---|---|
+| `id` | The model as it was given to `cesium serve`. |
+| `pipelines` | What the server makes: `text` (chat and completions), `omni` (spoken answers), `speech` (`/v1/audio/speech`), `image`, `video`, `realtime`. |
+| `inputs` | What a chat message may carry: `text`, and `audio` and `image` for Qwen2.5-Omni. |
+| `voices` | The voices a spoken answer or a call may ask for. Empty when the model has no list. |
+
+(The voices above are an example; ask your server for its own.)
+
+## /v1/chat/completions
+
+| Field | Default | |
+|---|---|---|
+| `messages` | | Required. A list of `{role, content}`. `content` is a string, or a list of parts. |
+| `stream` | `false` | Server-sent events. |
+| `max_tokens` | 256, or what the context has room for | Also `max_completion_tokens`. |
+| `temperature` | 1.0 | 0 is greedy. |
+| `top_p` | 1.0 | |
+| `top_k` | off | |
+| `stop` | none | A string or a list. Text answers only. |
+| `ignore_eos` | `false` | |
+| `modalities` | text | `["text", "audio"]` for a spoken answer (omni models). |
+| `audio` | | `{"voice": ..., "format": "wav" or "pcm16"}`. The voice defaults to the server's first, the format to `wav`. Audio is 24 kHz, mono, 16-bit. |
+
+### Parts (Qwen2.5-Omni)
+
+```json
+{"type": "text", "text": "What does the speaker ask?"}
+{"type": "input_audio", "input_audio": {"data": "<base64 WAV>", "format": "wav"}}
+{"type": "image_url", "image_url": {"url": "data:image/png;base64,..."}}
+```
+
+A clip is a WAV no longer than the encoder takes. A picture is a data
+URL; the server fetches nothing. Pictures are turned upright by their
+EXIF orientation and resized to the processor's size.
+
+### The answer
+
+Text:
+
+```json
+{"id": "chatcmpl-...", "object": "chat.completion", "created": 1794461013, "model": "...",
+ "choices": [{"index": 0, "message": {"role": "assistant", "content": "..."}, "finish_reason": "stop"}],
+ "usage": {"prompt_tokens": 12, "completion_tokens": 40, "total_tokens": 52}}
+```
+
+`finish_reason` is `stop` or `length`. `prompt_tokens` counts the
+positions clips and pictures take.
+
+Spoken: `content` is `null`, and the message carries the audio:
+
+```json
+"message": {"role": "assistant", "content": null,
+            "audio": {"id": "audio_...", "data": "<base64>", "transcript": "..."}}
+```
+
+`data` is a whole WAV for `wav`, bare PCM16 for `pcm16`.
+
+### Streamed
+
+Each event is `data: <chunk>`, and the last `data: [DONE]`. A chunk is
+OpenAI's `chat.completion.chunk`; every chunk after the first also has a
+`modality`, `"text"` or `"audio"`, saying what it carries.
+
+```text
+data: {"choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}, "finish_reason": null}], ...}
+data: {"choices": [{"index": 0, "delta": {"content": "A page"}, "finish_reason": null}], "modality": "text", ...}
+data: {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], ...}
+data: [DONE]
+```
+
+A spoken answer's text comes in `delta.audio.transcript` and its sound in
+`delta.audio.data`, in chunks of their own:
+
+```text
+data: {"choices": [{"delta": {"audio": {"id": "audio_...", "transcript": "A page"}}, ...}], "modality": "text", ...}
+data: {"choices": [{"delta": {"audio": {"id": "audio_...", "data": "<base64>"}}, ...}], "modality": "audio", ...}
+```
+
+The speech runs a little behind the text, and its last chunks may come
+after the text has finished. With `wav`, every audio chunk is a WAV file
+of its own, header and all, so a player can take each as it comes; with
+`pcm16` the chunks are bare samples to append.
+
+### Refused (400)
+
+| Message | |
+|---|---|
+| `messages must be a list of objects with a role` | |
+| `a content part must be an object` | |
+| `video input is not supported` | A video part, for any model. |
+| `<model> takes no clips or images (Qwen2.5-Omni does: ...)` | An `input_audio` or `image_url` part for a model without an encoder. |
+| `input_audio needs base64 WAV in data`, `input_audio.format must be wav` | |
+| `a clip is longer than the N s the encoder takes`, `a clip is too short to hear` | |
+| `image_url must be a data URL (data:image/png;base64,...)`, `image_url does not hold an image`, `image_url holds an image too large to decode` | |
+| `<model> does not speak (an omni model does: ...)` | `modalities` asks for audio from a model without a talker. |
+| `stop strings cannot cut speech` | `stop` with audio. |
+| `audio.format must be wav or pcm16` | |
+| `audio.voice must be one of [...]` | |
+| `prompt (N) plus max_tokens (M) exceeds the context of L` | A request that names no `max_tokens` is never refused for this: it gets what room there is. |
+| `prompt (N) leaves the talker no room in its context of L`, `the user turns (N) leave the talker no room ...` | A spoken answer whose prompt is too long for the talker. |
+| `server has no language model` | The server serves images or calls. |
+
+## /v1/completions
+
+| Field | Default | |
+|---|---|---|
+| `prompt` | | Required. A string, or a list of token ids. No chat template is applied. |
+| `stream`, `max_tokens`, `temperature`, `top_p`, `top_k`, `stop`, `ignore_eos` | | As for chat. |
+
+```json
+{"id": "cmpl-...", "object": "text_completion", "created": 1794461013, "model": "...",
+ "choices": [{"index": 0, "text": "...", "finish_reason": "length"}]}
+```
+
+Streamed, each event is the same object with a piece of the text, then
+`data: [DONE]`. Refused, as for chat: `prompt (N) plus max_tokens (M)
+exceeds the context of L`, and `server has no language model`.
+
+## /v1/audio/speech
+
+| Field | Default | |
+|---|---|---|
+| `input` | | Required. The text to say. |
+| `voice` | `tara` | A name the checkpoint was trained with. |
+| `response_format` | `wav` | `wav` or `pcm`. |
+| `temperature`, `top_p`, `repetition_penalty` | 0.6, 0.8, 1.3 | |
+
+The body of the answer is the audio, streamed as it is made: 24 kHz,
+mono, 16-bit, `audio/wav` or `audio/pcm`. A streamed WAV's header cannot
+know its length and says "until the stream ends". Every sample has a
+deadline from when playback is taken to start, 0.3 s after the request.
+
+Refused: `response_format must be wav or pcm`; `server has no speech
+pipeline`.
+
+## /v1/images/generations
+
+| Field | Default | |
+|---|---|---|
+| `prompt` | | Required. An ImageNet class index. |
+| `n` | 1 | |
+| `seed` | none | Picture `i` is drawn from `seed + i`. Without one, from the server's own generator: not repeatable. |
+
+```json
+{"created": 1794461013, "data": [{"b64_json": "<base64 PNG>"}]}
+```
+
+Refused: `prompt must be an ImageNet class index`; `server has no image
+pipeline`.
+
+## /v1/videos
+
+### POST /v1/videos
+
+JSON, or a form (`multipart/form-data`) when there are files.
+
+| Field | Default | |
+|---|---|---|
+| `prompt` | | Required. |
+| `seconds` | 124 frames, about 5 s | 5 to 15. |
+| `size` | 16:9, or the first keyframe's aspect | `"1344x768"`: width, then height. |
+| `seed` | 0 | |
+| `n` | 1 | 1 to 8 draws, draw `i` from `seed + i`. |
+| `image`, `last_image` | none | Keyframes (fl2va). A file in a form; in JSON, base64, bare or as a data URL. |
+| `references` | none | ref2va, form only: files, repeated, in the order the prompt names them. A picture, a sound or a video, by its extension. |
+| `deadline` | none | Seconds from now. Videos with one go first, earliest deadline first, a step at a time. |
+
+The answer is the video, or with `n` above 1 a list of them:
+
+```json
+{"id": "5f0c...", "object": "video", "model": "MiniMaxAI/MiniMax-H3", "status": "queued", "progress": 0,
+ "created_at": 1794461013, "seconds": "5.167", "size": "1344x768", "task": "t2va"}
+```
+
+`task` is `t2va`, `fl2va` or `ref2va`, told from what the request
+carried.
+
+Refused (400), as `{"error": {"message": ...}}`: `a video needs a
+prompt`; seconds outside 5 to 15; a size the model does not make; `n is 1
+to 8 draws, not N`; `a video has keyframes (fl2va) or references
+(ref2va), not both`; `this server makes t2va and fl2va; ref2va is served
+by cesium serve --ref2va`; `this server makes ref2va: give references`; a
+picture that cannot be read.
+
+### GET /v1/videos/{id}
+
+The same object, as it is now. `status` goes `queued`, `in_progress`,
+then `completed`, `failed` (with `error.message`) or `cancelled`.
+`progress` is 0 to 100, a denoising step at a time. An unknown id is a
+404.
+
+### GET /v1/videos/{id}/content
+
+The mp4, `video/mp4`, as it is made: a fragmented mp4, a clip at a time,
+that plays from its first bytes on. The request waits for the first clip
+and then streams until the video is whole, so it may be opened as soon as
+the video is posted. A failed or cancelled video is a 409.
+
+### DELETE /v1/videos/{id}
+
+Cancels the video at its next step, and every draw made with it. Answers
+with the video.
+
+## /v1/realtime
+
+A call, over a WebSocket, in the shape of OpenAI's Realtime protocol.
+Every message is a JSON object with a `type`. Audio both ways is PCM16,
+24 kHz, mono, in base64. Both directions flow at once.
+
+A server without a full-duplex model closes the socket with code 1008.
+
+Nothing a client sends is met with silence. The line says what the model
+can do before it is asked, and what is asked beyond that is refused out
+loud while the call goes on.
+
+### What the server says first
+
+```json
+{"type": "session.created", "session": {
+  "object": "realtime.session", "model": "nvidia/personaplex-7b-v1", "voices": ["NATF0", "NATF1"],
+  "capabilities": {"audio_output": true, "supports_overlapping_speech": true,
+                   "turn_detection": false, "user_transcription": false, "message_truncation": false,
+                   "mutable_instructions": false, "mutable_chat_context": false, "mutable_tools": false,
+                   "manual_function_calls": false, "auto_tool_reply_generation": false}}}
+```
+
+`capabilities` is the model's own account of itself, in the words
+voice-agent frameworks ask in (LiveKit's `RealtimeCapabilities`), so a
+client can tell what it may use without trying it. PersonaPlex speaks,
+and may be spoken over, yielding on its own; and that is all. It detects
+no turns, because a full-duplex model has none; it does not transcribe
+the caller; who it is is said once, when the call begins, and nothing of
+a call's session changes while it is open; it calls no tools.
+
+### What the client sends
+
+| `type` | |
+|---|---|
+| `session.update` | Once: it opens the call. `session` holds `voice` (the server's first unless said), `instructions` (who the model is; empty unless said) and `temperature` (0.7). The call may be [refused at the door](#refused-at-the-door): an `error` with `"retryable": true`, and the socket closed with code 1013 (try again later). |
+| `input_audio_buffer.append` | `audio`: the microphone, as it is heard. Pieces of any size; the server cuts frames of 80 ms (1920 samples) from them on its own beat. |
+| `input_audio_buffer.commit` | Hangs up: what was given goes in, and the call ends when the model has answered it. Closing the socket also ends the call, at once. |
+
+Anything else is answered with an `error` whose `code` is
+`not_supported`, and the call goes on: a second `session.update` (a
+call's session is what it began with), `response.cancel` (the model
+yields on its own when it is spoken over, so there is no response to
+cancel), an event this model has no use for (`conversation.item.create`,
+a tool's result). Audio sent when no call is open, as a client still
+does for a moment after it hangs up, is dropped without remark.
+
+### What the server sends
+
+| `type` | |
+|---|---|
+| `session.created` | When the line opens: what it is and what it can do, above. |
+| `session.updated` | The line is picked up: the model has read who it is, and what the caller says from now is answered from its first frame. `session.id` and `session.voice`. It comes as soon as that is so, a few tens of milliseconds on a server with room, and a caller speaks after it, not before. A server that has not found the time in five seconds refuses the call after all (`late`, 1013). Later ones tell the call where it stands, below. |
+| `response.output_audio.delta` | `delta`: a frame of the model's speech, 80 ms. One for every frame of microphone, whether or not the model is talking. |
+| `response.output_audio_transcript.delta` | `delta`: a piece of what the model is saying, as text. |
+| `error` | Below. |
+| `response.done` | The call is over. |
+
+### A call's errors
+
+```json
+{"type": "error", "error": {"message": "...", "type": "invalid_request_error", "code": "not_supported", "retryable": false}}
+```
+
+`code` says which in a word, and `retryable` whether the same call is
+worth making again: here, a little later, or at another server.
+
+| `code` | `retryable` | | The call |
+|---|---|---|---|
+| `sessions`, `memory`, `late` | yes | [Refused at the door](#refused-at-the-door). | was never begun; the socket closes, 1013 |
+| `closing` | yes | The server is shutting down. | is over; the socket closes, 1013 if it was refused, 1001 if it was cut off |
+| `not_supported` | no | It asked for what this model does not do. | goes on |
+| `invalid_event` | no | It sent what cannot be read: not JSON, no `type`, audio that is not base64. | goes on |
+| `idle` | no | It sent no audio for `--idle-timeout` seconds (300 unless said). A line that never opens a call is as quiet. | is over; the socket closes, 1008 |
+| `session_expired` | no | It has lasted `--max-session-seconds`, where the server has set that. | is hung up on as it would hang up itself: the model is heard out, then `response.done`, and the socket closes, 1000 |
+| `failed` | no | The engine failed it; `message` says how. | is over |
+
+A call that has stopped reading, with two seconds of what the model said
+left unread, is hung up on without being told, since it is not
+listening: the socket closes, 1008.
+
+### Keeping time
+
+Nothing is asked of a client but its audio, sent as it is heard. The
+server has one frame clock for every call. On each beat it takes a frame
+from each call, and the calls of a beat are one batch. A call found a
+little short at a beat is made up with silence rather than left out.
+
+Two fields of later `session.updated` messages say where a call stands on
+that clock. A client may ignore both.
+
+| Field | |
+|---|---|
+| `session.audio_start_ms` | Where the call's audio begins on the server's frames: zero or negative, the silence the server has put in. A client that lines the model's answer up against what it sent shifts by this. Sent when it changes. |
+| `session.frame_early_ms` | How long the call's frames wait for the beat. A client that starts its frames this much later (once, by dropping that many milliseconds of samples) is heard that much sooner. |
+
+A frame's answer is due one frame time after the frame was given.
+
+### When the server leaves
+
+A server told to stop [waits for its calls](deploy.md#stopping-a-server),
+and tells each how long it has, once, in a `session.updated`:
+
+| Field | |
+|---|---|
+| `session.closing_ms` | The server is shutting down, and the call will be cut off in this many milliseconds if it is still open. A client that can end the conversation gracefully does it now; one that cannot may ignore it. |
+
+A call still open when the time is up gets an `error` whose
+`error.code` is `closing`, with `"retryable": true`, and its socket is
+closed with code 1001: the server went away, and another will take the
+call.

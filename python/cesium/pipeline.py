@@ -67,6 +67,11 @@ class Pipeline:
         """The client reads `streams`."""
         self.outputs += streams
 
+    @property
+    def inputs(self) -> list[Stream]:
+        """Streams the client gives: the ones no node writes."""
+        return [s for s in self.streams if self.writer(s) is None]
+
     def stream(self, name: str) -> Stream:
         return next(s for s in self.streams if s.name == name)
 
@@ -85,7 +90,7 @@ class Pipeline:
     def explain(self, advance: dict[str, str] | None = None) -> str:
         """The pipeline, a node a line: what it reads and what it writes; with `advance` (stepper: how it advances,
         as `Engine.explain` gives it), how it advances too."""
-        given = [s.name for s in self.streams if self.writer(s) is None]
+        given = [s.name for s in self.inputs]
         nodes = []
         for n in self.nodes:
             name = n.name if n.name == n.stepper else f"{n.name} ({n.stepper})"

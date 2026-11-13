@@ -3,7 +3,7 @@
 What the four data structures become when the input is the world and not
 a prompt. A design note: DESIGN.md says what cesium is; this says where its
 data structures go next and why. 0.6 named everything after streams and
-clocks ([NAMING.md](NAMING.md)); what is left here is not built yet.
+clocks ([NAMING.md](../docs/NAMING.md)); what is left here is not built yet.
 
 ## The bet
 
