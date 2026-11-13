@@ -117,10 +117,10 @@ def test_search_doubles_then_bisects():
 @pytest.fixture(scope="module")
 def benched(tmp_path_factory):
     pytest.importorskip("transformers")
-    from test_llama import make
     from test_server import make_tokenizer
 
     from cesium.bench.local import bench
+    from support.llama import make
 
     path = tmp_path_factory.mktemp("model")
     make("llama", path)
@@ -200,11 +200,10 @@ def test_what_a_session_samples_does_not_depend_on_its_batch(tmp_path):
     """Sampling at temperature 1, alone and then among others at a different batch size: the same tokens.  A draw
     is named by its session and position (cesium.batch.uniform), not taken from a state the batch shares."""
     pytest.importorskip("transformers")
-    from test_llama import make
-
     from cesium import pipeline
     from cesium.engine import Engine, chunk_for
     from cesium.models import decoder
+    from support.llama import make
 
     make("llama", tmp_path)
 
@@ -324,10 +323,10 @@ def test_a_session_cut_off_stops(tmp_path):
     """barge-in on the tiny model: the client hangs up at the first word of an answer that would be long, nothing
     of the answer is in its records, and the journal says how long the engine ran on."""
     pytest.importorskip("transformers")
-    from test_llama import make
     from test_server import make_tokenizer
 
     from cesium.bench.local import bench
+    from support.llama import make
 
     make("llama", tmp_path)
     make_tokenizer(tmp_path)

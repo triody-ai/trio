@@ -59,6 +59,9 @@ ignore = [
 [tool.ruff.lint.flake8-bugbear]
 extend-immutable-calls = ["cesium.group.Group"]  # frozen: one as a default is shared by nobody
 
+[tool.ruff.lint.isort]
+known-first-party = ["support"]  # tests/support: what tests share
+
 [tool.ruff.lint.per-file-ignores]
 # A script times closures in the loop that makes them.
 "scripts/*" = ["B023"]

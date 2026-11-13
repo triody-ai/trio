@@ -2,11 +2,11 @@
 
 import pytest
 import torch
-from test_llama import hf_generate, make
 
 from cesium import pipeline
 from cesium.engine import Engine
 from cesium.models.llama import Llama
+from support.llama import hf_generate, make
 
 pytestmark = pytest.mark.gpu
 if not torch.cuda.is_available():
