@@ -15,3 +15,12 @@ pyo3 = { version = "0.26", features = ["extension-module", "abi3-py310"], option
 [features]
 default = []
 python = ["dep:pyo3"]
+
+# What the crate holds itself to beyond clippy's defaults.  Each is true of it today.
+[lints.rust]
+unsafe_code = "forbid"
+unreachable_pub = "deny"
+
+[lints.clippy]
+dbg_macro = "deny"
+todo = "deny"

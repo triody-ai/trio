@@ -1,0 +1,5 @@
+# The Rust every build is made with: a contributor's, CI's and a release's.  clippy grows lints with each
+# release, and `-D warnings` would otherwise fail a pull request for the day it was opened on.
+[toolchain]
+channel = "1.99.1"
+components = ["rustfmt", "clippy"]
