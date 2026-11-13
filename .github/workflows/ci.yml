@@ -1,0 +1,86 @@
+name: ci
+
+# The tests, which wait for a maintainer to say a change needs them: a label.
+#
+#   run-lint-only            nothing more than lint: the gate is satisfied, and no test runs
+#   run-unit-test-ci-only    the unit tests (the CPU suite), here
+#   run-gpu-ci               the unit tests, and the GPU suite on a rented card (gpu-ci.yml)
+#
+# With none of them the gate fails: a pull request is looked at by someone who decides what it needs.  The rules
+# are one file, .github/scripts/resolve_ci_labels.py; CONTRIBUTING.md says what each label is for.  A label put on or
+# taken off starts this again, and ends the run before it.
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, labeled, unlabeled, ready_for_review, converted_to_draft]
+  workflow_dispatch:
+    inputs:
+      ci_labels:
+        description: "The labels to run as, separated by spaces (run-unit-test-ci-only)"
+        required: true
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  checks: read
+  pull-requests: read
+
+jobs:
+  # What the labels select, and whether it may run yet: not a draft, no conflict, and lint passed on this commit.
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    outputs:
+      run_unit_test: ${{ steps.gate.outputs.run_unit_test }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: gate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          LABELS: ${{ inputs.ci_labels }}
+        run: |
+          if [ -n "$PR" ]; then
+            python .github/scripts/pr_ci_gate.py --repo "$GITHUB_REPOSITORY" --pr "$PR" >> "$GITHUB_OUTPUT"
+          else
+            python .github/scripts/pr_ci_gate.py --labels "$LABELS" >> "$GITHUB_OUTPUT"
+          fi
+
+  unit-test:
+    needs: gate
+    if: needs.gate.outputs.run_unit_test == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            integrations/livekit/requirements.txt
+      - run: scripts/dev_setup.sh --cpu
+      # No card here, and none is looked for: what needs one is the GPU suite's.
+      - run: pytest -m "not gpu and not model"
+        env:
+          CUDA_VISIBLE_DEVICES: ""
+
+  # The one check of this workflow to require: green when the gate let the change through and what it selected
+  # ran green; red when the gate refused, which is what a pull request with no label is.
+  ci:
+    if: always()
+    needs: [gate, unit-test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: |
+          echo '${{ toJSON(needs.*.result) }}'
+          exit ${{ (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) && 1 || 0 }}
