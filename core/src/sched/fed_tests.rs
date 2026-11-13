@@ -982,6 +982,59 @@ fn a_batch_waits_for_the_frames_the_world_is_still_to_give_and_says_when_to_wake
 }
 
 #[test]
+fn nobody_waits_for_a_call_that_has_not_spoken() {
+    // Two calls are open.  The first is dated and its frame is here; nobody has spoken on the second,
+    // so its microphone has no clock yet.  An undated stream promises nothing: the step is not held
+    // for it, and goes now with the one call in it.
+    let (mut s, _, p) = duplex_sched();
+    let (mic, text) = (0, 2);
+    s.steppers[0].spec.period = Some(0.01); // the encoder
+    for id in 1..=2 {
+        let mut prompts = HashMap::new();
+        prompts.insert(1, Payload::Tokens(vec![-1]));
+        let mut clocks = HashMap::new();
+        if id == 1 {
+            clocks.insert(
+                mic,
+                Clock {
+                    start_ns: 2_000_000_000,
+                    rate: 1.0,
+                    lead_ns: 0,
+                },
+            );
+            clocks.insert(
+                text,
+                Clock {
+                    start_ns: 100_000_000_000,
+                    rate: 1.0,
+                    lead_ns: 0,
+                },
+            );
+        }
+        s.open(
+            id,
+            p.clone(),
+            prompts,
+            HashMap::new(),
+            clocks,
+            HashMap::new(),
+            0,
+            HashMap::new(),
+        )
+        .unwrap();
+    }
+    s.append(1, mic, &[(Payload::Bytes(vec![0, 0]), 2)])
+        .unwrap();
+    let l = s.schedule(0);
+    assert_eq!(l.len(), 1);
+    assert_eq!(
+        l[0].steps.iter().map(|r| r.session).collect::<Vec<_>>(),
+        vec![1]
+    );
+    assert_eq!(s.wake(), None);
+}
+
+#[test]
 fn deadlines_come_down_from_an_input_clock_and_up_from_an_output_clock() {
     let (mut s, page_class, p) = duplex_sched();
     let (mic, heard, text) = (0, 1, 2);
