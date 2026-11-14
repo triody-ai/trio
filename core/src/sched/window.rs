@@ -136,4 +136,16 @@ impl Window {
             res,
         ))
     }
+
+    /// A node as it stands before its first step: nothing read yet of the stream it must have to step over.
+    pub(super) fn open(node: &Node, cond: Option<Payload>) -> Result<Self, String> {
+        if node.inputs.is_empty() {
+            return Err(format!("node {} has no stream to step over", node.name));
+        }
+        Ok(Window {
+            consumed: 0,
+            cond,
+            done: false,
+        })
+    }
 }

@@ -143,4 +143,14 @@ impl Denoise {
         };
         Some((kind, res))
     }
+
+    /// A node as it stands before its first step: conditioned on what it was given, or on its prompt.
+    pub(super) fn open(prompt: Option<&Payload>, cond: Option<Payload>) -> Self {
+        Denoise {
+            denoise_step: 0,
+            pages: Vec::new(),
+            cond: cond.or_else(|| prompt.cloned()),
+            done: false,
+        }
+    }
 }

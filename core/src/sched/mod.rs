@@ -439,6 +439,26 @@ struct Denoise {
 }
 
 impl NodeState {
+    /// A node as it stands before its first step, by the way its stepper advances it: the one place a way to
+    /// advance is turned into the node that advances that way.
+    fn open(
+        node: &Node,
+        stepper: StepperId,
+        spec: &Manifest,
+        prompt: Option<&Payload>,
+        sampling: SamplingParams,
+        cond: Option<Payload>,
+        now_ns: u64,
+    ) -> Result<Self, String> {
+        Ok(match spec.advance {
+            Advance::Autoregressive => NodeState::Autoregressive(Autoregressive::open(
+                node, stepper, spec, prompt, sampling, cond, now_ns,
+            )?),
+            Advance::Window { .. } => NodeState::Window(Window::open(node, cond)?),
+            Advance::Denoise { .. } => NodeState::Denoise(Denoise::open(prompt, cond)),
+        })
+    }
+
     fn done(&self) -> bool {
         match self {
             NodeState::Autoregressive(Autoregressive { done, .. })

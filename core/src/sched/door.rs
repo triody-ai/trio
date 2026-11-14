@@ -190,12 +190,10 @@ impl Scheduler {
         let mut steppers = Vec::with_capacity(pipeline.nodes.len());
         let mut nodes = Vec::with_capacity(pipeline.nodes.len());
         for (n, node) in pipeline.nodes.iter().enumerate() {
-            let cond = conds.get(&n).cloned();
             let stepper = self
                 .stepper(&node.stepper)
                 .ok_or_else(|| format!("unknown stepper {}", node.stepper))?;
             let spec = &self.steppers[stepper].spec;
-            let reads = !node.inputs.is_empty();
             if node.inputs.len() > 1 && !matches!(spec.advance, Advance::Denoise { .. }) {
                 return Err(format!(
                     "node {} reads {} streams: only a denoising node reads more than one",
@@ -203,100 +201,22 @@ impl Scheduler {
                     node.inputs.len()
                 ));
             }
-            let state = match spec.advance {
-                Advance::Autoregressive => {
-                    if spec.kv_class.is_none() {
-                        return Err(format!("stepper {} has no KV class", node.stepper));
-                    }
-                    let tpp = spec.tokens_per_page;
-                    let (tokens, reading) = match (reads, prompts.get(&n)) {
-                        (false, Some(Payload::Tokens(t))) if !t.is_empty() => (t.clone(), None),
-                        // Tokens, with -1 where a page of the stream it reads goes, if any: a prompt
-                        // may be whole before the first element is read.
-                        (true, Some(Payload::Tokens(t))) if !t.is_empty() => (
-                            t.clone(),
-                            Some(Reading {
-                                prompt: t.len(),
-                                warmup: t.iter().filter(|&&x| x < 0).count() as u64,
-                                consumed: 0,
-                                said: 0,
-                                stopped: false,
-                            }),
-                        ),
-                        _ => return Err(format!("node {} needs a prompt of tokens", node.name)),
-                    };
-                    // What the prompt's pages are found by in the index: the stepper, what conditions the
-                    // node (a voice, a persona), and the tokens so far.  A placeholder is filled from the
-                    // stream the node reads, which the tokens do not say, so the prompt is indexed up to its
-                    // first.  A cond of pages is content no one can name (its pages are another's the
-                    // moment they are freed), so it is named by when it came, which is nobody else's.
-                    let mut seed = DefaultHasher::new();
-                    stepper.hash(&mut seed);
-                    match &cond {
-                        Some(Payload::Tokens(t)) => t.hash(&mut seed),
-                        Some(Payload::Bytes(b)) => b.hash(&mut seed),
-                        Some(Payload::Pages { pages, .. }) => (pages, now_ns).hash(&mut seed),
-                        None => {}
-                    }
-                    let seed = seed.finish();
-                    let plain = tokens.iter().position(|&t| t < 0).unwrap_or(tokens.len());
-                    let hashes = block_hashes(&tokens[..plain], tpp as usize, 0, &[], seed);
-                    NodeState::Autoregressive(Autoregressive {
-                        tokens,
-                        num_computed_tokens: 0,
-                        pages: Vec::new(),
-                        base: 0,
-                        state: Vec::new(),
-                        indexed: 0,
-                        hashes,
-                        seed,
-                        generated: 0,
-                        sampling: sampling.get(&n).cloned().unwrap_or_default(),
-                        reading,
-                        cond,
-                        done: false,
-                    })
-                }
-                Advance::Window { .. } if !reads => {
-                    return Err(format!("node {} has no stream to step over", node.name))
-                }
-                Advance::Window { .. } => NodeState::Window(Window {
-                    consumed: 0,
-                    cond,
-                    done: false,
-                }),
-                Advance::Denoise { .. } => NodeState::Denoise(Denoise {
-                    denoise_step: 0,
-                    pages: Vec::new(),
-                    cond: cond.or_else(|| prompts.get(&n).cloned()),
-                    done: false,
-                }),
-            };
+            let sampling = sampling.get(&n).cloned().unwrap_or_default();
+            let cond = conds.get(&n).cloned();
+            nodes.push(NodeState::open(
+                node,
+                stepper,
+                spec,
+                prompts.get(&n),
+                sampling,
+                cond,
+                now_ns,
+            )?);
             steppers.push(stepper);
-            nodes.push(state);
         }
-        // A step must have room on every further output for its positions and two more (`runnable`): a prompt
-        // whose smallest chunk has none would wait forever.  Say so now.
         for (n, node) in pipeline.nodes.iter().enumerate() {
-            let spec = &self.steppers[steppers[n]].spec;
-            if let (Advance::Autoregressive, Some(Payload::Tokens(t))) =
-                (spec.advance, prompts.get(&n))
-            {
-                let step = (t.len() as u64).min(spec.max_num_batched_tokens as u64)
-                    + spec.emit_extra as u64;
-                if let Some(&s) = node.outputs[1..]
-                    .iter()
-                    .find(|&&s| pipeline.streams[s].buffer < step)
-                {
-                    return Err(format!(
-                        "node {} has a prompt of {} tokens, and a step of it would push {} positions on {}, whose buffer is {}",
-                        node.name,
-                        t.len(),
-                        step,
-                        pipeline.streams[s].name,
-                        pipeline.streams[s].buffer
-                    ));
-                }
+            if let NodeState::Autoregressive(state) = &nodes[n] {
+                state.fits(node, &self.steppers[steppers[n]].spec, &pipeline)?;
             }
         }
         if let Some(s) = clocks.keys().find(|&&s| {

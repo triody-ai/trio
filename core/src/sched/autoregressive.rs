@@ -420,4 +420,88 @@ impl Autoregressive {
             arena.free(class, p);
         }
     }
+
+    /// A node as it stands before its first step: its prompt, which it must have (with -1 where a page of the
+    /// stream it reads goes), and what its pages will be found by in the index.
+    pub(super) fn open(
+        node: &Node,
+        stepper: StepperId,
+        spec: &Manifest,
+        prompt: Option<&Payload>,
+        sampling: SamplingParams,
+        cond: Option<Payload>,
+        now_ns: u64,
+    ) -> Result<Self, String> {
+        let reads = !node.inputs.is_empty();
+        if spec.kv_class.is_none() {
+            return Err(format!("stepper {} has no KV class", node.stepper));
+        }
+        let tpp = spec.tokens_per_page;
+        let (tokens, reading) = match (reads, prompt) {
+            (false, Some(Payload::Tokens(t))) if !t.is_empty() => (t.clone(), None),
+            // Tokens, with -1 where a page of the stream it reads goes, if any: a prompt
+            // may be whole before the first element is read.
+            (true, Some(Payload::Tokens(t))) if !t.is_empty() => (
+                t.clone(),
+                Some(Reading {
+                    prompt: t.len(),
+                    warmup: t.iter().filter(|&&x| x < 0).count() as u64,
+                    consumed: 0,
+                    said: 0,
+                    stopped: false,
+                }),
+            ),
+            _ => return Err(format!("node {} needs a prompt of tokens", node.name)),
+        };
+        // What the prompt's pages are found by in the index: the stepper, what conditions the
+        // node (a voice, a persona), and the tokens so far.  A placeholder is filled from the
+        // stream the node reads, which the tokens do not say, so the prompt is indexed up to its
+        // first.  A cond of pages is content no one can name (its pages are another's the
+        // moment they are freed), so it is named by when it came, which is nobody else's.
+        let mut seed = DefaultHasher::new();
+        stepper.hash(&mut seed);
+        match &cond {
+            Some(Payload::Tokens(t)) => t.hash(&mut seed),
+            Some(Payload::Bytes(b)) => b.hash(&mut seed),
+            Some(Payload::Pages { pages, .. }) => (pages, now_ns).hash(&mut seed),
+            None => {}
+        }
+        let seed = seed.finish();
+        let plain = tokens.iter().position(|&t| t < 0).unwrap_or(tokens.len());
+        let hashes = block_hashes(&tokens[..plain], tpp as usize, 0, &[], seed);
+        Ok(Autoregressive {
+            tokens,
+            num_computed_tokens: 0,
+            pages: Vec::new(),
+            base: 0,
+            state: Vec::new(),
+            indexed: 0,
+            hashes,
+            seed,
+            generated: 0,
+            sampling,
+            reading,
+            cond,
+            done: false,
+        })
+    }
+
+    /// A step must have room on every further output for its positions and what its stepper adds to them
+    /// (`runnable`): a prompt whose smallest chunk has none would wait for ever.  Said at open.
+    pub(super) fn fits(
+        &self,
+        node: &Node,
+        spec: &Manifest,
+        pipeline: &Pipeline,
+    ) -> Result<(), String> {
+        let prompt = self.tokens.len();
+        let step = (prompt as u64).min(spec.max_num_batched_tokens as u64) + spec.emit_extra as u64;
+        match node.outputs[1..].iter().find(|&&s| pipeline.streams[s].buffer < step) {
+            Some(&s) => Err(format!(
+                "node {} has a prompt of {} tokens, and a step of it would push {} positions on {}, whose buffer is {}",
+                node.name, prompt, step, pipeline.streams[s].name, pipeline.streams[s].buffer
+            )),
+            None => Ok(()),
+        }
+    }
 }
