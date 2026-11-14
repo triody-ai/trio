@@ -59,11 +59,12 @@ impl Default for SamplingParams {
 }
 
 /// How a stepper advances a node: one of three modes.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Advance {
     /// One position a step, each sampled token the next one's input.  A node
     /// that reads a stream takes pages from it: one for every -1 of its
     /// prompt, then one a step.
+    #[default]
     Autoregressive,
     /// Every step takes up to `stride` new positions of the node's input with
     /// `lookback` before them.  With `first`, the steps start at `first` and
@@ -105,7 +106,9 @@ pub fn window_step(stride: u64, first: u64, consumed: u64) -> u64 {
 
 /// What the scheduler needs to know about a stepper.  Everything else about
 /// the model stays in Python.
-#[derive(Clone, Debug)]
+/// What a stepper says of itself.  Every field but the name has a default that asks for nothing (no pages, no
+/// reservation, no second output), so that a manifest says only what its stepper needs.
+#[derive(Clone, Debug, Default)]
 pub struct Manifest {
     pub name: String,
     pub advance: Advance,

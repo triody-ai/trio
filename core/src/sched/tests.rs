@@ -10,22 +10,15 @@ fn sched(arena_mb: usize, max_num_batched_tokens: u32) -> (Scheduler, StepperId,
     let mut s = Scheduler::new(arena);
     let id = s.register(Manifest {
         name: "ar".into(),
-        advance: Advance::Autoregressive,
         kv_class: Some(kv),
         tokens_per_page: 4,
         state_bytes_per_token: 1000,
-        state_pages: None,
         max_num_batched_tokens,
         max_batch_size: 8,
-        period: None,
-        budget: None,
-        emit: None,
         emit_extra: 2,
         decode_steps: 1,
         per_element: 1,
-        sliding_window: 0,
-        chunks: None,
-        position_rows: Vec::new(),
+        ..Default::default()
     });
     (s, id, kv)
 }
@@ -873,21 +866,14 @@ fn window_sched() -> Scheduler {
             lookback: 2,
             first: 0,
         },
-        kv_class: None,
-        tokens_per_page: 0,
-        state_bytes_per_token: 0,
-        state_pages: None,
         max_num_batched_tokens: 64,
         max_batch_size: 8,
         period: Some(0.01),
         budget: Some(0.005),
-        emit: None,
         emit_extra: 2,
         decode_steps: 1,
         per_element: 1,
-        sliding_window: 0,
-        chunks: None,
-        position_rows: Vec::new(),
+        ..Default::default()
     });
     s
 }
@@ -1089,21 +1075,12 @@ fn a_window_flushes_when_its_input_ends_on_a_boundary() {
             lookback: 0,
             first: 0,
         },
-        kv_class: None,
-        tokens_per_page: 0,
-        state_bytes_per_token: 0,
-        state_pages: None,
         max_num_batched_tokens: 64,
         max_batch_size: 8,
-        period: None,
-        budget: None,
-        emit: None,
         emit_extra: 2,
         decode_steps: 1,
         per_element: 1,
-        sliding_window: 0,
-        chunks: None,
-        position_rows: Vec::new(),
+        ..Default::default()
     });
     s.steppers[1].spec.advance = Advance::Window {
         stride: 2,
@@ -1330,21 +1307,14 @@ fn a_denoiser_with_more_steps_to_go_is_due_sooner() {
         advance: Advance::Denoise {
             num_inference_steps: 3,
         },
-        kv_class: None,
-        tokens_per_page: 0,
-        state_bytes_per_token: 0,
         state_pages: Some((resident, 2)),
         max_num_batched_tokens: 8,
         max_batch_size: 8,
         period: Some(0.01),
-        budget: None,
-        emit: None,
         emit_extra: 2,
         decode_steps: 1,
         per_element: 1,
-        sliding_window: 0,
-        chunks: None,
-        position_rows: Vec::new(),
+        ..Default::default()
     });
     let video = |s: &mut Scheduler, id: SessionId, due_ns: u64| {
         let mut p = Pipeline::default();
@@ -1393,21 +1363,13 @@ fn denoising_runs_fixed_steps_then_emits() {
         advance: Advance::Denoise {
             num_inference_steps: 3,
         },
-        kv_class: None,
-        tokens_per_page: 0,
-        state_bytes_per_token: 0,
         state_pages: Some((resident, 2)),
         max_num_batched_tokens: 8,
         max_batch_size: 8,
-        period: None,
-        budget: None,
-        emit: None,
         emit_extra: 2,
         decode_steps: 1,
         per_element: 1,
-        sliding_window: 0,
-        chunks: None,
-        position_rows: Vec::new(),
+        ..Default::default()
     });
     let mut p = Pipeline::default();
     p.outputs = p.add("denoise", "denoise", None, &["out"], 4);

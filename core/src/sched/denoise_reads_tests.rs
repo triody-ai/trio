@@ -12,43 +12,27 @@ fn setup() -> (Scheduler, ClassId, ClassId, Pipeline) {
     let mut s = Scheduler::new(arena);
     s.register(Manifest {
         name: "encoder".into(),
-        advance: Advance::Autoregressive,
         kv_class: Some(kv),
         tokens_per_page: 4,
-        state_bytes_per_token: 0,
-        state_pages: None,
         max_num_batched_tokens: 4,
         max_batch_size: 8,
-        period: None,
-        budget: None,
         emit: Some(hidden),
-        emit_extra: 0,
         decode_steps: 1,
         per_element: 1,
-        sliding_window: 0,
-        chunks: None,
-        position_rows: Vec::new(),
+        ..Default::default()
     });
     s.register(Manifest {
         name: "denoiser".into(),
         advance: Advance::Denoise {
             num_inference_steps: 3,
         },
-        kv_class: None,
-        tokens_per_page: 0,
-        state_bytes_per_token: 0,
         state_pages: Some((latent, 1)),
         max_num_batched_tokens: 8,
         max_batch_size: 8,
-        period: None,
-        budget: None,
-        emit: None,
         emit_extra: 2,
         decode_steps: 1,
         per_element: 1,
-        sliding_window: 0,
-        chunks: None,
-        position_rows: Vec::new(),
+        ..Default::default()
     });
     let mut p = Pipeline::default();
     let encoder = p.add("encoder", "encoder", None, &["text", "hidden"], 1 << 20);

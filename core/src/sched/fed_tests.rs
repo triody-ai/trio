@@ -13,22 +13,15 @@ fn setup(window: u64) -> (Scheduler, ClassId, Pipeline) {
     for name in ["upstream", "downstream"] {
         s.register(Manifest {
             name: name.into(),
-            advance: Advance::Autoregressive,
             kv_class: Some(kv),
             tokens_per_page: 4,
-            state_bytes_per_token: 0,
-            state_pages: None,
             max_num_batched_tokens: 64,
             max_batch_size: 8,
-            period: None,
-            budget: None,
             emit: (name == "upstream").then_some(page_class),
             emit_extra: 2,
             decode_steps: 1,
             per_element: 1,
-            sliding_window: 0,
-            chunks: None,
-            position_rows: Vec::new(),
+            ..Default::default()
         });
     }
     let mut p = Pipeline::default();
@@ -388,22 +381,15 @@ fn out_of_memory_with_nothing_to_preempt_fails_instead_of_spinning() {
     for name in ["upstream", "downstream"] {
         s.register(Manifest {
             name: name.into(),
-            advance: Advance::Autoregressive,
             kv_class: Some(kv),
             tokens_per_page: 4,
-            state_bytes_per_token: 0,
-            state_pages: None,
             max_num_batched_tokens: 64,
             max_batch_size: 8,
-            period: None,
-            budget: None,
             emit: (name == "upstream").then_some(page_class),
             emit_extra: 2,
             decode_steps: 1,
             per_element: 1,
-            sliding_window: 0,
-            chunks: None,
-            position_rows: Vec::new(),
+            ..Default::default()
         });
     }
     let mut p = Pipeline::default();
@@ -443,40 +429,24 @@ fn a_given_stream_reaches_an_encoder_whose_pages_fill_a_prompts_placeholders() {
             lookback: 0,
             first: 0,
         },
-        kv_class: None,
-        tokens_per_page: 0,
-        state_bytes_per_token: 0,
-        state_pages: None,
         max_num_batched_tokens: 64,
         max_batch_size: 8,
-        period: None,
-        budget: None,
         emit: Some(page_class),
         emit_extra: 2,
         decode_steps: 1,
         per_element: 1,
-        sliding_window: 0,
-        chunks: None,
-        position_rows: Vec::new(),
+        ..Default::default()
     });
     s.register(Manifest {
         name: "upstream".into(),
-        advance: Advance::Autoregressive,
         kv_class: Some(kv),
         tokens_per_page: 4,
-        state_bytes_per_token: 0,
-        state_pages: None,
         max_num_batched_tokens: 3, // the prompt takes two chunks
         max_batch_size: 8,
-        period: None,
-        budget: None,
-        emit: None,
         emit_extra: 2,
         decode_steps: 1,
         per_element: 1,
-        sliding_window: 0,
-        chunks: None,
-        position_rows: Vec::new(),
+        ..Default::default()
     });
     let mut p = Pipeline::default();
     let given = p.input("bytes");
@@ -647,19 +617,13 @@ fn truncating_into_a_node_that_reads_pages_refuses_before_rewinding_anything() {
             },
             kv_class,
             tokens_per_page: 4,
-            state_bytes_per_token: 0,
-            state_pages: None,
             max_num_batched_tokens: 64,
             max_batch_size: 8,
-            period: None,
-            budget: None,
             emit,
             emit_extra: 2,
             decode_steps: 1,
             per_element: 1,
-            sliding_window: 0,
-            chunks: None,
-            position_rows: Vec::new(),
+            ..Default::default()
         });
     }
     let mut p = Pipeline::default();
@@ -742,21 +706,13 @@ fn encoder_sched(stride: u64) -> (Scheduler, ClassId) {
             lookback: 0,
             first: 0,
         },
-        kv_class: None,
-        tokens_per_page: 0,
-        state_bytes_per_token: 0,
-        state_pages: None,
         max_num_batched_tokens: 64,
         max_batch_size: 8,
-        period: None,
-        budget: None,
         emit: Some(page_class),
         emit_extra: 2,
         decode_steps: 1,
         per_element: 1,
-        sliding_window: 0,
-        chunks: None,
-        position_rows: Vec::new(),
+        ..Default::default()
     });
     (s, page_class)
 }
@@ -899,22 +855,15 @@ fn duplex_sched() -> (Scheduler, ClassId, Pipeline) {
     let kv = s.arena.class("kv", 512 * 1024);
     s.register(Manifest {
         name: "lm".into(),
-        advance: Advance::Autoregressive,
         kv_class: Some(kv),
         tokens_per_page: 4,
-        state_bytes_per_token: 0,
-        state_pages: None,
         max_num_batched_tokens: 64,
         max_batch_size: 8,
         period: Some(0.01),
-        budget: None,
-        emit: None,
         emit_extra: 2,
         decode_steps: 1,
         per_element: 1,
-        sliding_window: 0,
-        chunks: None,
-        position_rows: Vec::new(),
+        ..Default::default()
     });
     let mut p = Pipeline::default();
     let mic = p.input("mic");
@@ -1166,22 +1115,13 @@ fn talking_sched(stride: u64, prompt: &[i32]) -> (Scheduler, ClassId, ClassId, u
     let kv = s.arena.class("kv", 512 * 1024);
     s.register(Manifest {
         name: "lm".into(),
-        advance: Advance::Autoregressive,
         kv_class: Some(kv),
         tokens_per_page: 4,
-        state_bytes_per_token: 0,
-        state_pages: None,
         max_num_batched_tokens: 64,
         max_batch_size: 8,
-        period: None,
-        budget: None,
-        emit: None,
         emit_extra: 2,
         decode_steps: 1,
-        per_element: 0,
-        sliding_window: 0,
-        chunks: None,
-        position_rows: Vec::new(),
+        ..Default::default()
     });
     let mut p = Pipeline::default();
     let mic = p.input("mic");
@@ -1341,22 +1281,16 @@ fn a_context_bound_frees_the_pages_before_the_window_and_moves_the_base() {
     let kv = s.arena.class("kv", 512 * 1024);
     s.register(Manifest {
         name: "lm".into(),
-        advance: Advance::Autoregressive,
         kv_class: Some(kv),
         tokens_per_page: 2,
         state_bytes_per_token: 10,
-        state_pages: None,
         max_num_batched_tokens: 64,
         max_batch_size: 8,
-        period: None,
-        budget: None,
-        emit: None,
         emit_extra: 2,
         decode_steps: 1,
         per_element: 1,
         sliding_window: 6,
-        chunks: None,
-        position_rows: Vec::new(),
+        ..Default::default()
     });
     let mut p = Pipeline::default();
     let mic = p.input("mic");
@@ -1430,22 +1364,15 @@ fn calls() -> (
     let kv = s.arena.class("kv", 512 * 1024);
     s.register(Manifest {
         name: "lm".into(),
-        advance: Advance::Autoregressive,
         kv_class: Some(kv),
         tokens_per_page: 2,
-        state_bytes_per_token: 0,
-        state_pages: None,
         max_num_batched_tokens: 64,
         max_batch_size: 8,
-        period: None,
-        budget: None,
-        emit: None,
         emit_extra: 2,
         decode_steps: 1,
         per_element: 1,
         sliding_window: 6,
-        chunks: None,
-        position_rows: Vec::new(),
+        ..Default::default()
     });
     let call = |s: &mut Scheduler, id: u64| {
         let mut p = Pipeline::default();
@@ -1908,22 +1835,15 @@ fn a_call_finds_the_prompt_of_a_call_like_it_computed() {
 fn a_window_of_kv_is_bounded_by_the_window_and_a_prompt_longer_than_it() {
     let spec = |sliding_window, max_num_batched_tokens| Manifest {
         name: "lm".into(),
-        advance: Advance::Autoregressive,
         kv_class: Some(0),
         tokens_per_page: 16,
-        state_bytes_per_token: 0,
-        state_pages: None,
         max_num_batched_tokens,
         max_batch_size: 8,
-        period: None,
-        budget: None,
-        emit: None,
         emit_extra: 2,
         decode_steps: 1,
         per_element: 1,
         sliding_window,
-        chunks: None,
-        position_rows: Vec::new(),
+        ..Default::default()
     };
     let any = 1 << 30; // a call that may go on as long as it likes
     assert_eq!(
@@ -1957,22 +1877,14 @@ fn a_reader_of_one_token_a_position_takes_its_first_element_as_a_position_after_
     let kv = s.arena.class("kv", 512 * 1024);
     s.register(Manifest {
         name: "lm".into(),
-        advance: Advance::Autoregressive,
         kv_class: Some(kv),
         tokens_per_page: 4,
-        state_bytes_per_token: 0,
-        state_pages: None,
         max_num_batched_tokens: 64,
         max_batch_size: 8,
-        period: None,
-        budget: None,
-        emit: None,
         emit_extra: 2,
         decode_steps: 1,
         per_element: 1,
-        sliding_window: 0,
-        chunks: None,
-        position_rows: Vec::new(),
+        ..Default::default()
     });
     let mut p = Pipeline::default();
     let mic = p.input("mic");

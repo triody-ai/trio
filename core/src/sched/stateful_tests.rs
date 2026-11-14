@@ -17,22 +17,15 @@ fn recurrent_state_pages_follow_the_request() {
     let mut s = Scheduler::new(arena);
     s.register(Manifest {
         name: "recurrent".into(),
-        advance: Advance::Autoregressive,
         kv_class: Some(kv),
         tokens_per_page: 4,
-        state_bytes_per_token: 0,
         state_pages: Some((state, 2)),
         max_num_batched_tokens: 64,
         max_batch_size: 8,
-        period: None,
-        budget: None,
-        emit: None,
         emit_extra: 2,
         decode_steps: 1,
         per_element: 1,
-        sliding_window: 0,
-        chunks: None,
-        position_rows: Vec::new(),
+        ..Default::default()
     });
     let mut prompts = HashMap::new();
     prompts.insert(0, Payload::Tokens((0..9).collect()));
