@@ -679,19 +679,19 @@ impl PyScheduler {
         for o in outputs.try_iter()? {
             let o = o?;
             let out = if o.is_none() {
-                StepOutput::Nothing
+                StepOutput::nothing()
             } else if let Ok(t) = o.extract::<i32>() {
-                StepOutput::Token(t)
+                StepOutput::token(t)
             } else if let Some(codes) = o.extract::<Vec<i32>>().ok().filter(|c| !c.is_empty()) {
                 // An empty list is no elements, not an empty position.
-                StepOutput::Position(codes)
+                StepOutput::position(codes)
             } else if let Ok((t, extras)) = o.extract::<(i32, Bound<'_, PyAny>)>() {
-                StepOutput::TokenAnd(t, elements_from_py(&extras)?)
+                StepOutput::token_and(t, elements_from_py(&extras)?)
             } else if let Ok((ts, extras)) = o.extract::<(Vec<i32>, Bound<'_, PyAny>)>() {
                 // Several steps' tokens, in a tuple: a bare list of ints is one position.
-                StepOutput::Tokens(ts, elements_from_py(&extras)?)
+                StepOutput::tokens(ts, elements_from_py(&extras)?)
             } else {
-                StepOutput::Elements(elements_from_py(&o)?)
+                StepOutput::elements(elements_from_py(&o)?)
             };
             outs.push(out);
         }

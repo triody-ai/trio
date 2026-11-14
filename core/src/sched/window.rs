@@ -20,9 +20,10 @@ impl Window {
         let main = node.outputs[0];
         let mut finished = false;
         *consumed = *to;
-        let elems = match out {
-            StepOutput::Elements(e) => Ok(e),
-            _ => Err("expected elements"),
+        let elems = if out.sampled.is_empty() {
+            Ok(out.elements)
+        } else {
+            Err("expected elements")
         };
         let total: u64 = elems
             .as_ref()

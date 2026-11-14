@@ -32,10 +32,7 @@ impl Denoise {
             unreachable!()
         };
         let last = *denoise_step >= num_inference_steps;
-        let elems = match out {
-            StepOutput::Elements(elems) => elems,
-            _ => Vec::new(),
-        };
+        let elems = out.elements;
         // The state is the output: on its last step a denoiser hands its state pages to the stream
         // rather than copying them into new ones.  Before that they are still being denoised.
         let handed: Vec<PageId> = match spec.state_pages {

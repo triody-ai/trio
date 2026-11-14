@@ -259,24 +259,57 @@ pub struct Batch {
     pub resource: Resource,
 }
 
-/// What Python reports for one step.
-#[derive(Clone, Debug)]
-pub enum StepOutput {
-    /// A sampled token (autoregressive steps with `sample`).
-    Token(i32),
-    /// A sampled position that carries more than its token: the token the node continues from, then
-    /// the values that ride with it downstream.
-    Position(Vec<i32>),
-    /// A sampled token plus elements for the node's second output.
-    TokenAnd(i32, Vec<(Payload, u64)>),
-    /// Tokens sampled one after another in a batch of several steps (at most the step's `decode_steps`, the
-    /// last perhaps the end), plus elements for the second output.
-    Tokens(Vec<i32>, Vec<(Payload, u64)>),
-    /// Produced elements, each with the positions it covers.  For an
-    /// autoregressive step that does not sample they go to the second output.
-    Elements(Vec<(Payload, u64)>),
-    /// Nothing produced (prefill chunk, intermediate denoising step).
-    Nothing,
+/// What a step made, whatever way its node advances: the positions it sampled, and the elements it made.
+#[derive(Clone, Debug, Default)]
+pub struct StepOutput {
+    /// What an autoregressive step sampled, a position each (at most the step's `decode_steps`, the last
+    /// perhaps the end): the token the node continues from first, then the values that ride with it
+    /// downstream.  None for a chunk of a prompt, and for any other way to advance.
+    pub sampled: Vec<Vec<i32>>,
+    /// The elements the step made, each with the positions it covers: a window's or a denoiser's output; of an
+    /// autoregressive step, what goes on the node's second output.
+    pub elements: Vec<(Payload, u64)>,
+}
+
+impl StepOutput {
+    /// Nothing made: a chunk of a prompt, a denoising step before the last.
+    pub fn nothing() -> Self {
+        Self::default()
+    }
+
+    /// One sampled token.
+    pub fn token(t: i32) -> Self {
+        Self::tokens(vec![t], Vec::new())
+    }
+
+    /// One sampled position that carries more than its token.
+    pub fn position(values: Vec<i32>) -> Self {
+        StepOutput {
+            sampled: vec![values],
+            elements: Vec::new(),
+        }
+    }
+
+    /// One sampled token, and elements for the node's second output.
+    pub fn token_and(t: i32, elements: Vec<(Payload, u64)>) -> Self {
+        Self::tokens(vec![t], elements)
+    }
+
+    /// Tokens sampled one after another in a batch of several steps, and elements for the second output.
+    pub fn tokens(ts: Vec<i32>, elements: Vec<(Payload, u64)>) -> Self {
+        StepOutput {
+            sampled: ts.into_iter().map(|t| vec![t]).collect(),
+            elements,
+        }
+    }
+
+    /// Elements made, and nothing sampled.
+    pub fn elements(elements: Vec<(Payload, u64)>) -> Self {
+        StepOutput {
+            sampled: Vec::new(),
+            elements,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

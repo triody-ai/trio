@@ -74,7 +74,7 @@ fn open(s: &mut Scheduler, p: Pipeline, prompt: &[i32], max_new: u32) {
 
 /// The denoiser's output on its last step: a byte.
 fn a_byte(_: &StepKind) -> StepOutput {
-    StepOutput::Elements(vec![(Payload::Bytes(vec![1]), 1)])
+    StepOutput::elements(vec![(Payload::Bytes(vec![1]), 1)])
 }
 
 /// The encoder fills a page per position (sampling 7 when asked); the denoiser gives `last` on its last
@@ -109,9 +109,9 @@ fn run(
                             tokens.len() as u64,
                         );
                         if *sample {
-                            StepOutput::TokenAnd(7, vec![extra])
+                            StepOutput::token_and(7, vec![extra])
                         } else {
-                            StepOutput::Elements(vec![extra])
+                            StepOutput::elements(vec![extra])
                         }
                     }
                     StepKind::Denoise {
@@ -119,7 +119,7 @@ fn run(
                         num_inference_steps: steps,
                         ..
                     } if step + 1 == *steps => last(&r.kind),
-                    StepKind::Denoise { .. } => StepOutput::Nothing,
+                    StepKind::Denoise { .. } => StepOutput::nothing(),
                     StepKind::Window { .. } => unreachable!(),
                 })
                 .collect();
@@ -200,7 +200,7 @@ fn a_denoiser_behind_its_encoder_is_not_waited_for() {
         },
         tokens.len() as u64,
     );
-    s.complete(l.id, vec![StepOutput::TokenAnd(7, vec![pages])], 0.001)
+    s.complete(l.id, vec![StepOutput::token_and(7, vec![pages])], 0.001)
         .unwrap();
     video(&mut s, 2);
     let batches = s.schedule(0);
@@ -346,7 +346,7 @@ fn a_denoiser_hands_its_state_to_its_output() {
         let StepKind::Denoise { pages, .. } = kind else {
             unreachable!()
         };
-        StepOutput::Elements(vec![(
+        StepOutput::elements(vec![(
             Payload::Pages {
                 class: latent,
                 pages: pages.clone(),
@@ -391,7 +391,7 @@ fn a_denoiser_hands_on_only_its_own_state_and_only_at_the_end() {
                     .iter()
                     .map(|r| match &r.kind {
                         StepKind::Autoregressive { tokens, emit, .. } => {
-                            StepOutput::Elements(vec![(
+                            StepOutput::elements(vec![(
                                 Payload::Pages {
                                     class: hidden,
                                     pages: emit[..tokens.len()].to_vec(),
@@ -403,7 +403,7 @@ fn a_denoiser_hands_on_only_its_own_state_and_only_at_the_end() {
                             denoise_step: step,
                             pages,
                             ..
-                        } if early && *step == 0 => StepOutput::Elements(vec![(
+                        } if early && *step == 0 => StepOutput::elements(vec![(
                             Payload::Pages {
                                 class: latent,
                                 pages: pages.clone(),
@@ -414,14 +414,14 @@ fn a_denoiser_hands_on_only_its_own_state_and_only_at_the_end() {
                             denoise_step: step,
                             num_inference_steps: steps,
                             ..
-                        } if step + 1 == *steps => StepOutput::Elements(vec![(
+                        } if step + 1 == *steps => StepOutput::elements(vec![(
                             Payload::Pages {
                                 class: latent,
                                 pages: other.clone(),
                             },
                             1,
                         )]),
-                        _ => StepOutput::Nothing,
+                        _ => StepOutput::nothing(),
                     })
                     .collect();
                 s.complete(l.id, outs, 0.001).unwrap();

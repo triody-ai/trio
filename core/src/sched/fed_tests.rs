@@ -109,17 +109,17 @@ fn a_prompt_of_pages_comes_from_upstream_then_one_page_per_step() {
                         tokens.len() as u64,
                     );
                     outs.push(if *sample {
-                        StepOutput::TokenAnd(7, vec![extra])
+                        StepOutput::token_and(7, vec![extra])
                     } else {
-                        StepOutput::Elements(vec![extra])
+                        StepOutput::elements(vec![extra])
                     });
                 } else {
                     assert_eq!(cond, &Some(Payload::Tokens(vec![42])));
                     downstream_rows.push((*start as usize, embeds.len(), *sample, tokens.clone()));
                     outs.push(if *sample {
-                        StepOutput::Token(9)
+                        StepOutput::token(9)
                     } else {
-                        StepOutput::Nothing
+                        StepOutput::nothing()
                     });
                 }
             }
@@ -204,9 +204,9 @@ fn drive(s: &mut Scheduler, page_class: ClassId, pages: bool) -> Vec<Event> {
                     };
                     if l.stepper != 0 {
                         return if *sample {
-                            StepOutput::Token(9)
+                            StepOutput::token(9)
                         } else {
-                            StepOutput::Nothing
+                            StepOutput::nothing()
                         }; // a downstream chunk before its last samples nothing
                     }
                     let extras = if pages {
@@ -222,9 +222,9 @@ fn drive(s: &mut Scheduler, page_class: ClassId, pages: bool) -> Vec<Event> {
                         vec![]
                     };
                     if *sample {
-                        StepOutput::TokenAnd(7, extras)
+                        StepOutput::token_and(7, extras)
                     } else {
-                        StepOutput::Elements(extras)
+                        StepOutput::elements(extras)
                     }
                 })
                 .collect();
@@ -277,7 +277,7 @@ fn an_abort_in_flight_gives_the_emit_pages_back() {
     assert_eq!(emit.len(), tokens.len() + 2);
     let pages = emit[..tokens.len()].to_vec();
     s.abort(1, "aborted");
-    let out = StepOutput::TokenAnd(
+    let out = StepOutput::token_and(
         7,
         vec![(
             Payload::Pages {
@@ -335,9 +335,9 @@ fn a_refused_truncate_changes_nothing() {
                     };
                     if l.stepper != 0 {
                         return if *sample {
-                            StepOutput::Token(9)
+                            StepOutput::token(9)
                         } else {
-                            StepOutput::Nothing
+                            StepOutput::nothing()
                         };
                     }
                     let pages = emit[..tokens.len()].to_vec();
@@ -349,9 +349,9 @@ fn a_refused_truncate_changes_nothing() {
                         tokens.len() as u64,
                     )];
                     if *sample {
-                        StepOutput::TokenAnd(7, extras)
+                        StepOutput::token_and(7, extras)
                     } else {
-                        StepOutput::Elements(extras)
+                        StepOutput::elements(extras)
                     }
                 })
                 .collect();
@@ -501,7 +501,7 @@ fn a_given_stream_reaches_an_encoder_whose_pages_fill_a_prompts_placeholders() {
         (tokens.as_slice(), embeds.len(), *sample),
         (&[10][..], 0, false)
     );
-    s.complete(prompt.id, vec![StepOutput::Nothing], 0.001)
+    s.complete(prompt.id, vec![StepOutput::nothing()], 0.001)
         .unwrap();
     let l = batches.pop().unwrap();
     assert_eq!(l.stepper, 0);
@@ -519,7 +519,7 @@ fn a_given_stream_reaches_an_encoder_whose_pages_fill_a_prompts_placeholders() {
     let pages = emit.clone();
     s.complete(
         l.id,
-        vec![StepOutput::Elements(vec![(
+        vec![StepOutput::elements(vec![(
             Payload::Pages {
                 class: page_class,
                 pages: pages.clone(),
@@ -555,7 +555,8 @@ fn a_given_stream_reaches_an_encoder_whose_pages_fill_a_prompts_placeholders() {
         ),
         (&[-1, -1, -1][..], &pages[..], 3, false, &[10][..])
     );
-    s.complete(l.id, vec![StepOutput::Nothing], 0.001).unwrap();
+    s.complete(l.id, vec![StepOutput::nothing()], 0.001)
+        .unwrap();
     let l = s.schedule(0).into_iter().next().unwrap();
     let StepKind::Autoregressive {
         tokens,
@@ -576,14 +577,14 @@ fn a_given_stream_reaches_an_encoder_whose_pages_fill_a_prompts_placeholders() {
         ),
         (&[11][..], &[][..], true, &[10, -1, -1, -1][..])
     );
-    s.complete(l.id, vec![StepOutput::Token(7)], 0.001).unwrap();
+    s.complete(l.id, vec![StepOutput::token(7)], 0.001).unwrap();
     // Decode: the input is finished, so steps get no page and the upstream goes on alone.
     let l = s.schedule(0).into_iter().next().unwrap();
     let StepKind::Autoregressive { tokens, embeds, .. } = &l.steps[0].kind else {
         panic!()
     };
     assert_eq!((tokens.as_slice(), embeds.len()), (&[7][..], 0));
-    s.complete(l.id, vec![StepOutput::Token(8)], 0.001).unwrap();
+    s.complete(l.id, vec![StepOutput::token(8)], 0.001).unwrap();
     let events = s.drain_events(0);
     assert_eq!(events.last(), Some(&Event::Finished { session: 1 }));
     assert!(s.is_empty());
@@ -649,7 +650,7 @@ fn truncating_into_a_node_that_reads_pages_refuses_before_rewinding_anything() {
     // The encoder, and upstream's tokens before the element, which sample nothing.
     let mut batches = s.schedule(0);
     let prompt = batches.pop().unwrap();
-    s.complete(prompt.id, vec![StepOutput::Nothing], 0.001)
+    s.complete(prompt.id, vec![StepOutput::nothing()], 0.001)
         .unwrap();
     let l = batches.pop().unwrap();
     let StepKind::Window { emit, .. } = &l.steps[0].kind else {
@@ -658,7 +659,7 @@ fn truncating_into_a_node_that_reads_pages_refuses_before_rewinding_anything() {
     let pages = emit.clone();
     s.complete(
         l.id,
-        vec![StepOutput::Elements(vec![(
+        vec![StepOutput::elements(vec![(
             Payload::Pages {
                 class: page_class,
                 pages,
@@ -766,9 +767,9 @@ fn encode(page_class: ClassId, kind: &StepKind) -> StepOutput {
         panic!("not a window step")
     };
     if *fresh == 0 {
-        return StepOutput::Elements(vec![]);
+        return StepOutput::elements(vec![]);
     }
-    StepOutput::Elements(vec![(
+    StepOutput::elements(vec![(
         Payload::Pages {
             class: page_class,
             pages: emit.clone(),
@@ -1183,7 +1184,8 @@ fn a_reader_takes_an_element_whole_says_its_piece_and_waits_for_the_next() {
         panic!()
     };
     assert_eq!((tokens.as_slice(), *sample), (&[5][..], false));
-    s.complete(l.id, vec![StepOutput::Nothing], 0.001).unwrap();
+    s.complete(l.id, vec![StepOutput::nothing()], 0.001)
+        .unwrap();
     assert!(
         lm_launch(&mut s, page_class).is_none(),
         "nothing to read, nothing to say"
@@ -1214,14 +1216,14 @@ fn a_reader_takes_an_element_whole_says_its_piece_and_waits_for_the_next() {
         ),
         (&[-1, -1, -1][..], 3, true, &[5][..], 1)
     );
-    s.complete(l.id, vec![StepOutput::Token(7)], 0.001).unwrap();
+    s.complete(l.id, vec![StepOutput::token(7)], 0.001).unwrap();
     // It goes on sampling, no page, until it stops; then it waits for the next element.
     let l = lm_launch(&mut s, page_class).unwrap();
     let StepKind::Autoregressive { tokens, embeds, .. } = &l.steps[0].kind else {
         panic!()
     };
     assert_eq!((tokens.as_slice(), embeds.len()), (&[7][..], 0));
-    s.complete(l.id, vec![StepOutput::Token(0)], 0.001).unwrap();
+    s.complete(l.id, vec![StepOutput::token(0)], 0.001).unwrap();
     assert!(lm_launch(&mut s, page_class).is_none(), "its piece is said");
     assert!(!s.is_empty(), "and the session goes on");
     // The next element: the stop token and the element's positions run as one chunk, laid out from
@@ -1243,7 +1245,7 @@ fn a_reader_takes_an_element_whole_says_its_piece_and_waits_for_the_next() {
         (tokens.as_slice(), embeds.len(), *sample, context.as_slice()),
         (&[0, -1, -1, -1][..], 3, true, &[5, -1, -1, -1, 7][..])
     );
-    s.complete(l.id, vec![StepOutput::Token(8)], 0.001).unwrap();
+    s.complete(l.id, vec![StepOutput::token(8)], 0.001).unwrap();
     // The input closes while it is still talking: it finishes its piece, and the stop ends it.
     s.close(1, mic).unwrap();
     let l = lm_launch(&mut s, page_class).unwrap();
@@ -1251,7 +1253,7 @@ fn a_reader_takes_an_element_whole_says_its_piece_and_waits_for_the_next() {
         panic!()
     };
     assert_eq!(tokens.as_slice(), &[8][..]);
-    s.complete(l.id, vec![StepOutput::Token(0)], 0.001).unwrap();
+    s.complete(l.id, vec![StepOutput::token(0)], 0.001).unwrap();
     assert!(lm_launch(&mut s, page_class).is_none());
     let events = s.drain_events(0);
     let text: Vec<i32> = events
@@ -1319,7 +1321,8 @@ fn a_context_bound_frees_the_pages_before_the_window_and_moves_the_base() {
     )
     .unwrap();
     let l = lm_launch(&mut s, page_class).unwrap();
-    s.complete(l.id, vec![StepOutput::Nothing], 0.001).unwrap();
+    s.complete(l.id, vec![StepOutput::nothing()], 0.001)
+        .unwrap();
     // Positions 2.. come one an element.  The step at position q attends to [q - 5, q]: pages of two,
     // so the first page goes back before the step at 7, the second before the step at 9.
     let mut seen = Vec::new();
@@ -1344,7 +1347,7 @@ fn a_context_bound_frees_the_pages_before_the_window_and_moves_the_base() {
             10 * (start - base),
             "it reads the state it still has, not all it ever made"
         );
-        s.complete(l.id, vec![StepOutput::Token(7)], 0.001).unwrap();
+        s.complete(l.id, vec![StepOutput::token(7)], 0.001).unwrap();
     }
     let bases: Vec<u64> = seen.iter().map(|&(_, b, _)| b).collect();
     assert_eq!(bases, vec![0, 0, 0, 0, 0, 2, 2, 4, 4]);
@@ -1422,9 +1425,9 @@ fn frame(s: &mut Scheduler, page_class: ClassId, ids: &[u64]) -> usize {
                     StepKind::Autoregressive { sample, pages, .. } => {
                         most = most.max(pages.len());
                         if *sample {
-                            StepOutput::Token(7)
+                            StepOutput::token(7)
                         } else {
-                            StepOutput::Nothing
+                            StepOutput::nothing()
                         }
                     }
                     StepKind::Denoise { .. } => unreachable!(),
@@ -1671,14 +1674,14 @@ fn a_stepper_that_runs_chunks_apart_gets_batches_of_one_kind_and_of_a_programs_r
     let l = s.schedule(0);
     assert_eq!(rows(&l), [(1, 1)]);
     let positions = s.steppers[1].cost.samples();
-    s.complete(l[0].id, vec![StepOutput::Token(7)], 0.001)
+    s.complete(l[0].id, vec![StepOutput::token(7)], 0.001)
         .unwrap();
     assert_eq!(s.steppers[1].cost.samples(), positions + 1);
     let l = s.schedule(0);
     assert_eq!(rows(&l), [(2, 3), (3, 3)]);
     // What the prompts took is their program's, the one of eight tokens that holds six, and no part of
     // what a step of positions is known to take.
-    s.complete(l[0].id, vec![StepOutput::Nothing; 2], 0.5)
+    s.complete(l[0].id, vec![StepOutput::nothing(); 2], 0.5)
         .unwrap();
     assert_eq!(s.steppers[1].cost.samples(), positions + 1);
     // (The call's own prompt was the program of two.)
@@ -1693,7 +1696,7 @@ fn what_a_program_took_is_believed_at_once_when_longer_and_a_little_at_a_time_wh
         prompt(s, id, 8);
         let l = s.schedule(0);
         assert_eq!(rows(&l), [(id, 8)]);
-        s.complete(l[0].id, vec![StepOutput::Nothing], seconds)
+        s.complete(l[0].id, vec![StepOutput::nothing()], seconds)
             .unwrap();
         s.took(1)[2].1.unwrap()
     };
@@ -1740,12 +1743,12 @@ fn a_chunk_gives_way_to_the_frame_a_call_is_about_to_give() {
     s.clock(2, 0, running).unwrap();
     let l = s.schedule(at(50));
     assert_eq!(rows(&l), [(2, 8)]);
-    s.complete(l[0].id, vec![StepOutput::Nothing], 0.030)
+    s.complete(l[0].id, vec![StepOutput::nothing()], 0.030)
         .unwrap();
     // With 20 ms, then, not that one, but the one of four tokens, taken for two of the smallest.
     let l = s.schedule(at(20));
     assert_eq!(rows(&l), [(2, 4)]);
-    s.complete(l[0].id, vec![StepOutput::Nothing], 0.006)
+    s.complete(l[0].id, vec![StepOutput::nothing()], 0.006)
         .unwrap();
     // With half a millisecond none will be over; nor once the frame's step should have started, while
     // the frame can still be on time.  The scheduler asks to be woken when it no longer can.
@@ -1763,7 +1766,7 @@ fn a_chunk_gives_way_to_the_frame_a_call_is_about_to_give() {
     .unwrap();
     let l = s.schedule(go - 400_000);
     assert_eq!(rows(&l), [(1, 1)]);
-    s.complete(l[0].id, vec![StepOutput::Token(7)], 0.010)
+    s.complete(l[0].id, vec![StepOutput::token(7)], 0.010)
         .unwrap();
     // Had the frame not come by its deadline, nothing would be waited for, and the rest of the prompt
     // would go as far as the stepper takes: what is late whatever is done holds nothing up.
@@ -1809,7 +1812,7 @@ fn a_call_finds_the_prompt_of_a_call_like_it_computed() {
             } => (tokens.len(), *start, pages.clone()),
             _ => unreachable!(),
         };
-        s.complete(l[0].id, vec![StepOutput::Nothing], 0.001)
+        s.complete(l[0].id, vec![StepOutput::nothing()], 0.001)
             .unwrap();
         read
     };
@@ -1918,7 +1921,8 @@ fn a_reader_of_one_token_a_position_takes_its_first_element_as_a_position_after_
         panic!()
     };
     assert_eq!((tokens.as_slice(), *sample), (&[5, 6][..], false));
-    s.complete(l.id, vec![StepOutput::Nothing], 0.001).unwrap();
+    s.complete(l.id, vec![StepOutput::nothing()], 0.001)
+        .unwrap();
     assert!(lm_launch(&mut s, page_class).is_none());
     s.append(1, mic, &[(Payload::Bytes(vec![1]), 1)]).unwrap();
     let l = lm_launch(&mut s, page_class).unwrap();
@@ -1936,7 +1940,7 @@ fn a_reader_of_one_token_a_position_takes_its_first_element_as_a_position_after_
         (tokens.as_slice(), embeds.len(), *sample, context.as_slice()),
         (&[-1][..], 1, true, &[5, 6][..])
     );
-    s.complete(l.id, vec![StepOutput::Token(7)], 0.001).unwrap();
+    s.complete(l.id, vec![StepOutput::token(7)], 0.001).unwrap();
     // From then on the page rides with the token, one a step, as a talker's does.
     s.append(1, mic, &[(Payload::Bytes(vec![2]), 1)]).unwrap();
     let l = lm_launch(&mut s, page_class).unwrap();
@@ -1954,7 +1958,7 @@ fn a_reader_of_one_token_a_position_takes_its_first_element_as_a_position_after_
         (tokens.as_slice(), embeds.len(), *sample, context.len()),
         (&[7][..], 1, true, 0)
     );
-    s.complete(l.id, vec![StepOutput::Token(8)], 0.001).unwrap();
+    s.complete(l.id, vec![StepOutput::token(8)], 0.001).unwrap();
     assert!(
         lm_launch(&mut s, page_class).is_none(),
         "the next position has not come"
@@ -1990,7 +1994,7 @@ fn a_reader_that_stopped_ends_when_its_input_closes() {
     s.append(1, mic, &[(Payload::Bytes(vec![1]), 1)]).unwrap();
     let before = s.arena.available(kv);
     let l = lm_launch(&mut s, page_class).unwrap();
-    s.complete(l.id, vec![StepOutput::Token(0)], 0.001).unwrap();
+    s.complete(l.id, vec![StepOutput::token(0)], 0.001).unwrap();
     assert!(
         lm_launch(&mut s, page_class).is_none(),
         "stopped: it waits for more"
@@ -2108,9 +2112,9 @@ fn a_second_outputs_window_holds_its_writer_back() {
                     tokens.len() as u64,
                 );
                 if *sample {
-                    StepOutput::TokenAnd(7, vec![extra])
+                    StepOutput::token_and(7, vec![extra])
                 } else {
-                    StepOutput::Elements(vec![extra])
+                    StepOutput::elements(vec![extra])
                 }
             })
             .collect();

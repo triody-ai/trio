@@ -40,15 +40,13 @@ impl Autoregressive {
         let mut consumed_input: Option<u64> = None;
         let mut finished = false;
         // What each sampled position carries: its token first, then what rides with it.
-        let (sampled, extras): (Vec<Vec<i32>>, _) = match out {
-            StepOutput::Token(t) => (vec![vec![t]], Vec::new()),
-            StepOutput::Position(values) if !values.is_empty() => (vec![values], Vec::new()),
-            StepOutput::Position(_) => return Err("an empty position".into()),
-            StepOutput::TokenAnd(t, extras) => (vec![vec![t]], extras),
-            StepOutput::Tokens(ts, extras) => (ts.into_iter().map(|t| vec![t]).collect(), extras),
-            StepOutput::Elements(extras) => (Vec::new(), extras),
-            StepOutput::Nothing => (Vec::new(), Vec::new()),
-        };
+        let StepOutput {
+            sampled,
+            elements: extras,
+        } = out;
+        if sampled.iter().any(Vec::is_empty) {
+            return Err("an empty position".into());
+        }
         // The step num_computed_tokens the chunk and each sampled token but the last, as the next one's input.
         *num_computed_tokens += chunk.len() + sampled.len().saturating_sub(1);
         // Until the extras are pushed, the step's emit pages are ours to give back.

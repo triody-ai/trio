@@ -71,8 +71,8 @@ fn run(s: &mut Scheduler, tok: i32, max_ticks: usize) -> Vec<Event> {
                 .steps
                 .iter()
                 .map(|r| match &r.kind {
-                    StepKind::Autoregressive { sample: true, .. } => StepOutput::Token(tok),
-                    StepKind::Autoregressive { .. } => StepOutput::Nothing,
+                    StepKind::Autoregressive { sample: true, .. } => StepOutput::token(tok),
+                    StepKind::Autoregressive { .. } => StepOutput::nothing(),
                     _ => unreachable!("the pipelines run this way are one autoregressive node"),
                 })
                 .collect();
@@ -160,7 +160,7 @@ fn prefill_is_chunked_then_decodes() {
         ([1, 2, 3, 4, 5].as_slice(), 0, false)
     );
     assert_eq!(pages.len(), 2);
-    s.complete(l[0].id, vec![StepOutput::Nothing], 0.001)
+    s.complete(l[0].id, vec![StepOutput::nothing()], 0.001)
         .unwrap();
     let l = s.schedule(0);
     let StepKind::Autoregressive {
@@ -178,7 +178,7 @@ fn prefill_is_chunked_then_decodes() {
         ([6, 7].as_slice(), 5, true)
     );
     assert_eq!(pages.len(), 2);
-    s.complete(l[0].id, vec![StepOutput::Token(9)], 0.001)
+    s.complete(l[0].id, vec![StepOutput::token(9)], 0.001)
         .unwrap();
     let l = s.schedule(0);
     let StepKind::Autoregressive {
@@ -192,7 +192,7 @@ fn prefill_is_chunked_then_decodes() {
     };
     assert_eq!((tokens.as_slice(), *start), ([9].as_slice(), 7));
     assert_eq!(pages.len(), 2);
-    s.complete(l[0].id, vec![StepOutput::Token(9)], 0.001)
+    s.complete(l[0].id, vec![StepOutput::token(9)], 0.001)
         .unwrap();
     let events = run(&mut s, 9, 10);
     assert_eq!(events.last(), Some(&Event::Finished { session: 1 }));
@@ -288,7 +288,7 @@ fn the_door_holds_as_many_sessions_as_it_was_told_and_none_once_it_has_shut() {
     assert_eq!(s.len(), 2);
     let l = s.schedule(0);
     assert_eq!(l[0].steps.len(), 2);
-    s.complete(l[0].id, vec![StepOutput::Token(7); 2], 0.001)
+    s.complete(l[0].id, vec![StepOutput::token(7); 2], 0.001)
         .unwrap();
     assert!(s.drain_events(0).contains(&Event::Finished { session: 1 }));
     // One ended: there is room for one.
@@ -353,7 +353,7 @@ fn what_is_handed_over_is_counted_and_what_comes_after_its_time_is_late() {
     // A batch a token, both sessions in each; the tokens are read at 0.9 s, 1.1 and 1.35.
     for read_at in [900_000_000, 1_100_000_000, 1_350_000_000] {
         let l = s.schedule(0);
-        s.complete(l[0].id, vec![StepOutput::Token(7); 2], 0.003)
+        s.complete(l[0].id, vec![StepOutput::token(7); 2], 0.003)
             .unwrap();
         s.drain_events(read_at);
     }
@@ -420,7 +420,7 @@ fn a_position_may_carry_several_tokens() {
     let (mut s, _, _) = sched(8, 64);
     open(&mut s, 1, &[1, 2], 2);
     let l = s.schedule(0);
-    s.complete(l[0].id, vec![StepOutput::Position(vec![7, 30, 31])], 0.001)
+    s.complete(l[0].id, vec![StepOutput::position(vec![7, 30, 31])], 0.001)
         .unwrap();
     let l = s.schedule(0);
     let StepKind::Autoregressive { tokens, .. } = &l[0].steps[0].kind else {
@@ -431,7 +431,7 @@ fn a_position_may_carry_several_tokens() {
         &vec![7],
         "the node continues from the position's first token"
     );
-    s.complete(l[0].id, vec![StepOutput::Position(vec![8, 40, 41])], 0.001)
+    s.complete(l[0].id, vec![StepOutput::position(vec![8, 40, 41])], 0.001)
         .unwrap();
     let positions: Vec<Payload> = s
         .drain_events(0)
@@ -488,13 +488,13 @@ fn a_decode_row_takes_several_steps_and_stops_at_the_end() {
     // The prompt samples one token; decode then takes four a batch, with pages for all four.
     let l = s.schedule(0).remove(0);
     assert_eq!(shape(&l).0, 1);
-    s.complete(l.id, vec![StepOutput::Token(10)], 0.001)
+    s.complete(l.id, vec![StepOutput::token(10)], 0.001)
         .unwrap();
     let l = s.schedule(0).remove(0);
     assert_eq!(shape(&l), (4, 3, 2)); // positions 3..7 over pages of four
     s.complete(
         l.id,
-        vec![StepOutput::Tokens(vec![11, 12, 13, 14], Vec::new())],
+        vec![StepOutput::tokens(vec![11, 12, 13, 14], Vec::new())],
         0.001,
     )
     .unwrap();
@@ -504,7 +504,7 @@ fn a_decode_row_takes_several_steps_and_stops_at_the_end() {
     // The end in the middle finishes the answer; what came after it is dropped.
     s.complete(
         l.id,
-        vec![StepOutput::Tokens(vec![15, 99, 16], Vec::new())],
+        vec![StepOutput::tokens(vec![15, 99, 16], Vec::new())],
         0.001,
     )
     .unwrap();
@@ -556,7 +556,7 @@ fn a_penalized_row_gets_its_distinct_tokens() {
             panic!()
         };
         seen.push(context.clone());
-        s.complete(l.id, vec![StepOutput::Token(tok)], 0.001)
+        s.complete(l.id, vec![StepOutput::token(tok)], 0.001)
             .unwrap();
     }
     // The prompt chunk samples too; then each decode step: the set before its token, not the history.
@@ -685,7 +685,7 @@ fn a_batch_with_slack_but_nothing_coming_goes_now() {
     assert_eq!(s.wake(), None);
     s.complete(
         l[0].id,
-        vec![StepOutput::Token(5), StepOutput::Token(5)],
+        vec![StepOutput::token(5), StepOutput::token(5)],
         0.01,
     )
     .unwrap();
@@ -699,7 +699,7 @@ fn a_batch_with_slack_but_nothing_coming_goes_now() {
     assert_eq!(s.wake(), None);
     s.complete(
         l[0].id,
-        vec![StepOutput::Token(5), StepOutput::Token(5)],
+        vec![StepOutput::token(5), StepOutput::token(5)],
         0.01,
     )
     .unwrap();
@@ -741,7 +741,7 @@ fn admission_waits_for_memory() {
     let l = s.schedule(0);
     assert_eq!(l[0].steps.len(), 1, "second session does not fit");
     assert_eq!(l[0].steps[0].session, 1);
-    s.complete(l[0].id, vec![StepOutput::Token(1)], 0.001)
+    s.complete(l[0].id, vec![StepOutput::token(1)], 0.001)
         .unwrap();
     assert_eq!(s.arena.available(kv), 3);
     // Session 1 keeps decoding; session 2 keeps waiting: its pages are
@@ -750,7 +750,7 @@ fn admission_waits_for_memory() {
         let l = s.schedule(0);
         assert_eq!(l[0].steps.len(), 1);
         assert_eq!(l[0].steps[0].session, 1);
-        s.complete(l[0].id, vec![StepOutput::Token(1)], 0.001)
+        s.complete(l[0].id, vec![StepOutput::token(1)], 0.001)
             .unwrap();
     }
     assert_eq!(s.arena.available(kv), 2);
@@ -762,7 +762,7 @@ fn preempted_request_recovers_from_the_cache() {
     open(&mut s, 1, &(0..20).collect::<Vec<i32>>(), 50);
     for _ in 0..4 {
         let l = s.schedule(0);
-        s.complete(l[0].id, vec![StepOutput::Token(1)], 0.001)
+        s.complete(l[0].id, vec![StepOutput::token(1)], 0.001)
             .unwrap();
     }
     // 23 tokens num_computed_tokens: 5 full blocks in the index plus one partial page.
@@ -793,7 +793,7 @@ fn running_request_preempts_a_newer_one_when_memory_runs_out() {
     open(&mut s, 2, &(100..112).collect::<Vec<i32>>(), 50);
     for _ in 0..5 {
         let l = s.schedule(0);
-        let outs = l[0].steps.iter().map(|_| StepOutput::Token(1)).collect();
+        let outs = l[0].steps.iter().map(|_| StepOutput::token(1)).collect();
         s.complete(l[0].id, outs, 0.001).unwrap();
     }
     assert_eq!(s.arena.available(kv), 0);
@@ -839,7 +839,7 @@ fn prefix_cache_skips_computed_blocks() {
     assert_eq!((tokens.as_slice(), *start), ([42].as_slice(), 8));
     assert_eq!(pages.len(), 3);
     // A prompt that is exactly the cached blocks recomputes its last token.
-    s.complete(l[0].id, vec![StepOutput::Token(7)], 0.001)
+    s.complete(l[0].id, vec![StepOutput::token(7)], 0.001)
         .unwrap();
     run(&mut s, 7, 10);
     open(&mut s, 3, &[1, 2, 3, 4, 5, 6, 7, 8], 1);
@@ -915,12 +915,12 @@ fn a_window_consumes_in_strides_with_lookback_and_backpressure() {
                 .steps
                 .iter()
                 .map(|r| match &r.kind {
-                    StepKind::Autoregressive { .. } => StepOutput::Token(3),
+                    StepKind::Autoregressive { .. } => StepOutput::token(3),
                     StepKind::Window {
                         elements, from, to, ..
                     } => {
                         seen.push((*from, *to, elements.len() as u64));
-                        StepOutput::Elements(vec![(Payload::Bytes(vec![0, 0]), 2)])
+                        StepOutput::elements(vec![(Payload::Bytes(vec![0, 0]), 2)])
                     }
                     _ => unreachable!(),
                 })
@@ -971,7 +971,7 @@ fn a_stepper_in_flight_gets_no_second_launch_while_others_run_on() {
         for l in s.schedule(0) {
             match &l.steps[0].kind {
                 StepKind::Autoregressive { .. } => {
-                    s.complete(l.id, vec![StepOutput::Token(3)], 0.001).unwrap()
+                    s.complete(l.id, vec![StepOutput::token(3)], 0.001).unwrap()
                 }
                 StepKind::Window { .. } => {
                     assert!(
@@ -987,7 +987,7 @@ fn a_stepper_in_flight_gets_no_second_launch_while_others_run_on() {
     let held = held.expect("the window ran");
     s.complete(
         held,
-        vec![StepOutput::Elements(vec![(Payload::Bytes(vec![0]), 1)])],
+        vec![StepOutput::elements(vec![(Payload::Bytes(vec![0]), 1)])],
         0.001,
     )
     .unwrap();
@@ -1046,10 +1046,10 @@ fn a_windows_steps_grow_from_its_first() {
                 .steps
                 .iter()
                 .map(|r| match &r.kind {
-                    StepKind::Autoregressive { .. } => StepOutput::Token(3),
+                    StepKind::Autoregressive { .. } => StepOutput::token(3),
                     StepKind::Window { from, to, .. } => {
                         seen.push((*from, *to));
-                        StepOutput::Elements(vec![(Payload::Bytes(vec![0]), 1)])
+                        StepOutput::elements(vec![(Payload::Bytes(vec![0]), 1)])
                     }
                     _ => unreachable!(),
                 })
@@ -1127,9 +1127,9 @@ fn a_window_flushes_when_its_input_ends_on_a_boundary() {
                 .map(|r| match (l.stepper, &r.kind) {
                     (_, StepKind::Autoregressive { .. }) => {
                         produced += 1;
-                        StepOutput::Token(if produced == 5 { 9 } else { 3 })
+                        StepOutput::token(if produced == 5 { 9 } else { 3 })
                     }
-                    (2, StepKind::Window { elements, .. }) => StepOutput::Elements(
+                    (2, StepKind::Window { elements, .. }) => StepOutput::elements(
                         elements
                             .iter()
                             .filter(|e| e.payload != Payload::Tokens(vec![9]))
@@ -1138,7 +1138,7 @@ fn a_window_flushes_when_its_input_ends_on_a_boundary() {
                     ),
                     (_, StepKind::Window { fresh, last, .. }) => {
                         window_launches.push((*fresh, *last));
-                        StepOutput::Elements(if *fresh > 0 {
+                        StepOutput::elements(if *fresh > 0 {
                             vec![(Payload::Bytes(vec![0, 0]), 2)]
                         } else {
                             vec![]
@@ -1247,9 +1247,9 @@ fn truncate_rolls_back_generation_and_consumers() {
                 .steps
                 .iter()
                 .map(|r| match &r.kind {
-                    StepKind::Autoregressive { .. } => StepOutput::Token(5),
+                    StepKind::Autoregressive { .. } => StepOutput::token(5),
                     StepKind::Window { .. } => {
-                        StepOutput::Elements(vec![(Payload::Bytes(vec![0, 0]), 2)])
+                        StepOutput::elements(vec![(Payload::Bytes(vec![0, 0]), 2)])
                     }
                     _ => unreachable!(),
                 })
@@ -1345,7 +1345,7 @@ fn a_denoiser_with_more_steps_to_go_is_due_sooner() {
     video(&mut s, 1, 1_000_000_000);
     for _ in 0..2 {
         let l = s.schedule(0).remove(0);
-        s.complete(l.id, vec![StepOutput::Nothing], 0.01).unwrap();
+        s.complete(l.id, vec![StepOutput::nothing()], 0.01).unwrap();
     }
     video(&mut s, 2, 1_010_000_000);
     let l = s.schedule(0).remove(0);
@@ -1410,9 +1410,9 @@ fn denoising_runs_fixed_steps_then_emits() {
                         assert_eq!(cond, &Some(Payload::Tokens(vec![207])));
                         steps.push(*step);
                         if step + 1 == *total {
-                            StepOutput::Elements(vec![(Payload::Bytes(vec![1]), 1)])
+                            StepOutput::elements(vec![(Payload::Bytes(vec![1]), 1)])
                         } else {
-                            StepOutput::Nothing
+                            StepOutput::nothing()
                         }
                     }
                     _ => unreachable!(),
@@ -1451,7 +1451,7 @@ fn abort_frees_everything() {
     let (mut s, _, kv) = sched(8, 64);
     open(&mut s, 1, &(0..10).collect::<Vec<i32>>(), 50);
     let l = s.schedule(0);
-    s.complete(l[0].id, vec![StepOutput::Token(1)], 0.001)
+    s.complete(l[0].id, vec![StepOutput::token(1)], 0.001)
         .unwrap();
     s.abort(1, "aborted");
     assert!(s.is_empty());

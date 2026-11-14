@@ -59,7 +59,7 @@ fn recurrent_state_pages_follow_the_request() {
     assert_eq!((st.len(), pages.len()), (2, 3));
     // One chunk became a state slab, one a KV slab; two chunks remain free.
     assert_eq!(s.arena.available(state), 4);
-    s.complete(l[0].id, vec![StepOutput::Token(5)], 0.001)
+    s.complete(l[0].id, vec![StepOutput::token(5)], 0.001)
         .unwrap();
     // Nothing is published to the index: cached KV could not rebuild the state.
     assert_eq!(s.arena.index_len(), 0);
@@ -76,10 +76,10 @@ fn recurrent_state_pages_follow_the_request() {
         panic!()
     };
     assert_eq!((tokens.len(), *start, st.len()), (9, 0, 2));
-    s.complete(l[0].id, vec![StepOutput::Token(5)], 0.001)
+    s.complete(l[0].id, vec![StepOutput::token(5)], 0.001)
         .unwrap();
     let l = s.schedule(0);
-    s.complete(l[0].id, vec![StepOutput::Token(5)], 0.001)
+    s.complete(l[0].id, vec![StepOutput::token(5)], 0.001)
         .unwrap();
     s.drain_events(0);
     assert!(s.is_empty());
