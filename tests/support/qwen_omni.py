@@ -137,6 +137,10 @@ def make(path, head_dim=8):
         token2wav_config=dict(dit_config=dit, bigvgan_config=bigvgan),
     )
     model = Qwen2_5OmniForConditionalGeneration(cfg).eval()
+    # A vocoder of random weights whispers: a peak of four levels of 16-bit PCM, which a comparison of sound
+    # cannot tell from how it was rounded, or from silence.  Its last convolution is made a thousand times louder.
+    with torch.no_grad():
+        model.token2wav.code2wav_bigvgan_model.conv_post.weight.mul_(1000)
     model.speaker_map = {"tiny": {"bos_token": TEXT_BOS, "cond": torch.randn(1, 8), "ref_mel": torch.randn(1, 12, 8)}}
     model.save_pretrained(path, safe_serialization=True)
     torch.save(model.speaker_map, path / "spk_dict.pt")

@@ -37,10 +37,14 @@ HEARD = f"{SYSTEM_PROMPT} <|audio_bos|><|AUDIO|><|audio_eos|> t5 t17 t42"
 SEEN = f"{SYSTEM_PROMPT} <|vision_bos|><|IMAGE|><|vision_eos|> t5 t17 t42"
 
 
+SEED = 7  # of every spoken answer here: a vocoder's noise is its session's own unless the session names a seed
+
+
 def engine_says(engine, prompt, eos, speak, media=()):
     """What the engine gives for a request, written out by hand as the models take one: the thinker's tokens, and
-    the speech of an answer that is spoken.  `prompt`: the thinker's, a clip's or a picture's positions standing
-    open in it; `media`: their elements, in order.  Greedy everywhere, five tokens of text and six codes."""
+    the speech of an answer that is spoken, its draws those of `SEED`.  `prompt`: the thinker's, a clip's or a
+    picture's positions standing open in it; `media`: their elements, in order.  Greedy everywhere, five tokens of
+    text and six codes."""
     t, k, w = "thinker", "talker", "token2wav"
     grids = [d for m in media if m.grid for d in m.grid]
     thinker = {"max_new": 5, "eos": eos, "temperature": 0.0}
@@ -52,10 +56,16 @@ def engine_says(engine, prompt, eos, speak, media=()):
             pipeline.qwen_omni(encoder=encoder),
             {t: ("tokens", prompt), k: ("tokens", [-1] * (len(prompt) + 2))},
             {
-                t: thinker,
-                k: {"max_new": 6, "eos": [CODEC_PAD, CODEC_END], "temperature": 0.0, "repetition_penalty": 1.05},
+                t: {**thinker, "seed": SEED},
+                k: {
+                    "max_new": 6,
+                    "eos": [CODEC_PAD, CODEC_END],
+                    "temperature": 0.0,
+                    "repetition_penalty": 1.05,
+                    "seed": SEED,
+                },
             },
-            conds={t: ("tokens", [TEXT_BOS, *grids]), w: ("tokens", [0])},
+            conds={t: ("tokens", [TEXT_BOS, *grids]), w: ("tokens", [0, SEED])},
             inputs=inputs,
             on_event=events.append,
         )
@@ -128,13 +138,13 @@ def pcm(data: str, fmt: str) -> torch.Tensor:
 def test_chat_with_audio(served):
     client, engine, tok, eos, _ = served
     text, wav = expected(engine, tok, eos)
-    torch.manual_seed(1)
     r = client.post(
         "/v1/chat/completions",
         json={
             "messages": [{"role": "user", "content": "t5 t17 t42"}],
             "max_tokens": 5,
             "temperature": 0,
+            "seed": SEED,
             "modalities": ["text", "audio"],
             "audio": {"voice": "Tiny", "format": "wav"},
         },
@@ -154,10 +164,10 @@ def test_streamed_audio(served):
         "messages": [{"role": "user", "content": "t5 t17 t42"}],
         "max_tokens": 5,
         "temperature": 0,
+        "seed": SEED,
         "modalities": ["text", "audio"],
         "audio": {"format": "pcm16"},
     }
-    torch.manual_seed(1)
     whole = client.post("/v1/chat/completions", json=ask).json()["choices"][0]
     transcript, data, finish = "", "", None
     with client.stream("POST", "/v1/chat/completions", json={**ask, "stream": True}) as r:
@@ -268,7 +278,7 @@ def test_chat_hears(served, speak):
         "temperature": 0,
     }
     if speak:
-        body.update(modalities=["text", "audio"], audio={"voice": "Tiny", "format": "pcm16"})
+        body.update(modalities=["text", "audio"], audio={"voice": "Tiny", "format": "pcm16"}, seed=SEED)
     r = client.post("/v1/chat/completions", json=body)
     assert r.status_code == 200, r.text
     message = r.json()["choices"][0]["message"]
