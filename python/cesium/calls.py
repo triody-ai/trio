@@ -326,21 +326,21 @@ async def duplex_out(ws: WebSocket, call: Session, duplex) -> None:
     text, audio = call.pipeline.outputs[0].name, _audio(call.pipeline)
     try:
         async for e in call:
-            if e[0] == "output":
-                if e[2] == audio:
+            if e.kind == "output":
+                if e.stream == audio:
                     await ws.send_text(
-                        json.dumps({"type": "response.output_audio.delta", "delta": base64.b64encode(e[5][1]).decode()})
+                        json.dumps({"type": "response.output_audio.delta", "delta": base64.b64encode(e.data).decode()})
                     )
-                elif e[2] == text:
-                    t = e[5][1][0]
+                elif e.stream == text:
+                    t = e.data[0]
                     if t not in duplex.wordless:
                         await ws.send_text(
                             json.dumps({"type": "response.output_audio_transcript.delta", "delta": duplex.piece(t)})
                         )
-            elif e[0] == "failed":
-                await ws.send_text(json.dumps(_error("failed", e[2])))
+            elif e.kind == "failed":
+                await ws.send_text(json.dumps(_error("failed", e.reason)))
                 await ws.send_text(json.dumps({"type": "response.done"}))
-            elif e[0] == "finished":
+            elif e.kind == "finished":
                 await ws.send_text(json.dumps({"type": "response.done"}))
             # Closed by the server, which has said why to whoever is there to hear it.
     except Exception:  # noqa: BLE001  (the client went away)

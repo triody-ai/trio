@@ -28,6 +28,7 @@ from starlette.websockets import WebSocket
 from . import catalog, front
 from . import pipeline as pipelines
 from .engine import Clock, Engine, chunk_for
+from .events import Closed
 
 if TYPE_CHECKING:
     from .calls import Mic
@@ -191,7 +192,7 @@ class Server:
                 clocks,
                 conds=conds,
                 inputs=inputs,
-                on_event=lambda e, done=done: e[0] != "output" and done.set(),
+                on_event=lambda e, done=done: e.kind != "output" and done.set(),
             )
             done.wait()
         self.engine.recount()  # what is counted is what was served: not these, whose first token waited for a compiler
@@ -296,7 +297,7 @@ class Server:
 
     def _deliver(self, events: list[tuple]) -> None:
         for e in events:
-            session = self.held.get(e[1])
+            session = self.held.get(e.session)
             if session is not None:
                 session.hear(e)
 
@@ -415,13 +416,13 @@ class Session:
         except BaseException:  # its reader was cancelled: the client has gone
             self.close()
             raise
-        if e[0] == "output":
+        if e.kind == "output":
             self.positions += 1
-            clock = self.clocks.get(e[2])
-            if clock is not None and time.monotonic() > clock.start + e[3] / clock.rate:
+            clock = self.clocks.get(e.stream)
+            if clock is not None and time.monotonic() > clock.start + e.pos / clock.rate:
                 self.late += 1
         else:
-            self.over = e[0]
+            self.over = e.kind
             self.close()
         return e
 
@@ -443,7 +444,7 @@ class Session:
             self.server.held.pop(self.id, None)
             if not self.over:
                 self.server.engine.abort(self.id, how)
-                self.events.put_nowait(("closed", self.id, how))
+                self.events.put_nowait(Closed("closed", self.id, how))
             sessions.info(
                 json.dumps(
                     {

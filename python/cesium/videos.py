@@ -164,16 +164,16 @@ class Videos:
                     self._end(v, "cancelled")
 
     def _event(self, made: list[Video], e) -> None:
-        if e[0] == "output":
-            video = next(v for v in made if v.stream == e[2])
+        if e.kind == "output":
+            video = next(v for v in made if v.stream == e.stream)
             with video.more:
-                video.chunks.append(e[5][1])
+                video.chunks.append(e.data)
                 video.more.notify_all()
-        elif e[0] in ("finished", "failed"):
+        elif e.kind in ("finished", "failed"):
             for video in made:
-                if e[0] == "failed":
-                    video.error = str(e[2])
-                self._end(video, "completed" if e[0] == "finished" else "failed")
+                if e.kind == "failed":
+                    video.error = str(e.reason)
+                self._end(video, "completed" if e.kind == "finished" else "failed")
 
     @staticmethod
     def _end(video: Video, status: str) -> None:

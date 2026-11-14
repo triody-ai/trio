@@ -185,12 +185,12 @@ async def _run(server: Server, request: Request, session: Session, body: dict):
     how = "aborted"  # unless the answer ends of itself, short of the session: the client went
     try:
         async for e in session:
-            if e[0] == "output" and e[2] != text:
-                yield "", None, c.tokens, e[5][1]
+            if e.kind == "output" and e.stream != text:
+                yield "", None, c.tokens, e.data
                 if await request.is_disconnected():
                     return
-            elif e[0] == "output":
-                token = e[5][1][0]
+            elif e.kind == "output":
+                token = e.data[0]
                 if token in sampling["eos"]:
                     text_done = True
                     yield c.flush(), "stop", c.tokens, None
@@ -207,11 +207,11 @@ async def _run(server: Server, request: Request, session: Session, body: dict):
                     yield delta, None, c.tokens, None
                 if await request.is_disconnected():
                     return
-            elif e[0] == "finished":
+            elif e.kind == "finished":
                 if not text_done:
                     yield c.flush(), "length" if c.tokens >= sampling["max_new"] else "stop", c.tokens, None
             else:
-                raise RuntimeError(e[2])
+                raise RuntimeError(e.reason)
     finally:
         session.close(how)  # an answer that stops short of the session (a stop string, a client gone) ends it
 
@@ -456,10 +456,10 @@ async def speech(server: Server, request: Request):
         if fmt == "wav":
             yield wav_header(SAMPLE_RATE)
         async for e in opened:
-            if e[0] == "output":
-                yield e[5][1]
-            elif e[0] == "failed":
-                raise RuntimeError(e[2])
+            if e.kind == "output":
+                yield e.data
+            elif e.kind == "failed":
+                raise RuntimeError(e.reason)
 
     return StreamingResponse(stream(), media_type=f"audio/{fmt}")
 
@@ -485,10 +485,10 @@ async def images(server: Server, request: Request):
 
     async def one(i: int):
         async for e in opened[i]:
-            if e[0] == "output":
-                results[i] = base64.b64encode(e[5][1]).decode()
-            elif e[0] == "failed":
-                raise RuntimeError(e[2])
+            if e.kind == "output":
+                results[i] = base64.b64encode(e.data).decode()
+            elif e.kind == "failed":
+                raise RuntimeError(e.reason)
 
     await asyncio.gather(*(one(i) for i in range(n)))
     return JSONResponse({"created": int(time.time()), "data": [{"b64_json": r} for r in results]})

@@ -349,6 +349,10 @@ fn step_to_py(py: Python<'_>, r: &crate::sched::Step) -> PyResult<Py<Step>> {
 #[pyclass(module = "cesium._core")]
 pub struct PyScheduler {
     inner: Scheduler,
+    /// The events' types (cesium.events): tuples whose places have names.
+    output: Py<PyAny>,
+    finished: Py<PyAny>,
+    failed: Py<PyAny>,
 }
 
 impl PyScheduler {
@@ -365,10 +369,14 @@ impl PyScheduler {
 #[pymethods]
 impl PyScheduler {
     #[new]
-    fn new(arena_bytes: usize, chunk_bytes: usize) -> PyScheduler {
-        PyScheduler {
+    fn new(py: Python<'_>, arena_bytes: usize, chunk_bytes: usize) -> PyResult<PyScheduler> {
+        let events = py.import("cesium.events")?;
+        Ok(PyScheduler {
             inner: Scheduler::new(Arena::new(arena_bytes, chunk_bytes)),
-        }
+            output: events.getattr("Output")?.unbind(),
+            finished: events.getattr("Finished")?.unbind(),
+            failed: events.getattr("Failed")?.unbind(),
+        })
     }
 
     // ----- memory -----
@@ -719,34 +727,24 @@ impl PyScheduler {
                         session,
                         stream,
                         element,
-                    } => PyTuple::new(
-                        py,
-                        [
-                            "output".into_pyobject(py)?.into_any(),
-                            session.into_pyobject(py)?.into_any(),
-                            stream.as_str().into_pyobject(py)?.into_any(),
-                            element.pos.into_pyobject(py)?.into_any(),
-                            element.len.into_pyobject(py)?.into_any(),
-                            payload_to_py(py, &element.payload)?.into_bound(py),
-                        ],
-                    )?,
-                    Event::Finished { session } => PyTuple::new(
-                        py,
-                        [
-                            "finished".into_pyobject(py)?.into_any(),
-                            session.into_pyobject(py)?.into_any(),
-                        ],
-                    )?,
-                    Event::Failed { session, reason } => PyTuple::new(
-                        py,
-                        [
-                            "failed".into_pyobject(py)?.into_any(),
-                            session.into_pyobject(py)?.into_any(),
-                            reason.as_str().into_pyobject(py)?.into_any(),
-                        ],
-                    )?,
+                    } => self.output.bind(py).call1((
+                        "output",
+                        *session,
+                        stream.as_str(),
+                        element.pos,
+                        element.len,
+                        payload_to_py(py, &element.payload)?,
+                    ))?,
+                    Event::Finished { session } => {
+                        self.finished.bind(py).call1(("finished", *session))?
+                    }
+                    Event::Failed { session, reason } => {
+                        self.failed
+                            .bind(py)
+                            .call1(("failed", *session, reason.as_str()))?
+                    }
                 };
-                Ok(t.into_any().unbind())
+                Ok(t.unbind())
             })
             .collect()
     }

@@ -121,9 +121,9 @@ def generate(a: argparse.Namespace) -> None:
 
     def on_event(e):
         nonlocal n
-        if e[0] == "output":
+        if e.kind == "output":
             n += 1
-            sys.stdout.write(detok.push(e[5][1][0]))
+            sys.stdout.write(detok.push(e.data[0]))
             sys.stdout.flush()
 
     sampling = {"max_new": a.max_new, "temperature": a.temperature, "eos": sorted(tok.eos | set(lm.cfg.eos))}
@@ -232,12 +232,12 @@ def _run_h3(a: argparse.Namespace, engine, request, loaded: float, steppers: lis
     t0 = time.perf_counter()
 
     def heard(e) -> None:
-        if e[0] == "output":
-            first.setdefault(e[2], time.perf_counter() - t0)
-            last[e[2]] = time.perf_counter() - t0
-            chunks[e[2]].append(e[5][1])
-        elif e[0] == "failed":
-            failed.append(e[2])
+        if e.kind == "output":
+            first.setdefault(e.stream, time.perf_counter() - t0)
+            last[e.stream] = time.perf_counter() - t0
+            chunks[e.stream].append(e.data)
+        elif e.kind == "failed":
+            failed.append(e.reason)
 
     request.open(engine, on_event=heard)
     while engine.step():

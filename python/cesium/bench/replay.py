@@ -126,6 +126,6 @@ def replay(
             free[worker] = lands
             heapq.heappush(flying, (lands, b.id, b, seconds))
         for e in core.events(now):
-            if e[0] == "output":
-                records.append(Record(e[1], e[2], e[3], (now - opened[e[1]]) / 1e9, e[4]))
+            if e.kind == "output":
+                records.append(Record(e.session, e.stream, e.pos, (now - opened[e.session]) / 1e9, e.len))
     return records

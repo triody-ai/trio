@@ -28,7 +28,7 @@ from .pipeline import Pipeline
 from .stepper import Binding, Stepper
 from .worker import ProcessWorker, Workers
 
-#: ("output", session, stream, pos, len, payload) | ("finished", session) | ("failed", session, reason)
+#: An event, as a session's listener is handed one: an `Output`, a `Finished` or a `Failed` of events.py.
 Event = tuple
 log = logging.getLogger("cesium")
 
@@ -550,10 +550,10 @@ class Engine:
         if self.on_events is not None and events:
             self.on_events(events)
         for e in events:
-            session = e[1]
+            session = e.session
             cb = self.callbacks.get(session)
             if cb is not None:
                 cb(e)
-            if e[0] != "output":
+            if e.kind != "output":
                 self.callbacks.pop(session, None)
                 self._end(session)
