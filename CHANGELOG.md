@@ -2,7 +2,16 @@
 
 ## Unreleased
 
-Nothing yet that someone serving with cesium would notice.
+A request may name a `seed` (`/v1/chat/completions`, `/v1/completions`). What
+a session samples was a function of the session the server happened to give
+it, so the same request drew differently each time and nothing outside could
+ask for an answer again; Qwen2.5-Omni's speech starts from noise drawn the
+same way. With a seed, the draws are the seed's: the same tokens, and the
+same speech. Without one, as before.
+
+`Engine.truncate` rolled a codec back to the wrong place in its input where
+the codec does not make a position of every position it reads (seven tokens
+a frame): it now reads again from the frame the cut fell in.
 
 ## 0.9.0: on time, or refused
 
