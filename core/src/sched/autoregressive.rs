@@ -260,6 +260,32 @@ impl Autoregressive {
         self.num_computed_tokens = cached.min(self.tokens.len().saturating_sub(1));
     }
 
+    /// What a node that reads pages takes of its input for its next step: the pages, a position each, and, for
+    /// a chunk of its prompt, where the chunk ends, which is as far as the input has come.  A chunk's pages are
+    /// those of its placeholders, in order; past its prompt, where a page rides with each token, the one page of
+    /// the next position.
+    fn reads(&self, spec: &Manifest, input: &Stream, room: u32) -> (Vec<PageId>, Option<usize>) {
+        let Some(reading) = &self.reading else {
+            return (Vec::new(), None);
+        };
+        let (tokens, computed) = (&self.tokens, self.num_computed_tokens);
+        if let Some(scope) = holes(tokens, computed, reading) {
+            let end =
+                (computed + room as usize).min(arrived(&tokens[..scope], computed, input.head()));
+            let count = |range: &[i32]| range.iter().filter(|&&t| t < 0).count() as u64;
+            let pages = pages_at(
+                input,
+                count(&tokens[..computed]),
+                count(&tokens[computed..end]),
+            );
+            (pages, Some(end))
+        } else if spec.per_element == 1 && input.head() > reading.consumed {
+            (pages_at(input, reading.consumed, 1), None)
+        } else {
+            (Vec::new(), None)
+        }
+    }
+
     /// The node's next step, with the pages it needs taken from the arena, or None if the arena has none to
     /// give: a chunk of its prompt as far as `room` and its input allow, or the position after what it last
     /// sampled (several, where a decode step may run them on the device).
@@ -273,34 +299,9 @@ impl Autoregressive {
         room: u32,
     ) -> Option<(StepKind, Resource)> {
         let outputs = &pipeline.nodes[n].outputs;
-        // A node that reads pages takes its positions' from its input.  With the pages, where a chunk of
-        // placeholders ends: as far as the input has come.
-        let (read_pages, chunk_end): (Option<Vec<PageId>>, Option<usize>) = match &self.reading {
-            Some(reading) => {
-                let (tokens, num_computed_tokens) = (&self.tokens, &self.num_computed_tokens);
-                let input = &streams[pipeline.nodes[n].inputs[0]];
-                if let Some(scope) = holes(tokens, *num_computed_tokens, reading) {
-                    // The pages of the placeholders in this chunk, in order.
-                    let end = (*num_computed_tokens + room as usize).min(arrived(
-                        &tokens[..scope],
-                        *num_computed_tokens,
-                        input.head(),
-                    ));
-                    let count = |range: &[i32]| range.iter().filter(|&&t| t < 0).count() as u64;
-                    let pages = pages_at(
-                        input,
-                        count(&tokens[..*num_computed_tokens]),
-                        count(&tokens[*num_computed_tokens..end]),
-                    );
-                    (Some(pages), Some(end))
-                } else if spec.per_element == 1 && input.head() > reading.consumed {
-                    // One token a position: the page rides with the token.
-                    (Some(pages_at(input, reading.consumed, 1)), None)
-                } else {
-                    (Some(Vec::new()), None)
-                }
-            }
-            None => (None, None),
+        let (embeds, chunk_end) = match pipeline.nodes[n].inputs.first() {
+            Some(&input) => self.reads(spec, &streams[input], room),
+            None => (Vec::new(), None),
         };
         self.resume(spec, arena);
         let Autoregressive {
@@ -324,7 +325,6 @@ impl Autoregressive {
                 }
             }
         }
-        let embeds = read_pages.unwrap_or_default();
         // Placeholders run as far as their positions have come (the pages taken above are that far).
         let n_tok = match chunk_end {
             Some(end) => end - *num_computed_tokens,
