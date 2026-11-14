@@ -6,7 +6,7 @@ import torch
 from cesium.engine import Engine
 from cesium.models import h3
 from cesium.pipeline import Pipeline
-from support.h3 import LAYER, MB, PROMPT, canvas, denoised_each, reference_hidden, tokens
+from support.h3 import LAYER, MB, PROMPT, Frames, canvas, denoised_each, reference_hidden, tokens
 
 diffusers = pytest.importorskip("diffusers")
 transformers = pytest.importorskip("transformers")
@@ -175,7 +175,7 @@ def test_a_canvas_larger_than_the_pages_is_refused(h3_checkpoint):
 
 def test_draws_read_the_prompt_once_and_each_is_the_video_of_its_seed(h3_checkpoint, h3_fasth3):
     """Three draws of one prompt in one session, on FastH3: the encoder runs once for them all, and draw i is, byte
-    for byte, the mp4 of a session of its own with seed + i."""
+    for byte, the frames and sound of a session of its own with seed + i."""
 
     root, _ = h3_checkpoint
     bundle, _ = h3_fasth3
@@ -183,7 +183,7 @@ def test_draws_read_the_prompt_once_and_each_is_the_video_of_its_seed(h3_checkpo
     engine = Engine("cpu", memory=256 * MB)
     engine.add(h3.H3(str(root), c, dtype=torch.float32, student=h3.Student.load(bundle)))
     engine.add(h3.Encoder(str(root), torch.float32, tokens_per_page=4))
-    engine.add(h3.Decoder(str(root), c, torch.float32))
+    engine.add(Frames(str(root), c, torch.float32))
     requests = h3.Requests(root)
     batches = []
     engine.on_batch.append(lambda stepper, sessions, seconds: batches.append(stepper))

@@ -10,7 +10,7 @@ from cesium.engine import Engine
 from cesium.models import h3
 from cesium.pipeline import Pipeline
 from cesium.stepper import Binding
-from support.h3 import MB, PROMPT, Latents, canvas, denoised, fl2va, tokens
+from support.h3 import MB, PROMPT, Frames, Latents, canvas, denoised, fl2va, tokens
 
 diffusers = pytest.importorskip("diffusers")
 transformers = pytest.importorskip("transformers")
@@ -65,22 +65,8 @@ def test_the_sequence_split_over_devices_denoises_as_one_does(h3_checkpoint, dev
     torch.testing.assert_close(denoised(root, devices), denoised(root, 1), rtol=1e-5, atol=1e-5)
 
 
-class Raw:
-    """A writer of raw frames, a clip at a time, and the sound after them."""
-
-    def __init__(self, sound):
-        self.sound = sound
-
-    def frames(self, frames):
-        return frames.tobytes()
-
-    def close(self):
-        return self.sound.cpu().numpy().tobytes()
-
-
-class Frames(h3.Decoder):
-    """The decoder with tiles small enough that a test canvas has several (three of 32 pixels over 64), writing
-    its raw frames and sound rather than an mp4."""
+class Tiled(Frames):
+    """The decoder with tiles small enough that a test canvas has several (three of 32 pixels over 64)."""
 
     def bind(self, b: Binding) -> None:
         super().bind(b)
@@ -90,9 +76,6 @@ class Frames(h3.Decoder):
             tile_sample_min_overlap_height=16,
             tile_sample_min_overlap_width=16,
         )
-
-    def open(self, cv, sound):
-        return Raw(sound)
 
 
 @functools.cache
@@ -104,7 +87,7 @@ def decoded(root, devices: int) -> bytes:
     with Engine(",".join(["cpu"] * devices), memory=256 * MB, processes=devices > 1) as engine:
         engine.add(h3.H3(str(root), c, steps=4, dtype=torch.float32))
         engine.add(h3.Encoder(str(root), torch.float32, tokens_per_page=4))
-        engine.add(Frames(str(root), c, torch.float32), device=tuple(range(devices)))
+        engine.add(Tiled(str(root), c, torch.float32), device=tuple(range(devices)))
         events = []
         engine.open(
             pipeline.h3(),
@@ -121,7 +104,7 @@ def decoded(root, devices: int) -> bytes:
 @pytest.mark.parametrize("draws", [2, 3])
 def test_draws_side_by_side_a_device_each_are_the_draws_one_device_makes(h3_checkpoint, h3_fasth3, draws):
     """Split by rows over two CPU worker processes, the transformer and the decoder take a draw a device (three:
-    two on one): every draw's mp4 is, byte for byte, the one a single device makes."""
+    two on one): every draw's frames and sound are, byte for byte, those a single device makes."""
     root, _ = h3_checkpoint
     bundle, _ = h3_fasth3
     c = canvas(root)
@@ -140,7 +123,7 @@ def test_draws_side_by_side_a_device_each_are_the_draws_one_device_makes(h3_chec
             every = tuple(range(devices))
             engine.add(h3.H3(str(root), c, dtype=torch.float32, student=h3.Student.load(bundle), split=split), every)
             engine.add(h3.Encoder(str(root), torch.float32, tokens_per_page=4))
-            engine.add(h3.Decoder(str(root), c, torch.float32, split="rows" if devices > 1 else "tiles"), every)
+            engine.add(Frames(str(root), c, torch.float32, split="rows" if devices > 1 else "tiles"), every)
             request.open(engine, on_event=lambda e: e[0] == "output" and out.setdefault(e[2], []).append(e[5][1]))
             while engine.step():
                 pass

@@ -254,6 +254,28 @@ class Latents(Stepper):
         return outs
 
 
+class Raw:
+    """A writer of raw frames, a clip at a time, and the sound after them."""
+
+    def __init__(self, sound):
+        self.sound = sound
+
+    def frames(self, frames):
+        return frames.tobytes()
+
+    def close(self):
+        return self.sound.cpu().numpy().tobytes()
+
+
+class Frames(h3.Decoder):
+    """The decoder writing its frames and its sound as it made them, not an mp4 of them.  What two runs are compared
+    by: x264 does not write the same file of the same frames twice (its threads, on a machine that is busy), so
+    a file says nothing of whether the frames were the same."""
+
+    def open(self, cv, sound):
+        return Raw(sound)
+
+
 def denoised(root, devices: int, kind: str = "cpu", dtype: torch.dtype = torch.float32) -> torch.Tensor:
     """The latents three steps make, with the transformer on `devices` worker processes; on one, in this one."""
     c = canvas(root)
