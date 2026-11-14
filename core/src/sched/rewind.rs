@@ -11,10 +11,10 @@ impl Scheduler {
             .sessions
             .iter()
             .filter(|(&id, r)| {
+                let decoders = || r.nodes.iter().filter_map(NodeState::autoregressive);
                 id != keep
-                    && r.nodes
-                        .iter()
-                        .any(|s| matches!(s, NodeState::Autoregressive(Autoregressive { pages, .. }) if !pages.is_empty()))
+                    && decoders().all(Autoregressive::restartable)
+                    && decoders().any(|node| node.num_computed_tokens > 0)
             })
             .max_by_key(|(_, r)| r.seq)
             .map(|(&id, _)| id);
@@ -46,28 +46,8 @@ impl Scheduler {
         self.counts.preemptions += 1;
         let session = self.sessions.get_mut(&id).unwrap();
         for (n, state) in session.nodes.iter_mut().enumerate() {
-            if let NodeState::Autoregressive(Autoregressive {
-                num_computed_tokens,
-                pages,
-                base,
-                state: resident,
-                indexed,
-                ..
-            }) = state
-            {
-                let spec = &self.steppers[session.steppers[n]].spec;
-                let class = spec.kv_class.unwrap();
-                for p in pages.drain(..) {
-                    self.arena.free(class, p);
-                }
-                if let Some((state_class, _)) = spec.state_pages {
-                    for p in resident.drain(..) {
-                        self.arena.free(state_class, p);
-                    }
-                }
-                *num_computed_tokens = 0;
-                *base = 0;
-                *indexed = 0;
+            if let NodeState::Autoregressive(node) = state {
+                node.forget(&self.steppers[session.steppers[n]].spec, &mut self.arena);
             }
         }
         true
@@ -94,12 +74,10 @@ impl Scheduler {
             return Err("cannot truncate a node that writes more than one stream".into());
         }
         match &session.nodes[n] {
-            NodeState::Autoregressive(Autoregressive {
-                reading: Some(_), ..
-            }) => return Err("cannot truncate a node that reads pages".into()),
-            NodeState::Denoise(Denoise { .. }) => {
-                return Err("cannot truncate a denoising node".into())
+            NodeState::Autoregressive(node) if !node.restartable() => {
+                return Err("cannot truncate a node that reads pages".into())
             }
+            NodeState::Denoise(_) => return Err("cannot truncate a denoising node".into()),
             _ => {}
         }
         session
@@ -118,54 +96,9 @@ impl Scheduler {
         let session = self.sessions.get_mut(&id).unwrap();
         let spec = self.steppers[session.steppers[n]].spec.clone();
         match &mut session.nodes[n] {
-            NodeState::Autoregressive(Autoregressive {
-                tokens,
-                num_computed_tokens,
-                pages,
-                base,
-                state,
-                indexed,
-                hashes,
-                generated,
-                done,
-                ..
-            }) => {
-                // Output position p is generated token p.
-                let prompt = tokens.len() - *generated as usize;
-                let keep = prompt + head as usize;
-                tokens.truncate(keep);
-                hashes.truncate(keep / spec.tokens_per_page as usize);
-                *generated = head as u32;
-                // The kept last token is re-run to regenerate its logits.
-                *num_computed_tokens = (*num_computed_tokens).min(keep - 1);
-                if let Some((state_class, _)) = spec.state_pages {
-                    // Recurrent state cannot be rewound: recompute from the start.
-                    *num_computed_tokens = 0;
-                    for p in state.drain(..) {
-                        self.arena.free(state_class, p);
-                    }
-                }
-                let (class, tpp) = (spec.kv_class.unwrap(), spec.tokens_per_page);
-                if *num_computed_tokens < *base {
-                    // Before what a context bound kept: from the start again.
-                    *num_computed_tokens = 0;
-                    *base = 0;
-                    for p in pages.drain(..) {
-                        self.arena.free(class, p);
-                    }
-                }
-                let need = num_computed_tokens.div_ceil(tpp as usize) - *base / tpp as usize;
-                *indexed = (*indexed).min(need);
-                for p in pages.drain(need..) {
-                    self.arena.free(class, p);
-                }
-                *done = false;
-            }
-            NodeState::Window(Window { consumed, done, .. }) => {
-                *consumed = (*consumed).min(head);
-                *done = false;
-            }
-            NodeState::Denoise(Denoise { .. }) => unreachable!("refused by rewindable"),
+            NodeState::Autoregressive(node) => node.rewind(head, &spec, &mut self.arena),
+            NodeState::Window(node) => node.rewind(head),
+            NodeState::Denoise(_) => unreachable!("refused by rewindable"),
         }
         let downstream: Vec<(usize, u64)> = session
             .pipeline

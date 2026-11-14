@@ -148,4 +148,10 @@ impl Window {
             done: false,
         })
     }
+
+    /// Rolled back to `head` positions of output: it reads again from there.
+    pub(super) fn rewind(&mut self, head: u64) {
+        self.consumed = self.consumed.min(head);
+        self.done = false;
+    }
 }

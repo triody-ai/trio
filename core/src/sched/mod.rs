@@ -459,6 +459,14 @@ impl NodeState {
         })
     }
 
+    /// The node, if it advances a token at a time.
+    fn autoregressive(&self) -> Option<&Autoregressive> {
+        match self {
+            NodeState::Autoregressive(node) => Some(node),
+            _ => None,
+        }
+    }
+
     fn done(&self) -> bool {
         match self {
             NodeState::Autoregressive(Autoregressive { done, .. })

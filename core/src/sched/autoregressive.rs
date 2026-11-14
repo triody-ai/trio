@@ -504,4 +504,72 @@ impl Autoregressive {
             None => Ok(()),
         }
     }
+
+    /// Whether the node can start over from its prompt: one that reads pages cannot, the pages are gone.
+    pub(super) fn restartable(&self) -> bool {
+        self.reading.is_none()
+    }
+
+    /// Preempted: its pages go back to the arena, and it starts over from its prompt when it next runs.
+    pub(super) fn forget(&mut self, spec: &Manifest, arena: &mut Arena) {
+        let class = spec.kv_class.unwrap();
+        for p in self.pages.drain(..) {
+            arena.free(class, p);
+        }
+        if let Some((state_class, _)) = spec.state_pages {
+            for p in self.state.drain(..) {
+                arena.free(state_class, p);
+            }
+        }
+        self.num_computed_tokens = 0;
+        self.base = 0;
+        self.indexed = 0;
+    }
+
+    /// Rolled back to `head` positions of output: what it said after them is unsaid, and the pages of it go
+    /// back.  It resumes from there.
+    pub(super) fn rewind(&mut self, head: u64, spec: &Manifest, arena: &mut Arena) {
+        let Autoregressive {
+            tokens,
+            num_computed_tokens,
+            pages,
+            base,
+            state,
+            indexed,
+            hashes,
+            generated,
+            done,
+            ..
+        } = self;
+        // Output position p is generated token p.
+        let prompt = tokens.len() - *generated as usize;
+        let keep = prompt + head as usize;
+        tokens.truncate(keep);
+        hashes.truncate(keep / spec.tokens_per_page as usize);
+        *generated = head as u32;
+        // The kept last token is re-run to regenerate its logits.
+        *num_computed_tokens = (*num_computed_tokens).min(keep - 1);
+        if let Some((state_class, _)) = spec.state_pages {
+            // Recurrent state cannot be rewound: recompute from the start.
+            *num_computed_tokens = 0;
+            for p in state.drain(..) {
+                arena.free(state_class, p);
+            }
+        }
+        let (class, tpp) = (spec.kv_class.unwrap(), spec.tokens_per_page);
+        if *num_computed_tokens < *base {
+            // Before what a context bound kept: from the start again.
+            *num_computed_tokens = 0;
+            *base = 0;
+            for p in pages.drain(..) {
+                arena.free(class, p);
+            }
+        }
+        let need = num_computed_tokens.div_ceil(tpp as usize) - *base / tpp as usize;
+        *indexed = (*indexed).min(need);
+        for p in pages.drain(need..) {
+            arena.free(class, p);
+        }
+        *done = false;
+    }
 }
