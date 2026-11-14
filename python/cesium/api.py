@@ -15,6 +15,7 @@ import os
 import threading
 import time
 import uuid
+from functools import partial
 
 import numpy as np
 from starlette.applications import Starlette
@@ -246,294 +247,301 @@ def refuse(message: str, status: int = 400) -> JSONResponse:
     return JSONResponse({"error": {"message": message, "type": "invalid_request_error"}}, status_code=status)
 
 
-def create_app(server: Server, api_key: str | None = None) -> Starlette:
-    def no_text():
-        return refuse("server has no language model")
+def no_text() -> JSONResponse:
+    return refuse("server has no language model")
 
-    async def models(_: Request):
-        pipelines = [
-            name
-            for name, p in (
-                ("text", server.text_pipeline),
-                ("speech", server.speech_pipeline),
-                ("image", server.image_pipeline),
-                ("omni", server.omni_pipeline),
-            )
-            if p
-        ]
-        inputs = [
-            name
-            for name, p in (
-                ("text", server.text_pipeline),
-                ("audio", server.media_pipelines),
-                ("image", server.media_pipelines),
-            )
-            if p
-        ]
-        if server.duplex_pipeline is not None:
-            pipelines.append("realtime")
-        return JSONResponse(
-            {
-                "object": "list",
-                "data": [
-                    {
-                        "id": server.model,
-                        "object": "model",
-                        "owned_by": "cesium",
-                        "pipelines": pipelines,
-                        "inputs": inputs,
-                        "voices": server.voices,
-                    }
-                ],
-            }
+
+async def models(server: Server, _: Request):
+    pipelines = [
+        name
+        for name, p in (
+            ("text", server.text_pipeline),
+            ("speech", server.speech_pipeline),
+            ("image", server.image_pipeline),
+            ("omni", server.omni_pipeline),
         )
-
-    async def chat(request: Request):
-        if server.text_pipeline is None:
-            return no_text()
-        body = await request.json()
-        voice = fmt = None
-        try:
-            # Decoding and resampling media is work: off the event loop, so other streams keep flowing.
-            messages, media = await asyncio.to_thread(_media, server, body.get("messages"))
-        except ValueError as e:
-            return refuse(str(e))
-        if "audio" in (body.get("modalities") or []):
-            # OpenAI's audio chat: the text goes into the audio transcript, the speech is base64 in the message.
-            if server.omni_pipeline is None:
-                return refuse(
-                    f"{server.model} does not speak (an omni model does: cesium serve {catalog.BY['qwen3-omni'].model})"
-                )
-            if _stops(body):
-                return refuse("stop strings cannot cut speech")
-            audio = body.get("audio") or {}
-            fmt = audio.get("format", "wav")
-            if fmt not in ("wav", "pcm16"):
-                return refuse("audio.format must be wav or pcm16")
-            want = str(audio.get("voice", server.voices[0]))
-            voice = next((n for n in server.voices if n.lower() == want.lower()), None)
-            if voice is None:
-                return refuse(f"audio.voice must be one of {server.voices}")
-            if server.system_prompt and not any(m["role"] == "system" for m in messages):
-                messages = [{"role": "system", "content": server.system_prompt}, *messages]
-        text = server.tok.chat(messages, add_generation_prompt=True)
-        prompt = server.tok.encode(text)
-        try:
-            submission = _request(server, prompt, body, voice, media)
-        except ValueError as e:
-            return refuse(str(e))
-        opened = Session(server, *submission)
-        n_prompt = len(opened.prompts[_lm(opened.pipeline)][1])  # with the clips' and images' positions
-        session = f"chatcmpl-{uuid.uuid4().hex[:24]}"
-        aid = f"audio_{uuid.uuid4().hex[:24]}"
-        created = int(time.time())
-
-        def encode(pcm: bytes, header: bytes = b"") -> str:
-            return base64.b64encode(header + pcm).decode()
-
-        def chunk(delta: dict, finish, modality: str | None = None):
-            # `modality` says what a chunk carries, as vLLM-Omni's server and benchmark client have it.
-            out = {
-                "id": session,
-                "object": "chat.completion.chunk",
-                "created": created,
-                "model": server.model,
-                "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
-            }
-            return out if modality is None else {**out, "modality": modality}
-
-        if body.get("stream"):
-
-            async def stream():
-                yield _sse(chunk({"role": "assistant", "content": ""}, None))
-                finish = "stop"
-                async for delta, f, _, pcm in _run(server, request, opened, body):
-                    if delta:
-                        yield _sse(
-                            chunk(
-                                {"content": delta} if voice is None else {"audio": {"id": aid, "transcript": delta}},
-                                None,
-                                "text",
-                            )
-                        )
-                    if pcm is not None:
-                        # A streamed wav chunk is a file of its own, so a player (or a benchmark) can take each as it comes.
-                        header = wav_header(server.sample_rate, data_bytes=len(pcm)) if fmt == "wav" else b""
-                        yield _sse(chunk({"audio": {"id": aid, "data": encode(pcm, header)}}, None, "audio"))
-                    finish = f or finish
-                yield _sse(chunk({}, finish))
-                yield b"data: [DONE]\n\n"
-
-            return StreamingResponse(stream(), media_type="text/event-stream")
-
-        text, finish, n, speech = "", "stop", 0, b""
-        async for delta, f, n, pcm in _run(server, request, opened, body):  # noqa: B007  (the last n is the count)
-            text += delta
-            finish = f or finish
-            speech += pcm or b""
-        message = {"role": "assistant", "content": text}
-        if voice is not None:
-            header = wav_header(server.sample_rate, data_bytes=len(speech)) if fmt == "wav" else b""
-            message = {
-                "role": "assistant",
-                "content": None,
-                "audio": {"id": aid, "data": encode(speech, header), "transcript": text},
-            }
-        return JSONResponse(
-            {
-                "id": session,
-                "object": "chat.completion",
-                "created": created,
-                "model": server.model,
-                "choices": [{"index": 0, "message": message, "finish_reason": finish}],
-                "usage": {"prompt_tokens": n_prompt, "completion_tokens": n, "total_tokens": n_prompt + n},
-            }
+        if p
+    ]
+    inputs = [
+        name
+        for name, p in (
+            ("text", server.text_pipeline),
+            ("audio", server.media_pipelines),
+            ("image", server.media_pipelines),
         )
+        if p
+    ]
+    if server.duplex_pipeline is not None:
+        pipelines.append("realtime")
+    return JSONResponse(
+        {
+            "object": "list",
+            "data": [
+                {
+                    "id": server.model,
+                    "object": "model",
+                    "owned_by": "cesium",
+                    "pipelines": pipelines,
+                    "inputs": inputs,
+                    "voices": server.voices,
+                }
+            ],
+        }
+    )
 
-    async def completions(request: Request):
-        if server.text_pipeline is None:
-            return no_text()
-        body = await request.json()
-        p = body["prompt"]
-        prompt = p if isinstance(p, list) else server.tok.encode(p)
-        try:
-            submission = _request(server, prompt, body, None)
-        except TooLong as e:
-            return refuse(str(e))
-        opened = Session(server, *submission)
-        session = f"cmpl-{uuid.uuid4().hex[:24]}"
-        created = int(time.time())
 
-        def obj(text, finish, kind="text_completion"):
-            return {
-                "id": session,
-                "object": kind,
-                "created": created,
-                "model": server.model,
-                "choices": [{"index": 0, "text": text, "finish_reason": finish}],
-            }
+async def chat(server: Server, request: Request):
+    if server.text_pipeline is None:
+        return no_text()
+    body = await request.json()
+    voice = fmt = None
+    try:
+        # Decoding and resampling media is work: off the event loop, so other streams keep flowing.
+        messages, media = await asyncio.to_thread(_media, server, body.get("messages"))
+    except ValueError as e:
+        return refuse(str(e))
+    if "audio" in (body.get("modalities") or []):
+        # OpenAI's audio chat: the text goes into the audio transcript, the speech is base64 in the message.
+        if server.omni_pipeline is None:
+            return refuse(
+                f"{server.model} does not speak (an omni model does: cesium serve {catalog.BY['qwen3-omni'].model})"
+            )
+        if _stops(body):
+            return refuse("stop strings cannot cut speech")
+        audio = body.get("audio") or {}
+        fmt = audio.get("format", "wav")
+        if fmt not in ("wav", "pcm16"):
+            return refuse("audio.format must be wav or pcm16")
+        want = str(audio.get("voice", server.voices[0]))
+        voice = next((n for n in server.voices if n.lower() == want.lower()), None)
+        if voice is None:
+            return refuse(f"audio.voice must be one of {server.voices}")
+        if server.system_prompt and not any(m["role"] == "system" for m in messages):
+            messages = [{"role": "system", "content": server.system_prompt}, *messages]
+    text = server.tok.chat(messages, add_generation_prompt=True)
+    prompt = server.tok.encode(text)
+    try:
+        submission = _request(server, prompt, body, voice, media)
+    except ValueError as e:
+        return refuse(str(e))
+    opened = Session(server, *submission)
+    n_prompt = len(opened.prompts[_lm(opened.pipeline)][1])  # with the clips' and images' positions
+    session = f"chatcmpl-{uuid.uuid4().hex[:24]}"
+    aid = f"audio_{uuid.uuid4().hex[:24]}"
+    created = int(time.time())
 
-        if body.get("stream"):
+    def encode(pcm: bytes, header: bytes = b"") -> str:
+        return base64.b64encode(header + pcm).decode()
 
-            async def stream():
-                async for delta, finish, _, _ in _run(server, request, opened, body):
-                    if delta or finish:
-                        yield _sse(obj(delta, finish))
-                yield b"data: [DONE]\n\n"
+    def chunk(delta: dict, finish, modality: str | None = None):
+        # `modality` says what a chunk carries, as vLLM-Omni's server and benchmark client have it.
+        out = {
+            "id": session,
+            "object": "chat.completion.chunk",
+            "created": created,
+            "model": server.model,
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+        }
+        return out if modality is None else {**out, "modality": modality}
 
-            return StreamingResponse(stream(), media_type="text/event-stream")
-
-        text, finish = "", "stop"
-        async for delta, f, _, _ in _run(server, request, opened, body):
-            text += delta
-            finish = f or finish
-        return JSONResponse(obj(text, finish))
-
-    async def speech(request: Request):
-        if server.speech_pipeline is None:
-            return refuse("server has no speech pipeline")
-        from .models.snac import ORPHEUS_SAMPLING, SAMPLE_RATE, orpheus_prompt
-
-        body = await request.json()
-        prompt = orpheus_prompt(server.tok, body["input"], body.get("voice", "tara"))
-        sampling = dict(ORPHEUS_SAMPLING)
-        for k in ("temperature", "top_p", "repetition_penalty"):
-            if k in body:
-                sampling[k] = float(body[k])
-        fmt = body.get("response_format", "wav")
-        if fmt not in ("wav", "pcm"):
-            return refuse("response_format must be wav or pcm")
-        # Every sample inherits a deadline from when playback starts.
-        clocks = {server.speech_pipeline.outputs[0].name: server.playback()}
-        lm = server.lm.manifest.name
-        opened = Session(server, server.speech_pipeline, {lm: ("tokens", prompt)}, {lm: sampling}, clocks)
+    if body.get("stream"):
 
         async def stream():
-            if fmt == "wav":
-                yield wav_header(SAMPLE_RATE)
-            async for e in opened:
-                if e[0] == "output":
-                    yield e[5][1]
-                elif e[0] == "failed":
-                    raise RuntimeError(e[2])
+            yield _sse(chunk({"role": "assistant", "content": ""}, None))
+            finish = "stop"
+            async for delta, f, _, pcm in _run(server, request, opened, body):
+                if delta:
+                    yield _sse(
+                        chunk(
+                            {"content": delta} if voice is None else {"audio": {"id": aid, "transcript": delta}},
+                            None,
+                            "text",
+                        )
+                    )
+                if pcm is not None:
+                    # A streamed wav chunk is a file of its own, so a player (or a benchmark) can take each as it comes.
+                    header = wav_header(server.sample_rate, data_bytes=len(pcm)) if fmt == "wav" else b""
+                    yield _sse(chunk({"audio": {"id": aid, "data": encode(pcm, header)}}, None, "audio"))
+                finish = f or finish
+            yield _sse(chunk({}, finish))
+            yield b"data: [DONE]\n\n"
 
-        return StreamingResponse(stream(), media_type=f"audio/{fmt}")
+        return StreamingResponse(stream(), media_type="text/event-stream")
 
-    async def images(request: Request):
-        if server.image_pipeline is None:
-            return refuse("server has no image pipeline")
-        body = await request.json()
-        # Class-conditional DiT: the prompt is an ImageNet class index.
-        try:
-            label = int(body["prompt"])
-        except (KeyError, ValueError):
-            return refuse("prompt must be an ImageNet class index")
-        n = int(body.get("n", 1))
-        seed = body.get("seed")
-        results = [None] * n
-        # Every picture's session is opened before any is waited for: refused one, the request is refused, and
-        # the ones that were opened are dropped with the list.
-        opened = [
-            Session(
-                server, server.image_pipeline, {"dit": ("tokens", [label] if seed is None else [label, int(seed) + i])}
-            )
-            for i in range(n)
-        ]
+    text, finish, n, speech = "", "stop", 0, b""
+    async for delta, f, n, pcm in _run(server, request, opened, body):  # noqa: B007  (the last n is the count)
+        text += delta
+        finish = f or finish
+        speech += pcm or b""
+    message = {"role": "assistant", "content": text}
+    if voice is not None:
+        header = wav_header(server.sample_rate, data_bytes=len(speech)) if fmt == "wav" else b""
+        message = {
+            "role": "assistant",
+            "content": None,
+            "audio": {"id": aid, "data": encode(speech, header), "transcript": text},
+        }
+    return JSONResponse(
+        {
+            "id": session,
+            "object": "chat.completion",
+            "created": created,
+            "model": server.model,
+            "choices": [{"index": 0, "message": message, "finish_reason": finish}],
+            "usage": {"prompt_tokens": n_prompt, "completion_tokens": n, "total_tokens": n_prompt + n},
+        }
+    )
 
-        async def one(i: int):
-            async for e in opened[i]:
-                if e[0] == "output":
-                    results[i] = base64.b64encode(e[5][1]).decode()
-                elif e[0] == "failed":
-                    raise RuntimeError(e[2])
 
-        await asyncio.gather(*(one(i) for i in range(n)))
-        return JSONResponse({"created": int(time.time()), "data": [{"b64_json": r} for r in results]})
+async def completions(server: Server, request: Request):
+    if server.text_pipeline is None:
+        return no_text()
+    body = await request.json()
+    p = body["prompt"]
+    prompt = p if isinstance(p, list) else server.tok.encode(p)
+    try:
+        submission = _request(server, prompt, body, None)
+    except TooLong as e:
+        return refuse(str(e))
+    opened = Session(server, *submission)
+    session = f"cmpl-{uuid.uuid4().hex[:24]}"
+    created = int(time.time())
 
-    async def journal(request: Request):
-        """What the engine did since this was last asked (cesium/bench/explain.py: summary), and a fresh page.  Only
-        on a server started with CESIUM_JOURNAL set: the journal keeps what every batch made."""
-        from .bench.explain import summary
+    def obj(text, finish, kind="text_completion"):
+        return {
+            "id": session,
+            "object": kind,
+            "created": created,
+            "model": server.model,
+            "choices": [{"index": 0, "text": text, "finish_reason": finish}],
+        }
 
-        core = server.engine.core
-        with server.engine.lock:
-            out = summary(core) if core.recording else None
-            core.start()
-        import torch
+    if body.get("stream"):
 
-        if out is not None:
-            # What each thread of this process spent on a CPU since last asked, as the kernel counts it: the
-            # event loop's share and the steppers' are one interpreter's, and this is how much each took of it.
-            from pathlib import Path
+        async def stream():
+            async for delta, finish, _, _ in _run(server, request, opened, body):
+                if delta or finish:
+                    yield _sse(obj(delta, finish))
+            yield b"data: [DONE]\n\n"
 
-            tick, now = os.sysconf("SC_CLK_TCK"), {}
-            for t in threading.enumerate():
-                try:
-                    f = Path(f"/proc/self/task/{t.native_id}/stat").read_text().rsplit(")", 1)[1].split()
-                    now[t.name] = now.get(t.name, 0.0) + (int(f[11]) + int(f[12])) / tick
-                except (OSError, IndexError, ValueError):
-                    pass
-            out["cpu_seconds"] = {
-                n: round(v - server.cpu.get(n, 0.0), 2) for n, v in now.items() if v - server.cpu.get(n, 0.0) >= 0.05
-            }
-            server.cpu = now
-        if out is not None and torch.cuda.is_available():
-            stats = torch.cuda.memory_stats()
-            now = {k: stats.get(k, 0) for k in ("num_device_alloc", "num_alloc_retries", "num_ooms")}
-            out["allocator"] = {k: v - server.allocator.get(k, 0) for k, v in now.items()}  # since last asked
-            server.allocator = now
-        return JSONResponse(out)
+        return StreamingResponse(stream(), media_type="text/event-stream")
 
+    text, finish = "", "stop"
+    async for delta, f, _, _ in _run(server, request, opened, body):
+        text += delta
+        finish = f or finish
+    return JSONResponse(obj(text, finish))
+
+
+async def speech(server: Server, request: Request):
+    if server.speech_pipeline is None:
+        return refuse("server has no speech pipeline")
+    from .models.snac import ORPHEUS_SAMPLING, SAMPLE_RATE, orpheus_prompt
+
+    body = await request.json()
+    prompt = orpheus_prompt(server.tok, body["input"], body.get("voice", "tara"))
+    sampling = dict(ORPHEUS_SAMPLING)
+    for k in ("temperature", "top_p", "repetition_penalty"):
+        if k in body:
+            sampling[k] = float(body[k])
+    fmt = body.get("response_format", "wav")
+    if fmt not in ("wav", "pcm"):
+        return refuse("response_format must be wav or pcm")
+    # Every sample inherits a deadline from when playback starts.
+    clocks = {server.speech_pipeline.outputs[0].name: server.playback()}
+    lm = server.lm.manifest.name
+    opened = Session(server, server.speech_pipeline, {lm: ("tokens", prompt)}, {lm: sampling}, clocks)
+
+    async def stream():
+        if fmt == "wav":
+            yield wav_header(SAMPLE_RATE)
+        async for e in opened:
+            if e[0] == "output":
+                yield e[5][1]
+            elif e[0] == "failed":
+                raise RuntimeError(e[2])
+
+    return StreamingResponse(stream(), media_type=f"audio/{fmt}")
+
+
+async def images(server: Server, request: Request):
+    if server.image_pipeline is None:
+        return refuse("server has no image pipeline")
+    body = await request.json()
+    # Class-conditional DiT: the prompt is an ImageNet class index.
+    try:
+        label = int(body["prompt"])
+    except (KeyError, ValueError):
+        return refuse("prompt must be an ImageNet class index")
+    n = int(body.get("n", 1))
+    seed = body.get("seed")
+    results = [None] * n
+    # Every picture's session is opened before any is waited for: refused one, the request is refused, and
+    # the ones that were opened are dropped with the list.
+    opened = [
+        Session(server, server.image_pipeline, {"dit": ("tokens", [label] if seed is None else [label, int(seed) + i])})
+        for i in range(n)
+    ]
+
+    async def one(i: int):
+        async for e in opened[i]:
+            if e[0] == "output":
+                results[i] = base64.b64encode(e[5][1]).decode()
+            elif e[0] == "failed":
+                raise RuntimeError(e[2])
+
+    await asyncio.gather(*(one(i) for i in range(n)))
+    return JSONResponse({"created": int(time.time()), "data": [{"b64_json": r} for r in results]})
+
+
+async def journal(server: Server, request: Request):
+    """What the engine did since this was last asked (cesium/bench/explain.py: summary), and a fresh page.  Only
+    on a server started with CESIUM_JOURNAL set: the journal keeps what every batch made."""
+    from .bench.explain import summary
+
+    core = server.engine.core
+    with server.engine.lock:
+        out = summary(core) if core.recording else None
+        core.start()
+    import torch
+
+    if out is not None:
+        # What each thread of this process spent on a CPU since last asked, as the kernel counts it: the
+        # event loop's share and the steppers' are one interpreter's, and this is how much each took of it.
+        from pathlib import Path
+
+        tick, now = os.sysconf("SC_CLK_TCK"), {}
+        for t in threading.enumerate():
+            try:
+                f = Path(f"/proc/self/task/{t.native_id}/stat").read_text().rsplit(")", 1)[1].split()
+                now[t.name] = now.get(t.name, 0.0) + (int(f[11]) + int(f[12])) / tick
+            except (OSError, IndexError, ValueError):
+                pass
+        out["cpu_seconds"] = {
+            n: round(v - server.cpu.get(n, 0.0), 2) for n, v in now.items() if v - server.cpu.get(n, 0.0) >= 0.05
+        }
+        server.cpu = now
+    if out is not None and torch.cuda.is_available():
+        stats = torch.cuda.memory_stats()
+        now = {k: stats.get(k, 0) for k in ("num_device_alloc", "num_alloc_retries", "num_ooms")}
+        out["allocator"] = {k: v - server.allocator.get(k, 0) for k, v in now.items()}  # since last asked
+        server.allocator = now
+    return JSONResponse(out)
+
+
+def create_app(server: Server, api_key: str | None = None) -> Starlette:
+    """The app of a server: every server's front (`front.app`), and behind it this server's routes, each a function
+    above (or `calls.realtime`) handed the server."""
     app = front.app(
         server.engine,
         [
-            *([Route("/journal", journal)] if os.environ.get("CESIUM_JOURNAL") else []),
-            Route("/v1/models", models),
-            Route("/v1/chat/completions", chat, methods=["POST"]),
-            Route("/v1/completions", completions, methods=["POST"]),
-            Route("/v1/audio/speech", speech, methods=["POST"]),
-            Route("/v1/images/generations", images, methods=["POST"]),
-            WebSocketRoute("/v1/realtime", realtime(server)),
+            *([Route("/journal", partial(journal, server))] if os.environ.get("CESIUM_JOURNAL") else []),
+            Route("/v1/models", partial(models, server)),
+            Route("/v1/chat/completions", partial(chat, server), methods=["POST"]),
+            Route("/v1/completions", partial(completions, server), methods=["POST"]),
+            Route("/v1/audio/speech", partial(speech, server), methods=["POST"]),
+            Route("/v1/images/generations", partial(images, server), methods=["POST"]),
+            WebSocketRoute("/v1/realtime", partial(realtime, server)),
         ],
         api_key,
     )
