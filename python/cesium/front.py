@@ -1,7 +1,7 @@
 """The front of a server: what every one has, whatever it serves.
 
-A server makes text, speech, pictures, calls or videos, and each of those has its endpoints (server.py,
-videos.py).  Between the engine behind them and the layers outside it (a gateway, a load balancer, whoever
+A server makes text, speech, pictures, calls or videos, and each of those has its endpoints (api.py,
+calls.py, videos.py).  Between the engine behind them and the layers outside it (a gateway, a load balancer, whoever
 restarts the process) stands the same thing every time, and it is here: what a session refused at the door
 is told, the two questions a process is asked from outside, whether it is alive and whether it takes
 sessions, what it has to show for itself, and how it leaves.

@@ -17,7 +17,7 @@ pytest.importorskip("moshi")
 pytest.importorskip("livekit.agents")
 from livekit import rtc
 
-from cesium.server import create_app
+from cesium.api import create_app
 from support.calls import emptied
 
 spec = importlib.util.spec_from_file_location(

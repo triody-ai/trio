@@ -9,10 +9,11 @@ import torch
 from starlette.testclient import TestClient
 
 from cesium import pipeline
+from cesium.api import create_app
 from cesium.engine import Engine
 from cesium.front import REFUSALS
 from cesium.models.llama import Llama
-from cesium.server import Server, Session, create_app
+from cesium.server import Server, Session
 from support.llama import make
 from support.serving import make_tokenizer, session_log
 
@@ -270,7 +271,7 @@ def test_a_call_is_cut_to_the_servers_beat():
     """A call's microphone as the beat takes it.  20 ms at a time: the first frame is made up with silence, after
     which every beat finds a frame.  A whole frame at a time: there is nothing to trim, and the call's frame
     waits for the beat."""
-    from cesium.server import Mic
+    from cesium.calls import Mic
 
     frame, chunk = 3840, 960
     mic = Mic(frame)
@@ -301,7 +302,7 @@ def test_a_call_keeps_step_through_packets_that_do_not():
     call does not miss the beat, and what was late is its margin from then on.  A burst after a missed beat: the
     frame it has no use for is let go at once.  Held and never needed for a window: let go then, down to the
     margin and no further.  Every move is counted, for the client to be told."""
-    from cesium.server import Mic
+    from cesium.calls import Mic
 
     frame, chunk = 3840, 960
     mic = Mic(frame)
@@ -339,7 +340,7 @@ def test_a_call_turning_as_it_was_told_has_not_missed_again():
     keeps no frame in hand.  A beat missed when nothing was asked is a miss as before, and the second of them
     costs the frame (so does the path grown longer of `test_a_beat_missed_is_made_good`, where turning costs no
     beat and one missed after it is the call's own)."""
-    from cesium.server import Mic
+    from cesium.calls import Mic
 
     frame = 3840
 
@@ -377,8 +378,8 @@ def test_calls_out_of_step_are_given_on_one_beat():
     from types import SimpleNamespace
 
     from cesium import pipeline
+    from cesium.calls import Mic
     from cesium.models.moshi import FRAME
-    from cesium.server import Mic
 
     frame = 2 * FRAME
     appends, clocks, said = [], [], []
@@ -437,8 +438,8 @@ def test_a_call_that_listens_is_brought_to_the_beat():
     from types import SimpleNamespace
 
     from cesium import pipeline
+    from cesium.calls import Mic
     from cesium.models.moshi import FRAME
-    from cesium.server import Mic
 
     frame, period = 2 * FRAME, 0.08
     came, taken, told = {}, [], []
@@ -521,8 +522,8 @@ def test_a_call_that_misses_a_beat_takes_its_clock_with_it():
     from types import SimpleNamespace
 
     from cesium import pipeline
+    from cesium.calls import Mic
     from cesium.models.moshi import FRAME
-    from cesium.server import Mic
 
     frame, period = 2 * FRAME, FRAME / 24000
     dated, given = [], []
@@ -575,7 +576,7 @@ def test_a_beat_missed_is_made_good():
     nothing of its audio is let go.  A call that misses again is not listening: it is kept a frame in hand."""
     import time
 
-    from cesium.server import Mic
+    from cesium.calls import Mic
 
     frame = 3840
     mic = Mic(frame)

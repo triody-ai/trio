@@ -59,7 +59,7 @@ touched; they are a few seconds where the whole is minutes:
 | a model (`python/cesium/models/x.py`, or `x/`) | its file, or files: `pytest tests/models/test_x.py`, `pytest tests/models -k x` |
 | a kernel | the model tests that select it, with and without `CESIUM_REFERENCE_KERNELS=1`; on a GPU, `pytest tests/kernels` |
 | the engine, a worker, `graph.py` | `pytest tests/engine` |
-| `server.py`, `front.py`, `videos.py`, a call | `pytest tests/serving` |
+| `server.py`, `api.py`, `calls.py`, `front.py`, `videos.py` | `pytest tests/serving` |
 | `bench/` | `pytest tests/bench` |
 | the playground, the LiveKit plugin | `pytest tests/programs` |
 | `docs/`, `README.md`, `catalog.py` | `mkdocs build --strict`, `pytest tests/serving/test_catalog.py` |

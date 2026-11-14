@@ -9,8 +9,9 @@ import torch
 from starlette.testclient import TestClient
 
 pytest.importorskip("moshi")
+from cesium.api import create_app
 from cesium.models import moshi as pp
-from cesium.server import Server, create_app
+from cesium.server import Server
 from cesium.stepper import Binding, Manifest, Stepper
 
 MB = 1 << 20

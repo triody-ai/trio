@@ -29,7 +29,7 @@ def serve(server, port: int):
     """The real HTTP server on a thread: an in-process transport buffers bodies and would hide streaming."""
     import uvicorn
 
-    from ..server import create_app
+    from ..api import create_app
 
     http = uvicorn.Server(uvicorn.Config(create_app(server), host="127.0.0.1", port=port, log_level="warning"))
     http.thread = threading.Thread(target=http.run, daemon=True)

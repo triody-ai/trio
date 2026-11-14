@@ -76,7 +76,8 @@ def _serve(model: str, pipeline: str, memory: float = 0.9, **kw):
     import torch
     import uvicorn
 
-    from cesium.server import Server, create_app
+    from cesium.api import create_app
+    from cesium.server import Server
 
     # Two GPUs or more: the thinker on the first, the rest on the second, as cesium serve --device puts them.
     two = torch.cuda.device_count() > 1
@@ -499,7 +500,8 @@ def probe3(model: str, question: str) -> dict:
 
     import torch
 
-    from cesium.server import Server, _sampling
+    from cesium.api import _sampling
+    from cesium.server import Server
 
     batches = collections.Counter()
 
@@ -541,8 +543,9 @@ def costs(model: str) -> dict:
 
     import torch
 
+    from cesium.api import _sampling
     from cesium.models import qwen3_omni
-    from cesium.server import Server, _sampling
+    from cesium.server import Server
 
     server = Server(model, device="cuda:0,cuda:1", memory=(0.9, 0.6), pipeline="qwen3-omni")
     server.start()
@@ -638,8 +641,9 @@ def saturate(
 
     import torch
 
+    from cesium.api import _sampling
     from cesium.models import qwen3_omni
-    from cesium.server import Server, _sampling
+    from cesium.server import Server
 
     server = Server(
         model,
@@ -840,7 +844,8 @@ def decode_gap(model: str) -> dict:
     import collections
     import time
 
-    from cesium.server import Server, _sampling
+    from cesium.api import _sampling
+    from cesium.server import Server
 
     server = Server(model, device="cuda:0,cuda:1", memory=(0.9, 0.6), pipeline="qwen3-omni")
     engine, thinker = server.engine, server.lm

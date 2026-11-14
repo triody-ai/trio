@@ -11,9 +11,10 @@ import torch
 from starlette.testclient import TestClient
 
 from cesium import pipeline
+from cesium.api import create_app
 from cesium.engine import Engine, chunk_for
 from cesium.models.qwen_omni import SYSTEM_PROMPT, Encoder, Talker, Thinker, Token2Wav
-from cesium.server import Server, create_app
+from cesium.server import Server
 from support.qwen_omni import (
     AUDIO,
     AUDIO_BOS,
@@ -375,8 +376,8 @@ def test_a_picture_is_turned_upright(served):
     """A camera JPEG's EXIF orientation is applied, as transformers' loader does: the grid is the upright one."""
     from PIL import Image
 
+    from cesium.api import _image
     from cesium.models.qwen_omni import Encoder
-    from cesium.server import _image
 
     class Bare:  # what _image reads of a server
         encoder = Encoder(str(served[4]))

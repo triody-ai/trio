@@ -10,9 +10,10 @@ from starlette.testclient import TestClient
 from tokenizers import Tokenizer, models, pre_tokenizers
 
 from cesium import pipeline
+from cesium.api import create_app
 from cesium.engine import Engine, chunk_for
 from cesium.models.qwen3_omni import Code2Wav, Talker, Thinker
-from cesium.server import Server, create_app
+from cesium.server import Server
 from support.qwen3_omni import ASSISTANT, EOS, IM_END, IM_START, NEWLINE, SPEAKERS, SYSTEM, USER, chat, make
 
 MB = 1 << 20
