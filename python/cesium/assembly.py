@@ -111,6 +111,11 @@ def _media(server, pipeline_: pipelines.Pipeline, prompt: list[int], media: list
     return opened, inputs, [d for m in media if m.grid for d in m.grid]
 
 
+def _seed(sampling: dict) -> dict:
+    """The seed a request named, if it named one: what every node of a spoken answer that draws is given."""
+    return {"seed": sampling["seed"]} if "seed" in sampling else {}
+
+
 def _qwen_omni_request(
     server,
     pipeline_: pipelines.Pipeline,
@@ -128,14 +133,17 @@ def _qwen_omni_request(
         raise TooLong(
             f"prompt ({len(prompt)}) leaves the talker no room in its context of {server.talker.lm.cfg.max_position}"
         )
-    talker = {**server.talker.sampling, "max_new": min(server.talker.sampling["max_new"], room)}
+    talker = {**server.talker.sampling, **_seed(sampling), "max_new": min(server.talker.sampling["max_new"], room)}
     t, k, w = server.lm.manifest.name, server.talker.manifest.name, server.wav.manifest.name
     return (
         pipeline_,
         {t: ("tokens", prompt), k: ("tokens", [-1] * (len(prompt) + 2))},
         {t: sampling, k: talker},
         {f"{w}.audio": server.playback()},
-        {t: ("tokens", [speaker["bos_token"], *grids]), w: ("tokens", [server.wav.names.index(voice)])},
+        {
+            t: ("tokens", [speaker["bos_token"], *grids]),
+            w: ("tokens", [server.wav.names.index(voice), *_seed(sampling).values()]),
+        },
         inputs,
     )
 
@@ -160,7 +168,7 @@ def _qwen3_omni_request(
         raise TooLong(
             f"the user turns ({heard - 9}) leave the talker no room in its context of {server.talker.lm.cfg.max_position}"
         )
-    talker = {**server.talker.sampling, "max_new": min(server.talker.sampling["max_new"], room)}
+    talker = {**server.talker.sampling, **_seed(sampling), "max_new": min(server.talker.sampling["max_new"], room)}
     t, k, w = server.lm.manifest.name, server.talker.manifest.name, server.wav.manifest.name
     return (
         server.omni_pipeline,

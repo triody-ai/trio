@@ -38,6 +38,28 @@ def cesium_generate(path, prompts, n, max_num_batched_tokens=64, tokens_per_page
     return [[e[5][1][0] for e in acc if e[0] == "output"] for acc in accs]
 
 
+def test_a_session_that_names_a_seed_draws_what_any_session_of_that_seed_draws(tmp_path):
+    """What a session samples is its own, a function of the session and the position; a session that names a seed
+    samples as every session of that seed does, whichever session it is and whoever shares its batches."""
+    make("llama", tmp_path)
+    engine = Engine("cpu", memory=32 * MB)
+    engine.add(Llama(str(tmp_path), dtype=torch.float32))
+    said = []
+    for seed in (7, 7, 8, None, None):
+        said.append([])
+        engine.open(
+            pipeline.llm("lm"),
+            {"lm": ("tokens", [5, 17, 42, 9])},
+            {"lm": {"max_new": 12, "eos": [], "temperature": 1.0, **({} if seed is None else {"seed": seed})}},
+            on_event=said[-1].append,
+        )
+    while engine.step():
+        pass
+    seven, again, eight, own, another = ([e.data[0] for e in events if e.kind == "output"] for events in said)
+    assert seven == again and len(seven) == 12
+    assert len({tuple(tokens) for tokens in (seven, eight, own, another)}) == 4
+
+
 @pytest.mark.parametrize("kind", ["llama", "llama3", "qwen2", "qwen3", "qwen3_moe", "qwen3_vl"])
 def test_matches_transformers(kind, tmp_path):
     model = make(kind, tmp_path)

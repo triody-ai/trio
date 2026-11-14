@@ -717,11 +717,12 @@ class Token2Wav(Stepper):
         finally:
             torch.backends.cuda.matmul.allow_tf32 = was
 
-    def noise(self, session: int, lo: int, n: int) -> torch.Tensor:
-        """The starting noise of codes [lo, lo + n): a function of the session and the position, so a
-        chunk starts from what the whole sequence would, whatever came before it."""
+    def noise(self, seed: int, lo: int, n: int) -> torch.Tensor:
+        """The starting noise of codes [lo, lo + n): a function of the seed and the position, so a chunk starts
+        from what the whole sequence would, whatever came before it.  The seed is the one the session named after
+        its voice in its cond, or the session itself."""
         dit = self.model.code2wav_dit_model
-        g = torch.Generator(device=self.device).manual_seed(session)
+        g = torch.Generator(device=self.device).manual_seed(seed)
         z = torch.randn(1, (lo + n) * dit.repeats, dit.mel_dim, generator=g, device=self.device)
         return z[0, lo * dit.repeats :]
 
@@ -739,7 +740,8 @@ class Token2Wav(Stepper):
             if end <= start:
                 continue
             lo, hi = max(base, start - LEFT), min(stop, end + RIGHT)
-            name = self.names[r.cond[1][0] if r.cond else 0]
+            voice, *seed = r.cond[1] if r.cond else [0]
+            name = self.names[voice]
             chunks.append(
                 Chunk(
                     codes[lo - base : hi - base],
@@ -747,7 +749,7 @@ class Token2Wav(Stepper):
                     end - lo,
                     name,
                     hi == end + RIGHT,
-                    self.noise(r.session, lo, hi - lo),
+                    self.noise(seed[0] if seed else r.session, lo, hi - lo),
                 )
             )
             owners.append(i)

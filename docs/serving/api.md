@@ -141,6 +141,7 @@ under it.
 | `temperature` | 1.0 | 0 is greedy. |
 | `top_p` | 1.0 | |
 | `top_k` | off | |
+| `seed` | none | A whole number. The answer's draws are the seed's: asked again with it, the request draws the same tokens, and the same speech. Without one, every request draws its own. |
 | `stop` | none | A string or a list. Text answers only. |
 | `ignore_eos` | `false` | |
 | `modalities` | text | `["text", "audio"]` for a spoken answer (omni models). |
@@ -230,7 +231,7 @@ of its own, header and all, so a player can take each as it comes; with
 | Field | Default | |
 |---|---|---|
 | `prompt` | | Required. A string, or a list of token ids. No chat template is applied. |
-| `stream`, `max_tokens`, `temperature`, `top_p`, `top_k`, `stop`, `ignore_eos` | | As for chat. |
+| `stream`, `max_tokens`, `temperature`, `top_p`, `top_k`, `seed`, `stop`, `ignore_eos` | | As for chat. |
 
 ```json
 {"id": "cmpl-...", "object": "text_completion", "created": 1794461013, "model": "...",

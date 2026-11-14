@@ -38,7 +38,19 @@ def _sampling(body: dict, eos: list[int]) -> dict:
         "top_k": int(body.get("top_k", -1)),
         "max_new": int(body.get("max_tokens") or body.get("max_completion_tokens") or 256),
         "eos": [] if body.get("ignore_eos") else eos,
+        **_seed(body),
     }
+
+
+def _seed(body: dict) -> dict:
+    """What a request that names a seed adds to its sampling: its draws are the seed's, not its session's, so
+    the request asked again draws the same."""
+    seed = body.get("seed")
+    if seed is None:
+        return {}
+    if type(seed) is not int or not 0 <= seed < 1 << 63:
+        raise ValueError("seed must be a whole number from 0 to 2^63 - 1")
+    return {"seed": seed}
 
 
 def _stops(body: dict) -> list[str]:
@@ -401,7 +413,7 @@ async def completions(server: Server, request: Request):
     prompt = p if isinstance(p, list) else server.tok.encode(p)
     try:
         submission = _request(server, prompt, body, None)
-    except TooLong as e:
+    except ValueError as e:
         return refuse(str(e))
     opened = Session(server, *submission)
     session = f"cmpl-{uuid.uuid4().hex[:24]}"

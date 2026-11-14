@@ -38,7 +38,8 @@ class Sampling:
     any_top_k: bool
     max_top_k: int
     any_top_p: bool
-    #: Whose draw each row's is: (session, position of the token sampled).  `draws` counts the draws made at it.
+    #: Whose draw each row's is: (session, position of the token sampled), or the seed its session named in the
+    #: session's place, so that two sessions of one seed draw alike.  `draws` counts the draws made at it.
     whose: tuple[tuple[int, int], ...] = ()
     draws: int = 0
 
@@ -77,7 +78,10 @@ class Sampling:
             any_top_k=any(k > 0 for k in top_k),
             max_top_k=max((k for k in top_k if k > 0), default=0),
             any_top_p=any(p < 1 for p in top_p),
-            whose=tuple((steps[i].session, steps[i].start + len(steps[i].tokens)) for i in idx),
+            whose=tuple(
+                (steps[i].session if p.get("seed") is None else p["seed"], steps[i].start + len(steps[i].tokens))
+                for i, p in zip(idx, s)
+            ),
         )
 
 

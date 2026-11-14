@@ -60,16 +60,16 @@ def words(ids):
     return " ".join(f"t{i}" for i in ids)
 
 
-def engine_says(path, prompt, n):
+def engine_says(path, prompt, n, **sampling):
     """What the engine gives for the request, written out by hand: the model alone on an engine of its own, the
-    prompt's tokens to its node, greedy, `n` tokens and no end of text."""
+    prompt's tokens to its node, greedy unless `sampling` says otherwise, `n` tokens and no end of text."""
     engine = Engine("cpu", memory=32 * MB)
     engine.add(Llama(str(path), dtype=torch.float32))
     events = []
     engine.open(
         pipeline.llm("lm"),
         {"lm": ("tokens", prompt)},
-        {"lm": {"max_new": n, "eos": [], "temperature": 0.0}},
+        {"lm": {"max_new": n, "eos": [], "temperature": 0.0, **sampling}},
         on_event=events.append,
     )
     while engine.step():
@@ -141,6 +141,20 @@ def test_health_and_models(served):
     client = served
     assert client.get("/health").json()["status"] == "ok"
     assert client.get("/v1/models").json()["data"][0]["pipelines"] == ["text"]
+
+
+def test_a_request_that_names_a_seed_draws_what_the_engine_draws_of_that_seed(served, path):
+    """Sampled, an answer is its session's own; with a seed it is the seed's, whichever session the server gave it:
+    the engine's, asked the same of a session of its own, and the same again when the request is."""
+    client = served
+    prompt = [5, 17, 42, 9, 77, 3, 100]
+    ask = {"prompt": words(prompt), "max_tokens": 8, "temperature": 1, "ignore_eos": True}
+    said = [client.post("/v1/completions", json={**ask, "seed": 11}).json()["choices"][0]["text"] for _ in range(2)]
+    assert said[0] == said[1] == words(engine_says(path, prompt, 8, temperature=1.0, seed=11))
+    assert client.post("/v1/completions", json={**ask, "seed": 12}).json()["choices"][0]["text"] != said[0]
+    for seed in (-1, 1.5, "11", True, 1 << 63):
+        r = client.post("/v1/completions", json={**ask, "seed": seed})
+        assert r.status_code == 400 and "seed" in r.json()["error"]["message"], seed
 
 
 def test_too_long_is_rejected(served):
