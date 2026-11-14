@@ -28,8 +28,6 @@ from starlette.websockets import WebSocket
 from . import catalog, front
 from . import pipeline as pipelines
 from .engine import Clock, Engine, chunk_for
-from .models import decoder
-from .tokenizer import Tokenizer
 
 if TYPE_CHECKING:
     from .calls import Mic
@@ -56,11 +54,6 @@ ENDS = {
 }
 
 
-#: Calls a full-duplex server takes at once unless told (`cesium serve --sessions`): each has a slot set aside
-#: for it when the server starts.
-CALLS = 64
-
-
 #: How long a line may ring: seconds from a call saying who is called to the model having read its prompt, which
 #: is when it is picked up.  A server that is that long finding the time has none for the call (`late`).
 RING_S = 5.0
@@ -85,93 +78,47 @@ class Server:
         """`pipeline`: a row of the catalog; the checkpoint's own unless said.  `placement`: each stepper's device
         (an index into `device`); by default the first stepper (the thinker) has the first device and the rest
         share the last.  `sessions`: how many may be open at once; one more is refused at the door.  Unless
-        said, as many as come; of calls, which each have a slot set aside for them, `CALLS`.  A call holds its
+        said, as many as come; of calls, which each have a slot set aside for them, as many as the catalog's row
+        says.  A call holds its
         slot while it is open, so it may not be silent for ever, nor go on for ever unless let: `idle_timeout`,
         seconds it may send no audio, and `max_session_seconds`, seconds it may last (None, or 0: any)."""
         self.idle_timeout, self.max_session_seconds = idle_timeout, max_session_seconds
-        pipeline = catalog.BY[pipeline].pipeline if pipeline else catalog.find(model).pipeline
+        row = catalog.BY[pipeline] if pipeline else catalog.find(model)
+        if row.assemble is None:
+            raise ValueError(f"{row.pipeline} is served by cesium.{row.server}, not by this server")
         if dtype is None and device.startswith("cpu"):
             # A stepper sizes its pages when it is made, before it knows its device: on a CPU they are float32.
             import torch
 
             dtype = torch.float32
         self.model = model
-        self.pipeline = pipeline
+        self.pipeline = row.pipeline
+        #: What the server can be asked for, each None until its row's steppers are loaded: the pipeline text is
+        #: answered with, the ones speech and pictures come from, the one a spoken chat runs on, and the ones
+        #: that take clips and images (by whether the answer is spoken).
         self.text_pipeline = self.speech_pipeline = self.image_pipeline = self.omni_pipeline = None
+        self.media_pipelines: dict[bool, pipelines.Pipeline] = {}
         #: Spoken answers: the voices, the audio's rate, the system prompt the model speaks under (if it needs one).
         self.voices: list[str] = []
         self.sample_rate = 24000
         self.system_prompt: str | None = None
-        self.media_pipelines: dict[
-            bool, pipelines.Pipeline
-        ] = {}  # the pipelines taking clips and images, by whether the answer is spoken
-        steppers = []
-        if pipeline in ("llm", "orpheus", "qwen-omni", "qwen3-omni"):
-            self.lm = decoder(model, dtype=dtype, max_num_batched_tokens=max_num_batched_tokens)
-            self.tok = Tokenizer(self.lm.path)
-            self.eos = sorted(self.tok.eos | set(self.lm.cfg.eos))
-            self.text_pipeline = pipelines.llm(self.lm.manifest.name)
-            steppers.append(self.lm)
-        if pipeline == "orpheus":
-            from .models.snac import OrpheusCodes, Snac
-
-            steppers += [OrpheusCodes(), Snac()]
-            self.speech_pipeline = pipelines.orpheus(lm=self.lm.manifest.name)
-        if pipeline == "qwen-omni":
-            from .models.qwen_omni import Encoder, Talker, Token2Wav
-
-            self.talker = Talker(model, dtype=dtype, max_num_batched_tokens=max_num_batched_tokens)
-            self.wav = Token2Wav(model)
-            self.encoder = Encoder(model, dtype=dtype)
-            steppers += [self.talker, self.wav, self.encoder]
-            self.omni_pipeline = pipelines.qwen_omni()
-            from .models.qwen_omni import SAMPLE_RATE, SYSTEM_PROMPT
-
-            self.voices, self.sample_rate, self.system_prompt = self.wav.names, SAMPLE_RATE, SYSTEM_PROMPT
-            encoder = self.encoder.manifest.name
-            self.media_pipelines = {
-                False: pipelines.llm(self.lm.manifest.name, encoder=encoder),
-                True: pipelines.qwen_omni(encoder=encoder),
-            }
-        if pipeline == "qwen3-omni":
-            from .models import qwen3_omni
-
-            self.talker = qwen3_omni.Talker(model, dtype=dtype, max_num_batched_tokens=max_num_batched_tokens)
-            self.wav = qwen3_omni.Code2Wav(model)
-            steppers += [self.talker, self.wav]
-            self.omni_pipeline = pipelines.qwen3_omni()
-            # transformers speaks as Ethan unless told otherwise; so does a session that names no voice.
-            names = sorted(self.talker.speakers, key=lambda n: n != "ethan")
-            self.voices, self.sample_rate = [n.capitalize() for n in names], qwen3_omni.SAMPLE_RATE
-            c = qwen3_omni.config(self.lm.path)
-            self.turns = (c["im_start_token_id"], c["user_token_id"])
-        if pipeline == "dit":
-            from .models.dit import Dit
-            from .models.vae import VaeDecoder
-
-            steppers += [Dit(model, dtype=dtype, steps=steps, guidance=guidance), VaeDecoder(model, dtype=dtype)]
-            self.image_pipeline = pipelines.diffusion("dit", decoder="vae")
         #: Full duplex: the pipeline a call runs on and its model, behind /v1/realtime, and the samples in a
         #: frame of a call.  What a call is given and what it hears are the pipeline's to name.
         self.duplex_pipeline = self.duplex = None
         self.frame = 0
-        if pipeline == "personaplex":
-            from .models import moshi
-
-            sessions = sessions or CALLS  # a slot each, in the model's batch and in the codec's two ends
-            self.duplex = moshi.Moshi(model, dtype=dtype, max_batch_size=sessions)
-            steppers += [
-                moshi.MimiEncoder(model, slots=sessions),
-                self.duplex,
-                moshi.MimiDecoder(model, slots=sessions),
-            ]
-            self.duplex_pipeline = pipelines.personaplex()
-            self.sample_rate, self.frame = moshi.SAMPLE_RATE, moshi.FRAME
-            self.voices = (
-                sorted(f.stem for f in (self.duplex.path / "voices").rglob("*.pt"))
-                if (self.duplex.path / "voices").exists()
-                else []
-            )
+        if row.sessions and not sessions:
+            sessions = (
+                row.sessions
+            )  # a slot is set aside for each when the server starts: there is no "as many as come"
+        steppers = row.assemble(
+            self,
+            model,
+            dtype=dtype,
+            max_num_batched_tokens=max_num_batched_tokens,
+            steps=steps,
+            guidance=guidance,
+            sessions=sessions,
+        )
         self.engine = Engine(device, memory, chunk_for(steppers), sessions=sessions)
         last = len(self.engine.devices) - 1
         where = [p % (last + 1) for p in placement] if placement else [min(i, 1) * last for i in range(len(steppers))]
@@ -379,74 +326,9 @@ class Server:
         self._stop.set()
         self._thread.join()
 
-    def open(self, pipeline_: pipelines.Pipeline, prompt: list[int], media: list) -> tuple[list[int], dict, list[int]]:
-        """The prompt with each clip's and image's token opened into its placeholders; the media as the pipeline's input; the images' grids."""
-        tokens = {self.encoder.audio_token, self.encoder.image_token}
-        if [t for t in prompt if t in tokens] != [m.token for m in media]:
-            raise ValueError("the prompt's clips and images do not match the ones given")
-        if any(m.tokens < 1 for m in media):
-            raise ValueError("a clip is too short to hear")
-        left = iter(media)
-        opened = [x for t in prompt for x in ([-1] * next(left).tokens if t in tokens else [t])]
-        inputs = {"media": [(("bytes", m.payload), m.tokens) for m in media]}
-        return opened, inputs, [d for m in media if m.grid for d in m.grid]
-
-    def omni_request(
-        self,
-        pipeline_: pipelines.Pipeline,
-        prompt: list[int],
-        sampling: dict,
-        voice: str,
-        inputs: dict | None,
-        grids: list[int],
-    ) -> tuple:
-        """What to open for text and speech from one chat prompt: pipeline, prompts, sampling, clocks, conds, inputs."""
-        if self.pipeline == "qwen3-omni":
-            return self._omni3_request(prompt, sampling, voice)
-        speaker = self.wav.speakers[voice]
-        # The talker's prompt is the thinker's plus two; its codes must fit its context too.
-        room = self.talker.lm.cfg.max_position - (len(prompt) + 2)
-        if room < 1:
-            raise TooLong(
-                f"prompt ({len(prompt)}) leaves the talker no room in its context of {self.talker.lm.cfg.max_position}"
-            )
-        talker = {**self.talker.sampling, "max_new": min(self.talker.sampling["max_new"], room)}
-        t, k, w = self.lm.manifest.name, self.talker.manifest.name, self.wav.manifest.name
-        return (
-            pipeline_,
-            {t: ("tokens", prompt), k: ("tokens", [-1] * (len(prompt) + 2))},
-            {t: sampling, k: talker},
-            {f"{w}.audio": self.playback()},
-            {t: ("tokens", [speaker["bos_token"], *grids]), w: ("tokens", [self.wav.names.index(voice)])},
-            inputs,
-        )
-
     def playback(self) -> Clock:
         """The clock of speech asked for now: it starts playing PLAYBACK_S from now."""
         return Clock(start=time.monotonic() + PLAYBACK_S, rate=self.sample_rate, lead=0.05)
-
-    def _omni3_request(self, prompt: list[int], sampling: dict, voice: str) -> tuple:
-        """Qwen3-Omni: the talker hears the user turns (each from its <|im_start|> to the next) and then the
-        answer; its prompt is those positions and the nine the thinker adds around the first token."""
-        start, user = self.turns
-        marks = [i for i, t in enumerate(prompt) if t == start] + [len(prompt)]
-        spans = [x for a, b in zip(marks, marks[1:]) if a + 1 < len(prompt) and prompt[a + 1] == user for x in (a, b)]
-        heard = sum(b - a for a, b in zip(spans[::2], spans[1::2])) + 9
-        room = self.talker.lm.cfg.max_position - heard
-        if room < 1:
-            raise TooLong(
-                f"the user turns ({heard - 9}) leave the talker no room in its context of {self.talker.lm.cfg.max_position}"
-            )
-        talker = {**self.talker.sampling, "max_new": min(self.talker.sampling["max_new"], room)}
-        t, k, w = self.lm.manifest.name, self.talker.manifest.name, self.wav.manifest.name
-        return (
-            self.omni_pipeline,
-            {t: ("tokens", prompt), k: ("tokens", [-1] * heard)},
-            {t: {**sampling, "max_new": max(2, sampling["max_new"])}, k: talker},
-            {f"{w}.audio": self.playback()},
-            {t: ("tokens", [*prompt[-3:], *spans]), k: ("tokens", [self.talker.speakers[voice.lower()]])},
-            None,
-        )
 
 
 def _error(code: str, message: str | None = None) -> dict:
@@ -579,10 +461,6 @@ class Session:
             self.server.rest()
 
     __del__ = close
-
-
-class TooLong(ValueError):
-    pass
 
 
 def _lm(pipeline_: pipelines.Pipeline) -> str:

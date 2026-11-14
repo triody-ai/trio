@@ -23,9 +23,10 @@ from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route, WebSocketRoute
 
 from . import catalog, front
+from .assembly import TooLong
 from .audio import decode_wav, resample
 from .calls import realtime
-from .server import Server, Session, TooLong, _lm
+from .server import Server, Session, _lm
 from .tokenizer import Detokenizer
 
 

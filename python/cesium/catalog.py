@@ -3,7 +3,7 @@
 `cesium serve <model>` finds the checkpoint's row from the checkpoint itself (`find`), and everything else that
 names a pipeline is this table read another way: the command line's choices, the model `cesium bench` measures
 when none is named, `cesium explain`, what the server says when it is up, and the table in the docs (`table`).
-A new pipeline is a row here.
+A new pipeline is a row here, and what a server of it is made of (`assembly.py`), which the row names.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import assembly
 from . import pipeline as pipelines
 from .models import DECODERS, loader
 
@@ -44,6 +45,11 @@ class Row:
     workload: str | None = None  # what `cesium bench` drives it with
     #: The module that serves it: its `serving(a)` gives the app and the engine behind it.
     server: str = "server"
+    #: What a server of it is made of (assembly.py): given the server and what `cesium serve` was told, the
+    #: pipeline's steppers.  None for a pipeline whose module serves it by itself.
+    assemble: Callable | None = None
+    #: Sessions a server of it holds at once unless told (`cesium serve --sessions`); None, as many as come.
+    sessions: int | None = None
 
     def serving(self, a):
         return importlib.import_module(f".{self.server}", __package__).serving(a)
@@ -69,6 +75,8 @@ ROWS = (
         model_types=("personaplex",),
         extra=("moshi", "duplex"),
         workload="call",
+        assemble=assembly.personaplex,
+        sessions=64,  # a call has a slot set aside for it when the server starts
     ),
     Row(
         "qwen3-omni",
@@ -80,6 +88,7 @@ ROWS = (
         model_types=("qwen3_omni_moe",),
         devices=2,
         workload="spoken-chat",
+        assemble=assembly.qwen3_omni,
     ),
     Row(
         "qwen-omni",
@@ -90,6 +99,7 @@ ROWS = (
         curl=CHAT,
         model_types=("qwen2_5_omni",),
         workload="spoken-chat",
+        assemble=assembly.qwen_omni,
     ),
     Row(
         "llm",
@@ -99,6 +109,7 @@ ROWS = (
         lambda: pipelines.llm("lm"),
         curl=CHAT,
         workload="chat",
+        assemble=assembly.llm,
     ),
     Row(
         "orpheus",
@@ -110,6 +121,7 @@ ROWS = (
         names=("orpheus",),
         extra=("snac", "tts"),
         workload="speech",
+        assemble=assembly.orpheus,
     ),
     Row(
         "dit",
@@ -120,6 +132,7 @@ ROWS = (
         curl=f'/v1/images/generations {JSON} -d \'{{"prompt": "207"}}\'',
         file="scheduler_config.json",
         workload="image",
+        assemble=assembly.dit,
     ),
     Row(
         "h3",
