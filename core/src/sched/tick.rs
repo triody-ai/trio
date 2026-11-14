@@ -301,7 +301,7 @@ impl Scheduler {
                     ..
                 }) = &mut session.nodes[n]
                 else {
-                    unreachable!()
+                    unreachable!("only a node that reads a stream was let through above")
                 };
                 let pending = tokens[*num_computed_tokens..].iter().any(|&t| t < 0);
                 if sampling.max_new == 0

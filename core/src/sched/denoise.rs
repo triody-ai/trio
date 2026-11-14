@@ -29,7 +29,7 @@ impl Denoise {
             num_inference_steps,
         } = spec.advance
         else {
-            unreachable!()
+            unreachable!("a denoising node's stepper advances by denoising")
         };
         let last = *denoise_step >= num_inference_steps;
         let elems = out.elements;
@@ -71,11 +71,7 @@ impl Denoise {
             finished = true;
             *cond = None;
             streams[main].close();
-            if let Some((class, _)) = spec.state_pages {
-                for p in pages.drain(..) {
-                    arena.free(class, p);
-                }
-            }
+            free(pages, spec, arena);
         }
         Ok(Applied {
             consumed_input: None,
@@ -148,6 +144,19 @@ impl Denoise {
             pages: Vec::new(),
             cond: cond.or_else(|| prompt.cloned()),
             done: false,
+        }
+    }
+
+    /// The pages of its state go back to the arena.
+    pub(super) fn free(&mut self, spec: &Manifest, arena: &mut Arena) {
+        free(&mut self.pages, spec, arena);
+    }
+}
+
+fn free(pages: &mut Vec<PageId>, spec: &Manifest, arena: &mut Arena) {
+    if let Some((class, _)) = spec.state_pages {
+        for p in pages.drain(..) {
+            arena.free(class, p);
         }
     }
 }

@@ -119,7 +119,7 @@ impl Scheduler {
                     let prompt = prompt_of(tokens, *generated, reading);
                     (
                         kv_bound(spec, prompt, sampling.max_new as usize)
-                            .map(|most| (spec.kv_class.unwrap(), most.saturating_sub(pages.len()))),
+                            .map(|most| (spec.kv().0, most.saturating_sub(pages.len()))),
                         state.len(),
                         outputs.get(1),
                     )

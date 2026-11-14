@@ -184,25 +184,7 @@ impl Scheduler {
         for &s in &session.pipeline.nodes[n].outputs {
             session.streams[s].close();
         }
-        match &mut session.nodes[n] {
-            NodeState::Autoregressive(Autoregressive {
-                pages, state, done, ..
-            }) => {
-                *done = true;
-                let class = spec.kv_class.unwrap();
-                for p in pages.drain(..) {
-                    self.arena.free(class, p);
-                }
-                if let Some((state_class, _)) = spec.state_pages {
-                    for p in state.drain(..) {
-                        self.arena.free(state_class, p);
-                    }
-                }
-            }
-            NodeState::Window(Window { done, .. }) | NodeState::Denoise(Denoise { done, .. }) => {
-                *done = true
-            }
-        }
+        session.nodes[n].end(spec, &mut self.arena);
         let mut dropped = Vec::new();
         for s in session.pipeline.nodes[n].inputs.clone() {
             let reader = session.pipeline.readers(s).position(|m| m == n).unwrap();
@@ -223,27 +205,7 @@ impl Scheduler {
     pub(super) fn release_all(&mut self, session: &mut Session) {
         for (n, state) in session.nodes.iter_mut().enumerate() {
             let spec = &self.steppers[session.steppers[n]].spec;
-            match state {
-                NodeState::Autoregressive(Autoregressive { pages, state, .. }) => {
-                    let class = spec.kv_class.unwrap();
-                    for p in pages.drain(..) {
-                        self.arena.free(class, p);
-                    }
-                    if let Some((state_class, _)) = spec.state_pages {
-                        for p in state.drain(..) {
-                            self.arena.free(state_class, p);
-                        }
-                    }
-                }
-                NodeState::Denoise(Denoise { pages, .. }) => {
-                    if let Some((class, _)) = spec.state_pages {
-                        for p in pages.drain(..) {
-                            self.arena.free(class, p);
-                        }
-                    }
-                }
-                NodeState::Window(Window { .. }) => {}
-            }
+            state.free(spec, &mut self.arena);
         }
         for s in &mut session.streams {
             let dropped = s.truncate(0);

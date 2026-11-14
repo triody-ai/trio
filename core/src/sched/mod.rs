@@ -158,6 +158,17 @@ pub struct Manifest {
 /// kind; positions go first, so this is for a stepper whose positions come on the world's clock and leave
 /// time between them.  And what a batch of chunks takes is then what its program takes, whatever is in it, which the
 /// scheduler sees once and knows: a batch that has to end by some time is given the program that does.
+impl Manifest {
+    /// The class of an autoregressive stepper's KV pages, and the tokens a page of it holds.  `open` refuses a
+    /// node whose autoregressive stepper names no class, so a node that is stepped has one.
+    pub(super) fn kv(&self) -> (ClassId, u32) {
+        let class = self
+            .kv_class
+            .expect("an autoregressive node is not opened on a stepper without a KV class");
+        (class, self.tokens_per_page)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Chunks {
     pub rows: u32,
@@ -503,6 +514,25 @@ impl NodeState {
         }
     }
 
+    /// Every page the node holds goes back to the arena.
+    fn free(&mut self, spec: &Manifest, arena: &mut Arena) {
+        match self {
+            NodeState::Autoregressive(node) => node.free(spec, arena),
+            NodeState::Denoise(node) => node.free(spec, arena),
+            NodeState::Window(_) => {}
+        }
+    }
+
+    /// Over, outside a step: done, and holding no page.
+    fn end(&mut self, spec: &Manifest, arena: &mut Arena) {
+        self.free(spec, arena);
+        match self {
+            NodeState::Autoregressive(Autoregressive { done, .. })
+            | NodeState::Window(Window { done, .. })
+            | NodeState::Denoise(Denoise { done, .. }) => *done = true,
+        }
+    }
+
     fn done(&self) -> bool {
         match self {
             NodeState::Autoregressive(Autoregressive { done, .. })
@@ -636,7 +666,9 @@ impl Scheduler {
 
     pub fn register(&mut self, spec: Manifest) -> StepperId {
         assert!(spec.max_num_batched_tokens > 0 && spec.max_batch_size > 0);
-        spec.advance.check().unwrap();
+        spec.advance
+            .check()
+            .expect("a manifest is checked by whoever makes it (the binding does, and says why)");
         let id = self.steppers.len();
         self.counts.steppers.push(Default::default());
         self.stepper_by_name.insert(spec.name.clone(), id);

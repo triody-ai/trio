@@ -68,7 +68,8 @@ impl Autoregressive {
         }
         checked?;
         for (payload, len) in extras {
-            streams[second.unwrap()]
+            let second = second.expect("extras without a second output were refused");
+            streams[second]
                 .push(payload, len)
                 .expect("credit was checked");
         }
@@ -154,7 +155,7 @@ impl Autoregressive {
     /// longer where their blocks say.  Recurrent state and emitted pages cannot be rebuilt from cached KV, so
     /// a stepper with either publishes nothing.
     fn publish(&mut self, spec: &Manifest, arena: &mut Arena) {
-        let (class, tpp) = (spec.kv_class.unwrap(), spec.tokens_per_page);
+        let (class, tpp) = spec.kv();
         let full = self.num_computed_tokens / tpp as usize;
         while self.indexed < full.min(self.hashes.len())
             && spec.state_pages.is_none()
@@ -170,16 +171,10 @@ impl Autoregressive {
     /// The pages the node no longer needs go back to the arena: all of them once it is done; before that, where
     /// it keeps a window of context, those wholly before the window.
     fn release(&mut self, spec: &Manifest, arena: &mut Arena) {
-        let (class, tpp) = (spec.kv_class.unwrap(), spec.tokens_per_page as usize);
+        let (class, tpp) = spec.kv();
+        let tpp = tpp as usize;
         if self.done {
-            for p in self.pages.drain(..) {
-                arena.free(class, p);
-            }
-            if let Some((state_class, _)) = spec.state_pages {
-                for p in self.state.drain(..) {
-                    arena.free(state_class, p);
-                }
-            }
+            self.free(spec, arena);
         } else if spec.sliding_window > 0 {
             // The next step, at position `num_computed_tokens`, attends to the `sliding_window` positions ending
             // with its own: the pages wholly before those go back.
@@ -252,7 +247,7 @@ impl Autoregressive {
         {
             return;
         }
-        let (class, tpp) = (spec.kv_class.unwrap(), spec.tokens_per_page);
+        let (class, tpp) = spec.kv();
         let mut cached = 0;
         for (i, h) in self.hashes.iter().enumerate() {
             let Some((_, ps)) = arena.lookup(*h) else {
@@ -322,7 +317,7 @@ impl Autoregressive {
             cond,
             ..
         } = self;
-        let (class, tpp) = (spec.kv_class.unwrap(), spec.tokens_per_page);
+        let (class, tpp) = spec.kv();
         if let Some((state_class, n_pages)) = spec.state_pages {
             if state.is_empty() {
                 match arena.alloc_or_evict(state_class, n_pages as usize) {
@@ -418,7 +413,7 @@ impl Autoregressive {
     /// A step that did not make it into its batch, undone: the pages taken for positions it would have computed
     /// go back.
     pub(super) fn unstep(&mut self, spec: &Manifest, arena: &mut Arena) {
-        let (class, tpp) = (spec.kv_class.unwrap(), spec.tokens_per_page);
+        let (class, tpp) = spec.kv();
         let need = self.num_computed_tokens.div_ceil(tpp as usize) - self.base / tpp as usize;
         for p in self.pages.drain(need..) {
             arena.free(class, p);
@@ -509,14 +504,9 @@ impl Autoregressive {
         }
     }
 
-    /// Whether the node can start over from its prompt: one that reads pages cannot, the pages are gone.
-    pub(super) fn restartable(&self) -> bool {
-        self.reading.is_none()
-    }
-
-    /// Preempted: its pages go back to the arena, and it starts over from its prompt when it next runs.
-    pub(super) fn forget(&mut self, spec: &Manifest, arena: &mut Arena) {
-        let class = spec.kv_class.unwrap();
+    /// Every page the node holds goes back to the arena: its KV, and its resident state if its stepper keeps any.
+    pub(super) fn free(&mut self, spec: &Manifest, arena: &mut Arena) {
+        let (class, _) = spec.kv();
         for p in self.pages.drain(..) {
             arena.free(class, p);
         }
@@ -525,6 +515,16 @@ impl Autoregressive {
                 arena.free(state_class, p);
             }
         }
+    }
+
+    /// Whether the node can start over from its prompt: one that reads pages cannot, the pages are gone.
+    pub(super) fn restartable(&self) -> bool {
+        self.reading.is_none()
+    }
+
+    /// Preempted: its pages go back to the arena, and it starts over from its prompt when it next runs.
+    pub(super) fn forget(&mut self, spec: &Manifest, arena: &mut Arena) {
+        self.free(spec, arena);
         self.num_computed_tokens = 0;
         self.base = 0;
         self.indexed = 0;
@@ -560,7 +560,7 @@ impl Autoregressive {
                 arena.free(state_class, p);
             }
         }
-        let (class, tpp) = (spec.kv_class.unwrap(), spec.tokens_per_page);
+        let (class, tpp) = spec.kv();
         if *num_computed_tokens < *base {
             // Before what a context bound kept: from the start again.
             *num_computed_tokens = 0;
