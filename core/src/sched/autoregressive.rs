@@ -77,20 +77,7 @@ impl Autoregressive {
             Ok(())
         })();
         if let Some(class) = spec.emit {
-            let used: Vec<PageId> = extras
-                .iter()
-                .filter_map(|(p, _)| match p {
-                    Payload::Pages { pages, .. } => Some(pages.clone()),
-                    _ => None,
-                })
-                .flatten()
-                .collect();
-            let back: Vec<PageId> = emit
-                .iter()
-                .copied()
-                .filter(|p| checked.is_err() || !used.contains(p))
-                .collect();
-            arena.free_all(class, &back);
+            give_back(arena, class, emit, checked.is_ok().then_some(&extras[..]));
         }
         checked?;
         for (payload, len) in extras {
@@ -247,6 +234,34 @@ impl Autoregressive {
         (!will_sample || main.credit() >= 1) && room
     }
 
+    /// At its first step, the pages of as much of the prompt as another node has computed are found in the
+    /// content index and shared, and the node goes on from there; the last token is computed again in any case,
+    /// for its logits.  Cached KV cannot rebuild recurrent state, nor the pages a step emits for its positions,
+    /// so a stepper with either skips the index.  A node that reads a stream does not: its prompt is positions
+    /// like any other's, and a call with the voice and the persona of one before it finds that call's prompt
+    /// computed.
+    fn resume(&mut self, spec: &Manifest, arena: &mut Arena) {
+        if self.num_computed_tokens > 0
+            || !self.pages.is_empty()
+            || spec.state_pages.is_some()
+            || spec.emit.is_some()
+        {
+            return;
+        }
+        let (class, tpp) = (spec.kv_class.unwrap(), spec.tokens_per_page);
+        let mut cached = 0;
+        for (i, h) in self.hashes.iter().enumerate() {
+            let Some((_, ps)) = arena.lookup(*h) else {
+                break;
+            };
+            let p = ps[0];
+            arena.share(class, p);
+            self.pages.push(p);
+            cached = (i + 1) * tpp as usize;
+        }
+        self.num_computed_tokens = cached.min(self.tokens.len().saturating_sub(1));
+    }
+
     /// The node's next step, with the pages it needs taken from the arena, or None if the arena has none to
     /// give: a chunk of its prompt as far as `room` and its input allow, or the position after what it last
     /// sampled (several, where a decode step may run them on the device).
@@ -289,13 +304,13 @@ impl Autoregressive {
             }
             None => (None, None),
         };
+        self.resume(spec, arena);
         let Autoregressive {
             tokens,
             num_computed_tokens,
             pages,
             base,
             state,
-            hashes,
             sampling,
             generated,
             reading,
@@ -312,29 +327,6 @@ impl Autoregressive {
             }
         }
         let embeds = read_pages.unwrap_or_default();
-        // Cached KV cannot rebuild recurrent state, nor the pages a step emits for its
-        // positions, so such nodes skip the index.  A node that reads a stream does not: its
-        // prompt is positions like any other's, and a call with the voice and the persona of one
-        // before it finds that call's prompt computed.
-        if *num_computed_tokens == 0
-            && pages.is_empty()
-            && spec.state_pages.is_none()
-            && spec.emit.is_none()
-        {
-            // First step: reuse any cached prefix.
-            let mut cached = 0;
-            for (i, h) in hashes.iter().enumerate() {
-                let Some((_, ps)) = arena.lookup(*h) else {
-                    break;
-                };
-                let p = ps[0];
-                arena.share(class, p);
-                pages.push(p);
-                cached = (i + 1) * tpp as usize;
-            }
-            // The last token must be recomputed to produce logits.
-            *num_computed_tokens = cached.min(tokens.len().saturating_sub(1));
-        }
         // Placeholders run as far as their positions have come (the pages taken above are that far).
         let n_tok = match chunk_end {
             Some(end) => end - *num_computed_tokens,

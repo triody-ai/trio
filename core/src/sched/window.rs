@@ -35,20 +35,7 @@ impl Window {
             }
         });
         if let Some(class) = spec.emit {
-            let used: Vec<PageId> = checked
-                .as_ref()
-                .map(|e| {
-                    e.iter()
-                        .filter_map(|(p, _)| match p {
-                            Payload::Pages { pages, .. } => Some(pages.clone()),
-                            _ => None,
-                        })
-                        .flatten()
-                        .collect()
-                })
-                .unwrap_or_default();
-            let back: Vec<PageId> = emit.iter().copied().filter(|p| !used.contains(p)).collect();
-            arena.free_all(class, &back);
+            give_back(arena, class, emit, checked.as_deref().ok());
         }
         for (payload, len) in checked? {
             streams[main]

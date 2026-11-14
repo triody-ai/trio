@@ -675,6 +675,26 @@ fn input_reader(pipeline: &Pipeline, n: usize) -> (usize, usize) {
     (reader, s)
 }
 
+/// Of the pages a step was given for what it emits, those it did not put in what it made go back to the arena:
+/// all of them, if what it made is refused.
+fn give_back(arena: &mut Arena, class: ClassId, given: &[PageId], made: Option<&[(Payload, u64)]>) {
+    let used: Vec<PageId> = made
+        .into_iter()
+        .flatten()
+        .filter_map(|(payload, _)| match payload {
+            Payload::Pages { pages, .. } => Some(pages.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let back: Vec<PageId> = given
+        .iter()
+        .copied()
+        .filter(|p| !used.contains(p))
+        .collect();
+    arena.free_all(class, &back);
+}
+
 /// The pages a step was given for what its step emits.
 fn emit_pages(kind: &StepKind) -> &[PageId] {
     match kind {
