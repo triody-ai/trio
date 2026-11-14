@@ -167,7 +167,6 @@ fn pipeline_from_py(d: &Bound<'_, PyDict>) -> PyResult<Pipeline> {
         nodes.push(Node {
             name: item(n, "name")?.extract()?,
             stepper: item(n, "stepper")?.extract()?,
-            device: n.get_item("device")?.map_or(Ok(0), |v| v.extract())?,
             inputs: inputs.into_iter().map(find).collect::<PyResult<_>>()?,
             outputs: outputs.into_iter().map(find).collect::<PyResult<_>>()?,
         });

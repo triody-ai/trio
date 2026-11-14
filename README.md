@@ -82,7 +82,7 @@ else:
 | **Stream** | The world itself: bounded, position-stamped, with a clock. A clock tells when each position is due (when the listener plays it); deadlines are read from it and inherit upstream. |
 | **Stepper** | How a model keeps up with the world, one step at a time: AR decode, a denoising step, an encoder pass, a vocoder window. One scheduler batches steps across sessions, whatever the network. |
 | **Page** | The state a stepper keeps between steps. One arena per device, one allocator over them all; weights, KV cache, latents and recurrent state are pages in it. Memory flows between models instead of being carved up. |
-| **Pipeline** | Which streams a session joins, and through which steppers. It is data: printable, diffable, transformed by passes. |
+| **Pipeline** | Which streams a session joins, and through which steppers. It is data: printable, diffable. |
 
 The scheduler does one thing: it keeps every clock on time.
 [docs/NAMING.md](docs/NAMING.md) has the vocabulary that follows.
