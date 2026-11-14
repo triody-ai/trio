@@ -25,17 +25,6 @@ impl Autoregressive {
         else {
             return Err("step kind does not match node state".into());
         };
-        let Autoregressive {
-            tokens,
-            num_computed_tokens,
-            hashes,
-            seed,
-            generated,
-            sampling,
-            reading,
-            done,
-            ..
-        } = self;
         let (main, second) = (node.outputs[0], node.outputs.get(1).copied());
         let mut consumed_input: Option<u64> = None;
         let mut finished = false;
@@ -48,7 +37,7 @@ impl Autoregressive {
             return Err("an empty position".into());
         }
         // The step num_computed_tokens the chunk and each sampled token but the last, as the next one's input.
-        *num_computed_tokens += chunk.len() + sampled.len().saturating_sub(1);
+        self.num_computed_tokens += chunk.len() + sampled.len().saturating_sub(1);
         // Until the extras are pushed, the step's emit pages are ours to give back.
         let checked = (|| -> Result<(), &'static str> {
             if *sample == sampled.is_empty() {
@@ -83,7 +72,7 @@ impl Autoregressive {
                 .push(payload, len)
                 .expect("credit was checked");
         }
-        if let Some(f) = reading.as_mut() {
+        if let Some(f) = self.reading.as_mut() {
             // Every page the step took is an input position consumed, and a new piece to say.
             if !embeds.is_empty() {
                 f.consumed += embeds.len() as u64;
@@ -94,41 +83,15 @@ impl Autoregressive {
         }
         // Over when it has nothing left to say and nothing left to read: a node that reads a
         // stream stops at a stop token until the stream brings more, and ends once it closed.
-        let drained = match (&node.inputs[..], reading.as_ref()) {
+        let drained = match (&node.inputs[..], self.reading.as_ref()) {
             ([s, ..], Some(f)) => streams[*s].closed() == Some(f.consumed),
             _ => true,
         };
-        let mut over = false;
-        for values in sampled {
-            let t = values[0];
-            tokens.push(t);
-            *generated += 1;
-            let tpp = spec.tokens_per_page;
-            if reading.is_none() {
-                let from = tokens.len() - 1;
-                let more = block_hashes(tokens, tpp as usize, from, hashes, *seed);
-                hashes.extend(more);
-            }
-            streams[main]
-                .push(Payload::Tokens(values), 1)
-                .map_err(|_| "output window full")?;
-            let stop = sampling.eos.contains(&t);
-            if let Some(f) = reading.as_mut() {
-                f.said += 1;
-                f.stopped |= stop;
-            }
-            if (stop && drained) || *generated >= sampling.max_new {
-                over = true;
-                break; // what a batch of several steps sampled past the end is not the answer's
-            }
-            if stop {
-                break; // its piece is said: a batch of several steps may not go on past it
-            }
-        }
         // A node asked for no tokens is over once its whole prompt has run.
-        over |= sampling.max_new == 0 && *num_computed_tokens == tokens.len();
+        let over = self.say(sampled, spec, &mut streams[main], drained)?
+            || (self.sampling.max_new == 0 && self.num_computed_tokens == self.tokens.len());
         if over {
-            *done = true;
+            self.done = true;
             finished = true;
             for &s in &node.outputs {
                 streams[s].close();
@@ -140,6 +103,49 @@ impl Autoregressive {
             consumed_input,
             finished,
         })
+    }
+
+    /// The positions a step sampled are said: each is the node's next token, pushed on its first output with what
+    /// rides with it.  Whether the node has said its last: a stop token with nothing left to read, or as many
+    /// tokens as it was asked for.  What a batch of several steps sampled past either, or past a stop token
+    /// that ends a piece, is not said.
+    fn say(
+        &mut self,
+        sampled: Vec<Vec<i32>>,
+        spec: &Manifest,
+        out: &mut Stream,
+        drained: bool,
+    ) -> Result<bool, String> {
+        for values in sampled {
+            let t = values[0];
+            self.tokens.push(t);
+            self.generated += 1;
+            if self.reading.is_none() {
+                let from = self.tokens.len() - 1;
+                let more = block_hashes(
+                    &self.tokens,
+                    spec.tokens_per_page as usize,
+                    from,
+                    &self.hashes,
+                    self.seed,
+                );
+                self.hashes.extend(more);
+            }
+            out.push(Payload::Tokens(values), 1)
+                .map_err(|_| "output window full")?;
+            let stop = self.sampling.eos.contains(&t);
+            if let Some(f) = self.reading.as_mut() {
+                f.said += 1;
+                f.stopped |= stop;
+            }
+            if (stop && drained) || self.generated >= self.sampling.max_new {
+                return Ok(true);
+            }
+            if stop {
+                break;
+            }
+        }
+        Ok(false)
     }
 
     /// The blocks the node has now computed whole are published to the content index, where a node with the same
