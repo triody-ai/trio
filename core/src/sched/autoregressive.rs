@@ -28,10 +28,6 @@ impl Autoregressive {
         let Autoregressive {
             tokens,
             num_computed_tokens,
-            pages,
-            base,
-            state,
-            indexed,
             hashes,
             seed,
             generated,
@@ -153,45 +149,57 @@ impl Autoregressive {
                 streams[s].close();
             }
         }
-        // Publish newly completed blocks.
-        let (class, tpp) = (spec.kv_class.unwrap(), spec.tokens_per_page);
-        let full = *num_computed_tokens / tpp as usize;
-        // Blocks that have a name (a node that reads a stream has them for its prompt only), and
-        // while the node still holds its first page: once its window has moved, its pages are no
-        // longer where their blocks say.
-        while *indexed < full.min(hashes.len())
-            && spec.state_pages.is_none()
-            && spec.emit.is_none()
-            && *base == 0
-        {
-            arena.insert(hashes[*indexed], class, &pages[*indexed..*indexed + 1]);
-            *indexed += 1;
-        }
-        if *done {
-            for p in pages.drain(..) {
-                arena.free(class, p);
-            }
-            if let Some((state_class, _)) = spec.state_pages {
-                for p in state.drain(..) {
-                    arena.free(state_class, p);
-                }
-            }
-        } else if spec.sliding_window > 0 {
-            // The next step, at position `num_computed_tokens`, attends to the `context` positions ending
-            // with its own: the pages wholly before those go back.
-            let tpp = tpp as usize;
-            let first =
-                (*num_computed_tokens + 1).saturating_sub(spec.sliding_window as usize) / tpp;
-            let have = *base / tpp;
-            for p in pages.drain(..first.saturating_sub(have)) {
-                arena.free(class, p);
-            }
-            *base = first.max(have) * tpp;
-        }
+        self.publish(spec, arena);
+        self.release(spec, arena);
         Ok(Applied {
             consumed_input,
             finished,
         })
+    }
+
+    /// The blocks the node has now computed whole are published to the content index, where a node with the same
+    /// prompt finds them.  Only blocks that have a name (a node that reads a stream has them for its prompt
+    /// only), and only while the node still holds its first page: once its window has moved, its pages are no
+    /// longer where their blocks say.  Recurrent state and emitted pages cannot be rebuilt from cached KV, so
+    /// a stepper with either publishes nothing.
+    fn publish(&mut self, spec: &Manifest, arena: &mut Arena) {
+        let (class, tpp) = (spec.kv_class.unwrap(), spec.tokens_per_page);
+        let full = self.num_computed_tokens / tpp as usize;
+        while self.indexed < full.min(self.hashes.len())
+            && spec.state_pages.is_none()
+            && spec.emit.is_none()
+            && self.base == 0
+        {
+            let block = self.indexed;
+            arena.insert(self.hashes[block], class, &self.pages[block..block + 1]);
+            self.indexed += 1;
+        }
+    }
+
+    /// The pages the node no longer needs go back to the arena: all of them once it is done; before that, where
+    /// it keeps a window of context, those wholly before the window.
+    fn release(&mut self, spec: &Manifest, arena: &mut Arena) {
+        let (class, tpp) = (spec.kv_class.unwrap(), spec.tokens_per_page as usize);
+        if self.done {
+            for p in self.pages.drain(..) {
+                arena.free(class, p);
+            }
+            if let Some((state_class, _)) = spec.state_pages {
+                for p in self.state.drain(..) {
+                    arena.free(state_class, p);
+                }
+            }
+        } else if spec.sliding_window > 0 {
+            // The next step, at position `num_computed_tokens`, attends to the `sliding_window` positions ending
+            // with its own: the pages wholly before those go back.
+            let first =
+                (self.num_computed_tokens + 1).saturating_sub(spec.sliding_window as usize) / tpp;
+            let have = self.base / tpp;
+            for p in self.pages.drain(..first.saturating_sub(have)) {
+                arena.free(class, p);
+            }
+            self.base = first.max(have) * tpp;
+        }
     }
 
     /// Whether the node has a step to take now: positions of its prompt left, or what it last sampled to
