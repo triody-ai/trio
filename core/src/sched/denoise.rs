@@ -85,4 +85,62 @@ impl Denoise {
             finished,
         })
     }
+
+    /// Whether the node has a step to take now: it has what it is conditioned on, every stream it reads has
+    /// closed (it sees all of them at every step), and there is room for what it makes.
+    pub(super) fn runnable(&self, session: &Session, n: usize) -> bool {
+        let node = &session.pipeline.nodes[n];
+        let whole = node
+            .inputs
+            .iter()
+            .all(|&s| session.streams[s].closed().is_some());
+        !self.done && self.cond.is_some() && whole && session.streams[node.outputs[0]].credit() >= 1
+    }
+
+    /// The node's next step: every stream it reads, whole, one after another, and its state's pages, taken
+    /// from the arena at its first step; None if the arena has none to give.
+    pub(super) fn step(
+        &mut self,
+        spec: &Manifest,
+        arena: &mut Arena,
+        pipeline: &Pipeline,
+        n: usize,
+        streams: &[Stream],
+    ) -> Option<(StepKind, Resource)> {
+        let Advance::Denoise {
+            num_inference_steps,
+        } = spec.advance
+        else {
+            unreachable!("a denoising node's stepper advances by denoising")
+        };
+        let elements: Vec<Element> = pipeline.nodes[n]
+            .inputs
+            .iter()
+            .flat_map(|&s| {
+                let input = &streams[s];
+                input.range(input.oldest(), input.head()).cloned()
+            })
+            .collect();
+        if let Some((class, n_pages)) = spec.state_pages {
+            if self.pages.is_empty() {
+                match arena.alloc_or_evict(class, n_pages as usize) {
+                    Ok(p) => self.pages = p,
+                    Err(OutOfMemory) => return None,
+                }
+            }
+        }
+        let kind = StepKind::Denoise {
+            denoise_step: self.denoise_step,
+            num_inference_steps,
+            pages: self.pages.clone(),
+            elements,
+            cond: self.cond.clone(),
+        };
+        let res = Resource {
+            rows: 1,
+            tokens: 1,
+            ..Default::default()
+        };
+        Some((kind, res))
+    }
 }

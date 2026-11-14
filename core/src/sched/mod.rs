@@ -641,9 +641,9 @@ impl Scheduler {
 }
 
 /// Node `n`'s input, the one stream it advances over: (its reader index on the stream, the stream).
-fn input_reader(session: &Session, n: usize) -> (usize, usize) {
-    let s = session.pipeline.nodes[n].inputs[0];
-    let reader = session.pipeline.readers(s).position(|m| m == n).unwrap();
+fn input_reader(pipeline: &Pipeline, n: usize) -> (usize, usize) {
+    let s = pipeline.nodes[n].inputs[0];
+    let reader = pipeline.readers(s).position(|m| m == n).unwrap();
     (reader, s)
 }
 
@@ -657,7 +657,7 @@ fn emit_pages(kind: &StepKind) -> &[PageId] {
 
 /// Node `n`'s reader index on its input stream, and the stream.
 fn input_of(session: &Session, n: usize) -> (usize, &Stream) {
-    let (reader, s) = input_reader(session, n);
+    let (reader, s) = input_reader(&session.pipeline, n);
     (reader, &session.streams[s])
 }
 

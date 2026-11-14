@@ -87,7 +87,7 @@ impl Scheduler {
                 Advance::Window { lookback, .. } => lookback,
                 _ => 0,
             };
-            let (reader, input) = input_reader(session, n);
+            let (reader, input) = input_reader(&session.pipeline, n);
             dropped = session.streams[input].advance(reader, to, lookback);
         }
         if finished {

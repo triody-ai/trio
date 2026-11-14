@@ -65,4 +65,75 @@ impl Window {
             finished,
         })
     }
+
+    /// Whether the node has a step to take now: a stride of its input pending, or its input closed (which
+    /// always gets one last step, so that the node can flush and complete), and room for what it makes.
+    pub(super) fn runnable(&self, spec: &Manifest, session: &Session, n: usize) -> bool {
+        if self.done {
+            return false;
+        }
+        let Advance::Window { stride, first, .. } = spec.advance else {
+            unreachable!("a window node's stepper advances by a window")
+        };
+        let main = &session.streams[session.pipeline.nodes[n].outputs[0]];
+        let (reader, input) = input_of(session, n);
+        (input.pending(reader) >= window_step(stride, first, self.consumed)
+            || input.closed().is_some())
+            && main.credit() >= 1
+    }
+
+    /// The node's next step: a stride of its input, with as much before it as the stepper looks back over, and
+    /// a page for each fresh position if the stepper emits pages; None if the arena has none to give.
+    pub(super) fn step(
+        &mut self,
+        spec: &Manifest,
+        arena: &mut Arena,
+        pipeline: &Pipeline,
+        n: usize,
+        streams: &[Stream],
+    ) -> Option<(StepKind, Resource)> {
+        let Advance::Window {
+            stride,
+            lookback,
+            first,
+        } = spec.advance
+        else {
+            unreachable!("a window node's stepper advances by a window")
+        };
+        let (reader, input) = input_reader(pipeline, n);
+        let input = &streams[input];
+        let consumed = self.consumed;
+        let n_pos = input
+            .pending(reader)
+            .min(window_step(stride, first, consumed));
+        let from = consumed.saturating_sub(lookback).max(input.oldest());
+        let to = consumed + n_pos;
+        let last = input.closed() == Some(to);
+        let elements: Vec<Element> = input.range(from, to).cloned().collect();
+        // A stepper that emits pages gets one per fresh position.
+        let emit = match spec.emit {
+            Some(class) if n_pos > 0 => match arena.alloc_or_evict(class, n_pos as usize) {
+                Ok(p) => p,
+                Err(OutOfMemory) => return None,
+            },
+            _ => Vec::new(),
+        };
+        let res = Resource {
+            rows: 1,
+            tokens: n_pos.max(1),
+            ..Default::default()
+        };
+        Some((
+            StepKind::Window {
+                elements,
+                from,
+                to,
+                fresh: n_pos,
+                last,
+                emit,
+                cond: self.cond.clone(),
+            },
+            res,
+        ))
+    }
 }

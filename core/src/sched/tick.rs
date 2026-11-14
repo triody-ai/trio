@@ -366,81 +366,18 @@ impl Scheduler {
         Some((due, go))
     }
 
+    /// Whether node `n` of `session` has a step to take now: each way to advance says for itself.
     fn runnable(&self, session: &Session, n: usize) -> bool {
-        let outputs = &session.pipeline.nodes[n].outputs;
-        let main = &session.streams[outputs[0]];
+        let spec = &self.steppers[session.steppers[n]].spec;
         match &session.nodes[n] {
-            NodeState::Autoregressive(Autoregressive {
-                tokens,
-                num_computed_tokens,
-                sampling,
-                reading,
-                done,
-                ..
-            }) => {
-                if *done || *num_computed_tokens >= tokens.len() {
-                    return false;
-                }
-                // Further outputs must have room for everything one step can push: its
-                // positions and two more.
-                let spec = &self.steppers[session.steppers[n]].spec;
-                let step = (tokens.len() - *num_computed_tokens)
-                    .min(spec.max_num_batched_tokens as usize) as u64
-                    + spec.emit_extra as u64;
-                let room = outputs[1..]
-                    .iter()
-                    .all(|&s| session.streams[s].credit() >= step);
-                if let Some(reading) = reading {
-                    let (_, input) = input_of(session, n);
-                    let ready = if let Some(scope) = holes(tokens, *num_computed_tokens, reading) {
-                        // Placeholders run as far as their positions have come, a chunk at a time.
-                        arrived(&tokens[..scope], *num_computed_tokens, input.head())
-                            > *num_computed_tokens
-                    } else if !reading.quiet(spec.per_element) {
-                        // It has more to say of what it read.
-                        true
-                    } else {
-                        // Its piece is said: the next position, or, the input over, it pads to a stop.
-                        input.head() > reading.consumed
-                            || (input.closed() == Some(reading.consumed)
-                                && reading.consumed > 0
-                                && !reading.stopped)
-                    };
-                    return ready && main.credit() >= 1 && room;
-                }
-                // Prefill, or decode of the last sampled token.
-                let will_sample = sampling.max_new > 0;
-                (!will_sample || main.credit() >= 1) && room
-            }
-            NodeState::Window(Window { done, .. }) => {
-                if *done {
-                    return false;
-                }
-                let (reader, input) = input_of(session, n);
-                let Advance::Window { stride, first, .. } =
-                    self.steppers[session.steppers[n]].spec.advance
-                else {
-                    unreachable!()
-                };
-                let NodeState::Window(Window { consumed, .. }) = &session.nodes[n] else {
-                    unreachable!()
-                };
-                let pending = input.pending(reader);
-                // A closed input always gets one last step, so the node can flush and complete.
-                (pending >= window_step(stride, first, *consumed) || input.closed().is_some())
-                    && main.credit() >= 1
-            }
-            NodeState::Denoise(Denoise { cond, done, .. }) => {
-                // A node that reads streams sees all of them at every step: it waits for every one to close.
-                let whole = session.pipeline.nodes[n]
-                    .inputs
-                    .iter()
-                    .all(|&s| session.streams[s].closed().is_some());
-                !*done && cond.is_some() && whole && main.credit() >= 1
-            }
+            NodeState::Autoregressive(node) => node.runnable(spec, session, n),
+            NodeState::Window(node) => node.runnable(spec, session, n),
+            NodeState::Denoise(node) => node.runnable(session, n),
         }
     }
 
+    /// Node `n`'s next step, of at most `room` positions, with its pages taken from the arena; None if the
+    /// arena has none to give.  What a step is, is its way's.
     fn make_step(
         &mut self,
         id: SessionId,
@@ -448,272 +385,12 @@ impl Scheduler {
         spec: &Manifest,
         room: u32,
     ) -> Option<(StepKind, Resource)> {
-        if let Advance::Window {
-            stride,
-            lookback,
-            first,
-        } = spec.advance
-        {
-            let session = &self.sessions[&id];
-            let NodeState::Window(Window { consumed, cond, .. }) = &session.nodes[n] else {
-                unreachable!()
-            };
-            let (reader, input) = input_of(session, n);
-            let n_pos = input
-                .pending(reader)
-                .min(window_step(stride, first, *consumed));
-            let from = consumed.saturating_sub(lookback).max(input.oldest());
-            let to = consumed + n_pos;
-            let last = input.closed() == Some(to);
-            let elements: Vec<Element> = input.range(from, to).cloned().collect();
-            let cond = cond.clone();
-            // A stepper that emits pages gets one per fresh position.
-            let emit = match spec.emit {
-                Some(class) if n_pos > 0 => {
-                    match self.arena.alloc_or_evict(class, n_pos as usize) {
-                        Ok(p) => p,
-                        Err(OutOfMemory) => return None,
-                    }
-                }
-                _ => Vec::new(),
-            };
-            let res = Resource {
-                rows: 1,
-                tokens: n_pos.max(1),
-                ..Default::default()
-            };
-            return Some((
-                StepKind::Window {
-                    elements,
-                    from,
-                    to,
-                    fresh: n_pos,
-                    last,
-                    emit,
-                    cond,
-                },
-                res,
-            ));
-        }
-        if let Advance::Denoise {
-            num_inference_steps,
-        } = spec.advance
-        {
-            let session = &self.sessions[&id];
-            // Every stream it reads, whole, one after another.
-            let elements: Vec<Element> = session.pipeline.nodes[n]
-                .inputs
-                .iter()
-                .flat_map(|&s| {
-                    let input = &session.streams[s];
-                    input.range(input.oldest(), input.head()).cloned()
-                })
-                .collect();
-            let session = self.sessions.get_mut(&id).unwrap();
-            let NodeState::Denoise(Denoise {
-                denoise_step,
-                pages,
-                cond,
-                ..
-            }) = &mut session.nodes[n]
-            else {
-                unreachable!()
-            };
-            if let Some((class, n_pages)) = spec.state_pages {
-                if pages.is_empty() {
-                    match self.arena.alloc_or_evict(class, n_pages as usize) {
-                        Ok(p) => *pages = p,
-                        Err(OutOfMemory) => return None,
-                    }
-                }
-            }
-            let kind = StepKind::Denoise {
-                denoise_step: *denoise_step,
-                num_inference_steps,
-                pages: pages.clone(),
-                elements,
-                cond: cond.clone(),
-            };
-            let res = Resource {
-                rows: 1,
-                tokens: 1,
-                ..Default::default()
-            };
-            return Some((kind, res));
-        }
-        // A node that reads pages takes its positions' from its input before anything is borrowed mutably.
-        // With the pages, where a chunk of placeholders ends: as far as the input has come.
-        let (read_pages, chunk_end): (Option<Vec<PageId>>, Option<usize>) = {
-            let session = &self.sessions[&id];
-            match &session.nodes[n] {
-                NodeState::Autoregressive(Autoregressive {
-                    tokens,
-                    num_computed_tokens,
-                    reading: Some(reading),
-                    ..
-                }) => {
-                    let (_, input) = input_of(session, n);
-                    if let Some(scope) = holes(tokens, *num_computed_tokens, reading) {
-                        // The pages of the placeholders in this chunk, in order.
-                        let end = (*num_computed_tokens + room as usize).min(arrived(
-                            &tokens[..scope],
-                            *num_computed_tokens,
-                            input.head(),
-                        ));
-                        let count = |range: &[i32]| range.iter().filter(|&&t| t < 0).count() as u64;
-                        let pages = pages_at(
-                            input,
-                            count(&tokens[..*num_computed_tokens]),
-                            count(&tokens[*num_computed_tokens..end]),
-                        );
-                        (Some(pages), Some(end))
-                    } else if spec.per_element == 1 && input.head() > reading.consumed {
-                        // One token a position: the page rides with the token.
-                        (Some(pages_at(input, reading.consumed, 1)), None)
-                    } else {
-                        (Some(Vec::new()), None)
-                    }
-                }
-                _ => (None, None),
-            }
-        };
         let session = self.sessions.get_mut(&id).unwrap();
-        let outputs = &session.pipeline.nodes[n].outputs;
+        let (pipeline, streams, arena) = (&session.pipeline, &session.streams[..], &mut self.arena);
         match &mut session.nodes[n] {
-            NodeState::Autoregressive(Autoregressive {
-                tokens,
-                num_computed_tokens,
-                pages,
-                base,
-                state,
-                hashes,
-                sampling,
-                generated,
-                reading,
-                cond,
-                ..
-            }) => {
-                let (class, tpp) = (spec.kv_class.unwrap(), spec.tokens_per_page);
-                if let Some((state_class, n_pages)) = spec.state_pages {
-                    if state.is_empty() {
-                        match self.arena.alloc_or_evict(state_class, n_pages as usize) {
-                            Ok(p) => *state = p,
-                            Err(OutOfMemory) => return None,
-                        }
-                    }
-                }
-                let embeds = read_pages.unwrap_or_default();
-                // Cached KV cannot rebuild recurrent state, nor the pages a step emits for its
-                // positions, so such nodes skip the index.  A node that reads a stream does not: its
-                // prompt is positions like any other's, and a call with the voice and the persona of one
-                // before it finds that call's prompt computed.
-                if *num_computed_tokens == 0
-                    && pages.is_empty()
-                    && spec.state_pages.is_none()
-                    && spec.emit.is_none()
-                {
-                    // First step: reuse any cached prefix.
-                    let mut cached = 0;
-                    for (i, h) in hashes.iter().enumerate() {
-                        let Some((_, ps)) = self.arena.lookup(*h) else {
-                            break;
-                        };
-                        let p = ps[0];
-                        self.arena.share(class, p);
-                        pages.push(p);
-                        cached = (i + 1) * tpp as usize;
-                    }
-                    // The last token must be recomputed to produce logits.
-                    *num_computed_tokens = cached.min(tokens.len().saturating_sub(1));
-                }
-                // Placeholders run as far as their positions have come (the pages taken above are that far).
-                let n_tok = match chunk_end {
-                    Some(end) => end - *num_computed_tokens,
-                    None => (tokens.len() - *num_computed_tokens).min(room as usize),
-                };
-                let end = *num_computed_tokens + n_tok;
-                // A decode step may run several steps, each sampled token the next one's input.
-                let decode =
-                    n_tok == 1 && *generated > 0 && end == tokens.len() && reading.is_none();
-                let steps = if decode && sampling.repetition_penalty == 1.0 {
-                    let mut k = spec.decode_steps.min(sampling.max_new - *generated).max(1);
-                    if let Some(&second) = outputs.get(1) {
-                        let credit = session.streams[second]
-                            .credit()
-                            .saturating_sub(spec.emit_extra as u64);
-                        k = k.min(credit.max(1) as u32);
-                    }
-                    k.min(session.streams[outputs[0]].credit().max(1) as u32)
-                } else {
-                    1
-                };
-                let need = (end + steps as usize - 1).div_ceil(tpp as usize) - *base / tpp as usize;
-                if pages.len() < need {
-                    let want = need - pages.len();
-                    match self.arena.alloc_or_evict(class, want) {
-                        Ok(mut p) => pages.append(&mut p),
-                        Err(OutOfMemory) => return None,
-                    }
-                }
-                let emit = match (outputs.len() > 1, spec.emit) {
-                    (true, Some(class)) => match self.arena.alloc_or_evict(
-                        class,
-                        n_tok + steps as usize - 1 + spec.emit_extra as usize,
-                    ) {
-                        Ok(p) => p,
-                        Err(OutOfMemory) => return None,
-                    },
-                    _ => Vec::new(),
-                };
-                // A node asked for no tokens (`max_new` 0) runs its prompt and samples nothing; one that
-                // reads a stream samples once it has read something.
-                let sample = end == tokens.len()
-                    && sampling.max_new > 0
-                    && reading
-                        .as_ref()
-                        .is_none_or(|r| r.consumed + embeds.len() as u64 > 0);
-                let chunk = tokens[*num_computed_tokens..end].to_vec();
-                let positions = n_tok + steps as usize - 1;
-                let res = Resource {
-                    rows: 1,
-                    tokens: positions as u64,
-                    tokens_ctx: (positions * (end - *base)) as u64,
-                    // What the step reads: the positions it still has, from `base`, not every one it ever made.
-                    state_bytes: spec.state_bytes_per_token * (*num_computed_tokens - *base) as u64,
-                };
-                // A chunk that lays positions out from what came before: the prompt, or an element's
-                // placeholders, of a node that reads pages.
-                let prompt_chunk = reading.as_ref().is_some_and(|r| {
-                    *num_computed_tokens < r.prompt || chunk.iter().any(|&t| t < 0)
-                });
-                let context = if prompt_chunk {
-                    tokens[..*num_computed_tokens].to_vec()
-                } else if sample && sampling.repetition_penalty != 1.0 {
-                    distinct(&tokens[..*num_computed_tokens])
-                } else {
-                    Vec::new()
-                };
-                let kind = StepKind::Autoregressive {
-                    tokens: chunk,
-                    start: *num_computed_tokens as u64,
-                    pages: pages.clone(),
-                    base: *base as u64,
-                    state: state.clone(),
-                    embeds,
-                    sample,
-                    sampling: sampling.clone(),
-                    generated: *generated,
-                    warmup: reading.as_ref().map_or(0, |f| f.warmup),
-                    emit,
-                    decode_steps: steps,
-                    context,
-                    cond: cond.clone(),
-                };
-                Some((kind, res))
-            }
-            NodeState::Window(Window { .. }) | NodeState::Denoise(Denoise { .. }) => {
-                unreachable!("handled above")
-            }
+            NodeState::Autoregressive(node) => node.step(spec, arena, pipeline, n, streams, room),
+            NodeState::Window(node) => node.step(spec, arena, pipeline, n, streams),
+            NodeState::Denoise(node) => node.step(spec, arena, pipeline, n, streams),
         }
     }
 
@@ -724,20 +401,8 @@ impl Scheduler {
         if let Some(class) = spec.emit {
             self.arena.free_all(class, emit_pages(kind));
         }
-        if let StepKind::Autoregressive { .. } = kind {
-            let (class, tpp) = (spec.kv_class.unwrap(), spec.tokens_per_page);
-            if let NodeState::Autoregressive(Autoregressive {
-                num_computed_tokens,
-                pages,
-                base,
-                ..
-            }) = &mut session.nodes[n]
-            {
-                let need = num_computed_tokens.div_ceil(tpp as usize) - *base / tpp as usize;
-                for p in pages.drain(need..) {
-                    self.arena.free(class, p);
-                }
-            }
+        if let NodeState::Autoregressive(node) = &mut session.nodes[n] {
+            node.unstep(spec, &mut self.arena);
         }
     }
 }
