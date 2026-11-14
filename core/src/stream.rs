@@ -173,6 +173,11 @@ impl Stream {
         self.drop_behind()
     }
 
+    /// A consumer reads again from `from`, if it had read past it: what the stream still holds of it.
+    pub fn reread(&mut self, consumer: usize, from: u64) {
+        self.cursors[consumer] = self.cursors[consumer].min(from);
+    }
+
     /// A consumer that is done: it reads nothing more and holds nothing back.
     pub fn release(&mut self, consumer: usize) -> Vec<Element> {
         self.released[consumer] = true;

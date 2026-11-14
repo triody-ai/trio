@@ -137,9 +137,17 @@ impl Window {
         })
     }
 
-    /// Rolled back to `head` positions of output: it reads again from there.
-    pub(super) fn rewind(&mut self, head: u64) {
-        self.consumed = self.consumed.min(head);
+    /// Rolled back: what is left of its output was made of its input up to `made_of`, and its input may itself
+    /// have been cut back to before what it had read.  It reads again from the earlier of the two, on a stride:
+    /// its steps begin where they began, so that a step it makes again is the step it made.
+    pub(super) fn rewind(&mut self, made_of: u64, stride: u64, input: &mut Stream, reader: usize) {
+        let held = if input.head() < self.consumed {
+            input.head() / stride * stride
+        } else {
+            self.consumed
+        };
+        self.consumed = held.min(made_of);
+        input.reread(reader, self.consumed);
         self.done = false;
     }
 }

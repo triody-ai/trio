@@ -1295,6 +1295,87 @@ fn truncate_rolls_back_generation_and_consumers() {
 }
 
 #[test]
+fn a_window_rolled_back_reads_again_from_the_stride_its_input_was_cut_in() {
+    // A window of two tokens a step that makes one position of each step: what it has read and what it has made
+    // are not counted alike.  It reads six tokens in three steps; the tokens are cut back to five, which leaves
+    // it two whole steps (four tokens, two positions).  It reads again from token 4, where its third step began.
+    let mut s = window_sched();
+    let prompts = HashMap::from([(0, Payload::Tokens(vec![1, 2, 3]))]);
+    let sampling = HashMap::from([(
+        0,
+        SamplingParams {
+            max_new: 8,
+            eos: vec![],
+            ..Default::default()
+        },
+    )]);
+    s.open(
+        1,
+        window_pipeline(),
+        prompts,
+        sampling,
+        HashMap::new(),
+        HashMap::new(),
+        0,
+        HashMap::new(),
+    )
+    .unwrap();
+    let read = |s: &Scheduler| {
+        let NodeState::Window(Window { consumed, .. }) = &s.sessions[&1].nodes[1] else {
+            panic!()
+        };
+        *consumed
+    };
+    for _ in 0..32 {
+        if read(&s) == 6 {
+            break;
+        }
+        for l in s.schedule(0) {
+            let outs = l
+                .steps
+                .iter()
+                .map(|r| match &r.kind {
+                    StepKind::Autoregressive { .. } => StepOutput::token(5),
+                    StepKind::Window { .. } => {
+                        StepOutput::elements(vec![(Payload::Bytes(vec![0]), 1)])
+                    }
+                    _ => unreachable!(),
+                })
+                .collect();
+            s.complete(l.id, outs, 0.001).unwrap();
+        }
+    }
+    assert_eq!((read(&s), s.sessions[&1].streams[1].head()), (6, 3));
+    s.truncate(1, 0, 5).unwrap();
+    assert_eq!((read(&s), s.sessions[&1].streams[1].head()), (4, 2));
+    // Its next step is its third again: tokens 4 and 5, the one that was kept and the one made anew.
+    let window = loop {
+        let batches = s.schedule(0);
+        assert!(!batches.is_empty(), "the window never stepped again");
+        let mut found = None;
+        for l in batches {
+            let outs = l
+                .steps
+                .iter()
+                .map(|r| match &r.kind {
+                    StepKind::Autoregressive { .. } => StepOutput::token(5),
+                    StepKind::Window { to, fresh, .. } => {
+                        found.get_or_insert((*to, *fresh));
+                        StepOutput::elements(vec![(Payload::Bytes(vec![0]), 1)])
+                    }
+                    _ => unreachable!(),
+                })
+                .collect();
+            s.complete(l.id, outs, 0.001).unwrap();
+        }
+        if let Some(step) = found {
+            break step;
+        }
+    };
+    assert_eq!(window, (6, 2));
+}
+
+#[test]
 fn a_denoiser_with_more_steps_to_go_is_due_sooner() {
     // Two videos on a denoiser of three steps, a step a period of 10 ms.  The first has one step left and
     // is due at 1.000 s; the second has all three and is due at 1.010 s.  By their outputs the first is

@@ -89,16 +89,29 @@ impl Scheduler {
     /// Rewind node `n` to output position `pos`, and the nodes downstream to what that leaves them.
     fn rewind(&mut self, id: SessionId, n: usize, pos: u64) {
         let session = self.sessions.get_mut(&id).unwrap();
+        let spec = self.steppers[session.steppers[n]].spec.clone();
         let main = session.pipeline.nodes[n].outputs[0];
+        // What a window read to make the positions it keeps, by what it has made so far: asked before they go.
+        let made_of = match spec.advance {
+            Advance::Window { stride, .. } => {
+                window_in(&session.nodes[n], &session.streams[main], stride, pos)
+            }
+            _ => 0,
+        };
         let dropped = session.streams[main].truncate(pos);
         let head = session.streams[main].head();
         self.release_elements(dropped);
         let session = self.sessions.get_mut(&id).unwrap();
-        let spec = self.steppers[session.steppers[n]].spec.clone();
-        match &mut session.nodes[n] {
-            NodeState::Autoregressive(node) => node.rewind(head, &spec, &mut self.arena),
-            NodeState::Window(node) => node.rewind(head),
-            NodeState::Denoise(_) => unreachable!("refused by rewindable"),
+        match (&mut session.nodes[n], spec.advance) {
+            (NodeState::Autoregressive(node), _) => node.rewind(head, &spec, &mut self.arena),
+            (NodeState::Window(node), Advance::Window { stride, .. }) => {
+                let (reader, input) = input_reader(&session.pipeline, n);
+                node.rewind(made_of, stride, &mut session.streams[input], reader);
+            }
+            (NodeState::Window(_), _) => {
+                unreachable!("a window node's stepper advances by a window")
+            }
+            (NodeState::Denoise(_), _) => unreachable!("refused by rewindable"),
         }
         let downstream: Vec<(usize, u64)> = session
             .pipeline
