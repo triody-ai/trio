@@ -38,13 +38,11 @@ impl Scheduler {
         batches
     }
 
-    fn pack(&mut self, stepper: StepperId, now_ns: u64) -> Option<Batch> {
-        if self.steppers[stepper].busy {
-            return None;
-        }
-        let spec = self.steppers[stepper].spec.clone();
-        // Candidates: (deadline, arrival, session, node)
-        let mut cands: Vec<(u64, u64, SessionId, usize)> = Vec::new();
+    /// The nodes of `stepper` that have a step to take now, the most urgent first: (deadline, arrival, session,
+    /// node), by the deadline of what each makes next, less what it still has to run after this batch to make
+    /// it; then by arrival; the undated last.
+    fn candidates(&self, stepper: StepperId, spec: &Manifest) -> Vec<(u64, u64, SessionId, usize)> {
+        let mut cands = Vec::new();
         for &id in &self.order {
             let session = &self.sessions[&id];
             if session.failed {
@@ -55,7 +53,6 @@ impl Scheduler {
                     continue;
                 }
                 let pos = session.streams[node.outputs[0]].head();
-                // The output's deadline, less what the node still has to run after this batch to make it.
                 let d = self
                     .deadline(session, n, pos)
                     .map(|d| d.saturating_sub(self.after_batch(session, n)))
@@ -63,23 +60,88 @@ impl Scheduler {
                 cands.push((d, session.arrival, id, n));
             }
         }
-        if cands.is_empty() {
-            return None;
-        }
         cands.sort_unstable();
-        let all_dated = cands.last().unwrap().0 != u64::MAX;
         // On a stepper that runs chunks of prompts apart, a conversation under way goes before a prompt,
         // whatever their deadlines: a session whose prompt is unread is late of its own making, and the
         // batch is of the kind of its first step.
         if spec.chunks.is_some() {
             cands.sort_by_key(|&(_, _, id, n)| self.sessions[&id].nodes[n].in_prompt());
         }
+        cands
+    }
+
+    /// Node `n`'s next step.  Where the arena has no pages for it and its session is already running, a newer
+    /// session is preempted for it, or, failing that, the newest that cannot be preempted is failed, so that
+    /// memory comes back and nothing spins for ever: a running session that cannot grow does not stall.  New
+    /// work just waits.
+    fn step_for(
+        &mut self,
+        id: SessionId,
+        n: usize,
+        spec: &Manifest,
+        room: u32,
+    ) -> Option<(StepKind, Resource)> {
+        let running = self.sessions[&id].nodes[n]
+            .autoregressive()
+            .is_some_and(|node| node.num_computed_tokens > 0);
+        match self.make_step(id, n, spec, room) {
+            None if running && (self.preempt(id) || self.evict_for(id)) => {
+                self.make_step(id, n, spec, room)
+            }
+            step => step,
+        }
+    }
+
+    /// Whether a step of `res` is left out of a batch that is `total` without it, `due` being the earliest
+    /// deadline with it.  A step that would make an on-time batch late waits; a batch that is late anyway
+    /// takes it, since splitting it would only make the rest later still.  And it waits only when waiting
+    /// costs it less than taking it would cost the batch: left out, it finishes a step of its own after this
+    /// one, and that step pays again whatever a step costs however few its rows (a captured graph, the weights
+    /// read once).  Where cost is all per row the wait is free and the batch is split; where a step costs the
+    /// same for 5 rows as for 128, steps due together stay together.  A batch past the stepper's budget is
+    /// split whatever its deadlines.
+    fn left_out(
+        &self,
+        stepper: StepperId,
+        total: Resource,
+        res: Resource,
+        due: u64,
+        now_ns: u64,
+    ) -> bool {
+        let cost = &self.steppers[stepper];
+        let (Some(t), Some(before)) = (cost.predict(total + res), cost.predict(total)) else {
+            return false;
+        };
+        let slack = due.saturating_sub(now_ns) as f64 / 1e9;
+        let late = t - slack;
+        let wait = before + cost.predict(res).unwrap_or(0.0) - t;
+        cost.spec.budget.is_some_and(|b| t > b)
+            || (due != u64::MAX && late > 0.0 && before <= slack && wait <= late)
+    }
+
+    /// When a batch of `total`, whose earliest deadline is `earliest`, has to start to be on time; None while
+    /// the stepper has neither a prediction nor a period, and there is nothing to wait on.
+    fn starts_by(&self, stepper: StepperId, total: Resource, earliest: u64) -> Option<u64> {
+        let cost = &self.steppers[stepper];
+        let predicted = cost.predict(total).or(cost.spec.period)?;
+        Some(earliest.saturating_sub((predicted * 1e9) as u64 + HOLD_GUARD_NS))
+    }
+
+    fn pack(&mut self, stepper: StepperId, now_ns: u64) -> Option<Batch> {
+        if self.steppers[stepper].busy {
+            return None;
+        }
+        let spec = self.steppers[stepper].spec.clone();
+        let cands = self.candidates(stepper, &spec);
+        if cands.is_empty() {
+            return None;
+        }
+        let all_dated = cands.iter().all(|&(deadline, ..)| deadline != u64::MAX);
 
         let mut steps: Vec<Step> = Vec::new();
         let mut total = Resource::default();
         let mut used_tokens: u32 = 0;
         let mut earliest: u64 = u64::MAX;
-        let budget = spec.budget;
         let ahead = self.ahead(stepper, now_ns);
         for (deadline, _, id, n) in cands {
             if !self.sessions.contains_key(&id) {
@@ -92,23 +154,8 @@ impl Scheduler {
             if room == 0 {
                 break;
             }
-            // A running session that cannot grow its KV preempts a newer one
-            // rather than stalling; admission of new work just waits.
-            let running = matches!(self.sessions[&id].nodes[n], NodeState::Autoregressive(Autoregressive { num_computed_tokens, .. }) if num_computed_tokens > 0);
-            let step = match self.make_step(id, n, &spec, room) {
-                Some(r) => r,
-                None if running => {
-                    // Preempt a newer session; failing that, fail the newest one that cannot be
-                    // preempted, so memory comes back and nothing spins forever.
-                    if !self.preempt(id) && !self.evict_for(id) {
-                        continue;
-                    }
-                    match self.make_step(id, n, &spec, room) {
-                        Some(r) => r,
-                        None => continue,
-                    }
-                }
-                None => continue,
+            let Some(step) = self.step_for(id, n, &spec, room) else {
+                continue;
             };
             // A stepper that runs chunks of prompts apart (`Manifest::chunks`) gets a batch of chunks or a batch
             // of positions, positions when there are any, and of chunks as many rows as a program takes.
@@ -154,33 +201,14 @@ impl Scheduler {
                 }
             }
             let (kind, res) = step;
-            let next = total + res;
-            if !steps.is_empty() && !chunk {
-                let cost = &self.steppers[stepper];
-                if let (Some(t), Some(before)) = (cost.predict(next), cost.predict(total)) {
-                    let slack = earliest.min(deadline).saturating_sub(now_ns) as f64 / 1e9;
-                    // A step that would make an on-time batch late waits; a batch that is late
-                    // anyway takes it, since splitting it would only make the rest later still.
-                    // And it waits only when waiting costs it less than taking it would cost the
-                    // batch: left out, it finishes a step of its own after this one, and that
-                    // step pays again whatever a step costs however few its rows (a captured
-                    // graph, the weights read once).  Where cost is all per row the wait is free
-                    // and the batch is split as before; where a step costs the same for 5 rows
-                    // as for 128, steps due together stay together.
-                    let dated = earliest.min(deadline) != u64::MAX;
-                    let late = t - slack;
-                    let wait = before + cost.predict(res).unwrap_or(0.0) - t;
-                    if budget.is_some_and(|b| t > b)
-                        || (dated && late > 0.0 && before <= slack && wait <= late)
-                    {
-                        self.unmake_step(id, n, &kind);
-                        break;
-                    }
-                }
+            let due = earliest.min(deadline);
+            if !steps.is_empty() && !chunk && self.left_out(stepper, total, res, due, now_ns) {
+                self.unmake_step(id, n, &kind);
+                break;
             }
-            total = next;
+            total += res;
             used_tokens += res.tokens as u32;
-            earliest = earliest.min(deadline);
+            earliest = due;
             steps.push(Step {
                 session: id,
                 node: n,
@@ -198,17 +226,15 @@ impl Scheduler {
         // and the batch goes now, as it always did.  Predicted from the steps as made (a prompt's chunk is
         // its tokens, not one), so the steps are made first and unmade if they wait.
         if all_dated && self.world_coming(stepper) {
-            let cost = &self.steppers[stepper];
-            // No prediction yet (no samples, no period): nothing to wait on, the batch goes.
-            if let Some(predicted) = cost.predict(total).or(spec.period) {
-                let go = earliest.saturating_sub((predicted * 1e9) as u64 + HOLD_GUARD_NS);
-                if go > now_ns {
-                    for step in &steps {
-                        self.unmake_step(step.session, step.node, &step.kind);
-                    }
-                    self.held = Some(self.held.map_or(go, |h| h.min(go)));
-                    return None;
+            if let Some(go) = self
+                .starts_by(stepper, total, earliest)
+                .filter(|&go| go > now_ns)
+            {
+                for step in &steps {
+                    self.unmake_step(step.session, step.node, &step.kind);
                 }
+                self.held = Some(self.held.map_or(go, |h| h.min(go)));
+                return None;
             }
         }
         let batch = Batch {
