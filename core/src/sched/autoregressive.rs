@@ -1,0 +1,579 @@
+//! A node that advances a token at a time: a decoder, of a prompt and then of what it samples.
+
+use super::*;
+
+impl Autoregressive {
+    /// What a step made, applied: the positions computed, what was sampled pushed on the node's first output and
+    /// what rides with it on its second, the blocks now whole published, and the pages no longer needed freed.
+    pub(super) fn apply(
+        &mut self,
+        kind: &StepKind,
+        out: StepOutput,
+        spec: &Manifest,
+        arena: &mut Arena,
+        node: &Node,
+        streams: &mut [Stream],
+    ) -> Result<Applied, String> {
+        let StepKind::Autoregressive {
+            tokens: chunk,
+            embeds,
+            sample,
+            emit,
+            decode_steps: steps,
+            ..
+        } = kind
+        else {
+            return Err("step kind does not match node state".into());
+        };
+        let (main, second) = (node.outputs[0], node.outputs.get(1).copied());
+        let mut consumed_input: Option<u64> = None;
+        let mut finished = false;
+        // What each sampled position carries: its token first, then what rides with it.
+        let StepOutput {
+            sampled,
+            elements: extras,
+        } = out;
+        if sampled.iter().any(Vec::is_empty) {
+            return Err("an empty position".into());
+        }
+        // The step num_computed_tokens the chunk and each sampled token but the last, as the next one's input.
+        self.num_computed_tokens += chunk.len() + sampled.len().saturating_sub(1);
+        // Until the extras are pushed, the step's emit pages are ours to give back.
+        let checked = (|| -> Result<(), &'static str> {
+            if *sample == sampled.is_empty() {
+                return Err(if *sample {
+                    "expected a token"
+                } else {
+                    "unexpected token"
+                });
+            }
+            if sampled.len() > *steps as usize {
+                return Err("more tokens than the step's steps");
+            }
+            if sampled.len() as u64 > streams[main].credit() {
+                return Err("output window full");
+            }
+            let total: u64 = extras.iter().map(|(_, len)| len).sum();
+            match second {
+                None if !extras.is_empty() => {
+                    return Err("node has no second output for extra elements")
+                }
+                Some(s) if total > streams[s].credit() => return Err("second output window full"),
+                _ => {}
+            }
+            Ok(())
+        })();
+        if let Some(class) = spec.emit {
+            give_back(arena, class, emit, checked.is_ok().then_some(&extras[..]));
+        }
+        checked?;
+        for (payload, len) in extras {
+            let second = second.expect("extras without a second output were refused");
+            streams[second]
+                .push(payload, len)
+                .expect("credit was checked");
+        }
+        if let Some(f) = self.reading.as_mut() {
+            // Every page the step took is an input position consumed, and a new piece to say.
+            if !embeds.is_empty() {
+                f.consumed += embeds.len() as u64;
+                f.said = 0;
+                f.stopped = false;
+            }
+            consumed_input = Some(f.consumed);
+        }
+        // Over when it has nothing left to say and nothing left to read: a node that reads a
+        // stream stops at a stop token until the stream brings more, and ends once it closed.
+        let drained = match (&node.inputs[..], self.reading.as_ref()) {
+            ([s, ..], Some(f)) => streams[*s].closed() == Some(f.consumed),
+            _ => true,
+        };
+        // A node asked for no tokens is over once its whole prompt has run.
+        let over = self.say(sampled, spec, &mut streams[main], drained)?
+            || (self.sampling.max_new == 0 && self.num_computed_tokens == self.tokens.len());
+        if over {
+            self.done = true;
+            finished = true;
+            for &s in &node.outputs {
+                streams[s].close();
+            }
+        }
+        self.publish(spec, arena);
+        self.release(spec, arena);
+        Ok(Applied {
+            consumed_input,
+            finished,
+        })
+    }
+
+    /// The positions a step sampled are said: each is the node's next token, pushed on its first output with what
+    /// rides with it.  Whether the node has said its last: a stop token with nothing left to read, or as many
+    /// tokens as it was asked for.  What a batch of several steps sampled past either, or past a stop token
+    /// that ends a piece, is not said.
+    fn say(
+        &mut self,
+        sampled: Vec<Vec<i32>>,
+        spec: &Manifest,
+        out: &mut Stream,
+        drained: bool,
+    ) -> Result<bool, String> {
+        for values in sampled {
+            let t = values[0];
+            self.tokens.push(t);
+            self.generated += 1;
+            if self.reading.is_none() {
+                let from = self.tokens.len() - 1;
+                let more = block_hashes(
+                    &self.tokens,
+                    spec.tokens_per_page as usize,
+                    from,
+                    &self.hashes,
+                    self.seed,
+                );
+                self.hashes.extend(more);
+            }
+            out.push(Payload::Tokens(values), 1)
+                .map_err(|_| "output window full")?;
+            let stop = self.sampling.eos.contains(&t);
+            if let Some(f) = self.reading.as_mut() {
+                f.said += 1;
+                f.stopped |= stop;
+            }
+            if (stop && drained) || self.generated >= self.sampling.max_new {
+                return Ok(true);
+            }
+            if stop {
+                break;
+            }
+        }
+        Ok(false)
+    }
+
+    /// The blocks the node has now computed whole are published to the content index, where a node with the same
+    /// prompt finds them.  Only blocks that have a name (a node that reads a stream has them for its prompt
+    /// only), and only while the node still holds its first page: once its window has moved, its pages are no
+    /// longer where their blocks say.  Recurrent state and emitted pages cannot be rebuilt from cached KV, so
+    /// a stepper with either publishes nothing.
+    fn publish(&mut self, spec: &Manifest, arena: &mut Arena) {
+        let (class, tpp) = spec.kv();
+        let full = self.num_computed_tokens / tpp as usize;
+        while self.indexed < full.min(self.hashes.len())
+            && spec.state_pages.is_none()
+            && spec.emit.is_none()
+            && self.base == 0
+        {
+            let block = self.indexed;
+            arena.insert(self.hashes[block], class, &self.pages[block..block + 1]);
+            self.indexed += 1;
+        }
+    }
+
+    /// The pages the node no longer needs go back to the arena: all of them once it is done; before that, where
+    /// it keeps a window of context, those wholly before the window.
+    fn release(&mut self, spec: &Manifest, arena: &mut Arena) {
+        let (class, tpp) = spec.kv();
+        let tpp = tpp as usize;
+        if self.done {
+            self.free(spec, arena);
+        } else if spec.sliding_window > 0 {
+            // The next step, at position `num_computed_tokens`, attends to the `sliding_window` positions ending
+            // with its own: the pages wholly before those go back.
+            let first =
+                (self.num_computed_tokens + 1).saturating_sub(spec.sliding_window as usize) / tpp;
+            let have = self.base / tpp;
+            for p in self.pages.drain(..first.saturating_sub(have)) {
+                arena.free(class, p);
+            }
+            self.base = first.max(have) * tpp;
+        }
+    }
+
+    /// Whether the node has a step to take now: positions of its prompt left, or what it last sampled to
+    /// compute, with room on its outputs for what the step may push; a node that reads a stream, only as far
+    /// as the stream has come.
+    pub(super) fn runnable(&self, spec: &Manifest, session: &Session, n: usize) -> bool {
+        let Autoregressive {
+            tokens,
+            num_computed_tokens,
+            sampling,
+            reading,
+            done,
+            ..
+        } = self;
+        let (outputs, streams) = (&session.pipeline.nodes[n].outputs, &session.streams);
+        let main = &streams[outputs[0]];
+        if *done || *num_computed_tokens >= tokens.len() {
+            return false;
+        }
+        // Further outputs must have room for everything one step can push: its
+        // positions and two more.
+        let step = (tokens.len() - *num_computed_tokens).min(spec.max_num_batched_tokens as usize)
+            as u64
+            + spec.emit_extra as u64;
+        let room = outputs[1..].iter().all(|&s| streams[s].credit() >= step);
+        if let Some(reading) = reading {
+            let (_, input) = input_of(session, n);
+            let ready = if let Some(scope) = holes(tokens, *num_computed_tokens, reading) {
+                // Placeholders run as far as their positions have come, a chunk at a time.
+                arrived(&tokens[..scope], *num_computed_tokens, input.head()) > *num_computed_tokens
+            } else if !reading.quiet(spec.per_element) {
+                // It has more to say of what it read.
+                true
+            } else {
+                // Its piece is said: the next position, or, the input over, it pads to a stop.
+                input.head() > reading.consumed
+                    || (input.closed() == Some(reading.consumed)
+                        && reading.consumed > 0
+                        && !reading.stopped)
+            };
+            return ready && main.credit() >= 1 && room;
+        }
+        // Prefill, or decode of the last sampled token.
+        let will_sample = sampling.max_new > 0;
+        (!will_sample || main.credit() >= 1) && room
+    }
+
+    /// At its first step, the pages of as much of the prompt as another node has computed are found in the
+    /// content index and shared, and the node goes on from there; the last token is computed again in any case,
+    /// for its logits.  Cached KV cannot rebuild recurrent state, nor the pages a step emits for its positions,
+    /// so a stepper with either skips the index.  A node that reads a stream does not: its prompt is positions
+    /// like any other's, and a call with the voice and the persona of one before it finds that call's prompt
+    /// computed.
+    fn resume(&mut self, spec: &Manifest, arena: &mut Arena) {
+        if self.num_computed_tokens > 0
+            || !self.pages.is_empty()
+            || spec.state_pages.is_some()
+            || spec.emit.is_some()
+        {
+            return;
+        }
+        let (class, tpp) = spec.kv();
+        let mut cached = 0;
+        for (i, h) in self.hashes.iter().enumerate() {
+            let Some((_, ps)) = arena.lookup(*h) else {
+                break;
+            };
+            let p = ps[0];
+            arena.share(class, p);
+            self.pages.push(p);
+            cached = (i + 1) * tpp as usize;
+        }
+        self.num_computed_tokens = cached.min(self.tokens.len().saturating_sub(1));
+    }
+
+    /// What a node that reads pages takes of its input for its next step: the pages, a position each, and, for
+    /// a chunk of its prompt, where the chunk ends, which is as far as the input has come.  A chunk's pages are
+    /// those of its placeholders, in order; past its prompt, where a page rides with each token, the one page of
+    /// the next position.
+    fn reads(&self, spec: &Manifest, input: &Stream, room: u32) -> (Vec<PageId>, Option<usize>) {
+        let Some(reading) = &self.reading else {
+            return (Vec::new(), None);
+        };
+        let (tokens, computed) = (&self.tokens, self.num_computed_tokens);
+        if let Some(scope) = holes(tokens, computed, reading) {
+            let end =
+                (computed + room as usize).min(arrived(&tokens[..scope], computed, input.head()));
+            let count = |range: &[i32]| range.iter().filter(|&&t| t < 0).count() as u64;
+            let pages = pages_at(
+                input,
+                count(&tokens[..computed]),
+                count(&tokens[computed..end]),
+            );
+            (pages, Some(end))
+        } else if spec.per_element == 1 && input.head() > reading.consumed {
+            (pages_at(input, reading.consumed, 1), None)
+        } else {
+            (Vec::new(), None)
+        }
+    }
+
+    /// The node's next step, with the pages it needs taken from the arena, or None if the arena has none to
+    /// give: a chunk of its prompt as far as `room` and its input allow, or the position after what it last
+    /// sampled (several, where a decode step may run them on the device).
+    pub(super) fn step(
+        &mut self,
+        spec: &Manifest,
+        arena: &mut Arena,
+        pipeline: &Pipeline,
+        n: usize,
+        streams: &[Stream],
+        room: u32,
+    ) -> Option<(StepKind, Resource)> {
+        let outputs = &pipeline.nodes[n].outputs;
+        let (embeds, chunk_end) = match pipeline.nodes[n].inputs.first() {
+            Some(&input) => self.reads(spec, &streams[input], room),
+            None => (Vec::new(), None),
+        };
+        self.resume(spec, arena);
+        let Autoregressive {
+            tokens,
+            num_computed_tokens,
+            pages,
+            base,
+            state,
+            sampling,
+            generated,
+            reading,
+            cond,
+            ..
+        } = self;
+        let (class, tpp) = spec.kv();
+        if let Some((state_class, n_pages)) = spec.state_pages {
+            if state.is_empty() {
+                match arena.alloc_or_evict(state_class, n_pages as usize) {
+                    Ok(p) => *state = p,
+                    Err(OutOfMemory) => return None,
+                }
+            }
+        }
+        // Placeholders run as far as their positions have come (the pages taken above are that far).
+        let n_tok = match chunk_end {
+            Some(end) => end - *num_computed_tokens,
+            None => (tokens.len() - *num_computed_tokens).min(room as usize),
+        };
+        let end = *num_computed_tokens + n_tok;
+        // A decode step may run several steps, each sampled token the next one's input.
+        let decode = n_tok == 1 && *generated > 0 && end == tokens.len() && reading.is_none();
+        let steps = if decode && sampling.repetition_penalty == 1.0 {
+            let mut k = spec.decode_steps.min(sampling.max_new - *generated).max(1);
+            if let Some(&second) = outputs.get(1) {
+                let credit = streams[second]
+                    .credit()
+                    .saturating_sub(spec.emit_extra as u64);
+                k = k.min(credit.max(1) as u32);
+            }
+            k.min(streams[outputs[0]].credit().max(1) as u32)
+        } else {
+            1
+        };
+        let need = (end + steps as usize - 1).div_ceil(tpp as usize) - *base / tpp as usize;
+        if pages.len() < need {
+            let want = need - pages.len();
+            match arena.alloc_or_evict(class, want) {
+                Ok(mut p) => pages.append(&mut p),
+                Err(OutOfMemory) => return None,
+            }
+        }
+        let emit = match (outputs.len() > 1, spec.emit) {
+            (true, Some(class)) => match arena
+                .alloc_or_evict(class, n_tok + steps as usize - 1 + spec.emit_extra as usize)
+            {
+                Ok(p) => p,
+                Err(OutOfMemory) => return None,
+            },
+            _ => Vec::new(),
+        };
+        // A node asked for no tokens (`max_new` 0) runs its prompt and samples nothing; one that
+        // reads a stream samples once it has read something.
+        let sample = end == tokens.len()
+            && sampling.max_new > 0
+            && reading
+                .as_ref()
+                .is_none_or(|r| r.consumed + embeds.len() as u64 > 0);
+        let chunk = tokens[*num_computed_tokens..end].to_vec();
+        let positions = n_tok + steps as usize - 1;
+        let res = Resource {
+            rows: 1,
+            tokens: positions as u64,
+            tokens_ctx: (positions * (end - *base)) as u64,
+            // What the step reads: the positions it still has, from `base`, not every one it ever made.
+            state_bytes: spec.state_bytes_per_token * (*num_computed_tokens - *base) as u64,
+        };
+        // A chunk that lays positions out from what came before: the prompt, or an element's
+        // placeholders, of a node that reads pages.
+        let prompt_chunk = reading
+            .as_ref()
+            .is_some_and(|r| *num_computed_tokens < r.prompt || chunk.iter().any(|&t| t < 0));
+        let context = if prompt_chunk {
+            tokens[..*num_computed_tokens].to_vec()
+        } else if sample && sampling.repetition_penalty != 1.0 {
+            distinct(&tokens[..*num_computed_tokens])
+        } else {
+            Vec::new()
+        };
+        let kind = StepKind::Autoregressive {
+            tokens: chunk,
+            start: *num_computed_tokens as u64,
+            pages: pages.clone(),
+            base: *base as u64,
+            state: state.clone(),
+            embeds,
+            sample,
+            sampling: sampling.clone(),
+            generated: *generated,
+            warmup: reading.as_ref().map_or(0, |f| f.warmup),
+            emit,
+            decode_steps: steps,
+            context,
+            cond: cond.clone(),
+        };
+        Some((kind, res))
+    }
+
+    /// A step that did not make it into its batch, undone: the pages taken for positions it would have computed
+    /// go back.
+    pub(super) fn unstep(&mut self, spec: &Manifest, arena: &mut Arena) {
+        let (class, tpp) = spec.kv();
+        let need = self.num_computed_tokens.div_ceil(tpp as usize) - self.base / tpp as usize;
+        for p in self.pages.drain(need..) {
+            arena.free(class, p);
+        }
+    }
+
+    /// A node as it stands before its first step: its prompt, which it must have (with -1 where a page of the
+    /// stream it reads goes), and what its pages will be found by in the index.
+    pub(super) fn open(
+        node: &Node,
+        stepper: StepperId,
+        spec: &Manifest,
+        prompt: Option<&Payload>,
+        sampling: SamplingParams,
+        cond: Option<Payload>,
+        now_ns: u64,
+    ) -> Result<Self, String> {
+        let reads = !node.inputs.is_empty();
+        if spec.kv_class.is_none() {
+            return Err(format!("stepper {} has no KV class", node.stepper));
+        }
+        let tpp = spec.tokens_per_page;
+        let (tokens, reading) = match (reads, prompt) {
+            (false, Some(Payload::Tokens(t))) if !t.is_empty() => (t.clone(), None),
+            // Tokens, with -1 where a page of the stream it reads goes, if any: a prompt
+            // may be whole before the first element is read.
+            (true, Some(Payload::Tokens(t))) if !t.is_empty() => (
+                t.clone(),
+                Some(Reading {
+                    prompt: t.len(),
+                    warmup: t.iter().filter(|&&x| x < 0).count() as u64,
+                    consumed: 0,
+                    said: 0,
+                    stopped: false,
+                }),
+            ),
+            _ => return Err(format!("node {} needs a prompt of tokens", node.name)),
+        };
+        // What the prompt's pages are found by in the index: the stepper, what conditions the
+        // node (a voice, a persona), and the tokens so far.  A placeholder is filled from the
+        // stream the node reads, which the tokens do not say, so the prompt is indexed up to its
+        // first.  A cond of pages is content no one can name (its pages are another's the
+        // moment they are freed), so it is named by when it came, which is nobody else's.
+        let mut seed = DefaultHasher::new();
+        stepper.hash(&mut seed);
+        match &cond {
+            Some(Payload::Tokens(t)) => t.hash(&mut seed),
+            Some(Payload::Bytes(b)) => b.hash(&mut seed),
+            Some(Payload::Pages { pages, .. }) => (pages, now_ns).hash(&mut seed),
+            None => {}
+        }
+        let seed = seed.finish();
+        let plain = tokens.iter().position(|&t| t < 0).unwrap_or(tokens.len());
+        let hashes = block_hashes(&tokens[..plain], tpp as usize, 0, &[], seed);
+        Ok(Autoregressive {
+            tokens,
+            num_computed_tokens: 0,
+            pages: Vec::new(),
+            base: 0,
+            state: Vec::new(),
+            indexed: 0,
+            hashes,
+            seed,
+            generated: 0,
+            sampling,
+            reading,
+            cond,
+            done: false,
+        })
+    }
+
+    /// A step must have room on every further output for its positions and what its stepper adds to them
+    /// (`runnable`): a prompt whose smallest chunk has none would wait for ever.  Said at open.
+    pub(super) fn fits(
+        &self,
+        node: &Node,
+        spec: &Manifest,
+        pipeline: &Pipeline,
+    ) -> Result<(), String> {
+        let prompt = self.tokens.len();
+        let step = (prompt as u64).min(spec.max_num_batched_tokens as u64) + spec.emit_extra as u64;
+        match node.outputs[1..].iter().find(|&&s| pipeline.streams[s].buffer < step) {
+            Some(&s) => Err(format!(
+                "node {} has a prompt of {} tokens, and a step of it would push {} positions on {}, whose buffer is {}",
+                node.name, prompt, step, pipeline.streams[s].name, pipeline.streams[s].buffer
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// Every page the node holds goes back to the arena: its KV, and its resident state if its stepper keeps any.
+    pub(super) fn free(&mut self, spec: &Manifest, arena: &mut Arena) {
+        let (class, _) = spec.kv();
+        for p in self.pages.drain(..) {
+            arena.free(class, p);
+        }
+        if let Some((state_class, _)) = spec.state_pages {
+            for p in self.state.drain(..) {
+                arena.free(state_class, p);
+            }
+        }
+    }
+
+    /// Whether the node can start over from its prompt: one that reads pages cannot, the pages are gone.
+    pub(super) fn restartable(&self) -> bool {
+        self.reading.is_none()
+    }
+
+    /// Preempted: its pages go back to the arena, and it starts over from its prompt when it next runs.
+    pub(super) fn forget(&mut self, spec: &Manifest, arena: &mut Arena) {
+        self.free(spec, arena);
+        self.num_computed_tokens = 0;
+        self.base = 0;
+        self.indexed = 0;
+    }
+
+    /// Rolled back to `head` positions of output: what it said after them is unsaid, and the pages of it go
+    /// back.  It resumes from there.
+    pub(super) fn rewind(&mut self, head: u64, spec: &Manifest, arena: &mut Arena) {
+        let Autoregressive {
+            tokens,
+            num_computed_tokens,
+            pages,
+            base,
+            state,
+            indexed,
+            hashes,
+            generated,
+            done,
+            ..
+        } = self;
+        // Output position p is generated token p.
+        let prompt = tokens.len() - *generated as usize;
+        let keep = prompt + head as usize;
+        tokens.truncate(keep);
+        hashes.truncate(keep / spec.tokens_per_page as usize);
+        *generated = head as u32;
+        // The kept last token is re-run to regenerate its logits.
+        *num_computed_tokens = (*num_computed_tokens).min(keep - 1);
+        if let Some((state_class, _)) = spec.state_pages {
+            // Recurrent state cannot be rewound: recompute from the start.
+            *num_computed_tokens = 0;
+            for p in state.drain(..) {
+                arena.free(state_class, p);
+            }
+        }
+        let (class, tpp) = spec.kv();
+        if *num_computed_tokens < *base {
+            // Before what a context bound kept: from the start again.
+            *num_computed_tokens = 0;
+            *base = 0;
+            for p in pages.drain(..) {
+                arena.free(class, p);
+            }
+        }
+        let need = num_computed_tokens.div_ceil(tpp as usize) - *base / tpp as usize;
+        *indexed = (*indexed).min(need);
+        for p in pages.drain(need..) {
+            arena.free(class, p);
+        }
+        *done = false;
+    }
+}

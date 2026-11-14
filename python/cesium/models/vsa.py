@@ -68,9 +68,17 @@ class Tiles:
         return Tiles(self.order.to(device), self.starts.to(device), self.prefix, self.keep, self.rows)
 
 
-def attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, gate: torch.Tensor, tiles: Tiles,
-              tile_means: Callable, tile_attention: Callable, tile_topk: Callable | None = None,
-              means: tuple | None = None) -> torch.Tensor:
+def attention(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    gate: torch.Tensor,
+    tiles: Tiles,
+    tile_means: Callable,
+    tile_attention: Callable,
+    tile_topk: Callable | None = None,
+    means: tuple | None = None,
+) -> torch.Tensor:
     """VSA over q, k, v [heads, S, d] (heads first, the rows in tile order) -> [S, heads, d].  Each tile's mean
     query scores each tile's mean key (in float32, over sqrt(d)); a dense tile's queries attend to every row, a
     video tile's to the dense tiles and the `keep` video tiles it scores highest; then each row adds its

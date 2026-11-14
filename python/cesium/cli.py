@@ -61,9 +61,14 @@ def _ready(a: argparse.Namespace, row, seconds: float, engine) -> None:
     if row.workload:
         lines.append(("measure", f"cesium bench {row.pipeline} {a.model} --url {url}"))
     lines.append(("docs", f"{catalog.DOCS}/cookbook/{row.pipeline}/"))
-    print(f"\n  cesium {__version__} · {a.model}\n  {row.makes} · ready in {seconds:.0f} s"
-          + (f" · arena {arenas}" if arenas else "") + "\n\n"
-          + "\n".join(f"  {k:<8} {v}" for k, v in lines) + "\n", file=sys.stderr)
+    print(
+        f"\n  cesium {__version__} · {a.model}\n  {row.makes} · ready in {seconds:.0f} s"
+        + (f" · arena {arenas}" if arenas else "")
+        + "\n\n"
+        + "\n".join(f"  {k:<8} {v}" for k, v in lines)
+        + "\n",
+        file=sys.stderr,
+    )
 
 
 def _memory(arg: str | list) -> list[int | float]:
@@ -98,8 +103,11 @@ def generate(a: argparse.Namespace) -> None:
     from .models import decoder
     from .tokenizer import Detokenizer, Tokenizer
 
-    lm = decoder(a.model, max_num_batched_tokens=a.max_num_batched_tokens,
-                 dtype=torch.float32 if a.device.startswith("cpu") else None)  # pages are sized here, before the device is known
+    lm = decoder(
+        a.model,
+        max_num_batched_tokens=a.max_num_batched_tokens,
+        dtype=torch.float32 if a.device.startswith("cpu") else None,
+    )  # pages are sized here, before the device is known
     engine = Engine(a.device, a.memory, chunk_for([lm]))
     t0 = time.perf_counter()
     engine.add(lm)
@@ -113,9 +121,9 @@ def generate(a: argparse.Namespace) -> None:
 
     def on_event(e):
         nonlocal n
-        if e[0] == "output":
+        if e.kind == "output":
             n += 1
-            sys.stdout.write(detok.push(e[5][1][0]))
+            sys.stdout.write(detok.push(e.data[0]))
             sys.stdout.flush()
 
     sampling = {"max_new": a.max_new, "temperature": a.temperature, "eos": sorted(tok.eos | set(lm.cfg.eos))}
@@ -128,8 +136,9 @@ def generate(a: argparse.Namespace) -> None:
 
 
 @contextmanager
-def h3_engine(a: argparse.Namespace, canvas=None, keyframes: bool = False, largest=None,
-              ref2va: bool = False) -> Iterator[tuple]:
+def h3_engine(
+    a: argparse.Namespace, canvas=None, keyframes: bool = False, largest=None, ref2va: bool = False
+) -> Iterator[tuple]:
     """An engine with MiniMax-H3's steppers bound, as `cesium generate` and `cesium serve` run it: (engine, (encoder,
     transformer, decoder, vision, conditioner)), the last two None without media (`keyframes` or `ref2va`).  On
     several devices the transformer and the decoder are split over all of them, a worker process each; the
@@ -144,24 +153,39 @@ def h3_engine(a: argparse.Namespace, canvas=None, keyframes: bool = False, large
     dtype = torch.float32 if device.startswith("cpu") else torch.bfloat16
     if canvas is None:
         geometry = h3.Geometry.load(a.model)
-        canvas = geometry.canvas(geometry.frames(a.seconds) if a.seconds else a.frames, a.height or 768,
-                                 a.width or 1344)
+        canvas = geometry.canvas(
+            geometry.frames(a.seconds) if a.seconds else a.frames, a.height or 768, a.width or 1344
+        )
     media = keyframes or ref2va
     vision, conditioner = (h3.Vision(a.model, dtype), h3.Conditioner(a.model, canvas, dtype)) if media else (None, None)
     which = dict(name=h3.REF2VA, weights=h3.REF2VA_WEIGHTS) if ref2va else {}
     if getattr(a, "fasth3", None):  # four steps between its rungs, in place of a.steps
         which["student"] = h3.Student.load(a.fasth3, a.variant, whole=a.student)
     rows = getattr(a, "split", "sequence") == "rows"  # draws side by side, a device each
-    encoder, transformer, decoder = (h3.Encoder(a.model, dtype),
-                                     h3.H3(a.model, canvas, a.steps, dtype, largest=largest,
-                                           split="rows" if rows else "sequence", fp8=getattr(a, "fp8", False),
-                                           fp4=getattr(a, "fp4", False),
-                                           **which),
-                                     h3.Decoder(a.model, canvas, dtype, largest=largest, split="rows" if rows else "tiles"))
+    encoder, transformer, decoder = (
+        h3.Encoder(a.model, dtype),
+        h3.H3(
+            a.model,
+            canvas,
+            a.steps,
+            dtype,
+            largest=largest,
+            split="rows" if rows else "sequence",
+            fp8=getattr(a, "fp8", False),
+            fp4=getattr(a, "fp4", False),
+            **which,
+        ),
+        h3.Decoder(a.model, canvas, dtype, largest=largest, split="rows" if rows else "tiles"),
+    )
     steppers = [s for s in (encoder, transformer, decoder, vision, conditioner) if s is not None]
     everyone = tuple(range(len(device.split(","))))
-    with Engine(device, _memory(a.memory), chunk_for(steppers), processes=len(everyone) > 1,
-                sessions=getattr(a, "sessions", None)) as engine:
+    with Engine(
+        device,
+        _memory(a.memory),
+        chunk_for(steppers),
+        processes=len(everyone) > 1,
+        sessions=getattr(a, "sessions", None),
+    ) as engine:
         engine.add(transformer, everyone)
         if media:
             engine.add(vision, 0)  # before the encoder, which reads its pages
@@ -181,13 +205,17 @@ def generate_h3(a: argparse.Namespace) -> None:
     images = [Image.open(f) if f else None for f in (a.image, a.last_image)]
     size = (a.height or 768, a.width or 1344) if a.height or a.width or not any(images) else None
     refs = [h3.reference(f) for f in a.ref or ()]
-    request = h3.Requests(a.model).make(a.prompt, a.seed, a.seconds, a.frames, size, *images, references=refs,
-                                        draws=a.draws)
+    request = h3.Requests(a.model).make(
+        a.prompt, a.seed, a.seconds, a.frames, size, *images, references=refs, draws=a.draws
+    )
     with h3_engine(a, request.canvas, keyframes=any(images), ref2va=bool(refs)) as (engine, steppers):
         loaded = time.perf_counter() - t0
         cv, tokens = request.canvas, request.prompts["encoder"][1]
-        print(f"loaded in {loaded:.1f}s: {cv.frames} frames at {cv.width}x{cv.height}, {len(tokens)} prompt tokens, "
-              f"{steppers[1].manifest.num_inference_steps} steps\n{engine.explain(request.pipeline)}", file=sys.stderr)
+        print(
+            f"loaded in {loaded:.1f}s: {cv.frames} frames at {cv.width}x{cv.height}, {len(tokens)} prompt tokens, "
+            f"{steppers[1].manifest.num_inference_steps} steps\n{engine.explain(request.pipeline)}",
+            file=sys.stderr,
+        )
         _run_h3(a, engine, request, loaded, steppers)
 
 
@@ -204,12 +232,12 @@ def _run_h3(a: argparse.Namespace, engine, request, loaded: float, steppers: lis
     t0 = time.perf_counter()
 
     def heard(e) -> None:
-        if e[0] == "output":
-            first.setdefault(e[2], time.perf_counter() - t0)
-            last[e[2]] = time.perf_counter() - t0
-            chunks[e[2]].append(e[5][1])
-        elif e[0] == "failed":
-            failed.append(e[2])
+        if e.kind == "output":
+            first.setdefault(e.stream, time.perf_counter() - t0)
+            last[e.stream] = time.perf_counter() - t0
+            chunks[e.stream].append(e.data)
+        elif e.kind == "failed":
+            failed.append(e.reason)
 
     request.open(engine, on_event=heard)
     while engine.step():
@@ -225,26 +253,43 @@ def _run_h3(a: argparse.Namespace, engine, request, loaded: float, steppers: lis
         written.append(f"{path} (first bytes at {first[stream]:.1f}s, done at {last[stream]:.1f}s)")
     steps = batches[transformer]
     seen = "".join(f" · {s.manifest.name} {sum(batches[s.manifest.name]):.2f}s" for s in steppers[3:] if s)
-    print(f"load {loaded:.1f}s{seen} · encoder {sum(batches[encoder]):.2f}s · "
-          f"h3 {len(steps)} steps × {sum(steps) / len(steps):.2f}s (the first {steps[0]:.2f}s) · "
-          f"decoder {sum(batches[decoder]):.1f}s · {total:.1f}s from prompt to {', '.join(written)}", file=sys.stderr)
+    print(
+        f"load {loaded:.1f}s{seen} · encoder {sum(batches[encoder]):.2f}s · "
+        f"h3 {len(steps)} steps × {sum(steps) / len(steps):.2f}s (the first {steps[0]:.2f}s) · "
+        f"decoder {sum(batches[decoder]):.1f}s · {total:.1f}s from prompt to {', '.join(written)}",
+        file=sys.stderr,
+    )
 
 
 def _fasth3_options(p) -> None:
     from .models.h3 import FASTH3
 
-    p.add_argument("--fasth3", nargs="?", const=FASTH3, help=f"h3: FastH3, four steps, a bundle ({FASTH3} unless "
-                                                             "said); t2va only")
+    p.add_argument(
+        "--fasth3", nargs="?", const=FASTH3, help=f"h3: FastH3, four steps, a bundle ({FASTH3} unless said); t2va only"
+    )
     p.add_argument("--variant", default="dense-datafree", help="the bundle's variant")
-    p.add_argument("--student", help="the student's own checkpoint, whose transformer is read in place of the "
-                                     "teacher's with the adapter (which only approximates it)")
-    p.add_argument("--fp8", action="store_true", help="h3: the blocks' GEMMs in float8: a scale a row, or on "
-                                                       "Blackwell MXFP8, a scale per 32 (lossy)")
-    p.add_argument("--fp4", action="store_true", help="h3: with --fp8, the MLP's GEMMs in NVFP4 (Blackwell; lossier: "
-                                                       "the same scene, its details softer)")
-    p.add_argument("--split", choices=["sequence", "rows"], default="sequence",
-                   help="how several devices share h3: every video over all of them (sequence), or each video, a "
-                        "draw, on one of them (rows), side by side with nothing exchanged")
+    p.add_argument(
+        "--student",
+        help="the student's own checkpoint, whose transformer is read in place of the "
+        "teacher's with the adapter (which only approximates it)",
+    )
+    p.add_argument(
+        "--fp8",
+        action="store_true",
+        help="h3: the blocks' GEMMs in float8: a scale a row, or on Blackwell MXFP8, a scale per 32 (lossy)",
+    )
+    p.add_argument(
+        "--fp4",
+        action="store_true",
+        help="h3: with --fp8, the MLP's GEMMs in NVFP4 (Blackwell; lossier: the same scene, its details softer)",
+    )
+    p.add_argument(
+        "--split",
+        choices=["sequence", "rows"],
+        default="sequence",
+        help="how several devices share h3: every video over all of them (sequence), or each video, a "
+        "draw, on one of them (rows), side by side with nothing exchanged",
+    )
 
 
 def convert_dit(a: argparse.Namespace) -> None:
@@ -260,7 +305,9 @@ def convert_dit(a: argparse.Namespace) -> None:
     for part in ("transformer", "vae"):
         (out / part).mkdir(parents=True, exist_ok=True)
         shutil.copy(hf_hub_download(a.repo, f"{part}/config.json"), out / part / "config.json")
-        sd = torch.load(hf_hub_download(a.repo, f"{part}/diffusion_pytorch_model.bin"), map_location="cpu", weights_only=True)
+        sd = torch.load(
+            hf_hub_download(a.repo, f"{part}/diffusion_pytorch_model.bin"), map_location="cpu", weights_only=True
+        )
         save_file({k: v.contiguous() for k, v in sd.items()}, out / part / "diffusion_pytorch_model.safetensors")
         print(f"{part}: {len(sd)} tensors", file=sys.stderr)
     with open(hf_hub_download(a.repo, "scheduler/scheduler_config.json")) as f:
@@ -272,8 +319,11 @@ def _explained() -> dict:
     """What `cesium explain` prints, by name: every row's pipeline, and H3's two other tasks."""
     from . import catalog, pipeline
 
-    return {**{r.pipeline: r.build for r in catalog.ROWS},
-            "h3-fl2va": lambda: pipeline.h3("fl2va"), "h3-ref2va": lambda: pipeline.h3("ref2va")}
+    return {
+        **{r.pipeline: r.build for r in catalog.ROWS},
+        "h3-fl2va": lambda: pipeline.h3("fl2va"),
+        "h3-ref2va": lambda: pipeline.h3("ref2va"),
+    }
 
 
 def explain(a: argparse.Namespace) -> None:
@@ -291,15 +341,27 @@ def bench(a: argparse.Namespace) -> None:
     from .bench.local import bench
 
     levels = [int(n) for n in a.levels.split(",")] if a.levels else None
-    bench(a.pipeline, a.model, _device(a.device, catalog.BY[a.pipeline].devices), a.workload, a.url, a.most, a.repeats, a.out,
-          levels=levels, warm=not a.warmed, check=not a.unchecked)
+    bench(
+        a.pipeline,
+        a.model,
+        _device(a.device, catalog.BY[a.pipeline].devices),
+        a.workload,
+        a.url,
+        a.most,
+        a.repeats,
+        a.out,
+        levels=levels,
+        warm=not a.warmed,
+        check=not a.unchecked,
+    )
 
 
 def main(argv: list[str] | None = None) -> None:
-    from . import catalog
+    from . import __version__, catalog
     from .models import loader
 
     p = argparse.ArgumentParser(prog="cesium")
+    p.add_argument("--version", action="version", version=f"cesium {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     m = sub.add_parser("models", help="what cesium serves: each pipeline, and a model to try it with")
@@ -314,57 +376,103 @@ def main(argv: list[str] | None = None) -> None:
     e.add_argument("pipeline", choices=list(_explained()))
     e.set_defaults(fn=explain)
 
-    b = sub.add_parser("bench", help="measure a pipeline: the sessions one machine keeps on time, and why (plan/BENCH.md)")
+    b = sub.add_parser(
+        "bench", help="measure a pipeline: the sessions one machine keeps on time, and why (plan/BENCH.md)"
+    )
     b.add_argument("pipeline", choices=[r.pipeline for r in catalog.ROWS if r.workload])
     b.add_argument("model", nargs="?", help="the pipeline's usual one unless said")
     b.add_argument("--workload", help="a name from cesium/bench/workloads, or a file")
     b.add_argument("--url", help="measure a server already running (any engine) instead of starting one")
     b.add_argument("--most", type=int, default=256, help="stop looking for capacity here")
-    b.add_argument("--levels", help="run these numbers of sessions (1,32,64) instead of searching: when a level is dear")
-    b.add_argument("--warmed", action="store_true", help="the server at --url has answered already: no session to warm it")
-    b.add_argument("--unchecked", action="store_true", help="leave the audits out: a run among several against one server")
+    b.add_argument(
+        "--levels", help="run these numbers of sessions (1,32,64) instead of searching: when a level is dear"
+    )
+    b.add_argument(
+        "--warmed", action="store_true", help="the server at --url has answered already: no session to warm it"
+    )
+    b.add_argument(
+        "--unchecked", action="store_true", help="leave the audits out: a run among several against one server"
+    )
     b.add_argument("--repeats", type=int, default=1, help="run every level this many times; all are written down")
     b.add_argument("--out", help="write the result (records, readings, workload hash, commit, hardware) as JSON")
     b.add_argument("--device")
     b.set_defaults(fn=bench)
 
-    s = sub.add_parser("serve", help="serve a model over an OpenAI-compatible API",
-                       description="Serve a model: a Hugging Face repository or a directory.  What it is, and so how it "
-                                   "is served, is read from the checkpoint; `cesium models` lists what there is.")
+    s = sub.add_parser(
+        "serve",
+        help="serve a model over an OpenAI-compatible API",
+        description="Serve a model: a Hugging Face repository or a directory.  What it is, and so how it "
+        "is served, is read from the checkpoint; `cesium models` lists what there is.",
+    )
     s.add_argument("model")
     s.add_argument("--host", default="0.0.0.0")
     s.add_argument("--port", type=int, default=8000)
-    s.add_argument("--device", help="cuda, cpu, mps; or several, like cuda:0,cuda:1: the thinker on the first, the rest on "
-                                    "the last.  Unless said: the machine's GPUs, as many as the model spreads over")
-    s.add_argument("--gpu-memory-utilization", "--memory", dest="memory", default="0.9,0.6", type=_memory,
-                   help="each device's arena: a fraction of it or bytes like 8G; "
-                   "the last for the rest")
-    s.add_argument("--max-num-batched-tokens", "--max-tokens", dest="max_num_batched_tokens", type=int, default=8192,
-                   help="tokens one batch may hold")
-    s.add_argument("--pipeline", choices=list(catalog.BY),
-                   help="serve the checkpoint as this, whatever it looks like: for a fine-tune under a name of its own")
-    s.add_argument("--sessions", type=int,
-                   help="sessions open at once: one more is refused (503) and may try another server.  Unless said, "
-                        "as many as come; of calls, 64, each of which has a slot set aside at startup")
-    s.add_argument("--api-key", default=os.environ.get("CESIUM_API_KEY"),
-                   help="a key every request under /v1 must carry (Authorization: Bearer <key>); $CESIUM_API_KEY unless "
-                        "said.  The probes and /metrics ask for none.  Unless set, the server asks for none")
+    s.add_argument(
+        "--device",
+        help="cuda, cpu, mps; or several, like cuda:0,cuda:1: the thinker on the first, the rest on "
+        "the last.  Unless said: the machine's GPUs, as many as the model spreads over",
+    )
+    s.add_argument(
+        "--gpu-memory-utilization",
+        "--memory",
+        dest="memory",
+        default="0.9,0.6",
+        type=_memory,
+        help="each device's arena: a fraction of it or bytes like 8G; the last for the rest",
+    )
+    s.add_argument(
+        "--max-num-batched-tokens",
+        "--max-tokens",
+        dest="max_num_batched_tokens",
+        type=int,
+        default=8192,
+        help="tokens one batch may hold",
+    )
+    s.add_argument(
+        "--pipeline",
+        choices=list(catalog.BY),
+        help="serve the checkpoint as this, whatever it looks like: for a fine-tune under a name of its own",
+    )
+    s.add_argument(
+        "--sessions",
+        type=int,
+        help="sessions open at once: one more is refused (503) and may try another server.  Unless said, "
+        "as many as come; of calls, 64, each of which has a slot set aside at startup",
+    )
+    s.add_argument(
+        "--api-key",
+        default=os.environ.get("CESIUM_API_KEY"),
+        help="a key every request under /v1 must carry (Authorization: Bearer <key>); $CESIUM_API_KEY unless "
+        "said.  The probes and /metrics ask for none.  Unless set, the server asks for none",
+    )
     s.add_argument("--ssl-keyfile", help="serve over TLS: the key, and with it --ssl-certfile")
     s.add_argument("--ssl-certfile", help="serve over TLS: the certificate")
-    s.add_argument("--idle-timeout", type=float, default=300.0,
-                   help="seconds a call may send no audio before it is hung up on: it holds a slot meanwhile.  0: any")
-    s.add_argument("--max-session-seconds", type=float,
-                   help="seconds a call may last: then it is told, and hung up on once the model has been heard out.  "
-                        "Unless said, any")
-    s.add_argument("--shutdown-timeout", type=float, default=30.0,
-                   help="seconds a server told to stop (SIGTERM) gives the sessions that are open to end, having "
-                        "shut its door; 0 ends them at once")
+    s.add_argument(
+        "--idle-timeout",
+        type=float,
+        default=300.0,
+        help="seconds a call may send no audio before it is hung up on: it holds a slot meanwhile.  0: any",
+    )
+    s.add_argument(
+        "--max-session-seconds",
+        type=float,
+        help="seconds a call may last: then it is told, and hung up on once the model has been heard out.  "
+        "Unless said, any",
+    )
+    s.add_argument(
+        "--shutdown-timeout",
+        type=float,
+        default=30.0,
+        help="seconds a server told to stop (SIGTERM) gives the sessions that are open to end, having "
+        "shut its door; 0 ends them at once",
+    )
     g = s.add_argument_group("dit, h3")
     g.add_argument("--steps", type=int, default=50, help="denoising steps")
     g.add_argument("--guidance", type=float, default=4.0, help="classifier-free guidance scale (dit)")
     g = s.add_argument_group("h3")
-    g.add_argument("--ref2va", action="store_true", help="serve ref2va, on its own transformer, in place of "
-                                                         "t2va and fl2va")
+    g.add_argument(
+        "--ref2va", action="store_true", help="serve ref2va, on its own transformer, in place of t2va and fl2va"
+    )
     _fasth3_options(g)
     s.set_defaults(fn=serve)
 
@@ -384,14 +492,22 @@ def main(argv: list[str] | None = None) -> None:
     h.add_argument("--seconds", type=float, help="5 to 15, in place of --frames: 15 is the longest, 345 frames")
     h.add_argument("--image", help="fl2va: the first keyframe; the canvas takes its aspect unless --height/--width")
     h.add_argument("--last-image", help="fl2va: the last keyframe")
-    h.add_argument("--ref", action="append", help="ref2va: a reference, an image, a video or a sound; again for more, "
-                                                  "in the order the prompt names them")
+    h.add_argument(
+        "--ref",
+        action="append",
+        help="ref2va: a reference, an image, a video or a sound; again for more, in the order the prompt names them",
+    )
     h.add_argument("--height", type=int, help="768 by default, or what the first keyframe's aspect gives")
     h.add_argument("--width", type=int, help="1344 by default, or what the first keyframe's aspect gives")
     h.add_argument("--steps", type=int, default=50, help="sigma points, the final 0 among them: a forward fewer")
     h.add_argument("--seed", type=int, default=0)
-    h.add_argument("--draws", type=int, default=1, help="as many videos of the prompt, draw i of seed + i, written "
-                                                        "beside --out as -0, -1, ...; the prompt is read once")
+    h.add_argument(
+        "--draws",
+        type=int,
+        default=1,
+        help="as many videos of the prompt, draw i of seed + i, written "
+        "beside --out as -0, -1, ...; the prompt is read once",
+    )
     _fasth3_options(h)
     g.set_defaults(fn=generate)
 
@@ -402,8 +518,10 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(f"cesium: {e}")
     except torch.cuda.OutOfMemoryError as e:
         # Not the arena's pages but the device under it: the arena itself did not fit, or what CUDA keeps beside it.
-        sys.exit(f"cesium: {str(e).splitlines()[0]}\nThe device has less free than was asked of it. See what else holds it "
-                 "(nvidia-smi), or give the arena less: --gpu-memory-utilization 0.8")
+        sys.exit(
+            f"cesium: {str(e).splitlines()[0]}\nThe device has less free than was asked of it. See what else holds it "
+            "(nvidia-smi), or give the arena less: --gpu-memory-utilization 0.8"
+        )
 
 
 if __name__ == "__main__":

@@ -1,0 +1,91 @@
+name: gpu-ci
+
+# The GPU suite, on a card rented for the run and given back (scripts/ci/runpod_gpu.sh), when a maintainer puts
+# `run-gpu-ci` on a pull request; `run-on-h100` beside it names the card, for a change to what only Hopper runs.
+#
+# This workflow holds the key that rents, so it is `pull_request_target`: it runs as it is on the base branch,
+# whatever the pull request changed, and checks out the base branch alone.  The pull request's code runs on the
+# rented pod and nowhere here; it is given a commit, not a credential.
+#
+# A label put on or taken off, a push, and the pull request closing each start this again and end the run
+# before it, which gives its card back: a label taken off stops what it started.
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, labeled, unlabeled, ready_for_review, converted_to_draft, closed]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "The commit to test (40 hex digits), of this repository"
+        required: true
+      ci_labels:
+        description: "The labels to run as, separated by spaces"
+        default: run-gpu-ci
+
+concurrency:
+  group: gpu-ci-${{ github.event.pull_request.number || inputs.sha }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  checks: read
+  pull-requests: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    outputs:
+      run_gpu: ${{ steps.gate.outputs.run_gpu }}
+      gpu_pool: ${{ steps.gate.outputs.gpu_pool }}
+      sha: ${{ steps.gate.outputs.sha || inputs.sha }}
+    steps:
+      - uses: actions/checkout@v4  # the base branch: the rules as they are merged
+        with:
+          persist-credentials: false
+      - id: gate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          LABELS: ${{ inputs.ci_labels }}
+        run: |
+          if [ -n "$PR" ]; then
+            python .github/scripts/pr_ci_gate.py --repo "$GITHUB_REPOSITORY" --pr "$PR" --stage gpu >> "$GITHUB_OUTPUT"
+          else
+            python .github/scripts/pr_ci_gate.py --labels "$LABELS" --stage gpu >> "$GITHUB_OUTPUT"
+          fi
+
+  gpu:
+    needs: gate
+    if: needs.gate.outputs.run_gpu == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    environment: gpu-ci  # where RUNPOD_API_KEY is kept
+    steps:
+      - uses: actions/checkout@v4  # the base branch again: the script that rents is not the pull request's
+        with:
+          persist-credentials: false
+      - name: runpodctl
+        run: |
+          curl -sSL -o runpodctl "https://github.com/runpod/runpodctl/releases/download/$RUNPODCTL/runpodctl-linux-amd64"
+          chmod +x runpodctl && sudo mv runpodctl /usr/local/bin/ && runpodctl version
+        env:
+          RUNPODCTL: v3.1.1
+      - name: The GPU suite, on a rented card
+        run: scripts/ci/runpod_gpu.sh
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ needs.gate.outputs.sha }}
+          PR: ${{ github.event.pull_request.number }}
+          GPU_POOL: ${{ needs.gate.outputs.gpu_pool }}
+          LIMIT_MINUTES: "30"
+      # Whatever ended the step above, a cancelled run included: this run's pod goes, and any of this kind an
+      # hour old with it.
+      - name: No card is kept
+        if: always()
+        run: |
+          scripts/ci/runpod_gpu.sh sweep 0 "cesium-ci-$GITHUB_RUN_ID-"
+          scripts/ci/runpod_gpu.sh sweep 60
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}

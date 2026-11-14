@@ -28,7 +28,7 @@ from .pipeline import Pipeline
 from .stepper import Binding, Stepper
 from .worker import ProcessWorker, Workers
 
-#: ("output", session, stream, pos, len, payload) | ("finished", session) | ("failed", session, reason)
+#: An event, as a session's listener is handed one: an `Output`, a `Finished` or a `Failed` of events.py.
 Event = tuple
 log = logging.getLogger("cesium")
 
@@ -106,9 +106,15 @@ class Worker:
 
 
 class Engine:
-    def __init__(self, device: str | list[str] = "cuda", memory: int | float | list = (0.9, 0.6),
-                 chunk_bytes: int = 2 << 20, overlap: bool | None = None, processes: bool = False,
-                 sessions: int | None = None):
+    def __init__(
+        self,
+        device: str | list[str] = "cuda",
+        memory: int | float | list = (0.9, 0.6),
+        chunk_bytes: int = 2 << 20,
+        overlap: bool | None = None,
+        processes: bool = False,
+        sessions: int | None = None,
+    ):
         """`device`: one device, or several ("cuda:0,cuda:1").  `memory`: each device's arena, as a fraction of
         it or bytes; a list gives the devices theirs in order, its last for the rest.  By default the first
         device (the thinker's, most of its memory weights and KV) gives 0.9 and the others 0.6: what runs
@@ -184,7 +190,11 @@ class Engine:
             state_bytes, n = m.state_pages
             state_class = self._page_class(f"{m.name}.state", state_bytes, device)
             state = (state_class, n)
-        emit_class = self._page_class(f"{m.name}.emit", m.emit, device if emit_device is None else emit_device) if m.emit else None
+        emit_class = (
+            self._page_class(f"{m.name}.emit", m.emit, device if emit_device is None else emit_device)
+            if m.emit
+            else None
+        )
         sid = self.core.register(
             m.name,
             m.max_num_batched_tokens,
@@ -284,9 +294,16 @@ class Engine:
 
     # ----- sessions -----
 
-    def open(self, pipeline: Pipeline, prompts: dict, sampling: dict | None = None, clocks: dict[str, Clock] | None = None,
-               on_event: Callable[[Event], None] | None = None, conds: dict | None = None,
-               inputs: dict | None = None) -> int:
+    def open(
+        self,
+        pipeline: Pipeline,
+        prompts: dict,
+        sampling: dict | None = None,
+        clocks: dict[str, Clock] | None = None,
+        on_event: Callable[[Event], None] | None = None,
+        conds: dict | None = None,
+        inputs: dict | None = None,
+    ) -> int:
         """A session on `pipeline`.  By stepper name: `prompts`, `sampling` and `conds`, handed to every row of the node.
         By stream name: `clocks`, which date a node's first output or a stream the client gives, and `inputs`,
         what the client gives on a stream no node writes: its elements [(payload, positions), ...], whole.  A
@@ -301,8 +318,16 @@ class Engine:
         with self.wake:
             if self.broken:
                 raise Refused("broken")
-            self.core.open(self.next_id, pipeline.to_dict(), prompts, sampling or {}, clocks, conds or {},
-                           time.monotonic_ns(), inputs or {})
+            self.core.open(
+                self.next_id,
+                pipeline.to_dict(),
+                prompts,
+                sampling or {},
+                clocks,
+                conds or {},
+                time.monotonic_ns(),
+                inputs or {},
+            )
             session = self.next_id
             self.next_id += 1
             if on_event is not None:
@@ -469,7 +494,7 @@ class Engine:
             with _on(self.where[batch.stepper]):
                 outputs = stepper.step(batch.steps)
             self._sync(cuda_streams)
-        except Exception as e:  # noqa: BLE001  (a model bug must not take the engine down)
+        except Exception as e:  # a model bug must not take the engine down
             log.exception("%s failed on %d steps", stepper.manifest.name, len(batch.steps))
             outputs = e
         self._report(batch, outputs, time.perf_counter() - t0, worker=cuda_streams is not None)
@@ -501,7 +526,9 @@ class Engine:
                 with self.wake:
                     # Workers tick when they land, and only an event (a session, input, a landing, a held batch
                     # coming due) makes work.
-                    self.wake.wait(timeout=self._nap() if len(self.core) == 0 or self.workers else min(0.001, self._nap()))
+                    self.wake.wait(
+                        timeout=self._nap() if len(self.core) == 0 or self.workers else min(0.001, self._nap())
+                    )
         except BaseException as e:
             log.exception("engine loop died")
             self._break(f"the engine's loop died: {type(e).__name__}: {e}")
@@ -523,10 +550,10 @@ class Engine:
         if self.on_events is not None and events:
             self.on_events(events)
         for e in events:
-            session = e[1]
+            session = e.session
             cb = self.callbacks.get(session)
             if cb is not None:
                 cb(e)
-            if e[0] != "output":
+            if e.kind != "output":
                 self.callbacks.pop(session, None)
                 self._end(session)

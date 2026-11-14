@@ -1,74 +1,64 @@
 name: ci
 
+# The tests, which wait for a maintainer to say a change needs them: a label.
+#
+#   run-lint-only            nothing more than lint: the gate is satisfied, and no test runs
+#   run-unit-test-ci-only    the unit tests (the CPU suite), here
+#   run-gpu-ci               the unit tests, and the GPU suite on a rented card (gpu-ci.yml)
+#
+# With none of them the gate fails: a pull request is looked at by someone who decides what it needs.  The rules
+# are one file, .github/scripts/resolve_ci_labels.py; CONTRIBUTING.md says what each label is for.  A label put on or
+# taken off starts this again, and ends the run before it.
 on:
-  push:
-    branches: [main]
   pull_request:
+    types: [opened, reopened, synchronize, labeled, unlabeled, ready_for_review, converted_to_draft]
+  workflow_dispatch:
+    inputs:
+      ci_labels:
+        description: "The labels to run as, separated by spaces (run-unit-test-ci-only)"
+        required: true
 
-# A push to a pull request ends the run of the push before it.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+  checks: read
+  pull-requests: read
+
 jobs:
-  # What a change touches decides what is run for it.  Decided here, in a job, and not with `paths:` on the
-  # workflow: a workflow that does not run leaves a required check waiting for ever, and `ci` below is the one
-  # check to require.  On main everything is run: a series that was merged is checked whole.
-  changes:
+  # What the labels select, and whether it may run yet: not a draft, no conflict, and lint passed on this commit.
+  gate:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 35
     outputs:
-      core: ${{ github.event_name == 'push' || steps.touched.outputs.core }}
-      python: ${{ github.event_name == 'push' || steps.touched.outputs.python }}
-      tables: ${{ steps.touched.outputs.tables }}
+      run_unit_test: ${{ steps.gate.outputs.run_unit_test }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dorny/paths-filter@v3
-        id: touched
         with:
-          filters: |
-            core:
-              - 'core/**'
-              - 'Cargo.toml'
-              - 'Cargo.lock'
-              - '.github/workflows/ci.yml'
-            python:
-              - 'core/**'
-              - 'python/**'
-              - 'tests/**'
-              - 'integrations/**'
-              - 'playground/**'
-              - 'pyproject.toml'
-              - 'Cargo.toml'
-              - 'Cargo.lock'
-              - '.github/workflows/ci.yml'
-            tables:
-              - 'README.md'
-              - 'docs/**'
+          persist-credentials: false
+      - id: gate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          LABELS: ${{ inputs.ci_labels }}
+        run: |
+          if [ -n "$PR" ]; then
+            python .github/scripts/pr_ci_gate.py --repo "$GITHUB_REPOSITORY" --pr "$PR" >> "$GITHUB_OUTPUT"
+          else
+            python .github/scripts/pr_ci_gate.py --labels "$LABELS" >> "$GITHUB_OUTPUT"
+          fi
 
-  core:
-    needs: changes
-    if: needs.changes.outputs.core == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
-
-  python:
-    needs: changes
-    if: needs.changes.outputs.python == 'true' || needs.changes.outputs.tables == 'true'
+  unit-test:
+    needs: gate
+    if: needs.gate.outputs.run_unit_test == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+        with:
+          persist-credentials: false
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-python@v5
         with:
@@ -77,22 +67,17 @@ jobs:
           cache-dependency-path: |
             pyproject.toml
             integrations/livekit/requirements.txt
-      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
-      - run: pip install -e ".[dev]"
-      # moshi pins an older torch than the suite runs on; its reference loop only needs these.
-      - run: pip install --no-deps moshi && pip install sentencepiece einops sphn
-      # The LiveKit plugin (integrations/livekit) is a program of its own; its test calls a server through it.
-      - run: pip install -r integrations/livekit/requirements.txt
-      - if: needs.changes.outputs.python == 'true'
-        run: pytest -m "not gpu and not model"
-      # A change to the README or the docs alone can only break the tables they copy from the catalog.
-      - if: needs.changes.outputs.python != 'true'
-        run: pytest tests/test_catalog.py
+      - run: scripts/dev_setup.sh --cpu
+      # No card here, and none is looked for: what needs one is the GPU suite's.
+      - run: pytest -m "not gpu and not model"
+        env:
+          CUDA_VISIBLE_DEVICES: ""
 
-  # The one check to require: green when what the change needed ran green, and what it did not need was skipped.
+  # The one check of this workflow to require: green when the gate let the change through and what it selected
+  # ran green; red when the gate refused, which is what a pull request with no label is.
   ci:
     if: always()
-    needs: [changes, core, python]
+    needs: [gate, unit-test]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

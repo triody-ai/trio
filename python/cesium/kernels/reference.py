@@ -38,14 +38,22 @@ def tile_means(xs: tuple[torch.Tensor, ...], starts: torch.Tensor) -> tuple[torc
     """The mean of each tile's rows, in float32, of each of xs: x [heads, S, d] whose rows are tiles starting at
     `starts` [n + 1] -> [heads, n, d]."""
     n, tile, sizes = starts.numel() - 1, _tile_of(starts), starts.diff().to(torch.float32)[None, :, None]
-    return tuple(x.new_zeros((x.shape[0], n, x.shape[2]), dtype=torch.float32).index_add_(1, tile, x.float()) / sizes
-                 for x in xs)
+    return tuple(
+        x.new_zeros((x.shape[0], n, x.shape[2]), dtype=torch.float32).index_add_(1, tile, x.float()) / sizes for x in xs
+    )
 
 
 @register("tile_attention", always)
-def tile_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, starts: torch.Tensor, top: torch.Tensor,
-                   gate: torch.Tensor | None = None, compressed: torch.Tensor | None = None,
-                   dense_rows: int | None = None) -> torch.Tensor:
+def tile_attention(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    starts: torch.Tensor,
+    top: torch.Tensor,
+    gate: torch.Tensor | None = None,
+    compressed: torch.Tensor | None = None,
+    dense_rows: int | None = None,
+) -> torch.Tensor:
     """Attention a tile at a time, over the tiles it picks: q, k, v [heads, S, d] (heads first), the rows tiles that
     start at `starts` [n + 1], the first n - m of them dense.  A dense tile's queries attend to every row; each of
     the last m tiles' to the dense tiles' rows and those of the tiles `top` [heads, m, keep] names for it, for each
@@ -75,7 +83,9 @@ def tile_topk(scores: torch.Tensor, a: int, keep: int) -> torch.Tensor:
 
 
 @register("write_kv", always)
-def write_kv(k_cache: torch.Tensor, v_cache: torch.Tensor, k: torch.Tensor, v: torch.Tensor, slots: torch.Tensor) -> None:
+def write_kv(
+    k_cache: torch.Tensor, v_cache: torch.Tensor, k: torch.Tensor, v: torch.Tensor, slots: torch.Tensor
+) -> None:
     """Store k, v [T, KVH, D] into the caches at `slots` = (chunk, page, token) [T, 3]."""
     c, p, t = slots.unbind(1)
     k_cache[c, p, t] = k
@@ -154,15 +164,28 @@ def silu_mul(gate: torch.Tensor, up: torch.Tensor) -> torch.Tensor:
 
 
 @register("add_rms_norm", always)
-def add_rms_norm(x: torch.Tensor, delta: torch.Tensor, weight: torch.Tensor, eps: float) -> tuple[torch.Tensor, torch.Tensor]:
+def add_rms_norm(
+    x: torch.Tensor, delta: torch.Tensor, weight: torch.Tensor, eps: float
+) -> tuple[torch.Tensor, torch.Tensor]:
     """The residual x + delta (written into x) and its norm."""
     x += delta
     return x, rms_norm(x, weight, eps)
 
 
 @register("qk_norm_rope_kv", always)
-def qk_norm_rope_kv(qkv: torch.Tensor, q_norm: torch.Tensor, k_norm: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor,
-                    eps: float, heads: int, k_cache: torch.Tensor, v_cache: torch.Tensor, lo: int, T: int) -> torch.Tensor:
+def qk_norm_rope_kv(
+    qkv: torch.Tensor,
+    q_norm: torch.Tensor,
+    k_norm: torch.Tensor,
+    cos: torch.Tensor,
+    sin: torch.Tensor,
+    eps: float,
+    heads: int,
+    k_cache: torch.Tensor,
+    v_cache: torch.Tensor,
+    lo: int,
+    T: int,
+) -> torch.Tensor:
     """From a projection qkv [B*T, (H + 2 KVH) * D] of T tokens a row at positions lo.. : q [B*T, H, D] normed
     and rotated, returned; k normed and rotated, and v, written to the caches [B, positions, KVH, D] at lo.. .
     cos and sin [positions, D/2] are by position."""
@@ -182,8 +205,9 @@ def qk_norm_rope_kv(qkv: torch.Tensor, q_norm: torch.Tensor, k_norm: torch.Tenso
 
 
 @register("modulated_norm", always)
-def modulated_norm(x: torch.Tensor, weight: torch.Tensor, eps: float, shift: torch.Tensor, scale: torch.Tensor,
-                   which: torch.Tensor) -> torch.Tensor:
+def modulated_norm(
+    x: torch.Tensor, weight: torch.Tensor, eps: float, shift: torch.Tensor, scale: torch.Tensor, which: torch.Tensor
+) -> torch.Tensor:
     """AdaLN: rms_norm(x [n, hidden]) * (1 + scale) + shift, row i by row which[i] of shift and scale [K, hidden]."""
     return (rms_norm(x, weight, eps) * (1.0 + scale)[which]) + shift[which]
 
@@ -215,8 +239,14 @@ def rotate(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tenso
 
 
 @register("qkv_heads", always)
-def qkv_heads(qkv: torch.Tensor, q_norm: torch.Tensor, k_norm: torch.Tensor, eps: float,
-              rope: tuple[torch.Tensor, torch.Tensor] | None, size: int) -> tuple[torch.Tensor, ...]:
+def qkv_heads(
+    qkv: torch.Tensor,
+    q_norm: torch.Tensor,
+    k_norm: torch.Tensor,
+    eps: float,
+    rope: tuple[torch.Tensor, torch.Tensor] | None,
+    size: int,
+) -> tuple[torch.Tensor, ...]:
     """From a projection qkv [n, 3 heads d] of n rows: q and k RMS-normed over each head and, with rope (cos and
     sin [n, r]), rotated; v as it is.  Each as `Group.attend` takes it, [size, n, heads / size, d]: the heads in
     `size` shares, share i at [i]."""
@@ -298,16 +328,18 @@ def _plain(q: torch.Tensor, s: torch.Tensor) -> torch.Tensor:
 
 
 @register("fp8_gemm", always)
-def fp8_gemm(x: torch.Tensor, x_scale: torch.Tensor, w: torch.Tensor, w_scale: torch.Tensor,
-             dtype: torch.dtype) -> torch.Tensor:
+def fp8_gemm(
+    x: torch.Tensor, x_scale: torch.Tensor, w: torch.Tensor, w_scale: torch.Tensor, dtype: torch.dtype
+) -> torch.Tensor:
     """x @ W.T of operands already in float8, each with its scales: in float32 from the dequantized operands,
     rounded to `dtype`."""
     return (_plain(x, x_scale) @ _plain(w, w_scale).T).to(dtype)
 
 
 @register("modulated_norm_mx", always)
-def modulated_norm_mx(x: torch.Tensor, weight: torch.Tensor, eps: float, shift: torch.Tensor, scale: torch.Tensor,
-                      which: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+def modulated_norm_mx(
+    x: torch.Tensor, weight: torch.Tensor, eps: float, shift: torch.Tensor, scale: torch.Tensor, which: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
     """`modulated_norm`, as x's dtype, as MXFP8 (`quantize_mx`): what a GEMM after it reads."""
     return quantize_mx(modulated_norm(x, weight, eps, shift, scale, which))
 
@@ -360,16 +392,18 @@ def fp4_weights(w: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, float]:
 
 
 @register("fp4_gemm", always)
-def fp4_gemm(x: torch.Tensor, x_scale: torch.Tensor, w: torch.Tensor, w_scale: torch.Tensor,
-             dtype: torch.dtype) -> torch.Tensor:
+def fp4_gemm(
+    x: torch.Tensor, x_scale: torch.Tensor, w: torch.Tensor, w_scale: torch.Tensor, dtype: torch.dtype
+) -> torch.Tensor:
     """x @ W.T of NVFP4 operands (codes and block scales, no tensor scales): in float32, rounded to `dtype`."""
     k = min(x.shape[1], w.shape[1]) * 2
     return (_fp4_plain(x, x_scale)[:, :k] @ _fp4_plain(w, w_scale)[:, :k].T).to(dtype)
 
 
 @register("modulated_norm_fp4", always)
-def modulated_norm_fp4(x: torch.Tensor, weight: torch.Tensor, eps: float, shift: torch.Tensor, scale: torch.Tensor,
-                       which: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+def modulated_norm_fp4(
+    x: torch.Tensor, weight: torch.Tensor, eps: float, shift: torch.Tensor, scale: torch.Tensor, which: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
     """`modulated_norm`, as x's dtype, as NVFP4 (`quantize_fp4`)."""
     return quantize_fp4(modulated_norm(x, weight, eps, shift, scale, which))
 
@@ -392,8 +426,9 @@ def fp8_linear(x: torch.Tensor, w: torch.Tensor, w_scale: torch.Tensor) -> torch
 
 
 @register("moe", always)
-def moe(x: torch.Tensor, router: torch.Tensor, gate_up: torch.Tensor, down: torch.Tensor, top_k: int,
-        renorm: bool) -> torch.Tensor:
+def moe(
+    x: torch.Tensor, router: torch.Tensor, gate_up: torch.Tensor, down: torch.Tensor, top_k: int, renorm: bool
+) -> torch.Tensor:
     """A sparse SwiGLU layer: x [T, H]; router [E, H]; gate_up [E, 2I, H] (gate first); down [E, H, I]."""
     w, idx = route(x, router, top_k, renorm)
     out = torch.zeros_like(x)

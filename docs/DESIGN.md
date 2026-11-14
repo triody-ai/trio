@@ -74,9 +74,8 @@ codec state are pages of slab classes carved from chunks. A page is
 addressed as (chunk, slot) so any model's page size fits one arena; a
 class lives in one pool, and a stepper reads another device's pages by
 their class (the talker gathers the thinker's vectors where the thinker
-wrote them). Reference counts give copy-on-write and sharing; a content
-index gives prefix caching for free, with LRU eviction when the arena is
-full.
+wrote them). Reference counts give sharing; a content index gives prefix
+caching for free, with LRU eviction when the arena is full.
 
 Memory flows between models instead of being carved up at startup.
 Preemption is generic: state is pages, so a victim is just freed and
@@ -85,8 +84,8 @@ recomputed later, with the content index getting most of it back.
 ### Pipeline
 
 Which streams a session joins, and through which steppers. A pipeline is
-nodes and streams, and plain data: it can be printed (`explain`),
-compared, and rewritten by passes. A node names its stepper, the stream
+nodes and streams, and plain data: it can be printed (`explain`) and
+compared. A node names its stepper, the stream
 it reads, if any, and the streams it writes, called `node.output`; a
 stream no node writes is one the client gives. The pipeline names steppers,
 it does not hold them, so how a node advances is read from its stepper

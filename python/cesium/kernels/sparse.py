@@ -31,8 +31,11 @@ def _tile_means(X, STARTS, OUT, n, stride_x, stride_h, stride_s, D: tl.constexpr
     b = tl.load(STARTS + t + 1)
     rows = a + tl.arange(0, BLOCK)
     d = tl.arange(0, D)
-    x = tl.load(X + w * stride_x + h * stride_h + rows[:, None].to(tl.int64) * stride_s + d[None, :],
-                mask=(rows < b)[:, None], other=0.0)
+    x = tl.load(
+        X + w * stride_x + h * stride_h + rows[:, None].to(tl.int64) * stride_s + d[None, :],
+        mask=(rows < b)[:, None],
+        other=0.0,
+    )
     out = OUT + ((w * tl.num_programs(1) + h) * n + t) * D + d
     tl.store(out, tl.sum(x.to(tl.float32), 0) / (b - a).to(tl.float32))
 
@@ -51,8 +54,18 @@ def tile_means(xs: tuple[torch.Tensor, ...], starts: torch.Tensor) -> tuple[torc
     out = []
     for g in groups:
         o = torch.empty((len(g), heads, n, d), dtype=torch.float32, device=x.device)
-        _tile_means[(n, heads, len(g))](g[0], starts, o, n, step // x.element_size() if even else 0, x.stride(0),
-                                        x.stride(1), D=d, BLOCK=BLOCK, num_warps=4)
+        _tile_means[(n, heads, len(g))](
+            g[0],
+            starts,
+            o,
+            n,
+            step // x.element_size() if even else 0,
+            x.stride(0),
+            x.stride(1),
+            D=d,
+            BLOCK=BLOCK,
+            num_warps=4,
+        )
         out += o.unbind(0)
     return tuple(out)
 
@@ -70,8 +83,7 @@ def _step(q, k, v, ok, m_i, l_i, acc, scale):
 
 
 @triton.jit
-def _finish(acc, l_i, rows, mine, h, qt, n, GATE, COMP, OUT, stride_g, stride_o, D: tl.constexpr,
-            GATED: tl.constexpr):
+def _finish(acc, l_i, rows, mine, h, qt, n, GATE, COMP, OUT, stride_g, stride_o, D: tl.constexpr, GATED: tl.constexpr):
     """The output rows: the fine attention as its dtype, plus the gate times the tile's compressed attention."""
     d = tl.arange(0, D)
     dt = OUT.dtype.element_ty
@@ -101,11 +113,31 @@ def _bounds(j, nd, end, top, STARTS):
     return lo, hi
 
 
-@triton.autotune(configs=[triton.Config({}, num_warps=w, num_stages=s, pre_hook=_descriptors)
-                          for w in (4, 8) for s in (1, 2, 3)], key=["D", "GATED"])
+@triton.autotune(
+    configs=[triton.Config({}, num_warps=w, num_stages=s, pre_hook=_descriptors) for w in (4, 8) for s in (1, 2, 3)],
+    key=["D", "GATED"],
+)
 @triton.jit
-def _tile_attention_tma(Q, K, V, STARTS, TOP, GATE, COMP, OUT, first, n, m, KEEP, S, scale, stride_g, stride_o,
-                        D: tl.constexpr, GATED: tl.constexpr):
+def _tile_attention_tma(
+    Q,
+    K,
+    V,
+    STARTS,
+    TOP,
+    GATE,
+    COMP,
+    OUT,
+    first,
+    n,
+    m,
+    KEEP,
+    S,
+    scale,
+    stride_g,
+    stride_o,
+    D: tl.constexpr,
+    GATED: tl.constexpr,
+):
     """One tile of one head's queries (program axes: tile from `first`, head), q, k and v read by TMA as
     [heads * S, d], over its key blocks in one loop: a dense tile's every row, 64 at a time; a video tile's the
     dense rows (the first n - m tiles'), then the KEEP tiles TOP names for it.  The next block's QK is issued
@@ -146,11 +178,30 @@ def _tile_attention_tma(Q, K, V, STARTS, TOP, GATE, COMP, OUT, first, n, m, KEEP
     _finish(acc, l_i, rows, rows < b, h, qt, n, GATE, COMP, OUT, stride_g, stride_o, D, GATED)
 
 
-@triton.autotune(configs=[triton.Config({}, num_warps=w, num_stages=s) for w in (4, 8) for s in (2, 3, 4)],
-                 key=["D", "GATED"])
+@triton.autotune(
+    configs=[triton.Config({}, num_warps=w, num_stages=s) for w in (4, 8) for s in (2, 3, 4)], key=["D", "GATED"]
+)
 @triton.jit
-def _tile_attention(Q, K, V, STARTS, TOP, GATE, COMP, OUT, n, m, KEEP, scale, stride_h, stride_s, stride_g,
-                    stride_o, D: tl.constexpr, GATED: tl.constexpr):
+def _tile_attention(
+    Q,
+    K,
+    V,
+    STARTS,
+    TOP,
+    GATE,
+    COMP,
+    OUT,
+    n,
+    m,
+    KEEP,
+    scale,
+    stride_h,
+    stride_s,
+    stride_g,
+    stride_o,
+    D: tl.constexpr,
+    GATED: tl.constexpr,
+):
     """`_tile_attention_tma` by pointers, where there is no TMA (before Hopper): a tile a block, dense ones first."""
     qt = tl.program_id(0)
     h = tl.program_id(1)
@@ -199,8 +250,26 @@ def tile_attention(q, k, v, starts, top, gate=None, compressed=None, dense_rows=
     stride_g = gate.stride(0) if gated else 0
     top = top.contiguous()
     if not (_tma(q.device) and q.stride(1) == d and q.stride(0) == S * d):  # each a [heads * S, d] matrix
-        _tile_attention[(n, heads)](q, k, v, starts, top, g, c, out, n, m, keep, scale, q.stride(0),
-                                    q.stride(1), stride_g, out.stride(0), D=d, GATED=gated)
+        _tile_attention[(n, heads)](
+            q,
+            k,
+            v,
+            starts,
+            top,
+            g,
+            c,
+            out,
+            n,
+            m,
+            keep,
+            scale,
+            q.stride(0),
+            q.stride(1),
+            stride_g,
+            out.stride(0),
+            D=d,
+            GATED=gated,
+        )
         return out
     # The dense rows' queries attend to every row: FlashAttention-4's, where it runs, at its rate.
     first = n - m if dense_rows is not None and blackwell(q.device) else 0
@@ -209,13 +278,15 @@ def tile_attention(q, k, v, starts, top, gate=None, compressed=None, dense_rows=
         o = fa4().flash_attn_func(q[:, :P].transpose(0, 1)[None], k.transpose(0, 1)[None], v.transpose(0, 1)[None])
         o = (o[0] if isinstance(o, tuple) else o)[0]
         if gated:
-            tile = torch.repeat_interleave(torch.arange(first, device=q.device), starts[: first + 1].diff().long(),
-                                           output_size=P)
+            tile = torch.repeat_interleave(
+                torch.arange(first, device=q.device), starts[: first + 1].diff().long(), output_size=P
+            )
             o = torch.addcmul(o.float(), compressed[:, tile].transpose(0, 1).float(), gate[:P].float()).to(q.dtype)
         out[:P] = o
     Q, K, V = (TensorDescriptor(x, shape=[heads * S, d], strides=[d, 1], block_shape=[BLOCK, d]) for x in (q, k, v))
-    _tile_attention_tma[(n - first, heads)](Q, K, V, starts, top, g, c, out, first, n, m, keep, S, scale, stride_g,
-                                            out.stride(0), D=d, GATED=gated)
+    _tile_attention_tma[(n - first, heads)](
+        Q, K, V, starts, top, g, c, out, first, n, m, keep, S, scale, stride_g, out.stride(0), D=d, GATED=gated
+    )
     return out
 
 
@@ -229,8 +300,11 @@ def _tile_topk(SCORES, OUT, n, a, m, KEEP, rows, R: tl.constexpr, BLOCK: tl.cons
     h = row // m
     qi = row % m
     i = tl.arange(0, BLOCK)
-    x = tl.load(SCORES + ((h.to(tl.int64) * n + a + qi) * n + a)[:, None] + i[None, :],
-                mask=ok_row[:, None] & (i < m)[None, :], other=float("-inf"))
+    x = tl.load(
+        SCORES + ((h.to(tl.int64) * n + a + qi) * n + a)[:, None] + i[None, :],
+        mask=ok_row[:, None] & (i < m)[None, :],
+        other=float("-inf"),
+    )
     bits = x.to(tl.int32, bitcast=True)
     # The scores' bits as unsigned keys ordered as the floats are; the greatest t with at least KEEP keys >= t,
     # a bit at a time from the top.
@@ -244,8 +318,11 @@ def _tile_topk(SCORES, OUT, n, a, m, KEEP, rows, R: tl.constexpr, BLOCK: tl.cons
     room = KEEP - tl.sum(above.to(tl.int32), 1)
     take = above | (tie & (tl.cumsum(tie.to(tl.int32), 1) <= room[:, None]))
     at = tl.cumsum(take.to(tl.int32), 1) - 1
-    tl.store(OUT + row.to(tl.int64)[:, None] * KEEP + at, (i + a)[None, :].to(tl.int32) + tl.zeros([R, BLOCK], tl.int32),
-             mask=take & ok_row[:, None])
+    tl.store(
+        OUT + row.to(tl.int64)[:, None] * KEEP + at,
+        (i + a)[None, :].to(tl.int32) + tl.zeros([R, BLOCK], tl.int32),
+        mask=take & ok_row[:, None],
+    )
 
 
 @register("tile_topk", cuda)
@@ -254,6 +331,7 @@ def tile_topk(scores: torch.Tensor, a: int, keep: int) -> torch.Tensor:
     m = n - a
     out = torch.empty((heads, m, keep), dtype=torch.int32, device=scores.device)
     R = 2
-    _tile_topk[(triton.cdiv(heads * m, R),)](scores.contiguous(), out, n, a, m, keep, heads * m, R=R,
-                                             BLOCK=triton.next_power_of_2(m), num_warps=4)
+    _tile_topk[(triton.cdiv(heads * m, R),)](
+        scores.contiguous(), out, n, a, m, keep, heads * m, R=R, BLOCK=triton.next_power_of_2(m), num_warps=4
+    )
     return out

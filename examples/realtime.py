@@ -24,7 +24,10 @@ p = argparse.ArgumentParser()
 p.add_argument("wav", help="what the caller says: mono PCM16 at 24 kHz")
 p.add_argument("--url", default="http://localhost:8000")
 p.add_argument("--voice", help="one of the server's voices (GET /v1/models lists them); its first unless said")
-p.add_argument("--instructions", default="You are a wise and friendly teacher. Answer questions or provide advice in a clear and engaging way.")
+p.add_argument(
+    "--instructions",
+    default="You are a wise and friendly teacher. Answer questions or provide advice in a clear and engaging way.",
+)
 p.add_argument("--out", default="reply.wav")
 a = p.parse_args()
 

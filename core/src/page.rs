@@ -8,7 +8,6 @@
 //!
 //! This is bookkeeping only.  The engine owns the actual buffer; the arena
 //! decides which byte ranges belong to whom and never touches the bytes.
-//! When a decision needs a copy (copy-on-write), it is returned to the caller.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -316,17 +315,6 @@ impl Arena {
         }
     }
 
-    /// Make `page` private to the caller before a write.  Returns the page to
-    /// write to and whether the caller must copy the old contents into it.
-    pub fn cow(&mut self, class: ClassId, page: PageId) -> Result<(PageId, bool), OutOfMemory> {
-        if self.refcount(class, page) == 1 {
-            return Ok((page, false));
-        }
-        let fresh = self.alloc_or_evict(class, 1)?[0];
-        self.free(class, page);
-        Ok((fresh, true))
-    }
-
     /// Return fully free slabs to the chunk pool so other classes can use them.
     fn reclaim(&mut self) {
         for pool in &mut self.pools {
@@ -553,21 +541,6 @@ mod tests {
         a.release(w);
         assert_eq!(a.alloc(there, 4).unwrap().len(), 4);
         assert_eq!(a.free_chunks(), 4);
-    }
-
-    #[test]
-    fn share_and_cow() {
-        let mut a = arena();
-        let kv = a.class("kv", MB);
-        let p = a.alloc(kv, 1).unwrap()[0];
-        assert_eq!(a.cow(kv, p).unwrap(), (p, false));
-        a.share(kv, p);
-        assert_eq!(a.refcount(kv, p), 2);
-        let (q, copy) = a.cow(kv, p).unwrap();
-        assert!(copy);
-        assert_ne!(q, p);
-        assert_eq!(a.refcount(kv, p), 1);
-        assert_eq!(a.refcount(kv, q), 1);
     }
 
     #[test]

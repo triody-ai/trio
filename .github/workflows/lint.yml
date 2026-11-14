@@ -1,0 +1,37 @@
+name: lint
+
+# What every pull request is held to, with no label and no wait: the hooks of .pre-commit-config.yaml, which are
+# what a commit is held to on a contributor's machine.  `lint` is a check to require, and the one the CI that
+# costs something waits for (.github/scripts/pr_ci_gate.py): a change a formatter fails rents nothing.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: lint-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-${{ hashFiles('.pre-commit-config.yaml') }}
+      # rust-toolchain.toml names the Rust, with rustfmt: rustup fetches it the first time cargo is asked.
+      - run: cargo fmt --version
+      - run: pip install pre-commit
+      - run: pre-commit run --all-files --show-diff-on-failure

@@ -84,7 +84,7 @@ class Journal:
         now = time.monotonic_ns()  # when they are handed over: what comes after its time is late from here
         events = self.core.events(now)
         if self.recording:
-            self.outputs.extend((now, e[1], e[2], e[3], e[4]) for e in events if e[0] == "output")
+            self.outputs.extend((now, e.session, e.stream, e.pos, e.len) for e in events if e.kind == "output")
         return events
 
     def names(self) -> dict[int, str]:

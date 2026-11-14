@@ -120,9 +120,17 @@ def _quiet() -> list[str]:
     """A second of a quiet room, a message a frame.  Made once: making it takes tens of milliseconds, and a
     call that made its own as it came in would hold up every call already on the line by that much."""
     noise = random.Random(0)
-    return [json.dumps({"type": "input_audio_buffer.append", "audio": base64.b64encode(
-        b"".join(noise.randrange(-64, 64).to_bytes(2, "little", signed=True) for _ in range(FRAME))).decode()})
-        for _ in range(12)]
+    return [
+        json.dumps(
+            {
+                "type": "input_audio_buffer.append",
+                "audio": base64.b64encode(
+                    b"".join(noise.randrange(-64, 64).to_bytes(2, "little", signed=True) for _ in range(FRAME))
+                ).decode(),
+            }
+        )
+        for _ in range(12)
+    ]
 
 
 QUIET = _quiet()
@@ -177,11 +185,17 @@ class Room:
     filling: asyncio.Task | None = None  # the seats being filled, while any is empty
     delays: Lately = field(default_factory=lambda: Lately(BINS + 1))  # every delay, by the millisecond
     made: Lately = field(default_factory=lambda: Lately(1))  # what was made: tokens, seconds of audio
-    lags: Lately = field(default_factory=lambda: Lately(101))  # how late the playground itself gave each frame of microphone, by the millisecond
+    lags: Lately = field(
+        default_factory=lambda: Lately(101)
+    )  # how late the playground itself gave each frame of microphone, by the millisecond
     said_at: tuple = (0.0, None)  # the last snapshot and when: pages that ask together are told the same
     closing: set = field(default_factory=set)  # sessions hung up on, until their lines are down
-    firsts: deque = field(default_factory=lambda: deque(maxlen=256))  # how long the last sessions waited for their first position
-    said: dict[int, bytes] = field(default_factory=dict)  # a call's latest frame of voice, until the one it talks to takes it
+    firsts: deque = field(
+        default_factory=lambda: deque(maxlen=256)
+    )  # how long the last sessions waited for their first position
+    said: dict[int, bytes] = field(
+        default_factory=dict
+    )  # a call's latest frame of voice, until the one it talks to takes it
     heard: int | None = None  # the session someone listens to
     listening: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=256))
     note: str = ""
@@ -193,7 +207,7 @@ class Room:
         try:
             m = (await http.get(f"{self.api_base}/v1/models")).json()["data"][0]
             kind, self.model, self.voices = kind_of(m.get("pipelines") or []), m["id"], m.get("voices") or []
-        except Exception:
+        except Exception:  # noqa: BLE001  (no server there, or not one of these: a room of no kind)
             kind = None
         if kind != self.kind:  # another server at the same address: the room starts over
             self.run(False)
@@ -294,13 +308,29 @@ class Room:
         ms = lambda i: None if i is None else i * BIN  # noqa: E731
         span = self.made.span(now)
         said = {
-            "kind": self.kind, "model": self.model, "server": self.api_base, "want": self.want, "running": self.running,
-            "heard": self.heard, "heard_with": self.other(self.heard), "note": self.note,
-            "sessions": [[s.id, s.state, round(s.level * 0.5 ** ((now - s.at) / FADE), 3),
-                          round(s.worst, 4) if now - s.worst_at < 1.0 else 0.0] for s in self.sessions.values()],
+            "kind": self.kind,
+            "model": self.model,
+            "server": self.api_base,
+            "want": self.want,
+            "running": self.running,
+            "heard": self.heard,
+            "heard_with": self.other(self.heard),
+            "note": self.note,
+            "sessions": [
+                [
+                    s.id,
+                    s.state,
+                    round(s.level * 0.5 ** ((now - s.at) / FADE), 3),
+                    round(s.worst, 4) if now - s.worst_at < 1.0 else 0.0,
+                ]
+                for s in self.sessions.values()
+            ],
             "live": sum(s.state == "live" for s in self.sessions.values()),
-            "bin": BIN, "lately": LATELY, "delays": self.delays.total if self.kind != "chat" else None,
-            "p50": ms(self.delays.quantile(0.5)), "p99": ms(self.delays.quantile(0.99)),
+            "bin": BIN,
+            "lately": LATELY,
+            "delays": self.delays.total if self.kind != "chat" else None,
+            "p50": ms(self.delays.quantile(0.5)),
+            "p99": ms(self.delays.quantile(0.99)),
             "first": firsts[len(firsts) // 2] if firsts else None,
             # How late the playground itself was with the microphones, at the 99th percentile: when this is not
             # small the delays above are the playground's, and it wants a machine less busy.
@@ -352,7 +382,7 @@ class Room:
                 wait = 0.5 + random.random()
             except asyncio.CancelledError:
                 raise
-            except Exception as err:  # the server refused it, or is gone: say so, and try again in a while
+            except Exception as err:  # noqa: BLE001  (the server refused it, or is gone: say so, and try again)
                 s.state, s.note = "refused", f"{type(err).__name__}: {err}"[:200]
                 self.note = s.note
                 wait = 5.0
@@ -383,14 +413,23 @@ class Room:
                     due = clock[0] + (k + 1) * PERIOD  # a frame is given when it is whole
                     await asyncio.sleep(max(0.0, due - time.monotonic()))
                     given.append(time.monotonic())
-                    self.lags.add(given[-1], int((given[-1] - due) / BIN))  # the playground's own lateness: not the server's
+                    self.lags.add(
+                        given[-1], int((given[-1] - due) / BIN)
+                    )  # the playground's own lateness: not the server's
                     voice = self.said.pop(other, None)
-                    await ws.send(QUIET[k % len(QUIET)] if voice is None else json.dumps(
-                        {"type": "input_audio_buffer.append", "audio": base64.b64encode(voice).decode()}))
+                    await ws.send(
+                        QUIET[k % len(QUIET)]
+                        if voice is None
+                        else json.dumps(
+                            {"type": "input_audio_buffer.append", "audio": base64.b64encode(voice).decode()}
+                        )
+                    )
                 await ws.send(json.dumps({"type": "input_audio_buffer.commit"}))
 
             speaking = asyncio.ensure_future(speak())
-            speaking.add_done_callback(lambda t: t.cancelled() or t.exception())  # a line that dropped: the loop below says so
+            speaking.add_done_callback(
+                lambda t: t.cancelled() or t.exception()
+            )  # a line that dropped: the loop below says so
             try:
                 heard, before = 0, 0
                 async for raw in ws:
@@ -432,8 +471,12 @@ class Room:
                 self.said.pop(s.id, None)
 
     async def chat(self, s: Session) -> None:
-        body = {"model": self.model, "messages": [{"role": "user", "content": random.choice(QUESTIONS)}], "stream": True,
-                "max_tokens": 256}
+        body = {
+            "model": self.model,
+            "messages": [{"role": "user", "content": random.choice(QUESTIONS)}],
+            "stream": True,
+            "max_tokens": 256,
+        }
         asked = time.monotonic()
         async with httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10), headers=bearer(self.api_key)) as http:
             async with http.stream("POST", f"{self.api_base}/v1/chat/completions", json=body) as r:
@@ -477,5 +520,5 @@ class Room:
 def refusal(body: bytes) -> str:
     try:
         return json.loads(body)["error"]["message"]
-    except Exception:
+    except (ValueError, KeyError, TypeError):  # not JSON, or not an error's shape
         return body.decode(errors="replace")[:200] or "refused"

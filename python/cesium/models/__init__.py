@@ -1,4 +1,4 @@
-"""Model steppers.  Each file is one architecture family."""
+"""Model steppers.  Each file, or package of files, is one architecture family."""
 
 from __future__ import annotations
 

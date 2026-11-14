@@ -2,15 +2,14 @@
 //!
 //! A pipeline is nodes and streams.  A node names the stepper that advances it,
 //! the streams it reads, if any, and the streams it writes; a stream no node
-//! writes is one the client gives.  A pipeline is data: it can be printed,
-//! compared and transformed by passes.  Model math never appears here.
+//! writes is one the client gives.  A pipeline is data: it can be printed
+//! and compared.  Model math never appears here.
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
     pub name: String,
     /// The stepper that advances it, and says how.
     pub stepper: String,
-    pub device: u32,
     /// The streams it reads.  At most one, which it advances over; a denoising
     /// node reads any number, each whole, one after another (`concat`).
     pub inputs: Vec<usize>,
@@ -76,7 +75,6 @@ impl Pipeline {
         self.nodes.push(Node {
             name: name.into(),
             stepper: stepper.into(),
-            device: 0,
             inputs: inputs.to_vec(),
             outputs: outputs.clone(),
         });
@@ -183,39 +181,6 @@ impl Pipeline {
     }
 }
 
-/// A transformation that preserves what the pipeline computes.
-pub trait Pass {
-    fn name(&self) -> &str;
-    fn run(&self, pipeline: &mut Pipeline) -> Result<(), String>;
-}
-
-/// Put every node on one device.
-pub struct Place(pub u32);
-
-impl Pass for Place {
-    fn name(&self) -> &str {
-        "place"
-    }
-    fn run(&self, pipeline: &mut Pipeline) -> Result<(), String> {
-        for n in &mut pipeline.nodes {
-            n.device = self.0;
-        }
-        Ok(())
-    }
-}
-
-pub fn run_passes(pipeline: &mut Pipeline, passes: &[&dyn Pass]) -> Result<(), String> {
-    pipeline.validate()?;
-    for p in passes {
-        p.run(pipeline)
-            .map_err(|e| format!("pass {}: {e}", p.name()))?;
-        pipeline
-            .validate()
-            .map_err(|e| format!("pass {} broke the pipeline: {e}", p.name()))?;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,12 +237,5 @@ mod tests {
         let media = p.input("media");
         p.outputs.push(media);
         assert_eq!(p.validate(), Err("pipeline has nothing to run".into()));
-    }
-
-    #[test]
-    fn passes_run_in_order_and_revalidate() {
-        let mut p = tts();
-        run_passes(&mut p, &[&Place(3)]).unwrap();
-        assert!(p.nodes.iter().all(|n| n.device == 3));
     }
 }

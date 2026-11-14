@@ -40,9 +40,27 @@ image = (
     .apt_install("curl", "build-essential", "git")
     .run_commands("curl https://sh.rustup.rs -sSf | sh -s -- -y --profile minimal")
     .env({"PATH": "/root/.cargo/bin:/usr/local/bin:/usr/bin:/bin"})
-    .pip_install("torch==2.8.0", "maturin>=1.7", "pytest", "numpy", "safetensors", "tokenizers", "huggingface_hub",
-                 "jinja2", "pillow", "starlette", "uvicorn", "httpx", "diffusers==0.42.1", "accelerate",
-                 "transformers>=5", "av", "python-multipart", "torchvision==0.23.0", "torchaudio==2.8.0")
+    .pip_install(
+        "torch==2.8.0",
+        "maturin>=1.7",
+        "pytest",
+        "numpy",
+        "safetensors",
+        "tokenizers",
+        "huggingface_hub",
+        "jinja2",
+        "pillow",
+        "starlette",
+        "uvicorn",
+        "httpx",
+        "diffusers==0.42.1",
+        "accelerate",
+        "transformers>=5",
+        "av",
+        "python-multipart",
+        "torchvision==0.23.0",
+        "torchaudio==2.8.0",
+    )
     .pip_install("flash-attn-4==4.0.0b38")  # FlashAttention-4 (CuTe DSL) on Blackwell; a layer of its own
     .add_local_dir(ROOT / "core", "/root/cesium/core", copy=True)
     .add_local_dir(ROOT / "python", "/root/cesium/python", copy=True, ignore=["**/__pycache__", "**/*.so"])
@@ -59,9 +77,11 @@ image = (
 
 #: FastVideo's native sm_100a VSA forward (fastvideo-kernel 0.3.5's csrc/attention/block_sparse_sm100a.cu, Apache-2.0)
 #: and the build of it against this image's torch: `cesium.kernels.native`.
-FASTVIDEO_KERNEL = ("https://files.pythonhosted.org/packages/db/5b/b4882ba5273402c1c51d87be79a19838978a7f587bf4a459"
-                    "d655ce4b5147/fastvideo_kernel-0.3.5.tar.gz")
-NATIVE_SETUP = r'''
+FASTVIDEO_KERNEL = (
+    "https://files.pythonhosted.org/packages/db/5b/b4882ba5273402c1c51d87be79a19838978a7f587bf4a459"
+    "d655ce4b5147/fastvideo_kernel-0.3.5.tar.gz"
+)
+NATIVE_SETUP = r"""
 import glob, os
 from setuptools import setup
 from torch.utils.cpp_extension import BuildExtension, CUDAExtension
@@ -74,7 +94,7 @@ setup(name="vsa_sm100a", ext_modules=[CUDAExtension(
                         "nvcc": ["-O3", "-std=c++17", "-DVSA_BHSD=1", "-DVSA_BLK128=0",
                                  "-gencode=arch=compute_100a,code=sm_100a", "--expt-relaxed-constexpr"]},
     extra_link_args=["-lcuda"])], cmdclass={"build_ext": BuildExtension})
-'''
+"""
 native_build = (
     modal.Image.from_registry("nvidia/cuda:12.8.1-devel-ubuntu22.04", add_python="3.12")
     .apt_install("curl", "build-essential")
@@ -98,8 +118,11 @@ def encoder_files(index: dict) -> list[str]:
     keep = set()
     for name, shard in index["weight_map"].items():
         parts = name.split(".")
-        if name == "model.language_model.embed_tokens.weight" or parts[:2] == ["model", "visual"] or (
-                parts[:3] == ["model", "language_model", "layers"] and int(parts[3]) < ENCODER_LAYER):
+        if (
+            name == "model.language_model.embed_tokens.weight"
+            or parts[:2] == ["model", "visual"]
+            or (parts[:3] == ["model", "language_model", "layers"] and int(parts[3]) < ENCODER_LAYER)
+        ):
             keep.add(f"text_encoder/{shard}")
     return sorted(keep)
 
@@ -117,8 +140,16 @@ def download() -> None:
     t0 = time.time()
     index = json.loads(Path(hf_hub_download(REPO, "text_encoder/model.safetensors.index.json")).read_text())
     shards = encoder_files(index)
-    patterns = ["*.json", "tokenizer/*", "processor/*", "transformer/*", "transformer_ref/*", "vae/*", "audio_vae/*",
-                *shards]
+    patterns = [
+        "*.json",
+        "tokenizer/*",
+        "processor/*",
+        "transformer/*",
+        "transformer_ref/*",
+        "vae/*",
+        "audio_vae/*",
+        *shards,
+    ]
     path = snapshot_download(REPO, allow_patterns=patterns, max_workers=16)
     hf_cache.commit()
     size = sum(f.stat().st_size for f in Path(path).rglob("*") if f.is_file())
@@ -133,10 +164,16 @@ FASTH3_FUSED = "FastVideo/FastVideo-FastH3-4-step-Preview-v1-Dense-DataFree"
 FASTH3_VSA = "FastVideo/FastVideo-FastH3-4-step-Preview-v1-VSA-DataFree"
 #: Tensors read from FASTH3_FUSED to check our fusion by, one of each kind the adapter edits: a low-rank pair
 #: (q, the MLP's first projection, an AdaLN projection), a full-rank diff and a bias diff.
-FASTH3_ORACLE = ("transformer_blocks.0.attn.to_q.weight", "transformer_blocks.49.ff.net.0.proj.weight",
-                 "transformer_blocks.7.adaln_proj.linear.weight", "transformer_blocks.7.adaln_proj.linear.bias",
-                 "context_embedder.weight", "proj_out.weight", "time_embedder.linear_1.weight",
-                 "token_refiner.refiner_blocks.1.attn.to_out.0.weight")
+FASTH3_ORACLE = (
+    "transformer_blocks.0.attn.to_q.weight",
+    "transformer_blocks.49.ff.net.0.proj.weight",
+    "transformer_blocks.7.adaln_proj.linear.weight",
+    "transformer_blocks.7.adaln_proj.linear.bias",
+    "context_embedder.weight",
+    "proj_out.weight",
+    "time_embedder.linear_1.weight",
+    "token_refiner.refiner_blocks.1.attn.to_out.0.weight",
+)
 
 
 @app.function(image=fetch, volumes={HF: hf_cache}, cpu=4, memory=8192, timeout=3600)
@@ -152,8 +189,9 @@ def download_fasth3() -> None:
 
     t0 = time.time()
     path = snapshot_download(FASTH3, allow_patterns=["*.json", "*.md", "LICENSE", "dense-datafree/*", "vsa-datafree/*"])
-    index = json.loads(Path(hf_hub_download(FASTH3_FUSED, "transformer/diffusion_pytorch_model.safetensors.index.json"))
-                       .read_text())
+    index = json.loads(
+        Path(hf_hub_download(FASTH3_FUSED, "transformer/diffusion_pytorch_model.safetensors.index.json")).read_text()
+    )
     fs, out, header = HfFileSystem(), {}, {}
     for name in FASTH3_ORACLE:
         with fs.open(f"{FASTH3_FUSED}/transformer/{index['weight_map'][name]}", "rb") as f:
@@ -192,8 +230,10 @@ def check_fasth3() -> dict:
     todo = loader.edits(adapter)
     base = dict(loader.tensors(Path(_snapshot()) / "transformer", set(FASTH3_ORACLE)))
     out = {}
-    with safe_open(adapter, "pt") as f, \
-            safe_open(Path(HF) / "cesium" / "fasth3" / "fused-oracle.safetensors", "pt") as oracle:
+    with (
+        safe_open(adapter, "pt") as f,
+        safe_open(Path(HF) / "cesium" / "fasth3" / "fused-oracle.safetensors", "pt") as oracle,
+    ):
         for name in FASTH3_ORACLE:
             kinds = {k: f.get_tensor(n) for k, n in todo[name].items()}
             theirs = oracle.get_tensor(name).float()
@@ -203,20 +243,30 @@ def check_fasth3() -> dict:
                 low = {"diff": (low.pop("B") @ low.pop("A")).bfloat16(), **low}
             bf16 = loader.fuse(base[name].bfloat16(), low).bfloat16().float()
             delta = (theirs - base[name].float()).norm()
-            out[name] = {"edits": sorted(todo[name]), "base_dtype": str(base[name].dtype),
-                         "same_ours": round((ours == theirs).float().mean().item(), 4),
-                         "same_bf16_product": round((bf16 == theirs).float().mean().item(), 4),
-                         "unchanged": round((base[name].bfloat16().float() == theirs).float().mean().item(), 4),
-                         "err_over_delta_ours": round(((ours - theirs).norm() / delta).item(), 5),
-                         "err_over_delta_bf16_product": round(((bf16 - theirs).norm() / delta).item(), 5)}
+            out[name] = {
+                "edits": sorted(todo[name]),
+                "base_dtype": str(base[name].dtype),
+                "same_ours": round((ours == theirs).float().mean().item(), 4),
+                "same_bf16_product": round((bf16 == theirs).float().mean().item(), 4),
+                "unchanged": round((base[name].bfloat16().float() == theirs).float().mean().item(), 4),
+                "err_over_delta_ours": round(((ours - theirs).norm() / delta).item(), 5),
+                "err_over_delta_bf16_product": round(((bf16 - theirs).norm() / delta).item(), 5),
+            }
             print(name, out[name])
     # The student's own transformer, read in place of the teacher's: the same tensors and the same model.
     teacher, student = Path(_snapshot()) / "transformer", Path(_whole()) / "transformer"
     a, b = loader.names(teacher), loader.names(student)
     ca, cb = (json.loads((p / "config.json").read_text()) for p in (teacher, student))
-    out["whole"] = {"tensors": [len(a), len(b)], "only_teacher": sorted(a - b)[:5], "only_student": sorted(b - a)[:5],
-                    "config_differs": {k: [ca.get(k), cb.get(k)] for k in sorted(set(ca) | set(cb))
-                                       if not k.startswith("_") and ca.get(k) != cb.get(k)}}
+    out["whole"] = {
+        "tensors": [len(a), len(b)],
+        "only_teacher": sorted(a - b)[:5],
+        "only_student": sorted(b - a)[:5],
+        "config_differs": {
+            k: [ca.get(k), cb.get(k)]
+            for k in sorted(set(ca) | set(cb))
+            if not k.startswith("_") and ca.get(k) != cb.get(k)
+        },
+    }
     print("whole", out["whole"])
     return out
 
@@ -240,8 +290,9 @@ def download_fasth3_whole(vsa: bool = False) -> None:
     from huggingface_hub import snapshot_download
 
     t0 = time.time()
-    path = snapshot_download(FASTH3_VSA if vsa else FASTH3_FUSED, allow_patterns=["*.json", "transformer/*"],
-                             max_workers=16)
+    path = snapshot_download(
+        FASTH3_VSA if vsa else FASTH3_FUSED, allow_patterns=["*.json", "transformer/*"], max_workers=16
+    )
     hf_cache.commit()
     size = sum(f.stat().st_size for f in Path(path).rglob("*") if f.is_file())
     print(f"{path}: {size / 1e9:.1f} GB in {time.time() - t0:.0f}s")
@@ -280,7 +331,15 @@ def _pytest(*args: str) -> None:
 @app.function(image=image, cpu=4, memory=16384, timeout=1800)
 def check() -> None:
     """What H3 touches, tested on CPU against this image's torch, diffusers and transformers."""
-    _pytest("-m", "not gpu and not model", "tests/test_h3.py", "tests/test_llama.py", "tests/test_core.py")
+    _pytest(
+        "-m",
+        "not gpu and not model",
+        "tests/models",
+        "tests/serving/test_videos.py",
+        "tests/core",
+        "-k",
+        "h3 or llama or core or videos",
+    )
 
 
 # Whichever pair is free first: the test needs two devices, not a kind.
@@ -288,14 +347,14 @@ def check() -> None:
 def smoke() -> None:
     """The CUDA paths on tiny models: bfloat16, Triton kernels, fused attention, workers, and the transformer split
     over two devices with NCCL; and the transformer's fused passes against the unfused ones."""
-    _pytest("-m", "gpu", "tests/test_h3.py")
-    _pytest("tests/test_kernels_gpu.py", "-k", "dit or qkv_heads or rms_norm or fp8")
+    _pytest("-m", "gpu", "tests/models/test_h3_on_cuda.py")
+    _pytest("tests/kernels/test_kernels.py", "-k", "dit or qkv_heads or rms_norm or fp8")
 
 
 @app.function(image=image, gpu=["L4", "L40S", "H100"], timeout=900)
 def check_fp8() -> None:
     """The float8 kernels on a card that has float8 (Ada or later)."""
-    _pytest("tests/test_kernels_gpu.py", "-k", "fp8")
+    _pytest("tests/kernels/test_kernels.py", "-k", "fp8")
 
 
 @app.function(image=image, gpu="H200", volumes={HF: hf_cache}, memory=65536, timeout=1800)
@@ -324,9 +383,11 @@ def probe() -> None:
         flops = 4 * S * S * heads * 128
         runs = {}
         for b in (SDPBackend.CUDNN_ATTENTION, SDPBackend.FLASH_ATTENTION):
+
             def sdpa(b=b):
                 with sdpa_kernel([b]):
                     return F.scaled_dot_product_attention(q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2))
+
             runs[b.name] = timed(sdpa)
         from cesium.kernels.flash import full_attention
 
@@ -334,17 +395,27 @@ def probe() -> None:
         ref = F.scaled_dot_product_attention(q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)).transpose(1, 2)
         out = full_attention(q[0], k[0], v[0])[None]
         err = ((out.float() - ref.float()).norm() / ref.float().norm()).item()
-        print(f"attention, {heads} heads of {S} rows: " + ", ".join(
-            f"{n} {t * 1e3:.0f} ms ({flops / t / 1e12:.0f} TFLOP/s, {t * layers:.2f} s a step)" for n, t in runs.items())
-            + f"; FA3 against SDPA {err:.1e}")
-        del q, k, v, ref, out
+        print(
+            f"attention, {heads} heads of {S} rows: "
+            + ", ".join(
+                f"{n} {t * 1e3:.0f} ms ({flops / t / 1e12:.0f} TFLOP/s, {t * layers:.2f} s a step)"
+                for n, t in runs.items()
+            )
+            + f"; FA3 against SDPA {err:.1e}"
+        )
+        q = k = v = ref = out = None  # let go of them: a closure above still names three
     rows = -(-S // 4)
     total = 0.0
     for name, n, kk in (("qkv", 3 * 7168, D), ("o", D, 7168), ("ff1", 2 * 14336, D), ("ff2", D, 14336)):
-        x, w = torch.randn(rows, kk, device="cuda", dtype=torch.bfloat16), torch.randn(n, kk, device="cuda", dtype=torch.bfloat16)
+        x, w = (
+            torch.randn(rows, kk, device="cuda", dtype=torch.bfloat16),
+            torch.randn(n, kk, device="cuda", dtype=torch.bfloat16),
+        )
         t = timed(lambda: F.linear(x, w), 5)
         total += t * layers
-        print(f"gemm {name} [{rows} x {kk}] x [{kk} x {n}]: {t * 1e3:.2f} ms, {2 * rows * n * kk / t / 1e12:.0f} TFLOP/s")
+        print(
+            f"gemm {name} [{rows} x {kk}] x [{kk} x {n}]: {t * 1e3:.2f} ms, {2 * rows * n * kk / t / 1e12:.0f} TFLOP/s"
+        )
     print(f"gemms: {total:.2f} s a step on each of four cards")
     torch.cuda.empty_cache()
 
@@ -358,8 +429,10 @@ def probe() -> None:
         t0 = time.perf_counter()
         frames = vae.decode(z, return_dict=False)[0]
         torch.cuda.synchronize()
-        print(f"video VAE, 37 latent frames: {time.perf_counter() - t0:.2f} s cold, "
-              f"{timed(lambda: vae.decode(z, return_dict=False), 1):.2f} s warm, peak {torch.cuda.max_memory_allocated() / 2**30:.1f} GiB")
+        print(
+            f"video VAE, 37 latent frames: {time.perf_counter() - t0:.2f} s cold, "
+            f"{timed(lambda: vae.decode(z, return_dict=False), 1):.2f} s warm, peak {torch.cuda.max_memory_allocated() / 2**30:.1f} GiB"
+        )
         a = torch.randn(2, 32, 207, device="cuda")
         print(f"audio VAE: {timed(lambda: audio.decode(a, return_dict=False), 2):.2f} s")
     from cesium import video
@@ -390,14 +463,45 @@ def _generate(prompt: str, frames: int, height: int, width: int, steps: int, see
     from cesium import cli
 
     # This process schedules: on several devices it never touches one, so it asks nvidia-smi what there is.
-    gpus = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
-                          capture_output=True, text=True, check=True).stdout.strip().splitlines()
+    gpus = (
+        subprocess.run(
+            ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        .stdout.strip()
+        .splitlines()
+    )
     print("\n".join(gpus), file=sys.stderr)
     devices = ",".join(f"cuda:{i}" for i in range(len(gpus)))
     t0 = time.time()
-    cli.main(["generate", _snapshot(), "--pipeline", "h3", "--prompt", prompt, "--frames", str(frames),
-              "--height", str(height), "--width", str(width), "--steps", str(steps), "--seed", str(seed),
-              "--device", devices, "--memory", "0.9", "--out", "/tmp/h3.mp4"])
+    cli.main(
+        [
+            "generate",
+            _snapshot(),
+            "--pipeline",
+            "h3",
+            "--prompt",
+            prompt,
+            "--frames",
+            str(frames),
+            "--height",
+            str(height),
+            "--width",
+            str(width),
+            "--steps",
+            str(steps),
+            "--seed",
+            str(seed),
+            "--device",
+            devices,
+            "--memory",
+            "0.9",
+            "--out",
+            "/tmp/h3.mp4",
+        ]
+    )
     print(f"{time.time() - t0:.0f}s in the container", file=sys.stderr)
     mp4 = Path("/tmp/h3.mp4").read_bytes()
     # Kept in the Volume too, so a video is never lost on its way back: `modal volume get cesium-hf-cache cesium/h3.mp4`.
@@ -433,8 +537,23 @@ def urgent4(prompt: str, after: float, within: float, profile: str) -> dict[str,
     import urgent
 
     out = Path("/tmp/urgent")
-    urgent.main([_snapshot(), "--prompt", prompt, "--after", str(after), "--within", str(within), "--memory", "0.9",
-                 "--out", str(out), "--json", str(out / "urgent.json")])
+    urgent.main(
+        [
+            _snapshot(),
+            "--prompt",
+            prompt,
+            "--after",
+            str(after),
+            "--within",
+            str(within),
+            "--memory",
+            "0.9",
+            "--out",
+            str(out),
+            "--json",
+            str(out / "urgent.json"),
+        ]
+    )
     files = {f.name: f.read_bytes() for f in out.iterdir()}
     (Path(HF) / "cesium" / "urgent").mkdir(parents=True, exist_ok=True)  # kept in the Volume too
     for name, data in files.items():
@@ -473,12 +592,21 @@ def _video(engine, request, done: dict) -> dict:
     cv = request.canvas
     steps = batches.get("h3") or batches.get("h3_ref")
     done["mp4"] = b"".join(e[5][1] for e in events if e[0] == "output")
-    return {"frames": cv.frames, "seconds": round(cv.seconds, 3), "size": f"{cv.width}x{cv.height}",
-            "prompt_tokens": len(request.prompts["encoder"][1]), "vision_s": round(sum(batches["vision"]), 2),
-            "encoder_s": round(sum(batches["encoder"]), 2), "steps": len(steps),
-            "step_s": round(sum(steps[1:]) / max(1, len(steps) - 1), 3), "first_step_s": round(steps[0], 2),
-            "conditioner_s": round(sum(batches["conditioner"]), 2), "decoder_s": round(sum(batches["decoder"]), 2),
-            "first_bytes_s": round(first[0], 1), "prompt_to_mp4_s": round(total, 1)}
+    return {
+        "frames": cv.frames,
+        "seconds": round(cv.seconds, 3),
+        "size": f"{cv.width}x{cv.height}",
+        "prompt_tokens": len(request.prompts["encoder"][1]),
+        "vision_s": round(sum(batches["vision"]), 2),
+        "encoder_s": round(sum(batches["encoder"]), 2),
+        "steps": len(steps),
+        "step_s": round(sum(steps[1:]) / max(1, len(steps) - 1), 3),
+        "first_step_s": round(steps[0], 2),
+        "conditioner_s": round(sum(batches["conditioner"]), 2),
+        "decoder_s": round(sum(batches["decoder"]), 2),
+        "first_bytes_s": round(first[0], 1),
+        "prompt_to_mp4_s": round(total, 1),
+    }
 
 
 #: Whichever are free first, of the cards that hold a leader's share (the encoder and a whole transformer).
@@ -486,8 +614,16 @@ TASK_GPUS = ["H200:4", "B200:4", "B200:2", "H200:2", "H200"]
 
 
 @app.function(gpu=TASK_GPUS, **GENERATE)
-def tasks4(prompt: str, keyframes: list[bytes], picture: bytes, ref_prompt: str, sound: bytes,
-           which: str = "fl2va,ref2va", steps: int = 50, ref_steps: int = 0) -> dict:
+def tasks4(
+    prompt: str,
+    keyframes: list[bytes],
+    picture: bytes,
+    ref_prompt: str,
+    sound: bytes,
+    which: str = "fl2va,ref2va",
+    steps: int = 50,
+    ref_steps: int = 0,
+) -> dict:
     """The tasks `which` names, on what cards are free, one container: fl2va between two keyframes and t2va-15s,
     the longest t2va, on `transformer`, at `steps`; then ref2va from a picture and a sound on `transformer_ref`,
     at `ref_steps` (`steps` unless said).  Every number and every mp4."""
@@ -507,8 +643,13 @@ def tasks4(prompt: str, keyframes: list[bytes], picture: bytes, ref_prompt: str,
     from cesium import cli
     from cesium.models import h3
 
-    gpus = subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True,
-                          check=True).stdout.strip().splitlines()
+    gpus = (
+        subprocess.run(
+            ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True, check=True
+        )
+        .stdout.strip()
+        .splitlines()
+    )
     model = _snapshot()
     # An H200's arena at 0.9 of it, as every run before; a B200's at what the leader's share takes, the rest to
     # the activations.
@@ -516,8 +657,16 @@ def tasks4(prompt: str, keyframes: list[bytes], picture: bytes, ref_prompt: str,
     which, ref_steps = which.split(","), ref_steps or steps
 
     def args(steps: int) -> argparse.Namespace:
-        return argparse.Namespace(model=model, device=",".join(f"cuda:{i}" for i in range(len(gpus))),
-                                  memory=memory, steps=steps, seconds=None, frames=124, height=None, width=None)
+        return argparse.Namespace(
+            model=model,
+            device=",".join(f"cuda:{i}" for i in range(len(gpus))),
+            memory=memory,
+            steps=steps,
+            seconds=None,
+            frames=124,
+            height=None,
+            width=None,
+        )
 
     g = h3.Geometry.load(model)
     requests, largest = h3.Requests(model, g.largest()), g.largest()
@@ -533,8 +682,10 @@ def tasks4(prompt: str, keyframes: list[bytes], picture: bytes, ref_prompt: str,
         hf_cache.commit()
 
     def video(name: str, engine, request) -> None:
-        print(f"--- {name}: {request.canvas.frames} frames at {request.canvas.width}x{request.canvas.height}",
-              file=sys.stderr)
+        print(
+            f"--- {name}: {request.canvas.frames} frames at {request.canvas.width}x{request.canvas.height}",
+            file=sys.stderr,
+        )
         try:
             done = {}
             results[name] = _video(engine, request, done)
@@ -559,8 +710,10 @@ def tasks4(prompt: str, keyframes: list[bytes], picture: bytes, ref_prompt: str,
         with cli.h3_engine(args(ref_steps), g.canvas(), ref2va=True, largest=largest) as (engine, _):
             results["ref2va_load_s"], results["ref2va_steps"] = round(time.perf_counter() - t0, 1), ref_steps
             wave = torch.from_numpy(np.frombuffer(sound, dtype=np.float32).reshape(2, -1).copy())
-            refs = [MiniMaxH3ImageReference(image=Image.open(io.BytesIO(picture))),
-                    MiniMaxH3AudioReference(audio=wave, sample_rate=32000)]
+            refs = [
+                MiniMaxH3ImageReference(image=Image.open(io.BytesIO(picture))),
+                MiniMaxH3AudioReference(audio=wave, sample_rate=32000),
+            ]
             video("ref2va", engine, requests.make(ref_prompt, 0, references=refs))
     print(json.dumps(results, indent=1))
     return {"tasks.json": json.dumps(results, indent=1).encode(), **files}
@@ -593,10 +746,15 @@ def _draws(engine, request) -> tuple[dict, dict[str, bytes]]:
         engine.on_batch.remove(took)
     if failed or not chunks:
         raise RuntimeError(failed[0] if failed else "no output")
-    stages = {name: {"batches": len(ts), "total_s": round(sum(ts), 3), "mean_s": round(sum(ts) / len(ts), 3)}
-              for name, ts in batches.items()}
-    report = {"prompt_to_last_mp4_s": round(time.perf_counter() - t0, 2), "stages": stages,
-              "draws": {s: {"first_bytes_s": first[s], "out_s": last[s]} for s in sorted(chunks)}}
+    stages = {
+        name: {"batches": len(ts), "total_s": round(sum(ts), 3), "mean_s": round(sum(ts) / len(ts), 3)}
+        for name, ts in batches.items()
+    }
+    report = {
+        "prompt_to_last_mp4_s": round(time.perf_counter() - t0, 2),
+        "stages": stages,
+        "draws": {s: {"first_bytes_s": first[s], "out_s": last[s]} for s in sorted(chunks)},
+    }
     return report, {s: b"".join(c) for s, c in chunks.items()}
 
 
@@ -642,8 +800,13 @@ class _Residuals:
 
         if self.prev:
             n, p = self.now, self.prev
-            self.steps.append({"after_block_1": rel(n[0], p[0]), "after_block_4": rel(n[3], p[3]),
-                               "residual_of_the_rest": rel(n[self.last] - n[3], p[self.last] - p[3])})
+            self.steps.append(
+                {
+                    "after_block_1": rel(n[0], p[0]),
+                    "after_block_4": rel(n[3], p[3]),
+                    "residual_of_the_rest": rel(n[self.last] - n[3], p[self.last] - p[3]),
+                }
+            )
         self.prev = self.now
 
 
@@ -660,8 +823,19 @@ def fasth3_b200(prompt: str, draws: int = 4) -> dict:
 
     model, out = _snapshot(), Path(HF) / "cesium" / "fasth3"
     out.mkdir(parents=True, exist_ok=True)
-    a = argparse.Namespace(model=model, device="cuda:0", memory="140G", steps=50, seconds=None, frames=124,
-                           height=None, width=None, fasth3=_fasth3(), variant="dense-datafree", student=_whole())
+    a = argparse.Namespace(
+        model=model,
+        device="cuda:0",
+        memory="140G",
+        steps=50,
+        seconds=None,
+        frames=124,
+        height=None,
+        width=None,
+        fasth3=_fasth3(),
+        variant="dense-datafree",
+        student=_whole(),
+    )
     results: dict = {}
     files: dict[str, bytes] = {}
 
@@ -730,9 +904,11 @@ def probe_decoder() -> dict:
         h3.fuse(vae, torch.device("cuda"))
         got = vae._decode_clip(z).float()
         out["rows_fused"] = timed(lambda: vae._decode_clip(z))
-        out["fused_vs_diffusers"] = {"mean_abs": round((got - want).abs().mean().item(), 6),
-                                     "max_abs": round((got - want).abs().max().item(), 4),
-                                     "scale": round(want.abs().mean().item(), 4)}
+        out["fused_vs_diffusers"] = {
+            "mean_abs": round((got - want).abs().mean().item(), 6),
+            "max_abs": round((got - want).abs().max().item(), 4),
+            "scale": round(want.abs().mean().item(), 4),
+        }
         with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CUDA]) as prof:
             vae._decode_clip(z)
             torch.cuda.synchronize()
@@ -789,8 +965,11 @@ def _step_profile(t, cv) -> dict:
         with torch.profiler.profile(activities=[torch.profiler.ProfilerActivity.CUDA]) as prof:
             forward()
             torch.cuda.synchronize()
-        kernels = [(e.key, getattr(e, "device_time_total", 0) or e.cuda_time_total) for e in prof.key_averages()
-                   if e.device_type == torch.autograd.DeviceType.CUDA]
+        kernels = [
+            (e.key, getattr(e, "device_time_total", 0) or e.cuda_time_total)
+            for e in prof.key_averages()
+            if e.device_type == torch.autograd.DeviceType.CUDA
+        ]
         kinds: dict[str, float] = {}
         for name, us in kernels:
             kind = next((k for k, words in KINDS if any(w in name.lower() for w in words)), "other")
@@ -806,9 +985,12 @@ def _step_profile(t, cv) -> dict:
         out["attention_cudnn"] = {"s": s, "tflops": round(flops / s / 1e12)}
         got = t.full_attention(q, k, v)
         s = _timed(lambda: t.full_attention(q, k, v))
-        out["attention_selected"] = {"s": s, "tflops": round(flops / s / 1e12),
-                                     "mean_abs_vs_cudnn": round((got.float() - want.float()).abs().mean().item(), 6)}
-        del q, k, v, want, got  # room for the GEMM's 2 GiB out, beside the layouts' native slots
+        out["attention_selected"] = {
+            "s": s,
+            "tflops": round(flops / s / 1e12),
+            "mean_abs_vs_cudnn": round((got.float() - want.float()).abs().mean().item(), 6),
+        }
+        q = k = v = want = got = None  # room for the GEMM's 2 GiB out, beside the layouts' native slots
         torch.cuda.empty_cache()
         a, w = torch.randn(S, t.cfg.hidden, device="cuda", dtype=torch.bfloat16), t.w["0.ff1"]
         s = _timed(lambda: F.linear(a, w))
@@ -849,7 +1031,7 @@ def _frames_apart(a: bytes, b: bytes) -> dict:
 
     x, y = frames(a), frames(b)
     mse = float(((x - y) ** 2).mean())
-    return {"mean_abs": round(float(np.abs(x - y).mean()), 3), "psnr_db": round(10 * np.log10(255 ** 2 / mse), 2)}
+    return {"mean_abs": round(float(np.abs(x - y).mean()), 3), "psnr_db": round(10 * np.log10(255**2 / mse), 2)}
 
 
 @app.function(gpu="B200", **{**GENERATE, "timeout": 600})
@@ -868,10 +1050,21 @@ def single_b200(prompt: str, fp8: bool = False, vsa: bool = False, fp4: bool = F
 
     model, out = _snapshot(), Path(HF) / "cesium" / ("fasth3-single-vsa" if vsa else "fasth3-single")
     out.mkdir(parents=True, exist_ok=True)
-    a = argparse.Namespace(model=model, device="cuda:0", memory="140G", steps=50, seconds=None, frames=124,
-                           height=None, width=None, fasth3=_fasth3(),
-                           variant="vsa-datafree" if vsa else "dense-datafree", student=_whole(vsa), fp8=fp8 or fp4,
-                           fp4=fp4)
+    a = argparse.Namespace(
+        model=model,
+        device="cuda:0",
+        memory="140G",
+        steps=50,
+        seconds=None,
+        frames=124,
+        height=None,
+        width=None,
+        fasth3=_fasth3(),
+        variant="vsa-datafree" if vsa else "dense-datafree",
+        student=_whole(vsa),
+        fp8=fp8 or fp4,
+        fp4=fp4,
+    )
     results: dict = {"fp8": fp8, "vsa": vsa}
     files: dict[str, bytes] = {}
     g = h3.Geometry.load(model)
@@ -881,23 +1074,31 @@ def single_b200(prompt: str, fp8: bool = False, vsa: bool = False, fp4: bool = F
         hf_cache.commit()
 
     if fp8 or fp4:  # the one-pass quantizers against the references, on this card, before anything is timed
-        _pytest("tests/test_kernels_gpu.py", "-k", "tile or mx or fp8 or fp4 or nvfp4 or top_k or residual or native")
+        _pytest(
+            "tests/kernels/test_kernels.py", "-k", "tile or mx or fp8 or fp4 or nvfp4 or top_k or residual or native"
+        )
         import torch
 
         from cesium.kernels import dit, reference
 
         x = torch.randn(4096, 14336, device="cuda", dtype=torch.bfloat16) * 3
         (q, scale), (q_ref, scale_ref) = dit.quantize_rows(x), reference.quantize_rows(x)
-        results["quantize_rows_exact"] = bool(torch.equal(scale, scale_ref)
-                                              and torch.equal(q.view(torch.uint8), q_ref.view(torch.uint8)))
+        results["quantize_rows_exact"] = bool(
+            torch.equal(scale, scale_ref) and torch.equal(q.view(torch.uint8), q_ref.view(torch.uint8))
+        )
     t0 = time.perf_counter()
     with cli.h3_engine(a, g.canvas()) as (engine, steppers):
         results["load_s"] = round(time.perf_counter() - t0, 1)
         t, requests = steppers[1], h3.Requests(model)
         results["native"] = bool(getattr(t, "native", False))
         _draws(engine, requests.make(prompt, 0))  # once, as every later one
-        modes = (("fp8", True, False), ("fp4", True, True)) if fp4 else \
-            (("bf16", False, False), ("fp8", True, False)) if fp8 else (("bf16", False, False),)
+        modes = (
+            (("fp8", True, False), ("fp4", True, True))
+            if fp4
+            else (("bf16", False, False), ("fp8", True, False))
+            if fp8
+            else (("bf16", False, False),)
+        )
         for name, eight, four in modes:
             t.fp8, t.fp4 = eight, four
             report, mp4s = _draws(engine, requests.make(prompt, 1))
@@ -940,8 +1141,13 @@ def _pair_union(engine, request, t) -> dict:
         t.tile_topk = real
     layers = t.cfg.layers
     steps = [seen[i : i + layers] for i in range(0, len(seen), layers)]
-    return {"of": 2 * top_keep(t), "mean": round(sum(seen) / len(seen), 1), "min": round(min(seen), 1),
-            "max": round(max(seen), 1), "steps": [round(sum(x) / len(x), 1) for x in steps]}
+    return {
+        "of": 2 * top_keep(t),
+        "mean": round(sum(seen) / len(seen), 1),
+        "min": round(min(seen), 1),
+        "max": round(max(seen), 1),
+        "steps": [round(sum(x) / len(x), 1) for x in steps],
+    }
 
 
 def top_keep(t) -> int:
@@ -995,19 +1201,33 @@ def fp4_b200(prompt: str) -> dict:
     from cesium.models import h3
 
     model = _snapshot()
-    a = argparse.Namespace(model=model, device="cuda:0", memory="120G", steps=50, seconds=None, frames=124,
-                           height=None, width=None, fasth3=_fasth3(), variant="vsa-datafree", student=_whole(True),
-                           fp8=True)
+    a = argparse.Namespace(
+        model=model,
+        device="cuda:0",
+        memory="120G",
+        steps=50,
+        seconds=None,
+        frames=124,
+        height=None,
+        width=None,
+        fasth3=_fasth3(),
+        variant="vsa-datafree",
+        student=_whole(True),
+        fp8=True,
+    )
     g, results, files = h3.Geometry.load(model), {}, {}
     with cli.h3_engine(a, g.canvas()) as (engine, steppers):
         t, requests = steppers[1], h3.Requests(model)
         cv = g.canvas()
         layout = t.ready(h3.Layout.t2va(207, cv, Group()))
         gen = torch.Generator(device="cuda").manual_seed(0)
-        args = (torch.randn(207, t.cfg.text_dim, device="cuda", dtype=torch.bfloat16, generator=gen),
-                torch.randn(cv.video_rows, cv.row_width, device="cuda", generator=gen),
-                torch.randn(cv.audio_rows, cv.audio_channels, device="cuda", generator=gen),
-                torch.tensor([0.08, 0.25], device="cuda"), layout)
+        args = (
+            torch.randn(207, t.cfg.text_dim, device="cuda", dtype=torch.bfloat16, generator=gen),
+            torch.randn(cv.video_rows, cv.row_width, device="cuda", generator=gen),
+            torch.randn(cv.audio_rows, cv.audio_channels, device="cuda", generator=gen),
+            torch.tensor([0.08, 0.25], device="cuda"),
+            layout,
+        )
         linear, fused = t.linear, t.fused
         fp4 = {}
 
@@ -1038,8 +1258,10 @@ def fp4_b200(prompt: str) -> dict:
                 got = t.forward(*args)
             report, mp4s = _draws(engine, requests.make(prompt, 1))
             files[f"{mode}.mp4"] = mp4s["decoder.av"]
-            results[mode] = {"forward_vs_bf16": [round(((x - y).norm() / y.norm()).item(), 4) for x, y in zip(got, exact)],
-                             "video_vs_mx": _frames_apart(files["mx.mp4"], files[f"{mode}.mp4"]) if mode != "mx" else None}
+            results[mode] = {
+                "forward_vs_bf16": [round(((x - y).norm() / y.norm()).item(), 4) for x, y in zip(got, exact)],
+                "video_vs_mx": _frames_apart(files["mx.mp4"], files[f"{mode}.mp4"]) if mode != "mx" else None,
+            }
             print(mode, json.dumps(results[mode]))
     return {"fp4.json": json.dumps(results, indent=1).encode(), **files}
 
@@ -1075,7 +1297,7 @@ def probe_vsa() -> dict:
     from cesium.kernels import select, sparse
     from cesium.models import vsa
 
-    _pytest("tests/test_kernels_gpu.py", "-k", "tile")
+    _pytest("tests/kernels/test_kernels.py", "-k", "tile")
     dev, H, D, out = torch.device("cuda:0"), 56, 128, {}
     for sparsity in (0.9, 0.0):
         t = vsa.Tiles.of([(0, 207), (207, 414)], (621, (37, 24, 42)), sparsity).to(dev)
@@ -1103,8 +1325,10 @@ def probe_vsa() -> dict:
             fa = select("full_attention", dev)
             qs, ks, vs = (x.transpose(0, 1) for x in (q, k, v))
             want, got = fa(qs, ks, vs), sparse.tile_attention(q, k, v, t.starts, p)
-            r["vs_dense"] = {"mean_abs": round((got.float() - want.float()).abs().mean().item(), 6),
-                             "max_abs": round((got.float() - want.float()).abs().max().item(), 4)}
+            r["vs_dense"] = {
+                "mean_abs": round((got.float() - want.float()).abs().mean().item(), 6),
+                "max_abs": round((got.float() - want.float()).abs().max().item(), 4),
+            }
             r["dense_s"] = _timed(lambda: fa(qs, ks, vs), 5)
             r["dense_tflops"] = round(4 * D * H * S * S / r["dense_s"] / 1e12)
         out[str(sparsity)] = r
@@ -1148,13 +1372,29 @@ def fasth3_draws4(prompt: str, rounds: int = 2) -> dict:
     from cesium import cli
     from cesium.models import h3
 
-    gpus = subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True,
-                          check=True).stdout.strip().splitlines()
+    gpus = (
+        subprocess.run(
+            ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True, check=True
+        )
+        .stdout.strip()
+        .splitlines()
+    )
     model, out = _snapshot(), Path(HF) / "cesium" / "fasth3-draws4"
     out.mkdir(parents=True, exist_ok=True)
-    a = argparse.Namespace(model=model, device=",".join(f"cuda:{i}" for i in range(len(gpus))), memory="140G",
-                           steps=50, seconds=None, frames=124, height=None, width=None, fasth3=_fasth3(),
-                           variant="dense-datafree", student=_whole(), split="rows")
+    a = argparse.Namespace(
+        model=model,
+        device=",".join(f"cuda:{i}" for i in range(len(gpus))),
+        memory="140G",
+        steps=50,
+        seconds=None,
+        frames=124,
+        height=None,
+        width=None,
+        fasth3=_fasth3(),
+        variant="dense-datafree",
+        student=_whole(),
+        split="rows",
+    )
     results: dict = {"gpus": gpus}
     files: dict[str, bytes] = {}
 
@@ -1222,12 +1462,29 @@ def mixed4(prompt: str, steps: int) -> dict:
     from cesium import cli
     from cesium.models import h3
 
-    gpus = subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True,
-                          check=True).stdout.strip().splitlines()
+    gpus = (
+        subprocess.run(
+            ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True, check=True
+        )
+        .stdout.strip()
+        .splitlines()
+    )
     model, out = _snapshot(), Path(HF) / "cesium" / "mixed"
-    a = mixed.args([model, "--prompt", prompt, "--steps", str(steps), "--out", str(out),
-                    "--device", ",".join(f"cuda:{i}" for i in range(len(gpus))),
-                    "--memory", "125G" if "B200" in gpus[0] else "0.9"])
+    a = mixed.args(
+        [
+            model,
+            "--prompt",
+            prompt,
+            "--steps",
+            str(steps),
+            "--out",
+            str(out),
+            "--device",
+            ",".join(f"cuda:{i}" for i in range(len(gpus))),
+            "--memory",
+            "125G" if "B200" in gpus[0] else "0.9",
+        ]
+    )
     g = h3.Geometry.load(model)
     results: dict = {"gpus": gpus, "steps": steps}
 
@@ -1250,9 +1507,15 @@ def mixed4(prompt: str, steps: int) -> dict:
             results["t2va-15s"] = {"error": f"{type(e).__name__}: {e}"}
         print(f"t2va-15s: {results['t2va-15s']}", file=sys.stderr)
         keep()
-    return {"mixed.json": json.dumps(results, indent=1).encode(),
-            **{f"{d.name}-{f.name}" if d != out else f.name: f.read_bytes()
-               for d in (out, out / "one-at-a-time", out / "deadlines") if d.exists() for f in d.glob("*.mp4")}}
+    return {
+        "mixed.json": json.dumps(results, indent=1).encode(),
+        **{
+            f"{d.name}-{f.name}" if d != out else f.name: f.read_bytes()
+            for d in (out, out / "one-at-a-time", out / "deadlines")
+            if d.exists()
+            for f in d.glob("*.mp4")
+        },
+    }
 
 
 @app.local_entrypoint()
@@ -1265,8 +1528,15 @@ def mixed(prompt: str, steps: int = 6, out: str = "bench/results/h3/mixed"):
 
 
 @app.local_entrypoint()
-def tasks(video: str = "h3-final.mp4", out: str = "bench/results/h3/tasks", which: str = "fl2va,ref2va",
-          steps: int = 50, ref_steps: int = 0, gpu: str = "", timeout: int = 0):
+def tasks(
+    video: str = "h3-final.mp4",
+    out: str = "bench/results/h3/tasks",
+    which: str = "fl2va,ref2va",
+    steps: int = 50,
+    ref_steps: int = 0,
+    gpu: str = "",
+    timeout: int = 0,
+):
     """The tasks `which` names (fl2va, t2va-15s, ref2va) on what cards are free, or on `gpu` alone within
     `timeout` seconds, conditioned on `video`: its first and last frames are the keyframes, its middle frame the
     picture, its sound the sound."""
@@ -1287,11 +1557,21 @@ def tasks(video: str = "h3-final.mp4", out: str = "bench/results/h3/tasks", whic
         Image.fromarray(rgb).save(buf, "PNG")
         return buf.getvalue()
 
-    ref_prompt = ("The man in Picture 1 keeps playing his violin under the lamp of the same rain-wet street at "
-                  "night, the melody of Audio 1 rising as the camera circles him slowly.")
+    ref_prompt = (
+        "The man in Picture 1 keeps playing his violin under the lamp of the same rain-wet street at "
+        "night, the melody of Audio 1 rising as the camera circles him slowly."
+    )
     run = tasks4.with_options(gpu=gpu, timeout=timeout or 3600) if gpu else tasks4
-    files = run.remote(prompt, [png(frames[0]), png(frames[-1])], png(frames[len(frames) // 2]), ref_prompt,
-                       wave[:2, : 32000 * 4].tobytes(), which, steps, ref_steps)
+    files = run.remote(
+        prompt,
+        [png(frames[0]), png(frames[-1])],
+        png(frames[len(frames) // 2]),
+        ref_prompt,
+        wave[:2, : 32000 * 4].tobytes(),
+        which,
+        steps,
+        ref_steps,
+    )
     Path(out).mkdir(parents=True, exist_ok=True)
     for name, data in files.items():
         (Path(out) / name).write_bytes(data)
@@ -1308,8 +1588,17 @@ def urgent(prompt: str, after: float = 15.0, within: float = 90.0, out: str = "u
 
 
 @app.local_entrypoint()
-def main(prompt: str, frames: int = 124, height: int = 768, width: int = 1344, steps: int = 50, seed: int = 0,
-         gpus: int = 1, out: str = "h3.mp4", profile: str = ""):
+def main(
+    prompt: str,
+    frames: int = 124,
+    height: int = 768,
+    width: int = 1344,
+    steps: int = 50,
+    seed: int = 0,
+    gpus: int = 1,
+    out: str = "h3.mp4",
+    profile: str = "",
+):
     """`profile`: "h3:3" times the fourth step kernel by kernel on each device (CESIUM_PROFILE)."""
     run = {1: generate, 4: generate4}[gpus]
     mp4 = run.remote(prompt, frames, height, width, steps, seed, profile)

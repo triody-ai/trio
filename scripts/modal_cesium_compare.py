@@ -18,7 +18,6 @@ import json
 from pathlib import Path
 
 import modal
-
 from modal_gpu import ROOT, hf_cache
 from modal_gpu import image as cesium_image
 
@@ -33,8 +32,12 @@ image = (
         "export PATH=/usr/sbin:/sbin:$PATH && dpkg -i cuda-keyring_1.1-1_all.deb && apt-get update -q"
         " && apt-get install -y -q cuda-toolkit-13-0",
     )
-    .env({"CUDA_HOME": "/usr/local/cuda",
-          "PATH": "/usr/local/cuda/bin:/root/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"})
+    .env(
+        {
+            "CUDA_HOME": "/usr/local/cuda",
+            "PATH": "/usr/local/cuda/bin:/root/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+        }
+    )
     .run_commands(
         "pip install uv",
         f"uv venv --python 3.12 --seed {VLLM}",
@@ -47,8 +50,10 @@ image = (
 app = modal.App("cesium-compare", image=image)
 PORT = 8091
 WARM = "Say hello in one short sentence."
-PROMPTS = ["In two sentences, what is a page table?",
-           "Tell me a short story about a lighthouse keeper who finds a message in a bottle."]
+PROMPTS = [
+    "In two sentences, what is a page table?",
+    "Tell me a short story about a lighthouse keeper who finds a message in a bottle.",
+]
 
 
 def _up(proc, log: str) -> None:
@@ -91,12 +96,32 @@ def _kill(*patterns: str) -> None:
 def _ours(levels: list[int], save) -> list[dict]:
     import subprocess
 
-    base = ["python", "-m", "bench.client", "--workload", "spoken-chat", "--model", MODEL, "--url", f"http://127.0.0.1:{PORT}",
-            "--set", 'audio={"format": "wav", "voice": "Ethan"}', "--set", 'speaker="Ethan"', "--set", "temperature=0"]
+    base = [
+        "python",
+        "-m",
+        "bench.client",
+        "--workload",
+        "spoken-chat",
+        "--model",
+        MODEL,
+        "--url",
+        f"http://127.0.0.1:{PORT}",
+        "--set",
+        'audio={"format": "wav", "voice": "Ethan"}',
+        "--set",
+        'speaker="Ethan"',
+        "--set",
+        "temperature=0",
+    ]
     subprocess.run(base + ["--sessions", "1", "--text", WARM], check=True, capture_output=True, cwd="/root")
     results = []
     for c in levels:
-        r = subprocess.run(base + ["--sessions", str(c * len(PROMPTS)), "--text", *PROMPTS], capture_output=True, text=True, cwd="/root")
+        r = subprocess.run(
+            base + ["--sessions", str(c * len(PROMPTS)), "--text", *PROMPTS],
+            capture_output=True,
+            text=True,
+            cwd="/root",
+        )
         results.append(json.loads(r.stdout) if r.returncode == 0 else {"concurrency": c, "error": r.stderr[-3000:]})
         save(results)
     return results
@@ -109,20 +134,69 @@ def _theirs(levels: list[int], out: str, save) -> list[dict]:
     results = []
     for c in levels:
         name = f"c{c}.json"
-        cmd = [f"{VLLM}/bin/vllm", "bench", "serve", "--omni", "--host", "127.0.0.1", "--port", str(PORT), "--model", MODEL,
-               "--endpoint", "/v1/chat/completions", "--backend", "openai-chat-omni", "--dataset-name", "random",
-               "--num-prompts", str(max(2 * c, 4)), "--max-concurrency", str(c), "--random-input-len", "2500",
-               "--random-output-len", "900", "--ignore-eos", "--extra-body", '{"modalities": ["text", "audio"]}',
-               "--percentile-metrics", "ttft,e2el,audio_ttfp,audio_rtf", "--save-result", "--result-dir", out,
-               "--result-filename", name]
+        cmd = [
+            f"{VLLM}/bin/vllm",
+            "bench",
+            "serve",
+            "--omni",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(PORT),
+            "--model",
+            MODEL,
+            "--endpoint",
+            "/v1/chat/completions",
+            "--backend",
+            "openai-chat-omni",
+            "--dataset-name",
+            "random",
+            "--num-prompts",
+            str(max(2 * c, 4)),
+            "--max-concurrency",
+            str(c),
+            "--random-input-len",
+            "2500",
+            "--random-output-len",
+            "900",
+            "--ignore-eos",
+            "--extra-body",
+            '{"modalities": ["text", "audio"]}',
+            "--percentile-metrics",
+            "ttft,e2el,audio_ttfp,audio_rtf",
+            "--save-result",
+            "--result-dir",
+            out,
+            "--result-filename",
+            name,
+        ]
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode:
             results.append({"concurrency": c, "error": (r.stdout + r.stderr)[-3000:]})
             save(results)
             continue
         data = json.loads((Path(out) / name).read_text())
-        results.append({"concurrency": c, **{k: v for k, v in data.items() if any(m in k for m in (
-            "audio_ttfp", "audio_rtf", "ttft", "e2el", "completed", "duration", "request_throughput"))}})
+        results.append(
+            {
+                "concurrency": c,
+                **{
+                    k: v
+                    for k, v in data.items()
+                    if any(
+                        m in k
+                        for m in (
+                            "audio_ttfp",
+                            "audio_rtf",
+                            "ttft",
+                            "e2el",
+                            "completed",
+                            "duration",
+                            "request_throughput",
+                        )
+                    )
+                },
+            }
+        )
         save(results)
     return results
 
@@ -131,9 +205,16 @@ calls_image = image.add_local_file(ROOT / "scripts" / "vllm_omni_calls.py", "/ro
 PERSONAPLEX = "/vol/personaplex-7b-v1"
 
 
-@app.function(image=calls_image, gpu="H100!", cpu=8, timeout=2400,
-              volumes={"/vol": modal.Volume.from_name("hf-models"), "/root/.cache/huggingface": hf_cache})
-def calls(levels: list[int], sessions: int, util: float, seconds: float = 30.0, repeats: int = 1, workload: str = "call") -> dict:
+@app.function(
+    image=calls_image,
+    gpu="H100!",
+    cpu=8,
+    timeout=2400,
+    volumes={"/vol": modal.Volume.from_name("hf-models"), "/root/.cache/huggingface": hf_cache},
+)
+def calls(
+    levels: list[int], sessions: int, util: float, seconds: float = 30.0, repeats: int = 1, workload: str = "call"
+) -> dict:
     """PersonaPlex full duplex on vLLM-Omni, one H100: its own deploy (`personaplex.yaml`) with room for `sessions`
     calls as its notes say to make it (max_sessions and both stages' max_num_seqs raised together, stage 0 to a
     CUDA-graph size, at `util` of the card), its own client, and the ruler's `call` workload and readings."""
@@ -153,7 +234,9 @@ def calls(levels: list[int], sessions: int, util: float, seconds: float = 30.0, 
     # frame t is what step t made whole, the acoustic frame t - 1, as the reference numbers it.  Both hand a
     # listener the same sound after the same step, so its position p is due a frame later than cesium's p.
     period = 1 / w.clocks["audio"].rate
-    clocks = {"audio": ruler.Clock(w.clocks["audio"].start + period, w.clocks["audio"].rate, w.clocks["audio"].tolerance)}
+    clocks = {
+        "audio": ruler.Clock(w.clocks["audio"].start + period, w.clocks["audio"].rate, w.clocks["audio"].tolerance)
+    }
     deploy = "/tmp/personaplex.yaml"
     edit = (
         "import yaml, vllm_omni, pathlib, sys\n"
@@ -166,12 +249,30 @@ def calls(levels: list[int], sessions: int, util: float, seconds: float = 30.0, 
         f"pathlib.Path('{deploy}').write_text(yaml.safe_dump(d))\n"
         "print(vllm_omni.__version__)"
     )
-    version = subprocess.run([f"{VLLM}/bin/python", "-c", edit], capture_output=True, text=True, check=True).stdout.strip()
-    out = {"gpu": torch.cuda.get_device_name(), "vllm_omni": version, "workload": {"name": w.name, "hash": w.hash},
-           "clock": "a frame later than the workload's: see the note in scripts/modal_cesium_compare.py::calls",
-           "deploy": Path(deploy).read_text(), "runs": []}
+    version = subprocess.run(
+        [f"{VLLM}/bin/python", "-c", edit], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    out = {
+        "gpu": torch.cuda.get_device_name(),
+        "vllm_omni": version,
+        "workload": {"name": w.name, "hash": w.hash},
+        "clock": "a frame later than the workload's: see the note in scripts/modal_cesium_compare.py::calls",
+        "deploy": Path(deploy).read_text(),
+        "runs": [],
+    }
     log = "/tmp/vllm-omni.log"
-    cmd = [f"{VLLM}/bin/vllm", "serve", PERSONAPLEX, "--omni", "--deploy-config", deploy, "--host", "127.0.0.1", "--port", str(PORT)]
+    cmd = [
+        f"{VLLM}/bin/vllm",
+        "serve",
+        PERSONAPLEX,
+        "--omni",
+        "--deploy-config",
+        deploy,
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(PORT),
+    ]
     with open(log, "w") as f:
         proc = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT)
     try:
@@ -182,19 +283,51 @@ def calls(levels: list[int], sessions: int, util: float, seconds: float = 30.0, 
             for k in range(1 if n == 1 else repeats):
                 length = min(seconds, 10.0) if n == 1 else seconds  # the warm-up is short whatever the calls are
                 rec = f"/tmp/calls-{n}-{k}.json"
-                r = subprocess.run([f"{VLLM}/bin/python", "/root/vllm_omni_calls.py", "--url", f"ws://127.0.0.1:{PORT}/v1/realtime?duplex=1",
-                                    "--model", PERSONAPLEX, "--sessions", str(n), "--seconds", str(length), "--clip",
-                                    "/vol/personaplex-runs/input_30s.wav", "--persona", w.inputs[0], "--nonce", f"{nonce}/{n}/{k}",
-                                    "--stagger", str(w.stagger), "--within", str(w.within), "--out", rec], capture_output=True, text=True)
+                r = subprocess.run(
+                    [
+                        f"{VLLM}/bin/python",
+                        "/root/vllm_omni_calls.py",
+                        "--url",
+                        f"ws://127.0.0.1:{PORT}/v1/realtime?duplex=1",
+                        "--model",
+                        PERSONAPLEX,
+                        "--sessions",
+                        str(n),
+                        "--seconds",
+                        str(length),
+                        "--clip",
+                        "/vol/personaplex-runs/input_30s.wav",
+                        "--persona",
+                        w.inputs[0],
+                        "--nonce",
+                        f"{nonce}/{n}/{k}",
+                        "--stagger",
+                        str(w.stagger),
+                        "--within",
+                        str(w.within),
+                        "--out",
+                        rec,
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
                 if r.returncode:
                     each.append({"error": r.stderr[-2000:]})
                     continue
                 got = json.loads(Path(rec).read_text())
                 records = [ruler.Record(s, "audio", pos, t, c) for s, pos, t, c in got["records"]]
                 first = sorted((pos, round(t, 4)) for s, pos, t, _ in got["records"] if s == 0)[:4]
-                each.append({"on_time": ruler.on_time(records, clocks, n), "failed": got["failed"],
-                             "lateness": ruler.spread(ruler.lateness(records, clocks)), "late": ruler.late(records, clocks),
-                             "frames": sum(r.n for r in records), "client_lag": ruler.spread(got["lag"]), "first_of_call_0": first})
+                each.append(
+                    {
+                        "on_time": ruler.on_time(records, clocks, n),
+                        "failed": got["failed"],
+                        "lateness": ruler.spread(ruler.lateness(records, clocks)),
+                        "late": ruler.late(records, clocks),
+                        "frames": sum(r.n for r in records),
+                        "client_lag": ruler.spread(got["lag"]),
+                        "first_of_call_0": first,
+                    }
+                )
                 print(n, json.dumps(each[-1])[:500], flush=True)
             out["runs"].append({"sessions": n, "each": each})
         out["warm_up"] = out["runs"][0]
@@ -229,7 +362,9 @@ def fetch() -> str:
 
 
 @app.function(gpu="H200", timeout=4 * 3600, volumes={"/root/.cache/huggingface": hf_cache})
-def compare(levels: list[int], engines: list[str], tag: str = "", theirs: bool = True, other_levels: list[int] | None = None) -> dict:
+def compare(
+    levels: list[int], engines: list[str], tag: str = "", theirs: bool = True, other_levels: list[int] | None = None
+) -> dict:
     """`other_levels`: the levels for the engines that are not cesium, when they differ (a level run twice is two runs)."""
     import os
     import subprocess
@@ -253,6 +388,7 @@ def compare(levels: list[int], engines: list[str], tag: str = "", theirs: bool =
             out.setdefault(engine, {})[part] = results
             where.write_text(json.dumps(out, indent=2))
             hf_cache.commit()
+
         return save
 
     for engine in engines:
@@ -261,23 +397,49 @@ def compare(levels: list[int], engines: list[str], tag: str = "", theirs: bool =
         if engine == "cesium":
             # The GPUs vLLM-Omni's deploy has: the thinker on cuda:0, the talker and code2wav on cuda:1.
             device = "cuda:0,cuda:1" if out["gpus"] > 1 else "cuda"
-            cmd = ["cesium", "serve", MODEL, "--pipeline", "qwen3-omni", "--device", device, "--host", "127.0.0.1",
-                   "--port", str(PORT)]
+            cmd = [
+                "cesium",
+                "serve",
+                MODEL,
+                "--pipeline",
+                "qwen3-omni",
+                "--device",
+                device,
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(PORT),
+            ]
         elif engine == "vllm-omni-official":
             # Its default deploy, qwen3_omni_moe.yaml, as its recipe serves it: the thinker on cuda:0, the talker
             # and code2wav on cuda:1 ("verified on 2x H100").
             cmd = [f"{VLLM}/bin/vllm", "serve", MODEL, "--omni", "--host", "127.0.0.1", "--port", str(PORT)]
         else:
             # Every stage on the one GPU, with its H200 profile's memory split.
-            overrides = {"0": {"devices": "0", "gpu_memory_utilization": 0.60},
-                         "1": {"devices": "0", "gpu_memory_utilization": 0.22},
-                         "2": {"devices": "0", "gpu_memory_utilization": 0.10}}
-            cmd = [f"{VLLM}/bin/vllm", "serve", MODEL, "--omni", "--host", "127.0.0.1", "--port", str(PORT),
-                   "--stage-overrides", json.dumps(overrides)]
+            overrides = {
+                "0": {"devices": "0", "gpu_memory_utilization": 0.60},
+                "1": {"devices": "0", "gpu_memory_utilization": 0.22},
+                "2": {"devices": "0", "gpu_memory_utilization": 0.10},
+            }
+            cmd = [
+                f"{VLLM}/bin/vllm",
+                "serve",
+                MODEL,
+                "--omni",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(PORT),
+                "--stage-overrides",
+                json.dumps(overrides),
+            ]
             if engine == "vllm-omni-mrv2":
                 import glob
 
-                cmd += ["--deploy-config", glob.glob(f"{VLLM}/lib/python3.12/site-packages/vllm_omni/deploy/qwen3_omni_moe_mrv2.yaml")[0]]
+                cmd += [
+                    "--deploy-config",
+                    glob.glob(f"{VLLM}/lib/python3.12/site-packages/vllm_omni/deploy/qwen3_omni_moe_mrv2.yaml")[0],
+                ]
         with open(log, "w") as f:
             proc = subprocess.Popen(cmd, stdout=f, stderr=subprocess.STDOUT, env=env)
         try:
@@ -287,7 +449,9 @@ def compare(levels: list[int], engines: list[str], tag: str = "", theirs: bool =
                 _theirs(levels, f"/tmp/bench-{engine}", keep(engine, "theirs"))
         except Exception as e:  # noqa: BLE001  (report it and go on to the next engine)
             text = Path(log).read_text()
-            hits = [line for line in text.splitlines() if any(w in line for w in ("Error", "error", "CUDA out", "memory"))]
+            hits = [
+                line for line in text.splitlines() if any(w in line for w in ("Error", "error", "CUDA out", "memory"))
+            ]
             keep(engine, "error")(str(e)[-2000:] + "\n--- log ---\n" + "\n".join(hits[:60]))
         finally:
             proc.terminate()
@@ -306,8 +470,11 @@ def start_log(overrides: str) -> str:
 
     head = subprocess.run(["nvidia-smi"], capture_output=True, text=True).stdout[:900]
     with open("/tmp/v.log", "w") as log:
-        proc = subprocess.Popen([f"{VLLM}/bin/vllm", "serve", MODEL, "--omni", "--port", str(PORT), "--stage-overrides", overrides],
-                                stdout=log, stderr=subprocess.STDOUT)
+        proc = subprocess.Popen(
+            [f"{VLLM}/bin/vllm", "serve", MODEL, "--omni", "--port", str(PORT), "--stage-overrides", overrides],
+            stdout=log,
+            stderr=subprocess.STDOUT,
+        )
     up = False
     for _ in range(300):
         time.sleep(5)
@@ -320,31 +487,67 @@ def start_log(overrides: str) -> str:
     proc.kill()
     _kill("StageEngineCoreProc", "vllm serve")
     text = Path("/tmp/v.log").read_text()
-    hits = [line for line in text.splitlines() if any(w in line for w in ("Error", "error", "CUDA", "memory", "Memory"))]
+    hits = [
+        line for line in text.splitlines() if any(w in line for w in ("Error", "error", "CUDA", "memory", "Memory"))
+    ]
     return head + f"\nUP={up}\n" + "\n".join(hits[:80]) + "\n----\n" + text[-5000:]
 
 
 @app.local_entrypoint()
-def main(levels: str = "1,4,8,16", engines: str = "vllm-omni,cesium", gpu: str = "", why: bool = False, tag: str = "",
-         theirs: bool = True, other_levels: str = ""):
+def main(
+    levels: str = "1,4,8,16",
+    engines: str = "vllm-omni,cesium",
+    gpu: str = "",
+    why: bool = False,
+    tag: str = "",
+    theirs: bool = True,
+    other_levels: str = "",
+):
     opts = {"gpu": gpu} if gpu else {}
     if why:
-        overrides = {"0": {"devices": "0", "gpu_memory_utilization": 0.60}, "1": {"devices": "0", "gpu_memory_utilization": 0.22},
-                     "2": {"devices": "0", "gpu_memory_utilization": 0.10}}
+        overrides = {
+            "0": {"devices": "0", "gpu_memory_utilization": 0.60},
+            "1": {"devices": "0", "gpu_memory_utilization": 0.22},
+            "2": {"devices": "0", "gpu_memory_utilization": 0.10},
+        }
         print(start_log.with_options(**opts).remote(json.dumps(overrides)))
         return
-    result = compare.with_options(**opts).remote([int(c) for c in levels.split(",")], engines.split(","), tag, theirs,
-                                                    [int(c) for c in other_levels.split(",")] if other_levels else None)
-    out = ROOT / "bench" / "results" / "ruler" / f"qwen3-omni-compare-{result['gpu'].split()[-1]}x{result['gpus']}{tag}.json"
+    result = compare.with_options(**opts).remote(
+        [int(c) for c in levels.split(",")],
+        engines.split(","),
+        tag,
+        theirs,
+        [int(c) for c in other_levels.split(",")] if other_levels else None,
+    )
+    out = (
+        ROOT
+        / "bench"
+        / "results"
+        / "ruler"
+        / f"qwen3-omni-compare-{result['gpu'].split()[-1]}x{result['gpus']}{tag}.json"
+    )
     out.write_text(json.dumps(result, indent=1) + "\n")
     print(json.dumps(result, indent=2)[:6000], f"\n{out}")
 
 
 @app.local_entrypoint()
-def personaplex(levels: str = "8,16,24", sessions: int = 24, util: float = 0.75, repeats: int = 1, workload: str = "call",
-                tag: str = "", seconds: float = 30.0):
+def personaplex(
+    levels: str = "8,16,24",
+    sessions: int = 24,
+    util: float = 0.75,
+    repeats: int = 1,
+    workload: str = "call",
+    tag: str = "",
+    seconds: float = 30.0,
+):
     """modal run scripts/modal_cesium_compare.py::personaplex: vLLM-Omni's PersonaPlex, full duplex, on one H100."""
     result = calls.remote([int(n) for n in levels.split(",")], sessions, util, seconds, repeats, workload)
-    out = ROOT / "bench" / "results" / "ruler" / f"personaplex-{workload}-vllm-omni-{result['gpu'].replace(' ', '-')}-{sessions}{tag}.json"
+    out = (
+        ROOT
+        / "bench"
+        / "results"
+        / "ruler"
+        / f"personaplex-{workload}-vllm-omni-{result['gpu'].replace(' ', '-')}-{sessions}{tag}.json"
+    )
     out.write_text(json.dumps(result, indent=1) + "\n")
     print(json.dumps({k: v for k, v in result.items() if k != "deploy"}, indent=1)[:8000], f"\n{out}")

@@ -74,9 +74,16 @@ def videos(engine, arrivals: list[tuple[str, float, object, float | None]], out:
         if event[0] == "failed":
             sys.exit(f"{name} failed: {event[2]}")
         (out / f"{name}.mp4").write_bytes(b"".join(chunks[name]))
-        report[name] = {"session": sessions[name], "seconds": round(arrivals_of[name].canvas.seconds, 3),
-                        "came": round(came[name], 2), "first_bytes": clips[name][0], "out": round(t, 2),
-                        "latency": round(t - came[name], 2), "within": within, "clips": clips[name]}
+        report[name] = {
+            "session": sessions[name],
+            "seconds": round(arrivals_of[name].canvas.seconds, 3),
+            "came": round(came[name], 2),
+            "first_bytes": clips[name][0],
+            "out": round(t, 2),
+            "latency": round(t - came[name], 2),
+            "within": within,
+            "clips": clips[name],
+        }
     return report
 
 
@@ -110,10 +117,17 @@ def main(argv: list[str] | None = None) -> None:
         alone = videos(engine, [("alone", 0.0, make(0), None)], out)["alone"]
         ran = [(name, s) for _, name, _, s in batches.seen]
         steps = [s for name, s in ran if name == "h3"]
-        stages = {"encoder": sum(s for name, s in ran if name == "encoder"), "h3 step": sum(steps) / len(steps),
-                  "h3 steps": len(steps), "decoder": sum(s for name, s in ran if name == "decoder")}  # every clip
-        print(f"alone:  encoder {stages['encoder']:.2f}s · h3 {len(steps)} steps × {stages['h3 step']:.3f}s · "
-              f"decoder {stages['decoder']:.2f}s · {alone['latency']:.1f}s from prompt to mp4", file=sys.stderr)
+        stages = {
+            "encoder": sum(s for name, s in ran if name == "encoder"),
+            "h3 step": sum(steps) / len(steps),
+            "h3 steps": len(steps),
+            "decoder": sum(s for name, s in ran if name == "decoder"),
+        }  # every clip
+        print(
+            f"alone:  encoder {stages['encoder']:.2f}s · h3 {len(steps)} steps × {stages['h3 step']:.3f}s · "
+            f"decoder {stages['decoder']:.2f}s · {alone['latency']:.1f}s from prompt to mp4",
+            file=sys.stderr,
+        )
 
         first = len(batches.seen)
         both = videos(engine, [("long", 0.0, make(1), None), ("urgent", a.after, make(2), a.within)], out)
@@ -125,17 +139,37 @@ def main(argv: list[str] | None = None) -> None:
         urgent["waited"] = round(first_step - urgent["came"], 2)
         # A server that runs a session to its end starts the urgent video when the long one is out: one video's
         # time after it, the one measured alone.
-        fifo = {"out": round(alone["latency"] * 2, 2), "latency": round(alone["latency"] * 2 - urgent["came"], 2),
-                "waited": round(alone["latency"] - urgent["came"], 2)}
+        fifo = {
+            "out": round(alone["latency"] * 2, 2),
+            "latency": round(alone["latency"] * 2 - urgent["came"], 2),
+            "waited": round(alone["latency"] - urgent["came"], 2),
+        }
         for name, v in both.items():
-            print(f"{name + ':':8}came at {v['came']:.1f}s · out at {v['out']:.1f}s · {v['latency']:.1f}s", file=sys.stderr)
-        print(f"urgent: its first step {urgent['waited']:.1f}s after it came in, within {a.within:.0f}s: "
-              f"{'met' if urgent['latency'] <= a.within else 'missed'}; run to the end one at a time, it would wait "
-              f"{fifo['waited']:.1f}s and be out at {fifo['out']:.1f}s ({fifo['latency']:.1f}s)", file=sys.stderr)
+            print(
+                f"{name + ':':8}came at {v['came']:.1f}s · out at {v['out']:.1f}s · {v['latency']:.1f}s",
+                file=sys.stderr,
+            )
+        print(
+            f"urgent: its first step {urgent['waited']:.1f}s after it came in, within {a.within:.0f}s: "
+            f"{'met' if urgent['latency'] <= a.within else 'missed'}; run to the end one at a time, it would wait "
+            f"{fifo['waited']:.1f}s and be out at {fifo['out']:.1f}s ({fifo['latency']:.1f}s)",
+            file=sys.stderr,
+        )
 
     if a.json:
-        Path(a.json).write_text(json.dumps({"loaded": round(loaded, 1), "alone": alone, "stages": stages, **both,
-                                            "one at a time": fifo, "timeline": timeline}, indent=1))
+        Path(a.json).write_text(
+            json.dumps(
+                {
+                    "loaded": round(loaded, 1),
+                    "alone": alone,
+                    "stages": stages,
+                    **both,
+                    "one at a time": fifo,
+                    "timeline": timeline,
+                },
+                indent=1,
+            )
+        )
 
 
 if __name__ == "__main__":

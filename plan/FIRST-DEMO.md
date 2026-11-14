@@ -84,10 +84,12 @@
 
 ```python
 p = Pipeline()
-mic = p.input("mic")                                    # 客户端每 80 ms 追加一帧 PCM，流一直开着
-heard = p.add("mimi_enc", mic, outputs=("codes",))      # window：每帧 stride 1
-_, said = p.add("moshi", heard, outputs=("text", "codes"))  # 每读一个输入位置走一步：temporal 7B 一步，depth 出 8 个 codebook
-p.output(p.add("mimi_dec", said, outputs=("pcm",)))     # window，有播放时钟
+mic = p.input("mic")  # 客户端每 80 ms 追加一帧 PCM，流一直开着
+heard = p.add("mimi_enc", mic, outputs=("codes",))  # window：每帧 stride 1
+_, said = p.add(
+    "moshi", heard, outputs=("text", "codes")
+)  # 每读一个输入位置走一步：temporal 7B 一步，depth 出 8 个 codebook
+p.output(p.add("mimi_dec", said, outputs=("pcm",)))  # window，有播放时钟
 ```
 
 - temporal 下一步要读自己上一帧的 8 个 codebook，而它们是 depth 生成的。拆成两个节点，图里就有环。所以照 Qwen3-Omni 的做法，temporal 和 depth 是一个 stepper：`qwen3_omni.Talker` 里，talker 出第一个 codebook，code predictor 补其余十五个，一步出一帧。那里已经融合好的 code predictor kernel 可以直接搬过来。

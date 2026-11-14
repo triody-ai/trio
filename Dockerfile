@@ -12,7 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl build-esse
     && curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
 ENV PATH=/root/.cargo/bin:$PATH
 WORKDIR /src
-COPY pyproject.toml Cargo.toml Cargo.lock README.md LICENSE ./
+COPY pyproject.toml Cargo.toml Cargo.lock rust-toolchain.toml README.md LICENSE ./
 COPY core core
 COPY python python
 RUN pip install --no-cache-dir "maturin>=1.7,<2" && maturin build --release --out /wheels

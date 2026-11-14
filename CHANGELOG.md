@@ -1,6 +1,19 @@
 # Changelog
 
-## 0.9.0
+## Unreleased
+
+A request may name a `seed` (`/v1/chat/completions`, `/v1/completions`). What
+a session samples was a function of the session the server happened to give
+it, so the same request drew differently each time and nothing outside could
+ask for an answer again; Qwen2.5-Omni's speech starts from noise drawn the
+same way. With a seed, the draws are the seed's: the same tokens, and the
+same speech. Without one, as before.
+
+`Engine.truncate` rolled a codec back to the wrong place in its input where
+the codec does not make a position of every position it reads (seven tokens
+a frame): it now reads again from the frame the cut fell in.
+
+## 0.9.0: on time, or refused
 
 On time, or refused. A server took every session that came, and one more
 than the machine keeps on time made every session late, with nothing
@@ -388,7 +401,7 @@ For anyone upgrading: `h3.tiles_over` is `h3.tiled`; `H3.step` is
 `Videos.make` returns a list, a video a draw; `sigmas` takes positions
 as well as a number of points.
 
-## 0.8.0
+## 0.8.0: PersonaPlex, full duplex
 
 Four changes to the core for full duplex, all to data, after
 [plan/DUPLEX.md](plan/DUPLEX.md). A stream the client gives may stay
@@ -468,7 +481,7 @@ lane touches its device before its first launch. `cesium serve` of the
 model also serves a page at `/`: the microphone up, the answer down, both
 at once; a frame's seventeen embeddings are one lookup over one table.
 
-## 0.7.0
+## 0.7.0: MiniMax-H3, video with sound
 
 MiniMax-H3 makes a video with sound from text, on one H200: 1344x768,
 124 frames at 24 fps and 32 kHz stereo, 49 steps, 330 s from prompt to
@@ -592,7 +605,7 @@ For anyone upgrading:
 | Orpheus's `codes` stepper | `filter`: `lm.text -> filter.codes -> snac.audio` |
 | row kinds `"ar"`, `"map"`, `"diffusion"` | `"autoregressive"`, `"window"`, `"denoise"` |
 
-## 0.5.0
+## 0.5.0: Qwen3-Omni on two GPUs
 
 Qwen3-Omni speaks, on two GPUs, and against vLLM-Omni's own two-GPU
 deploy on two H100s it reaches first audio sooner at every load and on
@@ -650,7 +663,7 @@ their device's own.  Streamed WAV chunks are files of their own, and
 chunks say their modality.  A checkpoint without tokenizer.json is read
 through transformers.
 
-## 0.4.0
+## 0.4.0: images in
 
 Images in.  A chat message may carry pictures as OpenAI's `image_url`
 parts (data URLs).  The encoder is both of the thinker's towers now: a
@@ -694,7 +707,7 @@ left and a blue square at the bottom right on white (294 prompt tokens,
 1.9 s to the answer); describing it aloud, its first audio comes after
 2.7 s.
 
-## 0.3.0
+## 0.3.0: audio in
 
 Audio in.  A chat message may carry WAV clips as OpenAI's `input_audio`
 parts (any rate, any PCM width; resampled by a windowed sinc).  The

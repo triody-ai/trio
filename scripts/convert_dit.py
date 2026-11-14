@@ -35,7 +35,9 @@ def convert() -> list[tuple[str, list[int], str]]:
     for part in ("transformer", "vae"):
         (out / part).mkdir(parents=True, exist_ok=True)
         shutil.copy(hf_hub_download(REPO, f"{part}/config.json"), out / part / "config.json")
-        sd = torch.load(hf_hub_download(REPO, f"{part}/diffusion_pytorch_model.bin"), map_location="cpu", weights_only=True)
+        sd = torch.load(
+            hf_hub_download(REPO, f"{part}/diffusion_pytorch_model.bin"), map_location="cpu", weights_only=True
+        )
         sd = {k: v.contiguous() for k, v in sd.items()}
         save_file(sd, out / part / "diffusion_pytorch_model.safetensors")
         if part == "transformer":

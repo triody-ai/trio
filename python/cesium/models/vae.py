@@ -36,7 +36,7 @@ class VaeDecoder(Stepper):
     def step(self, steps: list) -> list:
         pages, classes = [], set()
         for r in steps:
-            (_, _, (_, cls, ps)), = r.elements
+            ((_, _, (_, cls, ps)),) = r.elements
             pages.append(ps[0])
             classes.add(cls)
         (cls,) = classes

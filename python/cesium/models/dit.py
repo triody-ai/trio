@@ -21,7 +21,6 @@ from ..stepper import Binding, Manifest, Stepper
 from . import loader
 
 
-
 @dataclass(frozen=True)
 class DitConfig:
     sample: int  # latent height and width
@@ -87,8 +86,15 @@ def sincos_2d(dim: int, grid: int) -> torch.Tensor:
 
 
 class Dit(Stepper):
-    def __init__(self, model: str, name: str = "dit", dtype: torch.dtype | None = None, steps: int = 50, guidance: float = 4.0,
-                 max_batch_size: int = 32):
+    def __init__(
+        self,
+        model: str,
+        name: str = "dit",
+        dtype: torch.dtype | None = None,
+        steps: int = 50,
+        guidance: float = 4.0,
+        max_batch_size: int = 32,
+    ):
         self.path = loader.resolve(model)
         self.cfg = DitConfig.load(self.path)
         self.dtype = dtype
@@ -96,8 +102,13 @@ class Dit(Stepper):
         self.guidance = guidance
         c = self.cfg
         self.latent_bytes = c.in_channels * c.sample * c.sample * 4
-        self.manifest = Manifest(name=name, num_inference_steps=steps, max_num_batched_tokens=max_batch_size, max_batch_size=max_batch_size,
-                                 state_pages=(self.latent_bytes, 1))
+        self.manifest = Manifest(
+            name=name,
+            num_inference_steps=steps,
+            max_num_batched_tokens=max_batch_size,
+            max_batch_size=max_batch_size,
+            state_pages=(self.latent_bytes, 1),
+        )
 
     # ----- weights -----
 
@@ -105,19 +116,30 @@ class Dit(Stepper):
         c = self.cfg
         d = c.dim
         shapes = [
-            ("patch.w", (d, c.in_channels, c.patch, c.patch)), ("patch.b", (d,)),
-            ("t1.w", (d, 256)), ("t1.b", (d,)), ("t2.w", (d, d)), ("t2.b", (d,)),
+            ("patch.w", (d, c.in_channels, c.patch, c.patch)),
+            ("patch.b", (d,)),
+            ("t1.w", (d, 256)),
+            ("t1.b", (d,)),
+            ("t2.w", (d, d)),
+            ("t2.b", (d,)),
             ("label", (c.classes + 1, d)),
-            ("final.ada.w", (2 * d, d)), ("final.ada.b", (2 * d,)),
-            ("final.out.w", (c.patch * c.patch * c.out_channels, d)), ("final.out.b", (c.patch * c.patch * c.out_channels,)),
+            ("final.ada.w", (2 * d, d)),
+            ("final.ada.b", (2 * d,)),
+            ("final.out.w", (c.patch * c.patch * c.out_channels, d)),
+            ("final.out.b", (c.patch * c.patch * c.out_channels,)),
         ]
         for i in range(c.layers):
             shapes += [
-                (f"{i}.ada.w", (6 * d, d)), (f"{i}.ada.b", (6 * d,)),
-                (f"{i}.qkv.w", (3 * d, d)), (f"{i}.qkv.b", (3 * d,)),
-                (f"{i}.o.w", (d, d)), (f"{i}.o.b", (d,)),
-                (f"{i}.ff1.w", (4 * d, d)), (f"{i}.ff1.b", (4 * d,)),
-                (f"{i}.ff2.w", (d, 4 * d)), (f"{i}.ff2.b", (d,)),
+                (f"{i}.ada.w", (6 * d, d)),
+                (f"{i}.ada.b", (6 * d,)),
+                (f"{i}.qkv.w", (3 * d, d)),
+                (f"{i}.qkv.b", (3 * d,)),
+                (f"{i}.o.w", (d, d)),
+                (f"{i}.o.b", (d,)),
+                (f"{i}.ff1.w", (4 * d, d)),
+                (f"{i}.ff1.b", (4 * d,)),
+                (f"{i}.ff2.w", (d, 4 * d)),
+                (f"{i}.ff2.b", (d,)),
             ]
         return shapes
 
@@ -127,12 +149,17 @@ class Dit(Stepper):
         d = c.dim
         emb = "transformer_blocks.0.norm1.emb."
         t = {
-            "pos_embed.proj.weight": w["patch.w"], "pos_embed.proj.bias": w["patch.b"],
-            emb + "timestep_embedder.linear_1.weight": w["t1.w"], emb + "timestep_embedder.linear_1.bias": w["t1.b"],
-            emb + "timestep_embedder.linear_2.weight": w["t2.w"], emb + "timestep_embedder.linear_2.bias": w["t2.b"],
+            "pos_embed.proj.weight": w["patch.w"],
+            "pos_embed.proj.bias": w["patch.b"],
+            emb + "timestep_embedder.linear_1.weight": w["t1.w"],
+            emb + "timestep_embedder.linear_1.bias": w["t1.b"],
+            emb + "timestep_embedder.linear_2.weight": w["t2.w"],
+            emb + "timestep_embedder.linear_2.bias": w["t2.b"],
             emb + "class_embedder.embedding_table.weight": w["label"],
-            "proj_out_1.weight": w["final.ada.w"], "proj_out_1.bias": w["final.ada.b"],
-            "proj_out_2.weight": w["final.out.w"], "proj_out_2.bias": w["final.out.b"],
+            "proj_out_1.weight": w["final.ada.w"],
+            "proj_out_1.bias": w["final.ada.b"],
+            "proj_out_2.weight": w["final.out.w"],
+            "proj_out_2.bias": w["final.out.b"],
         }
         for i in range(c.layers):
             p = f"transformer_blocks.{i}."
@@ -191,17 +218,29 @@ class Dit(Stepper):
         B = x.shape[0]
         d = c.dim
         h = F.conv2d(x.to(self.dtype), w["patch.w"], w["patch.b"], stride=c.patch).flatten(2).transpose(1, 2) + self.pos
-        cond = F.linear(F.silu(F.linear(timestep_embedding(t, 256).to(self.dtype), w["t1.w"], w["t1.b"])), w["t2.w"], w["t2.b"])
+        cond = F.linear(
+            F.silu(F.linear(timestep_embedding(t, 256).to(self.dtype), w["t1.w"], w["t1.b"])), w["t2.w"], w["t2.b"]
+        )
         cond = cond + w["label"][y]
         silu_cond = F.silu(cond)
         for i in range(c.layers):
-            shift_a, scale_a, gate_a, shift_m, scale_m, gate_m = F.linear(silu_cond, w[f"{i}.ada.w"], w[f"{i}.ada.b"]).chunk(6, dim=1)
+            shift_a, scale_a, gate_a, shift_m, scale_m, gate_m = F.linear(
+                silu_cond, w[f"{i}.ada.w"], w[f"{i}.ada.b"]
+            ).chunk(6, dim=1)
             n = F.layer_norm(h, (d,), eps=1e-6) * (1 + scale_a[:, None]) + shift_a[:, None]
             q, k, v = F.linear(n, w[f"{i}.qkv.w"], w[f"{i}.qkv.b"]).view(B, -1, 3, c.heads, c.head_dim).unbind(2)
-            a = F.scaled_dot_product_attention(q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)).transpose(1, 2).reshape(B, -1, d)
+            a = (
+                F.scaled_dot_product_attention(q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2))
+                .transpose(1, 2)
+                .reshape(B, -1, d)
+            )
             h = h + gate_a[:, None] * F.linear(a, w[f"{i}.o.w"], w[f"{i}.o.b"])
             n = F.layer_norm(h, (d,), eps=1e-6) * (1 + scale_m[:, None]) + shift_m[:, None]
-            h = h + gate_m[:, None] * F.linear(F.gelu(F.linear(n, w[f"{i}.ff1.w"], w[f"{i}.ff1.b"]), approximate="tanh"), w[f"{i}.ff2.w"], w[f"{i}.ff2.b"])
+            h = h + gate_m[:, None] * F.linear(
+                F.gelu(F.linear(n, w[f"{i}.ff1.w"], w[f"{i}.ff1.b"]), approximate="tanh"),
+                w[f"{i}.ff2.w"],
+                w[f"{i}.ff2.b"],
+            )
         shift, scale = F.linear(silu_cond, w["final.ada.w"], w["final.ada.b"]).chunk(2, dim=1)
         h = F.layer_norm(h, (d,), eps=1e-6) * (1 + scale[:, None]) + shift[:, None]
         h = F.linear(h, w["final.out.w"], w["final.out.b"])
@@ -213,7 +252,9 @@ class Dit(Stepper):
         """One DDIM (eta 0) step from timestep t to the previous one."""
         a_t = self.alphas_cumprod[t][:, None, None, None]
         prev = t - self.ratio
-        a_prev = torch.where(prev >= 0, self.alphas_cumprod[prev.clamp_min(0)], torch.ones_like(a_t[:, 0, 0, 0]))[:, None, None, None]
+        a_prev = torch.where(prev >= 0, self.alphas_cumprod[prev.clamp_min(0)], torch.ones_like(a_t[:, 0, 0, 0]))[
+            :, None, None, None
+        ]
         x0 = (x - (1 - a_t).sqrt() * eps) / a_t.sqrt()
         return a_prev.sqrt() * x0 + (1 - a_prev).sqrt() * eps
 
@@ -233,7 +274,9 @@ class Dit(Stepper):
                 x[i] = torch.randn(c.in_channels, c.sample, c.sample, generator=g, device=self.device)
         t = torch.tensor([self.timesteps[r.denoise_step] for r in steps], device=self.device)
         if self.guidance != 1.0:
-            out = self.forward(torch.cat([x, x]), torch.cat([t, t]), torch.cat([labels, torch.full_like(labels, c.classes)]))
+            out = self.forward(
+                torch.cat([x, x]), torch.cat([t, t]), torch.cat([labels, torch.full_like(labels, c.classes)])
+            )
             cond, uncond = out[:B, : c.in_channels], out[B:, : c.in_channels]
             eps = uncond + self.guidance * (cond - uncond)
         else:
@@ -242,6 +285,8 @@ class Dit(Stepper):
         self.latents[pages // self.ppc, pages % self.ppc] = x
         outs: list = [None] * B
         for i, r in enumerate(steps):
-            if r.denoise_step + 1 == r.num_inference_steps:  # the state is the output: the decoder reads the latent where it is
+            if (
+                r.denoise_step + 1 == r.num_inference_steps
+            ):  # the state is the output: the decoder reads the latent where it is
                 outs[i] = [(("pages", self.binding.state_class, list(r.pages)), 1)]
         return outs

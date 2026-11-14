@@ -19,14 +19,33 @@ from . import cuda, register
 # remainder mod 16 (a session's first batch at a new size paid 0.4 s for it).
 @triton.jit(do_not_specialize=["stride_tb", "NUM_QBLOCKS"])
 def _attention(
-    Q, K, V, O, CU, LENS, TABLES, scale,
-    stride_qt, stride_qh,
-    stride_kc, stride_kp, stride_kt, stride_kh,
-    stride_vc, stride_vp, stride_vt, stride_vh,
-    stride_ot, stride_oh,
+    Q,
+    K,
+    V,
+    O,
+    CU,
+    LENS,
+    TABLES,
+    scale,
+    stride_qt,
+    stride_qh,
+    stride_kc,
+    stride_kp,
+    stride_kt,
+    stride_kh,
+    stride_vc,
+    stride_vp,
+    stride_vt,
+    stride_vh,
+    stride_ot,
+    stride_oh,
     stride_tb,
     NUM_QBLOCKS,
-    PPC: tl.constexpr, TPP: tl.constexpr, G: tl.constexpr, D: tl.constexpr, BLOCK_M: tl.constexpr,
+    PPC: tl.constexpr,
+    TPP: tl.constexpr,
+    G: tl.constexpr,
+    D: tl.constexpr,
+    BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
 ):
     pid = tl.program_id(0)
@@ -46,7 +65,9 @@ def _attention(
     qpos = L - nq + tok
     d = tl.arange(0, D)
     q_rows = (q_start + tok).to(tl.int64)
-    q = tl.load(Q + q_rows[:, None] * stride_qt + head[:, None] * stride_qh + d[None, :], mask=row_ok[:, None], other=0.0)
+    q = tl.load(
+        Q + q_rows[:, None] * stride_qt + head[:, None] * stride_qh + d[None, :], mask=row_ok[:, None], other=0.0
+    )
 
     m_i = tl.full([BLOCK_M], float("-inf"), tl.float32)
     l_i = tl.zeros([BLOCK_M], tl.float32)
@@ -76,17 +97,41 @@ def _attention(
         m_i = m_new
 
     out = acc / l_i[:, None]
-    tl.store(O + q_rows[:, None] * stride_ot + head[:, None] * stride_oh + d[None, :], out.to(O.dtype.element_ty), mask=row_ok[:, None])
+    tl.store(
+        O + q_rows[:, None] * stride_ot + head[:, None] * stride_oh + d[None, :],
+        out.to(O.dtype.element_ty),
+        mask=row_ok[:, None],
+    )
 
 
 @triton.jit(do_not_specialize=["stride_tb"])
 def _decode_split(
-    Q, K, V, PO, PL, CU, LENS, TABLES, scale,
-    stride_qt, stride_qh,
-    stride_kc, stride_kp, stride_kt, stride_kh,
-    stride_vc, stride_vp, stride_vt, stride_vh,
+    Q,
+    K,
+    V,
+    PO,
+    PL,
+    CU,
+    LENS,
+    TABLES,
+    scale,
+    stride_qt,
+    stride_qh,
+    stride_kc,
+    stride_kp,
+    stride_kt,
+    stride_kh,
+    stride_vc,
+    stride_vp,
+    stride_vt,
+    stride_vh,
     stride_tb,
-    PPC: tl.constexpr, TPP: tl.constexpr, G: tl.constexpr, GP: tl.constexpr, D: tl.constexpr, S: tl.constexpr,
+    PPC: tl.constexpr,
+    TPP: tl.constexpr,
+    G: tl.constexpr,
+    GP: tl.constexpr,
+    D: tl.constexpr,
+    S: tl.constexpr,
     BLOCK_N: tl.constexpr,
 ):
     """One query a row (decode): split `sp` of S over the row's keys, for the G heads of a KV head.  Writes
@@ -134,8 +179,9 @@ def _decode_split(
 
 
 @triton.jit
-def _decode_merge(PO, PL, O, CU, stride_ot, stride_oh, G: tl.constexpr, GP: tl.constexpr, D: tl.constexpr,
-                  S: tl.constexpr):
+def _decode_merge(
+    PO, PL, O, CU, stride_ot, stride_oh, G: tl.constexpr, GP: tl.constexpr, D: tl.constexpr, S: tl.constexpr
+):
     b = tl.program_id(0)
     kvh = tl.program_id(1)
     n_kv = tl.num_programs(1)
@@ -153,8 +199,11 @@ def _decode_merge(PO, PL, O, CU, stride_ot, stride_oh, G: tl.constexpr, GP: tl.c
         acc += w[:, None] * tl.load(PO + (first + sp * GP + g)[:, None] * D + d[None, :])
     tok = tl.load(CU + b).to(tl.int64)
     out = acc / total[:, None]
-    tl.store(O + tok * stride_ot + (kvh * G + g)[:, None] * stride_oh + d[None, :], out.to(O.dtype.element_ty),
-             mask=(g < G)[:, None])
+    tl.store(
+        O + tok * stride_ot + (kvh * G + g)[:, None] * stride_oh + d[None, :],
+        out.to(O.dtype.element_ty),
+        mask=(g < G)[:, None],
+    )
 
 
 #: Splits of a decode row's keys: a decode batch is rows x KV heads programs, a handful on a GPU of a hundred
@@ -173,16 +222,38 @@ def _decode(q, k_cache, v_cache, cu_seqlens_q, seq_lens, block_tables, tokens_pe
     lse = torch.empty(B * kvh * S * GP, dtype=torch.float32, device=q.device)
     out = torch.empty_like(q)
     _decode_split[(B, kvh, S)](
-        q, k_cache, v_cache, parts, lse, cu_seqlens_q, seq_lens, block_tables, scale,
-        q.stride(0), q.stride(1),
-        k_cache.stride(0), k_cache.stride(1), k_cache.stride(2), k_cache.stride(3),
-        v_cache.stride(0), v_cache.stride(1), v_cache.stride(2), v_cache.stride(3),
+        q,
+        k_cache,
+        v_cache,
+        parts,
+        lse,
+        cu_seqlens_q,
+        seq_lens,
+        block_tables,
+        scale,
+        q.stride(0),
+        q.stride(1),
+        k_cache.stride(0),
+        k_cache.stride(1),
+        k_cache.stride(2),
+        k_cache.stride(3),
+        v_cache.stride(0),
+        v_cache.stride(1),
+        v_cache.stride(2),
+        v_cache.stride(3),
         block_tables.stride(0),
-        PPC=k_cache.shape[1], TPP=tokens_per_page, G=G, GP=GP, D=D, S=S, BLOCK_N=64 if D <= 128 else 32,
+        PPC=k_cache.shape[1],
+        TPP=tokens_per_page,
+        G=G,
+        GP=GP,
+        D=D,
+        S=S,
+        BLOCK_N=64 if D <= 128 else 32,
         num_warps=4,
     )
-    _decode_merge[(B, kvh)](parts, lse, out, cu_seqlens_q, out.stride(0), out.stride(1), G=G, GP=GP, D=D, S=S,
-                            num_warps=4)
+    _decode_merge[(B, kvh)](
+        parts, lse, out, cu_seqlens_q, out.stride(0), out.stride(1), G=G, GP=GP, D=D, S=S, num_warps=4
+    )
     return out
 
 
@@ -201,21 +272,57 @@ def attention(q, k_cache, v_cache, cu_seqlens_q, seq_lens, block_tables, tokens_
     nqb = triton.cdiv(max_q * G, block_m)
     out = torch.empty_like(q)
     _attention[(B * nqb, kvh)](
-        q, k_cache, v_cache, out, cu_seqlens_q, seq_lens, block_tables, scale,
-        q.stride(0), q.stride(1),
-        k_cache.stride(0), k_cache.stride(1), k_cache.stride(2), k_cache.stride(3),
-        v_cache.stride(0), v_cache.stride(1), v_cache.stride(2), v_cache.stride(3),
-        out.stride(0), out.stride(1),
+        q,
+        k_cache,
+        v_cache,
+        out,
+        cu_seqlens_q,
+        seq_lens,
+        block_tables,
+        scale,
+        q.stride(0),
+        q.stride(1),
+        k_cache.stride(0),
+        k_cache.stride(1),
+        k_cache.stride(2),
+        k_cache.stride(3),
+        v_cache.stride(0),
+        v_cache.stride(1),
+        v_cache.stride(2),
+        v_cache.stride(3),
+        out.stride(0),
+        out.stride(1),
         block_tables.stride(0),
         nqb,
-        PPC=k_cache.shape[1], TPP=tokens_per_page, G=G, D=D, BLOCK_M=block_m, BLOCK_N=64 if D <= 128 else 32,
+        PPC=k_cache.shape[1],
+        TPP=tokens_per_page,
+        G=G,
+        D=D,
+        BLOCK_M=block_m,
+        BLOCK_N=64 if D <= 128 else 32,
         num_warps=4 if block_m == 16 else 8,
     )
     return out
 
 
 @triton.jit
-def _write_kv(K, V, KC, VC, SLOTS, stride_kt, stride_vt, stride_kc, stride_kp, stride_ktok, stride_vc, stride_vp, stride_vtok, N: tl.constexpr, BLOCK: tl.constexpr):
+def _write_kv(
+    K,
+    V,
+    KC,
+    VC,
+    SLOTS,
+    stride_kt,
+    stride_vt,
+    stride_kc,
+    stride_kp,
+    stride_ktok,
+    stride_vc,
+    stride_vp,
+    stride_vtok,
+    N: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
     t = tl.program_id(0)
     chunk = tl.load(SLOTS + t * 3)
     page = tl.load(SLOTS + t * 3 + 1)
@@ -237,11 +344,21 @@ def write_kv(k_cache, v_cache, k, v, slots):
     assert k_cache.stride(3) == D and v_cache.stride(3) == D
     n = kvh * D
     _write_kv[(T,)](
-        k, v, k_cache, v_cache, slots,
-        k.stride(0), v.stride(0),
-        k_cache.stride(0), k_cache.stride(1), k_cache.stride(2),
-        v_cache.stride(0), v_cache.stride(1), v_cache.stride(2),
-        N=n, BLOCK=triton.next_power_of_2(n),
+        k,
+        v,
+        k_cache,
+        v_cache,
+        slots,
+        k.stride(0),
+        v.stride(0),
+        k_cache.stride(0),
+        k_cache.stride(1),
+        k_cache.stride(2),
+        v_cache.stride(0),
+        v_cache.stride(1),
+        v_cache.stride(2),
+        N=n,
+        BLOCK=triton.next_power_of_2(n),
     )
 
 
@@ -264,7 +381,9 @@ def rms_norm(x, weight, eps):
         x = x.contiguous()
     y = torch.empty_like(x)
     n = shape[-1]
-    _rms_norm[(x.shape[0],)](x, weight, y, eps, x.stride(0), N=n, BLOCK=triton.next_power_of_2(n), num_warps=4 if n <= 1024 else 8)
+    _rms_norm[(x.shape[0],)](
+        x, weight, y, eps, x.stride(0), N=n, BLOCK=triton.next_power_of_2(n), num_warps=4 if n <= 1024 else 8
+    )
     return y.view(shape)
 
 
@@ -335,14 +454,25 @@ def add_rms_norm(x, delta, weight, eps):
     n = x.shape[-1]
     assert x.dim() == 2 and x.stride(-1) == 1 and delta.stride(-1) == 1
     y = torch.empty(x.shape, dtype=x.dtype, device=x.device)
-    _add_rms_norm[(x.shape[0],)](x, delta, weight, y, eps, x.stride(0), delta.stride(0), N=n,
-                                 BLOCK=triton.next_power_of_2(n), num_warps=4 if n <= 1024 else 8)
+    _add_rms_norm[(x.shape[0],)](
+        x,
+        delta,
+        weight,
+        y,
+        eps,
+        x.stride(0),
+        delta.stride(0),
+        N=n,
+        BLOCK=triton.next_power_of_2(n),
+        num_warps=4 if n <= 1024 else 8,
+    )
     return x, y
 
 
 @triton.jit(do_not_specialize=["lo", "T"])
-def _qk_norm_rope_kv(QKV, QW, KW, COS, SIN, Q, KC, VC, stride_row, lo, T, P, eps,
-                     H: tl.constexpr, KVH: tl.constexpr, D: tl.constexpr):
+def _qk_norm_rope_kv(
+    QKV, QW, KW, COS, SIN, Q, KC, VC, stride_row, lo, T, P, eps, H: tl.constexpr, KVH: tl.constexpr, D: tl.constexpr
+):
     """One (token, head): a query head is normed, rotated and stored; a KV head's key is normed, rotated and
     written to the cache with its value."""
     i = tl.program_id(0)
@@ -387,6 +517,7 @@ def qk_norm_rope_kv(qkv, q_norm, k_norm, cos, sin, eps, heads, k_cache, v_cache,
     _, P, kvh, D = k_cache.shape
     assert qkv.stride(-1) == 1 and k_cache.is_contiguous() and v_cache.is_contiguous()
     q = torch.empty(BT, heads, D, dtype=qkv.dtype, device=qkv.device)
-    _qk_norm_rope_kv[(BT, heads + kvh)](qkv, q_norm, k_norm, cos, sin, q, k_cache, v_cache, qkv.stride(0), lo, T, P,
-                                        eps, H=heads, KVH=kvh, D=D)
+    _qk_norm_rope_kv[(BT, heads + kvh)](
+        qkv, q_norm, k_norm, cos, sin, q, k_cache, v_cache, qkv.stride(0), lo, T, P, eps, H=heads, KVH=kvh, D=D
+    )
     return q

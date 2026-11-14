@@ -39,8 +39,9 @@ def fa3():
         root = Path(snapshot_download(REPO, revision=REVISION, allow_patterns=[f"{build}/*"])) / build
         if not (root / "__init__.py").exists():
             raise FileNotFoundError(f"{REPO} has no {build}")
-        spec = importlib.util.spec_from_file_location("flash_attn3", root / "__init__.py",
-                                                      submodule_search_locations=[str(root)])
+        spec = importlib.util.spec_from_file_location(
+            "flash_attn3", root / "__init__.py", submodule_search_locations=[str(root)]
+        )
         module = importlib.util.module_from_spec(spec)
         sys.modules["flash_attn3"] = module
         spec.loader.exec_module(module)
@@ -81,4 +82,3 @@ def blackwell(device: torch.device) -> bool:
 def full_attention_fa4(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
     o = fa4().flash_attn_func(*(x.contiguous()[None] for x in (q, k, v)))
     return (o[0] if isinstance(o, tuple) else o)[0]
-

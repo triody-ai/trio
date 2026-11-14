@@ -13,16 +13,14 @@ import json
 from pathlib import Path
 
 import modal
-
-from modal_gpu import hf_cache, image as cesium_image
+from modal_gpu import hf_cache
+from modal_gpu import image as cesium_image
 
 ROOT = Path(__file__).resolve().parent.parent
 RULER = ROOT / "python" / "cesium" / "bench"  # the ruler imports no engine: it goes into vLLM's image as it is
 
 vllm_image = (
-    modal.Image.from_registry("vllm/vllm-openai:v0.11.0", add_python="3.12")
-    .pip_install("httpx")
-    .entrypoint([])
+    modal.Image.from_registry("vllm/vllm-openai:v0.11.0", add_python="3.12").pip_install("httpx").entrypoint([])
 )
 # This file imports modal_gpu, in the container too: both images carry it.
 cesium_image, vllm_image = (i.add_local_python_source("modal_gpu") for i in (cesium_image, vllm_image))
@@ -56,23 +54,30 @@ def _drive(cmd: list[str], model: str, env: dict | None = None) -> list[dict]:
         else:
             raise RuntimeError("server never became healthy")
         client.main(["--model", model, "--sessions", "4", "--set", "max_tokens=32"])  # warm up
-        return [
-            client.main(["--model", model, "--sessions", str(c)])
-            for c in CONCURRENCIES
-        ]
+        return [client.main(["--model", model, "--sessions", str(c)]) for c in CONCURRENCIES]
     finally:
         proc.terminate()
         proc.wait()
 
 
-@app.function(image=cesium_image.add_local_dir(RULER, "/root/bench", ignore=["**/__pycache__"]), gpu="L4", timeout=3600, volumes={"/root/.cache/huggingface": hf_cache})
+@app.function(
+    image=cesium_image.add_local_dir(RULER, "/root/bench", ignore=["**/__pycache__"]),
+    gpu="L4",
+    timeout=3600,
+    volumes={"/root/.cache/huggingface": hf_cache},
+)
 def cesium_bench(model: str) -> list[dict]:
     out = _drive(["cesium", "serve", model, "--host", "127.0.0.1", "--port", "8000"], model)
     hf_cache.commit()
     return out
 
 
-@app.function(image=vllm_image.add_local_dir(RULER, "/root/bench", ignore=["**/__pycache__"]), gpu="L4", timeout=3600, volumes={"/root/.cache/huggingface": hf_cache})
+@app.function(
+    image=vllm_image.add_local_dir(RULER, "/root/bench", ignore=["**/__pycache__"]),
+    gpu="L4",
+    timeout=3600,
+    volumes={"/root/.cache/huggingface": hf_cache},
+)
 def vllm_bench(model: str) -> list[dict]:
     # The image's own interpreter has vLLM; `python3` here is the one Modal added, which does not.
     cmd = ["vllm", "serve", model, "--host", "127.0.0.1", "--port", "8000", "--max-model-len", "4096"]
@@ -93,5 +98,7 @@ def main(engine: str = "cesium", gpu: str = "L4", model: str = "Qwen/Qwen2.5-0.5
     print(f"{'N':>5} {'out tok/s':>10} {'ttft p50':>9} {'tpot p50':>9} {'tpot p99':>9}")
     for r in results:
         t = r["streams"]["text"]
-        print(f"{r['sessions']:>5} {t['per_second']:>10.1f} {t['ttft']['p50'] * 1e3:>8.0f}ms {t['tpot']['p50'] * 1e3:>8.1f}ms {t['tpot']['p99'] * 1e3:>8.1f}ms")
+        print(
+            f"{r['sessions']:>5} {t['per_second']:>10.1f} {t['ttft']['p50'] * 1e3:>8.0f}ms {t['tpot']['p50'] * 1e3:>8.1f}ms {t['tpot']['p99'] * 1e3:>8.1f}ms"
+        )
     print(f"written to {path}")

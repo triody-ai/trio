@@ -15,7 +15,9 @@ def uniform(session: int, position: int, draw: int) -> float:
     the batch and in what order.  A draw named by (session, position, draw) is the same in any batch, and the
     same again when the position is computed twice (preemption, truncation)."""
     m = (1 << 64) - 1
-    x = (session * 0x9E3779B97F4A7C15 + position * 0xBF58476D1CE4E5B9 + draw * 0x94D049BB133111EB + 0xD1B54A32D192ED03) & m
+    x = (
+        session * 0x9E3779B97F4A7C15 + position * 0xBF58476D1CE4E5B9 + draw * 0x94D049BB133111EB + 0xD1B54A32D192ED03
+    ) & m
     x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & m
     x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & m
     return (((x ^ (x >> 31)) >> 11) + 0.5) / (1 << 53)
@@ -36,7 +38,8 @@ class Sampling:
     any_top_k: bool
     max_top_k: int
     any_top_p: bool
-    #: Whose draw each row's is: (session, position of the token sampled).  `draws` counts the draws made at it.
+    #: Whose draw each row's is: (session, position of the token sampled), or the seed its session named in the
+    #: session's place, so that two sessions of one seed draw alike.  `draws` counts the draws made at it.
     whose: tuple[tuple[int, int], ...] = ()
     draws: int = 0
 
@@ -67,12 +70,18 @@ class Sampling:
             top_p=to(top_p, torch.float32),
             penalty=to(penalties, torch.float32),
             penalties=penalties,
-            seen=[[t for t in steps[i].context + steps[i].tokens if t >= 0] if p != 1.0 else [] for i, p in zip(idx, penalties)],
+            seen=[
+                [t for t in steps[i].context + steps[i].tokens if t >= 0] if p != 1.0 else []
+                for i, p in zip(idx, penalties)
+            ],
             all_greedy=all(t <= 0 for t in temperature),
             any_top_k=any(k > 0 for k in top_k),
             max_top_k=max((k for k in top_k if k > 0), default=0),
             any_top_p=any(p < 1 for p in top_p),
-            whose=tuple((steps[i].session, steps[i].start + len(steps[i].tokens)) for i in idx),
+            whose=tuple(
+                (steps[i].session if p.get("seed") is None else p["seed"], steps[i].start + len(steps[i].tokens))
+                for i, p in zip(idx, s)
+            ),
         )
 
 

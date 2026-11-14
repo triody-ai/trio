@@ -55,8 +55,14 @@ class LlamaConfig:
     @classmethod
     def from_hf(cls, c: dict) -> LlamaConfig:
         kind = c["model_type"]
-        qwen3 = ("qwen3", "qwen3_moe", "qwen3_vl_text", "qwen3_omni_moe_text", "qwen3_omni_moe_talker_text",
-                 "qwen3_omni_moe_talker_code_predictor")
+        qwen3 = (
+            "qwen3",
+            "qwen3_moe",
+            "qwen3_vl_text",
+            "qwen3_omni_moe_text",
+            "qwen3_omni_moe_talker_text",
+            "qwen3_omni_moe_talker_code_predictor",
+        )
         if kind not in ("llama", "mistral", "qwen2", "qwen2_5_omni_text", *qwen3):
             raise ValueError(f"not a llama-family model: {kind}")
         experts = c.get("num_experts") or c.get("num_local_experts") or 0  # transformers 5 writes the latter
@@ -96,10 +102,19 @@ def inv_freq(cfg: LlamaConfig) -> torch.Tensor:
     rs = cfg.rope_scaling or {}
     kind = rs.get("rope_type", rs.get("type", "default"))
     if kind == "llama3":
-        factor, low, high, old = rs["factor"], rs["low_freq_factor"], rs["high_freq_factor"], rs["original_max_position_embeddings"]
+        factor, low, high, old = (
+            rs["factor"],
+            rs["low_freq_factor"],
+            rs["high_freq_factor"],
+            rs["original_max_position_embeddings"],
+        )
         wavelen = 2 * math.pi / f
         smooth = (old / wavelen - low) / (high - low)
-        f = torch.where(wavelen > old / low, f / factor, torch.where(wavelen < old / high, f, (1 - smooth) * f / factor + smooth * f))
+        f = torch.where(
+            wavelen > old / low,
+            f / factor,
+            torch.where(wavelen < old / high, f, (1 - smooth) * f / factor + smooth * f),
+        )
     elif kind not in ("default", "mrope"):
         # mrope with one position per axis, which is all text needs, is plain RoPE (interleaved or not, and
         # Qwen3-VL's says "default" with its sections beside it).
@@ -137,8 +152,11 @@ class Llama(Stepper):
             raise ValueError(f"cannot cut {cfg.layers} layers at {layers}")
         self.cut = layers is not None
         # The checkpoint decides whether the head is tied: a tied head is saved once, as the embedding.
-        self.cfg = replace(cfg, layers=layers or cfg.layers,
-                           tie_embeddings=not self.cut and prefix + self.head not in loader.names(self.path))
+        self.cfg = replace(
+            cfg,
+            layers=layers or cfg.layers,
+            tie_embeddings=not self.cut and prefix + self.head not in loader.names(self.path),
+        )
         self.dtype = dtype
         self.tpp = tokens_per_page
         #: When a list, the residual stream after the embedding and every layer is appended to it.
@@ -150,7 +168,8 @@ class Llama(Stepper):
             autoregressive=True,
             max_num_batched_tokens=max_num_batched_tokens,
             max_batch_size=max_batch_size,
-            kv_page_bytes=self.kv_token_bytes * tokens_per_page, tokens_per_page=tokens_per_page,
+            kv_page_bytes=self.kv_token_bytes * tokens_per_page,
+            tokens_per_page=tokens_per_page,
             state_bytes_per_token=self.kv_token_bytes,
         )
 
@@ -280,12 +299,28 @@ class Llama(Stepper):
         if b.device.type == "cuda" and self.use_graphs and not self.cut:  # what the graphs capture ends in logits
             scratch = b.arena.core.alloc(b.kv_class, 1)[0]
             max_pages = min(-(-c.max_position // self.tpp), 8192)
-            self.graphs = DecodeGraphs(self.decode_forward, b.device, self.manifest.max_batch_size, max_pages, self.tpp, self.ppc, scratch,
-                                       rope_axes=self.rope_axes)
+            self.graphs = DecodeGraphs(
+                self.decode_forward,
+                b.device,
+                self.manifest.max_batch_size,
+                max_pages,
+                self.tpp,
+                self.ppc,
+                scratch,
+                rope_axes=self.rope_axes,
+            )
             self.graphs.capture()
             if not self.rope_axes:  # positions apart from slots come from the prompt: not in a static batch yet
-                self.prefill = PrefillGraphs(lambda batch, _: self.forward(batch), b.device, min(self.manifest.max_batch_size, 16),
-                                             self.manifest.max_num_batched_tokens, max_pages, self.tpp, self.ppc, scratch)
+                self.prefill = PrefillGraphs(
+                    lambda batch, _: self.forward(batch),
+                    b.device,
+                    min(self.manifest.max_batch_size, 16),
+                    self.manifest.max_num_batched_tokens,
+                    max_pages,
+                    self.tpp,
+                    self.ppc,
+                    scratch,
+                )
                 self.prefill.capture()
 
     # ----- the step -----
@@ -340,7 +375,17 @@ class Llama(Stepper):
                 k = self.rms_norm(k, w[f"{i}.k_norm"], c.eps)
             q, k = self.rope(q, k, cos, sin)
             self.write_kv(self.k_cache[i], self.v_cache[i], k, v, batch.slots)
-            o = self.attention(q, self.k_cache[i], self.v_cache[i], batch.cu_seqlens_q, batch.seq_lens, batch.block_tables, self.tpp, self.scale, batch.max_seqlen_q)
+            o = self.attention(
+                q,
+                self.k_cache[i],
+                self.v_cache[i],
+                batch.cu_seqlens_q,
+                batch.seq_lens,
+                batch.block_tables,
+                self.tpp,
+                self.scale,
+                batch.max_seqlen_q,
+            )
             x = x + F.linear(o.reshape(T, q_dim), w[f"{i}.o"])
             h = self.rms_norm(x, w[f"{i}.ln2"], c.eps)
             x = x + self.mlp(i, h)
@@ -359,7 +404,9 @@ class Llama(Stepper):
         out = self.moe(h, w[f"{i}.router"], w[f"{i}.experts_gate_up"], w[f"{i}.experts_down"], c.top_k, c.norm_topk)
         if c.shared_intermediate:
             gate, up = F.linear(h, w[f"{i}.gate_up"]).chunk(2, dim=-1)
-            out = out + torch.sigmoid(F.linear(h, w[f"{i}.shared_gate"])) * F.linear(self.silu_mul(gate, up), w[f"{i}.down"])
+            out = out + torch.sigmoid(F.linear(h, w[f"{i}.shared_gate"])) * F.linear(
+                self.silu_mul(gate, up), w[f"{i}.down"]
+            )
         return out
 
     def logits(self, steps: list) -> tuple[torch.Tensor, Sampling]:

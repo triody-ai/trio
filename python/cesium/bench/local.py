@@ -24,11 +24,12 @@ from . import ruler
 from .client import Run, drive
 from .workload import Workload
 
+
 def serve(server, port: int):
     """The real HTTP server on a thread: an in-process transport buffers bodies and would hide streaming."""
     import uvicorn
 
-    from ..server import create_app
+    from ..api import create_app
 
     http = uvicorn.Server(uvicorn.Config(create_app(server), host="127.0.0.1", port=port, log_level="warning"))
     http.thread = threading.Thread(target=http.run, daemon=True)
@@ -58,8 +59,13 @@ def commit() -> str | None:
     if os.environ.get("CESIUM_COMMIT"):
         return os.environ["CESIUM_COMMIT"]
     try:
-        return subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=Path(__file__).parent, capture_output=True, text=True,
-                              check=True).stdout.strip()
+        return subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=Path(__file__).parent,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
     except (OSError, subprocess.CalledProcessError):
         return None
 
@@ -93,9 +99,24 @@ def engine_clocks(journal, w: Workload) -> dict[str, ruler.Clock]:
     return {s: w.clocks[client(s)] for _, _, s, _, _ in journal.outputs if client(s) in w.clocks}
 
 
-def bench(pipeline: str, model: str | None = None, device: str = "cuda", workload: str | None = None, url: str | None = None,
-          most: int = 256, repeats: int = 1, out: str | None = None, port: int = 8765, say=print, journal: dict | None = None,
-          server=None, levels: list[int] | None = None, warm: bool = True, check: bool = True, **serve_args) -> dict:
+def bench(
+    pipeline: str,
+    model: str | None = None,
+    device: str = "cuda",
+    workload: str | None = None,
+    url: str | None = None,
+    most: int = 256,
+    repeats: int = 1,
+    out: str | None = None,
+    port: int = 8765,
+    say=print,
+    journal: dict | None = None,
+    server=None,
+    levels: list[int] | None = None,
+    warm: bool = True,
+    check: bool = True,
+    **serve_args,
+) -> dict:
     """`serve_args`: the server's, for tests on a CPU; `cesium bench` passes none, so what is measured is what `cesium serve`
     gives; or `server`, one already made.  `journal`: a dict to leave the engine's journal in."""
     row = catalog.BY[pipeline]  # the workload and the model a pipeline is measured with when none is named
@@ -136,8 +157,13 @@ def bench(pipeline: str, model: str | None = None, device: str = "cuda", workloa
             run = asyncio.run(drive(url, model, w, w.sessions(n, f"{nonce}/{n}/{k}")))
             counts.append(ruler.on_time(run.records, w.clocks, n))
             kept.setdefault(n, run)
-            lates.setdefault(n, []).append({"lateness": ruler.spread(ruler.lateness(run.records, w.clocks)),
-                                            "late": ruler.late(run.records, w.clocks), "failed": len(run.failed)})
+            lates.setdefault(n, []).append(
+                {
+                    "lateness": ruler.spread(ruler.lateness(run.records, w.clocks)),
+                    "late": ruler.late(run.records, w.clocks),
+                    "failed": len(run.failed),
+                }
+            )
             late = ruler.spread(ruler.lateness(run.records, w.clocks))
             try:  # a cesium server that keeps a journal says what its engine did meanwhile
                 r = httpx.get(f"{url}/journal", timeout=30) if remote else None
@@ -147,9 +173,11 @@ def bench(pipeline: str, model: str | None = None, device: str = "cuda", workloa
                 pass
             if run.lag:  # the ruler's own lateness: lateness under this is the client's, not the engine's
                 lags[n] = ruler.spread(run.lag)
-            say(f"  {n} sessions: {counts[-1]} on time, {len(run.failed)} failed, lateness p50 {late['p50']} p99 {late['p99']} max {late['max']}"
+            say(
+                f"  {n} sessions: {counts[-1]} on time, {len(run.failed)} failed, lateness p50 {late['p50']} p99 {late['p99']} max {late['max']}"
                 + (f", client lag p99 {lags[n]['p99']}" if n in lags else "")
-                + (f" ({next(iter(run.failed.values()))})" if run.failed else ""))
+                + (f" ({next(iter(run.failed.values()))})" if run.failed else "")
+            )
         values[n] = counts
         return [int(statistics.median(c[g] for c in counts)) for g in range(3)]
 
@@ -157,17 +185,33 @@ def bench(pipeline: str, model: str | None = None, device: str = "cuda", workloa
         runs = sorted((n, level(n)) for n in levels) if levels else search(level, most)
         cap = ruler.capacity(runs)
         at = cap[1] if cap[1] in kept else min(kept)  # the run the readings are of: the most sessions all on time
-        result = {"pipeline": pipeline, "model": model, "hardware": hardware(), "commit": commit(),
-                  "workload": {"name": w.name, "hash": w.hash, "nonce": nonce},
-                  "capacity": dict(zip(("tight", "target", "loose"), cap)),
-                  "runs": [{"sessions": n, "on_time": ok, "repeats": values[n],
-                            "lateness": lates[n][0]["lateness"], "late": lates[n][0]["late"], "each": lates[n]} | ({"client_lag": lags[n]} if n in lags else {}) | ({"engine": engines[n]} if n in engines else {})
-                           for n, ok in runs], "n": repeats,
-                  "readings": ruler.read(kept[at].records, w.clocks, at, kept[at].truncated),
-                  "failed": {n: r.failed for n, r in kept.items() if r.failed},
-                  "audit": audit(url, model, w, nonce, kept[min(kept)]) if check else None,
-                  "budget": {"startup_s": round(startup, 2)},
-                  "records": [r.json() for r in kept[at].records]}
+        result = {
+            "pipeline": pipeline,
+            "model": model,
+            "hardware": hardware(),
+            "commit": commit(),
+            "workload": {"name": w.name, "hash": w.hash, "nonce": nonce},
+            "capacity": dict(zip(("tight", "target", "loose"), cap)),
+            "runs": [
+                {
+                    "sessions": n,
+                    "on_time": ok,
+                    "repeats": values[n],
+                    "lateness": lates[n][0]["lateness"],
+                    "late": lates[n][0]["late"],
+                    "each": lates[n],
+                }
+                | ({"client_lag": lags[n]} if n in lags else {})
+                | ({"engine": engines[n]} if n in engines else {})
+                for n, ok in runs
+            ],
+            "n": repeats,
+            "readings": ruler.read(kept[at].records, w.clocks, at, kept[at].truncated),
+            "failed": {n: r.failed for n, r in kept.items() if r.failed},
+            "audit": audit(url, model, w, nonce, kept[min(kept)]) if check else None,
+            "budget": {"startup_s": round(startup, 2)},
+            "records": [r.json() for r in kept[at].records],
+        }
         say(f"{model} · {result['hardware']} · {cap[1]} sessions on time ({w.name}; {cap[0]} tight, {cap[2]} loose)")
         if journal is not None:
             journal.stop()
@@ -177,9 +221,12 @@ def bench(pipeline: str, model: str | None = None, device: str = "cuda", workloa
             result["engine"] = {"device": device, **{k: str(v) for k, v in serve_args.items()}}
         for stream, d in result["readings"]["streams"].items():
             ms = lambda x: "-" if x is None else f"{x * 1e3:.0f}ms"  # noqa: E731
-            say(f"  {stream}: TTFT {ms(d['ttft']['p50'])} (p99 {ms(d['ttft']['p99'])}) · TPOT {ms(d['tpot']['p50'])} · "
-                f"E2EL {ms(d['e2el']['p50'])}" + (f" · RTF {d['rtf']['p50']:.2f}" if d.get("rtf", {}).get("p50") else "")
-                + f"   at {at} sessions")
+            say(
+                f"  {stream}: TTFT {ms(d['ttft']['p50'])} (p99 {ms(d['ttft']['p99'])}) · TPOT {ms(d['tpot']['p50'])} · "
+                f"E2EL {ms(d['e2el']['p50'])}"
+                + (f" · RTF {d['rtf']['p50']:.2f}" if d.get("rtf", {}).get("p50") else "")
+                + f"   at {at} sessions"
+            )
         if out:
             Path(out).write_text(dump(result))
         return result
@@ -199,8 +246,11 @@ def audit(url: str, model: str, w: Workload, nonce: str, first: Run) -> dict:
     a, b = ([r for r in run.records if r.stream == stream] for run in (first, again))
     speedup = ruler.ttft(b) / ruler.ttft(a) if a and b else None
     greedy = w.request.get("temperature") == 0 and w.truncate is None
-    return {"same_output": first.text.get(0) == again.text.get(0) if greedy else None,
-            "repeat_ttft_ratio": speedup, "cache_ok": speedup is None or speedup >= w.audit}
+    return {
+        "same_output": first.text.get(0) == again.text.get(0) if greedy else None,
+        "repeat_ttft_ratio": speedup,
+        "cache_ok": speedup is None or speedup >= w.audit,
+    }
 
 
 def explain(journal, w: Workload, lone: Run, runs: list, cap: list[int], say) -> dict:
@@ -214,10 +264,14 @@ def explain(journal, w: Workload, lone: Run, runs: list, cap: list[int], say) ->
     attribution = {}
     for stream in clocks:
         a = attribute(journal, first, stream)
-        seen = next((r.t for r in lone.records if r.stream == dict(w.engine).get(stream, stream.rsplit(".", 1)[-1])), None)
+        seen = next(
+            (r.t for r in lone.records if r.stream == dict(w.engine).get(stream, stream.rsplit(".", 1)[-1])), None
+        )
         attribution[stream] = a | {"client": seen}
         say(f"first of {stream}: {(seen or a['total']) * 1e3:.0f}ms\n{table(a, seen)}")
-    predicted = ruler.capacity([(n, ruler.on_time(replay(journal, n, pattern=1, stagger=w.stagger), clocks, n)) for n, _ in runs])
+    predicted = ruler.capacity(
+        [(n, ruler.on_time(replay(journal, n, pattern=1, stagger=w.stagger), clocks, n)) for n, _ in runs]
+    )
     error = ruler.composition_error(predicted[1], cap[1])
     say(f"  replay predicts {predicted[1]} sessions" + ("" if error is None else f" (composition error {error:.0%})"))
     names = journal.names()
@@ -225,7 +279,13 @@ def explain(journal, w: Workload, lone: Run, runs: list, cap: list[int], say) ->
         from .explain import stopping
 
         attribution["stopping"] = ruler.spread(stopping(journal))
-        say(f"  cut off, the engine ran on for {(attribution['stopping']['p50'] or 0) * 1e3:.1f}ms (p99 {(attribution['stopping']['p99'] or 0) * 1e3:.1f}ms)")
-    return {"attribution": attribution, "predicted": dict(zip(("tight", "target", "loose"), predicted)), "composition_error": error,
-            "cost": {names[s]: dict(zip(("batch_s", "row_s", "token_s"), map(float, c))) for s, c in fit(journal).items()},
-            "least_free_chunks": journal.least_free}
+        say(
+            f"  cut off, the engine ran on for {(attribution['stopping']['p50'] or 0) * 1e3:.1f}ms (p99 {(attribution['stopping']['p99'] or 0) * 1e3:.1f}ms)"
+        )
+    return {
+        "attribution": attribution,
+        "predicted": dict(zip(("tight", "target", "loose"), predicted)),
+        "composition_error": error,
+        "cost": {names[s]: dict(zip(("batch_s", "row_s", "token_s"), map(float, c))) for s, c in fit(journal).items()},
+        "least_free_chunks": journal.least_free,
+    }

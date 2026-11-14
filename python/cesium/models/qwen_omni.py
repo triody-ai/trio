@@ -36,8 +36,10 @@ from .snac import adopt
 SAMPLE_RATE = 24000
 TALKER_SAMPLING = {"temperature": 0.9, "top_k": 40, "top_p": 0.8, "repetition_penalty": 1.05, "max_new": 4096}
 #: The system prompt the model was trained to speak under.  Without it the talker is off-distribution.
-SYSTEM_PROMPT = ("You are Qwen, a virtual human developed by the Qwen Team, Alibaba Group, capable of perceiving auditory "
-                 "and visual inputs, as well as generating text and speech.")
+SYSTEM_PROMPT = (
+    "You are Qwen, a virtual human developed by the Qwen Team, Alibaba Group, capable of perceiving auditory "
+    "and visual inputs, as well as generating text and speech."
+)
 
 
 def configs(path: Path) -> tuple[dict, dict, dict]:
@@ -282,8 +284,13 @@ class Encoder(Stepper):
         self.mean = torch.tensor(pp["image_mean"]).view(3, 1, 1)
         self.std = torch.tensor(pp["image_std"]).view(3, 1, 1)
         # A whole clip or image a step: a stride beyond any.
-        self.manifest = Manifest(name="encoder", stride=1 << 20, max_num_batched_tokens=1 << 20, max_batch_size=max_batch_size,
-                                 emit=self.audio["output_dim"] * (4 if dtype == torch.float32 else 2))
+        self.manifest = Manifest(
+            name="encoder",
+            stride=1 << 20,
+            max_num_batched_tokens=1 << 20,
+            max_batch_size=max_batch_size,
+            emit=self.audio["output_dim"] * (4 if dtype == torch.float32 else 2),
+        )
 
     # ----- elements -----
 
@@ -317,14 +324,21 @@ class Encoder(Stepper):
         if h % f or w % f:
             raise ValueError(f"an image of {h}x{w} is not whole {f}-pixel merged patches")
         grid = (h // f, w // f)
-        return Element(self.image_token, HEADER.pack(1, h, w) + np.ascontiguousarray(rgb, dtype=np.uint8).tobytes(),
-                       grid[0] * grid[1], grid)
+        return Element(
+            self.image_token,
+            HEADER.pack(1, h, w) + np.ascontiguousarray(rgb, dtype=np.uint8).tobytes(),
+            grid[0] * grid[1],
+            grid,
+        )
 
     # ----- the model -----
 
     def bind(self, b: Binding) -> None:
         from transformers import Qwen2_5OmniAudioEncoderConfig, Qwen2_5OmniVisionEncoderConfig
-        from transformers.models.qwen2_5_omni.modeling_qwen2_5_omni import Qwen2_5OmniAudioEncoder, Qwen2_5OmniVisionEncoder
+        from transformers.models.qwen2_5_omni.modeling_qwen2_5_omni import (
+            Qwen2_5OmniAudioEncoder,
+            Qwen2_5OmniVisionEncoder,
+        )
 
         self.device = b.device
         if self.dtype is None:
@@ -332,8 +346,12 @@ class Encoder(Stepper):
         self.filters = self.filters.to(b.device)
         self.window = torch.hann_window(self.n_fft, periodic=True, device=b.device)
         self.mean, self.std = self.mean.to(b.device), self.std.to(b.device)
-        self.ears = self._tower(Qwen2_5OmniAudioEncoder, Qwen2_5OmniAudioEncoderConfig.from_dict(self.audio), "thinker.audio_tower.", b)
-        self.eyes = self._tower(Qwen2_5OmniVisionEncoder, Qwen2_5OmniVisionEncoderConfig.from_dict(self.vision), "thinker.visual.", b)
+        self.ears = self._tower(
+            Qwen2_5OmniAudioEncoder, Qwen2_5OmniAudioEncoderConfig.from_dict(self.audio), "thinker.audio_tower.", b
+        )
+        self.eyes = self._tower(
+            Qwen2_5OmniVisionEncoder, Qwen2_5OmniVisionEncoderConfig.from_dict(self.vision), "thinker.visual.", b
+        )
         self.emit_class = b.emit_class
         self.feeds = b.arena.pages(b.emit_class, (self.audio["output_dim"],), self.dtype)
         self.feed_ppc = self.feeds.shape[1]
@@ -347,7 +365,7 @@ class Encoder(Stepper):
             owner, _, name = n.rpartition(".")
             model.get_submodule(owner)._buffers[name] = t
         model.requires_grad_(False)
-        state = {name[len(prefix):]: t for name, t in loader.tensors(self.path) if name.startswith(prefix)}
+        state = {name[len(prefix) :]: t for name, t in loader.tensors(self.path) if name.startswith(prefix)}
         missing, _ = model.load_state_dict(state, strict=False)
         if missing:
             raise ValueError(f"checkpoint lacks {missing[:5]}")
@@ -430,8 +448,15 @@ class TalkerLM(Llama):
 class Talker(Stepper):
     """Codec-token decoder fed by the thinker's vectors."""
 
-    def __init__(self, model: str, dtype: torch.dtype | None = None, tokens_per_page: int = 16, max_num_batched_tokens: int = 4096,
-                 max_batch_size: int = 64, thinker: str = "thinker"):
+    def __init__(
+        self,
+        model: str,
+        dtype: torch.dtype | None = None,
+        tokens_per_page: int = 16,
+        max_num_batched_tokens: int = 4096,
+        max_batch_size: int = 64,
+        thinker: str = "thinker",
+    ):
         path = loader.resolve(model)
         _, talker, _ = configs(path)
         self.thinker = thinker
@@ -440,11 +465,27 @@ class Talker(Stepper):
         self.codec_mask = talker["tts_codec_mask_token_id"]
         self.text_pad = talker["tts_text_pad_token_id"]
         self.sampling = {**TALKER_SAMPLING, "eos": [self.codec_pad, talker["tts_codec_end_token_id"]]}
-        self.lm = TalkerLM(model, talker["embedding_size"], name="talker", dtype=dtype, tokens_per_page=tokens_per_page,
-                           max_num_batched_tokens=max_num_batched_tokens, max_batch_size=max_batch_size, config=talker_text_config(talker), prefix="talker.")
+        self.lm = TalkerLM(
+            model,
+            talker["embedding_size"],
+            name="talker",
+            dtype=dtype,
+            tokens_per_page=tokens_per_page,
+            max_num_batched_tokens=max_num_batched_tokens,
+            max_batch_size=max_batch_size,
+            config=talker_text_config(talker),
+            prefix="talker.",
+        )
         m = self.lm.manifest
-        self.manifest = Manifest(name=m.name, autoregressive=True, max_num_batched_tokens=m.max_num_batched_tokens, max_batch_size=m.max_batch_size, kv_page_bytes=m.kv_page_bytes, tokens_per_page=m.tokens_per_page,
-                                 state_bytes_per_token=m.state_bytes_per_token)
+        self.manifest = Manifest(
+            name=m.name,
+            autoregressive=True,
+            max_num_batched_tokens=m.max_num_batched_tokens,
+            max_batch_size=m.max_batch_size,
+            kv_page_bytes=m.kv_page_bytes,
+            tokens_per_page=m.tokens_per_page,
+            state_bytes_per_token=m.state_bytes_per_token,
+        )
 
     def bind(self, b: Binding) -> None:
         lm = self.lm
@@ -475,8 +516,16 @@ class Talker(Stepper):
         if b.device.type == "cuda":
             scratch = b.arena.core.alloc(b.kv_class, 1)[0]
             max_pages = min(-(-lm.cfg.max_position // lm.tpp), 8192)
-            self.graphs = DecodeGraphs(self._decode, b.device, lm.manifest.max_batch_size, max_pages, lm.tpp, lm.ppc, scratch,
-                                       pad_page=self.pad_page)
+            self.graphs = DecodeGraphs(
+                self._decode,
+                b.device,
+                lm.manifest.max_batch_size,
+                max_pages,
+                lm.tpp,
+                lm.ppc,
+                scratch,
+                pad_page=self.pad_page,
+            )
             self.graphs.capture()
 
     def _vectors(self, pages) -> torch.Tensor:
@@ -514,7 +563,9 @@ class Talker(Stepper):
                             v[pos - r.start] += lm.w["embed"][tok]
                     x[s:e] = v
                 else:
-                    x[s:e] = lm.w["embed"][batch.input_ids[s:e]] + self._vectors([r.embeds[0] if r.embeds else self.pad_page])
+                    x[s:e] = lm.w["embed"][batch.input_ids[s:e]] + self._vectors(
+                        [r.embeds[0] if r.embeds else self.pad_page]
+                    )
             logits = lm.forward(batch, embeds=F.linear(x, lm.w["proj.w"], lm.w["proj.b"]))
             sm = batch.sampling
         outs: list = [None] * len(steps)
@@ -559,8 +610,16 @@ class Token2Wav(Stepper):
 
     context = LEFT + RIGHT
 
-    def __init__(self, model: str, chunk: int = 120, first: int = 24, steps: int = 10, guidance: float = 0.5,
-                 sway: float = -1.0, dit_dtype: torch.dtype | None = None):
+    def __init__(
+        self,
+        model: str,
+        chunk: int = 120,
+        first: int = 24,
+        steps: int = 10,
+        guidance: float = 0.5,
+        sway: float = -1.0,
+        dit_dtype: torch.dtype | None = None,
+    ):
         """`dit_dtype`: the DiT's weights and matmuls (the ODE state stays float32).  bf16 is 1.3-1.4x faster
         on an A10, its mel 0.3 % off float32's, but the waveform only 8-16 dB from it: float32 by default."""
         self.path = loader.resolve(model)
@@ -568,8 +627,15 @@ class Token2Wav(Stepper):
         self.chunk = chunk
         self.first = first
         # The first step waits for the first chunk and the RIGHT codes held back for its context.
-        self.manifest = Manifest(name="token2wav", stride=chunk, lookback=self.context,
-                                 first=first + RIGHT if first else 0, max_num_batched_tokens=1 << 20, max_batch_size=4, own_worker=True)
+        self.manifest = Manifest(
+            name="token2wav",
+            stride=chunk,
+            lookback=self.context,
+            first=first + RIGHT if first else 0,
+            max_num_batched_tokens=1 << 20,
+            max_batch_size=4,
+            own_worker=True,
+        )
         self.steps = steps
         self.guidance = guidance
         self.sway = sway
@@ -583,8 +649,10 @@ class Token2Wav(Stepper):
         _, talker, t2w = configs(self.path)
         self.eos = {talker["tts_codec_pad_token_id"], talker["tts_codec_end_token_id"]}
         cfg = Qwen2_5OmniToken2WavConfig.from_dict(t2w)
-        self.model = Qwen2_5OmniToken2WavModel._from_config(cfg, attn_implementation="sdpa").float().eval().requires_grad_(False)
-        state = {name[len("token2wav."):]: t for name, t in loader.tensors(self.path) if name.startswith("token2wav.")}
+        self.model = (
+            Qwen2_5OmniToken2WavModel._from_config(cfg, attn_implementation="sdpa").float().eval().requires_grad_(False)
+        )
+        state = {name[len("token2wav.") :]: t for name, t in loader.tensors(self.path) if name.startswith("token2wav.")}
         # The checkpoint also carries buffers the module recomputes (RoPE tables); only a missing weight is an error.
         missing, _ = self.model.load_state_dict(state, strict=False)
         if missing:
@@ -604,7 +672,9 @@ class Token2Wav(Stepper):
         # Chunks and their context must start on DiT blocks for the chunked result to be the whole one.
         block = cfg.dit_config.block_size // cfg.dit_config.repeats
         if self.chunk % block or self.context % block or self.first % block:
-            raise ValueError(f"chunk ({self.chunk}), first ({self.first}) and context ({self.context}) must be multiples of {block} codes")
+            raise ValueError(
+                f"chunk ({self.chunk}), first ({self.first}) and context ({self.context}) must be multiples of {block} codes"
+            )
         self.masks: dict[tuple, torch.Tensor] = {}
         encoder = self.model.code2wav_dit_model.input_embed.spk_encoder
         with torch.inference_mode():
@@ -613,7 +683,9 @@ class Token2Wav(Stepper):
                     spk[k] = spk[k].to(b.device).float()
                 # The speaker encoder's output for this voice and for the null (zero) mel, once.
                 with self.precision():
-                    spk["enc"] = encoder(torch.cat([spk["ref_mel"], torch.zeros_like(spk["ref_mel"])]).to(self.dit_dtype))
+                    spk["enc"] = encoder(
+                        torch.cat([spk["ref_mel"], torch.zeros_like(spk["ref_mel"])]).to(self.dit_dtype)
+                    )
         # The schedule: linspace(0, 1) bent by the sway coefficient, as transformers does it.
         t = torch.linspace(0, 1, self.steps, dtype=torch.float32)
         t += self.sway * (torch.cos(torch.pi / 2 * t) - 1 + t)
@@ -645,11 +717,12 @@ class Token2Wav(Stepper):
         finally:
             torch.backends.cuda.matmul.allow_tf32 = was
 
-    def noise(self, session: int, lo: int, n: int) -> torch.Tensor:
-        """The starting noise of codes [lo, lo + n): a function of the session and the position, so a
-        chunk starts from what the whole sequence would, whatever came before it."""
+    def noise(self, seed: int, lo: int, n: int) -> torch.Tensor:
+        """The starting noise of codes [lo, lo + n): a function of the seed and the position, so a chunk starts
+        from what the whole sequence would, whatever came before it.  The seed is the one the session named after
+        its voice in its cond, or the session itself."""
         dit = self.model.code2wav_dit_model
-        g = torch.Generator(device=self.device).manual_seed(session)
+        g = torch.Generator(device=self.device).manual_seed(seed)
         z = torch.randn(1, (lo + n) * dit.repeats, dit.mel_dim, generator=g, device=self.device)
         return z[0, lo * dit.repeats :]
 
@@ -667,9 +740,18 @@ class Token2Wav(Stepper):
             if end <= start:
                 continue
             lo, hi = max(base, start - LEFT), min(stop, end + RIGHT)
-            name = self.names[r.cond[1][0] if r.cond else 0]
-            chunks.append(Chunk(codes[lo - base : hi - base], start - lo, end - lo, name, hi == end + RIGHT,
-                                self.noise(r.session, lo, hi - lo)))
+            voice, *seed = r.cond[1] if r.cond else [0]
+            name = self.names[voice]
+            chunks.append(
+                Chunk(
+                    codes[lo - base : hi - base],
+                    start - lo,
+                    end - lo,
+                    name,
+                    hi == end + RIGHT,
+                    self.noise(seed[0] if seed else r.session, lo, hi - lo),
+                )
+            )
             owners.append(i)
         for i, c, pcm in zip(owners, chunks, self.synthesize(chunks)):
             outs[i] = [(("bytes", pcm), (c.end - c.start) * self.samples_per_code)]
@@ -780,7 +862,10 @@ class Token2Wav(Stepper):
             nb = -(-T // bs)
             pos = torch.arange(nb * bs, device=self.device).view(nb, bs)
             windows = [self._shift(pos[None, None], o)[0, 0] for o in range(-back, ahead + 1)]
-            exists = [(self._shift(torch.ones(1, 1, nb, 1, device=self.device), o)[0, 0] > 0).expand(nb, bs) for o in range(-back, ahead + 1)]
+            exists = [
+                (self._shift(torch.ones(1, 1, nb, 1, device=self.device), o)[0, 0] > 0).expand(nb, bs)
+                for o in range(-back, ahead + 1)
+            ]
             valid = torch.cat([e & (w < T) for w, e in zip(windows, exists)], dim=1)
             self.masks[key] = valid[:, None, :]
         return self.masks[key]
@@ -807,7 +892,9 @@ class Token2Wav(Stepper):
         for i, c in enumerate(chunks):
             codes[i, : lens[i]] = torch.tensor(c.codes, device=self.device)
             frames = lens[i] * dit.repeats
-            x[i, :frames] = torch.randn(frames, dit.mel_dim, device=self.device) if c.noise is None else c.noise[:frames]
+            x[i, :frames] = (
+                torch.randn(frames, dit.mel_dim, device=self.device) if c.noise is None else c.noise[:frames]
+            )
             keep[i, :frames] = 1
         if graph:
             g, buf_codes, buf_x, buf_t, out = self.graphs[(chunks[0].name, bucket, T)]

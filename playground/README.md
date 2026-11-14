@@ -42,4 +42,4 @@ playground's port: `ssh -N -L 7860:localhost:7860 user@host`. A browser
 gives a page the microphone only on `localhost` or over HTTPS. More in
 [docs/get_started/playground.md](../docs/get_started/playground.md).
 
-`tests/test_playground.py` runs it against a stub server.
+`tests/programs/test_playground.py` runs it against a stub server.

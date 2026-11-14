@@ -52,10 +52,16 @@ def quantile(xs: list[float], q: float) -> float | None:
 
 def spread(xs: list[float]) -> dict:
     xs = [x for x in xs if x is not None]
-    return {"p50": quantile(xs, 0.5), "p95": quantile(xs, 0.95), "p99": quantile(xs, 0.99), "max": max(xs, default=None)}
+    return {
+        "p50": quantile(xs, 0.5),
+        "p95": quantile(xs, 0.95),
+        "p99": quantile(xs, 0.99),
+        "max": max(xs, default=None),
+    }
 
 
 # ----- the new readings: lateness, sessions on time, capacity -----
+
 
 def lateness(records: list[Record], clocks: dict[str, Clock]) -> list[float]:
     """`t - (start + pos / rate)`, one per arrival: its first position is the one due soonest."""
@@ -101,6 +107,7 @@ def capacity(runs: list[tuple[int, list[int]]]) -> list[int]:
 
 # ----- the old readings, as `vllm bench serve` defines them -----
 
+
 def ttft(rs: list[Record]) -> float:
     return rs[0].t
 
@@ -126,6 +133,7 @@ def rtf(rs: list[Record], rate: float) -> float | None:
 
 # ----- full duplex, also readings (Full-Duplex-Bench) -----
 
+
 def response_delay(rs: list[Record], stopped: float) -> float | None:
     """From the user going quiet to the model's next position."""
     return next((r.t - stopped for r in rs if r.t >= stopped), None)
@@ -136,17 +144,27 @@ def stop_delay(rs: list[Record], truncated: float) -> float:
     return max(0.0, rs[-1].t - truncated) if rs else 0.0
 
 
-def read(records: list[Record], clocks: dict[str, Clock], sessions: int, truncated: dict[int, float] | None = None) -> dict:
+def read(
+    records: list[Record], clocks: dict[str, Clock], sessions: int, truncated: dict[int, float] | None = None
+) -> dict:
     """Every reading of one run."""
     streams = by_stream(records)
-    out: dict = {"sessions": sessions, "on_time": on_time(records, clocks, sessions), "lateness": spread(lateness(records, clocks)),
-                 "streams": {}}
+    out: dict = {
+        "sessions": sessions,
+        "on_time": on_time(records, clocks, sessions),
+        "lateness": spread(lateness(records, clocks)),
+        "streams": {},
+    }
     for name in sorted({s for _, s in streams}):
         each = [rs for (_, s), rs in streams.items() if s == name]
         c = clocks.get(name)
-        d = {"ttft": spread([ttft(rs) for rs in each]), "itl": spread([x for rs in each for x in itl(rs)]),
-             "tpot": spread([tpot(rs) for rs in each]), "e2el": spread([e2el(rs) for rs in each]),
-             "positions": sum(rs[-1].pos + rs[-1].n for rs in each)}
+        d = {
+            "ttft": spread([ttft(rs) for rs in each]),
+            "itl": spread([x for rs in each for x in itl(rs)]),
+            "tpot": spread([tpot(rs) for rs in each]),
+            "e2el": spread([e2el(rs) for rs in each]),
+            "positions": sum(rs[-1].pos + rs[-1].n for rs in each),
+        }
         d["per_second"] = d["positions"] / max(e2el(rs) for rs in each)  # all sessions open together: output throughput
         if c is not None:
             # Each session's latest position on this stream, soonest first: on_time against any other clock or
@@ -158,7 +176,9 @@ def read(records: list[Record], clocks: dict[str, Clock], sessions: int, truncat
     if truncated and any(s == "voice" for _, s in streams):  # a call: the caller went quiet, the model answers
         out["response_delay"] = spread([response_delay(streams.get((s, "voice"), []), t) for s, t in truncated.items()])
     if truncated:
-        out["stop_delay"] = spread([stop_delay([r for r in records if r.session == s], t) for s, t in truncated.items()])
+        out["stop_delay"] = spread(
+            [stop_delay([r for r in records if r.session == s], t) for s, t in truncated.items()]
+        )
     return out
 
 

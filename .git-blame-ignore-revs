@@ -1,0 +1,6 @@
+# Commits that only reformat, which `git blame` should look through:
+#   git config blame.ignoreRevsFile .git-blame-ignore-revs
+# GitHub reads this file by its name.
+
+# lint: the tree in ruff's format
+a4a8a9e1e0c138aacb33b17546edecd63e01a1f2
