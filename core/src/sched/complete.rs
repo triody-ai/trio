@@ -76,7 +76,7 @@ impl Scheduler {
                     decode_steps: steps,
                     ..
                 },
-                NodeState::Autoregressive {
+                NodeState::Autoregressive(Autoregressive {
                     tokens,
                     num_computed_tokens,
                     pages,
@@ -90,7 +90,7 @@ impl Scheduler {
                     reading,
                     done,
                     ..
-                },
+                }),
             ) => {
                 // What each sampled position carries: its token first, then what rides with it.
                 let (sampled, extras): (Vec<Vec<i32>>, _) = match out {
@@ -246,7 +246,10 @@ impl Scheduler {
                     *base = first.max(have) * tpp;
                 }
             }
-            (StepKind::Window { to, last, emit, .. }, NodeState::Window { consumed, done, .. }) => {
+            (
+                StepKind::Window { to, last, emit, .. },
+                NodeState::Window(Window { consumed, done, .. }),
+            ) => {
                 *consumed = *to;
                 let elems = match out {
                     StepOutput::Elements(e) => Ok(e),
@@ -293,12 +296,12 @@ impl Scheduler {
             }
             (
                 StepKind::Denoise { .. },
-                NodeState::Denoise {
+                NodeState::Denoise(Denoise {
                     denoise_step,
                     pages,
                     cond,
                     done,
-                },
+                }),
             ) => {
                 *denoise_step += 1;
                 let Advance::Denoise {
@@ -463,9 +466,9 @@ impl Scheduler {
             session.streams[s].close();
         }
         match &mut session.nodes[n] {
-            NodeState::Autoregressive {
+            NodeState::Autoregressive(Autoregressive {
                 pages, state, done, ..
-            } => {
+            }) => {
                 *done = true;
                 let class = spec.kv_class.unwrap();
                 for p in pages.drain(..) {
@@ -477,7 +480,9 @@ impl Scheduler {
                     }
                 }
             }
-            NodeState::Window { done, .. } | NodeState::Denoise { done, .. } => *done = true,
+            NodeState::Window(Window { done, .. }) | NodeState::Denoise(Denoise { done, .. }) => {
+                *done = true
+            }
         }
         let mut dropped = Vec::new();
         for s in session.pipeline.nodes[n].inputs.clone() {
@@ -500,7 +505,7 @@ impl Scheduler {
         for (n, state) in session.nodes.iter_mut().enumerate() {
             let spec = &self.steppers[session.steppers[n]].spec;
             match state {
-                NodeState::Autoregressive { pages, state, .. } => {
+                NodeState::Autoregressive(Autoregressive { pages, state, .. }) => {
                     let class = spec.kv_class.unwrap();
                     for p in pages.drain(..) {
                         self.arena.free(class, p);
@@ -511,14 +516,14 @@ impl Scheduler {
                         }
                     }
                 }
-                NodeState::Denoise { pages, .. } => {
+                NodeState::Denoise(Denoise { pages, .. }) => {
                     if let Some((class, _)) = spec.state_pages {
                         for p in pages.drain(..) {
                             self.arena.free(class, p);
                         }
                     }
                 }
-                NodeState::Window { .. } => {}
+                NodeState::Window(Window { .. }) => {}
             }
         }
         for s in &mut session.streams {

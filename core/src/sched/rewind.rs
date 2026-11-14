@@ -14,7 +14,7 @@ impl Scheduler {
                 id != keep
                     && r.nodes
                         .iter()
-                        .any(|s| matches!(s, NodeState::Autoregressive { pages, .. } if !pages.is_empty()))
+                        .any(|s| matches!(s, NodeState::Autoregressive(Autoregressive { pages, .. }) if !pages.is_empty()))
             })
             .max_by_key(|(_, r)| r.seq)
             .map(|(&id, _)| id);
@@ -35,10 +35,10 @@ impl Scheduler {
                 id != keep
                     && r.nodes
                         .iter()
-                        .all(|s| !matches!(s, NodeState::Autoregressive { reading: Some(_), .. }))
+                        .all(|s| !matches!(s, NodeState::Autoregressive(Autoregressive { reading: Some(_), .. })))
                     && r.nodes
                         .iter()
-                        .any(|s| matches!(s, NodeState::Autoregressive { num_computed_tokens, .. } if *num_computed_tokens > 0))
+                        .any(|s| matches!(s, NodeState::Autoregressive(Autoregressive { num_computed_tokens, .. }) if *num_computed_tokens > 0))
             })
             .max_by_key(|(_, r)| r.seq)
             .map(|(&id, _)| id);
@@ -46,14 +46,14 @@ impl Scheduler {
         self.counts.preemptions += 1;
         let session = self.sessions.get_mut(&id).unwrap();
         for (n, state) in session.nodes.iter_mut().enumerate() {
-            if let NodeState::Autoregressive {
+            if let NodeState::Autoregressive(Autoregressive {
                 num_computed_tokens,
                 pages,
                 base,
                 state: resident,
                 indexed,
                 ..
-            } = state
+            }) = state
             {
                 let spec = &self.steppers[session.steppers[n]].spec;
                 let class = spec.kv_class.unwrap();
@@ -94,10 +94,12 @@ impl Scheduler {
             return Err("cannot truncate a node that writes more than one stream".into());
         }
         match &session.nodes[n] {
-            NodeState::Autoregressive {
+            NodeState::Autoregressive(Autoregressive {
                 reading: Some(_), ..
-            } => return Err("cannot truncate a node that reads pages".into()),
-            NodeState::Denoise { .. } => return Err("cannot truncate a denoising node".into()),
+            }) => return Err("cannot truncate a node that reads pages".into()),
+            NodeState::Denoise(Denoise { .. }) => {
+                return Err("cannot truncate a denoising node".into())
+            }
             _ => {}
         }
         session
@@ -116,7 +118,7 @@ impl Scheduler {
         let session = self.sessions.get_mut(&id).unwrap();
         let spec = self.steppers[session.steppers[n]].spec.clone();
         match &mut session.nodes[n] {
-            NodeState::Autoregressive {
+            NodeState::Autoregressive(Autoregressive {
                 tokens,
                 num_computed_tokens,
                 pages,
@@ -127,7 +129,7 @@ impl Scheduler {
                 generated,
                 done,
                 ..
-            } => {
+            }) => {
                 // Output position p is generated token p.
                 let prompt = tokens.len() - *generated as usize;
                 let keep = prompt + head as usize;
@@ -159,11 +161,11 @@ impl Scheduler {
                 }
                 *done = false;
             }
-            NodeState::Window { consumed, done, .. } => {
+            NodeState::Window(Window { consumed, done, .. }) => {
                 *consumed = (*consumed).min(head);
                 *done = false;
             }
-            NodeState::Denoise { .. } => unreachable!("refused by rewindable"),
+            NodeState::Denoise(Denoise { .. }) => unreachable!("refused by rewindable"),
         }
         let downstream: Vec<(usize, u64)> = session
             .pipeline

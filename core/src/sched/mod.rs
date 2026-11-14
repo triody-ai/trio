@@ -162,13 +162,13 @@ impl NodeState {
     /// Still in its prompt: nothing said yet, and positions of the prompt left to compute.
     fn in_prompt(&self) -> bool {
         match self {
-            NodeState::Autoregressive {
+            NodeState::Autoregressive(Autoregressive {
                 tokens,
                 num_computed_tokens,
                 generated,
                 reading,
                 ..
-            } => *generated == 0 && *num_computed_tokens < prompt_of(tokens, *generated, reading),
+            }) => *generated == 0 && *num_computed_tokens < prompt_of(tokens, *generated, reading),
             _ => false,
         }
     }
@@ -382,45 +382,58 @@ impl Reading {
     }
 }
 
+/// A node of a session, by the way its stepper advances it: each way is a type, with what it keeps.
 #[derive(Debug)]
 enum NodeState {
-    Autoregressive {
-        tokens: Vec<i32>,
-        num_computed_tokens: usize,
-        pages: Vec<PageId>,
-        /// Position of `pages[0]`: a multiple of tokens per page, 0 until a context bound frees pages.
-        base: usize,
-        state: Vec<PageId>,
-        /// Full blocks already published to the content index.
-        indexed: usize,
-        hashes: Vec<u64>,
-        /// What the first block's hash starts from (`build`).
-        seed: u64,
-        generated: u32,
-        sampling: SamplingParams,
-        reading: Option<Reading>,
-        cond: Option<Payload>,
-        done: bool,
-    },
-    Window {
-        consumed: u64,
-        cond: Option<Payload>,
-        done: bool,
-    },
-    Denoise {
-        denoise_step: u32,
-        pages: Vec<PageId>,
-        cond: Option<Payload>,
-        done: bool,
-    },
+    Autoregressive(Autoregressive),
+    Window(Window),
+    Denoise(Denoise),
+}
+
+/// A node that advances a token at a time: its prompt, what it has computed and said, and the pages of both.
+#[derive(Debug)]
+struct Autoregressive {
+    tokens: Vec<i32>,
+    num_computed_tokens: usize,
+    pages: Vec<PageId>,
+    /// Position of `pages[0]`: a multiple of tokens per page, 0 until a context bound frees pages.
+    base: usize,
+    state: Vec<PageId>,
+    /// Full blocks already published to the content index.
+    indexed: usize,
+    hashes: Vec<u64>,
+    /// What the first block's hash starts from (`build`).
+    seed: u64,
+    generated: u32,
+    sampling: SamplingParams,
+    reading: Option<Reading>,
+    cond: Option<Payload>,
+    done: bool,
+}
+
+/// A node that advances over a window of its input: how far it has read.
+#[derive(Debug)]
+struct Window {
+    consumed: u64,
+    cond: Option<Payload>,
+    done: bool,
+}
+
+/// A node that denoises its state a fixed number of times: which step it is at, and the state's pages.
+#[derive(Debug)]
+struct Denoise {
+    denoise_step: u32,
+    pages: Vec<PageId>,
+    cond: Option<Payload>,
+    done: bool,
 }
 
 impl NodeState {
     fn done(&self) -> bool {
         match self {
-            NodeState::Autoregressive { done, .. }
-            | NodeState::Window { done, .. }
-            | NodeState::Denoise { done, .. } => *done,
+            NodeState::Autoregressive(Autoregressive { done, .. })
+            | NodeState::Window(Window { done, .. })
+            | NodeState::Denoise(Denoise { done, .. }) => *done,
         }
     }
 }
@@ -654,13 +667,13 @@ fn holes(tokens: &[i32], num_computed_tokens: usize, reading: &Reading) -> Optio
 /// A node that reads a stream with nothing left to read and nothing left to say: its input closed where
 /// it consumed, no placeholders pending, and it stopped (or read nothing, its prompt run).
 fn settled(session: &Session, n: usize) -> bool {
-    let NodeState::Autoregressive {
+    let NodeState::Autoregressive(Autoregressive {
         tokens,
         num_computed_tokens,
         reading: Some(r),
         done: false,
         ..
-    } = &session.nodes[n]
+    }) = &session.nodes[n]
     else {
         return false;
     };
@@ -728,13 +741,13 @@ fn prompt_of(tokens: &[i32], generated: u32, reading: &Option<Reading>) -> usize
 /// ever keep (`kept`; every position it has, where its stepper keeps no window).
 fn steady(spec: &Manifest, node: &NodeState) -> Resource {
     let context = match node {
-        NodeState::Autoregressive {
+        NodeState::Autoregressive(Autoregressive {
             tokens,
             generated,
             sampling,
             reading,
             ..
-        } => kept(
+        }) => kept(
             spec,
             prompt_of(tokens, *generated, reading),
             sampling.max_new as usize,
@@ -802,7 +815,7 @@ fn pages_at(input: &Stream, from: u64, n: u64) -> Vec<PageId> {
 
 /// Output positions a window node has made per step so far (0 before its first).
 fn window_rate(state: &NodeState, out: &Stream, stride: u64) -> u64 {
-    let NodeState::Window { consumed, .. } = state else {
+    let NodeState::Window(Window { consumed, .. }) = state else {
         return 0;
     };
     out.head()
@@ -819,7 +832,7 @@ fn window_out(state: &NodeState, out: &Stream, stride: u64, pos: u64) -> u64 {
 /// way.  For a position not yet made, the first the next step consumes, and a stride more for every
 /// step's worth beyond it.
 fn window_in(state: &NodeState, out: &Stream, stride: u64, pos: u64) -> u64 {
-    let NodeState::Window { consumed, .. } = state else {
+    let NodeState::Window(Window { consumed, .. }) = state else {
         return 0;
     };
     let per_step = window_rate(state, out, stride);

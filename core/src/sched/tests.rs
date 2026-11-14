@@ -814,11 +814,11 @@ fn running_request_preempts_a_newer_one_when_memory_runs_out() {
     };
     assert_eq!(pages.len(), 5);
     let session = &s.sessions[&2];
-    let NodeState::Autoregressive {
+    let NodeState::Autoregressive(Autoregressive {
         num_computed_tokens,
         pages,
         ..
-    } = &session.nodes[0]
+    }) = &session.nodes[0]
     else {
         panic!()
     };
@@ -1188,7 +1188,7 @@ fn deadline_propagates_upstream() {
         pipeline: window_pipeline(),
         steppers: vec![0, 1],
         nodes: vec![
-            NodeState::Autoregressive {
+            NodeState::Autoregressive(Autoregressive {
                 tokens: vec![1],
                 num_computed_tokens: 1,
                 pages: vec![],
@@ -1202,12 +1202,12 @@ fn deadline_propagates_upstream() {
                 reading: None,
                 cond: None,
                 done: false,
-            },
-            NodeState::Window {
+            }),
+            NodeState::Window(Window {
                 consumed: 0,
                 cond: None,
                 done: false,
-            },
+            }),
         ],
         streams: vec![
             Stream::new(4, 1, None),
@@ -1229,7 +1229,7 @@ fn deadline_propagates_upstream() {
     session.streams[1]
         .push(Payload::Bytes(vec![0, 0]), 2)
         .unwrap();
-    if let NodeState::Window { consumed, .. } = &mut session.nodes[1] {
+    if let NodeState::Window(Window { consumed, .. }) = &mut session.nodes[1] {
         *consumed = 2;
     }
     // Token 2 goes to the window's step 1, whose output starts at position 2 -> 2 s.
@@ -1282,19 +1282,19 @@ fn truncate_rolls_back_generation_and_consumers() {
     }
     s.drain_events(0);
     let session = &s.sessions[&1];
-    let NodeState::Autoregressive { generated, .. } = &session.nodes[0] else {
+    let NodeState::Autoregressive(Autoregressive { generated, .. }) = &session.nodes[0] else {
         panic!()
     };
     assert!(*generated >= 3, "generated {generated}");
     s.truncate(1, 0, 1).unwrap();
     let session = &s.sessions[&1];
-    let NodeState::Autoregressive {
+    let NodeState::Autoregressive(Autoregressive {
         tokens,
         generated,
         num_computed_tokens,
         done,
         ..
-    } = &session.nodes[0]
+    }) = &session.nodes[0]
     else {
         panic!()
     };
@@ -1304,7 +1304,7 @@ fn truncate_rolls_back_generation_and_consumers() {
     );
     assert!(*num_computed_tokens <= 4);
     assert_eq!(session.streams[0].head(), 1);
-    let NodeState::Window { consumed, .. } = &session.nodes[1] else {
+    let NodeState::Window(Window { consumed, .. }) = &session.nodes[1] else {
         panic!()
     };
     assert_eq!(*consumed, 0);

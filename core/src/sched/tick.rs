@@ -94,7 +94,7 @@ impl Scheduler {
             }
             // A running session that cannot grow its KV preempts a newer one
             // rather than stalling; admission of new work just waits.
-            let running = matches!(self.sessions[&id].nodes[n], NodeState::Autoregressive { num_computed_tokens, .. } if num_computed_tokens > 0);
+            let running = matches!(self.sessions[&id].nodes[n], NodeState::Autoregressive(Autoregressive { num_computed_tokens, .. }) if num_computed_tokens > 0);
             let step = match self.make_step(id, n, &spec, room) {
                 Some(r) => r,
                 None if running => {
@@ -226,11 +226,11 @@ impl Scheduler {
     /// A node whose input closed before its prompt was whole can never run.
     fn starved(session: &Session) -> Option<String> {
         for (n, node) in session.nodes.iter().enumerate() {
-            if let NodeState::Autoregressive {
+            if let NodeState::Autoregressive(Autoregressive {
                 num_computed_tokens: 0,
                 reading: Some(reading),
                 ..
-            } = node
+            }) = node
             {
                 let (_, input) = input_of(session, n);
                 if input.closed().is_some() && input.head() < reading.warmup {
@@ -256,24 +256,24 @@ impl Scheduler {
             for n in 0..session.nodes.len() {
                 let per_element = self.steppers[session.steppers[n]].spec.per_element;
                 let input = match &session.nodes[n] {
-                    NodeState::Autoregressive {
+                    NodeState::Autoregressive(Autoregressive {
                         tokens,
                         num_computed_tokens,
                         reading: Some(_),
                         done: false,
                         ..
-                    } if per_element != 1 || *num_computed_tokens == tokens.len() => {
+                    }) if per_element != 1 || *num_computed_tokens == tokens.len() => {
                         &session.streams[session.pipeline.nodes[n].inputs[0]]
                     }
                     _ => continue,
                 };
-                let NodeState::Autoregressive {
+                let NodeState::Autoregressive(Autoregressive {
                     tokens,
                     num_computed_tokens,
                     reading: Some(r),
                     sampling,
                     ..
-                } = &mut session.nodes[n]
+                }) = &mut session.nodes[n]
                 else {
                     unreachable!()
                 };
@@ -347,11 +347,11 @@ impl Scheduler {
                     start = start.min(d.saturating_sub(self.upstream(session, n)));
                     // The step as it will be made: with the context the node has now, not all it may come to.
                     let context = match &session.nodes[n] {
-                        NodeState::Autoregressive {
+                        NodeState::Autoregressive(Autoregressive {
                             num_computed_tokens,
                             base,
                             ..
-                        } => num_computed_tokens - base,
+                        }) => num_computed_tokens - base,
                         _ => 0,
                     };
                     rows += a_step(&s.spec, context as u64);
@@ -370,14 +370,14 @@ impl Scheduler {
         let outputs = &session.pipeline.nodes[n].outputs;
         let main = &session.streams[outputs[0]];
         match &session.nodes[n] {
-            NodeState::Autoregressive {
+            NodeState::Autoregressive(Autoregressive {
                 tokens,
                 num_computed_tokens,
                 sampling,
                 reading,
                 done,
                 ..
-            } => {
+            }) => {
                 if *done || *num_computed_tokens >= tokens.len() {
                     return false;
                 }
@@ -412,7 +412,7 @@ impl Scheduler {
                 let will_sample = sampling.max_new > 0;
                 (!will_sample || main.credit() >= 1) && room
             }
-            NodeState::Window { done, .. } => {
+            NodeState::Window(Window { done, .. }) => {
                 if *done {
                     return false;
                 }
@@ -422,7 +422,7 @@ impl Scheduler {
                 else {
                     unreachable!()
                 };
-                let NodeState::Window { consumed, .. } = &session.nodes[n] else {
+                let NodeState::Window(Window { consumed, .. }) = &session.nodes[n] else {
                     unreachable!()
                 };
                 let pending = input.pending(reader);
@@ -430,7 +430,7 @@ impl Scheduler {
                 (pending >= window_step(stride, first, *consumed) || input.closed().is_some())
                     && main.credit() >= 1
             }
-            NodeState::Denoise { cond, done, .. } => {
+            NodeState::Denoise(Denoise { cond, done, .. }) => {
                 // A node that reads streams sees all of them at every step: it waits for every one to close.
                 let whole = session.pipeline.nodes[n]
                     .inputs
@@ -455,7 +455,7 @@ impl Scheduler {
         } = spec.advance
         {
             let session = &self.sessions[&id];
-            let NodeState::Window { consumed, cond, .. } = &session.nodes[n] else {
+            let NodeState::Window(Window { consumed, cond, .. }) = &session.nodes[n] else {
                 unreachable!()
             };
             let (reader, input) = input_of(session, n);
@@ -510,12 +510,12 @@ impl Scheduler {
                 })
                 .collect();
             let session = self.sessions.get_mut(&id).unwrap();
-            let NodeState::Denoise {
+            let NodeState::Denoise(Denoise {
                 denoise_step,
                 pages,
                 cond,
                 ..
-            } = &mut session.nodes[n]
+            }) = &mut session.nodes[n]
             else {
                 unreachable!()
             };
@@ -546,12 +546,12 @@ impl Scheduler {
         let (read_pages, chunk_end): (Option<Vec<PageId>>, Option<usize>) = {
             let session = &self.sessions[&id];
             match &session.nodes[n] {
-                NodeState::Autoregressive {
+                NodeState::Autoregressive(Autoregressive {
                     tokens,
                     num_computed_tokens,
                     reading: Some(reading),
                     ..
-                } => {
+                }) => {
                     let (_, input) = input_of(session, n);
                     if let Some(scope) = holes(tokens, *num_computed_tokens, reading) {
                         // The pages of the placeholders in this chunk, in order.
@@ -580,7 +580,7 @@ impl Scheduler {
         let session = self.sessions.get_mut(&id).unwrap();
         let outputs = &session.pipeline.nodes[n].outputs;
         match &mut session.nodes[n] {
-            NodeState::Autoregressive {
+            NodeState::Autoregressive(Autoregressive {
                 tokens,
                 num_computed_tokens,
                 pages,
@@ -592,7 +592,7 @@ impl Scheduler {
                 reading,
                 cond,
                 ..
-            } => {
+            }) => {
                 let (class, tpp) = (spec.kv_class.unwrap(), spec.tokens_per_page);
                 if let Some((state_class, n_pages)) = spec.state_pages {
                     if state.is_empty() {
@@ -711,7 +711,9 @@ impl Scheduler {
                 };
                 Some((kind, res))
             }
-            NodeState::Window { .. } | NodeState::Denoise { .. } => unreachable!("handled above"),
+            NodeState::Window(Window { .. }) | NodeState::Denoise(Denoise { .. }) => {
+                unreachable!("handled above")
+            }
         }
     }
 
@@ -724,12 +726,12 @@ impl Scheduler {
         }
         if let StepKind::Autoregressive { .. } = kind {
             let (class, tpp) = (spec.kv_class.unwrap(), spec.tokens_per_page);
-            if let NodeState::Autoregressive {
+            if let NodeState::Autoregressive(Autoregressive {
                 num_computed_tokens,
                 pages,
                 base,
                 ..
-            } = &mut session.nodes[n]
+            }) = &mut session.nodes[n]
             {
                 let need = num_computed_tokens.div_ceil(tpp as usize) - *base / tpp as usize;
                 for p in pages.drain(need..) {

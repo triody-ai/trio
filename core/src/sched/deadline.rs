@@ -67,17 +67,17 @@ impl Scheduler {
         let spec = &self.steppers[session.steppers[n]].spec;
         let more = match (&session.nodes[n], spec.advance) {
             (
-                NodeState::Denoise { denoise_step, .. },
+                NodeState::Denoise(Denoise { denoise_step, .. }),
                 Advance::Denoise {
                     num_inference_steps,
                 },
             ) => num_inference_steps.saturating_sub(denoise_step + 1) as u64,
             (
-                NodeState::Autoregressive {
+                NodeState::Autoregressive(Autoregressive {
                     tokens,
                     num_computed_tokens,
                     ..
-                },
+                }),
                 _,
             ) => (tokens.len().saturating_sub(*num_computed_tokens) as u64)
                 .div_ceil(spec.max_num_batched_tokens.max(1) as u64)
@@ -95,16 +95,16 @@ impl Scheduler {
             (_, Advance::Window { stride, .. }) => window_out(&session.nodes[m], main, stride, pos),
             // One token a position: the prompt yields output 0, every later position one more.
             (
-                NodeState::Autoregressive {
+                NodeState::Autoregressive(Autoregressive {
                     reading: Some(r), ..
-                },
+                }),
                 _,
             ) if spec.per_element == 1 => pos.saturating_sub(r.warmup.saturating_sub(1)),
             // What it says of an element comes after what it has said: from its next output on.
             (
-                NodeState::Autoregressive {
+                NodeState::Autoregressive(Autoregressive {
                     reading: Some(_), ..
-                },
+                }),
                 _,
             ) => main.head(),
             _ => 0,
@@ -119,9 +119,9 @@ impl Scheduler {
         match (&session.nodes[n], spec.advance) {
             (_, Advance::Window { stride, .. }) => window_in(&session.nodes[n], main, stride, pos),
             (
-                NodeState::Autoregressive {
+                NodeState::Autoregressive(Autoregressive {
                     reading: Some(r), ..
-                },
+                }),
                 _,
             ) => {
                 if pos >= main.head() {

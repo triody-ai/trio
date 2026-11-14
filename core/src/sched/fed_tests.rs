@@ -720,11 +720,11 @@ fn truncating_into_a_node_that_reads_pages_refuses_before_rewinding_anything() {
     let session = &s.sessions[&1];
     assert!(matches!(
         session.nodes[e],
-        NodeState::Window {
+        NodeState::Window(Window {
             consumed: 2,
             done: true,
             ..
-        }
+        })
     ));
     assert_eq!(session.streams[embeds].head(), 2);
     assert_eq!(s.schedule(0).len(), 1);

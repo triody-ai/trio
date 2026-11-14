@@ -107,7 +107,7 @@ impl Scheduler {
             let spec = &self.steppers[session.steppers[n]].spec;
             let outputs = &session.pipeline.nodes[n].outputs;
             let (kv, state, emits) = match node {
-                NodeState::Autoregressive {
+                NodeState::Autoregressive(Autoregressive {
                     tokens,
                     pages,
                     state,
@@ -115,7 +115,7 @@ impl Scheduler {
                     sampling,
                     reading,
                     ..
-                } => {
+                }) => {
                     let prompt = prompt_of(tokens, *generated, reading);
                     (
                         kv_bound(spec, prompt, sampling.max_new as usize)
@@ -124,8 +124,8 @@ impl Scheduler {
                         outputs.get(1),
                     )
                 }
-                NodeState::Denoise { pages, .. } => (None, pages.len(), None),
-                NodeState::Window { .. } => (None, 0, outputs.first()),
+                NodeState::Denoise(Denoise { pages, .. }) => (None, pages.len(), None),
+                NodeState::Window(Window { .. }) => (None, 0, outputs.first()),
             };
             owed.extend(kv);
             if let Some((class, most)) = spec.state_pages {
@@ -241,7 +241,7 @@ impl Scheduler {
                     let seed = seed.finish();
                     let plain = tokens.iter().position(|&t| t < 0).unwrap_or(tokens.len());
                     let hashes = block_hashes(&tokens[..plain], tpp as usize, 0, &[], seed);
-                    NodeState::Autoregressive {
+                    NodeState::Autoregressive(Autoregressive {
                         tokens,
                         num_computed_tokens: 0,
                         pages: Vec::new(),
@@ -255,22 +255,22 @@ impl Scheduler {
                         reading,
                         cond,
                         done: false,
-                    }
+                    })
                 }
                 Advance::Window { .. } if !reads => {
                     return Err(format!("node {} has no stream to step over", node.name))
                 }
-                Advance::Window { .. } => NodeState::Window {
+                Advance::Window { .. } => NodeState::Window(Window {
                     consumed: 0,
                     cond,
                     done: false,
-                },
-                Advance::Denoise { .. } => NodeState::Denoise {
+                }),
+                Advance::Denoise { .. } => NodeState::Denoise(Denoise {
                     denoise_step: 0,
                     pages: Vec::new(),
                     cond: cond.or_else(|| prompts.get(&n).cloned()),
                     done: false,
-                },
+                }),
             };
             steppers.push(stepper);
             nodes.push(state);
