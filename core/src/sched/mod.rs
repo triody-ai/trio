@@ -18,14 +18,17 @@ use std::hash::{Hash, Hasher};
 use crate::cost::{CostModel, Resource};
 use crate::count::Counts;
 use crate::page::{Arena, ClassId, OutOfMemory, PageId};
-use crate::pipeline::Pipeline;
+use crate::pipeline::{Node, Pipeline};
 use crate::stream::{Clock, Element, Payload, Stream};
 
+mod autoregressive;
 mod complete;
 mod deadline;
+mod denoise;
 mod door;
 mod rewind;
 mod tick;
+mod window;
 
 pub type SessionId = u64;
 pub type StepperId = usize;
@@ -380,6 +383,13 @@ impl Reading {
     fn quiet(&self, per_element: u32) -> bool {
         self.consumed == 0 || self.stopped || (per_element > 0 && self.said >= per_element)
     }
+}
+
+/// What a step's output, applied, leaves the scheduler to do for any node: how far its input is now read, if it
+/// reads one as it goes, and whether it is done.
+struct Applied {
+    consumed_input: Option<u64>,
+    finished: bool,
 }
 
 /// A node of a session, by the way its stepper advances it: each way is a type, with what it keeps.
