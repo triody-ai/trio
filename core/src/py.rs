@@ -57,7 +57,7 @@ fn payload_to_py(py: Python<'_>, p: &Payload) -> PyResult<Py<PyAny>> {
 }
 
 fn payload_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Payload> {
-    let t = obj.downcast::<PyTuple>()?;
+    let t = obj.cast::<PyTuple>()?;
     let tag: String = t.get_item(0)?.extract()?;
     match tag.as_str() {
         "tokens" => Ok(Payload::Tokens(t.get_item(1)?.extract()?)),
@@ -66,7 +66,7 @@ fn payload_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Payload> {
             pages: t.get_item(2)?.extract()?,
         }),
         "bytes" => Ok(Payload::Bytes(
-            t.get_item(1)?.downcast::<PyBytes>()?.as_bytes().to_vec(),
+            t.get_item(1)?.cast::<PyBytes>()?.as_bytes().to_vec(),
         )),
         other => Err(PyValueError::new_err(format!(
             "unknown payload tag {other}"
@@ -78,7 +78,7 @@ fn elements_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Vec<(Payload, u64)>> {
     let mut elems = Vec::new();
     for e in obj.try_iter()? {
         let e = e?;
-        let e = e.downcast::<PyTuple>()?;
+        let e = e.cast::<PyTuple>()?;
         elems.push((payload_from_py(&e.get_item(0)?)?, e.get_item(1)?.extract()?));
     }
     Ok(elems)
@@ -145,7 +145,7 @@ fn pipeline_from_py(d: &Bound<'_, PyDict>) -> PyResult<Pipeline> {
     let mut pipeline = Pipeline::default();
     for s in item(d, "streams")?.try_iter()? {
         let s = s?;
-        let s = s.downcast::<PyDict>()?;
+        let s = s.cast::<PyDict>()?;
         pipeline.streams.push(Stream {
             name: item(s, "name")?.extract()?,
             buffer: s.get_item("buffer")?.map_or(Ok(1 << 20), |v| v.extract())?,
@@ -159,7 +159,7 @@ fn pipeline_from_py(d: &Bound<'_, PyDict>) -> PyResult<Pipeline> {
     let mut nodes = Vec::new();
     for n in item(d, "nodes")?.try_iter()? {
         let n = n?;
-        let n = n.downcast::<PyDict>()?;
+        let n = n.cast::<PyDict>()?;
         let inputs: Vec<String> = n
             .get_item("inputs")?
             .map_or(Ok(Vec::new()), |v| v.extract())?;
@@ -198,7 +198,7 @@ fn by_index<T>(
 
 /// One step of a batch.  Only the fields of its `kind` are set.
 #[pyclass(frozen, get_all, module = "cesium._core")]
-pub struct Step {
+pub(crate) struct Step {
     pub session: u64,
     pub node: usize,
     /// How its node advances: "autoregressive" | "window" | "denoise"
@@ -235,7 +235,7 @@ pub struct Step {
 }
 
 #[pyclass(frozen, get_all, module = "cesium._core")]
-pub struct Batch {
+pub(crate) struct Batch {
     pub id: u64,
     pub stepper: usize,
     pub steps: Vec<Py<Step>>,
@@ -346,7 +346,7 @@ fn step_to_py(py: Python<'_>, r: &crate::sched::Step) -> PyResult<Py<Step>> {
 }
 
 #[pyclass(module = "cesium._core")]
-pub struct PyScheduler {
+pub(crate) struct PyScheduler {
     inner: Scheduler,
     /// The events' types (cesium.events): tuples whose places have names.
     output: Py<PyAny>,
@@ -561,7 +561,7 @@ impl PyScheduler {
         let stream = |name: &str| pipeline.find(name);
         let prompts = by_index(Some(prompts), node, "node", payload_from_py)?;
         let sampling = by_index(sampling, node, "node", |v| {
-            sampling_from_py(v.downcast::<PyDict>()?)
+            sampling_from_py(v.cast::<PyDict>()?)
         })?;
         let conds = by_index(conds, node, "node", payload_from_py)?;
         // A clock is (start_ns, rate, lead_ns); None dates nothing.
