@@ -2,7 +2,8 @@
 
 Each HTTP request becomes one engine session (`Session`); its events come back through an asyncio queue.  The
 API owns text: tokenizing, chat templates, stop strings, detokenizing.  The engine only ever sees tokens.  A
-call over /v1/realtime is `calls.py`'s, and `create_app` gives it its route.
+call is `calls.py`'s, over a WebSocket (/v1/realtime) or over WebRTC (/v1/realtime/calls, `rtc.py`), and
+`create_app` gives each its route.
 """
 
 from __future__ import annotations
@@ -541,9 +542,18 @@ async def journal(server: Server, request: Request):
     return JSONResponse(out)
 
 
+async def webrtc(server: Server, request: Request):
+    """POST /v1/realtime/calls: a call over WebRTC (`rtc.py`), the wire of a browser across the internet."""
+    try:
+        from . import rtc
+    except ImportError:
+        return refuse("calls over WebRTC need aiortc: pip install 'cesium-engine[duplex]'", 501)
+    return await rtc.offer(server, request)
+
+
 def create_app(server: Server, api_key: str | None = None) -> Starlette:
     """The app of a server: every server's front (`front.app`), and behind it this server's routes, each a function
-    above (or `calls.realtime`) handed the server."""
+    above (or `calls.realtime`, a call over a WebSocket) handed the server."""
     app = front.app(
         server.engine,
         [
@@ -554,6 +564,7 @@ def create_app(server: Server, api_key: str | None = None) -> Starlette:
             Route("/v1/audio/speech", partial(speech, server), methods=["POST"]),
             Route("/v1/images/generations", partial(images, server), methods=["POST"]),
             WebSocketRoute("/v1/realtime", partial(realtime, server)),
+            Route("/v1/realtime/calls", partial(webrtc, server), methods=["POST"]),
         ],
         api_key,
     )

@@ -460,6 +460,15 @@ def main(argv: list[str] | None = None) -> None:
         "Unless said, any",
     )
     s.add_argument(
+        "--ice-server",
+        action="append",
+        metavar="URL",
+        help="a STUN or TURN server calls over WebRTC (/v1/realtime/calls) reach their callers through; may be "
+        "given again.  A machine that cannot take UDP from the internet (a pod behind a TCP proxy, a node "
+        "behind a login node) needs a TURN relay: turn:USER:PASS@HOST:3478?transport=tcp.  Unless said, a "
+        "public STUN server",
+    )
+    s.add_argument(
         "--shutdown-timeout",
         type=float,
         default=30.0,

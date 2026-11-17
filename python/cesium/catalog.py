@@ -69,7 +69,7 @@ ROWS = (
         "personaplex",
         "Full-duplex speech: a call, both sides at once",
         "nvidia/personaplex-7b-v1",
-        ("/v1/realtime",),
+        ("/v1/realtime", "/v1/realtime/calls"),
         pipelines.personaplex,
         file="tokenizer-e351c8d8-checkpoint125.safetensors",
         model_types=("personaplex",),

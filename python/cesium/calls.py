@@ -1,7 +1,8 @@
 """Full-duplex calls, in the shape of the OpenAI Realtime protocol.
 
-A call comes over a wire: a WebSocket (/v1/realtime, `realtime` here) is one.  Whatever carries it, it is a
-`Line`: who is let in, what a call is told, and how it ends.  `Mic` is a call's microphone
+A call comes over one of two wires: a WebSocket (/v1/realtime, `realtime` here), the wire of a client beside the
+server, or WebRTC (/v1/realtime/calls, `rtc.py`), the wire of a browser across the internet.  Either way it is a
+`Line`: who is let in, what a call is told, and how it ends, whatever carries it.  `Mic` is a call's microphone
 as the server hears it, a frame as each beat takes one (the beat is `Server.beat`), and `duplex_out` is what the
 model says on a call, to the client as it comes.
 """
@@ -74,6 +75,7 @@ class Line:
         self.duplex, self.period = server.duplex, server.frame / server.sample_rate
         self.lm, self.source = _lm(server.duplex_pipeline), server.duplex_pipeline.inputs[0].name
         self.call: Session | None = None
+        self.up = False  # the call on it is picked up: the model has read its prompt (`Server.picked_up`)
         self.listener: asyncio.Task | None = None  # reads the call out to its client (`duplex_out`)
         self.mic = self.microphone()  # a call's own: a line that makes another call has another
         self.since = time.monotonic()  # when the line last began something: it opened, a call began on it, or hung up
@@ -107,7 +109,7 @@ class Line:
         """One message of the client's, done.  Whether the line goes on: it does not past a call it could not
         begin."""
         if self.call is not None and not self.call.open:
-            self.call = None  # the server let go of it (it failed): the line is free for another
+            self.call, self.up = None, False  # the server let go of it (it failed): the line is free for another
         on_a_call = self.call is not None
         if kind == "session.update" and not on_a_call:
             return await self.begin(msg.get("session", {}))
@@ -158,6 +160,7 @@ class Line:
             self.call = None
             await _say(self.wire, _error("late"), close=1013)
             return False
+        self.up = True
         self.listener = asyncio.ensure_future(duplex_out(self.wire, call, duplex, self.speak))
         self.watching.cancel()  # a call has begun, and may have an end sooner than the line's silence
         self.watching = asyncio.ensure_future(self.watch())
@@ -196,7 +199,7 @@ class Line:
         if rest:
             server.engine.append_all([(call.id, self.source, rest)])
         server.engine.close(call.id, self.source)
-        self.call, self.since = None, time.monotonic()
+        self.call, self.up, self.since = None, False, time.monotonic()
 
     async def watch(self) -> None:
         """What a line may not do for ever: say nothing, and go on.  It sleeps until the sooner of the two

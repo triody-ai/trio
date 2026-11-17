@@ -19,6 +19,7 @@ A server serves one model. The `model` field of a request is not read.
 | [`POST /v1/images/generations`](#v1imagesgenerations) | DiT |
 | [`/v1/videos`](#v1videos) | MiniMax-H3 |
 | [`WS /v1/realtime`](#v1realtime) | PersonaPlex |
+| [`POST /v1/realtime/calls`](#v1realtimecalls) | PersonaPlex |
 
 The server serves the API and nothing else. The pages for a browser are
 the [playground](../get_started/playground.md), a client of this API like
@@ -330,6 +331,9 @@ with the video.
 ## /v1/realtime
 
 A call, over a WebSocket, in the shape of OpenAI's Realtime protocol.
+A WebSocket is the wire of a client near the server: a voice-agent
+framework, a telephony gateway, a benchmark. A browser across the
+internet calls over [WebRTC](#v1realtimecalls).
 Every message is a JSON object with a `type`. Audio both ways is PCM16,
 24 kHz, mono, in base64. Both directions flow at once.
 
@@ -438,3 +442,80 @@ A call still open when the time is up gets an `error` whose
 `error.code` is `closing`, with `"retryable": true`, and its socket is
 closed with code 1001: the server went away, and another will take the
 call.
+
+## /v1/realtime/calls
+
+A call over WebRTC, as OpenAI's Realtime API takes one from a browser. It
+is the call of [/v1/realtime](#v1realtime), on another wire: the same
+events, the same door, the same errors.
+
+Across the internet a WebSocket is not on time. It is TCP, and on a long
+path one lost packet holds back every packet after it until it has been
+sent again, so the microphone's frames come hundreds of milliseconds late
+at once and the call misses the beats they were for. WebRTC carries the
+audio over UDP: a lost packet is lost, and nothing after it waits. The
+server puts silence where it was, so the call does not move; the browser
+rides out the jitter on the way down, hides what was lost and cancels
+the echo of the caller's room.
+
+### Setting it up
+
+`POST` the caller's SDP offer. The answer is the server's, `201`,
+`application/sdp`, with the call's `Location`:
+
+```js
+const pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.cloudflare.com:3478" }] });
+pc.addTrack(microphone.getAudioTracks()[0], microphone);
+const events = pc.createDataChannel("oai-events");
+pc.ontrack = (e) => { audio.srcObject = e.streams[0]; };
+await pc.setLocalDescription(await pc.createOffer());
+// wait for ICE gathering to complete: the server does not trickle
+const answer = await fetch("http://localhost:8000/v1/realtime/calls", {
+  method: "POST", headers: { "Content-Type": "application/sdp" }, body: pc.localDescription.sdp,
+});
+await pc.setRemoteDescription({ type: "answer", sdp: await answer.text() });
+events.onopen = () => events.send(JSON.stringify({ type: "session.update", session: { voice: "NATF2" } }));
+```
+
+The body is the offer as `application/sdp`, or `multipart/form-data` with
+the offer as `sdp` and the session as `session` (a JSON object, what
+`session.update` would hold): then the call begins as the channel opens,
+with nothing more said. An offer with no audio is a 400; one of another
+type, a 415; a server without a full-duplex model answers 404, and one
+without WebRTC installed (`pip install 'cesium-engine[duplex]'`) 501.
+
+### The call
+
+- **Audio** is an Opus track each way. The caller's microphone is the
+  call's from when it is picked up (`session.updated` with its `voice`):
+  what it heard while the line rang is not answered. The model's voice is
+  a track that plays from the call's start, silent until it speaks.
+- **Events** are JSON on the data channel the caller opens, and are
+  [/v1/realtime's](#v1realtime): `session.created` first, `session.update`
+  to begin, `session.updated`, `response.output_audio_transcript.delta`,
+  `error`, `response.done`. The audio is the tracks', so
+  `input_audio_buffer.append` and `response.output_audio.delta` have no
+  use here.
+- **Hanging up** is closing the peer connection, or the data channel.
+  Where a WebSocket would be closed with a code, the server closes the
+  peer connection, after the `error` that says why. A caller that finds
+  no way to the server in 30 seconds is let go of.
+
+### A way to the server
+
+WebRTC needs UDP between the caller and the server. A server with an
+address the caller can reach and UDP open needs nothing more. One that
+cannot be reached over UDP needs a TURN relay that can: a pod behind a
+TCP proxy, a node behind a login node, a machine behind a firewall that
+lets only TCP in. Name it when the server starts:
+
+```bash
+cesium serve nvidia/personaplex-7b-v1 --ice-server 'turn:USER:PASS@relay.example.com:3478?transport=tcp'
+```
+
+The server reaches the relay over TCP, which between two data centers
+costs nothing; the caller reaches it over UDP, which across the internet
+is the point. The caller's browser needs a STUN server, to find its own
+public address for the relay to let through. `--ice-server` may be given
+more than once; unless it is given, the server asks a public STUN server
+for its own.
