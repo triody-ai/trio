@@ -83,8 +83,8 @@ class Server:
         slot while it is open, so it may not be silent for ever, nor go on for ever unless let: `idle_timeout`,
         seconds it may send no audio, and `max_session_seconds`, seconds it may last (None, or 0: any).
         `ice_servers`: the STUN and TURN servers a call over WebRTC finds its way to its caller through
-        (`rtc.ice_server` reads them); unless said (None), a public STUN server's, and [] is none: the
-        server's own addresses alone."""
+        (`rtc.ice_server` reads them); unless said (None), a public STUN server's if it answers
+        (`rtc.configuration`), and [] is none: the server's own addresses alone."""
         self.idle_timeout, self.max_session_seconds = idle_timeout, max_session_seconds
         self.ice_servers = ice_servers
         row = catalog.BY[pipeline] if pipeline else catalog.find(model)

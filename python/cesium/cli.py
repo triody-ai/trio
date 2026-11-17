@@ -466,7 +466,7 @@ def main(argv: list[str] | None = None) -> None:
         help="a STUN or TURN server calls over WebRTC (/v1/realtime/calls) reach their callers through; may be "
         "given again.  A machine that cannot take UDP from the internet (a pod behind a TCP proxy, a node "
         "behind a login node) needs a TURN relay: turn:USER:PASS@HOST:3478?transport=tcp.  Unless said, a "
-        "public STUN server",
+        "public STUN server, if it answers",
     )
     s.add_argument(
         "--shutdown-timeout",

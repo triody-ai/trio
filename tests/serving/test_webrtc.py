@@ -5,8 +5,10 @@ move the call."""
 
 import asyncio
 import json
+import socket
 import time
 from fractions import Fraction
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -295,6 +297,28 @@ def test_a_voice_is_played_at_its_pace_and_is_silence_without_words():
     assert 0.17 <= took <= 0.25  # ten packets of 20 ms: the first at once, the last 180 ms after it
     assert [f.samples for f in frames] == [480] * 10 and [f.pts for f in frames] == [480 * k for k in range(10)]
     assert any(frames[0].to_ndarray().ravel()) and not any(frames[-1].to_ndarray().ravel())
+
+
+def test_a_stun_server_that_does_not_answer_is_not_waited_for(monkeypatch):
+    """A server told of no ICE server asks a public STUN server for its address, once, and calls without one if
+    it does not answer: a node that lets no UDP out does not wait seconds before every answer it gives."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as quiet:  # a port that takes a request and says nothing
+        quiet.bind(("127.0.0.1", 0))
+        monkeypatch.setattr(rtc, "STUN", f"stun:127.0.0.1:{quiet.getsockname()[1]}")
+        monkeypatch.setattr(rtc, "_stun", None)
+        server = SimpleNamespace(ice_servers=None)
+
+        async def twice():
+            begun = time.monotonic()
+            first = await rtc.configuration(server)
+            took = time.monotonic() - begun
+            second = await rtc.configuration(server)
+            return first, took, second, time.monotonic() - begun - took
+
+        first, took, second, again = asyncio.run(twice())
+    assert first.iceServers == second.iceServers == []
+    assert took < rtc.STUN_S + 0.5 and again < 0.01  # asked once, and not again
+    assert asyncio.run(rtc.configuration(SimpleNamespace(ice_servers=[]))).iceServers == []
 
 
 @pytest.mark.parametrize(

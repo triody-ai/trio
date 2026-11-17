@@ -33,6 +33,7 @@ from urllib.parse import unquote, urlsplit
 
 import av
 import numpy as np
+from aioice import stun
 from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSessionDescription
 from aiortc.jitterbuffer import JitterFrame
 from aiortc.mediastreams import MediaStreamError, MediaStreamTrack
@@ -53,6 +54,11 @@ CONNECT_S = 30.0
 HOLE_S = 0.5
 #: RTP's audio clock for Opus: a packet's timestamp counts samples at this rate, whatever was sampled.
 OPUS_RATE = 48000
+#: The STUN server a server asks for its public address, unless told what to ask (`cesium serve --ice-server`).
+STUN = "stun:stun.l.google.com:19302"
+#: Seconds it has to answer, the first time it is asked.  A server whose network lets no UDP out to it (a node of
+#: a cluster) would otherwise wait out aioice's retries, ten seconds, before every answer it gave a caller.
+STUN_S = 1.0
 
 
 def ice_server(url: str) -> RTCIceServer:
@@ -70,6 +76,49 @@ def ice_server(url: str) -> RTCIceServer:
         raise ValueError(f"a TURN server needs its credentials: turn:USER:PASS@HOST, not {url!r}")
     urlsplit(f"{scheme}://{rest}")  # a host that cannot be read is said so here, not at the first call
     return RTCIceServer(urls=f"{scheme}:{rest}", username=username, credential=credential)
+
+
+async def configuration(server: Server) -> RTCConfiguration:
+    """What a call's peer connection finds its way with: the ICE servers the server was told of; unless told,
+    `STUN` if it answered when it was first asked, and otherwise the server's own addresses alone."""
+    if server.ice_servers is not None:
+        return RTCConfiguration([ice_server(url) for url in server.ice_servers])
+    global _stun
+    if _stun is None:
+        _stun = asyncio.ensure_future(answers(STUN, STUN_S))
+    return RTCConfiguration([ice_server(STUN)] if await _stun else [])
+
+
+_stun: asyncio.Future | None = None  # whether `STUN` answered, asked once a process
+
+
+async def answers(url: str, within: float) -> bool:
+    """Whether the STUN server at `url` answers a binding request within `within` seconds."""
+    host, _, port = url.split(":", 1)[1].partition(":")
+    loop = asyncio.get_running_loop()
+    answered = loop.create_future()
+
+    class Asking(asyncio.DatagramProtocol):
+        def datagram_received(self, data, addr) -> None:
+            if not answered.done():
+                answered.set_result(True)
+
+        def error_received(self, exc) -> None:  # nobody there: the port was refused
+            if not answered.done():
+                answered.set_result(False)
+
+    transport = None
+    try:
+        transport, _ = await asyncio.wait_for(
+            loop.create_datagram_endpoint(Asking, remote_addr=(host, int(port or 3478))), within
+        )
+        transport.sendto(bytes(stun.Message(message_method=stun.Method.BINDING, message_class=stun.Class.REQUEST)))
+        return await asyncio.wait_for(answered, within)
+    except (OSError, asyncio.TimeoutError):
+        return False
+    finally:
+        if transport is not None:
+            transport.close()
 
 
 class Prompt:
@@ -201,8 +250,7 @@ async def offer(server: Server, request: Request) -> Response:
     if not isinstance(sdp, str) or "m=audio" not in sdp:
         return refuse("the offer has no audio to call with")
 
-    said = server.ice_servers
-    pc = RTCPeerConnection(RTCConfiguration(None if said is None else [ice_server(u) for u in said]))
+    pc = RTCPeerConnection(await configuration(server))
     voice, rate = Voice(server.sample_rate), server.sample_rate
     call = Call(server, pc, voice, session)
 

@@ -517,5 +517,7 @@ The server reaches the relay over TCP, which between two data centers
 costs nothing; the caller reaches it over UDP, which across the internet
 is the point. The caller's browser needs a STUN server, to find its own
 public address for the relay to let through. `--ice-server` may be given
-more than once; unless it is given, the server asks a public STUN server
-for its own.
+more than once. Unless it is given, the server asks a public STUN server
+for its own, once: one that has not answered within a second is not
+asked again, and the server offers its own addresses alone, rather than
+keep every caller waiting on a network that lets no UDP out.
