@@ -1,8 +1,9 @@
-"""Full-duplex calls over /v1/realtime: a WebSocket in the shape of the OpenAI Realtime protocol.
+"""Full-duplex calls, in the shape of the OpenAI Realtime protocol.
 
-`realtime` is the handler of a server's lines: who is let in, what a call is told, and how it ends.  `Mic` is a
-call's microphone as the server hears it, a frame as each beat takes one (the beat is `Server.beat`), and
-`duplex_out` is what the model says on a call, to the client as it comes.
+A call comes over a wire: a WebSocket (/v1/realtime, `realtime` here) is one.  Whatever carries it, it is a
+`Line`: who is let in, what a call is told, and how it ends.  `Mic` is a call's microphone
+as the server hears it, a frame as each beat takes one (the beat is `Server.beat`), and `duplex_out` is what the
+model says on a call, to the client as it comes.
 """
 
 from __future__ import annotations
@@ -33,31 +34,11 @@ async def realtime(server: Server, ws: WebSocket):
         await ws.close(code=1008, reason="server has no full-duplex model")
         return
     await ws.accept()
-    # What the line can be asked for, before it is asked: the model's own account of itself.
-    await ws.send_text(
-        json.dumps(
-            {
-                "type": "session.created",
-                "session": {
-                    "object": "realtime.session",
-                    "model": server.model,
-                    "voices": server.voices,
-                    "capabilities": server.duplex.capabilities,
-                },
-            }
-        )
-    )
     line = Line(server, ws)
+    await line.greet()
     try:
         while ws.application_state == WebSocketState.CONNECTED:  # until the server hangs up, or the client does
-            text = await ws.receive_text()
-            try:
-                msg = json.loads(text)
-                kind = msg["type"]
-            except (ValueError, TypeError, KeyError):
-                await _say(ws, _error("invalid_event", "a message is a JSON object with a type"))
-                continue
-            if not await line.take(kind, msg):
+            if not await line.read(await ws.receive_text()):
                 return
     except WebSocketDisconnect:
         pass
@@ -74,12 +55,22 @@ NOT_DONE = {
 }
 
 
-class Line:
-    """A line: one WebSocket, and the call on it, from when it says who is being called until it hangs up.  A
-    line may make one call after another; it may not say nothing for ever, nor go on for ever (`watch`)."""
+async def _delta(wire, pcm: bytes) -> None:
+    """The model's voice as a WebSocket carries it: an event of base64 PCM16."""
+    await wire.send_text(json.dumps({"type": "response.output_audio.delta", "delta": base64.b64encode(pcm).decode()}))
 
-    def __init__(self, server: Server, ws: WebSocket):
-        self.server, self.ws = server, ws
+
+class Line:
+    """A line: one wire, and the call on it, from when it says who is being called until it hangs up.  A line
+    may make one call after another; it may not say nothing for ever, nor go on for ever (`watch`).
+
+    The wire is whatever says a call's events and hangs up on it, `send_text(str)` and `close(code)`: a WebSocket
+    is one as it is.  `speak(pcm)` is how the model's voice goes out on it: as events on a WebSocket (the
+    default), as an audio track over WebRTC.  The microphone comes in by `heard`, however the wire carried it."""
+
+    def __init__(self, server: Server, wire, speak=None):
+        self.server, self.wire = server, wire
+        self.speak = speak or (lambda pcm: _delta(wire, pcm))
         self.duplex, self.period = server.duplex, server.frame / server.sample_rate
         self.lm, self.source = _lm(server.duplex_pipeline), server.duplex_pipeline.inputs[0].name
         self.call: Session | None = None
@@ -88,8 +79,29 @@ class Line:
         self.since = time.monotonic()  # when the line last began something: it opened, a call began on it, or hung up
         self.watching = asyncio.ensure_future(self.watch())
 
+    async def greet(self) -> None:
+        """What the line can be asked for, before it is asked: the model's own account of itself."""
+        server = self.server
+        session = {
+            "object": "realtime.session",
+            "model": server.model,
+            "voices": server.voices,
+            "capabilities": server.duplex.capabilities,
+        }
+        await self.wire.send_text(json.dumps({"type": "session.created", "session": session}))
+
     def microphone(self) -> Mic:
-        return Mic(2 * self.server.frame, lambda event: self.ws.send_text(json.dumps(event)), self.period)
+        return Mic(2 * self.server.frame, lambda event: self.wire.send_text(json.dumps(event)), self.period)
+
+    async def read(self, text: str) -> bool:
+        """One message of the client's, as the wire carried it.  Whether the line goes on (`take`)."""
+        try:
+            msg = json.loads(text)
+            kind = msg["type"]
+        except (ValueError, TypeError, KeyError):
+            await _say(self.wire, _error("invalid_event", "a message is a JSON object with a type"))
+            return True
+        return await self.take(kind, msg)
 
     async def take(self, kind: str, msg: dict) -> bool:
         """One message of the client's, done.  Whether the line goes on: it does not past a call it could not
@@ -107,7 +119,7 @@ class Line:
             pass  # audio to no call: what a client was still sending as its call ended
         else:
             why = NOT_DONE.get(kind, f"{kind} is not an event this model takes")
-            await _say(self.ws, _error("not_supported", why))
+            await _say(self.wire, _error("not_supported", why))
         return True
 
     async def begin(self, said: dict) -> bool:
@@ -135,33 +147,41 @@ class Line:
         except Refused as refused:
             # One call more than the server keeps on time is refused here, alone: the calls that
             # are open do not hear of it.  1013, try again later: here, or at another server.
-            await _say(self.ws, _error(refused.args[0]), close=1013)
+            await _say(self.wire, _error(refused.args[0]), close=1013)
             return False
         self.call = call
-        call.line, self.since, self.mic = self.ws, call.began, self.microphone()
+        call.line, self.since, self.mic = self.wire, call.began, self.microphone()
         if not await server.picked_up(call):
             # Let in, and no time found to read its prompt: it is refused after all, as late as
             # a line may ring, and the calls that are talking were not made late for it.
             call.close("late")
             self.call = None
-            await _say(self.ws, _error("late"), close=1013)
+            await _say(self.wire, _error("late"), close=1013)
             return False
-        self.listener = asyncio.ensure_future(duplex_out(self.ws, call, duplex))
+        self.listener = asyncio.ensure_future(duplex_out(self.wire, call, duplex, self.speak))
         self.watching.cancel()  # a call has begun, and may have an end sooner than the line's silence
         self.watching = asyncio.ensure_future(self.watch())
-        await self.ws.send_text(
+        await self.wire.send_text(
             json.dumps({"type": "session.updated", "session": {"id": str(call.id), "voice": voice}})
         )
         return True
 
     async def hear(self, msg: dict) -> None:
-        """A piece of the call's microphone: kept until the beat takes a frame of it (`Server.beat`)."""
-        server, call = self.server, self.call
+        """A piece of the call's microphone, as an event says it."""
         try:
-            self.mic.push(base64.b64decode(msg["audio"]))
+            pcm = base64.b64decode(msg["audio"])
         except (KeyError, TypeError, ValueError):
-            await _say(self.ws, _error("invalid_event", "input_audio_buffer.append carries audio: PCM16 in base64"))
+            await _say(self.wire, _error("invalid_event", "input_audio_buffer.append carries audio: PCM16 in base64"))
             return
+        self.heard(pcm)
+
+    def heard(self, pcm: bytes) -> None:
+        """A piece of the call's microphone, PCM16: kept until the beat takes a frame of it (`Server.beat`).  Audio
+        to no call is what a client was still sending as its call ended, or before it began, and goes nowhere."""
+        server, call = self.server, self.call
+        if call is None or not call.open:
+            return
+        self.mic.push(pcm)
         if call.id not in server.mics:  # the beat takes it from here
             server.mics[call.id] = self.mic
             if server.beating is None:
@@ -181,7 +201,7 @@ class Line:
     async def watch(self) -> None:
         """What a line may not do for ever: say nothing, and go on.  It sleeps until the sooner of the two
         could be so and looks then, so a frame that comes costs it nothing."""
-        server, ws = self.server, self.ws
+        server, wire = self.server, self.wire
         while True:
             now, call = time.monotonic(), self.call
             quiet = max(self.since, self.mic.last[1]) + (server.idle_timeout or math.inf) - now
@@ -189,14 +209,14 @@ class Line:
             if quiet <= 0:
                 if call is not None:
                     call.close("idle")
-                return await _say(ws, _error("idle"), close=1008)
+                return await _say(wire, _error("idle"), close=1008)
             if left <= 0:
                 # Told, the call is hung up on as it would hang up itself: the model is heard out first.
                 heard_out = self.listener
-                await _say(ws, _error("session_expired"))
+                await _say(wire, _error("session_expired"))
                 self.hang_up()
                 await asyncio.wait([heard_out], timeout=front.GRACE)
-                return await _say(ws, close=1000)
+                return await _say(wire, close=1000)
             await asyncio.sleep(min(quiet, left, 3600.0))
 
     def close(self) -> None:
@@ -344,27 +364,25 @@ class Mic:
         return frames
 
 
-async def duplex_out(ws: WebSocket, call: Session, duplex) -> None:
-    """What the model says on a call, to the client as it comes: its audio, and its words."""
+async def duplex_out(wire, call: Session, duplex, speak) -> None:
+    """What the model says on a call, to the client as it comes: its audio (`speak`), and its words."""
     text, audio = call.pipeline.outputs[0].name, _audio(call.pipeline)
     try:
         async for e in call:
             if e.kind == "output":
                 if e.stream == audio:
-                    await ws.send_text(
-                        json.dumps({"type": "response.output_audio.delta", "delta": base64.b64encode(e.data).decode()})
-                    )
+                    await speak(e.data)
                 elif e.stream == text:
                     t = e.data[0]
                     if t not in duplex.wordless:
-                        await ws.send_text(
+                        await wire.send_text(
                             json.dumps({"type": "response.output_audio_transcript.delta", "delta": duplex.piece(t)})
                         )
             elif e.kind == "failed":
-                await ws.send_text(json.dumps(_error("failed", e.reason)))
-                await ws.send_text(json.dumps({"type": "response.done"}))
+                await wire.send_text(json.dumps(_error("failed", e.reason)))
+                await wire.send_text(json.dumps({"type": "response.done"}))
             elif e.kind == "finished":
-                await ws.send_text(json.dumps({"type": "response.done"}))
+                await wire.send_text(json.dumps({"type": "response.done"}))
             # Closed by the server, which has said why to whoever is there to hear it.
     except Exception:  # noqa: BLE001  (the client went away)
         pass
