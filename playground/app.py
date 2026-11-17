@@ -56,6 +56,16 @@ HOP = {
 }
 
 
+class Pages(StaticFiles):
+    """The pages, which a browser asks after every time it opens them (an answer of 304 when they have not
+    changed): one that kept a module from before a change ran it against a server that had changed under it."""
+
+    async def get_response(self, path: str, scope):
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 #: The STUN server a page finds its own public address through, for a call over WebRTC: without one, a server
 #: reached through a TURN relay has no address of the page's to let through it.
 STUN = "stun:stun.cloudflare.com:3478"
@@ -202,7 +212,7 @@ def create_app(
             Route("/v1/{path:path}", forward, methods=methods),
             Route("/health", forward),
             WebSocketRoute("/playground/room", watch),
-            Mount("/", StaticFiles(directory=FRONTEND, html=True)),
+            Mount("/", Pages(directory=FRONTEND, html=True)),
         ]
     )
 

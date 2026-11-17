@@ -157,7 +157,8 @@ def test_the_page_and_what_it_loads_are_served(pair):
     r = httpx.get(pair[0] + "/")
     assert r.status_code == 200 and "<html" in r.text
     for name in ("app.js", "ask.js", "call.js", "room.js", "audio.js", "voice.js", "style.css"):
-        assert httpx.get(f"{pair[0]}/{name}").status_code == 200
+        r = httpx.get(f"{pair[0]}/{name}")
+        assert r.status_code == 200 and r.headers["cache-control"] == "no-cache"  # asked after again, every time
 
 
 def watch(url, ask, until, seconds=10.0):
