@@ -39,6 +39,7 @@ playground/start.sh Qwen/Qwen2.5-0.5B-Instruct
 |---|---|---|
 | `--api-base` | `$CESIUM_API_BASE`, or `http://localhost:8000` | The server. It may be on another machine. |
 | `--api-key` | `$CESIUM_API_KEY` | The server's key, if it was started with one (`cesium serve --api-key`). The playground carries it; the pages never have it. |
+| `--ice-server` | `stun:stun.cloudflare.com:3478` | A STUN server a page's call over WebRTC finds its own public address through; may be given again. |
 | `--host` | `127.0.0.1` | The address the pages are served on. |
 | `--port` | `7860` | |
 
@@ -98,6 +99,15 @@ clock. The room's delays are measured where the playground runs; your
 own call's reading, under the button, is through your own connection
 and is not in the room's.
 
+Your call goes over WebRTC: the playground passes on the offer that
+sets it up (`POST /v1/realtime/calls`), and the audio then goes between
+the page and the server, over UDP, around the playground. The reading
+under the button says so, with what the browser measures: the way there
+and back, what it holds to ride out jitter, what was lost. Where the
+page finds no way to the server over UDP, the call goes over the
+WebSocket through the playground instead, and the reading says that and
+why.
+
 The playground is one process placing every call, so it has to be on
 time itself: a server allows a caller's messages a few milliseconds
 before its beat, and takes a caller that is late twice for one on a bad
@@ -128,7 +138,12 @@ the room.
 ## A server on another machine
 
 A browser gives a page the microphone only on `localhost` or over HTTPS,
-so a call needs one of the two.
+so a call needs one of the two. And a call's audio needs a way to the
+server over UDP: an SSH tunnel carries the page and what sets the call
+up, but not the call. Without UDP the call goes over the WebSocket,
+through the tunnel, and across a long path it stutters. A server that
+cannot take UDP from where you are needs a TURN relay
+([A way to the server](../serving/api.md#a-way-to-the-server)).
 
 **The playground beside the server.** Run both on the GPU machine and
 forward the playground's port to yours; the server's port stays where it

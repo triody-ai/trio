@@ -15,7 +15,7 @@ import httpx
 import pytest
 import uvicorn
 from starlette.applications import Starlette
-from starlette.responses import JSONResponse, StreamingResponse
+from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route, WebSocketRoute
 
 pytest.importorskip("websockets")
@@ -72,9 +72,14 @@ def stub(pipelines):
         await ws.send_text(json.dumps({"type": "response.done"}))
         await ws.close()
 
+    async def offer(request):  # a call over WebRTC: the offer, answered
+        seen["offer"] = (request.headers["content-type"], (await request.body()).decode())
+        return Response("v=0 answer", 201, media_type="application/sdp", headers={"Location": "/v1/realtime/calls/c1"})
+
     app = Starlette(
         routes=[
             Route("/v1/models", models),
+            Route("/v1/realtime/calls", offer, methods=["POST"]),
             Route("/v1/chat/completions", chat, methods=["POST"]),
             Route("/v1/images/generations", refused, methods=["POST"]),
             WebSocketRoute("/v1/realtime", call),
@@ -275,6 +280,26 @@ def test_a_call_goes_both_ways(pair):
                 await asyncio.wait_for(ws.recv(), 5)
 
     asyncio.run(call())
+
+
+def test_a_call_over_webrtc_is_set_up_through_it(pair):
+    """The offer and its answer pass through as they are; the call itself then goes between the page and the
+    server, around the playground."""
+    url, seen = pair
+    r = httpx.post(url + "/v1/realtime/calls", content="v=0 offer", headers={"Content-Type": "application/sdp"})
+    assert r.status_code == 201 and r.text == "v=0 answer"
+    assert r.headers["content-type"].startswith("application/sdp") and r.headers["location"] == "/v1/realtime/calls/c1"
+    assert seen["offer"] == ("application/sdp", "v=0 offer")
+
+
+def test_a_page_is_told_the_stun_servers_it_is_to_ask(pair):
+    assert httpx.get(pair[0] + "/playground/ice").json() == [{"urls": playground.STUN}]
+    app = playground.create_app("http://127.0.0.1:1", ice_servers=["stun:stun.example:3478"])
+    url, stop = up(app)
+    try:
+        assert httpx.get(url + "/playground/ice").json() == [{"urls": "stun:stun.example:3478"}]
+    finally:
+        stop()
 
 
 def test_no_server_is_said_not_thrown():

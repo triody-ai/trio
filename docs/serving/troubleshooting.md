@@ -216,6 +216,20 @@ another server; to take more on this one, see
 The server has no full-duplex model. `/v1/realtime` is served for
 PersonaPlex.
 
+### A call from a browser stutters
+
+The playground says under the Call button which wire the call is on. If
+it says WebSocket, the browser found no way to the server over UDP, and
+the call is over TCP, on which one lost packet holds up the audio after
+it: the server's session log counts the beats the call missed for it as
+`slipped`. Give the server a way over UDP: open UDP to it, or start it
+with a TURN relay that can be reached
+([A way to the server](api.md#a-way-to-the-server)).
+
+If it says WebRTC and still stutters, the reading beside it says why: a
+path that loses packets, or one whose jitter the browser holds a lot of
+audio to ride out.
+
 ## Asking for help
 
 Say what you ran, the first line cesium printed (`cesium: <model> as

@@ -42,7 +42,7 @@ says where to go next:
   cesium 0.9.0 · nvidia/personaplex-7b-v1
   Full-duplex speech: a call, both sides at once · ready in 41 s · arena 72.0 GiB
 
-  serves   ws://localhost:8000/v1/realtime
+  serves   ws://localhost:8000/v1/realtime, http://localhost:8000/v1/realtime/calls
   play     python playground/app.py --api-base http://localhost:8000
   measure  cesium bench personaplex nvidia/personaplex-7b-v1 --url http://localhost:8000
   docs     https://justkyriecai.github.io/cesium/cookbook/personaplex/
@@ -67,6 +67,14 @@ voice, say who the model is, and press Call. Talk to it. Interrupt it. A
 browser gives a page the microphone only on `localhost` or over HTTPS; the
 playground's page says how to reach it from another machine.
 
+The page calls over WebRTC, which keeps a call on time across the
+internet, and says so under the button, with what the browser measures:
+the way there and back, what it holds to ride out jitter, what was lost.
+Where it finds no way over UDP it calls over the WebSocket instead and
+says that too. Over a long path a WebSocket stutters: a server the
+caller cannot reach over UDP needs a TURN relay
+([A way to the server](../serving/api.md#a-way-to-the-server)).
+
 **From Python.** `examples/realtime.py` sends a WAV file as a caller
 would, a frame every 80 ms, and writes what the model says meanwhile. The
 WAV is mono PCM16 at 24 kHz (`ffmpeg -i in.mp3 -ac 1 -ar 24000
@@ -77,8 +85,9 @@ pip install websockets
 python examples/realtime.py caller.wav --out reply.wav --url http://localhost:8000
 ```
 
-**The protocol**, for a client of your own, is a WebSocket in the shape of
-OpenAI's Realtime API:
+**The protocol**, for a client of your own, is OpenAI's Realtime API: a
+browser calls over [WebRTC](../serving/api.md#v1realtimecalls), and a
+program near the server over a WebSocket:
 
 ```python
 import asyncio, base64, json

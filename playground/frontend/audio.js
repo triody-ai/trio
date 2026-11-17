@@ -1,7 +1,12 @@
 // Sound out: PCM16 as it arrives, each piece right after the one before, and how loud what is playing is.
 
+// What is played is held this long before it is heard, to begin with: a frame of the server's.  A piece that
+// comes after its time leaves a gap, and the hold grows by what it was late by, up to `MOST`: a path that was
+// late once will be again, and a gap every few seconds is worse than a voice a little later.
+const LEAD = 0.08, MOST = 0.5;
+
 export function player(options) {
-  let ctx, meter, samples, at = 0;
+  let ctx, meter, samples, at = 0, lead = LEAD, watched = null;
   const open = () => {
     if (!ctx) {
       ctx = new AudioContext(options);
@@ -27,21 +32,33 @@ export function player(options) {
       const s = ctx.createBufferSource();
       s.buffer = buf;
       s.connect(meter);
-      if (at < ctx.currentTime + 0.01) at = ctx.currentTime + 0.08;  // the first piece, or after a gap: a frame of headroom
+      const now = ctx.currentTime;
+      if (at < now + 0.01) {  // the first piece, or one after a gap
+        if (at) lead = Math.min(MOST, lead + (now - at) + 0.02);
+        at = now + lead;
+      }
       s.start(at);
       at += n / rate;
     },
+    // A stream the browser plays itself (a WebRTC call's): only how loud it is is read here.
+    watch(stream) {
+      open();
+      watched = ctx.createAnalyser();
+      watched.fftSize = 512;
+      ctx.createMediaStreamSource(stream).connect(watched);
+    },
     level() {
-      if (!meter) return 0;
-      meter.getFloatTimeDomainData(samples);
+      const m = watched || meter;
+      if (!m) return 0;
+      m.getFloatTimeDomainData(samples);
       let most = 0;
       for (let i = 0; i < samples.length; i++) most = Math.max(most, Math.abs(samples[i]));
       return Math.min(1, most * 2.4);
     },
     close() {
       if (ctx) ctx.close();
-      ctx = meter = null;
-      at = 0;
+      ctx = meter = watched = null;
+      at = 0; lead = LEAD;
     },
   };
 }

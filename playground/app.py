@@ -4,7 +4,8 @@
 
 It is a client like any other.  It serves the pages in `frontend/` and passes what they ask (`/v1/...`,
 `/health`, the `/v1/realtime` WebSocket) to the server at `--api-base`, over HTTP, as a program on another
-machine would.  Nothing here imports cesium, and nothing of it is in the wheel: what a page shows is what the
+machine would.  A call over WebRTC is set up through it (`POST /v1/realtime/calls`, passed on as any request
+is) and then goes between the page and the server, around it.  Nothing here imports cesium, and nothing of it is in the wheel: what a page shows is what the
 API gives a stranger.
 
 There is one page.  It asks the server what it makes (`/v1/models`) and becomes that: a call for a full-duplex
@@ -55,9 +56,20 @@ HOP = {
 }
 
 
-def create_app(api_base: str, client: httpx.AsyncClient | None = None, api_key: str | None = None) -> Starlette:
+#: The STUN server a page finds its own public address through, for a call over WebRTC: without one, a server
+#: reached through a TURN relay has no address of the page's to let through it.
+STUN = "stun:stun.cloudflare.com:3478"
+
+
+def create_app(
+    api_base: str,
+    client: httpx.AsyncClient | None = None,
+    api_key: str | None = None,
+    ice_servers: list[str] | None = None,
+) -> Starlette:
     """The playground of the server at `api_base`.  `client` is how that server is reached, when it is not over
-    the network (a test's).  `api_key`: the server's, if it asks for one; the pages never see it."""
+    the network (a test's).  `api_key`: the server's, if it asks for one; the pages never see it.  `ice_servers`:
+    the STUN servers a page's call over WebRTC looks for its own address through (`STUN` unless said)."""
     api_base = api_base.rstrip("/")
     # No read timeout: an answer takes as long as it takes, and a video is minutes.
     http = client or httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10), headers=bearer(api_key))
@@ -178,10 +190,15 @@ def create_app(api_base: str, client: httpx.AsyncClient | None = None, api_key: 
 
         await asyncio.gather(down(), up())
 
+    async def ice(_: Request) -> JSONResponse:
+        """What a page's peer connection is configured with: the STUN servers it is to ask."""
+        return JSONResponse([{"urls": url} for url in (ice_servers if ice_servers is not None else [STUN])])
+
     methods = ["GET", "POST", "DELETE"]
     return Starlette(
         routes=[
             WebSocketRoute("/v1/realtime", realtime),
+            Route("/playground/ice", ice),
             Route("/v1/{path:path}", forward, methods=methods),
             Route("/health", forward),
             WebSocketRoute("/playground/room", watch),
@@ -202,6 +219,13 @@ def main() -> None:
         default=os.environ.get("CESIUM_API_KEY"),
         help="the server's key, if it asks for one (cesium serve --api-key): $CESIUM_API_KEY unless said",
     )
+    p.add_argument(
+        "--ice-server",
+        action="append",
+        metavar="URL",
+        help=f"a STUN server a page's call over WebRTC finds its public address through; may be given again "
+        f"(default: {STUN})",
+    )
     p.add_argument("--host", default="127.0.0.1", help="the address the pages are served on")
     p.add_argument("--port", type=int, default=7860)
     a = p.parse_args()
@@ -210,7 +234,7 @@ def main() -> None:
     host = "localhost" if a.host in ("0.0.0.0", "::") else a.host
     print(f"\n  cesium playground\n\n  open     http://{host}:{a.port}\n  server   {a.api_base}\n", file=sys.stderr)
     uvicorn.run(
-        create_app(a.api_base, api_key=a.api_key),
+        create_app(a.api_base, api_key=a.api_key, ice_servers=a.ice_server),
         host=a.host,
         port=a.port,
         log_level="warning",
