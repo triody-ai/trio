@@ -67,3 +67,15 @@ nav:
           - 第 4 章 扩散模型与视频生成: zero-to-cesium/part1/第4章_扩散模型与视频生成.md
           - 第 5 章 具身智能与控制回路: zero-to-cesium/part1/第5章_具身智能与控制回路.md
           - 第 6 章 Benchmark 入门: zero-to-cesium/part1/第6章_Benchmark入门.md
+      - Part II 手搓 mini-cesium:
+          - 第 1 章 cesium：实时推理引擎长什么样: zero-to-cesium/part2/第1章_cesium：实时推理引擎长什么样.md
+          - 第 2 章 四个数据结构: zero-to-cesium/part2/第2章_四个数据结构.md
+          - 第 2 章 代码走读: zero-to-cesium/part2/第2章_四个数据结构_代码.md
+          - 第 3 章 一个会话的旅程: zero-to-cesium/part2/第3章_一个会话的旅程.md
+          - 第 3 章 代码走读: zero-to-cesium/part2/第3章_一个会话的旅程_代码.md
+          - 第 4 章 时钟与调度: zero-to-cesium/part2/第4章_时钟与调度.md
+          - 第 4 章 代码走读: zero-to-cesium/part2/第4章_时钟与调度_代码.md
+          - 第 5 章 页与显存: zero-to-cesium/part2/第5章_页与显存.md
+          - 第 5 章 代码走读: zero-to-cesium/part2/第5章_页与显存_代码.md
+          - 第 6 章 门、打断与全双工: zero-to-cesium/part2/第6章_门、打断与全双工.md
+          - 第 6 章 代码走读: zero-to-cesium/part2/第6章_门、打断与全双工_代码.md
