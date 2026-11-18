@@ -1,0 +1,52 @@
+/* The chapters of zero-to-cesium, set as zero-to-sglang sets its own (VitePress's default theme).
+   scripts/mkdocs_hooks.py wraps a chapter's content in .z2c-doc; the rest of the site is untouched.
+   Sizes are pixels: Material's root is 20px, so its rem is not VitePress's. */
+
+.md-typeset .z2c-doc {
+  --z2c-text: #3c3c43;
+  --z2c-link: #3451b2;
+  --z2c-divider: #e2e2e3;
+  --z2c-soft: #f6f6f7;
+  color: var(--z2c-text);
+  font-size: 16px;
+  line-height: 28px;
+}
+
+[data-md-color-scheme="slate"] .md-typeset .z2c-doc {
+  --z2c-text: #dfdfd6;
+  --z2c-link: #a8b1ff;
+  --z2c-divider: #2e2e32;
+  --z2c-soft: #202127;
+}
+
+.md-typeset .z2c-doc h1,
+.md-typeset .z2c-doc h2,
+.md-typeset .z2c-doc h3,
+.md-typeset .z2c-doc h4 {
+  color: var(--z2c-text);
+  font-weight: 600;
+}
+
+.md-typeset .z2c-doc h1 { margin: 0 0 16px; font-size: 32px; line-height: 40px; letter-spacing: -0.02em; }
+.md-typeset .z2c-doc h2 { margin: 48px 0 16px; padding-top: 24px; border-top: 1px solid var(--z2c-divider); font-size: 24px; line-height: 32px; letter-spacing: -0.02em; }
+.md-typeset .z2c-doc h3 { margin: 32px 0 0; font-size: 20px; line-height: 28px; letter-spacing: -0.01em; }
+.md-typeset .z2c-doc h4 { margin: 24px 0 0; font-size: 18px; line-height: 24px; letter-spacing: -0.01em; }
+
+.md-typeset .z2c-doc p { margin: 16px 0; line-height: 28px; }
+.md-typeset .z2c-doc ol,
+.md-typeset .z2c-doc ul { margin: 16px 0; padding-left: 20px; }
+.md-typeset .z2c-doc li { margin: 0; line-height: 24px; }
+.md-typeset .z2c-doc li + li { margin-top: 8px; }
+.md-typeset .z2c-doc strong { font-weight: 600; }
+
+.md-typeset .z2c-doc a { color: var(--z2c-link); font-weight: 500; text-decoration: underline; text-underline-offset: 2px; }
+.md-typeset .z2c-doc a.headerlink { text-decoration: none; }
+
+.md-typeset .z2c-doc table:not([class]) { font-size: 16px; border: none; border-radius: 0; }
+.md-typeset .z2c-doc table:not([class]) th,
+.md-typeset .z2c-doc table:not([class]) td { padding: 8px 16px; border: 1px solid var(--z2c-divider); line-height: 24px; }
+.md-typeset .z2c-doc table:not([class]) th { background: var(--z2c-soft); font-weight: 600; }
+.md-typeset .z2c-doc table:not([class]) tr:nth-child(2n) { background: var(--z2c-soft); }
+
+.md-typeset .z2c-doc div[align="center"] p { margin: 8px 0 24px; }
+.md-typeset .z2c-doc div[align="center"] em { color: var(--z2c-text); }
