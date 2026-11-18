@@ -92,7 +92,10 @@ stepper 从不决定跑哪些步、什么时候跑，也从不自己分配显存
 
 下面这张图来自 cesium 的 README，左边是阶段式的链条，右边是 cesium：
 
-![阶段式引擎与 cesium](../../architecture.svg){ width="800" }
+<div align="center">
+    <img src="./images/1-1-阶段式引擎与cesium.svg" alt="阶段式引擎与 cesium" width="800">
+<p><em>图 1. 阶段式引擎与 cesium</em></p>
+</div>
 
 ## 4 先看结果
 

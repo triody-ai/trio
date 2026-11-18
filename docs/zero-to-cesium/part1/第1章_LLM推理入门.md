@@ -62,7 +62,10 @@ logits 经过 softmax 变成概率分布，从中选一个 token，就是采样�
 
 解决办法很直接：每个位置的 key 和 value 算出来后存进显存，下一步只为新 token 计算 query、key、value，attention 时把新 token 的 query 和缓存里所有的 key、value 放在一起算。这块存储就是 **KV cache**。有了它，每步只处理一个新位置，代价随长度线性增长。
 
-![自回归生成与 KV cache](images/1-1-自回归生成与KVcache.svg){ width="800" }
+<div align="center">
+    <img src="./images/1-1-自回归生成与KVcache.svg" alt="自回归生成与 KV cache" width="800">
+<p><em>图 1. 自回归生成与 KV cache</em></p>
+</div>
 
 代价是显存。KV cache 随序列长度增长，并发的会话越多，它占得越多。在一个 LLM 服务里，权重之外的显存几乎都给了 KV cache，它直接决定能同时服务多少个会话。
 
@@ -107,7 +110,10 @@ logits 经过 softmax 变成概率分布，从中选一个 token，就是采样�
 
 **连续批处理**（continuous batching）把批的粒度从「一批请求」缩小到「一步」：每一步都重新决定 batch 里有谁，结束的会话立刻退出，新会话立刻加入。这个想法来自 Orca 论文提出的「迭代级调度」，现在是所有推理引擎的标配；Anyscale 的 [How continuous batching enables 23x throughput in LLM inference while reducing p50 latency](https://www.anyscale.com/blog/continuous-batching-llm-inference) 用实测数字比较了静态批处理和连续批处理。它也带来一个新角色：每一步都要有人决定下一步跑谁，这就是**调度器**。
 
-![静态批处理与连续批处理](images/1-2-静态批处理与连续批处理.svg){ width="800" }
+<div align="center">
+    <img src="./images/1-2-静态批处理与连续批处理.svg" alt="静态批处理与连续批处理" width="800">
+<p><em>图 2. 静态批处理与连续批处理</em></p>
+</div>
 
 ### 6.2 分页的 KV cache
 
@@ -115,7 +121,10 @@ logits 经过 softmax 变成概率分布，从中选一个 token，就是采样�
 
 vLLM 的 **PagedAttention** 借用了操作系统的虚拟内存：把 KV cache 切成固定大小的块（页），每页存若干个 token 的 KV；每个会话有一张页表，记录它的第几个块放在哪一页；页按需分配，用完归还。attention kernel 顺着页表去读分散的页。这样浪费只剩每个会话最后一页没填满的部分，同样的显存能容纳多得多的会话。这个设计的来历，vLLM 团队的 [博客](https://blog.vllm.ai/2023/06/20/vllm.html) 和 Anyscale 发布的演讲 [Fast LLM Serving with vLLM and PagedAttention](https://www.youtube.com/watch?v=5ZlavKF_98U) 讲得很清楚。
 
-![分页的 KV cache](images/1-3-分页的KVcache.svg){ width="800" }
+<div align="center">
+    <img src="./images/1-3-分页的KVcache.svg" alt="分页的 KV cache" width="800">
+<p><em>图 3. 分页的 KV cache</em></p>
+</div>
 
 ### 6.3 前缀缓存
 
