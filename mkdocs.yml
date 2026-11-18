@@ -25,6 +25,8 @@ theme:
 
 markdown_extensions:
   - admonition
+  - attr_list
+  - md_in_html
   - tables
   - pymdownx.highlight
   - pymdownx.superfences
@@ -54,3 +56,14 @@ nav:
   - Design:
       - Design: DESIGN.md
       - Naming: NAMING.md
+  - Zero to cesium:
+      - Part 0 开始之前:
+          - 0.1 编码伦理与开源精神: zero-to-cesium/part0/Part0-编码伦理与开源精神.md
+          - 0.2 部署你的第一个 cesium 服务: zero-to-cesium/part0/Part0-部署你的第一个cesium服务.md
+      - Part I 基础:
+          - 第 1 章 LLM 推理入门: zero-to-cesium/part1/第1章_LLM推理入门.md
+          - 第 2 章 GPU 入门: zero-to-cesium/part1/第2章_GPU入门.md
+          - 第 3 章 语音模型与实时语音推理: zero-to-cesium/part1/第3章_语音模型与实时语音推理.md
+          - 第 4 章 扩散模型与视频生成: zero-to-cesium/part1/第4章_扩散模型与视频生成.md
+          - 第 5 章 具身智能与控制回路: zero-to-cesium/part1/第5章_具身智能与控制回路.md
+          - 第 6 章 Benchmark 入门: zero-to-cesium/part1/第6章_Benchmark入门.md
