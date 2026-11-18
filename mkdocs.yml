@@ -57,6 +57,7 @@ nav:
       - Design: DESIGN.md
       - Naming: NAMING.md
   - Zero to cesium:
+      - zero-to-cesium/index.md
       - Part 0 开始之前:
           - 0.1 编码伦理与开源精神: zero-to-cesium/part0/Part0-编码伦理与开源精神.md
           - 0.2 部署你的第一个 cesium 服务: zero-to-cesium/part0/Part0-部署你的第一个cesium服务.md
@@ -79,3 +80,5 @@ nav:
           - 第 5 章 代码走读: zero-to-cesium/part2/第5章_页与显存_代码.md
           - 第 6 章 门、打断与全双工: zero-to-cesium/part2/第6章_门、打断与全双工.md
           - 第 6 章 代码走读: zero-to-cesium/part2/第6章_门、打断与全双工_代码.md
+          - 第 7 章 动手：从零手搓 mini-cesium: zero-to-cesium/part2/第7章_动手：从零手搓mini-cesium.md
+          - 第 8 章 对照 vLLM-Omni 与 SGLang-Omni: zero-to-cesium/part2/第8章_对照vLLM-Omni与SGLang-Omni.md
