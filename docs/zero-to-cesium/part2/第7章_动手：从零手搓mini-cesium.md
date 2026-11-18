@@ -35,7 +35,7 @@ mini-cesium 有两个约定，让它小到一个文件、快到几秒钟：
 | 前进方式 | 自回归、窗口、去噪 | 自回归、窗口 |
 | 流的元素 | 一个元素可以占多个位置；读完的元素丢掉，页还回去 | 一个元素一个位置；读过的不丢 |
 | arena | 块、页类、池；LRU 索引 | 一个页类；按插入顺序淘汰 |
-| 前缀缓存 | prompt 和说出的 token 都进哈希链，种子是 stepper 和条件 | 只有 prompt |
+| 前缀缓存 | prompt 和说出的 token 都进哈希链，种子是 stepper 和条件 | 只有 prompt；种子只有 stepper 的名字 |
 | 显存不够 | 抢占、失败、门的显存账 | 这一步等着 |
 | 截断 | 先检查能不能截 | 直接截 |
 | 代价模型 | 五个特征，带方向遗忘的递推最小二乘 | 三个特征，普通最小二乘 |
@@ -146,13 +146,13 @@ class Arena:
         return pages
 ```
 
-`share` 加一个引用，`free` 减一个、到零回到空闲列表，`insert` 登记一页并替索引加一个引用，`lookup` 查，`evict_one` 淘汰一条只有索引还持有的记录。它们都只有三五行，照着第 5 章的 `page.rs` 写就行。
+`available` 是空闲列表的长度（只被索引持有的页不算空闲），`share` 加一个引用，`free` 减一个、到零回到空闲列表，`insert` 登记一页并替索引加一个引用，`lookup` 查，`evict_one` 淘汰一条只有索引还持有的记录。它们都只有三五行，照着第 5 章的 `page.rs` 写就行。
 
-哈希一页链着前一页，同一个键意味着从开头到这一页的 token 全都相同：
+哈希一页链着前一页，同一个键意味着同一个 stepper、从开头到这一页的 token 全都相同。链的起点是 stepper 的名字：两个模型读同一段提示词，算出的 KV 不是同一份，不能共用。
 
 ```python
-def block_keys(tokens: list[int], per_page: int) -> list[int]:
-    keys, parent = [], 0
+def block_keys(tokens: list[int], per_page: int, seed=0) -> list[int]:
+    keys, parent = [], seed
     for b in range(len(tokens) // per_page):
         parent = hash((parent, *tokens[b * per_page : (b + 1) * per_page]))
         keys.append(parent)
@@ -241,7 +241,7 @@ outputs   thinker.text, vocoder.audio
 @dataclass
 class Autoregressive:
     tokens: list[int]  # 提示词，加上已经采出来的
-    max_new: int
+    max_new: int | None  # 最多说几个；None 不限：读流的节点说到输入读完为止（_settle）
     eos: tuple[int, ...] = ()
     computed: int = 0  # KV 已经在页里的位置数
     generated: int = 0
@@ -272,7 +272,7 @@ class Window:
             streams[name] = Stream(name, buffer, readers, clocks.get(name))
         ...
         session = Session(sid, pipeline, streams, nodes, now)
-        if self._fed(session):
+        if self._fed(session) and clocks:  # 没有时钟就没有节拍，也就没有什么会迟到
             # 外界还在喂的会话（一通电话）不能等：预测加上它以后，一轮里每个 stepper 各跑一步，还赶不赶得上一拍。
             beat = min(1 / c.rate - c.lead for c in clocks.values())
             if (round_ := self._round(session)) is not None and round_ + GUARD > beat:
@@ -309,7 +309,9 @@ def _down(self, s: Session, n: int, pos: int) -> float | None:
 
 `_up` 对称：看这一步要读的输入位置有没有时钟，有就取它的截止时间，再沿输入流的写者往上找。这里假设每个节点的输入和输出位置一一对应，真实的 cesium 用 `in_of` 和 `out_of` 做换算。
 
-**检查。** 一个回答，播放时钟从 0.3 秒开始，每秒 12.5 帧：
+每往上游走一层，就减去读者一步的时长 `spec.period`。mini-cesium 的每个假模型都在 manifest 里承诺了它；真实的 cesium 没有承诺时，用代价模型对「所有会话各一行」那一步的预测（第 4 章代码篇的 `period`）。这个数决定上游要提前多少，也就决定了攒批能等多久，所以第 9 节把每个假模型的数都写了出来。
+
+**检查。** 用第七步的三个假模型，一个回答，播放时钟从 0.3 秒开始，每秒 12.5 帧：
 
 ```python
 sched = Scheduler(Arena(64))
@@ -366,9 +368,10 @@ EDF 和 FCFS 只差排序键。这一行就是第一个实验的全部变量。
         due = min(c[0] for c in chosen)
         if self.hold and due < INF and all(c[0] < INF for c in cands) and self._coming(name):
             # 比时钟更快没有价值：最早的截止时间还宽裕，就等外界的下一批输入一起上车。
-            predicted = self.cost[name].predict(len(chosen), len(chosen)) or m.period
-            go = due - predicted - GUARD
-            if go > now:
+            predicted = self.cost[name].predict(len(chosen), len(chosen))
+            if predicted is None:
+                predicted = m.period or None  # 没有预测，就用承诺的周期；两样都没有，不知道要等多久，就不等
+            if predicted is not None and (go := due - predicted - GUARD) > now:
                 self.wake = go if self.wake is None else min(self.wake, go)
                 return None
         steps, room = [], m.max_num_batched_tokens
@@ -385,9 +388,9 @@ EDF 和 FCFS 只差排序键。这一行就是第一个实验的全部变量。
         return Batch(next(self.ids), name, steps, due)
 ```
 
-中间那段是攒批，第二个实验的变量：所有候选都有截止时间、还有输入要从外界来（`_coming`）、最早的截止时间还宽裕，就不发，记下最晚该发的时刻 `wake`，交给引擎去等。
+中间那段是攒批，第二个实验的变量：所有候选都有截止时间、还有输入要从外界来（`_coming`）、最早的截止时间还宽裕，就不发，记下最晚该发的时刻 `wake`，交给引擎去等。等多久要知道这个 batch 跑多久：先问代价模型，它还没有样本时用 manifest 承诺的 `period`，两样都没有就不等，这和真实的 `starts_by` 一样。
 
-`runnable` 判断一个节点现在能不能走一步：没结束、输出流有空间，并且有东西可算（还有提示词没算，或者输入流里有没读的位置；窗口要够一个 `stride`，或者输入已经关了）。
+`runnable` 判断一个节点现在能不能走一步：没结束、输出流有空间（自回归一步写一个位置，要一个的余量；窗口一步最多写 `stride` 个，要 `stride` 个的余量），并且有东西可算（还有提示词没算，或者输入流里有没读的位置；窗口要够一个 `stride`，或者输入已经关了）。
 
 ### 7.5 做一步
 
@@ -440,7 +443,7 @@ EDF 和 FCFS 只差排序键。这一行就是第一个实验的全部变量。
                     st.tokens.append(out)
                     st.generated += 1
                     self._say(s, node.outputs[0], out, now)
-                    if st.generated >= st.max_new or out in st.eos:
+                    if st.generated == st.max_new or out in st.eos:
                         self._finish(s, step.node)
             else:
                 self._read(s, step.node, len(step.elements))
@@ -448,7 +451,7 @@ EDF 和 FCFS 只差排序键。这一行就是第一个实验的全部变量。
                     self._say(s, node.outputs[0], x, now)
 ```
 
-第三行是代价模型学习的地方：每个跑完的 batch 都是一个样本。`_publish` 把提示词里刚算满的页登记进索引，后来的会话按内容就找得到它。`_say` 把产出推上输出流；如果客户端读这条流，就记一个事件（会话、流、位置、值、时刻），客户端的游标跟上。`_finish` 关掉节点的输出流、还掉它的页，所有节点都结束了，会话就结束。
+第三行是代价模型学习的地方：每个跑完的 batch 都是一个样本。`_publish` 把提示词里刚算满的页登记进索引，后来的会话按内容就找得到它。`_say` 把产出推上输出流；如果客户端读这条流，就记一个事件（会话、流、位置、值、时刻），客户端的游标跟上。`_finish` 关掉节点的输出流、还掉它的页，所有节点都结束了，会话就结束。一个节点在三种情况下结束：说够了 `max_new` 个、说出了 `eos`，或者它读的流关了、也读完了。最后一种由每一轮开头的 `_settle` 检查：talker 不给 `max_new`，thinker 说完、`thinker.text` 关上，talker 读完最后一个词就结束，vocoder 跟着做完最后一步。
 
 ### 7.7 截断
 
@@ -551,19 +554,37 @@ class Talker(Stepper):
     """读 thinker 的文字，每读一个 token 说一帧码。"""
 
     manifest = Manifest("talker", autoregressive=True, max_batch_size=8, period=0.012)
-    ...
+
+    def step(self, steps):
+        return [2 * st.elements[0] for st in steps]
+
+    def seconds(self, rows, tokens):
+        return 0.006 + 0.0005 * rows
 
 
 class Vocoder(Stepper):
     """窗口：四帧码一步，每帧码变成一帧音频。"""
 
     manifest = Manifest("vocoder", stride=4, max_batch_size=8, period=0.008, own_worker=True)
-    ...
+
+    def step(self, steps):
+        return [[f"pcm{c}" for c in st.elements] for st in steps]
+
+    def seconds(self, rows, tokens):
+        return 0.004 + 0.0005 * rows
 ```
 
 代价函数的形状照着 Part I 第 2 章的 roofline 定：一个固定开销（读一遍权重、发一次 kernel），加上每行、每个 token 一点点。thinker 一个 batch 最多 8 行，这是第一个实验里「容量」的来源。
 
-一通全双工电话也是三个模型：`Encoder`（窗口，一步一帧）、`Duplex`（读一帧说一帧的自回归）、`Decoder`（窗口，自己的 worker），代价分别是 2、18、2 毫秒的固定开销加每行一点点。
+一通全双工电话也是三个模型，流水线是 `mic -> mimi_enc -> moshi -> mimi_dec -> pcm`（`personaplex()`，`mic`、`mimi_enc.codes`、`mimi_dec.pcm` 的缓冲都是 64）：
+
+| stepper | 前进方式 | 承诺的 `period` | 一个 batch 最多 | 一个 batch 的代价 |
+|---|---|---:|---:|---|
+| `mimi_enc`（`Encoder`） | 窗口，`stride=1` | 4 ms | 256 行 | 2 ms + 每行 0.05 ms |
+| `moshi`（`Duplex`） | 读一帧说一帧的自回归 | 30 ms | 256 行 | 18 ms + 每行 0.2 ms |
+| `mimi_dec`（`Decoder`） | 窗口，`stride=1`，自己的 worker | 4 ms | 256 行 | 2 ms + 每行 0.05 ms |
+
+承诺的周期大致是满载时的一步（`moshi` 64 行时一步 30.8 毫秒）。它决定上游要提前多少，也就决定了攒批能等多久。
 
 **检查。** 跑一个会说话的回答：
 
@@ -602,26 +623,26 @@ for sid, stream, pos, x, t in e.sched.events[:6]:
 
 ### 10.1 截止时间优先对照先来先服务
 
-`answers(n, policy)`：n 个会说话的回答同时到达，每个说 40 个词，播放从到达后 0.3 秒开始。量两样：**首音**（到达到第一帧音频交出），和**迟到的帧**（交出的时刻晚于它的播放时刻）。
+`answers(n, policy)`：n 个会说话的回答同时到达，提示词都是 `[1, 2, 3, 4, 5, 6, 7]`（第一页四个 token 大家一样），每个说 40 个词，`vocoder.audio` 的时钟是 `Clock(start=到达 + 0.3, rate=12.5)`，`lead` 为 0。量两样：**首音**（到达到第一帧音频交出，p50 取排序后第 n/2 个），和**迟到的帧**（交出的时刻晚于它的播放时刻 `time(p)`）。
 
 ```text
    回答数    策略    首音 p50      首音最慢         迟到的帧
      8  fcfs     0.16s     0.16s     0 / 320
      8   edf     0.16s     0.16s     0 / 320
-    16  fcfs     1.15s     1.15s   128 / 640
+    16  fcfs     1.39s     1.39s   176 / 640
     16   edf     0.28s     0.28s     0 / 640
-    24  fcfs     1.15s     2.14s   256 / 960
-    24   edf     0.28s     0.41s   136 / 960
-    32  fcfs     2.14s     3.14s   384 / 1280
-    32   edf     0.41s     0.53s   376 / 1280
+    24  fcfs     1.39s     2.62s   496 / 960
+    24   edf     0.28s     0.41s   632 / 960
+    32  fcfs     2.62s     3.86s   816 / 1280
+    32   edf     0.41s     0.53s  1144 / 1280
 ```
 
 **8 个回答，两者相同。** thinker 一个 batch 装得下 8 行，没有谁需要排队，排序无关紧要。
 
-**16 个回答，差别出现了。** FCFS 总是先服务先到的 8 个，直到它们说完 40 个词，后 8 个才开始：它们的首音要等 1.15 秒，远远过了 0.3 秒的播放时刻，于是 128 帧迟到。EDF 的做法可以从 thinker 的 batch 里直接看到：
+**16 个回答，差别出现了。** FCFS 总是先服务先到的 8 个，直到它们说完 40 个词，后 8 个才开始：它们的首音要等 1.39 秒，远远过了 0.3 秒的播放时刻，于是 176 帧迟到。EDF 的做法可以从 thinker 的 batch 里直接看到：
 
 ```text
-   时刻     会话     截止时间
+ 发出时刻   会话     截止时间
    0.0 ms   0–7      0.28 s
   25.6 ms   0–7      0.28 s
   46.4 ms   0–7      0.28 s
@@ -636,22 +657,24 @@ for sid, stream, pos, x, t in e.sched.events[:6]:
 
 （后 8 个的第一步只算了 3 个 token，不是 7 个：提示词的第一页在前缀缓存里，是前 8 个算好的。）
 
-**24 和 32 个回答，EDF 也迟到了。** 机器的容量不够了：每秒要说的词比 thinker 每秒能说的多。EDF 不能凭空造出算力，它做的是把迟到摊开。数一下每个会话最晚迟到多久：
+**24 和 32 个回答，EDF 也迟到了，而且迟到的帧比 FCFS 还多。** 机器的容量不够了：每秒要说的词比 thinker 每秒能说的多。EDF 不能凭空造出算力，它做的是把迟到摊开。把每个会话、每一帧的迟到都数一遍：
 
-| 回答数 | 策略 | 有帧迟到的会话 | 最晚的一帧迟到 |
-|---:|---|---:|---:|
-| 24 | FCFS | 16 | 1.84 s |
-| 24 | EDF | 24 | 0.26 s |
-| 32 | FCFS | 24 | 2.84 s |
-| 32 | EDF | 32 | 0.75 s |
+| 回答数 | 策略 | 有帧迟到的会话 | 迟到的帧 | 最晚的一帧迟到 | 每帧迟到的时间加起来 |
+|---:|---|---:|---:|---:|---:|
+| 24 | FCFS | 16 | 496 | 2.32 s | 515 s |
+| 24 | EDF | 24 | 632 | 0.53 s | 124 s |
+| 32 | FCFS | 24 | 816 | 3.56 s | 1331 s |
+| 32 | EDF | 32 | 1144 | 1.77 s | 919 s |
 
-FCFS 让先到的人说得飞快，后到的人干等将近两秒；EDF 让每个人都慢一点，最晚的一帧也只晚 0.26 秒。迟到的总帧数不比 FCFS 多，首音快了 4 到 6 倍。但「每个人都晚一点」仍然是晚：容量不够时该做的是第 6 章的事，在门口拒绝。
+FCFS 让先到的 8 个准时说完，把迟到全推给后来的人，他们干等两秒多才听到第一个字。EDF 让每个会话都去追自己的截止时间，过载时谁也追不上，于是人人都有几帧晚一点：晚的帧更多，每帧晚得少。最晚的一帧从 2.32 秒降到 0.53 秒，所有帧迟到的时间加起来只有 FCFS 的四分之一（24 个回答）和七成（32 个），首音快了 5 到 7 倍。
+
+这是 EDF 在过载时的老毛病。第 4 章引的 Liu 和 Layland 的最优性，前提是存在一个能让所有截止时间都满足的调度；不存在的时候，EDF 会让一个又一个任务接连错过，实时调度的文献管这叫多米诺效应。所以看 EDF 的好处要看对读数：首音、最坏的一帧、迟到加起来的时间，它好得多；数「有几帧准时」，过载时 FCFS 反而多。两种都是晚：容量不够时该做的是第 6 章的事，在门口拒绝。
 
 这个实验对应真实的基准：Qwen3-Omni-30B-A3B 在两张 H100 上、16 个同时的回答，cesium 的首音 0.14 秒，vLLM-Omni 1.19 秒（第 8 章）。
 
 ### 10.2 攒批对照见活就发
 
-`calls(n, hold)`：n 通电话，开始的时刻在一帧（80 毫秒）里均匀错开，每通 4 秒、50 帧。量迟到的帧，和每帧时间里三个 stepper 一共跑了几个 batch。
+`calls(n, hold)`：n 通电话，第 i 通在 `i × 80 / n` 毫秒开始，开始的时刻在一帧（80 毫秒）里均匀错开。每通电话没有提示词；麦克风从开始那一刻起每 80 毫秒给一帧，给满 50 帧（4 秒）就关上；`mic` 和 `mimi_dec.pcm` 共用一个时钟 `Clock(start=开始 + 80 ms, rate=12.5, lead=10 ms)`，所以第 k 帧在到达后一帧之内要说出回音。开门之前先跑 `warm`：给每个 stepper 的代价模型喂 1 到 8 行各一个样本，这是真实的 cesium 在启动时跑的 warmup 步。样本要覆盖不同的行数：只见过 1 行的 batch，代价模型分不清固定开销和每行的代价，对 100 行的预测就是瞎猜。量迟到的帧，和每帧时间（三个 stepper 跑的 batch 总数 ÷ 50 帧）的 batch 数。
 
 ```text
    通话数  hold           迟到的帧      每帧时间的 batch 数
@@ -677,7 +700,7 @@ FCFS 让先到的人说得飞快，后到的人干等将近两秒；EDF 让每�
 开了 133 通，第 134 通被拒绝，原因：late
 ```
 
-一轮是三个 stepper 各跑一步：22 毫秒的固定开销，加每通 0.3 毫秒（0.05 + 0.2 + 0.05）。节拍是一帧减去时钟的余量，80 − 10 = 70 毫秒，再留 8 毫秒给预测误差，一轮最多 62 毫秒。133 通是 61.9 毫秒，放得下；第 134 通会让它变成 62.2 毫秒，门在它进来之前就说了不，而不是让它进来，让 134 通一起迟到。
+门用的预测来自同一个 `warm`。一轮是三个 stepper 各跑一步：22 毫秒的固定开销（2 + 18 + 2），加每通 0.3 毫秒（0.05 + 0.2 + 0.05）。节拍是一帧减去时钟的余量，80 − 10 = 70 毫秒，再留 8 毫秒给预测误差，一轮最多 62 毫秒。133 通是 61.9 毫秒，放得下；第 134 通会让它变成 62.2 毫秒，门在它进来之前就说了不，而不是让它进来，让 134 通一起迟到。
 
 `_round` 假设每个 stepper 一拍只跑一个 batch，装下所有电话。这个实验里所有电话共用一个时钟，假设成立。10.2 节里电话错开在一帧之内，一拍要跑三个多 batch，按这个假设算就偏乐观了。真实的服务器把所有电话的帧对齐到同一拍再交给引擎（第 6 章的 `Server.beat`），让这个假设在服务的时候也成立。
 
@@ -718,14 +741,14 @@ mini-cesium 用不到 1,000 行，把这门课的论点跑了出来：
 
 按难度排列。每一个都可以在 mini-cesium 上独立完成，并在真实的 cesium 里找到参考答案。
 
-1. **说出的 token 进哈希链。** 让 `complete` 在自回归节点采样后，把新 token 接到 `st.keys` 上（参考 `autoregressive.rs` 的 `say`）。写一个两轮对话的实验：第二轮的 prompt 是第一轮的 prompt 加上第一轮的回答，验证它命中了第一轮说的话。
-2. **LRU。** 把 `Arena.evict_one` 改成淘汰最久没用的记录：`lookup` 时刷新时刻。构造一个例子，让按插入顺序淘汰和 LRU 淘汰选出不同的页。
-3. **截断的检查。** 给 `truncate` 加上 `rewindable`：写多条流的节点和读流的自回归节点不能截断，有一个不行就什么都不改。截断一个 `spoken()` 回答的 `thinker.text`，它应该被拒绝。为什么？
-4. **抢占。** 在 `_make_step` 拿不到页时，如果这个节点已经在跑，挑一个最晚进门、没有读流的节点、已经算过东西的会话，把它的页全部还掉、`computed` 归零（`forget`），再试一次。用一个只有 8 页的 arena 搭出第 5 章 `pages.py` 那样的场景：两个会话一起说，页不够时最晚进门的那个让出来，等页空出来再从头算。
-5. **显存的门。** 给 `open` 加上第三本账：外界喂着的会话，每个窗口节点欠它输出流缓冲那么多页，所有会话加起来放不下就以 `memory` 拒绝。
-6. **去噪。** 加第三种前进方式：`Manifest(num_inference_steps=20)`，一个节点要跑 20 步才在输出流上交出一个位置。它的截止时间要提前多少？（提示：第 4 章的 `after_batch`。）给它的输出一个出片的时钟，验证每一帧都在时钟之前交出。
-7. **方向遗忘。** 让 `CostModel` 只忘掉被新样本覆盖的方向（参考 `cost.rs`）。构造一个场景：服务器先跑一小时 8 行的 batch，再来一个 1 行的 batch，比较普通的指数遗忘和方向遗忘对 1 行的预测。
-8. **换上真的模型。** 把 `Thinker` 换成一个用 PyTorch 写的两层小 transformer：KV 存在一个 `[页数, 每页位置数, 维度]` 的张量里，按 `Step.pages` 读写。不改调度器的任何一行。这就是 cesium 的 stepper 接口。
+1. **说出的 token 进哈希链。** 让 `complete` 在**不读流的**自回归节点采样后，把新 token 接到 `st.keys` 上（参考 `autoregressive.rs` 的 `say`；链的种子是 stepper 的名字）。截断时 `_rewind` 也要把 `st.keys` 剪到 `len(st.tokens) // tokens_per_page`，否则索引会把新内容记在旧内容的键下（参考同一个文件里截断时的 `hashes.truncate`）。写一个两轮对话的实验：第二轮的 prompt 是第一轮的 prompt 加上第一轮的回答，验证它命中了第一轮说的话。
+2. **LRU。** 把 `Arena` 的淘汰改成淘汰最久没用的记录：`lookup` 时刷新它的时刻（参考 `page.rs` 的 `lookup` 和 `evict_one`）。构造一个例子，让按插入顺序淘汰和 LRU 淘汰选出不同的页。
+3. **截断的检查。** 给 `truncate` 加上 `rewindable`：写多条流的节点和读流的自回归节点不能截断，下游有一个不行就什么都不改（参考 `rewind.rs` 的 `rewindable`，和 `autoregressive.rs` 的 `restartable`）。截断一个 `spoken()` 回答的 `thinker.text`，它应该被拒绝。7.7 节在 mini-cesium 里明明把 talker 退回去了，为什么真实的 cesium 不行？（提示：第 2 节表里「读完的元素丢掉，页还回去」，和第 5 章读页的节点为什么不能重来。）加上检查以后，`demo()` 里的截断也会被拒绝，把它换成一条 thinker → vocoder 的流水线。
+4. **抢占。** 先用一个只有 8 页的 arena 搭出第 5 章 `pages.py` 那样的场景：两个会话一起说，页不够用。原样的 mini-cesium 在这里会卡住：8 页全被占着，谁也走不下去。然后在 `_make_step` 拿不到页时，如果这个节点已经在跑（在 `_resume` 之前看 `computed > 0`；否则一个刚从缓存里找回提示词的会话也算在跑），挑一个最晚进门、没有读流的节点、已经算过东西、这一轮还没有步装进 batch 的会话，把它的页全部还掉、`computed` 归零（参考 `rewind.rs` 的 `preempt` 和 `autoregressive.rs` 的 `forget`），再试一次。验证最晚进门的那个让了出来，等页空出来再从头算。最后一个条件漏掉了会怎样？
+5. **显存的门。** 给 `Manifest` 加一个 `emit`：这个 stepper 交出的是页（比如 PersonaPlex 的 `mimi_enc` 交给语言模型的编码）。给 `open` 加上第三本账：外界喂着的会话进门时，把所有会话里 `emit` 的窗口节点欠的页（它输出流的缓冲那么多）加起来，比 `arena.available()` 多，就以 `memory` 拒绝（参考 `door.rs` 的 `admit` 和 `owed`，以及 `page.rs` 的 `fits`）。为什么只算 `emit` 的窗口？
+6. **去噪。** 加第三种前进方式：`Manifest(num_inference_steps=20)`，一个节点要跑 20 步才在输出流上交出一个位置。真实的 cesium 交出一个位置就结束；这里让它交完一帧接着做下一帧。它第 k 步的截止时间要比这一帧的截止时间提前多少？（提示：第 4 章的 `after_batch`。）像 10.2 节那样开两路、每一帧的条件从外界来、`hold=True`，给输出一个出片的时钟，验证每一帧都在时钟之前交出；再把 `after_batch` 去掉跑一次，看哪几帧迟到。
+7. **方向遗忘。** 先把 `CostModel` 改成 `cost.rs` 那样的递推最小二乘（存权重 `w` 和信息矩阵 `seen`，每个样本更新一次），再加两种遗忘：普通的指数遗忘，和只忘掉被新样本覆盖的方向（参考 `cost.rs` 的 `update` 和它的测试 `an_hour_of_one_batch_forgets_nothing_of_the_others`）。先用 `warm` 让它见过 1 到 8 行，再让服务器跑一小时 8 行的 batch，然后问它 1 行要多久。指数遗忘在 mini-cesium 里撑不过几分钟：解码 batch 的行数总等于 token 数，只有一个方向一直有样本，别的方向被忘光，`seen` 变成奇异矩阵。方向遗忘为什么不会？
+8. **换上真的模型。** 把 `Thinker` 换成一个用 PyTorch 写的两层小 transformer：KV 存在一个 `[层数, 2, 页数, 每页位置数, 维度]` 的张量里，页数和 `Arena` 的一样（mini-cesium 没有 `bind`，自己传给 stepper），按 `Step.pages` 和 `Step.start` 读写。拿不带缓存、整段前向的同一个模型作参考，验证分块的 prompt、几行一起的 batch、前缀命中之后，说出的 token 都一模一样。不改调度器的任何一行。这就是 cesium 的 stepper 接口。
 
 ## 参考资料
 

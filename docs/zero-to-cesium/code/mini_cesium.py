@@ -147,9 +147,9 @@ class Arena:
         return False
 
 
-def block_keys(tokens: list[int], per_page: int) -> list[int]:
-    """每个满页的内容哈希，一页链着前一页：同一个 key 意味着从开头到这一页的 token 全都相同。"""
-    keys, parent = [], 0
+def block_keys(tokens: list[int], per_page: int, seed=0) -> list[int]:
+    """每个满页的内容哈希，一页链着前一页：同一个 key 意味着同一个 seed（stepper）、从开头到这一页的 token 全都相同。"""
+    keys, parent = [], seed
     for b in range(len(tokens) // per_page):
         parent = hash((parent, *tokens[b * per_page : (b + 1) * per_page]))
         keys.append(parent)
@@ -268,7 +268,7 @@ class Autoregressive:
     """自回归节点的状态。不读流的节点：先跑提示词，再一个一个采样。读流的节点：每读一个输入位置，采一个 token。"""
 
     tokens: list[int]  # 提示词，加上已经采出来的
-    max_new: int
+    max_new: int | None  # 最多说几个；None 不限：读流的节点说到输入读完为止（_settle）
     eos: tuple[int, ...] = ()
     computed: int = 0  # KV 已经在页里的位置数
     generated: int = 0
@@ -388,10 +388,10 @@ class Scheduler:
                 continue
             tokens = list(prompts.get(node.name, []))
             s = sampling.get(node.name, {})
-            keys = block_keys(tokens, m.tokens_per_page)
-            nodes.append(Autoregressive(tokens, s.get("max_new", 16), tuple(s.get("eos", ())), keys=keys))
+            keys = block_keys(tokens, m.tokens_per_page, seed=node.stepper)  # 两个模型的同一段提示词，KV 不是同一份
+            nodes.append(Autoregressive(tokens, s.get("max_new"), tuple(s.get("eos", ())), keys=keys))
         session = Session(sid, pipeline, streams, nodes, now)
-        if self._fed(session):
+        if self._fed(session) and clocks:  # 没有时钟就没有节拍，也就没有什么会迟到
             # 外界还在喂的会话（一通电话）不能等：预测加上它以后，一轮里每个 stepper 各跑一步，还赶不赶得上一拍。
             beat = min(1 / c.rate - c.lead for c in clocks.values())
             if (round_ := self._round(session)) is not None and round_ + GUARD > beat:
@@ -456,9 +456,9 @@ class Scheduler:
 
     def runnable(self, s: Session, n: int) -> bool:
         node, st = s.pipeline.nodes[n], s.nodes[n]
-        if st.done or s.streams[node.outputs[0]].credit() < 1:
-            return False
         m = self.manifests[node.stepper]
+        if st.done or s.streams[node.outputs[0]].credit() < (m.stride or 1):  # 一步最多写几个位置，就要有几个的余量
+            return False
         if node.input is None:
             return st.computed < len(st.tokens)
         src = s.streams[node.input]
@@ -507,9 +507,10 @@ class Scheduler:
         due = min(c[0] for c in chosen)
         if self.hold and due < INF and all(c[0] < INF for c in cands) and self._coming(name):
             # 比时钟更快没有价值：最早的截止时间还宽裕，就等外界的下一批输入一起上车。
-            predicted = self.cost[name].predict(len(chosen), len(chosen)) or m.period
-            go = due - predicted - GUARD
-            if go > now:
+            predicted = self.cost[name].predict(len(chosen), len(chosen))
+            if predicted is None:
+                predicted = m.period or None  # 没有预测，就用承诺的周期；两样都没有，不知道要等多久，就不等
+            if predicted is not None and (go := due - predicted - GUARD) > now:
                 self.wake = go if self.wake is None else min(self.wake, go)
                 return None
         steps, room = [], m.max_num_batched_tokens
@@ -599,7 +600,7 @@ class Scheduler:
                     st.tokens.append(out)
                     st.generated += 1
                     self._say(s, node.outputs[0], out, now)
-                    if st.generated >= st.max_new or out in st.eos:
+                    if st.generated == st.max_new or out in st.eos:
                         self._finish(s, step.node)
             else:
                 self._read(s, step.node, len(step.elements))
@@ -776,7 +777,7 @@ PLAYBACK_S = 0.3  # 回答开始播放的时刻：打开会话后 0.3 s（python
 
 
 class Encoder(Stepper):
-    manifest = Manifest("mimi_enc", stride=1, max_batch_size=128, period=0.004)
+    manifest = Manifest("mimi_enc", stride=1, max_num_batched_tokens=256, max_batch_size=256, period=0.004)
 
     def step(self, steps):
         return [list(st.elements) for st in steps]
@@ -788,7 +789,7 @@ class Encoder(Stepper):
 class Duplex(Stepper):
     """全双工的主干：每一步读用户的一帧，说自己的一帧。不管用户在不在说话，每 80 ms 都要走一步。"""
 
-    manifest = Manifest("moshi", autoregressive=True, max_batch_size=128, max_num_batched_tokens=128, period=0.03)
+    manifest = Manifest("moshi", autoregressive=True, max_num_batched_tokens=256, max_batch_size=256, period=0.03)
 
     def step(self, steps):
         return [st.elements[0] for st in steps]
@@ -798,7 +799,9 @@ class Duplex(Stepper):
 
 
 class Decoder(Stepper):
-    manifest = Manifest("mimi_dec", stride=1, max_batch_size=128, period=0.004, own_worker=True)
+    manifest = Manifest(
+        "mimi_dec", stride=1, max_num_batched_tokens=256, max_batch_size=256, period=0.004, own_worker=True
+    )
 
     def step(self, steps):
         return [list(st.elements) for st in steps]
@@ -879,7 +882,7 @@ def calls(n: int, hold: bool, seconds: float = 4.0) -> dict:
                 i,
                 personaplex(),
                 {},
-                {"moshi": {"max_new": 1 << 30}},
+                {},
                 {"mic": clocks[i], "mimi_dec.pcm": clocks[i]},
                 e.now,
             )
