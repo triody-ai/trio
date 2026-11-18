@@ -86,7 +86,7 @@ stepper 从不决定跑哪些步、什么时候跑，也从不自己分配显存
 这个调度器看得见阶段式调度器看不见的三样东西：**所有会话的所有节点**、**每条流的时钟**、**每一步的代价**（一个在线拟合的模型）。有了这三样，前面那几个问题都有了自然的答案：
 
 - 谁先用 GPU？截止时间最早的。thinker 的一步和 code2wav 的一步可以直接比较谁更急。
-- 等多久再发一个 batch？等到最早的截止时间减去这个 batch 预计要跑的时间，再留 8 ms 余量。它是从截止时间和代价模型推出来的，不是旋钮。
+- 等多久再发一个 batch？还有输入要从外界来的时候（比如一通电话的麦克风），等到最早的截止时间减去这个 batch 预计要跑的时间，再留 8 ms 余量；没有输入要来，就不等。它是从截止时间和代价模型推出来的，不是旋钮。
 - 显存怎么分？不分，所有模型共用一个 arena。
 - 能不能再接一个会话？问代价模型：加上它，一轮还来不来得及。来不及就拒绝。
 
@@ -148,7 +148,7 @@ cesium/
 ├── python/cesium/
 │   ├── stepper.py           stepper 的接口：Manifest、Binding、Stepper
 │   ├── pipeline.py          流水线的 Python 构造器
-│   ├── engine.py            引擎：一个进程、一个调度器、每张卡一个 worker
+│   ├── engine.py            引擎：一个调度器、每张卡一个 worker
 │   ├── arena.py             把 arena 的页变成 torch 张量的视图
 │   ├── batch.py             把一个 batch 的步变成模型的输入张量
 │   ├── graph.py             CUDA Graph 的捕获与回放
@@ -172,11 +172,11 @@ cesium/
 
 | 章 | 讲什么 | mini-cesium 里加了什么 |
 |---|---|---|
-| 第 2 章 四个数据结构 | 流与时钟、stepper、页、流水线 | `Clock`、`Stream`、`Manifest`、`Stepper`、`Pipeline` |
+| 第 2 章 四个数据结构 | 流与时钟、stepper、页、流水线 | `Clock`、`Stream`、`Arena`、`Manifest`、`Stepper`、`Pipeline` |
 | 第 3 章 一个会话的旅程 | 从 HTTP 请求到一段播出去的声音 | 一个先来先服务的调度器和引擎循环，跑通第一个会话 |
 | 第 4 章 时钟与调度 | 截止时间的继承、EDF、攒批、代价模型 | 截止时间、EDF 排序、hold、`CostModel` |
-| 第 5 章 页与显存 | arena、前缀缓存、抢占 | `Arena`、内容哈希、前缀复用 |
-| 第 6 章 门、打断与全双工 | 准入、截断回滚、一通电话怎样准时 | 门、`truncate`、全双工流水线 |
+| 第 5 章 页与显存 | arena、前缀缓存、抢占 | 按步补页、前缀复用（`_resume`、`_publish`） |
+| 第 6 章 门、打断与全双工 | 准入、截断回滚、一通电话怎样准时 | 门（`open`、`_round`）、截断回滚（`_rewind`）、全双工流水线 |
 | 第 7 章 动手 | 把零件拼起来，跑三个实验 | 完整的 [`mini_cesium.py`](../code/mini_cesium.py) |
 | 第 8 章 对照 | 上一代的问题与 cesium 的回答 | |
 

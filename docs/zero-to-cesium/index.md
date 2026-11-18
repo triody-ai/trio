@@ -99,7 +99,7 @@ hide:
 
 需要的前置知识：会读 Python，知道神经网络大概是矩阵乘法堆起来的。Rust 不必会写，Part II 里出现的 Rust 代码都会逐段解释。
 
-Part I 的每一章都可以单独读；已经熟悉 LLM 推理的读者可以跳过第 1、2 章，直接从第 3 章读起。Part II 要按顺序读：每一章的代码走读都在上一章的 mini-cesium 上加一块。手搓的代码是一个文件 [`mini_cesium.py`](code/mini_cesium.py)，只用标准库，在任何装了 Python 3.10 的机器上都能跑。
+Part I 的每一章都可以单独读；已经熟悉 LLM 推理的读者可以跳过第 1、2 章，直接从第 3 章读起。Part II 要按顺序读：每一章的代码走读都在上一章的 mini-cesium 上加一块。手搓的代码是一个文件 [`mini_cesium.py`](code/mini_cesium.py)，只用标准库，Python 3.9 以上都能跑（它的开头是 `from __future__ import annotations`，书里节选的 `int | None` 这种写法靠它；自己从头写的时候也加上这一行）。
 
 这门课的结构参照 Datawhale 的 [zero-to-sglang](https://zero-to-sglang.datawhale.cc/ch/)。LLM 推理本身讲得更细的部分，比如连续批处理、分页 KV cache 和 RadixAttention 的实现，那门课是很好的补充。
 
