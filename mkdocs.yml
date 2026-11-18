@@ -5,6 +5,8 @@ repo_url: https://github.com/justkyriecai/cesium
 repo_name: justkyriecai/cesium
 edit_uri: edit/main/docs/
 site_dir: target/site
+hooks:
+  - scripts/mkdocs_hooks.py
 
 theme:
   name: material

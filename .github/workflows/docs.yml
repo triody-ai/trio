@@ -5,9 +5,9 @@ name: docs
 on:
   push:
     branches: [main]
-    paths: ["docs/**", "mkdocs.yml", ".github/workflows/docs.yml"]
+    paths: ["docs/**", "mkdocs.yml", "scripts/mkdocs_hooks.py", ".github/workflows/docs.yml"]
   pull_request:
-    paths: ["docs/**", "mkdocs.yml", ".github/workflows/docs.yml"]
+    paths: ["docs/**", "mkdocs.yml", "scripts/mkdocs_hooks.py", ".github/workflows/docs.yml"]
 
 concurrency:
   group: docs-${{ github.event.pull_request.number || github.ref }}
