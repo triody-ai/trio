@@ -95,6 +95,8 @@ cesium 的 benchmark 只记一样东西：**客户端读的每条流，每个位
 
 GPU 上的时间有波动：不同的机器、不同的时钟频率、同一台机器的不同时刻。cesium 的 `bench/results/` 里每个数都是单次运行，差别在 10% 以内当作噪声。要更有把握时，用 `cesium bench --repeats N` 多跑几次。
 
+波动的不只是时间，还有输出本身。同一个请求和不同的请求凑进一个 batch，kernel 的归约顺序可能不同，得到的 logits 就有细微差别，温度为 0 也一样。Thinking Machines 的 [Defeating Nondeterminism in LLM Inference](https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/) 讲清了原因：kernel 对 batch 大小不是不变的。所以在负载下比较两个引擎的输出，逐字不同不等于有错；要判断对错，得在固定的输入和 batch 上逐 token 对照，cesium 的模型测试就是这样拿小模型和 transformers 比的。
+
 ### 4.3 尺子分层
 
 端到端的数告诉你快没快，不告诉你为什么。cesium 给每一层配了自己的检验（oracle，改对了没有）和自己的尺子（快了没有）：
@@ -161,3 +163,4 @@ LLM 服务的常用读数是 TTFT、ITL、TPOT、E2EL 和吞吐，名字容易�
 - [Full-Duplex-Bench: A Benchmark to Evaluate Full-duplex Spoken Dialogue Models on Turn-taking Capabilities（Lin et al., 2025）](https://arxiv.org/abs/2503.04721)
 - [cesium bench：PersonaPlex 的实测结果](https://github.com/justkyriecai/cesium/tree/main/bench/results/personaplex)
 - [zero-to-sglang：Benchmark 入门](https://zero-to-sglang.datawhale.cc/ch/)
+- [Thinking Machines：Defeating Nondeterminism in LLM Inference](https://thinkingmachines.ai/blog/defeating-nondeterminism-in-llm-inference/)

@@ -36,6 +36,8 @@ Transformer 把这串整数变成下一个 token 的概率分布，经过的步�
 
 attention 里的 query、key、value 是同一个向量乘上三个不同的权重矩阵得到的。为了省显存，现代模型的 key 和 value 往往比 query 少几个头，几个 query 头共用一组 key/value，这叫分组查询注意力（GQA）。Qwen2.5-0.5B 有 14 个 query 头，只有 2 个 key/value 头。
 
+如果对 attention 还没有直观的印象，3Blue1Brown 的两集动画 [Transformers, the tech behind LLMs](https://www.youtube.com/watch?v=wjZofJX0v4M) 和 [Attention in transformers, step-by-step](https://www.youtube.com/watch?v=eMlx5fFNoYc) 看完再读下面的内容会轻松很多。
+
 ### 2.3 采样
 
 logits 经过 softmax 变成概率分布，从中选一个 token，就是采样。最简单的是贪心：直接取概率最大的。更常见的是带温度的随机采样：temperature 越低，分布越尖，输出越稳定；再加上 top-p 或 top-k，只在概率最高的一部分 token 里抽。
@@ -78,7 +80,7 @@ logits 经过 softmax 变成概率分布，从中选一个 token，就是采样�
 2 × 24 × 2 × 64 × 2 = 12,288 字节 ≈ 12 KiB / token
 ```
 
-一段 4,000 token 的对话约 48 MiB。换成 Orpheus-3B（Llama 3.2 3B 的结构，28 层，8 个 KV 头，每头 128 维），每个 token 是 112 KiB，同样长的对话要 440 MiB。GQA 的价值在这里一目了然：KV 头数直接出现在公式里。
+一段 4,000 token 的对话约 48 MiB。换成 Orpheus-3B（Llama 3.2 3B 的结构，28 层，8 个 KV 头，每头 128 维），每个 token 是 112 KiB，同样长的对话要 440 MiB。GQA 的价值在这里一目了然：KV 头数直接出现在公式里。kipply 的 [Transformer Inference Arithmetic](https://kipp.ly/transformer-inference-arithmetic/) 用同样的算法把参数、KV cache 和每一步要读写的字节都算了一遍，是这类估算的好范本。
 
 ## 5 prefill 与 decode
 
@@ -103,7 +105,7 @@ logits 经过 softmax 变成概率分布，从中选一个 token，就是采样�
 
 最早的批处理是静态的：凑齐一批请求，一起跑完，再凑下一批。问题是同一批里的回答长短不一，先结束的位置只能空等最长的那个，新来的请求也要等整批结束才能进来。
 
-**连续批处理**（continuous batching）把批的粒度从「一批请求」缩小到「一步」：每一步都重新决定 batch 里有谁，结束的会话立刻退出，新会话立刻加入。这个想法来自 Orca 论文提出的「迭代级调度」，现在是所有推理引擎的标配。它也带来一个新角色：每一步都要有人决定下一步跑谁，这就是**调度器**。
+**连续批处理**（continuous batching）把批的粒度从「一批请求」缩小到「一步」：每一步都重新决定 batch 里有谁，结束的会话立刻退出，新会话立刻加入。这个想法来自 Orca 论文提出的「迭代级调度」，现在是所有推理引擎的标配；Anyscale 的 [How continuous batching enables 23x throughput in LLM inference while reducing p50 latency](https://www.anyscale.com/blog/continuous-batching-llm-inference) 用实测数字比较了静态批处理和连续批处理。它也带来一个新角色：每一步都要有人决定下一步跑谁，这就是**调度器**。
 
 ![静态批处理与连续批处理](images/1-2-静态批处理与连续批处理.svg){ width="800" }
 
@@ -111,17 +113,19 @@ logits 经过 softmax 变成概率分布，从中选一个 token，就是采样�
 
 连续批处理让会话随时进出，KV cache 的显存管理就成了问题。如果给每个会话预留一段连续的、按最大长度算的显存，大部分会浪费掉：回答多长事先不知道，只能往大了留。
 
-vLLM 的 **PagedAttention** 借用了操作系统的虚拟内存：把 KV cache 切成固定大小的块（页），每页存若干个 token 的 KV；每个会话有一张页表，记录它的第几个块放在哪一页；页按需分配，用完归还。attention kernel 顺着页表去读分散的页。这样浪费只剩每个会话最后一页没填满的部分，同样的显存能容纳多得多的会话。
+vLLM 的 **PagedAttention** 借用了操作系统的虚拟内存：把 KV cache 切成固定大小的块（页），每页存若干个 token 的 KV；每个会话有一张页表，记录它的第几个块放在哪一页；页按需分配，用完归还。attention kernel 顺着页表去读分散的页。这样浪费只剩每个会话最后一页没填满的部分，同样的显存能容纳多得多的会话。这个设计的来历，vLLM 团队的 [博客](https://blog.vllm.ai/2023/06/20/vllm.html) 和 Anyscale 发布的演讲 [Fast LLM Serving with vLLM and PagedAttention](https://www.youtube.com/watch?v=5ZlavKF_98U) 讲得很清楚。
 
 ![分页的 KV cache](images/1-3-分页的KVcache.svg){ width="800" }
 
 ### 6.3 前缀缓存
 
-很多请求的开头是一样的：同一段系统提示词，同一份文档，多轮对话里之前的历史。这些前缀的 KV 算一次就够了。**前缀缓存**让新会话直接复用已经算好的页，只计算不同的部分。SGLang 用一棵基数树（RadixAttention）组织这些前缀，vLLM 给每个满页按内容算一个哈希，相同内容的页指向同一份存储。两者做的是同一件事：页可以被多个会话共享，所以需要引用计数；显存不够时，没人在用的缓存页按最近最少使用的顺序淘汰。
+很多请求的开头是一样的：同一段系统提示词，同一份文档，多轮对话里之前的历史。这些前缀的 KV 算一次就够了。**前缀缓存**让新会话直接复用已经算好的页，只计算不同的部分。SGLang 用一棵基数树（RadixAttention，见 LMSYS 的 [Fast and Expressive LLM Inference with RadixAttention and SGLang](https://lmsys.org/blog/2024-01-17-sglang/)）组织这些前缀，vLLM 给每个满页按内容算一个哈希，相同内容的页指向同一份存储。两者做的是同一件事：页可以被多个会话共享，所以需要引用计数；显存不够时，没人在用的缓存页按最近最少使用的顺序淘汰。
 
 ### 6.4 分块 prefill
 
 一段很长的提示词做 prefill 时，一步可能要几百毫秒。如果它和别人的 decode 挤在同一步，那些正在生成的会话这一步就要多等几百毫秒，用户看到的是输出突然卡了一下。**分块 prefill**（chunked prefill）把长提示词切成固定大小的块，每步只跑一块，和 decode 混在一起，让每一步的时长保持平稳。这个技术来自 Sarathi-Serve。另一条路是把 prefill 和 decode 放到不同的机器上，叫 PD 分离（DistServe、Mooncake）。
+
+想在一个真实的引擎里把这四件事串起来看，Aleksa Gordić 的长文 [Inside vLLM: Anatomy of a High-Throughput LLM Inference System](https://www.aleksagordic.com/blog/vllm) 从一个请求讲到调度器、分页、前缀缓存和分块 prefill；Lilian Weng 的 [Large Transformer Model Inference Optimization](https://lilianweng.github.io/posts/2023-01-10-inference-optimization/) 则从模型一侧综述了蒸馏、量化、剪枝、稀疏和更省的 attention。
 
 ## 7 「尽快」和「准时」
 
@@ -158,3 +162,12 @@ vLLM 的 **PagedAttention** 借用了操作系统的虚拟内存：把 KV cache 
 - [Taming Throughput-Latency Tradeoff in LLM Inference with Sarathi-Serve（OSDI 2024）](https://arxiv.org/abs/2403.02310)
 - [DistServe: Disaggregating Prefill and Decoding for Goodput-optimized Large Language Model Serving（OSDI 2024）](https://arxiv.org/abs/2401.09670)
 - [zero-to-sglang：LLM 入门、推理入门与 KV Cache 各章](https://zero-to-sglang.datawhale.cc/ch/)
+- [3Blue1Brown：Transformers, the tech behind LLMs（视频）](https://www.youtube.com/watch?v=wjZofJX0v4M)
+- [3Blue1Brown：Attention in transformers, step-by-step（视频）](https://www.youtube.com/watch?v=eMlx5fFNoYc)
+- [kipply：Transformer Inference Arithmetic](https://kipp.ly/transformer-inference-arithmetic/)
+- [Anyscale：How continuous batching enables 23x throughput in LLM inference while reducing p50 latency](https://www.anyscale.com/blog/continuous-batching-llm-inference)
+- [vLLM: Easy, Fast, and Cheap LLM Serving with PagedAttention（vLLM 博客，2023）](https://blog.vllm.ai/2023/06/20/vllm.html)
+- [Fast LLM Serving with vLLM and PagedAttention（Anyscale，视频）](https://www.youtube.com/watch?v=5ZlavKF_98U)
+- [Fast and Expressive LLM Inference with RadixAttention and SGLang（LMSYS 博客，2024）](https://lmsys.org/blog/2024-01-17-sglang/)
+- [Aleksa Gordić：Inside vLLM: Anatomy of a High-Throughput LLM Inference System](https://www.aleksagordic.com/blog/vllm)
+- [Lilian Weng：Large Transformer Model Inference Optimization](https://lilianweng.github.io/posts/2023-01-10-inference-optimization/)

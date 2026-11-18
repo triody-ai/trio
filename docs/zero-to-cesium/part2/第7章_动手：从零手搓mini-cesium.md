@@ -6,6 +6,8 @@
 
 完整的文件在 [`code/mini_cesium.py`](../code/mini_cesium.py)。建议你新建一个空文件，跟着这一章一节一节地写，每写完一节跑一下那一节的检查；卡住了再对照完整的文件。
 
+这和 [nano-vllm](https://github.com/GeeeekExplorer/nano-vllm)、[Mini-SGLang](https://lmsys.org/blog/2025-12-17-minisgl/) 用一个小而完整的实现讲清一个大语言模型引擎是同一个思路。不同的是，mini-cesium 的模型是假的，省下的篇幅全部留给调度：它要讲清的不是一步怎么算得快，而是下一步该算谁。
+
 ## 1 本章学习目标
 
 完成本章学习后，你将能够：
@@ -38,7 +40,7 @@ mini-cesium 有两个约定，让它小到一个文件、快到几秒钟：
 | 截断 | 先检查能不能截 | 直接截 |
 | 代价模型 | 五个特征，带方向遗忘的递推最小二乘 | 三个特征，普通最小二乘 |
 
-练习（第 12 节）会请你把其中几处补回去。
+第 12.2 节的测试题会请你把其中几处补回去。
 
 文件分八节，和下面的八步一一对应：
 
@@ -698,7 +700,21 @@ FCFS 让先到的人说得飞快，后到的人干等将近两秒；EDF 让每�
 
 一个读法：mini-cesium 的每一行都在真实的 cesium 里有对应，真实的 cesium 多出来的部分，几乎都是为了应付真实的硬件（多步 decode、CUDA Graph 的台阶、跨卡的页）和真实的模型（交页、递归状态、滑动窗口、去噪）。调度的骨架是同一个。
 
-## 12 练习
+## 12 总结与测试题
+
+### 12.1 课程总结
+
+mini-cesium 用不到 1,000 行，把这门课的论点跑了出来：
+
+- **一句话推出四个数据结构。** 流和时钟、页、stepper、流水线，每一个都是「真实世界是带时钟的流」的直接后果。
+- **截止时间是从时钟推出来的，不是请求自带的。** 播放器的时钟沿着流水线向上游继承，麦克风的时钟向下游继承，`deadline` 取两者中较早的一个。
+- **排序键换成截止时间，同样的算力，首音快了 4 倍，迟到消失。** 超出容量时，EDF 把迟到摊开，而不是让后来的人干等。
+- **攒批的等待是推出来的，不是调出来的。** 等到最晚开始时刻，让先后到达的输入搭同一班车，少付固定开销，迟到的帧变成零。
+- **门让「准时」成为一个承诺。** 一轮跑不进一个节拍，就在门口拒绝，已经在里面的人不受影响。
+
+这五条都不依赖任何一个具体的模型。下一章拿它们和 vLLM-Omni、SGLang-Omni 逐条对照，看上一代引擎在哪里缺了这些，cesium 又还缺什么。
+
+### 12.2 测试题
 
 按难度排列。每一个都可以在 mini-cesium 上独立完成，并在真实的 cesium 里找到参考答案。
 
@@ -711,14 +727,12 @@ FCFS 让先到的人说得飞快，后到的人干等将近两秒；EDF 让每�
 7. **方向遗忘。** 让 `CostModel` 只忘掉被新样本覆盖的方向（参考 `cost.rs`）。构造一个场景：服务器先跑一小时 8 行的 batch，再来一个 1 行的 batch，比较普通的指数遗忘和方向遗忘对 1 行的预测。
 8. **换上真的模型。** 把 `Thinker` 换成一个用 PyTorch 写的两层小 transformer：KV 存在一个 `[页数, 每页位置数, 维度]` 的张量里，按 `Step.pages` 读写。不改调度器的任何一行。这就是 cesium 的 stepper 接口。
 
-## 13 总结
+## 参考资料
 
-mini-cesium 用不到 1,000 行，把这门课的论点跑了出来：
-
-- **一句话推出四个数据结构。** 流和时钟、页、stepper、流水线，每一个都是「真实世界是带时钟的流」的直接后果。
-- **截止时间是从时钟推出来的，不是请求自带的。** 播放器的时钟沿着流水线向上游继承，麦克风的时钟向下游继承，`deadline` 取两者中较早的一个。
-- **排序键换成截止时间，同样的算力，首音快了 4 倍，迟到消失。** 超出容量时，EDF 把迟到摊开，而不是让后来的人干等。
-- **攒批的等待是推出来的，不是调出来的。** 等到最晚开始时刻，让先后到达的输入搭同一班车，少付固定开销，迟到的帧变成零。
-- **门让「准时」成为一个承诺。** 一轮跑不进一个节拍，就在门口拒绝，已经在里面的人不受影响。
-
-这五条都不依赖任何一个具体的模型。下一章拿它们和 vLLM-Omni、SGLang-Omni 逐条对照，看上一代引擎在哪里缺了这些，cesium 又还缺什么。
+- [cesium 源码：`core/src/sched/`（door、deadline、tick、complete、rewind 和三种前进方式）](https://github.com/justkyriecai/cesium/tree/main/core/src/sched)
+- [cesium 源码：`core/src/cost.rs`（带方向遗忘的代价模型）](https://github.com/justkyriecai/cesium/blob/main/core/src/cost.rs)
+- [cesium 源码：`python/cesium/engine.py`（引擎循环与 worker）](https://github.com/justkyriecai/cesium/blob/main/python/cesium/engine.py)
+- [cesium `docs/DESIGN.md`](https://github.com/justkyriecai/cesium/blob/main/docs/DESIGN.md)
+- [Scheduling Algorithms for Multiprogramming in a Hard-Real-Time Environment（Liu & Layland, 1973）](https://dl.acm.org/doi/10.1145/321738.321743)
+- [nano-vllm](https://github.com/GeeeekExplorer/nano-vllm)
+- [Mini-SGLang: Efficient Inference Engine in a Nutshell（LMSYS 博客，2025）](https://lmsys.org/blog/2025-12-17-minisgl/)

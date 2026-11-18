@@ -18,7 +18,7 @@
 
 ### 2.1 算力和带宽
 
-GPU 由上百个流式多处理器（SM）组成，每个 SM 里有做矩阵乘法的 Tensor Core 和一小块极快的片上存储（共享内存与寄存器）。SM 外面是几十 MB 的 L2 缓存，再外面是几十 GB 的显存（HBM）。数据从 HBM 读到 SM 里才能参与计算。
+GPU 由上百个流式多处理器（SM）组成，每个 SM 里有做矩阵乘法的 Tensor Core 和一小块极快的片上存储（共享内存与寄存器）。SM 外面是几十 MB 的 L2 缓存，再外面是几十 GB 的显存（HBM）。数据从 HBM 读到 SM 里才能参与计算。这些名词第一次见不必记住，Modal 的 [GPU Glossary](https://modal.com/gpu-glossary) 把它们一个词条一个词条地解释了，随用随查。
 
 做推理估算时，只需要记住两个数字。以 H100 SXM 为例：
 
@@ -42,7 +42,7 @@ GPU 由上百个流式多处理器（SM）组成，每个 SM 里有做矩阵乘�
 计算强度 ≈ (2 × b × d_in × d_out) / (2 × d_in × d_out) = b   FLOP/字节
 ```
 
-decode 每步每个会话只有 1 个位置，batch 里有 b 个会话，计算强度就是 b。b 小于两三百时，decode 都落在斜线上，是访存密集的：多加一个会话，权重还是只读一遍，单步时间几乎不变。prefill 一次处理上千个位置，计算强度上千，落在天花板上，是计算密集的。
+decode 每步每个会话只有 1 个位置，batch 里有 b 个会话，计算强度就是 b。b 小于两三百时，decode 都落在斜线上，是访存密集的：多加一个会话，权重还是只读一遍，单步时间几乎不变。prefill 一次处理上千个位置，计算强度上千，落在天花板上，是计算密集的。Google DeepMind 的 [How To Scale Your Model](https://jax-ml.github.io/scaling-book/roofline/) 第一章用同样的方法推了一遍矩阵乘法和通信的 roofline，例子更多。
 
 ## 3 decode 一步最快要多久
 
@@ -66,7 +66,7 @@ decode 每步每个会话只有 1 个位置，batch 里有 b 个会话，计算�
 
 GPU 上的每一次计算都是一个 **kernel**：一个矩阵乘法、一次 attention、一次归一化，各是一个 kernel。CPU 把 kernel 一个一个提交给 GPU，每次提交要几微秒。一个 24 层的模型，每层十几个 kernel，一步 decode 就是几百个 kernel，光提交就要一两毫秒。
 
-对 Qwen2.5-0.5B 这样的小模型，GPU 读一遍权重只要 0.3 ms，CPU 提交 kernel 却要一两毫秒，GPU 大部分时间在等 CPU。再加上 Python 解释器自身的开销，小模型的 decode 往往是**开销密集**的，既不受算力限制，也不受带宽限制。
+对 Qwen2.5-0.5B 这样的小模型，GPU 读一遍权重只要 0.3 ms，CPU 提交 kernel 却要一两毫秒，GPU 大部分时间在等 CPU。再加上 Python 解释器自身的开销，小模型的 decode 往往是**开销密集**的，既不受算力限制，也不受带宽限制。计算密集、访存密集、开销密集这三分法，Horace He 的 [Making Deep Learning Go Brrrr From First Principles](https://horace.io/brrr_intro.html) 讲得最透；想亲手看到时间花在哪里，GPU MODE 的第一讲 [How to profile CUDA kernels in PyTorch](https://www.youtube.com/watch?v=LuhJEEJQgUM) 演示了怎样用 profiler 找出它们。
 
 ### 4.2 CUDA Graph
 
@@ -125,3 +125,6 @@ GPU 的算力和带宽之比在 300 FLOP/字节左右，roofline 模型用这个
 - [CUDA Graphs，CUDA C++ Programming Guide](https://docs.nvidia.com/cuda/cuda-c-programming-guide/index.html#cuda-graphs)
 - [FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness（Dao et al., 2022）](https://arxiv.org/abs/2205.14135)
 - [zero-to-sglang：GPU 入门](https://zero-to-sglang.datawhale.cc/ch/)
+- [Modal：GPU Glossary](https://modal.com/gpu-glossary)
+- [How To Scale Your Model：All About Rooflines（Google DeepMind）](https://jax-ml.github.io/scaling-book/roofline/)
+- [GPU MODE Lecture 1：How to profile CUDA kernels in PyTorch（视频）](https://www.youtube.com/watch?v=LuhJEEJQgUM)

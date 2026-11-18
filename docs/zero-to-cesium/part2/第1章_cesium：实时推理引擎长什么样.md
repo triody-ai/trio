@@ -26,6 +26,8 @@ Part I 的最后一节列出了一句话：输出是一条带时钟的流，每�
 
 两者都不是简单地「一个跑完再交给下一个」。vLLM-Omni 的 `async_chunk` 让 thinker 每生成一个 token 就把隐状态推给 talker，talker 攒够一块编码（官方部署第一块 4 帧，之后 25 帧）就推给 code2wav；下游的请求在上游请求到达时就预先建好，等着数据。SGLang-Omni 用 `stream_to` 和 `enable_partial_start` 做同样的事。在实时方面，SGLang-Omni 有带容量和溢出策略的会话图边、按墙上时间节流输出的 `max_output_lead_ms`、级联里共享的媒体时钟；两者都有全双工、打断，满载时都会拒绝新会话。
 
+两个项目的作者都讲过自己的设计：vLLM-Omni 团队在 vLLM 香港首次 meetup 上的[项目分享](https://youtu.be/sgwNfsNnR9I)，SGLang 团队的博客 [Unified Runtime for Full-Duplex Interactive Intelligence with SGLang Omni](https://www.sglang.io/blog/omni-interactive-runtime) 和 [SGLang Omni: Serving Multi-Stage Omni Models with Heterogeneous Stage Scheduling](https://www.sglang.io/blog/spg-topology)。读完这一章再去看，更容易看出它们和 cesium 在哪里分开。
+
 所以上一代引擎缺的不是功能。缺的是一个位置：没有任何一个组件能看见整条会话，并据此决定 GPU 下一步算什么。
 
 ### 2.2 三个调参调不掉的问题
@@ -200,5 +202,6 @@ mini-cesium 只用 Python 标准库，模型是假的，时间是虚拟的：每
 - [vLLM-Omni 源码与 async_chunk 设计文档](https://github.com/vllm-project/vllm-omni)
 - [SGLang-Omni 源码与文档](https://github.com/sgl-project/sglang-omni)
 - [Unified Runtime for Full-Duplex Interactive Intelligence with SGLang Omni（SGLang 博客，2026）](https://www.sglang.io/blog/omni-interactive-runtime)
-- [Fish Audio Drama 3 Meets SGLang-Omni: the Stage–Process–GPU Topology（SGLang 博客，2026）](https://www.sglang.io/blog/spg-topology)
+- [SGLang Omni: Serving Multi-Stage Omni Models with Heterogeneous Stage Scheduling（SGLang 博客，2026）](https://www.sglang.io/blog/spg-topology)
+- [vLLM-Omni 项目分享（vLLM 香港首次 meetup，2026，视频）](https://youtu.be/sgwNfsNnR9I)
 - [cesium bench：Qwen3-Omni 对 vLLM-Omni 的实测结果](https://github.com/justkyriecai/cesium/tree/main/bench/results/qwen3-omni)

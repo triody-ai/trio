@@ -4,7 +4,7 @@
 
 先把三个系统放进同一张表，分清哪些是大家都有的，哪些不同；再一个一个讲底层问题；然后逐行读基准，说清每个差距从哪里来；最后列出 cesium 还差什么。
 
-文中关于 vLLM-Omni 和 SGLang-Omni 的说法，以 2026 年 11 月的两个快照为准：vLLM-Omni `777dc7a`、SGLang-Omni `a385eac`。说「没有找到」的地方，是对这两个快照的检索结论，不是对它们未来的断言。
+文中关于 vLLM-Omni 和 SGLang-Omni 的说法，以 2026 年 11 月的两个快照为准：vLLM-Omni `777dc7a`、SGLang-Omni `a385eac`；它们为什么这样设计，以各自的论文、技术报告和博客为准。说「没有找到」的地方，是对这两个快照的检索结论，不是对它们未来的断言。
 
 ## 1 本章学习目标
 
@@ -244,6 +244,6 @@ vLLM-Omni 和 SGLang-Omni 把为一个自回归模型设计的引擎扩展到多
 - [vLLM-Omni Technical Report: A Unified Serving Runtime for Omni-Modality Generation（2026）](https://arxiv.org/abs/2610.09307)
 - [SGLang-Omni](https://github.com/sgl-project/sglang-omni)
 - [Unified Runtime for Full-Duplex Interactive Intelligence with SGLang Omni（SGLang 博客，2026）](https://www.sglang.io/blog/omni-interactive-runtime)
-- [Fish Audio Drama 3 Meets SGLang-Omni: Day-0 Support and the Stage–Process–GPU Topology（SGLang 博客，2026）](https://www.sglang.io/blog/spg-topology)
+- [SGLang Omni: Serving Multi-Stage Omni Models with Heterogeneous Stage Scheduling（SGLang 博客，2026）](https://www.sglang.io/blog/spg-topology)
 - [SGLang 的 MiniMax-H3 cookbook](https://docs.sglang.io/cookbook/diffusion/MiniMax/MiniMax-H3)
 - [vLLM V1: A Major Upgrade to vLLM's Core Architecture（vLLM 博客，2025）](https://vllm.ai/blog/2025-01-27-v1-alpha-release)
