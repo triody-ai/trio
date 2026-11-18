@@ -1,38 +1,57 @@
-# zero-to-cesium
+---
+title: zero-to-cesium
+hide:
+  - navigation
+  - toc
+---
 
-**从零手搓 cesium**
+<style>
+  .z2c-hero { margin: 48px 0 64px; }
+  .z2c-hero h1.z2c-name { margin: 0; font-size: 56px; font-weight: 700; line-height: 64px; letter-spacing: -0.4px; color: #3451b2; }
+  .z2c-hero h1.z2c-name .headerlink { display: none; }
+  .z2c-hero .z2c-text { margin: 0; font-size: 56px; font-weight: 700; line-height: 64px; letter-spacing: -0.4px; color: #3c3c43; }
+  .z2c-hero .z2c-tagline { max-width: 576px; margin: 8px 0 0; padding-top: 12px; font-size: 24px; font-weight: 500; line-height: 36px; color: #67676c; }
+  .z2c-hero .z2c-actions { display: flex; flex-wrap: wrap; gap: 12px; padding-top: 32px; }
+  .z2c-hero .z2c-actions p { display: contents; }
+  .z2c-hero .z2c-button { display: inline-block; padding: 0 20px; border-radius: 20px; line-height: 40px; font-size: 14px; font-weight: 600; background: #ebebef; color: #3c3c43; }
+  .z2c-hero .z2c-button.brand { background: #3451b2; color: #fff; }
+  .z2c-features { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin: 0 0 64px; }
+  .z2c-feature { padding: 24px; border-radius: 12px; background: #f6f6f7; }
+  .z2c-feature p { margin: 0; }
+  .z2c-feature .z2c-title { font-size: 16px; font-weight: 600; line-height: 24px; color: #3c3c43; }
+  .z2c-feature .z2c-details { padding-top: 8px; font-size: 14px; font-weight: 500; line-height: 24px; color: #67676c; }
+  [data-md-color-scheme="slate"] .z2c-hero h1.z2c-name { color: #a8b1ff; }
+  [data-md-color-scheme="slate"] .z2c-hero .z2c-text, [data-md-color-scheme="slate"] .z2c-feature .z2c-title { color: #dfdfd6; }
+  [data-md-color-scheme="slate"] .z2c-hero .z2c-tagline, [data-md-color-scheme="slate"] .z2c-feature .z2c-details { color: #98989f; }
+  [data-md-color-scheme="slate"] .z2c-hero .z2c-button { background: #32363f; color: #dfdfd6; }
+  [data-md-color-scheme="slate"] .z2c-hero .z2c-button.brand { background: #3e63dd; color: #fff; }
+  [data-md-color-scheme="slate"] .z2c-feature { background: #202127; }
+  @media (max-width: 640px) { .z2c-hero h1.z2c-name, .z2c-hero .z2c-text { font-size: 32px; line-height: 40px; } .z2c-hero .z2c-tagline { font-size: 18px; line-height: 28px; } }
+</style>
 
-从「真实世界是带时钟的流」这一句话出发，读懂实时推理，手搓一个 mini-cesium，再看清 cesium 和上一代推理引擎差在哪里。
+<div class="z2c-hero" markdown>
 
-[开始学习](part0/Part0-编码伦理与开源精神.md){ .md-button .md-button--primary }
-[查看 GitHub](https://github.com/justkyriecai/cesium){ .md-button }
+# zero-to-cesium { .z2c-name }
 
-<div class="grid cards" markdown>
+<p class="z2c-text">从零手搓 cesium</p>
 
--   **读懂实时推理**
+<p class="z2c-tagline">从「真实世界是带时钟的流」这一句话出发，读懂实时推理，手搓一个 mini-cesium，再看清 cesium 和上一代推理引擎差在哪里</p>
 
-    ---
+<div class="z2c-actions" markdown>
 
-    prefill 与 decode、KV cache 之外，还有采样率、帧、去噪步和控制频率：语音、视频、具身模型的推理各自在等什么
+[开始学习](part0/Part0-编码伦理与开源精神.md){ .z2c-button .brand }
+[cesium 文档](../index.md){ .z2c-button }
+[查看 GitHub](https://github.com/justkyriecai/cesium){ .z2c-button }
 
--   **读懂一句话的设计**
+</div>
 
-    ---
+</div>
 
-    流、stepper、页、流水线，四个数据结构怎样从一句话推出来，调度器为什么不需要认识任何模型
-
--   **手搓引擎**
-
-    ---
-
-    一个只用 Python 标准库的 mini-cesium，在笔记本上跑出截止时间优先和先来先服务的差别
-
--   **看懂真实引擎和上一代**
-
-    ---
-
-    对照 vLLM-Omni 与 SGLang-Omni，看上一代引擎卡在哪个底层问题上，cesium 怎么解决，数字从哪里来
-
+<div class="z2c-features">
+<div class="z2c-feature"><p class="z2c-title">读懂实时推理</p><p class="z2c-details">prefill 与 decode、KV cache 之外，还有采样率、帧、去噪步和控制频率：语音、视频、具身模型的推理各自在等什么</p></div>
+<div class="z2c-feature"><p class="z2c-title">读懂一句话的设计</p><p class="z2c-details">流、stepper、页、流水线，四个数据结构怎样从一句话推出来，调度器为什么不需要认识任何模型</p></div>
+<div class="z2c-feature"><p class="z2c-title">手搓引擎</p><p class="z2c-details">一个只用 Python 标准库的 mini-cesium，在笔记本上跑出截止时间优先和先来先服务的差别</p></div>
+<div class="z2c-feature"><p class="z2c-title">看懂真实引擎和上一代</p><p class="z2c-details">对照 vLLM-Omni 与 SGLang-Omni，看上一代引擎卡在哪个底层问题上，cesium 怎么解决，数字从哪里来</p></div>
 </div>
 
 ## 这门课讲什么
