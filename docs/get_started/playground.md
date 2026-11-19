@@ -143,7 +143,8 @@ server over UDP: an SSH tunnel carries the page and what sets the call
 up, but not the call. Without UDP the call goes over the WebSocket,
 through the tunnel, and across a long path it stutters. A server that
 cannot take UDP from where you are needs a TURN relay
-([A way to the server](../serving/api.md#a-way-to-the-server)).
+([A way to the server](../serving/api.md#a-way-to-the-server)). [A demo across the internet](demo.md) is
+one set up from nothing, relay and all.
 
 **The playground beside the server.** Run both on the GPU machine and
 forward the playground's port to yours; the server's port stays where it
