@@ -14,6 +14,7 @@ lands, and none of them is published; what the outside reads is
 | [DUPLEX.md](DUPLEX.md) | 2026-11-09 | Full duplex: PersonaPlex and MiniCPM-o in one scheduler |
 | [BENCH.md](BENCH.md) | 2026-11-10 | The ruler `cesium bench` reads from; the code cites its sections |
 | [PRODUCTION.md](PRODUCTION.md) | 2026-11-12 | What an engine owes the layers outside it: on time, or refused |
+| [WEBRTC.md](WEBRTC.md) | 2026-11-17 | A browser's call over WebRTC: why a WebSocket stutters across the internet |
 
 A note that becomes true of the product is rewritten into `docs/`, not
 linked from it.

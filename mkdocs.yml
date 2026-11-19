@@ -36,6 +36,7 @@ nav:
       - Installation: get_started/installation.md
       - Quickstart: get_started/quickstart.md
       - Playground: get_started/playground.md
+      - A demo across the internet: get_started/demo.md
   - Serving:
       - Fitting your machine: serving/deploy.md
       - In production: serving/production.md

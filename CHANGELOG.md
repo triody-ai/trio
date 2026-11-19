@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+A browser calls over WebRTC: `POST /v1/realtime/calls`, as OpenAI's
+Realtime API takes one, its SDP offer answered with the server's, the
+audio an Opus track each way and the events those of `/v1/realtime` on a
+data channel. A call over the WebSocket from across the internet
+stuttered with the GPU on time: TCP holds every packet after a lost one
+until it is sent again, and on a long path the microphone came hundreds
+of milliseconds late at once (one call from Singapore to a laptop in
+China missed 676 of its 950 beats). Over UDP a lost packet is silence in
+its place and nothing waits for it; aiortc's own audio jitter buffer,
+which held everything for 320 ms after a lost packet, is replaced by one
+that holds nothing. A server that cannot take UDP (a pod behind a TCP
+proxy) is reached through a TURN relay, `cesium serve --ice-server`. The
+playground calls this way, says under the button which wire a call is
+on and what the browser measures of it, and falls back to the WebSocket
+where it finds no way over UDP. `pip install 'cesium-engine[duplex]'`
+brings aiortc.
+
 A request may name a `seed` (`/v1/chat/completions`, `/v1/completions`). What
 a session samples was a function of the session the server happened to give
 it, so the same request drew differently each time and nothing outside could

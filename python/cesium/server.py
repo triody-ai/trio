@@ -3,8 +3,8 @@
 `Server` is what `cesium serve` loads and runs: the steppers of the checkpoint's pipeline on one engine, the
 calls' one clock (`beat`) and the lines that ring (`picked_up`).  `Session` is a session as the server holds it:
 opened at the door, read as its events come, let go of with its reader.  What a client is given of them is not
-here: the OpenAI-compatible API is `api.py` and a call over /v1/realtime is `calls.py`.  Both stand on this
-module, and it imports neither.
+here: the OpenAI-compatible API is `api.py`, a call is `calls.py` and the WebRTC it may come over is `rtc.py`.  They
+stand on this module, and it imports none of them.
 """
 
 from __future__ import annotations
@@ -22,8 +22,6 @@ from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import replace
 from typing import TYPE_CHECKING
-
-from starlette.websockets import WebSocket
 
 from . import catalog, front
 from . import pipeline as pipelines
@@ -75,6 +73,7 @@ class Server:
         sessions: int | None = None,
         idle_timeout: float | None = 300.0,
         max_session_seconds: float | None = None,
+        ice_servers: list[str] | None = None,
     ):
         """`pipeline`: a row of the catalog; the checkpoint's own unless said.  `placement`: each stepper's device
         (an index into `device`); by default the first stepper (the thinker) has the first device and the rest
@@ -82,8 +81,12 @@ class Server:
         said, as many as come; of calls, which each have a slot set aside for them, as many as the catalog's row
         says.  A call holds its
         slot while it is open, so it may not be silent for ever, nor go on for ever unless let: `idle_timeout`,
-        seconds it may send no audio, and `max_session_seconds`, seconds it may last (None, or 0: any)."""
+        seconds it may send no audio, and `max_session_seconds`, seconds it may last (None, or 0: any).
+        `ice_servers`: the STUN and TURN servers a call over WebRTC finds its way to its caller through
+        (`rtc.ice_server` reads them); unless said (None), a public STUN server's if it answers
+        (`rtc.configuration`), and [] is none: the server's own addresses alone."""
         self.idle_timeout, self.max_session_seconds = idle_timeout, max_session_seconds
+        self.ice_servers = ice_servers
         row = catalog.BY[pipeline] if pipeline else catalog.find(model)
         if row.assemble is None:
             raise ValueError(f"{row.pipeline} is served by cesium.{row.server}, not by this server")
@@ -351,13 +354,14 @@ def _error(code: str, message: str | None = None) -> dict:
     }
 
 
-async def _say(ws: WebSocket, *events: dict, close: int | None = None) -> None:
-    """Say `events` to a call, and with `close` hang up with that code.  A call that has gone is not told."""
+async def _say(wire, *events: dict, close: int | None = None) -> None:
+    """Say `events` to a call, and with `close` hang up with that code (a WebSocket's: over WebRTC, any code
+    hangs up).  A call that has gone is not told."""
     with suppress(Exception):
         for event in events:
-            await ws.send_text(json.dumps(event))
+            await wire.send_text(json.dumps(event))
         if close is not None:
-            await ws.close(code=close)
+            await wire.close(code=close)
 
 
 class Session:
@@ -393,7 +397,7 @@ class Session:
         self.lag = lag
         self.over: str | None = None  # how it ended, once its last event has been read: "finished" or "failed"
         self.open = False  # the engine has it, under `id`
-        self.line: WebSocket | None = None  # a call's socket: where the server says what it has to say to it
+        self.line = None  # a call's wire (`calls.Line`): where the server says what it has to say to it
         #: Its streams' clocks, by name: an element read after its time is late.  A call's is set at its first frame.
         self.clocks: dict[str, Clock] = dict(clocks or {})
         self.began, self.positions, self.late = time.monotonic(), 0, 0
@@ -430,7 +434,7 @@ class Session:
         """An event of the engine's, for whoever reads the session."""
         if self.lag and self.events.qsize() >= self.lag:
             self.close("slow")
-            if self.line is not None:  # it is not listening, and is not told: the socket closes
+            if self.line is not None:  # it is not listening, and is not told: the line is hung up
                 asyncio.ensure_future(_say(self.line, close=1008))
         else:
             self.events.put_nowait(e)
@@ -490,6 +494,7 @@ def serving(a) -> Iterator[tuple]:
         sessions=a.sessions,
         idle_timeout=a.idle_timeout,
         max_session_seconds=a.max_session_seconds,
+        ice_servers=a.ice_server,
     )
     server.start()
     server.warm()
