@@ -310,8 +310,8 @@ class PrefillGraphs:
             p = np.arange(r.start, r.start + lens[i])
             pos[s:e] = p
             tables[i, : len(r.pages)] = r.pages
-            page[s:e] = tables[i, p // self.tpp]
-            seq[i] = r.start + lens[i]
+            page[s:e] = tables[i, (p - r.base) // self.tpp]
+            seq[i] = r.start + lens[i] - r.base
         seq[B] = n - T  # the padding's row, at position 0 of the scratch page; the rest are empty
         slots = np.stack((page // self.ppc, page % self.ppc, pos % self.tpp), 1)
         sampling = [int(cu[i + 1]) - 1 for i, r in enumerate(steps) if r.sample]
