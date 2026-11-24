@@ -1,0 +1,522 @@
+"""MiniCPM-o 4.5 calls on cesium's engine: held to the vendor's loop token for token, then read as SGLang-Omni's are.
+
+What cesium has of MiniCPM-o today is the backbone and the speech decoder; what hears and what makes a waveform
+are not written yet.  So a call here is given as the backbone reads one (`heard`: ten vectors a second, what the
+vendor's audio encoder made of the microphone, written down by scripts/minicpm_o_vendor.py) and ends at the
+speech decoder's codes.  `Heard` stands in for the audio encoder and does no math; nothing stands in for the
+waveform.  Every number below is of that much of the model and no more.
+
+    check   one call, greedy, a second at a time: `omni.text` and `speech.s3` against the vendor's.  The vendor
+            never speaks a unit that ends a turn and then listens, and leaves its speech decoder in the turn
+            that is over (tests/support/minicpm_o.py says why cesium does not follow it): the codes are
+            compared up to the first such unit, the text to the end.
+    calls   N calls at once in real time, each opened where scripts/sglang_omni_calls.py opens it and given a
+            tenth of a second at a time on the one beat a server gives every call's audio on; a level a
+            result, in that script's shape.
+
+What is read of a call, as there:
+
+  lag       when a unit's answer was whole (the backbone at the `<unit>` it waits at, and the speech decoder
+            stopped, if the unit spoke), less when the unit's last audio was the client's to send: the wait
+            for the beat is the engine's
+  late      a unit whose lag is over a second, or that was never answered
+  response  end of a question to the first code of speech after it (SGLang-Omni's is to the first audio)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+from cesium._core import Refused
+
+from cesium import pipeline
+from cesium.engine import Clock, Engine, chunk_for
+from cesium.models import minicpm_o as mo
+from cesium.stepper import Binding, Manifest, Stepper
+from cesium.tokenizer import Tokenizer
+
+UNIT = 1.0
+SLICES = 10  # positions of the microphone to a unit: a tenth of a second each
+BEAT = UNIT / SLICES
+
+
+def raw(vectors: torch.Tensor) -> bytes:
+    return vectors.contiguous().view(torch.uint8).numpy().tobytes()
+
+
+class Heard(Stepper):
+    """Stands in for the audio encoder: a position of the microphone is already the vector it would be heard as."""
+
+    def __init__(self, hidden: int, dtype: torch.dtype, sessions: int):
+        self.hidden, self.dtype = hidden, dtype
+        self.manifest = Manifest(
+            name="hear",
+            stride=SLICES,
+            max_num_batched_tokens=1 << 20,
+            max_batch_size=sessions,
+            emit=hidden * torch.empty(0, dtype=dtype).element_size(),
+        )
+
+    def bind(self, b: Binding) -> None:
+        self.cls = b.emit_class
+        self.pages = b.arena.pages(b.emit_class, (self.hidden,), self.dtype)
+
+    def step(self, steps):
+        outs = []
+        for r in steps:
+            fresh = [v for pos, _, (_, v) in r.elements if pos >= r.to_pos - r.fresh]
+            if not fresh:
+                outs.append([])
+                continue
+            vectors = torch.frombuffer(bytearray(b"".join(fresh)), dtype=torch.uint8).view(self.dtype)
+            vectors = vectors.view(-1, self.hidden)
+            mine = list(r.emit[: len(vectors)])
+            idx = torch.tensor(mine, device=self.pages.device)
+            self.pages[idx // self.pages.shape[1], idx % self.pages.shape[1]] = vectors.to(self.pages.device)
+            outs.append([(("pages", self.cls, mine), len(mine))])
+        return outs
+
+
+class Speech(mo.Speech):
+    """The speech decoder, saying when it has said a unit: the end of the step in which a row stopped."""
+
+    def __init__(self, *args, **kw):
+        super().__init__(*args, **kw)
+        self.stops: dict[int, list[float]] = {}
+
+    def step(self, steps):
+        outs = super().step(steps)
+        now = time.monotonic()
+        for r, out in zip(steps, outs):
+            if r.sample and out is None:
+                self.stops.setdefault(r.session, []).append(now)
+        return outs
+
+
+def served(a, call: dict, dtype: torch.dtype, sessions: int):
+    omni = mo.Omni(a.model, dtype=dtype, max_batch_size=sessions, context=a.context)
+    speech = Speech(a.model, dtype=dtype, max_batch_size=sessions)
+    steppers = [Heard(call["heard"].shape[-1], dtype, sessions), omni, speech]
+    engine = Engine(a.device, chunk_bytes=chunk_for(steppers))
+    for s in steppers:
+        engine.add(s)
+    p = pipeline.minicpm_o()
+    p.nodes.pop()  # no waveform yet: the codes are the output
+    p.streams = [s for s in p.streams if s.name != "flow.pcm"]
+    p.outputs = [p.stream("omni.text"), p.stream("speech.s3")]
+    omni.voices["voice"] = call["voice"]
+    prompt = omni.prompt(call["before"], "voice", tuple(call["after"]))
+    return engine, p, omni, speech, prompt
+
+
+def open_call(engine, p, omni, speech, prompt, on_event, greedy: bool = False, clock: Clock | None = None) -> int:
+    tokens, cond = prompt
+    cold = {"temperature": 0.0} if greedy else {}
+    return engine.open(
+        p,
+        {"omni": ("tokens", tokens), "speech": ("tokens", [])},
+        {"omni": {**omni.sampling, **cold}, "speech": {**speech.sampling, **cold}},
+        clocks={"mic": clock} if clock else None,
+        conds={"omni": cond},
+        on_event=on_event,
+    )
+
+
+def words(a, omni, tokens: list[int]) -> str:
+    """What the backbone said, as text."""
+    if not (Path(a.model) / "tokenizer.json").exists():
+        return ""
+    return Tokenizer(Path(a.model)).decode([x for x in tokens if x not in omni.wordless])
+
+
+def tokens_of(events: list, stream: str) -> list[tuple[float, int]]:
+    """A stream's tokens and when each was handed over."""
+    return [(t, token) for t, e in events if e.kind == "output" and e.stream == stream for token in e.data]
+
+
+def units_of(text: list[tuple[float, int]], t: mo.Tokens) -> list[tuple[float, list[int], bool]]:
+    """The backbone's units: when each was whole (its `<unit>`), its tokens, and whether the speech decoder was
+    given it (`Omni.step`: everything but a unit that listened and said nothing)."""
+    units, ids = [], []
+    for at, token in text:
+        ids.append(token)
+        if token == t.unit:
+            terminator = next(i for i, x in enumerate(ids) if x in t.terminators)
+            units.append((at, ids, not (ids[terminator] == t.listen and terminator <= 1)))
+            ids = []
+    return units
+
+
+# ----- check -----
+
+
+def check(a) -> None:
+    call = torch.load(a.call, weights_only=False)
+    assert call["greedy"], "the vendor's call was drawn, not greedy: nothing to hold cesium to"
+    dtype = getattr(torch, a.dtype)
+    engine, p, omni, speech, prompt = served(a, call, dtype, 4)
+    t = omni.tokens
+    events, done, whole = [], threading.Event(), threading.Semaphore(0)
+
+    def on_event(e):
+        events.append((time.monotonic(), e))
+        if e.kind == "output" and e.stream == "omni.text":
+            for token in e.data:
+                if token == t.unit:
+                    whole.release()
+        elif e.kind in ("finished", "failed"):
+            done.set()
+            whole.release()
+
+    stop = threading.Event()
+    threading.Thread(target=engine.run, args=(stop,), daemon=True).start()
+    session = open_call(engine, p, omni, speech, prompt, on_event, greedy=True)
+    t0 = time.perf_counter()
+    for second in call["heard"].to(dtype):
+        engine.append(session, "mic", [(("bytes", raw(second)), SLICES)])
+        assert whole.acquire(timeout=300) and not done.is_set(), events[-1]
+    # The call is over when its last unit has been spoken: a microphone closed under the speech decoder would end
+    # its turn there, and it would say less of that unit than the vendor, who has no end of a call.
+    spoken = sum(given for _, _, given in units_of(tokens_of(list(events), "omni.text"), t))
+    until = time.monotonic() + 300
+    while len(speech.stops.get(session, [])) < spoken and time.monotonic() < until:
+        time.sleep(0.01)
+    engine.close(session, "mic")
+    assert done.wait(300), "the call did not end"
+    took = time.perf_counter() - t0
+    stop.set()
+    assert events[-1][1].kind == "finished", events[-1][1]
+
+    text = [token for _, token in tokens_of(events, "omni.text")]
+    codes = [code for _, code in tokens_of(events, "speech.s3")]
+    want_text = [token for ids, _, _, _ in call["units"] for token in ids]
+    # The vendor's codes are cesium's until the vendor drops a turn's last words: a unit with words that listened.
+    left = next((k for k, (ids, _, _, listened) in enumerate(call["units"]) if listened and ids[0] != t.listen), None)
+    held = call["units"][:left]
+    want_codes = [code for _, spoken, _, _ in held for code in spoken or []]
+
+    def agree(got: list[int], want: list[int]) -> int:
+        return next((i for i, (x, y) in enumerate(zip(got, want)) if x != y), min(len(got), len(want)))
+
+    same_text, same_codes = agree(text, want_text), agree(codes, want_codes)
+    out = {
+        "dtype": a.dtype,
+        "vendor_dtype": call["dtype"],
+        "seconds": len(call["units"]),
+        "text": {"vendor": len(want_text), "cesium": len(text), "agree": same_text},
+        "codes": {"vendor": len(want_codes), "cesium": len(codes), "agree": same_codes, "units_held": len(held)},
+        "turns": {
+            "vendor": sum(end for _, _, end, _ in call["units"]),
+            "cesium": sum(e.kind == "paused" and e.stream == "speech.s3" for _, e in events),
+        },
+        "token_for_token": text == want_text and codes[: len(want_codes)] == want_codes,
+        "took_s": round(took, 2),
+        "vendor_seconds_a_unit": call["seconds_a_unit"],
+    }
+    for name, same, got, want in (("text", same_text, text, want_text), ("codes", same_codes, codes, want_codes)):
+        if same < len(want):
+            out[name]["first_difference"] = {
+                "at": same,
+                "vendor": want[same : same + 8],
+                "cesium": got[same : same + 8],
+            }
+    said = words(a, omni, text)
+    print(json.dumps(out, indent=1))
+    print("said:", said, flush=True)
+    if a.out:
+        a.out.write_text(json.dumps({**out, "said": said}, indent=1) + "\n")
+    # In the vendor's own precision the call is the vendor's, or this fails; in another it is a reading.
+    raise SystemExit(0 if out["token_for_token"] or a.dtype != call["dtype"] else 1)
+
+
+# ----- calls -----
+
+
+def starts(n: int, period: float) -> list[float]:
+    return [math.floor(i * period / n) + i / n for i in range(n)]
+
+
+def quantiles(values: list[float], scale: float = 1e3) -> dict:
+    if not values:
+        return {"count": 0}
+    v = np.asarray(values) * scale
+    return {
+        "count": len(values),
+        **{f"p{p}": round(float(np.percentile(v, p)), 1) for p in (50, 90, 99)},
+        "max": round(float(v.max()), 1),
+    }
+
+
+def gpu(samples: list, stop: threading.Event) -> None:
+    """The card, a reading a second: utilisation and memory in use."""
+    while not stop.wait(1.0):
+        try:
+            line = subprocess.run(
+                ["nvidia-smi", "--query-gpu=utilization.gpu,memory.used", "--format=csv,noheader,nounits"],
+                capture_output=True,
+                text=True,
+            ).stdout.splitlines()[0]
+            samples.append(tuple(float(x) for x in line.split(",")))
+        except (OSError, IndexError, ValueError):
+            return
+
+
+class Call:
+    def __init__(self, start: float):
+        self.start = start  # seconds after the level's first call: when its client opens it
+        self.session: int | None = None
+        self.refused: str | None = None
+        self.next = 0  # the tenth of a second to give next
+        self.events: list = []
+        self.over = threading.Event()
+
+    def on_event(self, e) -> None:
+        self.events.append((time.monotonic(), e))
+        if e.kind in ("finished", "failed"):
+            self.over.set()
+
+
+def level(a, n: int, seconds: int, engine, p, omni, speech, prompt, slices: list[bytes], questions: list) -> dict:
+    """`n` calls of `seconds`, in real time."""
+    calls = [Call(s) for s in starts(n, a.period)]
+    busy: dict[str, list] = {}
+
+    def count(name: str, sessions: list[int], took: float) -> None:
+        b = busy.setdefault(name, [0, 0, 0.0])
+        b[0], b[1], b[2] = b[0] + 1, b[1] + len(sessions), b[2] + took
+
+    engine.on_batch.append(count)
+    speech.stops.clear()
+    samples, watched = [], threading.Event()
+    threading.Thread(target=gpu, args=(samples, watched), daemon=True).start()
+    before = engine.counts()
+
+    # The beat: a tenth of a second, on which every call is given the audio its client has sent by then.  Call
+    # i's tenth j is its client's at start + (j + 1) / 10, and an answer is due a second after a unit's last.
+    t0, pacing, total = time.monotonic() + 0.5, 0.0, seconds * SLICES
+    for beat in range(math.ceil((calls[-1].start + seconds) / BEAT) + 2):
+        at = beat * BEAT
+        time.sleep(max(0.0, t0 + at - time.monotonic()))
+        pacing = max(pacing, time.monotonic() - t0 - at)
+        given, closing = [], []
+        for c in calls:
+            if c.refused or c.over.is_set() or c.next == total or c.start > at + 1e-9:
+                continue
+            if c.session is None:
+                clock = Clock(start=t0 + c.start + UNIT + BEAT, rate=SLICES / UNIT, lead=a.lead)
+                try:
+                    c.session = open_call(engine, p, omni, speech, prompt, c.on_event, clock=clock)
+                except Refused as e:
+                    c.refused = str(e.args[0])
+                    continue
+            while c.next < total and c.start + (c.next + 1) * BEAT <= at + 1e-9:
+                given.append((c.session, "mic", [(("bytes", slices[c.next]), 1)]))
+                c.next += 1
+            if c.next == total:
+                closing.append(c.session)
+        engine.append_all(given)
+        for session in closing:
+            engine.close(session, "mic")
+    deadline = time.monotonic() + 60
+    for c in calls:
+        if c.session is not None:
+            c.over.wait(max(0.0, deadline - time.monotonic()))
+    watched.set()
+    engine.on_batch.remove(count)
+    after = engine.counts()
+    for c in calls:  # a call that would not end is no part of the next level
+        if c.session is not None and not c.over.is_set():
+            engine.abort(c.session)
+
+    t = omni.tokens
+    read, lags, steady, delays, spoke, codes_total, stops_total = [], [], [], [], 0, 0, 0
+    lo, hi = calls[-1].start, calls[0].start + seconds
+    for c in calls:
+        if c.session is None:
+            read.append({"start": c.start, "accepted": False, "refused": c.refused})
+            continue
+        units = units_of(tokens_of(c.events, "omni.text"), t)
+        stops = speech.stops.get(c.session, [])
+        codes = tokens_of(c.events, "speech.s3")
+        mine, s = [], 0
+        for k, (at, _, spoken) in enumerate(units):
+            if spoken:
+                # Its codes are whole when the decoder stopped; a unit still being spoken is not answered.
+                at = max(at, stops[s]) if s < len(stops) else math.inf
+                s += 1
+            if at < math.inf:
+                mine.append(at - (t0 + c.start + (k + 1) * UNIT))
+        lags += mine
+        steady += [lag for k, lag in enumerate(mine) if lo <= c.start + (k + 1) * UNIT <= hi]
+        spoke += sum(spoken for _, _, spoken in units)
+        codes_total += len(codes)
+        stops_total += len(stops)
+        asked = []
+        for q, (_, end) in enumerate(questions):
+            since = t0 + c.start + end
+            until = t0 + c.start + (questions[q + 1][0] if q + 1 < len(questions) else seconds)
+            first = next((at for at, _ in codes if since < at <= until), None)
+            asked.append(None if first is None else round(first - since, 4))
+        delays += asked
+        read.append(
+            {
+                "start": c.start,
+                "accepted": True,
+                "ended": c.events[-1][1].kind if c.events else None,
+                "units": len(mine),
+                "late": sum(lag > UNIT for lag in mine),
+                "lag_ms": [round(lag * 1e3, 1) for lag in mine],
+                "response_delays": asked,
+                "codes": len(codes),
+                "spoken_units": sum(spoken for _, _, spoken in units),
+                "decoder_stops": len(stops),
+            }
+        )
+    accepted = [c for c in calls if c.session is not None]
+    expected = seconds * len(accepted)
+    late = expected - len(lags) + sum(lag > UNIT for lag in lags)
+    said = words(a, omni, [x for _, x in tokens_of(accepted[0].events, "omni.text")]) if accepted else ""
+    streams = {
+        s: {k: v[k] - before["streams"].get(s, {}).get(k, 0) for k in ("positions", "late")}
+        for s, v in after["streams"].items()
+    }
+    return {
+        "engine": "cesium",
+        "scope": "the backbone and the speech decoder; the audio encoder's vectors are given, no waveform is made",
+        "workload": {
+            "sessions": n,
+            "seconds": seconds,
+            "period": a.period,
+            "questions": questions,
+            "starts": [c.start for c in calls],
+            "beat_ms": 1e3 * BEAT,
+            "unit_s": UNIT,
+        },
+        "accepted": len(accepted),
+        "refused": len(calls) - len(accepted),
+        "refused_why": {why: sum(c.refused == why for c in calls) for why in {c.refused for c in calls} - {None}},
+        "failed": {
+            i: str(c.events[-1][1]) for i, c in enumerate(calls) if c.events and c.events[-1][1].kind == "failed"
+        },
+        "unfinished": sum(not (c.events and c.events[-1][1].kind == "finished") for c in accepted),
+        "units": {"expected": expected, "answered": len(lags), "late": late, "late_fraction": late / max(1, expected)},
+        "lag_ms": quantiles(lags),
+        "steady": {
+            "window_s": [lo, hi],
+            "units": len(steady),
+            "late": sum(x > UNIT for x in steady),
+            "lag_ms": quantiles(steady),
+        },
+        "response_delay_ms": quantiles([d for d in delays if d is not None])
+        | {"questions": len(delays), "unanswered": sum(d is None for d in delays), "to": "the first code of speech"},
+        "codes_s": round(codes_total / mo.RATE, 1),
+        "speaking_units_fraction": spoke / max(1, len(lags)),
+        "spoken_units": spoke,
+        "decoder_stops": stops_total,
+        "pacing_ms_max": round(pacing * 1e3, 1),
+        "gpu": {
+            "samples": len(samples),
+            "utilization_pct_mean": round(float(np.mean([s[0] for s in samples])), 1) if samples else None,
+            "utilization_pct_max": max((s[0] for s in samples), default=None),
+            "memory_used_mib_max": max((s[1] for s in samples), default=None),
+        },
+        "steppers": {
+            name: {"batches": b, "rows": r, "seconds": round(s, 3), "rows_a_batch": round(r / max(1, b), 2)}
+            for name, (b, r, s) in busy.items()
+        },
+        "scheduler": {"streams": streams, "preemptions": after["preemptions"] - before["preemptions"]},
+        "said": said,
+        "calls": read,
+    }
+
+
+def run(a) -> None:
+    call = torch.load(a.call, weights_only=False)
+    dtype = getattr(torch, a.dtype)
+    levels = [int(x) for x in a.levels.split("-")]
+    like = json.loads(a.like.read_text())["workload"] if a.like else {}
+    period = like.get("period", a.period)
+    a.period = period
+    seconds = a.seconds or int(like.get("seconds", len(call["heard"])))
+    assert seconds <= len(call["heard"]), f"the call written down is {len(call['heard'])} seconds"
+    questions = like.get("questions") or [(k * period + 1.0, k * period + 1.0) for k in range(int(seconds // period))]
+    t0 = time.perf_counter()
+    engine, p, omni, speech, prompt = served(a, call, dtype, max(levels))
+    startup = time.perf_counter() - t0
+    slices = [raw(v) for second in call["heard"][:seconds].to(dtype) for v in second]
+    stop = threading.Event()
+    threading.Thread(target=engine.run, args=(stop,), daemon=True).start()
+    a.out.mkdir(parents=True, exist_ok=True)
+    notes = dict(n.split("=", 1) for n in a.note)
+    print(f"up after {startup:.0f}s", flush=True)
+    # A fresh engine pays for its first calls: one unscored level at its widest first, as the baseline's has.
+    warm = level(a, max(levels), min(30, seconds), engine, p, omni, speech, prompt, slices, questions[:2])
+    print(json.dumps({"warm": max(levels), "units": warm["units"], "lag_ms": warm["lag_ms"]}), flush=True)
+    for n in levels:
+        while len(engine):
+            time.sleep(0.5)
+        out = level(a, n, seconds, engine, p, omni, speech, prompt, slices, questions)
+        out = {**out, **notes, "dtype": a.dtype, "context": a.context, "startup_s": round(startup, 1), "lead_s": a.lead}
+        (a.out / f"n{n}.json").write_text(json.dumps(out, indent=1) + "\n")
+        brief = {
+            k: out[k]
+            for k in (
+                "accepted",
+                "refused",
+                "unfinished",
+                "units",
+                "lag_ms",
+                "steady",
+                "response_delay_ms",
+                "gpu",
+                "steppers",
+            )
+        }
+        brief |= {
+            "speaking": round(out["speaking_units_fraction"], 3),
+            "stops": [out["spoken_units"], out["decoder_stops"]],
+        }
+        print(json.dumps({"sessions": n, **brief, "pacing_ms_max": out["pacing_ms_max"]}), flush=True)
+        if out["units"]["late_fraction"] > 0.25:
+            print(f"a quarter of the units late at {n} calls: no further", flush=True)
+            break
+    stop.set()
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = p.add_subparsers(dest="what", required=True)
+    for name in ("check", "calls"):
+        s = sub.add_parser(name)
+        s.add_argument("--model", required=True, help="the checkpoint's directory")
+        s.add_argument(
+            "--call", type=Path, required=True, help="a call the vendor's loop wrote down (minicpm_o_vendor.py)"
+        )
+        s.add_argument("--dtype", default="bfloat16", choices=["float32", "bfloat16"])
+        s.add_argument("--device", default="cuda")
+        s.add_argument(
+            "--context", type=int, default=8192, help="positions of a call the backbone keeps, and the door sets aside"
+        )
+        s.add_argument("--out", type=Path)
+    s.add_argument("--levels", default="8-16-32-64", help="calls at once, level after level: N-N-N")
+    s.add_argument(
+        "--like", type=Path, help="a result of scripts/sglang_omni_calls.py: its seconds, period and questions"
+    )
+    s.add_argument("--seconds", type=int, help="of the call; the baseline's, or all that was written down, unless said")
+    s.add_argument("--period", type=float, default=15.0, help="seconds from a call's question to its next")
+    s.add_argument("--lead", type=float, default=0.05, help="seconds before its time an answer should be ready")
+    s.add_argument("--note", action="append", default=[], metavar="KEY=VALUE", help="written into the result as given")
+    a = p.parse_args()
+    check(a) if a.what == "check" else run(a)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,79 @@
+#!/bin/bash
+#PBS -P CFP05-CF-183
+#PBS -N cesium-minicpm
+#PBS -j oe
+#PBS -o /scratch/kyriecai/jobs/
+#PBS -l select=1:ngpus=1:gpu_model=H200
+#PBS -l walltime=02:00:00
+# MiniCPM-o 4.5 on cesium, on the card and the calls scripts/hpc_sglang_omni_minicpm.sh gave SGLang-Omni.
+# On NUS Hopper, from the repository root, after a level of the baseline has run (LIKE is one of its results,
+# and its microphone is the call here):
+#
+#   qsub -q interactive -v LIKE=bench/results/minicpm-o/sglang-omni/documented/m8-n1.json,MIC=<its traces>/000/input.pcm \
+#       scripts/hpc_minicpm_o_calls.sh
+#
+# Three things, in order.  The vendor's own duplex loop over the microphone, greedy (scripts/minicpm_o_vendor.py):
+# the call as the backbone is given one, and what it and the speech decoder should say.  cesium held to it token
+# for token, in the vendor's precision, and read against it in the precision it serves in.  Then LEVELS calls at
+# once, a level a result in bench/results/minicpm-o/cesium/ (scripts/minicpm_o_calls.py says what is and is not
+# measured: the audio encoder and the waveform are not cesium's yet).
+#
+# The vendor's loop runs in a venv of its own, on the container's torch, made once on the login node:
+#   python -m venv --system-site-packages $SCRATCH/venvs/minicpmo && . $SCRATCH/venvs/minicpmo/bin/activate \
+#       && pip install transformers==4.51.0 accelerate
+set -u
+S=${SCRATCH:-/scratch/kyriecai}
+repo=${REPO:-${CESIUM:-${PBS_O_WORKDIR:-$(cd "$(dirname "$0")/.." && pwd)}}}
+img=${IMAGE:-/app1/common/singularity-img/hopper/pytorch/pytorch_2.8.0_cuda_13.0.sif}
+REVISION=fb09628e98b1f55d8d5b863e0eccfcdd11bff499
+export MODEL=$S/hf/hub/models--openbmb--MiniCPM-o-4_5/snapshots/$REVISION
+export LEVELS=${LEVELS:-8-16-32-64} DTYPE=${DTYPE:-bfloat16} CONTEXT=${CONTEXT:-8192} WHAT=${WHAT:-vendor-check-calls}
+export OUT=${OUT:-$repo/bench/results/minicpm-o/cesium} WORK=${WORK:-$S/jobs/minicpm-o/${PBS_JOBID:-$$}}
+export CALL=${CALL:-$WORK/call.pt} LIKE=${LIKE:-} MIC=${MIC:-} REPO=$repo
+
+if [ "${1:-}" != _inside ]; then
+    source /etc/profile.d/modules.sh 2>/dev/null
+    module load singularity
+    mkdir -p "$WORK" "$OUT"
+    cp "$repo/scripts/hpc_minicpm_o_calls.sh" "$repo/scripts/minicpm_o_calls.py" "$repo/scripts/minicpm_o_vendor.py" "$WORK/"
+    exec singularity exec -e --nv \
+        --env HF_HOME=$S/hf,HF_HUB_OFFLINE=1,XDG_CACHE_HOME=$S/.cache,TORCH_HOME=$S/.cache/torch,TRITON_CACHE_DIR=$S/.cache/triton \
+        --env TMPDIR=$S/tmp,TRITON_LIBCUDA_PATH=/.singularity.d/libs,CARGO_TARGET_DIR=$S/target-minicpm,CARGO_HOME=$S/.cargo,RUSTUP_HOME=$S/.rustup \
+        --env MODEL=$MODEL,LEVELS=$LEVELS,DTYPE=$DTYPE,CONTEXT=$CONTEXT,WHAT=$WHAT,OUT=$OUT,WORK=$WORK,CALL=$CALL,LIKE=$LIKE,MIC=$MIC,REPO=$REPO \
+        --env VENV=$S/venvs/cesium,VENDOR=$S/venvs/minicpmo,CARGO=$S/.cargo/bin,PBS_JOBID=${PBS_JOBID:-},S=$S \
+        "$img" bash "$WORK/hpc_minicpm_o_calls.sh" _inside
+fi
+
+# From here on: inside the container.
+. "$VENV/bin/activate"
+export PATH=$CARGO:$PATH
+unset $(env | grep -o "^TRITON_[A-Z_]*PATH" | grep -v LIBCUDA)
+cd "$REPO" || exit 9
+cargo build --release -p cesium-core --features python 2>&1 | tail -1
+cp "$CARGO_TARGET_DIR/release/libcesium_core.so" python/cesium/_core.abi3.so || exit 8
+export PYTHONPATH=$REPO/python CESIUM_COMMIT=$(git rev-parse --short HEAD)$(git diff --quiet || echo +)
+nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
+python -c "import cesium, torch, transformers; print(cesium.__file__, torch.__version__, transformers.__version__)"
+
+case $WHAT in *vendor*)
+    echo "== the vendor's loop"
+    "$VENDOR/bin/python" "$WORK/minicpm_o_vendor.py" --model "$MODEL" --mic "$MIC" --out "$CALL" --greedy --dtype float32 2>&1 \
+        | grep -v "Warning\|warn(" | tail -120 || exit 7
+    [ -f "$CALL" ] || { echo "== no call was written down"; exit 7; }
+    cp "$CALL" "$S/jobs/minicpm-o/call.pt" ;;   # the next job's, without the vendor's loop again
+esac
+case $WHAT in *check*)
+    for dtype in float32 bfloat16; do
+        echo "== cesium held to it, $dtype"
+        python "$WORK/minicpm_o_calls.py" check --model "$MODEL" --call "$CALL" --dtype $dtype --out "$OUT/check-$dtype.json" 2>&1 \
+            | grep -v "Warning\|warn(" | tail -60
+        echo "== exit ${PIPESTATUS[0]}"
+    done ;;
+esac
+case $WHAT in *calls*)
+    echo "== calls"
+    python "$WORK/minicpm_o_calls.py" calls --model "$MODEL" --call "$CALL" --dtype "$DTYPE" --levels "$LEVELS" --context "$CONTEXT" \
+        ${LIKE:+--like "$LIKE"} --out "$OUT" --note "commit=$CESIUM_COMMIT" --note "model_revision=$REVISION" --note "job=${PBS_JOBID:-}" 2>&1 \
+        | grep --line-buffered -v "Warning\|warn(" ;;
+esac
+echo "== done"
