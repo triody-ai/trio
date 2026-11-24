@@ -99,11 +99,11 @@ def expected(units: list) -> tuple[list[int], list[int], int]:
     return text, codes, turns
 
 
-@pytest.mark.parametrize("eager", [1.0, 1.6, 2.5])
+@pytest.mark.parametrize("eager", [1.0, 2.5, 4.0])
 def test_a_call_is_the_vendors_token_for_token(tmp_path, eager):
-    """A call of a voice, a second at a time, the way one comes in.  A model that is eager to stop listens and
-    takes short turns; one that is not talks until its budget cuts every unit.  Either way what it says and
-    what its speech decoder says are the reference's."""
+    """A call of a voice, a second at a time, the way one comes in.  A model that is not eager to stop talks on,
+    a second of codes to every unit; one that is takes turns, listens, and stops a unit at its first token.
+    Whichever it is, what it says and what its speech decoder says are the reference's."""
     modules = make(tmp_path, eager=eager)
     engine, p, omni, speech = served(tmp_path)
     voice = torch.randn(7, HIDDEN, generator=torch.Generator().manual_seed(9))
@@ -134,13 +134,15 @@ def test_a_call_is_the_vendors_token_for_token(tmp_path, eager):
     cut = sum(len(ids) == mo.UNIT_TOKENS + 2 for ids, _, _ in units)
     ended = sum(end for _, _, end in units)
     short = sum(spoken is not None and len(spoken) < mo.RATE for _, spoken, _ in units)
+    stopped_at_once = sum(ids[:1] == [CHUNK_EOS] for ids, _, _ in units)
+    assert all(ids[-1] == UNIT for ids, _, _ in units)
     if eager == 1.0:
-        assert cut == len(units) and all(len(spoken) == mo.RATE for _, spoken, _ in units[1:])
-    if eager == 1.6:
-        assert listened and ended and turns and short and any(TURN_EOS in ids for ids, _, _ in units)
+        assert cut and not listened and not ended
+        assert all(len(spoken) == mo.RATE for _, spoken, _ in units[1:])
     if eager == 2.5:
-        assert listened > len(units) // 2 and all(ids[-1] == UNIT for ids, _, _ in units)
-        assert any(ids[:1] == [CHUNK_EOS] for ids, _, _ in units) or listened
+        assert listened and ended and turns and short and any(TURN_EOS in ids for ids, _, _ in units)
+    if eager == 4.0:
+        assert listened > 2 and stopped_at_once and turns > ended // 2
 
 
 def test_calls_at_once_are_each_the_vendors(tmp_path):

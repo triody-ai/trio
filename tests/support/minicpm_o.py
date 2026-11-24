@@ -49,8 +49,8 @@ HEARD = 10
 
 def make(path, eager: float = 1.0) -> dict:
     """Write the checkpoint to `path`; its modules, for the reference.  `eager` scales the head's rows of the
-    tokens that end a unit or a turn: above 1 the model stops and listens often, at 1 it talks on until its
-    budget cuts it."""
+    tokens that end a unit or a turn: at 1 the model is a random one, which mostly talks on; the further above 1,
+    the more often it ends its turn, listens, or stops a unit before a word."""
     torch.manual_seed(0)
     llm = transformers.Qwen3ForCausalLM(
         transformers.Qwen3Config(
