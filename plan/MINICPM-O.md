@@ -44,8 +44,8 @@
 ```python
 def minicpm_o(hear="hear", see="see", lm="omni", speech="speech", flow="flow") -> Pipeline:
     p = Pipeline()
-    heard = p.add(hear, p.input("mic"), outputs=("heard",))   # 窗：10 个位置一步，一秒
-    seen = p.add(see, p.input("cam"), outputs=("seen",))      # 窗：一帧一步
+    heard = p.add(hear, p.input("mic"), outputs=("heard",))  # 窗：10 个位置一步，一秒
+    seen = p.add(see, p.input("cam"), outputs=("seen",))  # 窗：一帧一步
     text, hidden = p.add(lm, seen, heard, every=1.0, outputs=("text", "hidden"))  # 按时间合并读，一秒一个元素
     pcm = p.add(flow, p.add(speech, hidden, outputs=("s3",)), outputs=("pcm",))
     p.output(text, pcm)
@@ -233,3 +233,47 @@ checkpoint 里的 ONNX，加载音色时用 onnxruntime 在 CPU 上各跑一次�
 
 长通话（提示加滑窗，ROADMAP「Long calls」）、高刷新的叠帧、`/v1/chat/completions` 与
 半双工流式、上传自定义音色、PersonaPlex 与 MiniCPM-o 同进程、工具调用。
+
+## 第一轮（2026-11-24 至 25，H200）
+
+数字和读法在 `bench/results/minicpm-o/README.md`，这里只记结论和下一步。
+
+**量到的。** 同一通 90 秒的电话（每 15 秒一个问题），按 SGLang-Omni 自己的门槛（迟到单元不超过 1%）：
+
+| | 守得住的路数 | 备注 |
+|---|---|---|
+| SGLang-Omni，文档默认 / 它自己记录里的内存配方 / 加 torch.compile | 48 | 64 路迟到 1.4% 到 2.0% |
+| SGLang-Omni，再加声码半精度（它列出的最强一档） | 64 | 72 路迟到 8.9%，80 路 15.9% |
+| cesium，主干加 speech decoder（没有耳朵和声带） | 104 | 96 路零迟到，112 路迟到 1.4% |
+
+真权重第一次加载，fp32 贪心下 `omni.text` 282 个、`speech.s3` 50 个与厂商的 `MiniCPMODuplex`
+逐 token 相等；bf16 下文字全等，码在第 14 个分叉。
+
+**不能说的。** 两列不是同一件事：它是整个模型，我们少 Whisper 和 flow + HiFT。它自己的分阶段
+计时里，说话的一拍声码 39 ms、感知 8 ms，这些都还没进我们的数。104 是今天这份代码装上两端
+之后的上界，不是结论。
+
+**沿路的四处。** 都是结构上的，前三处在这通电话之前没有使用者：
+
+1. `pipeline.minicpm_o` 让主干的输出用默认缓冲，门给一通电话的第二输出预留一个缓冲的页，
+   于是每通电话都因 `memory` 被拒；分支自己的测试过不了。缓冲改成 8192。
+2. `deadline.rs` 的 `in_of`：读一个元素、说一段的节点（`per_element=0`），它正在说的这一段被
+   标成下一个元素的截止日，调度器「早于时钟没有价值」把说话那一拍的每一步都扣住，8 路就有
+   五分之一迟到而卡只有一成忙。改成按它上一次读的元素。
+3. `window.rs` 的 `runnable`：emit 页的窗节点只要一个空位就跑，一步却推一个 stride 的页，
+   读者落后时会话以 `output window full` 结束。改成等一步的空位，缓冲才是流控。
+4. 测试的覆盖守卫假设随机小模型「不会自己停」，不成立，只是从没跑到那一行。
+
+**上限在哪。** 112 路时卡只有四成忙，停在一个 device 一条 worker 线程上：96 路时 90 秒里主干
+的 batch 占 40 秒、speech 占 17 秒，一共一万五千个 batch，speech 平均每个只有 3.5 行（一步一个
+码，一拍 26 步，各路说话的时刻错开）。
+
+**下一轮，按顺序。**
+
+1. `speech` 用 `decode_steps`：一拍的 25 个码在卡上连着采，batch 数少一个量级；或者给它
+   `own_worker`。先量再选。
+2. 主干每拍两步强制 token（`</unit>`、`<unit>`）并进下一拍的 chunk，听的一拍从三步变一步。
+3. 门的 `round`：读元素的节点一个 beat 里是「一个元素加它说的」，不是一步。现在门会放进
+   引擎守不住的电话；过了上限以后有几路饿死、单元晚一分钟才答，也要查。
+4. 本稿第 3 步起：`hear`、`flow`、`hift`、`voice`。装上之后重跑这张表，两列才是同一件事。
+5. 基线不重跑。64 到 72 之间它停在哪、我们 104 到 112 之间停在哪，都没量。
