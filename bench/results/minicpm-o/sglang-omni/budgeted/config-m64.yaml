@@ -1,0 +1,285 @@
+model_path: /scratch/kyriecai/hf/hub/models--openbmb--MiniCPM-o-4_5/snapshots/fb09628e98b1f55d8d5b863e0eccfcdd11bff499
+audio_chunking:
+  max_audio_clip_s: 30.0
+  max_total_audio_s: 3600.0
+  max_concurrent_chunks: 8
+  max_concurrent_long_audio_requests: null
+stream_delivery:
+  max_total_backlog_bytes: 1073741824
+stages:
+  perception:
+    factory_path: sglang_omni.models.minicpm_o.native_stages.create_perception_scheduler
+    next: thinker
+    terminal: false
+    route_fn: null
+    gpu: 0
+    tp_size: 1
+    process: perception
+    allow_child_processes: false
+    runtime_gpu_ids: null
+    gpu_memory_fraction: null
+    total_reserve_bytes: 17179869184
+    enforce_total_reserve: true
+    factory:
+      device: null
+      dtype: null
+      max_seq_len: null
+      video_fps: null
+      max_new_tokens: null
+      context_length: null
+      max_concurrency: null
+      max_batch_size: null
+      max_batch_wait_ms: null
+      enable_async_decode: null
+      enable_plain_fallback: null
+      async_decode_min_batch_size: null
+      prefill_drain_below_batch_size: null
+      prefill_coalesce_requests: null
+      prefill_coalesce_wait_ms: null
+      prefill_coalesce_when_idle: null
+      prefill_coalesce_requires_pending_builds: null
+      prefill_coalesce_after_builds_during_decode: null
+      request_build_max_workers: null
+      request_build_max_pending: null
+      early_request_builds: null
+      encoder_mem_reserve: null
+      enable_partial_start: null
+      partial_start_min_chunks: null
+    env: {}
+    wait_for: null
+    wait_for_fn: null
+    merge_fn: null
+    stream_to: []
+    stream_done_to_fn: null
+    can_accept_stream_before_payload: false
+    disable_direct_cuda_ipc_payload: false
+    project_payload: {}
+    comm: null
+    http_routes: []
+  thinker:
+    factory_path: sglang_omni.models.minicpm_o.native_stages.create_thinker_scheduler
+    next: talker
+    terminal: false
+    route_fn: null
+    gpu: 0
+    tp_size: 1
+    process: thinker
+    allow_child_processes: false
+    runtime_gpu_ids: null
+    gpu_memory_fraction: 0.52
+    total_reserve_bytes: null
+    enforce_total_reserve: true
+    engine:
+      mem_fraction_static: null
+      max_running_requests: null
+      max_total_tokens: null
+      cuda_graph_max_bs: null
+      disable_cuda_graph: null
+      enable_torch_compile: false
+      torch_compile_max_bs: null
+      cpu_offload_gb: null
+      quantization: null
+      disable_custom_all_reduce: null
+      kv_cache_bytes: 42949672960
+      disable_speculative_decoding: null
+    factory:
+      device: null
+      dtype: null
+      max_seq_len: null
+      video_fps: null
+      max_new_tokens: null
+      context_length: null
+      max_concurrency: null
+      max_batch_size: null
+      max_batch_wait_ms: null
+      enable_async_decode: null
+      enable_plain_fallback: null
+      async_decode_min_batch_size: null
+      prefill_drain_below_batch_size: null
+      prefill_coalesce_requests: null
+      prefill_coalesce_wait_ms: null
+      prefill_coalesce_when_idle: null
+      prefill_coalesce_requires_pending_builds: null
+      prefill_coalesce_after_builds_during_decode: null
+      request_build_max_workers: null
+      request_build_max_pending: null
+      early_request_builds: null
+      encoder_mem_reserve: null
+      enable_partial_start: null
+      partial_start_min_chunks: null
+    env: {}
+    wait_for: null
+    wait_for_fn: null
+    merge_fn: null
+    stream_to: []
+    stream_done_to_fn: null
+    can_accept_stream_before_payload: false
+    disable_direct_cuda_ipc_payload: false
+    project_payload: {}
+    comm: null
+    http_routes: []
+  talker:
+    factory_path: sglang_omni.models.minicpm_o.stages.create_sglang_session_talker_executor_from_config
+    next: speech
+    terminal: false
+    route_fn: null
+    gpu: 0
+    tp_size: 1
+    process: talker
+    allow_child_processes: false
+    runtime_gpu_ids: null
+    gpu_memory_fraction: 0.1
+    total_reserve_bytes: null
+    enforce_total_reserve: true
+    engine:
+      mem_fraction_static: null
+      max_running_requests: null
+      max_total_tokens: 131072
+      cuda_graph_max_bs: null
+      disable_cuda_graph: null
+      enable_torch_compile: false
+      torch_compile_max_bs: null
+      cpu_offload_gb: null
+      quantization: null
+      disable_custom_all_reduce: null
+      kv_cache_bytes: null
+      disable_speculative_decoding: null
+    factory:
+      device: null
+      dtype: null
+      max_seq_len: null
+      video_fps: null
+      max_new_tokens: null
+      context_length: null
+      max_concurrency: null
+      max_batch_size: null
+      max_batch_wait_ms: null
+      enable_async_decode: null
+      enable_plain_fallback: null
+      async_decode_min_batch_size: null
+      prefill_drain_below_batch_size: null
+      prefill_coalesce_requests: null
+      prefill_coalesce_wait_ms: null
+      prefill_coalesce_when_idle: null
+      prefill_coalesce_requires_pending_builds: null
+      prefill_coalesce_after_builds_during_decode: null
+      request_build_max_workers: null
+      request_build_max_pending: null
+      early_request_builds: null
+      encoder_mem_reserve: null
+      enable_partial_start: null
+      partial_start_min_chunks: null
+    env: {}
+    wait_for: null
+    wait_for_fn: null
+    merge_fn: null
+    stream_to: []
+    stream_done_to_fn: null
+    can_accept_stream_before_payload: false
+    disable_direct_cuda_ipc_payload: false
+    project_payload: {}
+    comm: null
+    http_routes: []
+  speech:
+    factory_path: sglang_omni.models.minicpm_o.native_stages.create_speech_scheduler
+    next: null
+    terminal: true
+    route_fn: null
+    gpu: 0
+    tp_size: 1
+    process: speech
+    allow_child_processes: false
+    runtime_gpu_ids: null
+    gpu_memory_fraction: 0.15
+    total_reserve_bytes: null
+    enforce_total_reserve: true
+    factory:
+      device: null
+      dtype: null
+      max_seq_len: null
+      video_fps: null
+      max_new_tokens: null
+      context_length: null
+      max_concurrency: null
+      max_batch_size: null
+      max_batch_wait_ms: null
+      enable_async_decode: null
+      enable_plain_fallback: null
+      async_decode_min_batch_size: null
+      prefill_drain_below_batch_size: null
+      prefill_coalesce_requests: null
+      prefill_coalesce_wait_ms: null
+      prefill_coalesce_when_idle: null
+      prefill_coalesce_requires_pending_builds: null
+      prefill_coalesce_after_builds_during_decode: null
+      request_build_max_workers: null
+      request_build_max_pending: null
+      early_request_builds: null
+      encoder_mem_reserve: null
+      enable_partial_start: null
+      partial_start_min_chunks: null
+    env:
+      PYTORCH_CUDA_ALLOC_CONF: expandable_segments:True
+      TORCH_CUDNN_V8_API_LRU_CACHE_LIMIT: '0'
+    wait_for: null
+    wait_for_fn: null
+    merge_fn: null
+    stream_to: []
+    stream_done_to_fn: null
+    can_accept_stream_before_payload: false
+    disable_direct_cuda_ipc_payload: false
+    project_payload: {}
+    comm: null
+    http_routes: []
+name: /scratch/kyriecai/hf/hub/models--openbmb--MiniCPM-o-4_5/snapshots/fb09628e98b1f55d8d5b863e0eccfcdd11bff499
+processes: {}
+env_defaults: {}
+mps: 'off'
+weight_share: 'off'
+placement:
+  max_total_gpu_memory_fraction_per_gpu: 1.0
+  require_memory_fraction_for_colocation: true
+placement_policy: null
+endpoints:
+  base_path: /tmp/sglang_omni
+terminal_stages_fn: null
+config_cls: MiniCPMODuplexPipelineConfig
+session_nodes: {}
+session_publish: {}
+max_output_lead_ms: 1000.0
+realtime_session_update_timeout_s: 60.0
+realtime_idle_timeout_s: 300.0
+services: []
+reference_audio: null
+max_sessions: 64
+batch_sessions: true
+speech_state_bytes_per_session: 2147483648
+sampling:
+  greedy: false
+  temperature: 0.7
+  top_k: 20
+  top_p: 0.8
+  repetition_penalty: 1.05
+  listen_prob_scale: 1.0
+  force_listen_count: 3
+  max_new_tokens_per_unit: 20
+  repetition_window_size: 512
+  talker_temperature: 0.8
+  talker_repetition_penalty: 1.05
+vision:
+  max_frames_per_unit: 4
+  max_tiles_per_unit: 10
+  max_slice_nums: 1
+  max_slice_nums_limit: 9
+speech:
+  dtype: float32
+  enable_dit_torch_compile: false
+  enable_hift_torch_compile: false
+  n_timesteps: 5
+  enable_chunk_cuda_graph: true
+  gather_window_ms: 22.5
+window:
+  sliding_window_mode: basic
+  basic_window_high_tokens: 8000
+  basic_window_low_tokens: 6000
+

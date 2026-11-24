@@ -1,0 +1,24 @@
+{
+ "dtype": "float32",
+ "vendor_dtype": "float32",
+ "seconds": 90,
+ "text": {
+  "vendor": 282,
+  "cesium": 282,
+  "agree": 282
+ },
+ "codes": {
+  "vendor": 50,
+  "cesium": 50,
+  "agree": 50,
+  "units_held": 90
+ },
+ "turns": {
+  "vendor": 1,
+  "cesium": 1
+ },
+ "token_for_token": true,
+ "took_s": 3.46,
+ "vendor_seconds_a_unit": 0.09981228457763791,
+ "said": " A woman is talking to the camera."
+}

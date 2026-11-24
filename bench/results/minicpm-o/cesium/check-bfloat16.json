@@ -1,0 +1,47 @@
+{
+ "dtype": "bfloat16",
+ "vendor_dtype": "float32",
+ "seconds": 90,
+ "text": {
+  "vendor": 282,
+  "cesium": 282,
+  "agree": 282
+ },
+ "codes": {
+  "vendor": 50,
+  "cesium": 52,
+  "agree": 14,
+  "units_held": 90,
+  "first_difference": {
+   "at": 14,
+   "vendor": [
+    1763,
+    1034,
+    4517,
+    5179,
+    5645,
+    1356,
+    2325,
+    6075
+   ],
+   "cesium": [
+    1735,
+    1978,
+    4517,
+    4454,
+    5401,
+    2085,
+    303,
+    2187
+   ]
+  }
+ },
+ "turns": {
+  "vendor": 1,
+  "cesium": 1
+ },
+ "token_for_token": false,
+ "took_s": 2.19,
+ "vendor_seconds_a_unit": 0.09981228457763791,
+ "said": " A woman is talking to the camera."
+}
