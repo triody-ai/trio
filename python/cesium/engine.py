@@ -23,12 +23,13 @@ import torch
 
 from ._core import PyScheduler, Refused
 from .arena import Arena
+from .events import GOES_ON
 from .journal import Journal
 from .pipeline import Pipeline
 from .stepper import Binding, Stepper
 from .worker import ProcessWorker, Workers
 
-#: An event, as a session's listener is handed one: an `Output`, a `Finished` or a `Failed` of events.py.
+#: An event, as a session's listener is handed one: an `Output`, a `Paused`, a `Finished` or a `Failed` of events.py.
 Event = tuple
 log = logging.getLogger("cesium")
 
@@ -381,7 +382,8 @@ class Engine:
             self.wake.notify()
 
     def close(self, session: int, stream: str) -> None:
-        """Nothing more comes on a stream the client gives: its readers finish what is there and end."""
+        """Nothing more comes on a stream the client gives: its readers finish what is there.  They end once every
+        stream the client gives is closed; until then what is appended to this one opens it again."""
         with self.wake:
             self.core.close(session, stream)
             self.wake.notify()
@@ -554,6 +556,6 @@ class Engine:
             cb = self.callbacks.get(session)
             if cb is not None:
                 cb(e)
-            if e.kind != "output":
+            if e.kind not in GOES_ON:
                 self.callbacks.pop(session, None)
                 self._end(session)

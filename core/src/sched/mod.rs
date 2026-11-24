@@ -232,6 +232,9 @@ pub enum StepKind {
         /// value (a penalty counts a token once, and the set is bounded by the
         /// vocabulary where the history is not).
         context: Vec<i32>,
+        /// A node that reads a stream: the stretch of it ends with what this step reads, and what the node
+        /// says now is the last it says of it.
+        last: bool,
         cond: Option<Payload>,
     },
     Window {
@@ -280,6 +283,9 @@ pub struct StepOutput {
     /// The elements the step made, each with the positions it covers: a window's or a denoiser's output; of an
     /// autoregressive step, what goes on the node's second output.
     pub elements: Vec<(Payload, u64)>,
+    /// An autoregressive step's elements are the last of their stretch: the node's second output closes
+    /// behind them, and opens again with the next the node makes.
+    pub last: bool,
 }
 
 impl StepOutput {
@@ -297,7 +303,7 @@ impl StepOutput {
     pub fn position(values: Vec<i32>) -> Self {
         StepOutput {
             sampled: vec![values],
-            elements: Vec::new(),
+            ..Self::default()
         }
     }
 
@@ -311,14 +317,15 @@ impl StepOutput {
         StepOutput {
             sampled: ts.into_iter().map(|t| vec![t]).collect(),
             elements,
+            last: false,
         }
     }
 
     /// Elements made, and nothing sampled.
     pub fn elements(elements: Vec<(Payload, u64)>) -> Self {
         StepOutput {
-            sampled: Vec::new(),
             elements,
+            ..Self::default()
         }
     }
 }
@@ -330,6 +337,12 @@ pub enum Event {
         session: SessionId,
         stream: String,
         element: ElementOut,
+    },
+    /// A stream the client reads closed, and its session goes on: a stretch of it is whole, and what the
+    /// node says next opens it again.
+    Paused {
+        session: SessionId,
+        stream: String,
     },
     Finished {
         session: SessionId,
@@ -415,13 +428,15 @@ struct Reading {
     /// Tokens of the prompt, placeholders included.
     prompt: usize,
     /// Positions of the stream that form the prompt (its -1s).
-    warmup: u64,
+    warmup: u32,
     /// Positions of the stream consumed so far.
     consumed: u64,
     /// Tokens sampled since it last took a position of the stream.
     said: u32,
-    /// It sampled a stop token since then: its piece on what it read is said.
+    /// It sampled a stop token since then, or said nothing when asked: its piece on what it read is said.
     stopped: bool,
+    /// Stretches of the stream it has read to the end.
+    stretch: u32,
 }
 
 impl Reading {
@@ -472,6 +487,10 @@ struct Autoregressive {
 #[derive(Debug)]
 struct Window {
     consumed: u64,
+    /// Stretches of its input it has read to the end, and where the one it is in began: a window looks
+    /// back no further, and its first steps are short again.
+    stretch: u32,
+    start: u64,
     cond: Option<Payload>,
     done: bool,
 }
@@ -575,6 +594,8 @@ struct Session {
     /// Order of admission into running state, for preemption.
     seq: u64,
     failed: bool,
+    /// For each stream the client reads: the stretches of it the client was told have closed.
+    told: Vec<u32>,
 }
 
 struct StepperState {
@@ -790,23 +811,51 @@ fn holes(tokens: &[i32], num_computed_tokens: usize, reading: &Reading) -> Optio
     }
 }
 
-/// A node that reads a stream with nothing left to read and nothing left to say: its input closed where
-/// it consumed, no placeholders pending, and it stopped (or read nothing, its prompt run).
-fn settled(session: &Session, n: usize) -> bool {
-    let NodeState::Autoregressive(Autoregressive {
-        tokens,
-        num_computed_tokens,
-        reading: Some(r),
-        done: false,
-        ..
-    }) = &session.nodes[n]
-    else {
-        return false;
+/// What is over for a node outside a step, its input having closed where the node had read to.
+enum Settled {
+    /// The stretch: the input may open again, and the node with it.
+    Stretch,
+    /// The node: its input has ended.
+    Node,
+}
+
+/// A node with nothing left to read of its input's stretch and nothing left to say of it: the input closed
+/// where the node consumed, no placeholders pending, and the node stopped (or read nothing, its prompt run);
+/// a window, with every stretch flushed.  Whether that is the node's end is whether its input has ended.
+fn settled(session: &Session, n: usize) -> Option<Settled> {
+    let over = |input: usize| match session.streams[input].ended() {
+        true => Settled::Node,
+        false => Settled::Stretch,
     };
-    let (_, input) = input_of(session, n);
-    input.closed() == Some(r.consumed)
-        && !tokens[*num_computed_tokens..].iter().any(|&t| t < 0)
-        && (r.stopped || (r.consumed == 0 && *num_computed_tokens >= r.prompt))
+    match &session.nodes[n] {
+        NodeState::Autoregressive(Autoregressive {
+            tokens,
+            num_computed_tokens,
+            reading: Some(r),
+            done: false,
+            ..
+        }) => {
+            let (_, s) = input_reader(&session.pipeline, n);
+            let quiet = !tokens[*num_computed_tokens..].iter().any(|&t| t < 0)
+                && (r.stopped || (r.consumed == 0 && *num_computed_tokens >= r.prompt));
+            // The stretch it is in, closed where it read to; or none it has not read through, and none to come.
+            match session.streams[s].stretch_end(r.stretch) {
+                Some(end) if quiet && end == r.consumed => Some(over(s)),
+                None if quiet && session.streams[s].ended() => Some(Settled::Node),
+                _ => None,
+            }
+        }
+        NodeState::Window(Window {
+            stretch,
+            done: false,
+            ..
+        }) => {
+            let (_, s) = input_reader(&session.pipeline, n);
+            let input = &session.streams[s];
+            (input.stretch_end(*stretch).is_none() && input.ended()).then_some(Settled::Node)
+        }
+        _ => None,
+    }
 }
 
 /// Whether node `n` is fed by the world: it, or a node before it, reads a stream the client gives and has not
@@ -831,6 +880,18 @@ fn given(session: &Session) -> impl Iterator<Item = usize> + '_ {
 /// sends it, and what it needs it needs then.
 fn fed(session: &Session) -> bool {
     given(session).next().is_some()
+}
+
+/// Once the client has closed every stream it gives, none of them opens again: they have ended, and their
+/// readers with what is there.  Until then one that closed is closed for now (a camera turned off).
+fn end_given(session: &mut Session) {
+    if !fed(session) {
+        for s in 0..session.streams.len() {
+            if session.pipeline.writer(s).is_none() {
+                session.streams[s].end();
+            }
+        }
+    }
 }
 
 /// A step of a node as `make_step` counts it: a stride of a window, a position of a conversation with
@@ -994,22 +1055,19 @@ fn distinct(tokens: &[i32]) -> Vec<i32> {
     v
 }
 
-/// The end of the longest prefix of a prompt whose positions are all there: from `num_computed_tokens`, every
-/// placeholder (-1) up to it has one of the `head` input positions that have arrived.
-fn arrived(prompt: &[i32], num_computed_tokens: usize, head: u64) -> usize {
-    let mut holes = prompt[..num_computed_tokens]
-        .iter()
-        .filter(|&&t| t < 0)
-        .count() as u64;
-    for (i, &t) in prompt[num_computed_tokens..].iter().enumerate() {
+/// The end of the longest run of `tokens` from `num_computed_tokens` whose positions are all there: every
+/// placeholder (-1) in it has one of the `pending` positions of the input the node has not read yet.
+fn arrived(tokens: &[i32], num_computed_tokens: usize, pending: u64) -> usize {
+    let mut left = pending;
+    for (i, &t) in tokens[num_computed_tokens..].iter().enumerate() {
         if t < 0 {
-            if holes == head {
+            if left == 0 {
                 return num_computed_tokens + i;
             }
-            holes += 1;
+            left -= 1;
         }
     }
-    prompt.len()
+    tokens.len()
 }
 
 /// Chained hashes of every full block of `tokens` starting at block
@@ -1046,5 +1104,7 @@ mod denoise_reads_tests;
 mod fed_tests;
 #[cfg(test)]
 mod stateful_tests;
+#[cfg(test)]
+mod stretch_tests;
 #[cfg(test)]
 mod tests;

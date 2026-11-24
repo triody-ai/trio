@@ -13,19 +13,30 @@ impl Scheduler {
         for (id, why) in starved {
             self.fail(id, why);
         }
-        // A node whose input closed after it said its piece has nothing to read and nothing to say.
-        let settled: Vec<(SessionId, usize)> = self
-            .sessions
-            .iter()
-            .filter(|(_, r)| !r.failed)
-            .flat_map(|(&id, r)| {
-                (0..r.nodes.len())
-                    .filter(move |&n| settled(r, n))
-                    .map(move |n| (id, n))
-            })
-            .collect();
-        for (id, n) in settled {
-            self.finish(id, n);
+        // A node whose input closed after it said its piece has nothing to read and nothing to say: of the
+        // stretch, or for good.  What that closes may leave the node behind it the same, so until none is.
+        loop {
+            let settled: Vec<(SessionId, usize, Settled)> = self
+                .sessions
+                .iter()
+                .filter(|(_, r)| !r.failed)
+                .flat_map(|(&id, r)| {
+                    (0..r.nodes.len()).filter_map(move |n| settled(r, n).map(|what| (id, n, what)))
+                })
+                .collect();
+            if settled.is_empty() {
+                break;
+            }
+            for (id, n, what) in settled {
+                // A session an earlier one of these finished or failed is gone.
+                if !self.sessions.contains_key(&id) {
+                    continue;
+                }
+                match what {
+                    Settled::Stretch => self.rest(id, n),
+                    Settled::Node => self.finish(id, n),
+                }
+            }
         }
         self.feed();
         self.held = None;
@@ -259,7 +270,7 @@ impl Scheduler {
             }) = node
             {
                 let (_, input) = input_of(session, n);
-                if input.closed().is_some() && input.head() < reading.warmup {
+                if input.closed().is_some() && input.head() < u64::from(reading.warmup) {
                     return Some(format!(
                         "node {} got {} of its {} prompt positions",
                         session.pipeline.nodes[n].name,

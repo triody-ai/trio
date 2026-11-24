@@ -99,7 +99,7 @@ impl Scheduler {
                     reading: Some(r), ..
                 }),
                 _,
-            ) if spec.per_element == 1 => pos.saturating_sub(r.warmup.saturating_sub(1)),
+            ) if spec.per_element == 1 => pos.saturating_sub(u64::from(r.warmup).saturating_sub(1)),
             // What it says of an element comes after what it has said: from its next output on.
             (
                 NodeState::Autoregressive(Autoregressive {
@@ -133,7 +133,7 @@ impl Scheduler {
                             0
                         }
                 } else if spec.per_element == 1 {
-                    pos + r.warmup.saturating_sub(1)
+                    pos + u64::from(r.warmup).saturating_sub(1)
                 } else {
                     r.consumed
                 }

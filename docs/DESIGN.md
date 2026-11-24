@@ -31,7 +31,15 @@ The world itself: bounded, position-stamped, with a clock. A stream is
 written by one node, or given by the client, and read by any number of
 nodes and the client. The buffer is the only flow control: a writer whose
 slowest reader lags stops being scheduled. Lookback is retention. A
-stream closes when nothing more comes. Truncation at a position rolls the
+stream closes when nothing more comes, and what its writer says next
+opens it again: a turn of a call is a stretch of a stream, from where it
+opened to where it closed. Every node behind a stretch ends its own there
+(a window flushes, a node that reads an element at a time goes back to
+its prompt and gives up the pages of what it said since) and begins again
+with the next, and the client is told a stretch it reads is whole
+(`Paused`). A stream has ended when it is closed and nothing will open it
+again: its writer is done, or the client, who gave it, has closed every
+stream it gives. Truncation at a position rolls the
 writer back (for an AR node: fewer tokens, its last kept token re-run for
 logits) and everything downstream with it, which is how barge-in and
 rejected speculation work without special machinery.

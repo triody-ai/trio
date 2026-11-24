@@ -1,0 +1,397 @@
+//! A stream that closes and opens again: a turn of a call is a stretch of it, and every node behind it ends
+//! its own stretch there and begins again with the next.
+
+use super::*;
+use crate::page::Arena;
+
+const MB: usize = 1 << 20;
+const HEAR: StepperId = 0;
+const LM: StepperId = 1;
+const VOICE: StepperId = 2;
+const WAV: StepperId = 3;
+
+/// A call: `mic` -> hear (a window of 2, a page a position) -> lm (reads the pages an element at a time and
+/// samples until 0; writes text, and pages for the voice) -> voice (reads those an element at a time, from
+/// no prompt) -> wav (a window of 2 that looks back 1).  The client reads the text and the wav.
+fn call() -> (Scheduler, ClassId, usize) {
+    let mut arena = Arena::new(16 * MB, 2 * MB);
+    let pages = arena.class("pages", 64 * 1024);
+    let kv = arena.class("kv", 512 * 1024);
+    let voice_kv = arena.class("voice_kv", 512 * 1024);
+    let mut s = Scheduler::new(arena);
+    let window = |stride, lookback| Advance::Window {
+        stride,
+        lookback,
+        first: 0,
+    };
+    let manifest = |name: &str| Manifest {
+        name: name.into(),
+        tokens_per_page: 4,
+        max_num_batched_tokens: 64,
+        max_batch_size: 8,
+        emit_extra: 2,
+        decode_steps: 1,
+        per_element: 1,
+        ..Default::default()
+    };
+    s.register(Manifest {
+        advance: window(2, 0),
+        emit: Some(pages),
+        ..manifest("hear")
+    });
+    s.register(Manifest {
+        kv_class: Some(kv),
+        emit: Some(pages),
+        per_element: 0,
+        ..manifest("lm")
+    });
+    s.register(Manifest {
+        kv_class: Some(voice_kv),
+        per_element: 0,
+        ..manifest("voice")
+    });
+    s.register(Manifest {
+        advance: window(2, 1),
+        ..manifest("wav")
+    });
+    let mut p = Pipeline::default();
+    let mic = p.input("mic");
+    let heard = p.add("hear", "hear", Some(mic), &["pages"], 64)[0];
+    let said = p.add("lm", "lm", Some(heard), &["text", "hidden"], 64);
+    let codes = p.add("voice", "voice", Some(said[1]), &["codes"], 64)[0];
+    let pcm = p.add("wav", "wav", Some(codes), &["pcm"], 64)[0];
+    p.outputs = vec![said[0], pcm];
+    let prompts = HashMap::from([(1, Payload::Tokens(vec![5])), (2, Payload::Tokens(vec![]))]);
+    let talks = |eos: &[i32]| SamplingParams {
+        max_new: 1000,
+        eos: eos.to_vec(),
+        ..Default::default()
+    };
+    let sampling = HashMap::from([(1, talks(&[0])), (2, talks(&[]))]);
+    s.open(
+        1,
+        p,
+        prompts,
+        sampling,
+        HashMap::new(),
+        HashMap::new(),
+        0,
+        HashMap::new(),
+    )
+    .unwrap();
+    (s, pages, mic)
+}
+
+/// The pages of KV the voice of the call holds.
+fn voice_pages(s: &Scheduler) -> usize {
+    let voice = s.sessions[&1].nodes[2].autoregressive().unwrap();
+    voice.pages.len()
+}
+
+/// What the steppers of a call are scripted to make, and the steps of the two that speak, as they came.
+struct Script {
+    pages: ClassId,
+    /// What the lm samples, step after step: a token, and whether a page for the voice goes with it, which is
+    /// then the turn's last or is not.
+    lm: VecDeque<(i32, Option<bool>)>,
+    /// The voice's steps: (tokens, start, context, last).
+    voice: Vec<(Vec<i32>, u64, Vec<i32>, bool)>,
+    /// The wav's steps: (from, to, fresh, last).
+    wav: Vec<(u64, u64, u64, bool)>,
+}
+
+impl Script {
+    fn pages(&self, pages: &[PageId]) -> (Payload, u64) {
+        let payload = Payload::Pages {
+            class: self.pages,
+            pages: pages.to_vec(),
+        };
+        (payload, pages.len() as u64)
+    }
+
+    fn answer(&mut self, stepper: StepperId, kind: &StepKind) -> StepOutput {
+        match (stepper, kind) {
+            (HEAR, StepKind::Window { fresh: 0, .. }) => StepOutput::nothing(),
+            (HEAR, StepKind::Window { emit, .. }) => StepOutput::elements(vec![self.pages(emit)]),
+            (LM, StepKind::Autoregressive { sample: false, .. }) => StepOutput::nothing(),
+            (LM, StepKind::Autoregressive { emit, .. }) => {
+                match self.lm.pop_front().expect("the lm was scripted this far") {
+                    (token, None) => StepOutput::token(token),
+                    (token, Some(last)) => StepOutput {
+                        last,
+                        ..StepOutput::token_and(token, vec![self.pages(&emit[..1])])
+                    },
+                }
+            }
+            (
+                VOICE,
+                StepKind::Autoregressive {
+                    tokens,
+                    start,
+                    context,
+                    last,
+                    sample,
+                    ..
+                },
+            ) => {
+                self.voice
+                    .push((tokens.clone(), *start, context.clone(), *last));
+                // A code for an element it has just read; asked again, it has said its piece.
+                match (*sample, tokens.contains(&-1)) {
+                    (true, true) => StepOutput::token(10 + self.voice.len() as i32),
+                    _ => StepOutput::nothing(),
+                }
+            }
+            (
+                WAV,
+                StepKind::Window {
+                    from,
+                    to,
+                    fresh,
+                    last,
+                    ..
+                },
+            ) => {
+                self.wav.push((*from, *to, *fresh, *last));
+                match *fresh {
+                    0 => StepOutput::nothing(),
+                    n => StepOutput::elements(vec![(Payload::Bytes(vec![0; n as usize]), n)]),
+                }
+            }
+            _ => panic!("no such step in a call"),
+        }
+    }
+
+    /// Tick until nothing runs; the events of it.
+    fn run(&mut self, s: &mut Scheduler) -> Vec<Event> {
+        let mut events = Vec::new();
+        loop {
+            let batches = s.schedule(0);
+            events.extend(s.drain_events(0));
+            if batches.is_empty() {
+                return events;
+            }
+            for l in batches {
+                let outs = l
+                    .steps
+                    .iter()
+                    .map(|step| self.answer(l.stepper, &step.kind));
+                let outs = outs.collect();
+                s.complete(l.id, outs, 0.001).unwrap();
+            }
+        }
+    }
+}
+
+fn paused(events: &[Event], name: &str) -> usize {
+    let is = |e: &&Event| matches!(e, Event::Paused { stream, .. } if stream == name);
+    events.iter().filter(is).count()
+}
+
+fn positions(events: &[Event], name: &str) -> u64 {
+    let len = |e: &Event| match e {
+        Event::Output {
+            stream, element, ..
+        } if stream == name => element.len,
+        _ => 0,
+    };
+    events.iter().map(len).sum()
+}
+
+#[test]
+fn a_turn_is_a_stretch_every_node_behind_it_ends_and_begins_again_after() {
+    let (mut s, pages, mic) = call();
+    let mut script = Script {
+        pages,
+        // The first turn is two pages long, the second one; after each the lm says the stop it waits at.
+        lm: VecDeque::from([
+            (7, Some(false)),
+            (9, Some(true)),
+            (0, None),
+            (8, Some(true)),
+            (0, None),
+        ]),
+        voice: Vec::new(),
+        wav: Vec::new(),
+    };
+    s.append(1, mic, &[(Payload::Bytes(vec![1, 2]), 2)])
+        .unwrap();
+    let events = script.run(&mut s);
+    // The voice read the turn's two elements, each as positions of its own after a prompt of nothing, said a
+    // code of each and then nothing, which is its stop and no position: the second chunk follows the first
+    // code, with no stop token between.  The second is the last of the stretch, and it was told so.
+    assert_eq!(
+        script.voice,
+        vec![
+            (vec![-1], 0, vec![], false),
+            (vec![11], 1, vec![], false),
+            (vec![-1], 2, vec![-1, 11], true),
+            (vec![13], 3, vec![], true),
+        ]
+    );
+    // Its stretch over, the wav flushed what it had of it and its output closed: the client has a turn whole.
+    assert_eq!(script.wav.last().map(|w| (w.1, w.3)), Some((2, true)));
+    assert_eq!(
+        (positions(&events, "wav.pcm"), paused(&events, "wav.pcm")),
+        (2, 1)
+    );
+    assert_eq!(
+        paused(&events, "lm.text"),
+        0,
+        "the lm's own voice does not close"
+    );
+    assert_eq!(
+        voice_pages(&s),
+        0,
+        "the voice went back to its prompt, of nothing"
+    );
+    assert!(!s.is_empty(), "the call goes on");
+
+    // The next turn: the voice starts from its prompt again, and the wav looks back at nothing of the turn
+    // before and takes what there is, short of a stride, since the stretch ends there.
+    let (voiced, flushed) = (script.voice.len(), script.wav.len());
+    s.append(1, mic, &[(Payload::Bytes(vec![3, 4]), 2)])
+        .unwrap();
+    let events = script.run(&mut s);
+    assert_eq!(script.voice[voiced], (vec![-1], 0, vec![], true));
+    assert_eq!(script.wav[flushed].0, 2, "{:?}", &script.wav[flushed..]);
+    assert_eq!(script.wav.last().map(|w| (w.1, w.3)), Some((3, true)));
+    assert_eq!(
+        (positions(&events, "wav.pcm"), paused(&events, "wav.pcm")),
+        (1, 1)
+    );
+
+    // The caller hangs up: every node is behind a stream that has ended, with nothing left to flush.
+    s.close(1, mic).unwrap();
+    let events = script.run(&mut s);
+    assert_eq!(
+        events.last(),
+        Some(&Event::Finished { session: 1 }),
+        "{events:?}"
+    );
+    assert_eq!(
+        paused(&events, "wav.pcm"),
+        0,
+        "what ends with the session is not a pause"
+    );
+    assert!(s.is_empty());
+}
+
+#[test]
+fn a_stretch_that_ends_while_the_voice_still_speaks_is_ended_by_its_stop() {
+    let (mut s, pages, mic) = call();
+    let mut script = Script {
+        pages,
+        // One page for the voice and the turn is over, before the voice has taken a step.
+        lm: VecDeque::from([(7, Some(true)), (0, None)]),
+        voice: Vec::new(),
+        wav: Vec::new(),
+    };
+    s.append(1, mic, &[(Payload::Bytes(vec![1, 2]), 2)])
+        .unwrap();
+    let events = script.run(&mut s);
+    assert_eq!(
+        script.voice,
+        vec![(vec![-1], 0, vec![], true), (vec![11], 1, vec![], true)]
+    );
+    assert_eq!(
+        (positions(&events, "wav.pcm"), paused(&events, "wav.pcm")),
+        (1, 1)
+    );
+    assert_eq!(voice_pages(&s), 0);
+    // The call ends with the turn it was in: nothing is said twice, and nothing waits.
+    s.close(1, mic).unwrap();
+    let events = script.run(&mut s);
+    assert_eq!(events, vec![Event::Finished { session: 1 }]);
+}
+
+/// Two streams the client gives, each read by a window of 2 whose output the client reads.
+fn eyes_and_ears() -> (Scheduler, [usize; 2]) {
+    let arena = Arena::new(16 * MB, 2 * MB);
+    let mut s = Scheduler::new(arena);
+    s.register(Manifest {
+        name: "sense".into(),
+        advance: Advance::Window {
+            stride: 2,
+            lookback: 0,
+            first: 1,
+        },
+        max_num_batched_tokens: 64,
+        max_batch_size: 8,
+        ..Default::default()
+    });
+    let mut p = Pipeline::default();
+    let (mic, cam) = (p.input("mic"), p.input("cam"));
+    let heard = p.add("hear", "sense", Some(mic), &["out"], 64)[0];
+    let seen = p.add("see", "sense", Some(cam), &["out"], 64)[0];
+    p.outputs = vec![heard, seen];
+    s.open(
+        1,
+        p,
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+        0,
+        HashMap::new(),
+    )
+    .unwrap();
+    (s, [mic, cam])
+}
+
+/// Tick until nothing runs, every window step making a position of each it took; (node, fresh, last) of
+/// each step, and the events.
+fn sense(s: &mut Scheduler) -> (Vec<(usize, u64, bool)>, Vec<Event>) {
+    let (mut steps, mut events) = (Vec::new(), Vec::new());
+    loop {
+        let batches = s.schedule(0);
+        events.extend(s.drain_events(0));
+        if batches.is_empty() {
+            return (steps, events);
+        }
+        for l in batches {
+            let mut outs = Vec::new();
+            for step in &l.steps {
+                let StepKind::Window { fresh, last, .. } = &step.kind else {
+                    panic!("not a window step")
+                };
+                steps.push((step.node, *fresh, *last));
+                outs.push(match *fresh {
+                    0 => StepOutput::nothing(),
+                    n => StepOutput::elements(vec![(Payload::Bytes(vec![0; n as usize]), n)]),
+                });
+            }
+            s.complete(l.id, outs, 0.001).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_stream_the_client_closed_opens_again_with_what_it_gives_while_another_is_open() {
+    let (mut s, [mic, cam]) = eyes_and_ears();
+    let frame = |n: u8| [(Payload::Bytes(vec![n; 3]), 3)];
+    // The camera gives three positions and is turned off: its reader takes them as a window that starts
+    // short, flushes, and its output closes.  The session goes on: the microphone is open.
+    s.append(1, cam, &frame(1)).unwrap();
+    s.close(1, cam).unwrap();
+    let (steps, events) = sense(&mut s);
+    assert_eq!(steps, vec![(1, 1, false), (1, 1, false), (1, 1, true)]);
+    assert_eq!(paused(&events, "see.out"), 1);
+    assert!(!s.is_empty());
+    // Turned on again, it is read as from the start: short steps first, and nothing of before looked at.
+    s.append(1, cam, &frame(2)).unwrap();
+    let (steps, events) = sense(&mut s);
+    assert_eq!(steps, vec![(1, 1, false), (1, 1, false)]);
+    assert_eq!(paused(&events, "see.out"), 0);
+    // The client closes all it gives: now what closed has ended, and nothing opens it again.
+    s.close(1, cam).unwrap();
+    s.close(1, mic).unwrap();
+    assert_eq!(
+        s.append(1, cam, &frame(3)),
+        Err("stream cam is closed".into())
+    );
+    let (steps, events) = sense(&mut s);
+    assert!(steps.contains(&(1, 1, true)), "{steps:?}");
+    assert_eq!(events.last(), Some(&Event::Finished { session: 1 }));
+    assert_eq!(paused(&events, "see.out") + paused(&events, "hear.out"), 0);
+}

@@ -65,8 +65,10 @@ class Manifest:
     #: next, or 0 to sample until a stop token (`eos`) and then wait for the next element.  With 1 the page
     #: rides with the token, one position a step (a talker); otherwise an element's positions are the node's
     #: own, a page each, run like a prompt's placeholders (`step.tokens` -1 where `step.embeds` go, `row.context`
-    #: everything before), and what it samples follows them.  The node ends when its input has closed and it
-    #: has stopped.
+    #: everything before), and what it samples follows them.  A row asked for a token may answer None: it has
+    #: stopped, and nothing it said is a position.  Where its input closed at what it has read (`step.last`), the
+    #: stop ends the stretch: the node's outputs close, and it starts over from its prompt (which may be said to
+    #: be empty) when its input opens again, or ends if the input has ended.
     per_element: int = 1
     #: Positions of KV an autoregressive node keeps, or 0 for all of them: the pages wholly before the last
     #: `sliding_window` positions are freed as it goes (`step.base` is where its table starts; positions stay
@@ -153,7 +155,10 @@ class Stepper:
 
         Returns one output per step: an int (sampled token) for autoregressive
         steps that sample, None for steps that produce nothing this step, or a
-        list of (payload, length) for produced elements.
+        list of (payload, length) for produced elements.  An autoregressive
+        step with a second output answers (token, elements), or (token,
+        elements, True) when the elements are the last of their stretch: the
+        second output closes behind them, and opens again with the next.
         """
         raise NotImplementedError
 

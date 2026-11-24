@@ -16,7 +16,13 @@ impl Window {
         let StepKind::Window { to, last, emit, .. } = kind else {
             return Err("step kind does not match node state".into());
         };
-        let Window { consumed, done, .. } = self;
+        let Window {
+            consumed,
+            stretch,
+            start,
+            done,
+            ..
+        } = self;
         let main = node.outputs[0];
         let mut finished = false;
         *consumed = *to;
@@ -43,10 +49,18 @@ impl Window {
                 .push(payload, len)
                 .expect("credit was checked");
         }
+        // The stretch of its input is read to the end: its output closes behind what it made of it.  That is
+        // the node's end if the input has ended; if not, it begins again where the input opens again.
         if *last {
-            *done = true;
-            finished = true;
-            streams[main].close();
+            *stretch += 1;
+            *start = *to;
+            let ended = node.inputs.first().is_some_and(|&s| streams[s].ended());
+            *done = ended;
+            finished = ended;
+            match ended {
+                true => streams[main].end(),
+                false => streams[main].close(),
+            }
         }
         Ok(Applied {
             consumed_input: Some(*to),
@@ -54,8 +68,9 @@ impl Window {
         })
     }
 
-    /// Whether the node has a step to take now: a stride of its input pending, or its input closed (which
-    /// always gets one last step, so that the node can flush and complete), and room for what it makes.
+    /// Whether the node has a step to take now: a stride of its input pending, or the stretch of its input
+    /// it is in closed (which always gets one last step, so that the node can flush), and room for what it
+    /// makes.
     pub(super) fn runnable(&self, spec: &Manifest, session: &Session, n: usize) -> bool {
         if self.done {
             return false;
@@ -64,9 +79,10 @@ impl Window {
             unreachable!("a window node's stepper advances by a window")
         };
         let main = &session.streams[session.pipeline.nodes[n].outputs[0]];
-        let (reader, input) = input_of(session, n);
-        (input.pending(reader) >= window_step(stride, first, self.consumed)
-            || input.closed().is_some())
+        let (_, input) = input_of(session, n);
+        let end = input.stretch_end(self.stretch);
+        let pending = end.unwrap_or(input.head()) - self.consumed;
+        (pending >= window_step(stride, first, self.consumed - self.start) || end.is_some())
             && main.credit() >= 1
     }
 
@@ -88,15 +104,23 @@ impl Window {
         else {
             unreachable!("a window node's stepper advances by a window")
         };
-        let (reader, input) = input_reader(pipeline, n);
+        let (_, input) = input_reader(pipeline, n);
         let input = &streams[input];
         let consumed = self.consumed;
-        let n_pos = input
-            .pending(reader)
-            .min(window_step(stride, first, consumed));
-        let from = consumed.saturating_sub(lookback).max(input.oldest());
+        // A step stays within the stretch it is in: it takes nothing past its end, and looks back to nothing
+        // before its start.
+        let end = input.stretch_end(self.stretch);
+        let n_pos = (end.unwrap_or(input.head()) - consumed).min(window_step(
+            stride,
+            first,
+            consumed - self.start,
+        ));
+        let from = consumed
+            .saturating_sub(lookback)
+            .max(self.start)
+            .max(input.oldest());
         let to = consumed + n_pos;
-        let last = input.closed() == Some(to);
+        let last = end == Some(to);
         let elements: Vec<Element> = input.range(from, to).cloned().collect();
         // A stepper that emits pages gets one per fresh position.
         let emit = match spec.emit {
@@ -132,6 +156,8 @@ impl Window {
         }
         Ok(Window {
             consumed: 0,
+            stretch: 0,
+            start: 0,
             cond,
             done: false,
         })
@@ -147,6 +173,14 @@ impl Window {
             self.consumed
         };
         self.consumed = held.min(made_of);
+        // The stretches it has read through are those that ended by there; it is in the one after.
+        self.stretch = input.stretches_by(self.consumed);
+        self.start = match self.stretch {
+            0 => 0,
+            i => input
+                .stretch_end(i - 1)
+                .expect("counted among those that ended"),
+        };
         input.reread(reader, self.consumed);
         self.done = false;
     }

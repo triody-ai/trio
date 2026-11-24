@@ -225,6 +225,8 @@ pub(crate) struct Step {
     pub from_pos: u64,
     pub to_pos: u64,
     pub fresh: u64,
+    /// The stretch of the node's input ends with what this step reads: a window's last step of it, and of
+    /// an autoregressive node that reads a stream, a step with nothing more to come of what it reads.
     pub last: bool,
     /// Tokens a decode step may sample in this batch, one after another.
     pub decode_steps: u32,
@@ -291,8 +293,10 @@ fn step_to_py(py: Python<'_>, r: &crate::sched::Step) -> PyResult<Py<Step>> {
             emit,
             decode_steps,
             context,
+            last,
             cond,
         } => {
+            step.last = *last;
             step.decode_steps = *decode_steps;
             step.generated = *generated;
             step.warmup = *warmup;
@@ -350,6 +354,7 @@ pub(crate) struct PyScheduler {
     inner: Scheduler,
     /// The events' types (cesium.events): tuples whose places have names.
     output: Py<PyAny>,
+    paused: Py<PyAny>,
     finished: Py<PyAny>,
     failed: Py<PyAny>,
 }
@@ -373,6 +378,7 @@ impl PyScheduler {
         Ok(PyScheduler {
             inner: Scheduler::new(Arena::new(arena_bytes, chunk_bytes)),
             output: events.getattr("Output")?.unbind(),
+            paused: events.getattr("Paused")?.unbind(),
             finished: events.getattr("Finished")?.unbind(),
             failed: events.getattr("Failed")?.unbind(),
         })
@@ -672,7 +678,10 @@ impl PyScheduler {
     /// `outputs[i]` is an int (sampled token), None, a list of
     /// (payload, len) for produced elements, (int, list) for a token
     /// with elements for the node's second output, or a list of ints for a
-    /// position that carries several (its first is the node's token).
+    /// position that carries several (its first is the node's token).  A third place, (int, list, True),
+    /// says the elements are the last of their stretch: the second output closes behind them.  None from a
+    /// node that reads a stream and was asked for a token is its stop: it has nothing more to say of what it
+    /// read.
     fn complete(&mut self, batch: u64, outputs: &Bound<'_, PyAny>, elapsed_s: f64) -> PyResult<()> {
         let mut outs = Vec::new();
         for o in outputs.try_iter()? {
@@ -686,6 +695,11 @@ impl PyScheduler {
                 StepOutput::position(codes)
             } else if let Ok((t, extras)) = o.extract::<(i32, Bound<'_, PyAny>)>() {
                 StepOutput::token_and(t, elements_from_py(&extras)?)
+            } else if let Ok((t, extras, last)) = o.extract::<(i32, Bound<'_, PyAny>, bool)>() {
+                StepOutput {
+                    last,
+                    ..StepOutput::token_and(t, elements_from_py(&extras)?)
+                }
             } else if let Ok((ts, extras)) = o.extract::<(Vec<i32>, Bound<'_, PyAny>)>() {
                 // Several steps' tokens, in a tuple: a bare list of ints is one position.
                 StepOutput::tokens(ts, elements_from_py(&extras)?)
@@ -712,6 +726,7 @@ impl PyScheduler {
 
     /// Events since the last call:
     ///   ("output", session, stream, pos, len, payload)
+    ///   ("paused", session, stream)
     ///   ("finished", session)
     ///   ("failed", session, reason)
     /// They are handed over at `now_ns`: an output that comes after its stream's clock says is counted late.
@@ -734,6 +749,11 @@ impl PyScheduler {
                         element.len,
                         payload_to_py(py, &element.payload)?,
                     ))?,
+                    Event::Paused { session, stream } => {
+                        self.paused
+                            .bind(py)
+                            .call1(("paused", *session, stream.as_str()))?
+                    }
                     Event::Finished { session } => {
                         self.finished.bind(py).call1(("finished", *session))?
                     }

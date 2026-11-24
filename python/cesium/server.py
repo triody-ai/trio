@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING
 from . import catalog, front
 from . import pipeline as pipelines
 from .engine import Clock, Engine, chunk_for
-from .events import Closed
+from .events import GOES_ON, Closed
 
 if TYPE_CHECKING:
     from .calls import Mic
@@ -195,7 +195,7 @@ class Server:
                 clocks,
                 conds=conds,
                 inputs=inputs,
-                on_event=lambda e, done=done: e.kind != "output" and done.set(),
+                on_event=lambda e, done=done: e.kind not in GOES_ON and done.set(),
             )
             done.wait()
         self.engine.recount()  # what is counted is what was served: not these, whose first token waited for a compiler
@@ -425,7 +425,7 @@ class Session:
             clock = self.clocks.get(e.stream)
             if clock is not None and time.monotonic() > clock.start + e.pos / clock.rate:
                 self.late += 1
-        else:
+        elif e.kind not in GOES_ON:
             self.over = e.kind
             self.close()
         return e

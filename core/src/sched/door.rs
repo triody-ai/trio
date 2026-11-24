@@ -256,15 +256,18 @@ impl Scheduler {
             };
             streams.push(stream);
         }
-        Ok(Session {
-            pipeline,
+        let mut session = Session {
             steppers,
             nodes,
             streams,
             arrival: now_ns,
             seq: self.next_seq,
             failed: false,
-        })
+            told: vec![0; pipeline.outputs.len()],
+            pipeline,
+        };
+        end_given(&mut session);
+        Ok(session)
     }
 
     /// The pipeline session `id` runs on.
@@ -280,8 +283,10 @@ impl Scheduler {
         s: usize,
         elements: &[(Payload, u64)],
     ) -> Result<(), String> {
+        // A stream the client closed opens again with what it gives next, until it has closed all it gives:
+        // then they have ended, and the session ends on what it was given.
         let (name, stream) = Self::given(self.sessions.get_mut(&id), s)?;
-        if stream.closed().is_some() {
+        if stream.ended() {
             return Err(format!("stream {name} is closed"));
         }
         let total: u64 = elements.iter().map(|(_, len)| len).sum();
@@ -299,13 +304,19 @@ impl Scheduler {
         Ok(())
     }
 
-    /// Nothing more comes on a stream the client gives: its readers finish what is there and end.
+    /// Nothing more comes on a stream the client gives, for now: its readers finish what is there.  They end
+    /// once the client has closed every stream it gives; until then what it appends opens the stream again.
     pub fn close(&mut self, id: SessionId, s: usize) -> Result<(), String> {
         let (name, stream) = Self::given(self.sessions.get_mut(&id), s)?;
         if stream.closed().is_some() {
             return Err(format!("stream {name} is already closed"));
         }
         stream.close();
+        end_given(
+            self.sessions
+                .get_mut(&id)
+                .expect("its stream was just closed"),
+        );
         Ok(())
     }
 
