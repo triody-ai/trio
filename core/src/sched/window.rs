@@ -82,8 +82,15 @@ impl Window {
         let (_, input) = input_of(session, n);
         let end = input.stretch_end(self.stretch);
         let pending = end.unwrap_or(input.head()) - self.consumed;
-        (pending >= window_step(stride, first, self.consumed - self.start) || end.is_some())
-            && main.credit() >= 1
+        let step = window_step(stride, first, self.consumed - self.start);
+        // A stepper that emits pages pushes one for every position it takes, and waits for room for them all:
+        // a reader that has fallen behind holds it back, and what it would push past the buffer would be the
+        // session's end.
+        let room = match spec.emit {
+            Some(_) => pending.min(step).max(1),
+            None => 1,
+        };
+        (pending >= step || end.is_some()) && main.credit() >= room
     }
 
     /// The node's next step: a stride of its input, with as much before it as the stepper looks back over, and

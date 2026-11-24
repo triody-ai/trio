@@ -14,6 +14,11 @@ const WAV: StepperId = 3;
 /// samples until 0; writes text, and pages for the voice) -> voice (reads those an element at a time, from
 /// no prompt) -> wav (a window of 2 that looks back 1).  The client reads the text and the wav.
 fn call() -> (Scheduler, ClassId, usize) {
+    call_with(64)
+}
+
+/// The call, with room for `heard` positions between hear and the lm.
+fn call_with(heard: u64) -> (Scheduler, ClassId, usize) {
     let mut arena = Arena::new(16 * MB, 2 * MB);
     let pages = arena.class("pages", 64 * 1024);
     let kv = arena.class("kv", 512 * 1024);
@@ -56,7 +61,7 @@ fn call() -> (Scheduler, ClassId, usize) {
     });
     let mut p = Pipeline::default();
     let mic = p.input("mic");
-    let heard = p.add("hear", "hear", Some(mic), &["pages"], 64)[0];
+    let heard = p.add("hear", "hear", Some(mic), &["pages"], heard)[0];
     let said = p.add("lm", "lm", Some(heard), &["text", "hidden"], 64);
     let codes = p.add("voice", "voice", Some(said[1]), &["codes"], 64)[0];
     let pcm = p.add("wav", "wav", Some(codes), &["pcm"], 64)[0];
@@ -439,4 +444,43 @@ fn what_is_said_of_an_element_is_due_when_the_element_is() {
     script.run(&mut s);
     assert!(script.lm.is_empty());
     assert_eq!(due(&s, 1), Some(2_000_000_000));
+}
+
+#[test]
+fn a_window_that_emits_pages_waits_for_room_for_a_steps_worth() {
+    // Room for three positions between hear and the lm, and hear pushes two a step.
+    let (mut s, pages, mic) = call_with(3);
+    let mut script = Script {
+        pages,
+        lm: VecDeque::from([(0, None), (0, None)]),
+        voice: Vec::new(),
+        wav: Vec::new(),
+    };
+    let steppers = |batches: &[Batch]| batches.iter().map(|b| b.stepper).collect::<Vec<_>>();
+    let answer = |s: &mut Scheduler, script: &mut Script, batch: &Batch| {
+        let outs = batch.steps.iter();
+        let outs = outs.map(|step| script.answer(batch.stepper, &step.kind));
+        s.complete(batch.id, outs.collect(), 0.001).unwrap();
+    };
+    s.append(1, mic, &[(Payload::Bytes(vec![1, 2]), 2)])
+        .unwrap();
+    // The lm's prompt and hear's first two positions; then the lm has the element to read, and is slow to.
+    loop {
+        let batches = s.schedule(0);
+        if steppers(&batches) == [LM] && s.sessions[&1].streams[1].head() == 2 {
+            // Two more positions come while the lm is still at the first two: one position of room is left,
+            // and hear's step would push two.  It waits, and the call goes on.
+            s.append(1, mic, &[(Payload::Bytes(vec![3, 4]), 2)])
+                .unwrap();
+            assert!(s.schedule(0).is_empty(), "hear has no room for its step");
+            answer(&mut s, &mut script, &batches[0]);
+            break;
+        }
+        for batch in &batches {
+            answer(&mut s, &mut script, batch);
+        }
+    }
+    // The lm has read: there is room, hear takes its step, and the call is whole.
+    assert!(steppers(&s.schedule(0)).contains(&HEAR));
+    assert!(s.sessions.contains_key(&1));
 }
