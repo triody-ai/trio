@@ -162,22 +162,30 @@ impl Script {
         }
     }
 
+    /// One tick: every batch that goes, answered.  Whether any did, and the events of it.
+    fn tick(&mut self, s: &mut Scheduler) -> (bool, Vec<Event>) {
+        let batches = s.schedule(0);
+        let events = s.drain_events(0);
+        let any = !batches.is_empty();
+        for l in batches {
+            let outs = l
+                .steps
+                .iter()
+                .map(|step| self.answer(l.stepper, &step.kind));
+            let outs = outs.collect();
+            s.complete(l.id, outs, 0.001).unwrap();
+        }
+        (any, events)
+    }
+
     /// Tick until nothing runs; the events of it.
     fn run(&mut self, s: &mut Scheduler) -> Vec<Event> {
         let mut events = Vec::new();
         loop {
-            let batches = s.schedule(0);
-            events.extend(s.drain_events(0));
-            if batches.is_empty() {
+            let (any, more) = self.tick(s);
+            events.extend(more);
+            if !any {
                 return events;
-            }
-            for l in batches {
-                let outs = l
-                    .steps
-                    .iter()
-                    .map(|step| self.answer(l.stepper, &step.kind));
-                let outs = outs.collect();
-                s.complete(l.id, outs, 0.001).unwrap();
             }
         }
     }
@@ -394,4 +402,41 @@ fn a_stream_the_client_closed_opens_again_with_what_it_gives_while_another_is_op
     assert!(steps.contains(&(1, 1, true)), "{steps:?}");
     assert_eq!(events.last(), Some(&Event::Finished { session: 1 }));
     assert_eq!(paused(&events, "see.out") + paused(&events, "hear.out"), 0);
+}
+
+#[test]
+fn what_is_said_of_an_element_is_due_when_the_element_is() {
+    let (mut s, pages, mic) = call();
+    // Position p of the microphone is due at p seconds, and the lm reads two of them at a time: a second
+    // element is due two seconds after the first.
+    let clock = Clock {
+        start_ns: 0,
+        rate: 1.0,
+        lead_ns: 0,
+    };
+    s.clock(1, mic, clock).unwrap();
+    let mut script = Script {
+        pages,
+        lm: VecDeque::from([(7, Some(false)), (9, Some(false)), (0, None)]),
+        voice: Vec::new(),
+        wav: Vec::new(),
+    };
+    s.append(1, mic, &[(Payload::Bytes(vec![1, 2]), 2)])
+        .unwrap();
+    let due = |s: &Scheduler, node: usize| {
+        let session = &s.sessions[&1];
+        let head = session.streams[session.pipeline.nodes[node].outputs[0]].head();
+        s.deadline(session, node, head)
+    };
+    // It has read the element and said a token of what it has to say of it, with more to come.  The rest is
+    // an answer to what it read, due when that was: dated by the element after, which it reads only when it
+    // has stopped, every step of the answer would be held back for an element's time.
+    while script.lm.len() > 2 {
+        script.tick(&mut s);
+    }
+    assert_eq!(due(&s, 1), Some(0));
+    // Stopped, it waits: what it says next is of the next element, and due with that.
+    script.run(&mut s);
+    assert!(script.lm.is_empty());
+    assert_eq!(due(&s, 1), Some(2_000_000_000));
 }
