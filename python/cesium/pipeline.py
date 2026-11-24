@@ -241,3 +241,21 @@ def personaplex(encoder: str = "mimi_enc", lm: str = "moshi", decoder: str = "mi
     text, said = p.add(lm, heard, outputs=("text", "codes"))
     p.output(text, p.add(decoder, said, outputs=("pcm",), buffer=buffer))
     return p
+
+
+def minicpm_o(
+    hear: str = "hear", lm: str = "omni", speech: str = "speech", flow: str = "flow", buffer: int = 64
+) -> Pipeline:
+    """MiniCPM-o: the microphone (a position a tenth of a second) heard a second at a time, ten vectors of it;
+    the backbone, which reads a second and says a unit, its text one output and what its speech decoder reads
+    of it the other; the decoder's codes, twenty-five a second; and the waveform made of them.  A turn of
+    speech is a stretch of the three streams behind the backbone: it closes them when it has said the turn's
+    last word, and opens them again when it next speaks.  `buffer`: tenths of a second the client may run ahead
+    of the encoder."""
+    p = Pipeline()
+    heard = p.add(hear, p.input("mic", buffer), outputs=("heard",), buffer=buffer)
+    # The backbone's outputs take the default buffer: its prompt is hundreds of positions, and a step must have
+    # room for all of it on every output.
+    text, hidden = p.add(lm, heard, outputs=("text", "hidden"))
+    p.output(text, p.add(flow, p.add(speech, hidden, outputs=("s3",)), outputs=("pcm",)))
+    return p
