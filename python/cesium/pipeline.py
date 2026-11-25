@@ -244,16 +244,24 @@ def personaplex(encoder: str = "mimi_enc", lm: str = "moshi", decoder: str = "mi
 
 
 def minicpm_o(
-    hear: str = "hear", lm: str = "omni", speech: str = "speech", flow: str = "flow", buffer: int = 64, room: int = 8192
+    hear: str = "hear",
+    lm: str = "omni",
+    speech: str = "speech",
+    flow: str = "flow",
+    buffer: int = 64,
+    room: int = 8192,
+    second: int = 76,
 ) -> Pipeline:
-    """MiniCPM-o: the microphone (a position a tenth of a second) heard a second at a time, ten vectors of it;
+    """MiniCPM-o: the microphone (a position a tenth of a second, and with it what the camera sent in that
+    tenth) heard a second at a time, ten vectors of it, after the sixty-six of a frame if the second had one;
     the backbone, which reads a second and says a unit, its text one output and what its speech decoder reads
     of it the other; the decoder's codes, twenty-five a second; and the waveform made of them.  A turn of
     speech is a stretch of the three streams behind the backbone: it closes them when it has said the turn's
     last word, and opens them again when it next speaks.  `buffer`: tenths of a second the client may run ahead
-    of the encoder.  `room`: positions the backbone's outputs hold, which a step of its prompt must fit in."""
+    of the encoder.  `room`: positions the backbone's outputs hold, which a step of its prompt must fit in.
+    `second`: the most positions a second is to the backbone, of which the encoder may run two ahead."""
     p = Pipeline()
-    heard = p.add(hear, p.input("mic", buffer), outputs=("heard",), buffer=buffer)
+    heard = p.add(hear, p.input("mic", buffer), outputs=("heard",), buffer=max(buffer, 2 * second))
     # A step of the backbone's must have room on every output for all its positions, and its first is of its
     # prompt, hundreds of them.  But what its second output may hold is also what the door sets aside of a
     # call's memory (the world feeds a call, which cannot wait for pages): the default buffer, which no machine

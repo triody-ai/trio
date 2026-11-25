@@ -273,6 +273,10 @@ class Hear(Stepper):
         n = (T - self.pool) // self.pool + 1
         return y[: n * self.pool].view(n, self.pool, -1).mean(dim=1)
 
+    def _microphone(self, r) -> bytes:
+        """The second of microphone a step is given, PCM16: its tenths, in order."""
+        return b"".join(bytes(v) for pos, _, (_, v) in r.elements if pos >= r.to_pos - r.fresh)
+
     @torch.inference_mode()
     def step(self, steps: list) -> list:
         outs: list = [[] for _ in steps]
@@ -280,7 +284,7 @@ class Hear(Stepper):
         for i, r in enumerate(steps):
             if r.fresh < SECOND:
                 continue  # a microphone that closed inside a second: the backbone reads whole seconds
-            pcm = b"".join(bytes(v) for pos, _, (_, v) in r.elements if pos >= r.to_pos - r.fresh)
+            pcm = self._microphone(r)
             call = self.calls.get(r.session)
             if call is None:
                 call = self.calls[r.session] = _Call(self.free.pop())

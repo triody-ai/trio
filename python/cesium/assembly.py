@@ -98,13 +98,14 @@ def personaplex(server, model: str, *, dtype, sessions: int, **_) -> list:
 
 
 def minicpm_o(server, model: str, *, dtype, sessions: int, **_) -> list:
-    """Full duplex, a second at a time: the ear, the backbone, the speech decoder and what speaks its codes,
-    behind /v1/realtime.  A call gives its microphone at 16 kHz, a tenth of a second a beat, and hears 24 kHz.
-    A call has a slot set aside for it in each of them: `sessions`."""
+    """Full duplex, a second at a time: the ear and the eye, the backbone, the speech decoder and what speaks
+    its codes, behind /v1/realtime.  A call gives its microphone at 16 kHz, a tenth of a second a beat, with
+    what its camera sent in it, and hears 24 kHz.  A call has a slot set aside for it in each of them:
+    `sessions`."""
     from .models import minicpm_o as mo
     from .models.minicpm_o import call
 
-    hear = mo.Hear(model, dtype=dtype, slots=sessions)
+    hear = mo.Sense(model, dtype=dtype, slots=sessions)
     omni = mo.Omni(model, dtype=dtype, max_batch_size=sessions)
     speech = mo.Speech(model, dtype=dtype, max_batch_size=sessions)
     speak = mo.Wave(model, slots=min(sessions, 32))

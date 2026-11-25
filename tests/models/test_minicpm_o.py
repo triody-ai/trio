@@ -5,6 +5,7 @@ the codes its speech decoder says of it, token for token."""
 import numpy as np
 import pytest
 import torch
+from PIL import Image
 
 from cesium import pipeline
 from cesium.engine import Engine, chunk_for
@@ -150,6 +151,62 @@ def test_a_call_is_the_vendors_token_for_token(tmp_path, eager):
         assert listened and ended and turns and short and any(TURN_EOS in ids for ids, _, _ in units)
     if eager == 4.0:
         assert listened > 2 and stopped_at_once and turns > ended // 2
+
+
+def test_a_call_that_is_shown_frames_is_the_vendors_token_for_token(tmp_path):
+    """A call through the ear and the eye themselves: its microphone a tenth of a second at a time, and in some
+    of its seconds a frame of its camera, which comes after the samples of one of that second's tenths.  The
+    camera is off, then on, then off again, and one second is sent two frames, of which the later is shown.
+    What the backbone says of every second and what the speech decoder says are the reference's, given what
+    the vendor's ear and eye make of the same second."""
+    modules = make(tmp_path)
+    omni = mo.Omni(str(tmp_path), dtype=torch.float32, tokens_per_page=4, max_batch_size=4, context=4096)
+    speech = mo.Speech(str(tmp_path), dtype=torch.float32, tokens_per_page=4, max_batch_size=4)
+    senses = mo.Sense(str(tmp_path), dtype=torch.float32, slots=4)
+    steppers = [senses, omni, speech]
+    engine = Engine("cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
+    for s in steppers:
+        engine.add(s)
+    p = pipeline.minicpm_o()
+    p.nodes.pop()  # no waveform here: the codes are the output
+    p.streams = [s for s in p.streams if s.name != "flow.pcm"]
+    p.outputs = [p.stream("omni.text"), p.stream("speech.s3")]
+
+    voice = torch.randn(7, HIDDEN, generator=torch.Generator().manual_seed(9))
+    omni.voices["TEST"] = voice
+    before, after = [1, 2, 5, 6], (7, 8)
+    heard = a_voice(8, seed=4)
+    pcm = (heard * 32768).round().clamp(-32768, 32767).to(torch.int16)
+    # The frames of each second, and the tenth each comes in: none, one, two (the later is the second's), none.
+    views = {2: [(3, a_view(40, 24, seed=1))], 3: [(0, a_view(40, 24, seed=2))], 4: [(9, a_view(28, 36, seed=3))]}
+    views[5] = [(2, a_view(40, 24, seed=4)), (7, a_view(40, 24, seed=5))]
+
+    ear, eye = Ear(tmp_path), Eye(tmp_path)
+    reference = Reference(**modules)
+    reference.prepare(before, voice, after)
+    units = []
+    for k in range(8):
+        shown = views.get(k)
+        seen = eye.frame(Image.fromarray(shown[-1][1])) if shown else None
+        units.append(reference.unit(ear.second(pcm[k * 16000 : (k + 1) * 16000] / 32768), seen))
+    text, codes, _ = expected(units)
+
+    events = []
+    session = open_call(engine, p, omni, speech, events, omni.prompt(before, "TEST", after))
+    for k in range(8):
+        frames = dict(views.get(k, []))
+        for tenth, samples in enumerate(pcm[k * 16000 : (k + 1) * 16000].view(10, 1600)):
+            given = samples.numpy().tobytes()
+            if tenth in frames:
+                given += mo.frame(frames[tenth], senses.eye.scale, senses.eye.patch)
+            engine.append(session, "mic", [(("bytes", given), 1)])
+        drive(engine)
+    engine.close(session, "mic")
+    drive(engine)
+    assert events[-1] == ("finished", session), events[-3:]
+    assert said(events, "omni.text") == text
+    assert said(events, "speech.s3") == codes
+    assert len(engine) == 0 and not senses.calls
 
 
 def test_calls_at_once_are_each_the_vendors(tmp_path):

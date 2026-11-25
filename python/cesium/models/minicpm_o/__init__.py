@@ -7,6 +7,7 @@ from .hear import Hear
 from .layout import SAMPLING, UNIT_TOKENS, Tokens, Unit, decide
 from .omni import Omni
 from .see import See, frame
+from .sense import Sense
 from .speech import RATE, Speech
 from .wave import Wave
 
@@ -17,6 +18,7 @@ __all__ = [
     "Hear",
     "Omni",
     "See",
+    "Sense",
     "Speech",
     "Tokens",
     "Unit",
