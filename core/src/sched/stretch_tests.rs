@@ -559,3 +559,27 @@ fn a_piece_said_several_codes_a_batch_stops_where_less_is_said_than_asked() {
     let voice = s.sessions[&1].nodes[2].autoregressive().unwrap();
     assert_eq!((voice.tokens.len(), voice.num_computed_tokens), (10, 10));
 }
+
+#[test]
+fn a_window_takes_what_a_writer_that_stopped_has_said() {
+    // The wav takes two codes a step, and the voice says one of an element and stops.
+    let (mut s, pages, mic) = call();
+    let mut script = Script {
+        pages,
+        lm: VecDeque::from([(7, Some(false)), (0, None), (8, Some(false)), (0, None)]),
+        voice: Vec::new(),
+        wav: Vec::new(),
+    };
+    s.append(1, mic, &[(Payload::Bytes(vec![1, 2]), 2)])
+        .unwrap();
+    let events = script.run(&mut s);
+    // The voice has nothing more to say until the lm speaks again: the one code is all there is, and is heard
+    // now, not when a second has come to fill the stride.
+    assert_eq!(script.wav, vec![(0, 1, 1, false)]);
+    assert_eq!(positions(&events, "wav.pcm"), 1);
+    // The next is taken as it is said too, with the one before it to look back at.
+    s.append(1, mic, &[(Payload::Bytes(vec![3, 4]), 2)])
+        .unwrap();
+    script.run(&mut s);
+    assert_eq!(script.wav, vec![(0, 1, 1, false), (0, 2, 1, false)]);
+}

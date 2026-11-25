@@ -70,7 +70,9 @@ impl Window {
 
     /// Whether the node has a step to take now: a stride of its input pending, or the stretch of its input
     /// it is in closed (which always gets one last step, so that the node can flush), and room for what it
-    /// makes.
+    /// makes.  Nor does it wait for a stride of a writer that has stopped: a node that reads an element and
+    /// says a piece of it says no more until the next element, and what it said is all there is to take.  A
+    /// turn's first second of speech may be half a second of codes, and is heard when it is said.
     pub(super) fn runnable(&self, spec: &Manifest, session: &Session, n: usize) -> bool {
         if self.done {
             return false;
@@ -90,7 +92,15 @@ impl Window {
             Some(_) => pending.min(step).max(1),
             None => 1,
         };
-        (pending >= step || end.is_some()) && main.credit() >= room
+        let (_, reads) = input_reader(&session.pipeline, n);
+        let writer_stopped = session.pipeline.writer(reads).is_some_and(|w| {
+            session.nodes[w]
+                .autoregressive()
+                .and_then(|node| node.reading.as_ref())
+                .is_some_and(|r| r.stopped)
+        });
+        (pending >= step || end.is_some() || (pending > 0 && writer_stopped))
+            && main.credit() >= room
     }
 
     /// The node's next step: a stride of its input, with as much before it as the stepper looks back over, and
