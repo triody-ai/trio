@@ -274,14 +274,16 @@ def test_a_turn_closes_a_stream_and_the_next_opens_it_again():
     drive(engine)
     # Nothing it said nothing of is a position: the second element follows the first code, and is the stretch's last.
     assert voice.rows == [([-1], 0, False), ([101], 1, False), ([-1], 2, True), ([103], 3, True)]
-    assert audio() == [[1010, 1030]]
+    # The voice stops after each code, and the window takes what a writer that stopped has said: a code is heard
+    # when it is said, not when a second has come to fill the stride.
+    assert audio() == [[1010], [1030]]
     assert paused() == [("paused", session, "tenfold.audio")]
     assert len(engine) == 1
 
     engine.append(session, "mic", [(("bytes", b"cd"), 2)])
     drive(engine)
     assert voice.rows[4:] == [([-1], 0, True), ([105], 1, True)], "from its prompt again"
-    assert audio() == [[1010, 1030], [1050]], "a stretch shorter than a stride is flushed where it ends"
+    assert audio() == [[1010], [1030], [1050]]
     assert len(paused()) == 2
 
     engine.close(session, "mic")
