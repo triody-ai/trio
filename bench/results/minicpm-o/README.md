@@ -7,10 +7,11 @@ site's PyTorch container; `openbmb/MiniCPM-o-4_5` at `fb09628e`, bf16.
 
 **From the third round on the two are the same thing**: the whole model,
 microphone in, waveform out, the flow in half precision and five Euler
-steps a chunk. SGLang-Omni keeps 64 calls on time. cesium keeps 112 with
-no unit late; asked for more it serves 119 to 144 of them on time and
-refuses the rest; with the checkpoint's own ten steps it keeps 96. In the
-first two rounds
+steps a chunk. SGLang-Omni keeps 64 calls on time. cesium keeps 144, three
+units late of 12960; asked for 160 it serves 149 on time and refuses the
+rest; with the checkpoint's own ten steps it kept 96 a round earlier. With
+a camera on, a frame a second, it keeps 32 (the most that was asked). In
+the first two rounds
 cesium's call ended at the speech decoder's codes (and in the first it had
 no ear, and was given what the vendor's made of the microphone): what a
 column of those says is of that much of the model.
@@ -266,6 +267,64 @@ level it let in was on time: the worst is 21 units late of 10890. Memory is
 the next wall, at about 146 calls of this context (3200 positions, 472 MB
 of keys and values a call, and the ear's 147).
 
+## The fourth round: any length together, an eye, a server
+
+`cesium/run-14` to `run-16`.
+
+15. **The vocoder ran a turn at a time** (`hift.py`). A graph a length
+    was sixty graphs and a replay a turn: four milliseconds of the six a
+    call cost the flow's worker, which is what the door counted. A batch
+    is now a row a chunk, whatever its length: a row is nothing past its
+    own end before every convolution, the source's spectrum is mirrored
+    about each row's own end, and a row's last samples are over the
+    windows of its own frames. Four chunks that are not alike are
+    together what they are alone, to 1e-5. Run 14, the calls of round
+    three again:
+
+    | asked | let in | late | lag, ms |
+    |---|---|---|---|
+    | 128 | 128 | 0 of 11520 | 140 / 589 |
+    | 144 | **144** | 3 of 12960 (0.02%) | 150 / 640 |
+    | 160 | 149 | 0 of 13410 | 149 / 650 |
+
+    By SGLang-Omni's gate cesium holds 144 calls to its 64. A question
+    is answered, to the first sound, in 1.35 s at the median.
+16. **What a turn's flow keeps was torch's** (`wave.py`). A quarter of a
+    gigabyte a turn, taken when a turn began: a server of a hundred calls
+    held a quarter of that until the second they all spoke, and the arena
+    was given four fifths of the card on a guess. It is a slot a turn in
+    the arena now, set aside at bind with the graphs' own tensors. The
+    model's tests pass on it (`run-15`, `run-16` ran with it); the audio
+    levels above did not.
+17. **The eye** (`see.py`, `sense.py`). A frame of the camera is the
+    second's it was sent in and comes with that second's microphone; the
+    node that hears also sees, and a second with a frame is sixty-six
+    vectors more to the backbone. On the real weights, a call of thirty
+    seconds with a frame in every one is the vendor's loop token for
+    token, 119 of text and 163 codes (`run-15/check-float32.json`); the
+    eye's vectors are within 0.22 of 43. The model says what it is shown:
+    "A bird fossil appears, then a road scene. There are two cars driving
+    on the road." Run 16 is calls with the camera on, two pictures in
+    turn, a frame a second, the backbone keeping 8192 positions (a second
+    is eighty of them, and at the 3200 of the other runs a call lost its
+    system prompt after half a minute and its thread with it):
+
+    | asked | let in | late | lag, ms |
+    |---|---|---|---|
+    | 16 | 16 | 0 of 1440 | 121 / 404 |
+    | 24 | 24 | 0 of 2160 | 132 / 493 |
+    | 32 | 32 | 1 of 2880 | 154 / 592 |
+
+    No more were asked for. The one late unit's sound came thirteen
+    seconds after its codes, and has not been looked into. SGLang-Omni's
+    column has no camera: there is nothing here to hold these against.
+18. **A server** (`assembly.py`, `calls.py`, `models/minicpm_o/call.py`).
+    `cesium serve openbmb/MiniCPM-o-4_5` on the card, called once over its
+    WebSocket by `examples/realtime.py`: half a minute of the microphone
+    up at 16 kHz, 9.3 s of speech down at 24 kHz, no unit late
+    (`scripts/hpc_minicpm_o_calls.sh`, `WHAT=...-serve`). One call: what a
+    server keeps on time over sockets was not measured.
+
 ## What the first round found
 
 1. **No call was let in** (`python/cesium/pipeline.py`). The backbone's
@@ -304,14 +363,16 @@ each is met.
   busy, the flow's 60%, and the card 72%.
 - Every level is one run, and the door's count moves with the run: 119,
   124, 123, 125 and 144 let in of 120, 128, 136, 144 and 152 asked for.
-- What the whole model holds once a turn's vocoder is a batch whatever its
-  length, and what a turn's flow keeps (132 MB at five steps, 264 at ten)
-  is in the arena and not copied: neither is yet. The flow's memory is
-  torch's own, beside the arena, which is why these runs give the arena
-  0.75 to 0.82 of the card.
+- The audio levels with the flow's state in the arena, and with the
+  checkpoint's ten steps since the vocoder became a batch. What a turn
+  keeps is still copied to the batch and back.
+- How many calls with a camera the card keeps: 32 were asked for and kept,
+  with the device's thread three quarters busy.
+- A call longer than its context: the backbone keeps a window of the
+  call and not its system prompt (the vendor's loop keeps the prompt).
 - The door foresees a round as a step of each stepper with every call
   speaking. A unit of this model is five steps of the speech decoder and
   several of the backbone, and a fifth of the calls speak: it counts the
   first too low and the second too high.
-- The eye (the camera's frames), and a server: these are calls on the
-  engine, not over a socket.
+- What a server keeps on time over its sockets: these are calls on the
+  engine, and one call to the server.

@@ -1,0 +1,70 @@
+{
+ "dtype": "float32",
+ "vendor_dtype": "float32",
+ "seconds": 30,
+ "text": {
+  "vendor": 119,
+  "cesium": 119,
+  "agree": 119
+ },
+ "codes": {
+  "vendor": 163,
+  "cesium": 163,
+  "agree": 163,
+  "units_held": 30
+ },
+ "turns": {
+  "vendor": 2,
+  "cesium": 2
+ },
+ "token_for_token": true,
+ "took_s": 2.52,
+ "vendor_seconds_a_unit": 0.19795900769531727,
+ "ear": {
+  "seconds": 30,
+  "largest": 13.043,
+  "difference": 0.01703,
+  "difference_by_second": [
+   0.0,
+   0.00449,
+   0.00263,
+   0.00152,
+   0.00093,
+   0.00642,
+   0.00246,
+   0.00205,
+   0.00792,
+   0.00193,
+   0.00135,
+   0.01703,
+   0.00172,
+   0.00111,
+   0.00219,
+   0.00273,
+   0.00304,
+   0.00369,
+   0.003,
+   0.00115,
+   0.00312,
+   0.00475,
+   0.00148,
+   0.00131,
+   0.00393,
+   0.00089,
+   0.00089,
+   0.00091,
+   0.00261,
+   0.00178
+  ],
+  "voice": {
+   "vectors": 60,
+   "difference": 0.00155
+  }
+ },
+ "eye": {
+  "frames": 30,
+  "largest": 43.483,
+  "difference": 0.21745
+ },
+ "said": " A bird fossil appears, then a road scene. There are two cars driving on the road."
+}
