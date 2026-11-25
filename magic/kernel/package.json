@@ -1,0 +1,24 @@
+{
+  "name": "cesium-magic-kernel",
+  "private": true,
+  "type": "module",
+  "description": "The kernel of cesium-magic: capabilities, their providers and the features that use them, as Cordis plugins",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "test": "node --test --test-force-exit --test-timeout=30000 'test/*.test.ts'",
+    "check": "tsc -p ."
+  },
+  "dependencies": {
+    "cordis": "4.0.0-rc.13",
+    "opusscript": "0.1.1",
+    "werift": "0.28.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.6",
+    "@types/ws": "8.18.2",
+    "typescript": "5.9.3",
+    "ws": "8.23.0"
+  }
+}

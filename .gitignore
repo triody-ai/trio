@@ -14,3 +14,8 @@ __pycache__/
 *.png
 /bench/results/*.json
 *.mp4
+
+# cesium-magic: what its builds make
+/magic/build
+/magic/kernel/node_modules
+/magic/shell/.build
