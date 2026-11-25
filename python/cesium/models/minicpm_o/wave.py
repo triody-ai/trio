@@ -26,8 +26,8 @@ from ...stepper import Binding, Manifest, Stepper
 from .. import loader
 from ..snac import adopt
 from . import flow as flows
+from .hift import KEPT, TAIL, HiFT, Tail
 from .hift import RATE as SAMPLES
-from .hift import HiFT, Tail
 from .speech import RATE
 from .voice import Voice
 
@@ -76,6 +76,13 @@ class Wave(Stepper):
         self.flow = flows.Flow.load(self.models, self.steps, dtype=self.dtype).eval()
         self.hift = HiFT.load(str(self.models / "hift.pt")).eval()
         self.runs = [adopt(self.flow, b.arena), adopt(self.hift, b.arena)]
+        if self.device.type == "cuda":
+            # The vocoder, for every length a chunk may be, with the frames kept before it or (a turn's first)
+            # without: a row at a time, and of whole chunks, which a turn is mostly made of, a batch.
+            whole = flows.FRAMES_A_CODE * RATE + KEPT
+            lengths = range(flows.FRAMES_A_CODE, MOST + 1, flows.FRAMES_A_CODE)
+            alone = [shape for frames in lengths for shape in ((1, frames, 0), (1, frames + KEPT, TAIL))]
+            self.hift.capture(alone + [(rows, whole, TAIL) for rows in position_rows(self.manifest.max_batch_size)])
 
     def voice(self, name: str, voice: Voice) -> None:
         """A voice turns may be spoken in.  On a card the flow's steps are captured for turns in it, unless

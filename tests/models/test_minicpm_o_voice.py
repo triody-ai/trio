@@ -154,3 +154,29 @@ def test_a_first_unit_too_short_to_speak_is_a_second_of_silence(recording):
     assert len(second) == RATE and second.any()
     assert len(unit(stepper, codes[28:32], 28, last=True)) > 0
     assert not stepper.turns
+
+
+@pytest.mark.gpu
+@pytest.mark.model
+@recorded
+def test_the_vocoder_replayed_is_the_vocoder(recording, monkeypatch):
+    """On a card: frames of a captured shape, a row and three, are spoken through the graphs as they are
+    without, from the same seed, the convolutions reading all of a float."""
+    monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
+    monkeypatch.setattr(torch.backends.cuda.matmul, "allow_tf32", False)
+    vocoder = HiFT.load(os.path.join(MODEL, "assets", "token2wav", "hift.pt")).cuda()
+    v = recording["chunks"][1]["vocoder"]
+    mel, before = v["mel"].cuda().repeat(3, 1, 1), v["source_before"].cuda().repeat(3, 1, 1)
+    torch.manual_seed(0)
+    speech, source = vocoder(mel, before)
+    vocoder.capture([(1, mel.shape[2], before.shape[2])])
+    torch.manual_seed(0)
+    replayed, its_source = vocoder(mel, before)
+    assert replayed.shape == speech.shape and its_source.shape == source.shape
+    # The noise is drawn a row at a time there and for three at once here: the sound is the same, the samples
+    # those of another draw, as far apart as two draws are.
+    torch.testing.assert_close(replayed, speech, atol=0.05, rtol=0)
+    vocoder.capture([(3, mel.shape[2], before.shape[2])])
+    torch.manual_seed(0)
+    together, _ = vocoder(mel, before)
+    torch.testing.assert_close(together, speech, atol=0.05, rtol=0)

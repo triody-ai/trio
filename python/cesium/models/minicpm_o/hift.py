@@ -16,6 +16,10 @@ as many samples as it has frames of its own; the last holds nothing back.
 The vendor draws three times a call, and one draw reaches the waveform: the sines' noise.  The harmonics'
 initial phases are added to a sample no later step reads (the phase is integrated a frame at a time, from the
 middle of each), and the third is a noise its caller throws away.
+
+Its convolutions read both ways, so frames of one length are a batch and frames of another are not: a batch
+that is not alike is a call of some three hundred launches a length.  On a card `capture` makes the vocoder a
+CUDA graph for each shape it is told, and frames of such a shape are replayed.
 """
 
 from __future__ import annotations
@@ -27,6 +31,8 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from torch import nn
+
+from ...graph import Captured
 
 RATE = 24000
 #: Bins of a frame of mel, and the samples it is spoken in.
@@ -149,6 +155,8 @@ class HiFT(nn.Module):
         self.register_buffer("window", torch.hann_window(N_FFT, dtype=torch.float64).float(), persistent=False)
         # In doubles, as the vendor's is: a seam is faded in them and handed over in the waveform's own.
         self.register_buffer("fade", torch.from_numpy(np.hamming(2 * TAIL)), persistent=False)
+        #: The vocoder's graphs, by what each speaks: rows, frames, and the samples of source kept (`capture`).
+        self.captured: dict[tuple[int, int, int], Captured] = {}
 
     @classmethod
     def load(cls, path: str, generator: torch.Generator | None = None) -> HiFT:
@@ -171,7 +179,9 @@ class HiFT(nn.Module):
 
     def _filter(self, mel: torch.Tensor, source: torch.Tensor) -> torch.Tensor:
         """Frames [B, bins, T] and their source [B, 1, T * FRAME] to the waveform [B, T * FRAME]."""
-        spectrum = torch.stft(source.squeeze(1), N_FFT, HOP, window=self.window, return_complex=True)
+        # The source's spectrum, a frame every `HOP` samples about each: torch's `stft`, written out.
+        around = F.pad(source, (N_FFT // 2, N_FFT // 2), mode="reflect").squeeze(1)
+        spectrum = torch.fft.rfft(around.unfold(1, N_FFT, HOP) * self.window, dim=2).transpose(1, 2)
         spectrum = torch.cat([spectrum.real, spectrum.imag], dim=1)
         x = self.conv_pre(mel)
         for i, up in enumerate(self.ups):
@@ -184,7 +194,13 @@ class HiFT(nn.Module):
         bins = N_FFT // 2 + 1
         magnitude, phase = x[:, :bins].exp().clamp(max=100.0), x[:, bins:].sin()
         spectrum = torch.complex(magnitude * phase.cos(), magnitude * phase.sin())
-        return torch.istft(spectrum, N_FFT, HOP, window=self.window).clamp(-0.99, 0.99)
+        # And back: torch's `istft`, written out, since that one stops to look at its window.  Every frame's
+        # samples under the window, added where they overlap, over the windows' own sum there.
+        frames = torch.fft.irfft(spectrum, n=N_FFT, dim=1) * self.window[:, None]
+        size = N_FFT + HOP * (frames.shape[2] - 1)
+        add = lambda x: F.fold(x, (1, size), (1, N_FFT), stride=(1, HOP))[:, 0, 0]  # noqa: E731
+        wave = add(frames) / add((self.window**2)[None, :, None].expand(1, -1, frames.shape[2]))
+        return wave[:, N_FFT // 2 : size - N_FFT // 2].clamp(-0.99, 0.99)
 
     @torch.inference_mode()
     def forward(
@@ -199,15 +215,54 @@ class HiFT(nn.Module):
         they are given again; S is 0 where nothing was.  `draws` is what the vendor would have drawn for the
         call, in its order: the initial phases [B, harmonics], the sines' noise [B, T * FRAME, harmonics] and a
         noise [B, T * FRAME, 1].  Only the second is read, and only it is drawn when none are given."""
+        rows, _, frames = mel.shape
+        if draws is None and (1, frames, source_before.shape[2]) in self.captured:
+            return self._replay(mel, source_before)
         if draws is None:
-            shape = (mel.shape[0], mel.shape[2] * FRAME, HARMONICS)
+            shape = (rows, frames * FRAME, HARMONICS)
             at = self.generator.device if self.generator is not None else mel.device
             noise = torch.randn(shape, generator=self.generator, device=at, dtype=mel.dtype).to(mel.device)
         else:
             noise = draws[1]
+        return self._speak(mel, source_before, noise)
+
+    def _speak(
+        self, mel: torch.Tensor, source_before: torch.Tensor, noise: torch.Tensor | None = None
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """`forward`, of frames and the sines' noise; without it the noise is drawn where the frames are, from
+        torch's own generator there, which a graph may draw from."""
+        if noise is None:
+            noise = torch.randn((mel.shape[0], mel.shape[2] * FRAME, HARMONICS), device=mel.device, dtype=mel.dtype)
         source = self.m_source(self.f0_predictor(mel), noise)
         source[:, :, : source_before.shape[2]] = source_before
         return self._filter(mel, source), source
+
+    @torch.inference_mode()
+    def capture(self, shapes) -> None:
+        """Capture the vocoder for frames of each of `shapes`: rows, frames, and the samples of source kept
+        from the chunk before.  The noise of a replay is torch's own on the card, whatever `generator` is."""
+        pool, (device, dtype) = torch.cuda.graph_pool_handle(), (self.window.device, self.window.dtype)
+        for rows, frames, kept in sorted(set(shapes), reverse=True):
+            inputs = (
+                torch.zeros(rows, BINS, frames, device=device, dtype=dtype),
+                torch.zeros(rows, 1, kept, device=device, dtype=dtype),
+            )
+            self.captured[rows, frames, kept] = Captured(self._speak, inputs, pool)
+
+    def _replay(self, mel: torch.Tensor, source_before: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """`forward` through the graphs: the rows together where there is a graph of as many, and one at a
+        time where there is not."""
+        rows, _, frames = mel.shape
+        whole = self.captured.get((rows, frames, source_before.shape[2]))
+        speech, source = [], []
+        for at in [slice(None)] if whole else [slice(i, i + 1) for i in range(rows)]:
+            graph = whole or self.captured[1, frames, source_before.shape[2]]
+            graph.inputs[0].copy_(mel[at])
+            graph.inputs[1].copy_(source_before[at])
+            made = graph()
+            speech.append(made[0].clone())
+            source.append(made[1].clone())
+        return torch.cat(speech), torch.cat(source)
 
     @torch.inference_mode()
     def stream(
