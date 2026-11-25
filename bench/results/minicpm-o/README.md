@@ -269,7 +269,7 @@ of keys and values a call, and the ear's 147).
 
 ## The fourth round: any length together, an eye, a server
 
-`cesium/run-14` to `run-18`.
+`cesium/run-14` to `run-19`.
 
 15. **The vocoder ran a turn at a time** (`hift.py`). A graph a length
     was sixty graphs and a replay a turn: four milliseconds of the six a
@@ -337,6 +337,20 @@ of keys and values a call, and the ear's 147).
     (`scripts/hpc_minicpm_o_calls.sh`, `WHAT=...-serve`). One call: what a
     server keeps on time over sockets was not measured.
 
+19. **A call lost who it was** (`sched/autoregressive.rs`). The
+    backbone keeps a window of a call, and let its first pages go as it
+    went on, its system prompt and its voice with them: the calls with a
+    camera at 3200 positions said noise from their thirty-fifth second
+    (the levels of 32 and 48 that were first run, and are not kept). A
+    node may now keep its prompt: its pages stay first in the table and
+    the window's follow, which the kernels read as they read any table.
+    Run 19 is run 16 again at 3200 positions, where the window moves from
+    the call's thirty-fifth second on: 16 calls, none late of 1440, 116 /
+    380; 32 calls, none late of 2880, 149 / 559; and what a call says in
+    its last seconds is what it said in its first ("Two vehicles can be
+    seen traveling on the road."). With the prompt kept and no window
+    moved, a call is still the vendor's token for token.
+
 ## What the first round found
 
 1. **No call was let in** (`python/cesium/pipeline.py`). The backbone's
@@ -380,9 +394,9 @@ each is met.
   wall is memory and not the card.
 - How many calls with a camera the card keeps: 32 were asked for and kept,
   with the device's thread three quarters busy.
-- A call longer than its context on the card: the backbone now keeps its
-  prompt as its window moves (`sched/autoregressive.rs`, after these
-  runs), held on a tiny model and not yet read here.
+- What a call that has outlasted its window says against the vendor's,
+  which rebuilds its context there another way: here it is read only as
+  staying on its subject.
 - The door foresees a round as a step of each stepper with every call
   speaking. A unit of this model is five steps of the speech decoder and
   several of the backbone, and a fifth of the calls speak: it counts the
