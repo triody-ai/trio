@@ -1,0 +1,129 @@
+"""MiniCPM-o's voice: the speech decoder's codes as the waveform they are, a turn at a time.
+
+A window over the codes, a second's twenty-five a step, or what the speech decoder said of a unit when it has
+stopped sooner.  What it does with them is the vendor's `_generate_waveform_from_tokens`: a turn begins with
+three codes of silence before its own; codes are spoken twenty-five at a time, with three more read ahead and
+left for the next time (`flow.py`), as frames of mel and then as samples at 24 kHz (`hift.py`); a turn's first
+unit is spoken as soon as it has five codes, whatever its length; and when the turn is over what is left is
+spoken with nothing read ahead.  What is handed over of a unit is a second of sound: where a turn's first
+unit is shorter, the silence is put before it, so that what follows is heard without a gap.
+
+A turn is spoken in a voice (`voice.py`), which the session names; what the flow and the vocoder keep of a
+turn between its chunks is the turn's here, by session, and gone when the turn is over.  Turns that are as far
+along as each other are a batch: the flow and the vocoder run them as rows of one.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import torch
+
+from ...stepper import Binding, Manifest, Stepper
+from .. import loader
+from ..snac import adopt
+from . import flow as flows
+from .hift import RATE as SAMPLES
+from .hift import HiFT, Tail
+from .speech import RATE
+from .voice import Voice
+
+#: Codes a turn's first unit must have before it is spoken: the vendor's, which is the fewest whose frames the
+#: vocoder can hold a seam's worth of back.
+FEWEST = 5
+
+
+@dataclass
+class _Turn:
+    """A turn being spoken: what the flow and the vocoder keep of it, and the codes said and not yet spoken."""
+
+    flow: flows.Turn
+    tail: Tail
+    codes: list[int] = field(default_factory=lambda: [flows.SILENCE] * flows.AHEAD)
+    #: Its first unit has not been cut into chunks yet.
+    first: bool = True
+
+
+class Wave(Stepper):
+    def __init__(self, model: str, name: str = "flow", slots: int = 64, steps: int = flows.STEPS):
+        """`steps`: the flow's Euler steps a chunk; the checkpoint's own is ten."""
+        self.models = loader.resolve(model) / "assets" / "token2wav"
+        self.steps = steps
+        self.manifest = Manifest(
+            name=name, stride=RATE, max_num_batched_tokens=1 << 20, max_batch_size=slots, own_worker=True
+        )
+        #: Where every turn in a voice starts, by the voice's name.
+        self.voices: dict[str, flows.Turn] = {}
+        self.turns: dict[int, _Turn] = {}
+
+    def bind(self, b: Binding) -> None:
+        self.device = b.device
+        self.flow = flows.Flow.load(self.models, self.steps).eval()
+        self.hift = HiFT.load(str(self.models / "hift.pt")).eval()
+        self.runs = [adopt(self.flow, b.arena), adopt(self.hift, b.arena)]
+
+    def voice(self, name: str, voice: Voice) -> None:
+        """A voice turns may be spoken in."""
+        to = lambda x: x.to(self.device)  # noqa: E731
+        self.voices[name] = self.flow.voice(to(voice.codes), to(voice.speaker), to(voice.mel))
+
+    def end(self, session: int) -> None:
+        self.turns.pop(session, None)
+
+    def _chunks(self, turn: _Turn, last: bool) -> list[tuple[list[int], bool]]:
+        """The chunks a turn's codes are spoken in now, each with whether it is the turn's last, as the vendor
+        cuts them; what is not spoken yet stays the turn's."""
+        whole, ahead = RATE + flows.AHEAD, flows.AHEAD
+        out = []
+        # A turn's first unit is spoken whatever its length; after it, a second's codes at a time.
+        while len(turn.codes) >= (ahead + FEWEST if turn.first else whole):
+            take = min(whole, len(turn.codes))
+            out.append((turn.codes[:take], False))
+            turn.codes = turn.codes[take - ahead :]
+        if last:
+            out.append((turn.codes, True))
+            turn.codes = []
+        turn.first = False
+        return out
+
+    @torch.inference_mode()
+    def step(self, steps: list) -> list:
+        outs: list = [[] for _ in steps]
+        said: dict[int, list[torch.Tensor]] = {}
+        jobs: list[tuple[int, _Turn, list[tuple[list[int], bool]]]] = []
+        for i, r in enumerate(steps):
+            fresh = [t for pos, _, (_, v) in r.elements if pos >= r.to_pos - r.fresh for t in v]
+            turn = self.turns.get(r.session)
+            if turn is None:
+                if not fresh:
+                    continue  # a turn that ended before it said a code
+                start = self.voices[bytes(r.cond[1]).decode()]
+                turn = self.turns[r.session] = _Turn(start, Tail.start(1, self.device))
+            turn.codes += fresh
+            jobs.append((i, turn, self._chunks(turn, r.last)))
+            if r.last:
+                del self.turns[r.session]
+        # A row's chunks are spoken in order; rows as far along as each other, with as many codes, together.
+        while any(chunks for _, _, chunks in jobs):
+            groups: dict[tuple, list[tuple[int, _Turn, list[int], bool]]] = {}
+            for i, turn, chunks in jobs:
+                if chunks:
+                    codes, last = chunks.pop(0)
+                    key = (turn.flow.shape, len(codes), last, turn.tail.speech.shape[1] == 0)
+                    groups.setdefault(key, []).append((i, turn, codes, last))
+            for (_, _, last, _), rows in groups.items():
+                codes = torch.tensor([codes for _, _, codes, _ in rows], device=self.device)
+                mel, after = self.flow.chunk(codes, flows.together([turn.flow for _, turn, _, _ in rows]), last)
+                tail = Tail(*(torch.cat(part) for part in zip(*(turn.tail for _, turn, _, _ in rows))))
+                speech, tail = self.hift.stream(mel, tail, last)
+                for k, ((i, turn, _, _), flow) in enumerate(zip(rows, flows.apart(after))):
+                    turn.flow, turn.tail = flow, Tail(*(part[k : k + 1] for part in tail))
+                    said.setdefault(i, []).append(speech[k])
+        for i in said:
+            wave = torch.cat(said[i])
+            if not steps[i].last and len(wave) < SAMPLES:
+                # A unit is a second of sound: where less of it was spoken (a turn's first), its silence first.
+                wave = torch.cat([wave.new_zeros(SAMPLES - len(wave)), wave])
+            pcm = (wave.clamp(-1.0, 1.0) * 32767.0).to(torch.int16).cpu().numpy().tobytes()
+            outs[i] = [(("bytes", pcm), len(wave))]
+        return outs

@@ -1,9 +1,11 @@
 """MiniCPM-o 4.5: a backbone that reads a second of a call and says a unit of it, a speech decoder that reads the
 unit and says a second of codes, and around them what hears and what makes a waveform.  A file a part."""
 
+from . import voice
 from .hear import Hear
 from .layout import SAMPLING, UNIT_TOKENS, Tokens, Unit, decide
 from .omni import Omni
 from .speech import RATE, Speech
+from .wave import Wave
 
-__all__ = ["RATE", "SAMPLING", "UNIT_TOKENS", "Hear", "Omni", "Speech", "Tokens", "Unit", "decide"]
+__all__ = ["RATE", "SAMPLING", "UNIT_TOKENS", "Hear", "Omni", "Speech", "Tokens", "Unit", "Wave", "decide", "voice"]
