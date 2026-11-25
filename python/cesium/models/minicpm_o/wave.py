@@ -6,7 +6,8 @@ three codes of silence before its own; codes are spoken twenty-five at a time, w
 left for the next time (`flow.py`), as frames of mel and then as samples at 24 kHz (`hift.py`); a turn's first
 unit is spoken as soon as it has five codes, whatever its length; and when the turn is over what is left is
 spoken with nothing read ahead.  What is handed over of a unit is a second of sound: where a turn's first
-unit is shorter, the silence is put before it, so that what follows is heard without a gap.
+unit is shorter, the silence is put before it, so that what follows is heard without a gap; a first unit of
+fewer than five codes is a second of silence, and its codes are spoken with the next.
 
 A turn is spoken in a voice (`voice.py`), which the session names; what the flow and the vocoder keep of a
 turn between its chunks is the turn's here, by session, and gone when the turn is over.  The turns of a step
@@ -137,10 +138,11 @@ class Wave(Stepper):
                 for j, k in enumerate(ks):
                     rows[k][1].tail = Tail(*(part[j : j + 1] for part in tail))
                     said.setdefault(rows[k][0], []).append(speech[j])
-        for i in said:
-            wave = torch.cat(said[i])
+        for i, _, _ in jobs:
+            wave = torch.cat(said.get(i, [torch.zeros(0, device=self.device)]))
             if not steps[i].last and len(wave) < SAMPLES:
-                # A unit is a second of sound: where less of it was spoken (a turn's first), its silence first.
+                # A unit is a second of sound: where less of it was spoken (a turn's first, and none of it
+                # when it has fewer codes than a chunk needs), its silence first.
                 wave = torch.cat([wave.new_zeros(SAMPLES - len(wave)), wave])
             pcm = (wave.clamp(-1.0, 1.0) * 32767.0).to(torch.int16).cpu().numpy().tobytes()
             outs[i] = [(("bytes", pcm), len(wave))]

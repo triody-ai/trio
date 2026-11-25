@@ -125,3 +125,32 @@ def test_a_turn_spoken_is_the_vendors_waveform(recording, monkeypatch):
         assert samples == len(mine) == len(want)
         torch.testing.assert_close(mine, want, atol=3e-3, rtol=0, msg=f"unit {k}")
     assert not stepper.turns
+
+
+def unit(stepper, codes: list[int], at: int, last: bool = False) -> torch.Tensor:
+    """What the stepper hands over of a unit of a call's: its `codes`, which follow the `at` before them."""
+    elements = [(at + j, 1, ("tokens", [code])) for j, code in enumerate(codes)]
+    to = at + len(codes)
+    row = SimpleNamespace(session=3, elements=elements, to_pos=to, fresh=len(codes), last=last, cond=("bytes", b"hers"))
+    (((_, pcm), samples),) = stepper.step([row])[0]
+    assert samples * 2 == len(pcm)
+    return torch.from_numpy(np.frombuffer(pcm, dtype=np.int16).copy())
+
+
+@pytest.mark.model
+@recorded
+def test_a_first_unit_too_short_to_speak_is_a_second_of_silence(recording):
+    """A turn whose first unit is three codes, fewer than a chunk needs: nothing of it can be spoken yet, and
+    what is handed over is its second, silent.  Its codes are spoken with the next unit's, a second of sound,
+    and the turn's end hands over what was held back."""
+    stepper = mo.Wave(MODEL, steps=2)
+    Engine("cpu", memory=2 * GB).add(stepper)
+    theirs = recording["voice"]
+    stepper.voice("hers", mo.voice.Voice(theirs["codes"].long(), theirs["speaker"], theirs["mel"]))
+    codes = theirs["codes"][0].tolist()
+    first = unit(stepper, codes[:3], 0)
+    assert len(first) == RATE and not first.any()
+    second = unit(stepper, codes[3:28], 3)
+    assert len(second) == RATE and second.any()
+    assert len(unit(stepper, codes[28:32], 28, last=True)) > 0
+    assert not stepper.turns
