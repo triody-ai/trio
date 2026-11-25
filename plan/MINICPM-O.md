@@ -385,3 +385,8 @@ checkpoint 里的 ONNX，加载音色时用 onnxruntime 在 CPU 上各跑一次�
 **下一轮，按顺序。** 钉住提示的滑窗；`response.cancel`；WebRTC 视频轨；playground 和 LiveKit
 读 `session.created` 的采样率；带摄像头的上限在哪（32 路时 device 线程 73% 忙，眼睛每批
 25 到 45 ms，是逐算子跑的，可以抓图、可以给它自己的 worker）；门的 `round`。
+
+**同一天的后续。** 钉住提示的滑窗做了（`Manifest::keep_prompt`，`sched/autoregressive.rs` 的
+`release`）：提示的页留在页表最前，窗口的页接在后面，`base` 从提示数起；核按页表的相对序号取键，
+不用改。微型模型上，一通十倍于 context 的电话答到最后一秒。flow 状态进 arena 之后重跑音频：
+5 步 144 路（1/12960 迟到），10 步 112 路（零迟到），再往上因显存被拒。

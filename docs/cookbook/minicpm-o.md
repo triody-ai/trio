@@ -14,10 +14,11 @@ the other calls'.
 - **A GPU.** Every number below was measured on one H200 141 GB, the
   backbone in bf16
   ([bench/results/minicpm-o](https://github.com/justkyriecai/cesium/tree/main/bench/results/minicpm-o)).
-  A server sets aside about 1.35 GB a call: 1.2 GB of the backbone's keys
-  and values, a context of 8192 positions, and 147 MB of the ear's. The
-  calls measured below kept 3200 positions, 620 MB a call. Smaller cards
-  were not measured.
+  A server sets aside about 1.7 GB a call: 1.2 GB of the backbone's keys
+  and values, a context of 8192 positions, 147 MB of the ear's, and a
+  third of a gigabyte for the turn it may be speaking. The calls measured
+  below kept 3200 positions and took five steps, 730 MB a call. Smaller
+  cards were not measured.
 - **The `minicpm-o` extra.** A voice is read from a recording by two ONNX
   models the checkpoint ships:
 
@@ -117,11 +118,13 @@ All of them are in the first message, `session.update`, under `session`.
 One H200, 90-second calls with a question every 15 seconds, the flow in
 half precision at five Euler steps, read as SGLang-Omni's own benchmark
 reads a call (a unit is late when its answer is whole more than a second
-after its microphone was): 144 calls with three units late of 12960, the
-median unit answered in 150 ms and the hundredth in 640. Asked for 160,
-the server took 149, all on time, and refused the rest. SGLang-Omni, the
-same model on the same card, keeps 64. With the camera on, a frame a
-second, 32 calls were asked for and kept, one unit late of 2880. The
+after its microphone was): 144 calls with one unit late of 12960, the
+median unit answered in 145 ms and the hundredth in 613. Asked for 160,
+the server took 135, on time, and refused the rest for memory. With the
+checkpoint's own ten steps: 112 calls, none late. SGLang-Omni, the same
+model on the same card at five steps, keeps 64. With the camera on, a
+frame a second, 32 calls were asked for and kept, one unit late of 2880.
+The
 runs, and what each found, are in
 [bench/results/minicpm-o](https://github.com/justkyriecai/cesium/tree/main/bench/results/minicpm-o).
 
