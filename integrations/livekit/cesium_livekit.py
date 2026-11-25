@@ -36,8 +36,12 @@ from livekit.agents.types import NOT_GIVEN, NotGivenOr
 
 logger = logging.getLogger("cesium_livekit")
 
-SAMPLE_RATE = 24000  # what a cesium server speaks, both ways
-FRAME = 1920  # samples in 80 ms: a frame of a call
+SAMPLE_RATE = 24000  # what a cesium server hears and speaks at, unless its line says otherwise
+FRAME = 1920  # samples in a frame of a call, unless its line says otherwise: 80 ms
+#: A picture of the room's camera as it goes up: no larger than a model that sees looks at.
+LOOK = utils.images.EncodeOptions(
+    format="JPEG", resize_options=utils.images.ResizeOptions(width=600, height=600, strategy="scale_aspect_fit")
+)
 RETRY_S = (1.0, 30.0)  # the wait before calling again, doubling from the first to the second
 
 #: What a full-duplex model is before its server has said: it speaks, and may be spoken over.
@@ -151,6 +155,12 @@ class RealtimeSession(llm.RealtimeSession):
         self._opts = _Options(**vars(realtime_model._opts))
         self._capabilities = realtime_model.capabilities
         self._chat_ctx, self._tools = llm.ChatContext.empty(), llm.ToolContext.empty()
+        #: What the server hears at, the samples of it a frame is, and what it speaks at: the line says them
+        #: when it opens (`session.created`), and until it has they are what PersonaPlex's are.
+        self._heard_rate, self._frame, self._said_rate = SAMPLE_RATE, FRAME, SAMPLE_RATE
+        #: Times a second the model looks at what it is shown, 0 if it does not see; when it was last shown
+        #: something; and whether it stops speaking when asked.  The line says the first and the last.
+        self._looks, self._shown, self._stops = 0.0, 0.0, False
         self._resampler: rtc.AudioResampler | None = None
         self._frames = utils.audio.AudioByteStream(SAMPLE_RATE, 1, samples_per_channel=FRAME)
         self._up: asyncio.Queue[str] = asyncio.Queue()  # what goes to the server
@@ -182,9 +192,9 @@ class RealtimeSession(llm.RealtimeSession):
             return
         if self._task is None:  # the first audio: the call is made
             self._task = asyncio.create_task(self._call(), name="cesium_livekit.call")
-        if self._resampler is None and (frame.sample_rate, frame.num_channels) != (SAMPLE_RATE, 1):
+        if self._resampler is None and (frame.sample_rate, frame.num_channels) != (self._heard_rate, 1):
             self._resampler = rtc.AudioResampler(
-                input_rate=frame.sample_rate, output_rate=SAMPLE_RATE, num_channels=frame.num_channels
+                input_rate=frame.sample_rate, output_rate=self._heard_rate, num_channels=frame.num_channels
             )
         for heard in self._resampler.push(frame) if self._resampler else [frame]:
             pcm = _mono(heard)
@@ -198,7 +208,14 @@ class RealtimeSession(llm.RealtimeSession):
                 )
 
     def push_video(self, frame: rtc.VideoFrame) -> None:
-        pass  # the model hears
+        """The room's camera, to a model that sees.  It looks at the last picture it was shown, so many times a
+        second: it is shown one twice as often, and the frames between are let go of here."""
+        now = time.monotonic()
+        if self._closed or not self._looks or now - self._shown < 0.5 / self._looks:
+            return
+        self._shown = now
+        image = base64.b64encode(utils.images.encode(frame, LOOK)).decode()
+        self._up.put_nowait(json.dumps({"type": "input_image_buffer.append", "image": image}))
 
     def commit_audio(self) -> None:
         pass  # a microphone that stays open has nothing to commit: on this server, commit hangs up
@@ -218,7 +235,9 @@ class RealtimeSession(llm.RealtimeSession):
         raise llm.RealtimeError("a full-duplex model speaks when it will: it cannot be asked for a reply")
 
     def interrupt(self) -> None:
-        pass  # the model yields on its own when it is spoken over
+        """The model yields on its own when it is spoken over; one that also stops when asked is asked."""
+        if self._stops and not self._closed:
+            self._up.put_nowait(json.dumps({"type": "response.cancel"}))
 
     def truncate(
         self,
@@ -294,6 +313,18 @@ class RealtimeSession(llm.RealtimeSession):
         headers = {"Authorization": f"Bearer {self._opts.api_key}"} if self._opts.api_key else None
         async with self._realtime_model._http().ws_connect(self._opts.url, headers=headers) as ws:
             created = await self._expect(ws, "session.created")
+            hears, speaks = created["session"].get("input_audio", {}), created["session"].get("output_audio", {})
+            rates = hears.get("rate", SAMPLE_RATE), hears.get("frame", FRAME), speaks.get("rate", SAMPLE_RATE)
+            if rates != (self._heard_rate, self._frame, self._said_rate):
+                # Another model's rates than the ones taken for granted: what was resampled before the line
+                # opened is at the wrong one, and is no part of a call that had not begun.
+                self._heard_rate, self._frame, self._said_rate = rates
+                self._resampler = None
+                self._frames = utils.audio.AudioByteStream(rates[0], 1, samples_per_channel=rates[1])
+                while not self._up.empty():
+                    self._up.get_nowait()
+            self._looks = float((created["session"].get("video") or {}).get("rate", 0.0))
+            self._stops = bool(created["session"].get("cancel", False))
             said = created["session"].get("capabilities", {})
             self._capabilities = llm.RealtimeCapabilities(
                 **{f.name: bool(said.get(f.name, False)) for f in fields(llm.RealtimeCapabilities)}
@@ -342,7 +373,9 @@ class RealtimeSession(llm.RealtimeSession):
             if kind == "response.output_audio.delta":
                 pcm = base64.b64decode(event["delta"])
                 self._speaking().audio.send_nowait(
-                    rtc.AudioFrame(data=pcm, sample_rate=SAMPLE_RATE, num_channels=1, samples_per_channel=len(pcm) // 2)
+                    rtc.AudioFrame(
+                        data=pcm, sample_rate=self._said_rate, num_channels=1, samples_per_channel=len(pcm) // 2
+                    )
                 )
             elif kind == "response.output_audio_transcript.delta":
                 generation = self._speaking()
@@ -353,7 +386,7 @@ class RealtimeSession(llm.RealtimeSession):
                 if "frame_early_ms" in told:
                     # The call's frames wait this long for the server's beat and need not: started that much
                     # later, once, they are heard that much sooner.
-                    self._skip += int(told["frame_early_ms"] * SAMPLE_RATE / 1e3) * 2
+                    self._skip += int(told["frame_early_ms"] * self._heard_rate / 1e3) * 2
                 if "closing_ms" in told:
                     logger.warning("the server is leaving: the call is cut off in %.0f s", told["closing_ms"] / 1e3)
             elif kind == "error":
