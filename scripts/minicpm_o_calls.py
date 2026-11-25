@@ -99,6 +99,34 @@ class Ear(mo.Hear):
         return vectors
 
 
+class Senses(Ear, mo.Sense):
+    """The ear and the eye, each keeping what it made where it is asked to."""
+
+    seen: list | None = None
+
+    def bind(self, b):
+        super().bind(b)
+        vectors = self.eye.vectors
+
+        def kept(frames):
+            made = vectors(frames)
+            if self.seen is not None:
+                self.seen += [v[1:-1].float().cpu() for v in made]  # the frame's own, less the tokens about them
+            return made
+
+        self.eye.vectors = kept
+
+
+def shown(a, eye, pieces: list[bytes]) -> list[bytes]:
+    """A call's microphone with what its camera shows: a frame with the first tenth of every second, the
+    pictures in turn."""
+    from PIL import Image
+
+    paths = a.camera or [Path(a.model) / "assets" / name for name in ("fossil.png", "highway.png")]
+    frames = [mo.frame(Image.open(path), eye.scale, eye.patch) for path in paths]
+    return [piece + frames[i // SLICES % len(frames)] if i % SLICES == 0 else piece for i, piece in enumerate(pieces)]
+
+
 def reference(a) -> np.ndarray:
     """The voice a call is answered in: a mono PCM16 wav at 16 kHz, as samples in [-1, 1]."""
     with wave.open(str(a.voice or Path(a.model) / "assets" / "HT_ref_audio.wav")) as f:
@@ -134,7 +162,10 @@ class Speech(mo.Speech):
 def served(a, call: dict, dtype: torch.dtype, sessions: int):
     omni = mo.Omni(a.model, dtype=dtype, max_batch_size=sessions, context=a.context)
     speech = Speech(a.model, dtype=dtype, max_batch_size=sessions)
-    ear = Ear(a.model, dtype=dtype, slots=sessions) if a.mic else Heard(call["heard"].shape[-1], dtype, sessions)
+    if a.camera is not None:
+        ear = Senses(a.model, dtype=dtype, slots=sessions)
+    else:
+        ear = Ear(a.model, dtype=dtype, slots=sessions) if a.mic else Heard(call["heard"].shape[-1], dtype, sessions)
     flow = {"dtype": getattr(torch, a.flow_dtype), "slots": min(sessions, a.flow_rows), "steps": a.steps}
     wave = mo.Wave(a.model, **flow) if a.wave else None
     steppers = [ear, omni, speech, *([wave] if wave else [])]
@@ -202,6 +233,8 @@ def check(a) -> None:
     engine, p, omni, speech, prompt, ear = served(a, call, dtype, 4)
     ear.made = [] if a.mic else None
     pieces = microphone(a, len(call["heard"])) if a.mic else None
+    if a.camera is not None:
+        ear.seen, pieces = [], shown(a, ear.eye, pieces)
     t = omni.tokens
     events, done, whole = [], threading.Event(), threading.Semaphore(0)
 
@@ -281,6 +314,13 @@ def check(a) -> None:
             "difference": round(float((mine - theirs).abs().max()), 5),
             "difference_by_second": [round(float(d), 5) for d in (mine - theirs).abs().amax(dim=(1, 2))],
             "voice": {"vectors": len(ours), "difference": round(float((ours - call["voice"].float()).abs().max()), 5)},
+        }
+    if a.camera is not None:
+        mine, theirs = torch.stack(ear.seen), call["seen"].float()
+        out["eye"] = {
+            "frames": len(mine),
+            "largest": round(float(theirs.abs().max()), 3),
+            "difference": round(float((mine - theirs).abs().max()), 5),
         }
     said = words(a, omni, text)
     print(json.dumps(out, indent=1))
@@ -510,6 +550,7 @@ def level(a, n: int, seconds: int, engine, p, omni, speech, prompt, slices: list
     return {
         "engine": "cesium",
         "scope": ("the ear, " if a.mic else "the audio encoder's vectors given, ")
+        + ("the eye (a frame a second), " if a.camera is not None else "")
         + "the backbone, the speech decoder"
         + (f", the flow of {a.steps} steps in {a.flow_dtype} and the vocoder" if a.wave else "; no waveform is made"),
         "workload": {
@@ -578,11 +619,13 @@ def run(a) -> None:
     assert seconds <= len(call["heard"]), f"the call written down is {len(call['heard'])} seconds"
     questions = like.get("questions") or [(k * period + 1.0, k * period + 1.0) for k in range(int(seconds // period))]
     t0 = time.perf_counter()
-    engine, p, omni, speech, prompt, _ = served(a, call, dtype, max(levels))
+    engine, p, omni, speech, prompt, ear = served(a, call, dtype, max(levels))
     startup = time.perf_counter() - t0
     slices = (
         microphone(a, seconds) if a.mic else [raw(v) for second in call["heard"][:seconds].to(dtype) for v in second]
     )
+    if a.camera is not None:
+        slices = shown(a, ear.eye, slices)
     stop = threading.Event()
     threading.Thread(target=engine.run, args=(stop,), daemon=True).start()
     a.out.mkdir(parents=True, exist_ok=True)
@@ -648,6 +691,13 @@ def main() -> None:
         s.add_argument("--memory", type=float, default=0.9, help="the arena's share of the device")
         s.add_argument(
             "--mic", type=Path, help="the call's microphone, PCM16 at 16 kHz with no header: heard by cesium's ear"
+        )
+        s.add_argument(
+            "--camera",
+            type=Path,
+            nargs="*",
+            help="with --mic: what the call's camera shows, a picture a second in turn (two of the checkpoint's "
+            "own unless named), seen by cesium's eye",
         )
         s.add_argument(
             "--voice", type=Path, help="the voice's reference, a wav; the checkpoint's HT_ref_audio.wav unless said"

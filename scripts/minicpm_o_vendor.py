@@ -38,6 +38,7 @@ def main() -> None:
     p.add_argument("--voice", help="reference audio, a wav; the checkpoint's assets/HT_ref_audio.wav unless said")
     p.add_argument("--instructions", default="Streaming Omni Conversation.")
     p.add_argument("--seconds", type=int, help="of the microphone; all of it unless said")
+    p.add_argument("--frames", type=Path, nargs="*", help="what the camera shows: a picture a second, in turn")
     p.add_argument("--dtype", default="float32", choices=["float32", "bfloat16"])
     p.add_argument("--greedy", action="store_true")
     p.add_argument("--out", type=Path, required=True)
@@ -45,10 +46,11 @@ def main() -> None:
 
     import librosa
     import transformers.utils
+    from PIL import Image
     from transformers import AutoModel
 
     # The vendor's vision code imports flash-attn wherever a package of that name is installed, built for this
-    # torch or not.  Nothing here looks at a picture.
+    # torch or not, and runs without it.
     transformers.utils.is_flash_attn_2_available = lambda: False
 
     dtype = getattr(torch, a.dtype)
@@ -57,7 +59,8 @@ def main() -> None:
     voice, _ = librosa.load(a.voice or str(Path(a.model) / "assets" / "HT_ref_audio.wav"), sr=RATE, mono=True)
 
     t0 = time.perf_counter()
-    model = AutoModel.from_pretrained(a.model, trust_remote_code=True, torch_dtype=dtype, init_vision=False)
+    model = AutoModel.from_pretrained(a.model, trust_remote_code=True, torch_dtype=dtype, init_vision=bool(a.frames))
+    pictures = [Image.open(path).convert("RGB") for path in a.frames or []]
     model = model.eval().to("cuda")
     model.init_tts = lambda *args, **kw: None  # the waveform's models: the vendor's package, not needed here
     duplex = model.as_duplex()
@@ -99,20 +102,27 @@ def main() -> None:
     assert all(isinstance(x, int) for x in prompt[:at] + prompt[at + 1 :]), "a prompt of tokens around one voice"
 
     unit, unit_end = duplex.unit_token_id, duplex.tokenizer.convert_tokens_to_ids("</unit>")
-    heard, units, costs = [], [], []
+    heard, seen, units, costs = [], [], [], []
     for k in range(seconds):
         fed.clear()
         n = len(codes)
         t = time.perf_counter()
-        given = duplex.streaming_prefill(audio_waveform=mic[k * RATE : (k + 1) * RATE])
+        shown = {"frame_list": [pictures[k % len(pictures)]]} if pictures else {}
+        given = duplex.streaming_prefill(audio_waveform=mic[k * RATE : (k + 1) * RATE], **shown)
         assert given.get("success", True), f"second {k}: {given}"
         out = duplex.streaming_generate(decode_mode="greedy" if a.greedy else "sampling")
         costs.append(time.perf_counter() - t)
-        assert fed[0] == unit and torch.is_tensor(fed[1]) and fed[-1] == unit_end, f"second {k}: {fed[:3]} {fed[-2:]}"
-        assert all(isinstance(x, int) for x in fed[2:]), f"second {k}: more than a second of audio in a unit"
-        heard.append(fed[1])
+        # A unit as the backbone was given it: <unit>, the frame between its two tokens if the camera showed
+        # one, the second's audio, and then what the backbone said of them.
+        at = max(i for i, x in enumerate(fed) if torch.is_tensor(x))
+        vectors = [x for x in fed[: at + 1] if torch.is_tensor(x)]
+        assert fed[0] == unit and fed[-1] == unit_end and len(vectors) == 1 + bool(pictures), f"second {k}: {fed[:6]}"
+        assert all(isinstance(x, int) for x in fed[at + 1 :]), f"second {k}: more than a second of audio in a unit"
+        heard.append(fed[at])
+        if pictures:
+            seen.append(vectors[0])
         spoken = codes[n] if len(codes) > n else None
-        units.append(([*fed[2:], unit], spoken, bool(out["end_of_turn"]), bool(out["is_listen"])))
+        units.append(([*fed[at + 1 :], unit], spoken, bool(out["end_of_turn"]), bool(out["is_listen"])))
         if not out["is_listen"]:
             print(f"{k:3d} {out['text']!r} {len(spoken or [])} codes{' .' if out['end_of_turn'] else ''}", flush=True)
     assert len({len(h) for h in heard}) == 1, f"seconds of {sorted({len(h) for h in heard})} vectors"
@@ -126,6 +136,7 @@ def main() -> None:
             "voice": prompt[at],
             "after": prompt[at + 1 :],
             "heard": torch.stack(heard),
+            **({"seen": torch.stack(seen), "frames": [str(path) for path in a.frames]} if pictures else {}),
             "units": units,
             "seconds_a_unit": sorted(costs)[len(costs) // 2],
         },
