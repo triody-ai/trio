@@ -11,8 +11,8 @@ fewer than five codes is a second of silence, and its codes are spoken with the 
 
 A turn is spoken in a voice (`voice.py`), which the session names; what the flow and the vocoder keep of a
 turn between its chunks is the turn's here, by session, and gone when the turn is over.  The turns of a step
-are a batch whatever each has said: the flow runs them as rows of one, and the vocoder those of them that
-have as many frames.
+are a batch whatever each has said and however long its chunk is: the flow and the vocoder run them as rows
+of one.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ from ...stepper import Binding, Manifest, Stepper
 from .. import loader
 from ..snac import adopt
 from . import flow as flows
-from .hift import KEPT, TAIL, HiFT, Tail
+from .hift import KEPT, HiFT, Tail
 from .hift import RATE as SAMPLES
 from .speech import RATE
 from .voice import Voice
@@ -77,12 +77,9 @@ class Wave(Stepper):
         self.hift = HiFT.load(str(self.models / "hift.pt")).eval()
         self.runs = [adopt(self.flow, b.arena), adopt(self.hift, b.arena)]
         if self.device.type == "cuda":
-            # The vocoder, for every length a chunk may be, with the frames kept before it or (a turn's first)
-            # without: a row at a time, and of whole chunks, which a turn is mostly made of, a batch.
-            whole = flows.FRAMES_A_CODE * RATE + KEPT
-            lengths = range(flows.FRAMES_A_CODE, MOST + 1, flows.FRAMES_A_CODE)
-            alone = [shape for frames in lengths for shape in ((1, frames, 0), (1, frames + KEPT, TAIL))]
-            self.hift.capture(alone + [(rows, whole, TAIL) for rows in position_rows(self.manifest.max_batch_size)])
+            # The vocoder, for a batch of any of the sizes a step may be: of chunks as long as the longest is,
+            # with the frames kept before it.
+            self.hift.capture(position_rows(self.manifest.max_batch_size), MOST + KEPT)
 
     def voice(self, name: str, voice: Voice) -> None:
         """A voice turns may be spoken in.  On a card the flow's steps are captured for turns in it, unless
@@ -135,16 +132,10 @@ class Wave(Stepper):
             made = self.flow.chunks(
                 [(torch.tensor(codes, device=self.device), turn.flow, last) for _, turn, codes, last in rows]
             )
-            alike: dict[tuple, list[int]] = {}
-            for k, ((_, turn, _, last), (mel, flow)) in enumerate(zip(rows, made)):
-                turn.flow = flow
-                alike.setdefault((mel.shape[1], last, turn.tail.speech.shape[1] == 0), []).append(k)
-            for (_, last, _), ks in alike.items():
-                tail = Tail(*(torch.cat(part) for part in zip(*(rows[k][1].tail for k in ks))))
-                speech, tail = self.hift.stream(torch.stack([made[k][0] for k in ks]), tail, last)
-                for j, k in enumerate(ks):
-                    rows[k][1].tail = Tail(*(part[j : j + 1] for part in tail))
-                    said.setdefault(rows[k][0], []).append(speech[j])
+            spoken = self.hift.chunks([(mel, turn.tail, last) for (_, turn, _, last), (mel, _) in zip(rows, made)])
+            for (i, turn, _, _), (_, flow), (speech, tail) in zip(rows, made, spoken):
+                turn.flow, turn.tail = flow, tail
+                said.setdefault(i, []).append(speech)
         for i, _, _ in jobs:
             wave = torch.cat(said.get(i, [torch.zeros(0, device=self.device)]))
             if not steps[i].last and len(wave) < SAMPLES:

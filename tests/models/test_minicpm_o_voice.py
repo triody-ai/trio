@@ -68,11 +68,13 @@ def test_a_turn_streamed_is_the_vendors_waveform(vocoder, recording, monkeypatch
     for c in recording["chunks"]:
         v, draws = c["vocoder"], drawn(c)
 
-        def vendors(mel, source_before, given, v=v, draws=draws):
-            assert torch.equal(mel, v["mel"]) and torch.equal(source_before, v["source_before"]) and given is draws
+        def vendors(mel, frames, before, kept, noise, v=v, draws=draws):
+            assert torch.equal(mel, v["mel"]) and frames.tolist() == [mel.shape[2]] and noise is draws[1]
+            assert bool(kept) == (v["source_before"].shape[2] > 0)
+            assert not kept or torch.equal(before, v["source_before"])
             return v["speech"].clone(), v["source"].clone()
 
-        monkeypatch.setattr(vocoder, "forward", vendors)
+        monkeypatch.setattr(vocoder, "speak", vendors)
         handed, tail = vocoder.stream(c["mel"], tail, c["last"], draws)
         assert torch.equal(handed, c["wave"])
 
@@ -108,8 +110,8 @@ def test_a_turn_spoken_is_the_vendors_waveform(recording, monkeypatch):
     theirs = recording["voice"]
     stepper.voice("hers", mo.voice.Voice(theirs["codes"].long(), theirs["speaker"], theirs["mel"]))
     draws = iter([drawn(c) for c in recording["chunks"]])
-    stream = stepper.hift.stream
-    monkeypatch.setattr(stepper.hift, "stream", lambda mel, tail, last: stream(mel, tail, last, next(draws)))
+    chunks = stepper.hift.chunks
+    monkeypatch.setattr(stepper.hift, "chunks", lambda rows: chunks(rows, next(draws)))
 
     codes, at = theirs["codes"][0].tolist(), 0
     for k, (n, chunk) in enumerate(zip(recording["units"], recording["chunks"], strict=True)):
@@ -156,27 +158,60 @@ def test_a_first_unit_too_short_to_speak_is_a_second_of_silence(recording):
     assert not stepper.turns
 
 
+def turns(vocoder: HiFT, lengths: list[tuple[int, bool, bool]]) -> list:
+    """Chunks for `vocoder.chunks`, random: of each of `lengths`, its frames, whether it is its turn's first, and
+    whether its last."""
+    g = torch.Generator().manual_seed(0)
+    device = vocoder.window.device
+    rows = []
+    for frames, first, last in lengths:
+        mel = torch.randn(80, frames, generator=g).to(device)
+        if first:
+            rows.append((mel, Tail.start(1, device), last))
+            continue
+        kept = [torch.randn(1, 80, 8, generator=g), torch.randn(1, 1, 3840, generator=g) * 0.05]
+        rows.append((mel, Tail(*(x.to(device) for x in (*kept, torch.randn(1, 3840, generator=g) * 0.1))), last))
+    return rows
+
+
+def test_chunks_of_any_length_are_spoken_together():
+    """A vocoder of random weights, four chunks that are not alike: a turn's first, short; a whole one after
+    what was kept; a last one, shorter, and a first that is also its turn's last.  Given the noise each is
+    given alone, together they are the waveforms they are alone, sample for sample to 1e-5 of 1, as long as
+    each is, and each keeps what it would have."""
+    torch.manual_seed(0)
+    vocoder = HiFT().eval()
+    rows = turns(vocoder, [(22, True, False), (50, False, False), (14, False, True), (10, True, True)])
+    most = max(mel.shape[1] + tail.mel.shape[2] for mel, tail, _ in rows)
+    noise = torch.randn(len(rows), most * 480, 9, generator=torch.Generator().manual_seed(1))
+    together = vocoder.chunks(rows, (None, noise, None))
+    for i, (row, (spoken, kept)) in enumerate(zip(rows, together, strict=True)):
+        mel, tail, last = row
+        frames = mel.shape[1] + tail.mel.shape[2]
+        ((mine, own),) = vocoder.chunks([row], (None, noise[i : i + 1, : frames * 480], None))
+        # Nothing is held back of a turn's last chunk: it is handed over with the frames kept before it.
+        assert spoken.shape == mine.shape == ((frames if last else mel.shape[1]) * 480,)
+        torch.testing.assert_close(spoken, mine, atol=1e-5, rtol=0, msg=f"chunk {i}")
+        for theirs, its in zip(kept, own, strict=True):
+            torch.testing.assert_close(theirs, its, atol=1e-5, rtol=0, msg=f"chunk {i}")
+
+
 @pytest.mark.gpu
 @pytest.mark.model
 @recorded
-def test_the_vocoder_replayed_is_the_vocoder(recording, monkeypatch):
-    """On a card: frames of a captured shape, a row and three, are spoken through the graphs as they are
-    without, from the same seed, the convolutions reading all of a float."""
+def test_the_vocoder_replayed_is_the_vocoder(monkeypatch):
+    """On a card: three chunks that are not alike, spoken as they come and then through the graph of four
+    rows, which has room for longer ones and holds what the batch before left there.  The noise is the
+    card's own each time, so the sound is the same and the samples those of another draw: as far apart as two
+    draws are, and no further."""
     monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
     monkeypatch.setattr(torch.backends.cuda.matmul, "allow_tf32", False)
     vocoder = HiFT.load(os.path.join(MODEL, "assets", "token2wav", "hift.pt")).cuda()
-    v = recording["chunks"][1]["vocoder"]
-    mel, before = v["mel"].cuda().repeat(3, 1, 1), v["source_before"].cuda().repeat(3, 1, 1)
-    torch.manual_seed(0)
-    speech, source = vocoder(mel, before)
-    vocoder.capture([(1, mel.shape[2], before.shape[2])])
-    torch.manual_seed(0)
-    replayed, its_source = vocoder(mel, before)
-    assert replayed.shape == speech.shape and its_source.shape == source.shape
-    # The noise is drawn a row at a time there and for three at once here: the sound is the same, the samples
-    # those of another draw, as far apart as two draws are.
-    torch.testing.assert_close(replayed, speech, atol=0.05, rtol=0)
-    vocoder.capture([(3, mel.shape[2], before.shape[2])])
-    torch.manual_seed(0)
-    together, _ = vocoder(mel, before)
-    torch.testing.assert_close(together, speech, atol=0.05, rtol=0)
+    rows = turns(vocoder, [(22, True, False), (50, False, False), (14, False, True)])
+    as_they_come, again = vocoder.chunks(rows), vocoder.chunks(rows)
+    vocoder.capture((1, 4), 62)
+    vocoder.chunks(turns(vocoder, [(54, False, False)] * 4))
+    apart = max((a - b).abs().max().item() for (a, _), (b, _) in zip(as_they_come, again, strict=True))
+    for (spoken, kept), (mine, own) in zip(vocoder.chunks(rows), as_they_come, strict=True):
+        assert spoken.shape == mine.shape and all(a.shape == b.shape for a, b in zip(kept, own, strict=True))
+        assert (spoken - mine).abs().max().item() <= 2 * apart + 1e-3
