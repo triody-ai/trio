@@ -79,6 +79,17 @@ ROWS = (
         sessions=64,  # a call has a slot set aside for it when the server starts
     ),
     Row(
+        "minicpm-o",
+        "Full-duplex speech, a second at a time",
+        "openbmb/MiniCPM-o-4_5",
+        ("/v1/realtime", "/v1/realtime/calls"),
+        pipelines.minicpm_o,
+        model_types=("minicpmo",),
+        extra=("onnxruntime", "minicpm-o"),
+        assemble=assembly.minicpm_o,
+        sessions=64,  # a call has a slot set aside for it when the server starts
+    ),
+    Row(
         "qwen3-omni",
         "Text in; text and speech out",
         "Qwen/Qwen3-Omni-30B-A3B-Instruct",

@@ -216,6 +216,7 @@ What `cesium serve` serves (`cesium models` prints this):
 | Pipeline      | A session is                                      | Try it with                        | Serves                                     |
 |---------------|---------------------------------------------------|------------------------------------|--------------------------------------------|
 | `personaplex` | Full-duplex speech: a call, both sides at once    | `nvidia/personaplex-7b-v1`         | `/v1/realtime`, `/v1/realtime/calls`       |
+| `minicpm-o`   | Full-duplex speech, a second at a time            | `openbmb/MiniCPM-o-4_5`            | `/v1/realtime`, `/v1/realtime/calls`       |
 | `qwen3-omni`  | Text in; text and speech out                      | `Qwen/Qwen3-Omni-30B-A3B-Instruct` | `/v1/chat/completions`                     |
 | `qwen-omni`   | Text, speech and pictures in; text and speech out | `Qwen/Qwen2.5-Omni-3B`             | `/v1/chat/completions`                     |
 | `llm`         | Text: chat and completions                        | `Qwen/Qwen2.5-0.5B-Instruct`       | `/v1/chat/completions`, `/v1/completions`  |

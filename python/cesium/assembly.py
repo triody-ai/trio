@@ -97,6 +97,24 @@ def personaplex(server, model: str, *, dtype, sessions: int, **_) -> list:
     return [moshi.MimiEncoder(model, slots=sessions), server.duplex, moshi.MimiDecoder(model, slots=sessions)]
 
 
+def minicpm_o(server, model: str, *, dtype, sessions: int, **_) -> list:
+    """Full duplex, a second at a time: the ear, the backbone, the speech decoder and what speaks its codes,
+    behind /v1/realtime.  A call gives its microphone at 16 kHz, a tenth of a second a beat, and hears 24 kHz.
+    A call has a slot set aside for it in each of them: `sessions`."""
+    from .models import minicpm_o as mo
+    from .models.minicpm_o import call
+
+    hear = mo.Hear(model, dtype=dtype, slots=sessions)
+    omni = mo.Omni(model, dtype=dtype, max_batch_size=sessions)
+    speech = mo.Speech(model, dtype=dtype, max_batch_size=sessions)
+    speak = mo.Wave(model, slots=min(sessions, 32))
+    server.duplex = call.Duplex(hear, omni, speech, speak)
+    server.duplex_pipeline = pipelines.minicpm_o()
+    server.heard_rate, server.frame = call.HEARD, call.SLICE
+    server.voices = server.duplex.voices
+    return [hear, omni, speech, speak]
+
+
 def _media(server, pipeline_: pipelines.Pipeline, prompt: list[int], media: list) -> tuple[list[int], dict, list[int]]:
     """The prompt with each clip's and image's token opened into its placeholders; the media as the pipeline's
     input; the images' grids."""

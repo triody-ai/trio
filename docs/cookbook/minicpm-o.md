@@ -1,0 +1,122 @@
+# MiniCPM-o
+
+MiniCPM-o 4.5 is OpenBMB's full-duplex model. It takes a call a second at
+a time: it hears the second, and either says a second of speech or goes
+on listening, of its own accord. Speak over it and it stops. cesium serves
+it as a call on `/v1/realtime`, the whole model: the ear (Whisper), the
+backbone (Qwen3-8B), the speech decoder, and the flow and vocoder that
+turn its codes into a waveform. Every call's second goes through each of
+them in one batch with the other calls'.
+
+## What you need
+
+- **A GPU.** Every number below was measured on one H200 141 GB, the
+  backbone in bf16
+  ([bench/results/minicpm-o](https://github.com/justkyriecai/cesium/tree/main/bench/results/minicpm-o)).
+  A call holds about 620 MB: 472 MB of the backbone's keys and values at a
+  context of 3200 positions, and 147 MB of the ear's. Smaller cards were
+  not measured.
+- **The `minicpm-o` extra.** A voice is read from a recording by two ONNX
+  models the checkpoint ships:
+
+    ```bash
+    pip install 'cesium-engine[minicpm-o]'
+    ```
+
+## Serve it
+
+```bash
+cesium serve openbmb/MiniCPM-o-4_5
+```
+
+cesium reads what the checkpoint is from the checkpoint; there is no
+pipeline to name. `--sessions` is how many calls the server takes at
+once; one more is refused, and may try another server. A slot for each is
+set aside at startup. The default is 64:
+
+```bash
+cesium serve openbmb/MiniCPM-o-4_5 --sessions 96
+```
+
+The first voice is read when the server starts. Another is read the first
+time a call asks for it, which takes a few seconds, once.
+
+## Use it
+
+**The protocol** is OpenAI's Realtime API, as for
+[PersonaPlex](personaplex.md), with one difference a client must mind:
+the two directions are not at one rate. A call sends its microphone as
+PCM16 at 16 kHz and hears PCM16 at 24 kHz. The first message a line sends,
+`session.created`, says both, and how much microphone a beat takes:
+
+```json
+{"type": "session.created", "session": {"input_audio": {"rate": 16000, "frame": 1600}, "output_audio": {"rate": 24000}, "...": "..."}}
+```
+
+```python
+import asyncio, base64, json
+import websockets
+
+
+async def call(pcm16: bytes):  # 16 kHz, mono, 16-bit
+    async with websockets.connect("ws://localhost:8000/v1/realtime") as ws:
+        await ws.send(json.dumps({"type": "session.update", "session": {"instructions": "You are a patient guide."}}))
+
+        async def speak():
+            frame = 2 * 1600  # a tenth of a second
+            for i in range(0, len(pcm16), frame):
+                await ws.send(
+                    json.dumps(
+                        {"type": "input_audio_buffer.append", "audio": base64.b64encode(pcm16[i : i + frame]).decode()}
+                    )
+                )
+                await asyncio.sleep(0.1)  # as a microphone gives it
+            await ws.send(json.dumps({"type": "input_audio_buffer.commit"}))  # hang up
+
+        asyncio.ensure_future(speak())
+        async for message in ws:
+            event = json.loads(message)
+            if event["type"] == "response.output_audio.delta":
+                audio = base64.b64decode(event["delta"])  # PCM16, 24 kHz: play it
+            elif event["type"] == "response.output_audio_transcript.delta":
+                print(event["delta"], end="", flush=True)
+            elif event["type"] in ("response.done", "error"):
+                break
+```
+
+The model answers a second with a second: what it says of one arrives
+whole, a second of sound, and nothing arrives while it listens.
+
+## Request parameters
+
+All of them are in the first message, `session.update`, under `session`.
+
+| Field | Default | |
+|---|---|---|
+| `voice` | `HT_ref_audio` | One of the checkpoint's reference recordings (`assets/*.wav`). `GET /v1/models` lists them. |
+| `instructions` | `Streaming Omni Conversation.` | Who the model is: its system prompt. |
+| `temperature` | 0.7 | The text's sampling temperature. |
+
+## What was measured
+
+One H200, 90-second calls with a question every 15 seconds, the flow in
+half precision at five Euler steps, read as SGLang-Omni's own benchmark
+reads a call (a unit is late when its answer is whole more than a second
+after its microphone was): 112 calls with no unit late of 10080, the
+median unit answered in 138 ms and the hundredth in 576. Asked for more,
+the server took 119 to 144 of them, all on time, and refused the rest.
+SGLang-Omni, the same model on the same card, keeps 64. The runs, and what
+each found, are in
+[bench/results/minicpm-o](https://github.com/justkyriecai/cesium/tree/main/bench/results/minicpm-o).
+
+These were calls on the engine, driven by `scripts/minicpm_o_calls.py`,
+not over a socket.
+
+## Limits
+
+- The playground's call page and the LiveKit plugin send and play 24 kHz
+  both ways, as PersonaPlex wants: they do not call this model yet.
+- `response.cancel` is refused: the model yields on its own when it is
+  spoken over.
+- Every call's voice is one of the checkpoint's recordings; a caller's
+  own recording cannot be given yet.
