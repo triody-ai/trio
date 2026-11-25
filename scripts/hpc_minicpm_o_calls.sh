@@ -16,7 +16,7 @@
 # the call as the backbone is given one, and what it and the speech decoder should say.  cesium held to it token
 # for token, in the vendor's precision, and read against it in the precision it serves in.  Then LEVELS calls at
 # once, a level a result in bench/results/minicpm-o/cesium/ (scripts/minicpm_o_calls.py says what is and is not
-# measured: the audio encoder and the waveform are not cesium's yet).
+# measured).  EAR=1: the microphone is heard by cesium's ear; without, the vendor's vectors of it are given.
 #
 # The vendor's loop runs in a venv of its own, on the container's torch, made once on the login node:
 #   python -m venv --system-site-packages $SCRATCH/venvs/minicpmo && . $SCRATCH/venvs/minicpmo/bin/activate \
@@ -40,7 +40,7 @@ if [ "${1:-}" != _inside ]; then
         --env HF_HOME=$S/hf,HF_HUB_OFFLINE=1,XDG_CACHE_HOME=$S/.cache,TORCH_HOME=$S/.cache/torch,TRITON_CACHE_DIR=$S/.cache/triton \
         --env TMPDIR=$S/tmp,TRITON_LIBCUDA_PATH=/.singularity.d/libs,CARGO_TARGET_DIR=$S/target-minicpm,CARGO_HOME=$S/.cargo,RUSTUP_HOME=$S/.rustup \
         --env MODEL=$MODEL,LEVELS=$LEVELS,DTYPE=$DTYPE,CONTEXT=$CONTEXT,WHAT=$WHAT,OUT=$OUT,WORK=$WORK,CALL=$CALL,LIKE=$LIKE,MIC=$MIC,REPO=$REPO \
-        --env VENV=$S/venvs/cesium,VENDOR=$S/venvs/minicpmo,CARGO=$S/.cargo/bin,PBS_JOBID=${PBS_JOBID:-},S=$S,PROFILE=${PROFILE:-} \
+        --env VENV=$S/venvs/cesium,VENDOR=$S/venvs/minicpmo,CARGO=$S/.cargo/bin,PBS_JOBID=${PBS_JOBID:-},S=$S,PROFILE=${PROFILE:-},EAR=${EAR:-} \
         "$img" bash "$WORK/hpc_minicpm_o_calls.sh" _inside
 fi
 
@@ -65,7 +65,7 @@ esac
 case $WHAT in *check*)
     for dtype in float32 bfloat16; do
         echo "== cesium held to it, $dtype"
-        python "$WORK/minicpm_o_calls.py" check --model "$MODEL" --call "$CALL" --dtype $dtype --out "$OUT/check-$dtype.json" 2>&1 \
+        python "$WORK/minicpm_o_calls.py" check --model "$MODEL" --call "$CALL" --dtype $dtype ${EAR:+--mic "$MIC"} --out "$OUT/check-$dtype.json" 2>&1 \
             | grep -v "Warning\|warn(" | tail -60
         echo "== exit ${PIPESTATUS[0]}"
     done ;;
@@ -73,7 +73,7 @@ esac
 case $WHAT in *calls*)
     echo "== calls"
     # PROFILE=1: where every thread's time went, sampled (n<N>.stacks.txt beside a level's result).
-    python "$WORK/minicpm_o_calls.py" calls ${PROFILE:+--profile} --model "$MODEL" --call "$CALL" --dtype "$DTYPE" --levels "$LEVELS" --context "$CONTEXT" \
+    python "$WORK/minicpm_o_calls.py" calls ${PROFILE:+--profile} ${EAR:+--mic "$MIC"} --model "$MODEL" --call "$CALL" --dtype "$DTYPE" --levels "$LEVELS" --context "$CONTEXT" \
         ${LIKE:+--like "$LIKE"} --out "$OUT" --note "commit=$CESIUM_COMMIT" --note "model_revision=$REVISION" --note "job=${PBS_JOBID:-}" 2>&1 \
         | grep --line-buffered -v "Warning\|warn(" ;;
 esac

@@ -1,10 +1,10 @@
 """MiniCPM-o 4.5 calls on cesium's engine: held to the vendor's loop token for token, then read as SGLang-Omni's are.
 
-What cesium has of MiniCPM-o today is the backbone and the speech decoder; what hears and what makes a waveform
-are not written yet.  So a call here is given as the backbone reads one (`heard`: ten vectors a second, what the
-vendor's audio encoder made of the microphone, written down by scripts/minicpm_o_vendor.py) and ends at the
-speech decoder's codes.  `Heard` stands in for the audio encoder and does no math; nothing stands in for the
-waveform.  Every number below is of that much of the model and no more.
+What cesium has of MiniCPM-o today is the ear, the backbone and the speech decoder; what makes a waveform is not
+written yet, and a call ends at the speech decoder's codes.  With `--mic` a call is its microphone, PCM16 at
+16 kHz, and the ear is cesium's.  Without, it is given as the backbone reads one (`heard`: ten vectors a second,
+what the vendor's audio encoder made of the microphone, written down by scripts/minicpm_o_vendor.py), and `Heard`
+stands in for the ear and does no math.  Every number below is of that much of the model and no more.
 
     check   one call, greedy, a second at a time: `omni.text` and `speech.s3` against the vendor's.  The vendor
             never speaks a unit that ends a turn and then listens, and leaves its speech decoder in the turn
@@ -32,6 +32,7 @@ import subprocess
 import sys
 import threading
 import time
+import wave
 from pathlib import Path
 
 import numpy as np
@@ -86,6 +87,33 @@ class Heard(Stepper):
         return outs
 
 
+class Ear(mo.Hear):
+    """The ear, keeping what it made of every second where it is asked to: to be held to the vendor's."""
+
+    made: list | None = None
+
+    def _encode(self, calls, mel):
+        vectors = super()._encode(calls, mel)
+        if self.made is not None:
+            self.made += [v.float().cpu() for v in vectors]
+        return vectors
+
+
+def reference(a) -> np.ndarray:
+    """The voice a call is answered in: a mono PCM16 wav at 16 kHz, as samples in [-1, 1]."""
+    with wave.open(str(a.voice or Path(a.model) / "assets" / "HT_ref_audio.wav")) as f:
+        assert (f.getframerate(), f.getnchannels(), f.getsampwidth()) == (16000, 1, 2), "a mono PCM16 wav at 16 kHz"
+        return np.frombuffer(f.readframes(f.getnframes()), dtype=np.int16).astype(np.float32) / 32768.0
+
+
+def microphone(a, seconds: int) -> list[bytes]:
+    """A call's microphone, a tenth of a second a piece."""
+    piece = 2 * 16000 // SLICES
+    pcm = a.mic.read_bytes()[: seconds * SLICES * piece]
+    assert len(pcm) == seconds * SLICES * piece, f"the microphone is {len(pcm) / piece / SLICES:.1f} seconds"
+    return [pcm[i : i + piece] for i in range(0, len(pcm), piece)]
+
+
 class Speech(mo.Speech):
     """The speech decoder, saying when it has said a unit: the end of the step in which a row stopped."""
 
@@ -106,7 +134,8 @@ class Speech(mo.Speech):
 def served(a, call: dict, dtype: torch.dtype, sessions: int):
     omni = mo.Omni(a.model, dtype=dtype, max_batch_size=sessions, context=a.context)
     speech = Speech(a.model, dtype=dtype, max_batch_size=sessions)
-    steppers = [Heard(call["heard"].shape[-1], dtype, sessions), omni, speech]
+    ear = Ear(a.model, dtype=dtype, slots=sessions) if a.mic else Heard(call["heard"].shape[-1], dtype, sessions)
+    steppers = [ear, omni, speech]
     engine = Engine(a.device, chunk_bytes=chunk_for(steppers))
     for s in steppers:
         engine.add(s)
@@ -114,9 +143,9 @@ def served(a, call: dict, dtype: torch.dtype, sessions: int):
     p.nodes.pop()  # no waveform yet: the codes are the output
     p.streams = [s for s in p.streams if s.name != "flow.pcm"]
     p.outputs = [p.stream("omni.text"), p.stream("speech.s3")]
-    omni.voices["voice"] = call["voice"]
+    omni.voices["voice"] = ear.voice(reference(a)).float().cpu() if a.mic else call["voice"]
     prompt = omni.prompt(call["before"], "voice", tuple(call["after"]))
-    return engine, p, omni, speech, prompt
+    return engine, p, omni, speech, prompt, ear
 
 
 def open_call(engine, p, omni, speech, prompt, on_event, greedy: bool = False, clock: Clock | None = None) -> int:
@@ -164,7 +193,9 @@ def check(a) -> None:
     call = torch.load(a.call, weights_only=False)
     assert call["greedy"], "the vendor's call was drawn, not greedy: nothing to hold cesium to"
     dtype = getattr(torch, a.dtype)
-    engine, p, omni, speech, prompt = served(a, call, dtype, 4)
+    engine, p, omni, speech, prompt, ear = served(a, call, dtype, 4)
+    ear.made = [] if a.mic else None
+    pieces = microphone(a, len(call["heard"])) if a.mic else None
     t = omni.tokens
     events, done, whole = [], threading.Event(), threading.Semaphore(0)
 
@@ -182,8 +213,11 @@ def check(a) -> None:
     threading.Thread(target=engine.run, args=(stop,), daemon=True).start()
     session = open_call(engine, p, omni, speech, prompt, on_event, greedy=True)
     t0 = time.perf_counter()
-    for second in call["heard"].to(dtype):
-        engine.append(session, "mic", [(("bytes", raw(second)), SLICES)])
+    for k, second in enumerate(call["heard"].to(dtype)):
+        if pieces:
+            engine.append(session, "mic", [(("bytes", piece), 1) for piece in pieces[k * SLICES : (k + 1) * SLICES]])
+        else:
+            engine.append(session, "mic", [(("bytes", raw(second)), SLICES)])
         assert whole.acquire(timeout=300) and not done.is_set(), events[-1]
     # The call is over when its last unit has been spoken: a microphone closed under the speech decoder would end
     # its turn there, and it would say less of that unit than the vendor, who has no end of a call.
@@ -230,6 +264,18 @@ def check(a) -> None:
                 "vendor": want[same : same + 8],
                 "cesium": got[same : same + 8],
             }
+    if a.mic:
+        # The ear's own vectors against the vendor's, which are float32: the largest difference, beside how
+        # large the vectors are.
+        mine, theirs = torch.stack(ear.made), call["heard"].float()
+        ours = omni.voices["voice"]
+        out["ear"] = {
+            "seconds": len(mine),
+            "largest": round(float(theirs.abs().max()), 3),
+            "difference": round(float((mine - theirs).abs().max()), 5),
+            "difference_by_second": [round(float(d), 5) for d in (mine - theirs).abs().amax(dim=(1, 2))],
+            "voice": {"vectors": len(ours), "difference": round(float((ours - call["voice"].float()).abs().max()), 5)},
+        }
     said = words(a, omni, text)
     print(json.dumps(out, indent=1))
     print("said:", said, flush=True)
@@ -446,7 +492,9 @@ def level(a, n: int, seconds: int, engine, p, omni, speech, prompt, slices: list
     }
     return {
         "engine": "cesium",
-        "scope": "the backbone and the speech decoder; the audio encoder's vectors are given, no waveform is made",
+        "scope": "the ear, the backbone and the speech decoder; no waveform is made"
+        if a.mic
+        else "the backbone and the speech decoder; the audio encoder's vectors are given, no waveform is made",
         "workload": {
             "sessions": n,
             "seconds": seconds,
@@ -506,9 +554,11 @@ def run(a) -> None:
     assert seconds <= len(call["heard"]), f"the call written down is {len(call['heard'])} seconds"
     questions = like.get("questions") or [(k * period + 1.0, k * period + 1.0) for k in range(int(seconds // period))]
     t0 = time.perf_counter()
-    engine, p, omni, speech, prompt = served(a, call, dtype, max(levels))
+    engine, p, omni, speech, prompt, _ = served(a, call, dtype, max(levels))
     startup = time.perf_counter() - t0
-    slices = [raw(v) for second in call["heard"][:seconds].to(dtype) for v in second]
+    slices = (
+        microphone(a, seconds) if a.mic else [raw(v) for second in call["heard"][:seconds].to(dtype) for v in second]
+    )
     stop = threading.Event()
     threading.Thread(target=engine.run, args=(stop,), daemon=True).start()
     a.out.mkdir(parents=True, exist_ok=True)
@@ -567,6 +617,12 @@ def main() -> None:
         )
         s.add_argument("--dtype", default="bfloat16", choices=["float32", "bfloat16"])
         s.add_argument("--device", default="cuda")
+        s.add_argument(
+            "--mic", type=Path, help="the call's microphone, PCM16 at 16 kHz with no header: heard by cesium's ear"
+        )
+        s.add_argument(
+            "--voice", type=Path, help="the voice's reference, a wav; the checkpoint's HT_ref_audio.wav unless said"
+        )
         s.add_argument(
             "--context", type=int, default=8192, help="positions of a call the backbone keeps, and the door sets aside"
         )
