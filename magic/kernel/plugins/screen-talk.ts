@@ -35,8 +35,9 @@ export function apply(ctx: Context, config: typeof defaults) {
     heard.subscribe({
       // Someone began to speak: what is being said to them stops.  What they said is asked.
       chunk: ({ at, data }) => (data ? asks.append({ at, data }) : mine.say.truncate(ctx.magic.now())),
+      close: (reason) => mine.end(reason),
     })
-    // It cannot look without a screen to look at, nor go on when the model that looks has gone.
+    // It cannot look without a screen to look at, nor go on when the model that hears or the one that looks has gone.
     screen.subscribe({ close: (reason) => mine.end(reason ?? 'The screen closed') })
     mic.subscribe({ close: (reason) => mine.end(reason ?? 'The microphone closed') })
     answers.subscribe({ close: (reason) => mine.end(reason) })

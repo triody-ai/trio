@@ -36,7 +36,7 @@ test('a first run writes the config it runs: a server, the feature, the usage', 
   // What a first run has on, and after it whatever else ships with the app, off: a model nobody has connected.
   assert.deepEqual(config.plugins.filter((entry: any) => !entry.disabled).map((entry: any) => entry.id), ['cesium', 'talk', 'usage'])
   const off = config.plugins.filter((entry: any) => entry.disabled).map((entry: any) => entry.id)
-  assert.deepEqual(off.sort(), ['elevenlabs', 'moss', 'moss-asr', 'moss-tts', 'moss-vl', 'screen-talk'])
+  assert.deepEqual(off.sort(), ['elevenlabs', 'flash', 'moss', 'moss-asr', 'moss-tts', 'moss-vl', 'screen-talk', 'scribe'])
   assert.equal(row('cesium')!.state, 'on')
   assert.deepEqual(row('cesium')!.fields, ['server', 'voice', 'instructions', 'wire', 'ice'])
   assert.equal(row('cesium')!.config.server, 'http://127.0.0.1:8000')

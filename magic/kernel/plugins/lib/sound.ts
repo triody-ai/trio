@@ -26,3 +26,11 @@ export class Resampler {
     return new Uint8Array(out.buffer, 0, n * 2)
   }
 }
+
+/** How loud PCM16 is: the root of its mean square, 1 being as loud as it can be. */
+export function loudness(pcm: Uint8Array): number {
+  const samples = new Int16Array(pcm.buffer, pcm.byteOffset, pcm.byteLength >> 1)
+  let sum = 0
+  for (const sample of samples) sum += sample * sample
+  return Math.sqrt(sum / Math.max(1, samples.length)) / 32768
+}

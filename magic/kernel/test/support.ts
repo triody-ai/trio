@@ -177,6 +177,7 @@ export async function mosi(port = 0) {
     exhaust: () => {},
     words: '这是什么？',
     rate: 24000,
+    channels: 1,
   }
   const http = createServer(async (request, response) => {
     const pieces: Buffer[] = []
@@ -196,10 +197,13 @@ export async function mosi(port = 0) {
     }
     if (request.url === '/v1/audio/speech') {
       fake.spoken.push(JSON.parse(body.toString()))
-      response.writeHead(200, { 'content-type': `audio/pcm;rate=${fake.rate}` })
-      response.write(Buffer.alloc(fake.rate / 5, 2)) // a tenth of a second, in two pieces, the first an odd length
-      response.write(Buffer.alloc(1, 2))
-      return void response.end(Buffer.alloc(fake.rate / 5 - 1, 2))
+      // A fifth of a second, as MOSI sends it: its rate and its channels in headers of their own, and the bytes
+      // cut where the network cuts them, not where a sample ends.
+      const bytes = (fake.rate / 5) * 2 * fake.channels
+      response.writeHead(200, { 'content-type': 'audio/pcm', 'x-sample-rate': String(fake.rate), 'x-channels': String(fake.channels), 'x-bit-depth': '16' })
+      response.write(Buffer.alloc(bytes / 2 - 1, 2))
+      response.write(Buffer.alloc(3, 2))
+      return void response.end(Buffer.alloc(bytes / 2 - 2, 2))
     }
     response.writeHead(404).end('{}')
   })
@@ -249,3 +253,75 @@ export async function mosi(port = 0) {
   return { fake, close }
 }
 
+
+/** ElevenLabs as its references write its hearing and its speaking: Scribe, a WebSocket that hears as it goes
+ *  and says a thing is whole when it has been quiet for as long as it was told, and speech that streams back
+ *  as bare PCM.  What it hears is always the same words. */
+export async function elevenlabs(key = 'xi-test') {
+  const fake = {
+    url: '',
+    listening: [] as URLSearchParams[], // what each session that hears was opened with
+    spoken: [] as { path: string; body: any }[],
+    sockets: [] as WebSocket[],
+    words: '这是什么？',
+    /** What a session says before it ends itself, when it is to. */
+    end: (_type: string, _error: string) => {},
+  }
+  const http = createServer(async (request, response) => {
+    let text = ''
+    for await (const piece of request) text += piece
+    if (request.headers['xi-api-key'] !== key) return void response.writeHead(401).end(JSON.stringify({ detail: { message: 'Invalid API key' } }))
+    if (request.url === '/v2/voices?page_size=1') {
+      response.writeHead(200, { 'content-type': 'application/json' })
+      return void response.end(JSON.stringify({ voices: [{ voice_id: 'voice-9', name: 'Rachel' }], has_more: true, total_count: 20 }))
+    }
+    if (request.url!.startsWith('/v1/text-to-speech/')) {
+      fake.spoken.push({ path: request.url!, body: JSON.parse(text) })
+      // A fifth of a second at the rate asked for, one channel, cut where the network cuts it.
+      response.writeHead(200, { 'content-type': 'application/octet-stream' })
+      response.write(Buffer.alloc(4799, 2))
+      return void response.end(Buffer.alloc(4801, 2))
+    }
+    response.writeHead(404).end('{}')
+  })
+  const sessions = new WebSocketServer({ noServer: true })
+  http.on('upgrade', (request, socket, head) => {
+    const url = new URL(request.url!, 'http://fake')
+    if (request.headers['xi-api-key'] !== key || url.pathname !== '/v1/speech-to-text/realtime') return socket.destroy()
+    sessions.handleUpgrade(request, socket, head, (ws) => {
+      fake.sockets.push(ws)
+      fake.listening.push(url.searchParams)
+      const say = (event: object) => ws.send(JSON.stringify(event))
+      const pause = Number(url.searchParams.get('vad_silence_threshold_secs'))
+      let speaking = false
+      let quiet = 0 // seconds of quiet since the last sound of what is being said
+      say({ message_type: 'session_started', session_id: 's1', config: {} })
+      fake.end = (message_type, error) => {
+        say({ message_type, error })
+        ws.close()
+      }
+      ws.on('message', (data) => {
+        const event = JSON.parse(String(data))
+        const pcm = Buffer.from(event.audio_base_64, 'base64')
+        const loud = pcm.some((byte, i) => i % 2 === 1 && byte > 8 && byte < 248)
+        if (loud) {
+          if (!speaking) say({ message_type: 'partial_transcript', text: fake.words.slice(0, 2) })
+          speaking = true
+          quiet = 0
+        } else if (speaking && (quiet += pcm.byteLength / 2 / event.sample_rate) >= pause) {
+          speaking = false
+          say({ message_type: 'committed_transcript', text: fake.words })
+        }
+      })
+    })
+  })
+  await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve))
+  fake.url = `http://127.0.0.1:${(http.address() as { port: number }).port}`
+  const close = () =>
+    new Promise<void>((resolve) => {
+      for (const ws of fake.sockets) ws.terminate()
+      http.close(() => resolve())
+      http.closeAllConnections()
+    })
+  return { fake, close }
+}

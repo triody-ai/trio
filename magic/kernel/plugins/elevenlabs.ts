@@ -17,7 +17,7 @@ import type { Call, Ports } from '../src/types.ts'
 import { Resampler } from './lib/sound.ts'
 
 export const name = 'elevenlabs'
-export const title = 'ElevenLabs Agents'
+export const title = 'Agents'
 export const description = 'A voice agent by ElevenLabs: it hears, thinks and speaks, in many languages. Billed to your key'
 export const inject = ['magic']
 export const provider = 'ElevenLabs'

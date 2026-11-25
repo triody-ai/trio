@@ -7,6 +7,7 @@
 
 import type { Context } from 'cordis'
 import type { Stream } from '../src/types.ts'
+import { loudness } from './lib/sound.ts'
 
 export const name = 'moss-asr'
 export const title = 'MOSS Transcribe'
@@ -27,7 +28,7 @@ const RATE = 24000
 /** How loud speech is, at the least: an RMS, of full scale. */
 const SPEECH = 0.02
 /** Seconds of quiet that end what is being said, and the shortest thing that counts as said. */
-const PAUSE = 0.7
+const PAUSE = 0.5
 const LEAST = 0.3
 /** Seconds kept from before the sound rose: a word's beginning is quieter than its middle. */
 const BEFORE = 0.3
@@ -51,13 +52,6 @@ export function wav(pcm: Uint8Array, rate: number): Uint8Array<ArrayBuffer> {
   view.setUint32(40, pcm.byteLength, true)
   out.set(pcm, 44)
   return out
-}
-
-function loudness(pcm: Uint8Array): number {
-  const samples = new Int16Array(pcm.buffer, pcm.byteOffset, pcm.byteLength >> 1)
-  let sum = 0
-  for (const sample of samples) sum += sample * sample
-  return Math.sqrt(sum / Math.max(1, samples.length)) / 32768
 }
 
 export function apply(ctx: Context, config: Config) {
@@ -109,6 +103,7 @@ export function apply(ctx: Context, config: Config) {
       form.set('model', 'moss-transcribe-diarize-pro')
       form.set('response_format', 'json')
       form.set('file', new Blob([wav(pcm, RATE)], { type: 'audio/wav' }), 'said.wav')
+      const asked = performance.now()
       try {
         const response = await fetch(base + '/v1/audio/transcriptions', {
           method: 'POST',
@@ -119,6 +114,8 @@ export function apply(ctx: Context, config: Config) {
         const answer = await response.json()
         if (!response.ok) throw new Error(answer?.error?.message ?? `MOSI answered ${response.status}`)
         const text = String(answer.text ?? '').trim()
+        // How long the words took: it is what an answer waits for, after the pause that ended the question.
+        console.error(`moss-asr: ${(length / 2 / RATE).toFixed(1)} s of sound, its words in ${Math.round(performance.now() - asked)} ms`)
         if (text) said.append({ at, data: text })
       } catch (error) {
         console.error(`moss-asr: ${(error as Error).message}`)

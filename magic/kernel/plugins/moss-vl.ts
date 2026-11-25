@@ -73,6 +73,7 @@ export function apply(ctx: Context, config: Config) {
       let shown: Uint8Array | undefined // the picture the model saw last
       let sent = -Infinity // when it was sent
       let owed = -Infinity // when the question still unanswered was asked
+      let answered = false // whether its answer has begun
       let failed: string | undefined
 
       /** Send what is next, if anything is and nothing is on its way: a picture before any question, so that
@@ -110,12 +111,15 @@ export function apply(ctx: Context, config: Config) {
         } else if (event.type === 'input.prompt.accepted') {
           questions.shift()
           owed = performance.now()
+          answered = false
           number += 1
           going = undefined
           pump()
         } else if (event.type === 'input.frame.rejected') {
           going = undefined // its place in the line was not taken
         } else if (event.type === 'response.text.delta') {
+          if (owed > 0 && !answered) console.error(`moss-vl: began to answer in ${Math.round(performance.now() - owed)} ms`)
+          answered = true
           says.append({ at: ctx.magic.now(), data: event.delta })
         } else if (event.type === 'response.done') {
           owed = -Infinity
