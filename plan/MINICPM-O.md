@@ -361,3 +361,27 @@ checkpoint 里的 ONNX，加载音色时用 onnxruntime 在 CPU 上各跑一次�
 **没做的。** `response.cancel`（第 4 条的截断）；WebRTC 的视频轨；playground 通话页、LiveKit 插件、
 `bench/client.py` 还按 24 kHz / 1920 收发，没有读 `session.created`；`cesium bench minicpm-o`
 没有 workload；一个音色第一次被点到时在事件循环上加载（几秒，一次）。
+
+**第四轮量到的。**（数字和读法在 `bench/results/minicpm-o/README.md` 的 "The fourth round"。）
+
+| | 守得住的路数 | 备注 |
+|---|---|---|
+| SGLang-Omni（最强一档，音频） | 64 | 冻结的基线 |
+| cesium，音频，声码器任意长度成批 | 144 | 3/12960 迟到，150 / 640 ms；要 160 路时接入 149 路，全部准时 |
+| cesium，带摄像头（每秒一帧，context 8192） | 32 | 1/2880 迟到，154 / 592 ms；没有再往上要 |
+
+真权重上：带帧的 30 秒电话与厂商逐 token 相等（文字 119、码 163）；`cesium serve` 起来后用
+`examples/realtime.py` 走 WebSocket 打了一通，30 秒麦克风上行、9.3 秒语音下行、零迟到。
+
+**这一轮才看见的两件事。**
+
+1. 通话长度受 context 限制：窗口滑过去以后系统提示不在了，模型就开始胡言乱语（context 3200
+   的带帧电话半分钟后如此）。厂商在滑窗时保留提示。要做的是「钉住提示的页，中间的丢掉」：
+   KV 页本来就不要求位置连续，但 `base` 和页表要分成两段，核和批的假设都要查。这是服务端
+   上线前必须做的一件。
+2. flow 的状态进了 arena（一个 turn 一个槽，bind 时按最长音色预留），抓图的静态张量也是；
+   每个 chunk 仍然把状态拷进批里再拷回，原地写还没做。
+
+**下一轮，按顺序。** 钉住提示的滑窗；`response.cancel`；WebRTC 视频轨；playground 和 LiveKit
+读 `session.created` 的采样率；带摄像头的上限在哪（32 路时 device 线程 73% 忙，眼睛每批
+25 到 45 ms，是逐算子跑的，可以抓图、可以给它自己的 worker）；门的 `round`。
