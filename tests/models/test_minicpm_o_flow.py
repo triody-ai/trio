@@ -71,3 +71,30 @@ def test_turns_are_spoken_together_whatever_each_has_said():
         torch.testing.assert_close(mel, mine, rtol=0, atol=1e-4)
         for name in ("speaker", "ahead", "up", "codes", "frames", "convs", "keys"):
             torch.testing.assert_close(getattr(after, name), getattr(kept, name), rtol=0, atol=2e-4, msg=name)
+
+
+@pytest.mark.gpu
+@pytest.mark.model
+@pytest.mark.skipif(not (MODEL and RECORDING), reason="CESIUM_MINICPM_O and CESIUM_MINICPM_O_VOICE name no run")
+def test_a_batch_replayed_is_the_batch_run_as_it_comes(monkeypatch):
+    """On a card: three turns that are not alike, run as they come and then through the graph of four rows,
+    which is over more frames and more keys than any of them has and holds what the batch before left there.
+    The mel and what each turn keeps are the same within 1e-4, the convolutions reading all of a float: with
+    eleven bits of it (TF32) a batch of another shape is convolved another way, and is 3e-3 from itself."""
+    monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", False)
+    monkeypatch.setattr(torch.backends.cuda.matmul, "allow_tf32", False)
+    recorded = torch.load(RECORDING, weights_only=False)
+    flow = Flow.load(Path(MODEL) / "assets" / "token2wav", steps=recorded["steps"]).cuda()
+    voice = {name: value.cuda() for name, value in recorded["voice"].items()}
+    start = far = flow.voice(voice["codes"], voice["speaker"], voice["mel"])
+    chunks = [torch.tensor(c["codes"]).cuda() for c in recorded["chunks"]]
+    for codes in chunks[:4]:
+        ((_, far),) = flow.chunks([(codes, far, False)])
+    rows = [(chunks[0][:11], start, False), (chunks[4], far, False), (chunks[5], far, True)]
+    as_it_comes = flow.chunks(rows)
+    flow.capture((1, 4), 54, 512)
+    flow.chunks([(chunks[1], far, False)] * 4)
+    for (mel, after), (mine, kept) in zip(flow.chunks(rows), as_it_comes, strict=True):
+        torch.testing.assert_close(mel, mine, rtol=0, atol=1e-4)
+        for name in ("convs", "keys"):
+            torch.testing.assert_close(getattr(after, name), getattr(kept, name), rtol=0, atol=2e-4, msg=name)

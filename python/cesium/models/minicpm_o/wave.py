@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 
 import torch
 
+from ...graph import position_rows
 from ...stepper import Binding, Manifest, Stepper
 from .. import loader
 from ..snac import adopt
@@ -32,6 +33,10 @@ from .voice import Voice
 #: Codes a turn's first unit must have before it is spoken: the vendor's, which is the fewest whose frames the
 #: vocoder can hold a seam's worth of back.
 FEWEST = 5
+#: The most frames a chunk is: a turn's last, of all the codes a whole chunk has but one.
+MOST = flows.FRAMES_A_CODE * (RATE + flows.AHEAD - 1)
+#: The keys a turn keeps are captured for in steps of these: a voice a little longer is the same graphs.
+KEYS = 128
 
 
 @dataclass
@@ -72,9 +77,13 @@ class Wave(Stepper):
         self.runs = [adopt(self.flow, b.arena), adopt(self.hift, b.arena)]
 
     def voice(self, name: str, voice: Voice) -> None:
-        """A voice turns may be spoken in."""
+        """A voice turns may be spoken in.  On a card the flow's steps are captured for turns in it, unless
+        they were for a voice as long: a batch of any of the sizes a step may be, of chunks of any length."""
         to = lambda x: x.to(self.device)  # noqa: E731
-        self.voices[name] = self.flow.voice(to(voice.codes), to(voice.speaker), to(voice.mel))
+        start = self.voices[name] = self.flow.voice(to(voice.codes), to(voice.speaker), to(voice.mel))
+        keys = start.prompt + flows.RECENT
+        if self.device.type == "cuda" and all(keys > most for _, _, most in self.flow.captured):
+            self.flow.capture(position_rows(self.manifest.max_batch_size), MOST, -(-keys // KEYS) * KEYS)
 
     def end(self, session: int) -> None:
         self.turns.pop(session, None)

@@ -21,6 +21,24 @@ Turns are spoken together, whatever each has said and however many codes its chu
 as the longest, and nothing where a row is shorter.  Nothing a row is given is read from where it is not:
 every convolution reads only what is before the frame it answers, and an attention is told which keys are a
 row's.  What a row keeps is cut from where its own chunk ended.
+
+On a card the Euler steps are some five thousand launches from Python a chunk, a tenth of a second whatever
+the rows, and the math of a row is a hundredth of that: `capture` makes them a CUDA graph a batch size, over
+tensors as large as the largest batch, and a batch that fits one is put there and replayed.
+
+How the vendor keeps a turn is kept here to the letter, since the mel is otherwise not the vendor's:
+
+  the Conformer attends by relative position and the estimator by none at all, so the estimator's keys may be
+  in any order, and the vendor's are newest first: a chunk's before those of the chunk before it, and the
+  voice's last.
+  an attention's keys are trimmed once they are more than the voice's frames and a hundred: to the first of
+  them, as many as the voice's frames, and the last hundred.  Of the Conformer's second stage that is the voice
+  and the turn's last two seconds.  Of the estimator's, newest first, it is the voice's last two seconds and
+  the newest of the rest: a turn's frames push the voice's out, those before its last two seconds first, and
+  then the turn's own oldest.  Of the Conformer's first stage it is the voice and the turn's first two seconds,
+  and stays so: a code said after them is attended to by its own chunk's and by no later one's.
+  a chunk's noise is the buffer's, from as many frames in as the estimator has keys.  Trimmed, that is the
+  same place every time: once a turn has said two seconds, every chunk of it starts from the same noise.
 """
 
 from __future__ import annotations
@@ -33,6 +51,8 @@ from pathlib import Path
 import torch
 import torch.nn.functional as F
 from torch import nn
+
+from ...graph import Captured
 
 #: The checkpoint's `flow.yaml`: the codes there are, the networks' width and heads, a frame's bins, the
 #: speaker's numbers, the codes the Conformer reads ahead and the frames a code is.
@@ -432,6 +452,8 @@ class Flow(nn.Module):
         #: wherever torch's generator then is; to speak as a run of the vendor's did, put that run's here.
         noise = torch.randn(1, BINS, NOISE, generator=torch.Generator().manual_seed(seed))
         self.register_buffer("noise", noise, persistent=False)
+        #: The solver's graphs, by the batch each holds: rows, frames, keys (`capture`).
+        self.captured: dict[tuple[int, int, int], Captured] = {}
 
     @classmethod
     def load(cls, models: Path | str, steps: int = STEPS, seed: int = 0, dtype: torch.dtype = torch.float32) -> Flow:
@@ -474,36 +496,79 @@ class Flow(nn.Module):
         h, turns = self.encoder(self.input_embedding(codes), n, said, [turn for _, turn, _ in rows])
         return self.encoder_proj(h).transpose(1, 2), FRAMES_A_CODE * said, turns
 
+    def _room(self, rows: int, frames: int, keys: int) -> tuple[tuple[torch.Tensor, ...], Captured | None]:
+        """Where a batch of `rows` turns is put for the solver, when its chunks are at most `frames` frames
+        and its turns keep at most `keys` keys: the solver's inputs, and the graph that runs them, if one was
+        captured that such a batch fits.  A graph's are larger than the batch, and hold what was last there."""
+        for (most, f, k), captured in self.captured.items():
+            if rows <= most and frames <= f and keys <= k:
+                return captured.inputs, captured
+        w, steps, d = self.encoder_proj.weight, self.decoder.steps, 2 * WIDTH // HEADS
+        return (
+            self.noise.new_zeros(rows, BINS, frames),
+            w.new_zeros(rows, 3 * BINS, frames),
+            w.new_zeros(steps, BLOCKS, 2 * rows, 2 * WIDTH, 2),
+            w.new_zeros(steps, BLOCKS, 2 * rows, HEADS, keys, d),
+            torch.zeros(2 * rows, frames + keys, dtype=torch.bool, device=w.device),
+            torch.zeros(2 * rows, dtype=torch.long, device=w.device),
+        ), None
+
+    @torch.inference_mode()
+    def capture(self, rows: Sequence[int], frames: int, keys: int) -> None:
+        """Capture the solver for batches of up to each of `rows` turns, whose chunks are at most `frames`
+        frames and which keep at most `keys` keys; other batches are run as they come.  The graphs are over
+        one set of tensors, as large as the largest of `rows`: a smaller batch's are their first rows."""
+        self.captured = {}
+        whole, _ = self._room(max(rows), frames, keys)
+        noise, told, convs, kept, real, n = whole
+        # Rows that no turn is put in attend to their own first frame.
+        real[:, 0], n[:] = True, 1
+        pool = torch.cuda.graph_pool_handle()
+        for most in sorted(rows, reverse=True):
+            inputs = (
+                noise[:most],
+                told[:most],
+                convs[:, :, : 2 * most],
+                kept[:, :, : 2 * most],
+                real[: 2 * most],
+                n[: 2 * most],
+            )
+            self.captured[most, frames, keys] = Captured(self.decoder, inputs, pool)
+        self.captured = dict(sorted(self.captured.items()))
+
     @torch.inference_mode()
     def solve(
         self, mu: torch.Tensor, frames: torch.Tensor, turns: list[Turn], mel: torch.Tensor | None = None
     ) -> tuple[torch.Tensor, list[Turn]]:
         """The estimator's half: `mu` [B, 80, F], of which a row's own are its first `frames` [B], to mel
         [B, 80, F] in floats.  `mel` is given of a voice only: its own."""
-        F_ = mu.shape[2]
+        B, F_ = len(turns), mu.shape[2]
         had = torch.tensor([t.keys.shape[4] for t in turns], device=mu.device)
-        # Every row starts from the buffer's noise, as it would alone: from as many frames in as it has keys.
-        noise = self.noise.new_zeros(len(turns), BINS, F_)
-        for i, (at, n) in enumerate(zip(had.tolist(), frames.tolist())):
-            noise[i, :, :n] = self.noise[0, :, at : at + n]
-        speaker = torch.cat([t.speaker for t in turns])[:, :, None].expand(-1, -1, F_)
-        told = torch.cat([mu, speaker, torch.zeros_like(mu) if mel is None else mel], dim=1)
+        (noise, told, convs, keys, real, n), captured = self._room(B, F_, int(had.max()))
+        for i, (turn, at, k) in enumerate(zip(turns, had.tolist(), frames.tolist())):
+            # Every row starts from the buffer's noise, as it would alone: from as many frames in as it has keys.
+            noise[i, :, :k] = self.noise[0, :, at : at + k]
+            convs[:, :, 2 * i : 2 * i + 2] = turn.convs
+            keys[:, :, 2 * i : 2 * i + 2, :, :at] = turn.keys
+        told[:B, :BINS, :F_] = mu
+        told[:B, BINS : 2 * BINS] = torch.cat([t.speaker for t in turns])[:, :, None]
+        told[:B, 2 * BINS :] = 0
+        if mel is not None:
+            told[:B, 2 * BINS :, :F_] = mel
         # Of a row's frames and keys, side by side, its own: its chunk's frames, and the keys it has.
-        at = torch.arange(F_ + int(had.max()), device=mu.device)
-        real = torch.where(at < F_, at < frames[:, None], at - F_ < had[:, None])
-        mel, convs, keys = self.decoder(
-            noise,
-            told,
-            torch.cat([t.convs for t in turns], dim=2),
-            _together([t.keys for t in turns], rows=2, along=4),
-            real.repeat_interleave(2, dim=0),
-            frames.repeat_interleave(2),
-        )
+        room, at = noise.shape[2], torch.arange(real.shape[1], device=mu.device)
+        own = torch.where(at < room, at < frames[:, None], at - room < had[:, None])
+        real[: 2 * B] = own.repeat_interleave(2, dim=0)
+        n[: 2 * B] = frames.repeat_interleave(2)
+        if captured is None:
+            made, convs, keys = self.decoder(noise, told, convs, keys, real, n)
+        else:
+            made, convs, keys = captured()
         after = []
-        for i, (turn, n) in enumerate(zip(turns, frames.tolist())):
-            mine = torch.cat([keys[:, :, 2 * i : 2 * i + 2, :, :n], turn.keys], dim=4)
+        for i, (turn, k) in enumerate(zip(turns, frames.tolist())):
+            mine = torch.cat([keys[:, :, 2 * i : 2 * i + 2, :, :k], turn.keys], dim=4)
             after.append(replace(turn, convs=convs[:, :, 2 * i : 2 * i + 2].clone(), keys=_kept(mine, turn.prompt, 4)))
-        return mel, after
+        return made[:B, :, :F_], after
 
     @torch.inference_mode()
     def voice(self, codes: torch.Tensor, speaker: torch.Tensor, mel: torch.Tensor) -> Turn:
@@ -523,4 +588,4 @@ class Flow(nn.Module):
         The vendor's `stream`, as far as the vocoder."""
         mu, frames, turns = self.encode(rows)
         mel, turns = self.solve(mu, frames, turns)
-        return [(mel[i, :, :n], turn) for i, (n, turn) in enumerate(zip(frames.tolist(), turns))]
+        return [(mel[i, :, :n].clone(), turn) for i, (n, turn) in enumerate(zip(frames.tolist(), turns))]
