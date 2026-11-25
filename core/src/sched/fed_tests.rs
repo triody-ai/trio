@@ -1525,6 +1525,12 @@ fn a_session_the_world_feeds_is_not_let_in_when_a_round_would_no_longer_fit_the_
     learn(&mut s);
     assert_eq!(call(&mut s, 2), Err(NotOpened::Refused(Refusal::Late)));
     assert_eq!(s.len(), 1);
+    // On a worker of its own the model runs while the encoder does: the round is the longer of the two,
+    // 70 ms, and fits.
+    s.steppers[1].spec.worker = 1;
+    call(&mut s, 2).unwrap();
+    s.abort(2, "aborted");
+    s.steppers[1].spec.worker = 0;
     // A session whose input is whole is no part of the beat: it waits its turn, as it always did.
     let mut whole = Pipeline::default();
     whole.outputs = whole.add("lm", "lm", None, &["text"], 64);

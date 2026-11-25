@@ -31,10 +31,11 @@ impl Scheduler {
     /// no session the door let in is short of memory for another's sake.
     ///
     /// Nor can it wait for time.  The world's clock has a beat, the time between two steps it asks for
-    /// (`beat`), and in a beat every session's step has to run through every stepper once (`round`).  A
-    /// session with which the round is predicted not to fit would fall behind a little more every beat, and
-    /// take every other with it: it is not let in.  This is what the cost model can foresee, a machine with
-    /// no time left; it does not foresee a step that stalls, and where it has no samples it foresees nothing.
+    /// (`beat`), and in a beat every session's step has to run through every stepper once (`round`): the
+    /// steppers of a worker one after another, the workers at once.  A session with which the round is
+    /// predicted not to fit would fall behind a little more every beat, and take every other with it: it is
+    /// not let in.  This is what the cost model can foresee, a machine with no time left; it does not
+    /// foresee a step that stalls, and where it has no samples it foresees nothing.
     fn admit(&self, session: &Session) -> Result<(), Refusal> {
         if self.shut {
             return Err(Refusal::Closing);
@@ -80,8 +81,9 @@ impl Scheduler {
     }
 
     /// Seconds a round is predicted to take with `session` in it: a step of each stepper the session runs
-    /// through, with a row of every node that is open on it and of the session's own.  None where a stepper
-    /// has no prediction yet.
+    /// through, with a row of every node that is open on it and of the session's own.  The steppers of a
+    /// worker take turns and their steps add up; workers run at once, and the round is the longest's.  None
+    /// where a stepper has no prediction yet.
     fn round(&self, session: &Session) -> Option<f64> {
         let mut rows = vec![Resource::default(); self.steppers.len()];
         for s in self.sessions.values().chain([session]) {
@@ -92,10 +94,12 @@ impl Scheduler {
         let mut through = session.steppers.clone();
         through.sort_unstable();
         through.dedup();
-        through
-            .into_iter()
-            .map(|stepper| self.steppers[stepper].predict(rows[stepper]))
-            .sum()
+        let mut workers: HashMap<u32, f64> = HashMap::new();
+        for stepper in through {
+            let state = &self.steppers[stepper];
+            *workers.entry(state.spec.worker).or_default() += state.predict(rows[stepper])?;
+        }
+        workers.into_values().reduce(f64::max)
     }
 
     /// Pages `session` may still take, by class, wherever a manifest bounds what a node holds: a window of KV,

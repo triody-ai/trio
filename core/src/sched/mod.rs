@@ -150,6 +150,9 @@ pub struct Manifest {
     /// as the smallest that holds it, the rows it is short of made up, and takes what that many take.  Empty:
     /// a batch takes what its own rows do.
     pub position_rows: Vec<u32>,
+    /// What runs it: steppers of one worker take turns, and those of different workers run at once.  The
+    /// door counts a round's time so.
+    pub worker: u32,
 }
 
 /// A stepper's programs for chunks of prompts: a batch of chunks is at most `rows` of them, run as the
