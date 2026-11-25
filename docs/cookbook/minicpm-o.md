@@ -142,8 +142,10 @@ time over sockets was not measured.
   minute and a half with the camera on. Past that it goes on with the last
   8192 and, before them, its system prompt and its voice, which it keeps.
   What was said earlier in the call it no longer has.
-- The playground's call page and the LiveKit plugin send and play 24 kHz
-  both ways, as PersonaPlex wants: they do not call this model yet.
+- The playground's call page and the LiveKit plugin read the line's rates,
+  show the model a camera and ask it to stop, but have been run only
+  against PersonaPlex's line: not yet against this model's, and the page
+  not in a browser.
 - `response.cancel` stops the model within the second: its turn ends
   with the next second it hears, as it ends one itself, and the server
   answers `response.cancelled`. The second it was already speaking is
