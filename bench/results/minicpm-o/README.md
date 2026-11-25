@@ -328,8 +328,13 @@ of keys and values a call, and the ear's 147).
     | 32 | 32 | 1 of 2880 | 154 / 592 |
 
     No more were asked for. The one late unit's sound came thirteen
-    seconds after its codes, and has not been looked into. SGLang-Omni's
-    column has no camera: there is nothing here to hold these against.
+    seconds after its codes: the bench had looked for a unit's sound after
+    the backbone's last token of it, which a quick flow may be ahead of
+    (`scripts/minicpm_o_calls.py`, since). SGLang-Omni takes a camera too
+    (`sglang.input_image.append`, up to four frames a unit, and slices of
+    them, which cesium does not cut); its baseline here was run by voice
+    alone and is frozen, so there is nothing to hold these against, and
+    they say nothing of which keeps more calls with a camera.
 18. **A server** (`assembly.py`, `calls.py`, `models/minicpm_o/call.py`).
     `cesium serve openbmb/MiniCPM-o-4_5` on the card, called once over its
     WebSocket by `examples/realtime.py`: half a minute of the microphone
