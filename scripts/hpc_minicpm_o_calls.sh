@@ -21,6 +21,8 @@
 # turns a batch) and vocoder; without, a call ends at them.  WHAT=tests-...: first the model's tests on the
 # checkpoint, against the vendor's voice as scripts/minicpm_o_voice.py wrote it down (VOICE).
 # MEMORY: the arena's share of the card; what a turn's flow keeps is not in the arena yet, and wants room.
+# EACH=1: every level on a server of its own, made for that many calls; without, one server made for the most
+# serves them all, and holds for the most what a server keeps a call (the ear's state) whatever the level.
 #
 # The vendor's loop runs in a venv of its own, on the container's torch, made once on the login node:
 #   python -m venv --system-site-packages $SCRATCH/venvs/minicpmo && . $SCRATCH/venvs/minicpmo/bin/activate \
@@ -44,7 +46,7 @@ if [ "${1:-}" != _inside ]; then
         --env HF_HOME=$S/hf,HF_HUB_OFFLINE=1,XDG_CACHE_HOME=$S/.cache,TORCH_HOME=$S/.cache/torch,TRITON_CACHE_DIR=$S/.cache/triton \
         --env TMPDIR=$S/tmp,TRITON_LIBCUDA_PATH=/.singularity.d/libs,CARGO_TARGET_DIR=$S/target-minicpm,CARGO_HOME=$S/.cargo,RUSTUP_HOME=$S/.rustup \
         --env MODEL=$MODEL,LEVELS=$LEVELS,DTYPE=$DTYPE,CONTEXT=$CONTEXT,WHAT=$WHAT,OUT=$OUT,WORK=$WORK,CALL=$CALL,LIKE=$LIKE,MIC=$MIC,REPO=$REPO \
-        --env VENV=$S/venvs/cesium,VENDOR=$S/venvs/minicpmo,CARGO=$S/.cargo/bin,PBS_JOBID=${PBS_JOBID:-},S=$S,PROFILE=${PROFILE:-},EAR=${EAR:-},WAVE=${WAVE:-},STEPS=${STEPS:-10},FLOW=${FLOW:-float32},ROWS=${ROWS:-64},MEMORY=${MEMORY:-0.9},VOICE=${VOICE:-$S/jobs/minicpm-o/voice.pt} \
+        --env VENV=$S/venvs/cesium,VENDOR=$S/venvs/minicpmo,CARGO=$S/.cargo/bin,PBS_JOBID=${PBS_JOBID:-},S=$S,PROFILE=${PROFILE:-},EAR=${EAR:-},WAVE=${WAVE:-},STEPS=${STEPS:-10},FLOW=${FLOW:-float32},ROWS=${ROWS:-64},MEMORY=${MEMORY:-0.9},EACH=${EACH:-},VOICE=${VOICE:-$S/jobs/minicpm-o/voice.pt} \
         "$img" bash "$WORK/hpc_minicpm_o_calls.sh" _inside
 fi
 
@@ -82,8 +84,12 @@ esac
 case $WHAT in *calls*)
     echo "== calls"
     # PROFILE=1: where every thread's time went, sampled (n<N>.stacks.txt beside a level's result).
-    python "$WORK/minicpm_o_calls.py" calls ${PROFILE:+--profile} ${EAR:+--mic "$MIC"} ${WAVE:+--wave --steps $STEPS --flow-dtype $FLOW --flow-rows $ROWS} --memory "$MEMORY" --model "$MODEL" --call "$CALL" --dtype "$DTYPE" --levels "$LEVELS" --context "$CONTEXT" \
-        ${LIKE:+--like "$LIKE"} --out "$OUT" --note "commit=$CESIUM_COMMIT" --note "model_revision=$REVISION" --note "job=${PBS_JOBID:-}" 2>&1 \
-        | grep --line-buffered -v "Warning\|warn(" ;;
+    runs=$LEVELS
+    [ -n "$EACH" ] && runs=${LEVELS//-/ }
+    for levels in $runs; do
+        python "$WORK/minicpm_o_calls.py" calls ${PROFILE:+--profile} ${EAR:+--mic "$MIC"} ${WAVE:+--wave --steps $STEPS --flow-dtype $FLOW --flow-rows $ROWS} --memory "$MEMORY" --model "$MODEL" --call "$CALL" --dtype "$DTYPE" --levels "$levels" --context "$CONTEXT" \
+            ${LIKE:+--like "$LIKE"} --out "$OUT" --note "commit=$CESIUM_COMMIT" --note "model_revision=$REVISION" --note "job=${PBS_JOBID:-}" 2>&1 \
+            | grep --line-buffered -v "Warning\|warn("
+    done ;;
 esac
 echo "== done"
