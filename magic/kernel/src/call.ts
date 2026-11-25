@@ -1,14 +1,15 @@
 // A call: streams given to a model and a stream taken from it, for as long as both sides stay.
 //
-// It is what the `realtime` capability hands back, whoever provides it: a full-duplex model, or a recogniser,
+// It is what the `realtime` capability hands back, and `live`, whoever provides it: a full-duplex model, or a recogniser,
 // a language model and a voice in a row.  A feature opens one and shows it; a provider carries it.
 
-import { Stream } from './stream.ts'
+import { Stream, type Kind } from './stream.ts'
 import { now } from './clock.ts'
 
-/** Anything that gives a stream when asked: a part of the Mac's body, or a stream already open. */
+/** Anything that gives a stream when asked: a part of the Mac's body, or a stream already open.  A part that
+ *  can be had in more than one form (a screen: pictures, or video) gives the one asked for, if it has it. */
 export interface Port {
-  open(): Stream
+  open(as?: Kind): Stream
 }
 
 export interface Ports {
@@ -38,9 +39,10 @@ export class Call {
   private settle!: () => void
   private watchers = new Set<(call: Call) => void>()
 
-  constructor(ports: Ports) {
+  /** `sees` is the form whoever carries the call takes what is seen in: pictures, unless it says video. */
+  constructor(ports: Ports, sees: Kind = 'image') {
     this.closed = new Promise((resolve) => (this.settle = resolve))
-    this.hear = ports.hear.map((port) => port.open())
+    this.hear = ports.hear.map((port) => port.open(sees))
     this.about = ports.about?.open()
     this.say = ports.say.open()
     // A stream that closes under the call (a screen it may not see) changes what the call is, and is shown.

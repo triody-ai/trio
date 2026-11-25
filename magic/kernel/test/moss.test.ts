@@ -8,11 +8,22 @@ import { test } from 'node:test'
 import { WebSocketServer, type WebSocket } from 'ws'
 import * as moss from '../plugins/moss.ts'
 import { Resampler } from '../plugins/lib/sound.ts'
+import * as look from '../plugins/screen-talk.ts'
 import * as talk from '../plugins/talk.ts'
-import { looking, shelled, until } from './support.ts'
+import { shelled, until } from './support.ts'
 
 async function mosi(key = 'sk-moss') {
-  const fake = { said: [] as any[], heard: [] as Buffer[], sockets: [] as WebSocket[], refuse: '', url: '' }
+  const fake = {
+    said: [] as any[],
+    heard: [] as Buffer[],
+    sockets: [] as WebSocket[],
+    refuse: '',
+    url: '',
+    /** Whether it takes video; and, when it is to wait before saying what it set up, how it is let go on. */
+    film: true,
+    hold: false,
+    release: () => {},
+  }
   const http = createServer((request, response) => {
     const ok = request.headers.authorization === `Bearer ${key}`
     response.writeHead(ok ? 200 : 401, { 'content-type': 'application/json' })
@@ -31,7 +42,12 @@ async function mosi(key = 'sk-moss') {
         if (event.action === 'attach_session') say('session_attached', { session_id: 's1', memory_scope: 'session' })
         if (event.action === 'change_voice') say('voice_changed', {})
         if (event.action === 'session.update') say('session.updated', { error: '', tools: [] })
-        if (event.action === 'media.configure') say('media.configured', { error: fake.refuse, playback: event.playback })
+        if (event.action === 'media.configure') {
+          const video = event.video && fake.film ? { video: { stream: { codec: event.video.stream.codecs[0], fps: event.video.stream.fps } } } : {}
+          const reply = () => say('media.configured', { error: fake.refuse, playback: event.playback, ...video })
+          if (fake.hold) fake.release = reply
+          else reply()
+        }
       })
     })
   })
@@ -94,14 +110,77 @@ test('a call to MOSS-Live: attached, configured, the microphone at 16 kHz up and
   await done()
 })
 
-test('MOSS-Live takes sound alone: a screen it is offered is let go of', async () => {
-  const { ctx, shell, messages, opened, done } = await calling()
-  const feature = ctx.use(looking)
+/** A frame of H.264 as the shell gives it: one that stands alone begins with a parameter set, one that does
+ *  not is a slice. */
+const frame = (alone: boolean, n: number) => new Uint8Array([0, 0, 0, 1, alone ? 0x67 : 0x41, n])
+
+test('MOSS-Live sees as it hears: the screen is asked for as video and sent beside the sound, each frame saying what it is', async () => {
+  const { fake, ctx, shell, messages, opened, done } = await calling()
+  const feature = ctx.use(look, look.defaults)
+  await until(() => feature.state === 2) // the same model, chosen for seeing as well
+  fake.hold = true
+  shell.send({ op: 'key', key: 'fn+s' })
+  const [mic, screen] = [await opened('mic'), await opened('screen')]
+  assert.equal(messages.find((m) => m.op === 'open' && m.stream === screen)!.kind, 'video')
+  await until(() => fake.said.some((event) => event.action === 'media.configure'))
+  assert.deepEqual(fake.said.map((event) => event.action), ['attach_session', 'media.mode', 'media.configure'])
+  assert.deepEqual(fake.said[1], { action: 'media.mode', binary_protocol: 'tagged-v1' })
+  assert.deepEqual(fake.said[2].video, {
+    stream: { codecs: ['h264'], fps: 2, max_long_side: 960, keyframe_interval_ms: 10000 },
+    max_long_side: 960,
+    jpeg_quality: 0.9,
+  })
+
+  // Video cannot be read from its middle.  Of what was taken before it could be sent, the last frame that
+  // stands alone is sent, and those after it.
+  const frames = [frame(false, 1), frame(true, 2), frame(false, 3), frame(true, 4), frame(false, 5)]
+  frames.forEach((data, n) => shell.sendChunk(screen, { at: 90 + n / 2, data })) // before the call was live: at its beginning
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  assert.equal(fake.heard.length, 0)
+  fake.release()
+  const live = await until(() => messages.find((m) => m.op === 'activity' && m.state === 'live'))
+  assert.equal(live.sees, screen) // the island says it sees
+  await until(() => fake.heard.length === 2)
+  assert.deepEqual(fake.said.slice(3), [{ action: 'mic_state', enabled: true }, { action: 'video.state', source: 'screen', enabled: true }])
+  // A frame: 0x06 for the screen, when it was taken in samples of the microphone, whether it stands alone, and itself.
+  assert.deepEqual([...fake.heard[0]], [0x06, 0, 0, 0, 0, 0, 0, 0, 0, 1, ...frame(true, 4)])
+  assert.deepEqual([...fake.heard[1]], [0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0, ...frame(false, 5)])
+
+  // Then as they come: a frame taken two seconds into the call says so, in samples at 16 kHz; and sound says
+  // it is sound.
+  shell.sendChunk(screen, { at: 1e6, data: frame(false, 6) })
+  shell.sendChunk(mic, { at: 1e6, data: new Uint8Array(960).fill(1) })
+  await until(() => fake.heard.length === 4)
+  assert.equal(fake.heard[2][0], 0x06)
+  assert.ok(fake.heard[2].readBigUInt64LE(1) > 16000n * 1000n)
+  assert.deepEqual([fake.heard[3][0], fake.heard[3].byteLength], [0x00, 641])
+
+  shell.send({ op: 'key', key: 'fn+s' })
+  await until(() => messages.findLast((m) => m.op === 'activity')?.state === 'ended')
+  await feature.dispose()
+  await done()
+})
+
+test('when MOSS-Live will not take video, looking ends and says why; talking to it is sound alone, as it was', async () => {
+  const { fake, ctx, shell, messages, opened, done } = await calling()
+  const feature = ctx.use(look, look.defaults)
   await until(() => feature.state === 2)
-  shell.send({ op: 'key', key: 'right-command' })
-  const screen = await opened('screen')
-  await until(() => messages.some((m) => m.op === 'close' && m.stream === screen))
-  assert.equal(messages.findLast((m) => m.op === 'activity')!.state, 'live')
+  fake.film = false
+  shell.send({ op: 'key', key: 'fn+s' })
+  await until(() => messages.findLast((m) => m.op === 'activity')?.state === 'ended')
+  assert.equal(messages.findLast((m) => m.op === 'activity')!.reason, 'MOSS-Live would not take the screen')
+
+  const before = fake.said.length
+  shell.send({ op: 'key', key: 'fn+t' })
+  const mic = await until(() => messages.findLast((m) => m.op === 'open' && m.port === 'mic')?.stream as number)
+  await until(() => messages.findLast((m) => m.op === 'activity')?.state === 'live')
+  assert.ok(!fake.said.slice(before).some((event) => event.action === 'media.mode'))
+  const heard = fake.heard.length
+  shell.sendChunk(mic, { at: 1e6, data: new Uint8Array(960).fill(1) })
+  await until(() => fake.heard.length === heard + 1)
+  assert.equal(fake.heard.at(-1)!.byteLength, 640) // bare
+  shell.send({ op: 'key', key: 'fn+t' })
+  await until(() => messages.findLast((m) => m.op === 'activity')?.state === 'ended')
   await feature.dispose()
   await done()
 })

@@ -1,10 +1,11 @@
-// Screen & Talk, end to end on the kernel's side: a question asked aloud about the screen, and its answer said.  The
-// three models are MOSI's, against a server that speaks as MOSI's references write them (this file's reading
+// Screen & Talk on three models in a row (the cascade), end to end on the kernel's side: a question asked aloud
+// about the screen, and its answer said.  The three models are MOSI's, against a server that speaks as MOSI's references write them (this file's reading
 // of those references, not MOSI's own); and then what hears and what speaks are ElevenLabs', which hear as they
 // go, against a server that speaks as its references do.
 
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import * as cascade from '../plugins/cascade.ts'
 import * as look from '../plugins/screen-talk.ts'
 import * as scribe from '../plugins/scribe.ts'
 import * as flash from '../plugins/flash.ts'
@@ -29,6 +30,7 @@ async function lookingAt() {
     side.ctx.use(vl, { ...vl.defaults, ...config }),
     side.ctx.use(asr, { ...asr.defaults, ...config }),
     side.ctx.use(tts, { ...tts.defaults, ...config }),
+    side.ctx.use(cascade),
   ]
   const feature = side.ctx.use(look, look.defaults)
   await until(() => feature.state === 2) // all three abilities are there
@@ -136,6 +138,7 @@ test('heard as it is said and spoken by another, the same question is answered, 
     ctx.use(vl, { ...vl.defaults, key: 'sk-moss', server: watching.fake.url }),
     ctx.use(scribe, { ...scribe.defaults, ...mine }),
     ctx.use(flash, { ...flash.defaults, ...mine }),
+    ctx.use(cascade),
   ]
   const feature = ctx.use(look, look.defaults)
   await until(() => feature.state === 2)

@@ -12,7 +12,8 @@ export interface Magic {
   now(): number
 }
 
-/** The capability a call is asked of.  Whoever provides it carries the call. */
+/** The capability a call is asked of.  Whoever provides it carries the call.  As `realtime` it hears and
+ *  speaks; as `live` it sees as well, whatever it is shown as it hears. */
 export interface Realtime {
   call(ports: Ports): Call
 }
@@ -68,6 +69,7 @@ declare module 'cordis' {
     shell: { send(message: { op: string; [key: string]: unknown }): void }
     // The capabilities: what a provider gives.
     realtime: Realtime
+    live: Realtime
     vision: Vision
     transcribe: Transcribe
     speak: Speak

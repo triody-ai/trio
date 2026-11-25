@@ -36,7 +36,7 @@ test('a first run writes the config it runs: a server, the feature, the usage', 
   // What a first run has on, and after it whatever else ships with the app, off: a model nobody has connected.
   assert.deepEqual(config.plugins.filter((entry: any) => !entry.disabled).map((entry: any) => entry.id), ['cesium', 'talk', 'usage'])
   const off = config.plugins.filter((entry: any) => entry.disabled).map((entry: any) => entry.id)
-  assert.deepEqual(off.sort(), ['elevenlabs', 'flash', 'moss', 'moss-asr', 'moss-tts', 'moss-vl', 'screen-talk', 'scribe'])
+  assert.deepEqual(off.sort(), ['cascade', 'elevenlabs', 'flash', 'moss', 'moss-asr', 'moss-tts', 'moss-vl', 'screen-talk', 'scribe'])
   assert.equal(row('cesium')!.state, 'on')
   assert.deepEqual(row('cesium')!.fields, ['server', 'voice', 'instructions', 'wire', 'ice'])
   assert.equal(row('cesium')!.config.server, 'http://127.0.0.1:8000')
@@ -57,20 +57,34 @@ test('a first run writes the config it runs: a server, the feature, the usage', 
   const saved = JSON.parse(await readFile(join(dir, 'config.json'), 'utf8')).plugins
   assert.deepEqual(saved.filter((entry: any) => !entry.disabled).map((entry: any) => entry.id), ['talk', 'usage', 'moss'])
 
-  // A feature turned on is given what it needs: each ability nobody provides yet gets a model that could,
-  // one whose key is already kept before one that would have to be asked for.
+  // A feature turned on is given what it needs: an ability nobody gives yet gets a model that could, one that
+  // needs nothing but a key already kept before any other.  MOSS-Live talks already; now it is what sees too.
   loader.secrets['mosi.key'] = 'sk-moss'
   await loader.enable('screen-talk', true)
-  assert.deepEqual(
-    row('screen-talk')!.needs.map((need) => [need.capability, need.from]),
-    [['transcribe', 'moss-asr'], ['vision', 'moss-vl'], ['speak', 'moss-tts']],
-  )
-  assert.equal(row('moss')!.state, 'on') // and what was already provided is left with who provides it
+  assert.deepEqual(row('screen-talk')!.needs, [{ capability: 'live', from: 'moss', could: ['cascade', 'moss'] }])
   assert.deepEqual([row('moss')!.provider, row('moss-vl')!.provider, row('cesium')!.provider], ['MOSI', 'MOSI', 'Cesium'])
 
-  // Nobody turns a model on or off by hand.  One that no feature has anything from any more is turned off.
+  // A model with two abilities is chosen for each by itself: talking can go to another model, and the one
+  // that sees goes on seeing, told that seeing is all it is for now.
+  await loader.choose('realtime', 'cesium')
+  assert.deepEqual([row('talk')!.needs[0].from, row('screen-talk')!.needs[0].from], ['cesium', 'moss'])
+  assert.deepEqual([row('cesium')!.state, row('moss')!.state], ['on', 'on'])
+  const serves = async () => JSON.parse(await readFile(join(dir, 'config.json'), 'utf8')).plugins.find((entry: any) => entry.id === 'moss').serves
+  assert.deepEqual(await serves(), ['live'])
+  await loader.choose('realtime', 'moss')
+  assert.equal(await serves(), undefined) // both again, which is all it has
+  assert.equal(row('cesium')!.state, 'off')
+
+  // A model may be a row of others.  Chosen, it is given what it needs in its turn; let go of, so are they.
+  await loader.choose('live', 'cascade')
+  assert.deepEqual(row('cascade')!.needs.map((need) => [need.capability, need.from]), [['transcribe', 'moss-asr'], ['vision', 'moss-vl'], ['speak', 'moss-tts']])
+  assert.deepEqual([row('screen-talk')!.needs[0].from, row('talk')!.needs[0].from], ['cascade', 'moss'])
+  await loader.choose('live', 'moss')
+  assert.deepEqual(['cascade', 'moss-asr', 'moss-vl', 'moss-tts'].map((id) => row(id)!.state), ['off', 'off', 'off', 'off'])
+
+  // Nobody turns a model on or off by hand.  What no feature has from it any more, it stops giving.
   await loader.enable('screen-talk', false)
-  assert.deepEqual(['moss-asr', 'moss-vl', 'moss-tts'].map((id) => row(id)!.state), ['off', 'off', 'off'])
+  assert.deepEqual(await serves(), ['realtime'])
   assert.equal(row('moss')!.state, 'on') // talk still has its voice from it
   await loader.stop()
 })
@@ -139,18 +153,20 @@ test('a file that cannot be read as a plugin says so, and what ran before it goe
 test('changes asked for all at once are made one at a time, and all of them are made', async () => {
   const { dir, loader, row } = await home()
   await loader.start()
-  // As a window throws them: three models pointed elsewhere, a key, and a feature turned on, in one breath.
+  // As a window throws them: models pointed elsewhere, a key, a feature turned on and its model chosen, in one breath.
   await Promise.all([
     loader.configure('moss-asr', { server: 'http://a' }),
     loader.configure('moss-vl', { server: 'http://b' }),
     loader.configure('moss-tts', { server: 'http://c' }),
     loader.secret('mosi.key', 'sk-moss'),
     loader.enable('screen-talk', true),
+    loader.choose('live', 'cascade'),
   ])
   const saved = JSON.parse(await readFile(join(dir, 'config.json'), 'utf8')).plugins
   const of = (id: string) => saved.find((entry: any) => entry.id === id)
   assert.deepEqual(['moss-asr', 'moss-vl', 'moss-tts'].map((id) => of(id).config.server), ['http://a', 'http://b', 'http://c'])
-  assert.deepEqual(['moss-asr', 'moss-vl', 'moss-tts', 'screen-talk'].map((id) => !of(id).disabled), [true, true, true, true])
-  assert.deepEqual(row('screen-talk')!.needs.map((need) => need.from), ['moss-asr', 'moss-vl', 'moss-tts'])
+  assert.deepEqual(['moss-asr', 'moss-vl', 'moss-tts', 'cascade', 'screen-talk'].map((id) => !of(id).disabled), [true, true, true, true, true])
+  assert.deepEqual(row('cascade')!.needs.map((need) => need.from), ['moss-asr', 'moss-vl', 'moss-tts'])
+  assert.equal(of('moss').disabled, true) // chosen when the feature came on, and let go of when another was
   await loader.stop()
 })

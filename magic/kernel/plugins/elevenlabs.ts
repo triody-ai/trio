@@ -93,6 +93,7 @@ export function apply(ctx: Context, config: Config) {
         status = { ok: false, says: `ElevenLabs: ${why}`, cannot: `ElevenLabs: ${why}` }
       }
     }
+    if (ctx.fiber.uid === null) return // turned off while it asked: there is nobody to tell, and nothing to give
     ctx.emit('magic/status', name, status)
     if (status.ok && !withdraw) withdraw = ctx.provide('realtime', { call })
   }

@@ -75,6 +75,7 @@ export function apply(ctx: Context, config: Config) {
       status = { state: 'unreachable', ok: false, says: cannot, cannot }
     }
     const said = JSON.stringify(status)
+    if (ctx.fiber.uid === null) return // turned off while it asked: there is nobody to tell, and nothing to give
     if (said !== last) ctx.emit('magic/status', name, status)
     last = said
     const serves = Array.isArray(status.serves) && status.serves.includes('realtime')

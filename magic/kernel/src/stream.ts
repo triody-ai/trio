@@ -5,7 +5,7 @@
 // A microphone, a screen, the text under a selection and the voice that answers are all this, so that
 // anything can be given to anything.
 
-export type Kind = 'audio' | 'image' | 'text'
+export type Kind = 'audio' | 'image' | 'video' | 'text'
 
 /** One element.  `at` is seconds on the app's clock: when it was heard or seen, or when it is due. */
 export interface Chunk {
@@ -20,7 +20,8 @@ export interface Reader {
   close?(reason?: string): void
 }
 
-/** The formats, one a kind: PCM16 mono at `rate` hertz, a JPEG a frame, UTF-8. */
+/** The formats, one a kind: PCM16 mono at `rate` hertz; a JPEG a frame; H.264 as its byte stream (Annex B), a
+ *  frame an element, one that stands alone (a keyframe) carrying what is needed to read it; UTF-8. */
 export const AUDIO_RATE = 24000
 
 export class Stream {

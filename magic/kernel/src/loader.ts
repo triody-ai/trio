@@ -1,7 +1,9 @@
 // What runs: the plugins `config.json` names, loaded, watched, and loaded again when their file changes.
 //
-// A row of the config is a plugin and what it is told: `{ id, use, config, disabled }`.  `use` is the name of
-// one that ships with the app (magic/kernel/plugins) or a path to a file.  A file found in the plugins folder
+// A row of the config is a plugin and what it is told: `{ id, use, config, disabled, serves }`.  `use` is the
+// name of one that ships with the app (magic/kernel/plugins) or a path to a file.  `serves` is for a model that
+// has more than one ability: the ones it was chosen for, since an ability is had from one model at a time and
+// another may have been chosen for the rest.  A file found in the plugins folder
 // that no row names is listed, off: code that can hear the microphone runs when its owner turns it on, and
 // not because a file appeared.
 
@@ -17,6 +19,7 @@ export interface Entry {
   use: string
   config?: Record<string, unknown>
   disabled?: boolean
+  serves?: string[]
 }
 
 /** What the shell gives every plugin: asked for like a capability, and not one a model provides. */
@@ -136,6 +139,12 @@ export class Loader {
     const fresh = shipped.filter((use) => !known.has(use)).map((use): Entry => ({ id: use, use, disabled: true }))
     if (fresh.length) await this.save((entries = [...entries, ...fresh]))
     for (const entry of entries) await this.load(entry)
+    // A config may be older than the plugins it names: a feature may need now what it did not, and a model
+    // may be on for what nothing needs any more.  What is on is given what it needs, and the rest rests.
+    await this.one(async () => {
+      for (const loaded of [...this.loaded.values()]) if (!loaded.entry.disabled && !loaded.error) await this.supply(loaded)
+      await this.rest()
+    })
     await this.look()
     this.folder = watch(this.plugins, () => void this.look())
   }
@@ -211,6 +220,7 @@ export class Loader {
    *  secrets, which are kept by the shell and never written here. */
   private config(loaded: Loaded, secret: boolean): Record<string, unknown> {
     const config = { ...loaded.module?.defaults, ...loaded.entry.config }
+    if (secret && loaded.entry.serves) config.serves = loaded.entry.serves
     for (const field of (loaded.module?.secrets as string[] | undefined) ?? []) {
       delete config[field]
       if (secret) config[field] = this.kept(loaded, field)
@@ -251,7 +261,7 @@ export class Loader {
           const could = all.filter((other) => provides(other).includes(capability))
           return {
             capability,
-            from: could.find((other) => !other.entry.disabled)?.entry.id,
+            from: could.find((other) => this.serving(other).includes(capability))?.entry.id,
             could: could.map((other) => other.entry.id),
           }
         })
@@ -344,51 +354,81 @@ export class Loader {
     })
   }
 
+  /** The abilities a model gives now: none when it is off, and otherwise those it was chosen for, which is all
+   *  it has unless its row says fewer. */
+  private serving(loaded: Loaded): string[] {
+    if (loaded.entry.disabled) return []
+    return loaded.entry.serves ?? ((loaded.module?.provides as string[] | undefined) ?? [])
+  }
+
+  /** A model is to give these abilities and no others: it is told, and started again if that is a change.  One
+   *  left with none is off. */
+  private async serve(loaded: Loaded, abilities: string[]): Promise<void> {
+    const before = this.serving(loaded)
+    if (before.length === abilities.length && abilities.every((ability) => before.includes(ability))) return
+    const all = (loaded.module?.provides as string[] | undefined) ?? []
+    loaded.entry.serves = abilities.length && abilities.length < all.length ? abilities : undefined
+    loaded.entry.disabled = abilities.length ? undefined : true
+    await this.run(loaded)
+  }
+
   /** The capabilities a plugin needs: what it asks for, less what the shell gives everyone. */
   private needs(loaded: Loaded): string[] {
     const inject: unknown = loaded.module?.inject
     return ((Array.isArray(inject) ? inject : Object.keys((inject as object) ?? {})) as string[]).filter((name) => !BODY.has(name))
   }
 
-  /** A model runs for as long as some feature that is on has an ability from it.  One that none has any more
-   *  is turned off: nobody turns a model on or off by hand, and one left running would go on asking after its
-   *  server for nothing. */
+  /** A model gives an ability for as long as some plugin that is on needs it.  What none needs any more it
+   *  stops giving, and with nothing left to give it is off: nobody turns a model on or off by hand, and one
+   *  left running would go on asking after its server for nothing.  A model may itself need models, so this is
+   *  done until nothing changes. */
   private async rest(): Promise<void> {
-    const all = [...this.loaded.values()]
-    const needed = new Set(all.filter((loaded) => !loaded.entry.disabled).flatMap((loaded) => this.needs(loaded)))
-    for (const loaded of all) {
-      const provides = (loaded.module?.provides as string[] | undefined) ?? []
-      if (loaded.entry.disabled || !provides.length || provides.some((capability) => needed.has(capability))) continue
-      loaded.entry.disabled = true
-      await this.run(loaded)
+    for (let changed = true; changed; ) {
+      changed = false
+      const all = [...this.loaded.values()]
+      const needed = new Set(all.filter((loaded) => !loaded.entry.disabled).flatMap((loaded) => this.needs(loaded)))
+      for (const loaded of all) {
+        const serving = this.serving(loaded)
+        const still = serving.filter((ability) => needed.has(ability))
+        if (still.length === serving.length) continue
+        await this.serve(loaded, still)
+        changed = true
+      }
     }
     await this.save()
   }
 
-  /** A feature turned on is given what it needs: for each ability nobody provides yet, a model that could is
-   *  turned on with it, one whose key is already kept before one that would have to be asked for. */
-  private async supply(feature: Loaded): Promise<void> {
-    for (const capability of this.needs(feature)) {
+  /** A plugin turned on is given what it needs: for each ability nobody gives yet, a model that could is
+   *  chosen for it.  One that needs nothing but a key already kept comes first, then one whose key is kept,
+   *  then any; and what the chosen model needs in its turn is given the same way. */
+  private async supply(plugin: Loaded): Promise<void> {
+    for (const capability of this.needs(plugin)) {
       const could = [...this.loaded.values()].filter((other) => ((other.module?.provides as string[] | undefined) ?? []).includes(capability))
-      if (!could.length || could.some((other) => !other.entry.disabled)) continue
+      if (!could.length || could.some((other) => this.serving(other).includes(capability))) continue
       const keyed = (other: Loaded) => ((other.module?.secrets as string[] | undefined) ?? []).every((field) => this.kept(other, field))
-      await this.give(capability, (could.find(keyed) ?? could[0]).entry.id)
+      const model = could.find((other) => keyed(other) && !this.needs(other).length) ?? could.find(keyed) ?? could[0]
+      await this.give(capability, model.entry.id)
+      await this.supply(model)
     }
   }
 
-  /** A capability is to be had from this model: it is turned on, and the others that provide it off, since
-   *  a capability has one provider at a time. */
+  /** A capability is to be had from this model, and from no other, since a capability has one provider at a
+   *  time.  The model goes on giving whatever else it was chosen for, and so do the others; what the chosen
+   *  one needs is given to it, and what the one it replaced needed is let go of. */
   choose(capability: string, id: string): Promise<void> {
-    return this.one(() => this.give(capability, id))
+    return this.one(async () => {
+      await this.give(capability, id)
+      const chosen = this.loaded.get(id)
+      if (chosen) await this.supply(chosen)
+      await this.rest()
+    })
   }
 
   private async give(capability: string, id: string): Promise<void> {
     for (const loaded of this.loaded.values()) {
       if (!((loaded.module?.provides as string[] | undefined) ?? []).includes(capability)) continue
-      const off = loaded.entry.id !== id
-      if (!!loaded.entry.disabled === off) continue
-      loaded.entry.disabled = off ? true : undefined
-      await this.run(loaded)
+      const others = this.serving(loaded).filter((ability) => ability !== capability)
+      await this.serve(loaded, loaded.entry.id === id ? [...others, capability] : others)
     }
     await this.save()
   }

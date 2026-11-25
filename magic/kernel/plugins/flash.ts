@@ -43,6 +43,7 @@ export function apply(ctx: Context, config: Config) {
         voice = voices?.voices?.[0]?.voice_id ?? ''
         if (!voice) throw new Error('the account has no voice to speak in')
       }
+      if (ctx.fiber.uid === null) return // turned off while it asked: there is nobody to tell, and nothing to give
       ctx.emit('magic/status', name, { ok: true, says: `Ready · ${config.model}` })
       ctx.provide('speak', { say })
     } catch (error) {
