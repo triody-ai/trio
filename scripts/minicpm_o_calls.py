@@ -29,6 +29,7 @@ import argparse
 import json
 import math
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -270,6 +271,58 @@ def gpu(samples: list, stop: threading.Event) -> None:
             return
 
 
+def stacks(counts: dict, stop: threading.Event, every: float = 0.005) -> None:
+    """Where every thread is, two hundred times a second: (thread, its stack from the outside in) -> times seen."""
+    me = threading.get_ident()
+    while not stop.wait(every):
+        names = {t.ident: t.name for t in threading.enumerate()}
+        for ident, frame in sys._current_frames().items():
+            if ident == me:
+                continue
+            stack = []
+            while frame is not None and len(stack) < 24:
+                code = frame.f_code
+                stack.append(f"{Path(code.co_filename).name}:{code.co_name}")
+                frame = frame.f_back
+            key = (names.get(ident, str(ident)), ";".join(reversed(stack)))
+            counts[key] = counts.get(key, 0) + 1
+
+
+def waits(journal) -> dict:
+    """Of every stepper's steps, from the engine's journal: how long a row was ready before its step began (its
+    own step before had landed, and the step of the node it reads), how long the step took, and how much of
+    the level the stepper was running.  Seconds, as quantiles in ms."""
+    names = journal.names()
+    order = {name: k for k, name in enumerate(("hear", "omni", "speech"))}
+    landed: dict[tuple[int, str], list[int]] = {}  # (session, stepper) -> when its steps landed, in order
+    mine: dict[str, list[tuple[int, int, list[int]]]] = {}
+    for stepper, sessions, _, start, end, _ in sorted(journal.steps, key=lambda step: step[3]):
+        mine.setdefault(names[stepper], []).append((start, end, sessions))
+    out = {}
+    span = max((end for steps in mine.values() for _, end, _ in steps), default=0) - min(
+        (start for steps in mine.values() for start, _, _ in steps), default=0
+    )
+    for name in sorted(mine, key=lambda n: order.get(n, 9)):
+        above = next((n for n in order if order[n] == order.get(name, 9) - 1), None)
+        waited = []
+        for start, end, sessions in mine[name]:
+            for session in sessions:
+                ready = [t[-1] for key in ((session, name), (session, above)) if (t := landed.get(key))]
+                # Steps of the node above that landed after this one began are not what it waited for.
+                ready = [t for t in ready if t <= start]
+                if ready:
+                    waited.append((start - max(ready)) / 1e9)
+            for session in sessions:
+                landed.setdefault((session, name), []).append(end)
+        took = [(end - start) / 1e9 for start, end, _ in mine[name]]
+        out[name] = {
+            "waited_ms": quantiles(waited),
+            "took_ms": quantiles(took),
+            "running": round(sum(took) / max(1e-9, span / 1e9), 3),
+        }
+    return out
+
+
 class Call:
     def __init__(self, start: float):
         self.start = start  # seconds after the level's first call: when its client opens it
@@ -296,6 +349,7 @@ def level(a, n: int, seconds: int, engine, p, omni, speech, prompt, slices: list
 
     engine.on_batch.append(count)
     speech.stops.clear()
+    engine.core.start()
     samples, watched = [], threading.Event()
     threading.Thread(target=gpu, args=(samples, watched), daemon=True).start()
     before = engine.counts()
@@ -331,6 +385,7 @@ def level(a, n: int, seconds: int, engine, p, omni, speech, prompt, slices: list
         if c.session is not None:
             c.over.wait(max(0.0, deadline - time.monotonic()))
     watched.set()
+    engine.core.stop()
     engine.on_batch.remove(count)
     after = engine.counts()
     for c in calls:  # a call that would not end is no part of the next level
@@ -434,6 +489,7 @@ def level(a, n: int, seconds: int, engine, p, omni, speech, prompt, slices: list
             for name, (b, r, s) in busy.items()
         },
         "scheduler": {"streams": streams, "preemptions": after["preemptions"] - before["preemptions"]},
+        "waits": waits(engine.core),
         "said": said,
         "calls": read,
     }
@@ -464,7 +520,14 @@ def run(a) -> None:
     for n in levels:
         while len(engine):
             time.sleep(0.5)
+        seen, sampled = {}, threading.Event()
+        if a.profile:
+            threading.Thread(target=stacks, args=(seen, sampled), daemon=True).start()
         out = level(a, n, seconds, engine, p, omni, speech, prompt, slices, questions)
+        sampled.set()
+        if a.profile:
+            lines = [f"{thread};{stack} {count}" for (thread, stack), count in sorted(seen.items())]
+            (a.out / f"n{n}.stacks.txt").write_text("\n".join(lines) + "\n")
         out = {**out, **notes, "dtype": a.dtype, "context": a.context, "startup_s": round(startup, 1), "lead_s": a.lead}
         (a.out / f"n{n}.json").write_text(json.dumps(out, indent=1) + "\n")
         brief = {
@@ -482,6 +545,7 @@ def run(a) -> None:
             )
         }
         brief |= {
+            "waits": out["waits"],
             "speaking": round(out["speaking_units_fraction"], 3),
             "stops": [out["spoken_units"], out["decoder_stops"]],
         }
@@ -513,7 +577,13 @@ def main() -> None:
     )
     s.add_argument("--seconds", type=int, help="of the call; the baseline's, or all that was written down, unless said")
     s.add_argument("--period", type=float, default=15.0, help="seconds from a call's question to its next")
-    s.add_argument("--lead", type=float, default=0.05, help="seconds before its time an answer should be ready")
+    s.add_argument(
+        "--lead",
+        type=float,
+        default=BEAT,
+        help="seconds before its time an answer should be ready; a beat: it is due when its second is whole",
+    )
+    s.add_argument("--profile", action="store_true", help="every thread's stacks, sampled, beside a level's result")
     s.add_argument("--note", action="append", default=[], metavar="KEY=VALUE", help="written into the result as given")
     a = p.parse_args()
     check(a) if a.what == "check" else run(a)

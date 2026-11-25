@@ -40,7 +40,7 @@ if [ "${1:-}" != _inside ]; then
         --env HF_HOME=$S/hf,HF_HUB_OFFLINE=1,XDG_CACHE_HOME=$S/.cache,TORCH_HOME=$S/.cache/torch,TRITON_CACHE_DIR=$S/.cache/triton \
         --env TMPDIR=$S/tmp,TRITON_LIBCUDA_PATH=/.singularity.d/libs,CARGO_TARGET_DIR=$S/target-minicpm,CARGO_HOME=$S/.cargo,RUSTUP_HOME=$S/.rustup \
         --env MODEL=$MODEL,LEVELS=$LEVELS,DTYPE=$DTYPE,CONTEXT=$CONTEXT,WHAT=$WHAT,OUT=$OUT,WORK=$WORK,CALL=$CALL,LIKE=$LIKE,MIC=$MIC,REPO=$REPO \
-        --env VENV=$S/venvs/cesium,VENDOR=$S/venvs/minicpmo,CARGO=$S/.cargo/bin,PBS_JOBID=${PBS_JOBID:-},S=$S \
+        --env VENV=$S/venvs/cesium,VENDOR=$S/venvs/minicpmo,CARGO=$S/.cargo/bin,PBS_JOBID=${PBS_JOBID:-},S=$S,PROFILE=${PROFILE:-} \
         "$img" bash "$WORK/hpc_minicpm_o_calls.sh" _inside
 fi
 
@@ -72,7 +72,8 @@ case $WHAT in *check*)
 esac
 case $WHAT in *calls*)
     echo "== calls"
-    python "$WORK/minicpm_o_calls.py" calls --model "$MODEL" --call "$CALL" --dtype "$DTYPE" --levels "$LEVELS" --context "$CONTEXT" \
+    # PROFILE=1: where every thread's time went, sampled (n<N>.stacks.txt beside a level's result).
+    python "$WORK/minicpm_o_calls.py" calls ${PROFILE:+--profile} --model "$MODEL" --call "$CALL" --dtype "$DTYPE" --levels "$LEVELS" --context "$CONTEXT" \
         ${LIKE:+--like "$LIKE"} --out "$OUT" --note "commit=$CESIUM_COMMIT" --note "model_revision=$REVISION" --note "job=${PBS_JOBID:-}" 2>&1 \
         | grep --line-buffered -v "Warning\|warn(" ;;
 esac
