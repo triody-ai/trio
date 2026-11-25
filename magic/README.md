@@ -145,6 +145,7 @@ named. `kernel/src/types.ts` has the types.
 | `shell/` | `cd magic/shell && swift test` |
 | the look of the island or the glow | `cesium-magic --snapshot DIR` writes pictures of each state; `--preview [page]` shows Home with made-up rows |
 | a call, end to end, with no Mac in it | `node magic/kernel/test/serve.ts`, then `cesium-magic --selftest URL` |
+| Screen & Talk, the same way | `node magic/kernel/test/serve-mosi.ts`, then `cesium-magic --selftest URL screen-talk` |
 | the microphone and the speaker themselves | `cesium-magic --devicetest` runs them for three seconds and says what the engine gave; `--permissions` says what the Mac allows |
 | the keys | `cesium-magic --keytest` sends fn with a key that types nothing and says whether it was taken |
 | the kernel against a server as `cesium serve` makes one, over each of its wires | `pytest tests/programs/test_magic.py` |

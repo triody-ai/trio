@@ -3,92 +3,12 @@
 // of those references, not MOSI's own).
 
 import assert from 'node:assert/strict'
-import { createServer } from 'node:http'
 import { test } from 'node:test'
-import { WebSocketServer, type WebSocket } from 'ws'
 import * as look from '../plugins/screen-talk.ts'
 import * as asr from '../plugins/moss-asr.ts'
 import * as tts from '../plugins/moss-tts.ts'
 import * as vl from '../plugins/moss-vl.ts'
-import { shelled, until } from './support.ts'
-
-async function mosi() {
-  const fake = {
-    url: '',
-    heard: [] as { model: string; wav: Buffer }[], // what was sent to be put into words
-    spoken: [] as any[], // what was asked to be said
-    said: [] as any[], // what the watching session was told, in JSON
-    pictures: [] as Buffer[],
-    sockets: [] as WebSocket[],
-    words: '这是什么？',
-    rate: 24000,
-  }
-  const http = createServer(async (request, response) => {
-    const pieces: Buffer[] = []
-    for await (const piece of request) pieces.push(piece as Buffer)
-    const body = Buffer.concat(pieces)
-    if (request.headers.authorization !== 'Bearer sk-moss') return void response.writeHead(401).end('{}')
-    if (request.url === '/v1/audio/voices?limit=20') {
-      response.writeHead(200, { 'content-type': 'application/json' })
-      return void response.end(JSON.stringify({ object: 'list', data: [{ id: 'voice-1', name: 'Alice' }] }))
-    }
-    if (request.url === '/v1/audio/transcriptions') {
-      const text = body.toString('latin1')
-      const at = body.indexOf('RIFF')
-      fake.heard.push({ model: /name="model"\r\n\r\n([^\r]+)/.exec(text)![1], wav: body.subarray(at) })
-      response.writeHead(200, { 'content-type': 'application/json' })
-      return void response.end(JSON.stringify({ text: fake.words, usage: { type: 'duration', seconds: 1 } }))
-    }
-    if (request.url === '/v1/audio/speech') {
-      fake.spoken.push(JSON.parse(body.toString()))
-      response.writeHead(200, { 'content-type': `audio/pcm;rate=${fake.rate}` })
-      response.write(Buffer.alloc(fake.rate / 5, 2)) // a tenth of a second, in two pieces, the first an odd length
-      response.write(Buffer.alloc(1, 2))
-      return void response.end(Buffer.alloc(fake.rate / 5 - 1, 2))
-    }
-    response.writeHead(404).end('{}')
-  })
-  const sessions = new WebSocketServer({ noServer: true })
-  http.on('upgrade', (request, socket, head) => {
-    if (request.headers.authorization !== 'Bearer sk-moss' || !request.url!.includes('model=moss-vl-realtime-1.0')) return socket.destroy()
-    sessions.handleUpgrade(request, socket, head, (ws) => {
-      fake.sockets.push(ws)
-      const say = (event: object) => ws.send(JSON.stringify(event))
-      let frame: number | undefined
-      say({ type: 'session.created', configure_timeout_s: 180 })
-      ws.on('message', (data, binary) => {
-        if (binary) {
-          fake.pictures.push(data as Buffer)
-          return say({ type: 'input.frame.accepted', seq_no: frame })
-        }
-        const event = JSON.parse(String(data))
-        fake.said.push(event)
-        if (event.type === 'session.configure') {
-          say({ type: 'session.configured', max_frame_bytes: 8388608 })
-          say({ type: 'session.ready' })
-        } else if (event.type === 'input.frame') {
-          frame = event.seq_no
-          say({ type: 'input.frame.ready', seq_no: event.seq_no })
-        } else if (event.type === 'input.prompt') {
-          say({ type: 'input.prompt.accepted', seq_no: event.seq_no })
-          say({ type: 'response.text.delta', delta: '这是一张', turn_id: 1 })
-          say({ type: 'response.text.delta', delta: '图表。它', turn_id: 1 })
-          say({ type: 'response.text.delta', delta: '在上升', turn_id: 1 })
-          say({ type: 'response.done', turn_id: 1, finish_reason: 'stop' })
-        }
-      })
-    })
-  })
-  await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve))
-  fake.url = `http://127.0.0.1:${(http.address() as { port: number }).port}`
-  const close = () =>
-    new Promise<void>((resolve) => {
-      for (const ws of fake.sockets) ws.terminate()
-      http.close(() => resolve())
-      http.closeAllConnections()
-    })
-  return { fake, close }
-}
+import { mosi, shelled, until } from './support.ts'
 
 const loud = (n: number) => {
   const pcm = new Uint8Array(960)

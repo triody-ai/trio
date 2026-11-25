@@ -126,7 +126,9 @@ public final class Shell: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return app.run()
         }
         if let at = arguments.firstIndex(of: "--selftest"), arguments.count > at + 1 {
-            shell.selftest = Selftest(server: arguments[at + 1])
+            let feature = arguments.count > at + 2 && !arguments[at + 2].hasPrefix("--") ? arguments[at + 2] : "talk"
+            let voice = arguments.firstIndex(of: "--voice").flatMap { try? Data(contentsOf: URL(fileURLWithPath: arguments[$0 + 1])) }
+            shell.selftest = Selftest(server: arguments[at + 1], feature: feature, voice: voice)
         }
         if let at = arguments.firstIndex(of: "--calltest"), arguments.count > at + 1 {
             shell.selftest = Selftest(server: arguments[at + 1], real: true)
@@ -203,7 +205,8 @@ public final class Shell: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let stream = (message["stream"] as? Int).map(UInt32.init)
         switch message["op"] as? String {
         case "ready":
-            kernel.send(["op": "hello", "now": Clock.now(), "secrets": selftest == nil ? Keychain.all() : [:]])
+            // A self-test has no keys of its owner's, unless it is one that is told to use them.
+            kernel.send(["op": "hello", "now": Clock.now(), "secrets": selftest.map(\.keys) ?? true ? Keychain.all() : [:]])
         case "open":
             guard let stream, let port = message["port"] as? String else { return }
             ports[stream] = port
@@ -391,24 +394,33 @@ public final class Shell: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 }
 
-/// The whole path with no Mac in it: a microphone that hums and a speaker that counts, against a server
-/// somebody runs.  `cesium-magic --selftest http://127.0.0.1:8000` says whether a call can be made, and
-/// exits 0 if it was.
+/// The whole path with no Mac in it: a microphone that is made up and a speaker that counts, against servers
+/// somebody runs.  `cesium-magic --selftest URL [feature]` starts the feature (talk, or screen-talk), says
+/// whether it answered, and exits 0 if it did.  `--calltest URL` is talk with the Mac's own microphone and
+/// speaker.  With `keys` for the URL nothing is configured: the models are reached where they really are, with
+/// the keys in the keychain, and `--voice FILE` (PCM16 mono at 24 kHz) is what the microphone hears.
 final class Selftest {
     let server: String
+    let feature: String
     /// With the Mac's own microphone and speaker, and not ones made up: `--calltest`.
     let real: Bool
+    /// What the made-up microphone hears, when it is not a tone: something said.
+    let voice: Data?
     /// Bytes of microphone given to the kernel.
     var given = 0
-    private var mic: UInt32?
-    let home = FileManager.default.temporaryDirectory.appendingPathComponent("cesium-magic-selftest-\(getpid())")
     var heard = 0
-    private var hum: Timer?
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent("cesium-magic-selftest-\(getpid())")
+    private var mic: UInt32?
+    private var timers: [Timer] = []
     private var step = 0
+    private weak var shell: Shell?
 
-    init(server: String, real: Bool = false) {
-        self.server = server
-        self.real = real
+    /// The models are where they really are, and the keys are the keychain's.
+    var keys: Bool { server == "keys" }
+    private var looks: Bool { feature == "screen-talk" }
+
+    init(server: String, feature: String = "talk", real: Bool = false, voice: Data? = nil) {
+        (self.server, self.feature, self.real, self.voice) = (server, feature, real, voice)
     }
 
     func opened(_ port: String, _ stream: UInt32) {
@@ -419,65 +431,110 @@ final class Selftest {
         if stream == mic { given += data.count }
     }
 
-    private weak var shell: Shell?
-
     func begin(_ shell: Shell) {
         self.shell = shell
-        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { self.finish("no call in 20 s", 1) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (keys ? 45 : 20)) { self.finish("nothing was heard in time", 1) }
     }
 
-    /// The plugins are listed: point the server's at the one named, then tap the key when talk is on.
+    /// The plugins are listed: point the models at the server named, turn the feature on, and press its key
+    /// when it is.
     func listed(_ rows: [PluginRow], _ shell: Shell) {
         if step == 0 {
             step = 1
-            shell.kernel.send(["op": "configure", "id": "cesium", "config": ["server": server]])
-        } else if step == 1, rows.first(where: { $0.id == "talk" })?.state == "on" {
+            if !keys {
+                for model in looks ? ["moss-asr", "moss-vl", "moss-tts"] : ["cesium"] {
+                    shell.kernel.send(["op": "configure", "id": model, "config": ["server": server]])
+                }
+                if looks { shell.kernel.send(["op": "secret", "name": "mosi.key", "value": "sk-moss"]) }  // the stand-in's
+            }
+            if looks { shell.kernel.send(["op": "enable", "id": feature, "on": true]) }
+        } else if step == 1, let row = rows.first(where: { $0.id == feature }), row.state == "on",
+            let key = row.fields.first(where: { $0.id == "key" })?.value
+        {
             step = 2
-            shell.kernel.send(["op": "key", "key": shell.home.key])
+            self.key = key
+            shell.kernel.send(["op": "key", "key": key])
         }
     }
+
+    private var key = ""
 
     func open(_ port: String, _ stream: UInt32, _ shell: Shell) {
         switch port {
         case "mic":
-            // 20 ms of a 440 Hz tone, every 20 ms.
+            // 20 ms every 20 ms: a tone without end for a call, which is answered as it goes; for a question,
+            // what was said (or half a second of tone) and then quiet, which is what ends a question.
             var phase = 0.0
-            hum = Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
+            var sent = 0
+            let said = voice ?? Data()
+            timers.append(Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { [looks] _ in
                 var pcm = Data(capacity: 960)
-                for _ in 0..<480 {
-                    let sample = Int16(8000 * sin(phase)).littleEndian
-                    withUnsafeBytes(of: sample) { pcm.append(contentsOf: $0) }
-                    phase += 2 * .pi * 440 / 24_000
+                let at = sent * 960
+                sent += 1
+                if at + 960 <= said.count {
+                    pcm = said.subdata(in: at..<(at + 960))
+                } else if !looks || (said.isEmpty && sent <= 30) {
+                    for _ in 0..<480 {
+                        withUnsafeBytes(of: Int16(8000 * sin(phase)).littleEndian) { pcm.append(contentsOf: $0) }
+                        phase += 2 * .pi * 440 / 24_000
+                    }
+                } else {
+                    pcm = Data(count: 960)
                 }
                 shell.kernel.send(stream: stream, at: Clock.now(), data: pcm)
-            }
+            })
         case "selection":
             shell.kernel.send(stream: stream, at: Clock.now(), data: Data("a self-test".utf8))
         case "screen":
-            shell.kernel.send(["op": "close", "stream": Int(stream)])
+            // A call is not shown a screen.  What looks is shown one that is made up, and says what it is.
+            guard looks, let picture = Selftest.picture() else { return shell.kernel.send(["op": "close", "stream": Int(stream)]) }
+            shell.kernel.send(stream: stream, at: Clock.now(), data: picture)
         default:
             break
         }
     }
 
+    /// A screen to look at: a white page with a sum on it, as a JPEG.
+    static func picture() -> Data? {
+        let size = NSSize(width: 960, height: 540)
+        let image = NSImage(size: size, flipped: false) { rect in
+            NSColor.white.setFill()
+            rect.fill()
+            let text = "cesium-magic self-test\n17 + 25 = 42" as NSString
+            text.draw(at: NSPoint(x: 80, y: 220), withAttributes: [.font: NSFont.systemFont(ofSize: 56, weight: .semibold), .foregroundColor: NSColor.black])
+            return true
+        }
+        guard let tiff = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: tiff) else { return nil }
+        return bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.8])
+    }
+
     func told(_ activity: Activity, _ shell: Shell) {
         if activity.state == .live, step == 2 {
             step = 3
-            // A few seconds of call, then hang up.
-            DispatchQueue.main.asyncAfter(deadline: .now() + (real ? 4 : 2)) { shell.kernel.send(["op": "key", "key": shell.home.key]) }
+            if looks {
+                // Until it has answered, and a moment more for the rest of what it says.
+                timers.append(Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] timer in
+                    guard let self, self.heard > 0 else { return }
+                    timer.invalidate()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { shell.kernel.send(["op": "key", "key": self.key]) }
+                })
+            } else {
+                // A few seconds of call, then hang up.
+                DispatchQueue.main.asyncAfter(deadline: .now() + (real ? 4 : 2)) { shell.kernel.send(["op": "key", "key": self.key]) }
+            }
         } else if activity.state == .ended {
-            hum?.invalidate()
-            if let reason = activity.reason { return finish("the call ended: \(reason)", 1) }
+            if let reason = activity.reason { return finish("it ended: \(reason)", 1) }
             let line = real
-                ? "\(given / 48) ms of microphone given, \(heard / 48) ms of voice heard, loudest mic \(shell.audio.levels.mic)"
-                : "a call of 2 s, \(heard / 48) ms of voice heard"
-            finish(heard > 0 ? "ok: \(line)" : "the call was live and nothing was said: \(line)", heard > 0 ? 0 : 1)
+                ? "\(given / 48) ms of microphone given, \(heard / 48) ms of voice heard"
+                : "\(feature), \(heard / 48) ms of voice heard"
+            finish(heard > 0 ? "ok: \(line)" : "it was live and nothing was said: \(line)", heard > 0 ? 0 : 1)
         }
     }
 
     func finish(_ line: String, _ code: Int32) {
         guard step < 9 else { return }
         step = 9
+        timers.forEach { $0.invalidate() }
         FileHandle.standardError.write(Data("selftest: \(line)\n".utf8))
         shell?.kernel.stop()  // before its home goes: it may be writing there
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
