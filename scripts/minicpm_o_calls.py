@@ -503,14 +503,18 @@ def level(a, n: int, seconds: int, engine, p, omni, speech, prompt, slices: list
             due = t0 + c.start + (k + 1) * UNIT
             if spoken:
                 # Its codes are whole when the decoder stopped; a unit still being spoken is not answered.
-                said, at = at, max(at, stops[s]) if s < len(stops) else math.inf
-                whole = at
+                said, whole = at, stops[s] if s < len(stops) else math.inf
+                at = max(said, whole)
                 if a.wave:
-                    # And it is answered when the sound of those codes is handed over: the first after them.
-                    at = next((t for t, _ in sound if t >= at), math.inf)
+                    # And it is answered when the sound of those codes is handed over too: the first after the
+                    # decoder stopped.  That may be before the backbone has said the unit's last token, which
+                    # it says while the unit is spoken: looked for after that, the sound found was the next
+                    # turn's, and the unit was read as seconds late.
+                    heard_at = next((t for t, _ in sound if t >= whole), math.inf)
+                    at = max(said, heard_at)
                 s += 1
                 if at < math.inf:
-                    for stage, took in zip(stages, (said - due, whole - said, at - whole)):
+                    for stage, took in zip(stages, (said - due, max(0.0, whole - said), at - whole)):
                         stages[stage].append(took)
             if at < math.inf:
                 mine.append(at - due)
