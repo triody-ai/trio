@@ -446,6 +446,7 @@ def level(a, n: int, seconds: int, engine, p, omni, speech, prompt, slices: list
 
     t = omni.tokens
     read, lags, steady, delays, spoke, codes_total, stops_total = [], [], [], [], 0, 0, 0
+    stages: dict[str, list[float]] = {"text": [], "codes": [], "sound": []}
     lo, hi = calls[-1].start, calls[0].start + seconds
     for c in calls:
         if c.session is None:
@@ -458,15 +459,20 @@ def level(a, n: int, seconds: int, engine, p, omni, speech, prompt, slices: list
         heard = codes if not a.wave else sound
         mine, s = [], 0
         for k, (at, _, spoken) in enumerate(units):
+            due = t0 + c.start + (k + 1) * UNIT
             if spoken:
                 # Its codes are whole when the decoder stopped; a unit still being spoken is not answered.
-                at = max(at, stops[s]) if s < len(stops) else math.inf
+                said, at = at, max(at, stops[s]) if s < len(stops) else math.inf
+                whole = at
                 if a.wave:
                     # And it is answered when the sound of those codes is handed over: the first after them.
                     at = next((t for t, _ in sound if t >= at), math.inf)
                 s += 1
+                if at < math.inf:
+                    for stage, took in zip(stages, (said - due, whole - said, at - whole)):
+                        stages[stage].append(took)
             if at < math.inf:
-                mine.append(at - (t0 + c.start + (k + 1) * UNIT))
+                mine.append(at - due)
         lags += mine
         steady += [lag for k, lag in enumerate(mine) if lo <= c.start + (k + 1) * UNIT <= hi]
         spoke += sum(spoken for _, _, spoken in units)
@@ -536,6 +542,9 @@ def level(a, n: int, seconds: int, engine, p, omni, speech, prompt, slices: list
             "unanswered": sum(d is None for d in delays),
             "to": "the first sound" if a.wave else "the first code of speech",
         },
+        # Of a unit that is spoken: from the end of its second of microphone to its text, from there to its
+        # codes, and from them to its sound.
+        "speaking_ms": {stage: quantiles(took) for stage, took in stages.items() if a.wave or stage != "sound"},
         "codes_s": round(codes_total / mo.RATE, 1),
         "speaking_units_fraction": spoke / max(1, len(lags)),
         "spoken_units": spoke,
