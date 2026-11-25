@@ -92,12 +92,22 @@ export class Loader {
   private found: Entry[] = [] // files in the plugins folder that no row names
   private version = 0
   private folder?: FSWatcher
+  private busy: Promise<unknown> = Promise.resolve()
 
   constructor(ctx: Context, home: string, builtin: string) {
     this.ctx = ctx
     this.home = home
     this.builtin = builtin
     ctx.on('internal/status', () => this.onchange())
+  }
+
+  /** One change at a time, in the order they were asked for.  Changes come from a window whose switches can be
+   *  thrown faster than a plugin starts, and each of them writes the config: two at once would write over each
+   *  other, and start what the other was stopping. */
+  private one<T>(change: () => Promise<T>): Promise<T> {
+    const done = this.busy.then(change, change)
+    this.busy = done.catch(() => {})
+    return done
   }
 
   private get path(): string {
@@ -300,29 +310,33 @@ export class Loader {
     return names.filter((name) => this.ctx.get(name) === undefined)
   }
 
-  /** Settings changed what a plugin is told. */
-  async configure(id: string, config: Record<string, unknown>): Promise<void> {
-    const loaded = this.loaded.get(id)
-    if (!loaded) return
-    loaded.entry.config = { ...loaded.entry.config, ...config }
-    await this.save()
-    await this.run(loaded)
+  /** What a plugin is told was changed. */
+  configure(id: string, config: Record<string, unknown>): Promise<void> {
+    return this.one(async () => {
+      const loaded = this.loaded.get(id)
+      if (!loaded) return
+      loaded.entry.config = { ...loaded.entry.config, ...config }
+      await this.save()
+      await this.run(loaded)
+    })
   }
 
-  /** Settings turned a plugin on or off.  One found in the folder becomes a row when it is first turned on. */
-  async enable(id: string, on: boolean): Promise<void> {
-    let loaded = this.loaded.get(id)
-    if (!loaded) {
-      const entry = this.found.find((entry) => entry.id === id)
-      if (!entry || !on) return
-      await this.load({ id: entry.id, use: entry.use })
+  /** A plugin was turned on or off.  One found in the folder becomes a row when it is first turned on. */
+  enable(id: string, on: boolean): Promise<void> {
+    return this.one(async () => {
+      const loaded = this.loaded.get(id)
+      if (!loaded) {
+        const entry = this.found.find((entry) => entry.id === id)
+        if (!entry || !on) return
+        await this.load({ id: entry.id, use: entry.use })
+        await this.save()
+        return this.look()
+      }
+      loaded.entry.disabled = on ? undefined : true
       await this.save()
-      return this.look()
-    }
-    loaded.entry.disabled = on ? undefined : true
-    await this.save()
-    await this.run(loaded)
-    if (on) await this.supply(loaded)
+      await this.run(loaded)
+      if (on) await this.supply(loaded)
+    })
   }
 
   /** A feature turned on is given what it needs: for each ability nobody provides yet, a model that could is
@@ -334,13 +348,17 @@ export class Loader {
       const could = [...this.loaded.values()].filter((other) => ((other.module?.provides as string[] | undefined) ?? []).includes(capability))
       if (!could.length || could.some((other) => !other.entry.disabled)) continue
       const keyed = (other: Loaded) => ((other.module?.secrets as string[] | undefined) ?? []).every((field) => this.kept(other, field))
-      await this.choose(capability, (could.find(keyed) ?? could[0]).entry.id)
+      await this.give(capability, (could.find(keyed) ?? could[0]).entry.id)
     }
   }
 
   /** A capability is to be had from this model: it is turned on, and the others that provide it off, since
    *  a capability has one provider at a time. */
-  async choose(capability: string, id: string): Promise<void> {
+  choose(capability: string, id: string): Promise<void> {
+    return this.one(() => this.give(capability, id))
+  }
+
+  private async give(capability: string, id: string): Promise<void> {
     for (const loaded of this.loaded.values()) {
       if (!((loaded.module?.provides as string[] | undefined) ?? []).includes(capability)) continue
       const off = loaded.entry.id !== id
@@ -352,9 +370,11 @@ export class Loader {
   }
 
   /** The shell holds a secret that changed: the plugins it is for are told again. */
-  async secret(name: string, value: string): Promise<void> {
-    this.secrets[name] = value
-    const account = name.slice(0, name.lastIndexOf('.'))
-    for (const loaded of this.loaded.values()) if (this.account(loaded) === account) await this.run(loaded)
+  secret(name: string, value: string): Promise<void> {
+    return this.one(async () => {
+      this.secrets[name] = value
+      const account = name.slice(0, name.lastIndexOf('.'))
+      for (const loaded of this.loaded.values()) if (this.account(loaded) === account) await this.run(loaded)
+    })
   }
 }

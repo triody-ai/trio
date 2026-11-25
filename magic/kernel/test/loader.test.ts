@@ -129,3 +129,22 @@ test('a file that cannot be read as a plugin says so, and what ran before it goe
   assert.equal(row('broken')!.state, 'failed')
   await loader.stop()
 })
+
+test('changes asked for all at once are made one at a time, and all of them are made', async () => {
+  const { dir, loader, row } = await home()
+  await loader.start()
+  // As a window throws them: three models pointed elsewhere, a key, and a feature turned on, in one breath.
+  await Promise.all([
+    loader.configure('moss-asr', { server: 'http://a' }),
+    loader.configure('moss-vl', { server: 'http://b' }),
+    loader.configure('moss-tts', { server: 'http://c' }),
+    loader.secret('mosi.key', 'sk-moss'),
+    loader.enable('screen-talk', true),
+  ])
+  const saved = JSON.parse(await readFile(join(dir, 'config.json'), 'utf8')).plugins
+  const of = (id: string) => saved.find((entry: any) => entry.id === id)
+  assert.deepEqual(['moss-asr', 'moss-vl', 'moss-tts'].map((id) => of(id).config.server), ['http://a', 'http://b', 'http://c'])
+  assert.deepEqual(['moss-asr', 'moss-vl', 'moss-tts', 'screen-talk'].map((id) => !of(id).disabled), [true, true, true, true])
+  assert.deepEqual(row('screen-talk')!.needs.map((need) => need.from), ['moss-asr', 'moss-vl', 'moss-tts'])
+  await loader.stop()
+})
