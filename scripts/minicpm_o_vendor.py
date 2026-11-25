@@ -114,15 +114,15 @@ def main() -> None:
         costs.append(time.perf_counter() - t)
         # A unit as the backbone was given it: <unit>, the frame between its two tokens if the camera showed
         # one, the second's audio, and then what the backbone said of them.
-        at = max(i for i, x in enumerate(fed) if torch.is_tensor(x))
-        vectors = [x for x in fed[: at + 1] if torch.is_tensor(x)]
+        end = max(i for i, x in enumerate(fed) if torch.is_tensor(x))
+        vectors = [x for x in fed[: end + 1] if torch.is_tensor(x)]
         assert fed[0] == unit and fed[-1] == unit_end and len(vectors) == 1 + bool(pictures), f"second {k}: {fed[:6]}"
-        assert all(isinstance(x, int) for x in fed[at + 1 :]), f"second {k}: more than a second of audio in a unit"
-        heard.append(fed[at])
+        assert all(isinstance(x, int) for x in fed[end + 1 :]), f"second {k}: more than a second of audio in a unit"
+        heard.append(fed[end])
         if pictures:
             seen.append(vectors[0])
         spoken = codes[n] if len(codes) > n else None
-        units.append(([*fed[at + 1 :], unit], spoken, bool(out["end_of_turn"]), bool(out["is_listen"])))
+        units.append(([*fed[end + 1 :], unit], spoken, bool(out["end_of_turn"]), bool(out["is_listen"])))
         if not out["is_listen"]:
             print(f"{k:3d} {out['text']!r} {len(spoken or [])} codes{' .' if out['end_of_turn'] else ''}", flush=True)
     assert len({len(h) for h in heard}) == 1, f"seconds of {sorted({len(h) for h in heard})} vectors"
