@@ -15,6 +15,7 @@ lands, and none of them is published; what the outside reads is
 | [BENCH.md](BENCH.md) | 2026-11-10 | The ruler `cesium bench` reads from; the code cites its sections |
 | [PRODUCTION.md](PRODUCTION.md) | 2026-11-12 | What an engine owes the layers outside it: on time, or refused |
 | [WEBRTC.md](WEBRTC.md) | 2026-11-17 | A browser's call over WebRTC: why a WebSocket stutters across the internet |
+| [MAGIC.md](MAGIC.md) | 2026-11-25 | cesium-magic: a Mac app that shows Live Intelligence, a native shell and a kernel of plugins |
 
 A note that becomes true of the product is rewritten into `docs/`, not
 linked from it.
