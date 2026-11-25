@@ -11,13 +11,13 @@ enum Pictures {
         levels.mic = 0.7
         levels.voice = 0.85
 
-        func island(_ name: String, _ set: (IslandModel) -> Void) {
+        func island(_ name: String, at moment: Double = 42.3, _ set: (IslandModel) -> Void) {
             let model = IslandModel(levels: levels)
             model.notch = CGSize(width: 185, height: 32)
             set(model)
             let view = ZStack(alignment: .top) {
                 LinearGradient(colors: [Color(white: 0.32), Color(white: 0.2)], startPoint: .top, endPoint: .bottom)
-                IslandView(model: model, still: 42.3)
+                IslandView(model: model, still: moment)
             }
             .frame(width: 460, height: 230)
             save(view, directory.appendingPathComponent("island-\(name).png"))
@@ -27,7 +27,10 @@ enum Pictures {
         island("connecting") { $0.activity = Activity(id: 1, state: .connecting) }
         island("live") { $0.activity = call }
         levels.voice = 0
-        island("thinking") { $0.activity = call; $0.activity?.thinking = true }
+        // A ripple is a thing in time: three moments of it, a fifth of a second apart.
+        for (n, moment) in [42.3, 42.5, 42.7].enumerated() {
+            island("thinking-\(n + 1)", at: moment) { $0.activity = call; $0.activity?.thinking = true }
+        }
         levels.voice = 0.85
         island("open") { $0.activity = call; $0.swollen = true; $0.open = true }
         island("swollen") { $0.swollen = true }
