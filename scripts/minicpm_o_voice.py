@@ -40,6 +40,11 @@ def main() -> None:
 
     from stepaudio2 import Token2wav
 
+    # A card rounds a convolution's operands to eleven bits unless told not to (TF32).  The vocoder reads a pitch
+    # off its convolutions and sums it into a phase, so a turn recorded that way is a different wave of the
+    # same sound on any other device: what is written down here is to be matched anywhere.
+    torch.backends.cudnn.allow_tf32 = torch.backends.cuda.matmul.allow_tf32 = False
+
     voice = a.voice or str(Path(a.model) / "assets" / "HT_ref_audio.wav")
     t2w = Token2wav(str(Path(a.model) / "assets" / "token2wav"), n_timesteps=a.steps)
     t2w.stream_cache, t2w.hift_cache_dict = t2w.set_stream_cache(voice)
