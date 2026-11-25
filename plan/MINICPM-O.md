@@ -330,3 +330,34 @@ checkpoint 里的 ONNX，加载音色时用 onnxruntime 在 CPU 上各跑一次�
 4. 说话那一拍 250 ms 花在「麦克风到文字」上：主干一个 token 一步、每步等一轮调度。强制
    token 并进 chunk，或 `decode_steps`。
 5. `see`、服务（`assembly.py`、`catalog.py`、`calls.py` 的双工契约、`response.cancel`）、cookbook。
+
+## 第四轮：眼睛和服务端（2026-11-25）
+
+**眼睛接法改了，没有按本稿第 3 条做。** 本稿原来要主干按时钟读两条流（`cam` 和 `mic`）。实际
+做法：摄像头不是一条流。一帧属于它到达的那一秒，跟着那一秒的麦克风进来：server 每拍给的那
+一片麦克风（100 ms）后面带上这一拍之前摄像头送来的最新一帧。于是「有帧的一秒」和「没帧的
+一秒」是同一条流上同样的十个位置，感知节点（`Sense` = `Hear` + `See`）对前者多交 66 个向量
+（`<image>`、64、`</image>`），排在听到的十个之前，正是厂商 unit 的顺序。
+
+- 调度器只多了一个数：`Manifest::emit_beside`，窗节点一步可以在「一个位置一页」之外多交的页。
+- 帧属于哪一秒由它到达的位置决定，不需要第二个时钟；摄像头开关就是「帧来或不来」，不需要关流
+  再开；一秒里来两帧，看后一帧。
+- 仓库里 Qwen-Omni 的 `media` 流已经是这个形状（一条客户端流、一个编码节点）。
+- 代价：两个网络在一个 stepper 里，成本模型看到的是有帧/没帧的混合；`See` 仍是一个独立的
+  stepper（窗 66，读一条帧流），以后别的模型要单独的 `cam` 流时可以直接用。
+- 第 3 条（节点按时间读几条流）没有做，Qwen-Omni 的直播视频需要时再做。
+
+微型权重上：`See` 对厂商的移植 1.4e-6；一通带帧的电话（关、开、关，一秒两帧）与 `Reference`
+逐 token 相等。
+
+**服务端。** `calls.py` 的约定说全了（PersonaPlex 跟着改）：`duplex.open(voice, instructions)`
+按 stepper 给 prompts / sampling / conds，由 pipeline 对到节点；`duplex.words()` 给一个逐 token
+出字的读者（多 token 的汉字不再被拆开）；`duplex.paced` 说它的音频是否跟着麦克风的钟（PersonaPlex
+是，MiniCPM-o 不是，它的输出不带钟）；`Server.heard_rate` 与 `sample_rate` 分开，`session.created`
+带两个采样率和帧长。`input_image_buffer.append`（JPEG/PNG）在线程池里解码缩放，beat 每秒把最新
+一帧附在麦克风片上。目录多一行 `minicpm-o`，`assembly.minicpm_o`，cookbook 一页，
+`tests/serving/test_realtime_minicpm_o.py` 在 CPU 上用微型权重和不做数学的声带打一通电话。
+
+**没做的。** `response.cancel`（第 4 条的截断）；WebRTC 的视频轨；playground 通话页、LiveKit 插件、
+`bench/client.py` 还按 24 kHz / 1920 收发，没有读 `session.created`；`cesium bench minicpm-o`
+没有 workload；一个音色第一次被点到时在事件循环上加载（几秒，一次）。

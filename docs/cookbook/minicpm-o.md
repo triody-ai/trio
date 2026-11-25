@@ -14,9 +14,10 @@ the other calls'.
 - **A GPU.** Every number below was measured on one H200 141 GB, the
   backbone in bf16
   ([bench/results/minicpm-o](https://github.com/justkyriecai/cesium/tree/main/bench/results/minicpm-o)).
-  A call holds about 620 MB: 472 MB of the backbone's keys and values at a
-  context of 3200 positions, and 147 MB of the ear's. Smaller cards were
-  not measured.
+  A server sets aside about 1.35 GB a call: 1.2 GB of the backbone's keys
+  and values, a context of 8192 positions, and 147 MB of the ear's. The
+  calls measured below kept 3200 positions, 620 MB a call. Smaller cards
+  were not measured.
 - **The `minicpm-o` extra.** A voice is read from a recording by two ONNX
   models the checkpoint ships:
 
