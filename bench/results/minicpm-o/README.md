@@ -5,12 +5,15 @@ cesium says against the vendor's own loop. 2026-11-24 and 25, NUS Hopper,
 one H200 141 GB and the 12 cores that come with it (Xeon 8480+), the
 site's PyTorch container; `openbmb/MiniCPM-o-4_5` at `fb09628e`, bf16.
 
-**The two columns are not yet the same thing.** SGLang-Omni is the whole
-model: microphone in, waveform out. cesium has the ear, the backbone and
-the speech decoder; the waveform (flow and HiFT) is being written, and a
-call of cesium's ends at the speech decoder's codes. In the first round
-it had no ear either, and was given what the vendor's made of the
-microphone. What a column of cesium's says is of that much of the model.
+**From the third round on the two are the same thing**: the whole model,
+microphone in, waveform out, the flow in half precision and five Euler
+steps a chunk. SGLang-Omni keeps 64 calls on time. cesium keeps 112 with
+no unit late; asked for more it serves 119 to 144 of them on time and
+refuses the rest; with the checkpoint's own ten steps it keeps 96. In the
+first two rounds
+cesium's call ended at the speech decoder's codes (and in the first it had
+no ear, and was given what the vendor's made of the microphone): what a
+column of those says is of that much of the model.
 
 ## The call
 
@@ -180,6 +183,89 @@ hundredth unit is whole in 420 ms; SGLang-Omni's 64 calls, the whole
 model, have theirs in 830. The ear keeps thirty seconds of keys and values
 a call, 147 MB, and the levels above 160 were not run with it.
 
+## The third round: the whole model
+
+`cesium/run-7` to `run-13`. A call is the model whole: cesium's ear, the
+backbone, the speech decoder, and the flow and the vocoder that speak its
+codes (`flow.py`, `hift.py`, `wave.py`), a voice read from the checkpoint's
+reference recording (`voice.py`). Each is held to the vendor's on the real
+weights, against a turn of the vendor's `Token2wav` written down on a card
+(`scripts/minicpm_o_voice.py`): the flow's mel within 7e-6, the vocoder's
+waveform within 6e-4, the sound the stepper hands over of every unit
+within 1e-3 (`tests/models/test_minicpm_o_flow.py`,
+`test_minicpm_o_voice.py`); microphone to codes is still the vendor's loop
+token for token (`run-9/check-float32.json`). A unit that speaks is
+answered when its sound is handed over.
+
+The flow is in float16 and takes five Euler steps, which is what
+SGLang-Omni's `half` runs (`n_timesteps: 5` in its configs here); run 12
+is the checkpoint's own ten. Calls let in of those asked for, units late,
+and the lag of the median unit and of the hundredth, in ms:
+
+| asked | run 7: a turn a batch, 10 steps | run 8: turns together, 10 | run 9: a round by its workers, 5 | run 10: silence, and the vocoder | runs 11 and 13: a server its own size | run 12: 10 steps |
+|---|---|---|---|---|---|---|
+| 8 | 8, 8 of 720 (1.1%), 81 / 1088 | | | | | |
+| 64 | 8 let in | 53, 30 of 4770, 117 / 662 | 64, 40 of 5760, 119 / 542 | | | |
+| 96 | | 58, 39 of 5220, 132 / 825 | 88, 53 of 7920, 125 / 637 | 96, 1 of 8640, 135 / 569 | | **96, 11 of 8640, 132 / 726** |
+| 112 | | | | | **112, 0 of 10080, 138 / 576** | |
+| 120 | | | | | 119, 0 of 10710, 134 / 603 | |
+| 128 | | 65, **67 of 5850 (1.15%)** | 95, 72 of 8550, 133 / 802 | 124, 3 of 11160, 147 / 613 | 124, 0 of 11160, 138 / 593 | 96, 0 of 8640, 136 / 744 |
+| 136 | | | | | 123, 0 of 11070, 138 / 624 | |
+| 144 | | | | | 125, 5 of 11250, 140 / 614 | |
+| 152 | | | | | 144, 1 of 12960, 149 / 657 | |
+| 160 | | 69, 53 of 6210, 129 / 918 | 111, 73 of 9990, 134 / 870 | 121, 21 of 10890, 148 / 692 | | |
+| 192 | | | 116, 84 of 10440, 145 / 849 | | | |
+
+SGLang-Omni's best, the same model at the same five steps: 64 calls, 4 of
+5760 late, 88 / 830; at 72, 8.9% late. By its gate, which counts a level
+with a call refused as not held, cesium holds 112 and at ten steps 96;
+what it serves on time of a level it does not hold whole is 119 to 144.
+A question is answered, to the first sound, in 1.30 to 1.35 s at the
+median here (runs 11 and 13) and in 1.76 s there.
+
+9. **Every turn was a batch of its own** (`flow.py`). The flow ran
+   together only the turns that were as far along as each other with as
+   many codes to say, and calls do not begin together: 120 ms a turn, and
+   the door let in eight calls (run 7). A batch is now a row a turn, as
+   long as the longest, each told which keys and frames are its own; four
+   turns that are not alike make together what each makes alone, to 1e-4.
+10. **Five thousand launches a chunk** (`flow.py`, `graph.py`). The Euler
+    steps are sixteen blocks, twice over, a step: on the card 120 ms of
+    launching from Python whatever the rows, where a row's math is a
+    millisecond. Captured as a CUDA graph a batch size, a chunk is 45 ms
+    alone and sixty-four are 230. Run 8.
+11. **The door added up what runs at once** (`sched/door.rs`). A round was
+    the sum of every stepper's step, and the flow has a worker of its own:
+    the fifty-fourth call was refused by a machine whose two workers were
+    each half idle. A round is now a worker's steps added up, and the
+    longest of the workers. Run 9, with the five steps of the baseline.
+12. **A second of nothing was counted a second late** (`wave.py`). The
+    vendor speaks a turn's first unit once it has five codes; of one with
+    fewer the node handed over nothing, its codes went with the next
+    unit's, and the bench waited a second for a sound that was never due:
+    every late unit of run 9 is one of these, 1.2 to 1.8 s. Such a unit is
+    now what is heard of it, a second of silence. Run 10.
+13. **The vocoder ran a length at a time** (`hift.py`). Its convolutions
+    read both ways, so only frames of one length are a batch, and a turn's
+    first and last chunks are of any length: three hundred launches a turn,
+    ten milliseconds, which the door took for what a turn costs. It is a
+    graph a length now. Run 10: all 96 let in, one unit late.
+14. **A server made for 224 calls held 224 ears.** The ear keeps thirty
+    seconds of keys and values a call, 147 MB, set aside when the server
+    is made; the bench made one server for its largest level and ran every
+    level on it, and at 128 the door refused four calls for memory.
+    Runs 11 and 13 are every level on a server of its own size.
+
+What stops cesium now is the door, and what the door counts is real. It
+lets a call in if a round fits the beat with every call speaking at once,
+which a fifth of them do: the flow's worker is then 6 ms a call (the
+vocoder a turn at a time unless the turns are whole units, and what a turn
+keeps copied to the batch and back), 0.8 s of 124 calls' beat. What it
+lets in varies with what it has learnt of that slope, 124 to 144, and every
+level it let in was on time: the worst is 21 units late of 10890. Memory is
+the next wall, at about 146 calls of this context (3200 positions, 472 MB
+of keys and values a call, and the ear's 147).
+
 ## What the first round found
 
 1. **No call was let in** (`python/cesium/pipeline.py`). The backbone's
@@ -213,13 +299,19 @@ each is met.
 
 ## What is not known yet
 
-- cesium with a waveform. A call's codes are spoken by a flow model of 16
-  layers, ten steps of it twice over, and a vocoder: SGLang-Omni's own
-  count is 39 ms a unit that speaks, at five steps. Until cesium's runs,
-  its 160 and 224 are an upper bound on what the whole model will hold.
-- Where SGLang-Omni stops between 64 and 72; and where cesium stops at
-  all: at 224 calls the device's thread is three quarters busy and the
-  card a little over half.
-- Every level is one run.
-- The door foresees a round as a step of each stepper. A unit of this model
-  is up to fifty, and what the door lets in is bounded by memory alone.
+- Where SGLang-Omni stops between 64 and 72, and where cesium would if
+  the door let more in: at 144 calls the device's thread is three quarters
+  busy, the flow's 60%, and the card 72%.
+- Every level is one run, and the door's count moves with the run: 119,
+  124, 123, 125 and 144 let in of 120, 128, 136, 144 and 152 asked for.
+- What the whole model holds once a turn's vocoder is a batch whatever its
+  length, and what a turn's flow keeps (132 MB at five steps, 264 at ten)
+  is in the arena and not copied: neither is yet. The flow's memory is
+  torch's own, beside the arena, which is why these runs give the arena
+  0.75 to 0.82 of the card.
+- The door foresees a round as a step of each stepper with every call
+  speaking. A unit of this model is five steps of the speech decoder and
+  several of the backbone, and a fifth of the calls speak: it counts the
+  first too low and the second too high.
+- The eye (the camera's frames), and a server: these are calls on the
+  engine, not over a socket.
