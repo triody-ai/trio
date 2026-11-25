@@ -149,7 +149,8 @@ public final class Shell: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let folder = selftest?.home
             ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("cesium-magic")
         home.home = folder
-        kernel = Kernel(node: Shell.node(), main: Shell.kernelMain(), home: folder)
+        // What the kernel says of itself is kept beside its config; a self-test's is said aloud instead.
+        kernel = Kernel(node: Shell.node(), main: Shell.kernelMain(), home: folder, log: selftest == nil ? folder.appendingPathComponent("kernel.log") : nil)
         kernel.onMessage = { [weak self] in self?.handle($0) }
         kernel.onChunk = { [weak self] stream, _, data in
             guard let self, self.ports[stream] == "speaker" else { return }

@@ -83,16 +83,25 @@ test('a question asked aloud about the screen is put into words, asked of what w
   await done()
 })
 
-test('a voice at another rate is brought to the speaker\'s, and a screen that keeps still is shown again', async () => {
+test('a voice at another rate is brought to the speaker\'s, and a session that fills is begun again', async () => {
   const { fake, shell, messages, chunks, opened, done } = await lookingAt()
   fake.rate = 48000
   shell.send({ op: 'key', key: 'fn+s' })
   const [mic, screen, speaker] = [await opened('mic'), await opened('screen'), await opened('speaker')]
   await until(() => messages.find((m) => m.op === 'activity' && m.state === 'live'))
   shell.sendChunk(screen, { at: 100, data: new Uint8Array([0xff, 0xd8, 7]) })
-  // It answers as pictures arrive, so a picture arrives every second, the same one when nothing has changed.
-  await until(() => fake.pictures.length === 2, 4000)
+  await until(() => fake.pictures.length === 1)
+  // A screen that keeps still is not shown again and again: what the model has seen is all kept, and it can
+  // keep only so much.
+  await new Promise((resolve) => setTimeout(resolve, 1300))
+  assert.equal(fake.pictures.length, 1)
+
+  // When it has seen all it can hold, its session ends; another is begun with the screen as it is, and what
+  // is asked after that is asked of the new one.
+  fake.exhaust()
+  await until(() => fake.sockets.length === 2 && fake.pictures.length === 2, 6000)
   assert.deepEqual([...fake.pictures[1]], [0xff, 0xd8, 7])
+  assert.equal(messages.findLast((m) => m.op === 'activity')!.state, 'live') // and whoever is looking never knew
 
   let at = 200
   for (let n = 0; n < 25; n++) shell.sendChunk(mic, { at: (at += 0.02), data: loud(n) })

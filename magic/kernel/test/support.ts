@@ -173,6 +173,8 @@ export async function mosi(port = 0) {
     said: [] as any[], // what the watching session was told, in JSON
     pictures: [] as Buffer[],
     sockets: [] as WebSocket[],
+    /** End the session that is open, as MOSI does when it has seen all it can hold. */
+    exhaust: () => {},
     words: '这是什么？',
     rate: 24000,
   }
@@ -209,6 +211,10 @@ export async function mosi(port = 0) {
       const say = (event: object) => ws.send(JSON.stringify(event))
       let frame: number | undefined
       say({ type: 'session.created', configure_timeout_s: 180 })
+      fake.exhaust = () => {
+        say({ type: 'error', code: 'context_exhausted', message: 'the session has seen all it can hold' })
+        ws.close()
+      }
       ws.on('message', (data, binary) => {
         if (binary) {
           fake.pictures.push(data as Buffer)

@@ -179,9 +179,12 @@ does not hear itself is tried by ear.
   instructions, which PersonaPlex does read.
 - **A model on the Mac.** The server is one you run, at an address you
   give. cesium on Apple silicon is not fast enough for a call yet.
-- **Screen & Talk has not been run against MOSI.** Its three models are
-  written from MOSI's references and tested against a server written from
-  the same. MOSI transcribes a file and not a stream, so what you say is
-  sent when you pause, and the answer begins a pause and a round trip
-  later.
+- **Screen & Talk is slower than Talk.** MOSI transcribes a file and not a
+  stream, so what you say is sent when you pause, and the answer begins a
+  pause and a round trip later. Its three models have answered MOSI's own
+  services (`cesium-magic --selftest keys screen-talk --voice FILE` asks a
+  question that was recorded, of a screen that is made up, with the keys
+  in the keychain); with a real microphone and a real screen it is tried
+  by hand. What the kernel says of itself, and why a plugin failed, is in
+  `kernel.log` beside the config.
 - **`chat`**, and the other ports of the body ([plan/MAGIC.md](../plan/MAGIC.md)).

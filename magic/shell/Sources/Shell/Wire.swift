@@ -85,15 +85,31 @@ public final class Kernel {
     private let node: URL?
     private let main: URL
     private let home: URL
+    /// Where what the kernel says of itself is kept: why a plugin failed is there, for whoever asks afterwards.
+    private let log: URL?
     private var process: Process?
     private var input: FileHandle?
     private let writing = DispatchQueue(label: "magic.kernel.write")
     private var restarts = 0
 
-    public init(node: URL?, main: URL, home: URL) {
+    public init(node: URL?, main: URL, home: URL, log: URL? = nil) {
         self.node = node
         self.main = main
         self.home = home
+        self.log = log
+    }
+
+    /// The log, open to be added to; begun again when it has grown long.
+    private func logged() -> FileHandle? {
+        guard let log else { return nil }
+        let fm = FileManager.default
+        try? fm.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let size = (try? fm.attributesOfItem(atPath: log.path)[.size] as? Int) ?? 0
+        if size == 0 || size > 512 * 1024 { fm.createFile(atPath: log.path, contents: nil) }
+        let handle = try? FileHandle(forWritingTo: log)
+        _ = try? handle?.seekToEnd()
+        try? handle?.write(contentsOf: Data("--- started \(Date())\n".utf8))
+        return handle
     }
 
     public func start() {
@@ -108,7 +124,7 @@ public final class Kernel {
         process.environment = ProcessInfo.processInfo.environment.merging(["MAGIC_HOME": home.path]) { $1 }
         process.standardInput = stdin
         process.standardOutput = stdout
-        process.standardError = FileHandle.standardError
+        process.standardError = logged() ?? FileHandle.standardError
         var decoder = Decoder()
         stdout.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let bytes = handle.availableData
