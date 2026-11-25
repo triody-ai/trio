@@ -16,6 +16,7 @@ from support.minicpm_o import (
     LISTEN,
     TURN_EOS,
     UNIT,
+    Ear,
     Reference,
     make,
 )
@@ -173,3 +174,77 @@ def test_calls_at_once_are_each_the_vendors(tmp_path):
         assert said(got, "omni.text") == text
         assert said(got, "speech.s3") == codes
         assert sum(e.kind == "paused" for e in got) == turns
+
+
+class Kept(Stepper):
+    """Reads what the ear wrote and keeps it: the vectors of every second, by session."""
+
+    manifest = Manifest(name="kept", stride=HEARD, max_num_batched_tokens=1 << 20, max_batch_size=8)
+
+    def __init__(self, width: int):
+        self.width, self.got = width, {}
+
+    def bind(self, b: Binding) -> None:
+        self.pages = b.arena.pages(b.arena.named["hear.emit"], (self.width,), torch.float32)
+
+    def step(self, steps):
+        for r in steps:
+            ids = [p for pos, _, (_, _, pages) in r.elements if pos >= r.to_pos - r.fresh for p in pages]
+            if ids:
+                idx = torch.tensor(ids)
+                self.got.setdefault(r.session, []).append(
+                    self.pages[idx // self.pages.shape[1], idx % self.pages.shape[1]].clone()
+                )
+        return [[] for _ in steps]
+
+
+def a_voice(seconds: float, seed: int, loud: float = 0.1) -> torch.Tensor:
+    """Sound, quiet and then louder, so that what a frame is clipped at moves as the call goes on."""
+    n = int(seconds * 16000)
+    g = torch.Generator().manual_seed(seed)
+    swell = torch.linspace(0.05, 1.0, n) ** 2
+    return (torch.randn(n, generator=g) * loud * swell + 0.02 * torch.sin(torch.arange(n) * 0.05)).clamp(-1, 1)
+
+
+def test_the_ear_is_the_vendors(tmp_path):
+    """Two calls heard at once, one begun seconds after the other, a tenth of a second at a time, for longer than
+    the thirty seconds the encoder keeps and the thirty the frames are clipped by: every second's vectors are
+    the vendor's, and so is a reference voice's."""
+    make(tmp_path)
+    hear, kept = mo.Hear(str(tmp_path), dtype=torch.float32, slots=4), Kept(HIDDEN)
+    engine = Engine("cpu", memory=64 * MB, chunk_bytes=chunk_for([hear, kept]))
+    engine.add(hear)
+    engine.add(kept)
+    p = pipeline.Pipeline()
+    p.output(p.add("kept", p.add("hear", p.input("mic", 64), outputs=("heard",), buffer=64), outputs=("none",)))
+    voices = [a_voice(43, seed=1), a_voice(33, seed=2, loud=0.3)]
+    events = [[], []]
+    sessions = [None, None]
+    late = 7  # seconds the second call begins after the first
+    for second in range(43):
+        for c, voice in enumerate(voices):
+            k = second - late * c
+            if not 0 <= k < len(voice) // 16000:
+                continue
+            if sessions[c] is None:
+                sessions[c] = engine.open(p, {}, {}, on_event=events[c].append)
+            pcm = (voice[k * 16000 : (k + 1) * 16000] * 32768).round().clamp(-32768, 32767).to(torch.int16)
+            for tenth in pcm.view(10, 1600):
+                engine.append(sessions[c], "mic", [(("bytes", tenth.numpy().tobytes()), 1)])
+        drive(engine)
+    for session in sessions:
+        engine.close(session, "mic")
+    drive(engine)
+    for c, voice in enumerate(voices):
+        assert events[c][-1] == ("finished", sessions[c])
+        ear = Ear(tmp_path)
+        heard = (voice * 32768).round().clamp(-32768, 32767) / 32768
+        got = kept.got[sessions[c]]
+        assert len(got) == len(voice) // 16000
+        for k, mine in enumerate(got):
+            want = ear.second(heard[k * 16000 : (k + 1) * 16000])
+            assert mine.shape == want.shape == (HEARD, HIDDEN)
+            torch.testing.assert_close(mine, want, atol=2e-4, rtol=2e-4, msg=f"call {c}, second {k}")
+    assert not hear.calls and len(hear.free) == 4
+    reference = a_voice(6.3, seed=5)
+    torch.testing.assert_close(hear.voice(reference.numpy()), Ear(tmp_path).voice(reference), atol=2e-4, rtol=2e-4)

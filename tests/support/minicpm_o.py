@@ -45,6 +45,15 @@ BAD = [3, 4, UNIT, UNIT_END]
 SPEECH_HIDDEN, SPEECH_TEXT, AUDIO_BOS, CODES = 32, 140, 130, 40
 #: Positions a second of the microphone is to the backbone.
 HEARD = 10
+#: The audio encoder: Whisper's, small, with the positions the real one has (its thirty seconds are a rule).
+EAR = {
+    "d_model": 32,
+    "encoder_layers": 2,
+    "encoder_attention_heads": 4,
+    "encoder_ffn_dim": 48,
+    "num_mel_bins": 80,
+    "max_source_positions": 1500,
+}
 
 
 def make(path, eager: float = 1.0) -> dict:
@@ -93,7 +102,18 @@ def make(path, eager: float = 1.0) -> dict:
         llm.lm_head.weight[[LISTEN, SPEAK, CHUNK_EOS, TURN_EOS]] *= eager
         parts["head_code"].parametrizations.weight.original0.mul_(8)
     proj = parts["projector_semantic"]
+    ear = transformers.WhisperModel(
+        transformers.WhisperConfig(**EAR, decoder_layers=1, decoder_ffn_dim=8, decoder_attention_heads=4)
+    ).encoder
+    heard = torch.nn.ModuleDict(
+        {"linear1": torch.nn.Linear(EAR["d_model"], HIDDEN), "linear2": torch.nn.Linear(HIDDEN, HIDDEN)}
+    )
+    with torch.no_grad():
+        # Whisper's positions are a fixed table of sines; the checkpoint's are learned, and are read as such.
+        ear.embed_positions.weight.copy_(torch.randn_like(ear.embed_positions.weight) * 0.5)
     state = {f"llm.{k}": v for k, v in llm.state_dict().items()}
+    state |= {f"apm.{k}": v for k, v in ear.state_dict().items()}
+    state |= {f"audio_projection_layer.{k}": v for k, v in heard.state_dict().items()}
     state |= {f"tts.model.{k}": v for k, v in tts.state_dict().items()}
     state |= {
         "tts.emb_text.weight": parts["emb_text"].weight,
@@ -110,6 +130,8 @@ def make(path, eager: float = 1.0) -> dict:
     config = {
         **llm.config.to_dict(),
         "model_type": "minicpmo",
+        "audio_config": EAR,
+        "audio_pool_step": 5,
         "tts_config": {
             "hidden_size": SPEECH_HIDDEN,
             "intermediate_size": 48,
@@ -126,6 +148,110 @@ def make(path, eager: float = 1.0) -> dict:
     (path / "added_tokens.json").write_text(json.dumps(ADDED))
     (path / "tokenizer_config.json").write_text(json.dumps({"bad_token_ids": BAD}))
     return {"llm": llm, "tts": tts, **parts}
+
+
+class Ear:
+    """The vendor's streaming audio encoder (`processing_minicpmo.StreamingMelProcessorExact`, `MiniCPMO.
+    get_audio_embedding_streaming`, `MiniCPMWhisperEncoder`) over a checkpoint `make` wrote, the slow way that is
+    plainly the same: the frames of everything kept of the call are made again every second, and the encoder
+    runs over all its positions since it last began again, each second seeing itself and those before it, with
+    no keys or values kept."""
+
+    def __init__(self, path):
+        from safetensors.torch import load_file
+        from transformers.audio_utils import mel_filter_bank
+
+        w = load_file(str(path / "model.safetensors"))
+        self.w = {k.removeprefix("apm."): v.float() for k, v in w.items() if k.startswith("apm.")}
+        self.out = {
+            k.removeprefix("audio_projection_layer."): v.float() for k, v in w.items() if "audio_projection" in k
+        }
+        self.filters = torch.from_numpy(
+            mel_filter_bank(201, 80, 0.0, 8000.0, 16000, norm="slaney", mel_scale="slaney")
+        ).float()
+        self.heard = torch.zeros(0)  # given and not yet read
+        self.kept = torch.zeros(0)  # read, thirty seconds at most
+        self.base = self.seconds = self.frame = 0
+        self.positions: list[torch.Tensor] = []  # of every second since the encoder began again
+
+    def frames(self, wave: torch.Tensor) -> torch.Tensor:
+        """Log-mel frames [80, T] of samples, a frame centred on every 160th, the last dropped."""
+        spectrum = torch.stft(
+            wave, 400, 160, window=torch.hann_window(400), center=True, pad_mode="reflect", return_complex=True
+        )
+        return (self.filters.T @ spectrum.abs().square()).clamp_min(1e-10).log10()[:, :-1]
+
+    def encode(self, x: torch.Tensor, chunk: int) -> torch.Tensor:
+        """Positions [T, width], told where they are, through the layers: a position sees its `chunk` and before."""
+        w, heads = self.w, EAR["encoder_attention_heads"]
+
+        def split(t: torch.Tensor) -> torch.Tensor:
+            return t.view(t.shape[0], heads, -1).transpose(0, 1)
+
+        at = torch.arange(len(x))
+        hidden = (at[None, :] >= (at[:, None] // chunk + 1) * chunk).float() * -1e30
+        for i in range(EAR["encoder_layers"]):
+            p = f"layers.{i}."
+            a = F.layer_norm(x, x.shape[-1:], w[p + "self_attn_layer_norm.weight"], w[p + "self_attn_layer_norm.bias"])
+            q = F.linear(a, w[p + "self_attn.q_proj.weight"], w[p + "self_attn.q_proj.bias"])
+            k = F.linear(a, w[p + "self_attn.k_proj.weight"])
+            v = F.linear(a, w[p + "self_attn.v_proj.weight"], w[p + "self_attn.v_proj.bias"])
+            scores = split(q) @ split(k).transpose(1, 2) / (x.shape[-1] // heads) ** 0.5 + hidden
+            out = (scores.softmax(dim=-1) @ split(v)).transpose(0, 1).reshape(x.shape)
+            x = x + F.linear(out, w[p + "self_attn.out_proj.weight"], w[p + "self_attn.out_proj.bias"])
+            a = F.layer_norm(x, x.shape[-1:], w[p + "final_layer_norm.weight"], w[p + "final_layer_norm.bias"])
+            x = x + F.linear(
+                F.gelu(F.linear(a, w[p + "fc1.weight"], w[p + "fc1.bias"])), w[p + "fc2.weight"], w[p + "fc2.bias"]
+            )
+        return F.layer_norm(x, x.shape[-1:], w["layer_norm.weight"], w["layer_norm.bias"])
+
+    def convolve(self, mel: torch.Tensor) -> torch.Tensor:
+        w = self.w
+        x = F.gelu(F.conv1d(mel[None], w["conv1.weight"], w["conv1.bias"], padding=1))
+        return F.gelu(F.conv1d(x, w["conv2.weight"], w["conv2.bias"], stride=2, padding=1))[0].T
+
+    def project(self, x: torch.Tensor) -> torch.Tensor:
+        y = F.linear(
+            F.relu(F.linear(x, self.out["linear1.weight"], self.out["linear1.bias"])),
+            self.out["linear2.weight"],
+            self.out["linear2.bias"],
+        )
+        return y.view(-1, 5, y.shape[-1]).mean(dim=1)
+
+    @torch.no_grad()
+    def second(self, new: torch.Tensor) -> torch.Tensor:
+        """A second of the microphone, 16000 samples in [-1, 1]: the ten vectors the backbone reads of it."""
+        self.heard = torch.cat([self.heard, new])
+        if self.seconds == 0:
+            self.heard = torch.cat([torch.zeros(16560 - len(self.heard)), self.heard])
+        n = 16480 if self.seconds == 0 else 16000
+        self.kept, self.heard = torch.cat([self.kept, self.heard[:n]]), self.heard[n:]
+        if len(self.kept) >= 480000:
+            self.kept, self.base = self.kept[160000:], self.base + 1000
+        logm = self.frames(self.kept)
+        floor = -10.0 if len(self.kept) < 80000 else logm.max() - 8.0
+        first = max(0, self.frame - 2)
+        mel = (
+            torch.maximum(logm[:, first - self.base : self.frame + 102 - self.base], torch.as_tensor(floor)) + 4.0
+        ) / 4.0
+        self.frame += 100
+        x = self.convolve(mel)
+        past = 50 * len(self.positions)
+        if past and past + len(x) >= 1500:
+            self.positions, past = [], 0
+        x = x[(0 if self.seconds == 0 else 1) : -1]
+        self.positions.append(x + self.w["embed_positions.weight"][past : past + 50])
+        self.seconds += 1
+        return self.project(self.encode(torch.cat(self.positions), 50)[-50:])
+
+    @torch.no_grad()
+    def voice(self, wave: torch.Tensor) -> torch.Tensor:
+        """A reference voice whole, as a prompt holds it: the vendor's `get_audio_embedding`."""
+        logm = self.frames(torch.cat([wave, torch.zeros(480000 - len(wave))]))
+        mel = (torch.maximum(logm, logm.max() - 8.0) + 4.0) / 4.0
+        x = self.convolve(mel[:, : -(-len(wave) // 160)])
+        x = self.encode(x + self.w["embed_positions.weight"][: len(x)], 50)
+        return self.project(x[: ((len(x) - 5) // 5 + 1) * 5])
 
 
 class Reference:
