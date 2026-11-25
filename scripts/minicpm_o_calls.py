@@ -1,10 +1,10 @@
 """MiniCPM-o 4.5 calls on cesium's engine: held to the vendor's loop token for token, then read as SGLang-Omni's are.
 
-What cesium has of MiniCPM-o today is the ear, the backbone and the speech decoder; what makes a waveform is not
-written yet, and a call ends at the speech decoder's codes.  With `--mic` a call is its microphone, PCM16 at
-16 kHz, and the ear is cesium's.  Without, it is given as the backbone reads one (`heard`: ten vectors a second,
-what the vendor's audio encoder made of the microphone, written down by scripts/minicpm_o_vendor.py), and `Heard`
-stands in for the ear and does no math.  Every number below is of that much of the model and no more.
+A call is its microphone, PCM16 at 16 kHz, heard by cesium's ear (`--mic`), and its answer the waveform cesium's
+flow and vocoder make of the speech decoder's codes (`--wave`): the whole model.  Without `--mic` a call is
+given as the backbone reads one (`heard`: ten vectors a second, what the vendor's audio encoder made of the
+microphone, written down by scripts/minicpm_o_vendor.py) and `Heard` stands in for the ear and does no math;
+without `--wave` it ends at the codes.  A result says which it was (`scope`).
 
     check   one call, greedy, a second at a time: `omni.text` and `speech.s3` against the vendor's.  The vendor
             never speaks a unit that ends a turn and then listens, and leaves its speech decoder in the turn
@@ -135,14 +135,20 @@ def served(a, call: dict, dtype: torch.dtype, sessions: int):
     omni = mo.Omni(a.model, dtype=dtype, max_batch_size=sessions, context=a.context)
     speech = Speech(a.model, dtype=dtype, max_batch_size=sessions)
     ear = Ear(a.model, dtype=dtype, slots=sessions) if a.mic else Heard(call["heard"].shape[-1], dtype, sessions)
-    steppers = [ear, omni, speech]
-    engine = Engine(a.device, chunk_bytes=chunk_for(steppers))
+    flow = {"dtype": getattr(torch, a.flow_dtype), "slots": min(sessions, a.flow_rows), "steps": a.steps}
+    wave = mo.Wave(a.model, **flow) if a.wave else None
+    steppers = [ear, omni, speech, *([wave] if wave else [])]
+    engine = Engine(a.device, a.memory, chunk_for(steppers))
     for s in steppers:
         engine.add(s)
     p = pipeline.minicpm_o()
-    p.nodes.pop()  # no waveform yet: the codes are the output
-    p.streams = [s for s in p.streams if s.name != "flow.pcm"]
-    p.outputs = [p.stream("omni.text"), p.stream("speech.s3")]
+    if wave is None:
+        p.nodes.pop()  # no waveform: the codes are where the call ends
+        p.streams = [s for s in p.streams if s.name != "flow.pcm"]
+    else:
+        wave.voice("voice", mo.voice.read(reference(a), wave.models))
+        torch.cuda.empty_cache()  # what loading the voice took and gave back is the calls', not torch's
+    p.outputs = [p.stream(name) for name in ("omni.text", "speech.s3", *(["flow.pcm"] if wave else []))]
     omni.voices["voice"] = ear.voice(reference(a)).float().cpu() if a.mic else call["voice"]
     prompt = omni.prompt(call["before"], "voice", tuple(call["after"]))
     return engine, p, omni, speech, prompt, ear
@@ -156,7 +162,7 @@ def open_call(engine, p, omni, speech, prompt, on_event, greedy: bool = False, c
         {"omni": ("tokens", tokens), "speech": ("tokens", [])},
         {"omni": {**omni.sampling, **cold}, "speech": {**speech.sampling, **cold}},
         clocks={"mic": clock} if clock else None,
-        conds={"omni": cond},
+        conds={"omni": cond, **({"flow": cond} if "flow.pcm" in [s.name for s in p.outputs] else {})},
         on_event=on_event,
     )
 
@@ -448,11 +454,16 @@ def level(a, n: int, seconds: int, engine, p, omni, speech, prompt, slices: list
         units = units_of(tokens_of(c.events, "omni.text"), t)
         stops = speech.stops.get(c.session, [])
         codes = tokens_of(c.events, "speech.s3")
+        sound = [(at, e.len) for at, e in c.events if e.kind == "output" and e.stream == "flow.pcm"]
+        heard = codes if not a.wave else sound
         mine, s = [], 0
         for k, (at, _, spoken) in enumerate(units):
             if spoken:
                 # Its codes are whole when the decoder stopped; a unit still being spoken is not answered.
                 at = max(at, stops[s]) if s < len(stops) else math.inf
+                if a.wave:
+                    # And it is answered when the sound of those codes is handed over: the first after them.
+                    at = next((t for t, _ in sound if t >= at), math.inf)
                 s += 1
             if at < math.inf:
                 mine.append(at - (t0 + c.start + (k + 1) * UNIT))
@@ -465,7 +476,7 @@ def level(a, n: int, seconds: int, engine, p, omni, speech, prompt, slices: list
         for q, (_, end) in enumerate(questions):
             since = t0 + c.start + end
             until = t0 + c.start + (questions[q + 1][0] if q + 1 < len(questions) else seconds)
-            first = next((at for at, _ in codes if since < at <= until), None)
+            first = next((at for at, _ in heard if since < at <= until), None)
             asked.append(None if first is None else round(first - since, 4))
         delays += asked
         read.append(
@@ -492,9 +503,9 @@ def level(a, n: int, seconds: int, engine, p, omni, speech, prompt, slices: list
     }
     return {
         "engine": "cesium",
-        "scope": "the ear, the backbone and the speech decoder; no waveform is made"
-        if a.mic
-        else "the backbone and the speech decoder; the audio encoder's vectors are given, no waveform is made",
+        "scope": ("the ear, " if a.mic else "the audio encoder's vectors given, ")
+        + "the backbone, the speech decoder"
+        + (f", the flow of {a.steps} steps in {a.flow_dtype} and the vocoder" if a.wave else "; no waveform is made"),
         "workload": {
             "sessions": n,
             "seconds": seconds,
@@ -520,7 +531,11 @@ def level(a, n: int, seconds: int, engine, p, omni, speech, prompt, slices: list
             "lag_ms": quantiles(steady),
         },
         "response_delay_ms": quantiles([d for d in delays if d is not None])
-        | {"questions": len(delays), "unanswered": sum(d is None for d in delays), "to": "the first code of speech"},
+        | {
+            "questions": len(delays),
+            "unanswered": sum(d is None for d in delays),
+            "to": "the first sound" if a.wave else "the first code of speech",
+        },
         "codes_s": round(codes_total / mo.RATE, 1),
         "speaking_units_fraction": spoke / max(1, len(lags)),
         "spoken_units": spoke,
@@ -617,6 +632,11 @@ def main() -> None:
         )
         s.add_argument("--dtype", default="bfloat16", choices=["float32", "bfloat16"])
         s.add_argument("--device", default="cuda")
+        s.add_argument("--wave", action="store_true", help="the codes spoken, by cesium's flow and vocoder")
+        s.add_argument("--steps", type=int, default=10, help="the flow's Euler steps; the checkpoint's own is 10")
+        s.add_argument("--flow-dtype", default="float32", choices=["float32", "float16", "bfloat16"])
+        s.add_argument("--flow-rows", type=int, default=64, help="the most turns the flow speaks as one batch")
+        s.add_argument("--memory", type=float, default=0.9, help="the arena's share of the device")
         s.add_argument(
             "--mic", type=Path, help="the call's microphone, PCM16 at 16 kHz with no header: heard by cesium's ear"
         )

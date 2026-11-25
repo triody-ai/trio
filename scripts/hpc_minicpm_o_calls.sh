@@ -17,6 +17,10 @@
 # for token, in the vendor's precision, and read against it in the precision it serves in.  Then LEVELS calls at
 # once, a level a result in bench/results/minicpm-o/cesium/ (scripts/minicpm_o_calls.py says what is and is not
 # measured).  EAR=1: the microphone is heard by cesium's ear; without, the vendor's vectors of it are given.
+# WAVE=1: the codes are spoken by cesium's flow (STEPS Euler steps, in FLOW: float32, float16; at most ROWS
+# turns a batch) and vocoder; without, a call ends at them.  WHAT=tests-...: first the model's tests on the
+# checkpoint, against the vendor's voice as scripts/minicpm_o_voice.py wrote it down (VOICE).
+# MEMORY: the arena's share of the card; what a turn's flow keeps is not in the arena yet, and wants room.
 #
 # The vendor's loop runs in a venv of its own, on the container's torch, made once on the login node:
 #   python -m venv --system-site-packages $SCRATCH/venvs/minicpmo && . $SCRATCH/venvs/minicpmo/bin/activate \
@@ -40,7 +44,7 @@ if [ "${1:-}" != _inside ]; then
         --env HF_HOME=$S/hf,HF_HUB_OFFLINE=1,XDG_CACHE_HOME=$S/.cache,TORCH_HOME=$S/.cache/torch,TRITON_CACHE_DIR=$S/.cache/triton \
         --env TMPDIR=$S/tmp,TRITON_LIBCUDA_PATH=/.singularity.d/libs,CARGO_TARGET_DIR=$S/target-minicpm,CARGO_HOME=$S/.cargo,RUSTUP_HOME=$S/.rustup \
         --env MODEL=$MODEL,LEVELS=$LEVELS,DTYPE=$DTYPE,CONTEXT=$CONTEXT,WHAT=$WHAT,OUT=$OUT,WORK=$WORK,CALL=$CALL,LIKE=$LIKE,MIC=$MIC,REPO=$REPO \
-        --env VENV=$S/venvs/cesium,VENDOR=$S/venvs/minicpmo,CARGO=$S/.cargo/bin,PBS_JOBID=${PBS_JOBID:-},S=$S,PROFILE=${PROFILE:-},EAR=${EAR:-} \
+        --env VENV=$S/venvs/cesium,VENDOR=$S/venvs/minicpmo,CARGO=$S/.cargo/bin,PBS_JOBID=${PBS_JOBID:-},S=$S,PROFILE=${PROFILE:-},EAR=${EAR:-},WAVE=${WAVE:-},STEPS=${STEPS:-10},FLOW=${FLOW:-float32},ROWS=${ROWS:-64},MEMORY=${MEMORY:-0.9},VOICE=${VOICE:-$S/jobs/minicpm-o/voice.pt} \
         "$img" bash "$WORK/hpc_minicpm_o_calls.sh" _inside
 fi
 
@@ -55,6 +59,11 @@ export PYTHONPATH=$REPO/python CESIUM_COMMIT=$(git rev-parse --short HEAD)$(git 
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
 python -c "import cesium, torch, transformers; print(cesium.__file__, torch.__version__, transformers.__version__)"
 
+case $WHAT in *tests*)
+    echo "== the model's tests, on the checkpoint"
+    CESIUM_MINICPM_O=$MODEL CESIUM_MINICPM_O_VOICE=$VOICE PYTHONPATH=$REPO/python:$REPO/tests python -m pytest -q -m model \
+        tests/models/test_minicpm_o_flow.py tests/models/test_minicpm_o_voice.py 2>&1 | tail -15 ;;
+esac
 case $WHAT in *vendor*)
     echo "== the vendor's loop"
     "$VENDOR/bin/python" "$WORK/minicpm_o_vendor.py" --model "$MODEL" --mic "$MIC" --out "$CALL" --greedy --dtype float32 2>&1 \
@@ -65,7 +74,7 @@ esac
 case $WHAT in *check*)
     for dtype in float32 bfloat16; do
         echo "== cesium held to it, $dtype"
-        python "$WORK/minicpm_o_calls.py" check --model "$MODEL" --call "$CALL" --dtype $dtype ${EAR:+--mic "$MIC"} --out "$OUT/check-$dtype.json" 2>&1 \
+        python "$WORK/minicpm_o_calls.py" check --model "$MODEL" --call "$CALL" --dtype $dtype ${EAR:+--mic "$MIC"} ${WAVE:+--wave --steps $STEPS --flow-dtype $FLOW --flow-rows $ROWS} --memory "$MEMORY" --out "$OUT/check-$dtype.json" 2>&1 \
             | grep -v "Warning\|warn(" | tail -60
         echo "== exit ${PIPESTATUS[0]}"
     done ;;
@@ -73,7 +82,7 @@ esac
 case $WHAT in *calls*)
     echo "== calls"
     # PROFILE=1: where every thread's time went, sampled (n<N>.stacks.txt beside a level's result).
-    python "$WORK/minicpm_o_calls.py" calls ${PROFILE:+--profile} ${EAR:+--mic "$MIC"} --model "$MODEL" --call "$CALL" --dtype "$DTYPE" --levels "$LEVELS" --context "$CONTEXT" \
+    python "$WORK/minicpm_o_calls.py" calls ${PROFILE:+--profile} ${EAR:+--mic "$MIC"} ${WAVE:+--wave --steps $STEPS --flow-dtype $FLOW --flow-rows $ROWS} --memory "$MEMORY" --model "$MODEL" --call "$CALL" --dtype "$DTYPE" --levels "$LEVELS" --context "$CONTEXT" \
         ${LIKE:+--like "$LIKE"} --out "$OUT" --note "commit=$CESIUM_COMMIT" --note "model_revision=$REVISION" --note "job=${PBS_JOBID:-}" 2>&1 \
         | grep --line-buffered -v "Warning\|warn(" ;;
 esac
