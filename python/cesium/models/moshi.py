@@ -481,6 +481,8 @@ class Moshi(Stepper):
             "manual_function_calls": False,
             "auto_tool_reply_generation": False,
         }
+        #: A frame of the model's audio leaves for every frame of microphone, on the microphone's clock.
+        self.paced = True
         #: The token that ends a conversation, and the text's default sampling.
         self.end_token = self.cfg.text_initial
         self.sampling = {**SAMPLING, "eos": [self.end_token]}
@@ -521,6 +523,17 @@ class Moshi(Stepper):
         if not (text.startswith("<system>") and text.endswith("<system>")):
             text = f"<system> {text} <system>"
         return self._tokenizer.encode(text)
+
+    def open(self, voice: str, instructions: str = "") -> tuple[dict, dict, dict]:
+        """A call in `voice`, the model told it is `instructions`: the prompts, the sampling and the conds it is
+        opened with, each by the stepper it is for.  The model is the one that is told anything."""
+        prompt, cond = self.prompt(voice, instructions)
+        name = self.manifest.name
+        return {name: ("tokens", prompt)}, {name: dict(self.sampling)}, {name: cond}
+
+    def words(self):
+        """A call's text as it is read out: what gives each token's piece of a word."""
+        return self.piece
 
     def piece(self, token: int) -> str:
         """A text token as the word (or part) it is, a space where the tokenizer marks one."""

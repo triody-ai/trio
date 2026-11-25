@@ -251,7 +251,7 @@ async def offer(server: Server, request: Request) -> Response:
         return refuse("the offer has no audio to call with")
 
     pc = RTCPeerConnection(await configuration(server))
-    voice, rate = Voice(server.sample_rate), server.sample_rate
+    voice, rate = Voice(server.sample_rate), server.heard_rate or server.sample_rate
     call = Call(server, pc, voice, session)
 
     @pc.on("track")  # said as the offer is read: before it is
