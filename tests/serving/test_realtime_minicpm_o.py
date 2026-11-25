@@ -145,6 +145,10 @@ def test_what_a_calls_camera_shows_is_seen_a_frame_a_second(calls, monkeypatch):
             if event["type"] == "error":
                 refused = event
         assert refused["error"]["code"] == "invalid_event"
+        # And a call may ask the model to stop speaking: it is told it was asked, and the call goes on.
+        ws.send_json({"type": "response.cancel"})
+        while ws.receive_json()["type"] != "response.cancelled":
+            pass
         ws.send_json({"type": "input_audio_buffer.commit"})
         while ws.receive_json()["type"] != "response.done":
             pass

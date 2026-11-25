@@ -124,6 +124,11 @@ class Line:
             self.hang_up()
         elif kind == "input_image_buffer.append" and on_a_call and hasattr(self.duplex, "frame"):
             await self.see(msg)
+        elif kind == "response.cancel" and on_a_call and hasattr(self.duplex, "cancel"):
+            # The model is asked to end its turn, and the client told it was: what was said already is the
+            # client's to stop playing.
+            self.duplex.cancel(self.call.id)
+            await self.wire.send_text(json.dumps({"type": "response.cancelled"}))
         elif kind in ("input_audio_buffer.append", "input_audio_buffer.commit", "input_image_buffer.append"):
             if kind == "input_image_buffer.append" and on_a_call:
                 await _say(self.wire, _error("not_supported", "this model does not see: it is sent audio alone"))

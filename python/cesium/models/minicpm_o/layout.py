@@ -91,15 +91,24 @@ class Unit:
     closing: bool = False
     #: The tokens it drew last, for the penalty on repeating them.
     recent: deque = field(default_factory=lambda: deque(maxlen=RECENT))
+    #: It was asked to stop speaking (`Omni.cancel`), and has not begun a unit since.
+    asked_to_stop: bool = False
+    #: This unit is the one it stops with: it says the turn is over, and listens.
+    stopping: bool = False
 
     def begin(self) -> None:
-        """A new unit: the world's next second has been read."""
+        """A new unit: the world's next second has been read.  A turn it was asked to stop ends with this
+        unit; asked while it was listening, there is nothing to stop."""
         self.said, self.text, self.closing = 0, [], False
+        self.stopping, self.asked_to_stop = self.asked_to_stop and not self.ended, False
 
     def forced(self, fed: int, t: Tokens) -> int | None:
         """The token that follows `fed` whatever the logits say, if one does."""
         if self.closing:
             return t.unit if fed == t.unit_end else t.unit_end
+        if self.stopping:
+            # As the model ends a turn of its own accord: `<|turn_eos|>`, and then it may listen.
+            return t.listen if self.said else t.turn_eos
         if self.said == UNIT_TOKENS - 1:
             return t.chunk_eos
         return None

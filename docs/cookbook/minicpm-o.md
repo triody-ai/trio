@@ -144,7 +144,9 @@ time over sockets was not measured.
   both ways, as PersonaPlex wants: they do not call this model yet.
 - A browser's call (`/v1/realtime/calls`, WebRTC) carries audio only: its
   video track is not read yet. The WebSocket takes images.
-- `response.cancel` is refused: the model yields on its own when it is
-  spoken over.
+- `response.cancel` stops the model within the second: its turn ends
+  with the next second it hears, as it ends one itself, and the server
+  answers `response.cancelled`. The second it was already speaking is
+  sent; a client that wants silence at once drops what it has not played.
 - Every call's voice is one of the checkpoint's recordings; a caller's
   own recording cannot be given yet.

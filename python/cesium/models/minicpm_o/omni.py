@@ -79,6 +79,13 @@ class Omni(Reader):
         heard = [v + i for i in range(len(self.voices[voice]))] if voice else []
         return [*before, *heard, *after, self.tokens.unit], ("bytes", (voice or "").encode())
 
+    def cancel(self, session: int) -> None:
+        """Have a call's backbone stop speaking: its turn ends with the unit of the next second it reads, as it
+        would have ended one itself.  What it is saying of this second it finishes; a call that is listening is
+        asked nothing."""
+        if (unit := self.units.get(session)) is not None:
+            unit.asked_to_stop = True
+
     def end(self, session: int) -> None:
         self.units.pop(session, None)
         self.spoken.pop(session, None)

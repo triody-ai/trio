@@ -22,6 +22,7 @@ from support.minicpm_o import (
     SEEN,
     TURN_EOS,
     UNIT,
+    UNIT_END,
     Ear,
     Eye,
     Reference,
@@ -248,6 +249,32 @@ def test_a_call_longer_than_its_context_goes_on_with_its_prompt(tmp_path):
     assert mine.count(UNIT) == len(call) and mine[: len(text)] == text
     # The window moved, many times, and the table never began past it.
     assert bases[0] == 0 and bases == sorted(bases) and len(set(bases)) > 20
+
+
+def test_a_call_asked_to_stop_ends_its_turn_with_the_next_unit(tmp_path):
+    """A model that talks on, a second of codes to every unit and no turn ever over, is asked to stop while it
+    speaks.  The unit of the next second it reads is the end of its turn and nothing else: `<|turn_eos|>`, and
+    then it listens.  Its speech decoder's turn ends there; and it is free to speak again after, as it does."""
+    make(tmp_path)
+    engine, p, omni, speech = served(tmp_path)
+    omni.voices["TEST"] = torch.randn(7, HIDDEN, generator=torch.Generator().manual_seed(9))
+    events = []
+    session = open_call(engine, p, omni, speech, events, omni.prompt([1, 2, 5, 6], "TEST", (7, 8)))
+    units = []
+    for k, second in enumerate(a_call(8, seed=3)):
+        if k == 4:
+            omni.cancel(session)
+        before = len(said(events, "omni.text"))
+        engine.append(session, "mic", [(("bytes", second.numpy().tobytes()), HEARD)])
+        drive(engine)
+        units.append(said(events, "omni.text")[before:])
+    engine.close(session, "mic")
+    drive(engine)
+    assert events[-1] == ("finished", session), events[-3:]
+    assert all(TURN_EOS not in unit for unit in units[:4]), "it was not about to stop of itself"
+    assert units[4] == [TURN_EOS, LISTEN, UNIT_END, UNIT]
+    assert [e.stream for e in events if e.kind == "paused"][:1] == ["speech.s3"]
+    assert units[5][-1] == UNIT and units[5][:2] != [TURN_EOS, LISTEN]  # the unit after is its own again
 
 
 def test_calls_at_once_are_each_the_vendors(tmp_path):
