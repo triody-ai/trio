@@ -89,13 +89,21 @@ public final class Shell: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let screen = Screen()
             var frames: [Data] = []
             let lock = NSLock()
-            screen.send = { _, _, frame in lock.withLock { frames.append(frame) } }
+            let asked = Clock.now()
+            var first = 0.0
+            screen.send = { _, _, frame in
+                lock.withLock {
+                    if frames.isEmpty { first = Clock.now() - asked }
+                    frames.append(frame)
+                }
+            }
             screen.closed = { _, reason in print("the screen closed: \(reason ?? "no reason")") }
             screen.open(1, video: true)
             DispatchQueue.main.asyncAfter(deadline: .now() + 3.2) {
                 screen.close()
                 let units = { (frame: Data) in frame.count > 4 ? frame[frame.startIndex + 4] & 0x1f : 0 }
                 let sizes = frames.map { "\($0.count)" }.joined(separator: " ")
+                print("the first frame \(Int(first * 1000)) ms after it was asked for")
                 print("\(frames.count) frames in three seconds; the first begins with unit \(frames.first.map(units) ?? 0) (7 is a parameter set); bytes: \(sizes)")
                 exit(frames.count >= 4 && frames.first.map(units) == 7 ? 0 : 1)
             }

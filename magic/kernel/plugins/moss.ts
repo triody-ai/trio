@@ -185,12 +185,12 @@ export function apply(ctx: Context, config: Config) {
         reel = undefined
         kept.forEach(show)
       }
-      const tag = film ? [Buffer.from([0x00])] : [] // tagged, sound says so too, whether or not the screen is still shown
+      const sound = Buffer.from([0x00]) // tagged, sound says what it is too, whether or not the screen is still shown
       mic?.subscribe({
         chunk: ({ at, data }) => {
           if (at < since || ws.readyState !== WebSocket.OPEN) return
           const pcm = down.take(data as Uint8Array)
-          ws.send(film ? Buffer.concat([...tag, pcm]) : pcm)
+          ws.send(film ? Buffer.concat([sound, pcm]) : pcm)
         },
         close: (reason) => call.end(reason ?? 'The microphone closed'),
       })

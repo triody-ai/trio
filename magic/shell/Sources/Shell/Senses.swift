@@ -63,18 +63,22 @@ final class Screen: NSObject, SCStreamOutput, SCStreamDelegate {
     /// Video: every beat, the screen as it last was is a frame.
     private func roll(_ stream: UInt32) {
         let beat = DispatchSource.makeTimerSource(queue: queue)
-        beat.schedule(deadline: .now(), repeating: 1 / Double(Screen.film.fps))
-        beat.setEventHandler { [weak self] in
-            guard let self, let latest = self.latest else { return }
-            if self.film == nil {
-                let (width, height) = (CVPixelBufferGetWidth(latest), CVPixelBufferGetHeight(latest))
-                self.film = Film(width: width, height: height, fps: Screen.film.fps, alone: Screen.film.alone, kbps: Screen.film.kbps)
-                self.film?.send = { [weak self] frame in self?.send(stream, Clock.now(), frame) }
-            }
-            self.film?.encode(latest)
-        }
+        let every = 1 / Double(Screen.film.fps)
+        beat.schedule(deadline: .now() + every, repeating: every)
+        beat.setEventHandler { [weak self] in self?.frame() }
         beat.resume()
         queue.sync { self.beat = beat }
+    }
+
+    /// The screen as it last was, as a frame of video.  On the screen's own queue.
+    private func frame() {
+        guard let latest, let stream = open else { return }
+        if film == nil {
+            let (width, height) = (CVPixelBufferGetWidth(latest), CVPixelBufferGetHeight(latest))
+            film = Film(width: width, height: height, fps: Screen.film.fps, alone: Screen.film.alone, kbps: Screen.film.kbps)
+            film?.send = { [weak self] frame in self?.send(stream, Clock.now(), frame) }
+        }
+        film?.encode(latest)
     }
 
     func close() {
@@ -95,7 +99,13 @@ final class Screen: NSObject, SCStreamOutput, SCStreamDelegate {
             let status = (info[.status] as? Int).flatMap(SCFrameStatus.init(rawValue:)), status == .complete,
             let pixels = sample.imageBuffer
         else { return }
-        if video { return latest = pixels }
+        if video {
+            // The first sight of the screen is a frame at once, and not at the next beat: whoever asked is
+            // waiting to see.
+            let first = latest == nil
+            latest = pixels
+            return first ? frame() : ()
+        }
         guard
             let jpeg = context.jpegRepresentation(
                 of: CIImage(cvPixelBuffer: pixels),
