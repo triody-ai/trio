@@ -1,0 +1,421 @@
+{
+ "what": "MiniCPM-o 4.5, full duplex, on one H200: the readings of every level kept, a line a level. README.md beside this file says how each is read and what each run found.",
+ "reading": {
+  "lag_ms": "p50, p90, p99, max of a unit's lag",
+  "first_sound_ms": "p50, p90 from a question's end to the first sound of its answer",
+  "unanswered": "questions the model did not answer, of those asked",
+  "late": "units whose lag is over a second, or never answered, of `units`",
+  "holds": "at most 1% of units late and no call failed or refused (SGLang-Omni's own gate)"
+ },
+ "machine": {
+  "gpu": "NVIDIA H200, 143771 MiB, 595.112.07",
+  "cpu": "Intel(R) Xeon(R) Platinum 8480+",
+  "cpus_allowed": 12,
+  "image": "pytorch_2.8.0_cuda_13.0.sif"
+ },
+ "model": {
+  "name": "openbmb/MiniCPM-o-4_5",
+  "revision": "fb09628e98b1f55d8d5b863e0eccfcdd11bff499"
+ },
+ "workload": {
+  "seconds": 90.0,
+  "period": 15.0,
+  "lead": 1.0,
+  "clips": [
+   "query_to_draw.wav",
+   "query_to_cars.wav"
+  ],
+  "questions": [
+   [
+    1.0,
+    6.064
+   ],
+   [
+    16.0,
+    20.62
+   ],
+   [
+    31.0,
+    36.064
+   ],
+   [
+    46.0,
+    50.62
+   ],
+   [
+    61.0,
+    66.064
+   ],
+   [
+    76.0,
+    80.62
+   ]
+  ],
+  "packet_ms": 80,
+  "unit_s": 1.0
+ },
+ "sglang_omni": {
+  "commit": "ae65c7c55a47af852f39dda91329f8b78978ccb5",
+  "frozen": "run once, 2026-11-24; not run again",
+  "configs": {
+   "documented": {
+    "launched_with": {
+     "8": "--variant session --enable-realtime --max_sessions 8",
+     "32": "--variant session --enable-realtime --max_sessions 32"
+    },
+    "levels": [
+     {
+      "max_sessions": 8,
+      "level": {"asked": 1, "let_in": 1, "refused": 0, "failed": 0, "units": 90, "late": 0, "lag_ms": [40.9, 164.8, 181.1, 181.8], "first_sound_ms": [1535.6, 3814.6], "unanswered": [0, 6], "speaking": 0.244, "gpu_pct": 2.1, "gpu_mib": 44832.0}
+     },
+     {
+      "max_sessions": 8,
+      "level": {"asked": 2, "let_in": 2, "refused": 0, "failed": 0, "units": 180, "late": 0, "lag_ms": [42.3, 182.5, 203.1, 207.7], "first_sound_ms": [1334.7, 1548.7], "unanswered": [0, 12], "speaking": 0.261, "gpu_pct": 4.9, "gpu_mib": 44832.0}
+     },
+     {
+      "max_sessions": 8,
+      "level": {"asked": 4, "let_in": 4, "refused": 0, "failed": 0, "units": 360, "late": 0, "lag_ms": [39.8, 170.8, 197.5, 203.3], "first_sound_ms": [1512.6, 2445.9], "unanswered": [10, 24], "speaking": 0.167, "gpu_pct": 6.5, "gpu_mib": 44844.0}
+     },
+     {
+      "max_sessions": 8,
+      "level": {"asked": 8, "let_in": 8, "refused": 0, "failed": 0, "units": 720, "late": 0, "lag_ms": [40.4, 183.6, 230.3, 296.7], "first_sound_ms": [1189.5, 2590.6], "unanswered": [10, 48], "speaking": 0.182, "gpu_pct": 15.6, "gpu_mib": 44872.0}
+     },
+     {
+      "max_sessions": 32,
+      "level": {"asked": 8, "let_in": 8, "refused": 0, "failed": 0, "units": 720, "late": 0, "lag_ms": [40.7, 185.0, 270.2, 359.3], "first_sound_ms": [1354.1, 2603.2], "unanswered": [10, 48], "speaking": 0.183, "gpu_pct": 14.4, "gpu_mib": 87086.0}
+     },
+     {
+      "max_sessions": 32,
+      "level": {"asked": 12, "let_in": 12, "refused": 0, "failed": 0, "units": 1080, "late": 0, "lag_ms": [38.1, 119.6, 255.8, 290.5], "first_sound_ms": [1220.4, 2577.4], "unanswered": [37, 72], "speaking": 0.099, "gpu_pct": 16.8, "gpu_mib": 87096.0}
+     },
+     {
+      "max_sessions": 32,
+      "level": {"asked": 16, "let_in": 16, "refused": 0, "failed": 0, "units": 1440, "late": 0, "lag_ms": [45.0, 234.6, 335.2, 416.4], "first_sound_ms": [1527.1, 2698.6], "unanswered": [17, 96], "speaking": 0.185, "gpu_pct": 24.1, "gpu_mib": 87128.0}
+     },
+     {
+      "max_sessions": 32,
+      "level": {"asked": 24, "let_in": 24, "refused": 0, "failed": 0, "units": 2160, "late": 0, "lag_ms": [57.9, 302.2, 452.8, 614.1], "first_sound_ms": [1615.8, 2834.3], "unanswered": [25, 144], "speaking": 0.178, "gpu_pct": 36.8, "gpu_mib": 87186.0}
+     },
+     {
+      "max_sessions": 32,
+      "level": {"asked": 32, "let_in": 32, "refused": 0, "failed": 0, "units": 2880, "late": 0, "lag_ms": [63.7, 335.4, 536.3, 654.3], "first_sound_ms": [1626.6, 2831.3], "unanswered": [41, 192], "speaking": 0.177, "gpu_pct": 48.8, "gpu_mib": 87246.0}
+     }
+    ]
+   },
+   "budgeted": {
+    "launched_with": {
+     "64": "--variant session --enable-realtime --max_sessions 64 --thinker.engine.kv_cache_bytes 42949672960 --perception.gpu_memory_fraction null --perception.total_reserve_bytes 17179869184 --talker.engine.max_total_tokens 131072 --talker.gpu_memory_fraction 0.10"
+    },
+    "levels": [
+     {
+      "max_sessions": 64,
+      "level": {"asked": 8, "let_in": 8, "refused": 0, "failed": 0, "units": 720, "late": 0, "lag_ms": [35.0, 167.2, 208.6, 225.0], "first_sound_ms": [1185.4, 2112.7], "unanswered": [15, 48], "speaking": 0.156, "gpu_pct": 15.2, "gpu_mib": 98824.0}
+     },
+     {
+      "max_sessions": 64,
+      "level": {"asked": 16, "let_in": 16, "refused": 0, "failed": 0, "units": 1440, "late": 0, "lag_ms": [40.6, 212.8, 301.8, 370.2], "first_sound_ms": [1574.1, 3174.5], "unanswered": [25, 96], "speaking": 0.157, "gpu_pct": 31.4, "gpu_mib": 98824.0}
+     },
+     {
+      "max_sessions": 64,
+      "level": {"asked": 24, "let_in": 24, "refused": 0, "failed": 0, "units": 2160, "late": 0, "lag_ms": [55.0, 261.7, 424.4, 527.4], "first_sound_ms": [1396.2, 2283.2], "unanswered": [45, 144], "speaking": 0.15, "gpu_pct": 44.0, "gpu_mib": 98868.0}
+     },
+     {
+      "max_sessions": 64,
+      "level": {"asked": 32, "let_in": 32, "refused": 0, "failed": 0, "units": 2880, "late": 0, "lag_ms": [59.4, 319.1, 561.0, 762.3], "first_sound_ms": [1542.2, 2889.4], "unanswered": [45, 192], "speaking": 0.166, "gpu_pct": 50.0, "gpu_mib": 98928.0}
+     },
+     {
+      "max_sessions": 64,
+      "level": {"asked": 48, "let_in": 48, "refused": 0, "failed": 0, "units": 4320, "late": 0, "lag_ms": [68.6, 323.5, 627.8, 773.2], "first_sound_ms": [1557.8, 2841.5], "unanswered": [110, 288], "speaking": 0.134, "gpu_pct": 55.2, "gpu_mib": 99716.0}
+     },
+     {
+      "max_sessions": 64,
+      "level": {"asked": 64, "let_in": 64, "refused": 0, "failed": 0, "units": 5760, "late": 79, "lag_ms": [112.5, 575.2, 1047.0, 1910.0], "first_sound_ms": [1872.1, 3331.0], "unanswered": [64, 384], "speaking": 0.19, "gpu_pct": 67.4, "gpu_mib": 107302.0}
+     }
+    ]
+   },
+   "compiled": {
+    "launched_with": {
+     "64": "--variant session --enable-realtime --max_sessions 64 --thinker.engine.kv_cache_bytes 42949672960 --perception.gpu_memory_fraction null --perception.total_reserve_bytes 17179869184 --talker.engine.max_total_tokens 131072 --talker.gpu_memory_fraction 0.10 --thinker.engine.enable_torch_compile true --talker.engine.enable_torch_compile true --speech.enable_dit_torch_compile true --window.sliding_window_mode off"
+    },
+    "levels": [
+     {
+      "max_sessions": 64,
+      "level": {"asked": 8, "let_in": 8, "refused": 0, "failed": 0, "units": 720, "late": 0, "lag_ms": [39.1, 156.2, 212.6, 231.3], "first_sound_ms": [1185.1, 2533.0], "unanswered": [20, 48], "speaking": 0.129, "gpu_pct": 10.9, "gpu_mib": 101356.0}
+     },
+     {
+      "max_sessions": 64,
+      "level": {"asked": 16, "let_in": 16, "refused": 0, "failed": 0, "units": 1440, "late": 0, "lag_ms": [41.0, 176.1, 295.1, 368.8], "first_sound_ms": [1514.0, 2624.5], "unanswered": [45, 96], "speaking": 0.12, "gpu_pct": 25.1, "gpu_mib": 101356.0}
+     },
+     {
+      "max_sessions": 64,
+      "level": {"asked": 24, "let_in": 24, "refused": 0, "failed": 0, "units": 2160, "late": 0, "lag_ms": [56.6, 277.1, 426.2, 521.9], "first_sound_ms": [1369.7, 2697.9], "unanswered": [37, 144], "speaking": 0.169, "gpu_pct": 45.6, "gpu_mib": 101380.0}
+     },
+     {
+      "max_sessions": 64,
+      "level": {"asked": 32, "let_in": 32, "refused": 0, "failed": 0, "units": 2880, "late": 0, "lag_ms": [59.1, 303.0, 505.7, 652.8], "first_sound_ms": [1578.8, 3093.0], "unanswered": [54, 192], "speaking": 0.157, "gpu_pct": 43.6, "gpu_mib": 101436.0}
+     },
+     {
+      "max_sessions": 64,
+      "level": {"asked": 48, "let_in": 48, "refused": 0, "failed": 0, "units": 4320, "late": 0, "lag_ms": [72.7, 345.6, 670.5, 942.1], "first_sound_ms": [1630.5, 2867.6], "unanswered": [98, 288], "speaking": 0.145, "gpu_pct": 63.6, "gpu_mib": 101554.0}
+     },
+     {
+      "max_sessions": 64,
+      "level": {"asked": 64, "let_in": 64, "refused": 0, "failed": 0, "units": 5760, "late": 113, "lag_ms": [94.3, 556.0, 1256.5, 2096.0], "first_sound_ms": [1927.8, 3388.4], "unanswered": [98, 384], "speaking": 0.162, "gpu_pct": 69.1, "gpu_mib": 101770.0}
+     }
+    ]
+   },
+   "half": {
+    "launched_with": {
+     "64": "--variant session --enable-realtime --max_sessions 64 --thinker.engine.kv_cache_bytes 42949672960 --perception.gpu_memory_fraction null --perception.total_reserve_bytes 17179869184 --talker.engine.max_total_tokens 131072 --talker.gpu_memory_fraction 0.10 --thinker.engine.enable_torch_compile true --talker.engine.enable_torch_compile true --speech.enable_dit_torch_compile true --window.sliding_window_mode off --speech.dtype bfloat16",
+     "96": "--variant session --enable-realtime --max_sessions 96 --thinker.engine.kv_cache_bytes 45298483200 --thinker.gpu_memory_fraction 0.6 --perception.gpu_memory_fraction null --perception.total_reserve_bytes 17179869184 --talker.engine.max_total_tokens 131072 --talker.gpu_memory_fraction 0.10 --thinker.engine.enable_torch_compile true --talker.engine.enable_torch_compile true --speech.enable_dit_torch_compile true --window.sliding_window_mode off --speech.dtype bfloat16",
+     "128": "--variant session --enable-realtime --max_sessions 128 --thinker.engine.kv_cache_bytes 60397977600 --thinker.gpu_memory_fraction 0.6 --perception.gpu_memory_fraction null --perception.total_reserve_bytes 17179869184 --talker.engine.max_total_tokens 131072 --talker.gpu_memory_fraction 0.10 --thinker.engine.enable_torch_compile true --talker.engine.enable_torch_compile true --speech.enable_dit_torch_compile true --window.sliding_window_mode off --speech.dtype bfloat16"
+    },
+    "levels": [
+     {
+      "max_sessions": 64,
+      "level": {"asked": 8, "let_in": 8, "refused": 0, "failed": 0, "units": 720, "late": 0, "lag_ms": [40.8, 174.4, 253.9, 295.8], "first_sound_ms": [1500.8, 2634.3], "unanswered": [5, 48], "speaking": 0.21, "gpu_pct": 8.9, "gpu_mib": 92898.0}
+     },
+     {
+      "max_sessions": 64,
+      "level": {"asked": 16, "let_in": 16, "refused": 0, "failed": 0, "units": 1440, "late": 2, "lag_ms": [43.4, 209.4, 342.5, 1274.5], "first_sound_ms": [1242.9, 2187.8], "unanswered": [42, 96], "speaking": 0.134, "gpu_pct": 27.0, "gpu_mib": 92898.0}
+     },
+     {
+      "max_sessions": 64,
+      "level": {"asked": 24, "let_in": 24, "refused": 0, "failed": 0, "units": 2160, "late": 0, "lag_ms": [57.8, 280.1, 418.2, 513.0], "first_sound_ms": [1657.5, 2797.8], "unanswered": [23, 144], "speaking": 0.187, "gpu_pct": 44.9, "gpu_mib": 92920.0}
+     },
+     {
+      "max_sessions": 64,
+      "level": {"asked": 32, "let_in": 32, "refused": 0, "failed": 0, "units": 2880, "late": 0, "lag_ms": [52.3, 238.4, 462.1, 612.5], "first_sound_ms": [1434.0, 2698.3], "unanswered": [78, 192], "speaking": 0.131, "gpu_pct": 48.8, "gpu_mib": 92978.0}
+     },
+     {
+      "max_sessions": 64,
+      "level": {"asked": 48, "let_in": 48, "refused": 0, "failed": 0, "units": 4320, "late": 0, "lag_ms": [79.3, 402.9, 651.0, 788.8], "first_sound_ms": [1678.8, 2872.7], "unanswered": [47, 288], "speaking": 0.191, "gpu_pct": 58.9, "gpu_mib": 93094.0}
+     },
+     {
+      "max_sessions": 64,
+      "level": {"asked": 64, "let_in": 64, "refused": 0, "failed": 0, "units": 5760, "late": 4, "lag_ms": [88.2, 429.7, 829.8, 1078.9], "first_sound_ms": [1758.6, 3031.2], "unanswered": [109, 384], "speaking": 0.162, "gpu_pct": 61.5, "gpu_mib": 95154.0}
+     },
+     {
+      "max_sessions": 96,
+      "level": {"asked": 72, "let_in": 72, "refused": 0, "failed": 0, "units": 6480, "late": 576, "lag_ms": [95.3, 899.1, 1794.4, 2651.2], "first_sound_ms": [2299.1, 3740.8], "unanswered": [118, 432], "speaking": 0.157, "gpu_pct": 70.5, "gpu_mib": 106408.0}
+     },
+     {
+      "max_sessions": 96,
+      "level": {"asked": 80, "let_in": 80, "refused": 0, "failed": 0, "units": 7200, "late": 1147, "lag_ms": [104.8, 1547.1, 3328.2, 4665.8], "first_sound_ms": [2724.1, 4648.6], "unanswered": [135, 480], "speaking": 0.159, "gpu_pct": 70.9, "gpu_mib": 106510.0}
+     },
+     {
+      "max_sessions": 96,
+      "level": {"asked": 88, "let_in": 88, "refused": 0, "failed": 0, "units": 7920, "late": 1438, "lag_ms": [109.1, 2066.3, 4164.2, 6882.0], "first_sound_ms": [2953.8, 4958.3], "unanswered": [163, 528], "speaking": 0.147, "gpu_pct": 67.8, "gpu_mib": 111168.0}
+     },
+     {
+      "max_sessions": 96,
+      "level": {"asked": 96, "let_in": 96, "refused": 0, "failed": 0, "units": 8640, "late": 1388, "lag_ms": [115.4, 1716.9, 3534.7, 5021.9], "first_sound_ms": [2732.0, 4747.2], "unanswered": [199, 576], "speaking": 0.141, "gpu_pct": 66.9, "gpu_mib": 111332.0}
+     }
+    ],
+    "undersized_and_not_read": [
+     {
+      "max_sessions": 96,
+      "level": {"asked": 80, "let_in": 80, "refused": 0, "failed": 0, "units": 7200, "late": 619, "lag_ms": [95.7, 901.5, 1930.2, 2801.4], "first_sound_ms": [2338.7, 3755.8], "unanswered": [156, 480], "speaking": 0.151, "gpu_pct": 66.7, "gpu_mib": 104530.0}
+     },
+     {
+      "max_sessions": 96,
+      "level": {"asked": 96, "let_in": 96, "refused": 0, "failed": 44, "units": 8640, "late": 2008, "lag_ms": [78.3, 751.7, 2329.9, 4541.8], "first_sound_ms": [2381.3, 4344.1], "unanswered": [289, 576], "speaking": 0.125, "gpu_pct": 64.7, "gpu_mib": 104894.0}
+     },
+     {
+      "max_sessions": 128,
+      "level": {"asked": 112, "let_in": 112, "refused": 0, "failed": 62, "units": 10080, "late": 2889, "lag_ms": [101.1, 1193.4, 2924.1, 6292.7], "first_sound_ms": [2527.4, 4751.1], "unanswered": [315, 672], "speaking": 0.138, "gpu_pct": 71.8, "gpu_mib": 127870.0}
+     }
+    ]
+   }
+  }
+ },
+ "cesium": {
+  "runs": {
+   "16": {
+    "what": "calls with a camera, a frame a second, at a context of 8192",
+    "commit": "5960cc8+",
+    "scope": "the ear, the eye (a frame a second), the backbone, the speech decoder, the flow of 5 steps in float16 and the vocoder",
+    "context": 8192,
+    "levels": [
+     {"asked": 16, "let_in": 16, "refused": 0, "failed": 0, "units": 1440, "late": 0, "lag_ms": [120.8, 297.9, 404.3, 677.6], "first_sound_ms": [1584.2, 1734.2], "unanswered": [0, 96], "speaking": 0.25, "gpu_pct": 50.5, "gpu_mib": 130169.0, "busy": {"hear": 0.185, "omni": 0.326, "speech": 0.081, "flow": 0.138}},
+     {"asked": 24, "let_in": 24, "refused": 0, "failed": 0, "units": 2160, "late": 0, "lag_ms": [132.4, 365.2, 492.7, 784.3], "first_sound_ms": [1608.8, 1825.9], "unanswered": [0, 144], "speaking": 0.244, "gpu_pct": 58.6, "gpu_mib": 131619.0, "busy": {"hear": 0.224, "omni": 0.345, "speech": 0.097, "flow": 0.193}},
+     {"asked": 32, "let_in": 32, "refused": 0, "failed": 0, "units": 2880, "late": 1, "lag_ms": [153.7, 435.5, 591.9, 13439.8], "first_sound_ms": [1586.7, 1948.3], "unanswered": [0, 192], "speaking": 0.242, "gpu_pct": 65.8, "gpu_mib": 133411.0, "busy": {"hear": 0.265, "omni": 0.356, "speech": 0.113, "flow": 0.255}}
+    ]
+   },
+   "17": {
+    "what": "calls by voice, the flow at five Euler steps: the configuration held against the baseline",
+    "commit": "e621b15+",
+    "scope": "the ear, the backbone, the speech decoder, the flow of 5 steps in float16 and the vocoder",
+    "context": 3200,
+    "levels": [
+     {"asked": 144, "let_in": 144, "refused": 0, "failed": 0, "units": 12960, "late": 1, "lag_ms": [144.9, 458.1, 612.7, 1061.5], "first_sound_ms": [1337.1, 1950.9], "unanswered": [180, 864], "speaking": 0.2, "gpu_pct": 65.5, "gpu_mib": 141133.0, "busy": {"hear": 0.101, "omni": 0.434, "speech": 0.224, "flow": 0.585}},
+     {"asked": 160, "let_in": 135, "refused": {"memory": 25}, "failed": 0, "units": 12150, "late": 3, "lag_ms": [145.0, 456.7, 627.6, 1049.8], "first_sound_ms": [1365.1, 1951.8], "unanswered": [165, 810], "speaking": 0.204, "gpu_pct": 72.3, "gpu_mib": 140863.0, "busy": {"hear": 0.104, "omni": 0.428, "speech": 0.228, "flow": 0.57}}
+    ]
+   },
+   "18": {
+    "what": "calls by voice, the flow at the checkpoint's own ten steps",
+    "commit": "e4589f4+",
+    "scope": "the ear, the backbone, the speech decoder, the flow of 10 steps in float16 and the vocoder",
+    "context": 3200,
+    "levels": [
+     {"asked": 112, "let_in": 112, "refused": 0, "failed": 0, "units": 10080, "late": 0, "lag_ms": [139.6, 518.9, 719.0, 938.8], "first_sound_ms": [1413.5, 2036.1], "unanswered": [102, 672], "speaking": 0.214, "gpu_pct": 72.5, "gpu_mib": 142417.0, "busy": {"hear": 0.1, "omni": 0.419, "speech": 0.227, "flow": 0.67}},
+     {"asked": 128, "let_in": 110, "refused": {"memory": 18}, "failed": 0, "units": 9900, "late": 11, "lag_ms": [140.0, 520.7, 702.1, 1205.8], "first_sound_ms": [1449.2, 2045.4], "unanswered": [113, 660], "speaking": 0.207, "gpu_pct": 81.9, "gpu_mib": 142433.0, "busy": {"hear": 0.097, "omni": 0.425, "speech": 0.225, "flow": 0.662}}
+    ]
+   },
+   "19": {
+    "what": "calls with a camera at a context of 3200, where the window moves from the 35th second on",
+    "commit": "fac0619+",
+    "scope": "the ear, the eye (a frame a second), the backbone, the speech decoder, the flow of 5 steps in float16 and the vocoder",
+    "context": 3200,
+    "levels": [
+     {"asked": 16, "let_in": 16, "refused": 0, "failed": 0, "units": 1440, "late": 0, "lag_ms": [115.9, 287.6, 380.3, 469.7], "first_sound_ms": [1448.8, 1707.1], "unanswered": [0, 96], "speaking": 0.257, "gpu_pct": 51.1, "gpu_mib": 130063.0, "busy": {"hear": 0.187, "omni": 0.309, "speech": 0.084, "flow": 0.14}},
+     {"asked": 32, "let_in": 32, "refused": 0, "failed": 0, "units": 2880, "late": 0, "lag_ms": [149.4, 417.3, 559.2, 902.2], "first_sound_ms": [1589.9, 1895.0], "unanswered": [0, 192], "speaking": 0.247, "gpu_pct": 63.7, "gpu_mib": 133343.0, "busy": {"hear": 0.266, "omni": 0.344, "speech": 0.114, "flow": 0.252}}
+    ]
+   }
+  },
+  "against_the_vendors_loop": {
+   "by_voice": [
+    {
+     "dtype": "float32",
+     "seconds": 90,
+     "token_for_token": true,
+     "text": {
+      "vendor": 282,
+      "cesium": 282,
+      "agree": 282
+     },
+     "codes": {
+      "vendor": 50,
+      "cesium": 50,
+      "agree": 50,
+      "units_held": 90
+     },
+     "said": " A woman is talking to the camera.",
+     "ear_difference": [
+      0.03212,
+      13.043
+     ]
+    },
+    {
+     "dtype": "bfloat16",
+     "seconds": 90,
+     "token_for_token": false,
+     "text": {
+      "vendor": 282,
+      "cesium": 282,
+      "agree": 282
+     },
+     "codes": {
+      "vendor": 50,
+      "cesium": 48,
+      "agree": 14,
+      "units_held": 90,
+      "first_difference": {
+       "at": 14,
+       "vendor": [
+        1763,
+        1034,
+        4517,
+        5179,
+        5645,
+        1356,
+        2325,
+        6075
+       ],
+       "cesium": [
+        1735,
+        1978,
+        4517,
+        4454,
+        5401,
+        2085,
+        2244,
+        5832
+       ]
+      }
+     },
+     "said": " A woman is talking to the camera.",
+     "ear_difference": [
+      0.46941,
+      13.043
+     ]
+    }
+   ],
+   "with_a_camera": [
+    {
+     "dtype": "float32",
+     "seconds": 30,
+     "token_for_token": true,
+     "text": {
+      "vendor": 119,
+      "cesium": 119,
+      "agree": 119
+     },
+     "codes": {
+      "vendor": 163,
+      "cesium": 163,
+      "agree": 163,
+      "units_held": 30
+     },
+     "said": " A bird fossil appears, then a road scene. There are two cars driving on the road.",
+     "ear_difference": [
+      0.01703,
+      13.043
+     ],
+     "eye_difference": [
+      0.21745,
+      43.483
+     ]
+    },
+    {
+     "dtype": "bfloat16",
+     "seconds": 30,
+     "token_for_token": false,
+     "text": {
+      "vendor": 119,
+      "cesium": 119,
+      "agree": 119
+     },
+     "codes": {
+      "vendor": 163,
+      "cesium": 152,
+      "agree": 4,
+      "units_held": 30,
+      "first_difference": {
+       "at": 4,
+       "vendor": [
+        2166,
+        1440,
+        4106,
+        6050,
+        6058,
+        5328,
+        1599,
+        6291
+       ],
+       "cesium": [
+        2139,
+        2166,
+        1440,
+        4106,
+        6050,
+        6058,
+        6057,
+        1686
+       ]
+      }
+     },
+     "said": " A bird fossil appears, then a road scene. There are two cars driving on the road.",
+     "ear_difference": [
+      0.20285,
+      13.043
+     ],
+     "eye_difference": [
+      2.55027,
+      43.483
+     ]
+    }
+   ]
+  }
+ }
+}

@@ -7,9 +7,9 @@
 #PBS -l walltime=02:00:00
 # MiniCPM-o 4.5 on cesium, on the card and the calls scripts/hpc_sglang_omni_minicpm.sh gave SGLang-Omni.
 # On NUS Hopper, from the repository root, after a level of the baseline has run (LIKE is one of its results,
-# and its microphone is the call here):
+# or the summary kept of them, and its microphone is the call here):
 #
-#   qsub -q interactive -v LIKE=bench/results/minicpm-o/sglang-omni/documented/m8-n1.json,MIC=<its traces>/000/input.pcm \
+#   qsub -q interactive -v LIKE=bench/results/minicpm-o/summary.json,MIC=<its traces>/000/input.pcm \
 #       scripts/hpc_minicpm_o_calls.sh
 #
 # Three things, in order.  The vendor's own duplex loop over the microphone, greedy (scripts/minicpm_o_vendor.py):

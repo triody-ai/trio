@@ -16,14 +16,15 @@ cesium's call ended at the speech decoder's codes (and in the first it had
 no ear, and was given what the vendor's made of the microphone): what a
 column of those says is of that much of the model.
 
-**What is kept here.** A level is a file of its readings: the units late,
-the lag's quantiles, what each stepper ran, the card. The list of every
-call's every unit, nine tenths of a file, is not kept. SGLang-Omni's four
-configurations are all here, since its baseline is frozen and will not be
-run again. Of cesium's nineteen runs the files of the last five are
-(`cesium/run-15` to `run-19`), with the latest check against the vendor's
-loop by voice (`cesium/check-*.json`); the readings of runs 1 to 14 are
-the tables below, and their files are in this branch's history.
+**What is kept here** is this note and one file, `summary.json`: a line a
+level, with the units late, the lag's quantiles, how long an answer took
+to begin, what each stepper ran and the card. It holds every level of
+SGLang-Omni's four configurations and how each was launched, since its
+baseline is frozen and will not be run again; cesium's last four runs
+(16 to 19); and its two checks against the vendor's loop. The readings of
+cesium's runs 1 to 15 are the tables below. The files a run wrote (every
+call's every unit, the configurations as SGLang-Omni printed them, its own
+recorder's stages) are in this branch's history and not in its tree.
 
 ## The call
 
@@ -78,10 +79,10 @@ and was launched with 8 and 32 slots; the others with 64. The 72 and up
 are a server of 96 slots with its pools sized by the slot (3200 positions
 of thinker KV and 256 MiB of perception, which is what the recipe gives a
 slot at 64). Left at the recipe's 16 GiB, perception ran out of memory at
-96 calls, and those levels are not read: `half/undersized/`. So sized, 128
+96 calls, and those levels are not read (`undersized_and_not_read`). So sized, 128
 slots do not fit the card.
 
-Its own recorder, at 8 calls (`documented/m8-n8.stages.json`, p50 of a
+Its own recorder, at 8 calls (p50 of a
 stage's service time): perception 8 ms, thinker 23 ms a unit that listens,
 talker 60 ms a unit that speaks and the voice decoder 39 ms (its p95: the
 units that speak). A unit that speaks is whole in 190 ms.
@@ -100,8 +101,8 @@ greedy, over the same vectors.
 | | text tokens | S3 codes | turns ended |
 |---|---|---|---|
 | vendor, float32 | 282 | 50 | 1 |
-| cesium, float32 (`check-float32.json`) | 282, all equal | 50, all equal | 1 |
-| cesium, bfloat16 (`check-bfloat16.json`) | 282, all equal | equal to the 14th | 1 |
+| cesium, float32 | 282, all equal | 50, all equal | 1 |
+| cesium, bfloat16 | 282, all equal | equal to the 14th | 1 |
 
 Token for token in the vendor's precision, on the real weights, the first
 time they were loaded. In the precision it serves in the text is the same
@@ -186,7 +187,7 @@ old: nothing was slow, rows were waiting for each other.
    scheduler held it, the engine idle, for calls that had not come.
 
 Run 6 hears the microphone with cesium's own ear, held to the vendor's on
-the real weights (`cesium/check-float32.json`): its vectors are within
+the real weights (`against_the_vendors_loop` in `summary.json`): its vectors are within
 0.03 of 13, and microphone to codes is the vendor's loop token for token,
 282 text tokens and 50 codes. With it, 160 calls have no unit late and the
 hundredth unit is whole in 420 ms; SGLang-Omni's 64 calls, the whole
@@ -204,7 +205,7 @@ weights, against a turn of the vendor's `Token2wav` written down on a card
 waveform within 6e-4, the sound the stepper hands over of every unit
 within 1e-3 (`tests/models/test_minicpm_o_flow.py`,
 `test_minicpm_o_voice.py`); microphone to codes is still the vendor's loop
-token for token (`cesium/check-float32.json`). A unit that speaks is
+token for token. A unit that speaks is
 answered when its sound is handed over.
 
 The flow is in float16 and takes five Euler steps, which is what
@@ -278,7 +279,7 @@ of keys and values a call, and the ear's 147).
 
 ## The fourth round: any length together, an eye, a server
 
-Runs 14 to 19, of which the files of 15 to 19 are kept.
+Runs 14 to 19.
 
 15. **The vocoder ran a turn at a time** (`hift.py`). A graph a length
     was sixty graphs and a replay a turn: four milliseconds of the six a
@@ -322,7 +323,7 @@ Runs 14 to 19, of which the files of 15 to 19 are kept.
     node that hears also sees, and a second with a frame is sixty-six
     vectors more to the backbone. On the real weights, a call of thirty
     seconds with a frame in every one is the vendor's loop token for
-    token, 119 of text and 163 codes (`run-15/check-float32.json`); the
+    token, 119 of text and 163 codes (`with_a_camera` in `summary.json`); the
     eye's vectors are within 0.22 of 43. The model says what it is shown:
     "A bird fossil appears, then a road scene. There are two cars driving
     on the road." Run 16 is calls with the camera on, two pictures in
