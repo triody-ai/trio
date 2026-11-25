@@ -132,6 +132,9 @@ pub struct Manifest {
     pub emit: Option<ClassId>,
     /// Pages an autoregressive step may emit beyond its positions (what it adds around them).
     pub emit_extra: u32,
+    /// Pages a window step may emit beside one a position: what else it makes of what it took, which is
+    /// there some steps and not others (a second of a call's microphone, and the frame its camera sent in it).
+    pub emit_beside: u32,
     /// Tokens a decode step may sample in one batch, each the next one's input on the device: the
     /// host reads them back once, not once a token.  Rows that penalize repeats or read pages take one.
     pub decode_steps: u32,

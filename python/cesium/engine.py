@@ -228,6 +228,7 @@ class Engine:
             chunk_tokens=list(m.chunk_tokens),
             position_rows=list(m.position_rows),
             worker=self.numbered.setdefault(worker, len(self.numbered)),
+            emit_beside=m.emit_beside,
         )
         assert sid == len(self.steppers)
         self.steppers.append(stepper)

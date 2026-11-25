@@ -57,6 +57,9 @@ class Manifest:
     emit: int = 0
     #: Pages an autoregressive step may emit on its second output beyond its positions.
     emit_extra: int = 2
+    #: Pages a window step may emit beside one a position (`step.emit` is that many longer): what else it makes
+    #: of what it took, some steps and not others.  What a step leaves out of what it makes goes back.
+    emit_beside: int = 0
     #: Tokens a decode step may sample in one batch, each fed back as the
     #: next step's input on the device (`step.decode_steps` says how many it may).
     #: The host reads them once a batch, not once a token.

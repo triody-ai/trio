@@ -488,6 +488,51 @@ fn a_window_that_emits_pages_waits_for_room_for_a_steps_worth() {
 }
 
 #[test]
+fn a_window_may_hand_over_pages_beside_one_a_position() {
+    // Hear may make three pages of a step beside the two of its positions: what a second's camera sent, say,
+    // with what was heard of it.  It is given five, and what it does not hand over goes back.
+    let (mut s, pages, mic) = call();
+    s.steppers[HEAR].spec.emit_beside = 3;
+    let mut script = Script {
+        pages,
+        lm: VecDeque::from([(0, None); 8]),
+        voice: Vec::new(),
+        wav: Vec::new(),
+    };
+    let slices = |a, b| [(Payload::Bytes(vec![a, b]), 2)];
+    s.append(1, mic, &slices(1, 2)).unwrap();
+    s.append(1, mic, &slices(3, 4)).unwrap();
+    let free = s.arena.free_chunks();
+    let mut given = Vec::new();
+    while s.sessions[&1].streams[1].head() < 7 {
+        let batches = s.schedule(0);
+        assert!(!batches.is_empty(), "the call stopped short");
+        for batch in batches {
+            let mut outs = Vec::new();
+            for step in &batch.steps {
+                outs.push(match (batch.stepper, &step.kind) {
+                    (HEAR, StepKind::Window { emit, .. }) => {
+                        given.push(emit.len());
+                        // The first second with all five, the next with the two of its positions.
+                        let made = if given.len() == 1 {
+                            &emit[..]
+                        } else {
+                            &emit[..2]
+                        };
+                        StepOutput::elements(vec![script.pages(made)])
+                    }
+                    (stepper, kind) => script.answer(stepper, kind),
+                });
+            }
+            s.complete(batch.id, outs, 0.001).unwrap();
+        }
+    }
+    assert_eq!(given, [5, 5]);
+    assert!(s.arena.free_chunks() <= free);
+    assert!(s.sessions.contains_key(&1));
+}
+
+#[test]
 fn a_piece_said_several_codes_a_batch_stops_where_less_is_said_than_asked() {
     // The voice may say four codes in a batch, each the next one's input on the device.
     let (mut s, pages, mic) = call_with(64, 4);

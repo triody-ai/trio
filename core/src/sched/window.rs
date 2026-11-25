@@ -85,11 +85,11 @@ impl Window {
         let end = input.stretch_end(self.stretch);
         let pending = end.unwrap_or(input.head()) - self.consumed;
         let step = window_step(stride, first, self.consumed - self.start);
-        // A stepper that emits pages pushes one for every position it takes, and waits for room for them all:
-        // a reader that has fallen behind holds it back, and what it would push past the buffer would be the
-        // session's end.
+        // A stepper that emits pages pushes one for every position it takes, and what it may make beside
+        // them, and waits for room for them all: a reader that has fallen behind holds it back, and what it
+        // would push past the buffer would be the session's end.
         let room = match spec.emit {
-            Some(_) => pending.min(step).max(1),
+            Some(_) => pending.min(step).max(1) + spec.emit_beside as u64,
             None => 1,
         };
         let (_, reads) = input_reader(&session.pipeline, n);
@@ -139,12 +139,15 @@ impl Window {
         let to = consumed + n_pos;
         let last = end == Some(to);
         let elements: Vec<Element> = input.range(from, to).cloned().collect();
-        // A stepper that emits pages gets one per fresh position.
+        // A stepper that emits pages gets one per fresh position, and those it may fill beside them: what it
+        // does not put in what it makes goes back.
         let emit = match spec.emit {
-            Some(class) if n_pos > 0 => match arena.alloc_or_evict(class, n_pos as usize) {
-                Ok(p) => p,
-                Err(OutOfMemory) => return None,
-            },
+            Some(class) if n_pos > 0 => {
+                match arena.alloc_or_evict(class, n_pos as usize + spec.emit_beside as usize) {
+                    Ok(p) => p,
+                    Err(OutOfMemory) => return None,
+                }
+            }
             _ => Vec::new(),
         };
         let res = Resource {
