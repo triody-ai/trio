@@ -70,6 +70,7 @@ export function apply(ctx: Context, config: { wire: Wire }) {
           state: activity.state,
           reason: activity.reason,
           label: activity.label,
+          thinking: activity.thinking || undefined,
           hear: id_of(activity.hear?.find((stream) => stream.kind === 'audio' && !stream.closed)),
           sees: id_of(activity.hear?.find((stream) => (stream.kind === 'image' || stream.kind === 'video') && !stream.closed)),
           say: id_of(activity.say),

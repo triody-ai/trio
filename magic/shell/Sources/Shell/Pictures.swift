@@ -26,6 +26,9 @@ enum Pictures {
         island("idle") { _ in }
         island("connecting") { $0.activity = Activity(id: 1, state: .connecting) }
         island("live") { $0.activity = call }
+        levels.voice = 0
+        island("thinking") { $0.activity = call; $0.activity?.thinking = true }
+        levels.voice = 0.85
         island("open") { $0.activity = call; $0.swollen = true; $0.open = true }
         island("swollen") { $0.swollen = true }
         island("home") {

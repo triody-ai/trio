@@ -268,7 +268,7 @@ public final class Shell: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard let id = message["id"] as? Int, let state = (message["state"] as? String).flatMap(Activity.State.init) else { return }
             let activity = Activity(
                 id: id, state: state, reason: message["reason"] as? String, label: message["label"] as? String,
-                sees: message["sees"] != nil)
+                sees: message["sees"] != nil, thinking: message["thinking"] as? Bool ?? false)
             island.tell(activity)
             let presence: Double = island.activity == nil ? 0 : island.activity?.state == .live ? 1 : 0.5
             glowPanel?.follow(presence)

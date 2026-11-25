@@ -40,6 +40,8 @@ export interface Activity {
   state: string
   reason?: string
   label?: string
+  /** An answer is owed and has not begun. */
+  thinking?: boolean
   hear?: Stream[]
   say?: Stream
   watch(watcher: () => void): () => void

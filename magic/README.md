@@ -188,7 +188,8 @@ does not hear itself is tried by ear.
   or without; the first of a call that is shown the screen begins four to
   eight seconds after, however long the call had been open before the
   question (`--wait`), and now and then a later one does. It is
-  MOSS-Live's to mend. It is sent
+  MOSS-Live's to mend; meanwhile the island's side of the model ripples
+  from the end of a question until its answer begins. It is sent
   the screen 960 pixels at its longest, the most it takes: large text is
   read, small text is not. The cascade answers two to five seconds after,
   every time. These are single runs against MOSI's and ElevenLabs' own

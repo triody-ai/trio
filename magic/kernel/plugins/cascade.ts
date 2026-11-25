@@ -34,7 +34,11 @@ export function apply(ctx: Context) {
     ctx.speak.say(answers, call.say)
     heard.subscribe({
       // Someone began to speak: what is being said to them stops.  What they said is asked.
-      chunk: ({ at, data }) => (data ? asks.append({ at, data }) : call.say.truncate(ctx.magic.now())),
+      chunk: ({ at, data }) => {
+        call.think(!!data) // a question whole is owed an answer
+        if (data) asks.append({ at, data })
+        else call.say.truncate(ctx.magic.now())
+      },
       close: (reason) => call.end(reason),
     })
     // It cannot go on when the microphone has gone, nor when the model that hears or the one that looks has.

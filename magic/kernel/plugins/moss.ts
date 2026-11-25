@@ -162,6 +162,8 @@ export function apply(ctx: Context, config: Config) {
           else console.error(`moss: the screen as ${takes.codec}, ${takes.fps} frames a second, ${takes.max_long_side} at its longest`)
         }
         next()
+      } else if (event.action === 'input.speech.stopped' || event.action === 'input.speech.started') {
+        call.think(event.action === 'input.speech.stopped') // heard out, it owes an answer; spoken to again, not yet
       } else if (event.action === 'response.audio.stop') {
         call.say.truncate(ctx.magic.now()) // it was spoken over
         due = 0

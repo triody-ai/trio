@@ -12,15 +12,18 @@ public struct Activity: Equatable {
     public var reason: String?
     public var label: String?
     public var sees: Bool
+    /// It has heard a question out and has not begun to answer: its side of the island says it is thinking.
+    public var thinking: Bool
     /// When it went live, for the time it shows.
     public var since: Date?
 
-    public init(id: Int, state: State, reason: String? = nil, label: String? = nil, sees: Bool = false, since: Date? = nil) {
+    public init(id: Int, state: State, reason: String? = nil, label: String? = nil, sees: Bool = false, thinking: Bool = false, since: Date? = nil) {
         self.id = id
         self.state = state
         self.reason = reason
         self.label = label
         self.sees = sees
+        self.thinking = thinking
         self.since = since
     }
 }
@@ -146,6 +149,9 @@ struct NotchShape: Shape {
 struct Bars<Fill: ShapeStyle>: View {
     let level: () -> Float
     let fill: Fill
+    /// Whether an answer is owed: with no voice to show, the bars rise one after another, as something
+    /// that is on its way.
+    var waiting: () -> Bool = { false }
     /// A fixed moment, for a picture of it; nil follows the clock.
     var still: Double?
 
@@ -159,7 +165,8 @@ struct Bars<Fill: ShapeStyle>: View {
                 ForEach(0..<5, id: \.self) { bar in
                     let sway = 0.55 + 0.45 * sin(t * (5.2 + Double(bar) * 1.3) + Double(bar) * 1.7)
                     let shape: [CGFloat] = [0.55, 0.85, 1, 0.8, 0.5]
-                    Capsule().fill(fill).frame(width: 3, height: 3 + 13 * loud * shape[bar] * CGFloat(sway))
+                    let ripple = waiting() ? CGFloat(pow(0.5 + 0.5 * sin(t * 5.5 - Double(bar) * 0.95), 3)) : 0
+                    Capsule().fill(fill).frame(width: 3, height: 3 + max(13 * loud * shape[bar] * CGFloat(sway), 8 * ripple))
                 }
             }
             .frame(width: 26, height: 16)
@@ -206,7 +213,7 @@ public struct IslandView: View {
                     if phase == .connecting {
                         Breath(still: still)
                     } else {
-                        Bars(level: { model.levels.voice }, fill: Aura.linear, still: still)
+                        Bars(level: { model.levels.voice }, fill: Aura.linear, waiting: { model.activity?.thinking == true }, still: still)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .trailing)

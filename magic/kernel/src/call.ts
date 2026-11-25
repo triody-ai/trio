@@ -23,6 +23,9 @@ export interface Ports {
 
 export type CallState = 'connecting' | 'live' | 'ended'
 
+/** Seconds an answer is taken to be on its way before it is taken not to be coming. */
+const LONGEST = 15
+
 export class Call {
   state: CallState = 'connecting'
   /** Why it ended, when nobody hung up: the server refused it, could not be reached, went away. */
@@ -34,6 +37,10 @@ export class Call {
   readonly say: Stream
   /** When the other side picked up, on the app's clock. */
   since?: number
+  /** Whether the other side has heard something out and has not yet begun to answer it: the quiet between
+   *  a question and its answer is then its thinking, and not nothing. */
+  thinking = false
+  private waited?: NodeJS.Timeout
   /** Settles when the call has ended. */
   readonly closed: Promise<void>
   private settle!: () => void
@@ -47,6 +54,17 @@ export class Call {
     this.say = ports.say.open()
     // A stream that closes under the call (a screen it may not see) changes what the call is, and is shown.
     for (const stream of this.hear) stream.subscribe({ close: () => this.state !== 'ended' && this.notify() })
+    this.say.subscribe({ chunk: () => this.think(false) }) // the answer has begun
+  }
+
+  /** The other side has heard something out and owes an answer (or, with `false`, does not after all).  A
+   *  provider says so when it knows; it is over by itself when the answer begins, and when none has for a while. */
+  think(on = true): void {
+    if (this.state !== 'live' || this.thinking === on) return
+    this.thinking = on
+    clearTimeout(this.waited)
+    if (on) this.waited = setTimeout(() => this.think(false), LONGEST * 1000).unref()
+    this.notify()
   }
 
   /** The other side picked up.  A provider says so. */
@@ -62,6 +80,8 @@ export class Call {
   end(reason?: string): void {
     if (this.state === 'ended') return
     this.state = 'ended'
+    this.thinking = false
+    clearTimeout(this.waited)
     this.reason = reason
     for (const stream of this.hear) stream.close()
     this.about?.close()

@@ -95,11 +95,15 @@ test('a call to MOSS-Live: attached, configured, the microphone at 16 kHz up and
   await until(() => fake.heard.length === 5)
   assert.ok(fake.heard.every((frame) => frame.byteLength === 640)) // 20 ms at 24 kHz is 20 ms at 16 kHz
 
+  // It has heard a question out: until its answer begins, the call says it is thinking, and the island shows it.
   const ws = fake.sockets[0]
+  ws.send(JSON.stringify({ action: 'input.speech.stopped', data: {} }))
+  await until(() => messages.findLast((m) => m.op === 'activity')?.thinking === true)
   ws.send(JSON.stringify({ action: 'response.audio.context', data: { chunk_id: 'c1', run_id: 'r1', turn_id: 't1' } }))
   ws.send(new Uint8Array(1920).fill(3))
   const voice = await until(() => chunks.find((chunk) => chunk.stream === speaker))
   assert.deepEqual(voice.data, new Uint8Array(1920).fill(3))
+  assert.equal(messages.findLast((m) => m.op === 'activity')!.thinking, undefined)
 
   ws.send(JSON.stringify({ action: 'response.audio.stop', data: { run_id: 'r1', turn_id: 't1', reason: 'barge_in' } }))
   await until(() => messages.some((m) => m.op === 'truncate' && m.stream === speaker)) // spoken over: the rest is cut
