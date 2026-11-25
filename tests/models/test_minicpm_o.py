@@ -2,6 +2,7 @@
 tiny random checkpoint in the checkpoint's own layout: what the backbone says of every second of a call, and
 the codes its speech decoder says of it, token for token."""
 
+import numpy as np
 import pytest
 import torch
 
@@ -13,10 +14,15 @@ from support.minicpm_o import (
     CHUNK_EOS,
     HEARD,
     HIDDEN,
+    IMAGE,
+    IMAGE_END,
     LISTEN,
+    SCALE,
+    SEEN,
     TURN_EOS,
     UNIT,
     Ear,
+    Eye,
     Reference,
     make,
 )
@@ -177,15 +183,14 @@ def test_calls_at_once_are_each_the_vendors(tmp_path):
 
 
 class Kept(Stepper):
-    """Reads what the ear wrote and keeps it: the vectors of every second, by session."""
+    """Reads what the ear wrote, or the eye, and keeps it: the vectors of every second or frame, by session."""
 
-    manifest = Manifest(name="kept", stride=HEARD, max_num_batched_tokens=1 << 20, max_batch_size=8)
-
-    def __init__(self, width: int):
-        self.width, self.got = width, {}
+    def __init__(self, width: int, of: str = "hear", stride: int = HEARD):
+        self.manifest = Manifest(name="kept", stride=stride, max_num_batched_tokens=1 << 20, max_batch_size=8)
+        self.width, self.of, self.got = width, of, {}
 
     def bind(self, b: Binding) -> None:
-        self.pages = b.arena.pages(b.arena.named["hear.emit"], (self.width,), torch.float32)
+        self.pages = b.arena.pages(b.arena.named[f"{self.of}.emit"], (self.width,), torch.float32)
 
     def step(self, steps):
         for r in steps:
@@ -248,3 +253,64 @@ def test_the_ear_is_the_vendors(tmp_path):
     assert not hear.calls and len(hear.free) == 4
     reference = a_voice(6.3, seed=5)
     torch.testing.assert_close(hear.voice(reference.numpy()), Ear(tmp_path).voice(reference), atol=2e-4, rtol=2e-4)
+
+
+def a_view(width: int, height: int, seed: int) -> np.ndarray:
+    """What a camera might give, [height, width, 3] of uint8: shapes of colour with grain over them."""
+    g = np.random.default_rng(seed)
+    y, x = np.mgrid[0:height, 0:width]
+    waves = [np.sin(x * g.uniform(0.05, 0.4) + y * g.uniform(0.05, 0.4) + g.uniform(0, 6)) for _ in range(3)]
+    view = 128 + 90 * np.stack(waves, axis=-1) + g.normal(0, 12, (height, width, 3))
+    return view.clip(0, 255).astype(np.uint8)
+
+
+def test_the_eye_is_the_vendors(tmp_path):
+    """Two calls' cameras seen at once, a frame of each in every batch: one a strip, two patches by twenty-five,
+    and one tall, ten by six, so the strip is padded to the tall one's sixty.  Twenty-five patches along a side
+    is a length where the vendor's floats put a patch a position before the one whole numbers would, and it is
+    the floats the eye is held to.  Every frame's sixty-four vectors are the vendor's of that frame alone, within
+    1e-5 of vectors as large as 3 (1.4e-6 was measured, a float's rounding), and the two around them are the
+    backbone's own embeddings of `<image>` and `</image>`."""
+    from PIL import Image
+
+    modules = make(tmp_path)
+    see = mo.See(str(tmp_path), dtype=torch.float32, frames=4)
+    frame = see.manifest.stride
+    assert frame == SEEN + 2 == 66 and (see.scale, see.patch) == (SCALE, 4)
+    kept = Kept(HIDDEN, of="see", stride=frame)
+    engine = Engine("cpu", memory=64 * MB, chunk_bytes=chunk_for([see, kept]))
+    engine.add(see)
+    engine.add(kept)
+    p = pipeline.Pipeline()
+    seen = p.add("see", p.input("cam", 2 * frame), outputs=("seen",), buffer=2 * frame)
+    p.output(p.add("kept", seen, outputs=("none",)))
+    batches = []
+    engine.on_batch.append(lambda name, sessions, took: batches.append((name, len(sessions))))
+    # A camera's frames are of one shape, larger or smaller than what the eye reads; the other camera's, of another.
+    views = [[a_view(200, 20, seed=k) for k in range(3)], [a_view(21, 33, seed=10 + k) for k in range(3)]]
+    events = [[], []]
+    sessions = [engine.open(p, {}, {}, on_event=e.append) for e in events]
+    for k in range(3):
+        for c, session in enumerate(sessions):
+            # The helper takes an array or PIL's image.
+            view = views[c][k] if c else Image.fromarray(views[c][k])
+            engine.append(session, "cam", [(("bytes", mo.frame(view, see.scale, see.patch)), frame)])
+        drive(engine)
+    assert [rows for name, rows in batches if name == "see"] == [2, 2, 2]
+    for session in sessions:
+        engine.close(session, "cam")
+    drive(engine)
+    eye, table = Eye(tmp_path), modules["llm"].model.embed_tokens.weight.detach()
+    shapes = set()
+    for c, session in enumerate(sessions):
+        assert events[c][-1] == ("finished", session)
+        got = kept.got[session]
+        assert len(got) == 3
+        for k, mine in enumerate(got):
+            image = Image.fromarray(views[c][k])
+            want = eye.frame(image)
+            shapes.add(eye.preprocess(image)[1])
+            assert mine.shape == (frame, HIDDEN) and want.shape == (SEEN, HIDDEN)
+            assert torch.equal(mine[0], table[IMAGE]) and torch.equal(mine[-1], table[IMAGE_END])
+            torch.testing.assert_close(mine[1:-1], want, atol=1e-5, rtol=0, msg=f"call {c}, frame {k}")
+    assert shapes == {(2, 25), (10, 6)}

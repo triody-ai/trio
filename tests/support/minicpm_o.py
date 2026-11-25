@@ -13,7 +13,9 @@ turn.  Here, as in cesium, a turn that ends is spoken to its end and ends for th
 """
 
 import json
+import math
 
+import numpy as np
 import pytest
 import torch
 import torch.nn.functional as F
@@ -54,6 +56,22 @@ EAR = {
     "num_mel_bins": 80,
     "max_source_positions": 1500,
 }
+#: The vision encoder: SigLIP's, small.  It learned positions ten a side, and a frame is as large as a square of
+#: eight patches a side: a frame's patches fall unevenly among the positions, as the real one's thirty-two a side
+#: do among seventy.
+EYE = {
+    "hidden_size": 32,
+    "intermediate_size": 48,
+    "num_hidden_layers": 2,
+    "num_attention_heads": 4,
+    "num_channels": 3,
+    "image_size": 40,
+    "patch_size": 4,
+    "hidden_act": "gelu_pytorch_tanh",
+    "layer_norm_eps": 1e-6,
+}
+#: Vectors a frame is to the backbone, and the side in pixels of the square a frame is as large as.
+SEEN, SCALE = 64, 32
 
 
 def make(path, eager: float = 1.0) -> dict:
@@ -111,9 +129,29 @@ def make(path, eager: float = 1.0) -> dict:
     with torch.no_grad():
         # Whisper's positions are a fixed table of sines; the checkpoint's are learned, and are read as such.
         ear.embed_positions.weight.copy_(torch.randn_like(ear.embed_positions.weight) * 0.5)
+    # The eye is made last: what was made before it is what it was when the checkpoint had none.
+    eye = transformers.SiglipVisionModel(transformers.SiglipVisionConfig(**EYE, vision_use_head=False))
+    resampler = torch.nn.ModuleDict(
+        {
+            "kv_proj": torch.nn.Linear(EYE["hidden_size"], HIDDEN, bias=False),
+            "attn": torch.nn.MultiheadAttention(HIDDEN, max(1, HIDDEN // 128)),
+            "ln_q": torch.nn.LayerNorm(HIDDEN, eps=1e-6),
+            "ln_kv": torch.nn.LayerNorm(HIDDEN, eps=1e-6),
+            "ln_post": torch.nn.LayerNorm(HIDDEN, eps=1e-6),
+        }
+    )
+    with torch.no_grad():
+        # A norm's weights are ones and a bias is zeros until they are trained: here each is something, so that
+        # one read for another, or not read, is a different answer.
+        for p in [*eye.parameters(), *resampler.parameters()]:
+            if p.dim() == 1:
+                p.add_(torch.randn_like(p) * 0.2)
     state = {f"llm.{k}": v for k, v in llm.state_dict().items()}
     state |= {f"apm.{k}": v for k, v in ear.state_dict().items()}
     state |= {f"audio_projection_layer.{k}": v for k, v in heard.state_dict().items()}
+    state |= {f"vpm.{k.removeprefix('vision_model.')}": v for k, v in eye.state_dict().items()}
+    state |= {f"resampler.{k}": v for k, v in resampler.state_dict().items()}
+    state |= {"resampler.query": torch.randn(SEEN, HIDDEN) * 0.5, "resampler.proj": torch.randn(HIDDEN, HIDDEN) / 8}
     state |= {f"tts.model.{k}": v for k, v in tts.state_dict().items()}
     state |= {
         "tts.emb_text.weight": parts["emb_text"].weight,
@@ -132,6 +170,9 @@ def make(path, eager: float = 1.0) -> dict:
         "model_type": "minicpmo",
         "audio_config": EAR,
         "audio_pool_step": 5,
+        "vision_config": EYE,
+        "query_num": SEEN,
+        "drop_vision_last_layer": False,
         "tts_config": {
             "hidden_size": SPEECH_HIDDEN,
             "intermediate_size": 48,
@@ -147,6 +188,8 @@ def make(path, eager: float = 1.0) -> dict:
     (path / "config.json").write_text(json.dumps(config))
     (path / "added_tokens.json").write_text(json.dumps(ADDED))
     (path / "tokenizer_config.json").write_text(json.dumps({"bad_token_ids": BAD}))
+    seen = {"scale_resolution": SCALE, "patch_size": EYE["patch_size"], "norm_mean": [0.5] * 3, "norm_std": [0.5] * 3}
+    (path / "preprocessor_config.json").write_text(json.dumps(seen))
     return {"llm": llm, "tts": tts, **parts}
 
 
@@ -252,6 +295,137 @@ class Ear:
         x = self.convolve(mel[:, : -(-len(wave) // 160)])
         x = self.encode(x + self.w["embed_positions.weight"][: len(x)], 50)
         return self.project(x[: ((len(x) - 5) // 5 + 1) * 5])
+
+
+def sines(width: int, size: tuple[int, int]) -> np.ndarray:
+    """The vendor's `get_2d_sincos_pos_embed`: where each place of a grid `size` (rows, columns) is, [rows,
+    columns, width]."""
+    grid_h = np.arange(size[0], dtype=np.float32)
+    grid_w = np.arange(size[1], dtype=np.float32)
+    grid = np.stack(np.meshgrid(grid_w, grid_h), axis=0)  # the columns go first
+
+    def along(dim: int, pos: np.ndarray) -> np.ndarray:
+        omega = np.arange(dim // 2, dtype=np.float32)
+        omega /= dim / 2.0
+        omega = 1.0 / 10000**omega
+        out = np.einsum("hw,d->hwd", pos, omega)
+        return np.concatenate([np.sin(out), np.cos(out)], axis=-1)
+
+    return np.concatenate([along(width // 2, grid[0]), along(width // 2, grid[1])], axis=-1)
+
+
+class Eye:
+    """The vendor's vision path over a checkpoint `make` wrote, a frame at a time, as its duplex loop sees them:
+    `MiniCPMVImageProcessor.preprocess` of an image it does not slice (`max_slice_nums=1`: `slice_image`,
+    `find_best_resize`, `reshape_by_patch`), `MiniCPMO.get_vision_embedding`, `SiglipVisionTransformer` with its
+    attention written out, and `Resampler` over torch's own `multi_head_attention_forward`."""
+
+    def __init__(self, path):
+        from safetensors.torch import load_file
+
+        w = load_file(str(path / "model.safetensors"))
+        self.w = {k.removeprefix("vpm."): v.float() for k, v in w.items() if k.startswith("vpm.")}
+        self.r = {k.removeprefix("resampler."): v.float() for k, v in w.items() if k.startswith("resampler.")}
+        self.where = torch.from_numpy(sines(HIDDEN, (70, 70))).float()
+
+    def preprocess(self, image) -> tuple[torch.Tensor, tuple[int, int]]:
+        """An image as the processor hands it on: its patches side by side [3, patch, patches * patch], and its
+        rows and columns of them."""
+        from PIL import Image
+
+        patch = EYE["patch_size"]
+        image = image.convert("RGB")
+        # find_best_resize, which may make an image larger
+        width, height = image.size
+        r = width / height
+        height = int(SCALE / math.sqrt(r))
+        width = int(height * r)
+        best = (max(round(width / patch) * patch, patch), max(round(height / patch) * patch, patch))
+        source = image.resize(best, resample=Image.Resampling.BICUBIC)
+        x = np.array(source).astype(np.float32) / 255
+        x = (x - np.array([0.5, 0.5, 0.5], dtype=np.float32)) / np.array([0.5, 0.5, 0.5], dtype=np.float32)
+        x = torch.from_numpy(np.ascontiguousarray(x.transpose(2, 0, 1)))
+        # reshape_by_patch
+        patches = F.unfold(x, (patch, patch), stride=(patch, patch))
+        patches = patches.reshape(x.size(0), patch, patch, -1)
+        patches = patches.permute(0, 1, 3, 2).reshape(x.size(0), patch, -1)
+        return patches, (x.shape[1] // patch, x.shape[2] // patch)
+
+    def encode(self, patches: torch.Tensor, size: tuple[int, int]) -> torch.Tensor:
+        """`get_vision_embedding` of one image, and the encoder over it: its patches [rows * columns, width]."""
+        w, patch, heads = self.w, EYE["patch_size"], EYE["num_attention_heads"]
+        pixels = patches.flatten(end_dim=1).permute(1, 0)[None]  # padded to the longest of one
+        B, L, _ = pixels.shape
+        pixels = pixels.permute(0, 2, 1).reshape(B, 3, -1, L)
+        # SiglipVisionEmbeddings
+        x = F.conv2d(pixels, w["embeddings.patch_embedding.weight"], w["embeddings.patch_embedding.bias"], stride=patch)
+        x = x.flatten(2).transpose(1, 2)[0]
+        side = EYE["image_size"] // patch
+        boundaries = torch.arange(1 / side, 1.0, 1 / side)
+        nb_patches_h, nb_patches_w = torch.tensor(size, dtype=torch.int32)
+        fractional_coords_h = torch.arange(0, 1 - 1e-6, 1 / nb_patches_h)
+        fractional_coords_w = torch.arange(0, 1 - 1e-6, 1 / nb_patches_w)
+        bucket_coords_h = torch.bucketize(fractional_coords_h, boundaries, right=True)
+        bucket_coords_w = torch.bucketize(fractional_coords_w, boundaries, right=True)
+        position_ids = (bucket_coords_h[:, None] * side + bucket_coords_w).flatten()
+        x = x + w["embeddings.position_embedding.weight"][position_ids]
+
+        def split(t: torch.Tensor) -> torch.Tensor:
+            return t.view(t.shape[0], heads, -1).transpose(0, 1)
+
+        def norm(t: torch.Tensor, name: str) -> torch.Tensor:
+            return F.layer_norm(t, t.shape[-1:], w[name + ".weight"], w[name + ".bias"], 1e-6)
+
+        # SiglipEncoder, every patch attending to every other: one image has no padding
+        for i in range(EYE["num_hidden_layers"]):
+            p = f"encoder.layers.{i}."
+            a = norm(x, p + "layer_norm1")
+            q = F.linear(a, w[p + "self_attn.q_proj.weight"], w[p + "self_attn.q_proj.bias"])
+            k = F.linear(a, w[p + "self_attn.k_proj.weight"], w[p + "self_attn.k_proj.bias"])
+            v = F.linear(a, w[p + "self_attn.v_proj.weight"], w[p + "self_attn.v_proj.bias"])
+            scores = split(q) @ split(k).transpose(1, 2) * (x.shape[-1] // heads) ** -0.5
+            out = (scores.softmax(dim=-1) @ split(v)).transpose(0, 1).reshape(x.shape)
+            x = x + F.linear(out, w[p + "self_attn.out_proj.weight"], w[p + "self_attn.out_proj.bias"])
+            a = F.linear(norm(x, p + "layer_norm2"), w[p + "mlp.fc1.weight"], w[p + "mlp.fc1.bias"])
+            x = x + F.linear(F.gelu(a, approximate="tanh"), w[p + "mlp.fc2.weight"], w[p + "mlp.fc2.bias"])
+        return norm(x, "post_layernorm")
+
+    def resample(self, x: torch.Tensor, size: tuple[int, int]) -> torch.Tensor:
+        """`Resampler.forward` of one image's patches: the queries' vectors of it [queries, hidden]."""
+        r = self.r
+        tgt_h, tgt_w = size
+
+        def norm(t: torch.Tensor, name: str) -> torch.Tensor:
+            return F.layer_norm(t, t.shape[-1:], r[name + ".weight"], r[name + ".bias"], 1e-6)
+
+        pos_embed = self.where[:tgt_h, :tgt_w, :].reshape((tgt_h * tgt_w, -1))[:, None]  # L, B, D
+        x = norm(F.linear(x, r["kv_proj.weight"]), "ln_kv")[:, None]
+        q = norm(r["query"], "ln_q")[:, None]
+        out, _ = F.multi_head_attention_forward(
+            q,
+            x + pos_embed,
+            x,
+            HIDDEN,
+            max(1, HIDDEN // 128),
+            r["attn.in_proj_weight"],
+            r["attn.in_proj_bias"],
+            None,
+            None,
+            False,
+            0.0,
+            r["attn.out_proj.weight"],
+            r["attn.out_proj.bias"],
+            training=False,
+            key_padding_mask=torch.zeros((1, tgt_h * tgt_w), dtype=torch.bool),
+            need_weights=False,
+        )
+        return norm(out[:, 0], "ln_post") @ r["proj"]
+
+    @torch.no_grad()
+    def frame(self, image) -> torch.Tensor:
+        """A frame of the camera, a PIL image of any size: the sixty-four vectors the backbone reads of it."""
+        patches, size = self.preprocess(image)
+        return self.resample(self.encode(patches, size), size)
 
 
 class Reference:
