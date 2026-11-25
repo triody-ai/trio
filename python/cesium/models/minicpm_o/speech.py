@@ -6,12 +6,17 @@ positions of its own, and says S3 codes after them, twenty-five to a second: the
 begins with, and of the one it ends with, it may stop sooner, at its end code.  Its stop is nothing said: the
 end code is no position of its context, nor is a twenty-sixth code.  When the turn is over (the stretch of its
 input ends) the scheduler takes it back to its prompt, which is empty: the next turn starts from nothing.
+
+A unit's first code is said with the step that reads the unit.  The rest are said `STEPS` to a batch, each the
+next one's input on the device: the host is back five times a second of speech, not twenty-five, and a call
+that begins to speak joins the others at the next batch.
 """
 
 from __future__ import annotations
 
 import torch
 
+from ...batch import Sampling
 from ...kernels.sample import sample
 from ...stepper import Binding
 from .. import loader
@@ -23,6 +28,9 @@ RATE = 25
 #: `RECENT` codes of the unit, which is the stepper's own (it is not transformers').
 SAMPLING = {"temperature": 0.8, "top_k": 0, "top_p": 1.0, "repetition_penalty": 1.0, "max_new": 1 << 30, "eos": []}
 PENALTY, RECENT = 1.05, 16
+#: Codes it says in a batch.  More, and a call waits longer for the batch before its own; fewer, and the
+#: scheduler and the host are in between more often than the device needs them.
+STEPS = 5
 #: Positions the rotary table is made for.  A turn is a position a token of text and twenty-five a second.
 POSITIONS = 1 << 15
 
@@ -74,7 +82,7 @@ class Speech(Reader):
             prefix="tts.",
         )
         self.sampling = dict(SAMPLING)
-        self.manifest = self.reads()
+        self.manifest = self.reads(decode_steps=STEPS)
         #: Of the unit each session is speaking: the codes said so far, and whether it may stop before a second's.
         self.said: dict[int, list[int]] = {}
         self.free: dict[int, bool] = {}
@@ -108,8 +116,38 @@ class Speech(Reader):
             x[given] = pages(self.heard, [p for r in steps for p in r.embeds]).to(self.device)
         return x
 
+    def _draw(self, logits: torch.Tensor, s, recent: torch.Tensor, held: torch.Tensor) -> torch.Tensor:
+        """The code each row draws from its logits [R, codes].  `recent` [R, RECENT]: the codes it said last of
+        this unit, -1 where there are none yet; `held` [R]: it may not stop yet."""
+        logits = logits.float()
+        # The vendor's penalty: by how often a code is among the last sixteen, towards less likely.
+        seen = torch.zeros_like(logits).scatter_add_(1, recent.clamp_min(0), (recent >= 0).to(logits.dtype))
+        alpha = PENALTY**seen
+        logits = torch.where(logits < 0, logits * alpha, logits / alpha)
+        logits[:, self.eos] = logits[:, self.eos].masked_fill(held, float("-inf"))
+        return sample(logits, s)
+
+    def _unit(self, rows: list) -> tuple[torch.Tensor, torch.Tensor]:
+        """Of the unit each row is saying: `recent` and `held`, as `_draw` takes them."""
+        said = [self.said[r.session][-RECENT:] for r in rows]
+        recent = torch.tensor([[-1] * (RECENT - len(codes)) + codes for codes in said], device=self.device)
+        held = torch.tensor([not self.free[r.session] for r in rows], device=self.device)
+        return recent.view(len(rows), RECENT), held
+
+    def _say(self, session: int, drawn: list[int]) -> list[int]:
+        """What of the codes a row drew, one after another, it says: up to a second's worth, or its end code."""
+        codes, kept = self.said[session], []
+        for code in drawn:
+            if len(codes) == RATE or code == self.eos:
+                break
+            codes.append(code)
+            kept.append(code)
+        return kept
+
     @torch.inference_mode()
     def step(self, steps: list) -> list:
+        if any(r.decode_steps > 1 for r in steps):
+            return self._several(steps)
         logits, _, s = self.forward(steps, self._inputs(steps))
         outs: list = [None] * len(steps)
         if not s.rows:
@@ -121,23 +159,65 @@ class Speech(Reader):
                 # when the stretch it reads ends with it: of either it may say less than a second.
                 self.said[r.session] = []
                 self.free[r.session] = r.start == 0 or r.last
-        logits = logits.float()
-        said = [self.said[r.session] for r in rows]
-        recent = [j for j, codes in enumerate(said) if codes]
-        if recent:
-            # The vendor's penalty: by how often a code is among the last sixteen, towards less likely.
-            seen = torch.zeros(len(recent), self.codes, device=self.device)
-            for k, j in enumerate(recent):
-                last = torch.tensor(said[j][-RECENT:], device=self.device)
-                seen[k].scatter_add_(0, last, torch.ones(len(last), device=self.device))
-            alpha = PENALTY**seen
-            logits[recent] = torch.where(logits[recent] < 0, logits[recent] * alpha, logits[recent] / alpha)
-        held = [j for j, r in enumerate(rows) if not self.free[r.session]]
-        logits[held, self.eos] = float("-inf")
-        for i, r, codes, code in zip(s.rows, rows, said, sample(logits, s).tolist()):
+        drawn = self._draw(logits, s, *self._unit(rows)).tolist()
+        for i, r, code in zip(s.rows, rows, drawn):
             # A second's worth is said, or its end: nothing more of this unit, and what was drawn is not said.
-            if len(codes) == RATE or code == self.eos:
-                continue
-            codes.append(code)
-            outs[i] = code
+            for said in self._say(r.session, [code]):
+                outs[i] = said
         return outs
+
+    def _several(self, steps: list) -> list:
+        """A batch of rows in the middle of their units, each asked for as many codes as `decode_steps`: every
+        code is drawn on the device and fed back there.  A row answers what it says of them, which is fewer
+        than it was asked for where the unit ends among them: that is its stop."""
+        assert all(len(r.tokens) == 1 and r.sample for r in steps), "several codes only of a row that is saying"
+        B = len(steps)
+        s = Sampling.build(steps, self.device)
+        recent, held = self._unit(steps)
+        embed = self.lm.w["embed"]
+
+        def draw(logits: torch.Tensor) -> torch.Tensor:
+            nonlocal recent
+            codes = self._draw(logits, s, recent, held)
+            recent = torch.cat([recent[:, 1:], codes[:, None]], dim=1)
+            return codes
+
+        if self.graphs is not None and self.graphs.fits(steps):
+            self.inputs[:B] = self._inputs(steps)
+
+            def replay(outputs: tuple) -> torch.Tensor:
+                codes = draw(outputs[0])
+                self.inputs[:B] = embed[codes]  # the next replay's inputs
+                return codes
+
+            made = self.graphs.run_steps(steps, replay)
+        else:
+            # Without graphs, a forward a position: each row a position further on, while it has steps left.
+            x, made = self._inputs(steps), []
+            for j in range(max(r.decode_steps for r in steps)):
+                on = [i for i, r in enumerate(steps) if j < r.decode_steps]
+                rows = [_Further(steps[i], j) for i in on]
+                logits, _, _ = self.forward(rows, x[on])
+                codes = torch.zeros(B, dtype=torch.long, device=self.device)
+                codes[on] = draw(_all(logits, on, B))[on]
+                x = embed[codes]
+                made.append(codes)
+            made = torch.stack(made)
+        return [(self._say(r.session, drawn[: r.decode_steps]), []) for r, drawn in zip(steps, made.t().tolist())]
+
+
+class _Further:
+    """A row `j` positions on in a batch of several steps: what it feeds there is given apart."""
+
+    def __init__(self, row, j: int):
+        self._row, self.tokens, self.start = row, [0], row.start + j
+
+    def __getattr__(self, name: str):
+        return getattr(self._row, name)
+
+
+def _all(some: torch.Tensor, rows: list[int], n: int) -> torch.Tensor:
+    """`some` [len(rows), ...] as rows of [n, ...], the others zero."""
+    out = some.new_zeros(n, *some.shape[1:])
+    out[rows] = some
+    return out

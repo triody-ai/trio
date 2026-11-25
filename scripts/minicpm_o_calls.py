@@ -96,7 +96,8 @@ class Speech(mo.Speech):
         outs = super().step(steps)
         now = time.monotonic()
         for r, out in zip(steps, outs):
-            if r.sample and out is None:
+            # Asked for codes, it said none, or fewer than it was asked for: the unit's are whole.
+            if r.sample and (out is None or (isinstance(out, tuple) and len(out[0]) < r.decode_steps)):
                 self.stops.setdefault(r.session, []).append(now)
         return outs
 
