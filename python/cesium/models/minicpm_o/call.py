@@ -130,6 +130,11 @@ class Duplex:
         eye = self.hear.eye
         return see.frame(Image.open(io.BytesIO(image)), eye.scale, eye.patch)
 
+    def picture(self, pixels) -> bytes:
+        """A frame a call's camera sent over a video track, [height, width, 3] of uint8, as the eye reads one."""
+        eye = self.hear.eye
+        return see.frame(pixels, eye.scale, eye.patch)
+
     def words(self):
         """A call's text as it is read out: what takes its tokens one at a time and gives the text each
         completes, which is nothing while a character is still a token short."""

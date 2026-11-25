@@ -340,3 +340,34 @@ def test_an_ice_server_is_read_from_its_url(url, said):
 def test_an_ice_server_that_cannot_be_used_is_said_so(url):
     with pytest.raises(ValueError):
         rtc.ice_server(url)
+
+
+def test_a_camera_is_seen_a_frame_at_a_time_and_the_rest_let_go(monkeypatch):
+    """A video track gives thirty frames a second; a model that sees is shown what one of them is as the model
+    reads a frame, the latest, and no more often than twice in the time between two it is shown."""
+
+    class Camera:
+        sent = 0
+
+        async def recv(self):
+            if self.sent == 12:
+                raise MediaStreamError
+            self.sent += 1
+            await asyncio.sleep(0.01)
+            return av.VideoFrame.from_ndarray(np.full((48, 64, 3), self.sent, dtype=np.uint8), format="rgb24")
+
+    made = []
+
+    def picture(pixels) -> bytes:
+        made.append(pixels.shape)
+        return bytes([int(pixels[0, 0, 0])])
+
+    monkeypatch.setattr(rtc, "SHOWN_S", 0.1)
+    mic = SimpleNamespace(shown=b"")
+    call = rtc.Call.__new__(rtc.Call)
+    call.server = SimpleNamespace(duplex=SimpleNamespace(picture=picture))
+    call.line = SimpleNamespace(up=True, mic=mic)
+    asyncio.run(call.watch(Camera()))
+    # Twelve frames in a little over a tenth of a second: the first, and those a twentieth of a second on.
+    assert made and set(made) == {(48, 64, 3)} and 2 <= len(made) <= 4
+    assert 1 < mic.shown[0] <= 12

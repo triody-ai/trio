@@ -99,7 +99,9 @@ await ws.send(json.dumps({"type": "input_image_buffer.append", "image": base64.b
 
 `image` is a JPEG or a PNG of any size. The model is shown the latest a
 call has sent, once a second, with that second's microphone; a call that
-sends none is a call by voice. A second with a frame is 66 positions more
+sends none is a call by voice. A browser's call over WebRTC
+(`/v1/realtime/calls`) is shown its video track the same way: offer one
+beside the audio. A second with a frame is 66 positions more
 of the backbone's context than one without, so a call with its camera on
 remembers about a seventh as many seconds.
 
@@ -142,8 +144,6 @@ time over sockets was not measured.
   What was said earlier in the call it no longer has.
 - The playground's call page and the LiveKit plugin send and play 24 kHz
   both ways, as PersonaPlex wants: they do not call this model yet.
-- A browser's call (`/v1/realtime/calls`, WebRTC) carries audio only: its
-  video track is not read yet. The WebSocket takes images.
 - `response.cancel` stops the model within the second: its turn ends
   with the next second it hears, as it ends one itself, and the server
   answers `response.cancelled`. The second it was already speaking is
