@@ -7,11 +7,11 @@ site's PyTorch container; `openbmb/MiniCPM-o-4_5` at `fb09628e`, bf16.
 
 **From the third round on the two are the same thing**: the whole model,
 microphone in, waveform out, the flow in half precision and five Euler
-steps a chunk. SGLang-Omni keeps 64 calls on time. cesium keeps 144, three
-units late of 12960; asked for 160 it serves 149 on time and refuses the
-rest; with the checkpoint's own ten steps it kept 96 a round earlier. With
-a camera on, a frame a second, it keeps 32 (the most that was asked). In
-the first two rounds
+steps a chunk. SGLang-Omni keeps 64 calls on time. cesium keeps 144, one
+unit late of 12960; asked for 160 it serves 135 on time and refuses the
+rest for memory; with the checkpoint's own ten steps it keeps 112, none
+late. With a camera on, a frame a second, it keeps 32 (the most that was
+asked). In the first two rounds
 cesium's call ended at the speech decoder's codes (and in the first it had
 no ear, and was given what the vendor's made of the microphone): what a
 column of those says is of that much of the model.
@@ -269,7 +269,7 @@ of keys and values a call, and the ear's 147).
 
 ## The fourth round: any length together, an eye, a server
 
-`cesium/run-14` to `run-16`.
+`cesium/run-14` to `run-18`.
 
 15. **The vocoder ran a turn at a time** (`hift.py`). A graph a length
     was sixty graphs and a replay a turn: four milliseconds of the six a
@@ -293,9 +293,21 @@ of keys and values a call, and the ear's 147).
     gigabyte a turn, taken when a turn began: a server of a hundred calls
     held a quarter of that until the second they all spoke, and the arena
     was given four fifths of the card on a guess. It is a slot a turn in
-    the arena now, set aside at bind with the graphs' own tensors. The
-    model's tests pass on it (`run-15`, `run-16` ran with it); the audio
-    levels above did not.
+    the arena now, set aside at bind with the graphs' own tensors, and
+    the arena is given nine tenths of the card. Runs 17 (five steps) and
+    18 (the checkpoint's ten) are the audio levels again with it:
+
+    | asked | steps | let in | late | lag, ms |
+    |---|---|---|---|---|
+    | 144 | 5 | **144** | 1 of 12960 | 145 / 613 |
+    | 160 | 5 | 135, the rest refused for memory | 3 of 12150 | 145 / 628 |
+    | 112 | 10 | **112** | 0 of 10080 | 140 / 719 |
+    | 128 | 10 | 110, the rest refused for memory | 11 of 9900 (0.11%) | 140 / 702 |
+
+    What is refused past 144 is now refused for memory, which is what a
+    call costs counted whole: 472 MB of keys and values at 3200
+    positions, the ear's 147, and a turn's 106 (five steps, halves) or
+    212 (ten).
 17. **The eye** (`see.py`, `sense.py`). A frame of the camera is the
     second's it was sent in and comes with that second's microphone; the
     node that hears also sees, and a second with a frame is sixty-six
@@ -363,13 +375,14 @@ each is met.
   busy, the flow's 60%, and the card 72%.
 - Every level is one run, and the door's count moves with the run: 119,
   124, 123, 125 and 144 let in of 120, 128, 136, 144 and 152 asked for.
-- The audio levels with the flow's state in the arena, and with the
-  checkpoint's ten steps since the vocoder became a batch. What a turn
-  keeps is still copied to the batch and back.
+- What a turn's flow keeps is still copied to the batch and back, a
+  millisecond a turn; and the card is 65 to 72% busy at 144 calls, so the
+  wall is memory and not the card.
 - How many calls with a camera the card keeps: 32 were asked for and kept,
   with the device's thread three quarters busy.
-- A call longer than its context: the backbone keeps a window of the
-  call and not its system prompt (the vendor's loop keeps the prompt).
+- A call longer than its context on the card: the backbone now keeps its
+  prompt as its window moves (`sched/autoregressive.rs`, after these
+  runs), held on a tiny model and not yet read here.
 - The door foresees a round as a step of each stepper with every call
   speaking. A unit of this model is five steps of the speech decoder and
   several of the backbone, and a fifth of the calls speak: it counts the
