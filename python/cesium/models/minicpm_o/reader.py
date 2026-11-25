@@ -13,7 +13,7 @@ from dataclasses import replace
 import torch
 
 from ...batch import ArBatch, Sampling
-from ...graph import PREFILL_BUCKETS, DecodeGraphs, PrefillGraphs, position_rows
+from ...graph import DecodeGraphs, PrefillGraphs, position_rows
 from ...stepper import Binding, Manifest, Stepper
 from ..llama import Llama
 
@@ -30,17 +30,11 @@ class Reader(Stepper):
 
     def reads(self, **more) -> Manifest:
         """The manifest of a node that takes an element whole, says its piece and waits (`per_element` 0), over
-        `lm`: an element of every session comes at once, as a chunk each, and they run as one batch, a
-        captured graph; so does a batch of single positions."""
+        `lm`.  Its batches are of whatever is ready: the elements some sessions read and the positions others
+        say, together.  An element is a dozen positions, not a prompt of hundreds, and a session that had to
+        wait with it for the others to finish what they are saying would wait a second's speech."""
         m = self.lm.manifest
-        return replace(
-            m,
-            per_element=0,
-            chunk_rows=m.max_batch_size,
-            chunk_tokens=tuple(b for b in PREFILL_BUCKETS if b <= m.max_num_batched_tokens),
-            position_rows=position_rows(m.max_batch_size),
-            **more,
-        )
+        return replace(m, per_element=0, position_rows=position_rows(m.max_batch_size), **more)
 
     def capture(self, b: Binding) -> None:
         """After `lm` is bound: the static inputs of a batch of single positions, and on CUDA the graphs."""
@@ -58,7 +52,7 @@ class Reader(Stepper):
         self.prefill = PrefillGraphs(
             self._prompt,
             b.device,
-            self.manifest.chunk_rows,
+            self.manifest.max_batch_size,
             self.manifest.max_num_batched_tokens,
             max_pages,
             lm.tpp,

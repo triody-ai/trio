@@ -146,8 +146,16 @@ class Speech(Reader):
 
     @torch.inference_mode()
     def step(self, steps: list) -> list:
-        if any(r.decode_steps > 1 for r in steps):
-            return self._several(steps)
+        several = [i for i, r in enumerate(steps) if r.decode_steps > 1]
+        if several:
+            # The rows in the middle of a unit say several codes; the others, which read one, are a batch apart.
+            outs: list = [None] * len(steps)
+            for i, out in zip(several, self._several([steps[i] for i in several])):
+                outs[i] = out
+            rest = [i for i in range(len(steps)) if steps[i].decode_steps == 1]
+            for i, out in zip(rest, self.step([steps[i] for i in rest]) if rest else ()):
+                outs[i] = out
+            return outs
         logits, _, s = self.forward(steps, self._inputs(steps))
         outs: list = [None] * len(steps)
         if not s.rows:
