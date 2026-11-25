@@ -167,6 +167,7 @@ def served(a, call: dict, dtype: torch.dtype, sessions: int):
     else:
         ear = Ear(a.model, dtype=dtype, slots=sessions) if a.mic else Heard(call["heard"].shape[-1], dtype, sessions)
     flow = {"dtype": getattr(torch, a.flow_dtype), "slots": min(sessions, a.flow_rows), "steps": a.steps}
+    flow |= {"turns": sessions, "longest": len(reference(a)) / 16000 + 0.1}
     wave = mo.Wave(a.model, **flow) if a.wave else None
     steppers = [ear, omni, speech, *([wave] if wave else [])]
     engine = Engine(a.device, a.memory, chunk_for(steppers))

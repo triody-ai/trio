@@ -277,16 +277,18 @@ class HiFT(nn.Module):
         return self.speak(mel, every * frames, source_before, every, noise)
 
     @torch.inference_mode()
-    def capture(self, rows: Sequence[int], frames: int) -> None:
+    def capture(self, rows: Sequence[int], frames: int, zeros=None) -> None:
         """Capture the vocoder for batches of up to each of `rows` chunks of at most `frames` frames; other
         batches are run as they come.  The graphs are over one set of tensors, as large as the largest of
-        `rows`, and the noise of a replay is torch's own on the card, whatever `generator` is."""
+        `rows`, from `zeros(shape, dtype)` when they are not torch's own to give; the noise of a replay is
+        torch's own on the card, whatever `generator` is."""
         device, dtype = self.window.device, self.window.dtype
+        zeros = zeros or (lambda shape, dtype: torch.zeros(shape, dtype=dtype, device=device))
         most, pool = max(rows), torch.cuda.graph_pool_handle()
-        mel = torch.zeros(most, BINS, frames, device=device, dtype=dtype)
-        own = torch.ones(most, dtype=torch.long, device=device)  # a row no chunk is put in is one frame
-        before = torch.zeros(most, 1, TAIL, device=device, dtype=dtype)
-        kept = torch.zeros(most, dtype=torch.bool, device=device)
+        mel = zeros((most, BINS, frames), dtype)
+        own = zeros((most,), torch.long).fill_(1)  # a row no chunk is put in is one frame
+        before = zeros((most, 1, TAIL), dtype)
+        kept = zeros((most,), torch.bool)
         self.captured = {}
         for n in sorted(rows, reverse=True):
             self.captured[n, frames] = Captured(self.speak, (mel[:n], own[:n], before[:n], kept[:n]), pool)

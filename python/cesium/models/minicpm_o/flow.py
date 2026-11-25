@@ -496,30 +496,38 @@ class Flow(nn.Module):
         h, turns = self.encoder(self.input_embedding(codes), n, said, [turn for _, turn, _ in rows])
         return self.encoder_proj(h).transpose(1, 2), FRAMES_A_CODE * said, turns
 
-    def _room(self, rows: int, frames: int, keys: int) -> tuple[tuple[torch.Tensor, ...], Captured | None]:
+    def _room(self, rows: int, frames: int, keys: int, zeros=None) -> tuple[tuple[torch.Tensor, ...], Captured | None]:
         """Where a batch of `rows` turns is put for the solver, when its chunks are at most `frames` frames
         and its turns keep at most `keys` keys: the solver's inputs, and the graph that runs them, if one was
-        captured that such a batch fits.  A graph's are larger than the batch, and hold what was last there."""
+        captured that such a batch fits.  A graph's are larger than the batch, and hold what was last there.
+        Where none fits they are made, by `zeros(shape, dtype)` if it is given."""
         for (most, f, k), captured in self.captured.items():
-            if rows <= most and frames <= f and keys <= k:
+            if zeros is None and rows <= most and frames <= f and keys <= k:
                 return captured.inputs, captured
         w, steps, d = self.encoder_proj.weight, self.decoder.steps, 2 * WIDTH // HEADS
+        zeros = zeros or (lambda shape, dtype: torch.zeros(shape, dtype=dtype, device=w.device))
         return (
-            self.noise.new_zeros(rows, BINS, frames),
-            w.new_zeros(rows, 3 * BINS, frames),
-            w.new_zeros(steps, BLOCKS, 2 * rows, 2 * WIDTH, 2),
-            w.new_zeros(steps, BLOCKS, 2 * rows, HEADS, keys, d),
-            torch.zeros(2 * rows, frames + keys, dtype=torch.bool, device=w.device),
-            torch.zeros(2 * rows, dtype=torch.long, device=w.device),
+            zeros((rows, BINS, frames), self.noise.dtype),
+            zeros((rows, 3 * BINS, frames), w.dtype),
+            zeros((steps, BLOCKS, 2 * rows, 2 * WIDTH, 2), w.dtype),
+            zeros((steps, BLOCKS, 2 * rows, HEADS, keys, d), w.dtype),
+            zeros((2 * rows, frames + keys), torch.bool),
+            zeros((2 * rows,), torch.long),
         ), None
 
     @torch.inference_mode()
-    def capture(self, rows: Sequence[int], frames: int, keys: int) -> None:
+    def capture(self, rows: Sequence[int], frames: int, keys: int, zeros=None) -> None:
         """Capture the solver for batches of up to each of `rows` turns, whose chunks are at most `frames`
         frames and which keep at most `keys` keys; other batches are run as they come.  The graphs are over
-        one set of tensors, as large as the largest of `rows`: a smaller batch's are their first rows."""
+        one set of tensors, as large as the largest of `rows`: a smaller batch's are their first rows.
+        `zeros(shape, dtype)` is where those tensors are from, when they are not torch's own to give."""
         self.captured = {}
-        whole, _ = self._room(max(rows), frames, keys)
+        whole, _ = self._room(
+            max(rows),
+            frames,
+            keys,
+            zeros or (lambda shape, dtype: torch.zeros(shape, dtype=dtype, device=self.noise.device)),
+        )
         noise, told, convs, kept, real, n = whole
         # Rows that no turn is put in attend to their own first frame.
         real[:, 0], n[:] = True, 1

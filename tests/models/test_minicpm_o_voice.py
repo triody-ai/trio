@@ -103,7 +103,7 @@ def test_a_turn_spoken_is_the_vendors_waveform(recording, monkeypatch):
     """The stepper over the recorded turn, a unit's codes a step as the scheduler would hand them: a short
     first unit, whole ones, a short last one that ends the turn.  Every unit's sound is the vendor's within
     3e-3: a second of it, the silence before a short first unit's, and what is left at the turn's end."""
-    stepper = mo.Wave(MODEL, steps=recording["steps"])
+    stepper = mo.Wave(MODEL, steps=recording["steps"], slots=1, longest=7.0)
     engine = Engine("cpu", memory=2 * GB)
     engine.add(stepper)
     stepper.flow.noise = recording["noise"]
@@ -145,7 +145,7 @@ def test_a_first_unit_too_short_to_speak_is_a_second_of_silence(recording):
     """A turn whose first unit is three codes, fewer than a chunk needs: nothing of it can be spoken yet, and
     what is handed over is its second, silent.  Its codes are spoken with the next unit's, a second of sound,
     and the turn's end hands over what was held back."""
-    stepper = mo.Wave(MODEL, steps=2)
+    stepper = mo.Wave(MODEL, steps=2, slots=1, longest=7.0)
     Engine("cpu", memory=2 * GB).add(stepper)
     theirs = recording["voice"]
     stepper.voice("hers", mo.voice.Voice(theirs["codes"].long(), theirs["speaker"], theirs["mel"]))
