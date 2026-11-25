@@ -1,4 +1,4 @@
-# MiniCPM-o 4.5, full duplex, on one H200: the first round
+# MiniCPM-o 4.5, full duplex, on one H200
 
 How many calls one card keeps on time, SGLang-Omni's and cesium's, and what
 cesium says against the vendor's own loop. 2026-11-24 and 25, NUS Hopper,
@@ -6,11 +6,11 @@ one H200 141 GB and the 12 cores that come with it (Xeon 8480+), the
 site's PyTorch container; `openbmb/MiniCPM-o-4_5` at `fb09628e`, bf16.
 
 **The two columns are not yet the same thing.** SGLang-Omni is the whole
-model: microphone in, waveform out. cesium has the backbone and the speech
-decoder; the audio encoder and the waveform (flow and HiFT) are not written.
-cesium's calls are given what the vendor's audio encoder made of the same
-microphone and end at the speech decoder's codes. What a column of cesium's
-says is of that much of the model.
+model: microphone in, waveform out. cesium has the ear, the backbone and
+the speech decoder; the waveform (flow and HiFT) is being written, and a
+call of cesium's ends at the speech decoder's codes. In the first round
+it had no ear either, and was given what the vendor's made of the
+microphone. What a column of cesium's says is of that much of the model.
 
 ## The call
 
@@ -136,7 +136,51 @@ through the scheduler and Python. The speech decoder's are 3.5 rows each:
 it says a code a batch, 26 batches a unit, and calls speak at different
 times.
 
-## What the round found
+## The second round: where the time went
+
+`cesium/run-4` to `run-6`. A level now says, from the engine's journal,
+how long a row was ready before its step and how much of the level each
+stepper ran (`waits`). At 128 calls the steppers of the device ran 58% of
+the time, the card was half idle, and a unit's answer was half a second
+old: nothing was slow, rows were waiting for each other.
+
+| calls | run 4: five codes a batch | run 5: a batch of what is ready | run 6: and cesium's ear |
+|---|---|---|---|
+| 96 | 0 of 8640, 109 / 336 | | |
+| 112 | 0 of 10080, 176 / 646 | | |
+| 128 | **389 of 11520 (3.4%)** | 0 of 11520, 111 / 354 | 0 of 11520, 122 / 380 |
+| 160 | | 0 of 14400, 114 / 368 | 0 of 14400, 128 / 420 |
+| 192 | | 0 of 17280, 125 / 411 | |
+| 224 | | 0 of 20160, 133 / 457 | |
+
+5. **The speech decoder said a code a batch** (`speech.py`,
+   `sched/autoregressive.rs`): 26 batches a second of speech, two thirds
+   of the engine's batches, three rows each. A node that reads a stream
+   may now run several positions a batch on the device, and stops where it
+   says fewer than it was asked for. Five codes a batch: run 4.
+6. **An element waited for everyone's talk to end** (`reader.py`). The
+   two decoders ran the elements they read apart from the positions they
+   say, as a prompt is run apart from talk: a new second waited for every
+   call that was speaking to finish its unit, and a new call's prompt,
+   ranked after all talk, waited for a lull that never came (the units
+   answered a minute late in run 3). One batch of whatever is ready: run 5.
+7. **Nearly half the arena was empty** (`engine.py`). A chunk was the
+   largest page rounded up to a power of two: 4 MiB for the backbone's
+   page of 2.25, one page in each. The door counted a call at that price
+   and let in 136; with chunks of whole pages it lets in the 224 asked for.
+8. **A second was held for the next beat's calls** (the bench's clock). An
+   answer is due when its second is whole; with a lead of less the
+   scheduler held it, the engine idle, for calls that had not come.
+
+Run 6 hears the microphone with cesium's own ear, held to the vendor's on
+the real weights (`run-6/check-float32.json`): its vectors are within
+0.03 of 13, and microphone to codes is the vendor's loop token for token,
+282 text tokens and 50 codes. With it, 160 calls have no unit late and the
+hundredth unit is whole in 420 ms; SGLang-Omni's 64 calls, the whole
+model, have theirs in 830. The ear keeps thirty seconds of keys and values
+a call, 147 MB, and the levels above 160 were not run with it.
+
+## What the first round found
 
 1. **No call was let in** (`python/cesium/pipeline.py`). The backbone's
    outputs had the default buffer, a million positions, and the door sets
@@ -169,12 +213,13 @@ each is met.
 
 ## What is not known yet
 
-- cesium with an audio encoder and a waveform. This round's 104 is an
-  upper bound on what the whole model will hold as cesium is today.
-- Where SGLang-Omni stops between 64 and 72, and cesium between 104 and 112;
-  and whether a server of 96 slots carries 64 calls as one of 64 does.
-- Every level is one run. Past its edge cesium's levels are not in order
-  (7% late at 120, 3% at 128): there a few calls starve, and a unit of
-  theirs is answered a minute late. That is a fourth thing to find.
+- cesium with a waveform. A call's codes are spoken by a flow model of 16
+  layers, ten steps of it twice over, and a vocoder: SGLang-Omni's own
+  count is 39 ms a unit that speaks, at five steps. Until cesium's runs,
+  its 160 and 224 are an upper bound on what the whole model will hold.
+- Where SGLang-Omni stops between 64 and 72; and where cesium stops at
+  all: at 224 calls the device's thread is three quarters busy and the
+  card a little over half.
+- Every level is one run.
 - The door foresees a round as a step of each stepper. A unit of this model
-  is up to fifty, and the door lets in calls the engine then cannot keep.
+  is up to fifty, and what the door lets in is bounded by memory alone.
