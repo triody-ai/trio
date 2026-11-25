@@ -22,9 +22,10 @@ own shape, for as long as the call lasts. Press fn T again, or Escape, to
 hang up. With no model to call, the island says so and closes.
 
 Press **fn S** for **Screen & Talk**: it watches your screen while you talk
-about it, and answers aloud. It is three models in a row (one that puts
-what you say into words, one that looks, one that speaks), each chosen on
-its page in Home; turning the feature on turns on a model for each.
+about it, and answers aloud. It is one call to a model that sees as it
+hears: the microphone and the screen go to it together, the screen as
+video. Its model is chosen on its page in Home; turning the feature on
+chooses one.
 
 A feature's key is fn with a letter, taken before whatever has the
 keyboard sees it, so that the letter is not typed there too. Each
@@ -45,8 +46,10 @@ for, who has it in use, and what of it can be set. Nobody turns a model
 on or off: it runs while a feature has an ability from it.
 
 Three providers ship with it. **Cesium** is a server you run. **MOSI** has
-MOSS-Live, a full-duplex voice, and the three models Screen & Talk is made
-of; **ElevenLabs** has a voice agent. Each of the last two takes your own
+MOSS-Live, a full-duplex voice that also sees, which Talk and Screen & Talk
+can each be given; **ElevenLabs** has a voice agent. A model that hears, one
+that looks and one that speaks can be put in a row and used as one that
+sees (**Cascade**), from either's models; it answers later. Each of the last two takes your own
 key and bills it: paste it on the provider's page and press Save. A key is
 kept in the keychain, read back when the app starts, and shown afterwards
 by its last four characters. The first time ElevenLabs has a key, an agent named cesium-magic
@@ -72,9 +75,9 @@ Everything in the kernel is a plugin, of three kinds:
 
 | | Is | Here |
 |---|---|---|
-| a capability | a name and an interface | `realtime`: a call, streams in and a stream out; `transcribe`, `vision`, `speak` |
+| a capability | a name and an interface | `realtime`: a call, streams in and a stream out; `live`: the same, and it sees; `transcribe`, `vision`, `speak` |
 | a model | a plugin that provides one | `plugins/cesium.ts`: a cesium server; `plugins/moss.ts`: MOSS-Live |
-| a feature | a plugin that uses some | `plugins/talk.ts`: a key opens a call; `plugins/screen-talk.ts`: three abilities in a row |
+| a feature | a plugin that uses some | `plugins/talk.ts`: a key opens a call; `plugins/screen-talk.ts`: a call that is shown the screen |
 
 A feature names what it needs (`inject`) and runs while all of it is
 there. So nothing lists which features a server allows: `talk` needs
@@ -148,8 +151,9 @@ named. `kernel/src/types.ts` has the types.
 | `shell/` | `cd magic/shell && swift test` |
 | the look of the island or the glow | `cesium-magic --snapshot DIR` writes pictures of each state; `--preview [page]` shows Home with made-up rows |
 | a call, end to end, with no Mac in it | `node magic/kernel/test/serve.ts`, then `cesium-magic --selftest URL` |
-| Screen & Talk, the same way | `node magic/kernel/test/serve-mosi.ts`, then `cesium-magic --selftest URL screen-talk` |
+| a feature against the services themselves, and how late its answers begin | `cesium-magic --selftest keys screen-talk --voice FILE --turns 4` asks a recorded question (PCM16 mono, 24 kHz) of a made-up screen, with the keys in the keychain; `--with live=cascade` names the model an ability is had from |
 | the microphone and the speaker themselves | `cesium-magic --devicetest` runs them for three seconds and says what the engine gave; `--permissions` says what the Mac allows |
+| the screen as video | `cesium-magic --screentest` encodes it for three seconds and says what frames came; none of it leaves the process |
 | the keys | `cesium-magic --keytest` sends fn with a key that types nothing and says whether it was taken |
 | the kernel against a server as `cesium serve` makes one, over each of its wires | `pytest tests/programs/test_magic.py` |
 
@@ -179,12 +183,15 @@ does not hear itself is tried by ear.
   instructions, which PersonaPlex does read.
 - **A model on the Mac.** The server is one you run, at an address you
   give. cesium on Apple silicon is not fast enough for a call yet.
-- **Screen & Talk is slower than Talk.** MOSI transcribes a file and not a
-  stream, so what you say is sent when you pause, and the answer begins a
-  pause and a round trip later. Its three models have answered MOSI's own
-  services (`cesium-magic --selftest keys screen-talk --voice FILE` asks a
-  question that was recorded, of a screen that is made up, with the keys
-  in the keychain); with a real microphone and a real screen it is tried
-  by hand. What the kernel says of itself, and why a plugin failed, is in
+- **Now and then an answer about the screen is late.** On MOSS-Live an
+  answer begins about a second and a half after a question ends, with the
+  screen or without; now and then one that is shown the screen begins
+  four to eight seconds after, most often the first of a call, which is
+  MOSS-Live's to mend. It is sent
+  the screen 960 pixels at its longest, the most it takes: large text is
+  read, small text is not. The cascade answers two to five seconds after,
+  every time. These are single runs against MOSI's and ElevenLabs' own
+  services; with a real microphone and a real screen it is tried by
+  hand. What the kernel says of itself, and why a plugin failed, is in
   `kernel.log` beside the config.
 - **`chat`**, and the other ports of the body ([plan/MAGIC.md](../plan/MAGIC.md)).
