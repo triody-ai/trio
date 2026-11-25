@@ -83,6 +83,24 @@ public final class Shell: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             return NSApplication.shared.run()
         }
+        if arguments.contains("--screentest") {
+            // The real screen as video for three seconds, with nothing else: what the encoder gave, said.  No
+            // frame of it leaves this process.
+            let screen = Screen()
+            var frames: [Data] = []
+            let lock = NSLock()
+            screen.send = { _, _, frame in lock.withLock { frames.append(frame) } }
+            screen.closed = { _, reason in print("the screen closed: \(reason ?? "no reason")") }
+            screen.open(1, video: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.2) {
+                screen.close()
+                let units = { (frame: Data) in frame.count > 4 ? frame[frame.startIndex + 4] & 0x1f : 0 }
+                let sizes = frames.map { "\($0.count)" }.joined(separator: " ")
+                print("\(frames.count) frames in three seconds; the first begins with unit \(frames.first.map(units) ?? 0) (7 is a parameter set); bytes: \(sizes)")
+                exit(frames.count >= 4 && frames.first.map(units) == 7 ? 0 : 1)
+            }
+            return NSApplication.shared.run()
+        }
         if arguments.contains("--devicetest") {
             // The real microphone and the real speaker for three seconds, with nothing else: what the engine
             // gives, said.  The tone it plays is very quiet.
@@ -137,6 +155,7 @@ public final class Shell: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let voice = arguments.firstIndex(of: "--voice").flatMap { try? Data(contentsOf: URL(fileURLWithPath: arguments[$0 + 1])) }
             shell.selftest = Selftest(server: arguments[at + 1], feature: feature, voice: voice)
             // `--with transcribe=scribe,speak=flash`: which model each ability is had from, when it is not the first that could.
+            if let turns = arguments.firstIndex(of: "--turns"), arguments.count > turns + 1 { shell.selftest?.turns = Int(arguments[turns + 1]) ?? 1 }
             if let with = arguments.firstIndex(of: "--with"), arguments.count > with + 1 {
                 shell.selftest?.with = arguments[with + 1].split(separator: ",").map { $0.split(separator: "=").map(String.init) }.filter { $0.count == 2 }
             }
@@ -223,11 +242,12 @@ public final class Shell: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard let stream, let port = message["port"] as? String else { return }
             ports[stream] = port
             selftest?.opened(port, stream)
-            if fake { return selftest!.open(port, stream, self) }
+            let video = message["kind"] as? String == "video"
+            if fake { return selftest!.open(port, stream, video: video, self) }
             switch port {
             case "mic": audio.openMic(stream)
             case "speaker": audio.openSpeaker(stream)
-            case "screen": screen.open(stream)
+            case "screen": screen.open(stream, video: video)
             case "selection": selection.open(stream)
             default: kernel.send(["op": "close", "stream": Int(stream), "reason": "This Mac has no \(port)"])
             }
@@ -422,8 +442,15 @@ final class Selftest {
     /// Bytes of microphone given to the kernel.
     var given = 0
     /// Bytes of voice heard back; and when the first of them came.
-    var heard = 0 { didSet { if oldValue == 0 { answered = Clock.now() } } }
+    var heard = 0 { didSet { if oldValue == base { answered = Clock.now() } } }
     private var answered = 0.0
+    /// The question is asked this many times in the one call (`--turns`): a first answer may be late in a way
+    /// the ones after it are not.  What had been heard when it was last asked, where in it the microphone
+    /// is, and how late each answer began.
+    var turns = 1
+    private var base = 0
+    private var position = 0
+    private var late: [Int] = []
     /// When the last sound of what was said was given: an answer is late by how long after this it begins.
     private var asked: Double?
     let home = FileManager.default.temporaryDirectory.appendingPathComponent("cesium-magic-selftest-\(getpid())")
@@ -435,6 +462,8 @@ final class Selftest {
     /// The models are where they really are, and the keys are the keychain's.
     var keys: Bool { server == "keys" }
     private var looks: Bool { feature == "screen-talk" }
+    /// Whether what the microphone hears is a question, with quiet after it, and not a sound without end.
+    private var asks: Bool { looks || voice != nil }
 
     init(server: String, feature: String = "talk", real: Bool = false, voice: Data? = nil) {
         (self.server, self.feature, self.real, self.voice) = (server, feature, real, voice)
@@ -450,7 +479,7 @@ final class Selftest {
 
     func begin(_ shell: Shell) {
         self.shell = shell
-        DispatchQueue.main.asyncAfter(deadline: .now() + (keys ? 45 : 20)) { self.finish("nothing was heard in time", 1) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + (keys ? 45 : 20) * Double(turns)) { self.finish("nothing was heard in time", 1) }
     }
 
     /// The plugins are listed: point the models at the server named, turn the feature on, and press its key
@@ -459,14 +488,15 @@ final class Selftest {
         if step == 0 {
             step = 1
             if !keys {
-                for model in looks ? ["moss-asr", "moss-vl", "moss-tts"] : ["cesium"] {
+                for model in looks ? ["moss", "moss-asr", "moss-vl", "moss-tts"] : ["cesium"] {
                     shell.kernel.send(["op": "configure", "id": model, "config": ["server": server]])
                 }
                 if looks { shell.kernel.send(["op": "secret", "name": "mosi.key", "value": "sk-moss"]) }  // the stand-in's
             }
-            for choice in with { shell.kernel.send(["op": "choose", "capability": choice[0], "id": choice[1]]) }
             if looks { shell.kernel.send(["op": "enable", "id": feature, "on": true]) }
+            for choice in with { shell.kernel.send(["op": "choose", "capability": choice[0], "id": choice[1]]) }
         } else if step == 1, let row = rows.first(where: { $0.id == feature }), row.state == "on",
+            with.allSatisfy({ choice in rows.contains { $0.needs.contains { $0.capability == choice[0] && $0.from == choice[1] } } }),
             let key = row.fields.first(where: { $0.id == "key" })?.value
         {
             step = 2
@@ -479,23 +509,23 @@ final class Selftest {
     /// The models asked for by name: an ability, and the model it is had from.
     var with: [[String]] = []
 
-    func open(_ port: String, _ stream: UInt32, _ shell: Shell) {
+    func open(_ port: String, _ stream: UInt32, video: Bool, _ shell: Shell) {
         switch port {
         case "mic":
             // 20 ms every 20 ms: a tone without end for a call, which is answered as it goes; for a question,
             // what was said (or half a second of tone) and then quiet, which is what ends a question.
             var phase = 0.0
-            var sent = 0
             let said = voice ?? Data()
-            timers.append(Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { [looks] _ in
+            timers.append(Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { [asks] _ in
                 var pcm = Data(capacity: 960)
-                let at = sent * 960
-                sent += 1
+                let at = self.position * 960
+                let sent = self.position + 1
+                self.position = sent
                 if at + 960 <= said.count {
                     pcm = said.subdata(in: at..<(at + 960))
                     let loud = pcm.withUnsafeBytes { $0.bindMemory(to: Int16.self).contains { abs(Int($0)) > 1500 } }
                     if loud { self.asked = Clock.now() }
-                } else if !looks || (said.isEmpty && sent <= 30) {
+                } else if !asks || (said.isEmpty && sent <= 30) {
                     for _ in 0..<480 {
                         withUnsafeBytes(of: Int16(8000 * sin(phase)).littleEndian) { pcm.append(contentsOf: $0) }
                         phase += 2 * .pi * 440 / 24_000
@@ -510,10 +540,36 @@ final class Selftest {
         case "screen":
             // A call is not shown a screen.  What looks is shown one that is made up, and says what it is.
             guard looks, let picture = Selftest.picture() else { return shell.kernel.send(["op": "close", "stream": Int(stream)]) }
-            shell.kernel.send(stream: stream, at: Clock.now(), data: picture)
+            guard video else { return shell.kernel.send(stream: stream, at: Clock.now(), data: picture) }
+            // As video: the same page, a frame of it on the beat.
+            let fps = Screen.film.fps
+            guard let pixels = Selftest.pixels(picture), let film = Film(width: 960, height: 540, fps: fps, alone: Screen.film.alone, kbps: Screen.film.kbps)
+            else { return shell.kernel.send(["op": "close", "stream": Int(stream)]) }
+            film.send = { frame in shell.kernel.send(stream: stream, at: Clock.now(), data: frame) }
+            self.film = film
+            timers.append(Timer.scheduledTimer(withTimeInterval: 1 / Double(fps), repeats: true) { _ in film.encode(pixels) })
         default:
             break
         }
+    }
+
+    private var film: Film?
+
+    /// A picture as the pixels an encoder takes.
+    static func pixels(_ jpeg: Data) -> CVPixelBuffer? {
+        guard let image = NSBitmapImageRep(data: jpeg)?.cgImage else { return nil }
+        var made: CVPixelBuffer?
+        let attributes = [kCVPixelBufferCGImageCompatibilityKey: true, kCVPixelBufferCGBitmapContextCompatibilityKey: true] as CFDictionary
+        CVPixelBufferCreate(nil, 960, 540, kCVPixelFormatType_32BGRA, attributes, &made)
+        guard let made else { return nil }
+        CVPixelBufferLockBaseAddress(made, [])
+        defer { CVPixelBufferUnlockBaseAddress(made, []) }
+        let context = CGContext(
+            data: CVPixelBufferGetBaseAddress(made), width: 960, height: 540, bitsPerComponent: 8,
+            bytesPerRow: CVPixelBufferGetBytesPerRow(made), space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
+        context?.draw(image, in: CGRect(x: 0, y: 0, width: 960, height: 540))
+        return made
     }
 
     /// A screen to look at: a white page with a sum on it, as a JPEG.
@@ -533,12 +589,21 @@ final class Selftest {
     func told(_ activity: Activity, _ shell: Shell) {
         if activity.state == .live, step == 2 {
             step = 3
-            if looks {
-                // Until it has answered, and a moment more for the rest of what it says.
+            if asks {
+                // Until it has answered and said all it had to say; then the question again, or that is all.
+                var (last, still) = (0, 0.0)
                 timers.append(Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] timer in
-                    guard let self, self.heard > 0 else { return }
-                    timer.invalidate()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { shell.kernel.send(["op": "key", "key": self.key]) }
+                    guard let self, self.heard > self.base else { return }
+                    still = self.heard == last ? still + 0.2 : 0
+                    last = self.heard
+                    guard still >= 1.5 else { return }
+                    if let asked = self.asked { self.late.append(Int((self.answered - asked) * 1000)) }
+                    if self.late.count < self.turns, self.voice != nil {
+                        (self.base, self.asked, self.position, still) = (self.heard, nil, 0, 0)
+                    } else {
+                        timer.invalidate()
+                        shell.kernel.send(["op": "key", "key": self.key])
+                    }
                 })
             } else {
                 // A few seconds of call, then hang up.
@@ -548,7 +613,8 @@ final class Selftest {
             if let reason = activity.reason { return finish("it ended: \(reason)", 1) }
             let line = real
                 ? "\(given / 48) ms of microphone given, \(heard / 48) ms of voice heard"
-                : "\(feature), \(heard / 48) ms of voice heard" + (asked.map { ", begun \(Int((answered - $0) * 1000)) ms after the question's last sound" } ?? "")
+                : "\(feature), \(heard / 48) ms of voice heard"
+                    + (late.isEmpty ? "" : ", begun \(late.map(String.init).joined(separator: ", ")) ms after the question's last sound")
             finish(heard > 0 ? "ok: \(line)" : "it was live and nothing was said: \(line)", heard > 0 ? 0 : 1)
         }
     }

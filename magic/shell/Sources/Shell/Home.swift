@@ -114,7 +114,7 @@ public struct PluginRow: Identifiable, Equatable {
 
     /// A capability, as a person would call it.
     static func ability(_ capability: String) -> String {
-        ["realtime": "Voice conversation", "transcribe": "Speech to text", "speak": "Text to speech", "chat": "Language"][capability]
+        ["realtime": "Voice conversation", "live": "Voice and sight", "transcribe": "Speech to text", "vision": "Sight", "speak": "Text to speech", "chat": "Language"][capability]
             ?? title(capability)
     }
 }
@@ -598,6 +598,51 @@ struct ProviderPage: View {
     }
 }
 
+/// What a plugin needs, and the model each is had from: a feature's models, or the models a model is a row of.
+struct Needs: View {
+    let row: PluginRow
+    @Bindable var model: HomeModel
+
+    var body: some View {
+        VStack(spacing: 14) {
+            ForEach(row.needs, id: \.capability) { need in
+                let from = model.row(need.from)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text(PluginRow.ability(need.capability))
+                        Spacer(minLength: 0)
+                        if need.could.isEmpty {
+                            Text("No model provides it").foregroundStyle(.secondary)
+                        } else {
+                            Picker("", selection: Binding(
+                                get: { need.from ?? "" },
+                                set: { model.send(["op": "choose", "capability": need.capability, "id": $0]) }
+                            )) {
+                                if need.from == nil { Text("Choose").tag("") }
+                                ForEach(need.could, id: \.self) { id in
+                                    Text(model.row(id).map { $0.provider == $0.title ? $0.title : "\($0.title) · \($0.provider)" } ?? id).tag(id)
+                                }
+                            }
+                            .labelsHidden().fixedSize()
+                        }
+                    }
+                    if let from {
+                        Button { model.page = model.page(of: from) } label: {
+                            HStack(spacing: 6) {
+                                Circle().fill(from.light ?? .gray).frame(width: 6, height: 6)
+                                Text(from.says ?? from.standing).lineLimit(1).truncationMode(.middle)
+                                Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+                            }
+                            .font(.footnote).foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// One model of a provider's: what it is for, who has it in use, and what of it can be set.
 struct ModelCard: View {
     let row: PluginRow
@@ -605,9 +650,8 @@ struct ModelCard: View {
     @State private var unfolded = false
 
     var body: some View {
-        let users = model.rows(.feature).filter { feature in
-            feature.isOn && feature.needs.contains { $0.from == row.id }
-        }
+        // Who has something from it: a feature, or a model that is a row of others.
+        let users = model.plugins.filter { user in user.isOn && user.needs.contains { $0.from == row.id } }
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: row.icon).font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary).frame(width: 20)
@@ -628,6 +672,10 @@ struct ModelCard: View {
                 .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             let plain = row.fields.filter { !$0.secret && !$0.advanced }
             let advanced = row.fields.filter { !$0.secret && $0.advanced }
+            if !row.needs.isEmpty {
+                Divider().opacity(0.4)
+                Needs(row: row, model: model).font(.body).foregroundStyle(.primary)
+            }
             if !plain.isEmpty {
                 Divider().opacity(0.4)
                 VStack(spacing: 12) { ForEach(plain) { field in self.field(field) } }
@@ -700,44 +748,7 @@ struct PluginPage: View {
 
     /// A feature: what it needs, and the model each is had from.
     private var models: some View {
-        Card(title: row.needs.count == 1 ? "Model" : "Models") {
-            VStack(spacing: 14) {
-                ForEach(row.needs, id: \.capability) { need in
-                    let from = model.row(need.from)
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text(PluginRow.ability(need.capability))
-                            Spacer(minLength: 0)
-                            if need.could.isEmpty {
-                                Text("No model provides it").foregroundStyle(.secondary)
-                            } else {
-                                Picker("", selection: Binding(
-                                    get: { need.from ?? "" },
-                                    set: { model.send(["op": "choose", "capability": need.capability, "id": $0]) }
-                                )) {
-                                    if need.from == nil { Text("Choose").tag("") }
-                                    ForEach(need.could, id: \.self) { id in
-                                        Text(model.row(id).map { $0.provider == $0.title ? $0.title : "\($0.title) · \($0.provider)" } ?? id).tag(id)
-                                    }
-                                }
-                                .labelsHidden().fixedSize()
-                            }
-                        }
-                        if let from {
-                            Button { model.page = model.page(of: from) } label: {
-                                HStack(spacing: 6) {
-                                    Circle().fill(from.light ?? .gray).frame(width: 6, height: 6)
-                                    Text(from.says ?? from.standing).lineLimit(1).truncationMode(.middle)
-                                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
-                                }
-                                .font(.footnote).foregroundStyle(.secondary)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-            }
-        }
+        Card(title: row.needs.count == 1 ? "Model" : "Models") { Needs(row: row, model: model) }
     }
 
     private var options: some View {

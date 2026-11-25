@@ -8,17 +8,28 @@ import ScreenCaptureKit
 final class Screen: NSObject, SCStreamOutput, SCStreamDelegate {
     /// The longest side given, in pixels: enough to read text by, small enough to send every second.
     static let width = 1600.0
+    /// As video: the longest side a model takes, frames a second, seconds from a frame that stands alone to
+    /// the next, and kilobits a second.  A screen is mostly still, and is read, not watched move.
+    static let film = (side: 960.0, fps: 2, alone: 10, kbps: 1200)
 
     var send: (UInt32, Double, Data) -> Void = { _, _, _ in }
     var closed: (UInt32, String?) -> Void = { _, _ in }
 
     private var capture: SCStream?
     private var open: UInt32?
+    /// As video: the encoder, the screen as it last was, and what gives the encoder a frame of it on the beat.
+    private var film: Film?
+    private var latest: CVPixelBuffer?
+    private var beat: DispatchSourceTimer?
+    private var video = false
     private let context = CIContext()
     private let queue = DispatchQueue(label: "magic.screen")
 
-    func open(_ stream: UInt32) {
+    /// As pictures, a JPEG when the screen changes; or as video, a frame on the beat whether it changed or not,
+    /// which is what video is.
+    func open(_ stream: UInt32, video: Bool) {
         open = stream
+        queue.sync { self.video = video }
         Task { @MainActor in
             do {
                 let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
@@ -28,11 +39,11 @@ final class Screen: NSObject, SCStreamOutput, SCStreamDelegate {
                 // The island and the glow are the app's own, and are not what the screen shows.
                 let own = content.applications.filter { $0.processID == getpid() }
                 let filter = SCContentFilter(display: display, excludingApplications: own, exceptingWindows: [])
-                let scale = min(2, Screen.width / Double(display.width))
+                let scale = min(2, (video ? Screen.film.side : Screen.width) / Double(max(display.width, display.height)))
                 let config = SCStreamConfiguration()
-                config.width = Int(Double(display.width) * scale)
-                config.height = Int(Double(display.height) * scale)
-                config.minimumFrameInterval = CMTime(value: 1, timescale: 1)
+                config.width = Int(Double(display.width) * scale) & ~1  // even, as video must be
+                config.height = Int(Double(display.height) * scale) & ~1
+                config.minimumFrameInterval = CMTime(value: 1, timescale: video ? CMTimeScale(Screen.film.fps) : 1)
                 config.showsCursor = true
                 config.queueDepth = 3
                 let capture = SCStream(filter: filter, configuration: config, delegate: self)
@@ -40,6 +51,7 @@ final class Screen: NSObject, SCStreamOutput, SCStreamDelegate {
                 try await capture.startCapture()
                 guard self.open == stream else { return try await capture.stopCapture() }
                 self.capture = capture
+                if video { self.roll(stream) }
             } catch {
                 guard self.open == stream else { return }
                 self.open = nil
@@ -48,8 +60,29 @@ final class Screen: NSObject, SCStreamOutput, SCStreamDelegate {
         }
     }
 
+    /// Video: every beat, the screen as it last was is a frame.
+    private func roll(_ stream: UInt32) {
+        let beat = DispatchSource.makeTimerSource(queue: queue)
+        beat.schedule(deadline: .now(), repeating: 1 / Double(Screen.film.fps))
+        beat.setEventHandler { [weak self] in
+            guard let self, let latest = self.latest else { return }
+            if self.film == nil {
+                let (width, height) = (CVPixelBufferGetWidth(latest), CVPixelBufferGetHeight(latest))
+                self.film = Film(width: width, height: height, fps: Screen.film.fps, alone: Screen.film.alone, kbps: Screen.film.kbps)
+                self.film?.send = { [weak self] frame in self?.send(stream, Clock.now(), frame) }
+            }
+            self.film?.encode(latest)
+        }
+        beat.resume()
+        queue.sync { self.beat = beat }
+    }
+
     func close() {
         open = nil
+        queue.sync {
+            beat?.cancel()
+            (beat, film, latest) = (nil, nil, nil)
+        }
         let capture = self.capture
         self.capture = nil
         Task { try? await capture?.stopCapture() }
@@ -60,7 +93,10 @@ final class Screen: NSObject, SCStreamOutput, SCStreamDelegate {
         guard type == .screen, let id = open,
             let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first,
             let status = (info[.status] as? Int).flatMap(SCFrameStatus.init(rawValue:)), status == .complete,
-            let pixels = sample.imageBuffer,
+            let pixels = sample.imageBuffer
+        else { return }
+        if video { return latest = pixels }
+        guard
             let jpeg = context.jpegRepresentation(
                 of: CIImage(cvPixelBuffer: pixels),
                 colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
