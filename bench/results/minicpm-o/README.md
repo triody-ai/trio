@@ -16,6 +16,15 @@ cesium's call ended at the speech decoder's codes (and in the first it had
 no ear, and was given what the vendor's made of the microphone): what a
 column of those says is of that much of the model.
 
+**What is kept here.** A level is a file of its readings: the units late,
+the lag's quantiles, what each stepper ran, the card. The list of every
+call's every unit, nine tenths of a file, is not kept. SGLang-Omni's four
+configurations are all here, since its baseline is frozen and will not be
+run again. Of cesium's nineteen runs the files of the last five are
+(`cesium/run-15` to `run-19`), with the latest check against the vendor's
+loop by voice (`cesium/check-*.json`); the readings of runs 1 to 14 are
+the tables below, and their files are in this branch's history.
+
 ## The call
 
 `scripts/sglang_omni_calls.py` and `scripts/minicpm_o_calls.py`, the same
@@ -142,7 +151,7 @@ times.
 
 ## The second round: where the time went
 
-`cesium/run-4` to `run-6`. A level now says, from the engine's journal,
+Runs 4 to 6. A level now says, from the engine's journal,
 how long a row was ready before its step and how much of the level each
 stepper ran (`waits`). At 128 calls the steppers of the device ran 58% of
 the time, the card was half idle, and a unit's answer was half a second
@@ -177,7 +186,7 @@ old: nothing was slow, rows were waiting for each other.
    scheduler held it, the engine idle, for calls that had not come.
 
 Run 6 hears the microphone with cesium's own ear, held to the vendor's on
-the real weights (`run-6/check-float32.json`): its vectors are within
+the real weights (`cesium/check-float32.json`): its vectors are within
 0.03 of 13, and microphone to codes is the vendor's loop token for token,
 282 text tokens and 50 codes. With it, 160 calls have no unit late and the
 hundredth unit is whole in 420 ms; SGLang-Omni's 64 calls, the whole
@@ -186,7 +195,7 @@ a call, 147 MB, and the levels above 160 were not run with it.
 
 ## The third round: the whole model
 
-`cesium/run-7` to `run-13`. A call is the model whole: cesium's ear, the
+Runs 7 to 13. A call is the model whole: cesium's ear, the
 backbone, the speech decoder, and the flow and the vocoder that speak its
 codes (`flow.py`, `hift.py`, `wave.py`), a voice read from the checkpoint's
 reference recording (`voice.py`). Each is held to the vendor's on the real
@@ -195,7 +204,7 @@ weights, against a turn of the vendor's `Token2wav` written down on a card
 waveform within 6e-4, the sound the stepper hands over of every unit
 within 1e-3 (`tests/models/test_minicpm_o_flow.py`,
 `test_minicpm_o_voice.py`); microphone to codes is still the vendor's loop
-token for token (`run-9/check-float32.json`). A unit that speaks is
+token for token (`cesium/check-float32.json`). A unit that speaks is
 answered when its sound is handed over.
 
 The flow is in float16 and takes five Euler steps, which is what
@@ -269,7 +278,7 @@ of keys and values a call, and the ear's 147).
 
 ## The fourth round: any length together, an eye, a server
 
-`cesium/run-14` to `run-19`.
+Runs 14 to 19, of which the files of 15 to 19 are kept.
 
 15. **The vocoder ran a turn at a time** (`hift.py`). A graph a length
     was sixty graphs and a replay a turn: four milliseconds of the six a
@@ -372,7 +381,7 @@ of keys and values a call, and the ear's 147).
 3. **A reader that fell behind ended the call** (`core/src/sched/window.rs`).
    A window that emits pages ran with room for one position and pushed
    ten: `output window full`, and the call failed (4 of 112, 8 of 128 in
-   `run-2/context-3200/`). It waits for a step's worth now.
+   run 2 at a context of 3200). It waits for a step's worth now.
    `stretch_tests::a_window_that_emits_pages_waits_for_room_for_a_steps_worth`.
 4. **The test's own premise** (`tests/models/test_minicpm_o.py`). It
    expected a random model never to stop of itself; it had never run as far
