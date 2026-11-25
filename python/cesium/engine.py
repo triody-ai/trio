@@ -57,13 +57,17 @@ def _arena_bytes(device: torch.device, memory: int | float) -> int:
 
 
 def chunk_for(steppers: list[Stepper], minimum: int = 2 << 20) -> int:
-    """The smallest power-of-two chunk that holds every stepper's largest page."""
-    largest = minimum
-    for s in steppers:
-        for size in (s.manifest.kv_page_bytes, s.manifest.state_pages and s.manifest.state_pages[0]):
-            if size:
-                largest = max(largest, size)
-    return 1 << (largest - 1).bit_length()
+    """The smallest chunk of whole pages of the steppers' largest that is at least `minimum`.  A chunk is cut into
+    whole pages of one class and what is left of it is nobody's: rounded up to a power of two, the chunk of an
+    8B decoder (a page of 2.25 MiB) was 4 MiB, and nearly half the arena lay empty behind its KV."""
+    sizes = [
+        size
+        for s in steppers
+        for size in (s.manifest.kv_page_bytes, s.manifest.state_pages and s.manifest.state_pages[0])
+        if size
+    ]
+    largest = max(sizes, default=minimum)
+    return largest * -(-minimum // largest)
 
 
 def _on(device: torch.device):
