@@ -19,7 +19,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
 
 from . import front
 from .engine import Clock, Refused
-from .server import Server, Session, _audio, _error, _lm, _say
+from .server import SHOWN_S, Server, Session, _audio, _error, _lm, _say
 
 #: Seconds of what the model said that a call may leave unread before it is taken to have stopped listening.
 LAG_S = 2.0
@@ -94,6 +94,10 @@ class Line:
             # beat takes, and the rate of what it hears.
             "input_audio": {"rate": server.heard_rate or server.sample_rate, "frame": server.frame},
             "output_audio": {"rate": server.sample_rate},
+            # What a call may be asked beside: to be shown what a camera shows, so many times a second
+            # (`input_image_buffer.append`), and to stop speaking (`response.cancel`).
+            "video": {"rate": 1 / SHOWN_S} if hasattr(server.duplex, "frame") else None,
+            "cancel": hasattr(server.duplex, "cancel"),
         }
         await self.wire.send_text(json.dumps({"type": "session.created", "session": session}))
 

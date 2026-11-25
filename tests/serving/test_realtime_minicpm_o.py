@@ -84,6 +84,7 @@ def test_a_line_says_the_two_rates_and_the_first_voice_is_read(calls):
     with client.websocket_connect("/v1/realtime") as ws:
         session = ws.receive_json()["session"]
     assert session["input_audio"] == {"rate": 16000, "frame": 1600} and session["output_audio"] == {"rate": 24000}
+    assert session["video"] == {"rate": 1.0} and session["cancel"] is True
     assert session["voices"] == [line.VOICE] == sorted(server.duplex.loaded)
     assert set(server.duplex.speak.voices) == {line.VOICE} == set(server.duplex.omni.voices)
 

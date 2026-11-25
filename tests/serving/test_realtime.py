@@ -117,6 +117,8 @@ def test_a_line_says_what_it_can_do_and_what_it_will_not(calls):
                 "capabilities": server.duplex.capabilities,
                 "input_audio": {"rate": server.sample_rate, "frame": server.frame},
                 "output_audio": {"rate": server.sample_rate},
+                "video": None,
+                "cancel": False,
             },
         }
         can = {name for name, it_can in created["session"]["capabilities"].items() if it_can}
