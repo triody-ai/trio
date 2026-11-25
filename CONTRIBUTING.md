@@ -62,6 +62,7 @@ touched; they are a few seconds where the whole is minutes:
 | `server.py`, `api.py`, `calls.py`, `front.py`, `videos.py` | `pytest tests/serving` |
 | `bench/` | `pytest tests/bench` |
 | the playground, the LiveKit plugin | `pytest tests/programs` |
+| cesium-magic (`magic/`) | `npm test` in `magic/kernel`, `swift test` in `magic/shell`; `pytest tests/programs/test_magic.py` |
 | `docs/`, `README.md`, `catalog.py` | `mkdocs build --strict`, `pytest tests/serving/test_catalog.py` |
 | `.github/scripts/` | `pytest tests/ci` |
 | what only a GPU can say: a kernel's speed, a captured graph, what a caller hears and when | `scripts/pod_setup.sh` on a CUDA box; `scripts/accept.py` against a server |
@@ -121,7 +122,7 @@ is reverted, before anything else merges.
   | `engine/` | the engine, its workers, a captured graph | steppers whose outputs are known; the same computation run eagerly |
   | `serving/` | a server | what the engine gives for the same request, and the contract of its API: not transformers again |
   | `bench/` | the benchmark | its own definitions, on journals written by hand |
-  | `programs/` | the playground, the LiveKit plugin | a server's API |
+  | `programs/` | the playground, the LiveKit plugin, cesium-magic's kernel | a server's API |
   | `ci/` | what CI and a release are decided by | their rules |
 
 - No test waits a while and looks. Not to catch a race, and not to say
