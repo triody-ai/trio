@@ -117,15 +117,17 @@ All of them are in the first message, `session.update`, under `session`.
 One H200, 90-second calls with a question every 15 seconds, the flow in
 half precision at five Euler steps, read as SGLang-Omni's own benchmark
 reads a call (a unit is late when its answer is whole more than a second
-after its microphone was): 112 calls with no unit late of 10080, the
-median unit answered in 138 ms and the hundredth in 576. Asked for more,
-the server took 119 to 144 of them, all on time, and refused the rest.
-SGLang-Omni, the same model on the same card, keeps 64. The runs, and what
-each found, are in
+after its microphone was): 144 calls with three units late of 12960, the
+median unit answered in 150 ms and the hundredth in 640. Asked for 160,
+the server took 149, all on time, and refused the rest. SGLang-Omni, the
+same model on the same card, keeps 64. With the camera on, a frame a
+second, 32 calls were asked for and kept, one unit late of 2880. The
+runs, and what each found, are in
 [bench/results/minicpm-o](https://github.com/justkyriecai/cesium/tree/main/bench/results/minicpm-o).
 
-These were calls on the engine, driven by `scripts/minicpm_o_calls.py`,
-not over a socket.
+These were calls on the engine, driven by `scripts/minicpm_o_calls.py`;
+the server itself was called once over its socket, and what it keeps on
+time over sockets was not measured.
 
 ## Limits
 
