@@ -34,13 +34,19 @@ impl Autoregressive {
             elements: extras,
             last,
         } = out;
-        // A node that reads a stream, asked for a token, may say nothing: that is its stop, and no position.
-        let silent = *sample && sampled.is_empty() && self.reading.is_some();
+        // A node that reads a stream may say less than it was asked for, or nothing: that is its stop, and no
+        // position.
+        let silent = *sample && sampled.len() < *steps as usize && self.reading.is_some();
         if sampled.iter().any(Vec::is_empty) {
             return Err("an empty position".into());
         }
-        // The step num_computed_tokens the chunk and each sampled token but the last, as the next one's input.
-        self.num_computed_tokens += chunk.len() + sampled.len().saturating_sub(1);
+        // The step computed the chunk and each sampled token but the last, as the next one's input; and the
+        // last too where the node stopped after it, since it was the input of the step that said nothing.
+        self.num_computed_tokens += chunk.len()
+            + match silent {
+                true => sampled.len(),
+                false => sampled.len().saturating_sub(1),
+            };
         // Until the extras are pushed, the step's emit pages are ours to give back.
         let checked = (|| -> Result<(), &'static str> {
             if *sample && sampled.is_empty() && !silent {
@@ -395,10 +401,20 @@ impl Autoregressive {
             None => (tokens.len() - *num_computed_tokens).min(room as usize),
         };
         let end = *num_computed_tokens + n_tok;
-        // A decode step may run several steps, each sampled token the next one's input.
-        let decode = n_tok == 1 && *generated > 0 && end == tokens.len() && reading.is_none();
+        // A decode step may run several steps, each sampled token the next one's input.  So may a node that
+        // reads a stream while it says its piece of what it read: as many as are left of the piece, or as its
+        // stepper runs if it says until it stops.
+        let decode = n_tok == 1 && *generated > 0 && end == tokens.len() && embeds.is_empty();
+        let piece = match reading {
+            Some(r) if spec.per_element > 0 => spec.per_element.saturating_sub(r.said),
+            _ => u32::MAX,
+        };
         let steps = if decode && sampling.repetition_penalty == 1.0 {
-            let mut k = spec.decode_steps.min(sampling.max_new - *generated).max(1);
+            let mut k = spec
+                .decode_steps
+                .min(sampling.max_new - *generated)
+                .min(piece)
+                .max(1);
             if let Some(&second) = outputs.get(1) {
                 let credit = streams[second]
                     .credit()

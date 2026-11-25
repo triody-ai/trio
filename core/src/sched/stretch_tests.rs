@@ -14,11 +14,12 @@ const WAV: StepperId = 3;
 /// samples until 0; writes text, and pages for the voice) -> voice (reads those an element at a time, from
 /// no prompt) -> wav (a window of 2 that looks back 1).  The client reads the text and the wav.
 fn call() -> (Scheduler, ClassId, usize) {
-    call_with(64)
+    call_with(64, 1)
 }
 
-/// The call, with room for `heard` positions between hear and the lm.
-fn call_with(heard: u64) -> (Scheduler, ClassId, usize) {
+/// The call, with room for `heard` positions between hear and the lm, and a voice that may say `steps` codes
+/// in a batch.
+fn call_with(heard: u64, steps: u32) -> (Scheduler, ClassId, usize) {
     let mut arena = Arena::new(16 * MB, 2 * MB);
     let pages = arena.class("pages", 64 * 1024);
     let kv = arena.class("kv", 512 * 1024);
@@ -53,6 +54,7 @@ fn call_with(heard: u64) -> (Scheduler, ClassId, usize) {
     s.register(Manifest {
         kv_class: Some(voice_kv),
         per_element: 0,
+        decode_steps: steps,
         ..manifest("voice")
     });
     s.register(Manifest {
@@ -449,7 +451,7 @@ fn what_is_said_of_an_element_is_due_when_the_element_is() {
 #[test]
 fn a_window_that_emits_pages_waits_for_room_for_a_steps_worth() {
     // Room for three positions between hear and the lm, and hear pushes two a step.
-    let (mut s, pages, mic) = call_with(3);
+    let (mut s, pages, mic) = call_with(3, 1);
     let mut script = Script {
         pages,
         lm: VecDeque::from([(0, None), (0, None)]),
@@ -483,4 +485,77 @@ fn a_window_that_emits_pages_waits_for_room_for_a_steps_worth() {
     // The lm has read: there is room, hear takes its step, and the call is whole.
     assert!(steppers(&s.schedule(0)).contains(&HEAR));
     assert!(s.sessions.contains_key(&1));
+}
+
+#[test]
+fn a_piece_said_several_codes_a_batch_stops_where_less_is_said_than_asked() {
+    // The voice may say four codes in a batch, each the next one's input on the device.
+    let (mut s, pages, mic) = call_with(64, 4);
+    let mut script = Script {
+        pages,
+        lm: VecDeque::from([(7, Some(false)), (0, None), (8, Some(false)), (0, None)]),
+        voice: Vec::new(),
+        wav: Vec::new(),
+    };
+    // Of an element the voice says one code with the chunk, then four of four, then two of four: after
+    // those it has nothing more to say.  Of the next, one and then none.
+    let mut say = VecDeque::from([
+        vec![11],
+        vec![12, 13, 14, 15],
+        vec![16, 17],
+        vec![21],
+        vec![],
+    ]);
+    // Run until nothing does: the voice's steps, as (tokens, start, codes it may say).
+    let mut run = |s: &mut Scheduler, script: &mut Script| {
+        let mut asked = Vec::new();
+        loop {
+            let batches = s.schedule(0);
+            if batches.is_empty() {
+                return asked;
+            }
+            for batch in batches {
+                let mut outs = Vec::new();
+                for step in &batch.steps {
+                    outs.push(match (batch.stepper, &step.kind) {
+                        (
+                            VOICE,
+                            StepKind::Autoregressive {
+                                tokens,
+                                start,
+                                decode_steps,
+                                ..
+                            },
+                        ) => {
+                            asked.push((tokens.clone(), *start, *decode_steps));
+                            let codes = say.pop_front().expect("scripted this far");
+                            StepOutput::tokens(codes, Vec::new())
+                        }
+                        (stepper, kind) => script.answer(stepper, kind),
+                    });
+                }
+                s.complete(batch.id, outs, 0.001).unwrap();
+            }
+        }
+    };
+    s.append(1, mic, &[(Payload::Bytes(vec![1, 2]), 2)])
+        .unwrap();
+    assert_eq!(
+        run(&mut s, &mut script),
+        vec![(vec![-1], 0, 1), (vec![11], 1, 4), (vec![15], 5, 4)]
+    );
+    // Seven codes said and seven computed, the last among them: it was the input of the step that said
+    // nothing, and is not run again.
+    let voice = s.sessions[&1].nodes[2].autoregressive().unwrap();
+    assert_eq!(voice.tokens, vec![-1, 11, 12, 13, 14, 15, 16, 17]);
+    assert_eq!(voice.num_computed_tokens, 8);
+    // The next element is read after them, and a piece of one code and then none is a piece like any other.
+    s.append(1, mic, &[(Payload::Bytes(vec![3, 4]), 2)])
+        .unwrap();
+    assert_eq!(
+        run(&mut s, &mut script),
+        vec![(vec![-1], 8, 1), (vec![21], 9, 4)]
+    );
+    let voice = s.sessions[&1].nodes[2].autoregressive().unwrap();
+    assert_eq!((voice.tokens.len(), voice.num_computed_tokens), (10, 10));
 }
