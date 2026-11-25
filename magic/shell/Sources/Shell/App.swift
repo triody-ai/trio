@@ -136,6 +136,10 @@ public final class Shell: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let feature = arguments.count > at + 2 && !arguments[at + 2].hasPrefix("--") ? arguments[at + 2] : "talk"
             let voice = arguments.firstIndex(of: "--voice").flatMap { try? Data(contentsOf: URL(fileURLWithPath: arguments[$0 + 1])) }
             shell.selftest = Selftest(server: arguments[at + 1], feature: feature, voice: voice)
+            // `--with transcribe=scribe,speak=flash`: which model each ability is had from, when it is not the first that could.
+            if let with = arguments.firstIndex(of: "--with"), arguments.count > with + 1 {
+                shell.selftest?.with = arguments[with + 1].split(separator: ",").map { $0.split(separator: "=").map(String.init) }.filter { $0.count == 2 }
+            }
         }
         if let at = arguments.firstIndex(of: "--calltest"), arguments.count > at + 1 {
             shell.selftest = Selftest(server: arguments[at + 1], real: true)
@@ -406,7 +410,8 @@ public final class Shell: NSObject, NSApplicationDelegate, NSWindowDelegate {
 /// somebody runs.  `cesium-magic --selftest URL [feature]` starts the feature (talk, or screen-talk), says
 /// whether it answered, and exits 0 if it did.  `--calltest URL` is talk with the Mac's own microphone and
 /// speaker.  With `keys` for the URL nothing is configured: the models are reached where they really are, with
-/// the keys in the keychain, and `--voice FILE` (PCM16 mono at 24 kHz) is what the microphone hears.
+/// the keys in the keychain, and `--voice FILE` (PCM16 mono at 24 kHz) is what the microphone hears;
+/// `--with transcribe=scribe,speak=flash` names the model an ability is had from.
 final class Selftest {
     let server: String
     let feature: String
@@ -416,7 +421,11 @@ final class Selftest {
     let voice: Data?
     /// Bytes of microphone given to the kernel.
     var given = 0
-    var heard = 0
+    /// Bytes of voice heard back; and when the first of them came.
+    var heard = 0 { didSet { if oldValue == 0 { answered = Clock.now() } } }
+    private var answered = 0.0
+    /// When the last sound of what was said was given: an answer is late by how long after this it begins.
+    private var asked: Double?
     let home = FileManager.default.temporaryDirectory.appendingPathComponent("cesium-magic-selftest-\(getpid())")
     private var mic: UInt32?
     private var timers: [Timer] = []
@@ -455,6 +464,7 @@ final class Selftest {
                 }
                 if looks { shell.kernel.send(["op": "secret", "name": "mosi.key", "value": "sk-moss"]) }  // the stand-in's
             }
+            for choice in with { shell.kernel.send(["op": "choose", "capability": choice[0], "id": choice[1]]) }
             if looks { shell.kernel.send(["op": "enable", "id": feature, "on": true]) }
         } else if step == 1, let row = rows.first(where: { $0.id == feature }), row.state == "on",
             let key = row.fields.first(where: { $0.id == "key" })?.value
@@ -466,6 +476,8 @@ final class Selftest {
     }
 
     private var key = ""
+    /// The models asked for by name: an ability, and the model it is had from.
+    var with: [[String]] = []
 
     func open(_ port: String, _ stream: UInt32, _ shell: Shell) {
         switch port {
@@ -481,6 +493,8 @@ final class Selftest {
                 sent += 1
                 if at + 960 <= said.count {
                     pcm = said.subdata(in: at..<(at + 960))
+                    let loud = pcm.withUnsafeBytes { $0.bindMemory(to: Int16.self).contains { abs(Int($0)) > 1500 } }
+                    if loud { self.asked = Clock.now() }
                 } else if !looks || (said.isEmpty && sent <= 30) {
                     for _ in 0..<480 {
                         withUnsafeBytes(of: Int16(8000 * sin(phase)).littleEndian) { pcm.append(contentsOf: $0) }
@@ -534,7 +548,7 @@ final class Selftest {
             if let reason = activity.reason { return finish("it ended: \(reason)", 1) }
             let line = real
                 ? "\(given / 48) ms of microphone given, \(heard / 48) ms of voice heard"
-                : "\(feature), \(heard / 48) ms of voice heard"
+                : "\(feature), \(heard / 48) ms of voice heard" + (asked.map { ", begun \(Int((answered - $0) * 1000)) ms after the question's last sound" } ?? "")
             finish(heard > 0 ? "ok: \(line)" : "it was live and nothing was said: \(line)", heard > 0 ? 0 : 1)
         }
     }
