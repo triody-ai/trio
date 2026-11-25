@@ -12,7 +12,7 @@ export const name = 'cascade'
 export const title = 'Cascade'
 export const description = 'A model that hears, one that looks and one that speaks, in a row: slower than one that does all three'
 export const inject = ['magic', 'transcribe', 'vision', 'speak']
-export const provider = 'cesium-magic'
+export const provider = 'Built in'
 export const provides = ['live']
 export const icon = 'square.stack.3d.up'
 

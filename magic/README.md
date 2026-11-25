@@ -151,7 +151,7 @@ named. `kernel/src/types.ts` has the types.
 | `shell/` | `cd magic/shell && swift test` |
 | the look of the island or the glow | `cesium-magic --snapshot DIR` writes pictures of each state; `--preview [page]` shows Home with made-up rows |
 | a call, end to end, with no Mac in it | `node magic/kernel/test/serve.ts`, then `cesium-magic --selftest URL` |
-| a feature against the services themselves, and how late its answers begin | `cesium-magic --selftest keys screen-talk --voice FILE --turns 4` asks a recorded question (PCM16 mono, 24 kHz) of a made-up screen, with the keys in the keychain; `--with live=cascade` names the model an ability is had from |
+| a feature against the services themselves, and how late its answers begin | `cesium-magic --selftest keys screen-talk --voice FILE --turns 4` asks a recorded question (PCM16 mono, 24 kHz) of a made-up screen, with the keys in the keychain; `--with live=cascade` names the model an ability is had from, `--wait 4` is quiet before the question |
 | the microphone and the speaker themselves | `cesium-magic --devicetest` runs them for three seconds and says what the engine gave; `--permissions` says what the Mac allows |
 | the screen as video | `cesium-magic --screentest` encodes it for three seconds and says what frames came; none of it leaves the process |
 | the keys | `cesium-magic --keytest` sends fn with a key that types nothing and says whether it was taken |
@@ -183,10 +183,11 @@ does not hear itself is tried by ear.
   instructions, which PersonaPlex does read.
 - **A model on the Mac.** The server is one you run, at an address you
   give. cesium on Apple silicon is not fast enough for a call yet.
-- **Now and then an answer about the screen is late.** On MOSS-Live an
-  answer begins about a second and a half after a question ends, with the
-  screen or without; now and then one that is shown the screen begins
-  four to eight seconds after, most often the first of a call, which is
+- **The first answer about the screen is late.** On MOSS-Live an answer
+  begins about a second and a half after a question ends, with the screen
+  or without; the first of a call that is shown the screen begins four to
+  eight seconds after, however long the call had been open before the
+  question (`--wait`), and now and then a later one does. It is
   MOSS-Live's to mend. It is sent
   the screen 960 pixels at its longest, the most it takes: large text is
   read, small text is not. The cascade answers two to five seconds after,

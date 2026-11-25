@@ -156,6 +156,8 @@ public final class Shell: NSObject, NSApplicationDelegate, NSWindowDelegate {
             shell.selftest = Selftest(server: arguments[at + 1], feature: feature, voice: voice)
             // `--with transcribe=scribe,speak=flash`: which model each ability is had from, when it is not the first that could.
             if let turns = arguments.firstIndex(of: "--turns"), arguments.count > turns + 1 { shell.selftest?.turns = Int(arguments[turns + 1]) ?? 1 }
+            // `--wait 3`: seconds of quiet before the question, as when somebody presses the key and then thinks.
+            if let wait = arguments.firstIndex(of: "--wait"), arguments.count > wait + 1 { shell.selftest?.wait(Double(arguments[wait + 1]) ?? 0) }
             if let with = arguments.firstIndex(of: "--with"), arguments.count > with + 1 {
                 shell.selftest?.with = arguments[with + 1].split(separator: ",").map { $0.split(separator: "=").map(String.init) }.filter { $0.count == 2 }
             }
@@ -451,6 +453,8 @@ final class Selftest {
     private var base = 0
     private var position = 0
     private var late: [Int] = []
+
+    func wait(_ seconds: Double) { position = -Int(seconds * 50) }
     /// When the last sound of what was said was given: an answer is late by how long after this it begins.
     private var asked: Double?
     let home = FileManager.default.temporaryDirectory.appendingPathComponent("cesium-magic-selftest-\(getpid())")
@@ -521,7 +525,7 @@ final class Selftest {
                 let at = self.position * 960
                 let sent = self.position + 1
                 self.position = sent
-                if at + 960 <= said.count {
+                if at >= 0, at + 960 <= said.count {
                     pcm = said.subdata(in: at..<(at + 960))
                     let loud = pcm.withUnsafeBytes { $0.bindMemory(to: Int16.self).contains { abs(Int($0)) > 1500 } }
                     if loud { self.asked = Clock.now() }
