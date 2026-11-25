@@ -15,6 +15,7 @@ from pathlib import Path
 import numpy as np
 
 from ...tokenizer import Detokenizer, Tokenizer
+from . import see
 from . import voice as voices
 from .hear import Hear
 from .omni import Omni
@@ -114,6 +115,16 @@ class Duplex:
         prompts = {omni: ("tokens", prompt), speech: ("tokens", [])}
         sampling = {omni: dict(self.omni.sampling), speech: dict(self.speech.sampling)}
         return prompts, sampling, {omni: cond, speak: cond}
+
+    def frame(self, image: bytes) -> bytes:
+        """An image a call's camera sent (a JPEG, a PNG), as the frame the eye reads: decoded, and resized as the
+        vendor's processor would.  Tens of milliseconds of a core, which a server spends off its loop."""
+        import io
+
+        from PIL import Image
+
+        eye = self.hear.eye
+        return see.frame(Image.open(io.BytesIO(image)), eye.scale, eye.patch)
 
     def words(self):
         """A call's text as it is read out: what takes its tokens one at a time and gives the text each

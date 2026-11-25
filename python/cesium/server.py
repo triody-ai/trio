@@ -56,6 +56,8 @@ ENDS = {
 #: How long a line may ring: seconds from a call saying who is called to the model having read its prompt, which
 #: is when it is picked up.  A server that is that long finding the time has none for the call (`late`).
 RING_S = 5.0
+#: Seconds between the frames of its camera a call is shown: a camera sends as it likes, and the latest is seen.
+SHOWN_S = 1.0
 
 
 class Server:
@@ -298,6 +300,10 @@ class Server:
                             }
                         )
                     )
+                if mic.shown and now - mic.showed >= SHOWN_S - period / 2:
+                    # What the camera shows goes with the microphone of the moment, the latest of it once a
+                    # second: the model sees a second by the frame that came in it.
+                    pcm, mic.shown, mic.showed = pcm + mic.shown, b"", now
                 given.append((session, source, [(("bytes", pcm), 1)]))
             if given:
                 self.engine.append_all(given)

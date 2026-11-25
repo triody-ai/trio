@@ -80,7 +80,7 @@ ROWS = (
     ),
     Row(
         "minicpm-o",
-        "Full-duplex speech, a second at a time",
+        "Full duplex with a camera, a second at a time",
         "openbmb/MiniCPM-o-4_5",
         ("/v1/realtime", "/v1/realtime/calls"),
         pipelines.minicpm_o,

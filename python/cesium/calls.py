@@ -122,8 +122,12 @@ class Line:
             await self.hear(msg)
         elif kind == "input_audio_buffer.commit" and on_a_call:
             self.hang_up()
-        elif kind in ("input_audio_buffer.append", "input_audio_buffer.commit"):
-            pass  # audio to no call: what a client was still sending as its call ended
+        elif kind == "input_image_buffer.append" and on_a_call and hasattr(self.duplex, "frame"):
+            await self.see(msg)
+        elif kind in ("input_audio_buffer.append", "input_audio_buffer.commit", "input_image_buffer.append"):
+            if kind == "input_image_buffer.append" and on_a_call:
+                await _say(self.wire, _error("not_supported", "this model does not see: it is sent audio alone"))
+            # Otherwise audio, or a frame, to no call: what a client was still sending as its call ended.
         else:
             why = NOT_DONE.get(kind, f"{kind} is not an event this model takes")
             await _say(self.wire, _error("not_supported", why))
@@ -179,6 +183,17 @@ class Line:
             json.dumps({"type": "session.updated", "session": {"id": str(call.id), "voice": voice}})
         )
         return True
+
+    async def see(self, msg: dict) -> None:
+        """What the call's camera shows now, as an event says it: an image (a JPEG, a PNG) in base64.  It is
+        made the frame the model reads off the loop, and the latest a call has is what its next second is
+        shown (`Server.beat`): a camera may send as often as it likes, and is seen once a second."""
+        try:
+            image = base64.b64decode(msg["image"])
+            self.mic.shown = await asyncio.get_running_loop().run_in_executor(None, self.duplex.frame, image)
+        except Exception:  # noqa: BLE001  (whatever an image decoder says of what is no image)
+            why = "input_image_buffer.append carries image: a JPEG or a PNG in base64"
+            await _say(self.wire, _error("invalid_event", why))
 
     async def hear(self, msg: dict) -> None:
         """A piece of the call's microphone, as an event says it."""
@@ -264,6 +279,9 @@ class Mic:
     #: How fresh a call's last message may be at its first beat and still be counted on: a message that came
     #: this close to the beat will, another time, come after it.
     JITTER = 0.005
+    #: What the call's camera last showed and no second has been shown yet, as the model reads a frame; and when
+    #: one last was.  A model that sees is given it with a frame of microphone, once a second (`Server.beat`).
+    shown, showed = b"", 0.0
     #: Beats between looks at what a call holds and has not needed: five seconds.
     WINDOW = 64
 

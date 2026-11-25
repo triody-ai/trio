@@ -1,12 +1,13 @@
 # MiniCPM-o
 
 MiniCPM-o 4.5 is OpenBMB's full-duplex model. It takes a call a second at
-a time: it hears the second, and either says a second of speech or goes
-on listening, of its own accord. Speak over it and it stops. cesium serves
-it as a call on `/v1/realtime`, the whole model: the ear (Whisper), the
-backbone (Qwen3-8B), the speech decoder, and the flow and vocoder that
-turn its codes into a waveform. Every call's second goes through each of
-them in one batch with the other calls'.
+a time: it hears the second, sees what the camera showed in it, and either
+says a second of speech or goes on listening, of its own accord. Speak
+over it and it stops. cesium serves it as a call on `/v1/realtime`, the
+whole model: the ear (Whisper), the eye (SigLIP), the backbone (Qwen3-8B),
+the speech decoder, and the flow and vocoder that turn its codes into a
+waveform. Every call's second goes through each of them in one batch with
+the other calls'.
 
 ## What you need
 
@@ -87,6 +88,19 @@ async def call(pcm16: bytes):  # 16 kHz, mono, 16-bit
 The model answers a second with a second: what it says of one arrives
 whole, a second of sound, and nothing arrives while it listens.
 
+**Show it something.** A call may send what its camera shows, as often
+as it likes, in an event of its own beside the audio:
+
+```python
+await ws.send(json.dumps({"type": "input_image_buffer.append", "image": base64.b64encode(jpeg).decode()}))
+```
+
+`image` is a JPEG or a PNG of any size. The model is shown the latest a
+call has sent, once a second, with that second's microphone; a call that
+sends none is a call by voice. A second with a frame is 66 positions more
+of the backbone's context than one without, so a call with its camera on
+remembers about a seventh as many seconds.
+
 ## Request parameters
 
 All of them are in the first message, `session.update`, under `session`.
@@ -116,6 +130,8 @@ not over a socket.
 
 - The playground's call page and the LiveKit plugin send and play 24 kHz
   both ways, as PersonaPlex wants: they do not call this model yet.
+- A browser's call (`/v1/realtime/calls`, WebRTC) carries audio only: its
+  video track is not read yet. The WebSocket takes images.
 - `response.cancel` is refused: the model yields on its own when it is
   spoken over.
 - Every call's voice is one of the checkpoint's recordings; a caller's

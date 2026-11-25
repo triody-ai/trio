@@ -112,3 +112,41 @@ def test_a_call_is_heard_a_tenth_of_a_second_a_beat_and_answered_a_second_at_a_t
         ws.send_json({"type": "input_audio_buffer.commit"})
         while ws.receive_json()["type"] != "response.done":
             pass
+
+
+def test_what_a_calls_camera_shows_is_seen_a_frame_a_second(calls, monkeypatch):
+    """A call that sends images as well: more of them than one a second, of which the model is shown the latest
+    with a second's microphone, and no more often.  What is no image is refused out loud and the call goes on."""
+    import io
+
+    from PIL import Image
+
+    client, server = calls
+    seen = []
+    vectors = server.duplex.hear.eye.vectors
+    monkeypatch.setattr(server.duplex.hear.eye, "vectors", lambda frames: seen.append(len(frames)) or vectors(frames))
+    picture = io.BytesIO()
+    Image.new("RGB", (64, 48), (200, 30, 90)).save(picture, format="PNG")
+    image = {"type": "input_image_buffer.append", "image": base64.b64encode(picture.getvalue()).decode()}
+    slice_ = {"type": "input_audio_buffer.append", "audio": base64.b64encode(bytes(2 * line.SLICE)).decode()}
+    with client.websocket_connect("/v1/realtime") as ws:
+        assert ws.receive_json()["type"] == "session.created"
+        ws.send_json({"type": "session.update", "session": {}})
+        assert ws.receive_json()["type"] == "session.updated"
+        ws.send_json({"type": "input_image_buffer.append", "image": "bm90IGFuIGltYWdl"})
+        for k in range(30):
+            if k % 3 == 0:
+                ws.send_json(image)
+            ws.send_json(slice_)
+            time.sleep(line.SLICE / line.HEARD)
+        refused = None
+        while not seen or refused is None:
+            event = ws.receive_json()
+            if event["type"] == "error":
+                refused = event
+        assert refused["error"]["code"] == "invalid_event"
+        ws.send_json({"type": "input_audio_buffer.commit"})
+        while ws.receive_json()["type"] != "response.done":
+            pass
+    # Ten images came in three seconds, and a second was shown one.
+    assert 1 <= len(seen) <= 3 and set(seen) == {1}
