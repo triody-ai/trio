@@ -15,8 +15,10 @@ import type { Call, Ports } from '../src/types.ts'
 import { near, webrtc, websocket, type Line } from './lib/cesium-wires.ts'
 
 export const name = 'cesium'
+export const title = 'Cesium server'
 export const description = 'A cesium server you run: what it serves is what the Mac can do'
 export const inject = ['magic']
+export const provider = 'Cesium'
 export const provides = ['realtime']
 export const icon = 'server.rack'
 export const defaults = {

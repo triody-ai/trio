@@ -17,6 +17,7 @@ export const name = 'moss-vl'
 export const title = 'MOSS-VL'
 export const description = 'A model by MOSI that watches a screen and answers questions about it, in text'
 export const inject = ['magic']
+export const provider = 'MOSI'
 export const provides = ['vision']
 export const icon = 'eye'
 export const defaults = { instructions: '', server: 'https://api.mosi.cn' }

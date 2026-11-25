@@ -223,6 +223,13 @@ final class HomeTests: XCTestCase {
         XCTAssertEqual(rows.rows(.feature).map(\.id), ["talk"])
         XCTAssertEqual(rows.rows(.model).map(\.id), ["cesium"])
         XCTAssertEqual(rows.row("talk")?.needs.first?.could, ["cesium", "moss"])
+        // The models of one company are one provider, with its key once; a model is found on its provider's page.
+        let mosi = home([talk, ["id": "moss", "name": "moss", "kind": "model", "state": "on", "account": "mosi", "provider": "MOSI", "secrets": ["key": "b391"]],
+                         ["id": "moss-vl", "name": "moss-vl", "kind": "model", "state": "off", "account": "mosi", "provider": "MOSI", "secrets": ["key": "b391"]]],
+                        status: ["moss": ["ok": true]])
+        XCTAssertEqual(mosi.providers.map(\.title), ["MOSI"])
+        XCTAssertEqual(mosi.providers[0].secrets.map(\.id), ["key"])
+        XCTAssertEqual([mosi.providers[0].standing, mosi.page(of: mosi.row("moss-vl")!)], ["Ready", "provider:mosi"])
         XCTAssertEqual(PluginRow.ability("realtime"), "Voice conversation")
         XCTAssertEqual(PluginRow.ability("something-new"), "Something New")
     }

@@ -35,6 +35,8 @@ public struct PluginRow: Identifiable, Equatable {
     public var name: String
     /// Whose secrets its are: the models of one company share a key.
     public var account: String
+    /// Whose model it is, as that company is called.
+    public var provider: String
     public var title: String
     public var description: String
     public var icon: String
@@ -56,6 +58,7 @@ public struct PluginRow: Identifiable, Equatable {
         id = row["id"] as? String ?? ""
         name = row["name"] as? String ?? id
         account = row["account"] as? String ?? id
+        provider = row["provider"] as? String ?? PluginRow.title(account)
         title = row["title"] as? String ?? PluginRow.title(name)
         description = row["description"] as? String ?? ""
         kind = (row["kind"] as? String).flatMap(Kind.init) ?? .other
@@ -143,6 +146,16 @@ public final class HomeModel {
         plugins.lazy.compactMap { $0.fields.first { $0.id == "key" && !$0.secret }?.value }.first ?? "fn+t"
     }
 
+    /// The providers: every company that has a model here, and its models.
+    var providers: [Provider] {
+        var order: [String] = []
+        for row in rows(.model) where !order.contains(row.account) { order.append(row.account) }
+        return order.map { account in Provider(id: account, models: rows(.model).filter { $0.account == account }) }
+    }
+
+    /// Where a plugin is shown: a model on its provider's page, anything else on its own.
+    func page(of row: PluginRow) -> String { row.kind == .model ? "provider:\(row.account)" : row.id }
+
     /// The features that are on, each with the key that starts it and whether everything it needs is there.
     var features: [(row: PluginRow, key: String, ready: Bool)] {
         rows(.feature).filter(\.isOn).compactMap { row in
@@ -183,6 +196,28 @@ public final class HomeModel {
         if let need = feature.needs.first(where: { $0.from == nil }) { return .model(feature.id) }
         if let model = feature.needs.compactMap({ row($0.from) }).first(where: { $0.ok == false }) { return .notReady(model.id) }
         return nil
+    }
+}
+
+/// A company whose models some of the plugins are.
+struct Provider: Identifiable, Equatable {
+    var id: String
+    var models: [PluginRow]
+
+    var title: String { models.first?.provider ?? PluginRow.title(id) }
+    var icon: String { models.count == 1 ? models[0].icon : "building.2" }
+    /// Its secrets, each once: its models share them.
+    var secrets: [PluginRow.Field] {
+        var seen: [PluginRow.Field] = []
+        for field in models.flatMap(\.fields) where field.secret && !seen.contains(where: { $0.id == field.id }) { seen.append(field) }
+        return seen
+    }
+    private var inUse: [PluginRow] { models.filter(\.isOn) }
+    /// Green when what is in use of it answers, amber when some of it does not, none when none of it is in use.
+    var light: Color? { inUse.isEmpty ? nil : inUse.contains { $0.light == .orange } ? .orange : .green }
+    var standing: String {
+        if inUse.isEmpty { return secrets.contains { !$0.isSet } ? "Needs a key" : "Not in use" }
+        return light == .green ? "Ready" : "Not ready"
     }
 }
 
@@ -251,7 +286,9 @@ public struct HomeView: View {
                 .padding(.leading, Corner.inset)
                 .padding(.vertical, Corner.inset)
             Group {
-                if let row = model.row(model.page) {
+                if let provider = model.providers.first(where: { "provider:\($0.id)" == model.page }) {
+                    ProviderPage(provider: provider, model: model).id(provider.id)
+                } else if let row = model.row(model.page) {
                     PluginPage(row: row, model: model).id(row.id)
                 } else {
                     Overview(model: model)
@@ -280,7 +317,7 @@ struct Sidebar: View {
             Color.clear.frame(height: 34)
             Item(id: "home", title: "Home", icon: "house.fill", light: nil, page: $model.page)
             section("Features", model.rows(.feature))
-            section("Models", model.rows(.model))
+            providers
             section("More", model.rows(.other))
             Spacer(minLength: 0)
             Button {
@@ -297,6 +334,15 @@ struct Sidebar: View {
         .padding(6)
         .frame(maxHeight: .infinity, alignment: .top)
         .glassEffect(.regular, in: Corner.shape(Corner.pane))
+    }
+
+    @ViewBuilder
+    private var providers: some View {
+        Text("Providers").font(.system(size: 11, weight: .semibold)).foregroundStyle(.tertiary)
+            .padding(.horizontal, 10).padding(.top, 16).padding(.bottom, 4)
+        ForEach(model.providers) { provider in
+            Item(id: "provider:\(provider.id)", title: provider.title, icon: provider.icon, light: provider.light, page: $model.page)
+        }
     }
 
     @ViewBuilder
@@ -389,7 +435,7 @@ struct Overview: View {
                 }
                 .controlSize(.extraLarge)
             case .model(let id), .notReady(let id):
-                Button { model.page = id } label: { Text("Set It Up").frame(minWidth: 92) }
+                Button { model.page = model.row(id).map(model.page(of:)) ?? id } label: { Text("Set It Up").frame(minWidth: 92) }
                     .buttonStyle(.glassProminent).controlSize(.extraLarge)
             case nil:
                 Button(action: model.talk) { Label("Talk", systemImage: "waveform").frame(minWidth: 92) }
@@ -484,6 +530,126 @@ struct Orb: View {
     }
 }
 
+// MARK: a provider's page
+
+/// A provider: a company whose models these are.  Its key is given once, here; under it, each of its models,
+/// what the model is for, who is using it, and what of it can be set.  Nothing here turns a model on or off:
+/// a model runs when a feature has an ability from it, which is chosen on the feature's page.
+struct ProviderPage: View {
+    let provider: Provider
+    @Bindable var model: HomeModel
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                header
+                if !provider.secrets.isEmpty {
+                    Card(title: "Account") {
+                        VStack(spacing: 12) {
+                            ForEach(provider.secrets) { field in
+                                FieldRow(field: field) { model.secret("\(provider.id).\(field.id)", $0) }
+                            }
+                            if provider.models.count > 1 {
+                                Divider().opacity(0.4)
+                                Text("One key for all of \(provider.title)'s models. It is kept in your keychain.")
+                                    .font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(provider.models.count == 1 ? "Model" : "Models").font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.tertiary).padding(.leading, 6)
+                    GlassEffectContainer(spacing: 10) {
+                        VStack(spacing: 10) {
+                            ForEach(provider.models) { row in ModelCard(row: row, model: model) }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 24)
+            .padding(.top, 34)
+            .padding(.bottom, 24)
+        }
+        .scrollIndicators(.never)
+    }
+
+    private var header: some View {
+        HStack(alignment: .center, spacing: 16) {
+            Image(systemName: provider.icon).font(.system(size: 22, weight: .medium))
+                .frame(width: 56, height: 56)
+                .glassEffect(.regular, in: Corner.shape(Corner.badge))
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 10) {
+                    Text(provider.title).font(.system(size: 26, weight: .semibold, design: .rounded))
+                    HStack(spacing: 5) {
+                        if let light = provider.light { Circle().fill(light).frame(width: 6, height: 6) }
+                        Text(provider.standing).font(.system(size: 11, weight: .medium))
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(Capsule().fill(.primary.opacity(0.07)))
+                }
+                Text(provider.models.count == 1 ? "One model" : "\(provider.models.count) models")
+                    .font(.system(size: 13)).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+}
+
+/// One model of a provider's: what it is for, who has it in use, and what of it can be set.
+struct ModelCard: View {
+    let row: PluginRow
+    @Bindable var model: HomeModel
+    @State private var unfolded = false
+
+    var body: some View {
+        let users = model.rows(.feature).filter { feature in
+            feature.isOn && feature.needs.contains { $0.from == row.id }
+        }
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: row.icon).font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary).frame(width: 20)
+                Text(row.title).font(.system(size: 15, weight: .semibold))
+                ForEach(row.provides, id: \.self) { capability in
+                    Text(PluginRow.ability(capability)).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(Capsule().fill(.primary.opacity(0.07)))
+                }
+                Spacer(minLength: 0)
+                HStack(spacing: 5) {
+                    if !users.isEmpty, let light = row.light { Circle().fill(light).frame(width: 6, height: 6) }
+                    Text(users.isEmpty ? "Not in use" : "Used by " + users.map(\.title).joined(separator: ", "))
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+            }
+            Text(row.error ?? (users.isEmpty ? row.description : row.says ?? row.description))
+                .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            let plain = row.fields.filter { !$0.secret && !$0.advanced }
+            let advanced = row.fields.filter { !$0.secret && $0.advanced }
+            if !plain.isEmpty {
+                Divider().opacity(0.4)
+                VStack(spacing: 12) { ForEach(plain) { field in self.field(field) } }
+            }
+            if !advanced.isEmpty {
+                DisclosureGroup("Advanced", isExpanded: $unfolded) {
+                    VStack(spacing: 12) { ForEach(advanced) { field in self.field(field) } }.padding(.top, 12)
+                }
+                .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .glassEffect(.regular, in: Corner.shape(Corner.pane))
+    }
+
+    private func field(_ field: PluginRow.Field) -> some View {
+        FieldRow(field: field) { model.send(["op": "configure", "id": row.id, "config": [field.id: $0]]) }
+            .font(.body).foregroundStyle(.primary)
+    }
+}
+
 // MARK: a plugin's page
 
 struct PluginPage: View {
@@ -501,7 +667,6 @@ struct PluginPage: View {
                 if row.isOn {
                     if !row.needs.isEmpty { models }
                     if !row.fields.isEmpty { options }
-                    if !row.provides.isEmpty { serves }
                 }
             }
             .padding(.horizontal, 24)
@@ -529,13 +694,8 @@ struct PluginPage: View {
         }
     }
 
-    /// Turned on, a model takes over what it provides from whichever had it: a capability has one provider.
     private func turn(_ on: Bool) {
-        if on, row.kind == .model, let capability = row.provides.first {
-            model.send(["op": "choose", "capability": capability, "id": row.id])
-        } else {
-            model.send(["op": "enable", "id": row.id, "on": on])
-        }
+        model.send(["op": "enable", "id": row.id, "on": on])
     }
 
     /// A feature: what it needs, and the model each is had from.
@@ -556,13 +716,15 @@ struct PluginPage: View {
                                     set: { model.send(["op": "choose", "capability": need.capability, "id": $0]) }
                                 )) {
                                     if need.from == nil { Text("Choose").tag("") }
-                                    ForEach(need.could, id: \.self) { id in Text(model.row(id)?.title ?? id).tag(id) }
+                                    ForEach(need.could, id: \.self) { id in
+                                        Text(model.row(id).map { $0.provider == $0.title ? $0.title : "\($0.title) · \($0.provider)" } ?? id).tag(id)
+                                    }
                                 }
                                 .labelsHidden().fixedSize()
                             }
                         }
                         if let from {
-                            Button { model.page = from.id } label: {
+                            Button { model.page = model.page(of: from) } label: {
                                 HStack(spacing: 6) {
                                     Circle().fill(from.light ?? .gray).frame(width: 6, height: 6)
                                     Text(from.says ?? from.standing).lineLimit(1).truncationMode(.middle)
@@ -579,7 +741,7 @@ struct PluginPage: View {
     }
 
     private var options: some View {
-        Card(title: row.kind == .model ? "Connection" : "Options") {
+        Card(title: "Options") {
             VStack(spacing: 12) {
                 ForEach(row.fields.filter { !$0.advanced }) { field in self.field(field) }
                 let advanced = row.fields.filter(\.advanced)
@@ -606,23 +768,6 @@ struct PluginPage: View {
             }
         }
         .font(.body).foregroundStyle(.primary)
-    }
-
-    /// A model: what it provides, and the features that have it from here.
-    private var serves: some View {
-        Card(title: "Provides") {
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(row.provides, id: \.self) { capability in
-                    let users = model.rows(.feature).filter { $0.needs.contains { $0.capability == capability && $0.from == row.id } }
-                    HStack {
-                        Text(PluginRow.ability(capability))
-                        Spacer(minLength: 0)
-                        Text(users.isEmpty ? "Used by nothing yet" : "Used by " + users.map(\.title).joined(separator: ", "))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-        }
     }
 }
 

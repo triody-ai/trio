@@ -248,16 +248,23 @@ final class Keys {
 enum Keychain {
     static let service = "cesium-magic"
 
+    /// Every secret kept, by its name.  The names are asked for together and each secret by itself: a keychain
+    /// gives the contents of one item at a time, and asked for all of them at once gives none.
     static func all() -> [String: String] {
-        let query: [CFString: Any] = [
+        let names: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword, kSecAttrService: service,
-            kSecMatchLimit: kSecMatchLimitAll, kSecReturnAttributes: true, kSecReturnData: true,
+            kSecMatchLimit: kSecMatchLimitAll, kSecReturnAttributes: true,
         ]
         var found: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &found) == errSecSuccess, let items = found as? [[CFString: Any]] else { return [:] }
+        guard SecItemCopyMatching(names as CFDictionary, &found) == errSecSuccess, let items = found as? [[CFString: Any]] else { return [:] }
         var secrets: [String: String] = [:]
-        for item in items {
-            if let name = item[kSecAttrAccount] as? String, let data = item[kSecValueData] as? Data {
+        for name in items.compactMap({ $0[kSecAttrAccount] as? String }) {
+            let one: [CFString: Any] = [
+                kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: name,
+                kSecMatchLimit: kSecMatchLimitOne, kSecReturnData: true,
+            ]
+            var kept: CFTypeRef?
+            if SecItemCopyMatching(one as CFDictionary, &kept) == errSecSuccess, let data = kept as? Data {
                 secrets[name] = String(decoding: data, as: UTF8.self)
             }
         }

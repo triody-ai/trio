@@ -12,6 +12,7 @@ export const name = 'moss-asr'
 export const title = 'MOSS Transcribe'
 export const description = 'Speech into words, by MOSI: each thing you say, when you have said it'
 export const inject = ['magic']
+export const provider = 'MOSI'
 export const provides = ['transcribe']
 export const icon = 'text.bubble'
 export const defaults = { server: 'https://api.mosi.cn' }

@@ -53,6 +53,8 @@ export interface Row {
   /** Whose secrets they are: a secret is kept as `account.field`, so the models of one company, which share
    *  a key, are given it once.  A plugin that names no account has its own. */
   account: string
+  /** Whose model it is, as that company is called: the models of one provider are shown together. */
+  provider: string
   /** The fields of its config that are one of a few values, and the values. */
   choices: Record<string, string[]>
   /** What a field is called where it is shown, when that is not its name with a capital. */
@@ -274,6 +276,7 @@ export class Loader {
         labels: module?.labels ?? {},
         advanced: module?.advanced ?? [],
         account: this.account(loaded),
+        provider: module?.provider ?? module?.title ?? module?.name ?? entry.id,
         secrets: Object.fromEntries(
           ((module?.secrets as string[] | undefined) ?? []).map((field) => [
             field,
@@ -296,6 +299,7 @@ export class Loader {
         config: {},
         fields: [],
         account: entry.id,
+        provider: entry.id,
         secrets: {},
         choices: {},
         labels: {},
@@ -336,15 +340,35 @@ export class Loader {
       await this.save()
       await this.run(loaded)
       if (on) await this.supply(loaded)
+      else await this.rest()
     })
+  }
+
+  /** The capabilities a plugin needs: what it asks for, less what the shell gives everyone. */
+  private needs(loaded: Loaded): string[] {
+    const inject: unknown = loaded.module?.inject
+    return ((Array.isArray(inject) ? inject : Object.keys((inject as object) ?? {})) as string[]).filter((name) => !BODY.has(name))
+  }
+
+  /** A model runs for as long as some feature that is on has an ability from it.  One that none has any more
+   *  is turned off: nobody turns a model on or off by hand, and one left running would go on asking after its
+   *  server for nothing. */
+  private async rest(): Promise<void> {
+    const all = [...this.loaded.values()]
+    const needed = new Set(all.filter((loaded) => !loaded.entry.disabled).flatMap((loaded) => this.needs(loaded)))
+    for (const loaded of all) {
+      const provides = (loaded.module?.provides as string[] | undefined) ?? []
+      if (loaded.entry.disabled || !provides.length || provides.some((capability) => needed.has(capability))) continue
+      loaded.entry.disabled = true
+      await this.run(loaded)
+    }
+    await this.save()
   }
 
   /** A feature turned on is given what it needs: for each ability nobody provides yet, a model that could is
    *  turned on with it, one whose key is already kept before one that would have to be asked for. */
   private async supply(feature: Loaded): Promise<void> {
-    const inject: unknown = feature.module?.inject
-    const needs = ((Array.isArray(inject) ? inject : Object.keys((inject as object) ?? {})) as string[]).filter((name) => !BODY.has(name))
-    for (const capability of needs) {
+    for (const capability of this.needs(feature)) {
       const could = [...this.loaded.values()].filter((other) => ((other.module?.provides as string[] | undefined) ?? []).includes(capability))
       if (!could.length || could.some((other) => !other.entry.disabled)) continue
       const keyed = (other: Loaded) => ((other.module?.secrets as string[] | undefined) ?? []).every((field) => this.kept(other, field))

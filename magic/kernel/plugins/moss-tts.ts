@@ -13,6 +13,7 @@ export const name = 'moss-tts'
 export const title = 'MOSS TTS'
 export const description = 'Words into speech, by MOSI: a sentence at a time, as it is written'
 export const inject = ['magic']
+export const provider = 'MOSI'
 export const provides = ['speak']
 export const icon = 'speaker.wave.2'
 export const defaults = { voice: '', model: 'moss-tts-2.0-flash-preview', server: 'https://api.mosi.cn' }

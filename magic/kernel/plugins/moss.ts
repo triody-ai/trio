@@ -17,6 +17,7 @@ export const name = 'moss'
 export const title = 'MOSS-Live'
 export const description = 'A voice by MOSI that listens and answers at once. Billed by the minute, to your key'
 export const inject = ['magic']
+export const provider = 'MOSI'
 export const provides = ['realtime']
 export const icon = 'cloud'
 export const defaults = { voice: '', instructions: '', server: 'https://api.mosi.cn' }

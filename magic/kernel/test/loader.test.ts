@@ -66,6 +66,12 @@ test('a first run writes the config it runs: a server, the feature, the usage', 
     [['transcribe', 'moss-asr'], ['vision', 'moss-vl'], ['speak', 'moss-tts']],
   )
   assert.equal(row('moss')!.state, 'on') // and what was already provided is left with who provides it
+  assert.deepEqual([row('moss')!.provider, row('moss-vl')!.provider, row('cesium')!.provider], ['MOSI', 'MOSI', 'Cesium'])
+
+  // Nobody turns a model on or off by hand.  One that no feature has anything from any more is turned off.
+  await loader.enable('screen-talk', false)
+  assert.deepEqual(['moss-asr', 'moss-vl', 'moss-tts'].map((id) => row(id)!.state), ['off', 'off', 'off'])
+  assert.equal(row('moss')!.state, 'on') // talk still has its voice from it
   await loader.stop()
 })
 

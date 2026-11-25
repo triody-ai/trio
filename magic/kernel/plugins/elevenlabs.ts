@@ -20,6 +20,7 @@ export const name = 'elevenlabs'
 export const title = 'ElevenLabs Agents'
 export const description = 'A voice agent by ElevenLabs: it hears, thinks and speaks, in many languages. Billed to your key'
 export const inject = ['magic']
+export const provider = 'ElevenLabs'
 export const provides = ['realtime']
 export const icon = 'cloud'
 export const defaults = { language: 'en', voice: '', instructions: '', agent: '', server: 'https://api.elevenlabs.io' }

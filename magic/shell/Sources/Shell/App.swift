@@ -47,6 +47,13 @@ public final class Shell: NSObject, NSApplicationDelegate, NSWindowDelegate {
             print("microphone: \(microphone)\naccessibility: \(permissions.accessibility)\nscreen recording: \(permissions.screen)")
             return
         }
+        if arguments.contains("--secrets") {
+            // Which secrets the keychain gives this app back, by name and by nothing else: for finding out why
+            // a key that was saved is asked for again.
+            let kept = Keychain.all()
+            print(kept.isEmpty ? "no secret is read back" : kept.keys.sorted().map { "\($0): read back, \(kept[$0]!.count) characters" }.joined(separator: "\n"))
+            return
+        }
         if arguments.contains("--keytest") {
             // The tap on the keyboard, tried without typing anything anywhere: fn with F19, a key this Mac's
             // keyboard has not got and nothing listens for, is sent as a keyboard would send it, and is to be

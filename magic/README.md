@@ -37,16 +37,19 @@ line, for how long, and a button that ends it.
 
 **Home** is the app's one window. Its first page says whether everything
 is ready and, when it is not, the one thing to do about it: allow the
-microphone, connect a model. Beside it every feature and every model has
-a page: a feature says which model it has each ability from and lets you
-choose another; a model says how it is reached and whether it answers.
+microphone, connect a model. Beside it every feature has a page, and
+every provider: a feature says which model it has each ability from and
+lets you choose another; a provider is a company whose models these are,
+with its key given once and under it each of its models, what the model is
+for, who has it in use, and what of it can be set. Nobody turns a model
+on or off: it runs while a feature has an ability from it.
 
-Three models ship with it. **Cesium** is a server you run. **MOSS-Live**
-is MOSI's full-duplex voice model, and **ElevenLabs Agents** a voice agent
-of ElevenLabs', each with your own key and billed to it: turn one on in
-Home, paste the key and press Save. A key is kept in the keychain, shown
-afterwards by its last four characters, and shared by the models of one
-company. The first time ElevenLabs has a key, an agent named cesium-magic
+Three providers ship with it. **Cesium** is a server you run. **MOSI** has
+MOSS-Live, a full-duplex voice, and the three models Screen & Talk is made
+of; **ElevenLabs** has a voice agent. Each of the last two takes your own
+key and bills it: paste it on the provider's page and press Save. A key is
+kept in the keychain, read back when the app starts, and shown afterwards
+by its last four characters. The first time ElevenLabs has a key, an agent named cesium-magic
 is made in that account for the app to call.
 
 It needs macOS 26 and Node 22.18 or later (`brew install node`), or
