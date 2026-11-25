@@ -163,7 +163,10 @@ public final class Shell: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         }
         if let at = arguments.firstIndex(of: "--calltest"), arguments.count > at + 1 {
-            shell.selftest = Selftest(server: arguments[at + 1], real: true)
+            // `--calltest URL screen-talk`: the Mac's own screen as well, to a server that is to be a stand-in on
+            // this Mac, since what is shown is whatever is on the screen.
+            let feature = arguments.count > at + 2 && !arguments[at + 2].hasPrefix("--") ? arguments[at + 2] : "talk"
+            shell.selftest = Selftest(server: arguments[at + 1], feature: feature, real: true)
         }
         app.delegate = shell
         app.setActivationPolicy(.accessory)

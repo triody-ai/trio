@@ -254,6 +254,71 @@ export async function mosi(port = 0) {
 }
 
 
+/** MOSS-Live as its reference writes it (https://platform.moss.cn/docs/reference/moss-live): a call's words in
+ *  JSON, its sound and its video in binary frames.  What it was told and sent is kept.  With `answers` it says
+ *  something back once it has heard a second of sound, which a call that waits for an answer needs. */
+export async function mossLive(key = 'sk-moss', port = 0) {
+  const fake = {
+    said: [] as any[],
+    heard: [] as Buffer[],
+    sockets: [] as WebSocket[],
+    refuse: '',
+    url: '',
+    /** Whether it takes video; and, when it is to wait before saying what it set up, how it is let go on. */
+    film: true,
+    hold: false,
+    release: () => {},
+    answers: false,
+  }
+  const http = createServer((request, response) => {
+    const ok = request.headers.authorization === `Bearer ${key}`
+    response.writeHead(ok ? 200 : 401, { 'content-type': 'application/json' })
+    response.end(JSON.stringify(ok ? { data: [] } : { error: {} }))
+  })
+  const calls = new WebSocketServer({ noServer: true })
+  http.on('upgrade', (request, socket, head) => {
+    if (request.headers.authorization !== `Bearer ${key}` || !request.url!.includes('model=moss-live-1.0')) return socket.destroy()
+    calls.handleUpgrade(request, socket, head, (ws) => {
+      fake.sockets.push(ws)
+      const say = (action: string, data: object = {}) => ws.send(JSON.stringify({ action, data }))
+      ws.on('message', (data, binary) => {
+        if (binary) {
+          fake.heard.push(data as Buffer)
+          // A second of sound heard (tagged or bare, a frame is 20 ms): half a second of a quiet tone back.
+          const sound = fake.heard.filter((frame) => frame[0] !== 0x06).length
+          if (fake.answers && sound === 50) {
+            const tone = Buffer.alloc(24000)
+            for (let i = 0; i < 12000; i++) tone.writeInt16LE(Math.round(400 * Math.sin(i * 0.115)), 2 * i)
+            say('response.audio.context', { chunk_id: 'c1', run_id: 'r1', turn_id: 't1' })
+            ws.send(tone)
+          }
+          return
+        }
+        const event = JSON.parse(String(data))
+        fake.said.push(event)
+        if (event.action === 'attach_session') say('session_attached', { session_id: 's1', memory_scope: 'session' })
+        if (event.action === 'change_voice') say('voice_changed', {})
+        if (event.action === 'session.update') say('session.updated', { error: '', tools: [] })
+        if (event.action === 'media.configure') {
+          const video = event.video && fake.film ? { video: { stream: { codec: event.video.stream.codecs[0], fps: event.video.stream.fps } } } : {}
+          const reply = () => say('media.configured', { error: fake.refuse, playback: event.playback, ...video })
+          if (fake.hold) fake.release = reply
+          else reply()
+        }
+      })
+    })
+  })
+  await new Promise<void>((resolve) => http.listen(port, '127.0.0.1', resolve))
+  fake.url = `http://127.0.0.1:${(http.address() as { port: number }).port}`
+  const close = () =>
+    new Promise<void>((resolve) => {
+      for (const ws of fake.sockets) ws.terminate()
+      http.close(() => resolve())
+      http.closeAllConnections()
+    })
+  return { fake, close }
+}
+
 /** ElevenLabs as its references write its hearing and its speaking: Scribe, a WebSocket that hears as it goes
  *  and says a thing is whole when it has been quiet for as long as it was told, and speech that streams back
  *  as bare PCM.  What it hears is always the same words. */

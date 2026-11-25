@@ -154,6 +154,7 @@ named. `kernel/src/types.ts` has the types.
 | a feature against the services themselves, and how late its answers begin | `cesium-magic --selftest keys screen-talk --voice FILE --turns 4` asks a recorded question (PCM16 mono, 24 kHz) of a made-up screen, with the keys in the keychain; `--with live=cascade` names the model an ability is had from, `--wait 4` is quiet before the question |
 | the microphone and the speaker themselves | `cesium-magic --devicetest` runs them for three seconds and says what the engine gave; `--permissions` says what the Mac allows |
 | the screen as video | `cesium-magic --screentest` encodes it for three seconds and says what frames came; none of it leaves the process |
+| Screen & Talk with the Mac's own microphone, speaker and screen, and none of it leaving the Mac | `node magic/kernel/test/serve-moss.ts`, then `cesium-magic --calltest URL screen-talk`: the stand-in says what it was sent |
 | the keys | `cesium-magic --keytest` sends fn with a key that types nothing and says whether it was taken |
 | the kernel against a server as `cesium serve` makes one, over each of its wires | `pytest tests/programs/test_magic.py` |
 

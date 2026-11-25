@@ -3,67 +3,15 @@
 // and what being spoken over does.  The server is this file's reading of that reference, not MOSI's own.
 
 import assert from 'node:assert/strict'
-import { createServer } from 'node:http'
 import { test } from 'node:test'
-import { WebSocketServer, type WebSocket } from 'ws'
 import * as moss from '../plugins/moss.ts'
 import { Resampler } from '../plugins/lib/sound.ts'
 import * as look from '../plugins/screen-talk.ts'
 import * as talk from '../plugins/talk.ts'
-import { shelled, until } from './support.ts'
-
-async function mosi(key = 'sk-moss') {
-  const fake = {
-    said: [] as any[],
-    heard: [] as Buffer[],
-    sockets: [] as WebSocket[],
-    refuse: '',
-    url: '',
-    /** Whether it takes video; and, when it is to wait before saying what it set up, how it is let go on. */
-    film: true,
-    hold: false,
-    release: () => {},
-  }
-  const http = createServer((request, response) => {
-    const ok = request.headers.authorization === `Bearer ${key}`
-    response.writeHead(ok ? 200 : 401, { 'content-type': 'application/json' })
-    response.end(JSON.stringify(ok ? { data: [] } : { error: {} }))
-  })
-  const calls = new WebSocketServer({ noServer: true })
-  http.on('upgrade', (request, socket, head) => {
-    if (request.headers.authorization !== `Bearer ${key}` || !request.url!.includes('model=moss-live-1.0')) return socket.destroy()
-    calls.handleUpgrade(request, socket, head, (ws) => {
-      fake.sockets.push(ws)
-      const say = (action: string, data: object = {}) => ws.send(JSON.stringify({ action, data }))
-      ws.on('message', (data, binary) => {
-        if (binary) return void fake.heard.push(data as Buffer)
-        const event = JSON.parse(String(data))
-        fake.said.push(event)
-        if (event.action === 'attach_session') say('session_attached', { session_id: 's1', memory_scope: 'session' })
-        if (event.action === 'change_voice') say('voice_changed', {})
-        if (event.action === 'session.update') say('session.updated', { error: '', tools: [] })
-        if (event.action === 'media.configure') {
-          const video = event.video && fake.film ? { video: { stream: { codec: event.video.stream.codecs[0], fps: event.video.stream.fps } } } : {}
-          const reply = () => say('media.configured', { error: fake.refuse, playback: event.playback, ...video })
-          if (fake.hold) fake.release = reply
-          else reply()
-        }
-      })
-    })
-  })
-  await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve))
-  fake.url = `http://127.0.0.1:${(http.address() as { port: number }).port}`
-  const close = () =>
-    new Promise<void>((resolve) => {
-      for (const ws of fake.sockets) ws.terminate()
-      http.close(() => resolve())
-      http.closeAllConnections()
-    })
-  return { fake, close }
-}
+import { mossLive, shelled, until } from './support.ts'
 
 async function calling(config: Record<string, unknown> = {}) {
-  const { fake, close } = await mosi()
+  const { fake, close } = await mossLive()
   const side = await shelled()
   side.shell.send({ op: 'hello', now: 100 })
   const provider = side.ctx.use(moss, { ...moss.defaults, key: 'sk-moss', server: fake.url, ...config })
@@ -200,7 +148,7 @@ test('what MOSS will not set up ends the call, and says why', async () => {
 })
 
 test('without a key there is nothing to call, and a key MOSI refuses is said to be refused', async () => {
-  const { fake, close } = await mosi()
+  const { fake, close } = await mossLive()
   const { ctx } = await shelled()
   const said: any[] = []
   ctx.on('magic/status', (source, value) => void (source === 'moss' && said.push(value)))
