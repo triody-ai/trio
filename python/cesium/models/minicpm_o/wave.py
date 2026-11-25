@@ -9,8 +9,9 @@ spoken with nothing read ahead.  What is handed over of a unit is a second of so
 unit is shorter, the silence is put before it, so that what follows is heard without a gap.
 
 A turn is spoken in a voice (`voice.py`), which the session names; what the flow and the vocoder keep of a
-turn between its chunks is the turn's here, by session, and gone when the turn is over.  Turns that are as far
-along as each other are a batch: the flow and the vocoder run them as rows of one.
+turn between its chunks is the turn's here, by session, and gone when the turn is over.  The turns of a step
+are a batch whatever each has said: the flow runs them as rows of one, and the vocoder those of them that
+have as many frames.
 """
 
 from __future__ import annotations
@@ -45,10 +46,18 @@ class _Turn:
 
 
 class Wave(Stepper):
-    def __init__(self, model: str, name: str = "flow", slots: int = 64, steps: int = flows.STEPS):
-        """`steps`: the flow's Euler steps a chunk; the checkpoint's own is ten."""
+    def __init__(
+        self,
+        model: str,
+        dtype: torch.dtype = torch.float32,
+        name: str = "flow",
+        slots: int = 64,
+        steps: int = flows.STEPS,
+    ):
+        """`dtype`: the flow's networks'; the vocoder is in floats whatever it is, since it sums a pitch into
+        a phase.  `steps`: the flow's Euler steps a chunk; the checkpoint's own is ten."""
         self.models = loader.resolve(model) / "assets" / "token2wav"
-        self.steps = steps
+        self.dtype, self.steps = dtype, steps
         self.manifest = Manifest(
             name=name, stride=RATE, max_num_batched_tokens=1 << 20, max_batch_size=slots, own_worker=True
         )
@@ -58,7 +67,7 @@ class Wave(Stepper):
 
     def bind(self, b: Binding) -> None:
         self.device = b.device
-        self.flow = flows.Flow.load(self.models, self.steps).eval()
+        self.flow = flows.Flow.load(self.models, self.steps, dtype=self.dtype).eval()
         self.hift = HiFT.load(str(self.models / "hift.pt")).eval()
         self.runs = [adopt(self.flow, b.arena), adopt(self.hift, b.arena)]
 
@@ -103,22 +112,22 @@ class Wave(Stepper):
             jobs.append((i, turn, self._chunks(turn, r.last)))
             if r.last:
                 del self.turns[r.session]
-        # A row's chunks are spoken in order; rows as far along as each other, with as many codes, together.
+        # A row's chunks are spoken in order, and a chunk of every row at a time.
         while any(chunks for _, _, chunks in jobs):
-            groups: dict[tuple, list[tuple[int, _Turn, list[int], bool]]] = {}
-            for i, turn, chunks in jobs:
-                if chunks:
-                    codes, last = chunks.pop(0)
-                    key = (turn.flow.shape, len(codes), last, turn.tail.speech.shape[1] == 0)
-                    groups.setdefault(key, []).append((i, turn, codes, last))
-            for (_, _, last, _), rows in groups.items():
-                codes = torch.tensor([codes for _, _, codes, _ in rows], device=self.device)
-                mel, after = self.flow.chunk(codes, flows.together([turn.flow for _, turn, _, _ in rows]), last)
-                tail = Tail(*(torch.cat(part) for part in zip(*(turn.tail for _, turn, _, _ in rows))))
-                speech, tail = self.hift.stream(mel, tail, last)
-                for k, ((i, turn, _, _), flow) in enumerate(zip(rows, flows.apart(after))):
-                    turn.flow, turn.tail = flow, Tail(*(part[k : k + 1] for part in tail))
-                    said.setdefault(i, []).append(speech[k])
+            rows = [(i, turn, *chunks.pop(0)) for i, turn, chunks in jobs if chunks]
+            made = self.flow.chunks(
+                [(torch.tensor(codes, device=self.device), turn.flow, last) for _, turn, codes, last in rows]
+            )
+            alike: dict[tuple, list[int]] = {}
+            for k, ((_, turn, _, last), (mel, flow)) in enumerate(zip(rows, made)):
+                turn.flow = flow
+                alike.setdefault((mel.shape[1], last, turn.tail.speech.shape[1] == 0), []).append(k)
+            for (_, last, _), ks in alike.items():
+                tail = Tail(*(torch.cat(part) for part in zip(*(rows[k][1].tail for k in ks))))
+                speech, tail = self.hift.stream(torch.stack([made[k][0] for k in ks]), tail, last)
+                for j, k in enumerate(ks):
+                    rows[k][1].tail = Tail(*(part[j : j + 1] for part in tail))
+                    said.setdefault(rows[k][0], []).append(speech[j])
         for i in said:
             wave = torch.cat(said[i])
             if not steps[i].last and len(wave) < SAMPLES:

@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from cesium.models.minicpm_o.flow import SILENCE, Flow, apart, together
+from cesium.models.minicpm_o.flow import SILENCE, Flow
 
 MODEL, RECORDING = os.environ.get("CESIUM_MINICPM_O"), os.environ.get("CESIUM_MINICPM_O_VOICE")
 
@@ -33,11 +33,11 @@ def test_the_flow_is_the_vendors_chunk_by_chunk():
 
     turn = start
     for chunk in recorded["chunks"]:
-        codes = torch.tensor([chunk["codes"]])
-        mu, _ = flow.encode(codes, turn, chunk["last"])
-        mel, turn = flow.chunk(codes, turn, chunk["last"])
+        row = (torch.tensor(chunk["codes"]), turn, chunk["last"])
+        mu, _, _ = flow.encode([row])
+        ((mel, turn),) = flow.chunks([row])
         torch.testing.assert_close(mu, chunk["mu"], rtol=0, atol=1e-4)
-        torch.testing.assert_close(mel, chunk["mel"], rtol=0, atol=3e-4)
+        torch.testing.assert_close(mel[None], chunk["mel"], rtol=0, atol=3e-4)
 
     # The next turn in this voice starts where this one did.
     for name, value in kept.items():
@@ -46,18 +46,28 @@ def test_the_flow_is_the_vendors_chunk_by_chunk():
 
 @pytest.mark.model
 @pytest.mark.skipif(not (MODEL and RECORDING), reason="CESIUM_MINICPM_O and CESIUM_MINICPM_O_VOICE name no run")
-def test_turns_as_far_along_run_as_rows_of_one():
-    """Two turns in a voice, at their first chunks with different codes: run together they make what each makes
-    alone, and each is left what it would have kept.  Two Euler steps: what is batched is the same."""
+def test_turns_are_spoken_together_whatever_each_has_said():
+    """Four turns in a voice as a batch: one at its first chunk, a short one; one four chunks in, whose keys
+    have been trimmed, at a whole chunk; that one again at its last chunk, shorter and with nothing read
+    ahead; and another at a first chunk of other codes.  Each is given the mel it is given alone, as long as
+    its own, and is left what it would have kept.  Two Euler steps: what is batched is the same."""
     recorded = torch.load(RECORDING, weights_only=False)
     flow = Flow.load(Path(MODEL) / "assets" / "token2wav", steps=2)
     voice = recorded["voice"]
-    start = flow.voice(voice["codes"], voice["speaker"], voice["mel"])
-    ours = [recorded["chunks"][0]["codes"], [SILENCE] * 3 + voice["codes"][0, 40:53].tolist()]
-    alone = [flow.chunk(torch.tensor([codes]), start, False) for codes in ours]
-    mel, turn = flow.chunk(torch.tensor(ours), together([start, start]), False)
-    for row, after, (mine, kept) in zip(mel, apart(turn), alone, strict=True):
-        torch.testing.assert_close(row, mine[0], rtol=0, atol=1e-4)
-        assert after.shape == kept.shape
+    start = far = flow.voice(voice["codes"], voice["speaker"], voice["mel"])
+    chunks = [torch.tensor(c["codes"]) for c in recorded["chunks"]]
+    for codes in chunks[:4]:
+        ((_, far),) = flow.chunks([(codes, far, False)])
+    assert far.keys.shape[4] > start.keys.shape[4]
+    rows = [
+        (chunks[0][:11], start, False),
+        (chunks[4], far, False),
+        (chunks[5], far, True),
+        (torch.cat([torch.full((3,), SILENCE), voice["codes"][0, 40:60]]), start, False),
+    ]
+    alone = [flow.chunks([row])[0] for row in rows]
+    for (mel, after), (mine, kept), (codes, _, last) in zip(flow.chunks(rows), alone, rows, strict=True):
+        assert mel.shape == mine.shape == (80, 2 * (len(codes) if last else len(codes) - 3))
+        torch.testing.assert_close(mel, mine, rtol=0, atol=1e-4)
         for name in ("speaker", "ahead", "up", "codes", "frames", "convs", "keys"):
             torch.testing.assert_close(getattr(after, name), getattr(kept, name), rtol=0, atol=2e-4, msg=name)
