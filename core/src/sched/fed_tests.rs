@@ -1355,6 +1355,77 @@ fn a_context_bound_frees_the_pages_before_the_window_and_moves_the_base() {
     assert_eq!(starts, (2..11).collect::<Vec<u64>>());
 }
 
+#[test]
+fn a_prompt_that_is_kept_stays_first_in_the_table_as_the_window_moves_on() {
+    let (mut s, page_class) = encoder_sched(1);
+    let kv = s.arena.class("kv", 512 * 1024);
+    s.register(Manifest {
+        name: "lm".into(),
+        kv_class: Some(kv),
+        tokens_per_page: 2,
+        max_num_batched_tokens: 64,
+        max_batch_size: 8,
+        emit_extra: 2,
+        decode_steps: 1,
+        per_element: 1,
+        sliding_window: 6,
+        keep_prompt: true,
+        ..Default::default()
+    });
+    let mut p = Pipeline::default();
+    let mic = p.input("mic");
+    let heard = p.add("encoder", "encoder", Some(mic), &["pages"], 64)[0];
+    p.outputs = p.add("lm", "lm", Some(heard), &["text"], 64);
+    let prompts = HashMap::from([(1, Payload::Tokens(vec![5, 6]))]);
+    let talks = SamplingParams {
+        max_new: 100,
+        eos: vec![0],
+        ..Default::default()
+    };
+    s.open(
+        1,
+        p,
+        prompts,
+        HashMap::from([(1, talks)]),
+        HashMap::new(),
+        HashMap::new(),
+        0,
+        HashMap::new(),
+    )
+    .unwrap();
+    let l = lm_launch(&mut s, page_class).unwrap();
+    s.complete(l.id, vec![StepOutput::nothing()], 0.001)
+        .unwrap();
+    // The prompt is a page of two.  The step at position q attends to [q - 5, q] and to the prompt: the page
+    // after the prompt's goes back before the step at 9, the next before the step at 11, and the prompt's
+    // own never.  The table counts on from it: its length is still what `base` and `start` say.
+    let (mut seen, mut first) = (Vec::new(), None);
+    for i in 0..11u8 {
+        s.append(1, mic, &[(Payload::Bytes(vec![i]), 1)]).unwrap();
+        let l = lm_launch(&mut s, page_class).unwrap();
+        let StepKind::Autoregressive {
+            start, base, pages, ..
+        } = &l.steps[0].kind
+        else {
+            panic!()
+        };
+        seen.push((*start, *base));
+        assert_eq!(pages.len() as u64, (*start + 1).div_ceil(2) - *base / 2);
+        assert_eq!(l.resource.tokens_ctx, start + 1 - base);
+        assert_eq!(
+            *first.get_or_insert(pages[0]),
+            pages[0],
+            "the prompt's page"
+        );
+        s.complete(l.id, vec![StepOutput::token(7)], 0.001).unwrap();
+    }
+    let bases: Vec<u64> = seen.iter().map(|&(_, b)| b).collect();
+    assert_eq!(bases, vec![0, 0, 0, 0, 0, 0, 0, 2, 2, 4, 4]);
+    // And the door owes such a call its window and its prompt: three pages, one, and the one it is writing.
+    let spec = s.steppers[1].spec.clone();
+    assert_eq!(kv_bound(&spec, 2, 1 << 30), Some(3 + 1 + 1));
+}
+
 /// Calls: a microphone left open, an encoder a page a frame, a model that keeps a window of six
 /// positions, two a page.  A call holds at most four pages of KV, a chunk, and its buffer of the encoder's
 /// pages is two chunks: three chunks a call, of the arena's eight.

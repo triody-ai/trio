@@ -209,6 +209,47 @@ def test_a_call_that_is_shown_frames_is_the_vendors_token_for_token(tmp_path):
     assert len(engine) == 0 and not senses.calls
 
 
+def test_a_call_longer_than_its_context_goes_on_with_its_prompt(tmp_path):
+    """A backbone that keeps 64 positions, and a call of thirty seconds, some four hundred: the window moves on
+    a page at a time and the prompt's pages stay first in the step's table, so the table is the prompt and the
+    window and no longer one run of positions.  The call is answered to its last second all the same, and until
+    the window first moves it is the reference's token for token."""
+    modules = make(tmp_path)
+    omni = mo.Omni(str(tmp_path), dtype=torch.float32, tokens_per_page=4, max_batch_size=4, context=64)
+    speech = mo.Speech(str(tmp_path), dtype=torch.float32, tokens_per_page=4, max_batch_size=4)
+    steppers = [Heard(), omni, speech]
+    engine = Engine("cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
+    for stepper in steppers:
+        engine.add(stepper)
+    p = pipeline.minicpm_o()
+    p.nodes.pop()  # no waveform here: the codes are the output
+    p.streams = [s for s in p.streams if s.name != "flow.pcm"]
+    p.outputs = [p.stream("omni.text"), p.stream("speech.s3")]
+    voice = torch.randn(7, HIDDEN, generator=torch.Generator().manual_seed(9))
+    omni.voices["TEST"] = voice
+    before, after = [1, 2, 5, 6], (7, 8)
+    call = a_call(30, seed=3)
+    reference = Reference(**modules)
+    reference.prepare(before, voice, after)
+    text = reference.unit(call[0])[0]  # the window first moves in the call's second second
+
+    bases = []
+    step = omni.step
+    omni.step = lambda steps: bases.extend(r.base for r in steps) or step(steps)
+    events = []
+    session = open_call(engine, p, omni, speech, events, omni.prompt(before, "TEST", after))
+    for second in call:
+        engine.append(session, "mic", [(("bytes", second.numpy().tobytes()), HEARD)])
+        drive(engine)
+    engine.close(session, "mic")
+    drive(engine)
+    assert events[-1] == ("finished", session), events[-3:]
+    mine = said(events, "omni.text")
+    assert mine.count(UNIT) == len(call) and mine[: len(text)] == text
+    # The window moved, many times, and the table never began past it.
+    assert bases[0] == 0 and bases == sorted(bases) and len(set(bases)) > 20
+
+
 def test_calls_at_once_are_each_the_vendors(tmp_path):
     """Three calls whose seconds come together: their steps share batches, and each is still its own reference,
     with a prompt of its own or one found computed (the first two are told the same)."""

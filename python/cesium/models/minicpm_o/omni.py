@@ -38,7 +38,7 @@ class Omni(Reader):
         context: int = 8192,
     ):
         """`context`: positions of the call the backbone keeps.  A call that runs past them goes on with the
-        last `context`, which no longer hold its prompt."""
+        last `context` and, before them, its prompt: who it is and the voice it answers in."""
         self.path = loader.resolve(model)
         c = loader.config(self.path)
         self.hear = hear
@@ -63,6 +63,7 @@ class Omni(Reader):
             emit=self.speech_hidden * (4 if dtype == torch.float32 else 2),
             emit_extra=UNIT_TOKENS - 2,
             sliding_window=min(context, self.lm.cfg.max_position),
+            keep_prompt=True,
         )
         #: Where each session is in the unit it is saying, and the vectors of the unit's text so far.
         self.units: dict[int, Unit] = {}

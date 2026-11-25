@@ -238,14 +238,21 @@ impl Autoregressive {
             self.free(spec, arena);
         } else if spec.sliding_window > 0 {
             // The next step, at position `num_computed_tokens`, attends to the `sliding_window` positions ending
-            // with its own: the pages wholly before those go back.
+            // with its own: the pages wholly before those go back.  But for the prompt's, where they are
+            // kept: those stay at the front of the table, and the window's follow them.  A page's keys are
+            // what they were made as, wherever in the table the page is.
             let first =
                 (self.num_computed_tokens + 1).saturating_sub(spec.sliding_window as usize) / tpp;
-            let have = self.base / tpp;
-            for p in self.pages.drain(..first.saturating_sub(have)) {
+            let pinned = match spec.keep_prompt {
+                true => prompt_of(&self.tokens, self.generated, &self.reading).div_ceil(tpp),
+                false => 0,
+            };
+            // Until the window has left the prompt's pages nothing has gone, and `base` is 0.
+            let gone = first.saturating_sub(self.base / tpp + pinned);
+            for p in self.pages.drain(pinned..pinned + gone) {
                 arena.free(class, p);
             }
-            self.base = first.max(have) * tpp;
+            self.base += gone * tpp;
         }
     }
 
@@ -644,8 +651,9 @@ impl Autoregressive {
             }
         }
         let (class, tpp) = spec.kv();
-        if *num_computed_tokens < *base {
-            // Before what a context bound kept: from the start again.
+        if *num_computed_tokens < *base || (spec.keep_prompt && *base > 0) {
+            // Before what a context bound kept, or into a table that is no longer one run of positions: from
+            // the start again.
             *num_computed_tokens = 0;
             *base = 0;
             for p in pages.drain(..) {

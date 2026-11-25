@@ -229,6 +229,7 @@ class Engine:
             position_rows=list(m.position_rows),
             worker=self.numbered.setdefault(worker, len(self.numbered)),
             emit_beside=m.emit_beside,
+            keep_prompt=m.keep_prompt,
         )
         assert sid == len(self.steppers)
         self.steppers.append(stepper)

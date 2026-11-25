@@ -147,6 +147,10 @@ pub struct Manifest {
     /// before its window are freed and `base` moves up, so a conversation's memory is bounded.  The node's
     /// step attends to its pages from `base`; positions stay absolute.
     pub sliding_window: u64,
+    /// With a window: the pages of the node's prompt are kept when the window moves past them, and the node's
+    /// step attends to them and then to its window.  A call that outlasts its window still knows what it was
+    /// told it is.
+    pub keep_prompt: bool,
     /// The programs the stepper runs chunks of prompts as, if it runs them apart from single positions.
     pub chunks: Option<Chunks>,
     /// The programs the stepper runs a batch of single positions as, by their rows (ascending): a batch is run
@@ -474,7 +478,10 @@ struct Autoregressive {
     tokens: Vec<i32>,
     num_computed_tokens: usize,
     pages: Vec<PageId>,
-    /// Position of `pages[0]`: a multiple of tokens per page, 0 until a context bound frees pages.
+    /// The position the node's table of pages counts from: a multiple of tokens per page, 0 until a context
+    /// bound frees pages.  It is the position of `pages[0]`, unless the pages of its prompt are kept
+    /// (`Manifest::keep_prompt`): then, once the window has moved past them, those come first and the
+    /// window's are counted on from them.
     base: usize,
     state: Vec<PageId>,
     /// Full blocks already published to the content index.
@@ -956,7 +963,12 @@ fn steady(spec: &Manifest, node: &NodeState) -> Resource {
 /// that may last only so long is read only so far back.
 fn kept(spec: &Manifest, prompt: usize, max_new: usize) -> Option<usize> {
     let window = spec.sliding_window as usize;
-    (window > 0).then(|| window.min(prompt.saturating_add(max_new)))
+    // A prompt that is kept is kept beside the window, to the page it ends in.
+    let beside = match spec.keep_prompt {
+        true => prompt.next_multiple_of(spec.tokens_per_page.max(1) as usize),
+        false => 0,
+    };
+    (window > 0).then(|| (window + beside).min(prompt.saturating_add(max_new)))
 }
 
 /// Pages of KV a node holds at most, when its stepper keeps a window of it: what it keeps (`kept`), and the
