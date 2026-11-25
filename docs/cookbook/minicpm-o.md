@@ -129,6 +129,13 @@ not over a socket.
 
 ## Limits
 
+- **A call is as long as its context.** The backbone keeps 8192 positions
+  of a call. A second is about fifteen of them by voice and about eighty
+  with a frame: some nine minutes of a call by voice, a minute and a half
+  with the camera on. Past that the call goes on with the last 8192, which
+  no longer hold its system prompt, and the model loses its thread. The
+  vendor's loop rebuilds its context there and keeps the prompt; cesium
+  does not yet.
 - The playground's call page and the LiveKit plugin send and play 24 kHz
   both ways, as PersonaPlex wants: they do not call this model yet.
 - A browser's call (`/v1/realtime/calls`, WebRTC) carries audio only: its
