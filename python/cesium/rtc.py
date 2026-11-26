@@ -206,6 +206,10 @@ class Voice(MediaStreamTrack):
     def say(self, pcm: bytes) -> None:
         self.pcm += pcm
 
+    def hush(self) -> None:
+        """What was said and not yet played is not played."""
+        self.pcm.clear()
+
     async def recv(self) -> av.AudioFrame:
         if self.readyState != "live":
             raise MediaStreamError
@@ -324,7 +328,7 @@ class Call:
         async def speak(pcm: bytes) -> None:
             self.voice.say(pcm)
 
-        self.line = Line(self.server, Channel(self.pc, channel), speak)
+        self.line = Line(self.server, Channel(self.pc, channel), speak, self.voice.hush)
         if self.session is not None:  # the offer said who is called: as if the caller's first event had
             self.said.put_nowait(json.dumps({"type": "session.update", "session": self.session}))
 
