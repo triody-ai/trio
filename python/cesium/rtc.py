@@ -25,6 +25,7 @@ since what is between them is a data center; what is between the relay and the c
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import time
 import uuid
@@ -35,7 +36,7 @@ import av
 import numpy as np
 from aioice import stun
 from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSessionDescription
-from aiortc.jitterbuffer import JitterFrame
+from aiortc.jitterbuffer import JitterBuffer, JitterFrame
 from aiortc.mediastreams import MediaStreamError, MediaStreamTrack
 from starlette.requests import Request
 from starlette.responses import Response
@@ -128,15 +129,23 @@ class Prompt:
     out, and a packet is never held for another."""
 
     capacity = 16  # what aiortc asks of a jitter buffer; nothing is held here
+    #: aiortc 1.17 asks for the frames a packet completes, a list, and says whether the packet was sent again;
+    #: before it, for the one frame or none.
+    frames = "retransmitted" in inspect.signature(JitterBuffer.add).parameters
 
     def __init__(self):
         self.last: int | None = None
 
-    def add(self, packet) -> tuple[bool, JitterFrame | None]:
+    def take(self, packet) -> JitterFrame | None:
+        """The packet as a frame; None for one given already, or older than one that was."""
         if self.last is not None and not 0 < (packet.sequence_number - self.last) % (1 << 16) < (1 << 15):
-            return False, None  # given already, or older than one that was
+            return None
         self.last = packet.sequence_number
-        return False, JitterFrame(data=packet._data, timestamp=packet.timestamp)
+        return JitterFrame(data=packet._data, timestamp=packet.timestamp)
+
+    def add(self, packet, retransmitted: bool = False) -> tuple[bool, list[JitterFrame] | JitterFrame | None]:
+        frame = self.take(packet)
+        return False, ([frame] if frame else []) if self.frames else frame
 
 
 def prompt(receiver) -> None:
