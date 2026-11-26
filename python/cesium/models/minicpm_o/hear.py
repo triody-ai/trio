@@ -133,6 +133,7 @@ class Hear(Stepper):
             max_num_batched_tokens=1 << 20,
             max_batch_size=slots,
             emit=self.hidden * torch.empty(0, dtype=self.dtype).element_size(),
+            slots=slots,
         )
         self.calls: dict[int, _Call] = {}
 

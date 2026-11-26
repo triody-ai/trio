@@ -163,7 +163,7 @@ class Engine:
         `processes`: run each device's steppers in a worker process of its own instead; this one then never
         touches a device.  A page is read only in the process of the device it is on.
         `sessions`: how many may be open at once; one more is refused at the door (`open`).  Unless said, as
-        many as come."""
+        many as come, or as its steppers have slots for (`Manifest.slots`), whichever is fewer."""
         self.devices = [torch.device(d) for d in (device.split(",") if isinstance(device, str) else device)]
         self.device = self.devices[0]
         self.overlap = processes or (self.device.type == "cuda" if overlap is None else overlap)
@@ -189,6 +189,7 @@ class Engine:
             self.core = Journal(PyScheduler(sizes[0], chunk_bytes), sizes[0], chunk_bytes)
             self.arena = Arena(self.core, self.device, sizes[0], chunk_bytes)
             self.arenas = [self.arena] + [self.arena.beside(d, n) for d, n in zip(self.devices[1:], sizes[1:])]
+        self.sessions = sessions  # what the door holds: as told, and no more than its steppers have slots for (`add`)
         self.core.hold(sessions)
         self.where: list[torch.device] = []  # stepper -> its device (a group's leader)
         self.groups: list[tuple[int, ...]] = []  # stepper -> its devices, by index
@@ -267,6 +268,10 @@ class Engine:
             keep_prompt=m.keep_prompt,
         )
         assert sid == len(self.steppers)
+        if m.slots and (self.sessions is None or m.slots < self.sessions):
+            # A session more than it has slots for would fail at its first step: it is refused at the door.
+            self.sessions = m.slots
+            self.core.hold(m.slots)
         self.steppers.append(stepper)
         self.where.append(self.devices[device])
         self.groups.append(group)

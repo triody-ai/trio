@@ -463,6 +463,7 @@ class Moshi(Stepper):
             # And a batch of frames is the decode graph, and the depformer's, of the size
             # that holds it.
             position_rows=position_rows(m.max_batch_size),
+            slots=m.max_batch_size,  # a row of the table of delays a call (`DelayBuffers`)
         )
         self.trace: list | None = None  # a bench sets a list: the first steps' parts, timed
         #: What a call may ask of the model, in the words voice-agent frameworks ask in (LiveKit's
@@ -924,7 +925,12 @@ class MimiEncoder(Stepper):
     def __init__(self, model: str, slots: int = 64, weights: str | None = None):
         self.path = _mimi_path(model, weights)
         self.manifest = Manifest(
-            name="mimi_enc", stride=1, max_num_batched_tokens=1 << 20, max_batch_size=slots, emit=CODEBOOKS * 4
+            name="mimi_enc",
+            stride=1,
+            max_num_batched_tokens=1 << 20,
+            max_batch_size=slots,
+            emit=CODEBOOKS * 4,
+            slots=slots,
         )
 
     def bind(self, b: Binding) -> None:
@@ -975,7 +981,12 @@ class MimiDecoder(Stepper):
         # the device once hung with both workers waiting on it (bench-aligned-2), and on one worker the next run
         # crawled (bench-aligned-3): what happens between the workers' streams at that scale is not understood yet.
         self.manifest = Manifest(
-            name="mimi_dec", stride=1, max_num_batched_tokens=1 << 20, max_batch_size=slots, own_worker=True
+            name="mimi_dec",
+            stride=1,
+            max_num_batched_tokens=1 << 20,
+            max_batch_size=slots,
+            own_worker=True,
+            slots=slots,
         )
 
     def bind(self, b: Binding) -> None:

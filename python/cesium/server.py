@@ -72,8 +72,8 @@ class Server:
         """`pipeline`: a row of the catalog; the checkpoint's own unless said.  `placement`: each stepper's device
         (an index into `device`); by default the first stepper (the thinker) has the first device and the rest
         share the last.  `sessions`: how many may be open at once; one more is refused at the door.  Unless
-        said, as many as come; of calls, which each have a slot set aside for them, as many as the catalog's row
-        says.  A call holds its
+        said, as many as come; of calls, which each have a slot set aside for them, as many as its steppers
+        were made with slots for, which is what the catalog's row says.  A call holds its
         slot while it is open, so it may not be silent for ever, nor go on for ever unless let: `idle_timeout`,
         seconds it may send no audio, and `max_session_seconds`, seconds it may last (None, or 0: any).
         `ice_servers`: the STUN and TURN servers a call over WebRTC finds its way to its caller through
@@ -91,10 +91,6 @@ class Server:
             dtype = torch.float32
         self.model = model
         self.pipeline = row.pipeline
-        if row.sessions and not sessions:
-            sessions = (
-                row.sessions
-            )  # a slot is set aside for each when the server starts: there is no "as many as come"
         #: What the server is made of (`assembly.Served`): the pipeline's steppers, and what its API asks of
         #: them.  The server names none of it: what it can be asked for is what its row's function made.
         self.served = row.assemble(
@@ -103,7 +99,9 @@ class Server:
             max_num_batched_tokens=max_num_batched_tokens,
             steps=steps,
             guidance=guidance,
-            sessions=sessions,
+            # A call has a slot set aside for it when the server starts, as many as it was told or its row says.
+            # The door then holds what the steppers say they have (`Manifest.slots`), whoever made them.
+            sessions=sessions or row.sessions,
         )
         steppers = self.served.steppers
         self.engine = Engine(device, memory, chunk_for(steppers), sessions=sessions)

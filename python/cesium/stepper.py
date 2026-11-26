@@ -98,6 +98,11 @@ class Manifest:
     #: pages: a page can be freed under a step in flight (an abort), and the
     #: device's other worker could have it.
     own_worker: bool = False
+    #: Sessions it has room for at once, where it keeps a session's state in a slot of its own and not in pages
+    #: (a codec's streaming state, a table a row a call): the door holds no more than the fewest of an engine's
+    #: steppers have, so a session is refused there and not failed at the step that finds no slot.  0: it keeps
+    #: no slots, and takes as many as come.
+    slots: int = 0
     #: How a step splits over a group of devices, if it does: "sequence" (each device a run of the rows, all
     #: the heads exchanged around attention).  A stepper that says nothing runs on one device.
     parallel: str = ""

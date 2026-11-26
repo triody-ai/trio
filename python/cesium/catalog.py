@@ -48,7 +48,8 @@ class Row:
     #: What a server of it is made of (assembly.py): given what `cesium serve` was told, what was made of the
     #: checkpoint, its steppers and what an API asks of them.  None for a pipeline whose module serves it by itself.
     assemble: Callable | None = None
-    #: Sessions a server of it holds at once unless told (`cesium serve --sessions`); None, as many as come.
+    #: Sessions its steppers are made with slots for unless told (`cesium serve --sessions`), where they keep
+    #: any: what the door then holds is theirs to say (`Manifest.slots`).  None: no slots, and as many as come.
     sessions: int | None = None
 
     def check(self) -> None:

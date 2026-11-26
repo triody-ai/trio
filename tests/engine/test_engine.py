@@ -4,6 +4,7 @@ import gc
 import threading
 import time
 import weakref
+from dataclasses import replace
 
 import pytest
 import torch
@@ -122,6 +123,30 @@ def test_a_session_is_opened_or_refused_at_the_door():
     engine.recount()
     counted = engine.counts()
     assert counted["opened"] == 0 and counted["closed"] == {} and list(counted["steppers"]) == ["count"]
+
+
+def test_an_engine_holds_no_more_sessions_than_its_steppers_have_slots_for():
+    """A stepper that keeps a session's state in a slot of its own has only so many.  The door holds that many,
+    told nothing: one more is refused there, and not failed at the step that would have found no slot.  Told
+    fewer, it holds fewer."""
+
+    class Slotted(Counter):
+        manifest = replace(Counter.manifest, slots=2)
+
+    def knock(engine):
+        return engine.open(pipeline.llm("count"), {"count": ("tokens", [1, 2])}, {"count": {"max_new": 2, "eos": []}})
+
+    engine = Engine("cpu", memory=8 * MB)
+    assert engine.room() is None
+    engine.add(Slotted())
+    assert engine.room() == 2
+    knock(engine), knock(engine)
+    with pytest.raises(Refused) as refused:
+        knock(engine)
+    assert refused.value.args == ("sessions",)
+    told = Engine("cpu", memory=8 * MB, sessions=1)
+    told.add(Slotted())
+    assert told.room() == 1
 
 
 def test_a_broken_engine_opens_nothing():
