@@ -116,10 +116,6 @@ class Duplex:
         sampling = {omni: dict(self.omni.sampling), speech: dict(self.speech.sampling)}
         return prompts, sampling, {omni: cond, speak: cond}
 
-    def cancel(self, session: int) -> None:
-        """What `response.cancel` asks: the model stops speaking, within the second (`Omni.cancel`)."""
-        self.omni.cancel(session)
-
     def frame(self, image: bytes) -> bytes:
         """An image a call's camera sent (a JPEG, a PNG), as the frame the eye reads: decoded, and resized as the
         vendor's processor would.  Tens of milliseconds of a core, which a server spends off its loop."""

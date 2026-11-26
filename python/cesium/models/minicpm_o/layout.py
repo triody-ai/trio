@@ -91,15 +91,22 @@ class Unit:
     closing: bool = False
     #: The tokens it drew last, for the penalty on repeating them.
     recent: deque = field(default_factory=lambda: deque(maxlen=RECENT))
-    #: It was asked to stop speaking (`Omni.cancel`), and has not begun a unit since.
+    #: Whoever was listening closed what it was saying (`step.cut`), and it has not begun a unit since.
     asked_to_stop: bool = False
     #: This unit is the one it stops with: it says the turn is over, and listens.
     stopping: bool = False
+    #: Nothing of this unit is spoken: it was being said when its listener wanted no more.
+    hushed: bool = False
+
+    def stop(self) -> None:
+        """Its listener closed what it was saying.  What is left of the unit it is in is said to no one, and
+        the turn ends with the unit of the next second it reads, as it would have ended one itself."""
+        self.asked_to_stop = self.hushed = True
 
     def begin(self) -> None:
         """A new unit: the world's next second has been read.  A turn it was asked to stop ends with this
         unit; asked while it was listening, there is nothing to stop."""
-        self.said, self.text, self.closing = 0, [], False
+        self.said, self.text, self.closing, self.hushed = 0, [], False, False
         self.stopping, self.asked_to_stop = self.asked_to_stop and not self.ended, False
 
     def forced(self, fed: int, t: Tokens) -> int | None:

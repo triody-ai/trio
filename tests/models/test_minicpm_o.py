@@ -253,8 +253,9 @@ def test_a_call_longer_than_its_context_goes_on_with_its_prompt(tmp_path):
 
 def test_a_call_asked_to_stop_ends_its_turn_with_the_next_unit(tmp_path):
     """A model that talks on, a second of codes to every unit and no turn ever over, is asked to stop while it
-    speaks.  The unit of the next second it reads is the end of its turn and nothing else: `<|turn_eos|>`, and
-    then it listens.  Its speech decoder's turn ends there; and it is free to speak again after, as it does."""
+    speaks: whoever hears it closes what it is saying.  The speech decoder's turn ends there and then; the
+    backbone is told with its next step, and the unit of the next second it reads is the end of its turn and
+    nothing else: `<|turn_eos|>`, and then it listens.  It is free to speak again after, as it does."""
     make(tmp_path)
     engine, p, omni, speech = served(tmp_path)
     omni.voices["TEST"] = torch.randn(7, HIDDEN, generator=torch.Generator().manual_seed(9))
@@ -263,7 +264,7 @@ def test_a_call_asked_to_stop_ends_its_turn_with_the_next_unit(tmp_path):
     units = []
     for k, second in enumerate(a_call(8, seed=3)):
         if k == 4:
-            omni.cancel(session)
+            engine.close(session, "speech.s3")
         before = len(said(events, "omni.text"))
         engine.append(session, "mic", [(("bytes", second.numpy().tobytes()), HEARD)])
         drive(engine)
@@ -275,6 +276,39 @@ def test_a_call_asked_to_stop_ends_its_turn_with_the_next_unit(tmp_path):
     assert units[4] == [TURN_EOS, LISTEN, UNIT_END, UNIT]
     assert [e.stream for e in events if e.kind == "paused"][:1] == ["speech.s3"]
     assert units[5][-1] == UNIT and units[5][:2] != [TURN_EOS, LISTEN]  # the unit after is its own again
+
+
+def test_a_unit_cut_while_it_is_said_is_spoken_to_no_one(tmp_path):
+    """What the model is saying is closed while a unit of it is half said.  The backbone says the unit out, as it
+    must to have a context it could have written, and none of it reaches the speech decoder: not a code is said
+    after the cut.  The unit of the next second is the end of the turn."""
+    make(tmp_path)
+    engine, p, omni, speech = served(tmp_path)
+    omni.voices["TEST"] = torch.randn(7, HIDDEN, generator=torch.Generator().manual_seed(9))
+    events = []
+    session = open_call(engine, p, omni, speech, events, omni.prompt([1, 2, 5, 6], "TEST", (7, 8)))
+    call = a_call(6, seed=3)
+    for second in call[:3]:
+        engine.append(session, "mic", [(("bytes", second.numpy().tobytes()), HEARD)])
+        drive(engine)
+    before = len(said(events, "omni.text"))
+    engine.append(session, "mic", [(("bytes", call[3].numpy().tobytes()), HEARD)])
+    while len(said(events, "omni.text")) < before + 2:  # two tokens into the unit: it has begun to speak
+        assert engine.step()
+    assert said(events, "omni.text")[-1] != UNIT, "the unit was said out before it could be cut"
+    codes = len(said(events, "speech.s3"))
+    engine.close(session, "speech.s3")
+    drive(engine)
+    assert said(events, "omni.text")[-2:] == [UNIT_END, UNIT]
+    assert len(said(events, "speech.s3")) == codes
+    before = len(said(events, "omni.text"))
+    engine.append(session, "mic", [(("bytes", call[4].numpy().tobytes()), HEARD)])
+    drive(engine)
+    assert said(events, "omni.text")[before:] == [TURN_EOS, LISTEN, UNIT_END, UNIT]
+    assert len(said(events, "speech.s3")) == codes
+    engine.close(session, "mic")
+    drive(engine)
+    assert events[-1] == ("finished", session), events[-3:]
 
 
 def test_calls_at_once_are_each_the_vendors(tmp_path):

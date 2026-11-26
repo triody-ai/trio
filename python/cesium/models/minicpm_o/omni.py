@@ -79,13 +79,6 @@ class Omni(Reader):
         heard = [v + i for i in range(len(self.voices[voice]))] if voice else []
         return [*before, *heard, *after, self.tokens.unit], ("bytes", (voice or "").encode())
 
-    def cancel(self, session: int) -> None:
-        """Have a call's backbone stop speaking: its turn ends with the unit of the next second it reads, as it
-        would have ended one itself.  What it is saying of this second it finishes; a call that is listening is
-        asked nothing."""
-        if (unit := self.units.get(session)) is not None:
-            unit.asked_to_stop = True
-
     def end(self, session: int) -> None:
         self.units.pop(session, None)
         self.spoken.pop(session, None)
@@ -162,6 +155,9 @@ class Omni(Reader):
         t = self.tokens
         logits, hidden, s = self.forward(steps, self._inputs(steps))
         outs: list = [None] * len(steps)
+        for r in steps:
+            if r.cut:  # whoever was listening closed what it was saying: its turn is over, by their wish
+                self.units.setdefault(r.session, Unit()).stop()
         if not s.rows:
             return outs
         rows = [steps[i] for i in s.rows]
@@ -186,9 +182,10 @@ class Omni(Reader):
                 outs[i] = token
                 continue
             # The unit's text is whole: what the speech decoder reads of it, and whether the turn ends with it.
-            # Of a unit that only listened it reads nothing.
+            # Of a unit that only listened it reads nothing; nor of one whose listener wanted no more of it.
             spoken = self.spoken[r.session]
-            said = [] if token == t.listen and not spoken else [self._write(torch.stack([*spoken, self.begin]), r.emit)]
+            unheard = unit.hushed or (token == t.listen and not spoken)
+            said = [] if unheard else [self._write(torch.stack([*spoken, self.begin]), r.emit)]
             outs[i] = (token, said, turn_over) if said or turn_over else token
         return outs
 
