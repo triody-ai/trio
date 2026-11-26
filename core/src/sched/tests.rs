@@ -244,7 +244,7 @@ fn a_prompt_is_whole_at_submit_and_only_a_given_stream_takes_more() {
     let (mut s, _, _) = sched(8, 64);
     open(&mut s, 1, &[1, 2], 1);
     assert_eq!(
-        s.append(1, 0, &[(Payload::Tokens(vec![3]), 1)]),
+        s.append(1, 0, &[(Payload::Tokens(vec![3]), 1)], 0),
         Err("the client cannot give ar.tokens, which a node writes".into())
     );
     for prompt in [None, Some(Payload::Tokens(vec![]))] {
@@ -1201,6 +1201,7 @@ fn deadline_propagates_upstream() {
         seq: 0,
         failed: false,
         told: vec![],
+        paced: Vec::new(),
         lives: vec![],
     };
     // The window produces 2 positions per step; its period is 10 ms.

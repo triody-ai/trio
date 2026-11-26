@@ -431,6 +431,14 @@ impl From<&str> for NotOpened {
     }
 }
 
+/// What the world gave on a stream that keeps its pace (`Scheduler::pace`) set its session's clock, or moved it:
+/// where the clock now starts, and the beats that went without the session since it last was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Paced {
+    pub start_ns: u64,
+    pub slipped: u64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ElementOut {
     pub pos: u64,
@@ -617,6 +625,9 @@ struct Session {
     failed: bool,
     /// For each stream the client reads: the stretches of it the client was told have closed.
     told: Vec<u32>,
+    /// The streams that keep the world's pace (`Scheduler::pace`), each with the rate and the lead its clock
+    /// has: they are dated together, when the world starts giving, and move together when it falls behind.
+    paced: Vec<(usize, f64, u64)>,
     /// For each node: how often it was taken back or stopped outside a step of its own (a truncation, a
     /// stream closed by its reader).  A step in flight then was made of what is no longer so, and what it
     /// makes lands on nothing.

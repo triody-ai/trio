@@ -84,15 +84,25 @@ fn elements_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Vec<(Payload, u64)>> {
     Ok(elems)
 }
 
-fn clock_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Option<Clock>> {
+/// A clock as it comes: (start_ns, rate, lead_ns).  One whose start is None has not started: its stream keeps
+/// the world's pace, and is dated when the world starts giving (`Scheduler::pace`).
+enum Dated {
+    Clock(Clock),
+    Paced { rate: f64, lead_ns: u64 },
+}
+
+fn clock_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Option<Dated>> {
     if obj.is_none() {
         return Ok(None);
     }
-    let (start_ns, rate, lead_ns): (u64, f64, u64) = obj.extract()?;
-    Ok(Some(Clock {
-        start_ns,
-        rate,
-        lead_ns,
+    let (start_ns, rate, lead_ns): (Option<u64>, f64, u64) = obj.extract()?;
+    Ok(Some(match start_ns {
+        Some(start_ns) => Dated::Clock(Clock {
+            start_ns,
+            rate,
+            lead_ns,
+        }),
+        None => Dated::Paced { rate, lead_ns },
     }))
 }
 
@@ -582,11 +592,23 @@ impl PyScheduler {
             sampling_from_py(v.cast::<PyDict>()?)
         })?;
         let conds = by_index(conds, node, "node", payload_from_py)?;
-        // A clock is (start_ns, rate, lead_ns); None dates nothing.
+        // A clock is (start_ns, rate, lead_ns); None dates nothing, and one with no start starts with the world.
+        let mut paced = Vec::new();
         let clocks = by_index(clocks, stream, "stream", clock_from_py)?
             .into_iter()
-            .filter_map(|(s, c)| c.map(|c| (s, c)))
+            .filter_map(|(s, c)| match c? {
+                Dated::Clock(clock) => Some((s, clock)),
+                Dated::Paced { rate, lead_ns } => {
+                    paced.push((s, rate, lead_ns));
+                    None
+                }
+            })
             .collect();
+        if !paced.is_empty() && paced.iter().all(|&(s, ..)| pipeline.writer(s).is_some()) {
+            return Err(PyValueError::new_err(
+                "a clock with no start starts when the client first gives its stream: none of these is one the client gives",
+            ));
+        }
         // What the client gives on a stream: its elements, (payload, positions).
         let inputs = by_index(inputs, stream, "stream", elements_from_py)?;
         self.inner
@@ -596,7 +618,14 @@ impl PyScheduler {
             .map_err(|e| match e {
                 NotOpened::Invalid(why) => PyValueError::new_err(why),
                 NotOpened::Refused(why) => Refused::new_err(why.as_str()),
-            })
+            })?;
+        for (s, rate, lead_ns) in paced {
+            if let Err(why) = self.inner.pace(id, s, rate, lead_ns) {
+                self.inner.abort(id, "invalid");
+                return Err(PyValueError::new_err(why));
+            }
+        }
+        Ok(())
     }
 
     /// Let at most `sessions` be open at once; None, as many as come.
@@ -615,12 +644,22 @@ impl PyScheduler {
         self.inner.room()
     }
 
-    /// More of a stream the client gives: its elements, [(payload, positions), ...].
-    fn append(&mut self, id: u64, stream: &str, elements: &Bound<'_, PyAny>) -> PyResult<()> {
+    /// More of a stream the client gives: its elements, [(payload, positions), ...], given at `now_ns`.  On a
+    /// stream that keeps the world's pace that may set the session's clock, or move it: then (start_ns, the
+    /// beats that went without the session), and None otherwise.
+    #[pyo3(signature = (id, stream, elements, now_ns=0))]
+    fn append(
+        &mut self,
+        id: u64,
+        stream: &str,
+        elements: &Bound<'_, PyAny>,
+        now_ns: u64,
+    ) -> PyResult<Option<(u64, u64)>> {
         let s = self.stream(id, stream)?;
         let elements = elements_from_py(elements)?;
         self.inner
-            .append(id, s, &elements)
+            .append(id, s, &elements, now_ns)
+            .map(|paced| paced.map(|p| (p.start_ns, p.slipped)))
             .map_err(PyValueError::new_err)
     }
 
@@ -644,11 +683,13 @@ impl PyScheduler {
     /// Date a stream of a session that is open: `clock` is (start_ns, rate, lead_ns), as `open` takes them.
     fn clock(&mut self, id: u64, stream: &str, clock: &Bound<'_, PyAny>) -> PyResult<()> {
         let s = self.stream(id, stream)?;
-        let clock =
+        let dated =
             clock_from_py(clock)?.ok_or_else(|| PyValueError::new_err("a clock, not None"))?;
-        self.inner
-            .clock(id, s, clock)
-            .map_err(PyValueError::new_err)
+        match dated {
+            Dated::Clock(clock) => self.inner.clock(id, s, clock),
+            Dated::Paced { rate, lead_ns } => self.inner.pace(id, s, rate, lead_ns),
+        }
+        .map_err(PyValueError::new_err)
     }
 
     fn truncate(&mut self, id: u64, stream: &str, pos: u64) -> PyResult<()> {

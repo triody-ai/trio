@@ -223,15 +223,8 @@ impl Scheduler {
                 state.fits(node, &self.steppers[steppers[n]].spec, &pipeline)?;
             }
         }
-        if let Some(s) = clocks.keys().find(|&&s| {
-            pipeline
-                .writer(s)
-                .is_some_and(|n| pipeline.nodes[n].outputs[0] != s)
-        }) {
-            return Err(format!(
-                "a clock dates {}, which is neither given nor a node's first output",
-                pipeline.streams[*s].name
-            ));
+        for &s in clocks.keys() {
+            dates(&pipeline, s)?;
         }
         if let Some(s) = inputs.keys().find(|&&s| pipeline.writer(s).is_some()) {
             return Err(format!(
@@ -268,6 +261,7 @@ impl Scheduler {
             seq: self.next_seq,
             failed: false,
             told: vec![0; pipeline.outputs.len()],
+            paced: Vec::new(),
             lives: vec![0; pipeline.nodes.len()],
             pipeline,
         };
@@ -282,12 +276,17 @@ impl Scheduler {
 
     /// More of a stream the client gives: `elements`, each a payload and the positions it covers, behind
     /// what is there.  The stream's window bounds how far the client runs ahead of the slowest reader.
+    ///
+    /// On a stream that keeps the world's pace (`pace`), when it is given is what the session is dated by: its
+    /// clock is set by the first position given, and moved when the world falls a beat behind it.  The answer
+    /// says so, if this did.
     pub fn append(
         &mut self,
         id: SessionId,
         s: usize,
         elements: &[(Payload, u64)],
-    ) -> Result<(), String> {
+        now_ns: u64,
+    ) -> Result<Option<Paced>, String> {
         // A stream the client closed opens again with what it gives next, until it has closed all it gives:
         // then they have ended, and the session ends on what it was given.
         let (name, stream) = Self::given(self.sessions.get_mut(&id), s)?;
@@ -301,12 +300,53 @@ impl Scheduler {
                 stream.credit()
             ));
         }
+        let at = stream.head();
         for (payload, len) in elements {
             stream
                 .push(payload.clone(), *len)
                 .expect("credit was checked");
         }
-        Ok(())
+        let session = self.sessions.get_mut(&id).expect("it was just given to");
+        Ok(Self::keep_pace(session, s, at, now_ns))
+    }
+
+    /// Position `at` of stream `s` was given now.  If `s` keeps the world's pace, that dates the session: what
+    /// is made of a position is due a period after the position is given, and a clock that says so of this one
+    /// starts every paced stream of the session, each at its own rate and lead.
+    ///
+    /// A clock, once started, says position p is given at its start and p - 1 periods.  A beat that goes
+    /// without the session (its frame came late) breaks that for good: every position after is given a
+    /// period later than the clock says, and would be due before it could be answered.  The session would
+    /// be taken for late from then on and no batch held for it, and what the world was late by would be
+    /// counted the scheduler's.  So the clock moves with the session, by the whole beats that went without it.
+    fn keep_pace(session: &mut Session, s: usize, at: u64, now_ns: u64) -> Option<Paced> {
+        let &(_, rate, _) = session.paced.iter().find(|&&(p, ..)| p == s)?;
+        let period = 1e9 / rate;
+        let due = now_ns as f64 + period;
+        let paced = match session.streams[s].clock {
+            None => Paced {
+                start_ns: (due - at as f64 * period).max(0.0) as u64,
+                slipped: 0,
+            },
+            Some(clock) => {
+                let slipped = ((due - clock.time_ns(at) as f64) / period).round();
+                if slipped < 1.0 {
+                    return None;
+                }
+                Paced {
+                    start_ns: clock.start_ns + (slipped * period) as u64,
+                    slipped: slipped as u64,
+                }
+            }
+        };
+        for &(p, rate, lead_ns) in &session.paced {
+            session.streams[p].clock = Some(Clock {
+                start_ns: paced.start_ns,
+                rate,
+                lead_ns,
+            });
+        }
+        Some(paced)
     }
 
     /// A stream closes for now, by whoever is at its end.  One the client gives: nothing more comes, and its
@@ -405,21 +445,29 @@ impl Scheduler {
     }
 
     /// Date stream `s` of session `id`: from now on its positions are due by `clock`.  `open` dates a stream
-    /// whose time is known when the session comes in; a stream the world gives tells its time only when the
-    /// world starts giving it (a call's microphone, at its first frame), and is dated then.
+    /// whose time is known when the session comes in.  A stream the world gives tells its time only when the
+    /// world starts giving it (a call's microphone, at its first frame): that one keeps the world's pace
+    /// (`pace`), and is dated by what it is given.
     pub fn clock(&mut self, id: SessionId, s: usize, clock: Clock) -> Result<(), String> {
         let session = self.sessions.get_mut(&id).ok_or("unknown session")?;
-        let pipeline = &session.pipeline;
-        if pipeline
-            .writer(s)
-            .is_some_and(|n| pipeline.nodes[n].outputs[0] != s)
-        {
-            return Err(format!(
-                "a clock dates {}, which is neither given nor a node's first output",
-                pipeline.streams[s].name
-            ));
-        }
+        dates(&session.pipeline, s)?;
         session.streams[s].clock = Some(clock);
+        Ok(())
+    }
+
+    /// Stream `s` of session `id` keeps the world's pace: its clock has `rate` and `lead_ns`, and where it starts
+    /// is the world's to say.  When the client first gives a position on a paced stream, every paced stream
+    /// of the session starts (`append`): the stream the client gives, and what a node makes a position of for
+    /// every position it is given (a frame of a call's voice for every frame of its microphone).  Until then
+    /// the stream has no clock, and nobody waits on it.
+    pub fn pace(&mut self, id: SessionId, s: usize, rate: f64, lead_ns: u64) -> Result<(), String> {
+        let session = self.sessions.get_mut(&id).ok_or("unknown session")?;
+        dates(&session.pipeline, s)?;
+        if rate <= 0.0 {
+            return Err(format!("a clock's rate is positions a second, not {rate}"));
+        }
+        session.paced.retain(|&(p, ..)| p != s);
+        session.paced.push((s, rate, lead_ns));
         Ok(())
     }
 
@@ -460,5 +508,16 @@ impl Scheduler {
                 m.event
             })
             .collect()
+    }
+}
+
+/// Whether a clock may date stream `s`: one the client gives, or a node's first output.
+fn dates(pipeline: &Pipeline, s: usize) -> Result<(), String> {
+    match pipeline.writer(s) {
+        Some(n) if pipeline.nodes[n].outputs[0] != s => Err(format!(
+            "a clock dates {}, which is neither given nor a node's first output",
+            pipeline.streams[s].name
+        )),
+        _ => Ok(()),
     }
 }

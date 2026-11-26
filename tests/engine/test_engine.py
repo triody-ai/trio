@@ -293,6 +293,27 @@ def test_a_turn_closes_a_stream_and_the_next_opens_it_again():
     assert len(engine) == 0
 
 
+def test_a_session_on_the_worlds_pace_is_dated_by_when_it_is_given():
+    """A call's clocks have no start when it opens: its microphone comes a frame a period, whenever it begins.
+    The first frame given starts them all, what is made of it due a period later; frames that come on the beat
+    change nothing; and after a beat that went without the call, its clocks have moved a period with it."""
+    engine = Engine("cpu", memory=8 * MB)
+    engine.add(Tenfold())
+    p = pipeline.Pipeline()
+    p.output(p.add("tenfold", p.input("mic", buffer=64), outputs=("audio",)))
+    pace = Clock(None, 12.5, lead=0.01)
+    session = engine.open(p, {}, clocks={"mic": pace, "tenfold.audio": pace})
+    frame = [(("tokens", [1]), 1)]
+    assert engine.append_all([(session, "mic", frame)], at=10.0) == [(session, (10.08, 0))]
+    assert engine.append_all([(session, "mic", frame)], at=10.081) == []
+    assert engine.append_all([(session, "mic", frame)], at=10.24) == [(session, (10.16, 1))]  # a beat missed
+    assert engine.append_all([(session, "mic", frame)], at=10.32) == []
+    # A clock with no start, and no stream of the client's to start it, is refused at the door.
+    with pytest.raises(ValueError, match="none of these is one the client gives"):
+        engine.open(p, {}, clocks={"tenfold.audio": pace})
+    assert len(engine) == 1
+
+
 class Broken(Stepper):
     manifest = Manifest(
         name="broken",

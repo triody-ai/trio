@@ -37,14 +37,20 @@ log = logging.getLogger("cesium")
 @dataclass(frozen=True)
 class Clock:
     """A stream's clock: position p is due at `start + p / rate`, on `time.monotonic()`'s clock.  `lead`: how long
-    before its time a position should be ready."""
+    before its time a position should be ready.
 
-    start: float
+    A clock with no start (None) has not started: its stream keeps the world's pace.  The scheduler starts it
+    when the client first gives a position of the session (`Engine.append`): what is made of a position is due
+    a period after the position was given, and every clock of the session that had no start starts together,
+    the stream's the client gives and those of what a node makes a position of for each (a frame of a call's
+    voice for every frame of its microphone).  A session that falls a beat behind takes its clocks with it."""
+
+    start: float | None
     rate: float
     lead: float = 0.0
 
-    def ns(self) -> tuple[int, float, int]:
-        return int(self.start * 1e9), float(self.rate), int(self.lead * 1e9)
+    def ns(self) -> tuple[int | None, float, int]:
+        return None if self.start is None else int(self.start * 1e9), float(self.rate), int(self.lead * 1e9)
 
 
 def _arena_bytes(device: torch.device, memory: int | float) -> int:
@@ -316,7 +322,8 @@ class Engine:
         inputs: dict | None = None,
     ) -> int:
         """A session on `pipeline`.  By stepper name: `prompts`, `sampling` and `conds`, handed to every row of the node.
-        By stream name: `clocks`, which date a node's first output or a stream the client gives, and `inputs`,
+        By stream name: `clocks`, which date a node's first output or a stream the client gives (one with no
+        start keeps the world's pace: the scheduler starts it when the client first gives, `Clock`), and `inputs`,
         what the client gives on a stream no node writes: its elements [(payload, positions), ...], whole.  A
         given stream left out stays open: the client `append`s to it as the world comes in, and `close`s it.
 
@@ -364,29 +371,42 @@ class Engine:
         warnings.warn("Engine.submit is Engine.open", DeprecationWarning, stacklevel=2)
         return self.open(*args, **kw)
 
-    def append(self, session: int, stream: str, elements: list) -> None:
+    def append(self, session: int, stream: str, elements: list) -> tuple[float, int] | None:
         """More of a stream the client gives (one `open` was given nothing on): its elements,
         [(payload, positions), ...], behind what is there.  The stream's buffer bounds how far the client may
-        run ahead of the slowest reader; past it, a ValueError."""
-        with self.wake:
-            self.core.append(session, stream, elements)
-            self.wake.notify()
+        run ahead of the slowest reader; past it, a ValueError.
 
-    def append_all(self, given: list[tuple[int, str, list]]) -> None:
+        On a stream that keeps the world's pace (a `Clock` with no start) when it is given is what its session
+        is dated by.  If this set the session's clocks or moved them, the answer says so: (where they now
+        start, the beats that went without the session); otherwise None."""
+        return dict(self.append_all([(session, stream, elements)], strict=True)).get(session)
+
+    def append_all(
+        self, given: list[tuple[int, str, list]], at: float | None = None, strict: bool = False
+    ) -> list[tuple[int, tuple[float, int]]]:
         """`append`, for everything that came at once: [(session, stream, elements), ...] under one lock and one
-        wake, so the scheduler sees the frames of a hundred calls together and not a hundred times one.  A
-        session that is gone, or one past its stream's buffer, is passed over."""
+        wake, so the scheduler sees the frames of a hundred calls together and not a hundred times one; and
+        what came together is dated together, by one reading of the clock (`at`: when it came, if not now).  A
+        session that is gone, or one past its stream's buffer, is passed over, unless `strict`.  The sessions
+        this dated, each with what `append` says of it."""
+        now, dated = time.monotonic_ns() if at is None else int(at * 1e9), []
         with self.wake:
             for session, stream, elements in given:
                 try:
-                    self.core.append(session, stream, elements)
+                    paced = self.core.append(session, stream, elements, now)
                 except (ValueError, KeyError) as e:
+                    if strict:
+                        raise
                     log.debug("append to %s of session %d: %s", stream, session, e)
+                    continue
+                if paced is not None:
+                    dated.append((session, (paced[0] / 1e9, paced[1])))
             self.wake.notify()
+        return dated
 
     def clock(self, session: int, stream: str, clock: Clock) -> None:
-        """Date a stream of an open session.  `open` takes the clocks known when the session comes in; one the
-        world sets (a call's microphone starts when the caller's first frame comes) is given here, then."""
+        """Date a stream of an open session, as `open` would have: by a clock whose start is known now, or by one
+        with none, which the scheduler starts when the client first gives."""
         with self.wake:
             self.core.clock(session, stream, clock.ns())
             self.wake.notify()
