@@ -192,6 +192,9 @@ pub struct Manifest {
     /// What runs it: steppers of one worker take turns, and those of different workers run at once.  The
     /// door counts a round's time so.
     pub worker: u32,
+    /// Sessions it has room for at once, where it keeps a session's state in a slot of its own and not in
+    /// pages (0: it keeps none, and takes as many as come).  The door holds no more than the fewest.
+    pub slots: u32,
 }
 
 /// A stepper's programs for chunks of prompts: a batch of chunks is at most `rows` of them, run as the

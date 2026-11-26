@@ -15,8 +15,12 @@ impl Scheduler {
     }
 
     /// Sessions the door would still let in by their number, where that is bounded: none once it has shut.
+    /// The bound is what it was told to hold (`hold`), and what its steppers have slots for
+    /// (`Manifest::slots`), the fewest of them: one session more would find no slot at its first step.
     pub fn room(&self) -> Option<usize> {
-        match (self.shut, self.max_sessions) {
+        let slots = self.steppers.iter().map(|s| s.spec.slots as usize);
+        let most = slots.filter(|&n| n > 0).chain(self.max_sessions).min();
+        match (self.shut, most) {
             (true, _) => Some(0),
             (false, most) => most.map(|most| most.saturating_sub(self.sessions.len())),
         }

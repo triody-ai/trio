@@ -454,7 +454,7 @@ impl PyScheduler {
     #[pyo3(signature = (name, max_num_batched_tokens, max_batch_size, autoregressive=false, stride=0, lookback=0, first=0, steps=0,
                         kv_class=None, tokens_per_page=16, state_bytes_per_token=0, state_pages=None, period=None, budget=None, emit=None,
                         emit_extra=2, decode_steps=1, per_element=1, sliding_window=0, chunk_rows=0, chunk_tokens=vec![], position_rows=vec![],
-                        worker=0, emit_beside=0, keep_prompt=false))]
+                        worker=0, emit_beside=0, keep_prompt=false, slots=0))]
     #[allow(clippy::too_many_arguments)]
     fn register(
         &mut self,
@@ -483,6 +483,7 @@ impl PyScheduler {
         worker: u32,
         emit_beside: u32,
         keep_prompt: bool,
+        slots: u32,
     ) -> PyResult<usize> {
         chunk_tokens.sort_unstable();
         chunk_tokens.dedup();
@@ -537,6 +538,7 @@ impl PyScheduler {
             worker,
             emit_beside,
             keep_prompt,
+            slots,
         }))
     }
 

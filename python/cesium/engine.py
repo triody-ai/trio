@@ -189,7 +189,6 @@ class Engine:
             self.core = Journal(PyScheduler(sizes[0], chunk_bytes), sizes[0], chunk_bytes)
             self.arena = Arena(self.core, self.device, sizes[0], chunk_bytes)
             self.arenas = [self.arena] + [self.arena.beside(d, n) for d, n in zip(self.devices[1:], sizes[1:])]
-        self.sessions = sessions  # what the door holds: as told, and no more than its steppers have slots for (`add`)
         self.core.hold(sessions)
         self.where: list[torch.device] = []  # stepper -> its device (a group's leader)
         self.groups: list[tuple[int, ...]] = []  # stepper -> its devices, by index
@@ -266,12 +265,9 @@ class Engine:
             worker=self.numbered.setdefault(worker, len(self.numbered)),
             emit_beside=m.emit_beside,
             keep_prompt=m.keep_prompt,
+            slots=m.slots,
         )
         assert sid == len(self.steppers)
-        if m.slots and (self.sessions is None or m.slots < self.sessions):
-            # A session more than it has slots for would fail at its first step: it is refused at the door.
-            self.sessions = m.slots
-            self.core.hold(m.slots)
         self.steppers.append(stepper)
         self.where.append(self.devices[device])
         self.groups.append(group)
