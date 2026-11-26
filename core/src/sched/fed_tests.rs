@@ -1034,6 +1034,64 @@ fn a_call_that_misses_a_beat_takes_its_clock_with_it() {
 }
 
 #[test]
+fn calls_of_one_rate_keep_one_beat() {
+    // The door lets a call in on the premise that every call's step runs once a beat, which holds while
+    // they are due together.  So a call that begins out of step with the calls that are open is dated on
+    // their beat, at the beat nearest to a period after its first frame was given.
+    let (mut s, _, p) = duplex_sched();
+    let period = 80_000_000u64;
+    let frame = [(Payload::Bytes(vec![0, 0]), 2)];
+    let mut start = Vec::new();
+    // The first call sets the beat; the others begin 30 ms, 50 ms and three beats and a millisecond after one.
+    for (id, given) in [
+        (1, 0u64),
+        (2, 30_000_000),
+        (3, 50_000_000),
+        (4, 3 * period + 1_000_000),
+    ] {
+        let mut prompts = HashMap::new();
+        prompts.insert(1, Payload::Tokens(vec![-1]));
+        s.open(
+            id,
+            p.clone(),
+            prompts,
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            0,
+            HashMap::new(),
+        )
+        .unwrap();
+        s.pace(id, 0, 1e9 / period as f64, 0).unwrap();
+        let t0 = 1_000_000_000 + given;
+        start.push(s.append(id, 0, &frame, t0).unwrap().unwrap().start_ns);
+    }
+    let first = 1_000_000_000 + period;
+    assert_eq!(
+        start,
+        vec![first, first, first + period, first + 3 * period]
+    );
+    // A call at another rate keeps a beat of its own.
+    s.abort(4, "aborted");
+    let mut prompts = HashMap::new();
+    prompts.insert(1, Payload::Tokens(vec![-1]));
+    s.open(
+        5,
+        p,
+        prompts,
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+        0,
+        HashMap::new(),
+    )
+    .unwrap();
+    s.pace(5, 0, 10.0, 0).unwrap();
+    let alone = s.append(5, 0, &frame, 1_030_000_000).unwrap().unwrap();
+    assert_eq!(alone.start_ns, 1_130_000_000);
+}
+
+#[test]
 fn nobody_waits_for_a_call_that_has_not_spoken() {
     // Two calls are open.  The first is dated and its frame is here; nobody has spoken on the second,
     // so its microphone has no clock yet.  An undated stream promises nothing: the step is not held

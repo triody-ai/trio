@@ -306,8 +306,27 @@ impl Scheduler {
                 .push(payload.clone(), *len)
                 .expect("credit was checked");
         }
+        let beat = self.beat_of(id, s);
         let session = self.sessions.get_mut(&id).expect("it was just given to");
-        Ok(Self::keep_pace(session, s, at, now_ns))
+        Ok(Self::keep_pace(session, s, at, now_ns, beat))
+    }
+
+    /// Where the beat stream `s` of session `id` keeps falls already, if `s` keeps the world's pace and another
+    /// session open keeps it at the same rate: the start of that session's clock.  The door lets a session in
+    /// on the premise that every session's step runs once a beat (`round`), which is so only while they are
+    /// due together: the sessions of a rate share one beat, the first one's.
+    fn beat_of(&self, id: SessionId, s: usize) -> Option<u64> {
+        let &(_, rate, _) = self.sessions[&id].paced.iter().find(|&&(p, ..)| p == s)?;
+        let others = self.order.iter().filter(|&&other| other != id);
+        others
+            .map(|other| &self.sessions[other])
+            .find_map(|session| {
+                let given = |&&(p, r, _): &&(usize, f64, u64)| {
+                    r == rate && session.pipeline.writer(p).is_none()
+                };
+                let &(p, ..) = session.paced.iter().find(given)?;
+                session.streams[p].clock.map(|clock| clock.start_ns)
+            })
     }
 
     /// Position `at` of stream `s` was given now.  If `s` keeps the world's pace, that dates the session: what
@@ -319,15 +338,32 @@ impl Scheduler {
     /// period later than the clock says, and would be due before it could be answered.  The session would
     /// be taken for late from then on and no batch held for it, and what the world was late by would be
     /// counted the scheduler's.  So the clock moves with the session, by the whole beats that went without it.
-    fn keep_pace(session: &mut Session, s: usize, at: u64, now_ns: u64) -> Option<Paced> {
+    ///
+    /// `beat`: where the beat of this rate falls, if sessions open keep one (`beat_of`).  A clock that starts
+    /// then starts on it, at the beat nearest to where it would have: half a period sooner or later at most,
+    /// and next to nothing for a session given on the beat, as a server gives them.
+    fn keep_pace(
+        session: &mut Session,
+        s: usize,
+        at: u64,
+        now_ns: u64,
+        beat: Option<u64>,
+    ) -> Option<Paced> {
         let &(_, rate, _) = session.paced.iter().find(|&&(p, ..)| p == s)?;
         let period = 1e9 / rate;
         let due = now_ns as f64 + period;
         let paced = match session.streams[s].clock {
-            None => Paced {
-                start_ns: (due - at as f64 * period).max(0.0) as u64,
-                slipped: 0,
-            },
+            None => {
+                let start = due - at as f64 * period;
+                let off = beat.map_or(0.0, |beat| {
+                    let off = (beat as f64 - start).rem_euclid(period);
+                    off - if off >= period / 2.0 { period } else { 0.0 }
+                });
+                Paced {
+                    start_ns: (start + off).max(0.0) as u64,
+                    slipped: 0,
+                }
+            }
             Some(clock) => {
                 let slipped = ((due - clock.time_ns(at) as f64) / period).round();
                 if slipped < 1.0 {
