@@ -14,7 +14,6 @@ import gc
 import json
 import logging
 import os
-import sys
 import threading
 import time
 import weakref
@@ -128,18 +127,6 @@ class Server:
         self._thread = threading.Thread(target=self.engine.run, args=(self._stop,), name="cesium-engine", daemon=True)
 
     def start(self) -> None:
-        # The engine thread and the event loop share the interpreter; a long
-        # switch interval would hand each of them the lock in 5 ms slices.
-        sys.setswitchinterval(0.0005)
-        # Everything loaded so far stays: a full collection over the weights' and graphs' objects would stop the
-        # engine for the length of a frame, and the per-session objects die young.
-        gc.collect()
-        gc.freeze()
-        # And nothing is collected while a session is open.  The collector stops every thread: a collection of
-        # the second generation took 25 to 50 ms here, once in thirty seconds, under whatever step was running,
-        # and a hundred calls were late together for a frame time or two.  What a session makes dies when its
-        # count falls; the cycles left over are swept when nobody is on the line (`rest`).
-        gc.disable()
         self.engine.on_events = self._events_from_engine
         if os.environ.get("CESIUM_JOURNAL"):
             # With a journal, the collector's pauses are written down beside the steps: a step that took twice
@@ -275,11 +262,6 @@ class Server:
             session = self.held.get(e.session)
             if session is not None:
                 session.hear(e)
-
-    def rest(self) -> None:
-        """A session has ended: with nobody on the line, the cycles the sessions left are swept."""
-        if not self.held:
-            gc.collect()
 
     def closing(self, seconds: float) -> None:
         """The server is leaving (`front.Leaving`), and its calls are told: how long they have, in the way a
@@ -440,7 +422,6 @@ class Session:
                     }
                 )
             )
-            self.server.rest()
 
     __del__ = close
 

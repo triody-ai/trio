@@ -11,8 +11,10 @@ the engine are the same either way.
 from __future__ import annotations
 
 import contextlib
+import gc
 import logging
 import queue
+import sys
 import threading
 import time
 import warnings
@@ -79,6 +81,32 @@ def chunk_for(steppers: list[Stepper], minimum: int = 2 << 20) -> int:
 def _on(device: torch.device):
     """Make `device` current: kernels that are not torch's (Triton, graphs) batch on the current device."""
     return torch.cuda.device(device) if device.type == "cuda" else contextlib.nullcontext()
+
+
+@contextlib.contextmanager
+def _unstopped():
+    """While an engine runs, the interpreter does not stop its threads for what can wait, and is as it was after.
+
+    The collector stops every thread: a collection of the second generation took 25 to 50 ms, once in thirty
+    seconds, under whatever step was running, and a hundred calls were late together for a frame time or two.
+    So what is loaded stays (a full collection over the weights' and the graphs' objects is the length of a
+    frame), and nothing is collected while a session is open: what a session makes dies when its count falls,
+    and the cycles left over are swept when nobody is on the line (`Engine.run`).
+
+    And the engine's thread shares the interpreter with whoever feeds it (a server's event loop): a long switch
+    interval would hand each of them the lock in 5 ms slices."""
+    interval, collecting = sys.getswitchinterval(), gc.isenabled()
+    sys.setswitchinterval(0.0005)
+    gc.collect()
+    gc.freeze()
+    gc.disable()
+    try:
+        yield
+    finally:
+        sys.setswitchinterval(interval)
+        if collecting:
+            gc.unfreeze()
+            gc.enable()
 
 
 class Worker:
@@ -178,6 +206,7 @@ class Engine:
         #: thread that ran it.  What times steppers or counts a session's steps listens here.
         self.on_batch: list[Callable[[str, list[int], float], None]] = []
         self.next_id = 1
+        self.swept = True  # no session has ended since the collector last ran (`run`)
 
     def add(self, stepper: Stepper, device: int | tuple[int, ...] = 0, emit_device: int | None = None) -> int:
         """Register a stepper on `self.devices[device]`: its weights and pages come from that device's arena.
@@ -453,6 +482,7 @@ class Engine:
 
     def _end(self, session: int) -> None:
         """With the lock held."""
+        self.swept = False
         for ended in self.ended:
             ended.add(session)
 
@@ -554,16 +584,24 @@ class Engine:
                     self.wake.notify()
 
     def run(self, stop: threading.Event) -> None:
+        """Tick until `stop`.  While it runs nothing stops the process under a step that need not (`_unstopped`),
+        and what the sessions left behind is swept when none is open."""
         try:
-            while not stop.is_set():
-                if self.step():
-                    continue
-                with self.wake:
-                    # Workers tick when they land, and only an event (a session, input, a landing, a held batch
-                    # coming due) makes work.
-                    self.wake.wait(
-                        timeout=self._nap() if len(self.core) == 0 or self.workers else min(0.001, self._nap())
-                    )
+            with _unstopped():
+                while not stop.is_set():
+                    if self.step():
+                        continue
+                    with self.wake:
+                        idle = len(self.core) == 0
+                        sweep = idle and not self.flying and not self.swept
+                        self.swept = self.swept or sweep
+                    if sweep:
+                        gc.collect()  # nobody is on the line: the cycles the sessions left are swept now
+                        continue
+                    with self.wake:
+                        # Workers tick when they land, and only an event (a session, input, a landing, a held
+                        # batch coming due) makes work.
+                        self.wake.wait(timeout=self._nap() if idle or self.workers else min(0.001, self._nap()))
         except BaseException as e:
             log.exception("engine loop died")
             self._break(f"the engine's loop died: {type(e).__name__}: {e}")

@@ -4,7 +4,6 @@ a call of this model, which is not PersonaPlex's: it hears at one rate and speak
 its steppers something when a call begins, and answers a second with a second of sound or with nothing."""
 
 import base64
-import gc
 import time
 import wave
 
@@ -64,16 +63,12 @@ def calls(tmp_path_factory):
         server = Server(str(path), device="cpu", memory=256 * MB, dtype=torch.float32, pipeline="minicpm-o", sessions=2)
         server.served.duplex._tokenizer = Words()
         server.served.duplex.words = lambda: lambda token: f" t{token}"
-        collecting = gc.isenabled()
         server.start()
         try:
             with TestClient(create_app(server)) as client:
                 yield client, server
         finally:
             server.close()
-            if collecting:  # a server that starts turns the collector off for the whole process
-                gc.unfreeze()
-                gc.enable()
 
 
 def test_a_line_says_the_two_rates_and_the_first_voice_is_read(calls):

@@ -1,7 +1,9 @@
 """The engine loop on CPU with steppers that do no math."""
 
+import gc
 import threading
 import time
+import weakref
 
 import pytest
 import torch
@@ -312,6 +314,51 @@ def test_a_session_on_the_worlds_pace_is_dated_by_when_it_is_given():
     with pytest.raises(ValueError, match="none of these is one the client gives"):
         engine.open(p, {}, clocks={"tenfold.audio": pace})
     assert len(engine) == 1
+
+
+def test_an_engine_that_runs_keeps_the_collector_from_under_its_sessions():
+    """The collector stops every thread, so an engine that runs does not let it under a step: it is off while the
+    engine runs, the cycles a session left behind are swept once none is open, and when the engine stops the
+    collector is as it was."""
+
+    class Watched(Counter):
+        def bind(self, binding: Binding) -> None:
+            super().bind(binding)
+            self.collecting = []
+
+        def step(self, steps):
+            self.collecting.append(gc.isenabled())
+            return super().step(steps)
+
+    class Left:
+        """What a session leaves: a cycle, which only the collector frees."""
+
+        def __init__(self):
+            self.me = self
+
+    assert gc.isenabled()
+    engine = Engine("cpu", memory=8 * MB)
+    stepper = Watched()
+    engine.add(stepper)
+    stop, done, swept = threading.Event(), threading.Event(), threading.Event()
+    thread = threading.Thread(target=engine.run, args=(stop,), daemon=True)
+    thread.start()
+    try:
+
+        def heard(e) -> None:
+            if e.kind == "finished":
+                weakref.finalize(Left(), swept.set)  # made while the engine runs, and dropped at once
+                done.set()
+
+        engine.open(
+            pipeline.llm("count"), {"count": ("tokens", [1, 2])}, {"count": {"max_new": 3, "eos": []}}, on_event=heard
+        )
+        assert done.wait(60) and swept.wait(60)
+        assert stepper.collecting and not any(stepper.collecting)
+    finally:
+        stop.set()
+        thread.join()
+    assert gc.isenabled()
 
 
 class Broken(Stepper):

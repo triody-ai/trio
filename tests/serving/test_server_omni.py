@@ -1,7 +1,6 @@
 """Speech in chat completions, and clips in: the qwen-omni pipeline on the tiny random model."""
 
 import base64
-import gc
 import io
 import json
 import wave
@@ -108,16 +107,10 @@ def served(tmp_path_factory):
     tok = make_tokenizer(path, eos)
     server = Server(str(path), device="cpu", memory=64 * MB, dtype=torch.float32, pipeline="qwen-omni")
     server.served.talker.sampling.update(temperature=0.0, max_new=6)  # the model is random: greedy keeps it comparable
-    collecting = gc.isenabled()
     server.start()
     with TestClient(create_app(server)) as client:
         yield client, engine, tok, eos, path
     server.close()
-    # A server that starts turns the collector off for the whole process, and keeps from it all there is:
-    # afterwards it is on again, and has it all.
-    if collecting:
-        gc.unfreeze()
-        gc.enable()
 
 
 def expected(engine, tok, eos):
