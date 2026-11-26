@@ -199,7 +199,7 @@ def serving(a) -> Iterator[tuple]:
     """MiniMax-H3 as `cesium serve` serves it, from its arguments: (the app, its engine).  t2va and fl2va, or with
     --ref2va ref2va, its own transformer; 5 to 15 seconds at any aspect the model takes.  Its pages are sized for
     the largest video; it warms at the most common one, five seconds of 16:9."""
-    from .cli import h3_engine  # the engine `cesium generate` makes its video on
+    from .assembly import h3_engine  # the engine `cesium generate` makes its video on
     from .models import h3
 
     g = h3.Geometry.load(a.model)

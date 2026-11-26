@@ -6,17 +6,23 @@ told, loads the pipeline's steppers and returns what it made, a `Served`: the st
 answered with, the pipeline speech or pictures or a call runs on, the voices, and how a chat is opened as a
 session.  Nothing here knows a server: what is made is a value, and whoever serves it reads it.  A new pipeline
 is a function here and its row.
+
+MiniMax-H3 is served by a module of its own (`videos.py`), and what that server and `cesium generate` are made
+of is here too: `h3_engine`, its steppers bound on an engine over the machine's devices (`device`, `memory`).
 """
 
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import partial
 
+import torch
+
 from . import pipeline as pipelines
-from .engine import Clock
+from .engine import Clock, Engine, chunk_for
 from .models import decoder
 from .tokenizer import Tokenizer
 
@@ -316,3 +322,81 @@ def _qwen3_omni_request(
         {t: ("tokens", [*prompt[-3:], *spans]), k: ("tokens", [served.talker.speakers[voice.lower()]])},
         None,
     )
+
+
+def device(arg: str | None, most: int | None = 1) -> str:
+    """The devices asked for; unless said, the machine's: as many of its GPUs as the pipeline spreads over
+    (`most`; all of them if None), the first ones CUDA_VISIBLE_DEVICES shows."""
+    if arg:
+        return arg
+    if torch.cuda.is_available():
+        n = torch.cuda.device_count() if most is None else min(most, torch.cuda.device_count())
+        return ",".join(f"cuda:{i}" for i in range(n)) if n > 1 else "cuda"
+    if torch.backends.mps.is_available():
+        return "mps"
+    return "cpu"
+
+
+def memory(arg: str | list) -> list[int | float]:
+    """Per device, in order: a fraction ("0.9") or bytes ("8G"); the last holds for the rest.  What is already
+    read is itself."""
+    if not isinstance(arg, str):
+        return list(arg)
+    return [int(float(a[:-1]) * (1 << 30)) if a.endswith(("G", "g")) else float(a) for a in arg.split(",")]
+
+
+@contextmanager
+def h3_engine(a, canvas=None, keyframes: bool = False, largest=None, ref2va: bool = False) -> Iterator[tuple]:
+    """An engine with MiniMax-H3's steppers bound, as `cesium generate` and `cesium serve` run it: (engine, (encoder,
+    transformer, decoder, vision, conditioner)), the last two None without media (`keyframes` or `ref2va`).  On
+    several devices the transformer and the decoder are split over all of them, a worker process each; the
+    encoder, the vision tower and the conditioner, which see a request once, run on the first, where the
+    transformer's pages are.  `canvas`: a request's that names none,
+    `a`'s unless said; `largest`: the largest one a request may name, `canvas` unless said.  `ref2va`: the
+    transformer is ref2va's own, `transformer_ref`, which takes references in place of keyframes."""
+    from .models import h3
+
+    devices = device(a.device)
+    dtype = torch.float32 if devices.startswith("cpu") else torch.bfloat16
+    if canvas is None:
+        geometry = h3.Geometry.load(a.model)
+        canvas = geometry.canvas(
+            geometry.frames(a.seconds) if a.seconds else a.frames, a.height or 768, a.width or 1344
+        )
+    media = keyframes or ref2va
+    vision, conditioner = (h3.Vision(a.model, dtype), h3.Conditioner(a.model, canvas, dtype)) if media else (None, None)
+    which = dict(name=h3.REF2VA, weights=h3.REF2VA_WEIGHTS) if ref2va else {}
+    if getattr(a, "fasth3", None):  # four steps between its rungs, in place of a.steps
+        which["student"] = h3.Student.load(a.fasth3, a.variant, whole=a.student)
+    rows = getattr(a, "split", "sequence") == "rows"  # draws side by side, a device each
+    encoder, transformer, decoder = (
+        h3.Encoder(a.model, dtype),
+        h3.H3(
+            a.model,
+            canvas,
+            a.steps,
+            dtype,
+            largest=largest,
+            split="rows" if rows else "sequence",
+            fp8=getattr(a, "fp8", False),
+            fp4=getattr(a, "fp4", False),
+            **which,
+        ),
+        h3.Decoder(a.model, canvas, dtype, largest=largest, split="rows" if rows else "tiles"),
+    )
+    steppers = [s for s in (encoder, transformer, decoder, vision, conditioner) if s is not None]
+    everyone = tuple(range(len(devices.split(","))))
+    with Engine(
+        devices,
+        memory(a.memory),
+        chunk_for(steppers),
+        processes=len(everyone) > 1,
+        sessions=getattr(a, "sessions", None),
+    ) as engine:
+        engine.add(transformer, everyone)
+        if media:
+            engine.add(vision, 0)  # before the encoder, which reads its pages
+            engine.add(conditioner, 0)  # beside the transformer's leader, which reads its rows
+        engine.add(encoder, 0)
+        engine.add(decoder, everyone)
+        yield engine, (encoder, transformer, decoder, vision, conditioner)
