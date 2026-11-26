@@ -147,6 +147,16 @@ impl Denoise {
         }
     }
 
+    /// Batches it still runs after its next before its output is made: its steps after this one.
+    pub(super) fn batches_after(&self, spec: &Manifest) -> u64 {
+        match spec.advance {
+            Advance::Denoise {
+                num_inference_steps,
+            } => num_inference_steps.saturating_sub(self.denoise_step + 1) as u64,
+            _ => 0,
+        }
+    }
+
     /// The pages of its state go back to the arena.
     pub(super) fn free(&mut self, spec: &Manifest, arena: &mut Arena) {
         free(&mut self.pages, spec, arena);

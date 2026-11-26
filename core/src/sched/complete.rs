@@ -70,26 +70,12 @@ impl Scheduler {
             finished,
         } = {
             let (node, streams) = (&session.pipeline.nodes[n], &mut session.streams[..]);
-            match &mut session.nodes[n] {
-                NodeState::Autoregressive(state) => {
-                    state.apply(&step.kind, out, &spec, &mut self.arena, node, streams)
-                }
-                NodeState::Window(state) => {
-                    state.apply(&step.kind, out, &spec, &mut self.arena, node, streams)
-                }
-                NodeState::Denoise(state) => {
-                    state.apply(&step.kind, out, &spec, &mut self.arena, node, streams)
-                }
-            }?
+            session.nodes[n].apply(&step.kind, out, &spec, &mut self.arena, node, streams)?
         };
         let mut dropped = Vec::new();
         if let Some(to) = consumed_input {
-            let lookback = match spec.advance {
-                Advance::Window { lookback, .. } => lookback,
-                _ => 0,
-            };
             let (reader, input) = input_reader(&session.pipeline, n);
-            dropped = session.streams[input].advance(reader, to, lookback);
+            dropped = session.streams[input].advance(reader, to, spec.advance.lookback());
         }
         if finished {
             // A done node reads no more: its cursors must not hold their writers back.
@@ -222,10 +208,7 @@ impl Scheduler {
     pub(super) fn rest(&mut self, id: SessionId, n: usize) {
         let session = self.sessions.get_mut(&id).unwrap();
         let spec = &self.steppers[session.steppers[n]].spec;
-        let NodeState::Autoregressive(node) = &mut session.nodes[n] else {
-            unreachable!("a window ends a stretch in the step that flushes it")
-        };
-        if let Err(why) = node.rest(spec, &mut self.arena) {
+        if let Err(why) = session.nodes[n].rest(spec, &mut self.arena) {
             return self.fail(id, why);
         }
         for &s in &session.pipeline.nodes[n].outputs {

@@ -69,11 +69,7 @@ impl Scheduler {
                 let positions = session
                     .pipeline
                     .readers(s)
-                    .filter_map(|n| match self.steppers[session.steppers[n]].spec.advance {
-                        Advance::Window { stride, .. } => Some(stride),
-                        Advance::Autoregressive => Some(1),
-                        Advance::Denoise { .. } => None, // it reads a stream once it has closed
-                    })
+                    .filter_map(|n| self.steppers[session.steppers[n]].spec.advance.positions())
                     .min()?;
                 Some(((positions as f64 * 1e9 / clock.rate) as u64).saturating_sub(clock.lead_ns))
             })
@@ -110,27 +106,7 @@ impl Scheduler {
         for (n, node) in session.nodes.iter().enumerate() {
             let spec = &self.steppers[session.steppers[n]].spec;
             let outputs = &session.pipeline.nodes[n].outputs;
-            let (kv, state, emits) = match node {
-                NodeState::Autoregressive(Autoregressive {
-                    tokens,
-                    pages,
-                    state,
-                    generated,
-                    sampling,
-                    reading,
-                    ..
-                }) => {
-                    let prompt = prompt_of(tokens, *generated, reading);
-                    (
-                        kv_bound(spec, prompt, sampling.max_new as usize)
-                            .map(|most| (spec.kv().0, most.saturating_sub(pages.len()))),
-                        state.len(),
-                        outputs.get(1),
-                    )
-                }
-                NodeState::Denoise(Denoise { pages, .. }) => (None, pages.len(), None),
-                NodeState::Window(Window { .. }) => (None, 0, outputs.first()),
-            };
+            let (kv, state, emits) = node.holds(spec, outputs);
             owed.extend(kv);
             if let Some((class, most)) = spec.state_pages {
                 owed.push((class, (most as usize).saturating_sub(state)));
@@ -198,7 +174,7 @@ impl Scheduler {
                 .stepper(&node.stepper)
                 .ok_or_else(|| format!("unknown stepper {}", node.stepper))?;
             let spec = &self.steppers[stepper].spec;
-            if node.inputs.len() > 1 && !matches!(spec.advance, Advance::Denoise { .. }) {
+            if node.inputs.len() > 1 && !spec.advance.reads_several() {
                 return Err(format!(
                     "node {} reads {} streams: only a denoising node reads more than one",
                     node.name,
@@ -219,9 +195,7 @@ impl Scheduler {
             steppers.push(stepper);
         }
         for (n, node) in pipeline.nodes.iter().enumerate() {
-            if let NodeState::Autoregressive(state) = &nodes[n] {
-                state.fits(node, &self.steppers[steppers[n]].spec, &pipeline)?;
-            }
+            nodes[n].fits(node, &self.steppers[steppers[n]].spec, &pipeline)?;
         }
         for &s in clocks.keys() {
             dates(&pipeline, s)?;
@@ -428,9 +402,7 @@ impl Scheduler {
         if session.pipeline.nodes[n].outputs[0] != s {
             if session.streams[s].closed().is_none() {
                 session.streams[s].close();
-                if let NodeState::Autoregressive(node) = &mut session.nodes[n] {
-                    node.cut = true;
-                }
+                session.nodes[n].cut();
             }
             return;
         }
@@ -448,12 +420,7 @@ impl Scheduler {
         };
         let (head, stretches) = (session.streams[i].head(), session.streams[i].stretches());
         let spec = &self.steppers[session.steppers[n]].spec;
-        let stopped = match &mut session.nodes[n] {
-            NodeState::Window(node) => Ok(node.skip(head, stretches)),
-            NodeState::Autoregressive(node) => node.skip(head, stretches, spec, &mut self.arena),
-            NodeState::Denoise(_) => Ok(false), // it reads a stream once it has closed, and is then on its way
-        };
-        match stopped {
+        match session.nodes[n].skip(head, stretches, spec, &mut self.arena) {
             Err(why) => self.fail(id, why),
             Ok(false) => {}
             Ok(true) => {

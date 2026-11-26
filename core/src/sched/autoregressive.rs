@@ -636,6 +636,108 @@ impl Autoregressive {
         }
     }
 
+    /// It has computed something: there is work of its that pages taken back would undo.
+    pub(super) fn running(&self) -> bool {
+        self.num_computed_tokens > 0
+    }
+
+    /// Positions of context a step of it attends to as it stands.
+    pub(super) fn context(&self) -> u64 {
+        (self.num_computed_tokens - self.base) as u64
+    }
+
+    /// The positions of its input its prompt takes, while it has computed nothing: if its input closes short
+    /// of them, it can never run.
+    pub(super) fn waits_for(&self) -> Option<u64> {
+        let reading = self.reading.as_ref()?;
+        (self.num_computed_tokens == 0).then_some(u64::from(reading.warmup))
+    }
+
+    /// What the door counts of it: the pages of KV it may still take, where its stepper bounds them (a
+    /// class, and how many); the pages of resident state it holds; and the stream it emits pages on.
+    pub(super) fn holds<'a>(
+        &self,
+        spec: &Manifest,
+        outputs: &'a [usize],
+    ) -> (Option<(ClassId, usize)>, usize, Option<&'a usize>) {
+        let prompt = prompt_of(&self.tokens, self.generated, &self.reading);
+        let kv = kv_bound(spec, prompt, self.sampling.max_new as usize)
+            .map(|most| (spec.kv().0, most.saturating_sub(self.pages.len())));
+        (kv, self.state.len(), outputs.get(1))
+    }
+
+    /// Having said its piece on what it read, it takes the next element of `input`: the element's positions
+    /// become placeholders of its tokens, a page each, and run as a prompt chunk does.  A node that samples
+    /// one token a position takes the page with the token instead, in `step`, once it has a token: its first
+    /// element, after a prompt that sampled nothing, is a position of its own like any other's.
+    pub(super) fn feed(&mut self, per_element: u32, input: &Stream) {
+        let Some(r) = &self.reading else {
+            return;
+        };
+        if self.done || (per_element == 1 && self.num_computed_tokens != self.tokens.len()) {
+            return;
+        }
+        let pending = self.tokens[self.num_computed_tokens..]
+            .iter()
+            .any(|&t| t < 0);
+        if self.sampling.max_new == 0
+            || self.num_computed_tokens < r.prompt
+            || pending
+            || !r.quiet(per_element)
+        {
+            return;
+        }
+        // The element at its cursor, or what is left of one its prompt began.
+        if let Some(e) = input.range(r.consumed, r.consumed + 1).next() {
+            self.tokens
+                .extend(std::iter::repeat_n(-1, (e.end() - r.consumed) as usize));
+        }
+    }
+
+    /// Batches it still runs after its next before its next output is made: the chunks of a prompt after
+    /// this one.
+    pub(super) fn batches_after(&self, spec: &Manifest) -> u64 {
+        (self.tokens.len().saturating_sub(self.num_computed_tokens) as u64)
+            .div_ceil(spec.max_num_batched_tokens.max(1) as u64)
+            .saturating_sub(1)
+    }
+
+    /// The position of its output that position `pos` of the stream it reads goes into.  One token a
+    /// position: the prompt yields output 0, every later position one more.  Otherwise what it says of an
+    /// element comes after what it has said: from its next output on.
+    pub(super) fn out_of(&self, spec: &Manifest, main: &Stream, pos: u64) -> u64 {
+        match &self.reading {
+            Some(r) if spec.per_element == 1 => {
+                pos.saturating_sub(u64::from(r.warmup).saturating_sub(1))
+            }
+            Some(_) => main.head(),
+            None => 0,
+        }
+    }
+
+    /// The position of the stream it reads that its step making output position `pos` consumes: the first
+    /// it has not yet, for the next step, since the earliest due of what a step reads binds it.  A node that
+    /// takes an element and says a piece of it reads nothing more while it speaks: what it is saying, and
+    /// what it has said, is of the element it read last, and is due when that one is.  Dated by the next,
+    /// the answer to a second would wait for the second after it.
+    pub(super) fn in_of(&self, spec: &Manifest, main: &Stream, pos: u64) -> u64 {
+        let Some(r) = &self.reading else {
+            return 0;
+        };
+        if spec.per_element == 1 {
+            if pos >= main.head() {
+                // One token a position reads one more position for every output further on.
+                r.consumed + (pos - main.head())
+            } else {
+                pos + u64::from(r.warmup).saturating_sub(1)
+            }
+        } else if pos >= main.head() && r.quiet(spec.per_element) {
+            r.consumed
+        } else {
+            r.consumed.saturating_sub(1)
+        }
+    }
+
     /// Whether the node can start over from its prompt: one that reads pages cannot, the pages are gone.
     pub(super) fn restartable(&self) -> bool {
         self.reading.is_none()

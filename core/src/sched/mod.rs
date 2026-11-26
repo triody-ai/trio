@@ -95,6 +95,38 @@ impl Advance {
     }
 }
 
+impl Advance {
+    /// A window's stride, and its lookback: 0 for any other way to advance.
+    pub(super) fn stride(&self) -> u64 {
+        match *self {
+            Advance::Window { stride, .. } => stride,
+            _ => 0,
+        }
+    }
+
+    pub(super) fn lookback(&self) -> u64 {
+        match *self {
+            Advance::Window { lookback, .. } => lookback,
+            _ => 0,
+        }
+    }
+
+    /// Positions of its input a node that advances this way takes a step, as the world gives them: a
+    /// window its stride, a conversation one.  None for a denoiser, which reads a stream once it has closed.
+    pub(super) fn positions(&self) -> Option<u64> {
+        match *self {
+            Advance::Window { stride, .. } => Some(stride),
+            Advance::Autoregressive => Some(1),
+            Advance::Denoise { .. } => None,
+        }
+    }
+
+    /// Whether a node that advances this way may read more than one stream: a denoiser does, each whole.
+    pub(super) fn reads_several(&self) -> bool {
+        matches!(self, Advance::Denoise { .. })
+    }
+}
+
 /// Positions a window takes in its next step, having consumed `consumed` (see `Advance::Window`).
 pub fn window_step(stride: u64, first: u64, consumed: u64) -> u64 {
     if first == 0 {
@@ -562,6 +594,14 @@ impl NodeState {
         }
     }
 
+    /// The node, if it advances over a window of its input.
+    fn window(&self) -> Option<&Window> {
+        match self {
+            NodeState::Window(node) => Some(node),
+            _ => None,
+        }
+    }
+
     /// Every page the node holds goes back to the arena.
     fn free(&mut self, spec: &Manifest, arena: &mut Arena) {
         match self {
@@ -586,6 +626,221 @@ impl NodeState {
             NodeState::Autoregressive(Autoregressive { done, .. })
             | NodeState::Window(Window { done, .. })
             | NodeState::Denoise(Denoise { done, .. }) => *done,
+        }
+    }
+
+    /// Whether the node has a step to take now.
+    fn runnable(&self, spec: &Manifest, session: &Session, n: usize) -> bool {
+        match self {
+            NodeState::Autoregressive(node) => node.runnable(spec, session, n),
+            NodeState::Window(node) => node.runnable(spec, session, n),
+            NodeState::Denoise(node) => node.runnable(session, n),
+        }
+    }
+
+    /// The node's next step, of at most `room` positions, with its pages taken from the arena; None if the
+    /// arena has none to give.
+    fn step(
+        &mut self,
+        spec: &Manifest,
+        arena: &mut Arena,
+        pipeline: &Pipeline,
+        n: usize,
+        streams: &[Stream],
+        room: u32,
+    ) -> Option<(StepKind, Resource)> {
+        match self {
+            NodeState::Autoregressive(node) => node.step(spec, arena, pipeline, n, streams, room),
+            NodeState::Window(node) => node.step(spec, arena, pipeline, n, streams),
+            NodeState::Denoise(node) => node.step(spec, arena, pipeline, n, streams),
+        }
+    }
+
+    /// A step that did not make it into a batch is undone: what the node took for it goes back.
+    fn unstep(&mut self, spec: &Manifest, arena: &mut Arena) {
+        if let NodeState::Autoregressive(node) = self {
+            node.unstep(spec, arena);
+        }
+    }
+
+    /// What a step of the node's made, applied: to the node, and to the streams it writes.
+    fn apply(
+        &mut self,
+        kind: &StepKind,
+        out: StepOutput,
+        spec: &Manifest,
+        arena: &mut Arena,
+        node: &Node,
+        streams: &mut [Stream],
+    ) -> Result<Applied, String> {
+        match self {
+            NodeState::Autoregressive(state) => state.apply(kind, out, spec, arena, node, streams),
+            NodeState::Window(state) => state.apply(kind, out, spec, arena, node, streams),
+            NodeState::Denoise(state) => state.apply(kind, out, spec, arena, node, streams),
+        }
+    }
+
+    /// Whether the node, as it was opened, can run on `pipeline` at all.
+    fn fits(&self, node: &Node, spec: &Manifest, pipeline: &Pipeline) -> Result<(), String> {
+        match self {
+            NodeState::Autoregressive(state) => state.fits(node, spec, pipeline),
+            _ => Ok(()),
+        }
+    }
+
+    /// What the door counts of the node (`Autoregressive::holds`): the pages of KV it may still take, the
+    /// pages of resident state it holds, and the stream it emits pages on.
+    fn holds<'a>(
+        &self,
+        spec: &Manifest,
+        outputs: &'a [usize],
+    ) -> (Option<(ClassId, usize)>, usize, Option<&'a usize>) {
+        match self {
+            NodeState::Autoregressive(node) => node.holds(spec, outputs),
+            NodeState::Denoise(node) => (None, node.pages.len(), None),
+            NodeState::Window(_) => (None, 0, outputs.first()),
+        }
+    }
+
+    /// The positions of its input the node's prompt takes, while it has computed nothing.
+    fn waits_for(&self) -> Option<u64> {
+        self.autoregressive().and_then(Autoregressive::waits_for)
+    }
+
+    /// Positions of context a step of the node attends to as it stands.
+    fn context(&self) -> u64 {
+        self.autoregressive().map_or(0, Autoregressive::context)
+    }
+
+    /// The node takes the next element of its input, if it is one that takes them whole and is ready to.
+    fn feed(&mut self, per_element: u32, input: &Stream) {
+        if let NodeState::Autoregressive(node) = self {
+            node.feed(per_element, input);
+        }
+    }
+
+    /// The node's second output was closed by whoever reads it: its next step tells its stepper.
+    fn cut(&mut self) {
+        if let NodeState::Autoregressive(node) = self {
+            node.cut = true;
+        }
+    }
+
+    /// The stretch of its input the node is in was closed by whoever reads what it makes of it, at `head`:
+    /// it makes no more of it.  Whether it was still in it.
+    fn skip(
+        &mut self,
+        head: u64,
+        stretches: u32,
+        spec: &Manifest,
+        arena: &mut Arena,
+    ) -> Result<bool, String> {
+        match self {
+            NodeState::Autoregressive(node) => node.skip(head, stretches, spec, arena),
+            NodeState::Window(node) => Ok(node.skip(head, stretches)),
+            // It reads a stream once it has closed, and is then on its way.
+            NodeState::Denoise(_) => Ok(false),
+        }
+    }
+
+    /// The stretch the node was reading is over outside a step: it starts over from its prompt.
+    fn rest(&mut self, spec: &Manifest, arena: &mut Arena) -> Result<(), String> {
+        match self {
+            NodeState::Autoregressive(node) => node.rest(spec, arena),
+            _ => unreachable!("a window ends a stretch in the step that flushes it"),
+        }
+    }
+
+    /// Whether what the node made can be made again once its pages are taken back.
+    fn restartable(&self) -> bool {
+        self.autoregressive()
+            .is_none_or(Autoregressive::restartable)
+    }
+
+    /// The node has computed something that pages taken back would undo.
+    fn running(&self) -> bool {
+        self.autoregressive().is_some_and(Autoregressive::running)
+    }
+
+    /// The node gives up its pages, to compute again from its prompt later.
+    fn forget(&mut self, spec: &Manifest, arena: &mut Arena) {
+        if let NodeState::Autoregressive(node) = self {
+            node.forget(spec, arena);
+        }
+    }
+
+    /// Whether the node can be rolled back, and if not, why.
+    fn rewindable(&self) -> Result<(), String> {
+        match self {
+            NodeState::Autoregressive(node) if !node.restartable() => {
+                Err("cannot truncate a node that reads pages".into())
+            }
+            NodeState::Denoise(_) => Err("cannot truncate a denoising node".into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// What the node read of its input to make its output up to `pos`, by what it has made so far: where
+    /// it reads again from when it is rolled back to there.  A window says; any other begins again.
+    fn made_of(&self, spec: &Manifest, main: &Stream, pos: u64) -> u64 {
+        self.window()
+            .map_or(0, |node| node.in_of(main, spec.advance.stride(), pos))
+    }
+
+    /// What the node has made of its input up to `pos`: where its own output is rolled back to when its
+    /// input is cut back to there.  A window says; any other begins again.
+    fn made_from(&self, spec: &Manifest, main: &Stream, pos: u64) -> u64 {
+        self.window()
+            .map_or(0, |node| node.out_of(main, spec.advance.stride(), pos))
+    }
+
+    /// Rolled back: its first output now ends at `head`, and of a window's input what is left was made of
+    /// it up to `made_of`.  `input`: the stream it reads, if it reads one, and its reader of it.
+    fn rewind(
+        &mut self,
+        head: u64,
+        made_of: u64,
+        spec: &Manifest,
+        arena: &mut Arena,
+        input: Option<&mut Stream>,
+        reader: usize,
+    ) {
+        match self {
+            NodeState::Autoregressive(node) => node.rewind(head, spec, arena),
+            NodeState::Window(node) => {
+                let input = input.expect("a window reads a stream");
+                node.rewind(made_of, spec.advance.stride(), input, reader);
+            }
+            NodeState::Denoise(_) => unreachable!("refused by rewindable"),
+        }
+    }
+
+    /// Batches the node still runs after its next before its next output is made: a denoiser's steps
+    /// after this one, a prompt's chunks after this one.
+    fn batches_after(&self, spec: &Manifest) -> u64 {
+        match self {
+            NodeState::Autoregressive(node) => node.batches_after(spec),
+            NodeState::Denoise(node) => node.batches_after(spec),
+            NodeState::Window(_) => 0,
+        }
+    }
+
+    /// The position of the node's outputs (they advance together) that position `pos` of its input goes
+    /// into; `main` is its first output.
+    fn out_of(&self, spec: &Manifest, main: &Stream, pos: u64) -> u64 {
+        match self {
+            NodeState::Autoregressive(node) => node.out_of(spec, main, pos),
+            NodeState::Window(node) => node.out_of(main, spec.advance.stride(), pos),
+            NodeState::Denoise(_) => 0,
+        }
+    }
+
+    /// The position of the node's input that its step making output position `pos` consumes.
+    fn in_of(&self, spec: &Manifest, main: &Stream, pos: u64) -> u64 {
+        match self {
+            NodeState::Autoregressive(node) => node.in_of(spec, main, pos),
+            NodeState::Window(node) => node.in_of(main, spec.advance.stride(), pos),
+            NodeState::Denoise(_) => 0,
         }
     }
 }
@@ -1039,38 +1294,6 @@ fn pages_at(input: &Stream, from: u64, n: u64) -> Vec<PageId> {
         out.extend_from_slice(&pages[lo as usize..hi as usize]);
     }
     out
-}
-
-/// Output positions a window node has made per step so far (0 before its first).
-fn window_rate(state: &NodeState, out: &Stream, stride: u64) -> u64 {
-    let NodeState::Window(Window { consumed, .. }) = state else {
-        return 0;
-    };
-    out.head()
-        .checked_div(consumed.div_ceil(stride))
-        .unwrap_or(0)
-}
-
-/// Output position of a window node that corresponds to input position `pos`.
-fn window_out(state: &NodeState, out: &Stream, stride: u64, pos: u64) -> u64 {
-    (pos / stride) * window_rate(state, out, stride)
-}
-
-/// Input position of a window node whose step makes output position `pos`: `window_out` the other
-/// way.  For a position not yet made, the first the next step consumes, and a stride more for every
-/// step's worth beyond it.
-fn window_in(state: &NodeState, out: &Stream, stride: u64, pos: u64) -> u64 {
-    let NodeState::Window(Window { consumed, .. }) = state else {
-        return 0;
-    };
-    let per_step = window_rate(state, out, stride);
-    if per_step == 0 {
-        *consumed
-    } else if pos >= out.head() {
-        consumed + (pos - out.head()) / per_step * stride
-    } else {
-        (pos / per_step) * stride
-    }
 }
 
 /// The earlier of two deadlines, when there is one.
