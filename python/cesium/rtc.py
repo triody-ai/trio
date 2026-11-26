@@ -42,6 +42,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from .calls import Line
+from .front import refuse
 from .server import SHOWN_S, Server
 
 #: Seconds of audio a packet carries, the way down: WebRTC's usual.
@@ -243,8 +244,6 @@ class Channel:
 
 async def offer(server: Server, request: Request) -> Response:
     """POST /v1/realtime/calls: a caller's SDP offer, answered with the server's, and a call set up to begin."""
-    from .api import refuse
-
     if server.served.duplex_pipeline is None:
         return refuse("server has no full-duplex model", 404)
     kind = request.headers.get("content-type", "").split(";")[0].strip()

@@ -44,6 +44,11 @@ def refusal(why: str) -> dict:
     return {"message": REFUSALS[why], "type": "server_error", "code": why}
 
 
+def refuse(message: str, status: int = 400) -> JSONResponse:
+    """A request refused for what it asked, in OpenAI's shape: its clients show the message."""
+    return JSONResponse({"error": {"message": message, "type": "invalid_request_error"}}, status_code=status)
+
+
 async def _refused(_: Request, refused: Refused) -> JSONResponse:
     # 503, as vLLM and SGLang answer a full queue: the client, or the balancer before it, tries another server.
     return JSONResponse({"error": refusal(refused.args[0])}, status_code=503)

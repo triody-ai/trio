@@ -29,6 +29,7 @@ from starlette.routing import Route, WebSocketRoute
 from . import catalog, front
 from .audio import decode_wav, resample
 from .calls import realtime
+from .front import refuse
 from .server import Server, Session, _lm
 from .tokenizer import Detokenizer
 
@@ -239,11 +240,6 @@ def wav_header(rate: int, channels: int = 1, bits: int = 16, data_bytes: int = 0
             data_bytes.to_bytes(4, "little"),
         ]
     )
-
-
-def refuse(message: str, status: int = 400) -> JSONResponse:
-    """A request refused, in OpenAI's shape: its clients show the message."""
-    return JSONResponse({"error": {"message": message, "type": "invalid_request_error"}}, status_code=status)
 
 
 def no_text() -> JSONResponse:
