@@ -1182,6 +1182,8 @@ fn deadline_propagates_upstream() {
             }),
             NodeState::Window(Window {
                 consumed: 0,
+                stretch: 0,
+                start: 0,
                 cond: None,
                 done: false,
             }),
@@ -1201,6 +1203,7 @@ fn deadline_propagates_upstream() {
         arrival: 0,
         seq: 0,
         failed: false,
+        told: vec![],
     };
     // The window produces 2 positions per step; its period is 10 ms.
     session.streams[1]

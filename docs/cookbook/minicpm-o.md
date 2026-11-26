@@ -1,0 +1,154 @@
+# MiniCPM-o
+
+MiniCPM-o 4.5 is OpenBMB's full-duplex model. It takes a call a second at
+a time: it hears the second, sees what the camera showed in it, and either
+says a second of speech or goes on listening, of its own accord. Speak
+over it and it stops. cesium serves it as a call on `/v1/realtime`, the
+whole model: the ear (Whisper), the eye (SigLIP), the backbone (Qwen3-8B),
+the speech decoder, and the flow and vocoder that turn its codes into a
+waveform. Every call's second goes through each of them in one batch with
+the other calls'.
+
+## What you need
+
+- **A GPU.** Every number below was measured on one H200 141 GB, the
+  backbone in bf16
+  ([bench/results/minicpm-o](https://github.com/justkyriecai/cesium/tree/main/bench/results/minicpm-o)).
+  A server sets aside about 1.7 GB a call: 1.2 GB of the backbone's keys
+  and values, a context of 8192 positions, 147 MB of the ear's, and a
+  third of a gigabyte for the turn it may be speaking. The calls measured
+  below kept 3200 positions and took five steps, 730 MB a call. Smaller
+  cards were not measured.
+- **The `minicpm-o` extra.** A voice is read from a recording by two ONNX
+  models the checkpoint ships:
+
+    ```bash
+    pip install 'cesium-engine[minicpm-o]'
+    ```
+
+## Serve it
+
+```bash
+cesium serve openbmb/MiniCPM-o-4_5
+```
+
+cesium reads what the checkpoint is from the checkpoint; there is no
+pipeline to name. `--sessions` is how many calls the server takes at
+once; one more is refused, and may try another server. A slot for each is
+set aside at startup. The default is 64:
+
+```bash
+cesium serve openbmb/MiniCPM-o-4_5 --sessions 96
+```
+
+The first voice is read when the server starts. Another is read the first
+time a call asks for it, which takes a few seconds, once.
+
+## Use it
+
+**The protocol** is OpenAI's Realtime API, as for
+[PersonaPlex](personaplex.md), with one difference a client must mind:
+the two directions are not at one rate. A call sends its microphone as
+PCM16 at 16 kHz and hears PCM16 at 24 kHz. The first message a line sends,
+`session.created`, says both, and how much microphone a beat takes:
+
+```json
+{"type": "session.created", "session": {"input_audio": {"rate": 16000, "frame": 1600}, "output_audio": {"rate": 24000}, "...": "..."}}
+```
+
+```python
+import asyncio, base64, json
+import websockets
+
+
+async def call(pcm16: bytes):  # 16 kHz, mono, 16-bit
+    async with websockets.connect("ws://localhost:8000/v1/realtime") as ws:
+        await ws.send(json.dumps({"type": "session.update", "session": {"instructions": "You are a patient guide."}}))
+
+        async def speak():
+            frame = 2 * 1600  # a tenth of a second
+            for i in range(0, len(pcm16), frame):
+                await ws.send(
+                    json.dumps(
+                        {"type": "input_audio_buffer.append", "audio": base64.b64encode(pcm16[i : i + frame]).decode()}
+                    )
+                )
+                await asyncio.sleep(0.1)  # as a microphone gives it
+            await ws.send(json.dumps({"type": "input_audio_buffer.commit"}))  # hang up
+
+        asyncio.ensure_future(speak())
+        async for message in ws:
+            event = json.loads(message)
+            if event["type"] == "response.output_audio.delta":
+                audio = base64.b64decode(event["delta"])  # PCM16, 24 kHz: play it
+            elif event["type"] == "response.output_audio_transcript.delta":
+                print(event["delta"], end="", flush=True)
+            elif event["type"] in ("response.done", "error"):
+                break
+```
+
+The model answers a second with a second: what it says of one arrives
+whole, a second of sound, and nothing arrives while it listens.
+
+**Show it something.** A call may send what its camera shows, as often
+as it likes, in an event of its own beside the audio:
+
+```python
+await ws.send(json.dumps({"type": "input_image_buffer.append", "image": base64.b64encode(jpeg).decode()}))
+```
+
+`image` is a JPEG or a PNG of any size. The model is shown the latest a
+call has sent, once a second, with that second's microphone; a call that
+sends none is a call by voice. A browser's call over WebRTC
+(`/v1/realtime/calls`) is shown its video track the same way: offer one
+beside the audio. A second with a frame is 66 positions more
+of the backbone's context than one without, so a call with its camera on
+remembers about a seventh as many seconds.
+
+## Request parameters
+
+All of them are in the first message, `session.update`, under `session`.
+
+| Field | Default | |
+|---|---|---|
+| `voice` | `HT_ref_audio` | One of the checkpoint's reference recordings (`assets/*.wav`). `GET /v1/models` lists them. |
+| `instructions` | `Streaming Omni Conversation.` | Who the model is: its system prompt. |
+| `temperature` | 0.7 | The text's sampling temperature. |
+
+## What was measured
+
+One H200, 90-second calls with a question every 15 seconds, the flow in
+half precision at five Euler steps, read as SGLang-Omni's own benchmark
+reads a call (a unit is late when its answer is whole more than a second
+after its microphone was): 144 calls with one unit late of 12960, the
+median unit answered in 145 ms and the hundredth in 613. Asked for 160,
+the server took 135, on time, and refused the rest for memory. With the
+checkpoint's own ten steps: 112 calls, none late. SGLang-Omni, the same
+model on the same card at five steps, keeps 64. With the camera on, a
+frame a second, 32 calls were asked for and kept, one unit late of 2880.
+The
+runs, and what each found, are in
+[bench/results/minicpm-o](https://github.com/justkyriecai/cesium/tree/main/bench/results/minicpm-o).
+
+These were calls on the engine, driven by `scripts/minicpm_o_calls.py`;
+the server itself was called once over its socket, and what it keeps on
+time over sockets was not measured.
+
+## Limits
+
+- **A long call forgets its beginning, not who it is.** The backbone
+  keeps 8192 positions of a call. A second is about fifteen of them by
+  voice and about eighty with a frame: some nine minutes by voice, a
+  minute and a half with the camera on. Past that it goes on with the last
+  8192 and, before them, its system prompt and its voice, which it keeps.
+  What was said earlier in the call it no longer has.
+- The playground's call page and the LiveKit plugin read the line's rates,
+  show the model a camera and ask it to stop, but have been run only
+  against PersonaPlex's line: not yet against this model's, and the page
+  not in a browser.
+- `response.cancel` stops the model within the second: its turn ends
+  with the next second it hears, as it ends one itself, and the server
+  answers `response.cancelled`. The second it was already speaking is
+  sent; a client that wants silence at once drops what it has not played.
+- Every call's voice is one of the checkpoint's recordings; a caller's
+  own recording cannot be given yet.

@@ -19,7 +19,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
 
 from . import front
 from .engine import Clock, Refused
-from .server import Server, Session, _audio, _error, _lm, _say
+from .server import SHOWN_S, Server, Session, _audio, _error, _lm, _say
 
 #: Seconds of what the model said that a call may leave unread before it is taken to have stopped listening.
 LAG_S = 2.0
@@ -27,9 +27,10 @@ LAG_S = 2.0
 
 async def realtime(server: Server, ws: WebSocket):
     """A call, over a WebSocket, in the shape of the OpenAI Realtime protocol: the client sends
-    `session.update` {voice, instructions}, then `input_audio_buffer.append` {audio} (base64 PCM16, 24 kHz,
-    mono) as it is heard; the server sends `response.output_audio.delta` {delta} (base64 PCM16) and
-    `response.output_audio_transcript.delta` {delta} as the model speaks.  Full duplex: both flow at once.
+    `session.update` {voice, instructions}, then `input_audio_buffer.append` {audio} (base64 PCM16, mono, at the
+    rate `session.created` names: 24 kHz unless the model hears another) as it is heard; the server sends
+    `response.output_audio.delta` {delta} (base64 PCM16) and `response.output_audio_transcript.delta` {delta} as
+    the model speaks.  Full duplex: both flow at once.
     `input_audio_buffer.commit` ends the call; so does hanging up."""
     if server.duplex_pipeline is None:
         await ws.close(code=1008, reason="server has no full-duplex model")
@@ -72,7 +73,7 @@ class Line:
     def __init__(self, server: Server, wire, speak=None):
         self.server, self.wire = server, wire
         self.speak = speak or (lambda pcm: _delta(wire, pcm))
-        self.duplex, self.period = server.duplex, server.frame / server.sample_rate
+        self.duplex, self.period = server.duplex, server.frame / (server.heard_rate or server.sample_rate)
         self.lm, self.source = _lm(server.duplex_pipeline), server.duplex_pipeline.inputs[0].name
         self.call: Session | None = None
         self.up = False  # the call on it is picked up: the model has read its prompt (`Server.picked_up`)
@@ -89,6 +90,14 @@ class Line:
             "model": server.model,
             "voices": server.voices,
             "capabilities": server.duplex.capabilities,
+            # PCM16, one channel, both ways: the rate a call's microphone is sent at and the samples of it a
+            # beat takes, and the rate of what it hears.
+            "input_audio": {"rate": server.heard_rate or server.sample_rate, "frame": server.frame},
+            "output_audio": {"rate": server.sample_rate},
+            # What a call may be asked beside: to be shown what a camera shows, so many times a second
+            # (`input_image_buffer.append`), and to stop speaking (`response.cancel`).
+            "video": {"rate": 1 / SHOWN_S} if hasattr(server.duplex, "frame") else None,
+            "cancel": hasattr(server.duplex, "cancel"),
         }
         await self.wire.send_text(json.dumps({"type": "session.created", "session": session}))
 
@@ -117,8 +126,17 @@ class Line:
             await self.hear(msg)
         elif kind == "input_audio_buffer.commit" and on_a_call:
             self.hang_up()
-        elif kind in ("input_audio_buffer.append", "input_audio_buffer.commit"):
-            pass  # audio to no call: what a client was still sending as its call ended
+        elif kind == "input_image_buffer.append" and on_a_call and hasattr(self.duplex, "frame"):
+            await self.see(msg)
+        elif kind == "response.cancel" and on_a_call and hasattr(self.duplex, "cancel"):
+            # The model is asked to end its turn, and the client told it was: what was said already is the
+            # client's to stop playing.
+            self.duplex.cancel(self.call.id)
+            await self.wire.send_text(json.dumps({"type": "response.cancelled"}))
+        elif kind in ("input_audio_buffer.append", "input_audio_buffer.commit", "input_image_buffer.append"):
+            if kind == "input_image_buffer.append" and on_a_call:
+                await _say(self.wire, _error("not_supported", "this model does not see: it is sent audio alone"))
+            # Otherwise audio, or a frame, to no call: what a client was still sending as its call ended.
         else:
             why = NOT_DONE.get(kind, f"{kind} is not an event this model takes")
             await _say(self.wire, _error("not_supported", why))
@@ -129,21 +147,27 @@ class Line:
         picked up when the model has read its prompt.  Whether it began."""
         server, duplex, lm, period = self.server, self.duplex, self.lm, self.period
         voice = said.get("voice") or (server.voices[0] if server.voices else "NATF2")
-        prompt, cond = duplex.prompt(voice, said.get("instructions", ""))
-        temperature = float(said.get("temperature", duplex.sampling["temperature"]))
-        sampling = {**duplex.sampling, "temperature": temperature}
-        if server.max_session_seconds:
+        try:
+            told = duplex.open(voice, said.get("instructions", ""))
+        except ValueError as err:
+            await _say(self.wire, _error("invalid_event", str(err)))
+            return True
+        # The model says what each of its steppers is told; the pipeline, which node is which stepper's.
+        nodes = server.duplex_pipeline.nodes
+        prompts, sampling, conds = ({n.name: by[n.stepper] for n in nodes if n.stepper in by} for by in told)
+        sampling[lm]["temperature"] = float(said.get("temperature", sampling[lm]["temperature"]))
+        if server.max_session_seconds and duplex.paced:
             # A call that may last only so long says only so many frames, and the door owes it only
             # their memory, not a whole window's: a server of short calls holds more of them.
-            sampling["max_new"] = math.ceil(server.max_session_seconds / period)
+            sampling[lm]["max_new"] = math.ceil(server.max_session_seconds / period)
         try:
             # What it may leave unread: `LAG_S` of frames, on each of the streams it reads.
             call = Session(
                 server,
                 server.duplex_pipeline,
-                {lm: ("tokens", prompt)},
-                {lm: sampling},
-                conds={lm: cond},
+                prompts,
+                sampling,
+                conds=conds,
                 lag=round(LAG_S / period) * len(server.duplex_pipeline.outputs),
             )
         except Refused as refused:
@@ -168,6 +192,17 @@ class Line:
             json.dumps({"type": "session.updated", "session": {"id": str(call.id), "voice": voice}})
         )
         return True
+
+    async def see(self, msg: dict) -> None:
+        """What the call's camera shows now, as an event says it: an image (a JPEG, a PNG) in base64.  It is
+        made the frame the model reads off the loop, and the latest a call has is what its next second is
+        shown (`Server.beat`): a camera may send as often as it likes, and is seen once a second."""
+        try:
+            image = base64.b64decode(msg["image"])
+            self.mic.shown = await asyncio.get_running_loop().run_in_executor(None, self.duplex.frame, image)
+        except Exception:  # noqa: BLE001  (whatever an image decoder says of what is no image)
+            why = "input_image_buffer.append carries image: a JPEG or a PNG in base64"
+            await _say(self.wire, _error("invalid_event", why))
 
     async def hear(self, msg: dict) -> None:
         """A piece of the call's microphone, as an event says it."""
@@ -253,6 +288,9 @@ class Mic:
     #: How fresh a call's last message may be at its first beat and still be counted on: a message that came
     #: this close to the beat will, another time, come after it.
     JITTER = 0.005
+    #: What the call's camera last showed and no second has been shown yet, as the model reads a frame; and when
+    #: one last was.  A model that sees is given it with a frame of microphone, once a second (`Server.beat`).
+    shown, showed = b"", 0.0
     #: Beats between looks at what a call holds and has not needed: five seconds.
     WINDOW = 64
 
@@ -370,16 +408,17 @@ class Mic:
 async def duplex_out(wire, call: Session, duplex, speak) -> None:
     """What the model says on a call, to the client as it comes: its audio (`speak`), and its words."""
     text, audio = call.pipeline.outputs[0].name, _audio(call.pipeline)
+    word = duplex.words()
     try:
         async for e in call:
             if e.kind == "output":
                 if e.stream == audio:
                     await speak(e.data)
                 elif e.stream == text:
-                    t = e.data[0]
-                    if t not in duplex.wordless:
+                    said = "".join(word(t) or "" for t in e.data if t not in duplex.wordless)
+                    if said:
                         await wire.send_text(
-                            json.dumps({"type": "response.output_audio_transcript.delta", "delta": duplex.piece(t)})
+                            json.dumps({"type": "response.output_audio_transcript.delta", "delta": said})
                         )
             elif e.kind == "failed":
                 await wire.send_text(json.dumps(_error("failed", e.reason)))

@@ -61,7 +61,7 @@ The scheduler does one thing: it keeps every clock on time.
 | stream | Positions in order, written by one stepper (or given by the client), read by any. A stepper's stream is called `stepper.output`: `thinker.text`, `code2wav.audio`. |
 | buffer | How far a stream's writer may run ahead of its slowest reader. The only flow control. |
 | open | A session opens: its pipeline, prompts, sampling, clocks and what the client gives at once. |
-| append, close | More of a stream the client gives, as the world comes in; and its end: nothing more is appended. |
+| append, close | More of a stream the client gives, as the world comes in; and that nothing more comes. What is appended after opens the stream again (a camera turned back on), until the client has closed every stream it gives: then they have ended. A node closes its own stream the same way, a turn at a time. |
 | truncate | Drop a stream from a position on; its writer and everything downstream roll back with it. Barge-in. |
 | clock | A stream's: `start`, `rate`, `lead`. Position p is due at its time, `start + p / rate`. |
 | deadline | The scheduler's reading of a clock: the time, less the lead, inherited upstream through each reader's period. |

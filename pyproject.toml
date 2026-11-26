@@ -27,6 +27,9 @@ tts = ["snac>=1.2"]
 # Mimi, the codec a full-duplex call is heard and spoken through, is kyutai's; aiortc is WebRTC, the wire a
 # browser calls over (/v1/realtime/calls), and multipart is how an offer may come with its session.
 duplex = ["moshi>=0.2.13", "sentencepiece>=0.2", "aiortc>=1.9,<2", "python-multipart>=0.0.9"]
+# A voice of MiniCPM-o's is read from a recording by two ONNX models of the checkpoint's and torchaudio's
+# filterbanks; its calls come over the same wires as any call's.
+minicpm-o = ["onnxruntime>=1.17", "torchaudio", "aiortc>=1.9,<2", "python-multipart>=0.0.9"]
 h3 = ["diffusers>=0.42.1", "accelerate", "av", "transformers>=5", "python-multipart>=0.0.9"]
 
 [project.scripts]

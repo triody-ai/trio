@@ -99,7 +99,7 @@ impl Scheduler {
                     reading: Some(r), ..
                 }),
                 _,
-            ) if spec.per_element == 1 => pos.saturating_sub(r.warmup.saturating_sub(1)),
+            ) if spec.per_element == 1 => pos.saturating_sub(u64::from(r.warmup).saturating_sub(1)),
             // What it says of an element comes after what it has said: from its next output on.
             (
                 NodeState::Autoregressive(Autoregressive {
@@ -112,7 +112,10 @@ impl Scheduler {
     }
 
     /// Position of node `n`'s input that its step producing output position `pos` consumes: the first it
-    /// has not yet, for the next step, since the earliest due of what a step reads binds it.
+    /// has not yet, for the next step, since the earliest due of what a step reads binds it.  A node that
+    /// takes an element and says a piece of it reads nothing more while it speaks: what it is saying, and
+    /// what it has said, is of the element it read last, and is due when that one is.  Dated by the next,
+    /// the answer to a second would wait for the second after it.
     fn in_of(&self, session: &Session, n: usize, pos: u64) -> u64 {
         let spec = &self.steppers[session.steppers[n]].spec;
         let main = &session.streams[session.pipeline.nodes[n].outputs[0]];
@@ -124,18 +127,17 @@ impl Scheduler {
                 }),
                 _,
             ) => {
-                if pos >= main.head() {
-                    // One token a position reads one more position for every output further on.
+                if spec.per_element == 1 {
+                    if pos >= main.head() {
+                        // One token a position reads one more position for every output further on.
+                        r.consumed + (pos - main.head())
+                    } else {
+                        pos + u64::from(r.warmup).saturating_sub(1)
+                    }
+                } else if pos >= main.head() && r.quiet(spec.per_element) {
                     r.consumed
-                        + if spec.per_element == 1 {
-                            pos - main.head()
-                        } else {
-                            0
-                        }
-                } else if spec.per_element == 1 {
-                    pos + r.warmup.saturating_sub(1)
                 } else {
-                    r.consumed
+                    r.consumed.saturating_sub(1)
                 }
             }
             _ => 0,

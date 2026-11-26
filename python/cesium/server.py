@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING
 from . import catalog, front
 from . import pipeline as pipelines
 from .engine import Clock, Engine, chunk_for
-from .events import Closed
+from .events import GOES_ON, Closed
 
 if TYPE_CHECKING:
     from .calls import Mic
@@ -56,6 +56,8 @@ ENDS = {
 #: How long a line may ring: seconds from a call saying who is called to the model having read its prompt, which
 #: is when it is picked up.  A server that is that long finding the time has none for the call (`late`).
 RING_S = 5.0
+#: Seconds between the frames of its camera a call is shown: a camera sends as it likes, and the latest is seen.
+SHOWN_S = 1.0
 
 
 class Server:
@@ -110,6 +112,8 @@ class Server:
         #: frame of a call.  What a call is given and what it hears are the pipeline's to name.
         self.duplex_pipeline = self.duplex = None
         self.frame = 0
+        #: The rate of a call's microphone, where it is not the rate the model speaks at (0: it is).
+        self.heard_rate = 0
         if row.sessions and not sessions:
             sessions = (
                 row.sessions
@@ -129,6 +133,8 @@ class Server:
         for i, s in enumerate(steppers):
             # The thinker's vectors are written where the talker reads them.
             self.engine.add(s, device=where[i], emit_device=where[1] if i == 0 and len(steppers) > 1 else None)
+        if (bound := getattr(self.duplex, "bound", None)) is not None:
+            bound()  # what a model makes ready once its steppers hold their memory, before the first call
         #: The sessions the server holds, by the engine's name for each: held weakly, each is its reader's.
         self.held: weakref.WeakValueDictionary[int, Session] = weakref.WeakValueDictionary()
         #: The calls' microphones, by session, and the task that takes a frame from each on the beat (`beat`).
@@ -195,7 +201,7 @@ class Server:
                 clocks,
                 conds=conds,
                 inputs=inputs,
-                on_event=lambda e, done=done: e.kind != "output" and done.set(),
+                on_event=lambda e, done=done: e.kind not in GOES_ON and done.set(),
             )
             done.wait()
         self.engine.recount()  # what is counted is what was served: not these, whose first token waited for a compiler
@@ -229,17 +235,24 @@ class Server:
         """The calls' one clock.  A frame time has a beat, and on it every call gives the frame it has: they go to
         the engine together and are one batch, whenever each caller picked up and however its packets came.
         Nothing is asked of a client but its audio.  Runs while there are calls."""
-        frame, rate = self.frame, self.sample_rate
+        frame, rate = self.frame, self.heard_rate or self.sample_rate
         period = frame / rate
         source, audio = self.duplex_pipeline.inputs[0].name, _audio(self.duplex_pipeline)
+        # What the model says is dated with the microphone where a frame of it leaves for every frame heard;
+        # where it does not (a model that answers a second with a second of sound, or with nothing), what it
+        # says is due when what it was made of is, and has no clock of its own.
+        paced = self.duplex.paced
 
         def date(session: int, mic: Mic, clock: Clock, slipped: int = 0) -> None:
             """The call's clock, for the engine and for whoever reads the call."""
             mic.clock = clock
             self.engine.clock(session, source, clock)
-            self.engine.clock(session, audio, clock)
+            if paced:
+                self.engine.clock(session, audio, clock)
             if (call := self.held.get(session)) is not None:
-                call.clocks[audio], call.slipped = clock, call.slipped + slipped
+                call.slipped += slipped
+                if paced:
+                    call.clocks[audio] = clock
 
         n = int((time.monotonic() - self.epoch) / period) + 1
         while self.mics:
@@ -287,6 +300,10 @@ class Server:
                             }
                         )
                     )
+                if mic.shown and now - mic.showed >= SHOWN_S - period / 2:
+                    # What the camera shows goes with the microphone of the moment, the latest of it once a
+                    # second: the model sees a second by the frame that came in it.
+                    pcm, mic.shown, mic.showed = pcm + mic.shown, b"", now
                 given.append((session, source, [(("bytes", pcm), 1)]))
             if given:
                 self.engine.append_all(given)
@@ -425,7 +442,7 @@ class Session:
             clock = self.clocks.get(e.stream)
             if clock is not None and time.monotonic() > clock.start + e.pos / clock.rate:
                 self.late += 1
-        else:
+        elif e.kind not in GOES_ON:
             self.over = e.kind
             self.close()
         return e

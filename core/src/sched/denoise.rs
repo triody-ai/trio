@@ -70,7 +70,7 @@ impl Denoise {
             *done = true;
             finished = true;
             *cond = None;
-            streams[main].close();
+            streams[main].end();
             free(pages, spec, arena);
         }
         Ok(Applied {

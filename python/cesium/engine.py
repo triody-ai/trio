@@ -23,12 +23,13 @@ import torch
 
 from ._core import PyScheduler, Refused
 from .arena import Arena
+from .events import GOES_ON
 from .journal import Journal
 from .pipeline import Pipeline
 from .stepper import Binding, Stepper
 from .worker import ProcessWorker, Workers
 
-#: An event, as a session's listener is handed one: an `Output`, a `Finished` or a `Failed` of events.py.
+#: An event, as a session's listener is handed one: an `Output`, a `Paused`, a `Finished` or a `Failed` of events.py.
 Event = tuple
 log = logging.getLogger("cesium")
 
@@ -56,13 +57,17 @@ def _arena_bytes(device: torch.device, memory: int | float) -> int:
 
 
 def chunk_for(steppers: list[Stepper], minimum: int = 2 << 20) -> int:
-    """The smallest power-of-two chunk that holds every stepper's largest page."""
-    largest = minimum
-    for s in steppers:
-        for size in (s.manifest.kv_page_bytes, s.manifest.state_pages and s.manifest.state_pages[0]):
-            if size:
-                largest = max(largest, size)
-    return 1 << (largest - 1).bit_length()
+    """The smallest chunk of whole pages of the steppers' largest that is at least `minimum`.  A chunk is cut into
+    whole pages of one class and what is left of it is nobody's: rounded up to a power of two, the chunk of an
+    8B decoder (a page of 2.25 MiB) was 4 MiB, and nearly half the arena lay empty behind its KV."""
+    sizes = [
+        size
+        for s in steppers
+        for size in (s.manifest.kv_page_bytes, s.manifest.state_pages and s.manifest.state_pages[0])
+        if size
+    ]
+    largest = max(sizes, default=minimum)
+    return largest * -(-minimum // largest)
 
 
 def _on(device: torch.device):
@@ -153,6 +158,7 @@ class Engine:
         self.core.hold(sessions)
         self.where: list[torch.device] = []  # stepper -> its device (a group's leader)
         self.groups: list[tuple[int, ...]] = []  # stepper -> its devices, by index
+        self.numbered: dict[object, int] = {}  # what runs steppers (`Journal.workers`) -> its number
         #: Per stepper: sessions over since its last step.  It drops them on its own thread, before its next
         #: step, so `end` never runs under a step that still has the session.
         self.ended: list[set[int]] = []
@@ -195,6 +201,9 @@ class Engine:
             if m.emit
             else None
         )
+        # What runs the stepper: a worker of its own, its devices', or (no overlap) the one thread.  The
+        # scheduler is told, by number: the steppers of a worker take turns, and a replay runs them so.
+        worker = len(self.steppers) if m.own_worker and self.overlap else group if self.overlap else 0
         sid = self.core.register(
             m.name,
             m.max_num_batched_tokens,
@@ -218,6 +227,9 @@ class Engine:
             chunk_rows=m.chunk_rows,
             chunk_tokens=list(m.chunk_tokens),
             position_rows=list(m.position_rows),
+            worker=self.numbered.setdefault(worker, len(self.numbered)),
+            emit_beside=m.emit_beside,
+            keep_prompt=m.keep_prompt,
         )
         assert sid == len(self.steppers)
         self.steppers.append(stepper)
@@ -225,8 +237,7 @@ class Engine:
         self.groups.append(group)
         self.ended.append(set())
         spec = (kv_class, kv_bytes, state_class, state_bytes, emit_class, m.emit or None)
-        # What runs the stepper, for a replay: a worker of its own, its devices', or (no overlap) the one thread.
-        self.core.workers[sid] = sid if m.own_worker and self.overlap else group if self.overlap else 0
+        self.core.workers[sid] = worker
         if self.processes is not None:
             took = self.processes.bind(sid, stepper, group, spec)
             log.info("%s bound on %s in %.1fs", m.name, self.on(sid), took)
@@ -381,7 +392,8 @@ class Engine:
             self.wake.notify()
 
     def close(self, session: int, stream: str) -> None:
-        """Nothing more comes on a stream the client gives: its readers finish what is there and end."""
+        """Nothing more comes on a stream the client gives: its readers finish what is there.  They end once every
+        stream the client gives is closed; until then what is appended to this one opens it again."""
         with self.wake:
             self.core.close(session, stream)
             self.wake.notify()
@@ -554,6 +566,6 @@ class Engine:
             cb = self.callbacks.get(session)
             if cb is not None:
                 cb(e)
-            if e.kind != "output":
+            if e.kind not in GOES_ON:
                 self.callbacks.pop(session, None)
                 self._end(session)

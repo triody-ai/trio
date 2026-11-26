@@ -41,7 +41,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from .calls import Line
-from .server import Server
+from .server import SHOWN_S, Server
 
 #: Seconds of audio a packet carries, the way down: WebRTC's usual.
 PTIME = 0.02
@@ -251,13 +251,15 @@ async def offer(server: Server, request: Request) -> Response:
         return refuse("the offer has no audio to call with")
 
     pc = RTCPeerConnection(await configuration(server))
-    voice, rate = Voice(server.sample_rate), server.sample_rate
+    voice, rate = Voice(server.sample_rate), server.heard_rate or server.sample_rate
     call = Call(server, pc, voice, session)
 
     @pc.on("track")  # said as the offer is read: before it is
     def heard(track) -> None:
         if track.kind == "audio":
             call.run(call.listen(track, Ear(rate)))
+        elif track.kind == "video" and hasattr(server.duplex, "picture"):
+            call.run(call.watch(track))
 
     @pc.on("datachannel")
     def opened(channel) -> None:
@@ -351,6 +353,24 @@ class Call:
                 pcm = ear.hear(await track.recv())
                 if pcm and self.line is not None and self.line.up:
                     self.line.heard(pcm)
+        except MediaStreamError:
+            pass
+
+    async def watch(self, track) -> None:
+        """The caller's camera, where the model sees.  A camera sends thirty frames a second and the model is
+        shown one: twice in the time between two it is shown, a frame is made what the model reads, off the
+        loop, and is the call's latest (`Server.beat` gives it with the microphone); the rest are let go as
+        they come."""
+        loop, last = asyncio.get_running_loop(), 0.0
+        try:
+            while True:
+                frame = await track.recv()
+                now = time.monotonic()
+                if self.line is None or not self.line.up or now - last < SHOWN_S / 2:
+                    continue
+                last = now
+                pixels = frame.to_ndarray(format="rgb24")
+                self.line.mic.shown = await loop.run_in_executor(None, self.server.duplex.picture, pixels)
         except MediaStreamError:
             pass
 

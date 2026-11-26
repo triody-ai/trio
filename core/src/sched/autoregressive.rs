@@ -32,20 +32,28 @@ impl Autoregressive {
         let StepOutput {
             sampled,
             elements: extras,
+            last,
         } = out;
+        // A node that reads a stream may say less than it was asked for, or nothing: that is its stop, and no
+        // position.
+        let silent = *sample && sampled.len() < *steps as usize && self.reading.is_some();
         if sampled.iter().any(Vec::is_empty) {
             return Err("an empty position".into());
         }
-        // The step num_computed_tokens the chunk and each sampled token but the last, as the next one's input.
-        self.num_computed_tokens += chunk.len() + sampled.len().saturating_sub(1);
+        // The step computed the chunk and each sampled token but the last, as the next one's input; and the
+        // last too where the node stopped after it, since it was the input of the step that said nothing.
+        self.num_computed_tokens += chunk.len()
+            + match silent {
+                true => sampled.len(),
+                false => sampled.len().saturating_sub(1),
+            };
         // Until the extras are pushed, the step's emit pages are ours to give back.
         let checked = (|| -> Result<(), &'static str> {
-            if *sample == sampled.is_empty() {
-                return Err(if *sample {
-                    "expected a token"
-                } else {
-                    "unexpected token"
-                });
+            if *sample && sampled.is_empty() && !silent {
+                return Err("expected a token");
+            }
+            if !*sample && !sampled.is_empty() {
+                return Err("unexpected token");
             }
             if sampled.len() > *steps as usize {
                 return Err("more tokens than the step's steps");
@@ -55,7 +63,7 @@ impl Autoregressive {
             }
             let total: u64 = extras.iter().map(|(_, len)| len).sum();
             match second {
-                None if !extras.is_empty() => {
+                None if !extras.is_empty() || last => {
                     return Err("node has no second output for extra elements")
                 }
                 Some(s) if total > streams[s].credit() => return Err("second output window full"),
@@ -73,6 +81,9 @@ impl Autoregressive {
                 .push(payload, len)
                 .expect("credit was checked");
         }
+        if let (true, Some(second)) = (last, second) {
+            streams[second].close();
+        }
         if let Some(f) = self.reading.as_mut() {
             // Every page the step took is an input position consumed, and a new piece to say.
             if !embeds.is_empty() {
@@ -80,22 +91,39 @@ impl Autoregressive {
                 f.said = 0;
                 f.stopped = false;
             }
+            f.stopped |= silent;
             consumed_input = Some(f.consumed);
         }
-        // Over when it has nothing left to say and nothing left to read: a node that reads a
-        // stream stops at a stop token until the stream brings more, and ends once it closed.
-        let drained = match (&node.inputs[..], self.reading.as_ref()) {
-            ([s, ..], Some(f)) => streams[*s].closed() == Some(f.consumed),
-            _ => true,
+        // A node that reads a stream stops at a stop token until the stream brings more.  Where the stream
+        // closed at what the node has read, the stop ends the node's stretch with it: its outputs close, and
+        // it is over if the stream has ended, and otherwise starts over from its prompt when the stream opens
+        // again.  A node that reads none has nothing to wait for: its stop is its end.
+        let (drained, ended) = match (&node.inputs[..], self.reading.as_ref()) {
+            ([s, ..], Some(f)) => {
+                let input = &streams[*s];
+                (
+                    input.stretch_end(f.stretch) == Some(f.consumed),
+                    input.ended(),
+                )
+            }
+            _ => (true, true),
         };
+        let through = (self.say(sampled, spec, &mut streams[main])? || silent) && drained;
         // A node asked for no tokens is over once its whole prompt has run.
-        let over = self.say(sampled, spec, &mut streams[main], drained)?
+        let over = (through && ended)
+            || (self.sampling.max_new > 0 && self.generated >= self.sampling.max_new)
             || (self.sampling.max_new == 0 && self.num_computed_tokens == self.tokens.len());
         if over {
             self.done = true;
             finished = true;
-            for &s in &node.outputs {
-                streams[s].close();
+        } else if through {
+            self.rest(spec, arena)?;
+        }
+        for &s in &node.outputs {
+            match (over, through) {
+                (true, _) => streams[s].end(),
+                (false, true) => streams[s].close(),
+                (false, false) => {}
             }
         }
         self.publish(spec, arena);
@@ -107,15 +135,13 @@ impl Autoregressive {
     }
 
     /// The positions a step sampled are said: each is the node's next token, pushed on its first output with what
-    /// rides with it.  Whether the node has said its last: a stop token with nothing left to read, or as many
-    /// tokens as it was asked for.  What a batch of several steps sampled past either, or past a stop token
-    /// that ends a piece, is not said.
+    /// rides with it.  Whether the last of them said is a stop token.  What a batch of several steps sampled
+    /// past a stop token, or past as many tokens as the node was asked for, is not said.
     fn say(
         &mut self,
         sampled: Vec<Vec<i32>>,
         spec: &Manifest,
         out: &mut Stream,
-        drained: bool,
     ) -> Result<bool, String> {
         for values in sampled {
             let t = values[0];
@@ -139,14 +165,49 @@ impl Autoregressive {
                 f.said += 1;
                 f.stopped |= stop;
             }
-            if (stop && drained) || self.generated >= self.sampling.max_new {
+            if stop {
                 return Ok(true);
             }
-            if stop {
+            if self.generated >= self.sampling.max_new {
                 break;
             }
         }
         Ok(false)
+    }
+
+    /// The stretch of its input the node was reading is over, and the node with it until the input opens again:
+    /// it goes back to its prompt, the pages of what it read and said since go back to the arena, and it waits
+    /// as it did when it was opened.  A prompt whose pages a window of context has let go is computed again,
+    /// which a prompt made of the input's pages cannot be: those are gone.
+    pub(super) fn rest(&mut self, spec: &Manifest, arena: &mut Arena) -> Result<(), String> {
+        let r = self
+            .reading
+            .as_mut()
+            .expect("only a node that reads a stream rests");
+        r.stretch += 1;
+        r.said = 0;
+        r.stopped = true;
+        self.tokens.truncate(r.prompt);
+        let (class, tpp) = spec.kv();
+        if self.base > 0 || spec.state_pages.is_some() {
+            if r.warmup > 0 {
+                return Err("a prompt read from a stream cannot be computed again".into());
+            }
+            self.num_computed_tokens = 0;
+            self.base = 0;
+            if let Some((state_class, _)) = spec.state_pages {
+                for p in self.state.drain(..) {
+                    arena.free(state_class, p);
+                }
+            }
+        }
+        self.num_computed_tokens = self.num_computed_tokens.min(r.prompt);
+        let need = self.num_computed_tokens.div_ceil(tpp as usize);
+        for p in self.pages.drain(need.min(self.pages.len())..) {
+            arena.free(class, p);
+        }
+        self.indexed = self.indexed.min(need);
+        Ok(())
     }
 
     /// The blocks the node has now computed whole are published to the content index, where a node with the same
@@ -177,14 +238,21 @@ impl Autoregressive {
             self.free(spec, arena);
         } else if spec.sliding_window > 0 {
             // The next step, at position `num_computed_tokens`, attends to the `sliding_window` positions ending
-            // with its own: the pages wholly before those go back.
+            // with its own: the pages wholly before those go back.  But for the prompt's, where they are
+            // kept: those stay at the front of the table, and the window's follow them.  A page's keys are
+            // what they were made as, wherever in the table the page is.
             let first =
                 (self.num_computed_tokens + 1).saturating_sub(spec.sliding_window as usize) / tpp;
-            let have = self.base / tpp;
-            for p in self.pages.drain(..first.saturating_sub(have)) {
+            let pinned = match spec.keep_prompt {
+                true => prompt_of(&self.tokens, self.generated, &self.reading).div_ceil(tpp),
+                false => 0,
+            };
+            // Until the window has left the prompt's pages nothing has gone, and `base` is 0.
+            let gone = first.saturating_sub(self.base / tpp + pinned);
+            for p in self.pages.drain(pinned..pinned + gone) {
                 arena.free(class, p);
             }
-            self.base = first.max(have) * tpp;
+            self.base += gone * tpp;
         }
     }
 
@@ -215,14 +283,18 @@ impl Autoregressive {
             let (_, input) = input_of(session, n);
             let ready = if let Some(scope) = holes(tokens, *num_computed_tokens, reading) {
                 // Placeholders run as far as their positions have come, a chunk at a time.
-                arrived(&tokens[..scope], *num_computed_tokens, input.head()) > *num_computed_tokens
+                arrived(
+                    &tokens[..scope],
+                    *num_computed_tokens,
+                    input.head() - reading.consumed,
+                ) > *num_computed_tokens
             } else if !reading.quiet(spec.per_element) {
                 // It has more to say of what it read.
                 true
             } else {
                 // Its piece is said: the next position, or, the input over, it pads to a stop.
                 input.head() > reading.consumed
-                    || (input.closed() == Some(reading.consumed)
+                    || (input.stretch_end(reading.stretch) == Some(reading.consumed)
                         && reading.consumed > 0
                         && !reading.stopped)
             };
@@ -271,14 +343,11 @@ impl Autoregressive {
         };
         let (tokens, computed) = (&self.tokens, self.num_computed_tokens);
         if let Some(scope) = holes(tokens, computed, reading) {
-            let end =
-                (computed + room as usize).min(arrived(&tokens[..scope], computed, input.head()));
-            let count = |range: &[i32]| range.iter().filter(|&&t| t < 0).count() as u64;
-            let pages = pages_at(
-                input,
-                count(&tokens[..computed]),
-                count(&tokens[computed..end]),
-            );
+            // The positions it has read are the placeholders it has computed: the next is its next page.
+            let pending = input.head() - reading.consumed;
+            let end = (computed + room as usize).min(arrived(&tokens[..scope], computed, pending));
+            let holes = tokens[computed..end].iter().filter(|&&t| t < 0).count() as u64;
+            let pages = pages_at(input, reading.consumed, holes);
             (pages, Some(end))
         } else if spec.per_element == 1 && input.head() > reading.consumed {
             (pages_at(input, reading.consumed, 1), None)
@@ -303,6 +372,13 @@ impl Autoregressive {
         let (embeds, chunk_end) = match pipeline.nodes[n].inputs.first() {
             Some(&input) => self.reads(spec, &streams[input], room),
             None => (Vec::new(), None),
+        };
+        // Whether the stretch of its input ends with what this step reads: nothing more is to come of it.
+        let last = match (pipeline.nodes[n].inputs.first(), &self.reading) {
+            (Some(&input), Some(r)) => {
+                streams[input].stretch_end(r.stretch) == Some(r.consumed + embeds.len() as u64)
+            }
+            _ => false,
         };
         self.resume(spec, arena);
         let Autoregressive {
@@ -332,10 +408,20 @@ impl Autoregressive {
             None => (tokens.len() - *num_computed_tokens).min(room as usize),
         };
         let end = *num_computed_tokens + n_tok;
-        // A decode step may run several steps, each sampled token the next one's input.
-        let decode = n_tok == 1 && *generated > 0 && end == tokens.len() && reading.is_none();
+        // A decode step may run several steps, each sampled token the next one's input.  So may a node that
+        // reads a stream while it says its piece of what it read: as many as are left of the piece, or as its
+        // stepper runs if it says until it stops.
+        let decode = n_tok == 1 && *generated > 0 && end == tokens.len() && embeds.is_empty();
+        let piece = match reading {
+            Some(r) if spec.per_element > 0 => spec.per_element.saturating_sub(r.said),
+            _ => u32::MAX,
+        };
         let steps = if decode && sampling.repetition_penalty == 1.0 {
-            let mut k = spec.decode_steps.min(sampling.max_new - *generated).max(1);
+            let mut k = spec
+                .decode_steps
+                .min(sampling.max_new - *generated)
+                .min(piece)
+                .max(1);
             if let Some(&second) = outputs.get(1) {
                 let credit = streams[second]
                     .credit()
@@ -401,10 +487,11 @@ impl Autoregressive {
             sample,
             sampling: sampling.clone(),
             generated: *generated,
-            warmup: reading.as_ref().map_or(0, |f| f.warmup),
+            warmup: reading.as_ref().map_or(0, |f| u64::from(f.warmup)),
             emit,
             decode_steps: steps,
             context,
+            last,
             cond: cond.clone(),
         };
         Some((kind, res))
@@ -421,7 +508,8 @@ impl Autoregressive {
     }
 
     /// A node as it stands before its first step: its prompt, which it must have (with -1 where a page of the
-    /// stream it reads goes), and what its pages will be found by in the index.
+    /// stream it reads goes; a node that reads a stream may say it has none), and what its pages will be found
+    /// by in the index.
     pub(super) fn open(
         node: &Node,
         stepper: StepperId,
@@ -439,15 +527,17 @@ impl Autoregressive {
         let (tokens, reading) = match (reads, prompt) {
             (false, Some(Payload::Tokens(t))) if !t.is_empty() => (t.clone(), None),
             // Tokens, with -1 where a page of the stream it reads goes, if any: a prompt
-            // may be whole before the first element is read.
-            (true, Some(Payload::Tokens(t))) if !t.is_empty() => (
+            // may be whole before the first element is read.  And it may be said to be empty: what
+            // the node reads is then all it starts from.
+            (true, Some(Payload::Tokens(t))) => (
                 t.clone(),
                 Some(Reading {
                     prompt: t.len(),
-                    warmup: t.iter().filter(|&&x| x < 0).count() as u64,
+                    warmup: t.iter().filter(|&&x| x < 0).count() as u32,
                     consumed: 0,
                     said: 0,
                     stopped: false,
+                    stretch: 0,
                 }),
             ),
             _ => return Err(format!("node {} needs a prompt of tokens", node.name)),
@@ -561,8 +651,9 @@ impl Autoregressive {
             }
         }
         let (class, tpp) = spec.kv();
-        if *num_computed_tokens < *base {
-            // Before what a context bound kept: from the start again.
+        if *num_computed_tokens < *base || (spec.keep_prompt && *base > 0) {
+            // Before what a context bound kept, or into a table that is no longer one run of positions: from
+            // the start again.
             *num_computed_tokens = 0;
             *base = 0;
             for p in pages.drain(..) {

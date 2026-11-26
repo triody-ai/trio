@@ -6,6 +6,11 @@
 //! drops everything from a position on, so a consumer that changes its mind
 //! (barge-in, rejected speculation) needs no special machinery.
 //!
+//! A stream closes when nothing more comes, and what is pushed after that
+//! opens it again: a turn of a conversation is a stretch of a stream from
+//! where it opened to where it closed.  Where it closed is kept, each time,
+//! so that a reader behind the writer still ends its stretch there.
+//!
 //! A stream with a clock tells time: position `p` is due at `start + p /
 //! rate`.  The scheduler reads its deadlines from that time, less the
 //! clock's lead, and orders by them.
@@ -65,8 +70,11 @@ pub struct Stream {
     keeps: Vec<u64>,
     /// Per consumer: done reading; it no longer holds anything back.
     released: Vec<bool>,
-    /// Where the stream closed: nothing more is appended.
-    closed: Option<u64>,
+    /// Where the stream closed, each time it did, in order: the stretches it came in end there.  It is
+    /// closed now when the last is its head.
+    ends: Vec<u64>,
+    /// It has ended: it is closed, and nothing opens it again.
+    over: bool,
     pub clock: Option<Clock>,
 }
 
@@ -80,7 +88,8 @@ impl Stream {
             cursors: vec![0; consumers],
             keeps: vec![0; consumers],
             released: vec![false; consumers],
-            closed: None,
+            ends: Vec::new(),
+            over: false,
             clock,
         }
     }
@@ -110,8 +119,10 @@ impl Stream {
         self.buffer - (self.head - self.tail())
     }
 
+    /// Positions behind what is there.  On a stream that closed they open it again, a new stretch; on one that
+    /// has ended there is no room for them.
     pub fn push(&mut self, payload: Payload, len: u64) -> Result<u64, Full> {
-        if self.closed.is_some() || len > self.credit() {
+        if self.over || len > self.credit() {
             return Err(Full);
         }
         let pos = self.head;
@@ -120,14 +131,39 @@ impl Stream {
         Ok(pos)
     }
 
-    /// Nothing more comes: the stream ends at its head.
+    /// Nothing more comes, until something does: the stretch ends at the stream's head.
     pub fn close(&mut self) {
-        self.closed = Some(self.head);
+        if self.closed().is_none() {
+            self.ends.push(self.head);
+        }
     }
 
-    /// Where the stream ended, once it is closed.
+    /// Nothing more comes, ever: the stream has ended at its head.
+    pub fn end(&mut self) {
+        self.close();
+        self.over = true;
+    }
+
+    /// Whether the stream has ended.
+    pub fn ended(&self) -> bool {
+        self.over
+    }
+
+    /// Where the stream closed, while it is closed: its head.
     pub fn closed(&self) -> Option<u64> {
-        self.closed
+        self.ends.last().copied().filter(|&e| e == self.head)
+    }
+
+    /// Where the stream closed for the `i`-th time, if it has: the end of its `i`-th stretch.
+    pub fn stretch_end(&self, i: u32) -> Option<u64> {
+        self.ends.get(i as usize).copied()
+    }
+
+    /// The stretches that have ended at or before `pos`, one that ended at the head of a closed stream aside:
+    /// those a reader at `pos` has read to the end.
+    pub fn stretches_by(&self, pos: u64) -> u32 {
+        let through = |&&e: &&u64| e < pos || (e == pos && e < self.head);
+        self.ends.iter().filter(through).count() as u32
     }
 
     pub fn cursor(&self, consumer: usize) -> u64 {
@@ -141,7 +177,7 @@ impl Stream {
 
     /// Whether `consumer` has seen everything and the stream is closed.
     pub fn drained(&self, consumer: usize) -> bool {
-        self.closed == Some(self.cursors[consumer])
+        self.closed() == Some(self.cursors[consumer])
     }
 
     /// Elements that end after the consumer's cursor, oldest first.
@@ -219,7 +255,10 @@ impl Stream {
         self.head = dropped
             .last()
             .map_or(self.head.min(pos), |e| e.pos.min(pos));
-        self.closed = None;
+        // What closed at or after the cut closed something that is no longer there.
+        let head = self.head;
+        self.ends.retain(|&e| e < head);
+        self.over = false;
         for c in &mut self.cursors {
             *c = (*c).min(self.head);
         }
@@ -348,14 +387,57 @@ mod tests {
     }
 
     #[test]
-    fn close_blocks_pushes_and_reports_drained() {
+    fn a_closed_stream_reports_drained() {
         let mut s = Stream::new(8, 1, None);
         s.push(tokens(&[1]), 1).unwrap();
         s.close();
-        assert_eq!(s.push(tokens(&[2]), 1), Err(Full));
+        assert_eq!(s.closed(), Some(1));
         assert!(!s.drained(0));
         s.advance(0, 1, 0);
         assert!(s.drained(0));
+    }
+
+    #[test]
+    fn a_push_opens_a_closed_stream_again_and_where_it_closed_is_kept() {
+        let mut s = Stream::new(8, 1, None);
+        s.push(tokens(&[1, 2]), 2).unwrap();
+        s.close();
+        s.close();
+        assert_eq!(
+            (s.stretch_end(0), s.stretch_end(1)),
+            (Some(2), None),
+            "closed once, however often it is said"
+        );
+        assert_eq!(s.push(tokens(&[3]), 1), Ok(2));
+        assert_eq!(s.closed(), None, "open again");
+        assert_eq!(
+            s.stretch_end(0),
+            Some(2),
+            "a reader behind still ends its stretch there"
+        );
+        s.close();
+        assert_eq!((s.stretch_end(1), s.closed()), (Some(3), Some(3)));
+        // A reader at 2 has read the first stretch through; one at 3 has not read the second through
+        // until it takes the step that ends it.
+        assert_eq!(
+            (s.stretches_by(1), s.stretches_by(2), s.stretches_by(3)),
+            (0, 1, 1)
+        );
+    }
+
+    #[test]
+    fn truncation_forgets_where_the_stream_closed_after_the_cut() {
+        let mut s = Stream::new(8, 1, None);
+        s.push(tokens(&[1, 2]), 2).unwrap();
+        s.close();
+        s.push(tokens(&[3]), 1).unwrap();
+        s.push(tokens(&[4]), 1).unwrap();
+        s.close();
+        s.truncate(3);
+        assert_eq!(
+            (s.stretch_end(0), s.stretch_end(1), s.closed()),
+            (Some(2), None, None)
+        );
     }
 
     #[test]

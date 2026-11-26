@@ -34,6 +34,24 @@ def capturing(graph: torch.cuda.CUDAGraph, device: torch.device, pool=None):
     return torch.cuda.graph(graph, pool=pool, stream=_capture_cuda_streams[index])
 
 
+class Captured:
+    """A function of tensors as a CUDA graph over tensors of its own: `inputs` are filled where they are, and
+    a call replays it and gives what it gave, which the next call writes over."""
+
+    def __init__(self, forward, inputs: tuple[torch.Tensor, ...], pool=None):
+        self.inputs, device = inputs, inputs[0].device
+        forward(*inputs)  # warm up kernels and autotuning outside the capture
+        torch.cuda.synchronize(device)
+        self.graph = torch.cuda.CUDAGraph()
+        with capturing(self.graph, device, pool):
+            self.outputs = forward(*inputs)
+        self.graph.replay()  # the first replay uploads the graph: here, not on a call
+
+    def __call__(self):
+        self.graph.replay()
+        return self.outputs
+
+
 class DecodeGraphs:
     def __init__(
         self,
@@ -310,8 +328,8 @@ class PrefillGraphs:
             p = np.arange(r.start, r.start + lens[i])
             pos[s:e] = p
             tables[i, : len(r.pages)] = r.pages
-            page[s:e] = tables[i, p // self.tpp]
-            seq[i] = r.start + lens[i]
+            page[s:e] = tables[i, (p - r.base) // self.tpp]
+            seq[i] = r.start + lens[i] - r.base
         seq[B] = n - T  # the padding's row, at position 0 of the scratch page; the rest are empty
         slots = np.stack((page // self.ppc, page % self.ppc, pos % self.tpp), 1)
         sampling = [int(cu[i + 1]) - 1 for i, r in enumerate(steps) if r.sample]

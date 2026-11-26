@@ -31,10 +31,11 @@ impl Scheduler {
     /// no session the door let in is short of memory for another's sake.
     ///
     /// Nor can it wait for time.  The world's clock has a beat, the time between two steps it asks for
-    /// (`beat`), and in a beat every session's step has to run through every stepper once (`round`).  A
-    /// session with which the round is predicted not to fit would fall behind a little more every beat, and
-    /// take every other with it: it is not let in.  This is what the cost model can foresee, a machine with
-    /// no time left; it does not foresee a step that stalls, and where it has no samples it foresees nothing.
+    /// (`beat`), and in a beat every session's step has to run through every stepper once (`round`): the
+    /// steppers of a worker one after another, the workers at once.  A session with which the round is
+    /// predicted not to fit would fall behind a little more every beat, and take every other with it: it is
+    /// not let in.  This is what the cost model can foresee, a machine with no time left; it does not
+    /// foresee a step that stalls, and where it has no samples it foresees nothing.
     fn admit(&self, session: &Session) -> Result<(), Refusal> {
         if self.shut {
             return Err(Refusal::Closing);
@@ -80,8 +81,9 @@ impl Scheduler {
     }
 
     /// Seconds a round is predicted to take with `session` in it: a step of each stepper the session runs
-    /// through, with a row of every node that is open on it and of the session's own.  None where a stepper
-    /// has no prediction yet.
+    /// through, with a row of every node that is open on it and of the session's own.  The steppers of a
+    /// worker take turns and their steps add up; workers run at once, and the round is the longest's.  None
+    /// where a stepper has no prediction yet.
     fn round(&self, session: &Session) -> Option<f64> {
         let mut rows = vec![Resource::default(); self.steppers.len()];
         for s in self.sessions.values().chain([session]) {
@@ -92,10 +94,12 @@ impl Scheduler {
         let mut through = session.steppers.clone();
         through.sort_unstable();
         through.dedup();
-        through
-            .into_iter()
-            .map(|stepper| self.steppers[stepper].predict(rows[stepper]))
-            .sum()
+        let mut workers: HashMap<u32, f64> = HashMap::new();
+        for stepper in through {
+            let state = &self.steppers[stepper];
+            *workers.entry(state.spec.worker).or_default() += state.predict(rows[stepper])?;
+        }
+        workers.into_values().reduce(f64::max)
     }
 
     /// Pages `session` may still take, by class, wherever a manifest bounds what a node holds: a window of KV,
@@ -256,15 +260,18 @@ impl Scheduler {
             };
             streams.push(stream);
         }
-        Ok(Session {
-            pipeline,
+        let mut session = Session {
             steppers,
             nodes,
             streams,
             arrival: now_ns,
             seq: self.next_seq,
             failed: false,
-        })
+            told: vec![0; pipeline.outputs.len()],
+            pipeline,
+        };
+        end_given(&mut session);
+        Ok(session)
     }
 
     /// The pipeline session `id` runs on.
@@ -280,8 +287,10 @@ impl Scheduler {
         s: usize,
         elements: &[(Payload, u64)],
     ) -> Result<(), String> {
+        // A stream the client closed opens again with what it gives next, until it has closed all it gives:
+        // then they have ended, and the session ends on what it was given.
         let (name, stream) = Self::given(self.sessions.get_mut(&id), s)?;
-        if stream.closed().is_some() {
+        if stream.ended() {
             return Err(format!("stream {name} is closed"));
         }
         let total: u64 = elements.iter().map(|(_, len)| len).sum();
@@ -299,13 +308,19 @@ impl Scheduler {
         Ok(())
     }
 
-    /// Nothing more comes on a stream the client gives: its readers finish what is there and end.
+    /// Nothing more comes on a stream the client gives, for now: its readers finish what is there.  They end
+    /// once the client has closed every stream it gives; until then what it appends opens the stream again.
     pub fn close(&mut self, id: SessionId, s: usize) -> Result<(), String> {
         let (name, stream) = Self::given(self.sessions.get_mut(&id), s)?;
         if stream.closed().is_some() {
             return Err(format!("stream {name} is already closed"));
         }
         stream.close();
+        end_given(
+            self.sessions
+                .get_mut(&id)
+                .expect("its stream was just closed"),
+        );
         Ok(())
     }
 
