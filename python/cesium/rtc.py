@@ -271,7 +271,7 @@ async def offer(server: Server, request: Request) -> Response:
     def heard(track) -> None:
         if track.kind == "audio":
             call.run(call.listen(track, Ear(rate)))
-        elif track.kind == "video" and hasattr(server.served.duplex, "picture"):
+        elif track.kind == "video" and server.served.duplex.sees:
             call.run(call.watch(track))
 
     @pc.on("datachannel")

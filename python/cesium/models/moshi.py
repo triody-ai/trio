@@ -483,6 +483,8 @@ class Moshi(Stepper):
         }
         #: A frame of the model's audio leaves for every frame of microphone, on the microphone's clock.
         self.paced = True
+        #: It is sent audio alone: a call has no camera to show it.
+        self.sees = False
         #: The token that ends a conversation, and the text's default sampling.
         self.end_token = self.cfg.text_initial
         self.sampling = {**SAMPLING, "eos": [self.end_token]}

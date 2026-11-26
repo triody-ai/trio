@@ -53,6 +53,9 @@ class Duplex:
     #: The call's audio is not a frame out for a frame in: a second is answered with a second of sound when the
     #: model speaks and with nothing when it listens, so what it says is dated by the microphone alone.
     paced = False
+    #: A call may show it what a camera shows: an image as an event carries one (`frame`), or the pixels of a
+    #: video track (`picture`), either made the frame the eye reads.
+    sees = True
 
     def __init__(self, hear: Hear, omni: Omni, speech: Speech, speak: Wave):
         self.hear, self.omni, self.speech, self.speak = hear, omni, speech, speak

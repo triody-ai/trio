@@ -103,7 +103,7 @@ class Line:
             "output_audio": {"rate": self.served.sample_rate},
             # What a call may be asked beside: to be shown what a camera shows, so many times a second
             # (`input_image_buffer.append`), and to stop speaking (`response.cancel`).
-            "video": {"rate": 1 / SHOWN_S} if hasattr(self.served.duplex, "frame") else None,
+            "video": {"rate": 1 / SHOWN_S} if self.served.duplex.sees else None,
             "cancel": not self.served.duplex.paced,
         }
         await self.wire.send_text(json.dumps({"type": "session.created", "session": session}))
@@ -133,7 +133,7 @@ class Line:
             await self.hear(msg)
         elif kind == "input_audio_buffer.commit" and on_a_call:
             self.hang_up()
-        elif kind == "input_image_buffer.append" and on_a_call and hasattr(self.duplex, "frame"):
+        elif kind == "input_image_buffer.append" and on_a_call and self.duplex.sees:
             await self.see(msg)
         elif kind == "response.cancel" and on_a_call and not self.duplex.paced:
             await self.cancel()
