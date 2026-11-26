@@ -385,8 +385,9 @@ def test_a_call_turning_as_it_was_told_has_not_missed_again():
 
 
 def test_calls_out_of_step_are_given_on_one_beat():
-    """Three callers who picked up 23 ms apart and send 20 ms at a time.  Each is dated on its first beat, and
-    from then on a beat gives the engine a frame from every one of them together, one append for all."""
+    """Three callers who picked up 23 ms apart and send 20 ms at a time.  Once all three have begun, a beat gives
+    the engine a frame from every one of them together, one append for all, at one reading of the clock: what
+    the scheduler dates them by."""
     import asyncio
     import time
     from types import SimpleNamespace
@@ -396,10 +397,9 @@ def test_calls_out_of_step_are_given_on_one_beat():
     from cesium.models.moshi import FRAME
 
     frame = 2 * FRAME
-    appends, clocks, said = [], [], []
+    appends, said = [], []
     engine = SimpleNamespace(
-        append_all=lambda given: appends.append((time.monotonic(), [s for s, _, _ in given])),
-        clock=lambda session, stream, clock: clocks.append((session, stream)),
+        append_all=lambda given, at: appends.append((at, [s for s, _, _ in given])) or [],
     )
     server = SimpleNamespace(
         mics={},
@@ -440,7 +440,6 @@ def test_calls_out_of_step_are_given_on_one_beat():
     assert len(whole) >= 3 and all(sorted(s) == [1, 2, 3] for s in whole)  # every beat, once all three have begun
     times = [t for t, sessions in appends if len(sessions) == 3]
     assert all(abs((b - a) - 0.08) < 0.02 for a, b in zip(times, times[1:]))  # a beat a frame time
-    assert sorted(clocks) == sorted((s, stream) for s in (1, 2, 3) for stream in ("mic", "mimi_dec.pcm"))
     # Each is told where its audio starts when its clock does, and again whenever a late packet moves it.
     assert {s for s, _ in said} == {1, 2, 3} and all(-240 <= ms <= 80 for _, ms in said)
 
@@ -462,7 +461,7 @@ def test_a_call_that_listens_is_brought_to_the_beat():
     frame, period = 2 * FRAME, 0.08
     came, taken, told = {}, [], []
     engine = SimpleNamespace(
-        append_all=lambda given: taken.append((time.monotonic(), [s for s, _, _ in given])), clock=lambda *a: None
+        append_all=lambda given, at: taken.append((time.monotonic(), [s for s, _, _ in given])) or []
     )
     server = SimpleNamespace(
         mics={},
@@ -533,12 +532,11 @@ def test_a_call_that_listens_is_brought_to_the_beat():
     assert 1 <= len(told) <= 9  # told, and then left alone
 
 
-def test_a_call_that_misses_a_beat_takes_its_clock_with_it():
-    """A call's clock says frame f is given at its start and f beats, and answered a beat later.  A beat that goes
-    without the call (its frame came late) breaks that for the rest of the call: every frame after is given a
-    beat later than the clock says, so each would be due before it could be answered.  The scheduler would take
-    the call to be late for good and stop holding a batch for it, and what the wire was late by would be counted
-    the engine's.  The clock moves with the call instead, by the beats that went without it."""
+def test_a_call_is_read_against_the_clocks_the_scheduler_gave_it():
+    """When a call's frames are given is what the scheduler dates it by, and it says so: where the call's clocks
+    start, at its first beat, and where they start now when a beat went without it.  The server reads the call
+    against what it was told: the time each beat's frames were given at is one reading of the clock, and the
+    call as the server holds it has the clocks, and the count of the beats it missed."""
     import asyncio
     import time
     from types import SimpleNamespace
@@ -548,12 +546,14 @@ def test_a_call_that_misses_a_beat_takes_its_clock_with_it():
     from cesium.models.moshi import FRAME
 
     frame, period = 2 * FRAME, FRAME / 24000
-    dated, given = [], []
-    engine = SimpleNamespace(
-        append_all=lambda frames: given.append(time.monotonic()),
-        clock=lambda session, stream, clock: dated.append((stream, clock)),
-    )
-    call = SimpleNamespace(clocks={}, slipped=0)  # the call as the server holds it: what reads it is told too
+    given, told = [], []
+
+    def append_all(frames, at):
+        """The scheduler's part, as it would say it: dated at the first beat, moved a period at the sixth."""
+        given.append(at)
+        return {1: [(7, (at + period, 0))], 6: [(7, (given[0] + 2 * period, 1))]}.get(len(given), [])
+
+    call = SimpleNamespace(dated=lambda start, slipped: told.append((start, slipped)))
     server = SimpleNamespace(
         mics={},
         held={7: call},
@@ -565,7 +565,7 @@ def test_a_call_that_misses_a_beat_takes_its_clock_with_it():
             duplex=SimpleNamespace(paced=True),
             duplex_pipeline=pipeline.personaplex(),
         ),
-        engine=engine,
+        engine=SimpleNamespace(append_all=append_all),
         beating=None,
     )
 
@@ -583,17 +583,8 @@ def test_a_call_that_misses_a_beat_takes_its_clock_with_it():
         await beat
 
     asyncio.run(run())
-    clocks = [clock for stream, clock in dated if stream == "mimi_dec.pcm"]
-    assert [stream for stream, _ in dated] == ["mic", "mimi_dec.pcm"] * 2  # dated once, and moved once
-    assert abs(clocks[1].start - clocks[0].start - period) < 1e-9 and (clocks[1].rate, clocks[1].lead) == (
-        clocks[0].rate,
-        clocks[0].lead,
-    )
-    assert call.clocks["mimi_dec.pcm"] == clocks[1] and call.slipped == 1
-    # By the clock it has now, every frame it gave since is answered a beat after it was given: frame f, given
-    # at the f-th time anything was, is due within a beat's jitter of a frame time later.
-    assert len(given) == 11
-    assert all(abs(clocks[1].start + f * period - (at + period)) < 0.03 for f, at in enumerate(given) if f >= 5)
+    assert len(given) == 11 and given == sorted(given)  # eleven beats had a frame, each given at its own time
+    assert told == [(given[0] + period, 0), (given[0] + 2 * period, 1)]
 
 
 def test_a_beat_missed_is_made_good():

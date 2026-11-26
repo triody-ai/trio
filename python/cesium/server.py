@@ -209,29 +209,15 @@ class Server:
         self.asking = None
 
     async def beat(self) -> None:
-        """The calls' one clock.  A frame time has a beat, and on it every call gives the frame it has: they go to
+        """The calls' one beat.  A frame time has a beat, and on it every call gives the frame it has: they go to
         the engine together and are one batch, whenever each caller picked up and however its packets came.
-        Nothing is asked of a client but its audio.  Runs while there are calls."""
+        When a call's frames are given is what the scheduler dates the call by (`Engine.append_all`): this says
+        when, and how the wire lies against it.  Nothing is asked of a client but its audio.  Runs while there
+        are calls."""
         served = self.served
         frame, rate = served.frame, served.heard_rate or served.sample_rate
         period = frame / rate
-        source, audio = served.duplex_pipeline.inputs[0].name, _audio(served.duplex_pipeline)
-        # What the model says is dated with the microphone where a frame of it leaves for every frame heard;
-        # where it does not (a model that answers a second with a second of sound, or with nothing), what it
-        # says is due when what it was made of is, and has no clock of its own.
-        paced = served.duplex.paced
-
-        def date(session: int, mic: Mic, clock: Clock, slipped: int = 0) -> None:
-            """The call's clock, for the engine and for whoever reads the call."""
-            mic.clock = clock
-            self.engine.clock(session, source, clock)
-            if paced:
-                self.engine.clock(session, audio, clock)
-            if (call := self.held.get(session)) is not None:
-                call.slipped += slipped
-                if paced:
-                    call.clocks[audio] = clock
-
+        source = served.duplex_pipeline.inputs[0].name
         n = int((time.monotonic() - self.epoch) / period) + 1
         while self.mics:
             await asyncio.sleep(max(0.0, self.epoch + n * period - time.monotonic()))
@@ -240,21 +226,8 @@ class Server:
                 pcm, moved = mic.take()
                 if pcm is None:
                     continue
-                if mic.heard == 1:
-                    # The call's clock starts on its first beat: frame f is given at start + f periods and its
-                    # answer is due a period later.  The lead is the wire's (8 ms to a client beside the engine,
-                    # measured): the answer is to be heard by then, not made by then.
-                    date(session, mic, Clock(now + period, 1 / period, lead=period / 8))
-                elif (slipped := round((now + period - mic.clock.start) / period) - (mic.heard - 1)) > 0:
-                    # A beat went without the call (its frame came late, or the beat itself did), so this frame
-                    # is given that much later than its clock said, and every frame after it.  The clock is the
-                    # call's and moves with it.  Left where it was, each of the call's frames would be due
-                    # before it could be answered: the scheduler would stop holding a batch for a call it took
-                    # to be late already, and what the wire was late by would be counted the engine's for the
-                    # rest of the call.
-                    date(session, mic, replace(mic.clock, start=mic.clock.start + slipped * period), slipped)
                 if moved or mic.heard == 1:
-                    # Where the call's audio is on that clock: this much silence is in it, so its frames end
+                    # Where the call's audio is on its clock: this much silence is in it, so its frames end
                     # that long before the ones the client counts.  Said whenever it changes.
                     asyncio.ensure_future(
                         mic.say(
@@ -284,7 +257,11 @@ class Server:
                     pcm, mic.shown, mic.showed = pcm + mic.shown, b"", now
                 given.append((session, source, [(("bytes", pcm), 1)]))
             if given:
-                self.engine.append_all(given)
+                # A call whose clocks this set (its first beat) or moved (a beat went without it) is read
+                # against them from here on.
+                for session, (start, slipped) in self.engine.append_all(given, at=now):
+                    if (call := self.held.get(session)) is not None:
+                        call.dated(start, slipped)
             n = max(n + 1, int((time.monotonic() - self.epoch) / period) + 1)
         self.beating = None
 
@@ -389,8 +366,10 @@ class Session:
         self.over: str | None = None  # how it ended, once its last event has been read: "finished" or "failed"
         self.open = False  # the engine has it, under `id`
         self.line = None  # a call's wire (`calls.Line`): where the server says what it has to say to it
-        #: Its streams' clocks, by name: an element read after its time is late.  A call's is set at its first frame.
+        #: Its streams' clocks, by name: an element read after its time is late.  One with no start keeps the
+        #: world's pace, and is known once the scheduler has dated the session (`dated`).
         self.clocks: dict[str, Clock] = dict(clocks or {})
+        self.paced = [stream for stream, clock in self.clocks.items() if clock.start is None]
         self.began, self.positions, self.late = time.monotonic(), 0, 0
         self.slipped = 0  # a call: beats that went without it, each of which moved its clock a frame time
         self.request = front.request.get()  # the request it was opened for, by name
@@ -414,12 +393,19 @@ class Session:
         if e.kind == "output":
             self.positions += 1
             clock = self.clocks.get(e.stream)
-            if clock is not None and time.monotonic() > clock.start + e.pos / clock.rate:
+            if clock is not None and clock.start is not None and time.monotonic() > clock.start + e.pos / clock.rate:
                 self.late += 1
         elif e.kind not in GOES_ON:
             self.over = e.kind
             self.close()
         return e
+
+    def dated(self, start: float, slipped: int) -> None:
+        """The scheduler set the clocks that keep the world's pace, or moved them: they start at `start`, and
+        `slipped` beats went without the session since they last were."""
+        self.slipped += slipped
+        for stream in self.paced:
+            self.clocks[stream] = replace(self.clocks[stream], start=start)
 
     def hear(self, e: tuple) -> None:
         """An event of the engine's, for whoever reads the session."""

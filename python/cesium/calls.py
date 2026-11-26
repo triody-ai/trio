@@ -164,6 +164,13 @@ class Line:
             # A call that may last only so long says only so many frames, and the door owes it only
             # their memory, not a whole window's: a server of short calls holds more of them.
             sampling[lm]["max_new"] = math.ceil(server.max_session_seconds / period)
+        # The call keeps the world's pace: its microphone comes a frame a period, and is dated when its first
+        # frame is given.  The lead is the wire's (8 ms to a client beside the engine, measured): an answer is to
+        # be heard by its time, not made by it.  What the model says is dated with the microphone where a frame
+        # of it leaves for every frame heard; where it does not (a model that answers a second with a second of
+        # sound, or with nothing), what it says is due when what it was made of is, and has no clock of its own.
+        beat = Clock(None, 1 / period, lead=period / 8)
+        clocks = {self.source: beat, **({_audio(self.served.duplex_pipeline): beat} if duplex.paced else {})}
         try:
             # What it may leave unread: `LAG_S` of frames, on each of the streams it reads.
             call = Session(
@@ -171,6 +178,7 @@ class Line:
                 self.served.duplex_pipeline,
                 prompts,
                 sampling,
+                clocks,
                 conds=conds,
                 lag=round(LAG_S / period) * len(self.served.duplex_pipeline.outputs),
             )
@@ -319,7 +327,6 @@ class Mic:
         )
         self.turning = 0.0  # until when a beat the call gives nothing to is its turning as it was told, not a miss
         self.say = say  # tells the client something, once it is known
-        self.clock: Clock | None = None  # the call's, from its first beat: where its frames are due (`Server.beat`)
         self.pcm = bytearray()
         self.last = (0, 0.0)  # the last message: its bytes and when it came
         self.heard = 0  # frames taken
