@@ -25,7 +25,6 @@ from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route, WebSocketRoute
 
 from . import catalog, front
-from .assembly import TooLong
 from .audio import decode_wav, resample
 from .calls import realtime
 from .server import Server, Session, _lm
@@ -67,7 +66,7 @@ class Completion:
     """
 
     def __init__(self, server: Server, stops: list[str]):
-        self.detok = Detokenizer(server.tok)
+        self.detok = Detokenizer(server.served.tok)
         self.stops = stops
         self.hold = max((len(s) - 1 for s in stops), default=0)
         self.text = ""
@@ -107,9 +106,9 @@ def _clip(server: Server, audio):
     if audio.get("format", "wav") != "wav":
         raise ValueError("input_audio.format must be wav")
     x, rate = decode_wav(base64.b64decode(audio["data"]))
-    if len(x) > server.encoder.seconds * rate:
-        raise ValueError(f"a clip is longer than the {server.encoder.seconds} s the encoder takes")
-    return server.encoder.clip(resample(x, rate, server.encoder.rate))
+    if len(x) > server.served.encoder.seconds * rate:
+        raise ValueError(f"a clip is longer than the {server.served.encoder.seconds} s the encoder takes")
+    return server.served.encoder.clip(resample(x, rate, server.served.encoder.rate))
 
 
 def _image(server: Server, image):
@@ -125,8 +124,8 @@ def _image(server: Server, image):
         raise ValueError("image_url holds an image too large to decode") from None
     except (UnidentifiedImageError, OSError, IndexError):
         raise ValueError("image_url does not hold an image") from None
-    h, w = server.encoder.fit(img.height, img.width)
-    return server.encoder.image(np.asarray(img.resize((w, h), Image.Resampling.BICUBIC)))
+    h, w = server.served.encoder.fit(img.height, img.width)
+    return server.served.encoder.image(np.asarray(img.resize((w, h), Image.Resampling.BICUBIC)))
 
 
 def _media(server: Server, messages: list) -> tuple[list, list]:
@@ -146,7 +145,7 @@ def _media(server: Server, messages: list) -> tuple[list, list]:
                 if kind in ("video", "video_url", "input_video") or "video" in part:
                     raise ValueError("video input is not supported")
                 if kind in ("input_audio", "image_url"):
-                    if not server.media_pipelines:
+                    if not server.served.media_pipelines:
                         raise ValueError(
                             f"{server.model} takes no clips or images (Qwen2.5-Omni does: cesium serve {catalog.BY['qwen-omni'].model})"
                         )
@@ -164,23 +163,8 @@ def _media(server: Server, messages: list) -> tuple[list, list]:
 
 def _request(server: Server, prompt: list[int], body: dict, voice: str | None, media: list = ()) -> tuple:
     """What one chat or completion opens to the engine; raises ValueError before anything is sent."""
-    sampling = _sampling(body, server.eos)
-    inputs, grids = None, []
-    if media:
-        pipeline_ = server.media_pipelines[voice is not None]
-        prompt, inputs, grids = server.open(pipeline_, prompt, media)
-    else:
-        pipeline_ = server.text_pipeline if voice is None else server.omni_pipeline
-    limit = server.lm.cfg.max_position
-    if not (body.get("max_tokens") or body.get("max_completion_tokens")) and len(prompt) < limit:
-        # An answer nobody put a length on is as long as the default, or as the context has room for.
-        sampling["max_new"] = min(sampling["max_new"], limit - len(prompt))
-    if len(prompt) + sampling["max_new"] > limit:
-        raise TooLong(f"prompt ({len(prompt)}) plus max_tokens ({sampling['max_new']}) exceeds the context of {limit}")
-    if voice is not None:
-        return server.omni_request(pipeline_, prompt, sampling, voice, inputs, grids)
-    lm = _lm(pipeline_)
-    return pipeline_, {lm: ("tokens", prompt)}, {lm: sampling}, None, {lm: ("tokens", grids)} if grids else None, inputs
+    asked = bool(body.get("max_tokens") or body.get("max_completion_tokens"))
+    return server.served.chat(prompt, _sampling(body, server.served.eos), voice, media, asked)
 
 
 async def _run(server: Server, request: Request, session: Session, body: dict):
@@ -268,23 +252,23 @@ async def models(server: Server, _: Request):
     pipelines = [
         name
         for name, p in (
-            ("text", server.text_pipeline),
-            ("speech", server.speech_pipeline),
-            ("image", server.image_pipeline),
-            ("omni", server.omni_pipeline),
+            ("text", server.served.text_pipeline),
+            ("speech", server.served.speech_pipeline),
+            ("image", server.served.image_pipeline),
+            ("omni", server.served.omni_pipeline),
         )
         if p
     ]
     inputs = [
         name
         for name, p in (
-            ("text", server.text_pipeline),
-            ("audio", server.media_pipelines),
-            ("image", server.media_pipelines),
+            ("text", server.served.text_pipeline),
+            ("audio", server.served.media_pipelines),
+            ("image", server.served.media_pipelines),
         )
         if p
     ]
-    if server.duplex_pipeline is not None:
+    if server.served.duplex_pipeline is not None:
         pipelines.append("realtime")
     return JSONResponse(
         {
@@ -296,7 +280,7 @@ async def models(server: Server, _: Request):
                     "owned_by": "cesium",
                     "pipelines": pipelines,
                     "inputs": inputs,
-                    "voices": server.voices,
+                    "voices": server.served.voices,
                 }
             ],
         }
@@ -304,7 +288,7 @@ async def models(server: Server, _: Request):
 
 
 async def chat(server: Server, request: Request):
-    if server.text_pipeline is None:
+    if server.served.text_pipeline is None:
         return no_text()
     body = await request.json()
     voice = fmt = None
@@ -315,7 +299,7 @@ async def chat(server: Server, request: Request):
         return refuse(str(e))
     if "audio" in (body.get("modalities") or []):
         # OpenAI's audio chat: the text goes into the audio transcript, the speech is base64 in the message.
-        if server.omni_pipeline is None:
+        if server.served.omni_pipeline is None:
             return refuse(
                 f"{server.model} does not speak (an omni model does: cesium serve {catalog.BY['qwen3-omni'].model})"
             )
@@ -325,14 +309,14 @@ async def chat(server: Server, request: Request):
         fmt = audio.get("format", "wav")
         if fmt not in ("wav", "pcm16"):
             return refuse("audio.format must be wav or pcm16")
-        want = str(audio.get("voice", server.voices[0]))
-        voice = next((n for n in server.voices if n.lower() == want.lower()), None)
+        want = str(audio.get("voice", server.served.voices[0]))
+        voice = next((n for n in server.served.voices if n.lower() == want.lower()), None)
         if voice is None:
-            return refuse(f"audio.voice must be one of {server.voices}")
-        if server.system_prompt and not any(m["role"] == "system" for m in messages):
-            messages = [{"role": "system", "content": server.system_prompt}, *messages]
-    text = server.tok.chat(messages, add_generation_prompt=True)
-    prompt = server.tok.encode(text)
+            return refuse(f"audio.voice must be one of {server.served.voices}")
+        if server.served.system_prompt and not any(m["role"] == "system" for m in messages):
+            messages = [{"role": "system", "content": server.served.system_prompt}, *messages]
+    text = server.served.tok.chat(messages, add_generation_prompt=True)
+    prompt = server.served.tok.encode(text)
     try:
         submission = _request(server, prompt, body, voice, media)
     except ValueError as e:
@@ -373,7 +357,7 @@ async def chat(server: Server, request: Request):
                     )
                 if pcm is not None:
                     # A streamed wav chunk is a file of its own, so a player (or a benchmark) can take each as it comes.
-                    header = wav_header(server.sample_rate, data_bytes=len(pcm)) if fmt == "wav" else b""
+                    header = wav_header(server.served.sample_rate, data_bytes=len(pcm)) if fmt == "wav" else b""
                     yield _sse(chunk({"audio": {"id": aid, "data": encode(pcm, header)}}, None, "audio"))
                 finish = f or finish
             yield _sse(chunk({}, finish))
@@ -388,7 +372,7 @@ async def chat(server: Server, request: Request):
         speech += pcm or b""
     message = {"role": "assistant", "content": text}
     if voice is not None:
-        header = wav_header(server.sample_rate, data_bytes=len(speech)) if fmt == "wav" else b""
+        header = wav_header(server.served.sample_rate, data_bytes=len(speech)) if fmt == "wav" else b""
         message = {
             "role": "assistant",
             "content": None,
@@ -407,11 +391,11 @@ async def chat(server: Server, request: Request):
 
 
 async def completions(server: Server, request: Request):
-    if server.text_pipeline is None:
+    if server.served.text_pipeline is None:
         return no_text()
     body = await request.json()
     p = body["prompt"]
-    prompt = p if isinstance(p, list) else server.tok.encode(p)
+    prompt = p if isinstance(p, list) else server.served.tok.encode(p)
     try:
         submission = _request(server, prompt, body, None)
     except ValueError as e:
@@ -447,12 +431,12 @@ async def completions(server: Server, request: Request):
 
 
 async def speech(server: Server, request: Request):
-    if server.speech_pipeline is None:
+    if server.served.speech_pipeline is None:
         return refuse("server has no speech pipeline")
     from .models.snac import ORPHEUS_SAMPLING, SAMPLE_RATE, orpheus_prompt
 
     body = await request.json()
-    prompt = orpheus_prompt(server.tok, body["input"], body.get("voice", "tara"))
+    prompt = orpheus_prompt(server.served.tok, body["input"], body.get("voice", "tara"))
     sampling = dict(ORPHEUS_SAMPLING)
     for k in ("temperature", "top_p", "repetition_penalty"):
         if k in body:
@@ -461,9 +445,9 @@ async def speech(server: Server, request: Request):
     if fmt not in ("wav", "pcm"):
         return refuse("response_format must be wav or pcm")
     # Every sample inherits a deadline from when playback starts.
-    clocks = {server.speech_pipeline.outputs[0].name: server.playback()}
-    lm = server.lm.manifest.name
-    opened = Session(server, server.speech_pipeline, {lm: ("tokens", prompt)}, {lm: sampling}, clocks)
+    clocks = {server.served.speech_pipeline.outputs[0].name: server.served.playback()}
+    lm = server.served.lm.manifest.name
+    opened = Session(server, server.served.speech_pipeline, {lm: ("tokens", prompt)}, {lm: sampling}, clocks)
 
     async def stream():
         if fmt == "wav":
@@ -478,7 +462,8 @@ async def speech(server: Server, request: Request):
 
 
 async def images(server: Server, request: Request):
-    if server.image_pipeline is None:
+    pictures = server.served.image_pipeline
+    if pictures is None:
         return refuse("server has no image pipeline")
     body = await request.json()
     # Class-conditional DiT: the prompt is an ImageNet class index.
@@ -492,7 +477,9 @@ async def images(server: Server, request: Request):
     # Every picture's session is opened before any is waited for: refused one, the request is refused, and
     # the ones that were opened are dropped with the list.
     opened = [
-        Session(server, server.image_pipeline, {"dit": ("tokens", [label] if seed is None else [label, int(seed) + i])})
+        Session(
+            server, pictures, {pictures.nodes[0].name: ("tokens", [label] if seed is None else [label, int(seed) + i])}
+        )
         for i in range(n)
     ]
 

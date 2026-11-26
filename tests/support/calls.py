@@ -64,7 +64,7 @@ def server_of(path: str, **limits):
     server = Server(
         path, device="cpu", memory=64 * MB, dtype=torch.float32, pipeline="personaplex", sessions=2, **limits
     )
-    server.duplex.piece = lambda token: f" t{token}"  # a word for every token: the checkpoint has no tokenizer
+    server.served.duplex.piece = lambda token: f" t{token}"  # a word for every token: the checkpoint has no tokenizer
     collecting = gc.isenabled()
     server.start()
     try:

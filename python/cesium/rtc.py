@@ -245,7 +245,7 @@ async def offer(server: Server, request: Request) -> Response:
     """POST /v1/realtime/calls: a caller's SDP offer, answered with the server's, and a call set up to begin."""
     from .api import refuse
 
-    if server.duplex_pipeline is None:
+    if server.served.duplex_pipeline is None:
         return refuse("server has no full-duplex model", 404)
     kind = request.headers.get("content-type", "").split(";")[0].strip()
     session = None
@@ -264,14 +264,14 @@ async def offer(server: Server, request: Request) -> Response:
         return refuse("the offer has no audio to call with")
 
     pc = RTCPeerConnection(await configuration(server))
-    voice, rate = Voice(server.sample_rate), server.heard_rate or server.sample_rate
+    voice, rate = Voice(server.served.sample_rate), server.served.heard_rate or server.served.sample_rate
     call = Call(server, pc, voice, session)
 
     @pc.on("track")  # said as the offer is read: before it is
     def heard(track) -> None:
         if track.kind == "audio":
             call.run(call.listen(track, Ear(rate)))
-        elif track.kind == "video" and hasattr(server.duplex, "picture"):
+        elif track.kind == "video" and hasattr(server.served.duplex, "picture"):
             call.run(call.watch(track))
 
     @pc.on("datachannel")
@@ -383,7 +383,7 @@ class Call:
                     continue
                 last = now
                 pixels = frame.to_ndarray(format="rgb24")
-                self.line.mic.shown = await loop.run_in_executor(None, self.server.duplex.picture, pixels)
+                self.line.mic.shown = await loop.run_in_executor(None, self.server.served.duplex.picture, pixels)
         except MediaStreamError:
             pass
 

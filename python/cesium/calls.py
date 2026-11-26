@@ -32,7 +32,7 @@ async def realtime(server: Server, ws: WebSocket):
     `response.output_audio.delta` {delta} (base64 PCM16) and `response.output_audio_transcript.delta` {delta} as
     the model speaks.  Full duplex: both flow at once.
     `input_audio_buffer.commit` ends the call; so does hanging up."""
-    if server.duplex_pipeline is None:
+    if server.served.duplex_pipeline is None:
         await ws.close(code=1008, reason="server has no full-duplex model")
         return
     await ws.accept()
@@ -73,11 +73,12 @@ class Line:
     to (`hush`).  The microphone comes in by `heard`, however the wire carried it."""
 
     def __init__(self, server: Server, wire, speak=None, hush=None):
-        self.server, self.wire = server, wire
+        self.server, self.served, self.wire = server, server.served, wire
         self.speak = speak or (lambda pcm: _delta(wire, pcm))
         self.hush = hush or (lambda: None)  # drops what `speak` was given and has not played, where it keeps any
-        self.duplex, self.period = server.duplex, server.frame / (server.heard_rate or server.sample_rate)
-        self.lm, self.source = _lm(server.duplex_pipeline), server.duplex_pipeline.inputs[0].name
+        self.duplex = self.served.duplex
+        self.period = self.served.frame / (self.served.heard_rate or self.served.sample_rate)
+        self.lm, self.source = _lm(self.served.duplex_pipeline), self.served.duplex_pipeline.inputs[0].name
         self.call: Session | None = None
         self.up = False  # the call on it is picked up: the model has read its prompt (`Server.picked_up`)
         self.listener: asyncio.Task | None = None  # reads the call out to its client (`duplex_out`)
@@ -91,21 +92,24 @@ class Line:
         session = {
             "object": "realtime.session",
             "model": server.model,
-            "voices": server.voices,
-            "capabilities": server.duplex.capabilities,
+            "voices": self.served.voices,
+            "capabilities": self.served.duplex.capabilities,
             # PCM16, one channel, both ways: the rate a call's microphone is sent at and the samples of it a
             # beat takes, and the rate of what it hears.
-            "input_audio": {"rate": server.heard_rate or server.sample_rate, "frame": server.frame},
-            "output_audio": {"rate": server.sample_rate},
+            "input_audio": {
+                "rate": self.served.heard_rate or self.served.sample_rate,
+                "frame": self.served.frame,
+            },
+            "output_audio": {"rate": self.served.sample_rate},
             # What a call may be asked beside: to be shown what a camera shows, so many times a second
             # (`input_image_buffer.append`), and to stop speaking (`response.cancel`).
-            "video": {"rate": 1 / SHOWN_S} if hasattr(server.duplex, "frame") else None,
-            "cancel": not server.duplex.paced,
+            "video": {"rate": 1 / SHOWN_S} if hasattr(self.served.duplex, "frame") else None,
+            "cancel": not self.served.duplex.paced,
         }
         await self.wire.send_text(json.dumps({"type": "session.created", "session": session}))
 
     def microphone(self) -> Mic:
-        return Mic(2 * self.server.frame, lambda event: self.wire.send_text(json.dumps(event)), self.period)
+        return Mic(2 * self.served.frame, lambda event: self.wire.send_text(json.dumps(event)), self.period)
 
     async def read(self, text: str) -> bool:
         """One message of the client's, as the wire carried it.  Whether the line goes on (`take`)."""
@@ -146,14 +150,14 @@ class Line:
         """A call begins: who is called (a voice, its instructions), let in at the door or refused there, and
         picked up when the model has read its prompt.  Whether it began."""
         server, duplex, lm, period = self.server, self.duplex, self.lm, self.period
-        voice = said.get("voice") or (server.voices[0] if server.voices else "NATF2")
+        voice = said.get("voice") or (self.served.voices[0] if self.served.voices else "NATF2")
         try:
             told = duplex.open(voice, said.get("instructions", ""))
         except ValueError as err:
             await _say(self.wire, _error("invalid_event", str(err)))
             return True
         # The model says what each of its steppers is told; the pipeline, which node is which stepper's.
-        nodes = server.duplex_pipeline.nodes
+        nodes = self.served.duplex_pipeline.nodes
         prompts, sampling, conds = ({n.name: by[n.stepper] for n in nodes if n.stepper in by} for by in told)
         sampling[lm]["temperature"] = float(said.get("temperature", sampling[lm]["temperature"]))
         if server.max_session_seconds and duplex.paced:
@@ -164,11 +168,11 @@ class Line:
             # What it may leave unread: `LAG_S` of frames, on each of the streams it reads.
             call = Session(
                 server,
-                server.duplex_pipeline,
+                self.served.duplex_pipeline,
                 prompts,
                 sampling,
                 conds=conds,
-                lag=round(LAG_S / period) * len(server.duplex_pipeline.outputs),
+                lag=round(LAG_S / period) * len(self.served.duplex_pipeline.outputs),
             )
         except Refused as refused:
             # One call more than the server keeps on time is refused here, alone: the calls that
@@ -230,7 +234,7 @@ class Line:
         (`Engine.close`), and nothing more of the turn is made by any node behind it.  The model is told with
         its next step, and ends its turn as it would have ended one itself.  What was said already and has not
         been played is let go where the wire holds any (`hush`), and is the client's to drop otherwise."""
-        self.server.engine.close(self.call.id, _audio(self.server.duplex_pipeline))
+        self.server.engine.close(self.call.id, _audio(self.served.duplex_pipeline))
         self.hush()
         await self.wire.send_text(json.dumps({"type": "response.cancelled"}))
 

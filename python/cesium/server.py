@@ -1,7 +1,7 @@
 """A server: a model loaded, its engine on a thread of its own, and the sessions it holds.
 
-`Server` is what `cesium serve` loads and runs: the steppers of the checkpoint's pipeline on one engine, the
-calls' one clock (`beat`) and the lines that ring (`picked_up`).  `Session` is a session as the server holds it:
+`Server` is what `cesium serve` loads and runs: what its catalog row made of the checkpoint (`assembly.Served`), its
+steppers on one engine, the calls' one clock (`beat`) and the lines that ring (`picked_up`).  `Session` is a session as the server holds it:
 opened at the door, read as its events come, let go of with its reader.  What a client is given of them is not
 here: the OpenAI-compatible API is `api.py`, a call is `calls.py` and the WebRTC it may come over is `rtc.py`.  They
 stand on this module, and it imports none of them.
@@ -30,12 +30,6 @@ from .events import GOES_ON, Closed
 
 if TYPE_CHECKING:
     from .calls import Mic
-
-#: When a spoken answer's playback is taken to start, after its session; every sample is due
-#: then plus its place in the speech, and the deadline is inherited up the graph.  The scheduler
-#: then serves first the stream about to run dry, and a new session's first words.
-PLAYBACK_S = 0.3
-
 
 #: A line a session, when the server lets go of it (`Session.close`): JSON, for whoever looks one up afterwards.
 #: `late` is what its reader got after its time, so it counts the server's own delay with the engine's:
@@ -99,27 +93,13 @@ class Server:
             dtype = torch.float32
         self.model = model
         self.pipeline = row.pipeline
-        #: What the server can be asked for, each None until its row's steppers are loaded: the pipeline text is
-        #: answered with, the ones speech and pictures come from, the one a spoken chat runs on, and the ones
-        #: that take clips and images (by whether the answer is spoken).
-        self.text_pipeline = self.speech_pipeline = self.image_pipeline = self.omni_pipeline = None
-        self.media_pipelines: dict[bool, pipelines.Pipeline] = {}
-        #: Spoken answers: the voices, the audio's rate, the system prompt the model speaks under (if it needs one).
-        self.voices: list[str] = []
-        self.sample_rate = 24000
-        self.system_prompt: str | None = None
-        #: Full duplex: the pipeline a call runs on and its model, behind /v1/realtime, and the samples in a
-        #: frame of a call.  What a call is given and what it hears are the pipeline's to name.
-        self.duplex_pipeline = self.duplex = None
-        self.frame = 0
-        #: The rate of a call's microphone, where it is not the rate the model speaks at (0: it is).
-        self.heard_rate = 0
         if row.sessions and not sessions:
             sessions = (
                 row.sessions
             )  # a slot is set aside for each when the server starts: there is no "as many as come"
-        steppers = row.assemble(
-            self,
+        #: What the server is made of (`assembly.Served`): the pipeline's steppers, and what its API asks of
+        #: them.  The server names none of it: what it can be asked for is what its row's function made.
+        self.served = row.assemble(
             model,
             dtype=dtype,
             max_num_batched_tokens=max_num_batched_tokens,
@@ -127,14 +107,11 @@ class Server:
             guidance=guidance,
             sessions=sessions,
         )
+        steppers = self.served.steppers
         self.engine = Engine(device, memory, chunk_for(steppers), sessions=sessions)
-        last = len(self.engine.devices) - 1
-        where = [p % (last + 1) for p in placement] if placement else [min(i, 1) * last for i in range(len(steppers))]
-        for i, s in enumerate(steppers):
-            # The thinker's vectors are written where the talker reads them.
-            self.engine.add(s, device=where[i], emit_device=where[1] if i == 0 and len(steppers) > 1 else None)
-        if (bound := getattr(self.duplex, "bound", None)) is not None:
-            bound()  # what a model makes ready once its steppers hold their memory, before the first call
+        for s, (where, emit) in zip(steppers, self.served.place(len(self.engine.devices), placement)):
+            self.engine.add(s, device=where, emit_device=emit)
+        self.served.bound()  # what a model makes ready once its steppers hold their memory, before the first call
         #: The sessions the server holds, by the engine's name for each: held weakly, each is its reader's.
         self.held: weakref.WeakValueDictionary[int, Session] = weakref.WeakValueDictionary()
         #: The calls' microphones, by session, and the task that takes a frame from each on the beat (`beat`).
@@ -182,15 +159,16 @@ class Server:
     def warm(self, words: int = 1500) -> None:
         """Before the first session: a short prompt and a long one through the pipeline the server answers with, so
         the kernels each needs (Triton compiles one per block size) are compiled now and not on someone's time."""
-        from .api import _request  # the API stands on this module: here, not at the top
-
-        if self.text_pipeline is None:
+        served = self.served
+        if served.text_pipeline is None:
             return
         for n in (8, words):  # the MoE kernel takes bigger blocks past 512 tokens
-            text = self.tok.chat([{"role": "user", "content": " ".join(["page"] * n)}], add_generation_prompt=True)
-            prompt = self.tok.encode(text)[: self.lm.cfg.max_position // 2]
-            pipeline_, prompts, sampling, clocks, conds, inputs = _request(
-                self, prompt, {"max_tokens": 4, "temperature": 0}, self.voices[0] if self.omni_pipeline else None
+            text = served.tok.chat([{"role": "user", "content": " ".join(["page"] * n)}], add_generation_prompt=True)
+            prompt = served.tok.encode(text)[: served.lm.cfg.max_position // 2]
+            pipeline_, prompts, sampling, clocks, conds, inputs = served.chat(
+                prompt,
+                {"temperature": 0.0, "top_p": 1.0, "top_k": -1, "max_new": 4, "eos": served.eos},
+                served.voices[0] if served.omni_pipeline else None,
             )
             sampling = {node: {**s, "max_new": min(s["max_new"], 8)} for node, s in sampling.items()}
             done = threading.Event()
@@ -235,13 +213,14 @@ class Server:
         """The calls' one clock.  A frame time has a beat, and on it every call gives the frame it has: they go to
         the engine together and are one batch, whenever each caller picked up and however its packets came.
         Nothing is asked of a client but its audio.  Runs while there are calls."""
-        frame, rate = self.frame, self.heard_rate or self.sample_rate
+        served = self.served
+        frame, rate = served.frame, served.heard_rate or served.sample_rate
         period = frame / rate
-        source, audio = self.duplex_pipeline.inputs[0].name, _audio(self.duplex_pipeline)
+        source, audio = served.duplex_pipeline.inputs[0].name, _audio(served.duplex_pipeline)
         # What the model says is dated with the microphone where a frame of it leaves for every frame heard;
         # where it does not (a model that answers a second with a second of sound, or with nothing), what it
         # says is due when what it was made of is, and has no clock of its own.
-        paced = self.duplex.paced
+        paced = served.duplex.paced
 
         def date(session: int, mic: Mic, clock: Clock, slipped: int = 0) -> None:
             """The call's clock, for the engine and for whoever reads the call."""
@@ -346,10 +325,6 @@ class Server:
     def close(self) -> None:
         self._stop.set()
         self._thread.join()
-
-    def playback(self) -> Clock:
-        """The clock of speech asked for now: it starts playing PLAYBACK_S from now."""
-        return Clock(start=time.monotonic() + PLAYBACK_S, rate=self.sample_rate, lead=0.05)
 
 
 def _error(code: str, message: str | None = None) -> dict:

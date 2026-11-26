@@ -86,7 +86,7 @@ def test_a_call_is_named_by_its_pipeline(calls):
     words, said = p.add("moshi", codes, outputs=("words", "codes"), name="mind")
     p.output(words, p.add("mimi_dec", said, outputs=("sound",), name="mouth", buffer=64))
     rested()
-    was, server.duplex_pipeline = server.duplex_pipeline, p
+    was, server.served.duplex_pipeline = server.served.duplex_pipeline, p
     try:
         with client.websocket_connect("/v1/realtime") as ws:
             assert call(ws)["type"] == "session.updated"
@@ -97,7 +97,7 @@ def test_a_call_is_named_by_its_pipeline(calls):
                 pass
         rested()
     finally:
-        server.duplex_pipeline = was
+        server.served.duplex_pipeline = was
 
 
 def test_a_line_says_what_it_can_do_and_what_it_will_not(calls):
@@ -114,9 +114,9 @@ def test_a_line_says_what_it_can_do_and_what_it_will_not(calls):
                 "object": "realtime.session",
                 "model": server.model,
                 "voices": ["TEST"],
-                "capabilities": server.duplex.capabilities,
-                "input_audio": {"rate": server.sample_rate, "frame": server.frame},
-                "output_audio": {"rate": server.sample_rate},
+                "capabilities": server.served.duplex.capabilities,
+                "input_audio": {"rate": server.served.sample_rate, "frame": server.served.frame},
+                "output_audio": {"rate": server.served.sample_rate},
                 "video": None,
                 "cancel": False,
             },

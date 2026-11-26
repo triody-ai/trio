@@ -62,8 +62,8 @@ def calls(tmp_path_factory):
         patch.setattr(mo, "Wave", Spoken)
         patch.setattr(line.voices, "read", lambda wave, models: None)
         server = Server(str(path), device="cpu", memory=256 * MB, dtype=torch.float32, pipeline="minicpm-o", sessions=2)
-        server.duplex._tokenizer = Words()
-        server.duplex.words = lambda: lambda token: f" t{token}"
+        server.served.duplex._tokenizer = Words()
+        server.served.duplex.words = lambda: lambda token: f" t{token}"
         collecting = gc.isenabled()
         server.start()
         try:
@@ -85,8 +85,8 @@ def test_a_line_says_the_two_rates_and_the_first_voice_is_read(calls):
         session = ws.receive_json()["session"]
     assert session["input_audio"] == {"rate": 16000, "frame": 1600} and session["output_audio"] == {"rate": 24000}
     assert session["video"] == {"rate": 1.0} and session["cancel"] is True
-    assert session["voices"] == [line.VOICE] == sorted(server.duplex.loaded)
-    assert set(server.duplex.speak.voices) == {line.VOICE} == set(server.duplex.omni.voices)
+    assert session["voices"] == [line.VOICE] == sorted(server.served.duplex.loaded)
+    assert set(server.served.duplex.speak.voices) == {line.VOICE} == set(server.served.duplex.omni.voices)
 
 
 def test_a_call_is_heard_a_tenth_of_a_second_a_beat_and_answered_a_second_at_a_time(calls):
@@ -124,8 +124,10 @@ def test_what_a_calls_camera_shows_is_seen_a_frame_a_second(calls, monkeypatch):
 
     client, server = calls
     seen = []
-    vectors = server.duplex.hear.eye.vectors
-    monkeypatch.setattr(server.duplex.hear.eye, "vectors", lambda frames: seen.append(len(frames)) or vectors(frames))
+    vectors = server.served.duplex.hear.eye.vectors
+    monkeypatch.setattr(
+        server.served.duplex.hear.eye, "vectors", lambda frames: seen.append(len(frames)) or vectors(frames)
+    )
     picture = io.BytesIO()
     Image.new("RGB", (64, 48), (200, 30, 90)).save(picture, format="PNG")
     image = {"type": "input_image_buffer.append", "image": base64.b64encode(picture.getvalue()).decode()}

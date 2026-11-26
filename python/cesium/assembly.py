@@ -1,103 +1,208 @@
 """What a server of each pipeline is made of.
 
-A row of the catalog names one of the functions here (`Row.assemble`).  It is handed the server and what
-`cesium serve` was told, loads the pipeline's steppers and returns them in the pipeline's order (the first is
-given the first device), and puts on the server what its API will ask it for: a tokenizer and the pipeline text
-is answered with, the pipeline speech or pictures or a call runs on, the voices, and how a chat is opened as a
-session.  `Server` names no model: a new pipeline is a function here and its row.
+A row of the catalog names one of the functions here (`Row.assemble`).  It is handed what `cesium serve` was
+told, loads the pipeline's steppers and returns what it made, a `Served`: the steppers in the pipeline's order
+(the first is given the first device), and what an API will ask of them: a tokenizer and the pipeline text is
+answered with, the pipeline speech or pictures or a call runs on, the voices, and how a chat is opened as a
+session.  Nothing here knows a server: what is made is a value, and whoever serves it reads it.  A new pipeline
+is a function here and its row.
 """
 
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from functools import partial
 
 from . import pipeline as pipelines
+from .engine import Clock
 from .models import decoder
 from .tokenizer import Tokenizer
+
+#: When a spoken answer's playback is taken to start, after its session; every sample is due
+#: then plus its place in the speech, and the deadline is inherited up the graph.  The scheduler
+#: then serves first the stream about to run dry, and a new session's first words.
+PLAYBACK_S = 0.3
 
 
 class TooLong(ValueError):
     """The request cannot fit the model's context."""
 
 
-def text(server, model: str, *, dtype, max_num_batched_tokens: int, **_) -> list:
+@dataclass
+class Served:
+    """What was made of a checkpoint, for whoever serves it.  Each part is None, or empty, where the pipeline has
+    none: what a server can be asked for is what is here."""
+
+    #: The pipeline's steppers, in its order.
+    steppers: list = field(default_factory=list)
+    #: Text: the decoder, its tokenizer, the tokens that end an answer, and the pipeline text is answered with.
+    lm: object = None
+    tok: Tokenizer | None = None
+    eos: list[int] = field(default_factory=list)
+    text_pipeline: pipelines.Pipeline | None = None
+    #: The pipelines speech and pictures come from, the one a spoken chat runs on, and the ones that take clips
+    #: and images (by whether the answer is spoken), with how such a prompt is opened into its placeholders.
+    speech_pipeline: pipelines.Pipeline | None = None
+    image_pipeline: pipelines.Pipeline | None = None
+    omni_pipeline: pipelines.Pipeline | None = None
+    media_pipelines: dict[bool, pipelines.Pipeline] = field(default_factory=dict)
+    open: Callable | None = None
+    #: Spoken answers: the steppers that speak, the voices, the audio's rate, the system prompt the model speaks
+    #: under (if it needs one), and what a spoken chat opens (`chat` asks it).
+    talker: object = None
+    wav: object = None
+    encoder: object = None
+    voices: list[str] = field(default_factory=list)
+    sample_rate: int = 24000
+    system_prompt: str | None = None
+    turns: tuple[int, int] | None = None
+    omni_request: Callable | None = None
+    #: Full duplex: the pipeline a call runs on and its model, behind /v1/realtime, and the samples in a frame
+    #: of a call.  What a call is given and what it hears are the pipeline's to name.
+    duplex: object = None
+    duplex_pipeline: pipelines.Pipeline | None = None
+    frame: int = 0
+    #: The rate of a call's microphone, where it is not the rate the model speaks at (0: it is).
+    heard_rate: int = 0
+    #: What is made ready once the steppers hold their memory, before the first session.
+    bound: Callable[[], None] = lambda: None
+
+    def place(self, devices: int, placement: list[int] | None = None) -> list[tuple[int, int | None]]:
+        """Where each stepper goes on a machine of `devices`: (its device, where the pages it emits live when that
+        is elsewhere).  Unless `placement` says, a device a stepper, the first stepper (the thinker) has the first
+        device and the rest share the last.  What the first emits is written where the second reads it, once,
+        rather than gathered across devices at every step of the reader."""
+        where = (
+            [d % devices for d in placement]
+            if placement
+            else [min(i, 1) * (devices - 1) for i in range(len(self.steppers))]
+        )
+        return [(d, where[1] if i == 0 and len(where) > 1 else None) for i, d in enumerate(where)]
+
+    def playback(self) -> Clock:
+        """The clock of speech asked for now: it starts playing PLAYBACK_S from now."""
+        return Clock(start=time.monotonic() + PLAYBACK_S, rate=self.sample_rate, lead=0.05)
+
+    def chat(
+        self, prompt: list[int], sampling: dict, voice: str | None = None, media: list = (), asked: bool = True
+    ) -> tuple:
+        """What one chat or completion opens to the engine: pipeline, prompts, sampling, clocks, conds, inputs.
+        `voice`: the answer is spoken, in it.  `media`: the clips and images the prompt names.  `asked`: the
+        request put a length on its answer; one that did not is as long as `sampling` says, or as the context
+        has room for.  Raises ValueError before anything is opened."""
+        inputs, grids = None, []
+        if media:
+            pipeline_ = self.media_pipelines[voice is not None]
+            prompt, inputs, grids = self.open(pipeline_, prompt, media)
+        else:
+            pipeline_ = self.text_pipeline if voice is None else self.omni_pipeline
+        limit = self.lm.cfg.max_position
+        if not asked and len(prompt) < limit:
+            sampling["max_new"] = min(sampling["max_new"], limit - len(prompt))
+        if len(prompt) + sampling["max_new"] > limit:
+            raise TooLong(
+                f"prompt ({len(prompt)}) plus max_tokens ({sampling['max_new']}) exceeds the context of {limit}"
+            )
+        if voice is not None:
+            return self.omni_request(pipeline_, prompt, sampling, voice, inputs, grids)
+        lm = pipeline_.writer(pipeline_.outputs[0]).name
+        conds = {lm: ("tokens", grids)} if grids else None
+        return pipeline_, {lm: ("tokens", prompt)}, {lm: sampling}, None, conds, inputs
+
+
+def text(model: str, *, dtype, max_num_batched_tokens: int, **_) -> Served:
     """A decoder and its tokenizer: what every pipeline that answers in text begins with."""
-    server.lm = decoder(model, dtype=dtype, max_num_batched_tokens=max_num_batched_tokens)
-    server.tok = Tokenizer(server.lm.path)
-    server.eos = sorted(server.tok.eos | set(server.lm.cfg.eos))
-    server.text_pipeline = pipelines.llm(server.lm.manifest.name)
-    return [server.lm]
+    lm = decoder(model, dtype=dtype, max_num_batched_tokens=max_num_batched_tokens)
+    tok = Tokenizer(lm.path)
+    return Served(
+        steppers=[lm],
+        lm=lm,
+        tok=tok,
+        eos=sorted(tok.eos | set(lm.cfg.eos)),
+        text_pipeline=pipelines.llm(lm.manifest.name),
+    )
 
 
-def llm(server, model: str, **told) -> list:
-    return text(server, model, **told)
+def llm(model: str, **told) -> Served:
+    return text(model, **told)
 
 
-def orpheus(server, model: str, **told) -> list:
+def orpheus(model: str, **told) -> Served:
     from .models.snac import OrpheusCodes, Snac
 
-    steppers = text(server, model, **told) + [OrpheusCodes(), Snac()]
-    server.speech_pipeline = pipelines.orpheus(lm=server.lm.manifest.name)
-    return steppers
+    served = text(model, **told)
+    served.steppers += [OrpheusCodes(), Snac()]
+    served.speech_pipeline = pipelines.orpheus(lm=served.lm.manifest.name)
+    return served
 
 
-def qwen_omni(server, model: str, **told) -> list:
+def qwen_omni(model: str, **told) -> Served:
     from .models.qwen_omni import SAMPLE_RATE, SYSTEM_PROMPT, Encoder, Talker, Token2Wav
 
-    steppers = text(server, model, **told)
-    server.talker = Talker(model, dtype=told["dtype"], max_num_batched_tokens=told["max_num_batched_tokens"])
-    server.wav = Token2Wav(model)
-    server.encoder = Encoder(model, dtype=told["dtype"])
-    server.omni_pipeline = pipelines.qwen_omni()
-    server.voices, server.sample_rate, server.system_prompt = server.wav.names, SAMPLE_RATE, SYSTEM_PROMPT
-    encoder = server.encoder.manifest.name
-    server.media_pipelines = {
-        False: pipelines.llm(server.lm.manifest.name, encoder=encoder),
+    served = text(model, **told)
+    served.talker = Talker(model, dtype=told["dtype"], max_num_batched_tokens=told["max_num_batched_tokens"])
+    served.wav = Token2Wav(model)
+    served.encoder = Encoder(model, dtype=told["dtype"])
+    served.omni_pipeline = pipelines.qwen_omni()
+    served.voices, served.sample_rate, served.system_prompt = served.wav.names, SAMPLE_RATE, SYSTEM_PROMPT
+    encoder = served.encoder.manifest.name
+    served.media_pipelines = {
+        False: pipelines.llm(served.lm.manifest.name, encoder=encoder),
         True: pipelines.qwen_omni(encoder=encoder),
     }
-    server.open = partial(_media, server)
-    server.omni_request = partial(_qwen_omni_request, server)
-    return steppers + [server.talker, server.wav, server.encoder]
+    served.open = partial(_media, served)
+    served.omni_request = partial(_qwen_omni_request, served)
+    served.steppers += [served.talker, served.wav, served.encoder]
+    return served
 
 
-def qwen3_omni(server, model: str, **told) -> list:
+def qwen3_omni(model: str, **told) -> Served:
     from .models import qwen3_omni as model_
 
-    steppers = text(server, model, **told)
-    server.talker = model_.Talker(model, dtype=told["dtype"], max_num_batched_tokens=told["max_num_batched_tokens"])
-    server.wav = model_.Code2Wav(model)
-    server.omni_pipeline = pipelines.qwen3_omni()
+    served = text(model, **told)
+    served.talker = model_.Talker(model, dtype=told["dtype"], max_num_batched_tokens=told["max_num_batched_tokens"])
+    served.wav = model_.Code2Wav(model)
+    served.omni_pipeline = pipelines.qwen3_omni()
     # transformers speaks as Ethan unless told otherwise; so does a session that names no voice.
-    names = sorted(server.talker.speakers, key=lambda n: n != "ethan")
-    server.voices, server.sample_rate = [n.capitalize() for n in names], model_.SAMPLE_RATE
-    c = model_.config(server.lm.path)
-    server.turns = (c["im_start_token_id"], c["user_token_id"])
-    server.omni_request = partial(_qwen3_omni_request, server)
-    return steppers + [server.talker, server.wav]
+    names = sorted(served.talker.speakers, key=lambda n: n != "ethan")
+    served.voices, served.sample_rate = [n.capitalize() for n in names], model_.SAMPLE_RATE
+    c = model_.config(served.lm.path)
+    served.turns = (c["im_start_token_id"], c["user_token_id"])
+    served.omni_request = partial(_qwen3_omni_request, served)
+    served.steppers += [served.talker, served.wav]
+    return served
 
 
-def dit(server, model: str, *, dtype, steps: int, guidance: float, **_) -> list:
+def dit(model: str, *, dtype, steps: int, guidance: float, **_) -> Served:
     from .models.dit import Dit
     from .models.vae import VaeDecoder
 
-    server.image_pipeline = pipelines.diffusion("dit", decoder="vae")
-    return [Dit(model, dtype=dtype, steps=steps, guidance=guidance), VaeDecoder(model, dtype=dtype)]
+    steppers = [Dit(model, dtype=dtype, steps=steps, guidance=guidance), VaeDecoder(model, dtype=dtype)]
+    return Served(steppers=steppers, image_pipeline=pipelines.diffusion("dit", decoder="vae"))
 
 
-def personaplex(server, model: str, *, dtype, sessions: int, **_) -> list:
+def personaplex(model: str, *, dtype, sessions: int, **_) -> Served:
     """Full duplex: the pipeline a call runs on and its model, behind /v1/realtime, and the samples in a frame of
     a call.  A call has a slot set aside for it, in the model's batch and in the codec's two ends: `sessions`."""
     from .models import moshi
 
-    server.duplex = moshi.Moshi(model, dtype=dtype, max_batch_size=sessions)
-    server.duplex_pipeline = pipelines.personaplex()
-    server.sample_rate, server.frame = moshi.SAMPLE_RATE, moshi.FRAME
-    voices = server.duplex.path / "voices"
-    server.voices = sorted(f.stem for f in voices.rglob("*.pt")) if voices.exists() else []
-    return [moshi.MimiEncoder(model, slots=sessions), server.duplex, moshi.MimiDecoder(model, slots=sessions)]
+    served = Served()
+    served.duplex = moshi.Moshi(model, dtype=dtype, max_batch_size=sessions)
+    served.duplex_pipeline = pipelines.personaplex()
+    served.sample_rate, served.frame = moshi.SAMPLE_RATE, moshi.FRAME
+    voices = served.duplex.path / "voices"
+    served.voices = sorted(f.stem for f in voices.rglob("*.pt")) if voices.exists() else []
+    served.steppers = [
+        moshi.MimiEncoder(model, slots=sessions),
+        served.duplex,
+        moshi.MimiDecoder(model, slots=sessions),
+    ]
+    return served
 
 
-def minicpm_o(server, model: str, *, dtype, sessions: int, **_) -> list:
+def minicpm_o(model: str, *, dtype, sessions: int, **_) -> Served:
     """Full duplex, a second at a time: the ear and the eye, the backbone, the speech decoder and what speaks
     its codes, behind /v1/realtime.  A call gives its microphone at 16 kHz, a tenth of a second a beat, with
     what its camera sent in it, and hears 24 kHz.  A call has a slot set aside for it in each of them:
@@ -121,17 +226,19 @@ def minicpm_o(server, model: str, *, dtype, sessions: int, **_) -> list:
         turns=sessions,
         longest=max((len(v) for v in voices), default=0) / call.HEARD + 0.1,
     )
-    server.duplex = call.Duplex(hear, omni, speech, speak)
-    server.duplex_pipeline = pipelines.minicpm_o()
-    server.heard_rate, server.frame = call.HEARD, call.SLICE
-    server.voices = server.duplex.voices
-    return [hear, omni, speech, speak]
+    served = Served(steppers=[hear, omni, speech, speak])
+    served.duplex = call.Duplex(hear, omni, speech, speak)
+    served.bound = served.duplex.bound
+    served.duplex_pipeline = pipelines.minicpm_o()
+    served.heard_rate, served.frame = call.HEARD, call.SLICE
+    served.voices = served.duplex.voices
+    return served
 
 
-def _media(server, pipeline_: pipelines.Pipeline, prompt: list[int], media: list) -> tuple[list[int], dict, list[int]]:
+def _media(served, pipeline_: pipelines.Pipeline, prompt: list[int], media: list) -> tuple[list[int], dict, list[int]]:
     """The prompt with each clip's and image's token opened into its placeholders; the media as the pipeline's
     input; the images' grids."""
-    tokens = {server.encoder.audio_token, server.encoder.image_token}
+    tokens = {served.encoder.audio_token, served.encoder.image_token}
     if [t for t in prompt if t in tokens] != [m.token for m in media]:
         raise ValueError("the prompt's clips and images do not match the ones given")
     if any(m.tokens < 1 for m in media):
@@ -148,7 +255,7 @@ def _seed(sampling: dict) -> dict:
 
 
 def _qwen_omni_request(
-    server,
+    served,
     pipeline_: pipelines.Pipeline,
     prompt: list[int],
     sampling: dict,
@@ -157,30 +264,30 @@ def _qwen_omni_request(
     grids: list[int],
 ) -> tuple:
     """What to open for text and speech from one chat prompt: pipeline, prompts, sampling, clocks, conds, inputs."""
-    speaker = server.wav.speakers[voice]
+    speaker = served.wav.speakers[voice]
     # The talker's prompt is the thinker's plus two; its codes must fit its context too.
-    room = server.talker.lm.cfg.max_position - (len(prompt) + 2)
+    room = served.talker.lm.cfg.max_position - (len(prompt) + 2)
     if room < 1:
         raise TooLong(
-            f"prompt ({len(prompt)}) leaves the talker no room in its context of {server.talker.lm.cfg.max_position}"
+            f"prompt ({len(prompt)}) leaves the talker no room in its context of {served.talker.lm.cfg.max_position}"
         )
-    talker = {**server.talker.sampling, **_seed(sampling), "max_new": min(server.talker.sampling["max_new"], room)}
-    t, k, w = server.lm.manifest.name, server.talker.manifest.name, server.wav.manifest.name
+    talker = {**served.talker.sampling, **_seed(sampling), "max_new": min(served.talker.sampling["max_new"], room)}
+    t, k, w = served.lm.manifest.name, served.talker.manifest.name, served.wav.manifest.name
     return (
         pipeline_,
         {t: ("tokens", prompt), k: ("tokens", [-1] * (len(prompt) + 2))},
         {t: sampling, k: talker},
-        {f"{w}.audio": server.playback()},
+        {f"{w}.audio": served.playback()},
         {
             t: ("tokens", [speaker["bos_token"], *grids]),
-            w: ("tokens", [server.wav.names.index(voice), *_seed(sampling).values()]),
+            w: ("tokens", [served.wav.names.index(voice), *_seed(sampling).values()]),
         },
         inputs,
     )
 
 
 def _qwen3_omni_request(
-    server,
+    served,
     pipeline_: pipelines.Pipeline,
     prompt: list[int],
     sampling: dict,
@@ -190,22 +297,22 @@ def _qwen3_omni_request(
 ) -> tuple:
     """Qwen3-Omni: the talker hears the user turns (each from its <|im_start|> to the next) and then the
     answer; its prompt is those positions and the nine the thinker adds around the first token."""
-    start, user = server.turns
+    start, user = served.turns
     marks = [i for i, t in enumerate(prompt) if t == start] + [len(prompt)]
     spans = [x for a, b in zip(marks, marks[1:]) if a + 1 < len(prompt) and prompt[a + 1] == user for x in (a, b)]
     heard = sum(b - a for a, b in zip(spans[::2], spans[1::2])) + 9
-    room = server.talker.lm.cfg.max_position - heard
+    room = served.talker.lm.cfg.max_position - heard
     if room < 1:
         raise TooLong(
-            f"the user turns ({heard - 9}) leave the talker no room in its context of {server.talker.lm.cfg.max_position}"
+            f"the user turns ({heard - 9}) leave the talker no room in its context of {served.talker.lm.cfg.max_position}"
         )
-    talker = {**server.talker.sampling, **_seed(sampling), "max_new": min(server.talker.sampling["max_new"], room)}
-    t, k, w = server.lm.manifest.name, server.talker.manifest.name, server.wav.manifest.name
+    talker = {**served.talker.sampling, **_seed(sampling), "max_new": min(served.talker.sampling["max_new"], room)}
+    t, k, w = served.lm.manifest.name, served.talker.manifest.name, served.wav.manifest.name
     return (
-        server.omni_pipeline,
+        served.omni_pipeline,
         {t: ("tokens", prompt), k: ("tokens", [-1] * heard)},
         {t: {**sampling, "max_new": max(2, sampling["max_new"])}, k: talker},
-        {f"{w}.audio": server.playback()},
-        {t: ("tokens", [*prompt[-3:], *spans]), k: ("tokens", [server.talker.speakers[voice.lower()]])},
+        {f"{w}.audio": served.playback()},
+        {t: ("tokens", [*prompt[-3:], *spans]), k: ("tokens", [served.talker.speakers[voice.lower()]])},
         None,
     )
