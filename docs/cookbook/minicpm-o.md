@@ -146,9 +146,10 @@ time over sockets was not measured.
   show the model a camera and ask it to stop, but have been run only
   against PersonaPlex's line: not yet against this model's, and the page
   not in a browser.
-- `response.cancel` stops the model within the second: its turn ends
-  with the next second it hears, as it ends one itself, and the server
-  answers `response.cancelled`. The second it was already speaking is
-  sent; a client that wants silence at once drops what it has not played.
+- `response.cancel` closes what the model is saying, from the caller's
+  end: nothing more of the turn is spoken, and the server answers
+  `response.cancelled`. The model ends its turn with the next second it
+  hears, as it ends one itself. What was sent already is the client's to
+  drop; over WebRTC the server lets go of what its track had not played.
 - Every call's voice is one of the checkpoint's recordings; a caller's
   own recording cannot be given yet.

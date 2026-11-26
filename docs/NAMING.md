@@ -61,9 +61,9 @@ The scheduler does one thing: it keeps every clock on time.
 | stream | Positions in order, written by one stepper (or given by the client), read by any. A stepper's stream is called `stepper.output`: `thinker.text`, `code2wav.audio`. |
 | buffer | How far a stream's writer may run ahead of its slowest reader. The only flow control. |
 | open | A session opens: its pipeline, prompts, sampling, clocks and what the client gives at once. |
-| append, close | More of a stream the client gives, as the world comes in; and that nothing more comes. What is appended after opens the stream again (a camera turned back on), until the client has closed every stream it gives: then they have ended. A node closes its own stream the same way, a turn at a time. |
-| truncate | Drop a stream from a position on; its writer and everything downstream roll back with it. Barge-in. |
-| clock | A stream's: `start`, `rate`, `lead`. Position p is due at its time, `start + p / rate`. |
+| append, close | More of a stream the client gives, as the world comes in; and that nothing more comes. What is appended after opens the stream again (a camera turned back on), until the client has closed every stream it gives: then they have ended. A node closes its own stream the same way, a turn at a time. And the client closes a stream it reads when it has heard enough: nothing more of the stretch is made. Barge-in. |
+| truncate | Drop a stream from a position on; its writer and everything downstream roll back with it, to make it again. Rejected speculation. |
+| clock | A stream's: `start`, `rate`, `lead`. Position p is due at its time, `start + p / rate`. One with no start keeps the world's pace: the scheduler starts it when the client first gives. |
 | deadline | The scheduler's reading of a clock: the time, less the lead, inherited upstream through each reader's period. |
 | schedule | One round of the scheduler: what runs now, as batches, earliest deadline first. |
 | hold | A batch whose every step has slack waits for the frames the world is still to give, so that they ride in one batch. Sooner than the clock is worth nothing. |
@@ -123,7 +123,11 @@ session = engine.open(
     sampling={"thinker": {"temperature": 0.0}, "talker": {"temperature": 0.9}},
     clocks={"code2wav.audio": Clock(start=time.monotonic() + 0.3, rate=24_000, lead=0.05)},
 )
-engine.truncate(session, "thinker.text", at=pos)  # barge-in: the talker and code2wav roll back with it
+```
+
+```python
+engine.close(call, "flow.pcm")  # a caller has heard enough: nothing more of the turn is made
+engine.truncate(session, "lm.text", at=pos)  # taken back, to be said again: the codec behind it rolls back too
 ```
 
 And a pipeline prints as what it is (`Engine.explain`; `cesium explain`

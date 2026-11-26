@@ -39,10 +39,30 @@ its prompt and gives up the pages of what it said since) and begins again
 with the next, and the client is told a stretch it reads is whole
 (`Paused`). A stream has ended when it is closed and nothing will open it
 again: its writer is done, or the client, who gave it, has closed every
-stream it gives. Truncation at a position rolls the
-writer back (for an AR node: fewer tokens, its last kept token re-run for
-logits) and everything downstream with it, which is how barge-in and
-rejected speculation work without special machinery.
+stream it gives.
+
+A stream closes from either end. Whoever reads one may have heard
+enough: a caller speaks over what a model is saying. The client closes
+the stream it reads, and the stretch it was in is over: no node behind
+it makes more of it, as far up as the node whose stretch it was, which
+is told with its next step and ends its turn as it would have ended one
+itself. That is barge-in, and it takes nothing back.
+
+Truncation takes back: at a position it rolls the writer back (for an AR
+node: fewer tokens, its last kept token re-run for logits) and
+everything downstream with it, to be made again, which is how rejected
+speculation works without special machinery. What can be rolled back is
+what can be made again: a node that writes one stream and still has what
+it read.
+
+A clock need not have started. A stream the world gives tells its time
+only when the world starts giving it (a call's microphone, at its first
+frame): its clock has a rate and a lead and no start, and the scheduler
+starts it when the first position is given, with what is made of a
+position due a period after the position came. A session the world has
+fallen a beat behind takes its clocks with it, by whole periods; and the
+sessions of a rate keep one beat, so that their steps are due together
+and ride in one batch, however each was given.
 
 A clock tells time: position p of its stream is due at `start + p /
 rate`. The deadline is the scheduler's reading of it, that time less the
@@ -161,6 +181,11 @@ uses the period, not the measured time, which is how real-time systems
 break the circularity between "how long will this take" and "what is in
 the batch".
 
+A stepper that keeps a session's state in a slot of its own and not in
+pages (a codec's streaming state) says how many slots it has. The door
+holds no more sessions than the fewest of its steppers have, so one more
+is refused there and not failed at the step that finds no slot.
+
 ## Process model
 
 One scheduler, whatever the devices. Each device's steppers run in order
@@ -197,6 +222,13 @@ step may be another session's.
 A page is read in the process of its device. Pages across worker
 processes (each device's arena exported once, CUDA IPC) are next; then
 workers become the default and threads stay for one device.
+
+While an engine runs, the collector does not. A collection of the oldest
+generation stops every thread for tens of milliseconds, under whatever
+step is running; what is loaded is kept out of its sight, nothing is
+collected while a session is open, and what the sessions left is swept
+when none is. It is the engine's doing, whoever runs it, and undone when
+it stops.
 
 ## What is deliberately not here
 
