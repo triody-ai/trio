@@ -154,6 +154,11 @@ impl Stream {
         self.ends.last().copied().filter(|&e| e == self.head)
     }
 
+    /// The stretches that have ended: the times the stream closed.
+    pub fn stretches(&self) -> u32 {
+        self.ends.len() as u32
+    }
+
     /// Where the stream closed for the `i`-th time, if it has: the end of its `i`-th stretch.
     pub fn stretch_end(&self, i: u32) -> Option<u64> {
         self.ends.get(i as usize).copied()

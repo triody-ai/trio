@@ -164,7 +164,9 @@ class Stepper:
         list of (payload, length) for produced elements.  An autoregressive
         step with a second output answers (token, elements), or (token,
         elements, True) when the elements are the last of their stretch: the
-        second output closes behind them, and opens again with the next.
+        second output closes behind them, and opens again with the next.  If
+        whoever reads that output closes it first, the node's next step says
+        so (`step.cut`): the stretch is over, though the stepper did not end it.
         """
         raise NotImplementedError
 

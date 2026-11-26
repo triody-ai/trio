@@ -100,6 +100,7 @@ impl Scheduler {
         };
         let dropped = session.streams[main].truncate(pos);
         let head = session.streams[main].head();
+        session.lives[n] += 1;
         self.release_elements(dropped);
         let session = self.sessions.get_mut(&id).unwrap();
         match (&mut session.nodes[n], spec.advance) {

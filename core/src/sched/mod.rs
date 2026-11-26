@@ -245,6 +245,9 @@ pub enum StepKind {
         /// A node that reads a stream: the stretch of it ends with what this step reads, and what the node
         /// says now is the last it says of it.
         last: bool,
+        /// Since the node's last step its second output was closed by whoever reads it (`Scheduler::close`):
+        /// the stretch it was writing is over, though it did not say so.
+        cut: bool,
         cond: Option<Payload>,
     },
     Window {
@@ -272,6 +275,9 @@ pub enum StepKind {
 pub struct Step {
     pub session: SessionId,
     pub node: usize,
+    /// Which of the node's lives the step was made in (`Session::lives`): what it makes is the node's only
+    /// if the node is still in it.
+    pub life: u32,
     pub kind: StepKind,
 }
 
@@ -492,6 +498,8 @@ struct Autoregressive {
     generated: u32,
     sampling: SamplingParams,
     reading: Option<Reading>,
+    /// Its second output was closed by its reader, which its next step tells its stepper.
+    cut: bool,
     cond: Option<Payload>,
     done: bool,
 }
@@ -609,6 +617,10 @@ struct Session {
     failed: bool,
     /// For each stream the client reads: the stretches of it the client was told have closed.
     told: Vec<u32>,
+    /// For each node: how often it was taken back or stopped outside a step of its own (a truncation, a
+    /// stream closed by its reader).  A step in flight then was made of what is no longer so, and what it
+    /// makes lands on nothing.
+    lives: Vec<u32>,
 }
 
 struct StepperState {

@@ -228,6 +228,8 @@ pub(crate) struct Step {
     /// The stretch of the node's input ends with what this step reads: a window's last step of it, and of
     /// an autoregressive node that reads a stream, a step with nothing more to come of what it reads.
     pub last: bool,
+    /// An autoregressive node with a second output: whoever reads it closed it since the node's last step.
+    pub cut: bool,
     /// Tokens a decode step may sample in this batch, one after another.
     pub decode_steps: u32,
     // denoise
@@ -273,6 +275,7 @@ fn step_to_py(py: Python<'_>, r: &crate::sched::Step) -> PyResult<Py<Step>> {
         to_pos: 0,
         fresh: 0,
         last: false,
+        cut: false,
         decode_steps: 0,
         denoise_step: 0,
         num_inference_steps: 0,
@@ -294,9 +297,11 @@ fn step_to_py(py: Python<'_>, r: &crate::sched::Step) -> PyResult<Py<Step>> {
             decode_steps,
             context,
             last,
+            cut,
             cond,
         } => {
             step.last = *last;
+            step.cut = *cut;
             step.decode_steps = *decode_steps;
             step.generated = *generated;
             step.warmup = *warmup;

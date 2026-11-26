@@ -247,10 +247,6 @@ fn a_prompt_is_whole_at_submit_and_only_a_given_stream_takes_more() {
         s.append(1, 0, &[(Payload::Tokens(vec![3]), 1)]),
         Err("the client cannot give ar.tokens, which a node writes".into())
     );
-    assert_eq!(
-        s.close(1, 0),
-        Err("the client cannot give ar.tokens, which a node writes".into())
-    );
     for prompt in [None, Some(Payload::Tokens(vec![]))] {
         let prompts: HashMap<usize, Payload> = prompt.into_iter().map(|p| (0, p)).collect();
         let err = s.open(
@@ -1177,6 +1173,7 @@ fn deadline_propagates_upstream() {
                 generated: 0,
                 sampling: Default::default(),
                 reading: None,
+                cut: false,
                 cond: None,
                 done: false,
             }),
@@ -1204,6 +1201,7 @@ fn deadline_propagates_upstream() {
         seq: 0,
         failed: false,
         told: vec![],
+        lives: vec![],
     };
     // The window produces 2 positions per step; its period is 10 ms.
     session.streams[1]

@@ -20,11 +20,14 @@ impl Autoregressive {
             sample,
             emit,
             decode_steps: steps,
+            cut,
             ..
         } = kind
         else {
             return Err("step kind does not match node state".into());
         };
+        // Its stepper has been told what the step told it.
+        self.cut &= !*cut;
         let (main, second) = (node.outputs[0], node.outputs.get(1).copied());
         let mut consumed_input: Option<u64> = None;
         let mut finished = false;
@@ -210,6 +213,29 @@ impl Autoregressive {
         Ok(())
     }
 
+    /// The stretch of its input the node is in was closed by whoever reads what it makes of it, at `head`:
+    /// the node makes no more of it.  What it had not read it never will, and it rests as it does at an end
+    /// it read its way to.  `stretches`: those of its input that have ended.  A node that had read them all
+    /// to the end is resting already.
+    pub(super) fn skip(
+        &mut self,
+        head: u64,
+        stretches: u32,
+        spec: &Manifest,
+        arena: &mut Arena,
+    ) -> Result<bool, String> {
+        let r = self
+            .reading
+            .as_mut()
+            .expect("only a node that reads a stream skips what it has not read");
+        if r.stretch == stretches {
+            return Ok(false);
+        }
+        r.consumed = head;
+        r.stretch = stretches - 1;
+        self.rest(spec, arena).map(|()| true)
+    }
+
     /// The blocks the node has now computed whole are published to the content index, where a node with the same
     /// prompt finds them.  Only blocks that have a name (a node that reads a stream has them for its prompt
     /// only), and only while the node still holds its first page: once its window has moved, its pages are no
@@ -390,6 +416,7 @@ impl Autoregressive {
             sampling,
             generated,
             reading,
+            cut,
             cond,
             ..
         } = self;
@@ -492,6 +519,7 @@ impl Autoregressive {
             decode_steps: steps,
             context,
             last,
+            cut: *cut,
             cond: cond.clone(),
         };
         Some((kind, res))
@@ -570,6 +598,7 @@ impl Autoregressive {
             generated: 0,
             sampling,
             reading,
+            cut: false,
             cond,
             done: false,
         })

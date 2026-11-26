@@ -43,8 +43,9 @@ impl Scheduler {
         ran.rows.observe(l.steps.len() as f64);
         let emit_class = self.steppers[l.stepper].spec.emit;
         for (step, out) in l.steps.into_iter().zip(outputs) {
-            if !self.sessions.contains_key(&step.session) {
-                // Aborted while in flight: nothing of its output has a home.
+            let lives = |s: &Session| s.lives[step.node] == step.life;
+            if !self.sessions.get(&step.session).is_some_and(lives) {
+                // Aborted while in flight, or its node taken back or stopped: nothing of its output has a home.
                 if let Some(class) = emit_class {
                     self.arena.free_all(class, emit_pages(&step.kind));
                 }
@@ -103,7 +104,7 @@ impl Scheduler {
     }
 
     /// Hand client-visible output to the events queue and notice completion.
-    fn emit(&mut self, id: SessionId) {
+    pub(super) fn emit(&mut self, id: SessionId) {
         let session = self.sessions.get_mut(&id).unwrap();
         let mut dropped = Vec::new();
         for (i, &o) in session.pipeline.outputs.iter().enumerate() {

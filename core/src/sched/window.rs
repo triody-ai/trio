@@ -183,6 +183,18 @@ impl Window {
         })
     }
 
+    /// The stretch of its input the node is in was closed by whoever reads what it makes of it, at `head`:
+    /// it makes no more of it, and begins again with what comes next.  Whether it was still in it.
+    pub(super) fn skip(&mut self, head: u64, stretches: u32) -> bool {
+        let was_in = self.stretch < stretches;
+        if was_in {
+            self.consumed = head;
+            self.start = head;
+            self.stretch = stretches;
+        }
+        was_in
+    }
+
     /// Rolled back: what is left of its output was made of its input up to `made_of`, and its input may itself
     /// have been cut back to before what it had read.  It reads again from the earlier of the two, on a stride:
     /// its steps begin where they began, so that a step it makes again is the step it made.

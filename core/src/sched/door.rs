@@ -268,6 +268,7 @@ impl Scheduler {
             seq: self.next_seq,
             failed: false,
             told: vec![0; pipeline.outputs.len()],
+            lives: vec![0; pipeline.nodes.len()],
             pipeline,
         };
         end_given(&mut session);
@@ -308,20 +309,87 @@ impl Scheduler {
         Ok(())
     }
 
-    /// Nothing more comes on a stream the client gives, for now: its readers finish what is there.  They end
-    /// once the client has closed every stream it gives; until then what it appends opens the stream again.
+    /// A stream closes for now, by whoever is at its end.  One the client gives: nothing more comes, and its
+    /// readers finish what is there; they end once the client has closed every stream it gives, and until
+    /// then what it appends opens the stream again.  One the client reads: nothing more is wanted of the
+    /// stretch it is in, and nothing more of it is made (`stop`).
     pub fn close(&mut self, id: SessionId, s: usize) -> Result<(), String> {
-        let (name, stream) = Self::given(self.sessions.get_mut(&id), s)?;
+        let session = self.sessions.get_mut(&id).ok_or("unknown session")?;
+        let name = &session.pipeline.streams[s].name;
+        if session.pipeline.writer(s).is_some() {
+            if !session.pipeline.outputs.contains(&s) {
+                return Err(format!(
+                    "the client neither gives nor reads {name}: it is not its to close"
+                ));
+            }
+            self.stop(id, s);
+            if self.sessions.contains_key(&id) {
+                self.emit(id);
+            }
+            return Ok(());
+        }
+        let stream = &mut session.streams[s];
         if stream.closed().is_some() {
             return Err(format!("stream {name} is already closed"));
         }
         stream.close();
-        end_given(
-            self.sessions
-                .get_mut(&id)
-                .expect("its stream was just closed"),
-        );
+        end_given(session);
         Ok(())
+    }
+
+    /// The stretch stream `s` is in is over, by the wish of whoever reads it.  Its writer makes no more of
+    /// it: what it had not read of its own input it never will, and that input's stretch is over by the
+    /// same wish, and so on up the pipeline, each stream closing where it is.  It goes as far as a node's
+    /// second output, whose stretches are its writer's to begin and end: that one closes, its writer is told
+    /// at its next step (`StepKind::Autoregressive::cut`) and reads on.  A node that reads nothing, or whose
+    /// input has ended, has nothing to begin again with, and is over.  What the client gives is the
+    /// client's to close.
+    fn stop(&mut self, id: SessionId, s: usize) {
+        let session = self.sessions.get_mut(&id).unwrap();
+        let Some(n) = session.pipeline.writer(s) else {
+            return;
+        };
+        if session.pipeline.nodes[n].outputs[0] != s {
+            if session.streams[s].closed().is_none() {
+                session.streams[s].close();
+                if let NodeState::Autoregressive(node) = &mut session.nodes[n] {
+                    node.cut = true;
+                }
+            }
+            return;
+        }
+        let input = session.pipeline.nodes[n].inputs.first().copied();
+        if let Some(i) = input {
+            self.stop(id, i);
+        }
+        let session = self.sessions.get_mut(&id).unwrap();
+        if session.nodes[n].done() {
+            return;
+        }
+        let Some(i) = input.filter(|&i| !session.streams[i].ended()) else {
+            session.lives[n] += 1;
+            return self.finish(id, n);
+        };
+        let (head, stretches) = (session.streams[i].head(), session.streams[i].stretches());
+        let spec = &self.steppers[session.steppers[n]].spec;
+        let stopped = match &mut session.nodes[n] {
+            NodeState::Window(node) => Ok(node.skip(head, stretches)),
+            NodeState::Autoregressive(node) => node.skip(head, stretches, spec, &mut self.arena),
+            NodeState::Denoise(_) => Ok(false), // it reads a stream once it has closed, and is then on its way
+        };
+        match stopped {
+            Err(why) => self.fail(id, why),
+            Ok(false) => {}
+            Ok(true) => {
+                session.lives[n] += 1;
+                let reader = session.pipeline.readers(i).position(|m| m == n).unwrap();
+                let dropped = session.streams[i].advance(reader, head, 0);
+                for &o in &session.pipeline.nodes[n].outputs {
+                    session.streams[o].close();
+                }
+                self.release_elements(dropped);
+            }
+        }
     }
 
     /// Stream `s` of a session, which the client gives: its name and the stream.

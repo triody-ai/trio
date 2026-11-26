@@ -223,6 +223,7 @@ impl Scheduler {
             steps.push(Step {
                 session: id,
                 node: n,
+                life: self.sessions[&id].lives[n],
                 kind,
             });
         }

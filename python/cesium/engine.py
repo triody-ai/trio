@@ -392,8 +392,11 @@ class Engine:
             self.wake.notify()
 
     def close(self, session: int, stream: str) -> None:
-        """Nothing more comes on a stream the client gives: its readers finish what is there.  They end once every
-        stream the client gives is closed; until then what is appended to this one opens it again."""
+        """A stream closes for now, by the client at its end.  One the client gives: nothing more comes, and
+        its readers finish what is there; they end once every stream the client gives is closed, and until then
+        what is appended to this one opens it again.  One the client reads: nothing more is wanted of the
+        stretch it is in (what a model is saying, heard enough of), and nothing more of it is made, by any node
+        behind it, as far as the node whose stretch it is; that one is told (`step.cut`) and goes on."""
         with self.wake:
             self.core.close(session, stream)
             self.wake.notify()
