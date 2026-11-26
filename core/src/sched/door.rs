@@ -168,7 +168,7 @@ impl Scheduler {
         }
         let session = self.build(pipeline, prompts, sampling, clocks, conds, now_ns, inputs)?;
         if let Err(why) = self.admit(&session) {
-            self.counts.refused[why as usize] += 1;
+            self.counts.refused(why.as_str());
             return Err(NotOpened::Refused(why));
         }
         self.counts.opened += 1;

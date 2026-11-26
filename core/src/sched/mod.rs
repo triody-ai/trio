@@ -384,7 +384,7 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    /// Every reason, in the order of its number (`as usize`): what is counted by reason is counted so.
+    /// Every reason: what is counted by reason is read out for each, the ones that never were at nothing.
     pub const ALL: [Refusal; 4] = [
         Refusal::Closing,
         Refusal::Sessions,

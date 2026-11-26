@@ -356,8 +356,8 @@ fn what_is_handed_over_is_counted_and_what_comes_after_its_time_is_late() {
     assert!(s.is_empty());
     let c = &s.counts;
     assert_eq!(c.opened, 2);
-    assert_eq!(c.refused[Refusal::Sessions as usize], 1);
-    assert_eq!(c.refused.iter().sum::<u64>(), 1);
+    assert_eq!(c.refused["sessions"], 1);
+    assert_eq!(c.refused.values().sum::<u64>(), 1);
     assert_eq!(c.closed, BTreeMap::from([("finished".to_string(), 2)]));
     // Six tokens on the one stream.  Three had a time: two met it (on the stroke is on time), and the
     // last came 150 ms after, between 80 and 160.

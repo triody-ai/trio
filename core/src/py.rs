@@ -840,7 +840,8 @@ impl PyScheduler {
         d.set_item("opened", c.opened)?;
         let refused = PyDict::new(py);
         for why in Refusal::ALL {
-            refused.set_item(why.as_str(), c.refused[why as usize])?;
+            let n = c.refused.get(why.as_str()).copied().unwrap_or(0);
+            refused.set_item(why.as_str(), n)?;
         }
         d.set_item("refused", refused)?;
         d.set_item("closed", c.closed.clone())?;
