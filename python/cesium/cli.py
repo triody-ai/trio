@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import os
 import sys
 import time
@@ -87,7 +88,7 @@ def serve(a: argparse.Namespace) -> None:
     a.device = _device(a.device, row.devices)
     print(f"cesium: {a.model} as {row.pipeline} on {_hardware(a.device)}", file=sys.stderr)
     t0 = time.perf_counter()
-    with row.serving(a) as (app, engine):
+    with importlib.import_module(f".{row.server}", __package__).serving(a) as (app, engine):
         _ready(a, row, time.perf_counter() - t0, engine)
         front.serve(app, engine, a.host, a.port, a.shutdown_timeout, a.ssl_keyfile, a.ssl_certfile)
 

@@ -18,8 +18,7 @@ import sys
 import threading
 import time
 import weakref
-from collections.abc import Iterator
-from contextlib import contextmanager, suppress
+from contextlib import suppress
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -468,29 +467,3 @@ def _lm(pipeline_: pipelines.Pipeline) -> str:
 def _audio(pipeline_: pipelines.Pipeline) -> str:
     """What is heard of a pipeline that speaks: its last output, after its text."""
     return pipeline_.outputs[-1].name
-
-
-@contextmanager
-def serving(a) -> Iterator[tuple]:
-    """A model as `cesium serve` serves it, from its arguments, loaded and warm: (the app, its engine)."""
-    from .api import create_app  # the API stands on this module: here, not at the top
-
-    server = Server(
-        a.model,
-        a.device,
-        a.memory,
-        a.max_num_batched_tokens,
-        pipeline=a.pipeline,
-        steps=a.steps,
-        guidance=a.guidance,
-        sessions=a.sessions,
-        idle_timeout=a.idle_timeout,
-        max_session_seconds=a.max_session_seconds,
-        ice_servers=a.ice_server,
-    )
-    server.start()
-    server.warm()
-    try:
-        yield create_app(server, a.api_key), server.engine
-    finally:
-        server.close()

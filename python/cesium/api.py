@@ -16,6 +16,8 @@ import os
 import threading
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from functools import partial
 
 import numpy as np
@@ -536,6 +538,30 @@ async def webrtc(server: Server, request: Request):
     except ImportError:
         return refuse("calls over WebRTC need aiortc: pip install 'cesium-engine[duplex]'", 501)
     return await rtc.offer(server, request)
+
+
+@contextmanager
+def serving(a) -> Iterator[tuple]:
+    """A model as `cesium serve` serves it, from its arguments, loaded and warm: (the app, its engine)."""
+    server = Server(
+        a.model,
+        a.device,
+        a.memory,
+        a.max_num_batched_tokens,
+        pipeline=a.pipeline,
+        steps=a.steps,
+        guidance=a.guidance,
+        sessions=a.sessions,
+        idle_timeout=a.idle_timeout,
+        max_session_seconds=a.max_session_seconds,
+        ice_servers=a.ice_server,
+    )
+    server.start()
+    server.warm()
+    try:
+        yield create_app(server, a.api_key), server.engine
+    finally:
+        server.close()
 
 
 def create_app(server: Server, api_key: str | None = None) -> Starlette:

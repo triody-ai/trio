@@ -8,7 +8,6 @@ A new pipeline is a row here, and what a server of it is made of (`assembly.py`)
 
 from __future__ import annotations
 
-import importlib
 import importlib.util
 import json
 from collections.abc import Callable
@@ -43,16 +42,14 @@ class Row:
     #: What it imports that cesium alone does not install, and the extra that does: ("snac", "tts").
     extra: tuple[str, str] | None = None
     workload: str | None = None  # what `cesium bench` drives it with
-    #: The module that serves it: its `serving(a)` gives the app and the engine behind it.
-    server: str = "server"
-    #: What a server of it is made of (assembly.py): given the server and what `cesium serve` was told, the
-    #: pipeline's steppers.  None for a pipeline whose module serves it by itself.
+    #: The module that serves it, by name: its `serving(a)` gives the app and the engine behind it.  The row
+    #: only names it; whoever starts a server (`cesium serve`) is who imports it.
+    server: str = "api"
+    #: What a server of it is made of (assembly.py): given what `cesium serve` was told, what was made of the
+    #: checkpoint, its steppers and what an API asks of them.  None for a pipeline whose module serves it by itself.
     assemble: Callable | None = None
     #: Sessions a server of it holds at once unless told (`cesium serve --sessions`); None, as many as come.
     sessions: int | None = None
-
-    def serving(self, a):
-        return importlib.import_module(f".{self.server}", __package__).serving(a)
 
     def check(self) -> None:
         """Refuse now, in a line, what would otherwise fail after the weights are loaded."""
