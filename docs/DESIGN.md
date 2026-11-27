@@ -1,7 +1,24 @@
 # Design
 
 This is the reasoning behind cesium's shape. The README says what it is;
-this says why.
+this says why, and what holds the code to it.
+
+## What cesium holds to
+
+Six things. Each is held where it is cheapest to hold: by the code
+itself where a mistake can be made impossible to write, by a check that
+needs nothing run, by a test, and only then by a sentence and a reader.
+A principle with nothing but a sentence behind it is one somebody has to
+remember.
+
+| | What it means here | What holds the code to it |
+|---|---|---|
+| **The real world is streams with clocks.** | Four data structures follow from that sentence, and every name from them. A concept that cannot be said in those words should not exist. | Review: this one is judgment. [NAMING.md](NAMING.md) is the vocabulary. |
+| **On time, or refused.** | Faster than the clock is worth nothing; late is a failure; a session that would make the others late is not let in. | The door (`core/src/sched/door.rs`). What was late is counted where it is handed over (`/metrics`). `cesium bench`, and the runs kept in `bench/journals/`, replayed by the tests through the scheduler as it is. |
+| **One scheduler, which knows no model.** | It sees streams, pages and nodes waiting for positions. A model that needs something it cannot say changes the data structures, not the scheduler. | The core is Rust and is handed manifests and pipelines, nothing of a model. The way a node advances is private to `sched/node.rs`: a part of the scheduler that branched on it would not compile. Whether a new manifest field is a capability or one model's special case is review. |
+| **Components do not reach into one another.** | The scheduler, the kernels, the models, the engine and the servers each import only what is beneath them, so one can be made faster, or replaced, without the others being read. | One table, `.github/scripts/components.py`: the components in order and what each may import. A check reads every import and refuses one the table does not name; it runs on every commit. |
+| **Each component has its own oracle.** | A kernel is held to its torch reference, a model to transformers, diffusers or the vendor's loop, a server to what the engine gives for the same request. A thing is tested once, where it lives. | The layout of `tests/`, checked (`.github/scripts/check_tests.py`). |
+| **A change costs what it touches.** | What a change has to pass is the tests of the components it is in and of those that import them: seconds for most. The number of models does not change what a pull request costs. | `scripts/check`, and CI, both reading the same table. Everything runs at night. |
 
 ## The problem
 
@@ -53,7 +70,7 @@ node: fewer tokens, its last kept token re-run for logits) and
 everything downstream with it, to be made again, which is how rejected
 speculation works without special machinery. What can be rolled back is
 what can be made again: a node that writes one stream and still has what
-it read.
+it read. A denoising node cannot be.
 
 A clock need not have started. A stream the world gives tells its time
 only when the world starts giving it (a call's microphone, at its first
@@ -84,12 +101,16 @@ how it advances), `bind` (take memory once), `step` (advance a batch). A
 manifest says one of three ways to advance: autoregressive (one position
 a step, each sampled token the next one's input), a window (`stride` new
 positions a step with `lookback` before them, the first step `first`
-long), or `steps` of denoising over resident state. It says so once; a
-pipeline never repeats it. A stepper never decides which steps to run, and
-never allocates device memory of its own: a step arrives with its KV
-pages, its resident state and the pages for what the step emits on its
-node's second output, and the scheduler takes back whatever the step did
-not fill. Memory is admission, and admission is the scheduler's.
+long), or `num_inference_steps` of denoising over resident state. It says
+so once; a pipeline never repeats it. A stepper never decides which steps
+to run, and takes its memory from the arena: a step arrives with its KV
+pages, its resident state and the pages for what the step emits (an
+autoregressive node's on its second output, a window's on its first), and
+the scheduler takes back whatever the step did not fill. Memory is
+admission, and admission is the scheduler's. The one exception says so in
+the manifest: a stepper that keeps a session's state in a slot of its own
+(a codec's streaming state) declares how many `slots` it has, and the
+door counts them.
 
 Prefill is not special: it is a step over n tokens. Chunking is the
 scheduler's choice of n, not a model feature.
@@ -115,7 +136,9 @@ Which streams a session joins, and through which steppers. A pipeline is
 nodes and streams, and plain data: it can be printed (`explain`) and
 compared. A node names its stepper, the stream
 it reads, if any, and the streams it writes, called `node.output`; a
-stream no node writes is one the client gives. The pipeline names steppers,
+stream no node writes is one the client gives. A node advances over at
+most one stream; a denoising node may read several, each whole, one after
+another (a prompt's hidden states, then its conditions). The pipeline names steppers,
 it does not hold them, so how a node advances is read from its stepper
 when a session is opened.
 
@@ -146,8 +169,11 @@ Every tick, per stepper: collect runnable nodes, order by the deadline of
 what they produce next (earliest first, undated last), pack steps until the
 token budget, the time budget or the earliest deadline would be violated.
 Memory is taken as steps are packed; a running session that cannot grow
-preempts the most recently admitted one rather than stalling, while new
-work simply waits.
+preempts the most recently admitted one rather than stalling. New work
+whose input is whole simply waits. New work the world is still feeding
+cannot wait, for memory or for time: it is let in at the door only if its
+pages are there and a round of every stepper still fits in a beat with it,
+and is refused otherwise, with the reason.
 
 The cost of a step is additive in a small per-step resource vector
 (rows, tokens, tokens × context, state bytes). The function of the sum is
@@ -176,10 +202,12 @@ time is a line in the rows of that graph and a staircase in its own: 64
 calls of PersonaPlex are 18 ms on an H200 and 65 are 23. A stepper says
 the sizes (`position_rows`), and the fit is of the rows that ran.
 
-Reservations give a stepper a period and a budget. Deadline inheritance
-uses the period, not the measured time, which is how real-time systems
-break the circularity between "how long will this take" and "what is in
-the batch".
+A stepper may reserve a period and a budget. Where it does, deadline
+inheritance uses the period, not the measured time, which is how
+real-time systems break the circularity between "how long will this
+take" and "what is in the batch". Where it does not, the scheduler uses
+what the cost model predicts for a step with every live session in it.
+No model served today reserves one: the fit has been enough.
 
 A stepper that keeps a session's state in a slot of its own and not in
 pages (a codec's streaming state) says how many slots it has. The door

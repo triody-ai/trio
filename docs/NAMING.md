@@ -21,9 +21,9 @@ not, it has a word of its own, and the word is the difference: a
 **session** is not a request, a **stream** is not a connector, a
 **stepper** is not a model runner, a **clock** has no counterpart. A
 borrowed word must mean here exactly what it means there; one that would
-bring in a concept cesium does not have (a sequence, a block) is not
-borrowed, and the thing is named for what it is here (`max_batch_size`,
-`tokens_per_page`).
+bring in a concept cesium does not have is not borrowed, and the thing is
+named for what it is here (`max_batch_size`, not a number of sequences;
+`tokens_per_page`, not a block size).
 
 ## What a user sees
 
@@ -57,8 +57,8 @@ The scheduler does one thing: it keeps every clock on time.
 
 | Word | Means |
 |---|---|
-| session | A pipeline opened for a client: `engine.open(pipeline, ...)` returns its id. It ends when its outputs close, or is aborted. |
-| stream | Positions in order, written by one stepper (or given by the client), read by any. A stepper's stream is called `stepper.output`: `thinker.text`, `code2wav.audio`. |
+| session | A pipeline opened for a client: `engine.open(pipeline, ...)` returns its id. It ends when every node of it is done, or it fails, or is aborted. |
+| stream | Positions in order, written by one node (or given by the client), read by any. A node's stream is called `node.output`: `thinker.text`, `code2wav.audio`. |
 | buffer | How far a stream's writer may run ahead of its slowest reader. The only flow control. |
 | open | A session opens: its pipeline, prompts, sampling, clocks and what the client gives at once. |
 | append, close | More of a stream the client gives, as the world comes in; and that nothing more comes. What is appended after opens the stream again (a camera turned back on), until the client has closed every stream it gives: then they have ended. A node closes its own stream the same way, a turn at a time. And the client closes a stream it reads when it has heard enough: nothing more of the stretch is made. Barge-in. |
@@ -66,24 +66,23 @@ The scheduler does one thing: it keeps every clock on time.
 | clock | A stream's: `start`, `rate`, `lead`. Position p is due at its time, `start + p / rate`. One with no start keeps the world's pace: the scheduler starts it when the client first gives. |
 | deadline | The scheduler's reading of a clock: the time, less the lead, inherited upstream through each reader's period. |
 | schedule | One round of the scheduler: what runs now, as batches, earliest deadline first. |
-| hold | A batch whose every step has slack waits for the frames the world is still to give, so that they ride in one batch. Sooner than the clock is worth nothing. |
-| period, budget | A stepper's reservation: the seconds between the steps it is promised, and the seconds a batch must fit. |
+| held | A batch whose every step has slack is held for the frames the world is still to give, so that they ride in one batch. Sooner than the clock is worth nothing. |
+| period, budget | A stepper's reservation, where it makes one: the seconds between the steps it is promised, and the seconds a batch must fit. |
 | prompt, placeholder | What a stepper is given before it samples; a `-1` in it is a placeholder, filled from the stream the stepper reads (an encoder's pages). |
-| node | Inside the core only: a stepper's place in a pipeline, the streams it reads and writes. A user names the stepper. |
+| node | A stepper's place in a pipeline: the streams it reads and writes. It has its stepper's name unless it is given one (a stepper a pipeline uses twice). A session's prompts, sampling and conds are said by node. |
 | autoregressive | A stepper that advances one position a step, each sampled token the next one's input. |
 | stride, lookback, first | A window stepper: every step takes `stride` new positions with `lookback` before them, starting at `first` and growing to `stride`. |
 | num_inference_steps | A denoiser: that many steps over resident state, then one output. |
-| max_num_batched_tokens, max_batch_size | What one batch may hold: tokens, and steps. |
-| kv_page_bytes, tokens_per_page | A page of KV: its size, and the positions it holds. |
-| sliding_window | The positions of KV an autoregressive stepper keeps; the pages before them go back as it goes. |
-| own_worker | A stepper that runs on a worker of its own, beside its device's others. |
-| chunk_rows, chunk_tokens | A stepper that runs chunks of prompts apart from single positions, as programs of fixed sizes: how many rows a batch of chunks may have, and the sizes in tokens. The scheduler never makes one batch of both kinds, and bounds a batch of chunks by what its program was seen to take. |
-| position_rows | A stepper that runs a batch of single positions as a program of fixed rows: the sizes. A batch runs as the smallest that holds it, and the scheduler counts it as that many rows. |
 | `cuda_streams` | A worker's CUDA streams. The only other streams in cesium. |
+
+The rest of a manifest's fields (what a batch may hold, the size of a
+page, what a step emits, the slots a stepper keeps) are in
+`python/cesium/stepper.py`, each with what it means: the table above is
+the words, not the fields.
 
 How a stepper advances is its own to say, once, in its manifest; a
 pipeline only names steppers. A session names what it means: prompts,
-sampling and conds by stepper; clocks and inputs by stream.
+sampling and conds by node; clocks and inputs by stream.
 
 ## What it reads like
 
@@ -95,8 +94,8 @@ class Code2Wav(Stepper):
         self.manifest = Manifest(name="code2wav", stride=chunk, lookback=context, first=first, own_worker=True)
 
 
-class Talker(Stepper):
-    manifest = Manifest(name="talker", autoregressive=True, kv_page_bytes=..., tokens_per_page=16, emit=...)
+class Thinker(Stepper):
+    manifest = Manifest(name="thinker", autoregressive=True, kv_page_bytes=..., tokens_per_page=16, emit=...)
 
 
 class Dit(Stepper):
@@ -145,9 +144,8 @@ outputs   thinker.text, code2wav.audio
 Each of these is a capability, not a name, and waits for the model that
 needs it:
 
-- **Several inputs per node**, with a merge rule.
-- **Arrival clocks**, where a deadline follows an input (a lead that is
-  negative, or a budget of its own name).
+- **Several inputs a node advances over at once**, with a merge rule. A
+  denoising node already reads several, each whole, one after another.
 - **Advance as free fields.** The Python face is fields already; the core
   keeps an enum of the three modes until a chunked video generator needs
   a combination that is not one of them.
