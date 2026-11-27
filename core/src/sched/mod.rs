@@ -220,22 +220,6 @@ pub struct Chunks {
     pub tokens: Vec<u32>,
 }
 
-impl NodeState {
-    /// Still in its prompt: nothing said yet, and positions of the prompt left to compute.
-    fn in_prompt(&self) -> bool {
-        match self {
-            NodeState::Autoregressive(Autoregressive {
-                tokens,
-                num_computed_tokens,
-                generated,
-                reading,
-                ..
-            }) => *generated == 0 && *num_computed_tokens < prompt_of(tokens, *generated, reading),
-            _ => false,
-        }
-    }
-}
-
 impl StepKind {
     /// A chunk of a prompt, or of an element's positions: more than one position of a conversation, or
     /// positions nothing is sampled after.  Not the one position a step that is under way takes and answers.
@@ -630,6 +614,28 @@ impl NodeState {
             | NodeState::Window(Window { done, .. })
             | NodeState::Denoise(Denoise { done, .. }) => *done,
         }
+    }
+
+    /// Still in its prompt: nothing said yet, and positions of the prompt left to compute.
+    fn in_prompt(&self) -> bool {
+        self.autoregressive().is_some_and(Autoregressive::in_prompt)
+    }
+
+    /// The node has nothing left to read of the stretch of `input` it is in, and nothing left to say of it:
+    /// what is over, the stretch or the node, if either is.
+    fn settled(&self, input: &Stream) -> Option<Settled> {
+        match self {
+            NodeState::Autoregressive(node) => node.settled(input),
+            NodeState::Window(node) => node.settled(input),
+            NodeState::Denoise(_) => None,
+        }
+    }
+
+    /// Positions of context a step of the node attends to once its session is under way: all it will ever
+    /// keep.
+    fn kept_context(&self, spec: &Manifest) -> u64 {
+        self.autoregressive()
+            .map_or(0, |node| node.kept_context(spec))
     }
 
     /// Whether the node has a step to take now.
@@ -1113,43 +1119,11 @@ enum Settled {
     Node,
 }
 
-/// A node with nothing left to read of its input's stretch and nothing left to say of it: the input closed
-/// where the node consumed, no placeholders pending, and the node stopped (or read nothing, its prompt run);
-/// a window, with every stretch flushed.  Whether that is the node's end is whether its input has ended.
+/// A node with nothing left to read of its input's stretch and nothing left to say of it: whether that is the
+/// node's end is whether its input has ended.  Each way to advance says when it is so of a node of its own.
 fn settled(session: &Session, n: usize) -> Option<Settled> {
-    let over = |input: usize| match session.streams[input].ended() {
-        true => Settled::Node,
-        false => Settled::Stretch,
-    };
-    match &session.nodes[n] {
-        NodeState::Autoregressive(Autoregressive {
-            tokens,
-            num_computed_tokens,
-            reading: Some(r),
-            done: false,
-            ..
-        }) => {
-            let (_, s) = input_reader(&session.pipeline, n);
-            let quiet = !tokens[*num_computed_tokens..].iter().any(|&t| t < 0)
-                && (r.stopped || (r.consumed == 0 && *num_computed_tokens >= r.prompt));
-            // The stretch it is in, closed where it read to; or none it has not read through, and none to come.
-            match session.streams[s].stretch_end(r.stretch) {
-                Some(end) if quiet && end == r.consumed => Some(over(s)),
-                None if quiet && session.streams[s].ended() => Some(Settled::Node),
-                _ => None,
-            }
-        }
-        NodeState::Window(Window {
-            stretch,
-            done: false,
-            ..
-        }) => {
-            let (_, s) = input_reader(&session.pipeline, n);
-            let input = &session.streams[s];
-            (input.stretch_end(*stretch).is_none() && input.ended()).then_some(Settled::Node)
-        }
-        _ => None,
-    }
+    let &input = session.pipeline.nodes[n].inputs.first()?;
+    session.nodes[n].settled(&session.streams[input])
 }
 
 /// Whether node `n` is fed by the world: it, or a node before it, reads a stream the client gives and has not
@@ -1218,25 +1192,9 @@ fn prompt_of(tokens: &[i32], generated: u32, reading: &Option<Reading>) -> usize
         .map_or(tokens.len() - generated as usize, |r| r.prompt)
 }
 
-/// What a step of a node costs once its session is under way: a conversation's, with all the context it will
-/// ever keep (`kept`; every position it has, where its stepper keeps no window).
+/// What a step of a node costs once its session is under way: with all the context it will ever keep.
 fn steady(spec: &Manifest, node: &NodeState) -> Resource {
-    let context = match node {
-        NodeState::Autoregressive(Autoregressive {
-            tokens,
-            generated,
-            sampling,
-            reading,
-            ..
-        }) => kept(
-            spec,
-            prompt_of(tokens, *generated, reading),
-            sampling.max_new as usize,
-        )
-        .unwrap_or(tokens.len()),
-        _ => 0,
-    };
-    a_step(spec, context as u64)
+    a_step(spec, node.kept_context(spec))
 }
 
 /// Positions of context a node keeps at most, when its stepper keeps a window of it: the window, or all it

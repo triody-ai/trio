@@ -636,6 +636,39 @@ impl Autoregressive {
         }
     }
 
+    /// Still in its prompt: nothing said yet, and positions of the prompt left to compute.
+    pub(super) fn in_prompt(&self) -> bool {
+        self.generated == 0
+            && self.num_computed_tokens < prompt_of(&self.tokens, self.generated, &self.reading)
+    }
+
+    /// It has nothing left to read of the stretch of `input` it is in and nothing left to say of it: the
+    /// input closed where it consumed, no placeholders pending, and it stopped (or read nothing, its prompt
+    /// run).  The stretch is over then; and the node, if its input has ended.
+    pub(super) fn settled(&self, input: &Stream) -> Option<Settled> {
+        let r = self.reading.as_ref().filter(|_| !self.done)?;
+        let quiet = !self.tokens[self.num_computed_tokens..]
+            .iter()
+            .any(|&t| t < 0)
+            && (r.stopped || (r.consumed == 0 && self.num_computed_tokens >= r.prompt));
+        // The stretch it is in, closed where it read to; or none it has not read through, and none to come.
+        match input.stretch_end(r.stretch) {
+            Some(end) if quiet && end == r.consumed => Some(match input.ended() {
+                true => Settled::Node,
+                false => Settled::Stretch,
+            }),
+            None if quiet && input.ended() => Some(Settled::Node),
+            _ => None,
+        }
+    }
+
+    /// Positions of context a step of it attends to once it is under way: all it will ever keep (`kept`),
+    /// or every position it has, where its stepper keeps no window.
+    pub(super) fn kept_context(&self, spec: &Manifest) -> u64 {
+        let prompt = prompt_of(&self.tokens, self.generated, &self.reading);
+        kept(spec, prompt, self.sampling.max_new as usize).unwrap_or(self.tokens.len()) as u64
+    }
+
     /// It has computed something: there is work of its that pages taken back would undo.
     pub(super) fn running(&self) -> bool {
         self.num_computed_tokens > 0

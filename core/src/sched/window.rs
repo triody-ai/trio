@@ -195,6 +195,12 @@ impl Window {
         was_in
     }
 
+    /// Every stretch of `input` is flushed, and it has ended: the node is over.
+    pub(super) fn settled(&self, input: &Stream) -> Option<Settled> {
+        (!self.done && input.stretch_end(self.stretch).is_none() && input.ended())
+            .then_some(Settled::Node)
+    }
+
     /// Output positions it has made per step so far (0 before its first).
     fn rate(&self, out: &Stream, stride: u64) -> u64 {
         out.head()
