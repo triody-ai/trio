@@ -75,7 +75,7 @@ async def realtime(server: Server, ws: WebSocket):
     line = Line(server, ws)
     await line.greet()
     try:
-        while ws.application_state == WebSocketState.CONNECTED:  # until the server hangs up, or the client does
+        while ws.application_state == WebSocketState.CONNECTED:
             if not await line.read(await ws.receive_text()):
                 return
     except WebSocketDisconnect:

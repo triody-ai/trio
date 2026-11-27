@@ -173,8 +173,6 @@ class Llama(Stepper):
             state_bytes_per_token=self.kv_token_bytes,
         )
 
-    # ----- weights -----
-
     def _shapes(self) -> list[tuple[str, tuple[int, ...]]]:
         c = self.cfg
         qkv = (c.heads + 2 * c.kv_heads) * c.head_dim
@@ -322,8 +320,6 @@ class Llama(Stepper):
                     scratch,
                 )
                 self.prefill.capture()
-
-    # ----- the step -----
 
     #: Subclasses whose inputs are not token embeddings turn this off.
     use_graphs = True

@@ -498,8 +498,6 @@ class Moshi(Stepper):
         self.voices: dict[str, dict] = {}
         self._tokenizer = None
 
-    # ----- the system prompt -----
-
     def voice(self, name: str) -> dict:
         """A voice's prompt, as the reference ships it: the embeddings its frames became and the delay buffer
         after them."""
@@ -608,8 +606,6 @@ class Moshi(Stepper):
         return np.array(
             [of[r.session] if r.session in of else self.table.join(r.session, self.buffers[r.session]) for r in steps]
         )
-
-    # ----- binding -----
 
     def bind(self, b: Binding) -> None:
         lm = self.lm
@@ -725,8 +721,6 @@ class Moshi(Stepper):
             codes = out
         return codes[:B].clone()
 
-    # ----- the step -----
-
     def embed(self, columns: torch.Tensor) -> torch.Tensor:
         """The model's input for columns [B, STREAMS] of tokens: the sum of their seventeen embeddings, one
         lookup over the one table (none for -1)."""
@@ -821,9 +815,6 @@ class Moshi(Stepper):
 
         mark.parts = parts
         return mark
-
-
-# ----- Mimi -----
 
 
 class _Slots:

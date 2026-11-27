@@ -80,8 +80,6 @@ class Padded:
         self.n, self.a, self.keep = n, a, keep
 
 
-# ----- the passes -----
-
 if triton is not None:
 
     @triton.jit(do_not_specialize=["n"])

@@ -309,8 +309,6 @@ class Engine:
                 how[m.name] = f"{m.advance} on {self.on(sid)}"
         return pipeline.explain(how)
 
-    # ----- sessions -----
-
     def open(
         self,
         pipeline: Pipeline,
@@ -461,8 +459,6 @@ class Engine:
     def __len__(self) -> int:
         with self.lock:
             return len(self.core)
-
-    # ----- the loop -----
 
     def step(self) -> bool:
         """One tick.  Returns whether anything ran or is still running on a worker."""

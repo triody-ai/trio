@@ -509,7 +509,7 @@ async def journal(server: Server, request: Request):
     if out is not None and torch.cuda.is_available():
         stats = torch.cuda.memory_stats()
         now = {k: stats.get(k, 0) for k in ("num_device_alloc", "num_alloc_retries", "num_ooms")}
-        out["allocator"] = {k: v - server.allocator.get(k, 0) for k, v in now.items()}  # since last asked
+        out["allocator"] = {k: v - server.allocator.get(k, 0) for k, v in now.items()}
         server.allocator = now
     return JSONResponse(out)
 

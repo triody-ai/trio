@@ -121,7 +121,7 @@ def bench(
     """`serve_args`: the server's, for tests on a CPU; `cesium bench` passes none, so what is measured is what `cesium serve`
     gives; or `server`, one already made.  `journal`: a dict to leave the engine's journal in.  `keep_as`: where to
     keep the run for later schedulers to be held to (`replay.keep`)."""
-    row = catalog.BY[pipeline]  # the workload and the model a pipeline is measured with when none is named
+    row = catalog.BY[pipeline]
     w = Workload.load(workload or row.workload)
     model = model or row.model
     nonce = uuid.uuid4().hex
