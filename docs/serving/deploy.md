@@ -1,33 +1,35 @@
 # Fitting a machine
 
-`cesium serve <model>` needs nothing else on a machine it fits. This page
-is what to say when you want it another way: which devices, how much of
-each, how many calls, and how to find out what the machine holds.
+On a machine the model fits, `cesium serve <model>` needs no flags. This
+page covers the flags for everything else: which devices to use, how much
+memory to give each, how many sessions to accept, and how to measure what
+the machine can hold.
 
 ```bash
 cesium serve <model> [--device ...] [--gpu-memory-utilization ...] [--host ...] [--port ...]
 ```
 
-`<model>` is a Hugging Face repository or a directory. `cesium models`
-lists what cesium serves and a model to try each with.
+`<model>` is a Hugging Face repository or a local directory.
+`cesium models` lists the pipelines cesium serves and a model to try each
+with.
 
 ## Devices
 
-Unless told, cesium takes the machine's GPUs, as many as the model
-spreads over, starting from the first:
+By default cesium uses the machine's GPUs, starting from the first, as
+many as the model can spread over:
 
-| Model | Devices it takes |
+| Model | Devices it uses |
 |---|---|
 | Text models, Qwen2.5-Omni, PersonaPlex, MiniCPM-o, Orpheus, DiT | one |
-| Qwen3-Omni | two, when the machine has them: the thinker on the first, the talker and code2wav on the second |
-| MiniMax-H3 | all of them: the transformer and the decoder split over every one |
+| Qwen3-Omni | two, when the machine has two: the thinker on the first, the talker and code2wav on the second |
+| MiniMax-H3 | all of them: the transformer and the decoder are split over every device |
 
-Without CUDA it uses Apple's MPS if there is one, and the CPU otherwise.
-A CPU is enough for a small text model and for trying things out; the
-other models want a GPU.
+Without CUDA, cesium uses Apple's MPS if it is available, and the CPU
+otherwise. A CPU is enough for a small text model and for trying things
+out; the other models need a GPU.
 
-`CUDA_VISIBLE_DEVICES` chooses which GPUs cesium sees, and `--device`
-which of those it uses:
+`CUDA_VISIBLE_DEVICES` chooses which GPUs cesium can see, and `--device`
+chooses which of those it uses:
 
 ```bash
 CUDA_VISIBLE_DEVICES=2,3 cesium serve Qwen/Qwen3-Omni-30B-A3B-Instruct
@@ -36,96 +38,107 @@ cesium serve Qwen/Qwen3-Omni-30B-A3B-Instruct --device cuda:0       # all of it 
 cesium serve Qwen/Qwen2.5-0.5B-Instruct --device cpu
 ```
 
-With several devices, the first stepper of the pipeline (the thinker) is
-on the first and the rest share the last.
+With several devices, the first stepper of the pipeline (the thinker)
+runs on the first device and the other steppers share the last one.
 
 ## Memory
 
-Each device has one arena, and everything a model keeps there is pages in
-it: weights, KV cache, latents, the vectors one model hands another.
-There is no memory to divide between a model's stages, so there is one
-knob, the size of each device's arena:
+Each device has one arena: a single allocation, made at startup, that
+holds everything the model keeps on that device as pages. Weights, KV
+cache, latents and the hidden states one model hands to another are all
+pages in it. Because no memory is divided between a model's stages, there
+is one setting, the size of each device's arena:
 
 ```bash
 cesium serve <model> --gpu-memory-utilization 0.9       # a fraction of the device
 cesium serve <model> --gpu-memory-utilization 40G       # or bytes
-cesium serve <model> --gpu-memory-utilization 0.9,0.6   # a value a device, in order
+cesium serve <model> --gpu-memory-utilization 0.9,0.6   # one value per device, in order
 ```
 
-The default is `0.9,0.6`: the first device gives its arena 0.9 of its
-memory and every other 0.6. The last value holds for the devices after
-it. `--memory` is the same flag.
+The default is `0.9,0.6`: the first device gives 0.9 of its memory to its
+arena, and every other device gives 0.6. The last value applies to all
+remaining devices. `--memory` is an alias for the same flag.
 
-What is left outside the arena is for CUDA itself, the captured graphs and
-the kernels' workspaces. If another process holds part of the card, give
-the arena less. If the weights do not fit, cesium says so and stops; see
-[When it does not work](troubleshooting.md).
+The memory outside the arena is for CUDA itself, the captured CUDA
+graphs and the kernels' workspaces. If another process uses part of the
+card, give the arena less. If the weights do not fit, cesium says so and
+stops; see [Troubleshooting](troubleshooting.md).
 
-A session whose input is whole (a prompt, a chat) takes its pages as it
-runs, and waits when there are none. A running session that cannot grow
-preempts the one admitted last, whose pages are freed and computed again
-later.
+A session whose input is complete when it opens (a prompt, a chat) takes
+pages as it runs, and waits when none are free. When a running session
+needs more pages and there are none, the scheduler preempts the most
+recently admitted session: it frees that session's pages and recomputes
+them later.
 
-## Sessions at once
+## Concurrent sessions
 
-A server keeps the sessions it has on time, and refuses the one it could
-not, at the door, with the reason in a word:
-[the API](api.md#refused-at-the-door) has the reasons and what the one
-refused is told. This section is what decides each.
+A server keeps every session it accepts on time. When it cannot do that
+for a new session, it refuses it with a one-word reason.
+[Refused sessions](api.md#refused-sessions) lists the reasons and what the
+client receives. This section explains what decides each one.
 
-`--sessions` is how many sessions may be open at once; one more is
-refused, `sessions`:
+`--sessions` sets how many sessions may be open at once. One more is
+refused with `sessions`:
 
 ```bash
 cesium serve Qwen/Qwen3-Omni-30B-A3B-Instruct --sessions 32
 cesium serve nvidia/personaplex-7b-v1 --sessions 128
 ```
 
-Unless said, a server takes as many as come. A full-duplex model sets a
-slot aside for every call at startup, so it has a number always: 64
-unless said. [`cesium bench`](#how-many-sessions-the-machine-holds) finds
-the number a machine keeps on time.
+By default a server has no limit. A full-duplex model sets aside a slot
+for every call at startup, so it always has a limit: 64 by default.
+[`cesium bench`](#measuring-capacity) finds how many sessions a machine
+keeps on time.
 
-The other two reasons, `memory` and `late`, need no flag, and are for
-calls: a session the world is still feeding, a microphone that stays
-open. Such a session cannot wait for what it needs as a prompt can, so
-it is let in only with it:
+The other two reasons, `memory` and `late`, have no flag and apply only
+to calls. A call is a session that keeps receiving input from the world,
+like a microphone that stays open. It cannot wait for resources the way a
+prompt can, so the server admits it only if the resources are there:
 
-- **Memory.** A call's memory has a bound, the model's context, and all
-  of it is counted at the door with all that the open calls may still
-  take. A call that is let in is never short of memory for another's
-  sake, and never preempted. A call may last as long as it likes, so the
-  bound is a whole context: for PersonaPlex 2.7 minutes of KV, about a
-  gigabyte. A PersonaPlex server that says how long a call may last
-  (`--max-session-seconds`) owes a call only that much, and holds more
-  of them: a call of a minute is a third of the memory.
-- **Time.** The calls of a frame time are one batch, and a batch that
-  takes longer than a frame time falls further behind at every frame. The
-  server learns what a step costs as it runs, and refuses the call with
-  which a round of steps would no longer fit. This is the machine out of
-  time, which can be foreseen; a step that stalls cannot. And it is
-  foreseen from the batches the server has run, which is enough for calls
-  that come one after another, each one more than it has run. So set
-  `--sessions` to what `cesium bench` measured and leave this as the net
-  under it.
+- **Memory.** A call's memory is bounded by the model's context. At
+  admission, the server counts that whole bound together with everything
+  the open calls may still take. An admitted call is therefore never
+  short of memory because of another call, and is never preempted. Since
+  a call may last as long as it likes, the bound is a full context: for
+  PersonaPlex, 2.7 minutes of KV cache, about a gigabyte. A PersonaPlex
+  server that limits call length (`--max-session-seconds`) reserves only
+  that much per call and holds more calls: a one-minute limit reserves a
+  third of the memory.
+- **Time.** The calls of one frame time run as one batch. A batch that
+  takes longer than a frame time falls further behind with every frame.
+  The server learns the cost of a step as it runs, and refuses a call
+  that would make a round of steps no longer fit in a frame time. This
+  catches a machine that is running out of time, which can be predicted;
+  it cannot catch a step that stalls. The prediction comes from the
+  batches the server has already run, which works when calls arrive one
+  at a time and each adds one more than the server has run. So set
+  `--sessions` to what `cesium bench` measured, and treat this check as a
+  safety net below it.
 
-### How long a call may hold its slot
+### Call timeouts
 
-A call holds a slot while it is open, and may not hold it for nobody.
-`--idle-timeout` (300 s; 0: any) is how long a line may send no audio,
-and `--max-session-seconds` (none unless said) how long a call may last;
-a call that leaves two seconds of what the model said unread has stopped
-listening. Each is ended, and [the API](api.md#a-calls-errors) has what
-it is told and how its socket closes.
+A call holds its slot while it is open, so the server limits how long a
+slot can be held without use:
 
-`--max-num-batched-tokens` (8192 by default) is how many tokens one batch
-of a language model may hold, as in vLLM.
+| Flag | Default | Meaning |
+|---|---|---|
+| `--idle-timeout` | 300 s | How long a call may send no audio. 0 means no limit. |
+| `--max-session-seconds` | no limit | How long a call may last. |
 
-## A fine-tune under a name of its own
+A call that leaves two seconds of the model's output unread is treated as
+no longer listening. Each of these calls is ended;
+[A call's errors](api.md#a-calls-errors) says what the client is told and
+how its socket closes.
 
-cesium tells what a checkpoint is from the checkpoint: a file only its
-layout has, the `model_type` in its `config.json`, or its name. A
-checkpoint it cannot tell, or tells wrongly, is served as you say:
+`--max-num-batched-tokens` (alias `--max-tokens`, 8192 by default) is the
+most tokens one batch of a language model may hold, as in vLLM.
+
+## Choosing the pipeline
+
+cesium tells what a checkpoint is from the checkpoint itself: a file only
+its layout has, the `model_type` in its `config.json`, or its name. If
+cesium cannot tell, or tells wrongly (a fine-tune under a name of its
+own, for example), name the pipeline:
 
 ```bash
 cesium serve ./my-voice --pipeline orpheus
@@ -133,60 +146,62 @@ cesium serve ./my-voice --pipeline orpheus
 
 `cesium models` lists the pipelines.
 
-## Where it listens
+## Network and authentication
 
-`--host` (0.0.0.0 by default) and `--port` (8000). Unless told, the
-server asks for no key and speaks plain HTTP.
+`--host` defaults to 0.0.0.0 and `--port` to 8000. By default the server
+asks for no key and serves plain HTTP.
 
 ```bash
 cesium serve <model> --api-key "$KEY"                               # or CESIUM_API_KEY in the environment
 cesium serve <model> --ssl-keyfile key.pem --ssl-certfile cert.pem
 ```
 
-With `--api-key`, everything under `/v1` is asked for with it
-(`Authorization: Bearer <key>`, which is what OpenAI's clients send as
-`api_key`): without it a request is a 401, and a call's socket is
-closed with code 1008 and the reason. The probes and `/metrics` are not under
-`/v1` and ask for none: what watches a server is not what uses it. It is
-one key for the whole server, a lock on a door that is not on the open
-internet; who may come in, how often, and what each may do are
-[a gateway's](production.md#what-a-gateway-is-for). With the two `--ssl`
-flags the server speaks HTTPS, and calls are `wss://`.
+With `--api-key`, every request under `/v1` must carry the key as
+`Authorization: Bearer <key>`, which is what OpenAI's clients send as
+`api_key`. A request without it gets a 401, and a call's socket is closed
+with code 1008 and the reason. The probes and `/metrics` are not under
+`/v1` and need no key, so monitoring does not need the clients'
+credentials. The key is one key for the whole server, meant for a server
+that is not on the open internet. Per-user access, rate limits and
+permissions belong to [a gateway](production.md#what-cesium-leaves-to-a-gateway).
+With both `--ssl` flags, the server serves HTTPS, and calls use `wss://`.
 
-The [playground](../get_started/playground.md) listens on a port of its
-own (7860), and carries the server's key for its pages
-(`python playground/app.py --api-key`); a browser gives a page the
-microphone only on `localhost` or over HTTPS, so its page for a
-full-duplex model needs one of the two. `cesium bench --url` reads the
-key from `CESIUM_API_KEY`.
+The [playground](../get_started/playground.md) listens on its own port
+(7860) and passes the server's key for its pages
+(`python playground/app.py --api-key`). A browser gives a page the
+microphone only on `localhost` or over HTTPS, so the playground's
+full-duplex page needs one of the two. `cesium bench --url` reads the key
+from `CESIUM_API_KEY`.
 
 ## Stopping a server
 
-A server told to stop (`SIGTERM`, or Ctrl-C) does not drop the sessions
-it has. It shuts its door first, and waits for them:
+When a server is told to stop (`SIGTERM`, or Ctrl-C), it does not drop
+its open sessions. It stops admitting new ones first, then waits for the
+open ones:
 
-1. It opens nothing more: a session that comes is refused, `closing`, and
-   [`/ready`](api.md#ready) is a 503, so a balancer sends no one.
-2. Every call is told how long it has (`closing_ms`,
-   [the API](api.md#when-the-server-leaves)).
-3. The sessions that are open run to their end, for at most
-   `--shutdown-timeout` seconds: 30 unless said.
-4. A call still open then is told it is over and its socket is closed
-   (1001); the process ends, with status 0.
+1. It opens no new sessions: a new session is refused with `closing`, and
+   [`/ready`](api.md#ready) returns 503, so a balancer sends no more.
+2. It tells every call how long it has (`closing_ms`, see
+   [Server shutdown](api.md#server-shutdown)).
+3. The open sessions run to their end, for at most `--shutdown-timeout`
+   seconds (30 by default).
+4. Any call still open then is told it is over, and its socket is closed
+   with code 1001. The process exits with status 0.
 
 ```bash
 cesium serve nvidia/personaplex-7b-v1 --shutdown-timeout 300   # five minutes for calls to finish
-cesium serve Qwen/Qwen2.5-0.5B-Instruct --shutdown-timeout 0   # go at once
+cesium serve Qwen/Qwen2.5-0.5B-Instruct --shutdown-timeout 0   # exit at once
 ```
 
-It goes as soon as the last session has ended, not when the time is up.
-Told a second time, it goes now. A call cut off by the timeout is cut
-off; to let calls finish, give them as long as a call may last, and tell
-whatever stops the process to wait that long before it kills it.
+The server exits as soon as the last session has ended, without waiting
+for the timeout. A second signal makes it exit immediately. Calls still
+open at the timeout are cut off. To let calls finish, set the timeout to
+the longest a call may last, and configure whatever stops the process to
+wait that long before killing it.
 
-A server whose engine has stopped does not wait, since no session of its
-will end: it says why, and the process ends with a status that is not 0,
-so that whatever restarts processes restarts it.
+A server whose engine has stopped does not wait, since none of its
+sessions will end. It prints the reason and exits with a non-zero status,
+so a process supervisor restarts it.
 
 ## Docker
 
@@ -197,14 +212,15 @@ docker run --gpus all -p 8000:8000 \
 ```
 
 The volume keeps downloaded weights between runs. `-e HF_TOKEN` passes
-your token through for gated models. What follows the image name is the
-`cesium` command line.
+your Hugging Face token through, for gated models. The arguments after
+the image name are the `cesium` command line.
 
-## How many sessions the machine holds
+## Measuring capacity
 
-`cesium bench` answers it. It starts the server as `cesium serve` would,
-drives it over real HTTP with a workload that has a clock, and searches
-for the most sessions that stay on time:
+`cesium bench` measures how many sessions a machine keeps on time. It
+starts the server as `cesium serve` would, sends it a workload with a
+clock over real HTTP, and searches for the largest number of sessions
+that all stay on time:
 
 ```bash
 cesium bench llm                                   # the pipeline's usual model
@@ -212,23 +228,23 @@ cesium bench llm Qwen/Qwen2.5-1.5B-Instruct        # or one you name
 cesium bench personaplex --url http://localhost:8000   # a server already running
 ```
 
-It prints a line for every number of sessions it tries, and then the
-answer:
+It prints one line for every number of sessions it tries, then the
+result:
 
 ```text
 Qwen/Qwen2.5-0.5B-Instruct · 1x NVIDIA L4 · 186 sessions on time (chat; 176 tight, 192 loose)
 ```
 
-A session is on time when every position of its output came by the time
-its clock said: a token, a chunk of audio, a frame of a call. The three
-numbers are the same run read at three tolerances. Under the answer is
-why: each stream's time to its first position and between positions,
-and, when it started the server itself, where a lone session's first
-position went, the number a replay of the run predicts, and what a batch
-of each stepper costs.
+A session is on time when every position of its output arrived by the
+time its clock gave it: a token, a chunk of audio, a frame of a call. The
+three numbers are the same run read at three tolerances. Below the
+result, the report explains it: each stream's time to its first position
+and between positions, and, when `cesium bench` started the server
+itself, where a single session's time to first position went, the number
+a replay of the run predicts, and the cost of a batch of each stepper.
 
-`cesium bench --help` lists the flags and the pipelines it measures.
-`--workload` takes a file, or a name from `cesium/bench/workloads`:
+`cesium bench --help` lists the flags and the pipelines it can measure.
+`--workload` takes a file, or the name of one in `cesium/bench/workloads`:
 `chat`, `spoken-chat`, `speech`, `image`, `call`, `call-spread`,
-`call-hour`, `barge-in`. Numbers are single runs unless you ask for
+`call-hour`, `barge-in`. Results are single runs unless you ask for
 repeats (`--repeats`); differences under about 10% are noise.

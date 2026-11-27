@@ -1,24 +1,33 @@
 # Qwen2.5-Omni
 
-Qwen2.5-Omni hears, sees and speaks. An encoder reads audio clips and
-pictures, the thinker writes the answer, the talker turns it into speech
-codes and token2wav into sound. cesium runs all four as one graph under
-one scheduler, with the deadline of every sample set by when a listener
-will play it.
+Qwen2.5-Omni hears, sees and speaks. It has four parts: an encoder reads
+audio clips and pictures, the thinker writes the answer, the talker turns
+the answer into speech codes, and token2wav turns the codes into sound.
+cesium runs all four as one pipeline under one scheduler. Every audio
+sample has a deadline, set by when a listener will play it.
 
-Text, speech and pictures in; text and speech out.
+A session is one chat request: text, speech and pictures in; text and
+speech out.
+
+| | |
+|---|---|
+| Pipeline | `qwen-omni` |
+| Checkpoint | `Qwen/Qwen2.5-Omni-3B` |
+| Endpoint | `/v1/chat/completions` |
+| Extra | `omni` (transformers) |
+| Measured on | one A10G, one L4 |
 
 ## What you need
 
-- **A GPU.** Qwen2.5-Omni-3B was run on an A10G (a picture described
-  aloud, first audio after 2.7 s) and on an L4. Neither holds a spoken
-  answer on the ruler's clock, which wants audio from 2 s after the
-  question: on the L4 the first audio came at 3.1 s
+- **A GPU.** Qwen2.5-Omni-3B was run on an A10G (describing a picture
+  aloud, first audio after 2.7 s) and on an L4. Neither card delivers a
+  spoken answer on the `spoken-chat` clock, which wants audio from 2 s
+  after the question: on the L4 the first audio came at 3.1 s
   ([bench/results/ruler](https://github.com/justkyriecai/cesium/tree/main/bench/results/ruler)).
   Text is on time on both. Larger cards were not measured with this
   model.
 - **The `omni` extra.** token2wav, the encoder and the feature extractor
-  that reads a clip are built from `transformers`' classes:
+  that reads a clip are built from `transformers` classes:
 
     ```bash
     pip install 'cesium-engine[omni]'
@@ -30,12 +39,13 @@ Text, speech and pictures in; text and speech out.
 cesium serve Qwen/Qwen2.5-Omni-3B
 ```
 
-It takes one GPU.
+It uses one GPU.
 
 ## Use it
 
-**In the browser.** In the [playground](../get_started/playground.md), pick a
-voice or "Text only", attach a WAV or a picture if you like, and ask.
+**In the browser.** In the [playground](../get_started/playground.md),
+pick a voice or "Text only", attach a WAV or a picture if you like, and
+ask.
 
 **With curl.** A spoken answer:
 
@@ -61,7 +71,7 @@ writes the WAV; `examples/chat.py` streams text:
 python examples/spoken_chat.py --url http://localhost:8000
 ```
 
-A clip in, with OpenAI's client:
+An audio clip in, with OpenAI's client:
 
 ```python
 import base64
@@ -86,27 +96,35 @@ print(answer.choices[0].message.content)
 
 ## Request parameters
 
-Those of [`/v1/chat/completions`](../serving/api.md#v1chatcompletions), all of them:
-this is the model the [parts](../serving/api.md#parts-qwen25-omni) are for, a clip or
-a picture beside the text. The sampling fields are the thinker's.
+All the fields of
+[`/v1/chat/completions`](../serving/api.md#v1chatcompletions) apply. This
+is the model that the [content parts](../serving/api.md#parts-qwen25-omni)
+are for: a clip or a picture beside the text. The sampling fields apply to
+the thinker.
 
-For a spoken answer with no system message, the server puts in the system
+For a spoken answer with no system message, the server adds the system
 prompt the model was trained to speak under.
 
 ## How many sessions
 
-On one L4, with the `spoken-chat` workload (audio from 2 s, never dry):
-none. One spoken answer's first audio is at 3.1 s; once it starts, the
-audio comes at a real-time factor of 0.67, and the text is on time (49 ms
-to the first word, 35 ms a token). On an A10G, before token2wav batched
-across requests, one answer's first audio was at 4.5 s
+**None on one L4**, with the `spoken-chat` workload (audio from 2 s after
+the question, then no gap). Single run:
+
+| Reading | Value |
+|---|---|
+| First audio of one spoken answer | 3.1 s (1.1 s late) |
+| Real-time factor once audio starts | 0.67 |
+| Text: first word / time per token | 49 ms / 35 ms |
+
+On an A10G, before token2wav batched across requests, one answer's first
+audio came at 4.5 s
 ([bench/results/cesium-voices](https://github.com/justkyriecai/cesium/tree/main/bench/results/cesium-voices)).
 
-So measure the card you have:
+Measure the card you have:
 
 ```bash
 cesium bench qwen-omni --url http://localhost:8000   # against a server already running
-cesium bench qwen-omni                               # or one of its own: stop yours first
+cesium bench qwen-omni                               # or a server of its own: stop yours first
 ```
 
 ## Limits
@@ -114,9 +132,10 @@ cesium bench qwen-omni                               # or one of its own: stop y
 - No video input: a video part is refused with a 400.
 - Pictures and clips come inside the request, as a data URL or base64.
   The server does not fetch URLs.
-- Clips are WAV. One longer than the encoder takes, or too short to hear,
-  is refused.
+- Clips are WAV. A clip longer than the encoder takes, or too short to
+  hear, is refused.
 - Stop strings cannot cut speech.
-- A `max_tokens` the thinker's context has no room for after the prompt
-  is refused, and the prompt must leave the talker room in its own.
-- The encoder batches nothing: one tower pass a clip or picture.
+- A `max_tokens` that does not fit in the thinker's context after the
+  prompt is refused, and the prompt must also leave room in the talker's
+  context.
+- The encoder does not batch: it runs once per clip or picture.
