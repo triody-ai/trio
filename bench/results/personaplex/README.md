@@ -1,156 +1,170 @@
-# PersonaPlex-7B, full duplex, on one H100
+# PersonaPlex-7B, full duplex, on one H100 (the 0.8.0 runs)
 
-How many calls one card holds with no frame late, and what cesium says
-against NVIDIA's own loop on the same audio. Everything here ran on
-Modal (`scripts/modal_personaplex.py`), one H100 80 GB, bf16 weights,
-the reference's test clip (`assets/test/input_assistant.wav`, the first
-12 s) as every caller's voice, voice NATF2 and the assistant role prompt.
+These runs measure how many calls one card holds with no frame late, with
+the engine in process (not through `cesium serve`), and how cesium's output
+compares with NVIDIA's own loop on the same audio. The numbers through the
+server, and the comparison with vLLM-Omni, are in
+[../ruler/README.md](../ruler/README.md).
 
-## Against the reference
+Setup for every run: Modal (`scripts/modal_personaplex.py`), one H100 80 GB,
+bf16 weights. Every caller's voice is the reference's test clip
+(`assets/test/input_assistant.wav`, its first 12 s), with voice NATF2 and
+the assistant role prompt.
 
-`moshi.offline`, greedy, over the clip: 150 frames, 89 of system prompt
-before them. cesium, greedy, over the same frames (`check.json`,
-`reference.json`):
+## Against NVIDIA's loop
 
-| | frames | text agrees from the start | equal in all | audio frames |
+`moshi.offline` (NVIDIA's reference), greedy, over the clip: 150 frames,
+after 89 frames of system prompt. cesium, greedy, over the same frames
+(`check.json`, `reference.json`):
+
+| | Frames | Text equal from the start | Text equal in total | Audio frames |
 |---|---|---|---|---|
 | cesium against NVIDIA's loop | 150 | 106 | 114 | 150 |
 
-The first 106 frames agree token for token: the model listens (PAD)
-while the user speaks and opens with the same word. From there the two
-part, as two bf16 implementations do once they sample over a long
-context; both answer the question about rice. On a tiny random checkpoint
-in the release's layout the pipeline follows a port of the reference's loop
+The first 106 frames agree token for token: the model listens (PAD) while
+the user speaks and starts its answer with the same word. After that the two
+diverge, as two bf16 implementations do once they sample over a long
+context; both answer the question about rice. On a tiny random checkpoint in
+the release's layout, the pipeline matches a port of the reference's loop
 frame for frame, text and codes (`tests/models/test_moshi.py`).
 
 ## Calls at once
 
-Every call: a frame of 1920 samples every 80 ms, in real time, for 30 s
-(375 frames, so a context of about 460 frames with the prompt); its
-microphone appended as the frame comes; the frame's audio back through
-Mimi, the model and Mimi. A frame is **late** when its audio comes more
-than a frame (80 ms) after the microphone gave it: the next frame is
-already there. Latency is microphone in to speaker out, the whole pipeline.
-The engine runs on a thread of its own, as the server runs it, with
-the three steppers on two workers (the decoder apart).
+Every call sends a frame of 1920 samples every 80 ms, in real time, for
+30 s: 375 frames, so a context of about 460 frames with the prompt. Its
+microphone is appended as each frame comes, and the frame's audio comes back
+through Mimi (the codec), the model and Mimi again. A frame is **late** when
+its audio comes more than one frame (80 ms) after the microphone gave it,
+because the next frame is then already due. Latency is from microphone in to
+speaker out, through the whole pipeline. The engine runs on its own thread,
+as the server runs it, with the three steppers on two workers (the decoder
+on its own).
 
-### 128 calls, one clock
+### 128 calls on one clock
 
-`bench-aligned-7.json`: 128 calls sharing the frame clock (as a server
-slicing PCM on one clock has them), so the scheduler gets one batch a
-stepper a frame with every call in it.
+`bench-aligned-7.json`: 128 calls that share the frame clock, as a server
+that slices PCM on one clock would give them. The scheduler gets one batch
+per stepper per frame, with every call in it.
 
-| calls | p50 | p90 | p99 | max | late frames | Mimi encode | model step | Mimi decode |
+| Calls | p50 | p90 | p99 | max | Late frames | Mimi encode | Model step | Mimi decode |
 |---|---|---|---|---|---|---|---|---|
-| 128 | 46.2 ms | 49.0 | 50.2 | 74.1 | **0 of 48 000** | 6.2 ms | 33.9 ms | 5.6 ms |
+| 128 | 46.2 ms | 49.0 ms | 50.2 ms | 74.1 ms | **0 of 48 000** | 6.2 ms | 33.9 ms | 5.6 ms |
 
-The last three columns are a batch's wall time on its worker, every call
-in it. 128 calls, 375 frames each, 30 s in real time, and no frame came
-back later than the next one was due: the worst frame of every frame
-time is between 42 and 51 ms, 74 for the first (the run before,
-`bench-aligned-6.json`, had its first two frame times late and nothing
-else, before the workers touched the device at start).
+The last three columns are the wall time of one batch on its worker, with
+every call in it. No frame came back after the next one was due. The worst
+frame of each frame time was between 42 and 51 ms, and 74 ms for the first.
+The run before (`bench-aligned-6.json`) had its first two frame times late
+and nothing else; that was before the workers touched the device at start.
 
-The model's step at 128 calls is 34 ms: 22 of the graph (the 7B
-temporal transformer, every call's 17 embeddings summed in one lookup),
-5 of the depformer (eight codebooks, one captured graph), and the rest
-the Python that feeds and closes the rows. Up to 128 the step grows
-0.2 ms a call: the weights are read once a step.
+The model's step at 128 calls is 34 ms: 22 ms for the graph (the 7B temporal
+transformer, with every call's 17 embeddings summed in one lookup), 5 ms for
+the depformer (eight codebooks, one captured graph), and the rest Python that
+builds and finishes the rows. Up to 128 calls the step grows by 0.2 ms per
+call, because the weights are read once per step whatever the batch.
 
-### Where the late frames were
+### Where the late frames came from
 
-Earlier runs of the same code (`bench-aligned-5.json`, 64 and 128 calls)
-had 2.4 and 3.7 % of frames late, every one of them in the first 9 to
-14 frame times: a stall of 0.7 to 1 s at frame 0 that the next frames
-spent catching up on, and then zero late frames for 360 frame times. The
-worst frame of every frame time (`worst_by_frame_ms` in the results) and
-a timer over the parts of the first steps (`steps`) found it to be
-first-time work landing on a call's first frame, all of it now paid at
-bind:
+Earlier runs of the same code (`bench-aligned-5.json`, 64 and 128 calls) had
+2.4% and 3.7% of frames late. Every late frame was in the first 9 to 14 frame
+times: a stall of 0.7 to 1 s at frame 0, which the next frames spent
+catching up on, and then no late frame for 360 frame times. The worst frame
+of every frame time (`worst_by_frame_ms` in the results) and a timer over
+the parts of the first steps (`steps`) showed it was first-time work landing
+on each call's first frame. All of it is now done at bind:
 
-- Mimi reset a call's slot when the call joined, one walk over every
+- Mimi reset a call's slot when the call joined: one walk over every
   streaming module per call, a hundred of them at once at frame 0. Freed
   slots are now reset together, once, when one is next taken.
 - The first `sample` of the process took 246 ms (torch's first `topk` and
-  `multinomial`), the first depformer replay 42 ms. The stepper runs both
-  over a full batch at bind.
-- A captured CUDA graph's first replay uploads it; every graph is now
+  `multinomial`), and the first depformer replay 42 ms. The stepper now runs
+  both over a full batch at bind.
+- A captured CUDA graph's first replay uploads it. Every graph is now
   replayed once after capture.
-- A worker's first touch of the device sets its context up; a worker does
-  that before its first batch.
+- A worker's first touch of the device sets up its context. A worker now
+  does that before its first batch.
 
-### Calls arriving all over the frame
+### Calls arriving across the frame
 
-The spread runs give every call its own phase (a share of a frame apart)
-and its microphone and speaker a clock on the same timeline, so frames
-arrive all over the 80 ms and the scheduler holds each batch until the
-earliest deadline leaves no more than the batch is predicted to take,
-plus 8 ms; the calls that arrive meanwhile ride along (`Scheduler::wake`,
-plan/DUPLEX.md).
+In the spread runs each call has its own phase (a fraction of a frame apart),
+and its microphone and speaker have a clock on the same timeline, so frames
+arrive anywhere in the 80 ms. The scheduler holds each batch until the
+earliest deadline leaves only the batch's predicted time plus 8 ms; calls
+that arrive in the meantime join the batch (`Scheduler::wake`,
+[plan/DUPLEX.md](../../../plan/DUPLEX.md)).
 
-`bench-aligned-7-spread.json`, 64 calls, phases a 1/64 of a frame apart:
+`bench-aligned-7-spread.json`, 64 calls, phases 1/64 of a frame apart:
 
-| calls | p50 | p90 | p99 | max | late frames | batches a frame time |
+| Calls | p50 | p90 | p99 | max | Late frames | Batches per frame time |
 |---|---|---|---|---|---|---|
-| 64 | 52.5 ms | 69.4 | 73.5 | 175 | 156 of 24 000 (0.65 %) | 1.9 |
+| 64 | 52.5 ms | 69.4 ms | 73.5 ms | 175 ms | 156 of 24 000 (0.65%) | 1.9 |
 
-The 156 late frames are the first three frame times: the calls' prompts,
-held until their deadline left what a prompt chunk takes, ran into frame
-0 (the last of them, 18 prompts, took 108 ms and ended 17 ms before the
-clock started). From frame 4 on, 371 frame times, **no frame late**; the
-worst frame of each is 73 ms in the median and 76 at most, which is the
-hold doing what it is for: the earliest call of a batch lands 7 ms
-before its deadline and everyone who arrived in the meantime rides along,
-1.9 batches a frame time instead of one a call. The run before
+The 156 late frames are in the first three frame times. The calls' prompts,
+held until their deadline left only what a prompt chunk takes, ran into
+frame 0: the last of them, 18 prompts, took 108 ms and ended 17 ms before
+the clock started. From frame 4 on (371 frame times) **no frame was late**.
+The worst frame of each frame time is 73 ms in the median and 76 ms at most.
+That is the hold working: the earliest call of a batch lands 7 ms before its
+deadline, the calls that arrived meanwhile ride along, and there are 1.9
+batches per frame time instead of one per call. The run before
 (`bench-aligned-6-spread.json`) predicted a prompt chunk as one token's
-worth, prefilled every prompt at frame 0 and spent 12 frame times
-catching up; the hold now predicts from the rows as made.
+work, prefilled every prompt at frame 0 and spent 12 frame times catching
+up; the hold now predicts from the rows as they are built.
 
 ### Scaling, earlier code
 
-`bench-aligned.json`, the first run, before the warm-up above and with
-the bench pacing the microphones from the thread that ticks the engine.
-The tail of every row is the stall at frame 0; the medians stand.
+`bench-aligned.json` is the first run: before the warm-up above, and with the
+bench pacing the microphones from the thread that ticks the engine. The tail
+of every row is the stall at frame 0; the medians are still valid.
 
-| calls | p50 | p90 | late frames | Mimi encode | model step | Mimi decode |
+| Calls | p50 | p90 | Late frames | Mimi encode | Model step | Mimi decode |
 |---|---|---|---|---|---|---|
-| 1 | 22.1 ms | 23.0 | 1.07 % | 1.3 ms | 11.2 ms | 5.5 ms |
-| 8 | 23.8 | 24.7 | **0** | 1.4 | 12.3 | 5.5 |
-| 16 | 26.1 | 27.3 | 0.27 % | 1.8 | 14.5 | 5.8 |
-| 32 | 30.3 | 31.4 | 0.80 % | 2.4 | 18.5 | 6.1 |
-| 64 | 37.6 | 39.1 | 1.87 % | 3.4 | 26.7 | 6.9 |
-| 96 | 45.3 | 47.9 | 2.93 % | 4.4 | 33.6 | 7.6 |
-| 128 | 52.6 | 56.9 | 4.80 % | 5.5 | 41.7 | 8.9 |
+| 1 | 22.1 ms | 23.0 ms | 1.07% | 1.3 ms | 11.2 ms | 5.5 ms |
+| 8 | 23.8 ms | 24.7 ms | **0** | 1.4 ms | 12.3 ms | 5.5 ms |
+| 16 | 26.1 ms | 27.3 ms | 0.27% | 1.8 ms | 14.5 ms | 5.8 ms |
+| 32 | 30.3 ms | 31.4 ms | 0.80% | 2.4 ms | 18.5 ms | 6.1 ms |
+| 64 | 37.6 ms | 39.1 ms | 1.87% | 3.4 ms | 26.7 ms | 6.9 ms |
+| 96 | 45.3 ms | 47.9 ms | 2.93% | 4.4 ms | 33.6 ms | 7.6 ms |
+| 128 | 52.6 ms | 56.9 ms | 4.80% | 5.5 ms | 41.7 ms | 8.9 ms |
 
-## What it is measured against
+The other files (`bench-aligned-2.json` to `-6.json` and their `-spread`
+runs) are the intermediate runs of the same work.
 
-- vLLM-Omni: PersonaPlex runs turn-based; full duplex is an RFC
-  (vllm-omni#3745). A community PR measured 8 sessions at a p99 of about
-  150 ms per frame on one H100, with a slope of some 4.4 ms a session.
-  cesium holds 16 times the calls on the same card at a third of that p99,
-  and its slope is 0.2 ms a call.
-- SGLang-Omni: one session a Mimi encoder, one by default.
+## What it was measured against (as of 0.8.0)
+
+These comparisons are from published numbers, not measured here, and the
+first is out of date: vLLM-Omni 0.32.0 serves PersonaPlex full duplex, and
+the measured comparison on the same card is in
+[../ruler/README.md](../ruler/README.md#against-vllm-omni-on-the-same-card-2026-11-10).
+
+- vLLM-Omni, at the time: PersonaPlex ran turn by turn, and full duplex was
+  an RFC (vllm-omni#3745). A community PR measured 8 sessions on one H100 at
+  a p99 of about 150 ms per frame, with about 4.4 ms added per session. The
+  0.8.0 notes read this as cesium holding 16 times the calls at a third of
+  the p99, with 0.2 ms per call.
+- SGLang-Omni: one Mimi encoder per session, one session by default.
 - NVIDIA's own full-duplex server (VoiceChat-11B): 4 sessions on an H100
   PCIe (arXiv 2609.21967).
 
-See [plan/FIRST-DEMO.md](../../../plan/FIRST-DEMO.md) for the sources and
-[plan/DUPLEX.md](../../../plan/DUPLEX.md) for what the architecture buys.
+[plan/FIRST-DEMO.md](../../../plan/FIRST-DEMO.md) has the sources, and
+[plan/DUPLEX.md](../../../plan/DUPLEX.md) the design these runs test.
 
-## What is not in these numbers
+## What these numbers do not cover
 
-- 30 s calls: at that length the KV still grows with the call (0.5 MB a
-  frame a call); from 2048 frames (2.7 minutes) on it stops, the pages
-  before the window going back (`Manifest.context`, after these runs).
-  The reference also re-encodes the system prompt in front of its
-  window; cesium does not yet. 128 calls of 30 s fit in the arena with
-  8 GiB to spare.
-- Admission: a call is admitted while there is memory; no prediction of
-  whether everyone stays on time (the seventh step).
-- Mimi runs as kyutai ships it, a slot a call, its state in the package's
-  objects rather than in pages.
-- The same clip for every caller: the model's work does not depend on
-  what is said, Mimi's neither, so the numbers hold for any audio; but
-  nobody here interrupts anybody.
-- One run each. The workers' Python is sensitive to the host's CPU: a run on
-  a container short of cores had every Mimi batch three times slower
-  (`probe-start-2`, not kept); the kept runs reserve eight.
+- **Calls of 30 s.** At that length the KV still grows with the call (0.5 MB
+  per frame per call). Since these runs, it stops growing at 2048 frames
+  (2.7 minutes): the pages before the window are freed
+  (`Manifest.sliding_window`). The reference also re-encodes the system
+  prompt in front of its window; cesium does not. 128 calls of 30 s fit in
+  the arena with 8 GiB to spare.
+- **Admission.** In these runs a call was admitted while there was memory,
+  with no prediction of whether every call would stay on time. The
+  scheduler's door now also refuses a call it predicts it cannot keep on
+  time (`Refusal::Late`, `core/src/sched/door.rs`).
+- **Mimi** runs as kyutai ships it, a slot per call, with its state in the
+  package's objects rather than in pages.
+- **The same clip for every caller.** The model's work and Mimi's do not
+  depend on what is said, so the numbers hold for any audio; but no caller
+  interrupts another.
+- **One run each.** The workers' Python is sensitive to the host's CPU: a run
+  on a container short of cores had every Mimi batch three times slower
+  (`probe-start-2`, not kept). The kept runs reserve eight cores.
