@@ -183,6 +183,50 @@ impl Window {
         })
     }
 
+    /// The stretch of its input the node is in was closed by whoever reads what it makes of it, at `head`:
+    /// it makes no more of it, and begins again with what comes next.  Whether it was still in it.
+    pub(super) fn skip(&mut self, head: u64, stretches: u32) -> bool {
+        let was_in = self.stretch < stretches;
+        if was_in {
+            self.consumed = head;
+            self.start = head;
+            self.stretch = stretches;
+        }
+        was_in
+    }
+
+    /// Every stretch of `input` is flushed, and it has ended: the node is over.
+    pub(super) fn settled(&self, input: &Stream) -> Option<Settled> {
+        (!self.done && input.stretch_end(self.stretch).is_none() && input.ended())
+            .then_some(Settled::Node)
+    }
+
+    /// Output positions it has made per step so far (0 before its first).
+    fn rate(&self, out: &Stream, stride: u64) -> u64 {
+        out.head()
+            .checked_div(self.consumed.div_ceil(stride))
+            .unwrap_or(0)
+    }
+
+    /// The position of its output that position `pos` of its input goes into.
+    pub(super) fn out_of(&self, out: &Stream, stride: u64, pos: u64) -> u64 {
+        (pos / stride) * self.rate(out, stride)
+    }
+
+    /// The position of its input that its step making output position `pos` consumes: `out_of` the other
+    /// way.  For a position not yet made, the first the next step consumes, and a stride more for every
+    /// step's worth beyond it.
+    pub(super) fn in_of(&self, out: &Stream, stride: u64, pos: u64) -> u64 {
+        let per_step = self.rate(out, stride);
+        if per_step == 0 {
+            self.consumed
+        } else if pos >= out.head() {
+            self.consumed + (pos - out.head()) / per_step * stride
+        } else {
+            (pos / per_step) * stride
+        }
+    }
+
     /// Rolled back: what is left of its output was made of its input up to `made_of`, and its input may itself
     /// have been cut back to before what it had read.  It reads again from the earlier of the two, on a stride:
     /// its steps begin where they began, so that a step it makes again is the step it made.

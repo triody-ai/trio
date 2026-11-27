@@ -11,7 +11,7 @@ import torch
 import torch.nn.functional as F
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
-from . import always, register
+from .registry import always, register
 from .routing import route
 
 #: torch's fused attention, fastest first.  At 38k rows of 128-wide heads on an H200, cuDNN's takes 73 ms where

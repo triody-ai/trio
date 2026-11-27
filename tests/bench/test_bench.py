@@ -287,7 +287,7 @@ def test_bench_on_a_pipeline_of_several_nodes(tmp_path):
         )
     )
     server = Server(str(tmp_path), device="cpu", memory=64 * MB, dtype=torch.float32, pipeline="qwen-omni")
-    server.talker.sampling.update(temperature=0.0, max_new=6)
+    server.served.talker.sampling.update(temperature=0.0, max_new=6)
     kept = {}
     result = bench(
         "qwen-omni",

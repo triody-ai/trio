@@ -244,11 +244,7 @@ fn a_prompt_is_whole_at_submit_and_only_a_given_stream_takes_more() {
     let (mut s, _, _) = sched(8, 64);
     open(&mut s, 1, &[1, 2], 1);
     assert_eq!(
-        s.append(1, 0, &[(Payload::Tokens(vec![3]), 1)]),
-        Err("the client cannot give ar.tokens, which a node writes".into())
-    );
-    assert_eq!(
-        s.close(1, 0),
+        s.append(1, 0, &[(Payload::Tokens(vec![3]), 1)], 0),
         Err("the client cannot give ar.tokens, which a node writes".into())
     );
     for prompt in [None, Some(Payload::Tokens(vec![]))] {
@@ -316,6 +312,38 @@ fn the_door_holds_as_many_sessions_as_it_was_told_and_none_once_it_has_shut() {
 }
 
 #[test]
+fn the_door_holds_no_more_sessions_than_a_stepper_has_slots_for() {
+    // A stepper that keeps a session's state in a slot of its own has only so many: told nothing, the door
+    // holds that many, and one more is refused there and not failed at the step that finds no slot.
+    let (mut s, _, _) = sched(8, 64);
+    assert_eq!(s.room(), None);
+    s.steppers[0].spec.slots = 2;
+    assert_eq!(s.room(), Some(2));
+    let knock = |s: &mut Scheduler, id| {
+        s.open(
+            id,
+            lm_pipeline(),
+            HashMap::from([(0, Payload::Tokens(vec![1, 2]))]),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            0,
+            HashMap::new(),
+        )
+    };
+    knock(&mut s, 1).unwrap();
+    knock(&mut s, 2).unwrap();
+    assert_eq!(knock(&mut s, 3), Err(NotOpened::Refused(Refusal::Sessions)));
+    // Told to hold fewer, it holds fewer; told more, no more than there are slots.
+    s.hold(Some(1));
+    assert_eq!(s.room(), Some(0));
+    s.hold(Some(9));
+    assert_eq!(s.room(), Some(0));
+    s.abort(2, "aborted");
+    assert_eq!(s.room(), Some(1));
+}
+
+#[test]
 fn what_is_handed_over_is_counted_and_what_comes_after_its_time_is_late() {
     let (mut s, _, _) = sched(8, 64);
     s.hold(Some(2));
@@ -360,8 +388,8 @@ fn what_is_handed_over_is_counted_and_what_comes_after_its_time_is_late() {
     assert!(s.is_empty());
     let c = &s.counts;
     assert_eq!(c.opened, 2);
-    assert_eq!(c.refused[Refusal::Sessions as usize], 1);
-    assert_eq!(c.refused.iter().sum::<u64>(), 1);
+    assert_eq!(c.refused["sessions"], 1);
+    assert_eq!(c.refused.values().sum::<u64>(), 1);
     assert_eq!(c.closed, BTreeMap::from([("finished".to_string(), 2)]));
     // Six tokens on the one stream.  Three had a time: two met it (on the stroke is on time), and the
     // last came 150 ms after, between 80 and 160.
@@ -1177,6 +1205,7 @@ fn deadline_propagates_upstream() {
                 generated: 0,
                 sampling: Default::default(),
                 reading: None,
+                cut: false,
                 cond: None,
                 done: false,
             }),
@@ -1204,6 +1233,8 @@ fn deadline_propagates_upstream() {
         seq: 0,
         failed: false,
         told: vec![],
+        paced: Vec::new(),
+        lives: vec![],
     };
     // The window produces 2 positions per step; its period is 10 ms.
     session.streams[1]

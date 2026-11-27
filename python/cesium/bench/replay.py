@@ -80,12 +80,16 @@ def replay(
         ns, a, kw = opens[i % len(opens)]
         at = ns - t0 + (i // len(opens)) * (opens[-1][0] - t0 + int(stagger * 1e9))
         sid, (_, pipeline, prompts, sampling, clocks, conds, now, inputs) = i + 1, a
-        clocks = {s: (start - now + at, rate, lead) for s, (start, rate, lead) in clocks.items()}
+        clocks = {
+            s: (None if start is None else start - now + at, rate, lead) for s, (start, rate, lead) in clocks.items()
+        }
         source[sid], opened[sid] = a[0], at
         todo.append((at, len(todo), ("open", (sid, pipeline, prompts, sampling, clocks, conds, at, inputs))))
         for ns2, name, a2, _ in after[a[0]]:
-            if name == "clock":  # its start is a time of day: moved with the session
+            if name == "clock" and a2[2][0] is not None:  # its start is a time of day: moved with the session
                 a2 = (a2[0], a2[1], (a2[2][0] - ns + at, *a2[2][1:]))
+            elif name == "append" and len(a2) > 3:  # and so is when it was given, which may date the session
+                a2 = (*a2[:3], a2[3] - ns + at)
             todo.append((at + ns2 - ns, len(todo), (name, (sid, *a2[1:]))))
     heapq.heapify(todo)
 

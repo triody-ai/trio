@@ -1,7 +1,6 @@
 """Spoken answers from Qwen3-Omni through the server, on the tiny random model."""
 
 import base64
-import gc
 import json
 
 import pytest
@@ -48,18 +47,12 @@ def served(tmp_path_factory):
     make(path)
     make_tokenizer(path)
     server = Server(str(path), device="cpu", memory=64 * MB, dtype=torch.float32, pipeline="qwen3-omni")
-    server.talker.sampling.update(temperature=0.0, max_new=8)  # the model is random: greedy keeps it comparable
-    collecting = gc.isenabled()
+    server.served.talker.sampling.update(temperature=0.0, max_new=8)  # the model is random: greedy keeps it comparable
     server.start()
     server.warm(words=20)
     with TestClient(create_app(server)) as client:
         yield client, path
     server.close()
-    # A server that starts turns the collector off for the whole process, and keeps from it all there is:
-    # afterwards it is on again, and has it all.
-    if collecting:
-        gc.unfreeze()
-        gc.enable()
 
 
 #: One user turn, answered in five tokens of text and in Ethan's voice.

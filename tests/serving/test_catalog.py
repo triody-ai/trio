@@ -126,11 +126,11 @@ def test_a_server_takes_the_devices_its_row_spreads_over(monkeypatch, gpus, expe
     assert cli._device("cuda:3", catalog.BY["h3"].devices) == "cuda:3"
 
 
-def test_a_row_that_server_py_serves_says_what_a_server_of_it_is_made_of():
-    """`Server` names no model: its steppers are the ones its row assembles (assembly.py).  A row another module
-    serves by itself (videos.py) has none."""
+def test_a_row_the_api_serves_says_what_a_server_of_it_is_made_of():
+    """`Server` names no model: what it serves is what its row assembles (assembly.py), behind the API.  A row
+    another module serves by itself (videos.py) has none."""
     for row in catalog.ROWS:
-        assert (row.assemble is not None) == (row.server == "server"), row.pipeline
+        assert (row.assemble is not None) == (row.server == "api"), row.pipeline
 
 
 def test_every_row_has_a_server():

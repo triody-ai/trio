@@ -4,7 +4,6 @@ a call of this model, which is not PersonaPlex's: it hears at one rate and speak
 its steppers something when a call begins, and answers a second with a second of sound or with nothing."""
 
 import base64
-import gc
 import time
 import wave
 
@@ -14,6 +13,7 @@ import torch
 from starlette.testclient import TestClient
 
 from cesium.api import create_app
+from cesium.calls import Duplex, Sees
 from cesium.models import minicpm_o as mo
 from cesium.models.minicpm_o import call as line
 from cesium.server import Server
@@ -62,18 +62,14 @@ def calls(tmp_path_factory):
         patch.setattr(mo, "Wave", Spoken)
         patch.setattr(line.voices, "read", lambda wave, models: None)
         server = Server(str(path), device="cpu", memory=256 * MB, dtype=torch.float32, pipeline="minicpm-o", sessions=2)
-        server.duplex._tokenizer = Words()
-        server.duplex.words = lambda: lambda token: f" t{token}"
-        collecting = gc.isenabled()
+        server.served.duplex._tokenizer = Words()
+        server.served.duplex.words = lambda: lambda token: f" t{token}"
         server.start()
         try:
             with TestClient(create_app(server)) as client:
                 yield client, server
         finally:
             server.close()
-            if collecting:  # a server that starts turns the collector off for the whole process
-                gc.unfreeze()
-                gc.enable()
 
 
 def test_a_line_says_the_two_rates_and_the_first_voice_is_read(calls):
@@ -81,12 +77,14 @@ def test_a_line_says_the_two_rates_and_the_first_voice_is_read(calls):
     are; the first of them was read when the server started, by the ear for the backbone and for what
     speaks."""
     client, server = calls
+    # The model says all a line asks of one, and of one that sees (`calls.Duplex`, `calls.Sees`).
+    assert isinstance(server.served.duplex, Duplex) and isinstance(server.served.duplex, Sees)
     with client.websocket_connect("/v1/realtime") as ws:
         session = ws.receive_json()["session"]
     assert session["input_audio"] == {"rate": 16000, "frame": 1600} and session["output_audio"] == {"rate": 24000}
     assert session["video"] == {"rate": 1.0} and session["cancel"] is True
-    assert session["voices"] == [line.VOICE] == sorted(server.duplex.loaded)
-    assert set(server.duplex.speak.voices) == {line.VOICE} == set(server.duplex.omni.voices)
+    assert session["voices"] == [line.VOICE] == sorted(server.served.duplex.loaded)
+    assert set(server.served.duplex.speak.voices) == {line.VOICE} == set(server.served.duplex.omni.voices)
 
 
 def test_a_call_is_heard_a_tenth_of_a_second_a_beat_and_answered_a_second_at_a_time(calls):
@@ -124,8 +122,10 @@ def test_what_a_calls_camera_shows_is_seen_a_frame_a_second(calls, monkeypatch):
 
     client, server = calls
     seen = []
-    vectors = server.duplex.hear.eye.vectors
-    monkeypatch.setattr(server.duplex.hear.eye, "vectors", lambda frames: seen.append(len(frames)) or vectors(frames))
+    vectors = server.served.duplex.hear.eye.vectors
+    monkeypatch.setattr(
+        server.served.duplex.hear.eye, "vectors", lambda frames: seen.append(len(frames)) or vectors(frames)
+    )
     picture = io.BytesIO()
     Image.new("RGB", (64, 48), (200, 30, 90)).save(picture, format="PNG")
     image = {"type": "input_image_buffer.append", "image": base64.b64encode(picture.getvalue()).decode()}

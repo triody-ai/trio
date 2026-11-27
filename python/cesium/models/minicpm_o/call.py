@@ -53,6 +53,9 @@ class Duplex:
     #: The call's audio is not a frame out for a frame in: a second is answered with a second of sound when the
     #: model speaks and with nothing when it listens, so what it says is dated by the microphone alone.
     paced = False
+    #: A call may show it what a camera shows: an image as an event carries one (`frame`), or the pixels of a
+    #: video track (`picture`), either made the frame the eye reads.
+    sees = True
 
     def __init__(self, hear: Hear, omni: Omni, speech: Speech, speak: Wave):
         self.hear, self.omni, self.speech, self.speak = hear, omni, speech, speak
@@ -115,10 +118,6 @@ class Duplex:
         prompts = {omni: ("tokens", prompt), speech: ("tokens", [])}
         sampling = {omni: dict(self.omni.sampling), speech: dict(self.speech.sampling)}
         return prompts, sampling, {omni: cond, speak: cond}
-
-    def cancel(self, session: int) -> None:
-        """What `response.cancel` asks: the model stops speaking, within the second (`Omni.cancel`)."""
-        self.omni.cancel(session)
 
     def frame(self, image: bytes) -> bytes:
         """An image a call's camera sent (a JPEG, a PNG), as the frame the eye reads: decoded, and resized as the

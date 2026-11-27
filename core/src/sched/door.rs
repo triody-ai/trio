@@ -15,8 +15,12 @@ impl Scheduler {
     }
 
     /// Sessions the door would still let in by their number, where that is bounded: none once it has shut.
+    /// The bound is what it was told to hold (`hold`), and what its steppers have slots for
+    /// (`Manifest::slots`), the fewest of them: one session more would find no slot at its first step.
     pub fn room(&self) -> Option<usize> {
-        match (self.shut, self.max_sessions) {
+        let slots = self.steppers.iter().map(|s| s.spec.slots as usize);
+        let most = slots.filter(|&n| n > 0).chain(self.max_sessions).min();
+        match (self.shut, most) {
             (true, _) => Some(0),
             (false, most) => most.map(|most| most.saturating_sub(self.sessions.len())),
         }
@@ -69,11 +73,7 @@ impl Scheduler {
                 let positions = session
                     .pipeline
                     .readers(s)
-                    .filter_map(|n| match self.steppers[session.steppers[n]].spec.advance {
-                        Advance::Window { stride, .. } => Some(stride),
-                        Advance::Autoregressive => Some(1),
-                        Advance::Denoise { .. } => None, // it reads a stream once it has closed
-                    })
+                    .filter_map(|n| self.steppers[session.steppers[n]].spec.advance.positions())
                     .min()?;
                 Some(((positions as f64 * 1e9 / clock.rate) as u64).saturating_sub(clock.lead_ns))
             })
@@ -110,27 +110,7 @@ impl Scheduler {
         for (n, node) in session.nodes.iter().enumerate() {
             let spec = &self.steppers[session.steppers[n]].spec;
             let outputs = &session.pipeline.nodes[n].outputs;
-            let (kv, state, emits) = match node {
-                NodeState::Autoregressive(Autoregressive {
-                    tokens,
-                    pages,
-                    state,
-                    generated,
-                    sampling,
-                    reading,
-                    ..
-                }) => {
-                    let prompt = prompt_of(tokens, *generated, reading);
-                    (
-                        kv_bound(spec, prompt, sampling.max_new as usize)
-                            .map(|most| (spec.kv().0, most.saturating_sub(pages.len()))),
-                        state.len(),
-                        outputs.get(1),
-                    )
-                }
-                NodeState::Denoise(Denoise { pages, .. }) => (None, pages.len(), None),
-                NodeState::Window(Window { .. }) => (None, 0, outputs.first()),
-            };
+            let (kv, state, emits) = node.holds(spec, outputs);
             owed.extend(kv);
             if let Some((class, most)) = spec.state_pages {
                 owed.push((class, (most as usize).saturating_sub(state)));
@@ -168,7 +148,7 @@ impl Scheduler {
         }
         let session = self.build(pipeline, prompts, sampling, clocks, conds, now_ns, inputs)?;
         if let Err(why) = self.admit(&session) {
-            self.counts.refused[why as usize] += 1;
+            self.counts.refused(why.as_str());
             return Err(NotOpened::Refused(why));
         }
         self.counts.opened += 1;
@@ -198,7 +178,7 @@ impl Scheduler {
                 .stepper(&node.stepper)
                 .ok_or_else(|| format!("unknown stepper {}", node.stepper))?;
             let spec = &self.steppers[stepper].spec;
-            if node.inputs.len() > 1 && !matches!(spec.advance, Advance::Denoise { .. }) {
+            if node.inputs.len() > 1 && !spec.advance.reads_several() {
                 return Err(format!(
                     "node {} reads {} streams: only a denoising node reads more than one",
                     node.name,
@@ -219,19 +199,10 @@ impl Scheduler {
             steppers.push(stepper);
         }
         for (n, node) in pipeline.nodes.iter().enumerate() {
-            if let NodeState::Autoregressive(state) = &nodes[n] {
-                state.fits(node, &self.steppers[steppers[n]].spec, &pipeline)?;
-            }
+            nodes[n].fits(node, &self.steppers[steppers[n]].spec, &pipeline)?;
         }
-        if let Some(s) = clocks.keys().find(|&&s| {
-            pipeline
-                .writer(s)
-                .is_some_and(|n| pipeline.nodes[n].outputs[0] != s)
-        }) {
-            return Err(format!(
-                "a clock dates {}, which is neither given nor a node's first output",
-                pipeline.streams[*s].name
-            ));
+        for &s in clocks.keys() {
+            dates(&pipeline, s)?;
         }
         if let Some(s) = inputs.keys().find(|&&s| pipeline.writer(s).is_some()) {
             return Err(format!(
@@ -268,6 +239,8 @@ impl Scheduler {
             seq: self.next_seq,
             failed: false,
             told: vec![0; pipeline.outputs.len()],
+            paced: Vec::new(),
+            lives: vec![0; pipeline.nodes.len()],
             pipeline,
         };
         end_given(&mut session);
@@ -281,12 +254,17 @@ impl Scheduler {
 
     /// More of a stream the client gives: `elements`, each a payload and the positions it covers, behind
     /// what is there.  The stream's window bounds how far the client runs ahead of the slowest reader.
+    ///
+    /// On a stream that keeps the world's pace (`pace`), when it is given is what the session is dated by: its
+    /// clock is set by the first position given, and moved when the world falls a beat behind it.  The answer
+    /// says so, if this did.
     pub fn append(
         &mut self,
         id: SessionId,
         s: usize,
         elements: &[(Payload, u64)],
-    ) -> Result<(), String> {
+        now_ns: u64,
+    ) -> Result<Option<Paced>, String> {
         // A stream the client closed opens again with what it gives next, until it has closed all it gives:
         // then they have ended, and the session ends on what it was given.
         let (name, stream) = Self::given(self.sessions.get_mut(&id), s)?;
@@ -300,28 +278,165 @@ impl Scheduler {
                 stream.credit()
             ));
         }
+        let at = stream.head();
         for (payload, len) in elements {
             stream
                 .push(payload.clone(), *len)
                 .expect("credit was checked");
         }
-        Ok(())
+        let beat = self.beat_of(id, s);
+        let session = self.sessions.get_mut(&id).expect("it was just given to");
+        Ok(Self::keep_pace(session, s, at, now_ns, beat))
     }
 
-    /// Nothing more comes on a stream the client gives, for now: its readers finish what is there.  They end
-    /// once the client has closed every stream it gives; until then what it appends opens the stream again.
+    /// Where the beat stream `s` of session `id` keeps falls already, if `s` keeps the world's pace and another
+    /// session open keeps it at the same rate: the start of that session's clock.  The door lets a session in
+    /// on the premise that every session's step runs once a beat (`round`), which is so only while they are
+    /// due together: the sessions of a rate share one beat, the first one's.
+    fn beat_of(&self, id: SessionId, s: usize) -> Option<u64> {
+        let &(_, rate, _) = self.sessions[&id].paced.iter().find(|&&(p, ..)| p == s)?;
+        let others = self.order.iter().filter(|&&other| other != id);
+        others
+            .map(|other| &self.sessions[other])
+            .find_map(|session| {
+                let given = |&&(p, r, _): &&(usize, f64, u64)| {
+                    r == rate && session.pipeline.writer(p).is_none()
+                };
+                let &(p, ..) = session.paced.iter().find(given)?;
+                session.streams[p].clock.map(|clock| clock.start_ns)
+            })
+    }
+
+    /// Position `at` of stream `s` was given now.  If `s` keeps the world's pace, that dates the session: what
+    /// is made of a position is due a period after the position is given, and a clock that says so of this one
+    /// starts every paced stream of the session, each at its own rate and lead.
+    ///
+    /// A clock, once started, says position p is given at its start and p - 1 periods.  A beat that goes
+    /// without the session (its frame came late) breaks that for good: every position after is given a
+    /// period later than the clock says, and would be due before it could be answered.  The session would
+    /// be taken for late from then on and no batch held for it, and what the world was late by would be
+    /// counted the scheduler's.  So the clock moves with the session, by the whole beats that went without it.
+    ///
+    /// `beat`: where the beat of this rate falls, if sessions open keep one (`beat_of`).  A clock that starts
+    /// then starts on it, at the beat nearest to where it would have: half a period sooner or later at most,
+    /// and next to nothing for a session given on the beat, as a server gives them.
+    fn keep_pace(
+        session: &mut Session,
+        s: usize,
+        at: u64,
+        now_ns: u64,
+        beat: Option<u64>,
+    ) -> Option<Paced> {
+        let &(_, rate, _) = session.paced.iter().find(|&&(p, ..)| p == s)?;
+        let period = 1e9 / rate;
+        let due = now_ns as f64 + period;
+        let paced = match session.streams[s].clock {
+            None => {
+                let start = due - at as f64 * period;
+                let off = beat.map_or(0.0, |beat| {
+                    let off = (beat as f64 - start).rem_euclid(period);
+                    off - if off >= period / 2.0 { period } else { 0.0 }
+                });
+                Paced {
+                    start_ns: (start + off).max(0.0) as u64,
+                    slipped: 0,
+                }
+            }
+            Some(clock) => {
+                let slipped = ((due - clock.time_ns(at) as f64) / period).round();
+                if slipped < 1.0 {
+                    return None;
+                }
+                Paced {
+                    start_ns: clock.start_ns + (slipped * period) as u64,
+                    slipped: slipped as u64,
+                }
+            }
+        };
+        for &(p, rate, lead_ns) in &session.paced {
+            session.streams[p].clock = Some(Clock {
+                start_ns: paced.start_ns,
+                rate,
+                lead_ns,
+            });
+        }
+        Some(paced)
+    }
+
+    /// A stream closes for now, by whoever is at its end.  One the client gives: nothing more comes, and its
+    /// readers finish what is there; they end once the client has closed every stream it gives, and until
+    /// then what it appends opens the stream again.  One the client reads: nothing more is wanted of the
+    /// stretch it is in, and nothing more of it is made (`stop`).
     pub fn close(&mut self, id: SessionId, s: usize) -> Result<(), String> {
-        let (name, stream) = Self::given(self.sessions.get_mut(&id), s)?;
+        let session = self.sessions.get_mut(&id).ok_or("unknown session")?;
+        let name = &session.pipeline.streams[s].name;
+        if session.pipeline.writer(s).is_some() {
+            if !session.pipeline.outputs.contains(&s) {
+                return Err(format!(
+                    "the client neither gives nor reads {name}: it is not its to close"
+                ));
+            }
+            self.stop(id, s);
+            if self.sessions.contains_key(&id) {
+                self.emit(id);
+            }
+            return Ok(());
+        }
+        let stream = &mut session.streams[s];
         if stream.closed().is_some() {
             return Err(format!("stream {name} is already closed"));
         }
         stream.close();
-        end_given(
-            self.sessions
-                .get_mut(&id)
-                .expect("its stream was just closed"),
-        );
+        end_given(session);
         Ok(())
+    }
+
+    /// The stretch stream `s` is in is over, by the wish of whoever reads it.  Its writer makes no more of
+    /// it: what it had not read of its own input it never will, and that input's stretch is over by the
+    /// same wish, and so on up the pipeline, each stream closing where it is.  It goes as far as a node's
+    /// second output, whose stretches are its writer's to begin and end: that one closes, its writer is told
+    /// at its next step (`StepKind::Autoregressive::cut`) and reads on.  A node that reads nothing, or whose
+    /// input has ended, has nothing to begin again with, and is over.  What the client gives is the
+    /// client's to close.
+    fn stop(&mut self, id: SessionId, s: usize) {
+        let session = self.sessions.get_mut(&id).unwrap();
+        let Some(n) = session.pipeline.writer(s) else {
+            return;
+        };
+        if session.pipeline.nodes[n].outputs[0] != s {
+            if session.streams[s].closed().is_none() {
+                session.streams[s].close();
+                session.nodes[n].cut();
+            }
+            return;
+        }
+        let input = session.pipeline.nodes[n].inputs.first().copied();
+        if let Some(i) = input {
+            self.stop(id, i);
+        }
+        let session = self.sessions.get_mut(&id).unwrap();
+        if session.nodes[n].done() {
+            return;
+        }
+        let Some(i) = input.filter(|&i| !session.streams[i].ended()) else {
+            session.lives[n] += 1;
+            return self.finish(id, n);
+        };
+        let (head, stretches) = (session.streams[i].head(), session.streams[i].stretches());
+        let spec = &self.steppers[session.steppers[n]].spec;
+        match session.nodes[n].skip(head, stretches, spec, &mut self.arena) {
+            Err(why) => self.fail(id, why),
+            Ok(false) => {}
+            Ok(true) => {
+                session.lives[n] += 1;
+                let reader = session.pipeline.readers(i).position(|m| m == n).unwrap();
+                let dropped = session.streams[i].advance(reader, head, 0);
+                for &o in &session.pipeline.nodes[n].outputs {
+                    session.streams[o].close();
+                }
+                self.release_elements(dropped);
+            }
+        }
     }
 
     /// Stream `s` of a session, which the client gives: its name and the stream.
@@ -337,21 +452,29 @@ impl Scheduler {
     }
 
     /// Date stream `s` of session `id`: from now on its positions are due by `clock`.  `open` dates a stream
-    /// whose time is known when the session comes in; a stream the world gives tells its time only when the
-    /// world starts giving it (a call's microphone, at its first frame), and is dated then.
+    /// whose time is known when the session comes in.  A stream the world gives tells its time only when the
+    /// world starts giving it (a call's microphone, at its first frame): that one keeps the world's pace
+    /// (`pace`), and is dated by what it is given.
     pub fn clock(&mut self, id: SessionId, s: usize, clock: Clock) -> Result<(), String> {
         let session = self.sessions.get_mut(&id).ok_or("unknown session")?;
-        let pipeline = &session.pipeline;
-        if pipeline
-            .writer(s)
-            .is_some_and(|n| pipeline.nodes[n].outputs[0] != s)
-        {
-            return Err(format!(
-                "a clock dates {}, which is neither given nor a node's first output",
-                pipeline.streams[s].name
-            ));
-        }
+        dates(&session.pipeline, s)?;
         session.streams[s].clock = Some(clock);
+        Ok(())
+    }
+
+    /// Stream `s` of session `id` keeps the world's pace: its clock has `rate` and `lead_ns`, and where it starts
+    /// is the world's to say.  When the client first gives a position on a paced stream, every paced stream
+    /// of the session starts (`append`): the stream the client gives, and what a node makes a position of for
+    /// every position it is given (a frame of a call's voice for every frame of its microphone).  Until then
+    /// the stream has no clock, and nobody waits on it.
+    pub fn pace(&mut self, id: SessionId, s: usize, rate: f64, lead_ns: u64) -> Result<(), String> {
+        let session = self.sessions.get_mut(&id).ok_or("unknown session")?;
+        dates(&session.pipeline, s)?;
+        if rate <= 0.0 {
+            return Err(format!("a clock's rate is positions a second, not {rate}"));
+        }
+        session.paced.retain(|&(p, ..)| p != s);
+        session.paced.push((s, rate, lead_ns));
         Ok(())
     }
 
@@ -392,5 +515,16 @@ impl Scheduler {
                 m.event
             })
             .collect()
+    }
+}
+
+/// Whether a clock may date stream `s`: one the client gives, or a node's first output.
+fn dates(pipeline: &Pipeline, s: usize) -> Result<(), String> {
+    match pipeline.writer(s) {
+        Some(n) if pipeline.nodes[n].outputs[0] != s => Err(format!(
+            "a clock dates {}, which is neither given nor a node's first output",
+            pipeline.streams[s].name
+        )),
+        _ => Ok(()),
     }
 }

@@ -21,7 +21,7 @@ from pathlib import Path
 
 import torch
 
-from . import register
+from .registry import register
 
 log = logging.getLogger("cesium")
 

@@ -14,6 +14,8 @@ import base64
 import json
 import math
 import time
+from collections.abc import Callable
+from typing import Protocol, runtime_checkable
 
 from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
 
@@ -25,6 +27,40 @@ from .server import SHOWN_S, Server, Session, _audio, _error, _lm, _say
 LAG_S = 2.0
 
 
+@runtime_checkable
+class Duplex(Protocol):
+    """What a line asks of the model on it, and all it asks: a model that takes calls says these, by these
+    names (`Served.duplex`).  It imports nothing of this module to do so."""
+
+    #: A frame of its voice leaves for every frame of microphone, on the microphone's clock; or it takes
+    #: turns, speaks when it has something to say, and can be asked to stop (`response.cancel`).
+    paced: bool
+    #: A call may show it what a camera shows (`Sees`).
+    sees: bool
+    #: What a call may ask of it, in the words voice-agent frameworks ask in (LiveKit's RealtimeCapabilities).
+    capabilities: dict
+    #: The tokens of its text that are no word: a transcript leaves them out.
+    wordless: frozenset
+
+    def open(self, voice: str, instructions: str = "") -> tuple[dict, dict, dict]:
+        """A call in `voice`, the model told it is `instructions`: the prompts, the sampling and the conds it
+        is opened with, each by the stepper it is for.  A ValueError says what is wrong with the asking."""
+
+    def words(self) -> Callable[[int], str | None]:
+        """A call's reader of its text: given each token it says, the words that token completes, if any."""
+
+
+@runtime_checkable
+class Sees(Protocol):
+    """What a line asks besides of a model that sees: what a camera sent, made the frame its eye reads."""
+
+    def frame(self, image: bytes) -> bytes:
+        """An image as an event carries one (a JPEG, a PNG)."""
+
+    def picture(self, pixels) -> bytes:
+        """A frame of a video track, [height, width, 3] of uint8."""
+
+
 async def realtime(server: Server, ws: WebSocket):
     """A call, over a WebSocket, in the shape of the OpenAI Realtime protocol: the client sends
     `session.update` {voice, instructions}, then `input_audio_buffer.append` {audio} (base64 PCM16, mono, at the
@@ -32,7 +68,7 @@ async def realtime(server: Server, ws: WebSocket):
     `response.output_audio.delta` {delta} (base64 PCM16) and `response.output_audio_transcript.delta` {delta} as
     the model speaks.  Full duplex: both flow at once.
     `input_audio_buffer.commit` ends the call; so does hanging up."""
-    if server.duplex_pipeline is None:
+    if server.served.duplex_pipeline is None:
         await ws.close(code=1008, reason="server has no full-duplex model")
         return
     await ws.accept()
@@ -53,6 +89,7 @@ async def realtime(server: Server, ws: WebSocket):
 NOT_DONE = {
     "session.update": "a call's session is what it began with: its voice, its instructions "
     "and its temperature are not changed while it is open",
+    # Of a model that says a frame for every frame it hears.  One that takes turns has a turn to cut (`cancel`).
     "response.cancel": "the model yields on its own when it is spoken over: there is no response to cancel",
 }
 
@@ -68,13 +105,16 @@ class Line:
 
     The wire is whatever says a call's events and hangs up on it, `send_text(str)` and `close(code)`: a WebSocket
     is one as it is.  `speak(pcm)` is how the model's voice goes out on it: as events on a WebSocket (the
-    default), as an audio track over WebRTC.  The microphone comes in by `heard`, however the wire carried it."""
+    default), as an audio track over WebRTC, which holds what it has not played yet and lets go of it when told
+    to (`hush`).  The microphone comes in by `heard`, however the wire carried it."""
 
-    def __init__(self, server: Server, wire, speak=None):
-        self.server, self.wire = server, wire
+    def __init__(self, server: Server, wire, speak=None, hush=None):
+        self.server, self.served, self.wire = server, server.served, wire
         self.speak = speak or (lambda pcm: _delta(wire, pcm))
-        self.duplex, self.period = server.duplex, server.frame / (server.heard_rate or server.sample_rate)
-        self.lm, self.source = _lm(server.duplex_pipeline), server.duplex_pipeline.inputs[0].name
+        self.hush = hush or (lambda: None)  # drops what `speak` was given and has not played, where it keeps any
+        self.duplex = self.served.duplex
+        self.period = self.served.frame / (self.served.heard_rate or self.served.sample_rate)
+        self.lm, self.source = _lm(self.served.duplex_pipeline), self.served.duplex_pipeline.inputs[0].name
         self.call: Session | None = None
         self.up = False  # the call on it is picked up: the model has read its prompt (`Server.picked_up`)
         self.listener: asyncio.Task | None = None  # reads the call out to its client (`duplex_out`)
@@ -88,21 +128,24 @@ class Line:
         session = {
             "object": "realtime.session",
             "model": server.model,
-            "voices": server.voices,
-            "capabilities": server.duplex.capabilities,
+            "voices": self.served.voices,
+            "capabilities": self.served.duplex.capabilities,
             # PCM16, one channel, both ways: the rate a call's microphone is sent at and the samples of it a
             # beat takes, and the rate of what it hears.
-            "input_audio": {"rate": server.heard_rate or server.sample_rate, "frame": server.frame},
-            "output_audio": {"rate": server.sample_rate},
+            "input_audio": {
+                "rate": self.served.heard_rate or self.served.sample_rate,
+                "frame": self.served.frame,
+            },
+            "output_audio": {"rate": self.served.sample_rate},
             # What a call may be asked beside: to be shown what a camera shows, so many times a second
             # (`input_image_buffer.append`), and to stop speaking (`response.cancel`).
-            "video": {"rate": 1 / SHOWN_S} if hasattr(server.duplex, "frame") else None,
-            "cancel": hasattr(server.duplex, "cancel"),
+            "video": {"rate": 1 / SHOWN_S} if self.served.duplex.sees else None,
+            "cancel": not self.served.duplex.paced,
         }
         await self.wire.send_text(json.dumps({"type": "session.created", "session": session}))
 
     def microphone(self) -> Mic:
-        return Mic(2 * self.server.frame, lambda event: self.wire.send_text(json.dumps(event)), self.period)
+        return Mic(2 * self.served.frame, lambda event: self.wire.send_text(json.dumps(event)), self.period)
 
     async def read(self, text: str) -> bool:
         """One message of the client's, as the wire carried it.  Whether the line goes on (`take`)."""
@@ -126,13 +169,10 @@ class Line:
             await self.hear(msg)
         elif kind == "input_audio_buffer.commit" and on_a_call:
             self.hang_up()
-        elif kind == "input_image_buffer.append" and on_a_call and hasattr(self.duplex, "frame"):
+        elif kind == "input_image_buffer.append" and on_a_call and self.duplex.sees:
             await self.see(msg)
-        elif kind == "response.cancel" and on_a_call and hasattr(self.duplex, "cancel"):
-            # The model is asked to end its turn, and the client told it was: what was said already is the
-            # client's to stop playing.
-            self.duplex.cancel(self.call.id)
-            await self.wire.send_text(json.dumps({"type": "response.cancelled"}))
+        elif kind == "response.cancel" and on_a_call and not self.duplex.paced:
+            await self.cancel()
         elif kind in ("input_audio_buffer.append", "input_audio_buffer.commit", "input_image_buffer.append"):
             if kind == "input_image_buffer.append" and on_a_call:
                 await _say(self.wire, _error("not_supported", "this model does not see: it is sent audio alone"))
@@ -146,29 +186,37 @@ class Line:
         """A call begins: who is called (a voice, its instructions), let in at the door or refused there, and
         picked up when the model has read its prompt.  Whether it began."""
         server, duplex, lm, period = self.server, self.duplex, self.lm, self.period
-        voice = said.get("voice") or (server.voices[0] if server.voices else "NATF2")
+        voice = said.get("voice") or (self.served.voices[0] if self.served.voices else "NATF2")
         try:
             told = duplex.open(voice, said.get("instructions", ""))
         except ValueError as err:
             await _say(self.wire, _error("invalid_event", str(err)))
             return True
         # The model says what each of its steppers is told; the pipeline, which node is which stepper's.
-        nodes = server.duplex_pipeline.nodes
+        nodes = self.served.duplex_pipeline.nodes
         prompts, sampling, conds = ({n.name: by[n.stepper] for n in nodes if n.stepper in by} for by in told)
         sampling[lm]["temperature"] = float(said.get("temperature", sampling[lm]["temperature"]))
         if server.max_session_seconds and duplex.paced:
             # A call that may last only so long says only so many frames, and the door owes it only
             # their memory, not a whole window's: a server of short calls holds more of them.
             sampling[lm]["max_new"] = math.ceil(server.max_session_seconds / period)
+        # The call keeps the world's pace: its microphone comes a frame a period, and is dated when its first
+        # frame is given.  The lead is the wire's (8 ms to a client beside the engine, measured): an answer is to
+        # be heard by its time, not made by it.  What the model says is dated with the microphone where a frame
+        # of it leaves for every frame heard; where it does not (a model that answers a second with a second of
+        # sound, or with nothing), what it says is due when what it was made of is, and has no clock of its own.
+        beat = Clock(None, 1 / period, lead=period / 8)
+        clocks = {self.source: beat, **({_audio(self.served.duplex_pipeline): beat} if duplex.paced else {})}
         try:
             # What it may leave unread: `LAG_S` of frames, on each of the streams it reads.
             call = Session(
                 server,
-                server.duplex_pipeline,
+                self.served.duplex_pipeline,
                 prompts,
                 sampling,
+                clocks,
                 conds=conds,
-                lag=round(LAG_S / period) * len(server.duplex_pipeline.outputs),
+                lag=round(LAG_S / period) * len(self.served.duplex_pipeline.outputs),
             )
         except Refused as refused:
             # One call more than the server keeps on time is refused here, alone: the calls that
@@ -224,6 +272,15 @@ class Line:
             server.mics[call.id] = self.mic
             if server.beating is None:
                 server.beating = asyncio.ensure_future(server.beat())
+
+    async def cancel(self) -> None:
+        """The caller has heard enough of what the model is saying: the stream of it is closed from this end
+        (`Engine.close`), and nothing more of the turn is made by any node behind it.  The model is told with
+        its next step, and ends its turn as it would have ended one itself.  What was said already and has not
+        been played is let go where the wire holds any (`hush`), and is the client's to drop otherwise."""
+        self.server.engine.close(self.call.id, _audio(self.served.duplex_pipeline))
+        self.hush()
+        await self.wire.send_text(json.dumps({"type": "response.cancelled"}))
 
     def hang_up(self) -> None:
         """The call gives no more: what it gave and no beat has taken goes in, and its microphone closes.
@@ -306,7 +363,6 @@ class Mic:
         )
         self.turning = 0.0  # until when a beat the call gives nothing to is its turning as it was told, not a miss
         self.say = say  # tells the client something, once it is known
-        self.clock: Clock | None = None  # the call's, from its first beat: where its frames are due (`Server.beat`)
         self.pcm = bytearray()
         self.last = (0, 0.0)  # the last message: its bytes and when it came
         self.heard = 0  # frames taken

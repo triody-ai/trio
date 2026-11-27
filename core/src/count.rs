@@ -7,8 +7,6 @@
 
 use std::collections::BTreeMap;
 
-use crate::sched::Refusal;
-
 /// Seconds a position came after its time: on time is 0, the first bucket, and the last is a frame time
 /// thirty times over.
 pub const LATENESS: &[f64] = &[
@@ -116,8 +114,8 @@ impl Default for StepperCounts {
 pub struct Counts {
     /// Sessions the door let in.
     pub opened: u64,
-    /// Sessions it did not, by its reason (`Refusal::ALL`'s order).
-    pub refused: [u64; Refusal::ALL.len()],
+    /// Sessions it did not, by the door's reason for it, in a word.
+    pub refused: BTreeMap<&'static str, u64>,
     /// Sessions that are over, by how: "finished", "failed", or the word whoever aborted one gave for it.
     pub closed: BTreeMap<String, u64>,
     /// Running sessions whose pages were taken for an older one, to be computed again.
@@ -129,6 +127,10 @@ pub struct Counts {
 }
 
 impl Counts {
+    pub fn refused(&mut self, why: &'static str) {
+        *self.refused.entry(why).or_default() += 1;
+    }
+
     pub fn closed(&mut self, how: &str) {
         match self.closed.get_mut(how) {
             Some(n) => *n += 1,

@@ -208,12 +208,12 @@ def test_a_lost_packet_is_silence_in_its_place(calls, monkeypatch):
     packet was lost, and the call goes on."""
     client, server = calls
     server.ice_servers = []
-    add = rtc.Prompt.add
+    take = rtc.Prompt.take
 
     def lossy(self, packet):
-        return (False, None) if packet.sequence_number % 5 == 2 else add(self, packet)
+        return None if packet.sequence_number % 5 == 2 else take(self, packet)
 
-    monkeypatch.setattr(rtc.Prompt, "add", lossy)
+    monkeypatch.setattr(rtc.Prompt, "take", lossy)
     heard, hear = [], rtc.Ear.hear
 
     def counted(self, frame):
@@ -231,7 +231,7 @@ def test_a_lost_packet_is_silence_in_its_place(calls, monkeypatch):
         begun = time.monotonic()
         n = len(heard)
         await asyncio.sleep(1.0)
-        got["heard"] = sum(map(len, heard[n:])) / 2 / server.sample_rate
+        got["heard"] = sum(map(len, heard[n:])) / 2 / server.served.sample_rate
         got["took"] = time.monotonic() - begun
         got["words"] = await caller.said("response.output_audio_transcript.delta")
 
@@ -258,7 +258,7 @@ def test_a_packet_is_given_as_it_comes():
     """aiortc's buffer holds every packet after a lost one until sixteen have come; this one holds none, and lets
     go of one older than one given, across the wrap of a sequence number."""
     prompt = rtc.Prompt()
-    given = [prompt.add(packet(s))[1] for s in (65533, 65534, 0, 65535, 1, 1, 3, 2, 4)]
+    given = [prompt.take(packet(s)) for s in (65533, 65534, 0, 65535, 1, 1, 3, 2, 4)]
     assert [f and f.timestamp // 960 for f in given] == [65533, 65534, 0, None, 1, None, 3, None, 4]
 
 
@@ -365,7 +365,7 @@ def test_a_camera_is_seen_a_frame_at_a_time_and_the_rest_let_go(monkeypatch):
     monkeypatch.setattr(rtc, "SHOWN_S", 0.1)
     mic = SimpleNamespace(shown=b"")
     call = rtc.Call.__new__(rtc.Call)
-    call.server = SimpleNamespace(duplex=SimpleNamespace(picture=picture))
+    call.server = SimpleNamespace(served=SimpleNamespace(duplex=SimpleNamespace(picture=picture)))
     call.line = SimpleNamespace(up=True, mic=mic)
     asyncio.run(call.watch(Camera()))
     # Twelve frames in a little over a tenth of a second: the first, and those a twentieth of a second on.

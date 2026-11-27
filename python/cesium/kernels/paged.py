@@ -12,7 +12,7 @@ import torch
 import triton
 import triton.language as tl
 
-from . import cuda, register
+from .registry import cuda, register
 
 
 # Sizes that change with the batch are not specialized on: Triton would compile anew for each new

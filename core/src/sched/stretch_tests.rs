@@ -229,7 +229,7 @@ fn a_turn_is_a_stretch_every_node_behind_it_ends_and_begins_again_after() {
         voice: Vec::new(),
         wav: Vec::new(),
     };
-    s.append(1, mic, &[(Payload::Bytes(vec![1, 2]), 2)])
+    s.append(1, mic, &[(Payload::Bytes(vec![1, 2]), 2)], 0)
         .unwrap();
     let events = script.run(&mut s);
     // The voice read the turn's two elements, each as positions of its own after a prompt of nothing, said a
@@ -265,7 +265,7 @@ fn a_turn_is_a_stretch_every_node_behind_it_ends_and_begins_again_after() {
     // The next turn: the voice starts from its prompt again, and the wav looks back at nothing of the turn
     // before and takes what there is, short of a stride, since the stretch ends there.
     let (voiced, flushed) = (script.voice.len(), script.wav.len());
-    s.append(1, mic, &[(Payload::Bytes(vec![3, 4]), 2)])
+    s.append(1, mic, &[(Payload::Bytes(vec![3, 4]), 2)], 0)
         .unwrap();
     let events = script.run(&mut s);
     assert_eq!(script.voice[voiced], (vec![-1], 0, vec![], true));
@@ -302,7 +302,7 @@ fn a_stretch_that_ends_while_the_voice_still_speaks_is_ended_by_its_stop() {
         voice: Vec::new(),
         wav: Vec::new(),
     };
-    s.append(1, mic, &[(Payload::Bytes(vec![1, 2]), 2)])
+    s.append(1, mic, &[(Payload::Bytes(vec![1, 2]), 2)], 0)
         .unwrap();
     let events = script.run(&mut s);
     assert_eq!(
@@ -387,14 +387,14 @@ fn a_stream_the_client_closed_opens_again_with_what_it_gives_while_another_is_op
     let frame = |n: u8| [(Payload::Bytes(vec![n; 3]), 3)];
     // The camera gives three positions and is turned off: its reader takes them as a window that starts
     // short, flushes, and its output closes.  The session goes on: the microphone is open.
-    s.append(1, cam, &frame(1)).unwrap();
+    s.append(1, cam, &frame(1), 0).unwrap();
     s.close(1, cam).unwrap();
     let (steps, events) = sense(&mut s);
     assert_eq!(steps, vec![(1, 1, false), (1, 1, false), (1, 1, true)]);
     assert_eq!(paused(&events, "see.out"), 1);
     assert!(!s.is_empty());
     // Turned on again, it is read as from the start: short steps first, and nothing of before looked at.
-    s.append(1, cam, &frame(2)).unwrap();
+    s.append(1, cam, &frame(2), 0).unwrap();
     let (steps, events) = sense(&mut s);
     assert_eq!(steps, vec![(1, 1, false), (1, 1, false)]);
     assert_eq!(paused(&events, "see.out"), 0);
@@ -402,7 +402,7 @@ fn a_stream_the_client_closed_opens_again_with_what_it_gives_while_another_is_op
     s.close(1, cam).unwrap();
     s.close(1, mic).unwrap();
     assert_eq!(
-        s.append(1, cam, &frame(3)),
+        s.append(1, cam, &frame(3), 0),
         Err("stream cam is closed".into())
     );
     let (steps, events) = sense(&mut s);
@@ -428,7 +428,7 @@ fn what_is_said_of_an_element_is_due_when_the_element_is() {
         voice: Vec::new(),
         wav: Vec::new(),
     };
-    s.append(1, mic, &[(Payload::Bytes(vec![1, 2]), 2)])
+    s.append(1, mic, &[(Payload::Bytes(vec![1, 2]), 2)], 0)
         .unwrap();
     let due = |s: &Scheduler, node: usize| {
         let session = &s.sessions[&1];
@@ -464,7 +464,7 @@ fn a_window_that_emits_pages_waits_for_room_for_a_steps_worth() {
         let outs = outs.map(|step| script.answer(batch.stepper, &step.kind));
         s.complete(batch.id, outs.collect(), 0.001).unwrap();
     };
-    s.append(1, mic, &[(Payload::Bytes(vec![1, 2]), 2)])
+    s.append(1, mic, &[(Payload::Bytes(vec![1, 2]), 2)], 0)
         .unwrap();
     // The lm's prompt and hear's first two positions; then the lm has the element to read, and is slow to.
     loop {
@@ -472,7 +472,7 @@ fn a_window_that_emits_pages_waits_for_room_for_a_steps_worth() {
         if steppers(&batches) == [LM] && s.sessions[&1].streams[1].head() == 2 {
             // Two more positions come while the lm is still at the first two: one position of room is left,
             // and hear's step would push two.  It waits, and the call goes on.
-            s.append(1, mic, &[(Payload::Bytes(vec![3, 4]), 2)])
+            s.append(1, mic, &[(Payload::Bytes(vec![3, 4]), 2)], 0)
                 .unwrap();
             assert!(s.schedule(0).is_empty(), "hear has no room for its step");
             answer(&mut s, &mut script, &batches[0]);
@@ -500,8 +500,8 @@ fn a_window_may_hand_over_pages_beside_one_a_position() {
         wav: Vec::new(),
     };
     let slices = |a, b| [(Payload::Bytes(vec![a, b]), 2)];
-    s.append(1, mic, &slices(1, 2)).unwrap();
-    s.append(1, mic, &slices(3, 4)).unwrap();
+    s.append(1, mic, &slices(1, 2), 0).unwrap();
+    s.append(1, mic, &slices(3, 4), 0).unwrap();
     let free = s.arena.free_chunks();
     let mut given = Vec::new();
     while s.sessions[&1].streams[1].head() < 7 {
@@ -583,7 +583,7 @@ fn a_piece_said_several_codes_a_batch_stops_where_less_is_said_than_asked() {
             }
         }
     };
-    s.append(1, mic, &[(Payload::Bytes(vec![1, 2]), 2)])
+    s.append(1, mic, &[(Payload::Bytes(vec![1, 2]), 2)], 0)
         .unwrap();
     assert_eq!(
         run(&mut s, &mut script),
@@ -595,7 +595,7 @@ fn a_piece_said_several_codes_a_batch_stops_where_less_is_said_than_asked() {
     assert_eq!(voice.tokens, vec![-1, 11, 12, 13, 14, 15, 16, 17]);
     assert_eq!(voice.num_computed_tokens, 8);
     // The next element is read after them, and a piece of one code and then none is a piece like any other.
-    s.append(1, mic, &[(Payload::Bytes(vec![3, 4]), 2)])
+    s.append(1, mic, &[(Payload::Bytes(vec![3, 4]), 2)], 0)
         .unwrap();
     assert_eq!(
         run(&mut s, &mut script),
@@ -615,7 +615,7 @@ fn a_window_takes_what_a_writer_that_stopped_has_said() {
         voice: Vec::new(),
         wav: Vec::new(),
     };
-    s.append(1, mic, &[(Payload::Bytes(vec![1, 2]), 2)])
+    s.append(1, mic, &[(Payload::Bytes(vec![1, 2]), 2)], 0)
         .unwrap();
     let events = script.run(&mut s);
     // The voice has nothing more to say until the lm speaks again: the one code is all there is, and is heard
@@ -623,8 +623,210 @@ fn a_window_takes_what_a_writer_that_stopped_has_said() {
     assert_eq!(script.wav, vec![(0, 1, 1, false)]);
     assert_eq!(positions(&events, "wav.pcm"), 1);
     // The next is taken as it is said too, with the one before it to look back at.
-    s.append(1, mic, &[(Payload::Bytes(vec![3, 4]), 2)])
+    s.append(1, mic, &[(Payload::Bytes(vec![3, 4]), 2)], 0)
         .unwrap();
     script.run(&mut s);
     assert_eq!(script.wav, vec![(0, 1, 1, false), (0, 2, 1, false)]);
+}
+
+/// Stream `name` of the call.
+fn stream(s: &Scheduler, name: &str) -> usize {
+    s.sessions[&1].pipeline.find(name).unwrap()
+}
+
+/// The pages of KV the lm of the call holds.
+fn lm_pages(s: &Scheduler) -> usize {
+    s.sessions[&1].nodes[1]
+        .autoregressive()
+        .unwrap()
+        .pages
+        .len()
+}
+
+#[test]
+fn a_stream_its_reader_closes_ends_its_stretch_as_far_as_who_began_it() {
+    let (mut s, pages, mic) = call();
+    let mut script = Script {
+        pages,
+        // A turn the lm is in the middle of: a page for the voice, and more to come.  Then, cut short, its
+        // next turn, a page long.
+        lm: VecDeque::from([(7, Some(false)), (0, None), (8, Some(true)), (0, None)]),
+        voice: Vec::new(),
+        wav: Vec::new(),
+    };
+    s.append(1, mic, &[(Payload::Bytes(vec![1, 2]), 2)], 0)
+        .unwrap();
+    let events = script.run(&mut s);
+    // The voice has said a code of the turn's first page, and holds what it read and said; the wav has
+    // taken the code, since the voice says no more until the lm does.
+    assert_eq!(script.voice.len(), 2);
+    assert!(voice_pages(&s) > 0);
+    assert_eq!(script.wav, vec![(0, 1, 1, false)]);
+    assert_eq!(positions(&events, "wav.pcm"), 1);
+    let held = lm_pages(&s);
+
+    // The client wants no more of what it is hearing.
+    let pcm = stream(&s, "wav.pcm");
+    s.close(1, pcm).unwrap();
+    let events = s.drain_events(0);
+    // The stretch is over all the way up to the lm's second output: the voice is back at its prompt and
+    // the code it said goes unread, and the client is told the stretch it was reading is whole.
+    assert_eq!(paused(&events, "wav.pcm"), 1);
+    assert_eq!(voice_pages(&s), 0);
+    assert!(s.schedule(0).is_empty(), "nothing is made of what was cut");
+    assert!(s.sessions[&1].streams[stream(&s, "lm.hidden")]
+        .closed()
+        .is_some());
+    // The lm is not taken back: it holds what it read and said, and reads on.
+    assert_eq!(lm_pages(&s), held);
+    assert!(s.sessions[&1].streams[stream(&s, "lm.text")]
+        .closed()
+        .is_none());
+    // Closed twice, it is closed: nothing more happens.
+    s.close(1, pcm).unwrap();
+    assert!(s.drain_events(0).is_empty());
+
+    // Its next step tells its stepper, once; and the turn it then begins is a stretch like any other.
+    s.append(1, mic, &[(Payload::Bytes(vec![3, 4]), 2)], 0)
+        .unwrap();
+    let (mut told, mut events) = (Vec::new(), Vec::new());
+    loop {
+        let batches = s.schedule(0);
+        events.extend(s.drain_events(0));
+        if batches.is_empty() {
+            break;
+        }
+        for l in batches {
+            let answer = |step: &Step| {
+                if let StepKind::Autoregressive { cut, .. } = &step.kind {
+                    if l.stepper == LM {
+                        told.push(*cut);
+                    }
+                }
+                script.answer(l.stepper, &step.kind)
+            };
+            let outs = l.steps.iter().map(answer).collect();
+            s.complete(l.id, outs, 0.001).unwrap();
+        }
+    }
+    assert_eq!(told.iter().filter(|&&cut| cut).count(), 1, "{told:?}");
+    assert!(told[0]);
+    assert_eq!(script.voice[2], (vec![-1], 0, vec![], true));
+    assert_eq!(
+        (positions(&events, "wav.pcm"), paused(&events, "wav.pcm")),
+        (1, 1)
+    );
+    s.close(1, mic).unwrap();
+    assert_eq!(script.run(&mut s), vec![Event::Finished { session: 1 }]);
+}
+
+#[test]
+fn a_step_in_flight_when_its_stretch_is_cut_lands_on_nothing() {
+    let (mut s, pages, mic) = call();
+    let mut script = Script {
+        pages,
+        lm: VecDeque::from([(7, Some(false)), (0, None)]),
+        voice: Vec::new(),
+        wav: Vec::new(),
+    };
+    s.append(1, mic, &[(Payload::Bytes(vec![1, 2]), 2)], 0)
+        .unwrap();
+    // Run until the voice has a step out, reading the page the lm gave it; the cut comes while it is out.
+    let flying = loop {
+        let mut batches = s.schedule(0);
+        assert!(!batches.is_empty(), "the voice never stepped");
+        if let Some(at) = batches.iter().position(|l| l.stepper == VOICE) {
+            break batches.swap_remove(at);
+        }
+        for l in batches {
+            let answer = |step: &Step| script.answer(l.stepper, &step.kind);
+            let outs = l.steps.iter().map(answer).collect();
+            s.complete(l.id, outs, 0.001).unwrap();
+        }
+    };
+    s.close(1, stream(&s, "wav.pcm")).unwrap();
+    let answer = |step: &Step| script.answer(VOICE, &step.kind);
+    let outs = flying.steps.iter().map(answer).collect();
+    s.complete(flying.id, outs, 0.001).unwrap();
+    // What it said was said of a turn that is over: it is not a code of the call, and the voice holds nothing.
+    assert_eq!(s.sessions[&1].streams[stream(&s, "voice.codes")].head(), 0);
+    assert_eq!(voice_pages(&s), 0);
+    let events = script.run(&mut s);
+    assert_eq!(
+        (positions(&events, "wav.pcm"), paused(&events, "wav.pcm")),
+        (0, 1)
+    );
+    assert!(!s.is_empty(), "the call goes on");
+}
+
+#[test]
+fn a_reader_that_wants_no_more_of_a_node_that_reads_nothing_ends_it() {
+    let mut arena = Arena::new(16 * MB, 2 * MB);
+    let kv = arena.class("kv", 512 * 1024);
+    let mut s = Scheduler::new(arena);
+    s.register(Manifest {
+        name: "lm".into(),
+        advance: Advance::Autoregressive,
+        kv_class: Some(kv),
+        tokens_per_page: 4,
+        max_num_batched_tokens: 64,
+        max_batch_size: 8,
+        decode_steps: 1,
+        per_element: 1,
+        ..Default::default()
+    });
+    s.register(Manifest {
+        name: "wav".into(),
+        advance: Advance::Window {
+            stride: 2,
+            lookback: 0,
+            first: 0,
+        },
+        max_num_batched_tokens: 64,
+        max_batch_size: 8,
+        ..Default::default()
+    });
+    let mut p = Pipeline::default();
+    let text = p.add("lm", "lm", None, &["text"], 64)[0];
+    let pcm = p.add("wav", "wav", Some(text), &["pcm"], 64)[0];
+    p.outputs = vec![pcm];
+    let sampling = SamplingParams {
+        max_new: 1000,
+        ..Default::default()
+    };
+    s.open(
+        1,
+        p,
+        HashMap::from([(0, Payload::Tokens(vec![5]))]),
+        HashMap::from([(0, sampling)]),
+        HashMap::new(),
+        HashMap::new(),
+        0,
+        HashMap::new(),
+    )
+    .unwrap();
+    // It speaks until it is asked for no more: there is no next stretch for it to wait for, and it is over.
+    for _ in 0..6 {
+        for l in s.schedule(0) {
+            let answer = |step: &Step| match &step.kind {
+                StepKind::Autoregressive { .. } => StepOutput::token(7),
+                StepKind::Window { fresh, .. } => {
+                    StepOutput::elements(vec![(Payload::Bytes(vec![0; *fresh as usize]), *fresh)])
+                }
+                StepKind::Denoise { .. } => unreachable!(),
+            };
+            let outs = l.steps.iter().map(answer).collect();
+            s.complete(l.id, outs, 0.001).unwrap();
+        }
+    }
+    assert!(s
+        .drain_events(0)
+        .iter()
+        .any(|e| matches!(e, Event::Output { .. })));
+    s.close(1, pcm).unwrap();
+    assert_eq!(
+        s.drain_events(0).last(),
+        Some(&Event::Finished { session: 1 })
+    );
+    assert!(s.is_empty());
 }

@@ -11,8 +11,10 @@ the engine are the same either way.
 from __future__ import annotations
 
 import contextlib
+import gc
 import logging
 import queue
+import sys
 import threading
 import time
 import warnings
@@ -22,7 +24,7 @@ from dataclasses import dataclass
 import torch
 
 from ._core import PyScheduler, Refused
-from .arena import Arena
+from .arena import Arena, arena_bytes
 from .events import GOES_ON
 from .journal import Journal
 from .pipeline import Pipeline
@@ -37,23 +39,20 @@ log = logging.getLogger("cesium")
 @dataclass(frozen=True)
 class Clock:
     """A stream's clock: position p is due at `start + p / rate`, on `time.monotonic()`'s clock.  `lead`: how long
-    before its time a position should be ready."""
+    before its time a position should be ready.
 
-    start: float
+    A clock with no start (None) has not started: its stream keeps the world's pace.  The scheduler starts it
+    when the client first gives a position of the session (`Engine.append`): what is made of a position is due
+    a period after the position was given, and every clock of the session that had no start starts together,
+    the stream's the client gives and those of what a node makes a position of for each (a frame of a call's
+    voice for every frame of its microphone).  A session that falls a beat behind takes its clocks with it."""
+
+    start: float | None
     rate: float
     lead: float = 0.0
 
-    def ns(self) -> tuple[int, float, int]:
-        return int(self.start * 1e9), float(self.rate), int(self.lead * 1e9)
-
-
-def _arena_bytes(device: torch.device, memory: int | float) -> int:
-    if isinstance(memory, int):
-        return memory
-    if device.type == "cuda":
-        free, total = torch.cuda.mem_get_info(device)
-        return int(total * memory) - (total - free)
-    return int((8 << 30) * memory)
+    def ns(self) -> tuple[int | None, float, int]:
+        return None if self.start is None else int(self.start * 1e9), float(self.rate), int(self.lead * 1e9)
 
 
 def chunk_for(steppers: list[Stepper], minimum: int = 2 << 20) -> int:
@@ -73,6 +72,32 @@ def chunk_for(steppers: list[Stepper], minimum: int = 2 << 20) -> int:
 def _on(device: torch.device):
     """Make `device` current: kernels that are not torch's (Triton, graphs) batch on the current device."""
     return torch.cuda.device(device) if device.type == "cuda" else contextlib.nullcontext()
+
+
+@contextlib.contextmanager
+def _unstopped():
+    """While an engine runs, the interpreter does not stop its threads for what can wait, and is as it was after.
+
+    The collector stops every thread: a collection of the second generation took 25 to 50 ms, once in thirty
+    seconds, under whatever step was running, and a hundred calls were late together for a frame time or two.
+    So what is loaded stays (a full collection over the weights' and the graphs' objects is the length of a
+    frame), and nothing is collected while a session is open: what a session makes dies when its count falls,
+    and the cycles left over are swept when nobody is on the line (`Engine.run`).
+
+    And the engine's thread shares the interpreter with whoever feeds it (a server's event loop): a long switch
+    interval would hand each of them the lock in 5 ms slices."""
+    interval, collecting = sys.getswitchinterval(), gc.isenabled()
+    sys.setswitchinterval(0.0005)
+    gc.collect()
+    gc.freeze()
+    gc.disable()
+    try:
+        yield
+    finally:
+        sys.setswitchinterval(interval)
+        if collecting:
+            gc.unfreeze()
+            gc.enable()
 
 
 class Worker:
@@ -129,7 +154,7 @@ class Engine:
         `processes`: run each device's steppers in a worker process of its own instead; this one then never
         touches a device.  A page is read only in the process of the device it is on.
         `sessions`: how many may be open at once; one more is refused at the door (`open`).  Unless said, as
-        many as come."""
+        many as come, or as its steppers have slots for (`Manifest.slots`), whichever is fewer."""
         self.devices = [torch.device(d) for d in (device.split(",") if isinstance(device, str) else device)]
         self.device = self.devices[0]
         self.overlap = processes or (self.device.type == "cuda" if overlap is None else overlap)
@@ -151,7 +176,7 @@ class Engine:
             self.arena, self.arenas = None, []
             self.processes.attach(self, self.pools)
         else:
-            sizes = [_arena_bytes(d, memory[min(i, len(memory) - 1)]) for i, d in enumerate(self.devices)]
+            sizes = [arena_bytes(d, memory[min(i, len(memory) - 1)]) for i, d in enumerate(self.devices)]
             self.core = Journal(PyScheduler(sizes[0], chunk_bytes), sizes[0], chunk_bytes)
             self.arena = Arena(self.core, self.device, sizes[0], chunk_bytes)
             self.arenas = [self.arena] + [self.arena.beside(d, n) for d, n in zip(self.devices[1:], sizes[1:])]
@@ -172,6 +197,7 @@ class Engine:
         #: thread that ran it.  What times steppers or counts a session's steps listens here.
         self.on_batch: list[Callable[[str, list[int], float], None]] = []
         self.next_id = 1
+        self.swept = True  # no session has ended since the collector last ran (`run`)
 
     def add(self, stepper: Stepper, device: int | tuple[int, ...] = 0, emit_device: int | None = None) -> int:
         """Register a stepper on `self.devices[device]`: its weights and pages come from that device's arena.
@@ -191,11 +217,10 @@ class Engine:
         if m.kv_page_bytes is not None:
             kv_bytes = m.kv_page_bytes
             kv_class = self._page_class(f"{m.name}.kv", kv_bytes, device)
-        state = state_class = state_bytes = None
+        state_class = state_bytes = None
         if m.state_pages is not None:
-            state_bytes, n = m.state_pages
+            state_bytes, _ = m.state_pages
             state_class = self._page_class(f"{m.name}.state", state_bytes, device)
-            state = (state_class, n)
         emit_class = (
             self._page_class(f"{m.name}.emit", m.emit, device if emit_device is None else emit_device)
             if m.emit
@@ -204,32 +229,14 @@ class Engine:
         # What runs the stepper: a worker of its own, its devices', or (no overlap) the one thread.  The
         # scheduler is told, by number: the steppers of a worker take turns, and a replay runs them so.
         worker = len(self.steppers) if m.own_worker and self.overlap else group if self.overlap else 0
+        # The manifest goes to the scheduler as it is, read there by its fields' names; what it says in bytes
+        # goes as the classes just made of them.
         sid = self.core.register(
-            m.name,
-            m.max_num_batched_tokens,
-            m.max_batch_size,
-            autoregressive=m.autoregressive,
-            stride=m.stride,
-            lookback=m.lookback,
-            first=m.first,
-            steps=m.num_inference_steps,
+            m,
             kv_class=kv_class,
-            tokens_per_page=m.tokens_per_page,
-            state_bytes_per_token=m.state_bytes_per_token,
-            state_pages=state,
-            period=m.period,
-            budget=m.budget,
-            emit=emit_class,
-            emit_extra=m.emit_extra,
-            decode_steps=m.decode_steps,
-            per_element=m.per_element,
-            sliding_window=m.sliding_window,
-            chunk_rows=m.chunk_rows,
-            chunk_tokens=list(m.chunk_tokens),
-            position_rows=list(m.position_rows),
+            state_class=state_class,
+            emit_class=emit_class,
             worker=self.numbered.setdefault(worker, len(self.numbered)),
-            emit_beside=m.emit_beside,
-            keep_prompt=m.keep_prompt,
         )
         assert sid == len(self.steppers)
         self.steppers.append(stepper)
@@ -316,7 +323,8 @@ class Engine:
         inputs: dict | None = None,
     ) -> int:
         """A session on `pipeline`.  By stepper name: `prompts`, `sampling` and `conds`, handed to every row of the node.
-        By stream name: `clocks`, which date a node's first output or a stream the client gives, and `inputs`,
+        By stream name: `clocks`, which date a node's first output or a stream the client gives (one with no
+        start keeps the world's pace: the scheduler starts it when the client first gives, `Clock`), and `inputs`,
         what the client gives on a stream no node writes: its elements [(payload, positions), ...], whole.  A
         given stream left out stays open: the client `append`s to it as the world comes in, and `close`s it.
 
@@ -364,36 +372,52 @@ class Engine:
         warnings.warn("Engine.submit is Engine.open", DeprecationWarning, stacklevel=2)
         return self.open(*args, **kw)
 
-    def append(self, session: int, stream: str, elements: list) -> None:
+    def append(self, session: int, stream: str, elements: list) -> tuple[float, int] | None:
         """More of a stream the client gives (one `open` was given nothing on): its elements,
         [(payload, positions), ...], behind what is there.  The stream's buffer bounds how far the client may
-        run ahead of the slowest reader; past it, a ValueError."""
-        with self.wake:
-            self.core.append(session, stream, elements)
-            self.wake.notify()
+        run ahead of the slowest reader; past it, a ValueError.
 
-    def append_all(self, given: list[tuple[int, str, list]]) -> None:
+        On a stream that keeps the world's pace (a `Clock` with no start) when it is given is what its session
+        is dated by.  If this set the session's clocks or moved them, the answer says so: (where they now
+        start, the beats that went without the session); otherwise None."""
+        return dict(self.append_all([(session, stream, elements)], strict=True)).get(session)
+
+    def append_all(
+        self, given: list[tuple[int, str, list]], at: float | None = None, strict: bool = False
+    ) -> list[tuple[int, tuple[float, int]]]:
         """`append`, for everything that came at once: [(session, stream, elements), ...] under one lock and one
-        wake, so the scheduler sees the frames of a hundred calls together and not a hundred times one.  A
-        session that is gone, or one past its stream's buffer, is passed over."""
+        wake, so the scheduler sees the frames of a hundred calls together and not a hundred times one; and
+        what came together is dated together, by one reading of the clock (`at`: when it came, if not now).  A
+        session that is gone, or one past its stream's buffer, is passed over, unless `strict`.  The sessions
+        this dated, each with what `append` says of it."""
+        now, dated = time.monotonic_ns() if at is None else int(at * 1e9), []
         with self.wake:
             for session, stream, elements in given:
                 try:
-                    self.core.append(session, stream, elements)
+                    paced = self.core.append(session, stream, elements, now)
                 except (ValueError, KeyError) as e:
+                    if strict:
+                        raise
                     log.debug("append to %s of session %d: %s", stream, session, e)
+                    continue
+                if paced is not None:
+                    dated.append((session, (paced[0] / 1e9, paced[1])))
             self.wake.notify()
+        return dated
 
     def clock(self, session: int, stream: str, clock: Clock) -> None:
-        """Date a stream of an open session.  `open` takes the clocks known when the session comes in; one the
-        world sets (a call's microphone starts when the caller's first frame comes) is given here, then."""
+        """Date a stream of an open session, as `open` would have: by a clock whose start is known now, or by one
+        with none, which the scheduler starts when the client first gives."""
         with self.wake:
             self.core.clock(session, stream, clock.ns())
             self.wake.notify()
 
     def close(self, session: int, stream: str) -> None:
-        """Nothing more comes on a stream the client gives: its readers finish what is there.  They end once every
-        stream the client gives is closed; until then what is appended to this one opens it again."""
+        """A stream closes for now, by the client at its end.  One the client gives: nothing more comes, and
+        its readers finish what is there; they end once every stream the client gives is closed, and until then
+        what is appended to this one opens it again.  One the client reads: nothing more is wanted of the
+        stretch it is in (what a model is saying, heard enough of), and nothing more of it is made, by any node
+        behind it, as far as the node whose stretch it is; that one is told (`step.cut`) and goes on."""
         with self.wake:
             self.core.close(session, stream)
             self.wake.notify()
@@ -430,6 +454,7 @@ class Engine:
 
     def _end(self, session: int) -> None:
         """With the lock held."""
+        self.swept = False
         for ended in self.ended:
             ended.add(session)
 
@@ -531,16 +556,24 @@ class Engine:
                     self.wake.notify()
 
     def run(self, stop: threading.Event) -> None:
+        """Tick until `stop`.  While it runs nothing stops the process under a step that need not (`_unstopped`),
+        and what the sessions left behind is swept when none is open."""
         try:
-            while not stop.is_set():
-                if self.step():
-                    continue
-                with self.wake:
-                    # Workers tick when they land, and only an event (a session, input, a landing, a held batch
-                    # coming due) makes work.
-                    self.wake.wait(
-                        timeout=self._nap() if len(self.core) == 0 or self.workers else min(0.001, self._nap())
-                    )
+            with _unstopped():
+                while not stop.is_set():
+                    if self.step():
+                        continue
+                    with self.wake:
+                        idle = len(self.core) == 0
+                        sweep = idle and not self.flying and not self.swept
+                        self.swept = self.swept or sweep
+                    if sweep:
+                        gc.collect()  # nobody is on the line: the cycles the sessions left are swept now
+                        continue
+                    with self.wake:
+                        # Workers tick when they land, and only an event (a session, input, a landing, a held
+                        # batch coming due) makes work.
+                        self.wake.wait(timeout=self._nap() if idle or self.workers else min(0.001, self._nap()))
         except BaseException as e:
             log.exception("engine loop died")
             self._break(f"the engine's loop died: {type(e).__name__}: {e}")

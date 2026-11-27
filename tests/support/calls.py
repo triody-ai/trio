@@ -1,6 +1,5 @@
 """A tiny PersonaPlex server for calls: the model is real and tiny, the codec does no math."""
 
-import gc
 import time
 from contextlib import contextmanager
 
@@ -64,19 +63,13 @@ def server_of(path: str, **limits):
     server = Server(
         path, device="cpu", memory=64 * MB, dtype=torch.float32, pipeline="personaplex", sessions=2, **limits
     )
-    server.duplex.piece = lambda token: f" t{token}"  # a word for every token: the checkpoint has no tokenizer
-    collecting = gc.isenabled()
+    server.served.duplex.piece = lambda token: f" t{token}"  # a word for every token: the checkpoint has no tokenizer
     server.start()
     try:
         with TestClient(create_app(server)) as client:
             yield client, server
     finally:
         server.close()
-        # A server that starts turns the collector off for the whole process, and keeps from it all there is:
-        # after the first of them to start, it is on again and has it all.
-        if collecting:
-            gc.unfreeze()
-            gc.enable()
 
 
 def emptied(server: Server, within: float = 60.0) -> bool:

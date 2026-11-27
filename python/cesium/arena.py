@@ -132,3 +132,13 @@ def weight_bytes(shapes: list[tuple[tuple[int, ...], torch.dtype]]) -> int:
         item = torch.tensor([], dtype=dtype).element_size()
         total = -(-total // ALIGN) * ALIGN + math.prod(shape) * item
     return total
+
+
+def arena_bytes(device: torch.device, memory: int | float) -> int:
+    """What a device gives its arena: `memory` bytes, or that fraction of the device, less what is taken already."""
+    if isinstance(memory, int):
+        return memory
+    if device.type == "cuda":
+        free, total = torch.cuda.mem_get_info(device)
+        return int(total * memory) - (total - free)
+    return int((8 << 30) * memory)

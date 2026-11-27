@@ -25,6 +25,7 @@ since what is between them is a data center; what is between the relay and the c
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import time
 import uuid
@@ -35,12 +36,13 @@ import av
 import numpy as np
 from aioice import stun
 from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSessionDescription
-from aiortc.jitterbuffer import JitterFrame
+from aiortc.jitterbuffer import JitterBuffer, JitterFrame
 from aiortc.mediastreams import MediaStreamError, MediaStreamTrack
 from starlette.requests import Request
 from starlette.responses import Response
 
 from .calls import Line
+from .front import refuse
 from .server import SHOWN_S, Server
 
 #: Seconds of audio a packet carries, the way down: WebRTC's usual.
@@ -128,15 +130,23 @@ class Prompt:
     out, and a packet is never held for another."""
 
     capacity = 16  # what aiortc asks of a jitter buffer; nothing is held here
+    #: aiortc 1.17 asks for the frames a packet completes, a list, and says whether the packet was sent again;
+    #: before it, for the one frame or none.
+    frames = "retransmitted" in inspect.signature(JitterBuffer.add).parameters
 
     def __init__(self):
         self.last: int | None = None
 
-    def add(self, packet) -> tuple[bool, JitterFrame | None]:
+    def take(self, packet) -> JitterFrame | None:
+        """The packet as a frame; None for one given already, or older than one that was."""
         if self.last is not None and not 0 < (packet.sequence_number - self.last) % (1 << 16) < (1 << 15):
-            return False, None  # given already, or older than one that was
+            return None
         self.last = packet.sequence_number
-        return False, JitterFrame(data=packet._data, timestamp=packet.timestamp)
+        return JitterFrame(data=packet._data, timestamp=packet.timestamp)
+
+    def add(self, packet, retransmitted: bool = False) -> tuple[bool, list[JitterFrame] | JitterFrame | None]:
+        frame = self.take(packet)
+        return False, ([frame] if frame else []) if self.frames else frame
 
 
 def prompt(receiver) -> None:
@@ -197,6 +207,10 @@ class Voice(MediaStreamTrack):
     def say(self, pcm: bytes) -> None:
         self.pcm += pcm
 
+    def hush(self) -> None:
+        """What was said and not yet played is not played."""
+        self.pcm.clear()
+
     async def recv(self) -> av.AudioFrame:
         if self.readyState != "live":
             raise MediaStreamError
@@ -230,9 +244,7 @@ class Channel:
 
 async def offer(server: Server, request: Request) -> Response:
     """POST /v1/realtime/calls: a caller's SDP offer, answered with the server's, and a call set up to begin."""
-    from .api import refuse
-
-    if server.duplex_pipeline is None:
+    if server.served.duplex_pipeline is None:
         return refuse("server has no full-duplex model", 404)
     kind = request.headers.get("content-type", "").split(";")[0].strip()
     session = None
@@ -251,14 +263,14 @@ async def offer(server: Server, request: Request) -> Response:
         return refuse("the offer has no audio to call with")
 
     pc = RTCPeerConnection(await configuration(server))
-    voice, rate = Voice(server.sample_rate), server.heard_rate or server.sample_rate
+    voice, rate = Voice(server.served.sample_rate), server.served.heard_rate or server.served.sample_rate
     call = Call(server, pc, voice, session)
 
     @pc.on("track")  # said as the offer is read: before it is
     def heard(track) -> None:
         if track.kind == "audio":
             call.run(call.listen(track, Ear(rate)))
-        elif track.kind == "video" and hasattr(server.duplex, "picture"):
+        elif track.kind == "video" and server.served.duplex.sees:
             call.run(call.watch(track))
 
     @pc.on("datachannel")
@@ -315,7 +327,7 @@ class Call:
         async def speak(pcm: bytes) -> None:
             self.voice.say(pcm)
 
-        self.line = Line(self.server, Channel(self.pc, channel), speak)
+        self.line = Line(self.server, Channel(self.pc, channel), speak, self.voice.hush)
         if self.session is not None:  # the offer said who is called: as if the caller's first event had
             self.said.put_nowait(json.dumps({"type": "session.update", "session": self.session}))
 
@@ -370,7 +382,7 @@ class Call:
                     continue
                 last = now
                 pixels = frame.to_ndarray(format="rgb24")
-                self.line.mic.shown = await loop.run_in_executor(None, self.server.duplex.picture, pixels)
+                self.line.mic.shown = await loop.run_in_executor(None, self.server.served.duplex.picture, pixels)
         except MediaStreamError:
             pass
 

@@ -79,7 +79,12 @@ class Wave(Stepper):
         #: The most frames of a voice, and with them the keys a turn keeps at most.
         self.voiced = round(longest * RATE) * flows.FRAMES_A_CODE
         self.manifest = Manifest(
-            name=name, stride=RATE, max_num_batched_tokens=1 << 20, max_batch_size=slots, own_worker=True
+            name=name,
+            stride=RATE,
+            max_num_batched_tokens=1 << 20,
+            max_batch_size=slots,
+            own_worker=True,
+            slots=self.most,  # a call has at most one turn being spoken
         )
         #: Where every turn in a voice starts, by the voice's name.
         self.voices: dict[str, flows.Turn] = {}

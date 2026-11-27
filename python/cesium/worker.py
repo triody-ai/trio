@@ -103,8 +103,7 @@ def serve(rank: int, device: str, memory: int | float, chunk_bytes: int, port: i
     """A worker's life: join the world of workers, measure its memory, bind what it is sent, run what it is sent."""
     import torch.distributed as dist
 
-    from .arena import Arena
-    from .engine import _arena_bytes
+    from .arena import Arena, arena_bytes
     from .group import Group
     from .stepper import Binding
 
@@ -114,7 +113,7 @@ def serve(rank: int, device: str, memory: int | float, chunk_bytes: int, port: i
     dist.init_process_group(
         "nccl" if dev.type == "cuda" else "gloo", init_method=f"tcp://127.0.0.1:{port}", rank=rank, world_size=world
     )
-    nbytes = _arena_bytes(dev, memory)
+    nbytes = arena_bytes(dev, memory)
     conn.send(("ready", nbytes - nbytes % chunk_bytes))
     _, pool, base = conn.recv()
     core = Core(conn, pool, base)

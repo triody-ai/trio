@@ -1,7 +1,10 @@
 """The engine loop on CPU with steppers that do no math."""
 
+import gc
 import threading
 import time
+import weakref
+from dataclasses import replace
 
 import pytest
 import torch
@@ -120,6 +123,30 @@ def test_a_session_is_opened_or_refused_at_the_door():
     engine.recount()
     counted = engine.counts()
     assert counted["opened"] == 0 and counted["closed"] == {} and list(counted["steppers"]) == ["count"]
+
+
+def test_an_engine_holds_no_more_sessions_than_its_steppers_have_slots_for():
+    """A stepper that keeps a session's state in a slot of its own has only so many.  The door holds that many,
+    told nothing: one more is refused there, and not failed at the step that would have found no slot.  Told
+    fewer, it holds fewer."""
+
+    class Slotted(Counter):
+        manifest = replace(Counter.manifest, slots=2)
+
+    def knock(engine):
+        return engine.open(pipeline.llm("count"), {"count": ("tokens", [1, 2])}, {"count": {"max_new": 2, "eos": []}})
+
+    engine = Engine("cpu", memory=8 * MB)
+    assert engine.room() is None
+    engine.add(Slotted())
+    assert engine.room() == 2
+    knock(engine), knock(engine)
+    with pytest.raises(Refused) as refused:
+        knock(engine)
+    assert refused.value.args == ("sessions",)
+    told = Engine("cpu", memory=8 * MB, sessions=1)
+    told.add(Slotted())
+    assert told.room() == 1
 
 
 def test_a_broken_engine_opens_nothing():
@@ -291,6 +318,72 @@ def test_a_turn_closes_a_stream_and_the_next_opens_it_again():
     assert events[-1] == ("finished", session)
     assert len(paused()) == 2, "what ends with the session is its end"
     assert len(engine) == 0
+
+
+def test_a_session_on_the_worlds_pace_is_dated_by_when_it_is_given():
+    """A call's clocks have no start when it opens: its microphone comes a frame a period, whenever it begins.
+    The first frame given starts them all, what is made of it due a period later; frames that come on the beat
+    change nothing; and after a beat that went without the call, its clocks have moved a period with it."""
+    engine = Engine("cpu", memory=8 * MB)
+    engine.add(Tenfold())
+    p = pipeline.Pipeline()
+    p.output(p.add("tenfold", p.input("mic", buffer=64), outputs=("audio",)))
+    pace = Clock(None, 12.5, lead=0.01)
+    session = engine.open(p, {}, clocks={"mic": pace, "tenfold.audio": pace})
+    frame = [(("tokens", [1]), 1)]
+    assert engine.append_all([(session, "mic", frame)], at=10.0) == [(session, (10.08, 0))]
+    assert engine.append_all([(session, "mic", frame)], at=10.081) == []
+    assert engine.append_all([(session, "mic", frame)], at=10.24) == [(session, (10.16, 1))]  # a beat missed
+    assert engine.append_all([(session, "mic", frame)], at=10.32) == []
+    # A clock with no start, and no stream of the client's to start it, is refused at the door.
+    with pytest.raises(ValueError, match="none of these is one the client gives"):
+        engine.open(p, {}, clocks={"tenfold.audio": pace})
+    assert len(engine) == 1
+
+
+def test_an_engine_that_runs_keeps_the_collector_from_under_its_sessions():
+    """The collector stops every thread, so an engine that runs does not let it under a step: it is off while the
+    engine runs, the cycles a session left behind are swept once none is open, and when the engine stops the
+    collector is as it was."""
+
+    class Watched(Counter):
+        def bind(self, binding: Binding) -> None:
+            super().bind(binding)
+            self.collecting = []
+
+        def step(self, steps):
+            self.collecting.append(gc.isenabled())
+            return super().step(steps)
+
+    class Left:
+        """What a session leaves: a cycle, which only the collector frees."""
+
+        def __init__(self):
+            self.me = self
+
+    assert gc.isenabled()
+    engine = Engine("cpu", memory=8 * MB)
+    stepper = Watched()
+    engine.add(stepper)
+    stop, done, swept = threading.Event(), threading.Event(), threading.Event()
+    thread = threading.Thread(target=engine.run, args=(stop,), daemon=True)
+    thread.start()
+    try:
+
+        def heard(e) -> None:
+            if e.kind == "finished":
+                weakref.finalize(Left(), swept.set)  # made while the engine runs, and dropped at once
+                done.set()
+
+        engine.open(
+            pipeline.llm("count"), {"count": ("tokens", [1, 2])}, {"count": {"max_new": 3, "eos": []}}, on_event=heard
+        )
+        assert done.wait(60) and swept.wait(60)
+        assert stepper.collecting and not any(stepper.collecting)
+    finally:
+        stop.set()
+        thread.join()
+    assert gc.isenabled()
 
 
 class Broken(Stepper):
