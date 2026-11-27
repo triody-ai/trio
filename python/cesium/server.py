@@ -61,13 +61,12 @@ class Server:
         max_num_batched_tokens: int = 8192,
         dtype=None,
         pipeline: str | None = None,
-        steps: int = 50,
-        guidance: float = 4.0,
         placement: list[int] | None = None,
         sessions: int | None = None,
         idle_timeout: float | None = 300.0,
         max_session_seconds: float | None = None,
         ice_servers: list[str] | None = None,
+        **told,
     ):
         """`pipeline`: a row of the catalog; the checkpoint's own unless said.  `placement`: each stepper's device
         (an index into `device`); by default the first stepper (the thinker) has the first device and the rest
@@ -78,7 +77,9 @@ class Server:
         seconds it may send no audio, and `max_session_seconds`, seconds it may last (None, or 0: any).
         `ice_servers`: the STUN and TURN servers a call over WebRTC finds its way to its caller through
         (`rtc.ice_server` reads them); unless said (None), a public STUN server's if it answers
-        (`rtc.configuration`), and [] is none: the server's own addresses alone."""
+        (`rtc.configuration`), and [] is none: the server's own addresses alone.  `told`: whatever else `cesium
+        serve` was told that only a row's function understands (a denoiser's `steps` and `guidance`): handed to
+        it as it is."""
         self.idle_timeout, self.max_session_seconds = idle_timeout, max_session_seconds
         self.ice_servers = ice_servers
         row = catalog.BY[pipeline] if pipeline else catalog.find(model)
@@ -97,11 +98,10 @@ class Server:
             model,
             dtype=dtype,
             max_num_batched_tokens=max_num_batched_tokens,
-            steps=steps,
-            guidance=guidance,
             # A call has a slot set aside for it when the server starts, as many as it was told or its row says.
             # The door then holds what the steppers say they have (`Manifest.slots`), whoever made them.
             sessions=sessions or row.sessions,
+            **told,
         )
         steppers = self.served.steppers
         self.engine = Engine(device, memory, chunk_for(steppers), sessions=sessions)

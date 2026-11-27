@@ -188,7 +188,7 @@ def qwen3_omni(model: str, **told) -> Served:
     return served
 
 
-def dit(model: str, *, dtype, steps: int, guidance: float, **_) -> Served:
+def dit(model: str, *, dtype, steps: int = 50, guidance: float = 4.0, **_) -> Served:
     from .models.dit import Dit
     from .models.vae import VaeDecoder
 
