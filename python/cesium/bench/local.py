@@ -115,10 +115,12 @@ def bench(
     levels: list[int] | None = None,
     warm: bool = True,
     check: bool = True,
+    keep_as: str | None = None,
     **serve_args,
 ) -> dict:
     """`serve_args`: the server's, for tests on a CPU; `cesium bench` passes none, so what is measured is what `cesium serve`
-    gives; or `server`, one already made.  `journal`: a dict to leave the engine's journal in."""
+    gives; or `server`, one already made.  `journal`: a dict to leave the engine's journal in.  `keep_as`: where to
+    keep the run for later schedulers to be held to (`replay.keep`)."""
     row = catalog.BY[pipeline]  # the workload and the model a pipeline is measured with when none is named
     w = Workload.load(workload or row.workload)
     model = model or row.model
@@ -218,6 +220,13 @@ def bench(
             if keep is not None:
                 keep["journal"] = journal
             result |= explain(journal, w, kept[1], runs, cap, say)
+            if keep_as is not None:
+                from .replay import keep as keep_run
+
+                recorded = {k: result[k] for k in ("pipeline", "model", "hardware", "commit", "workload")}
+                levels = [n for n, _ in runs]
+                keep_run(journal, engine_clocks(journal, w), levels, w.stagger, keep_as, recorded)
+                say(f"  kept at {keep_as}.journal: what its replay gives is in {keep_as}.json")
             result["engine"] = {"device": device, **{k: str(v) for k, v in serve_args.items()}}
         for stream, d in result["readings"]["streams"].items():
             ms = lambda x: "-" if x is None else f"{x * 1e3:.0f}ms"  # noqa: E731

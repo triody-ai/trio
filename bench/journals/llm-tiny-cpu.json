@@ -1,0 +1,7 @@
+{
+ "recorded": {"pipeline": "llm", "model": "a tiny random llama (tests/support/llama.py), on a CPU", "hardware": "x86_64", "commit": "62af7da", "workload": {"name": "tiny-chat", "hash": "186e722dadb23243", "nonce": "1ecff824c870431a935fd2ea297d26ac"}},
+ "clocks": {"lm.text": [0.1, 250.0, [0, 0.01, 0.05]]},
+ "stagger": 0.0,
+ "levels": [1, 4, 16, 64],
+ "on_time": {"1": [1, 1, 1], "4": [4, 4, 4], "16": [0, 0, 16], "64": [0, 0, 0]}
+}

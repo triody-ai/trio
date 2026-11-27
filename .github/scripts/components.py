@@ -122,9 +122,9 @@ COMPONENTS = (
     ),
     Component(
         "readings",
-        "what a benchmark reads of a run: the ruler, attribution, replay, the workloads",
-        (f"{PACKAGE}/bench/",),
-        ("core",),
+        "what a benchmark reads of a run: the ruler, attribution, replay, the workloads, and the runs kept",
+        (f"{PACKAGE}/bench/", "bench/journals/"),
+        ("core", "structures"),
         ("tests/bench/",),
     ),
     Component(

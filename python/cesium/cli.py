@@ -286,6 +286,7 @@ def bench(a: argparse.Namespace) -> None:
         levels=levels,
         warm=not a.warmed,
         check=not a.unchecked,
+        keep_as=a.keep,
     )
 
 
@@ -328,6 +329,12 @@ def main(argv: list[str] | None = None) -> None:
     )
     b.add_argument("--repeats", type=int, default=1, help="run every level this many times; all are written down")
     b.add_argument("--out", help="write the result (records, readings, workload hash, commit, hardware) as JSON")
+    b.add_argument(
+        "--keep",
+        metavar="PATH",
+        help="keep the run for later schedulers to be held to: the engine's journal at PATH.journal and what its "
+        "replay gives at PATH.json (bench/journals/ is where the tests look)",
+    )
     b.add_argument("--device")
     b.set_defaults(fn=bench)
 

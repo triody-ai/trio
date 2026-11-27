@@ -80,6 +80,14 @@ same speech. Without one, as before.
 the codec does not make a position of every position it reads (seven tokens
 a frame): it now reads again from the frame the cut fell in.
 
+A run can be kept for the schedulers after it to be held to. `cesium bench
+... --keep PATH` writes the engine's journal and, beside it, what its
+replay gives at each number of sessions; a run kept in `bench/journals/`
+is replayed by the tests through the scheduler as it is, on a CPU, in
+seconds, and a session that was on time and is late fails them. A change
+to how the scheduler packs or dates a step is checked where there is no
+card.
+
 For anyone upgrading: `Engine.submit` and `cesium.plan`, which have warned
 since 0.9.0, are gone. They are `Engine.open` and `cesium.pipeline`.
 
