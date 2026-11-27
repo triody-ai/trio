@@ -42,6 +42,13 @@ gone (`cesium serve` imports the module a row names), and
 `cesium.server.serving` is `cesium.api.serving`. Nothing a client of the
 HTTP API sees has changed.
 
+A manifest reaches the scheduler as it is. `PyScheduler.register` took a
+stepper's thirty fields as keywords, each with a default of its own; it
+takes the manifest (`register(manifest, kv_class=..., state_class=...,
+emit_class=..., worker=...)`) and reads the fields by name. `Engine.add`
+is as it was. `Server` no longer takes `steps` and `guidance` by name:
+what only a row understands passes through to it.
+
 A call over WebRTC heard nothing under aiortc 1.17, which asks a jitter
 buffer for a list of frames where it asked for one: ours answers either.
 

@@ -179,7 +179,7 @@ async def _run(server: Server, request: Request, session: Session, body: dict):
     """
     text = session.pipeline.outputs[0].name
     sampling = session.sampling[_lm(session.pipeline)]
-    speaking = len(session.prompts) > 1  # a talker node has a prompt too
+    speaking = len(session.pipeline.outputs) > 1  # the client reads a second stream: the answer's voice
     c = Completion(server, _stops(body))
     text_done = False
     how = "aborted"  # unless the answer ends of itself, short of the session: the client went
