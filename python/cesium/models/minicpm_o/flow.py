@@ -110,9 +110,6 @@ def _kept(past: torch.Tensor, prompt: int, dim: int) -> torch.Tensor:
     return torch.cat([past.narrow(dim, 0, prompt), past.narrow(dim, n - RECENT, RECENT)], dim=dim)
 
 
-# ----- the Conformer -----
-
-
 def _positions(size: int, like: torch.Tensor) -> torch.Tensor:
     """ESPnet's relative positions [1, 2 size - 1, width]: from `size - 1` before, down to `size - 1` after."""
     at = torch.arange(size - 1, -size, -1, dtype=torch.float32)[:, None]
@@ -267,9 +264,6 @@ class _Conformer(nn.Module):
                 )
             )
         return self.after_norm(x), after
-
-
-# ----- the estimator -----
 
 
 class _Time(nn.Module):
@@ -433,9 +427,6 @@ class _Solver(nn.Module):
             kept_convs.append(conv)
             kept_keys.append(own)
         return x, torch.stack(kept_convs), torch.stack(kept_keys)
-
-
-# ----- the flow -----
 
 
 class Flow(nn.Module):

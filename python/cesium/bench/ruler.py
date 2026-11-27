@@ -60,9 +60,6 @@ def spread(xs: list[float]) -> dict:
     }
 
 
-# ----- the new readings: lateness, sessions on time, capacity -----
-
-
 def lateness(records: list[Record], clocks: dict[str, Clock]) -> list[float]:
     """`t - (start + pos / rate)`, one per arrival: its first position is the one due soonest."""
     return [r.t - clocks[r.stream].due(r.pos) for r in records if r.stream in clocks]

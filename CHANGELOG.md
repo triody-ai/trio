@@ -80,6 +80,45 @@ same speech. Without one, as before.
 the codec does not make a position of every position it reads (seven tokens
 a frame): it now reads again from the frame the cut fell in.
 
+A run can be kept for the schedulers after it to be held to. `cesium bench
+... --keep PATH` writes the engine's journal and, beside it, what its
+replay gives at each number of sessions; a run kept in `bench/journals/`
+is replayed by the tests through the scheduler as it is, on a CPU, in
+seconds, and a session that was on time and is late fails them. A change
+to how the scheduler packs or dates a step is checked where there is no
+card.
+
+`cesium bench` says what a batch of each stepper costs (a batch, a row, a
+token), which is what to read before and after a change to one model; and
+it installs with what it imports (httpx), as the MiniCPM-o extra does
+(transformers).
+
+A request the server cannot read is a 400 and not a 500: a body that is
+not a JSON object, a completion with no `prompt`, speech with no `input`
+or a sampling value that is not a number, pictures with an `n` or a
+`seed` that is not a whole number. A client retries a 500.
+
+A call's socket that is not to be a call is told why. A server with no
+full-duplex model, and one asked without its key, closed the socket
+before taking it up, which a client sees as a failed handshake (an HTTP
+403) and nothing more. It is taken up and closed with code 1008 and the
+reason, as the API's page had said.
+
+Qwen3.5 and Qwen3.8 run fla's gated-delta-rule kernels on a card where
+`flash-linear-attention` is installed. They were registered behind the
+torch references and never selected.
+
+Every model that needs a library cesium does not install has an extra
+that brings it: `cesium-engine[omni]` for Qwen3-Omni and Qwen2.5-Omni
+(transformers) and `cesium-engine[dit]` for DiT (diffusers) are new, and a
+server asked for one of them without it says so in a line before it loads
+anything, where it stopped with `ModuleNotFoundError`. The Docker image
+has every extra: it serves MiniCPM-o and takes a call over WebRTC, which
+it did not.
+
+For anyone upgrading: `Engine.submit` and `cesium.plan`, which have warned
+since 0.9.0, are gone. They are `Engine.open` and `cesium.pipeline`.
+
 ## 0.9.0: on time, or refused
 
 On time, or refused. A server took every session that came, and one more

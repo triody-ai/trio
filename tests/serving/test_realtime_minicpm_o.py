@@ -77,7 +77,6 @@ def test_a_line_says_the_two_rates_and_the_first_voice_is_read(calls):
     are; the first of them was read when the server started, by the ear for the backbone and for what
     speaks."""
     client, server = calls
-    # The model says all a line asks of one, and of one that sees (`calls.Duplex`, `calls.Sees`).
     assert isinstance(server.served.duplex, Duplex) and isinstance(server.served.duplex, Sees)
     with client.websocket_connect("/v1/realtime") as ws:
         session = ws.receive_json()["session"]

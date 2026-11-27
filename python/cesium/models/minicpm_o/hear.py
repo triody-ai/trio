@@ -167,8 +167,6 @@ class Hear(Stepper):
         if call is not None:
             self.free.append(call.slot)
 
-    # ----- frames -----
-
     def _mel(self, wave: torch.Tensor) -> torch.Tensor:
         """Log-mel frames [B, bins, T] of samples [B, n]: a frame every `HOP`, the first over the first `N_FFT`."""
         spectrum = torch.stft(wave, N_FFT, HOP, window=self.window, center=False, return_complex=True)
@@ -216,8 +214,6 @@ class Hear(Stepper):
             call.wave, call.start = call.wave[keep:], call.start + keep
         floors = torch.tensor(floors, device=self.device, dtype=logm.dtype)[:, None, None]
         return (torch.maximum(logm[:, :, :-1], floors) + 4.0) / 4.0
-
-    # ----- positions -----
 
     def _encode(self, calls: list[_Call], mel: torch.Tensor) -> torch.Tensor:
         """A second's frames [B, bins, T] to the backbone's vectors of it [B, per second, hidden]."""

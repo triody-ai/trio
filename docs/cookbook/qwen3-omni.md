@@ -17,7 +17,12 @@ for this model yet.
   ([bench/results/qwen3-omni](https://github.com/justkyriecai/cesium/tree/main/bench/results/qwen3-omni)).
   It also runs on one card; the one-card run that is kept was on an H200.
   Smaller cards were not measured.
-- Nothing beyond `pip install cesium-engine`.
+- **The `omni` extra.** code2wav is built from `transformers`' class and
+  the tokenizer is read through it:
+
+    ```bash
+    pip install 'cesium-engine[omni]'
+    ```
 
 ## Serve it
 
@@ -40,19 +45,13 @@ the thinker's card gives its arena 0.9 of its memory, the other 0.6.
 
 ## Use it
 
-**In the browser.** Start the [playground](../get_started/playground.md)
-(`python playground/app.py`) and open `http://localhost:7860`. Pick a
+**In the browser.** In the [playground](../get_started/playground.md), pick a
 voice (or "Text only"), and ask. The text comes as it is written and the
 speech as it is made.
 
-**With curl.** Text alone is OpenAI's chat API:
-
-```bash
-curl http://localhost:8000/v1/chat/completions -H 'Content-Type: application/json' \
-  -d '{"messages": [{"role": "user", "content": "In two sentences, what is a page table?"}]}'
-```
-
-A spoken answer is asked for with `modalities`:
+**With curl.** Text alone is the chat request of the
+[text models](llm.md#use-it). A spoken answer is asked for with
+`modalities`:
 
 ```bash
 curl http://localhost:8000/v1/chat/completions -H 'Content-Type: application/json' \
@@ -98,17 +97,15 @@ with wave.open("answer.wav", "wb") as wav:
 
 ## Request parameters
 
+Those of [`/v1/chat/completions`](../serving/api.md#v1chatcompletions), with these
+differences:
+
 | Field | Default | |
 |---|---|---|
-| `messages` | | OpenAI's chat messages. Text only. |
-| `modalities` | text | `["text", "audio"]` for a spoken answer. |
-| `audio.voice` | `Ethan` | One of the checkpoint's voices; `GET /v1/models` lists them. Case does not matter. |
-| `audio.format` | `wav` | `wav` or `pcm16`. The audio is 24 kHz, mono, 16-bit. |
-| `stream` | `false` | Server-sent events: text and audio as they are made. |
-| `max_tokens` | 256, or what the context has room for | Also `max_completion_tokens`. |
-| `temperature`, `top_p`, `top_k` | 1.0, 1.0, off | The thinker's sampling. The talker keeps its own. |
-| `stop` | none | Stop strings, for text answers only. |
-| `ignore_eos` | `false` | |
+| `messages` | | Text only: a clip, a picture or a video part is refused. |
+| `audio.voice` | `Ethan` | The server lists it first, whatever the checkpoint's order. Case does not matter. |
+
+The sampling fields are the thinker's: the talker keeps its own sampling.
 
 ## How many sessions
 
@@ -132,8 +129,8 @@ These are single runs; differences under about 10% are noise.
 To measure your own machine:
 
 ```bash
-cesium bench qwen3-omni
 cesium bench qwen3-omni --url http://localhost:8000   # against a server already running
+cesium bench qwen3-omni                               # or one of its own: stop yours first
 ```
 
 ## Limits

@@ -17,7 +17,12 @@ Text, speech and pictures in; text and speech out.
   ([bench/results/ruler](https://github.com/justkyriecai/cesium/tree/main/bench/results/ruler)).
   Text is on time on both. Larger cards were not measured with this
   model.
-- Nothing beyond `pip install cesium-engine`.
+- **The `omni` extra.** token2wav, the encoder and the feature extractor
+  that reads a clip are built from `transformers`' classes:
+
+    ```bash
+    pip install 'cesium-engine[omni]'
+    ```
 
 ## Serve it
 
@@ -29,8 +34,7 @@ It takes one GPU.
 
 ## Use it
 
-**In the browser.** Start the [playground](../get_started/playground.md)
-(`python playground/app.py`) and open `http://localhost:7860`. Pick a
+**In the browser.** In the [playground](../get_started/playground.md), pick a
 voice or "Text only", attach a WAV or a picture if you like, and ask.
 
 **With curl.** A spoken answer:
@@ -82,18 +86,9 @@ print(answer.choices[0].message.content)
 
 ## Request parameters
 
-| Field | Default | |
-|---|---|---|
-| `messages` | | OpenAI's chat messages. A message's `content` may be a list of parts. |
-| part `input_audio` | | `{"data": <base64 WAV>, "format": "wav"}`. No longer than the encoder takes. |
-| part `image_url` | | `{"url": "data:image/...;base64,..."}`. A data URL; the server fetches nothing. |
-| `modalities` | text | `["text", "audio"]` for a spoken answer. |
-| `audio.voice` | the checkpoint's first | `GET /v1/models` lists them. |
-| `audio.format` | `wav` | `wav` or `pcm16`: 24 kHz, mono, 16-bit. |
-| `stream` | `false` | Server-sent events: text and audio as they are made. |
-| `max_tokens` | 256, or what the context has room for | Also `max_completion_tokens`. |
-| `temperature`, `top_p`, `top_k` | 1.0, 1.0, off | The thinker's sampling. |
-| `stop` | none | Stop strings, for text answers only. |
+Those of [`/v1/chat/completions`](../serving/api.md#v1chatcompletions), all of them:
+this is the model the [parts](../serving/api.md#parts-qwen25-omni) are for, a clip or
+a picture beside the text. The sampling fields are the thinker's.
 
 For a spoken answer with no system message, the server puts in the system
 prompt the model was trained to speak under.
@@ -110,8 +105,8 @@ across requests, one answer's first audio was at 4.5 s
 So measure the card you have:
 
 ```bash
-cesium bench qwen-omni
 cesium bench qwen-omni --url http://localhost:8000   # against a server already running
+cesium bench qwen-omni                               # or one of its own: stop yours first
 ```
 
 ## Limits

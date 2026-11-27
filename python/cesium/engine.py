@@ -17,7 +17,6 @@ import queue
 import sys
 import threading
 import time
-import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -310,8 +309,6 @@ class Engine:
                 how[m.name] = f"{m.advance} on {self.on(sid)}"
         return pipeline.explain(how)
 
-    # ----- sessions -----
-
     def open(
         self,
         pipeline: Pipeline,
@@ -366,11 +363,6 @@ class Engine:
         the engine is broken.  None: as many as come."""
         with self.lock:
             return 0 if self.broken else self.core.room()
-
-    def submit(self, *args, **kw) -> int:
-        """`open`, by the name it had while a session was whole at once."""
-        warnings.warn("Engine.submit is Engine.open", DeprecationWarning, stacklevel=2)
-        return self.open(*args, **kw)
 
     def append(self, session: int, stream: str, elements: list) -> tuple[float, int] | None:
         """More of a stream the client gives (one `open` was given nothing on): its elements,
@@ -467,8 +459,6 @@ class Engine:
     def __len__(self) -> int:
         with self.lock:
             return len(self.core)
-
-    # ----- the loop -----
 
     def step(self) -> bool:
         """One tick.  Returns whether anything ran or is still running on a worker."""

@@ -33,7 +33,6 @@ import wave
 from pathlib import Path
 
 import numpy as np
-
 from benchmarks.duplex.client import PACKET_MS, SAMPLE_RATE, SEND_RECEIPTS_FILE, run_session
 from benchmarks.duplex.serving import score_session
 

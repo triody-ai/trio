@@ -288,7 +288,7 @@ async def models(server: Server, _: Request):
 async def chat(server: Server, request: Request):
     if server.served.text_pipeline is None:
         return no_text()
-    body = await request.json()
+    body = await front.body(request)
     voice = fmt = None
     try:
         # Decoding and resampling media is work: off the event loop, so other streams keep flowing.
@@ -391,8 +391,10 @@ async def chat(server: Server, request: Request):
 async def completions(server: Server, request: Request):
     if server.served.text_pipeline is None:
         return no_text()
-    body = await request.json()
-    p = body["prompt"]
+    body = await front.body(request)
+    p = body.get("prompt")
+    if not isinstance(p, str | list):
+        return refuse("prompt is a string, or a list of token ids")
     prompt = p if isinstance(p, list) else server.served.tok.encode(p)
     try:
         submission = _request(server, prompt, body, None)
@@ -432,11 +434,16 @@ async def speech(server: Server, request: Request):
     served = server.served
     if served.speak is None:
         return refuse("server has no speech pipeline")
-    body = await request.json()
+    body = await front.body(request)
     fmt = body.get("response_format", "wav")
     if fmt not in ("wav", "pcm"):
         return refuse("response_format must be wav or pcm")
-    named = {k: float(body[k]) for k in ("temperature", "top_p", "repetition_penalty") if k in body}
+    if not isinstance(body.get("input"), str):
+        return refuse("input is the text to speak")
+    try:
+        named = {k: float(body[k]) for k in ("temperature", "top_p", "repetition_penalty") if k in body}
+    except (TypeError, ValueError):
+        return refuse("temperature, top_p and repetition_penalty are numbers")
     opened = Session(server, *served.speak(body["input"], body.get("voice"), named))
 
     async def stream():
@@ -455,10 +462,13 @@ async def images(server: Server, request: Request):
     served = server.served
     if served.picture is None:
         return refuse("server has no image pipeline")
-    body = await request.json()
-    n = int(body.get("n", 1))
-    seed = body.get("seed")
-    seeds = [None if seed is None else int(seed) + i for i in range(n)]
+    body = await front.body(request)
+    try:
+        n = int(body.get("n", 1))
+        seed = body.get("seed")
+        seeds = [None if seed is None else int(seed) + i for i in range(n)]
+    except (TypeError, ValueError):
+        return refuse("n and seed are whole numbers")
     try:
         asked = [served.picture(body.get("prompt"), seed) for seed in seeds]
     except ValueError as e:
@@ -509,7 +519,7 @@ async def journal(server: Server, request: Request):
     if out is not None and torch.cuda.is_available():
         stats = torch.cuda.memory_stats()
         now = {k: stats.get(k, 0) for k in ("num_device_alloc", "num_alloc_retries", "num_ooms")}
-        out["allocator"] = {k: v - server.allocator.get(k, 0) for k, v in now.items()}  # since last asked
+        out["allocator"] = {k: v - server.allocator.get(k, 0) for k, v in now.items()}
         server.allocator = now
     return JSONResponse(out)
 
@@ -519,7 +529,11 @@ async def webrtc(server: Server, request: Request):
     try:
         from . import rtc
     except ImportError:
-        return refuse("calls over WebRTC need aiortc: pip install 'cesium-engine[duplex]'", 501)
+        return refuse(
+            "calls over WebRTC need aiortc, which the extra of a model that takes calls brings: "
+            "pip install 'cesium-engine[duplex]' or 'cesium-engine[minicpm-o]'",
+            501,
+        )
     return await rtc.offer(server, request)
 
 

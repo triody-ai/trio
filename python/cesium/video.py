@@ -82,7 +82,7 @@ class Behind:
         self.pool = ThreadPoolExecutor(1, thread_name_prefix="mp4")
 
     def frames(self, frames) -> bytes:
-        if not self.started:  # the first clip: now
+        if not self.started:
             self.started = True
             return self.pool.submit(self._write, frames).result()
         before, self.pending = self.pending, self.pool.submit(self._write, frames)

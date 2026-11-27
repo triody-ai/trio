@@ -8,11 +8,14 @@ says it made.  The same inputs give the same run, every time, in seconds; a diff
 from __future__ import annotations
 
 import heapq
+import json
 from collections import defaultdict
+from pathlib import Path
 
 import numpy as np
 
 from .._core import PyScheduler
+from . import ruler
 from .ruler import Record
 
 
@@ -133,3 +136,37 @@ def replay(
             if e.kind == "output":
                 records.append(Record(e.session, e.stream, e.pos, (now - opened[e.session]) / 1e9, e.len))
     return records
+
+
+def keep(journal, clocks: dict[str, ruler.Clock], levels: list[int], stagger: float, path: str, recorded: dict) -> dict:
+    """A run kept, for the schedulers after it to be held to: its journal at `path`.journal, and at `path`.json
+    where it was recorded and what its replay gives at each of `levels` sessions.  A change to the scheduler
+    that makes a kept run later than it was is one `held` shows, on a CPU, in seconds."""
+    said = {
+        "recorded": recorded,
+        "clocks": {stream: [c.start, c.rate, list(c.tolerance)] for stream, c in clocks.items()},
+        "stagger": stagger,
+        "levels": levels,
+    }
+    journal.save(f"{path}.journal")
+    Path(f"{path}.json").write_text(json.dumps(said | {"on_time": {}}))
+    said["on_time"] = held(path)[0]
+    lines = ",\n".join(f" {json.dumps(key)}: {json.dumps(value)}" for key, value in said.items())
+    Path(f"{path}.json").write_text("{\n" + lines + "\n}\n")  # a key a line: a changed reading is a changed line
+    return said
+
+
+def held(path: str) -> tuple[dict[str, list[int]], dict[str, list[int]]]:
+    """A kept run replayed through the scheduler as it is now, and as it was when it was kept: at each number of
+    sessions, how many are on time at each grade of tolerance."""
+    from ..journal import Journal
+
+    said = json.loads(Path(f"{path}.json").read_text())
+    journal = Journal.load(f"{path}.journal")
+    clocks = {
+        stream: ruler.Clock(start, rate, tuple(grades)) for stream, (start, rate, grades) in said["clocks"].items()
+    }
+    now = {
+        str(n): ruler.on_time(replay(journal, n, pattern=1, stagger=said["stagger"]), clocks, n) for n in said["levels"]
+    }
+    return now, said["on_time"]

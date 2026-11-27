@@ -219,8 +219,6 @@ class See(Stepper):
         self.emit_class = b.emit_class
         self.pages = b.arena.pages(b.emit_class, (self.hidden,), self.dtype)
 
-    # ----- a frame -----
-
     def _patches(self, given: bytes) -> tuple[np.ndarray, int, int]:
         """A frame's bytes as its patches [rows * columns, 3 * patch * patch] of uint8, row by row, and its rows and
         columns of them.  A patch is its channels in turn, each row by row: what the encoder's convolution reads."""

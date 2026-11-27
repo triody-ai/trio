@@ -136,7 +136,6 @@ impl CostModel {
                 *seen += x[i] * x[j] - fade * s[i] * s[j];
             }
         }
-        // w += seen⁻¹ x err
         for (w, k) in self.w.iter_mut().zip(solve(&self.seen, &x)) {
             *w += k * err;
         }

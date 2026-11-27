@@ -127,17 +127,11 @@ def generate(a: argparse.Namespace) -> None:
     print(f"\n{n} tokens in {dt:.2f}s ({n / dt:.1f} tok/s)", file=sys.stderr)
 
 
-def h3_engine(*args, **kwargs):
-    """`assembly.h3_engine`, by the name it had here: an engine with MiniMax-H3's steppers bound."""
-    from .assembly import h3_engine
-
-    return h3_engine(*args, **kwargs)
-
-
 def generate_h3(a: argparse.Namespace) -> None:
     """One MiniMax-H3 video with sound, written to `a.out`, and a line of where the time went."""
     from PIL import Image
 
+    from .assembly import h3_engine
     from .models import h3
 
     t0 = time.perf_counter()
@@ -292,6 +286,7 @@ def bench(a: argparse.Namespace) -> None:
         levels=levels,
         warm=not a.warmed,
         check=not a.unchecked,
+        keep_as=a.keep,
     )
 
 
@@ -334,6 +329,12 @@ def main(argv: list[str] | None = None) -> None:
     )
     b.add_argument("--repeats", type=int, default=1, help="run every level this many times; all are written down")
     b.add_argument("--out", help="write the result (records, readings, workload hash, commit, hardware) as JSON")
+    b.add_argument(
+        "--keep",
+        metavar="PATH",
+        help="keep the run for later schedulers to be held to: the engine's journal at PATH.journal and what its "
+        "replay gives at PATH.json (bench/journals/ is where the tests look)",
+    )
     b.add_argument("--device")
     b.set_defaults(fn=bench)
 

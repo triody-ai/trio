@@ -110,9 +110,9 @@ class Server:
         self.served.bound()  # what a model makes ready once its steppers hold their memory, before the first call
         #: The sessions the server holds, by the engine's name for each: held weakly, each is its reader's.
         self.held: weakref.WeakValueDictionary[int, Session] = weakref.WeakValueDictionary()
-        #: The calls' microphones, by session, and the task that takes a frame from each on the beat (`beat`).
         self.allocator: dict[str, int] = {}  # the device allocator's counts when the journal was last read
         self.cpu: dict[str, float] = {}  # and each thread's CPU seconds
+        #: The calls' microphones, by session, and the task that takes a frame from each on the beat (`beat`).
         self.mics: dict[int, Mic] = {}
         #: The calls whose lines are ringing, by session, and the task that asks the engine about them (`picked_up`).
         self.ringing: dict[int, asyncio.Future] = {}
@@ -343,7 +343,7 @@ class Session:
         self.server, self.pipeline, self.prompts, self.sampling = server, pipeline_, prompts, sampling or {}
         self.events: asyncio.Queue = asyncio.Queue()
         self.lag = lag
-        self.over: str | None = None  # how it ended, once its last event has been read: "finished" or "failed"
+        self.over: str | None = None
         self.open = False  # the engine has it, under `id`
         self.line = None  # a call's wire (`calls.Line`): where the server says what it has to say to it
         #: Its streams' clocks, by name: an element read after its time is late.  One with no start keeps the

@@ -32,10 +32,13 @@ jobs:
           cache-dependency-path: |
             pyproject.toml
             integrations/livekit/requirements.txt
-      - run: scripts/dev_setup.sh --cpu
-      - run: pytest -m "not gpu and not model"
+      # The latest of every dependency, where a pull request takes the versions the suite last passed on: an
+      # upstream change that breaks cesium is heard of here, at night, and not in somebody's pull request.
+      - run: scripts/dev_setup.sh --cpu --latest
+      - run: pytest -m "not gpu and not model" -n auto --dist worksteal
         env:
           CUDA_VISIBLE_DEVICES: ""
+          OMP_NUM_THREADS: "2"  # tests run side by side: each left every core, they take turns
 
   package:
     uses: ./.github/workflows/package.yml

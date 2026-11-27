@@ -96,6 +96,7 @@ ROWS = (
         curl=CHAT,
         model_types=("qwen3_omni_moe",),
         devices=2,
+        extra=("transformers", "omni"),
         workload="spoken-chat",
         assemble=assembly.qwen3_omni,
     ),
@@ -107,6 +108,7 @@ ROWS = (
         pipelines.qwen_omni,
         curl=CHAT,
         model_types=("qwen2_5_omni",),
+        extra=("transformers", "omni"),
         workload="spoken-chat",
         assemble=assembly.qwen_omni,
     ),
@@ -140,6 +142,7 @@ ROWS = (
         lambda: pipelines.diffusion("dit", decoder="vae"),
         curl=f'/v1/images/generations {JSON} -d \'{{"prompt": "207"}}\'',
         file="scheduler_config.json",
+        extra=("diffusers", "dit"),
         workload="image",
         assemble=assembly.dit,
     ),
@@ -204,6 +207,13 @@ def find(model: str) -> Row:
             return row
     if kind in DECODERS:
         return BY["llm"]
+    if has("scheduler/scheduler_config.json") and has("transformer/diffusion_pytorch_model.bin"):
+        local = f"./{name}"
+        raise loader.Unavailable(
+            f"{model} is a DiT as diffusers ships it, with pickled weights, which cesium does not load.\n"
+            f"Write the layout it serves, once, and serve that:\n\n"
+            f"  cesium convert-dit {model} --out {local}\n  cesium serve {local}"
+        )
     raise loader.Unavailable(
         f"cesium does not know how to serve {model}"
         + (f" (its model_type is {kind})" if kind else "")

@@ -6,6 +6,7 @@ from contextlib import contextmanager
 import pytest
 import torch
 from starlette.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from cesium import api, pipeline
 from cesium.api import create_app
@@ -102,12 +103,19 @@ def test_speech_and_pictures_are_asked_of_what_the_server_is_made_of(server, ser
     assert r.content[:4] == b"RIFF" and int.from_bytes(r.content[24:28], "little") == 16000  # a WAV at the row's rate
     assert said[-1] == ("hi", "leo", {})
     assert served.post("/v1/audio/speech", json={"input": "hi", "response_format": "mp3"}).status_code == 400
+    for body in ({}, {"input": 5}, {"input": "hi", "temperature": "warm"}):
+        assert served.post("/v1/audio/speech", json=body).status_code == 400, body
 
     r = served.post("/v1/images/generations", json={"prompt": "207", "n": 2, "seed": 5})
     assert r.status_code == 200 and len(r.json()["data"]) == 2 and drawn == [5, 6]
     assert [asked[0] for asked in Made.opened[-2:]] == ["pictures", "pictures"]
     r = served.post("/v1/images/generations", json={"prompt": "a cat"})
     assert r.status_code == 400 and r.json()["error"]["message"] == "prompt must be an ImageNet class index"
+    for body in ({"prompt": "207", "n": "many"}, {"prompt": "207", "seed": "x"}):
+        assert served.post("/v1/images/generations", json=body).status_code == 400, body
+    for route in ("/v1/audio/speech", "/v1/images/generations"):
+        r = served.post(route, content=b"{not json", headers={"Content-Type": "application/json"})
+        assert r.status_code == 400 and r.json()["error"]["type"] == "invalid_request_error", route
 
 
 def test_what_a_row_makes_says_how_speech_and_a_picture_are_opened(server):
@@ -236,6 +244,24 @@ def test_a_request_that_names_a_seed_draws_what_the_engine_draws_of_that_seed(se
         assert r.status_code == 400 and "seed" in r.json()["error"]["message"], seed
 
 
+def test_a_body_that_cannot_be_read_is_the_clients_mistake(served):
+    """A body that is not a JSON object, or lacks what its route is asked with, is a 400 in OpenAI's shape: it
+    was a 500, which a client retries."""
+    for route in ("/v1/chat/completions", "/v1/completions"):
+        for sent in (b"{not json", b"[1, 2]"):
+            r = served.post(route, content=sent, headers={"Content-Type": "application/json"})
+            assert r.status_code == 400 and r.json()["error"]["type"] == "invalid_request_error", (route, sent)
+    r = served.post("/v1/completions", json={"max_tokens": 3})
+    assert r.status_code == 400 and "prompt" in r.json()["error"]["message"]
+
+
+def test_a_call_to_a_server_with_no_call_model_is_hung_up_on_and_told_why(served):
+    with served.websocket_connect("/v1/realtime") as ws:
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_text()
+    assert (closed.value.code, closed.value.reason) == (1008, "server has no full-duplex model")
+
+
 def test_too_long_is_rejected(served):
     client = served
     r = client.post("/v1/completions", json={"prompt": words([5] * 200), "max_tokens": 100})
@@ -351,7 +377,7 @@ def test_a_session_left_unread_past_its_lag_is_let_go_of(server):
             session = Session(
                 server, pipeline.llm("lm"), {"lm": ("tokens", [5, 17, 42])}, {"lm": {"max_new": 64, "eos": []}}, lag=4
             )
-            while len(server.engine):  # until the engine has it no more
+            while len(server.engine):
                 await asyncio.sleep(0.01)
             events = [e async for e in session]
         assert [e[0] for e in events] == ["output"] * 4 + ["closed"] and events[-1][2] == "slow"

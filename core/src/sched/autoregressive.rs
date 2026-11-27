@@ -31,7 +31,6 @@ impl Autoregressive {
         let (main, second) = (node.outputs[0], node.outputs.get(1).copied());
         let mut consumed_input: Option<u64> = None;
         let mut finished = false;
-        // What each sampled position carries: its token first, then what rides with it.
         let StepOutput {
             sampled,
             elements: extras,
@@ -299,8 +298,6 @@ impl Autoregressive {
         if *done || *num_computed_tokens >= tokens.len() {
             return false;
         }
-        // Further outputs must have room for everything one step can push: its
-        // positions and two more.
         let step = (tokens.len() - *num_computed_tokens).min(spec.max_num_batched_tokens as usize)
             as u64
             + spec.emit_extra as u64;
@@ -326,7 +323,6 @@ impl Autoregressive {
             };
             return ready && main.credit() >= 1 && room;
         }
-        // Prefill, or decode of the last sampled token.
         let will_sample = sampling.max_new > 0;
         (!will_sample || main.credit() >= 1) && room
     }
@@ -399,7 +395,6 @@ impl Autoregressive {
             Some(&input) => self.reads(spec, &streams[input], room),
             None => (Vec::new(), None),
         };
-        // Whether the stretch of its input ends with what this step reads: nothing more is to come of it.
         let last = match (pipeline.nodes[n].inputs.first(), &self.reading) {
             (Some(&input), Some(r)) => {
                 streams[input].stretch_end(r.stretch) == Some(r.consumed + embeds.len() as u64)

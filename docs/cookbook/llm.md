@@ -30,8 +30,8 @@ cesium serve ./my-finetune
 
 ## Use it
 
-**In the browser.** Start the [playground](../get_started/playground.md)
-(`python playground/app.py`) and open `http://localhost:7860`. Ask.
+**In the browser.** The [playground](../get_started/playground.md) gives a
+conversation. Ask.
 
 **With curl.**
 
@@ -40,25 +40,12 @@ curl http://localhost:8000/v1/chat/completions -H 'Content-Type: application/jso
   -d '{"messages": [{"role": "user", "content": "Hello!"}]}'
 ```
 
-**From Python.** `examples/chat.py` streams an answer:
+**From Python.** `examples/chat.py` streams an answer with OpenAI's client,
+pointed at the server as in the
+[quickstart](../get_started/quickstart.md#2-use-it):
 
 ```bash
-python examples/chat.py --url http://localhost:8000
-```
-
-Or with OpenAI's client:
-
-```python
-from openai import OpenAI
-
-client = OpenAI(base_url="http://localhost:8000/v1", api_key="none")
-stream = client.chat.completions.create(
-    model=client.models.list().data[0].id,  # a server serves one model: ask it which
-    messages=[{"role": "user", "content": "In two sentences, what is a page table?"}],
-    stream=True,
-)
-for chunk in stream:
-    print(chunk.choices[0].delta.content or "", end="", flush=True)
+python examples/chat.py "In two sentences, what is a page table?" --url http://localhost:8000
 ```
 
 Once, from the command line, without a server:
@@ -69,21 +56,12 @@ cesium generate Qwen/Qwen2.5-0.5B-Instruct --chat --prompt "Hello!"
 
 ## Request parameters
 
-For `/v1/chat/completions` and `/v1/completions`:
-
-| Field | Default | |
-|---|---|---|
-| `messages` | | Chat: OpenAI's messages, through the checkpoint's chat template. |
-| `prompt` | | Completions: a string, or a list of token ids. |
-| `stream` | `false` | Server-sent events, a chunk a piece of text. |
-| `max_tokens` | 256, or what the context has room for | Also `max_completion_tokens`. |
-| `temperature` | 1.0 | 0 is greedy. |
-| `top_p` | 1.0 | |
-| `top_k` | off | |
-| `stop` | none | A string or a list of them. |
-| `ignore_eos` | `false` | Keep generating past the end token. |
-
-The `model` field is not read: a server serves one model.
+Those of [`/v1/chat/completions`](../serving/api.md#v1chatcompletions) and
+[`/v1/completions`](../serving/api.md#v1completions), with nothing of a text model's
+that differs from what is said there. `modalities` and `audio` ask for
+speech, which a text model refuses. Two things that page leaves unsaid:
+chat messages go through the checkpoint's chat template, and `ignore_eos`
+keeps generating past the end token.
 
 ## How many sessions
 
@@ -99,10 +77,13 @@ One A40, Qwen2.5-1.5B: within 5 to 8% of vLLM 0.32's throughput at 1 to
 To measure your own machine and model:
 
 ```bash
-cesium bench llm                               # Qwen/Qwen2.5-0.5B-Instruct
-cesium bench llm Qwen/Qwen2.5-1.5B-Instruct    # a model of your choosing
 cesium bench llm --url http://localhost:8000   # a server already running, any engine's
+cesium bench llm                               # a server of its own, of Qwen/Qwen2.5-0.5B-Instruct
+cesium bench llm Qwen/Qwen2.5-1.5B-Instruct    # or of a model of your choosing
 ```
+
+The [quickstart](../get_started/quickstart.md#3-measure-it) says what it
+reports, and why a server of its own wants the card to itself.
 
 ## Limits
 

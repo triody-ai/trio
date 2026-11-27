@@ -200,8 +200,6 @@ class Room:
     listening: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=256))
     note: str = ""
 
-    # ----- what the page asks -----
-
     async def describe(self, http: httpx.AsyncClient) -> None:
         """Ask the server what it makes: that is what a session of this room is."""
         try:
@@ -340,8 +338,6 @@ class Room:
         self.said_at = (now, said)
         return said
 
-    # ----- what a session reports -----
-
     def position(self, s: Session, level: float, delay: float | None = None, amount: float = 1.0) -> None:
         """A position of `s` arrived, `delay` seconds after it was due (None: it has no clock).  `amount` is what
         it adds to the room's rate (a token, seconds of audio)."""
@@ -371,8 +367,6 @@ class Room:
             return
         if s.id == self.heard or s.id == self.other(self.heard):
             self.listening.put_nowait((int(s.id != self.heard), piece))
-
-    # ----- the sessions -----
 
     async def forever(self, run, s: Session) -> None:
         """One seat in the room: a session, and when it ends another, until the seat is taken away."""

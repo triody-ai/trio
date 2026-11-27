@@ -106,7 +106,6 @@ def test_a_line_says_what_it_can_do_and_what_it_will_not(calls):
     what is asked beyond that is refused out loud, with a code, while the call goes on: a client that heard
     nothing back would take it that its instructions had changed, or its response had been cancelled."""
     client, server = calls
-    # The model says all a line asks of one (`calls.Duplex`), and does not say it sees.
     assert isinstance(server.served.duplex, Duplex) and not server.served.duplex.sees
     frame = {"type": "input_audio_buffer.append", "audio": base64.b64encode(FRAME).decode()}
     with client.websocket_connect("/v1/realtime") as ws:
@@ -125,7 +124,7 @@ def test_a_line_says_what_it_can_do_and_what_it_will_not(calls):
             },
         }
         can = {name for name, it_can in created["session"]["capabilities"].items() if it_can}
-        assert can == {"audio_output", "supports_overlapping_speech"}  # it speaks, and may be spoken over
+        assert can == {"audio_output", "supports_overlapping_speech"}
         ws.send_json(frame)  # audio to no call is no call's, and no error either
         ws.send_json({"type": "session.update", "session": {"instructions": ""}})
         assert ws.receive_json()["type"] == "session.updated"
@@ -139,12 +138,12 @@ def test_a_line_says_what_it_can_do_and_what_it_will_not(calls):
             told = ws.receive_json()
             assert told["type"] == "error" and told["error"]["code"] == "not_supported"
             assert (told["error"]["type"], told["error"]["retryable"]) == ("invalid_request_error", False)
-        assert "conversation.item.create" in told["error"]["message"]  # what is not known is named
+        assert "conversation.item.create" in told["error"]["message"]
         # What cannot be read is said to be that, and is no reason to drop the line.
         for unreadable in ("not json", "[]", '{"no": "type"}', '{"type": "input_audio_buffer.append", "audio": 7}'):
             ws.send_text(unreadable)
             assert ws.receive_json()["error"]["code"] == "invalid_event"
-        assert all(e["type"] != "error" for e in talk(ws))  # and the call is a call still
+        assert all(e["type"] != "error" for e in talk(ws))
         # Hung up, the line may make another call, which is a call of its own: its frames are answered.
         ws.send_json({"type": "input_audio_buffer.commit"})
         until(ws, "response.done")
@@ -195,7 +194,6 @@ def test_a_call_more_than_the_server_holds_is_refused_alone(calls):
             with pytest.raises(WebSocketDisconnect) as closed:
                 c.receive_json()
             assert closed.value.code == 1013  # try again later: here, or at another server
-        # The calls that are open did not hear of it.
         assert len(server.engine) == 2
         for ws in (a, b):
             assert all(e["type"] != "error" for e in talk(ws))
@@ -215,7 +213,7 @@ def test_a_server_that_is_leaving_tells_its_calls(calls):
         session = call(ws)["session"]["id"]
         client.portal.call(server.closing, 5.0)
         assert ws.receive_json() == {"type": "session.updated", "session": {"id": session, "closing_ms": 5000}}
-        assert all(e["type"] != "error" for e in talk(ws))  # the call goes on meanwhile
+        assert all(e["type"] != "error" for e in talk(ws))
         client.portal.call(server.closing, 0.0)
         heard = ws.receive_json()
         while heard["type"] != "error":

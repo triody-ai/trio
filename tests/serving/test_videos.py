@@ -10,7 +10,7 @@ from support.h3 import PROMPT, canvas, keyframe_pair
 diffusers = pytest.importorskip("diffusers")
 transformers = pytest.importorskip("transformers")
 av = pytest.importorskip("av")
-pytest.importorskip("diffusers.modular_pipelines.minimax_h3")  # a diffusers with MiniMax-H3 in it
+pytest.importorskip("diffusers.modular_pipelines.minimax_h3")
 
 
 @pytest.fixture(scope="module")
@@ -20,12 +20,12 @@ def service(h3_checkpoint):
 
     from starlette.testclient import TestClient
 
-    from cesium import cli, videos
+    from cesium import assembly, videos
 
     root, _ = h3_checkpoint
     a = argparse.Namespace(model=str(root), device="cpu", memory="1G", steps=3)
     largest = canvas(root, 141, 64, 64)
-    with cli.h3_engine(a, canvas(root), keyframes=True, largest=largest) as (engine, steppers):
+    with assembly.h3_engine(a, canvas(root), keyframes=True, largest=largest) as (engine, steppers):
         v = videos.Videos(engine, h3.Requests(str(root), largest), steppers[1].manifest.num_inference_steps)
         with TestClient(videos.app(v)) as client:
             yield client
@@ -92,6 +92,8 @@ def test_a_video_between_keyframes_is_posted_as_a_form(service):
 def test_what_cannot_be_made_is_refused_when_posted(service, body, why):
     r = service.post("/v1/videos", json=body)
     assert r.status_code == 400 and why in r.json()["error"]["message"], r.text
+    r = service.post("/v1/videos", content=b"{not json", headers={"Content-Type": "application/json"})
+    assert r.status_code == 400 and "not JSON" in r.json()["error"]["message"], r.text
 
 
 def test_a_cancelled_video_stops(service):

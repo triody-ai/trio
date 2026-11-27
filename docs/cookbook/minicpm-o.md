@@ -32,10 +32,9 @@ the other calls'.
 cesium serve openbmb/MiniCPM-o-4_5
 ```
 
-cesium reads what the checkpoint is from the checkpoint; there is no
-pipeline to name. `--sessions` is how many calls the server takes at
-once; one more is refused, and may try another server. A slot for each is
-set aside at startup. The default is 64:
+`--sessions` is how many calls the server takes at once, with a slot set
+aside for each at startup, as for
+[PersonaPlex](personaplex.md#serve-it). The default is 64:
 
 ```bash
 cesium serve openbmb/MiniCPM-o-4_5 --sessions 96
@@ -56,35 +55,21 @@ PCM16 at 16 kHz and hears PCM16 at 24 kHz. The first message a line sends,
 {"type": "session.created", "session": {"input_audio": {"rate": 16000, "frame": 1600}, "output_audio": {"rate": 24000}, "...": "..."}}
 ```
 
+So [PersonaPlex's client](personaplex.md#use-it) is this model's with
+three things changed. The microphone is 16 kHz. A frame is a tenth of a
+second, `2 * 1600` bytes, sent every `asyncio.sleep(0.1)`. And `voice` is
+one of this checkpoint's, or left out:
+
 ```python
-import asyncio, base64, json
-import websockets
+await ws.send(json.dumps({"type": "session.update", "session": {"instructions": "You are a patient guide."}}))
+```
 
+`examples/realtime.py` reads the rates and the frame from
+`session.created`, so it is the same program for both models. Give it a
+WAV at 16 kHz (`ffmpeg -i in.mp3 -ac 1 -ar 16000 caller.wav`):
 
-async def call(pcm16: bytes):  # 16 kHz, mono, 16-bit
-    async with websockets.connect("ws://localhost:8000/v1/realtime") as ws:
-        await ws.send(json.dumps({"type": "session.update", "session": {"instructions": "You are a patient guide."}}))
-
-        async def speak():
-            frame = 2 * 1600  # a tenth of a second
-            for i in range(0, len(pcm16), frame):
-                await ws.send(
-                    json.dumps(
-                        {"type": "input_audio_buffer.append", "audio": base64.b64encode(pcm16[i : i + frame]).decode()}
-                    )
-                )
-                await asyncio.sleep(0.1)  # as a microphone gives it
-            await ws.send(json.dumps({"type": "input_audio_buffer.commit"}))  # hang up
-
-        asyncio.ensure_future(speak())
-        async for message in ws:
-            event = json.loads(message)
-            if event["type"] == "response.output_audio.delta":
-                audio = base64.b64decode(event["delta"])  # PCM16, 24 kHz: play it
-            elif event["type"] == "response.output_audio_transcript.delta":
-                print(event["delta"], end="", flush=True)
-            elif event["type"] in ("response.done", "error"):
-                break
+```bash
+python examples/realtime.py caller.wav --out reply.wav --url http://localhost:8000
 ```
 
 The model answers a second with a second: what it says of one arrives
@@ -107,13 +92,14 @@ remembers about a seventh as many seconds.
 
 ## Request parameters
 
-All of them are in the first message, `session.update`, under `session`.
+The three fields of `session.update`, which
+[What the client sends](../serving/api.md#what-the-client-sends) has. What is this
+model's:
 
 | Field | Default | |
 |---|---|---|
-| `voice` | `HT_ref_audio` | One of the checkpoint's reference recordings (`assets/*.wav`). `GET /v1/models` lists them. |
-| `instructions` | `Streaming Omni Conversation.` | Who the model is: its system prompt. |
-| `temperature` | 0.7 | The text's sampling temperature. |
+| `voice` | `HT_ref_audio` | One of the checkpoint's reference recordings (`assets/*.wav`). |
+| `instructions` | `Streaming Omni Conversation.` | Its system prompt. |
 
 ## What was measured
 

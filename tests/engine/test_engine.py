@@ -36,7 +36,6 @@ class Counter(Stepper):
         outs = []
         for r in steps:
             assert r.kind == "autoregressive"
-            # Touch the KV pages the scheduler gave us, as a model would.
             ppc = self.kv.shape[1]
             for p in r.pages:
                 self.kv[p // ppc, p % ppc].fill_(1)
@@ -115,7 +114,6 @@ def test_a_session_is_opened_or_refused_at_the_door():
     with pytest.raises(Refused) as refused:
         knock()
     assert refused.value.args == ("closing",) and engine.room() == 0
-    # What it has seen, read in one call; and counted from here, nothing yet.
     counted = engine.counts()
     assert (counted["opened"], counted["refused"]["sessions"], counted["refused"]["closing"]) == (2, 1, 1)
     assert counted["closed"] == {"finished": 2} and counted["streams"]["count.text"]["positions"] == 4

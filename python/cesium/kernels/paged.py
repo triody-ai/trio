@@ -77,7 +77,6 @@ def _attention(
     n_blocks = tl.cdiv(L - nq + last_tok + 1, BLOCK_N)
     kn = tl.arange(0, BLOCK_N)
     for j in range(0, n_blocks):
-        # BLOCK_N keys a step, gathered from the pages they are on.
         kpos = j * BLOCK_N + kn
         k_ok = kpos < L
         page = tl.load(TABLES + b * stride_tb + kpos // TPP, mask=k_ok, other=0)

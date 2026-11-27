@@ -224,9 +224,6 @@ def units_of(text: list[tuple[float, int]], t: mo.Tokens) -> list[tuple[float, l
     return units
 
 
-# ----- check -----
-
-
 def check(a) -> None:
     call = torch.load(a.call, weights_only=False)
     assert call["greedy"], "the vendor's call was drawn, not greedy: nothing to hold cesium to"
@@ -330,9 +327,6 @@ def check(a) -> None:
         a.out.write_text(json.dumps({**out, "said": said}, indent=1) + "\n")
     # In the vendor's own precision the call is the vendor's, or this fails; in another it is a reading.
     raise SystemExit(0 if out["token_for_token"] or a.dtype != call["dtype"] else 1)
-
-
-# ----- calls -----
 
 
 def starts(n: int, period: float) -> list[float]:

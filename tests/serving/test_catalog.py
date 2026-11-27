@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from cesium import catalog, cli
+from cesium import assembly, catalog, cli
 from cesium.bench.workload import HERE
 from cesium.models import loader
 
@@ -83,6 +83,14 @@ def test_the_command_line_reads_the_table(tmp_path, capsys):
     assert str(e.value).startswith("cesium: cesium does not know how to serve")
 
 
+def test_a_dit_as_diffusers_ships_it_is_told_how_to_be_served(tmp_path):
+    """The repository the dit row is tried with holds pickled weights: asked to serve it, cesium says the two
+    commands that do, and not that it does not know the model."""
+    shipped = ("scheduler/scheduler_config.json", "transformer/diffusion_pytorch_model.bin")
+    with pytest.raises(loader.Unavailable, match="cesium convert-dit .* --out ./dit-xl-2-256\n  cesium serve"):
+        catalog.find(checkpoint(tmp_path / "DiT-XL-2-256", None, *shipped))
+
+
 def test_ready_says_where_to_go(capsys):
     import argparse
 
@@ -122,8 +130,8 @@ def test_a_server_takes_the_devices_its_row_spreads_over(monkeypatch, gpus, expe
     monkeypatch.setattr(torch.cuda, "device_count", lambda: gpus)
     monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
     for pipeline, device in expected.items():
-        assert cli._device(None, catalog.BY[pipeline].devices) == device
-    assert cli._device("cuda:3", catalog.BY["h3"].devices) == "cuda:3"
+        assert assembly.device(None, catalog.BY[pipeline].devices) == device
+    assert assembly.device("cuda:3", catalog.BY["h3"].devices) == "cuda:3"
 
 
 def test_a_row_the_api_serves_says_what_a_server_of_it_is_made_of():

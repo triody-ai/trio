@@ -28,23 +28,21 @@ It downloads the weights, loads them, warms up, and says:
 
 ## 2. Use it
 
-**In a browser.** The [playground](playground.md) is a program of its own
-that serves the pages and talks to the server as any client does. In a
-clone of the repository, in another terminal:
+**In a browser.** The server has no page of its own. The
+[playground](playground.md) is a program beside it, in the repository and
+not in the wheel. In a clone, in another terminal:
 
 ```bash
 python playground/app.py --api-base http://localhost:8000
 ```
 
-Open <http://localhost:7860>. The page is whatever the model is: a
-conversation for a text model, a conversation that answers aloud for an
-omni model, a call for a full-duplex one, a video that plays while it is
-made.
+Open <http://localhost:7860>. The page becomes
+[what the model is](playground.md#what-the-page-is).
 
 **With curl.** The line after `try` is a first request; paste it.
 
 **With OpenAI's client.** The server speaks OpenAI's API, so the client you
-already have works. Point it at the server:
+already have works (`pip install openai`). Point it at the server:
 
 ```python
 from openai import OpenAI
@@ -71,22 +69,29 @@ cesium bench llm Qwen/Qwen2.5-0.5B-Instruct --url http://localhost:8000
 ```
 
 It drives the server with more and more sessions at once and reports the
-most it kept on time, where the time before the first position went, and
-TTFT, TPOT and RTF read from the same records. Without `--url` it starts a
-server of its own, as `cesium serve` would.
+most it kept on time, and TTFT, TPOT and RTF read from the same records.
+Without `--url` it starts a server of its own, as `cesium serve` would, and
+then also says where the time before the first position went and what a
+batch of each stepper costs. On a GPU, stop the server you have first: the
+second would find the card's memory taken.
+[Fitting your machine](../serving/deploy.md) has the flags.
 
 ## 4. Serve what you came for
 
 The same command serves everything else. Each has a page in the cookbook,
-with what it needs and what was measured:
+with what it needs and what was measured. Most need a library beside
+`cesium-engine` ([Installation](installation.md#pip) lists them), and the
+page says which:
 
 | You want | Serve | Page |
 |---|---|---|
 | A voice that listens while it talks | `cesium serve nvidia/personaplex-7b-v1` | [PersonaPlex](../cookbook/personaplex.md) |
+| One that also sees, through a camera | `cesium serve openbmb/MiniCPM-o-4_5` | [MiniCPM-o](../cookbook/minicpm-o.md) |
 | A model that answers aloud | `cesium serve Qwen/Qwen3-Omni-30B-A3B-Instruct` | [Qwen3-Omni](../cookbook/qwen3-omni.md) |
-| One that hears and sees, too | `cesium serve Qwen/Qwen2.5-Omni-3B` | [Qwen2.5-Omni](../cookbook/qwen-omni.md) |
+| One that takes clips and pictures, too | `cesium serve Qwen/Qwen2.5-Omni-3B` | [Qwen2.5-Omni](../cookbook/qwen-omni.md) |
 | Text | `cesium serve <any supported LLM>` | [Text models](../cookbook/llm.md) |
 | Text to speech | `cesium serve unsloth/orpheus-3b-0.1-ft` | [Orpheus](../cookbook/orpheus.md) |
+| Images, from an ImageNet class | `cesium serve ./dit-xl-2-256`, a directory `cesium convert-dit` wrote | [DiT](../cookbook/dit.md) |
 | Video with sound | `cesium serve MiniMaxAI/MiniMax-H3` | [MiniMax-H3](../cookbook/h3.md) |
 
 To fit a model to a particular machine (which GPUs, how much of each, how

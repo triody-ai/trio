@@ -93,12 +93,10 @@ impl Window {
             None => 1,
         };
         let (_, reads) = input_reader(&session.pipeline, n);
-        let writer_stopped = session.pipeline.writer(reads).is_some_and(|w| {
-            session.nodes[w]
-                .autoregressive()
-                .and_then(|node| node.reading.as_ref())
-                .is_some_and(|r| r.stopped)
-        });
+        let writer_stopped = session
+            .pipeline
+            .writer(reads)
+            .is_some_and(|w| session.nodes[w].stopped());
         (pending >= step || end.is_some() || (pending > 0 && writer_stopped))
             && main.credit() >= room
     }

@@ -213,7 +213,6 @@ pub(crate) struct Step {
     pub node: usize,
     /// How its node advances: "autoregressive" | "window" | "denoise"
     pub kind: String,
-    // autoregressive
     pub tokens: Vec<i32>,
     pub start: u64,
     /// The page table from `base` on: position `p` is in `pages[(p - base) / tokens_per_page]`.
@@ -242,7 +241,6 @@ pub(crate) struct Step {
     pub cut: bool,
     /// Tokens a decode step may sample in this batch, one after another.
     pub decode_steps: u32,
-    // denoise
     pub denoise_step: u32,
     pub num_inference_steps: u32,
     pub cond: Option<Py<PyAny>>,
@@ -399,8 +397,6 @@ impl PyScheduler {
         })
     }
 
-    // ----- memory -----
-
     /// Add a pool of memory (another device).  Returns its id.
     fn pool(&mut self, bytes: usize) -> usize {
         self.inner.arena.pool(bytes)
@@ -447,10 +443,6 @@ impl PyScheduler {
         self.inner.arena.free_all(class, &pages)
     }
 
-    // ----- steppers -----
-
-    /// A stepper, and how it advances: `autoregressive`; or a window, `stride` positions a step with
-    /// `lookback` before them and a first step of `first`; or `steps` steps of denoising.  Exactly one.
     /// Register a stepper by its manifest: any object that says what `cesium.stepper.Manifest` says, by the
     /// same names.  What a manifest says in bytes the engine has made page classes of (`kv_class`,
     /// `state_class`, `emit_class`), and `worker` is what runs it.  A field is read here by its name and
@@ -528,7 +520,6 @@ impl PyScheduler {
         advance
             .check()
             .map_err(|e| PyValueError::new_err(format!("stepper {name}: {e}")))?;
-        // The pages of resident state a session holds, of the class the engine made for them.
         let state_pages = state_class.zip(state_pages.map(|(_, pages)| pages));
         Ok(self.inner.register(Manifest {
             name,
@@ -583,8 +574,6 @@ impl PyScheduler {
         self.inner.predict(stepper, asked)
     }
 
-    // ----- sessions -----
-
     /// `prompts`, `sampling` and `conds` are keyed by node, `clocks` and `inputs` by stream: by name.
     #[pyo3(signature = (id, pipeline, prompts, sampling=None, clocks=None, conds=None, now_ns=0, inputs=None))]
     #[allow(clippy::too_many_arguments)]
@@ -607,7 +596,6 @@ impl PyScheduler {
             sampling_from_py(v.cast::<PyDict>()?)
         })?;
         let conds = by_index(conds, node, "node", payload_from_py)?;
-        // A clock is (start_ns, rate, lead_ns); None dates nothing, and one with no start starts with the world.
         let mut paced = Vec::new();
         let clocks = by_index(clocks, stream, "stream", clock_from_py)?
             .into_iter()
@@ -717,8 +705,6 @@ impl PyScheduler {
     fn __len__(&self) -> usize {
         self.inner.len()
     }
-
-    // ----- the loop -----
 
     fn schedule(&mut self, py: Python<'_>, now_ns: u64) -> PyResult<Vec<Py<Batch>>> {
         self.inner

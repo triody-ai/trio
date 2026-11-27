@@ -69,13 +69,12 @@ async def realtime(server: Server, ws: WebSocket):
     the model speaks.  Full duplex: both flow at once.
     `input_audio_buffer.commit` ends the call; so does hanging up."""
     if server.served.duplex_pipeline is None:
-        await ws.close(code=1008, reason="server has no full-duplex model")
-        return
+        return await front.hang_up(ws.receive, ws.send, "server has no full-duplex model")
     await ws.accept()
     line = Line(server, ws)
     await line.greet()
     try:
-        while ws.application_state == WebSocketState.CONNECTED:  # until the server hangs up, or the client does
+        while ws.application_state == WebSocketState.CONNECTED:
             if not await line.read(await ws.receive_text()):
                 return
     except WebSocketDisconnect:

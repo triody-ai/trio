@@ -68,7 +68,7 @@ def test_generation_round_trip():
     outputs = [e for e in events if e[0] == "output"]
     assert len(outputs) == 3
     assert outputs[0] == ("output", 1, "lm.text", 0, 1, ("tokens", [9]))
-    first = outputs[0]  # a tuple still, and its places have names
+    first = outputs[0]
     assert (first.kind, first.session, first.stream, first.pos, first.len, first.data) == (
         "output",
         1,

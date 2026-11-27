@@ -331,8 +331,6 @@ impl Arena {
         }
     }
 
-    // ----- content index ---------------------------------------------------
-
     /// Remember `pages` under `hash`.  The index takes its own reference.
     pub fn insert(&mut self, hash: u64, class: ClassId, pages: &[PageId]) {
         if self.index.contains_key(&hash) {
@@ -497,7 +495,6 @@ mod tests {
         let big = a.class("latent", 2 * MB);
         let small = a.class("kv", MB);
         let s = a.alloc(small, 8).unwrap();
-        // Free everything except one page in the first slab.
         a.free_all(small, &s[1..]);
         assert_eq!(a.alloc(big, 3).unwrap().len(), 3);
         assert_eq!(a.alloc(big, 1), Err(OutOfMemory));

@@ -457,7 +457,7 @@ def _ditbench(model: str) -> dict:
     torch.manual_seed(0)
     out, ref = {"gpu": torch.cuda.get_device_name()}, {}
     for dtype in (torch.float32, torch.bfloat16):
-        engine = Engine("cuda", memory=6 << 30)  # an Apart thread keeps an engine alive: room for both
+        engine = Engine("cuda", memory=6 << 30)
         wav = Token2Wav(model, dit_dtype=dtype)
         engine.add(wav)
         name = wav.names[0]
