@@ -12,11 +12,10 @@ prompt is a class number, not text.
 
 - **A GPU.** On an A40, DiT-XL/2 renders a 256×256 picture in 0.8 s.
   Other cards were not measured.
-- **`diffusers`, beside `cesium-engine`.** The VAE is its class, and no
-  extra brings it yet:
+- **The `dit` extra.** The VAE is `diffusers`' class:
 
     ```bash
-    pip install cesium-engine diffusers
+    pip install 'cesium-engine[dit]'
     ```
 
 - **The checkpoint, converted.** `facebook/DiT-XL-2-256` ships pickled

@@ -25,6 +25,10 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8", "pytest-xdist>=3", "pre-commit>=4", "httpx>=0.27", "websockets>=12", "python-multipart>=0.0.9", "transformers>=4.45", "maturin>=1.7", "diffusers>=0.42.1", "accelerate", "av", "aiortc>=1.9,<2"]
 tts = ["snac>=1.2"]
+# The vocoder and the encoders of the Qwen omni models are transformers' modules, run as they are.
+omni = ["transformers>=4.45"]
+# The VAE that turns a DiT's latents into a picture is diffusers'.
+dit = ["diffusers>=0.42.1"]
 # Mimi, the codec a full-duplex call is heard and spoken through, is kyutai's; aiortc is WebRTC, the wire a
 # browser calls over (/v1/realtime/calls), and multipart is how an offer may come with its session.
 duplex = ["moshi>=0.2.13", "sentencepiece>=0.2", "aiortc>=1.9,<2", "python-multipart>=0.0.9"]

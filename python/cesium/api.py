@@ -529,7 +529,11 @@ async def webrtc(server: Server, request: Request):
     try:
         from . import rtc
     except ImportError:
-        return refuse("calls over WebRTC need aiortc: pip install 'cesium-engine[duplex]'", 501)
+        return refuse(
+            "calls over WebRTC need aiortc, which the extra of a model that takes calls brings: "
+            "pip install 'cesium-engine[duplex]' or 'cesium-engine[minicpm-o]'",
+            501,
+        )
     return await rtc.offer(server, request)
 
 

@@ -17,12 +17,11 @@ Text, speech and pictures in; text and speech out.
   ([bench/results/ruler](https://github.com/justkyriecai/cesium/tree/main/bench/results/ruler)).
   Text is on time on both. Larger cards were not measured with this
   model.
-- **`transformers`, beside `cesium-engine`.** token2wav, the encoder and
-  the feature extractor that reads a clip are built from its classes, and
-  no extra brings it yet:
+- **The `omni` extra.** token2wav, the encoder and the feature extractor
+  that reads a clip are built from `transformers`' classes:
 
     ```bash
-    pip install cesium-engine transformers
+    pip install 'cesium-engine[omni]'
     ```
 
 ## Serve it

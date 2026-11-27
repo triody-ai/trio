@@ -58,7 +58,9 @@ the message gives:
 |---|---|
 | PersonaPlex | `pip install 'cesium-engine[duplex]'` |
 | MiniCPM-o | `pip install 'cesium-engine[minicpm-o]'` |
+| Qwen3-Omni, Qwen2.5-Omni | `pip install 'cesium-engine[omni]'` |
 | Orpheus | `pip install 'cesium-engine[tts]'` |
+| DiT | `pip install 'cesium-engine[dit]'` |
 | MiniMax-H3 | `pip install 'cesium-engine[h3]'` |
 
 ### `N GiB of weights do not fit what is left of cuda:0's arena (M GiB in all)`

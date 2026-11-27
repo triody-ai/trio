@@ -17,11 +17,11 @@ for this model yet.
   ([bench/results/qwen3-omni](https://github.com/justkyriecai/cesium/tree/main/bench/results/qwen3-omni)).
   It also runs on one card; the one-card run that is kept was on an H200.
   Smaller cards were not measured.
-- **`transformers`, beside `cesium-engine`.** code2wav is built from its
-  class and the tokenizer is read through it, and no extra brings it yet:
+- **The `omni` extra.** code2wav is built from `transformers`' class and
+  the tokenizer is read through it:
 
     ```bash
-    pip install cesium-engine transformers
+    pip install 'cesium-engine[omni]'
     ```
 
 ## Serve it

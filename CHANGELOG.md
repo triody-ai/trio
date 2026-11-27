@@ -108,6 +108,14 @@ Qwen3.5 and Qwen3.8 run fla's gated-delta-rule kernels on a card where
 `flash-linear-attention` is installed. They were registered behind the
 torch references and never selected.
 
+Every model that needs a library cesium does not install has an extra
+that brings it: `cesium-engine[omni]` for Qwen3-Omni and Qwen2.5-Omni
+(transformers) and `cesium-engine[dit]` for DiT (diffusers) are new, and a
+server asked for one of them without it says so in a line before it loads
+anything, where it stopped with `ModuleNotFoundError`. The Docker image
+has every extra: it serves MiniCPM-o and takes a call over WebRTC, which
+it did not.
+
 For anyone upgrading: `Engine.submit` and `cesium.plan`, which have warned
 since 0.9.0, are gone. They are `Engine.open` and `cesium.pipeline`.
 
