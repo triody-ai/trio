@@ -42,7 +42,7 @@ fn setup(window: u64) -> (Scheduler, ClassId, Pipeline) {
 fn a_prompt_of_pages_comes_from_upstream_then_one_page_per_step() {
     let (mut s, page_class, p) = setup(16);
     let mut prompts = HashMap::new();
-    prompts.insert(0, Payload::Tokens(vec![1, 2, 3, 4, 5])); // 5 prompt tokens
+    prompts.insert(0, Payload::Tokens(vec![1, 2, 3, 4, 5]));
     prompts.insert(1, Payload::Tokens(vec![-1; 6])); // downstream prompt: 5 prompt vectors + the first reply vector
     let mut sampling = HashMap::new();
     sampling.insert(
@@ -441,7 +441,7 @@ fn a_given_stream_reaches_an_encoder_whose_pages_fill_a_prompts_placeholders() {
         name: "upstream".into(),
         kv_class: Some(kv),
         tokens_per_page: 4,
-        max_num_batched_tokens: 3, // the prompt takes two chunks
+        max_num_batched_tokens: 3,
         max_batch_size: 8,
         emit_extra: 2,
         decode_steps: 1,
@@ -791,7 +791,6 @@ fn a_given_stream_stays_open_and_its_reader_keeps_up_until_it_closes() {
     )
     .unwrap();
     assert!(s.schedule(0).is_empty(), "nothing has come yet");
-    // Elements come one at a time, and the encoder takes each as it comes.
     for frame in 0..3u64 {
         s.append(1, mic, &[(Payload::Bytes(vec![frame as u8]), 1)], 0)
             .unwrap();
@@ -975,7 +974,6 @@ fn a_call_is_dated_by_when_its_first_frame_is_given() {
         assert_eq!(s.append(1, mic, &frame, now as u64), Ok(None));
     }
     assert_eq!(s.sessions[&1].streams[mic].clock.unwrap().start_ns, start);
-    // A rate that is none is refused.
     assert!(s.pace(1, mic, 0.0, 0).is_err());
 }
 
@@ -2322,7 +2320,6 @@ fn a_second_outputs_window_holds_its_writer_back() {
         HashMap::new(),
     )
     .unwrap();
-    // Run only the upstream: 3 prompt positions + 3 decode feeds fill the window of 6.
     let mut upstream_launches = 0;
     for _ in 0..10 {
         let batches = s.schedule(0);

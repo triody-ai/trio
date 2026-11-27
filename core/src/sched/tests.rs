@@ -632,7 +632,6 @@ fn two_dated_prompts_costing(due_ns: u64, fixed: f64, per_row: f64) -> Scheduler
     let (mut s, _, _) = sched(8, 64);
     for round in 0..4 {
         for k in 1..=12u64 {
-            // Rows of one token or of three, so the fit can tell a row's cost from a step's.
             let r = Resource {
                 rows: k,
                 tokens: 2 * k,
@@ -1269,7 +1268,6 @@ fn truncate_rolls_back_generation_and_consumers() {
         HashMap::new(),
     )
     .unwrap();
-    // Prefill + 4 decodes; the window consumes the first 2 tokens.
     for _ in 0..6 {
         for l in s.schedule(0) {
             let outs = l
