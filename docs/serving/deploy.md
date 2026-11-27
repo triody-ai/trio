@@ -18,7 +18,7 @@ spreads over, starting from the first:
 
 | Model | Devices it takes |
 |---|---|
-| Text models, Qwen2.5-Omni, PersonaPlex, Orpheus, DiT | one |
+| Text models, Qwen2.5-Omni, PersonaPlex, MiniCPM-o, Orpheus, DiT | one |
 | Qwen3-Omni | two, when the machine has them: the thinker on the first, the talker and code2wav on the second |
 | MiniMax-H3 | all of them: the transformer and the decoder split over every one |
 
@@ -69,19 +69,12 @@ later.
 ## Sessions at once
 
 A server keeps the sessions it has on time, and refuses the one it could
-not: a session is let in at the door, or told why not, and one that is
-refused changes nothing for the ones that are open. Refused, a request
-gets a 503 and a call an `error` and a close with code 1013; both say why
-in a word ([the API](api.md#refused-at-the-door)). The answer to each is
-another server, or this one a little later.
+not, at the door, with the reason in a word:
+[the API](api.md#refused-at-the-door) has the reasons and what the one
+refused is told. This section is what decides each.
 
-| Reason | The door refuses when |
-|---|---|
-| `sessions` | As many sessions are open as `--sessions` says. |
-| `memory` | A call's memory is not there. |
-| `late` | With the call, the calls that are open would be late. |
-
-`--sessions` is how many sessions may be open at once:
+`--sessions` is how many sessions may be open at once; one more is
+refused, `sessions`:
 
 ```bash
 cesium serve Qwen/Qwen3-Omni-30B-A3B-Instruct --sessions 32
@@ -93,17 +86,17 @@ slot aside for every call at startup, so it has a number always: 64
 unless said. [`cesium bench`](#how-many-sessions-the-machine-holds) finds
 the number a machine keeps on time.
 
-The other two reasons need no flag, and are for calls: a session the
-world is still feeding, a microphone that stays open. Such a session
-cannot wait for what it needs as a prompt can, so it is let in only with
-it:
+The other two reasons, `memory` and `late`, need no flag, and are for
+calls: a session the world is still feeding, a microphone that stays
+open. Such a session cannot wait for what it needs as a prompt can, so
+it is let in only with it:
 
 - **Memory.** A call's memory has a bound, the model's context, and all
   of it is counted at the door with all that the open calls may still
   take. A call that is let in is never short of memory for another's
   sake, and never preempted. A call may last as long as it likes, so the
   bound is a whole context: for PersonaPlex 2.7 minutes of KV, about a
-  gigabyte. A server that says how long a call may last
+  gigabyte. A PersonaPlex server that says how long a call may last
   (`--max-session-seconds`) owes a call only that much, and holds more
   of them: a call of a minute is a third of the memory.
 - **Time.** The calls of a frame time are one batch, and a batch that
@@ -118,15 +111,12 @@ it:
 
 ### How long a call may hold its slot
 
-A call holds a slot while it is open, and three kinds held theirs for
-nobody. Each is ended, and what ends it is [said to it](api.md#a-calls-errors)
-where it is there to hear:
-
-| | Default | |
-|---|---|---|
-| `--idle-timeout` | 300 s | A line that sends no audio this long is hung up on. 0: any. |
-| `--max-session-seconds` | none | A call that has lasted this long is told, and hung up on once the model has been heard out. A call is then let in with the memory of that long and no more, so a server of short calls holds more of them. |
-| (no flag) | 2 s | A call that leaves this much of what the model said unread has stopped listening, and is let go of. |
+A call holds a slot while it is open, and may not hold it for nobody.
+`--idle-timeout` (300 s; 0: any) is how long a line may send no audio,
+and `--max-session-seconds` (none unless said) how long a call may last;
+a call that leaves two seconds of what the model said unread has stopped
+listening. Each is ended, and [the API](api.md#a-calls-errors) has what
+it is told and how its socket closes.
 
 `--max-num-batched-tokens` (8192 by default) is how many tokens one batch
 of a language model may hold, as in vLLM.
@@ -155,7 +145,8 @@ cesium serve <model> --ssl-keyfile key.pem --ssl-certfile cert.pem
 
 With `--api-key`, everything under `/v1` is asked for with it
 (`Authorization: Bearer <key>`, which is what OpenAI's clients send as
-`api_key`), and is a 401 without. The probes and `/metrics` are not under
+`api_key`): without it a request is a 401, and a call's socket is
+refused (HTTP 403). The probes and `/metrics` are not under
 `/v1` and ask for none: what watches a server is not what uses it. It is
 one key for the whole server, a lock on a door that is not on the open
 internet; who may come in, how often, and what each may do are
@@ -168,8 +159,6 @@ own (7860), and carries the server's key for its pages
 microphone only on `localhost` or over HTTPS, so its page for a
 full-duplex model needs one of the two. `cesium bench --url` reads the
 key from `CESIUM_API_KEY`.
-
-`GET /health` answers once the model is loaded and warm.
 
 ## Stopping a server
 
@@ -223,27 +212,23 @@ cesium bench llm Qwen/Qwen2.5-1.5B-Instruct        # or one you name
 cesium bench personaplex --url http://localhost:8000   # a server already running
 ```
 
-It prints one line, and why:
+It prints a line for every number of sessions it tries, and then the
+answer:
 
 ```text
-Qwen/Qwen2.5-0.5B-Instruct · NVIDIA L4 · 186 sessions on time (chat; 176 tight, 192 loose)
+Qwen/Qwen2.5-0.5B-Instruct · 1x NVIDIA L4 · 186 sessions on time (chat; 176 tight, 192 loose)
 ```
 
 A session is on time when every position of its output came by the time
 its clock said: a token, a chunk of audio, a frame of a call. The three
-numbers are the same run read at three tolerances.
+numbers are the same run read at three tolerances. Under the answer is
+why: each stream's time to its first position and between positions,
+and, when it started the server itself, where a lone session's first
+position went, the number a replay of the run predicts, and what a batch
+of each stepper costs.
 
-| Flag | |
-|---|---|
-| `--url` | Measure a server already running, cesium's or any engine's that speaks the same API, instead of starting one. |
-| `--workload` | A name from `cesium/bench/workloads` (`chat`, `spoken-chat`, `speech`, `image`, `call`, `call-spread`, `call-hour`, `barge-in`), or a file. |
-| `--most` | Stop looking for capacity here. 256 by default. |
-| `--levels 1,32,64` | Run these numbers of sessions instead of searching. |
-| `--repeats` | Run every level this many times. |
-| `--out result.json` | Write the records, the readings, the workload's hash, the commit and the hardware. |
-| `--warmed` | The server at `--url` has answered already: send no session to warm it. |
-| `--device` | As for `serve`. |
-
-Pipelines with a workload: `llm`, `qwen3-omni`, `qwen-omni`,
-`personaplex`, `orpheus`, `dit`. Numbers are single runs unless you ask
-for repeats; differences under about 10% are noise.
+`cesium bench --help` lists the flags and the pipelines it measures.
+`--workload` takes a file, or a name from `cesium/bench/workloads`:
+`chat`, `spoken-chat`, `speech`, `image`, `call`, `call-spread`,
+`call-hour`, `barge-in`. Numbers are single runs unless you ask for
+repeats (`--repeats`); differences under about 10% are noise.
