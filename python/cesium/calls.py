@@ -14,6 +14,8 @@ import base64
 import json
 import math
 import time
+from collections.abc import Callable
+from typing import Protocol, runtime_checkable
 
 from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
 
@@ -23,6 +25,40 @@ from .server import SHOWN_S, Server, Session, _audio, _error, _lm, _say
 
 #: Seconds of what the model said that a call may leave unread before it is taken to have stopped listening.
 LAG_S = 2.0
+
+
+@runtime_checkable
+class Duplex(Protocol):
+    """What a line asks of the model on it, and all it asks: a model that takes calls says these, by these
+    names (`Served.duplex`).  It imports nothing of this module to do so."""
+
+    #: A frame of its voice leaves for every frame of microphone, on the microphone's clock; or it takes
+    #: turns, speaks when it has something to say, and can be asked to stop (`response.cancel`).
+    paced: bool
+    #: A call may show it what a camera shows (`Sees`).
+    sees: bool
+    #: What a call may ask of it, in the words voice-agent frameworks ask in (LiveKit's RealtimeCapabilities).
+    capabilities: dict
+    #: The tokens of its text that are no word: a transcript leaves them out.
+    wordless: frozenset
+
+    def open(self, voice: str, instructions: str = "") -> tuple[dict, dict, dict]:
+        """A call in `voice`, the model told it is `instructions`: the prompts, the sampling and the conds it
+        is opened with, each by the stepper it is for.  A ValueError says what is wrong with the asking."""
+
+    def words(self) -> Callable[[int], str | None]:
+        """A call's reader of its text: given each token it says, the words that token completes, if any."""
+
+
+@runtime_checkable
+class Sees(Protocol):
+    """What a line asks besides of a model that sees: what a camera sent, made the frame its eye reads."""
+
+    def frame(self, image: bytes) -> bytes:
+        """An image as an event carries one (a JPEG, a PNG)."""
+
+    def picture(self, pixels) -> bytes:
+        """A frame of a video track, [height, width, 3] of uint8."""
 
 
 async def realtime(server: Server, ws: WebSocket):

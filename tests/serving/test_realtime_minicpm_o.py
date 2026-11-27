@@ -13,6 +13,7 @@ import torch
 from starlette.testclient import TestClient
 
 from cesium.api import create_app
+from cesium.calls import Duplex, Sees
 from cesium.models import minicpm_o as mo
 from cesium.models.minicpm_o import call as line
 from cesium.server import Server
@@ -76,6 +77,8 @@ def test_a_line_says_the_two_rates_and_the_first_voice_is_read(calls):
     are; the first of them was read when the server started, by the ear for the backbone and for what
     speaks."""
     client, server = calls
+    # The model says all a line asks of one, and of one that sees (`calls.Duplex`, `calls.Sees`).
+    assert isinstance(server.served.duplex, Duplex) and isinstance(server.served.duplex, Sees)
     with client.websocket_connect("/v1/realtime") as ws:
         session = ws.receive_json()["session"]
     assert session["input_audio"] == {"rate": 16000, "frame": 1600} and session["output_audio"] == {"rate": 24000}

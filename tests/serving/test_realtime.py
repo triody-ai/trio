@@ -10,6 +10,7 @@ from starlette.websockets import WebSocketDisconnect
 
 pytest.importorskip("moshi")
 
+from cesium.calls import Duplex
 from cesium.front import REFUSALS
 from cesium.models import moshi as pp
 from cesium.pipeline import Pipeline
@@ -105,6 +106,8 @@ def test_a_line_says_what_it_can_do_and_what_it_will_not(calls):
     what is asked beyond that is refused out loud, with a code, while the call goes on: a client that heard
     nothing back would take it that its instructions had changed, or its response had been cancelled."""
     client, server = calls
+    # The model says all a line asks of one (`calls.Duplex`), and does not say it sees.
+    assert isinstance(server.served.duplex, Duplex) and not server.served.duplex.sees
     frame = {"type": "input_audio_buffer.append", "audio": base64.b64encode(FRAME).decode()}
     with client.websocket_connect("/v1/realtime") as ws:
         created = ws.receive_json()
