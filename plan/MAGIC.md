@@ -1,105 +1,105 @@
-# cesium-magic：Mac 上的 Live Intelligence
+# cesium-magic: Live Intelligence on a Mac
 
-2026-11-25 · 分支 `demo` · 第一版在 `magic/`，见文末「做到哪了」
+2026-11-25 · branch `demo` · the first version is in `magic/`; see "Progress" at the end
 
-标记：**[核]** 对着原文或代码核过。**[估]** 自己推的，没实测。**[未核]** 没查过。
+Marks: **[checked]** checked against the source or the code. **[estimate]** my own reasoning, not measured. **[unchecked]** not looked up.
 
-## 一句话
+## Summary
 
-按一下键，跟你的 Mac 说话。它看得见你的屏幕和你指的地方，用声音回答，你可以随时打断。
+Press a key and talk to your Mac. It sees your screen and where you are pointing, answers aloud, and you can interrupt it at any time.
 
-## 为什么做
+## Why
 
-cesium 发布时有两类人要打动，各要一样东西：
+A cesium release has to convince two groups, and each wants something different:
 
-| 谁 | 要什么 | 靠什么 |
+| Who | Wants | Given by |
 |---|---|---|
-| 专业用户，在生产上背书 | 一张卡上多少路会话准时 | benchmark（`plan/FIRST-DEMO.md`、`plan/BENCH.md`） |
-| 普通开发者、产品爱好者，给 star | 亲手感到 Live Intelligence 是什么 | cesium-magic |
+| Professional users, who vouch for it in production | How many sessions one card keeps on time | The benchmark (`plan/FIRST-DEMO.md`, `plan/BENCH.md`) |
+| Ordinary developers and product enthusiasts, who give stars | To feel for themselves what Live Intelligence is | cesium-magic |
 
-cesium-magic 不证明并发，只证明 Live Intelligence 这件事。
+cesium-magic does not prove concurrency. It only shows what Live Intelligence is.
 
-对产品的要求来自一篇文章里的三个词：Less Prompt（输入更少、更不像提示词）、More Results（结果的信息量够大）、More Connect（结果和我有关）。落到这里就是：用户不写提示词，屏幕上的东西和他指的地方就是上下文。
+The product requirements come from three phrases in an article: Less Prompt (less input, and less like a prompt), More Results (answers carry enough information), More Connect (answers are about me). Here that means the user writes no prompt: what is on the screen and where the user points are the context.
 
-## 发布版做什么
+## What the release does
 
-只做一个通用能力，不切场景。面试、讲图表、读论文、看视频时提问，都是用户拿它去做的事，放进演示视频当镜头，不做成功能。
+One general ability, not split into scenarios. Asking questions during an interview, while explaining a chart, reading a paper or watching a video are things users do with it; they go into the demo video as shots and are not built as features.
 
-这个能力分三级，发布版做第一级：
+The ability has three levels. The release does the first:
 
-| 级别 | 它能做什么 | 什么时候 |
+| Level | What it does | When |
 |---|---|---|
-| 说 | 看着屏幕，和你实时语音对话 | 发布版 |
-| 指 | 一边说，一边在屏幕上指给你看 | 之后。要模型能输出位置 [未核] |
-| 做 | 一边听你说，一边替你操作 Mac，做错了一句话打断 | 最后。实时操作界面的模型还不可靠 [估] |
+| Talk | Looks at the screen and holds a live voice conversation with you | Release |
+| Point | Points at things on the screen while it talks | Later. Needs a model that can output positions [unchecked] |
+| Do | Operates the Mac for you while it listens, and stops when you say it got something wrong | Last. Models that operate a UI in real time are not yet reliable [estimate] |
 
-### 和 Voxt 的区别
+### How it differs from Voxt
 
-Voxt 在 sglang-omni 仓库的 `Voxt/` 里，是一个独立的 Mac app [核]：听写、翻译、改写（选中文字后说「explain this」，答案在卡片里）、笔记、会议。它的动作是「按一下、说、再按一下」，结果是一段文字。
+Voxt is a separate Mac app in `Voxt/` in the sglang-omni repository [checked]: dictation, translation, rewriting (select text and say "explain this", and the answer appears in a card), notes and meetings. Its interaction is "press, speak, press again", and the result is a piece of text.
 
-cesium-magic 的结果是一场对话：它出声，能被打断，看得见屏幕。领域有重叠，东西不是同一种。听写不是主打，不在那里拼。
+The result of cesium-magic is a conversation: it speaks, it can be interrupted, and it sees the screen. The two overlap in area but are different things. Dictation is not the focus, and cesium-magic does not compete there.
 
-## 交互
+## Interaction
 
-- 按一下键开始，再按一下或 Esc 结束。中间麦克风一直开着。
-- 不用「按住说话」：那是对讲机，全双工的好处（随口应一声、直接开口打断）就没了。
-- 代价是隐私感弱，所以岛上的状态必须一眼看得见。
+- Press a key to start; press it again or press Esc to end. The microphone stays open in between.
+- No push-to-talk: that makes it a walkie-talkie and loses what full duplex gives (a quick "mm-hm", interrupting just by speaking).
+- The cost is a weaker sense of privacy, so the state on the island must be visible at a glance.
 
-### 岛
+### The island
 
-岛只放有实时状态的东西，思路照苹果的灵动岛。
+The island shows only things with live state, following Apple's Dynamic Island.
 
-| 时刻 | 岛上是什么 |
+| Moment | What the island shows |
 |---|---|
-| 空闲 | 什么都没有，刘海就是刘海 |
-| 接通中 | 从刘海展开一小条，很轻的呼吸动画 |
-| 通话中 | 两段波形，左边是你，右边是它 |
-| 它在看屏幕 | 多一个小标记：画面正在被送出去 |
-| 被拒绝或断线 | 一行字说明原因，几秒后收回 |
-| 结束 | 收回刘海 |
+| Idle | Nothing; the notch is just the notch |
+| Connecting | A small strip opens out of the notch, with a faint breathing animation |
+| In a call | Two waveforms: you on the left, the model on the right |
+| The model is looking at the screen | An extra small mark: the picture is being sent |
+| Refused or disconnected | One line with the reason, withdrawn after a few seconds |
+| Ended | Back into the notch |
 
-鼠标移上去再展开一层：连的是哪台服务器、它的运行状态（`/ready`、`/metrics`）、通话时长、有没有迟到的帧。用量放设置页。
+Hovering opens one more level: which server it is connected to, the server's state (`/ready`, `/metrics`), the call's duration, and whether any frames were late. Usage goes on the settings page.
 
-「被拒绝」是 cesium 特有的：服务器的承诺是准时，否则拒绝（`plan/PRODUCTION.md`）。岛上老实说出来。
+"Refused" is specific to cesium: the server promises to be on time or to refuse (`plan/PRODUCTION.md`). The island says so plainly.
 
-### 观感
+### Look
 
-乔布斯的标准。颜色极少；Apple Intelligence 那种光只在通话的那一刻出现，只围着指针或选区。光效不由插件驱动：外壳根据流的状态自己画（麦克风开着是一种，扬声器在出声是另一种），所以每个功能的观感天然一致。
+Jobs's standard. Very few colours. A glow like Apple Intelligence's appears only while a call is on, and only around the pointer or the selection. Plugins do not drive the glow: the shell draws it from the state of the streams (one look while the microphone is open, another while the speaker is playing), so every feature looks the same without trying.
 
-## 架构
+## Architecture
 
-设计理念：**功能之间解耦；有一层公共的模型能力；每个功能只是对能力的组装；全部可热插拔。** 热插拔是为了以后的 build 模式：在实时对话里创建新的交互模式。
+Principles: **features are decoupled; there is one shared layer of model capabilities; each feature only assembles capabilities; everything can be hot-plugged.** Hot-plugging is for a later build mode: creating new kinds of interaction from inside a live conversation.
 
-### 放在哪
+### Where it lives
 
-仓库里的 `magic/`，一个独立的程序，和 `playground/`、`integrations/livekit/` 一样：不 import cesium，只通过 API 连服务器。
+`magic/` in the repository, a separate program like `playground/` and `integrations/livekit/`: it does not import cesium and reaches a server only through its API.
 
-### 两个进程
+### Two processes
 
-| | 是什么 | 管什么 |
+| | Is | Handles |
 |---|---|---|
-| 外壳 | 原生 Swift | 必须跟设备时钟走的事：采集、回声消除、带缓冲的播放、画面编码；以及按键、指针、岛、光效 |
-| 内核 | Cordis，跑在不带界面的 Node 里 | 服务和插件，热重载 |
+| Shell | Native Swift | What has to follow the device clock: capture, echo cancellation, buffered playback, picture encoding; and the keys, the pointer, the island and the glow |
+| Kernel | Cordis, running in a headless Node | Services and plugins, with hot reload |
 
-- 不用 Electron：新的玻璃材质、跟着指针的光、刘海的几何、常驻时的内存都做不好 [估]，而读选区、检测按键、屏幕采集无论如何要写原生。
-- 不建在 DeepSeek Harness 上：它的核心抽象是回合（一次请求、几次工具调用、写进会话日志）[核]，全双工通话没有回合。但两边都是 Cordis，以后做 build 模式时可以把 dsh 当一个插件接进来，提供写代码的 agent。
-- 两头之间的字节可以经过内核，插件读得到也写得到。24 kHz 单声道每秒 48 KB，在 Node 里过一道估计多几毫秒 [估]。
+- Not Electron: it would do badly at the new glass material, the glow that follows the pointer, the notch geometry and memory use while resident [estimate], and reading the selection, detecting keys and capturing the screen have to be native anyway.
+- Not built on DeepSeek Harness: its core abstraction is the turn (one request, a few tool calls, written to a session log) [checked], and a full-duplex call has no turns. Both are Cordis, though, so a later build mode can plug dsh in as a plugin that provides a coding agent.
+- Bytes between the two ends can pass through the kernel, where plugins can read and write them. 24 kHz mono is 48 KB per second; one pass through Node probably adds a few milliseconds [estimate].
 
-### Cordis 给了什么
+### What Cordis gives
 
-读的是 dsh 的 `docs/cordis-primer.md` 和 `docs/architecture.md` [核]；Cordis 的源码和论文没读 [未核]。
+Read: dsh's `docs/cordis-primer.md` and `docs/architecture.md` [checked]. Not read: Cordis's source and paper [unchecked].
 
-| 要的 | Cordis 里是什么 |
+| Needed | What it is in Cordis |
 |---|---|
-| 公共模型层 | 服务：按名字挂在上下文里，用的人不 import 具体实现 |
-| 功能是组装 | 插件：`inject` 声明要哪几个服务，`apply(ctx)` 里接起来 |
-| 热插拔 | 注册都是可撤销的副作用，卸载时自动回滚 |
+| A shared model layer | Services: registered on the context by name; users do not import the implementation |
+| Features as assembly | Plugins: `inject` declares which services a plugin needs, and `apply(ctx)` wires them together |
+| Hot-plugging | Every registration is a revocable side effect, rolled back automatically on unload |
 
-`inject` 的服务不存在时插件不启动，所以「服务器能 serve 什么，对应的功能才亮」不用另写代码。
+A plugin does not start while a service it `inject`s is missing. So "a feature is available only when the server serves what it needs" takes no extra code.
 
-### 流
+### Streams
 
-所有服务之间只传一种东西，谁都能接谁。功能因此写得短，agent 也能可靠地生成。定义和引擎里的 Stream 是同一个：装的是什么、时钟、五个动作。
+All services pass one kind of thing to each other, so anything can connect to anything. Features are therefore short, and an agent can generate them reliably. The definition is the same as the engine's Stream: what it carries, a clock, and five operations.
 
 ```ts
 type Chunk = { at: number; data: Uint8Array | string }
@@ -114,64 +114,64 @@ interface Stream {
 }
 ```
 
-- **每个元素都带时间，全 app 一个时钟。** 音频有固定速率，画面和选区没有；让每个元素都带时间，固定速率只是时间恰好均匀的一种流，不用分两种。时间由外壳在采集的那一刻盖上。音频是每一小块带一个起始时间，不是每个采样。「说『这个』的时候指着哪」就是比较两个数。
-- **每种东西只有一种格式，一共三种。** 音频是 24 kHz 单声道 PCM（`/v1/realtime` 现在收的），画面是 JPEG，文字是 UTF-8。不做格式协商；要转换就在边缘做，放在提供者或 `rtc` 里，功能看不到。
-- **一次性的值也是流**：只有一个元素、已经关闭的流。选区和麦克风是同一个类型，而且选区在通话中本来就会变。
-- **truncate 按时间砍**：被打断时，把那一刻之后还没播的部分去掉。
-- **流不吞掉一切。** 模型读或写的东西才是流；按键这种驱动插件的东西是 Cordis 的事件。
+- **Every element carries a time, on one clock for the whole app.** Audio has a fixed rate; pictures and selections do not. With a time on every element, a fixed rate is just a stream whose times happen to be evenly spaced, and there is no need for two kinds. The shell stamps the time at the moment of capture. For audio, each small chunk carries a start time, not each sample. "Where was the user pointing when they said 'this'" is then a comparison of two numbers.
+- **One format per kind, three in all.** Audio is 24 kHz mono PCM (what `/v1/realtime` accepts now), a picture is a JPEG, text is UTF-8. There is no format negotiation; any conversion happens at the edge, in a provider or in `rtc`, where features do not see it.
+- **A one-off value is also a stream**: one with a single element, already closed. A selection has the same type as the microphone, and a selection does change during a call anyway.
+- **truncate cuts by time**: on an interruption, everything after that moment that has not been played is dropped.
+- **Streams do not carry everything.** Only what a model reads or writes is a stream. Things that drive plugins, such as key presses, are Cordis events.
 
-现在只定到这么多，标成不稳定。等第一个功能和两个提供者（`cesium`、`cascade`）都用它写出来，再冻结；冻结之后不破坏已有的插件。
+This is all that is fixed for now, and it is marked unstable. It will be frozen once the first feature and two providers (`cesium`, `cascade`) are written with it; after that it does not break existing plugins.
 
-### 三种角色（照 dsh 的 seam）
+### Three roles (following dsh's seam)
 
-| 角色 | 是什么 | 例子 |
+| Role | Is | Example |
 |---|---|---|
-| 能力定义 | 一个接口，自己也是插件 | `realtime`：一场通话，流进流出 |
-| 提供者 | 实现接口的插件，可以有多个 | `cesium`、`openai-realtime`、`cascade` |
-| 使用者 | 功能插件 | 「实时对话」 |
+| Capability definition | An interface, itself a plugin | `realtime`: a call, streams in and out |
+| Provider | A plugin that implements the interface; there can be several | `cesium`, `openai-realtime`, `cascade` |
+| User | A feature plugin | "Live conversation" |
 
-三种都能热插拔，build 模式能创建的也是这三种。
+All three can be hot-plugged, and they are also what build mode can create.
 
-`cascade` 是这套设计的试金石：它用 `transcribe`、`chat`、`speak` 拼出一场通话，是 `realtime` 的另一个提供者。全双工模型和 VAD + ASR + TTS 是同一个接口的两个实现，功能分不出来。
+`cascade` is the test of this design: it builds a call out of `transcribe`, `chat` and `speak`, as another provider of `realtime`. A full-duplex model and VAD + ASR + TTS are two implementations of one interface, and a feature cannot tell them apart.
 
-### 身体（外壳提供的服务）
+### The body (services the shell provides)
 
-唯一不能热插拔的一层：新的感官要 Swift 代码，只能随外壳发版。所以要一开始给足，而且这份清单是长期的 API，不能随便改。
+The only layer that cannot be hot-plugged: a new sense needs Swift code and ships only with a new shell. So it has to be complete from the start, and this list is a long-term API that must not change casually.
 
-| 服务 | 是什么 | 发布版 |
+| Service | Is | Release |
 |---|---|---|
-| `hotkey` | 按键的按下和松开 | 要 |
-| `mic` | 麦克风的音频流，已做回声消除 | 要 |
-| `speaker` | 接收音频流并播放，能立刻清空（被打断时） | 要 |
-| `screen` | 屏幕画面的流 | 要 |
-| `selection` | 选中的文字，一条文字流 | 要 |
-| `island` | 显示一项正在进行的活动 | 要 |
-| `rtc` | 一条 WebRTC 连接：提供者用 TS 写信令，流交给外壳去传 | 要（连云端时） |
-| `caret` | 往光标处写字 | 以后 |
-| `system-audio` | 系统正在播放的声音 | 以后 |
-| `camera` | 摄像头画面的流 | 以后 |
-| `overlay` | 在屏幕上画：高亮、第二个指针 | 以后（「指」那一级） |
+| `hotkey` | Key presses and releases | Yes |
+| `mic` | The microphone's audio stream, echo-cancelled | Yes |
+| `speaker` | Takes an audio stream and plays it; can be flushed at once (on an interruption) | Yes |
+| `screen` | A stream of the screen | Yes |
+| `selection` | The selected text, as a text stream | Yes |
+| `island` | Shows one activity in progress | Yes |
+| `rtc` | A WebRTC connection: the provider writes the signalling in TS, and hands the streams to the shell to carry | Yes (for cloud servers) |
+| `caret` | Types text at the cursor | Later |
+| `system-audio` | The sound the system is playing | Later |
+| `camera` | A stream of the camera | Later |
+| `overlay` | Draws on the screen: highlights, a second pointer | Later (the "Point" level) |
 
-指针没有自己的服务：截屏时把光标一起截进去，模型像人一样在画面里看见你指着哪。
+The pointer has no service of its own: the cursor is captured with the screen, and the model sees where you point in the picture, as a person would.
 
-`rtc` 必须有：跨公网的音频不能走 WebSocket，`plan/WEBRTC.md` 实测过，丢一个包后面全堵。WebSocket 只用在服务器就在本机或同一个局域网的时候。
+`rtc` is required: audio across the internet cannot go over a WebSocket. `plan/WEBRTC.md` measured it: one lost packet holds up everything after it. A WebSocket is used only when the server is on the same machine or the same LAN.
 
-### 模型层（能力）
+### The model layer (capabilities)
 
-不出现模型名。和 `python/cesium/catalog.py` 是同一张表：`cesium` 提供者拿着 URL 去问对方 serve 什么，有哪个端点就注册哪个能力。
+No model names appear here. It is the same table as `python/cesium/catalog.py`: the `cesium` provider asks the server at its URL what it serves, and registers a capability for each endpoint the server has.
 
-| 能力 | 是什么 | cesium 的端点 |
+| Capability | Is | cesium endpoint |
 |---|---|---|
-| `realtime` | 一场通话：几条流进，几条流出 | `/v1/realtime`（WebSocket）、`/v1/realtime/calls`（WebRTC） |
-| `transcribe` | 音频流变文字流 | 还没有 |
-| `speak` | 文字变音频流 | `/v1/audio/speech` |
-| `chat` | 文字和图片进，文字流出 | `/v1/chat/completions` |
+| `realtime` | A call: some streams in, some streams out | `/v1/realtime` (WebSocket), `/v1/realtime/calls` (WebRTC) |
+| `transcribe` | An audio stream into a text stream | None yet |
+| `speak` | Text into an audio stream | `/v1/audio/speech` |
+| `chat` | Text and pictures in, a text stream out | `/v1/chat/completions` |
 
-发布版只需要 `realtime`。用量不做成服务，做成事件：通话开始和结束时带上计数，设置页自己监听。
+The release needs only `realtime`. Usage is not a service but an event: a call's start and end carry the counts, and the settings page listens for them.
 
-### 第一个功能
+### The first feature
 
-只是形状，名字没定：
+Only its shape; the name is not decided:
 
 ```ts
 export const inject = ['hotkey', 'mic', 'screen', 'selection', 'speaker', 'realtime']
@@ -182,106 +182,105 @@ export function apply(ctx) {
 }
 ```
 
-检验：这个功能必须是一个没有特权的普通插件。它要走后门才能写出来，说明服务切错了。
+The test: this feature must be an ordinary plugin with no privileges. If it needs a back door to be written, the services are cut wrong.
 
-### 设置页
+### Settings page
 
-三样：功能（哪些插件开着）、服务器（提供者的 URL 和 key）、用量。
+Three things: features (which plugins are on), servers (each provider's URL and key), and usage.
 
-## 端侧
+## On-device
 
-接口先写上，本地的服务器由用户自己跑：`cesium` 提供者的 URL 填 `http://127.0.0.1:<port>`，app 不负责启动和管理引擎。
+The interface is written first; a local server is one the user runs: the `cesium` provider's URL is set to `http://127.0.0.1:<port>`, and the app does not start or manage the engine.
 
-现状 [核]：cesium 在 Apple silicon 上走 torch 的参考 kernel，安装文档写的是「够试一个小文本模型和做开发」。在 M2 16 GB 上粗测过一次 Orpheus-3B，约 1 tok/s（只生成了 6 个 token，含预热，机器在换页）；实时出声要 80 tok/s 左右 [估]。要在 Mac 本地实时，引擎需要一条 Apple silicon 的快路径加量化权重，这是另一条线。Voxt 的本地语音走的也是另写的一套原生 MLX runtime（`sglang_omni_mlx/native`）[核]。
+Current state [checked]: on Apple silicon cesium runs the torch reference kernels, and the install docs say this is "enough to try a small text model and to develop". One rough test of Orpheus-3B on an M2 with 16 GB gave about 1 tok/s (only 6 tokens generated, including warm-up, with the machine swapping); speaking in real time needs about 80 tok/s [estimate]. Real time on a Mac needs a fast path for Apple silicon in the engine plus quantized weights, which is a separate line of work. Voxt's local speech also uses a separately written native MLX runtime (`sglang_omni_mlx/native`) [checked].
 
-在测出来能实时之前，「在你的 Mac 上本地运行」不写进宣传。
+Until real time is measured on a Mac, "runs locally on your Mac" does not go into any announcement.
 
-## 引擎这边要补的
+## What the engine needs
 
-没 serve 的可以加，下面是这个 app 会逼出来的：
+What is not served yet can be added. This app forces the following:
 
-- **`realtime` 收画面和开场文字。** 现在 `/v1/realtime` 只有音频，通话的 `session.update` 只在开场时带 `voice` 和 `instructions` [核]。屏幕流和选区要能进通话。这就是 ROADMAP 第一项「Live audio and video in」，这个 app 是它缺的客户端。
-- **一个能看、能听、够聪明的模型。** PersonaPlex 看不见屏幕、只会英文。候选：Qwen2.5-Omni（现在就吃语音和图片、出语音，走 `/v1/chat/completions`）、MiniCPM-o 4.5（`plan/DUPLEX.md`）、WeMM-Video 接 TTS（只出文本，是否流式 [未核]）。
-- **流式 ASR**，给 `transcribe` 和 `cascade`。
+- **`realtime` takes pictures and opening text.** Today `/v1/realtime` takes only audio, and a call's `session.update` carries only `voice` and `instructions`, at the start [checked]. The screen stream and the selection need to get into the call. This is the first ROADMAP item, "Live audio and video in", and this app is the client it lacks.
+- **A model that sees, hears and is smart enough.** PersonaPlex cannot see the screen and speaks only English. Candidates: Qwen2.5-Omni (takes speech and pictures and outputs speech today, through `/v1/chat/completions`), MiniCPM-o 4.5 (`plan/DUPLEX.md`), WeMM-Video with a TTS (text output only; whether it streams [unchecked]).
+- **Streaming ASR**, for `transcribe` and `cascade`.
 
-## 还开着的
+## Open questions
 
-- **流的类型什么时候冻结。** 形状定了（见「流」），还没有被真实的插件用过。
-- **回声消除和 WebRTC 在 Swift 里怎么做。** 外壳里最大的一块；Electron 这两样是现成的，原生要自己解决。
-- **模型够不够聪明、够不够快。** 决定成败：300 毫秒内说对是魔法，两秒后说错是玩具。可以在写 app 之前用 playground 加一张云端的卡验证，还没做。
-- **首次启动。** 麦克风、辅助功能、屏幕录制三个权限；签名和公证要 Apple 开发者账号。
-- **Cordis 的 API 不稳定**（它自己的 README 写的），要锁版本或 vendor。app 里要带一个 Node 运行时。
-- **热加载的插件有全部权限。** 语音生成的插件能读屏幕、麦克风、API key，加载前要有一步人工确认。
-- **按哪个键。**
+- **When to freeze the stream type.** The shape is set (see "Streams") but no real plugin has used it yet.
+- **How to do echo cancellation and WebRTC in Swift.** The largest piece of the shell. Electron has both ready-made; a native app has to solve them itself.
+- **Whether the model is smart enough and fast enough.** This decides everything: a right answer within 300 ms is magic, a wrong one after two seconds is a toy. It can be checked before writing the app, with the playground and a cloud card; not done yet.
+- **First launch.** Three permissions: microphone, accessibility, screen recording. Signing and notarization need an Apple developer account.
+- **The Cordis API is unstable** (its own README says so), so it has to be pinned or vendored. The app has to ship a Node runtime.
+- **Hot-loaded plugins have full permissions.** A plugin generated from speech can read the screen, the microphone and API keys, so loading one needs a manual confirmation step.
+- **Which key to use.**
 
-## 做到哪了
+## Progress
 
-2026-11-25，第一版，在 `magic/`（怎么跑、怎么写插件见 `magic/README.md`）。
+2026-11-25, first version, in `magic/` (how to run it and how to write a plugin: `magic/README.md`).
 
-做了，并且测过：
+Done and tested:
 
-- 内核：流、线路协议、身体的五个端口、通话、加载器（热重载、插件文件夹、密钥不落盘）、`cesium` 提供者、`talk` 功能、用量。19 个测试，对着一个不做计算的假服务器。
-- 内核对着真的服务器代码：`tests/programs/test_magic.py` 用测试里的迷你 PersonaPlex 在 CPU 上起 `cesium serve` 那样的服务器，接通、逐帧应答、挂断后服务器放手。
-- 外壳：线路、敲击的判定、麦克风声音的重采样和切块、播放前的缓冲、岛的状态，14 个测试。岛、光效、图标、设置页用 `--snapshot` 出图看过。
-- 整条链路：`cesium-magic --selftest URL`，真的外壳二进制加真的内核，麦克风换成一个音、扬声器换成计数，打通一通电话。
+- Kernel: streams, the wire protocol, the five ports of the body, calls, the loader (hot reload, a plugins folder, secrets never written to disk), the `cesium` provider, the `talk` feature, usage. 19 tests, against a fake server that does no math.
+- Kernel against the real server code: `tests/programs/test_magic.py` starts a server the way `cesium serve` does, on a CPU with the tests' tiny PersonaPlex; it connects, answers frame by frame, and after hang-up the server lets go.
+- Shell: the wire, how a tap is recognized, resampling and chunking of the microphone's sound, buffering before playback, the island's states; 14 tests. The island, the glow, the icon and the settings page were rendered with `--snapshot` and inspected.
+- The whole path: `cesium-magic --selftest URL`, the real shell binary with the real kernel, the microphone replaced by a tone and the speaker by a counter, completes a call.
 
-在这台 Mac 上实测过：
+Measured on this Mac:
 
-- 真的麦克风和扬声器（`cesium-magic --devicetest`）：开着 voice processing，3 秒 150 块收到 149 块，扬声器出声。第一版这里是坏的：引擎启动报 -10875。原因是开着 voice processing 时，混音器到输出必须显式连接，采样率取输出设备的，格式要自己构造，把输出节点报的格式对象传回去也不行。文档里没有，是一种一种试出来的。
+- The real microphone and speaker (`cesium-magic --devicetest`): with voice processing on, 149 of 150 chunks arrived in 3 seconds, and the speaker played sound. In the first version this was broken: the audio engine failed to start with -10875. The cause: with voice processing on, the mixer has to be connected to the output explicitly, the sample rate has to be the output device's, and the format has to be built by hand; passing back the format object the output node reports does not work either. None of this is documented; it was found by trying one option after another.
 
-做了，还要手试：
+Done, still to be tried by hand:
 
-- 回声消除的效果（外放时模型听不听得见自己）。
-- 真的屏幕采集（ScreenCaptureKit）和读选区（Accessibility）。
-- 全局按键、岛在刘海上的位置、跟着指针的光。
-- ElevenLabs Agents：协议照它的文档写，测试对着的是照文档写的假服务器，没有用真的 key 跑过。
+- How well echo cancellation works (whether the model hears itself through the speakers).
+- Real screen capture (ScreenCaptureKit) and reading the selection (Accessibility).
+- The global keys, the island's position on the notch, the glow that follows the pointer.
+- ElevenLabs Agents: the protocol was written from its docs, and the tests run against a fake server also written from the docs; never run with a real key.
 
-第一版之后加的：
+Added after the first version:
 
-- 岛一直可交互：指针上去先鼓一下，停 0.4 秒展开；没通话时展开的是状态和 Talk。
-- 「设置」没有了，改成 Home：左边侧栏分功能、模型、其他；功能页写它每项能力接的是哪个模型，可以换；模型页配连接、显示它提供什么、被谁用。整窗一块 Liquid Glass，所以最低 macOS 26。
-- 一项能力同一时间只有一个提供者：给功能选模型，就是打开它、关掉原来那个。
-- 模型 `moss`（模思 MOSS-Live，全双工，按通话分钟计费）。用真的 key 通过话了，效果不错。
-- 模型 `elevenlabs`（ElevenLabs Agents，级联式）。第一次有 key 时会在账号里建一个叫 cesium-magic 的 agent。
-- Talk 是纯语音，不开屏幕。看屏幕是另一个功能的事（模思的 MOSS-VL-Realtime：截图加文字提问，返回文字，要配语音识别和合成）。
-- 指针不画光圈了：在指针背后按它自己的形状发光、呼吸。系统的指针画在一切之上，颜色改不了。
-- 密钥：保存后显示末四位和 Edit；同一家的模型共用一个 key。
-- 功能 `screen-talk`（Screen & Talk）最初是语音识别、屏幕理解、语音合成三项能力串起来，各自可换模型（后来改了，见下）。模思的三个模型 `moss-asr`、`moss-vl`、`moss-tts` 照文档写、对着照文档写的假服务器测过，没有用真的 key 跑过。打开一个功能时，它缺的能力会自动配上一个模型（优先已经有 key 的那家）。
-- 快捷键是 fn 加字母（Talk 是 fn+T，Screen & Talk 是 fn+S），用事件拦截吃掉按键，不让字母打进当前的输入框。只拦功能用到的那几个。
-- Home 是标准窗口：原生红绿灯、拖动、缩放，开着的时候应用在 Dock 里。玻璃铺满窗口，圆角由系统裁。
-- 模型一侧按「提供方 → 模型 → 高级配置」组织：侧栏列提供方（Cesium、MOSI、ElevenLabs），提供方页上 key 填一次，下面是它的每个模型。模型没有开关：某个功能用着它，它就在跑；没有功能用了，它自己停。
-- 密钥每次重启要重填，是读法的 bug：钥匙串不能一次把所有条目连内容一起给，问了就什么都不给。改成先要名字、再逐条要内容。
-- 配置的修改排队逐个做：窗口上连拨几个开关时，原来会并发写配置文件互相覆盖。
-- Screen & Talk 对着真的模思服务跑通了（`--selftest keys screen-talk`：合成的问句、一张画出来的图、钥匙串里的 key）。第一次是失败的，查出两件事：一个账号同时只能有一个屏幕理解会话；每秒发一帧会在一两分钟里把会话的上下文撑满（十几帧就四千多 token，上限十三万）。现在屏幕不变就不发，只在等回答时每秒一帧；会话满了或丢了就接着开一个，看的人不知道。
-- 内核说的话写进配置旁边的 `kernel.log`：插件为什么失败，事后查得到。
-- Screen & Talk 改成一通全双工通话。原来三个模型串着（识别 → 看屏幕 → 合成），量出来问完到出声要 4.5 秒，其中 3 秒是把整段录音传上去识别；换成流式识别（ElevenLabs Scribe）也还要 2–3 秒。MOSS-Live 本身收视频流，所以直接用它：麦克风和屏幕一起送，屏幕编成 H.264（外壳用 VideoToolbox，每秒 2 帧，长边 960，是它收的上限）。对着真服务量的：一般每句约 1.5 秒，和不带屏幕一样；每通带屏幕的通话第一句要 4–8 秒（按键后等 4 秒再问也一样），之后偶尔也有一句慢，是服务端的事。
-- 为此多了三样东西。流多了一种 `video`（H.264 字节流，一帧一个元素）。端口可以有几种形态：屏幕要图片还是要视频，由接通话的模型说（`new Call(ports, 'video')`），功能不用管。能力多了一个 `live`（听、看、说），和 `realtime`（听、说）分开，Talk 和 Screen & Talk 才能各绑各的模型。
-- 一个模型可以有几项能力，每项单独选：MOSS-Live 既能给 Talk 也能给 Screen & Talk，Talk 换成别的模型时它继续给 Screen & Talk 用。配置里记在模型那一行的 `serves`。
-- 问完到开口之间，岛上模型那一侧的竖条会依次起伏，表示它在想：通话多了一个 `thinking` 状态，由模型说（MOSS-Live 报「你说完了」时置上），回答的第一声到了自动清掉，15 秒没回答也清掉。第一句那几秒不再像卡住。
-- 真麦克风、真喇叭、真屏幕一起走完整条路验过，对面是本机的假 MOSS-Live（`test/serve-moss.ts`），屏幕不出这台电脑：声音每 20 毫秒一帧带标记，屏幕每秒两帧，第一帧是关键帧。第一帧原来要等到下一个节拍才编码，白等半秒；改成第一眼立刻编码后，从要屏幕到出第一帧约 0.2 秒（`--screentest` 会报这个数）。真屏幕发给真的 MOSS-Live 还没跑过，那一步要本人按。
-- 原来那一串三个模型没删，收成一个模型 `cascade`（「一排模型本身也是一个模型」），也提供 `live`，在 Home 里可以选，它要的三项能力在它自己的卡片上选。默认不用它。
-- MOSI 的语音合成是 48 kHz 双声道，之前当单声道播，所以声音慢一半、低八度。现在读响应头。
-- WebRTC 做在内核里（werift 加 Opus），不在外壳：线路也成了可热插拔的东西，`rtc` 这个端口不需要了。远处的服务器自动走 WebRTC，不通退回 WebSocket。
+- The island is always interactive: with the pointer on it, it first swells, and after 0.4 seconds it opens; outside a call it shows the status and Talk.
+- "Settings" is gone, replaced by Home: a sidebar with features, models and other; a feature's page shows which model each of its abilities uses and lets you change it; a model's page configures the connection and shows what it provides and who uses it. The whole window is one piece of Liquid Glass, so the minimum is macOS 26.
+- A capability has one provider at a time: choosing a model for a feature turns that model on and turns off the previous one.
+- Model `moss` (MOSI's MOSS-Live, full duplex, billed per call minute). Called with a real key; works well.
+- Model `elevenlabs` (ElevenLabs Agents, cascaded). The first time it has a key, it creates an agent named cesium-magic in the account.
+- Talk is voice only and does not use the screen. Looking at the screen is another feature's job (MOSI's MOSS-VL-Realtime: screenshots plus text questions, text answers; it needs speech recognition and synthesis beside it).
+- The pointer no longer has a ring drawn around it: a glow behind the pointer, in its own shape, breathes. The system pointer is drawn above everything, and its colour cannot be changed.
+- Keys: after saving, the last four characters and an Edit button are shown; models from the same company share one key.
+- The feature `screen-talk` (Screen & Talk) was at first three capabilities in a chain, speech recognition, screen understanding and speech synthesis, each with its own choice of model (changed later, see below). MOSI's three models `moss-asr`, `moss-vl` and `moss-tts` were written from the docs and tested against a fake server written from the docs; never run with a real key. When a feature is turned on, each capability it lacks is given a model automatically (preferring a company whose key is already there).
+- Shortcuts are fn plus a letter (Talk is fn+T, Screen & Talk is fn+S). An event tap swallows the key so the letter is not typed into the current text field. Only the keys the features use are intercepted.
+- Home is a standard window: native traffic lights, dragging, resizing, and while it is open the app is in the Dock. The glass fills the window, and the system clips the corners.
+- Models are organised as "provider → model → advanced settings": the sidebar lists the providers (Cesium, MOSI, ElevenLabs); on a provider's page the key is entered once, with each of its models below. Models have no on/off switch: a model runs while a feature uses it, and stops when no feature does.
+- Keys had to be re-entered on every restart, a bug in how they were read: the keychain will not return all items with their contents in one request, and asked that way it returns nothing. Now the names are requested first, then each item's content one by one.
+- Config changes are queued and applied one at a time: flipping several switches in the window quickly used to write the config file concurrently, each write overwriting the others.
+- Screen & Talk works against the real MOSI service (`--selftest keys screen-talk`: a synthesized question, a drawn picture, the key from the keychain). The first run failed, and two things were found: an account can have only one screen-understanding session at a time, and sending one frame per second fills the session's context within a minute or two (a dozen frames are over 4,000 tokens; the limit is 130,000). Now nothing is sent while the screen is unchanged, and one frame per second only while waiting for an answer; when the session is full or lost, a new one is opened without the user noticing.
+- What the kernel logs goes to `kernel.log` beside the config, so why a plugin failed can be looked up afterwards.
+- Screen & Talk became one full-duplex call. The three chained models (recognition → looking at the screen → synthesis) measured 4.5 seconds from the end of a question to the first sound, 3 seconds of it uploading the whole recording for recognition; with streaming recognition (ElevenLabs Scribe) it was still 2–3 seconds. MOSS-Live takes a video stream itself, so it is used directly: the microphone and the screen are sent together, the screen encoded as H.264 (the shell uses VideoToolbox, 2 frames per second, 960 on the long side, the most it accepts). Measured against the real service: usually about 1.5 seconds per sentence, the same as without the screen; the first sentence of each call with the screen takes 4–8 seconds (the same when waiting 4 seconds after the key before asking), and now and then a later sentence is slow too. That is on the service's side.
+- This needed three additions. Streams gained a kind, `video` (an H.264 byte stream, one frame per element). A port can come in several forms: whether the screen is given as pictures or video is decided by the model that takes the call (`new Call(ports, 'video')`), and the feature does not deal with it. Capabilities gained `live` (hears, sees, speaks), separate from `realtime` (hears, speaks), so that Talk and Screen & Talk can each be bound to their own model.
+- Between the end of a question and the start of the answer, the bars on the model's side of the island rise and fall in turn to show that it is thinking: calls have a `thinking` state, set by the model (when MOSS-Live reports "you have finished speaking"), cleared automatically when the first sound of the answer arrives, and also cleared after 15 seconds without an answer. The first sentence's few seconds no longer look like a hang.
+- The full path was checked with the real microphone, real speakers and real screen together, against a fake MOSS-Live on this Mac (`test/serve-moss.ts`), so the screen does not leave the computer: audio arrives as one marked frame every 20 milliseconds, the screen at two frames per second, the first a keyframe. The first frame used to wait for the next tick to be encoded, losing half a second; now the first picture is encoded at once, and from asking for the screen to the first frame takes about 0.2 seconds (`--screentest` reports this number). Sending the real screen to the real MOSS-Live has not been run; that step needs the owner to press the key.
+- The old chain of three models was not deleted but folded into one model, `cascade` ("a row of models is itself a model"). It also provides `live` and can be chosen in Home; the three capabilities it needs are chosen on its own card. It is not used by default.
+- MOSI's speech synthesis is 48 kHz stereo, and was being played as mono, so the voice was half speed and an octave low. The response headers are now read.
+- WebRTC is done in the kernel (werift plus Opus), not in the shell: the wire becomes something that can be hot-plugged too, and the `rtc` port is no longer needed. A distant server automatically gets WebRTC, falling back to a WebSocket when WebRTC does not connect.
 
-和设计不一样的地方：
+Where it differs from the design:
 
-- 按键不是服务，是事件（`hotkey/tap`），所以不在 `inject` 里。
-- 能力没有单独的「定义」插件：能力就是一个名字加一个接口，提供者直接 `ctx.provide`。这样 `inject` 的语义正好是「有人提供才亮」。
-- 设置页不认识任何插件：每个插件一行，字段来自它自己的 `defaults`。
-- 一个功能在等的能力没人提供时，敲它的键岛上会说缺什么（提供者在状态里说 `cannot`）。
+- Keys are not a service but an event (`hotkey/tap`), so they are not in `inject`.
+- Capabilities have no separate "definition" plugin: a capability is a name plus an interface, and a provider calls `ctx.provide` directly. That way `inject` means exactly "available when someone provides it".
+- The settings page knows no plugin in particular: each plugin is a row, and its fields come from its own `defaults`.
+- When a capability a feature waits for has no provider, pressing the feature's key makes the island say what is missing (the provider reports `cannot` in its status).
 
-没做：
+Not done:
 
-- WebRTC 走真的公网和 TURN 中继。对着真的服务器代码（aiortc）在本机测过了：接通、双向出声、挂断后服务器立刻放手。挂断要在数据通道上先说一句 `input_audio_buffer.commit`，只关通道的话服务器要等三十多秒的超时。
-- ElevenLabs。协议查过了，没写。
-- `caret`、`system-audio`、`camera`、`overlay` 四个端口。
-- `transcribe`、`speak`、`chat` 三个能力和 `cascade` 提供者。
-- 公证和打包进 Node。`build.sh --node` 能放进一个独立的 Node，没试过。
-- 引擎那边：`realtime` 收画面。
+- WebRTC over the real internet and through a TURN relay. Tested on this machine against the real server code (aiortc): it connects, sound goes both ways, and the server lets go at once after hang-up. Hanging up must first send `input_audio_buffer.commit` on the data channel; closing only the channel makes the server wait out a timeout of over thirty seconds.
+- ElevenLabs. The protocol has been looked up, not written.
+- The four ports `caret`, `system-audio`, `camera` and `overlay`.
+- The three capabilities `transcribe`, `speak` and `chat`, and the `cascade` provider.
+- Notarization and bundling Node. `build.sh --node` can put a standalone Node in the app; not tried.
+- On the engine side: `realtime` taking pictures.
 
-## 来源
+## Sources
 
-- Voxt：https://github.com/sgl-project/sglang-omni/tree/main/Voxt
-- Cordis：https://github.com/cordiverse/cordis
-- DeepSeek Harness：https://github.com/deepseek-ai/deepseek-harness ，`docs/cordis-primer.md`、`docs/architecture.md`
-- WeMM-Video：https://github.com/Tencent/WeMM-Video
+- Voxt: https://github.com/sgl-project/sglang-omni/tree/main/Voxt
+- Cordis: https://github.com/cordiverse/cordis
+- DeepSeek Harness: https://github.com/deepseek-ai/deepseek-harness, `docs/cordis-primer.md`, `docs/architecture.md`
+- WeMM-Video: https://github.com/Tencent/WeMM-Video

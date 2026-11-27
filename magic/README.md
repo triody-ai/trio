@@ -1,116 +1,116 @@
 # cesium-magic
 
-Press a key and talk to your Mac. It hears you, knows what you have
-selected, answers aloud, and stops when you speak over it. Press the key
-again and it is gone. Press another, and it looks at your screen with you.
+cesium-magic is a Mac app for talking to a model by voice. You press a key and talk; the model hears you, is told what text you have selected, and answers aloud. You can interrupt it by speaking. A second key starts a call in which the model also sees your screen.
 
-It is a program of its own, like the [playground](../playground/): it
-imports nothing of cesium and reaches a server only through its API. What
-it is for is the other half of what cesium is about. The benchmark says how
-many sessions a card keeps on time; this is what one of those sessions is
-like to have.
+It is a separate program, like the [playground](../playground/): it imports nothing from cesium and reaches a server only through its HTTP API. The cesium benchmark measures how many sessions one card keeps on time; this app shows what one of those sessions is like for the person in it.
+
+## Quick start
 
 ```bash
-cesium serve nvidia/personaplex-7b-v1     # a server, on 8000: beside the Mac, or on a machine with a card
-magic/build.sh                            # magic/build/cesium-magic.app
+cesium serve nvidia/personaplex-7b-v1     # a server on port 8000, on this Mac or on a machine with a GPU
+magic/build.sh                            # builds magic/build/cesium-magic.app
 open magic/build/cesium-magic.app
 ```
 
-Press **fn T** to talk. The island opens from the notch: your voice on its
-left, the model's on its right. The pointer is lit from behind, in its
-own shape, for as long as the call lasts. Press fn T again, or Escape, to
-hang up. With no model to call, the island says so and closes.
+Requirements: macOS 26, and Node 22.18 or later (`brew install node`). `magic/build.sh --node PATH` copies a standalone Node build (as nodejs.org ships it; Homebrew's is not standalone) into the app, so the Mac it runs on needs no Node. `build.sh` signs the app with the first "Apple Development" identity in the keychain, so that the permissions macOS granted carry over from one build to the next; without one it signs ad hoc, and macOS asks for the permissions again after each build.
 
-Press **fn S** for **Screen & Talk**: it watches your screen while you talk
-about it, and answers aloud. It is one call to a model that sees as it
-hears: the microphone and the screen go to it together, the screen as
-video. Its model is chosen on its page in Home; turning the feature on
-chooses one.
+## Using it
 
-A feature's key is fn with a letter, taken before whatever has the
-keyboard sees it, so that the letter is not typed there too. Each
-feature's page says which, and offers others.
+### Features
 
-The island is there between calls too. Put the pointer on the notch and it
-swells; leave it there a moment and it opens: how things are, a button to
-talk, and the way into Home. During a call it opens on who is on the
-line, for how long, and a button that ends it.
-
-**Home** is the app's one window. Its first page says whether everything
-is ready and, when it is not, the one thing to do about it: allow the
-microphone, connect a model. Beside it every feature has a page, and
-every provider: a feature says which model it has each ability from and
-lets you choose another; a provider is a company whose models these are,
-with its key given once and under it each of its models, what the model is
-for, who has it in use, and what of it can be set. Nobody turns a model
-on or off: it runs while a feature has an ability from it.
-
-Three providers ship with it. **Cesium** is a server you run. **MOSI** has
-MOSS-Live, a full-duplex voice that also sees, which Talk and Screen & Talk
-can each be given; **ElevenLabs** has a voice agent. A model that hears, one
-that looks and one that speaks can be put in a row and used as one that
-sees (**Cascade**), from either's models; it answers later. Each of the last two takes your own
-key and bills it: paste it on the provider's page and press Save. A key is
-kept in the keychain, read back when the app starts, and shown afterwards
-by its last four characters. The first time ElevenLabs has a key, an agent named cesium-magic
-is made in that account for the app to call.
-
-It needs macOS 26 and Node 22.18 or later (`brew install node`), or
-`magic/build.sh --node PATH` to put a standalone Node inside the app.
-
-## How it is made
-
-Two processes, each doing what only it can.
-
-| | Is | Does |
+| Feature | Default key | What it does |
 |---|---|---|
-| the shell (`shell/`) | native Swift | what has to follow the Mac's own clock: capture, echo cancellation, playback, the island and the glow |
-| the kernel (`kernel/`) | [Cordis](https://github.com/cordiverse/cordis), in Node | everything that could be otherwise: which key means what, which server a call goes to, what a call is given |
+| Talk (`talk`) | fn T | A voice call. The model hears the microphone and is told the selected text. It does not see the screen. Needs the `realtime` capability. |
+| Screen & Talk (`screen-talk`) | fn S | A voice call in which the model also sees the screen. The microphone and the screen go to the model together, the screen as video. Needs the `live` capability. |
 
-The shell starts the kernel and talks to it over its stdin and stdout
-(`kernel/src/wire.ts`, `shell/Sources/Shell/Wire.swift`: one framing, said
-twice). The shell decides nothing; the kernel touches no device.
+Press the key again, or Escape, to hang up. If no model provides what the feature needs, the island says what is missing and closes.
 
-Everything in the kernel is a plugin, of three kinds:
+A feature's key is fn plus a letter. The app takes the key press before the focused app sees it, so the letter is not typed there. Only the keys that features use are taken. Each feature's page in Home shows its key and lets you pick another (`fn+t`, `fn+s`, `fn+g`, `fn+j`, `fn+k`, `fn+l`, `right-option`, `right-command`).
 
-| | Is | Here |
+### The island
+
+The island opens from the notch. During a call it shows two waveforms: your voice on the left, the model's on the right. Between the end of your question and the start of the answer, the bars on the model's side rise and fall in turn to show that it is thinking. For the length of a call the pointer has a glow behind it, in the pointer's own shape.
+
+Between calls, put the pointer on the notch and the island swells; leave it there for a moment and it opens, showing the app's status, a Talk button and a way into Home. During a call it opens to show who is on the line, the call's duration and a button to hang up.
+
+### Home
+
+Home is the app's only window. Its first page says whether everything is ready and, if not, the one thing to do next (allow the microphone, connect a model). The sidebar has a page for each feature and for each provider:
+
+- A feature's page shows which model each of its capabilities comes from, and lets you choose another.
+- A provider's page takes the provider's API key once and lists its models: what each is for, which feature uses it, and its settings.
+
+Models have no on/off switch. A model runs while a feature uses it. A capability has one provider at a time: choosing a model for a capability turns that model on and turns off the one that had it.
+
+### Providers and models
+
+| Provider | Model (plugin) | Provides | Notes |
+|---|---|---|---|
+| Cesium | Cesium server (`cesium`) | `realtime` | A cesium server you run; default address `http://127.0.0.1:8000` |
+| MOSI | MOSS-Live (`moss`) | `realtime`, `live` | Full duplex; hears and sees. Billed per minute to your key |
+| MOSI | MOSS Transcribe (`moss-asr`) | `transcribe` | |
+| MOSI | MOSS-VL (`moss-vl`) | `vision` | Answers questions about the screen in text |
+| MOSI | MOSS TTS (`moss-tts`) | `speak` | |
+| ElevenLabs | Agents (`elevenlabs`) | `realtime` | A voice agent. The first time it has a key, it creates an agent named cesium-magic in that account |
+| ElevenLabs | Scribe (`scribe`) | `transcribe` | Streaming speech recognition |
+| ElevenLabs | Flash (`flash`) | `speak` | |
+| Built in | Cascade (`cascade`) | `live` | A transcribe model, a vision model and a speak model in a row, chosen on its own card from MOSI's or ElevenLabs' models. Slower than one model that does all three; not used by default |
+
+MOSI and ElevenLabs bill your own key. Paste it on the provider's page and press Save; all models of one provider share the key. Keys are stored in the macOS keychain, read back when the app starts, and shown afterwards by their last four characters.
+
+## How it is built
+
+### Two processes
+
+| Process | Language | Does |
 |---|---|---|
-| a capability | a name and an interface | `realtime`: a call, streams in and a stream out; `live`: the same, and it sees; `transcribe`, `vision`, `speak` |
-| a model | a plugin that provides one | `plugins/cesium.ts`: a cesium server; `plugins/moss.ts`: MOSS-Live |
-| a feature | a plugin that uses some | `plugins/talk.ts`: a key opens a call; `plugins/screen-talk.ts`: a call that is shown the screen |
+| Shell (`shell/`) | Swift | Everything that must follow the Mac's own clock: audio capture, echo cancellation, playback, screen capture and video encoding; and the keys, the island, the glow and Home |
+| Kernel (`kernel/`) | TypeScript on [Cordis](https://github.com/cordiverse/cordis), in Node | Everything else: which key starts what, which server a call goes to, what a call is given |
 
-A feature names what it needs (`inject`) and runs while all of it is
-there. So nothing lists which features a server allows: `talk` needs
-`realtime`, the `cesium` model provides `realtime` while its server
-serves calls, and the feature starts and stops by that alone. A
-capability has one provider at a time: choosing a model for it in Home
-turns that model on and the one that had it off.
+The shell starts the kernel and talks to it over the kernel's stdin and stdout. The framing is defined twice, once on each side: `kernel/src/wire.ts` and `shell/Sources/Shell/Wire.swift`. The shell makes no decisions, and the kernel touches no device.
 
-What every service passes to every other is one type, a stream
-(`kernel/src/stream.ts`): elements in order, each with its time on the
-app's one clock. There are three kinds and one format of each: sound is
-PCM16 mono at 24 kHz, a picture is a JPEG, text is UTF-8. A value given
-once (a selection) is a stream of one element.
+### Plugins
+
+Everything in the kernel is a plugin. There are three kinds:
+
+| Kind | Is | Examples |
+|---|---|---|
+| Capability | A name and an interface (`kernel/src/types.ts`) | `realtime`: a call that hears and speaks; `live`: the same, and it also sees; `transcribe`, `vision`, `speak` |
+| Model | A plugin that provides one or more capabilities | `plugins/cesium.ts`: a cesium server; `plugins/moss.ts`: MOSS-Live |
+| Feature | A plugin that uses capabilities | `plugins/talk.ts`: a key opens a call; `plugins/screen-talk.ts`: a call that is shown the screen |
+
+A feature lists what it needs in `inject` and runs only while all of it is available. So no code lists which features a server supports: `talk` needs `realtime`, the `cesium` model provides `realtime` while its server serves calls, and the feature starts and stops on that alone. The `cesium` model asks its server every 3 seconds how it is and what it serves.
+
+### Streams
+
+Every service passes one type to every other: a stream (`kernel/src/stream.ts`). A stream is a sequence of elements, each stamped with its time on the app's single clock (the shell's). There are four kinds, each with one format:
+
+| Kind | Format |
+|---|---|
+| `audio` | PCM16 mono at 24 kHz |
+| `image` | One JPEG per element |
+| `video` | H.264 byte stream (Annex B), one frame per element; a keyframe carries what is needed to decode it |
+| `text` | UTF-8 |
+
+A value given once, such as a selection, is a stream of one element.
 
 ### The body
 
-What the shell gives, each a port that opens a stream. This list is what
-plugins are written against; it grows, and does not change.
+The body is what the shell gives the kernel: a set of ports, each of which opens a stream. Plugins are written against this list. It can grow, but existing ports do not change.
 
 | Port | Gives |
 |---|---|
-| `ctx.mic` | the microphone, with the speaker's sound taken out of it |
-| `ctx.speaker` | where a voice is played; cut when it is spoken over |
-| `ctx.screen` | the screen, a frame when it changes and at most one a second, the pointer in it |
-| `ctx.selection` | the selected text, and again when it changes |
-| `ctx.island` | shows something going on for as long as it goes on |
+| `ctx.mic` | The microphone, echo-cancelled so the model's own voice is removed |
+| `ctx.speaker` | Plays a voice; cut off when you speak over it |
+| `ctx.screen` | The screen, with the pointer in it. As pictures: a JPEG when the screen changes, at most one per second. As video: H.264 at 2 frames per second, 960 pixels on the long side. The model that takes the call decides which form it gets |
+| `ctx.selection` | The selected text, and again whenever it changes |
+| `ctx.island` | Shows an activity, such as a call, for as long as it lasts |
 
-A key is not a stream: `ctx.on('hotkey/tap', key => ...)`, where the key is `fn+t`, or a key tapped by
-itself such as `right-option`.
+A key press is not a stream but an event: `ctx.on('hotkey/tap', key => ...)`. The key is fn with a letter (`fn+t`), a key tapped by itself (`right-option`), or `escape`.
 
-## A plugin
+## Writing a plugin
 
-A plugin is a file. This is `talk`, with its types and its description taken off:
+A plugin is one file. This is `plugins/talk.ts` without its types and description:
 
 ```ts
 export const inject = ['mic', 'selection', 'speaker', 'island', 'realtime']
@@ -129,72 +129,43 @@ export function apply(ctx, config) {
 }
 ```
 
-Put a file in `~/Library/Application Support/cesium-magic/plugins/` and
-it is listed in Home, off. Code that can hear the microphone runs
-when you turn it on, not because a file appeared. From then on, saving
-the file runs it again: there is no build and nothing to restart.
+Put the file in `~/Library/Application Support/cesium-magic/plugins/` and it appears in Home, turned off. Code that can hear the microphone runs only when you turn it on, not because a file appeared. After that, saving the file reloads it: there is no build step and nothing to restart.
 
-A plugin imports nothing of the kernel. What it needs is on its context;
-`ctx.magic` has `Stream`, `Call` and the clock for one that makes its
-own. What it exports is how Home shows it: `defaults` are its config and
-become its fields, `secrets` names the ones kept in the keychain instead
-of the config, `choices` the ones that are one of a few values;
-`provides` names the capabilities a model gives, which is what makes it
-a model; `title`, `description` and `icon` (an SF Symbol) are how it is
-named. `kernel/src/types.ts` has the types.
+A plugin imports nothing from the kernel; everything it needs is on its context. `ctx.magic` has `Stream`, `Call` and `now()` (the app's clock) for a plugin that makes its own streams or calls. What a plugin exports decides how Home shows it:
+
+| Export | Meaning |
+|---|---|
+| `inject` | The services and capabilities it needs |
+| `defaults` | Its config; each key becomes a field in Home |
+| `secrets` | Config fields kept in the keychain instead of the config file |
+| `choices` | Fields that take one of a few values |
+| `provides` | The capabilities it provides; a plugin with `provides` is a model |
+| `title`, `description`, `icon` | Its name, description and icon (an SF Symbol name) |
+
+`kernel/src/types.ts` has the types. The config is `config.json` in `~/Library/Application Support/cesium-magic/`; the kernel's log, including why a plugin failed, is `kernel.log` in the same folder.
 
 ## Tests
 
-| Touched | Run |
+| Changed | Run |
 |---|---|
 | `kernel/` | `cd magic/kernel && npm ci && npm test && npm run check` |
 | `shell/` | `cd magic/shell && swift test` |
-| the look of the island or the glow | `cesium-magic --snapshot DIR` writes pictures of each state; `--preview [page]` shows Home with made-up rows |
-| a call, end to end, with no Mac in it | `node magic/kernel/test/serve.ts`, then `cesium-magic --selftest URL` |
-| a feature against the services themselves, and how late its answers begin | `cesium-magic --selftest keys screen-talk --voice FILE --turns 4` asks a recorded question (PCM16 mono, 24 kHz) of a made-up screen, with the keys in the keychain; `--with live=cascade` names the model an ability is had from, `--wait 4` is quiet before the question |
-| the microphone and the speaker themselves | `cesium-magic --devicetest` runs them for three seconds and says what the engine gave; `--permissions` says what the Mac allows |
-| the screen as video | `cesium-magic --screentest` encodes it for three seconds and says what frames came; none of it leaves the process |
-| Screen & Talk with the Mac's own microphone, speaker and screen, and none of it leaving the Mac | `node magic/kernel/test/serve-moss.ts`, then `cesium-magic --calltest URL screen-talk`: the stand-in says what it was sent |
-| the keys | `cesium-magic --keytest` sends fn with a key that types nothing and says whether it was taken |
-| the kernel against a server as `cesium serve` makes one, over each of its wires | `pytest tests/programs/test_magic.py` |
+| The look of the island or the glow | `cesium-magic --snapshot DIR` writes a picture of each state; `--preview [page]` opens Home with made-up rows |
+| A call end to end, with no real devices | `node magic/kernel/test/serve.ts`, then `cesium-magic --selftest URL` |
+| A feature against the real services, and how late its answers start | `cesium-magic --selftest keys screen-talk --voice FILE --turns 4` asks a recorded question (PCM16 mono, 24 kHz) about a made-up screen, using the keys in the keychain. `--with live=cascade` picks the model a capability comes from; `--wait 4` adds 4 seconds of silence before the question |
+| The microphone and the speaker | `cesium-magic --devicetest` runs both for 3 seconds and reports what the audio engine gave; `--permissions` reports what macOS allows the app |
+| The screen as video | `cesium-magic --screentest` encodes the screen for 3 seconds and reports the frames and how long the first took; nothing leaves the process |
+| Screen & Talk with the Mac's real microphone, speaker and screen, nothing leaving the Mac | `node magic/kernel/test/serve-moss.ts`, then `cesium-magic --calltest URL screen-talk`; the stand-in server prints what it was sent |
+| The keys | `cesium-magic --keytest` sends fn with a key that types nothing and reports whether the app took it |
+| Saved keys that are asked for again | `cesium-magic --secrets` lists which secrets the keychain returns, by name and length |
+| The kernel against a real cesium server, over each of its wires | `pytest tests/programs/test_magic.py` |
 
-The kernel's tests use a shell that is not there and servers that do no
-math: a cesium server's two wires, and MOSS-Live and ElevenLabs as their
-references write them (which is this repository's reading of those
-references: MOSS-Live has since been talked to with a real key, ElevenLabs
-has not). The shell's test what can be
-tested without a device (the wire, what a tap is, what the microphone's
-sound becomes, how long a voice waits to be played, what the island and
-Home show). The devices themselves are `--devicetest`; that the model
-does not hear itself is tried by ear.
+The kernel's tests use a fake shell and fake servers that do no math: a cesium server with both of its wires, and MOSS-Live, MOSI's other models and ElevenLabs written from their documentation. The fakes are this repository's reading of that documentation. MOSS-Live has since been called with a real key; ElevenLabs has not. The shell's tests cover what can be tested without a device: the wire, how a tap is recognized, how the microphone's sound is resampled and chunked, how long a voice is buffered before playback, and what the island and Home show. The devices themselves are checked with `--devicetest`. Whether the model hears itself through the speakers is checked by ear.
 
-## Not here yet
+## Not done yet
 
-- **WebRTC across a real network.** A call to a cesium server across
-  the internet goes over WebRTC (`/v1/realtime/calls`, Opus over UDP;
-  [plan/WEBRTC.md](../plan/WEBRTC.md) measured why), and over a WebSocket
-  to one beside the Mac; `wire` in the model's page names one outright.
-  It is done in the kernel (`plugins/lib/cesium-wires.ts`) and tested
-  against the server's own WebRTC, on one machine. What a long path does
-  to it, and a TURN relay, have not been tried.
-- **A model that sees.** The app sends the screen and the selection as
-  the OpenAI Realtime protocol says them. A server that takes none says
-  so and is sent none; PersonaPlex takes none, so today the screen is
-  offered and let go. What is selected is said in the call's
-  instructions, which PersonaPlex does read.
-- **A model on the Mac.** The server is one you run, at an address you
-  give. cesium on Apple silicon is not fast enough for a call yet.
-- **The first answer about the screen is late.** On MOSS-Live an answer
-  begins about a second and a half after a question ends, with the screen
-  or without; the first of a call that is shown the screen begins four to
-  eight seconds after, however long the call had been open before the
-  question (`--wait`), and now and then a later one does. It is
-  MOSS-Live's to mend; meanwhile the island's side of the model ripples
-  from the end of a question until its answer begins. It is sent
-  the screen 960 pixels at its longest, the most it takes: large text is
-  read, small text is not. The cascade answers two to five seconds after,
-  every time. These are single runs against MOSI's and ElevenLabs' own
-  services; with a real microphone and a real screen it is tried by
-  hand. What the kernel says of itself, and why a plugin failed, is in
-  `kernel.log` beside the config.
-- **`chat`**, and the other ports of the body ([plan/MAGIC.md](../plan/MAGIC.md)).
+- **WebRTC over a real network.** With `wire` set to `auto` (the default), a call to a cesium server on this Mac or its local network goes over a WebSocket (`/v1/realtime`), and a call to a server across the internet goes over WebRTC (`/v1/realtime/calls`, Opus over UDP; [plan/WEBRTC.md](../plan/WEBRTC.md) has the measurements behind this). The `wire` setting can also name one outright. WebRTC runs in the kernel (`plugins/lib/cesium-wires.ts`) and has been tested against the server's own WebRTC on one machine only. Long network paths and TURN relays have not been tried.
+- **Screen & Talk on a cesium server.** The `cesium` model provides only `realtime`, not `live`, so Screen & Talk cannot use a cesium server. For Talk, the selected text is put into the call's instructions, which PersonaPlex does read. The provider can also send pictures and later changes to the selection in the OpenAI Realtime format; a server that does not take them answers `not_supported`, and the provider closes those streams for the rest of the call. PersonaPlex takes neither.
+- **A model on the Mac.** The server is one you run, at an address you give. cesium on Apple silicon is not fast enough for a call yet.
+- **The first answer about the screen is late.** On MOSS-Live, an answer starts about 1.5 seconds after a question ends, with or without the screen. The first answer in a call that is shown the screen starts 4 to 8 seconds after the question, however long the call was open before it (`--wait`), and now and then a later answer is that slow too. This is on MOSS-Live's side; meanwhile the island shows the model thinking from the end of a question until its answer starts. The screen is sent at 960 pixels on the long side, the most MOSS-Live accepts, so large text can be read and small text cannot. Cascade answers 2 to 5 seconds after every question. These are single runs against MOSI's and ElevenLabs' own services; the run with a real microphone and a real screen is done by hand.
+- **`chat`, and the other ports of the body** (`caret`, `system-audio`, `camera`, `overlay`; see [plan/MAGIC.md](../plan/MAGIC.md)).
