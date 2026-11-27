@@ -12,9 +12,9 @@ import triton
 import triton.language as tl
 from triton.tools.tensor_descriptor import TensorDescriptor
 
-from . import cuda, register
 from .dit import _rounded
 from .flash import blackwell, fa4
+from .registry import cuda, register
 
 #: The rows a tile holds at most, a block of the kernels (and as the kernels see it).
 BLOCK = 64
