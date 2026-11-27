@@ -44,7 +44,7 @@ reaches only the rows below it.
 |---|---|---|---|---|
 | `core` | the scheduler, streams, pages and pipelines, in Rust, and their binding | `core/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` | nothing | `cargo test`, `tests/core/`, `tests/engine/` |
 | `structures` | what a stepper is written against: pipeline, stepper, arena, batch, events | `__init__.py`, `pipeline.py`, `events.py`, `stepper.py`, `group.py`, `arena.py`, `batch.py`, `journal.py`, `tokenizer.py`, `audio.py`, `png.py`, `video.py` | nothing | `tests/core/`, `tests/engine/` |
-| `kernels` | the kernels and their torch references, and captured graphs | `kernels/`, `graph.py` | structures | `tests/models/test_llama.py`, `tests/kernels/test_vsa.py` |
+| `kernels` | the kernels and their torch references, and captured graphs | `kernels/`, `graph.py` | structures | `tests/models/test_llama.py`, `tests/kernels/` |
 | `models` | every model, a file or a directory each, and what they share.  A model is not a row: its tests are found by its name | `models/` | structures, kernels | `tests/models/test_llama.py`, `tests/models/test_snac.py`, `tests/models/test_dit.py` |
 | `engine` | the loop and its workers | `engine.py`, `worker.py` | core, structures | `tests/engine/` |
 | `catalog` | what is served: a row a pipeline, and what each row makes of a checkpoint | `catalog.py`, `assembly.py` | structures, models, engine | `tests/serving/test_catalog.py` |

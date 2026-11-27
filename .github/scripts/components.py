@@ -95,7 +95,7 @@ COMPONENTS = (
         "the kernels and their torch references, and captured graphs",
         (f"{PACKAGE}/kernels/", f"{PACKAGE}/graph.py"),
         ("structures",),
-        ("tests/models/test_llama.py", "tests/kernels/test_vsa.py"),
+        ("tests/models/test_llama.py", "tests/kernels/"),
         ("tests/kernels/", "tests/engine/test_graph.py"),
     ),
     Component(

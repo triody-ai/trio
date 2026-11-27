@@ -32,7 +32,6 @@ def causal_conv(x: torch.Tensor, state: torch.Tensor, weight: torch.Tensor) -> t
     return F.silu(out.t()), full[:, T:]
 
 
-@register("gdn_recurrent", always)
 def gdn_recurrent(q, k, v, g, beta, state) -> tuple[torch.Tensor, torch.Tensor]:
     """One token per row.  q, k [B, H, Dk]; v [B, H, Dv]; g, beta [B, H]; state [B, H, Dk, Dv] (fp32).
 
@@ -48,7 +47,6 @@ def gdn_recurrent(q, k, v, g, beta, state) -> tuple[torch.Tensor, torch.Tensor]:
     return (s * q[..., None]).sum(-2), s
 
 
-@register("gdn_chunk", always)
 def gdn_chunk(q, k, v, g, beta, state, chunk: int = 64) -> tuple[torch.Tensor, torch.Tensor]:
     """One sequence.  q, k [T, H, Dk]; v [T, H, Dv]; g, beta [T, H]; state [H, Dk, Dv] (fp32).
 
@@ -126,3 +124,7 @@ else:
             use_qk_l2norm_in_kernel=True,
         )
         return out[0], s[0]
+
+
+register("gdn_recurrent", always)(gdn_recurrent)
+register("gdn_chunk", always)(gdn_chunk)

@@ -16,8 +16,17 @@ _REGISTRY: dict[str, list[tuple[Callable[[torch.device], bool], Callable]]] = {}
 
 
 def register(op: str, available: Callable[[torch.device], bool]):
+    """Register an implementation of `op`, behind those registered before it.  A reference (`always`) is an
+    op's last: it runs anywhere, so whatever came after it would never be selected, and is refused."""
+
     def deco(fn):
-        _REGISTRY.setdefault(op, []).append((available, fn))
+        known = _REGISTRY.setdefault(op, [])
+        if any(have is always for have, _ in known):
+            raise RuntimeError(
+                f"{fn.__name__} registers {op} after its reference, and would never be selected: "
+                f"register the fast implementation first and the reference last"
+            )
+        known.append((available, fn))
         return fn
 
     return deco
