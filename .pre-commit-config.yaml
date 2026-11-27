@@ -33,3 +33,9 @@ repos:
         language: system
         files: ^tests/
         pass_filenames: false
+      - id: components
+        name: every import goes to a component its own needs, and none is in a ring
+        entry: python .github/scripts/components.py
+        language: system
+        files: ^(python/cesium/|playground/|integrations/|\.github/scripts/components\.py)
+        pass_filenames: false
