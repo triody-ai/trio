@@ -35,6 +35,12 @@ def test_the_code_keeps_what_the_table_says():
     assert components.problems() == []
 
 
+def test_contributing_prints_the_table():
+    assert components.table() in (ROOT / "CONTRIBUTING.md").read_text(), (
+        "CONTRIBUTING.md: paste the output of `python .github/scripts/components.py table`"
+    )
+
+
 def test_every_test_file_is_some_components():
     """A test nothing selects runs only at night: a change that broke it would merge."""
     chosen = [components.select(list(c.paths[:1])) for c in components.COMPONENTS]

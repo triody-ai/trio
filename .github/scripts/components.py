@@ -183,7 +183,7 @@ COMPONENTS = (
     Component(
         "ci",
         "what CI and a release are decided by",
-        (".github/scripts/", "scripts/check"),
+        (".github/scripts/", "scripts/check", "CONTRIBUTING.md"),
         tests=("tests/ci/",),
         alone=True,
     ),
@@ -200,7 +200,6 @@ QUIET = (
     ".claude/",
     "CHANGELOG.md",
     "CLAUDE.md",
-    "CONTRIBUTING.md",
     "LICENSE",
     ".gitignore",
     ".pre-commit-config.yaml",
@@ -462,11 +461,13 @@ def report(paths: list[str]) -> str:
 
 
 def table() -> str:
-    """The rows, as Markdown."""
-    lines = ["| Component | What it is | Needs | Its tests |", "|---|---|---|---|"]
+    """The rows, as Markdown: what CONTRIBUTING.md prints, and a test holds it to."""
+    lines = ["| Component | What it is | Where | Imports | Tested by |", "|---|---|---|---|---|"]
     for c in COMPONENTS:
-        tests = ", ".join(f"`{t}`" for t in (*c.run[:1], *c.tests))
-        lines.append(f"| `{c.name}` | {c.says} | {', '.join(c.needs) or 'nothing'} | {tests} |")
+        where = ", ".join(f"`{held.removeprefix(PACKAGE + '/')}`" for held in c.paths if not held.endswith("_core"))
+        commands = ["`cargo test`"] if c.run == CARGO else [f"`{command}`" for command in c.run]
+        tests = ", ".join([*commands, *(f"`{t}`" for t in c.tests)])
+        lines.append(f"| `{c.name}` | {c.says} | {where} | {', '.join(c.needs) or 'nothing'} | {tests} |")
     return "\n".join(lines)
 
 
