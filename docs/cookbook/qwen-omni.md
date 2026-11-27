@@ -17,7 +17,13 @@ Text, speech and pictures in; text and speech out.
   ([bench/results/ruler](https://github.com/justkyriecai/cesium/tree/main/bench/results/ruler)).
   Text is on time on both. Larger cards were not measured with this
   model.
-- Nothing beyond `pip install cesium-engine`.
+- **`transformers`, beside `cesium-engine`.** token2wav, the encoder and
+  the feature extractor that reads a clip are built from its classes, and
+  no extra brings it yet:
+
+    ```bash
+    pip install cesium-engine transformers
+    ```
 
 ## Serve it
 
@@ -29,8 +35,7 @@ It takes one GPU.
 
 ## Use it
 
-**In the browser.** Start the [playground](../get_started/playground.md)
-(`python playground/app.py`) and open `http://localhost:7860`. Pick a
+**In the browser.** In the [playground](../get_started/playground.md), pick a
 voice or "Text only", attach a WAV or a picture if you like, and ask.
 
 **With curl.** A spoken answer:
@@ -91,9 +96,10 @@ print(answer.choices[0].message.content)
 | `audio.voice` | the checkpoint's first | `GET /v1/models` lists them. |
 | `audio.format` | `wav` | `wav` or `pcm16`: 24 kHz, mono, 16-bit. |
 | `stream` | `false` | Server-sent events: text and audio as they are made. |
-| `max_tokens` | 256, or what the context has room for | Also `max_completion_tokens`. |
-| `temperature`, `top_p`, `top_k` | 1.0, 1.0, off | The thinker's sampling. |
-| `stop` | none | Stop strings, for text answers only. |
+
+`max_tokens`, `temperature`, `top_p`, `top_k`, `stop` and `ignore_eos` are
+as for the [text models](llm.md#request-parameters), and are the thinker's.
+`stop` is for text answers only.
 
 For a spoken answer with no system message, the server puts in the system
 prompt the model was trained to speak under.
@@ -110,8 +116,8 @@ across requests, one answer's first audio was at 4.5 s
 So measure the card you have:
 
 ```bash
-cesium bench qwen-omni
 cesium bench qwen-omni --url http://localhost:8000   # against a server already running
+cesium bench qwen-omni                               # or one of its own: stop yours first
 ```
 
 ## Limits

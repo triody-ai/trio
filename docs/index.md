@@ -4,21 +4,19 @@ The real-time inference engine for live intelligence: full-duplex speech,
 omni models, TTS, text, images and video, with one scheduler for the whole
 model graph. A session is a call, a conversation, a video; its streams
 carry what comes in and what goes out, each on a clock that says when every
-piece is due. The scheduler has one job: nothing is late.
+piece is due, and the scheduler has one job: nothing is late.
 
 ## One command
 
 ```bash
-pip install 'cesium-engine[duplex]'
-cesium serve nvidia/personaplex-7b-v1
+pip install cesium-engine
+cesium serve Qwen/Qwen2.5-0.5B-Instruct
 ```
 
-Then open <http://localhost:8000> and talk to it. Interrupt it.
-
-There is nothing to configure. What a checkpoint is, and so how it is
-served, is read from the checkpoint; the machine's GPUs are found; when the
-server is up it says where to open it, what it serves, a first request to
-send, and how to measure how many sessions this machine keeps on time.
+A model this small answers on a CPU. When the server is up it says what it
+serves and a first request to send; the [quickstart](get_started/quickstart.md)
+goes on from there. Every other model is the same command with another
+checkpoint.
 
 ## What it serves
 
@@ -34,14 +32,26 @@ send, and how to measure how many sessions this machine keeps on time.
 | `h3`          | Video with sound, 5 to 15 s                       | `MiniMaxAI/MiniMax-H3`             | `/v1/videos`                               |
 
 `cesium models` prints this table. Each row has a page in the cookbook:
-what the model needs, how to serve it, how to use it, and how many sessions
-a machine was measured to keep.
+how to serve the model, how to use it, how many sessions a machine was
+measured to keep, and what it needs beside the command: a library, access
+to gated weights (PersonaPlex), or a checkpoint converted first.
+`facebook/DiT-XL-2-256` is served from the directory `cesium convert-dit`
+writes of it, not from the repository as it is
+([DiT](cookbook/dit.md#what-you-need)).
 
 ## Where to go
 
-- [Installation](get_started/installation.md): pip, Docker, or from source.
+- [Installation](get_started/installation.md): pip, Docker, or from source,
+  and what each model needs beside.
 - [Quickstart](get_started/quickstart.md): a model served and answering in
   five minutes, on whatever machine you have.
+- [Playground](get_started/playground.md): a server tried from a browser,
+  and [a demo across the internet](get_started/demo.md).
+- Cookbook: [PersonaPlex](cookbook/personaplex.md),
+  [MiniCPM-o](cookbook/minicpm-o.md), [Qwen3-Omni](cookbook/qwen3-omni.md),
+  [Qwen2.5-Omni](cookbook/qwen-omni.md), [text models](cookbook/llm.md),
+  [Orpheus](cookbook/orpheus.md), [DiT](cookbook/dit.md),
+  [MiniMax-H3](cookbook/h3.md).
 - [Fitting your machine](serving/deploy.md): devices, memory, how many
   sessions.
 - [In production](serving/production.md): on time, or refused. What a
@@ -49,11 +59,6 @@ a machine was measured to keep.
   leaves, and what it leaves to a gateway.
 - [API reference](serving/api.md): every endpoint, OpenAI's where OpenAI
   has one.
-- Cookbook: [PersonaPlex](cookbook/personaplex.md),
-  [Qwen3-Omni](cookbook/qwen3-omni.md),
-  [Qwen2.5-Omni](cookbook/qwen-omni.md), [text models](cookbook/llm.md),
-  [Orpheus](cookbook/orpheus.md), [DiT](cookbook/dit.md),
-  [MiniMax-H3](cookbook/h3.md).
 - [Troubleshooting](serving/troubleshooting.md): what the messages mean and
   what to do.
 - [Design](DESIGN.md): why the scheduler decides everything and a stepper

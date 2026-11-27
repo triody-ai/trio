@@ -34,22 +34,11 @@ and Mimi again.
 cesium serve nvidia/personaplex-7b-v1
 ```
 
-cesium reads what the checkpoint is from the checkpoint; there is no
-pipeline to name. When the weights are loaded and the kernels warm, it
-says where to go next:
-
-```text
-  cesium 0.9.0 · nvidia/personaplex-7b-v1
-  Full-duplex speech: a call, both sides at once · ready in 41 s · arena 72.0 GiB
-
-  serves   ws://localhost:8000/v1/realtime, http://localhost:8000/v1/realtime/calls
-  play     python playground/app.py --api-base http://localhost:8000
-  measure  cesium bench personaplex nvidia/personaplex-7b-v1 --url http://localhost:8000
-  docs     https://justkyriecai.github.io/cesium/cookbook/personaplex/
-```
-
-(The seconds and the arena are your machine's; these are an example of
-the shape.)
+When the weights are loaded and the kernels warm it says it is ready, as
+in the [quickstart](../get_started/quickstart.md#1-serve-a-model). What it
+serves is two wires for one call, `ws://localhost:8000/v1/realtime` for a
+program and `http://localhost:8000/v1/realtime/calls` for a browser, and
+there is no request to paste: a call is not one request.
 
 `--sessions` is how many calls the server takes at once; one more is
 refused, and may try another server. A slot for each is set aside at
@@ -61,19 +50,13 @@ cesium serve nvidia/personaplex-7b-v1 --sessions 32
 
 ## Use it
 
-**In the browser.** Start the [playground](../get_started/playground.md)
-(`python playground/app.py`) and open `http://localhost:7860`. Pick a
-voice, say who the model is, and press Call. Talk to it. Interrupt it. A
-browser gives a page the microphone only on `localhost` or over HTTPS; the
-playground's page says how to reach it from another machine.
-
-The page calls over WebRTC, which keeps a call on time across the
-internet, and says so under the button, with what the browser measures:
-the way there and back, what it holds to ride out jitter, what was lost.
-Where it finds no way over UDP it calls over the WebSocket instead and
-says that too. Over a long path a WebSocket stutters: a server the
-caller cannot reach over UDP needs a TURN relay
-([A way to the server](../serving/api.md#a-way-to-the-server)).
+**In the browser.** In the [playground](../get_started/playground.md),
+pick a voice, say who the model is, and press Call. Talk to it. Interrupt
+it. The page calls over WebRTC, or over the WebSocket where it finds no way
+to the server over UDP, and says which under the button. From another
+machine the page needs `localhost` or HTTPS to be given the microphone, and
+the call a TURN relay where UDP does not reach the server:
+[A server on another machine](../get_started/playground.md#a-server-on-another-machine).
 
 **From Python.** `examples/realtime.py` sends a WAV file as a caller
 would, a frame every 80 ms, and writes what the model says meanwhile. The
@@ -189,8 +172,8 @@ to what that says.
 To measure your own machine:
 
 ```bash
-cesium bench personaplex                              # starts a server, finds the capacity
-cesium bench personaplex --url http://localhost:8000  # against one already running
+cesium bench personaplex --url http://localhost:8000  # against a server already running
+cesium bench personaplex                              # or one of its own: stop yours first
 ```
 
 ## Limits

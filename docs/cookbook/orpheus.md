@@ -31,9 +31,8 @@ cesium serve ./my-voice --pipeline orpheus
 
 ## Use it
 
-**In the browser.** Start the [playground](../get_started/playground.md)
-(`python playground/app.py`) and open `http://localhost:7860`. Type
-what to say, and hear it.
+**In the browser.** In the [playground](../get_started/playground.md), type
+what to say, and hear it as it is made.
 
 **With curl.**
 
@@ -90,8 +89,8 @@ within a second of the request and never dry after that; measure your
 card with it:
 
 ```bash
-cesium bench orpheus
 cesium bench orpheus --url http://localhost:8000   # against a server already running
+cesium bench orpheus                               # or one of its own: stop yours first
 ```
 
 ## Limits

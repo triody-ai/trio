@@ -10,8 +10,12 @@ It is in the repository, not in the wheel:
 
 ```bash
 git clone https://github.com/justkyriecai/cesium && cd cesium
-pip install -r playground/requirements.txt    # nothing new where cesium is installed
+pip install -r playground/requirements.txt    # only where cesium is not installed
 ```
+
+What it imports (`starlette`, `uvicorn`, `httpx`, `websockets`) an
+environment with `cesium-engine` already has; the file is for a machine
+that runs the playground alone, against a server somewhere else.
 
 ## Start it
 
@@ -60,6 +64,10 @@ becomes that:
 | Speech (Orpheus) | Words in, heard as they are made |
 | Images (DiT) | A class in, a picture out |
 | Video (MiniMax-H3) | A description in, a video that plays while it is made |
+
+A MiniCPM-o server makes full-duplex speech too, and gets the call. The
+page has not been run against that model in a browser yet
+([MiniCPM-o](../cookbook/minicpm-o.md#limits)).
 
 **The room.** Everyone else the server holds while you use it. A server's
 claim is not that one session is fast but that many are on time at once,

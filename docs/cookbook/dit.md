@@ -12,8 +12,16 @@ prompt is a class number, not text.
 
 - **A GPU.** On an A40, DiT-XL/2 renders a 256×256 picture in 0.8 s.
   Other cards were not measured.
+- **`diffusers`, beside `cesium-engine`.** The VAE is its class, and no
+  extra brings it yet:
+
+    ```bash
+    pip install cesium-engine diffusers
+    ```
+
 - **The checkpoint, converted.** `facebook/DiT-XL-2-256` ships pickled
-  weights. Write them once as the safetensors layout cesium loads:
+  weights, and is not served as it is. Write them once as the safetensors
+  layout cesium loads:
 
     ```bash
     cesium convert-dit --out ./dit-xl-2-256
@@ -37,8 +45,7 @@ cesium serve ./dit-xl-2-256 --steps 25 --guidance 3.0
 
 ## Use it
 
-**In the browser.** Start the [playground](../get_started/playground.md)
-(`python playground/app.py`) and open `http://localhost:7860`. Name a
+**In the browser.** In the [playground](../get_started/playground.md), name a
 class (207 is a golden retriever), and see it.
 
 **With curl.** The picture comes back as a PNG in base64:
@@ -82,12 +89,15 @@ guidance scale are the server's, set when it starts.
 ## How many sessions
 
 No capacity was recorded for DiT. The `image` workload asks for each
-picture within five seconds of its request; measure your card with it,
-against the server you started:
+picture within five seconds of its request; measure your card with it:
 
 ```bash
-cesium bench dit --url http://localhost:8000
+cesium bench dit --url http://localhost:8000   # against the server you started
+cesium bench dit ./dit-xl-2-256                # or one of its own: stop yours first
 ```
+
+Name the directory: `cesium bench dit` alone starts a server of
+`facebook/DiT-XL-2-256` as it is, which does not load.
 
 ## Limits
 
