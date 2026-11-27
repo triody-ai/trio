@@ -48,6 +48,9 @@ def sample(logits: torch.Tensor, s: Sampling) -> torch.Tensor:
         drop = probs.cumsum(dim=-1) - probs > s.top_p[:, None]
         sorted_x = sorted_x.masked_fill(drop, float("-inf"))
         x = torch.full_like(x, float("-inf")).scatter(1, idx, sorted_x)
-    cdf = x.softmax(dim=-1).double().cumsum(dim=-1)
-    draw = (cdf < s.uniform(x.device)[:, None] * cdf[:, -1:]).sum(dim=-1).clamp_max(V - 1)
+    # The draw is made in float64, so that it is the same draw on every device.  MPS has no float64: there the
+    # probabilities come to the CPU for it, a row of them a session.
+    home = torch.device("cpu") if x.device.type == "mps" else x.device
+    cdf = x.softmax(dim=-1).to(home).double().cumsum(dim=-1)
+    draw = (cdf < s.uniform(home)[:, None] * cdf[:, -1:]).sum(dim=-1).clamp_max(V - 1).to(x.device)
     return torch.where(s.temperature <= 0, greedy, draw)
