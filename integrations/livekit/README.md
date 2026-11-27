@@ -1,11 +1,16 @@
 # cesium in a LiveKit room
 
-A cesium server speaks one wire format: PCM16 at 24 kHz over a
-WebSocket. A call from a browser comes over WebRTC, and one from a
-telephone over SIP, in Opus or G.711 at other rates, through jitter and
-loss. That is a voice framework's work, and LiveKit does it. This is the
-piece between the two: a LiveKit realtime model that is a full-duplex
-model on a cesium server.
+This directory is a LiveKit realtime model backed by a full-duplex model
+on a cesium server. It lets a LiveKit agent put a cesium call into a
+LiveKit room.
+
+The plugin talks to the server over its `/v1/realtime` WebSocket, in
+PCM16 at the rates the server states when the line opens (24 kHz in
+frames of 80 ms for PersonaPlex). Calls from a LiveKit room arrive over
+WebRTC, and calls from a telephone over SIP, in Opus or G.711 at other
+sample rates, with jitter and packet loss. LiveKit handles those
+transports, and this plugin converts between the room's audio and the
+server's.
 
 ```bash
 cesium serve nvidia/personaplex-7b-v1                # the model
@@ -13,10 +18,10 @@ pip install -r integrations/livekit/requirements.txt
 python integrations/livekit/agent.py dev             # the agent, in your LiveKit project
 ```
 
-`LIVEKIT_URL`, `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` say which
-LiveKit server, as for any agent. Join a room of it and talk.
+`LIVEKIT_URL`, `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` select the
+LiveKit server, as for any agent. Join one of its rooms and talk.
 
-In an agent of your own:
+In your own agent:
 
 ```python
 from cesium_livekit import RealtimeModel
@@ -27,47 +32,51 @@ await session.start(room=ctx.room, agent=Agent(instructions="You are a wise and 
 
 | Argument | Default | |
 |---|---|---|
-| `base_url` | `$CESIUM_API_BASE`, or `http://localhost:8000` | The server, or a balancer before several. `https://` calls over `wss://`. |
+| `base_url` | `$CESIUM_API_BASE`, or `http://localhost:8000` | The server, or a load balancer in front of several. `https://` connects over `wss://`. |
 | `api_key` | `$CESIUM_API_KEY` | The server's key, if it was started with one. |
 | `voice` | the server's first | One of the server's voices; `GET /v1/models` lists them. |
-| `instructions` | `""` | Who the model is. An agent's own instructions take their place. |
+| `instructions` | `""` | Who the model is. An agent's own instructions replace these. |
 | `temperature` | the server's | |
 
-## What it is
+## How it works
 
-`cesium_livekit.py` is a client like any other. It imports nothing of
-cesium and is not in the wheel: it reaches a server through
-`/v1/realtime` and nothing else. Copy the file, or put this directory on
-your path.
+`cesium_livekit.py` is an ordinary client. It imports nothing from
+cesium and is not in the wheel; it reaches the server only through
+`/v1/realtime`. Copy the file, or put this directory on your Python
+path.
 
-- **Audio.** The room's frames are resampled to 24 kHz and cut into the
-  server's frames of 80 ms here; the model's come back as they are.
-- **No turns.** A full-duplex model listens and speaks at once and yields
-  on its own when it is spoken over. So the agent needs no speech
-  recognition, no turn detector and no text-to-speech, and there is
-  nothing to interrupt: `interrupt`, `truncate` and `commit_audio` do
-  nothing, and `generate_reply` is refused, since the model speaks when
-  it will. What the model says is one generation a call.
-- **What it can do is what the server says.** When the line opens the
-  server says what the model can be asked for, and the session's
-  `capabilities` are that: for PersonaPlex, that it speaks and may be
-  spoken over.
-- **Instructions are a call's.** Who the model is is said once, when a
-  call begins. The call is made at the first audio, with the agent's
-  instructions; instructions changed later make the call again, and the
-  agent is told the session reconnected.
-- **A server that says no.** A server that is full, or leaving, says so
-  and that another try is worth it; the agent hears the error
-  (recoverable) and the call is made again at the same address, which
-  behind a balancer is another server by then. What ends a call for
-  good, its silence or its time, is an error that is not.
+- **Audio.** The room's audio is resampled to the server's rate and cut
+  into the server's frames here. The model's frames are passed back
+  unchanged.
+- **No turns.** A full-duplex model listens and speaks at the same time,
+  and stops on its own when someone talks over it. The agent therefore
+  needs no speech recognition, no turn detector and no text-to-speech,
+  and there is nothing to interrupt: `interrupt`, `truncate` and
+  `commit_audio` do nothing, and `generate_reply` is refused, because
+  the model decides when to speak. Everything the model says in a call
+  is one generation.
+- **Capabilities come from the server.** When the line opens, the server
+  says what the model supports, and the session's `capabilities` report
+  exactly that. For PersonaPlex: it produces audio and can be talked
+  over.
+- **Instructions are set per call.** Who the model is is set once, when
+  a call begins. The call starts at the first audio, with the agent's
+  instructions. Changing the instructions later starts a new call, and
+  the agent receives a session-reconnected event.
+- **Refusals.** When a server is full or shutting down, it says so and
+  marks the error as worth retrying. The agent receives a recoverable
+  error, and the plugin calls the same address again; behind a load
+  balancer that may reach a different server. Errors that end a call for
+  good, `idle` (no audio for too long) and `session_expired` (the call's
+  time limit), are not recoverable.
 
-## How far it has been taken
+## Testing status
 
-`tests/programs/test_livekit.py` runs the plugin against a server as `cesium
-serve` makes one for calls (a tiny model on a CPU), over a real socket:
-a room's 48 kHz goes up and the model's frames come down, a full server
-is called again until there is room, new instructions are a new call.
-A LiveKit `AgentSession` starts on it. It has not yet been run in a
-LiveKit room with a person in it and PersonaPlex on a GPU behind; that
-is the test that remains.
+`tests/programs/test_livekit.py` runs the plugin over a real socket
+against a server built the way `cesium serve` builds one for calls, with
+a tiny model on a CPU. It checks that a room's 48 kHz audio goes up and
+the model's frames come back, that a full server is retried until it has
+room, and that new instructions start a new call. A LiveKit
+`AgentSession` starts on the plugin. It has not yet been run in a LiveKit
+room with a person talking and PersonaPlex on a GPU behind it; that test
+remains to be done.

@@ -4,21 +4,24 @@ The real-time inference engine for live intelligence
 </h3>
 
 <p align="center">
-| <a href="https://justkyriecai.github.io/cesium/"><b>Docs</b></a> | <a href="docs/get_started/quickstart.md"><b>Quickstart</b></a> | <a href="docs/DESIGN.md"><b>Design</b></a> | <a href="bench/README.md"><b>Benchmarks</b></a> | <a href="plan/ROADMAP.md"><b>Roadmap</b></a> | <a href="CHANGELOG.md"><b>Changelog</b></a> |
+| <a href="https://justkyriecai.github.io/cesium/"><b>Docs</b></a> | <a href="docs/get_started/quickstart.md"><b>Quickstart</b></a> | <a href="docs/DESIGN.md"><b>Design</b></a> | <a href="bench/results/README.md"><b>Results</b></a> | <a href="plan/ROADMAP.md"><b>Roadmap</b></a> | <a href="CHANGELOG.md"><b>Changelog</b></a> |
 </p>
 
 ---
 
-Inference engines are built for turns: a prompt in, an answer out, the
-next one after. The world doesn't take turns. The person on the call
-keeps talking while the model answers. The camera keeps sending frames.
-Live intelligence is a model that is there the whole time: listening and
-watching, answering on time, interrupted and interrupting.
+cesium serves models that run in real time: full-duplex speech, omni
+models that answer aloud, text to speech, text, images and video. Most
+inference engines are built around a request and its response: a prompt
+goes in, an answer comes out. A live session is different. A caller keeps talking
+while the model answers, and every frame of the answer has a time by
+which the listener must hear it.
 
-cesium serves it. Every model of a session, whatever it is (a language
-model, a codec, a denoiser), is scheduled as one graph by one scheduler,
-each step placed by when its result will be heard. Faster than the clock
-is worth nothing; late is a failure.
+In cesium a session's inputs and outputs are **streams**, and each stream
+has a **clock** that says when each position is due. All the models a
+session runs through (encoders, a language model, a talker, a codec) are
+scheduled together by one scheduler, which orders work by those
+deadlines. When the server cannot keep a new session on time, it refuses
+it with a 503 and the reason, before any part of the answer.
 
 ## Try it
 
@@ -32,17 +35,18 @@ curl http://localhost:8000/v1/chat/completions -H 'Content-Type: application/jso
   -d '{"messages": [{"role": "user", "content": "Hello!"}]}'
 ```
 
-That model runs on a CPU. One command serves a model, a Hugging Face
-repository or a directory: what the checkpoint is, and so how it is
-served, is read from the checkpoint, and the machine's GPUs are found.
-The API is OpenAI's, so the client you already have works. When the
-server is up it prints a first request to send, how to open it in a
-browser ([the playground](docs/get_started/playground.md)) and how to
-measure it (`cesium bench`).
+This model runs on a CPU. `cesium serve` takes a Hugging Face repository
+or a directory, reads from the checkpoint which pipeline serves it, and
+uses the GPUs the machine has. The API is OpenAI's, so OpenAI's clients
+work against it. When the server is ready it prints a first request to
+send, the command that opens it in a browser
+([the playground](docs/get_started/playground.md)) and the command that
+measures it (`cesium bench`).
 
-Python 3.10 or later; Linux with an NVIDIA GPU for anything but a small
-text model. [Installation](docs/get_started/installation.md) has the
-extras, the Docker image and building from source.
+It needs Python 3.10 or later, and Linux with an NVIDIA GPU for anything
+larger than a small text model.
+[Installation](docs/get_started/installation.md) covers the extras each
+model needs, the Docker image and building from source.
 
 ## What it serves
 
@@ -57,79 +61,107 @@ extras, the Docker image and building from source.
 | `dit`         | Images, from an ImageNet class                    | `facebook/DiT-XL-2-256`            | `/v1/images/generations`                   |
 | `h3`          | Video with sound, 5 to 15 s                       | `MiniMaxAI/MiniMax-H3`             | `/v1/videos`                               |
 
-`cesium models` prints this table. `llm` is Llama, Mistral, Qwen2, Qwen2.5,
-Qwen3, Qwen3-MoE, Qwen3.5 and Qwen3.8. Each row has a page in the
-[cookbook](docs/cookbook/): what the model needs installed, how to serve
-and call it, and what a machine was measured to keep.
-[examples/](examples/) has a short client for each kind.
+`cesium models` prints this table. `llm` covers Llama, Mistral, Qwen2,
+Qwen2.5, Qwen3, Qwen3-MoE, Qwen3.5 and Qwen3.8. Each row has a page in
+the [cookbook](docs/cookbook/) with what the model needs installed, how
+to serve and call it, and what was measured on it.
+[examples/](examples/) has a short client for each kind of model.
 
-## On time
+## Measured through `cesium serve`
 
-Full-duplex speech, PersonaPlex-7B on one H100
-([how it was measured](docs/cookbook/personaplex.md#how-many-sessions)):
+Every number in this section is a server started with `cesium serve`,
+called over its HTTP or WebSocket API by a separate client process.
+These are single runs unless a run count is given; differences under
+about 10% are noise. [bench/results](bench/results/README.md) lists every
+result with its file and conditions.
 
-| | Calls at once | Microphone to speaker | Late frames |
-|---|---:|---|---|
-| The engine, in process | **128** | 46 ms median, 50 ms p99 | 0 of 48 000 |
-| Through `cesium serve`, over WebSockets | **64** | 43 ms median, 53 ms p99 | 0 of 24 000 |
+**PersonaPlex-7B, full-duplex calls, one H100.** Each call sends a
+microphone frame every 80 ms. A frame of the model's audio is late when
+it arrives more than 80 ms (one frame time) after its microphone frame
+was sent.
 
-Spoken answers, Qwen3-Omni-30B-A3B on two H100s, against vLLM-Omni 0.32.0
-in its official two-GPU deploy ([every level](bench/results/qwen3-omni/),
-and where vLLM-Omni still leads):
+| Calls at once | Call length | Callers start | Result | Runs |
+|---:|---|---|---|---|
+| 64 | 30 s | together | no frame late of 24 000; 43 ms median, 53 ms p99 | 2 |
+| 64 | 30 s | at random moments within 2 s | 7 and 15 frames late of 24 000 | 2 |
+| 128 | 30 s | at random moments within 2 s | every frame within 160 ms (two frame times); about a third later than 80 ms | 2 |
+| 48 | 200 s | at random moments | 4 frames late of 120 001; none later than 160 ms | 1 |
 
-| | cesium | vLLM-Omni | |
-|---|---:|---:|---|
-| First audio, 16 spoken answers at once | **0.14 s** | 1.19 s | 8.5x sooner |
-| First audio, 32 spoken answers at once | **0.36 s** | 1.49 s | 4.1x sooner |
-| Silence a listener hears, 32 answers at once | **0.03 s** | 0.54 s | 18x less |
+vLLM-Omni 0.32.0, serving the same model full duplex on the same card
+with callers starting together, held 8 calls of 30 s with no frame late
+(in two runs of three) and 16 within 160 ms. With 200 s calls it held 8 calls
+with 1.4% of frames late, on an H200, which is faster than the H100
+cesium ran on. Adding a call costs cesium 0.3 ms a step and vLLM-Omni
+4 ms.
 
-Video with sound, MiniMax-H3 on four H200s ([bench/results/h3](bench/results/h3/)):
+The engine measured in process, without the server, holds 128 calls of
+30 s with no frame late (0 of 48 000). That is not yet what the server
+delivers: the gap is in [the ruler's notes](bench/results/ruler/README.md).
 
-| | cesium | against |
+**Qwen3-Omni-30B-A3B, spoken answers, two H100s**, against vLLM-Omni
+0.32.0 in its official two-GPU deploy with the same split of the model.
+A session is on time when its first word arrives within 1 s and its
+audio starts within 2 s and never runs dry.
+
+| | cesium | vLLM-Omni |
+|---|---:|---:|
+| Sessions kept on time | **64** (3 runs of 3) | 16 (3 of 3); 32 in 1 run of 3 |
+| First audio, 32 answers at once | **0.36 s** | 1.49 s; 0.76 s once warm |
+| Gaps a listener hears, 32 answers at once | **0.03 s** | 0.54 s |
+
+vLLM-Omni is slower in its first rounds after it starts; its one run
+that held 32 sessions came last on its server. On vLLM-Omni's own
+benchmark (2500 tokens in, 900 out) its real-time factor is slightly
+lower than cesium's at 8 and 16 streams
+([bench/results/qwen3-omni](bench/results/qwen3-omni/)).
+
+**MiniMax-H3, video with sound, four H200s**, measured with
+`cesium generate` and the engine in process
+([bench/results/h3](bench/results/h3/)):
+
+| | cesium | Compared with |
 |---|---:|---|
-| Prompt to mp4, a 5 s video, 50 steps | **73.9 s** | 75.10 s, SGLang's official figure on the same cards |
-| A 5 s video behind a 10 s one starts playing after | **20.4 s** | 36.1 s, served in the order they came |
+| Prompt to mp4, a 5 s video, 50 steps | **73.9 s** | 75.10 s, SGLang's published figure on the same cards |
+| A 5 s video behind a 10 s one starts playing after | **20.4 s** | 36.1 s, served in arrival order |
 
-These are single runs; differences under about 10% are noise. `cesium
-bench <pipeline>` measures your own machine: how many sessions it keeps
-on time, and where the time went.
+**MiniCPM-o 4.5, one H200.** The engine in process keeps 144 calls on
+time, where SGLang-Omni's server keeps 64. cesium's server has so far
+been checked with one call only
+([bench/results/minicpm-o](bench/results/minicpm-o/)).
 
-A server keeps the sessions it has on time and refuses the one it could
-not: a session is let in at a door or told why not (a 503, with the
-reason), and what was handed over late is a number anyone can read
-(`/metrics`). [In production](docs/serving/production.md) is what a
-server owes the layers outside it; [deploy](docs/serving/deploy.md) fits
-a model to a machine; [the API](docs/serving/api.md) is every endpoint.
+To measure your own machine, `cesium bench <pipeline>` reports how many
+sessions it keeps on time and where the time went.
+[Fitting your machine](docs/serving/deploy.md) covers devices and memory,
+[In production](docs/serving/production.md) covers refusals, health
+checks, metrics and shutdown, and [the API](docs/serving/api.md) lists
+every endpoint.
 
 ## How it works
 
-Engines for omni models grew out of an engine for one autoregressive
-model: a chain of stage engines, each with its own scheduler and its own
-share of GPU memory, with an orchestrator in front. Nobody sees the whole
-session, so nothing is scheduled for the moment a listener hears the
-answer.
+Engines for omni models usually chain one engine per stage, each with its
+own scheduler and a fixed share of GPU memory, behind an orchestrator. No
+part of that chain sees the whole session, so nothing schedules for the
+moment the listener hears the answer.
 
-cesium starts from one sentence: the real world is streams with clocks.
-Four data structures follow, and nothing else.
+cesium is built on four data structures:
 
 | | |
 |---|---|
-| **Stream** | The world itself: positions in order, on a clock that says when each is due. Deadlines are read from it and inherit upstream. |
-| **Stepper** | How a model keeps up with the world, one step at a time: a token, a denoising step, an encoder pass, a vocoder window. One scheduler batches steps across sessions, whatever the network. |
-| **Page** | The state a stepper keeps between steps. One arena per device; weights, KV, latents and recurrent state are pages in it, so memory flows between models instead of being carved up. |
-| **Pipeline** | Which streams a session joins, and through which steppers. It is data: `cesium explain qwen3-omni` prints one. |
+| **Stream** | Positions in order, written by one model or given by the client, with a clock that says when each position is due. Deadlines are inherited upstream. |
+| **Stepper** | A model, advanced one step at a time: a token, a denoising step, an encoder or codec window. One scheduler batches steps across sessions. |
+| **Page** | State a stepper keeps between steps. Each device has one arena; weights, KV cache, latents and recurrent state are all pages in it, so memory moves between models instead of being split up front. |
+| **Pipeline** | Which steppers a session runs through and which streams connect them. It is plain data: `cesium explain qwen3-omni` prints one. |
 
 <p align="center">
-  <img alt="A chain of stage engines, each with its own scheduler and fixed memory and a clock nobody schedules for, against cesium: streams with clocks through steppers, deadlines inherited upstream from the speaker, one scheduler, one arena per GPU" src="docs/architecture.svg" width="100%">
+  <img alt="A chain of stage engines, each with its own scheduler and fixed memory, against cesium: streams with clocks through steppers, deadlines inherited upstream from the speaker, one scheduler, one arena per GPU" src="docs/architecture.svg" width="100%">
 </p>
 
-The scheduler, memory, execution, kernels and models are separate
-components, each tested against its own oracle and none reaching into
-another, so one can be made faster without the others being touched.
-[docs/DESIGN.md](docs/DESIGN.md) is the reasoning, and what holds the
-code to it.
+The scheduler is written in Rust and contains no model-specific code. The
+scheduler, memory, execution, kernels and models are separate components,
+and each is tested against its own reference.
+[docs/DESIGN.md](docs/DESIGN.md) explains the design.
 
-## A library too
+## As a library
 
 ```python
 from cesium import pipeline
@@ -144,24 +176,26 @@ engine = Engine("cuda")
 engine.add(lm)
 engine.open(
     pipeline.llm("lm"), {"lm": ("tokens", prompt_ids)}, {"lm": {"max_new": 64, "temperature": 0.0}}, on_event=print
-)  # Output(session=1, stream="lm.text", pos=0, len=1, payload=("tokens", [id])), ..., Finished(session=1)
+)  # Output(kind='output', session=1, stream='lm.text', pos=0, len=1, payload=('tokens', [id])) ... Finished(kind='finished', session=1)
 while engine.step():
     pass
 ```
 
-Not yet: tensor parallelism, multi-node, speculative decoding,
-quantization, video input to the omni models. See
+Not supported yet: tensor parallelism (only MiniMax-H3 splits a step
+across GPUs), multi-node serving, speculative decoding, quantization
+(except MiniMax-H3's `--fp8` and `--fp4`), and video input to the Qwen
+omni models. See
 [plan/ROADMAP.md](plan/ROADMAP.md).
 
 ## Contributing
 
 ```bash
 scripts/dev_setup.sh && pre-commit install    # once
-scripts/check                                 # what your change has to pass, and no more
+scripts/check                                 # the checks your change has to pass
 ```
 
 A new model is a stepper (`manifest`, `bind`, `step`) and a row in the
-catalog. [CONTRIBUTING.md](CONTRIBUTING.md) has the components, what
+catalog. [CONTRIBUTING.md](CONTRIBUTING.md) lists the components, what
 each is tested against and what CI runs.
 
 ## License

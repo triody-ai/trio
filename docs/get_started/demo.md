@@ -1,24 +1,26 @@
 # A demo across the internet
 
-A call is what its caller hears, and a caller is not in the data center.
-This is the demo as one was run: PersonaPlex on a rented H100, called from
-a laptop in another country, through the playground, over WebRTC. About
-twenty minutes from nothing, and about $4.50 an hour while it is up.
+This page sets up a PersonaPlex demo that callers reach over the public
+internet: PersonaPlex on a rented H100, called through the playground
+over WebRTC. The setup below is the one that was run, called from a
+laptop in another country. It takes about twenty minutes from scratch and
+costs about $4.50 an hour while it is up.
 
 ```text
 browser ──UDP──▶ TURN relay ──TCP──▶ cesium on the GPU
           the internet        one data center
 ```
 
-A pod takes no UDP (RunPod's take TCP and HTTP alone), so the call comes
-in through a relay that does. **The relay goes beside the GPU, not beside
-the caller**: the long way is then UDP, where a lost packet holds nothing
-up, and the TCP is a few milliseconds inside one region.
+A RunPod pod accepts only TCP and HTTP, not UDP, so the call's audio
+reaches it through a TURN relay that accepts UDP. **Put the relay in the
+same region as the GPU, not near the caller.** The long path across the
+internet is then UDP, where a lost packet delays nothing, and the TCP leg
+is a few milliseconds inside one region.
 
 ## 1. A GPU
 
-A RunPod pod, Secure Cloud, in a data center near your callers (the run
-here: `AP-JP-1`, one H100 SXM, 28 vCPUs):
+A RunPod pod, Secure Cloud, in a data center near your callers. The run
+here used `AP-JP-1`, one H100 SXM, 28 vCPUs:
 
 | | |
 |---|---|
@@ -28,17 +30,17 @@ here: `AP-JP-1`, one H100 SXM, 28 vCPUs):
 
 ## 2. A relay in the same region
 
-Any machine with a public address and UDP open will do. The run here: an
-AWS `t4g.small` in `ap-northeast-1`, Ubuntu 24.04, about $0.03 an hour.
-Let in TCP and UDP 3478 and UDP 49152-65535. Then:
+Any machine with a public address and open UDP works. The run here used
+an AWS `t4g.small` in `ap-northeast-1`, Ubuntu 24.04, about $0.03 an
+hour. Allow inbound TCP and UDP on 3478 and UDP on 49152-65535. Then:
 
 ```bash
 sudo apt-get install -y coturn
 echo TURNSERVER_ENABLED=1 | sudo tee /etc/default/coturn
 ```
 
-and `/etc/turnserver.conf`, with the machine's public and private
-addresses and a user of your own:
+Write `/etc/turnserver.conf` with the machine's public and private
+addresses and a user name and password of your own:
 
 ```text
 listening-port=3478
@@ -77,25 +79,26 @@ python playground/app.py --api-base http://127.0.0.1:8011 --host 0.0.0.0 --port 
   --ice-server stun:RELAY_IP:3478 &
 ```
 
-The server is ready in under a minute once the weights are down.
+Once the weights are downloaded, the server is ready in under a minute.
 
 ## 4. Call
 
-Open `https://POD_ID-8000.proxy.runpod.net`, pick a voice, and Call.
-Under the button the page says which wire the call is on: it should say
-WebRTC. When a call ends, the server's log has a line for it; `slipped`
-counts the beats the call missed for its network. The run here: no call
-over 2, where a call from the same laptop over the WebSocket, through a
-VPN and an SSH tunnel, missed 676 of its 950.
+Open `https://POD_ID-8000.proxy.runpod.net`, pick a voice, and click
+Call. Under the button the page shows which transport the call uses; it
+should say WebRTC. When a call ends, the server logs a line for it, where
+`slipped` counts the beats the call missed because of its network. In
+the run here no call missed more than 2. For comparison, a call from the
+same laptop over the WebSocket, through a VPN and an SSH tunnel, missed
+676 of its 950.
 
-## What gets in the way
+## Troubleshooting
 
-| | |
+| Problem | Cause and fix |
 |---|---|
-| The call says WebSocket | No way over UDP was found. A VPN or a proxy in TUN mode on the laptop may be carrying UDP itself, over TCP: turn it off, or let the relay's address go direct. |
-| `address already in use` on 8001 | The RunPod image's nginx has it. Serve on another port, as above. |
-| `Not logged in` from a script | The image keeps the Hugging Face token under `/workspace`, which only a login shell is told: set `HF_HOME` as above. |
-| `Cannot uninstall cryptography` | The image's is Debian's. `--ignore-installed cryptography` puts aiortc's beside it. |
+| The call says WebSocket | No UDP path was found. A VPN, or a proxy in TUN mode, on the laptop may be carrying UDP over TCP itself: turn it off, or let the relay's address bypass it. |
+| `address already in use` on 8001 | The RunPod image's nginx uses that port. Serve on another port, as above. |
+| `Not logged in` from a script | The image keeps the Hugging Face token under `/workspace`, which only a login shell knows about. Set `HF_HOME` as above. |
+| `Cannot uninstall cryptography` | The image's copy is Debian's package. `--ignore-installed cryptography` installs aiortc's version beside it. |
 
-When it is over, terminate the pod and the relay. A stopped pod still
-pays for its disk.
+When you are done, terminate both the pod and the relay. A stopped pod
+still charges for its disk.
