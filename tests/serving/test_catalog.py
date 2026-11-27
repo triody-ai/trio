@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from cesium import catalog, cli
+from cesium import assembly, catalog, cli
 from cesium.bench.workload import HERE
 from cesium.models import loader
 
@@ -122,8 +122,8 @@ def test_a_server_takes_the_devices_its_row_spreads_over(monkeypatch, gpus, expe
     monkeypatch.setattr(torch.cuda, "device_count", lambda: gpus)
     monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
     for pipeline, device in expected.items():
-        assert cli._device(None, catalog.BY[pipeline].devices) == device
-    assert cli._device("cuda:3", catalog.BY["h3"].devices) == "cuda:3"
+        assert assembly.device(None, catalog.BY[pipeline].devices) == device
+    assert assembly.device("cuda:3", catalog.BY["h3"].devices) == "cuda:3"
 
 
 def test_a_row_the_api_serves_says_what_a_server_of_it_is_made_of():

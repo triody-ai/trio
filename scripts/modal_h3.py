@@ -640,7 +640,7 @@ def tasks4(
     from diffusers.modular_pipelines.minimax_h3.references import MiniMaxH3AudioReference, MiniMaxH3ImageReference
     from PIL import Image
 
-    from cesium import cli
+    from cesium import assembly
     from cesium.models import h3
 
     gpus = (
@@ -699,7 +699,7 @@ def tasks4(
     if {"fl2va", "t2va-15s"} & set(which):  # one engine on `transformer`, with the vision tower if fl2va needs it
         first, last = (Image.open(io.BytesIO(k)) for k in keyframes)
         t0 = time.perf_counter()
-        with cli.h3_engine(args(steps), g.canvas(), keyframes="fl2va" in which, largest=largest) as (engine, _):
+        with assembly.h3_engine(args(steps), g.canvas(), keyframes="fl2va" in which, largest=largest) as (engine, _):
             results["load_s"] = round(time.perf_counter() - t0, 1)
             if "fl2va" in which:
                 video("fl2va", engine, requests.make(prompt, 0, image=first, last_image=last))
@@ -707,7 +707,7 @@ def tasks4(
                 video("t2va-15s", engine, requests.make(prompt, 0, seconds=15))
     if "ref2va" in which:
         t0 = time.perf_counter()
-        with cli.h3_engine(args(ref_steps), g.canvas(), ref2va=True, largest=largest) as (engine, _):
+        with assembly.h3_engine(args(ref_steps), g.canvas(), ref2va=True, largest=largest) as (engine, _):
             results["ref2va_load_s"], results["ref2va_steps"] = round(time.perf_counter() - t0, 1), ref_steps
             wave = torch.from_numpy(np.frombuffer(sound, dtype=np.float32).reshape(2, -1).copy())
             refs = [
@@ -818,7 +818,7 @@ def fasth3_b200(prompt: str, draws: int = 4) -> dict:
     import json
     import time
 
-    from cesium import cli
+    from cesium import assembly
     from cesium.models import h3
 
     model, out = _snapshot(), Path(HF) / "cesium" / "fasth3"
@@ -848,7 +848,7 @@ def fasth3_b200(prompt: str, draws: int = 4) -> dict:
 
     g = h3.Geometry.load(model)
     t0 = time.perf_counter()
-    with cli.h3_engine(a, g.canvas()) as (engine, steppers):
+    with assembly.h3_engine(a, g.canvas()) as (engine, steppers):
         results["load_s"] = round(time.perf_counter() - t0, 1)
         requests = h3.Requests(model)
         with _Residuals(steppers[1]) as watch:  # watched once, then timed unwatched
@@ -1045,7 +1045,7 @@ def single_b200(prompt: str, fp8: bool = False, vsa: bool = False, fp4: bool = F
     import json
     import time
 
-    from cesium import cli
+    from cesium import assembly
     from cesium.models import h3
 
     model, out = _snapshot(), Path(HF) / "cesium" / ("fasth3-single-vsa" if vsa else "fasth3-single")
@@ -1087,7 +1087,7 @@ def single_b200(prompt: str, fp8: bool = False, vsa: bool = False, fp4: bool = F
             torch.equal(scale, scale_ref) and torch.equal(q.view(torch.uint8), q_ref.view(torch.uint8))
         )
     t0 = time.perf_counter()
-    with cli.h3_engine(a, g.canvas()) as (engine, steppers):
+    with assembly.h3_engine(a, g.canvas()) as (engine, steppers):
         results["load_s"] = round(time.perf_counter() - t0, 1)
         t, requests = steppers[1], h3.Requests(model)
         results["native"] = bool(getattr(t, "native", False))
@@ -1196,7 +1196,7 @@ def fp4_b200(prompt: str) -> dict:
 
     import torch
 
-    from cesium import cli
+    from cesium import assembly
     from cesium.group import Group
     from cesium.models import h3
 
@@ -1216,7 +1216,7 @@ def fp4_b200(prompt: str) -> dict:
         fp8=True,
     )
     g, results, files = h3.Geometry.load(model), {}, {}
-    with cli.h3_engine(a, g.canvas()) as (engine, steppers):
+    with assembly.h3_engine(a, g.canvas()) as (engine, steppers):
         t, requests = steppers[1], h3.Requests(model)
         cv = g.canvas()
         layout = t.ready(h3.Layout.t2va(207, cv, Group()))
@@ -1369,7 +1369,7 @@ def fasth3_draws4(prompt: str, rounds: int = 2) -> dict:
     import subprocess
     import time
 
-    from cesium import cli
+    from cesium import assembly
     from cesium.models import h3
 
     gpus = (
@@ -1404,7 +1404,7 @@ def fasth3_draws4(prompt: str, rounds: int = 2) -> dict:
 
     g = h3.Geometry.load(model)
     t0 = time.perf_counter()
-    with cli.h3_engine(a, g.canvas()) as (engine, _):
+    with assembly.h3_engine(a, g.canvas()) as (engine, _):
         results["load_s"] = round(time.perf_counter() - t0, 1)
         keep()
         requests = h3.Requests(model)
@@ -1459,7 +1459,7 @@ def mixed4(prompt: str, steps: int) -> dict:
     sys.path.insert(0, "/root/cesium/bench/h3")
     import mixed
 
-    from cesium import cli
+    from cesium import assembly
     from cesium.models import h3
 
     gpus = (
@@ -1494,7 +1494,7 @@ def mixed4(prompt: str, steps: int) -> dict:
         hf_cache.commit()
 
     t0 = time.perf_counter()
-    with cli.h3_engine(a, g.canvas(g.frames(a.short), a.height, a.width), largest=g.largest()) as (engine, _):
+    with assembly.h3_engine(a, g.canvas(g.frames(a.short), a.height, a.width), largest=g.largest()) as (engine, _):
         results["load_s"] = round(time.perf_counter() - t0, 1)
         results.update(mixed.bench(engine, h3.Requests(model, g.largest()), a, out))
         keep()

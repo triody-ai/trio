@@ -20,12 +20,12 @@ def service(h3_checkpoint):
 
     from starlette.testclient import TestClient
 
-    from cesium import cli, videos
+    from cesium import assembly, videos
 
     root, _ = h3_checkpoint
     a = argparse.Namespace(model=str(root), device="cpu", memory="1G", steps=3)
     largest = canvas(root, 141, 64, 64)
-    with cli.h3_engine(a, canvas(root), keyframes=True, largest=largest) as (engine, steppers):
+    with assembly.h3_engine(a, canvas(root), keyframes=True, largest=largest) as (engine, steppers):
         v = videos.Videos(engine, h3.Requests(str(root), largest), steppers[1].manifest.num_inference_steps)
         with TestClient(videos.app(v)) as client:
             yield client

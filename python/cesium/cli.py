@@ -127,17 +127,11 @@ def generate(a: argparse.Namespace) -> None:
     print(f"\n{n} tokens in {dt:.2f}s ({n / dt:.1f} tok/s)", file=sys.stderr)
 
 
-def h3_engine(*args, **kwargs):
-    """`assembly.h3_engine`, by the name it had here: an engine with MiniMax-H3's steppers bound."""
-    from .assembly import h3_engine
-
-    return h3_engine(*args, **kwargs)
-
-
 def generate_h3(a: argparse.Namespace) -> None:
     """One MiniMax-H3 video with sound, written to `a.out`, and a line of where the time went."""
     from PIL import Image
 
+    from .assembly import h3_engine
     from .models import h3
 
     t0 = time.perf_counter()

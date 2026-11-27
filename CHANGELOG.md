@@ -80,6 +80,9 @@ same speech. Without one, as before.
 the codec does not make a position of every position it reads (seven tokens
 a frame): it now reads again from the frame the cut fell in.
 
+For anyone upgrading: `Engine.submit` and `cesium.plan`, which have warned
+since 0.9.0, are gone. They are `Engine.open` and `cesium.pipeline`.
+
 ## 0.9.0: on time, or refused
 
 On time, or refused. A server took every session that came, and one more

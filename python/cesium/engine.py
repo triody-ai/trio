@@ -17,7 +17,6 @@ import queue
 import sys
 import threading
 import time
-import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -366,11 +365,6 @@ class Engine:
         the engine is broken.  None: as many as come."""
         with self.lock:
             return 0 if self.broken else self.core.room()
-
-    def submit(self, *args, **kw) -> int:
-        """`open`, by the name it had while a session was whole at once."""
-        warnings.warn("Engine.submit is Engine.open", DeprecationWarning, stacklevel=2)
-        return self.open(*args, **kw)
 
     def append(self, session: int, stream: str, elements: list) -> tuple[float, int] | None:
         """More of a stream the client gives (one `open` was given nothing on): its elements,
