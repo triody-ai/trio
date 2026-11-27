@@ -24,7 +24,7 @@ from dataclasses import dataclass
 import torch
 
 from ._core import PyScheduler, Refused
-from .arena import Arena
+from .arena import Arena, arena_bytes
 from .events import GOES_ON
 from .journal import Journal
 from .pipeline import Pipeline
@@ -53,15 +53,6 @@ class Clock:
 
     def ns(self) -> tuple[int | None, float, int]:
         return None if self.start is None else int(self.start * 1e9), float(self.rate), int(self.lead * 1e9)
-
-
-def _arena_bytes(device: torch.device, memory: int | float) -> int:
-    if isinstance(memory, int):
-        return memory
-    if device.type == "cuda":
-        free, total = torch.cuda.mem_get_info(device)
-        return int(total * memory) - (total - free)
-    return int((8 << 30) * memory)
 
 
 def chunk_for(steppers: list[Stepper], minimum: int = 2 << 20) -> int:
@@ -185,7 +176,7 @@ class Engine:
             self.arena, self.arenas = None, []
             self.processes.attach(self, self.pools)
         else:
-            sizes = [_arena_bytes(d, memory[min(i, len(memory) - 1)]) for i, d in enumerate(self.devices)]
+            sizes = [arena_bytes(d, memory[min(i, len(memory) - 1)]) for i, d in enumerate(self.devices)]
             self.core = Journal(PyScheduler(sizes[0], chunk_bytes), sizes[0], chunk_bytes)
             self.arena = Arena(self.core, self.device, sizes[0], chunk_bytes)
             self.arenas = [self.arena] + [self.arena.beside(d, n) for d, n in zip(self.devices[1:], sizes[1:])]
