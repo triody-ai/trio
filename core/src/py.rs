@@ -443,8 +443,6 @@ impl PyScheduler {
         self.inner.arena.free_all(class, &pages)
     }
 
-    /// A stepper, and how it advances: `autoregressive`; or a window, `stride` positions a step with
-    /// `lookback` before them and a first step of `first`; or `steps` steps of denoising.  Exactly one.
     /// Register a stepper by its manifest: any object that says what `cesium.stepper.Manifest` says, by the
     /// same names.  What a manifest says in bytes the engine has made page classes of (`kv_class`,
     /// `state_class`, `emit_class`), and `worker` is what runs it.  A field is read here by its name and
