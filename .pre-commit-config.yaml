@@ -3,6 +3,9 @@
 # What a run wrote is a record, and is kept as it was written.
 exclude: ^bench/results/
 
+# `pre-commit install` puts both in: the checks of a commit, and of its message.
+default_install_hook_types: [pre-commit, commit-msg]
+
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
@@ -39,3 +42,8 @@ repos:
         language: system
         files: ^(python/cesium/|playground/|integrations/|\.github/scripts/components\.py)
         pass_filenames: false
+      - id: commit-message
+        name: "subsystem: what changed, and not who wrote it"
+        entry: python .github/scripts/check_commit.py
+        language: system
+        stages: [commit-msg]
