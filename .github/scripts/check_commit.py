@@ -48,7 +48,8 @@ def main(argv: list[str]) -> int:
             commit, author, message = entry.strip().split("\x00")
             found += [f"{commit[:7]}: {problem}" for problem in problems(message, author)]
     else:
-        found = problems(open(argv[0], encoding="utf-8").read())
+        author = subprocess.run(["git", "var", "GIT_AUTHOR_IDENT"], capture_output=True, text=True).stdout
+        found = problems(open(argv[0], encoding="utf-8").read(), author.rsplit(">", 1)[0])
     print("\n".join(found), file=sys.stderr)
     return 1 if found else 0
 
