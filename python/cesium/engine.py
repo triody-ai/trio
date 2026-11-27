@@ -226,11 +226,10 @@ class Engine:
         if m.kv_page_bytes is not None:
             kv_bytes = m.kv_page_bytes
             kv_class = self._page_class(f"{m.name}.kv", kv_bytes, device)
-        state = state_class = state_bytes = None
+        state_class = state_bytes = None
         if m.state_pages is not None:
-            state_bytes, n = m.state_pages
+            state_bytes, _ = m.state_pages
             state_class = self._page_class(f"{m.name}.state", state_bytes, device)
-            state = (state_class, n)
         emit_class = (
             self._page_class(f"{m.name}.emit", m.emit, device if emit_device is None else emit_device)
             if m.emit
@@ -239,33 +238,14 @@ class Engine:
         # What runs the stepper: a worker of its own, its devices', or (no overlap) the one thread.  The
         # scheduler is told, by number: the steppers of a worker take turns, and a replay runs them so.
         worker = len(self.steppers) if m.own_worker and self.overlap else group if self.overlap else 0
+        # The manifest goes to the scheduler as it is, read there by its fields' names; what it says in bytes
+        # goes as the classes just made of them.
         sid = self.core.register(
-            m.name,
-            m.max_num_batched_tokens,
-            m.max_batch_size,
-            autoregressive=m.autoregressive,
-            stride=m.stride,
-            lookback=m.lookback,
-            first=m.first,
-            steps=m.num_inference_steps,
+            m,
             kv_class=kv_class,
-            tokens_per_page=m.tokens_per_page,
-            state_bytes_per_token=m.state_bytes_per_token,
-            state_pages=state,
-            period=m.period,
-            budget=m.budget,
-            emit=emit_class,
-            emit_extra=m.emit_extra,
-            decode_steps=m.decode_steps,
-            per_element=m.per_element,
-            sliding_window=m.sliding_window,
-            chunk_rows=m.chunk_rows,
-            chunk_tokens=list(m.chunk_tokens),
-            position_rows=list(m.position_rows),
+            state_class=state_class,
+            emit_class=emit_class,
             worker=self.numbered.setdefault(worker, len(self.numbered)),
-            emit_beside=m.emit_beside,
-            keep_prompt=m.keep_prompt,
-            slots=m.slots,
         )
         assert sid == len(self.steppers)
         self.steppers.append(stepper)

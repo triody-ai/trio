@@ -89,7 +89,7 @@ class Journal:
 
     def names(self) -> dict[int, str]:
         """Stepper -> its name, in the order they were registered."""
-        return dict(enumerate(a[0] for name, a, _ in self.setup if name == "register"))
+        return dict(enumerate(getattr(a[0], "name", a[0]) for name, a, _ in self.setup if name == "register"))
 
     def save(self, path: str) -> None:
         with open(path, "wb") as f:

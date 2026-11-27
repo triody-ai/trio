@@ -451,40 +451,51 @@ impl PyScheduler {
 
     /// A stepper, and how it advances: `autoregressive`; or a window, `stride` positions a step with
     /// `lookback` before them and a first step of `first`; or `steps` steps of denoising.  Exactly one.
-    #[pyo3(signature = (name, max_num_batched_tokens, max_batch_size, autoregressive=false, stride=0, lookback=0, first=0, steps=0,
-                        kv_class=None, tokens_per_page=16, state_bytes_per_token=0, state_pages=None, period=None, budget=None, emit=None,
-                        emit_extra=2, decode_steps=1, per_element=1, sliding_window=0, chunk_rows=0, chunk_tokens=vec![], position_rows=vec![],
-                        worker=0, emit_beside=0, keep_prompt=false, slots=0))]
-    #[allow(clippy::too_many_arguments)]
+    /// Register a stepper by its manifest: any object that says what `cesium.stepper.Manifest` says, by the
+    /// same names.  What a manifest says in bytes the engine has made page classes of (`kv_class`,
+    /// `state_class`, `emit_class`), and `worker` is what runs it.  A field is read here by its name and
+    /// nowhere else on the way from the stepper: a new one is a field of the manifest, a field of the
+    /// scheduler's `Manifest`, and a name in the list below.
+    #[pyo3(signature = (manifest, kv_class=None, state_class=None, emit_class=None, worker=0))]
     fn register(
         &mut self,
-        name: &str,
-        max_num_batched_tokens: u32,
-        max_batch_size: u32,
-        autoregressive: bool,
-        stride: u64,
-        lookback: u64,
-        first: u64,
-        steps: u32,
+        manifest: &Bound<'_, PyAny>,
         kv_class: Option<usize>,
-        tokens_per_page: u32,
-        state_bytes_per_token: u64,
-        state_pages: Option<(usize, u32)>,
-        period: Option<f64>,
-        budget: Option<f64>,
-        emit: Option<usize>,
-        emit_extra: u32,
-        decode_steps: u32,
-        per_element: u32,
-        sliding_window: u64,
-        chunk_rows: u32,
-        mut chunk_tokens: Vec<u32>,
-        mut position_rows: Vec<u32>,
+        state_class: Option<usize>,
+        emit_class: Option<usize>,
         worker: u32,
-        emit_beside: u32,
-        keep_prompt: bool,
-        slots: u32,
     ) -> PyResult<usize> {
+        macro_rules! says {
+            ($($field:ident: $kind:ty),* $(,)?) => {
+                $(let $field: $kind = manifest.getattr(stringify!($field))?.extract()?;)*
+            };
+        }
+        says!(
+            name: String,
+            autoregressive: bool,
+            stride: u64,
+            lookback: u64,
+            first: u64,
+            num_inference_steps: u32,
+            max_num_batched_tokens: u32,
+            max_batch_size: u32,
+            tokens_per_page: u32,
+            state_bytes_per_token: u64,
+            state_pages: Option<(u64, u32)>,
+            period: Option<f64>,
+            budget: Option<f64>,
+            emit_extra: u32,
+            emit_beside: u32,
+            decode_steps: u32,
+            per_element: u32,
+            sliding_window: u64,
+            keep_prompt: bool,
+            chunk_rows: u32,
+            chunk_tokens: Vec<u32>,
+            position_rows: Vec<u32>,
+            slots: u32,
+        );
+        let (mut chunk_tokens, mut position_rows) = (chunk_tokens, position_rows);
         chunk_tokens.sort_unstable();
         chunk_tokens.dedup();
         position_rows.sort_unstable();
@@ -493,7 +504,7 @@ impl PyScheduler {
             rows: chunk_rows,
             tokens: chunk_tokens,
         });
-        let advance = match (autoregressive, stride, steps) {
+        let advance = match (autoregressive, stride, num_inference_steps) {
             (true, 0, 0) => Advance::Autoregressive,
             (false, 1.., 0) => Advance::Window {
                 stride,
@@ -501,7 +512,7 @@ impl PyScheduler {
                 first,
             },
             (false, 0, 1..) => Advance::Denoise {
-                num_inference_steps: steps,
+                num_inference_steps,
             },
             _ => {
                 return Err(PyValueError::new_err(format!(
@@ -517,8 +528,10 @@ impl PyScheduler {
         advance
             .check()
             .map_err(|e| PyValueError::new_err(format!("stepper {name}: {e}")))?;
+        // The pages of resident state a session holds, of the class the engine made for them.
+        let state_pages = state_class.zip(state_pages.map(|(_, pages)| pages));
         Ok(self.inner.register(Manifest {
-            name: name.to_string(),
+            name,
             advance,
             kv_class,
             tokens_per_page,
@@ -528,7 +541,7 @@ impl PyScheduler {
             max_batch_size,
             period,
             budget,
-            emit,
+            emit: emit_class,
             emit_extra,
             decode_steps,
             per_element,
