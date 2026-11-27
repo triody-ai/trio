@@ -362,9 +362,8 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
     import sys
     import threading
 
-    gc.collect()
-    gc.freeze()
-    gc.set_threshold(50_000, 20, 20)
+    # The collector is the engine's to keep from under a call (`Engine.run`): what is written down here is the
+    # sweeps it makes itself, as it starts and when no call is open.  One under a call would be a fault of its.
     pauses: list[float] = []
     marks: list[float] = []
 
