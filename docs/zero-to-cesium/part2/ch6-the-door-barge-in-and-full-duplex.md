@@ -126,7 +126,7 @@ cesium 为两种打断各提供了一样东西：给第一种的是截断，给�
 ## 4 一通电话
 
 <div align="center">
-    <img src="./images/6-1-一通电话.svg" alt="一通电话：一个节拍里的帧、时钟和 batch" width="800">
+    <img src="./images/6-1-a-call.svg" alt="一通电话：一个节拍里的帧、时钟和 batch" width="800">
 <p><em>图 1. 一通电话：一个节拍里的帧、时钟和 batch</em></p>
 </div>
 

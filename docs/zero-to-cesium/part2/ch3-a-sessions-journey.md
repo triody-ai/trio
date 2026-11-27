@@ -32,7 +32,7 @@
 第 3 到第 5 站会循环很多次：thinker 每生成一个 token、talker 每生成一帧编码、code2wav 每解一段声音，都是一圈。
 
 <div align="center">
-    <img src="./images/3-1-一个会话的旅程.svg" alt="一个会说话的回答经过的七站" width="800">
+    <img src="./images/3-1-a-sessions-journey.svg" alt="一个会说话的回答经过的七站" width="800">
 <p><em>图 1. 一个会说话的回答经过的七站</em></p>
 </div>
 

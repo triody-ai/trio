@@ -56,7 +56,7 @@ goodput 已经很接近「准时」了：一对 TTFT 和 TPOT 目标，其实就
 两者都有盲点。首音只看第一个位置；RTF 是一个比值，一段 10 秒的回答 RTF 是 0.5，中间仍可能有一秒落后于播放。播放器不关心平均值，它在每一帧被播放的那一刻检查这一帧在不在。
 
 <div align="center">
-    <img src="./images/6-1-一个回答的时间线.svg" alt="一个会说话的回答的时间线" width="800">
+    <img src="./images/6-1-timeline-of-an-answer.svg" alt="一个会说话的回答的时间线" width="800">
 <p><em>图 1. 一个会说话的回答：从时间戳里读数</em></p>
 </div>
 

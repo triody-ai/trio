@@ -46,7 +46,7 @@ credit = buffer - (head - 最慢读者的游标)
 读者读过的数据不会马上丢掉。声码器这样的窗口节点每一步要看新数据左边的若干个位置（lookback），所以每个读者还声明自己要保留游标之前的多少个位置。所有读者都不再需要的元素才会被丢弃；如果元素的载荷是页，这些页同时还给 arena。
 
 <div align="center">
-    <img src="./images/2-1-一条流.svg" alt="一条流的缓冲、游标与 credit" width="800">
+    <img src="./images/2-1-a-stream.svg" alt="一条流的缓冲、游标与 credit" width="800">
 <p><em>图 1. 一条流：一个写者，两个读者，一个缓冲</em></p>
 </div>
 
@@ -196,7 +196,7 @@ outputs   thinker.text, code2wav.audio
 ```
 
 <div align="center">
-    <img src="./images/2-2-Qwen3-Omni的流水线.svg" alt="Qwen3-Omni 的流水线：节点和流" width="800">
+    <img src="./images/2-2-qwen3-omni-pipeline.svg" alt="Qwen3-Omni 的流水线：节点和流" width="800">
 <p><em>图 2. Qwen3-Omni 的流水线：节点和流</em></p>
 </div>
 

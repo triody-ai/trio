@@ -52,7 +52,7 @@
 Physical Intelligence 提出的**实时动作块**（Real-Time Chunking，RTC）解决了这个接缝问题：生成下一块时，把推理期间一定会执行完的那几个动作「冻结」成已知条件，让模型只「补画」剩下的部分，就像图像修补一样。它不需要重新训练模型。在 50 Hz 的控制频率下，即使推理延迟超过 300 ms，动作依然平滑（论文之外，Physical Intelligence 在[自己的网站](https://pi.website/research/real_time_chunking)上也介绍了这项工作）。VLASH、SmolVLA 等工作也在推理和执行解耦这个方向上做了尝试。
 
 <div align="center">
-    <img src="./images/5-1-同步与异步执行.svg" alt="同步、异步与实时动作块的时间线" width="800">
+    <img src="./images/5-1-synchronous-and-asynchronous-execution.svg" alt="同步、异步与实时动作块的时间线" width="800">
 <p><em>图 1. 动作块的三种执行方式</em></p>
 </div>
 

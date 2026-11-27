@@ -95,7 +95,7 @@ cesium 的 bench 里有这样一个实验（四张 H200，两段都是 5 秒、5
 | 按截止时间，一步一调度 | 到达后 1.8 s | 77.8 s | 151.3 s |
 
 <div align="center">
-    <img src="./images/4-1-按步调度.svg" alt="一次做完一个与按步调度的时间线" width="800">
+    <img src="./images/4-1-scheduling-by-step.svg" alt="一次做完一个与按步调度的时间线" width="800">
 <p><em>图 1. 按步调度：急视频等一步，不等一个视频</em></p>
 </div>
 

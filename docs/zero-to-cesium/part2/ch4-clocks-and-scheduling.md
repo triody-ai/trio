@@ -42,7 +42,7 @@ thinker 产出第 i 个 token 的截止时间 = 读第 i 个 token 的那一步 
 每往上游走一层，就减去下游读者一步的时长：读者要在自己的截止时间之前跑完一步，这一步要用到的输入就必须在这一步开始之前到。
 
 <div align="center">
-    <img src="./images/4-1-截止时间的继承.svg" alt="截止时间沿流水线向上游继承" width="800">
+    <img src="./images/4-1-deadlines-inherited-upstream.svg" alt="截止时间沿流水线向上游继承" width="800">
 <p><em>图 1. 截止时间沿流水线向上游继承</em></p>
 </div>
 
@@ -165,7 +165,7 @@ cesium 的规则是：当所有候选都有截止时间，而且还有步要从�
 才发。8 毫秒是给代价模型和引擎的误差留的余量（`HOLD_GUARD_NS`）。在这个时刻之前，调度器不发这个 batch，而是告诉引擎「到这个时刻叫醒我」；在此之前如果有新的帧到了，引擎立刻再调度一轮，新帧就装了进来。
 
 <div align="center">
-    <img src="./images/4-2-攒批.svg" alt="攒批：等到最晚开始时刻才发" width="800">
+    <img src="./images/4-2-holding-a-batch.svg" alt="攒批：等到最晚开始时刻才发" width="800">
 <p><em>图 2. 攒批：等到最晚开始时刻才发</em></p>
 </div>
 

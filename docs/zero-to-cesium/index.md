@@ -39,7 +39,7 @@ hide:
 
 <div class="z2c-actions" markdown>
 
-[开始学习](part0/Part0-编码伦理与开源精神.md){ .z2c-button .brand }
+[开始学习](part0/ethics-and-open-source.md){ .z2c-button .brand }
 [cesium 文档](../index.md){ .z2c-button }
 [查看 GitHub](https://github.com/justkyriecai/cesium){ .z2c-button }
 
@@ -68,32 +68,32 @@ hide:
 
 | 课 | 内容 |
 |---|---|
-| [0.1 编码伦理与开源精神](part0/Part0-编码伦理与开源精神.md) | 对自己的代码负责，每层有每层的尺子，先量再改 |
-| [0.2 部署你的第一个 cesium 服务](part0/Part0-部署你的第一个cesium服务.md) | 装好 cesium，起一个服务，发第一个请求 |
+| [0.1 编码伦理与开源精神](part0/ethics-and-open-source.md) | 对自己的代码负责，每层有每层的尺子，先量再改 |
+| [0.2 部署你的第一个 cesium 服务](part0/your-first-cesium-server.md) | 装好 cesium，起一个服务，发第一个请求 |
 
 **Part I：基础**（只讲概念，不需要 GPU）
 
 | 章 | 内容 |
 |---|---|
-| [第 1 章 LLM 推理入门](part1/第1章_LLM推理入门.md) | Transformer、自回归、prefill 与 decode、KV cache、批处理 |
-| [第 2 章 GPU 入门](part1/第2章_GPU入门.md) | 显存与带宽、roofline、kernel 启动开销、CUDA Graph 与 stream |
-| [第 3 章 语音模型与实时语音推理](part1/第3章_语音模型与实时语音推理.md) | 采样率与帧、神经编解码器、TTS、Thinker-Talker、全双工 |
-| [第 4 章 扩散模型与视频生成](part1/第4章_扩散模型与视频生成.md) | 去噪步、DiT、VAE、视频的时间轴 |
-| [第 5 章 具身智能与控制回路](part1/第5章_具身智能与控制回路.md) | VLA、动作块、控制频率、多速率的回路 |
-| [第 6 章 Benchmark 入门](part1/第6章_Benchmark入门.md) | TTFT、TPOT、RTF、首音，以及「迟到」和「容量」 |
+| [第 1 章 LLM 推理入门](part1/ch1-llm-inference.md) | Transformer、自回归、prefill 与 decode、KV cache、批处理 |
+| [第 2 章 GPU 入门](part1/ch2-gpus.md) | 显存与带宽、roofline、kernel 启动开销、CUDA Graph 与 stream |
+| [第 3 章 语音模型与实时语音推理](part1/ch3-speech-models-and-real-time-speech.md) | 采样率与帧、神经编解码器、TTS、Thinker-Talker、全双工 |
+| [第 4 章 扩散模型与视频生成](part1/ch4-diffusion-and-video.md) | 去噪步、DiT、VAE、视频的时间轴 |
+| [第 5 章 具身智能与控制回路](part1/ch5-embodied-ai-and-control-loops.md) | VLA、动作块、控制频率、多速率的回路 |
+| [第 6 章 Benchmark 入门](part1/ch6-benchmarks.md) | TTFT、TPOT、RTF、首音，以及「迟到」和「容量」 |
 
 **Part II：手搓 mini-cesium**（先概念，后代码走读）
 
 | 章 | 内容 |
 |---|---|
-| [第 1 章 cesium：实时推理引擎长什么样](part2/第1章_cesium：实时推理引擎长什么样.md) | 上一代引擎卡在哪，一句话和四个数据结构，仓库地图 |
-| [第 2 章 四个数据结构](part2/第2章_四个数据结构.md) · [代码](part2/第2章_四个数据结构_代码.md) | 流与时钟、stepper、页、流水线 |
-| [第 3 章 一个会话的旅程](part2/第3章_一个会话的旅程.md) · [代码](part2/第3章_一个会话的旅程_代码.md) | 从一个 HTTP 请求到一段播出去的声音 |
-| [第 4 章 时钟与调度](part2/第4章_时钟与调度.md) · [代码](part2/第4章_时钟与调度_代码.md) | 截止时间的继承、EDF、攒批、代价模型 |
-| [第 5 章 页与显存](part2/第5章_页与显存.md) · [代码](part2/第5章_页与显存_代码.md) | 一个 arena 装下所有模型、前缀缓存、抢占 |
-| [第 6 章 门、打断与全双工](part2/第6章_门、打断与全双工.md) · [代码](part2/第6章_门、打断与全双工_代码.md) | 准入、截断回滚、一通电话怎样准时 |
-| [第 7 章 动手：从零手搓 mini-cesium](part2/第7章_动手：从零手搓mini-cesium.md) | 把前面的零件拼起来，跑三个实验 |
-| [第 8 章 对照 vLLM-Omni 与 SGLang-Omni](part2/第8章_对照vLLM-Omni与SGLang-Omni.md) | 上一代的问题，cesium 的回答，还差什么 |
+| [第 1 章 cesium：实时推理引擎长什么样](part2/ch1-what-a-real-time-engine-looks-like.md) | 上一代引擎卡在哪，一句话和四个数据结构，仓库地图 |
+| [第 2 章 四个数据结构](part2/ch2-four-data-structures.md) · [代码](part2/ch2-four-data-structures-code.md) | 流与时钟、stepper、页、流水线 |
+| [第 3 章 一个会话的旅程](part2/ch3-a-sessions-journey.md) · [代码](part2/ch3-a-sessions-journey-code.md) | 从一个 HTTP 请求到一段播出去的声音 |
+| [第 4 章 时钟与调度](part2/ch4-clocks-and-scheduling.md) · [代码](part2/ch4-clocks-and-scheduling-code.md) | 截止时间的继承、EDF、攒批、代价模型 |
+| [第 5 章 页与显存](part2/ch5-pages-and-memory.md) · [代码](part2/ch5-pages-and-memory-code.md) | 一个 arena 装下所有模型、前缀缓存、抢占 |
+| [第 6 章 门、打断与全双工](part2/ch6-the-door-barge-in-and-full-duplex.md) · [代码](part2/ch6-the-door-barge-in-and-full-duplex-code.md) | 准入、截断回滚、一通电话怎样准时 |
+| [第 7 章 动手：从零手搓 mini-cesium](part2/ch7-build-mini-cesium.md) | 把前面的零件拼起来，跑三个实验 |
+| [第 8 章 对照 vLLM-Omni 与 SGLang-Omni](part2/ch8-against-vllm-omni-and-sglang-omni.md) | 上一代的问题，cesium 的回答，还差什么 |
 
 ## 怎么读
 

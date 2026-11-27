@@ -35,7 +35,7 @@ GPU 由上百个流式多处理器（SM）组成，每个 SM 里有做矩阵乘�
 把上面的比值画成图，就是 **roofline 模型**。横轴是**计算强度**：一次计算的总运算数除以它读写的总字节数。纵轴是能达到的算力。计算强度低时，能达到的算力等于「带宽 × 计算强度」，是一条斜线；高到一定程度，就碰到算力的天花板，变成水平线。两段的拐点在 295 FLOP/字节附近。
 
 <div align="center">
-    <img src="./images/2-1-roofline模型.svg" alt="roofline 模型" width="800">
+    <img src="./images/2-1-roofline-model.svg" alt="roofline 模型" width="800">
 <p><em>图 1. roofline 模型</em></p>
 </div>
 
