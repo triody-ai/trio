@@ -91,7 +91,6 @@ def test_rows_and_heads_trade_places_and_back(size, n):
         for p, q in enumerate(seen):
             assert torch.equal(q, full()[:, heads + p * h : heads + (p + 1) * h])
         assert torch.equal(back, mine * 5)
-        # The leader has every rank's rows in order; the others nothing.
         assert torch.equal(gathered, full() * 2) if rank == 0 else gathered is None
         assert torch.equal(b, torch.zeros(3))
         assert torch.equal(everyone, full() * 3)

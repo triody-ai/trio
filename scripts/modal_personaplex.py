@@ -362,8 +362,6 @@ def _bench(engine, moshi, wav: str, n: int, seconds: float, spread: bool = False
     import sys
     import threading
 
-    # The interpreter's default switch interval stays: five threads handing the lock over every half millisecond
-    # (the server's setting, for one session's answer) left the workers with a tenth of their time at 64 calls.
     gc.collect()
     gc.freeze()
     gc.set_threshold(50_000, 20, 20)

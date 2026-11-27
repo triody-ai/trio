@@ -72,7 +72,7 @@ def stub(pipelines):
         await ws.send_text(json.dumps({"type": "response.done"}))
         await ws.close()
 
-    async def offer(request):  # a call over WebRTC: the offer, answered
+    async def offer(request):
         seen["offer"] = (request.headers["content-type"], (await request.body()).decode())
         return Response("v=0 answer", 201, media_type="application/sdp", headers={"Location": "/v1/realtime/calls/c1"})
 

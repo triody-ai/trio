@@ -11,7 +11,7 @@ from support.h3 import LAYER, MB, PROMPT, Frames, canvas, denoised_each, referen
 diffusers = pytest.importorskip("diffusers")
 transformers = pytest.importorskip("transformers")
 av = pytest.importorskip("av")
-pytest.importorskip("diffusers.modular_pipelines.minimax_h3")  # a diffusers with MiniMax-H3 in it
+pytest.importorskip("diffusers.modular_pipelines.minimax_h3")
 
 from diffusers.modular_pipelines.minimax_h3.before_denoise import (  # noqa: E402
     MiniMaxH3PrepareLayoutStep,
@@ -162,7 +162,6 @@ def test_each_request_brings_its_canvas(h3_checkpoint):
     torch.testing.assert_close(both[1][: tall.page_floats], alone, rtol=0, atol=0)
     (first,) = denoised_each(root, small, [[7]])
     torch.testing.assert_close(both[0][: small.page_floats], first, rtol=0, atol=0)
-    # Split over two devices, the same.
     two = denoised_each(root, small, [[7, *tall.tokens]], largest=largest, devices=2)
     torch.testing.assert_close(two[0][: tall.page_floats], alone, rtol=1e-5, atol=1e-5)
 

@@ -170,8 +170,6 @@ class RealtimeSession(llm.RealtimeSession):
         self._closed = False
         self._task: asyncio.Task | None = None
 
-    # ----- what the session is -----
-
     @property
     def capabilities(self) -> llm.RealtimeCapabilities:
         """What the server said the model can do when the line opened; until then, what a full-duplex model can."""
@@ -185,12 +183,10 @@ class RealtimeSession(llm.RealtimeSession):
     def tools(self) -> llm.ToolContext:
         return self._tools
 
-    # ----- audio up -----
-
     def push_audio(self, frame: rtc.AudioFrame) -> None:
         if self._closed:
             return
-        if self._task is None:  # the first audio: the call is made
+        if self._task is None:
             self._task = asyncio.create_task(self._call(), name="cesium_livekit.call")
         if self._resampler is None and (frame.sample_rate, frame.num_channels) != (self._heard_rate, 1):
             self._resampler = rtc.AudioResampler(
@@ -222,8 +218,6 @@ class RealtimeSession(llm.RealtimeSession):
 
     def clear_audio(self) -> None:
         pass
-
-    # ----- what a full-duplex model is not asked -----
 
     def generate_reply(
         self,
@@ -271,8 +265,6 @@ class RealtimeSession(llm.RealtimeSession):
             if self._task is not None:  # the line drops, and the server ends the call
                 await utils.aio.cancel_and_wait(self._task)
             self._end_generation()
-
-    # ----- the call -----
 
     @utils.log_exceptions(logger=logger)
     async def _call(self) -> None:
@@ -400,8 +392,6 @@ class RealtimeSession(llm.RealtimeSession):
             raise APIConnectionError(
                 f"the server closed the line ({ws.close_code})", retryable=ws.close_code in (1001, 1013)
             )
-
-    # ----- what the model says -----
 
     def _speaking(self) -> _Generation:
         """The call's generation, begun at the first of what the model says."""

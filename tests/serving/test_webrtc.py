@@ -183,7 +183,7 @@ def test_a_call_more_than_the_server_holds_is_refused_alone(calls):
                 await caller.said("session.updated")
             third = callers[2]
             got["refused"] = (await third.said("error"))["error"]
-            closed = time.monotonic() + 10  # and hung up on
+            closed = time.monotonic() + 10
             while third.pc.connectionState != "closed" and time.monotonic() < closed:
                 await asyncio.sleep(0.05)
             got["state"] = third.pc.connectionState

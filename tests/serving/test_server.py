@@ -351,7 +351,7 @@ def test_a_session_left_unread_past_its_lag_is_let_go_of(server):
             session = Session(
                 server, pipeline.llm("lm"), {"lm": ("tokens", [5, 17, 42])}, {"lm": {"max_new": 64, "eos": []}}, lag=4
             )
-            while len(server.engine):  # until the engine has it no more
+            while len(server.engine):
                 await asyncio.sleep(0.01)
             events = [e async for e in session]
         assert [e[0] for e in events] == ["output"] * 4 + ["closed"] and events[-1][2] == "slow"

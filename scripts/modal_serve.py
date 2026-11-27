@@ -169,7 +169,7 @@ def serve(names: list[str]) -> list[dict]:
         t0 = time.perf_counter()
         server = subprocess.Popen(["cesium", "serve", model], stderr=log, stdout=log, cwd=REPO)
         try:
-            while True:  # until it answers, or is gone
+            while True:
                 if server.poll() is not None:
                     break
                 try:
