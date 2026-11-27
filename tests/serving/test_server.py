@@ -6,6 +6,7 @@ from contextlib import contextmanager
 import pytest
 import torch
 from starlette.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from cesium import api, pipeline
 from cesium.api import create_app
@@ -252,6 +253,13 @@ def test_a_body_that_cannot_be_read_is_the_clients_mistake(served):
             assert r.status_code == 400 and r.json()["error"]["type"] == "invalid_request_error", (route, sent)
     r = served.post("/v1/completions", json={"max_tokens": 3})
     assert r.status_code == 400 and "prompt" in r.json()["error"]["message"]
+
+
+def test_a_call_to_a_server_with_no_call_model_is_hung_up_on_and_told_why(served):
+    with served.websocket_connect("/v1/realtime") as ws:
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_text()
+    assert (closed.value.code, closed.value.reason) == (1008, "server has no full-duplex model")
 
 
 def test_too_long_is_rejected(served):

@@ -98,6 +98,12 @@ not a JSON object, a completion with no `prompt`, speech with no `input`
 or a sampling value that is not a number, pictures with an `n` or a
 `seed` that is not a whole number. A client retries a 500.
 
+A call's socket that is not to be a call is told why. A server with no
+full-duplex model, and one asked without its key, closed the socket
+before taking it up, which a client sees as a failed handshake (an HTTP
+403) and nothing more. It is taken up and closed with code 1008 and the
+reason, as the API's page had said.
+
 Qwen3.5 and Qwen3.8 run fla's gated-delta-rule kernels on a card where
 `flash-linear-attention` is installed. They were registered behind the
 torch references and never selected.

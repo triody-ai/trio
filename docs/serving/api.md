@@ -7,7 +7,7 @@ server asks for none unless it was started with one
 ([`--api-key`](deploy.md#where-it-listens)), and then everything under
 `/v1` asks for it: `Authorization: Bearer <key>`, which is what OpenAI's
 clients send. Without it a request is a 401, and a call's socket is
-refused before it is taken up (the handshake fails, HTTP 403).
+taken up and closed at once, with code 1008 and the reason.
 
 A server serves one model. The `model` field of a request is not read.
 
@@ -357,8 +357,9 @@ it hears, and yields on its own when it is spoken over.
 sound or with nothing, may be shown what a camera shows, and may be
 asked to stop. The line says which it is, below.
 
-A server without a full-duplex model does not take the socket: the
-handshake is refused (HTTP 403).
+A server without a full-duplex model takes the socket only to close it,
+with code 1008 and the reason. A MiniMax-H3 server has no such route, and
+there the handshake fails (HTTP 403).
 
 Nothing a client sends is met with silence. The line says what the model
 can do before it is asked, and what is asked beyond that is refused out

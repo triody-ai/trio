@@ -325,15 +325,54 @@ def test_a_server_with_a_key_asks_for_it_under_v1_and_nowhere_else():
         assert denied.status_code == 401 and denied.headers["www-authenticate"] == "Bearer"
         assert denied.json()["error"]["code"] == "invalid_api_key" and "x-request-id" in denied.headers
     assert client.get("/v1/models", headers={"Authorization": "Bearer sesame"}).json() == {"object": "list"}
-    # A call's socket is refused before it is taken up, and taken up with the key.
-    with pytest.raises(WebSocketDisconnect) as refused:
-        with client.websocket_connect("/v1/realtime"):
-            pass
-    assert refused.value.code == 1008
+    # A call's socket without the key is taken up only to be told why it is hung up on; with it, it is a call.
+    with client.websocket_connect("/v1/realtime") as ws:
+        with pytest.raises(WebSocketDisconnect) as refused:
+            ws.receive_text()
+    assert refused.value.code == 1008 and "asks for its key" in refused.value.reason
     with client.websocket_connect("/v1/realtime", headers={"Authorization": "Bearer sesame"}) as ws:
         assert ws.receive_text() == "hello"
     # A server that was given no key asks for none.
     assert TestClient(front.app(engine, routes)).get("/v1/models").status_code == 200
+
+
+def test_a_socket_hung_up_on_is_told_why_over_a_real_socket():
+    """Over a real socket a client reads the code and the reason: closed before it was taken up, all it saw
+    was a failed handshake (an HTTP 403), which a test client does not show."""
+    websockets = pytest.importorskip("websockets")
+    engine = Engine("cpu", memory=8 * MB)
+    engine.add(Counter())
+
+    async def line(ws):
+        await ws.accept()
+        await ws.send_text("hello")
+        await ws.close()
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    app = front.app(engine, [WebSocketRoute("/v1/realtime", line)], api_key="sesame")
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    up = time.monotonic() + HANG
+    while not server.started:
+        assert time.monotonic() < up, "the server did not come up"
+        time.sleep(0.01)
+
+    async def dial(headers):
+        async with websockets.connect(f"ws://127.0.0.1:{port}/v1/realtime", additional_headers=headers) as ws:
+            try:
+                return await ws.recv()
+            except websockets.ConnectionClosed as closed:
+                return closed.rcvd.code, closed.rcvd.reason
+
+    try:
+        assert asyncio.run(dial({})) == (1008, "this server asks for its key: Authorization: Bearer <key>")
+        assert asyncio.run(dial({"Authorization": "Bearer sesame"})) == "hello"
+    finally:
+        server.should_exit = True
+        thread.join(HANG)
 
 
 @pytest.mark.filterwarnings(

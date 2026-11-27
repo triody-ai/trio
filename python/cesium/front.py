@@ -102,9 +102,18 @@ class _Named:
         await self.app(scope, receive, named)
 
 
+async def hang_up(receive, send, reason: str) -> None:
+    """A socket that is not to be a call is taken up and closed at once, with 1008 and why.  Closed before it
+    is taken up it is an HTTP 403 with no body: a client is told nothing, and a browser cannot tell it from a
+    server that is not there."""
+    await receive()
+    await send({"type": "websocket.accept"})
+    await send({"type": "websocket.close", "code": 1008, "reason": reason})
+
+
 class _Keyed:
     """One key for the whole server, as vLLM and SGLang have one: what is under /v1 is asked for with it
-    (`Authorization: Bearer <key>`), or is a 401; a call's socket is refused before it is taken up.  The probes
+    (`Authorization: Bearer <key>`), or is a 401; a call's socket is hung up on with the reason (`hang_up`).  The probes
     and the metrics are not under /v1 and ask for none: what watches a server is not what uses it.
 
     It is a lock on a door that is not on the open internet.  Who may come in, how often, and what each may do
@@ -117,7 +126,7 @@ class _Keyed:
         if scope["type"] in ("http", "websocket") and scope["path"].startswith("/v1/"):
             if not secrets.compare_digest(dict(scope["headers"]).get(b"authorization", b""), self.asked):
                 if scope["type"] == "websocket":
-                    return await send({"type": "websocket.close", "code": 1008})
+                    return await hang_up(receive, send, "this server asks for its key: Authorization: Bearer <key>")
                 denied = JSONResponse(
                     {
                         "error": {

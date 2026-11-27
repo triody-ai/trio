@@ -194,11 +194,13 @@ The server refused the call at its door, and `error.code` says why
 untouched. Try again, or try another server; to take more on this one,
 see [Sessions at once](deploy.md#sessions-at-once).
 
-### The socket is refused (HTTP 403), or closes with code 1008
+### The socket closes with code 1008
 
-Refused before it opens: the server has no full-duplex model
-(`/v1/realtime` is served for PersonaPlex and MiniCPM-o), or it asks for
-a key the client did not send ([Where it listens](deploy.md#where-it-listens)).
+The close's reason says which. Closed as soon as it opens: the server
+has no full-duplex model (`/v1/realtime` is served for PersonaPlex and
+MiniCPM-o), or it asks for a key the client did not send
+([Where it listens](deploy.md#where-it-listens)). A handshake that fails
+outright (HTTP 403) is a MiniMax-H3 server, which has no calls.
 
 Closed with 1008 during a call: the server ended it. Either the line
 sent no audio for `--idle-timeout` seconds, and was told `idle` first;

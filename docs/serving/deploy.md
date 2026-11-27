@@ -146,7 +146,7 @@ cesium serve <model> --ssl-keyfile key.pem --ssl-certfile cert.pem
 With `--api-key`, everything under `/v1` is asked for with it
 (`Authorization: Bearer <key>`, which is what OpenAI's clients send as
 `api_key`): without it a request is a 401, and a call's socket is
-refused (HTTP 403). The probes and `/metrics` are not under
+closed with code 1008 and the reason. The probes and `/metrics` are not under
 `/v1` and ask for none: what watches a server is not what uses it. It is
 one key for the whole server, a lock on a door that is not on the open
 internet; who may come in, how often, and what each may do are
