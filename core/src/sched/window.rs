@@ -16,7 +16,13 @@ impl Window {
         let StepKind::Window { to, last, emit, .. } = kind else {
             return Err("step kind does not match node state".into());
         };
-        let Window { consumed, done, .. } = self;
+        let Window {
+            consumed,
+            stretch,
+            start,
+            done,
+            ..
+        } = self;
         let main = node.outputs[0];
         let mut finished = false;
         *consumed = *to;
@@ -43,10 +49,18 @@ impl Window {
                 .push(payload, len)
                 .expect("credit was checked");
         }
+        // The stretch of its input is read to the end: its output closes behind what it made of it.  That is
+        // the node's end if the input has ended; if not, it begins again where the input opens again.
         if *last {
-            *done = true;
-            finished = true;
-            streams[main].close();
+            *stretch += 1;
+            *start = *to;
+            let ended = node.inputs.first().is_some_and(|&s| streams[s].ended());
+            *done = ended;
+            finished = ended;
+            match ended {
+                true => streams[main].end(),
+                false => streams[main].close(),
+            }
         }
         Ok(Applied {
             consumed_input: Some(*to),
@@ -54,8 +68,11 @@ impl Window {
         })
     }
 
-    /// Whether the node has a step to take now: a stride of its input pending, or its input closed (which
-    /// always gets one last step, so that the node can flush and complete), and room for what it makes.
+    /// Whether the node has a step to take now: a stride of its input pending, or the stretch of its input
+    /// it is in closed (which always gets one last step, so that the node can flush), and room for what it
+    /// makes.  Nor does it wait for a stride of a writer that has stopped: a node that reads an element and
+    /// says a piece of it says no more until the next element, and what it said is all there is to take.  A
+    /// turn's first second of speech may be half a second of codes, and is heard when it is said.
     pub(super) fn runnable(&self, spec: &Manifest, session: &Session, n: usize) -> bool {
         if self.done {
             return false;
@@ -64,10 +81,24 @@ impl Window {
             unreachable!("a window node's stepper advances by a window")
         };
         let main = &session.streams[session.pipeline.nodes[n].outputs[0]];
-        let (reader, input) = input_of(session, n);
-        (input.pending(reader) >= window_step(stride, first, self.consumed)
-            || input.closed().is_some())
-            && main.credit() >= 1
+        let (_, input) = input_of(session, n);
+        let end = input.stretch_end(self.stretch);
+        let pending = end.unwrap_or(input.head()) - self.consumed;
+        let step = window_step(stride, first, self.consumed - self.start);
+        // A stepper that emits pages pushes one for every position it takes, and what it may make beside
+        // them, and waits for room for them all: a reader that has fallen behind holds it back, and what it
+        // would push past the buffer would be the session's end.
+        let room = match spec.emit {
+            Some(_) => pending.min(step).max(1) + spec.emit_beside as u64,
+            None => 1,
+        };
+        let (_, reads) = input_reader(&session.pipeline, n);
+        let writer_stopped = session
+            .pipeline
+            .writer(reads)
+            .is_some_and(|w| session.nodes[w].stopped());
+        (pending >= step || end.is_some() || (pending > 0 && writer_stopped))
+            && main.credit() >= room
     }
 
     /// The node's next step: a stride of its input, with as much before it as the stepper looks back over, and
@@ -88,22 +119,33 @@ impl Window {
         else {
             unreachable!("a window node's stepper advances by a window")
         };
-        let (reader, input) = input_reader(pipeline, n);
+        let (_, input) = input_reader(pipeline, n);
         let input = &streams[input];
         let consumed = self.consumed;
-        let n_pos = input
-            .pending(reader)
-            .min(window_step(stride, first, consumed));
-        let from = consumed.saturating_sub(lookback).max(input.oldest());
+        // A step stays within the stretch it is in: it takes nothing past its end, and looks back to nothing
+        // before its start.
+        let end = input.stretch_end(self.stretch);
+        let n_pos = (end.unwrap_or(input.head()) - consumed).min(window_step(
+            stride,
+            first,
+            consumed - self.start,
+        ));
+        let from = consumed
+            .saturating_sub(lookback)
+            .max(self.start)
+            .max(input.oldest());
         let to = consumed + n_pos;
-        let last = input.closed() == Some(to);
+        let last = end == Some(to);
         let elements: Vec<Element> = input.range(from, to).cloned().collect();
-        // A stepper that emits pages gets one per fresh position.
+        // A stepper that emits pages gets one per fresh position, and those it may fill beside them: what it
+        // does not put in what it makes goes back.
         let emit = match spec.emit {
-            Some(class) if n_pos > 0 => match arena.alloc_or_evict(class, n_pos as usize) {
-                Ok(p) => p,
-                Err(OutOfMemory) => return None,
-            },
+            Some(class) if n_pos > 0 => {
+                match arena.alloc_or_evict(class, n_pos as usize + spec.emit_beside as usize) {
+                    Ok(p) => p,
+                    Err(OutOfMemory) => return None,
+                }
+            }
             _ => Vec::new(),
         };
         let res = Resource {
@@ -132,9 +174,55 @@ impl Window {
         }
         Ok(Window {
             consumed: 0,
+            stretch: 0,
+            start: 0,
             cond,
             done: false,
         })
+    }
+
+    /// The stretch of its input the node is in was closed by whoever reads what it makes of it, at `head`:
+    /// it makes no more of it, and begins again with what comes next.  Whether it was still in it.
+    pub(super) fn skip(&mut self, head: u64, stretches: u32) -> bool {
+        let was_in = self.stretch < stretches;
+        if was_in {
+            self.consumed = head;
+            self.start = head;
+            self.stretch = stretches;
+        }
+        was_in
+    }
+
+    /// Every stretch of `input` is flushed, and it has ended: the node is over.
+    pub(super) fn settled(&self, input: &Stream) -> Option<Settled> {
+        (!self.done && input.stretch_end(self.stretch).is_none() && input.ended())
+            .then_some(Settled::Node)
+    }
+
+    /// Output positions it has made per step so far (0 before its first).
+    fn rate(&self, out: &Stream, stride: u64) -> u64 {
+        out.head()
+            .checked_div(self.consumed.div_ceil(stride))
+            .unwrap_or(0)
+    }
+
+    /// The position of its output that position `pos` of its input goes into.
+    pub(super) fn out_of(&self, out: &Stream, stride: u64, pos: u64) -> u64 {
+        (pos / stride) * self.rate(out, stride)
+    }
+
+    /// The position of its input that its step making output position `pos` consumes: `out_of` the other
+    /// way.  For a position not yet made, the first the next step consumes, and a stride more for every
+    /// step's worth beyond it.
+    pub(super) fn in_of(&self, out: &Stream, stride: u64, pos: u64) -> u64 {
+        let per_step = self.rate(out, stride);
+        if per_step == 0 {
+            self.consumed
+        } else if pos >= out.head() {
+            self.consumed + (pos - out.head()) / per_step * stride
+        } else {
+            (pos / per_step) * stride
+        }
     }
 
     /// Rolled back: what is left of its output was made of its input up to `made_of`, and its input may itself
@@ -147,6 +235,14 @@ impl Window {
             self.consumed
         };
         self.consumed = held.min(made_of);
+        // The stretches it has read through are those that ended by there; it is in the one after.
+        self.stretch = input.stretches_by(self.consumed);
+        self.start = match self.stretch {
+            0 => 0,
+            i => input
+                .stretch_end(i - 1)
+                .expect("counted among those that ended"),
+        };
         input.reread(reader, self.consumed);
         self.done = false;
     }

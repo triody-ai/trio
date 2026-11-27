@@ -457,7 +457,7 @@ def _ditbench(model: str) -> dict:
     torch.manual_seed(0)
     out, ref = {"gpu": torch.cuda.get_device_name()}, {}
     for dtype in (torch.float32, torch.bfloat16):
-        engine = Engine("cuda", memory=6 << 30)  # an Apart thread keeps an engine alive: room for both
+        engine = Engine("cuda", memory=6 << 30)
         wav = Token2Wav(model, dit_dtype=dtype)
         engine.add(wav)
         name = wav.names[0]
@@ -507,9 +507,16 @@ def probe3(model: str, question: str) -> dict:
 
     server = Server(model, device="cuda", memory=0.92, pipeline="qwen3-omni")
     server.engine.on_batch.append(lambda name, sessions, s: batches.update([name]))
-    prompt = server.tok.encode(server.tok.chat([{"role": "user", "content": question}], add_generation_prompt=True))
-    sub = server.omni_request(
-        server.omni_pipeline, prompt, _sampling({"max_tokens": 64, "temperature": 0}, server.eos), "Ethan", None, []
+    prompt = server.served.tok.encode(
+        server.served.tok.chat([{"role": "user", "content": question}], add_generation_prompt=True)
+    )
+    sub = server.served.omni_request(
+        server.served.omni_pipeline,
+        prompt,
+        _sampling({"max_tokens": 64, "temperature": 0}, server.served.eos),
+        "Ethan",
+        None,
+        [],
     )
     events = []
     t0 = time.perf_counter()
@@ -527,7 +534,7 @@ def probe3(model: str, question: str) -> dict:
         "first_frames": talker[:4],
         "last_frames": talker[-2:],
         "end": [e for e in events if e[0] != "output"][:3],
-        "text": server.tok.decode([e[5][1][0] for e in events if e[0] == "output" and e[2] == "thinker.text"]),
+        "text": server.served.tok.decode([e[5][1][0] for e in events if e[0] == "output" and e[2] == "thinker.text"]),
         "seconds": round(time.perf_counter() - t0, 1),
     }
 
@@ -567,7 +574,7 @@ def costs(model: str) -> dict:
             ms.clear()
             run(
                 (
-                    server.text_pipeline,
+                    server.served.text_pipeline,
                     {"thinker": ("tokens", prompt)},
                     {"thinker": {**_sampling({"max_tokens": 1}, []), "max_new": 1}},
                     None,
@@ -576,7 +583,7 @@ def costs(model: str) -> dict:
             )
             prefill.setdefault(n, []).append(round(ms["thinker"][0], 1))
 
-    talker = server.talker
+    talker = server.served.talker
     dev = talker.device
     parts = collections.defaultdict(float)
     counts = collections.Counter()
@@ -600,13 +607,15 @@ def costs(model: str) -> dict:
     qwen3_omni.sample = timed("sample", qwen3_omni.sample)
     talker.step = timed("whole step", talker.step)
     question = "Tell me a short story about a lighthouse keeper who finds a message in a bottle."
-    prompt = server.tok.encode(server.tok.chat([{"role": "user", "content": question}], add_generation_prompt=True))
+    prompt = server.served.tok.encode(
+        server.served.tok.chat([{"role": "user", "content": question}], add_generation_prompt=True)
+    )
     ms.clear()
     run(
-        server.omni_request(
-            server.omni_pipeline,
+        server.served.omni_request(
+            server.served.omni_pipeline,
             prompt,
-            _sampling({"max_tokens": 128, "temperature": 0}, server.eos),
+            _sampling({"max_tokens": 128, "temperature": 0}, server.served.eos),
             "Ethan",
             None,
             [],
@@ -660,7 +669,7 @@ def saturate(
     server.engine.on_batch.append(
         lambda name, sessions, s: batches.append((time.perf_counter(), name, len(sessions), s * 1e3, sessions))
     )
-    talker, dev = server.talker, server.talker.device
+    talker, dev = server.served.talker, server.served.talker.device
     parts = collections.defaultdict(lambda: collections.defaultdict(float))  # rows -> part -> ms
     steps = collections.Counter()
 
@@ -704,12 +713,14 @@ def saturate(
     firsts = {}
     t0 = time.perf_counter()
     for _ in range(streams):
-        prompt = server.tok.encode(server.tok.chat([{"role": "user", "content": "x"}], add_generation_prompt=True))
+        prompt = server.served.tok.encode(
+            server.served.tok.chat([{"role": "user", "content": "x"}], add_generation_prompt=True)
+        )
         prompt = prompt[:3] + [rng.randrange(1000, 100000) for _ in range(prompt_len)] + prompt[3:]
-        sub = server.omni_request(
-            server.omni_pipeline,
+        sub = server.served.omni_request(
+            server.served.omni_pipeline,
             prompt,
-            _sampling({"max_tokens": text_len, "ignore_eos": True}, server.eos),
+            _sampling({"max_tokens": text_len, "ignore_eos": True}, server.served.eos),
             "Ethan",
             None,
             [],
@@ -848,7 +859,7 @@ def decode_gap(model: str) -> dict:
     from cesium.server import Server
 
     server = Server(model, device="cuda:0,cuda:1", memory=(0.9, 0.6), pipeline="qwen3-omni")
-    engine, thinker = server.engine, server.lm
+    engine, thinker = server.engine, server.served.lm
     engine.workers.clear()  # run inline: one thread, nothing else in the way
     parts = collections.defaultdict(float)
 
@@ -865,13 +876,13 @@ def decode_gap(model: str) -> dict:
     thinker._emit = timed("emit to talker", thinker._emit)
     thinker.text = timed("text projection", thinker.text)
     engine.core_tick = engine.core.tick
-    prompt = server.tok.encode(
-        server.tok.chat([{"role": "user", "content": "Tell me a long story."}], add_generation_prompt=True)
+    prompt = server.served.tok.encode(
+        server.served.tok.chat([{"role": "user", "content": "Tell me a long story."}], add_generation_prompt=True)
     )
-    sub = server.omni_request(
-        server.omni_pipeline,
+    sub = server.served.omni_request(
+        server.served.omni_pipeline,
         prompt,
-        _sampling({"max_tokens": 120, "ignore_eos": True, "temperature": 0}, server.eos),
+        _sampling({"max_tokens": 120, "ignore_eos": True, "temperature": 0}, server.served.eos),
         "Ethan",
         None,
         [],

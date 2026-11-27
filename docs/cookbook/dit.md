@@ -12,8 +12,16 @@ prompt is a class number, not text.
 
 - **A GPU.** On an A40, DiT-XL/2 renders a 256×256 picture in 0.8 s.
   Other cards were not measured.
+- **The `dit` extra.** The VAE is `diffusers`' class:
+
+    ```bash
+    pip install 'cesium-engine[dit]'
+    ```
+
 - **The checkpoint, converted.** `facebook/DiT-XL-2-256` ships pickled
-  weights. Write them once as the safetensors layout cesium loads:
+  weights, and is not served as it is: asked to, `cesium serve` says these
+  two commands. Write the weights once as the safetensors layout cesium
+  loads:
 
     ```bash
     cesium convert-dit --out ./dit-xl-2-256
@@ -37,8 +45,7 @@ cesium serve ./dit-xl-2-256 --steps 25 --guidance 3.0
 
 ## Use it
 
-**In the browser.** Start the [playground](../get_started/playground.md)
-(`python playground/app.py`) and open `http://localhost:7860`. Name a
+**In the browser.** In the [playground](../get_started/playground.md), name a
 class (207 is a golden retriever), and see it.
 
 **With curl.** The picture comes back as a PNG in base64:
@@ -68,13 +75,10 @@ for i, image in enumerate(made.data):
 
 ## Request parameters
 
-For `/v1/images/generations`:
-
-| Field | Default | |
-|---|---|---|
-| `prompt` | | An ImageNet class index, 0 to 999, as a number or a string of one. |
-| `n` | 1 | How many pictures. They are denoised together. |
-| `seed` | none | Picture `i` of the request is drawn from `seed + i`. Without one, from the server's own generator: not repeatable. |
+Those of [`/v1/images/generations`](../serving/api.md#v1imagesgenerations): `prompt`,
+`n` and `seed`. What that page leaves unsaid of this model: the prompt is a
+class index from 0 to 999, as a number or a string of one, and the `n`
+pictures of a request are denoised together.
 
 The size is the checkpoint's (256×256 for DiT-XL-2-256). The steps and the
 guidance scale are the server's, set when it starts.
@@ -82,12 +86,15 @@ guidance scale are the server's, set when it starts.
 ## How many sessions
 
 No capacity was recorded for DiT. The `image` workload asks for each
-picture within five seconds of its request; measure your card with it,
-against the server you started:
+picture within five seconds of its request; measure your card with it:
 
 ```bash
-cesium bench dit --url http://localhost:8000
+cesium bench dit --url http://localhost:8000   # against the server you started
+cesium bench dit ./dit-xl-2-256                # or one of its own: stop yours first
 ```
+
+Name the directory: `cesium bench dit` alone starts a server of
+`facebook/DiT-XL-2-256` as it is, which does not load.
 
 ## Limits
 

@@ -9,7 +9,7 @@ from support.h3 import canvas, fl2va
 diffusers = pytest.importorskip("diffusers")
 transformers = pytest.importorskip("transformers")
 av = pytest.importorskip("av")
-pytest.importorskip("diffusers.modular_pipelines.minimax_h3")  # a diffusers with MiniMax-H3 in it
+pytest.importorskip("diffusers.modular_pipelines.minimax_h3")
 
 from diffusers.modular_pipelines.minimax_h3 import modular_pipeline as mp  # noqa: E402
 from diffusers.modular_pipelines.minimax_h3.before_denoise import (  # noqa: E402

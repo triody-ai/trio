@@ -13,19 +13,30 @@ impl Scheduler {
         for (id, why) in starved {
             self.fail(id, why);
         }
-        // A node whose input closed after it said its piece has nothing to read and nothing to say.
-        let settled: Vec<(SessionId, usize)> = self
-            .sessions
-            .iter()
-            .filter(|(_, r)| !r.failed)
-            .flat_map(|(&id, r)| {
-                (0..r.nodes.len())
-                    .filter(move |&n| settled(r, n))
-                    .map(move |n| (id, n))
-            })
-            .collect();
-        for (id, n) in settled {
-            self.finish(id, n);
+        // A node whose input closed after it said its piece has nothing to read and nothing to say: of the
+        // stretch, or for good.  What that closes may leave the node behind it the same, so until none is.
+        loop {
+            let settled: Vec<(SessionId, usize, Settled)> = self
+                .sessions
+                .iter()
+                .filter(|(_, r)| !r.failed)
+                .flat_map(|(&id, r)| {
+                    (0..r.nodes.len()).filter_map(move |n| settled(r, n).map(|what| (id, n, what)))
+                })
+                .collect();
+            if settled.is_empty() {
+                break;
+            }
+            for (id, n, what) in settled {
+                // A session an earlier one of these finished or failed is gone.
+                if !self.sessions.contains_key(&id) {
+                    continue;
+                }
+                match what {
+                    Settled::Stretch => self.rest(id, n),
+                    Settled::Node => self.finish(id, n),
+                }
+            }
         }
         self.feed();
         self.held = None;
@@ -81,9 +92,7 @@ impl Scheduler {
         spec: &Manifest,
         room: u32,
     ) -> Option<(StepKind, Resource)> {
-        let running = self.sessions[&id].nodes[n]
-            .autoregressive()
-            .is_some_and(|node| node.num_computed_tokens > 0);
+        let running = self.sessions[&id].nodes[n].running();
         match self.make_step(id, n, spec, room) {
             None if running && (self.preempt(id) || self.evict_for(id)) => {
                 self.make_step(id, n, spec, room)
@@ -212,6 +221,7 @@ impl Scheduler {
             steps.push(Step {
                 session: id,
                 node: n,
+                life: self.sessions[&id].lives[n],
                 kind,
             });
         }
@@ -252,21 +262,17 @@ impl Scheduler {
     /// A node whose input closed before its prompt was whole can never run.
     fn starved(session: &Session) -> Option<String> {
         for (n, node) in session.nodes.iter().enumerate() {
-            if let NodeState::Autoregressive(Autoregressive {
-                num_computed_tokens: 0,
-                reading: Some(reading),
-                ..
-            }) = node
-            {
-                let (_, input) = input_of(session, n);
-                if input.closed().is_some() && input.head() < reading.warmup {
-                    return Some(format!(
-                        "node {} got {} of its {} prompt positions",
-                        session.pipeline.nodes[n].name,
-                        input.head(),
-                        reading.warmup
-                    ));
-                }
+            let Some(warmup) = node.waits_for() else {
+                continue;
+            };
+            let (_, input) = input_of(session, n);
+            if input.closed().is_some() && input.head() < warmup {
+                return Some(format!(
+                    "node {} got {} of its {} prompt positions",
+                    session.pipeline.nodes[n].name,
+                    input.head(),
+                    warmup
+                ));
             }
         }
         None
@@ -281,40 +287,10 @@ impl Scheduler {
         for session in self.sessions.values_mut().filter(|r| !r.failed) {
             for n in 0..session.nodes.len() {
                 let per_element = self.steppers[session.steppers[n]].spec.per_element;
-                let input = match &session.nodes[n] {
-                    NodeState::Autoregressive(Autoregressive {
-                        tokens,
-                        num_computed_tokens,
-                        reading: Some(_),
-                        done: false,
-                        ..
-                    }) if per_element != 1 || *num_computed_tokens == tokens.len() => {
-                        &session.streams[session.pipeline.nodes[n].inputs[0]]
-                    }
-                    _ => continue,
-                };
-                let NodeState::Autoregressive(Autoregressive {
-                    tokens,
-                    num_computed_tokens,
-                    reading: Some(r),
-                    sampling,
-                    ..
-                }) = &mut session.nodes[n]
-                else {
-                    unreachable!("only a node that reads a stream was let through above")
-                };
-                let pending = tokens[*num_computed_tokens..].iter().any(|&t| t < 0);
-                if sampling.max_new == 0
-                    || *num_computed_tokens < r.prompt
-                    || pending
-                    || !r.quiet(per_element)
-                {
+                let Some(&input) = session.pipeline.nodes[n].inputs.first() else {
                     continue;
-                }
-                // The element at its cursor, or what is left of one its prompt began.
-                if let Some(e) = input.range(r.consumed, r.consumed + 1).next() {
-                    tokens.extend(std::iter::repeat_n(-1, (e.end() - r.consumed) as usize));
-                }
+                };
+                session.nodes[n].feed(per_element, &session.streams[input]);
             }
         }
     }
@@ -372,15 +348,8 @@ impl Scheduler {
                     due = due.min(d);
                     start = start.min(d.saturating_sub(self.upstream(session, n)));
                     // The step as it will be made: with the context the node has now, not all it may come to.
-                    let context = match &session.nodes[n] {
-                        NodeState::Autoregressive(Autoregressive {
-                            num_computed_tokens,
-                            base,
-                            ..
-                        }) => num_computed_tokens - base,
-                        _ => 0,
-                    };
-                    rows += a_step(&s.spec, context as u64);
+                    let context = session.nodes[n].context();
+                    rows += a_step(&s.spec, context);
                 }
             }
         }
@@ -395,11 +364,7 @@ impl Scheduler {
     /// Whether node `n` of `session` has a step to take now: each way to advance says for itself.
     fn runnable(&self, session: &Session, n: usize) -> bool {
         let spec = &self.steppers[session.steppers[n]].spec;
-        match &session.nodes[n] {
-            NodeState::Autoregressive(node) => node.runnable(spec, session, n),
-            NodeState::Window(node) => node.runnable(spec, session, n),
-            NodeState::Denoise(node) => node.runnable(session, n),
-        }
+        session.nodes[n].runnable(spec, session, n)
     }
 
     /// Node `n`'s next step, of at most `room` positions, with its pages taken from the arena; None if the
@@ -413,11 +378,7 @@ impl Scheduler {
     ) -> Option<(StepKind, Resource)> {
         let session = self.sessions.get_mut(&id).unwrap();
         let (pipeline, streams, arena) = (&session.pipeline, &session.streams[..], &mut self.arena);
-        match &mut session.nodes[n] {
-            NodeState::Autoregressive(node) => node.step(spec, arena, pipeline, n, streams, room),
-            NodeState::Window(node) => node.step(spec, arena, pipeline, n, streams),
-            NodeState::Denoise(node) => node.step(spec, arena, pipeline, n, streams),
-        }
+        session.nodes[n].step(spec, arena, pipeline, n, streams, room)
     }
 
     /// Undo page allocation of a step that did not make it into the batch.
@@ -427,8 +388,6 @@ impl Scheduler {
         if let Some(class) = spec.emit {
             self.arena.free_all(class, emit_pages(kind));
         }
-        if let NodeState::Autoregressive(node) = &mut session.nodes[n] {
-            node.unstep(spec, &mut self.arena);
-        }
+        session.nodes[n].unstep(spec, &mut self.arena);
     }
 }

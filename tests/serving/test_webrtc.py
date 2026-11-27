@@ -183,7 +183,7 @@ def test_a_call_more_than_the_server_holds_is_refused_alone(calls):
                 await caller.said("session.updated")
             third = callers[2]
             got["refused"] = (await third.said("error"))["error"]
-            closed = time.monotonic() + 10  # and hung up on
+            closed = time.monotonic() + 10
             while third.pc.connectionState != "closed" and time.monotonic() < closed:
                 await asyncio.sleep(0.05)
             got["state"] = third.pc.connectionState
@@ -208,12 +208,12 @@ def test_a_lost_packet_is_silence_in_its_place(calls, monkeypatch):
     packet was lost, and the call goes on."""
     client, server = calls
     server.ice_servers = []
-    add = rtc.Prompt.add
+    take = rtc.Prompt.take
 
     def lossy(self, packet):
-        return (False, None) if packet.sequence_number % 5 == 2 else add(self, packet)
+        return None if packet.sequence_number % 5 == 2 else take(self, packet)
 
-    monkeypatch.setattr(rtc.Prompt, "add", lossy)
+    monkeypatch.setattr(rtc.Prompt, "take", lossy)
     heard, hear = [], rtc.Ear.hear
 
     def counted(self, frame):
@@ -231,7 +231,7 @@ def test_a_lost_packet_is_silence_in_its_place(calls, monkeypatch):
         begun = time.monotonic()
         n = len(heard)
         await asyncio.sleep(1.0)
-        got["heard"] = sum(map(len, heard[n:])) / 2 / server.sample_rate
+        got["heard"] = sum(map(len, heard[n:])) / 2 / server.served.sample_rate
         got["took"] = time.monotonic() - begun
         got["words"] = await caller.said("response.output_audio_transcript.delta")
 
@@ -258,7 +258,7 @@ def test_a_packet_is_given_as_it_comes():
     """aiortc's buffer holds every packet after a lost one until sixteen have come; this one holds none, and lets
     go of one older than one given, across the wrap of a sequence number."""
     prompt = rtc.Prompt()
-    given = [prompt.add(packet(s))[1] for s in (65533, 65534, 0, 65535, 1, 1, 3, 2, 4)]
+    given = [prompt.take(packet(s)) for s in (65533, 65534, 0, 65535, 1, 1, 3, 2, 4)]
     assert [f and f.timestamp // 960 for f in given] == [65533, 65534, 0, None, 1, None, 3, None, 4]
 
 
@@ -340,3 +340,34 @@ def test_an_ice_server_is_read_from_its_url(url, said):
 def test_an_ice_server_that_cannot_be_used_is_said_so(url):
     with pytest.raises(ValueError):
         rtc.ice_server(url)
+
+
+def test_a_camera_is_seen_a_frame_at_a_time_and_the_rest_let_go(monkeypatch):
+    """A video track gives thirty frames a second; a model that sees is shown what one of them is as the model
+    reads a frame, the latest, and no more often than twice in the time between two it is shown."""
+
+    class Camera:
+        sent = 0
+
+        async def recv(self):
+            if self.sent == 12:
+                raise MediaStreamError
+            self.sent += 1
+            await asyncio.sleep(0.01)
+            return av.VideoFrame.from_ndarray(np.full((48, 64, 3), self.sent, dtype=np.uint8), format="rgb24")
+
+    made = []
+
+    def picture(pixels) -> bytes:
+        made.append(pixels.shape)
+        return bytes([int(pixels[0, 0, 0])])
+
+    monkeypatch.setattr(rtc, "SHOWN_S", 0.1)
+    mic = SimpleNamespace(shown=b"")
+    call = rtc.Call.__new__(rtc.Call)
+    call.server = SimpleNamespace(served=SimpleNamespace(duplex=SimpleNamespace(picture=picture)))
+    call.line = SimpleNamespace(up=True, mic=mic)
+    asyncio.run(call.watch(Camera()))
+    # Twelve frames in a little over a tenth of a second: the first, and those a twentieth of a second on.
+    assert made and set(made) == {(48, 64, 3)} and 2 <= len(made) <= 4
+    assert 1 < mic.shown[0] <= 12

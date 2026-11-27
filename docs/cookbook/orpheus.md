@@ -31,9 +31,8 @@ cesium serve ./my-voice --pipeline orpheus
 
 ## Use it
 
-**In the browser.** Start the [playground](../get_started/playground.md)
-(`python playground/app.py`) and open `http://localhost:7860`. Type
-what to say, and hear it.
+**In the browser.** In the [playground](../get_started/playground.md), type
+what to say, and hear it as it is made.
 
 **With curl.**
 
@@ -70,18 +69,11 @@ debugging, not for chat.
 
 ## Request parameters
 
-For `/v1/audio/speech`:
-
-| Field | Default | |
-|---|---|---|
-| `input` | | The text to say. |
-| `voice` | `tara` | A name the checkpoint was trained with. It is put before the text as written; nothing checks it. |
-| `response_format` | `wav` | `wav` or `pcm`: 24 kHz, mono, 16-bit. A streamed WAV's header says its length is unknown. |
-| `temperature` | 0.6 | |
-| `top_p` | 0.8 | |
-| `repetition_penalty` | 1.3 | |
-
-An answer is at most 1200 tokens of the language model.
+Those of [`/v1/audio/speech`](../serving/api.md#v1audiospeech): `input`, `voice`,
+`response_format`, and the sampling's `temperature`, `top_p` and
+`repetition_penalty`. Orpheus is the one model served there, so the
+defaults on that page are its own. One thing it leaves unsaid: an answer
+is at most 1200 tokens of the language model.
 
 ## How many sessions
 
@@ -90,8 +82,8 @@ within a second of the request and never dry after that; measure your
 card with it:
 
 ```bash
-cesium bench orpheus
 cesium bench orpheus --url http://localhost:8000   # against a server already running
+cesium bench orpheus                               # or one of its own: stop yours first
 ```
 
 ## Limits

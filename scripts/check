@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""What a change has to pass, and no more: `scripts/check`.
+
+Reads what differs from main, asks the table of components (.github/scripts/components.py) which rows that
+touches and which rows need them, and runs lint, their commands and their tests.  A change to one model runs
+that model's tests and its server's; a change to the scheduler runs cargo, the binding and the engine.
+
+    scripts/check               the working tree's change against main
+    scripts/check --base REF    against another branch
+    scripts/check --only        the touched rows alone, not the rows that need them
+    scripts/check --all         everything a machine without a GPU can say
+    scripts/check --gpu         the change's tests that need a card, printed: run them where there is one
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import os
+import shlex
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("components", ROOT / ".github/scripts/components.py")
+components = importlib.util.module_from_spec(spec)
+sys.modules["components"] = components
+spec.loader.exec_module(components)
+
+
+THREADS = {"OMP_NUM_THREADS": "2"}
+"""Tests run side by side, and some start worker processes of their own: each left to take every core, they
+take turns."""
+
+
+def run(command: list[str]) -> None:
+    began = time.perf_counter()
+    print(f"\n$ {shlex.join(command)}", flush=True)
+    code = subprocess.run(command, cwd=ROOT, env={**THREADS, **os.environ}).returncode
+    print(f"  {time.perf_counter() - began:.0f}s", flush=True)
+    if code:
+        sys.exit(code)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--base", default="main")
+    parser.add_argument("--only", action="store_true")
+    parser.add_argument("--all", action="store_true")
+    parser.add_argument("--gpu", action="store_true")
+    args = parser.parse_args()
+    began = time.perf_counter()
+    paths = ["pyproject.toml"] if args.all else components.changed(args.base)
+    chosen = components.select(paths, dependents=not args.only)
+    if not args.all:
+        print(components.report(paths))
+    if args.gpu:
+        print("pytest -m gpu " + " ".join(chosen.gpu) if chosen.gpu else "nothing of this change needs a card")
+        return
+    here = [path for path in paths if (ROOT / path).exists()]
+    run(["pre-commit", "run", "--all-files"] if args.all else ["pre-commit", "run", "--files", *here])
+    for command in chosen.run:
+        run(shlex.split(command))
+    if chosen.tests:
+        parallel = ["-n", "auto", "--dist", "worksteal"] if importlib.util.find_spec("xdist") else []
+        run(["pytest", "-q", "-m", "not gpu and not model", *parallel, *chosen.tests])
+    print(f"\nall of it passed, in {time.perf_counter() - began:.0f}s")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,103 +1,132 @@
 # Contributing
 
-## Layout
-
-- `core/` — Rust: arena, streams, pipelines, cost model, scheduler. No device code.
-- `python/cesium/` — Python: engine loop, steppers, kernels, server.
-- `tests/` — pytest, a directory a layer (below). `-m gpu` needs CUDA; `-m model` downloads weights.
-- `scripts/` — Modal scripts for GPU runs and benchmarks.
-
-## Rules
-
-- A stepper never allocates device memory for weights or per-session
-  state; it takes pages from the arena at bind time.
-- The scheduler contains no model-specific code. If a model needs
-  something the scheduler cannot express, change the data structures, do
-  not add a branch.
-- Every fast kernel has a torch reference and a test comparing the two.
-- Correctness tests compare against transformers on tiny random models.
-  Add a case there before changing anything in a model file.
-- Commits are small and build on their own. The subject line names the
-  subsystem; the body says why.
+[docs/DESIGN.md](docs/DESIGN.md) says what cesium holds to and why. This
+page is how a change is made and what it has to pass.
 
 ## Setting up
 
 ```bash
-scripts/dev_setup.sh                 # once: the dev extra, and what the CPU suite needs beside it
-pre-commit install                   # the hooks, on every commit from then on
+scripts/dev_setup.sh                 # once: everything the CPU suite needs, at the versions it last passed on
+pre-commit install                   # the hooks: of a commit, and of its message
 ```
 
 The Rust is the one `rust-toolchain.toml` names; rustup fetches it the first
 time cargo is asked. `maturin develop --release` builds the core again
-after a change in `core/`.
+after a change in `core/`. `scripts/dev_setup.sh --cpu` takes torch's CPU
+wheels, which is what CI does.
 
-## Style
-
-Nobody argues about a line: `pre-commit run --all-files` is what a commit
-is held to here and what CI's `lint` runs, and it is the whole of it.
-ruff formats and checks the Python (120 columns; the rules are in
-pyproject.toml, each there because it finds a defect or ends an argument),
-`cargo fmt` the Rust, and clippy runs with `-D warnings` and the lints
-`core/Cargo.toml` names. A rule that is only taste is not enforced, and is
-not asked for in review either.
-
-## Checks
+## The loop
 
 ```bash
-pre-commit run --all-files
-cargo clippy --all-targets --all-features --locked -- -D warnings && cargo test --locked
-maturin develop --release && pytest -m "not gpu and not model"
+scripts/check
 ```
 
-That is everything a machine without a GPU can say, and everything is for
-once, before a pull request. While working, run the tests of what you
-touched; they are a few seconds where the whole is minutes:
+It reads what differs from main and runs what that has to pass, and no
+more: lint, then the commands and the tests of the components the change
+is in and of the components that import them. It says first how many
+components the change is in, which is how far it reaches. A change to one
+model runs that model's tests; a change to the scheduler runs cargo, the
+binding and the engine.
 
-| Touched | Run |
-|---|---|
-| `core/` | `cargo test`, then `pytest tests/core tests/engine` |
-| a model (`python/cesium/models/x.py`, or `x/`) | its file, or files: `pytest tests/models/test_x.py`, `pytest tests/models -k x` |
-| a kernel | the model tests that select it, with and without `CESIUM_REFERENCE_KERNELS=1`; on a GPU, `pytest tests/kernels` |
-| the engine, a worker, `graph.py` | `pytest tests/engine` |
-| `server.py`, `api.py`, `calls.py`, `front.py`, `videos.py` | `pytest tests/serving` |
-| `bench/` | `pytest tests/bench` |
-| the playground, the LiveKit plugin | `pytest tests/programs` |
-| cesium-magic (`magic/`) | `npm test` in `magic/kernel`, `swift test` in `magic/shell`; `pytest tests/programs/test_magic.py` |
-| `docs/`, `README.md`, `catalog.py` | `mkdocs build --strict`, `pytest tests/serving/test_catalog.py` |
-| `.github/scripts/` | `pytest tests/ci` |
-| what only a GPU can say: a kernel's speed, a captured graph, what a caller hears and when | `scripts/pod_setup.sh` on a CUDA box; `scripts/accept.py` against a server |
+```bash
+scripts/check --only                 # the touched components alone
+scripts/check --all                  # everything a machine without a GPU can say: a few minutes
+scripts/check --gpu                  # prints the change's tests that need a card: run them where there is one
+```
+
+## The components
+
+cesium is these, in the order they depend on one another. A component
+imports only rows above it, and only the ones its row names, so a change
+reaches only the rows below it.
+
+| Component | What it is | Where | Imports | Tested by |
+|---|---|---|---|---|
+| `core` | the scheduler, streams, pages and pipelines, in Rust, and their binding | `core/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml` | nothing | `cargo test`, `tests/core/`, `tests/engine/` |
+| `structures` | what a stepper is written against: pipeline, stepper, arena, batch, events | `__init__.py`, `pipeline.py`, `events.py`, `stepper.py`, `group.py`, `arena.py`, `batch.py`, `journal.py`, `tokenizer.py`, `audio.py`, `png.py`, `video.py` | nothing | `tests/core/`, `tests/engine/` |
+| `kernels` | the kernels and their torch references, and captured graphs | `kernels/`, `graph.py` | structures | `tests/models/test_llama.py`, `tests/kernels/` |
+| `models` | every model, a file or a directory each, and what they share.  A model is not a row: its tests are found by its name | `models/` | structures, kernels | `tests/models/test_llama.py`, `tests/models/test_snac.py`, `tests/models/test_dit.py` |
+| `engine` | the loop and its workers | `engine.py`, `worker.py` | core, structures | `tests/engine/` |
+| `catalog` | what is served: a row a pipeline, and what each row makes of a checkpoint | `catalog.py`, `assembly.py` | structures, models, engine | `tests/serving/test_catalog.py` |
+| `readings` | what a benchmark reads of a run: the ruler, attribution, replay, the workloads, and the runs kept | `bench/`, `bench/journals/` | core, structures | `tests/bench/` |
+| `serving` | the servers: the front every one has, the API, calls and their wires.  It needs no model | `front.py`, `server.py`, `api.py`, `calls.py`, `rtc.py` | structures, engine, catalog, readings | `tests/serving/` |
+| `videos` | the MiniMax-H3 server, on the same front | `videos.py` | structures, models, engine, catalog, serving | `tests/serving/test_videos.py` |
+| `bench` | `cesium bench`: a server started and measured from outside | `bench/local.py` | catalog, readings, serving | `tests/bench/` |
+| `cli` | the command line | `cli.py` | structures, models, engine, catalog, serving, bench | `tests/serving/test_catalog.py` |
+| `playground` | the pages for a browser, a program of its own | `playground/` | serving | `tests/programs/test_playground.py` |
+| `livekit` | the LiveKit realtime model, a program of its own | `integrations/livekit/` | serving | `tests/programs/test_livekit.py` |
+| `magic` | cesium-magic, a Mac app that calls a server, a program of its own | `magic/` | serving | `npm test --prefix magic/kernel`, `swift test --package-path magic/shell`, `tests/programs/test_magic.py` |
+| `docs` | what the outside reads | `docs/`, `README.md`, `mkdocs.yml` | catalog | `mkdocs build --strict`, `tests/serving/test_catalog.py` |
+| `ci` | what CI and a release are decided by | `.github/scripts/`, `scripts/check`, `CONTRIBUTING.md` | nothing | `tests/ci/` |
+
+The table is `.github/scripts/components.py`, and it is what holds: a
+check reads every import of the package (the ones inside functions too)
+and refuses one that goes to a row its own row does not name, a ring of
+modules, and a program of its own that imports cesium. It says what to
+do about each. A new dependency between two rows is a line in the table,
+in the pull request, where it is seen.
+
+A model is not a row, and adding one adds nothing here. Its tests are
+found by its name: `models/moshi.py` and `models/h3/` are tested by
+`tests/models/test_moshi*.py` and `tests/models/test_h3*.py`. A change to
+one model runs those. A change under all the models (a kernel, the
+stepper's contract) runs a model of each way to advance, three files
+however many models there are; every model's tests run at night.
+
+A component is optimized alone. `cesium bench <pipeline>` says what a
+batch of each stepper costs (a batch, a row, a token): read it before and
+after. A change to how the scheduler packs or dates a step is held to the
+runs kept in `bench/journals/`, replayed on a CPU by `tests/bench`; keep a
+run of your own on a card with `cesium bench ... --keep`.
+
+## What a commit is held to
+
+`pre-commit` runs these on every commit, and CI's `lint` runs the same
+(`pre-commit run --all-files`):
+
+- ruff, which formats and checks the Python (120 columns; the rules are
+  in pyproject.toml, each there because it finds a defect or ends an
+  argument), and `cargo fmt` for the Rust;
+- where a test lives and what it imports (`.github/scripts/check_tests.py`);
+- the components (`.github/scripts/components.py`);
+- the message: `subsystem: what changed` in lowercase prose, and nothing
+  in it that says who or what wrote it (`.github/scripts/check_commit.py`).
+
+Clippy runs with `-D warnings` and the lints `core/Cargo.toml` names, in
+`scripts/check` and in CI's `rust`. A rule that is only taste is not
+enforced, and is not asked for in review either.
 
 ## What CI runs, and when
 
-A pull request does not run everything. What is cheap runs for every one;
-what costs something waits for a maintainer to say the change needs it,
-with a label.
-
 | | Runs | When |
 |---|---|---|
-| `lint` | `pre-commit run --all-files` | every pull request |
+| `lint` | `pre-commit run --all-files`, and the messages and authors of the pull request's commits | every pull request |
 | `rust` | clippy, `cargo test`, the docs | every change to the core |
 | `docs` | `mkdocs build --strict` | every change to the docs |
 | `package` | the wheels, the sdist, the image | a change to how they are made |
-| `ci` | the unit tests: `pytest -m "not gpu and not model"` | a label |
+| `ci` | the unit tests the change selects, side by side: what `scripts/check` runs | every pull request |
 | `gpu-ci` | `pytest -m gpu`, on a card rented for the run | a label |
-| `nightly` | the unit tests on Python 3.10 and 3.12, and `package` | every night, on main |
+| `nightly` | every unit test on Python 3.10 and 3.12, with the latest of every dependency, and `package` | every night, on main |
 
 The labels, which a maintainer adds:
 
-- `run-lint-only`: the change needs nothing more than lint (the docs, a
-  comment, a typo).
-- `run-unit-test-ci-only`: the unit tests.
-- `run-gpu-ci`: the unit tests, then the GPU suite. For a change to a
-  kernel, a captured graph, the arena, or a model's path on CUDA.
+- `run-lint-only`: the change needs nothing more than lint (a comment, a
+  typo). No test runs.
+- `run-unit-test-ci-only`: the whole CPU suite, not the selection.
+- `run-gpu-ci`: the whole CPU suite, then the GPU suite. For a change to
+  a kernel, a captured graph, the arena, or a model's path on CUDA.
   `run-on-h100` beside it rents an H100 instead of the cheapest card with
   FP8: for a change to what only Hopper runs (FlashAttention-3, TMA).
 
-Until a pull request has one of the first three, its `ci` check is red:
-somebody has to have looked and decided. `lint` passes before anything
-labelled starts, a draft runs none of it, a push runs again whatever the
-labels select, and taking a label off stops what it started. The rules
-are one file, `.github/scripts/resolve_ci_labels.py`.
+`lint` passes before a test starts, a draft runs none of it, a push runs
+again, and taking a label off stops what it started. The rules are two
+files: `.github/scripts/resolve_ci_labels.py` (the labels) and
+`.github/scripts/components.py` (what a change selects).
+
+A pull request is tested at the versions in `scripts/constraints.txt`;
+the nightly takes the latest, so an upstream change is heard of there.
+When the suite is green on the latest, `scripts/dev_setup.sh --pin`
+writes them down.
 
 What no card CI rents can run (the kernels of data-center Blackwell, a
 test that needs two GPUs) and every number in `bench/results/` are run by
@@ -122,7 +151,7 @@ is reverted, before anything else merges.
   | `engine/` | the engine, its workers, a captured graph | steppers whose outputs are known; the same computation run eagerly |
   | `serving/` | a server | what the engine gives for the same request, and the contract of its API: not transformers again |
   | `bench/` | the benchmark | its own definitions, on journals written by hand |
-  | `programs/` | the playground, the LiveKit plugin, cesium-magic's kernel | a server's API |
+  | `programs/` | the playground, the LiveKit plugin | a server's API |
   | `ci/` | what CI and a release are decided by | their rules |
 
 - No test waits a while and looks. Not to catch a race, and not to say
@@ -141,14 +170,31 @@ is reverted, before anything else merges.
 `pre-commit` holds the last and the directories
 (`.github/scripts/check_tests.py`); the rest is held in review.
 
+
+## What needs a reader
+
+What a check can hold, a check holds. These are the ones it cannot:
+
+- The scheduler has no model-specific code. If a model needs something
+  the scheduler cannot express, change the data structures, do not add a
+  branch. A new field of the manifest is a capability any stepper could
+  declare, or it does not go in.
+- A stepper takes its weights and per-session state from the arena at
+  bind time. One that keeps a session's state in a slot of its own says
+  how many it has (`Manifest.slots`).
+- Every fast kernel has a torch reference, registered after it, and a
+  test comparing the two.
+- Correctness tests compare against transformers (or diffusers, or the
+  vendor's loop) on tiny random models. Add a case there before changing
+  anything in a model file.
+- A name is something done to a stream or a quantity of a clock
+  ([docs/NAMING.md](docs/NAMING.md)).
+
 ## Pull requests
 
 - A series is one commit per change, each building and passing on its
-  own; the subject is `subsystem: what changed`, the body says why. It is
-  merged with a merge commit and is not squashed: the series is the
-  history.
-- Nothing in a commit, a branch or a pull request says who or what wrote
-  it: no co-author trailers, no "generated with".
+  own; the body says why. It is merged with a merge commit and is not
+  squashed: the series is the history.
 - A change the outside can notice says so in CHANGELOG.md's `Unreleased`.
 
 ## What the outside holds a server by
@@ -164,6 +210,7 @@ once.
 Nothing that serves adds work to the engine's thread, or a Python object
 per token to the interpreter it shares with the server: what is counted
 is counted in the scheduler (`core/src/count.rs`) and read in one call.
+
 
 ## A release
 

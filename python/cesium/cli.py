@@ -3,27 +3,20 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import os
 import sys
 import time
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 
 import torch
 
 
 def _device(arg: str | None, most: int | None = 1) -> str:
-    """The devices asked for; unless said, the machine's: as many of its GPUs as the pipeline spreads over
-    (`most`; all of them if None), the first ones CUDA_VISIBLE_DEVICES shows."""
-    if arg:
-        return arg
-    if torch.cuda.is_available():
-        n = torch.cuda.device_count() if most is None else min(most, torch.cuda.device_count())
-        return ",".join(f"cuda:{i}" for i in range(n)) if n > 1 else "cuda"
-    if torch.backends.mps.is_available():
-        return "mps"
-    return "cpu"
+    """`assembly.device`: the devices asked for, or the machine's."""
+    from .assembly import device
+
+    return device(arg, most)
 
 
 def _hardware(device: str) -> str:
@@ -72,11 +65,10 @@ def _ready(a: argparse.Namespace, row, seconds: float, engine) -> None:
 
 
 def _memory(arg: str | list) -> list[int | float]:
-    """Per device, in order: a fraction ("0.9") or bytes ("8G"); the last holds for the rest.  What is already
-    read is itself."""
-    if not isinstance(arg, str):
-        return list(arg)
-    return [int(float(a[:-1]) * (1 << 30)) if a.endswith(("G", "g")) else float(a) for a in arg.split(",")]
+    """`assembly.memory`: per device, a fraction or bytes."""
+    from .assembly import memory
+
+    return memory(arg)
 
 
 def serve(a: argparse.Namespace) -> None:
@@ -87,7 +79,7 @@ def serve(a: argparse.Namespace) -> None:
     a.device = _device(a.device, row.devices)
     print(f"cesium: {a.model} as {row.pipeline} on {_hardware(a.device)}", file=sys.stderr)
     t0 = time.perf_counter()
-    with row.serving(a) as (app, engine):
+    with importlib.import_module(f".{row.server}", __package__).serving(a) as (app, engine):
         _ready(a, row, time.perf_counter() - t0, engine)
         front.serve(app, engine, a.host, a.port, a.shutdown_timeout, a.ssl_keyfile, a.ssl_certfile)
 
@@ -135,70 +127,11 @@ def generate(a: argparse.Namespace) -> None:
     print(f"\n{n} tokens in {dt:.2f}s ({n / dt:.1f} tok/s)", file=sys.stderr)
 
 
-@contextmanager
-def h3_engine(
-    a: argparse.Namespace, canvas=None, keyframes: bool = False, largest=None, ref2va: bool = False
-) -> Iterator[tuple]:
-    """An engine with MiniMax-H3's steppers bound, as `cesium generate` and `cesium serve` run it: (engine, (encoder,
-    transformer, decoder, vision, conditioner)), the last two None without media (`keyframes` or `ref2va`).  On
-    several devices the transformer and the decoder are split over all of them, a worker process each; the
-    encoder, the vision tower and the conditioner, which see a request once, run on the first, where the
-    transformer's pages are.  `canvas`: a request's that names none,
-    `a`'s unless said; `largest`: the largest one a request may name, `canvas` unless said.  `ref2va`: the
-    transformer is ref2va's own, `transformer_ref`, which takes references in place of keyframes."""
-    from .engine import Engine, chunk_for
-    from .models import h3
-
-    device = _device(a.device)
-    dtype = torch.float32 if device.startswith("cpu") else torch.bfloat16
-    if canvas is None:
-        geometry = h3.Geometry.load(a.model)
-        canvas = geometry.canvas(
-            geometry.frames(a.seconds) if a.seconds else a.frames, a.height or 768, a.width or 1344
-        )
-    media = keyframes or ref2va
-    vision, conditioner = (h3.Vision(a.model, dtype), h3.Conditioner(a.model, canvas, dtype)) if media else (None, None)
-    which = dict(name=h3.REF2VA, weights=h3.REF2VA_WEIGHTS) if ref2va else {}
-    if getattr(a, "fasth3", None):  # four steps between its rungs, in place of a.steps
-        which["student"] = h3.Student.load(a.fasth3, a.variant, whole=a.student)
-    rows = getattr(a, "split", "sequence") == "rows"  # draws side by side, a device each
-    encoder, transformer, decoder = (
-        h3.Encoder(a.model, dtype),
-        h3.H3(
-            a.model,
-            canvas,
-            a.steps,
-            dtype,
-            largest=largest,
-            split="rows" if rows else "sequence",
-            fp8=getattr(a, "fp8", False),
-            fp4=getattr(a, "fp4", False),
-            **which,
-        ),
-        h3.Decoder(a.model, canvas, dtype, largest=largest, split="rows" if rows else "tiles"),
-    )
-    steppers = [s for s in (encoder, transformer, decoder, vision, conditioner) if s is not None]
-    everyone = tuple(range(len(device.split(","))))
-    with Engine(
-        device,
-        _memory(a.memory),
-        chunk_for(steppers),
-        processes=len(everyone) > 1,
-        sessions=getattr(a, "sessions", None),
-    ) as engine:
-        engine.add(transformer, everyone)
-        if media:
-            engine.add(vision, 0)  # before the encoder, which reads its pages
-            engine.add(conditioner, 0)  # beside the transformer's leader, which reads its rows
-        engine.add(encoder, 0)
-        engine.add(decoder, everyone)
-        yield engine, (encoder, transformer, decoder, vision, conditioner)
-
-
 def generate_h3(a: argparse.Namespace) -> None:
     """One MiniMax-H3 video with sound, written to `a.out`, and a line of where the time went."""
     from PIL import Image
 
+    from .assembly import h3_engine
     from .models import h3
 
     t0 = time.perf_counter()
@@ -353,6 +286,7 @@ def bench(a: argparse.Namespace) -> None:
         levels=levels,
         warm=not a.warmed,
         check=not a.unchecked,
+        keep_as=a.keep,
     )
 
 
@@ -395,6 +329,12 @@ def main(argv: list[str] | None = None) -> None:
     )
     b.add_argument("--repeats", type=int, default=1, help="run every level this many times; all are written down")
     b.add_argument("--out", help="write the result (records, readings, workload hash, commit, hardware) as JSON")
+    b.add_argument(
+        "--keep",
+        metavar="PATH",
+        help="keep the run for later schedulers to be held to: the engine's journal at PATH.journal and what its "
+        "replay gives at PATH.json (bench/journals/ is where the tests look)",
+    )
     b.add_argument("--device")
     b.set_defaults(fn=bench)
 

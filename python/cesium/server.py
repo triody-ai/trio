@@ -1,7 +1,7 @@
 """A server: a model loaded, its engine on a thread of its own, and the sessions it holds.
 
-`Server` is what `cesium serve` loads and runs: the steppers of the checkpoint's pipeline on one engine, the
-calls' one clock (`beat`) and the lines that ring (`picked_up`).  `Session` is a session as the server holds it:
+`Server` is what `cesium serve` loads and runs: what its catalog row made of the checkpoint (`assembly.Served`), its
+steppers on one engine, the calls' one clock (`beat`) and the lines that ring (`picked_up`).  `Session` is a session as the server holds it:
 opened at the door, read as its events come, let go of with its reader.  What a client is given of them is not
 here: the OpenAI-compatible API is `api.py`, a call is `calls.py` and the WebRTC it may come over is `rtc.py`.  They
 stand on this module, and it imports none of them.
@@ -14,28 +14,20 @@ import gc
 import json
 import logging
 import os
-import sys
 import threading
 import time
 import weakref
-from collections.abc import Iterator
-from contextlib import contextmanager, suppress
+from contextlib import suppress
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from . import catalog, front
 from . import pipeline as pipelines
 from .engine import Clock, Engine, chunk_for
-from .events import Closed
+from .events import GOES_ON, Closed
 
 if TYPE_CHECKING:
     from .calls import Mic
-
-#: When a spoken answer's playback is taken to start, after its session; every sample is due
-#: then plus its place in the speech, and the deadline is inherited up the graph.  The scheduler
-#: then serves first the stream about to run dry, and a new session's first words.
-PLAYBACK_S = 0.3
-
 
 #: A line a session, when the server lets go of it (`Session.close`): JSON, for whoever looks one up afterwards.
 #: `late` is what its reader got after its time, so it counts the server's own delay with the engine's:
@@ -56,6 +48,8 @@ ENDS = {
 #: How long a line may ring: seconds from a call saying who is called to the model having read its prompt, which
 #: is when it is picked up.  A server that is that long finding the time has none for the call (`late`).
 RING_S = 5.0
+#: Seconds between the frames of its camera a call is shown: a camera sends as it likes, and the latest is seen.
+SHOWN_S = 1.0
 
 
 class Server:
@@ -67,24 +61,25 @@ class Server:
         max_num_batched_tokens: int = 8192,
         dtype=None,
         pipeline: str | None = None,
-        steps: int = 50,
-        guidance: float = 4.0,
         placement: list[int] | None = None,
         sessions: int | None = None,
         idle_timeout: float | None = 300.0,
         max_session_seconds: float | None = None,
         ice_servers: list[str] | None = None,
+        **told,
     ):
         """`pipeline`: a row of the catalog; the checkpoint's own unless said.  `placement`: each stepper's device
         (an index into `device`); by default the first stepper (the thinker) has the first device and the rest
         share the last.  `sessions`: how many may be open at once; one more is refused at the door.  Unless
-        said, as many as come; of calls, which each have a slot set aside for them, as many as the catalog's row
-        says.  A call holds its
+        said, as many as come; of calls, which each have a slot set aside for them, as many as its steppers
+        were made with slots for, which is what the catalog's row says.  A call holds its
         slot while it is open, so it may not be silent for ever, nor go on for ever unless let: `idle_timeout`,
         seconds it may send no audio, and `max_session_seconds`, seconds it may last (None, or 0: any).
         `ice_servers`: the STUN and TURN servers a call over WebRTC finds its way to its caller through
         (`rtc.ice_server` reads them); unless said (None), a public STUN server's if it answers
-        (`rtc.configuration`), and [] is none: the server's own addresses alone."""
+        (`rtc.configuration`), and [] is none: the server's own addresses alone.  `told`: whatever else `cesium
+        serve` was told that only a row's function understands (a denoiser's `steps` and `guidance`): handed to
+        it as it is."""
         self.idle_timeout, self.max_session_seconds = idle_timeout, max_session_seconds
         self.ice_servers = ice_servers
         row = catalog.BY[pipeline] if pipeline else catalog.find(model)
@@ -97,43 +92,27 @@ class Server:
             dtype = torch.float32
         self.model = model
         self.pipeline = row.pipeline
-        #: What the server can be asked for, each None until its row's steppers are loaded: the pipeline text is
-        #: answered with, the ones speech and pictures come from, the one a spoken chat runs on, and the ones
-        #: that take clips and images (by whether the answer is spoken).
-        self.text_pipeline = self.speech_pipeline = self.image_pipeline = self.omni_pipeline = None
-        self.media_pipelines: dict[bool, pipelines.Pipeline] = {}
-        #: Spoken answers: the voices, the audio's rate, the system prompt the model speaks under (if it needs one).
-        self.voices: list[str] = []
-        self.sample_rate = 24000
-        self.system_prompt: str | None = None
-        #: Full duplex: the pipeline a call runs on and its model, behind /v1/realtime, and the samples in a
-        #: frame of a call.  What a call is given and what it hears are the pipeline's to name.
-        self.duplex_pipeline = self.duplex = None
-        self.frame = 0
-        if row.sessions and not sessions:
-            sessions = (
-                row.sessions
-            )  # a slot is set aside for each when the server starts: there is no "as many as come"
-        steppers = row.assemble(
-            self,
+        #: What the server is made of (`assembly.Served`): the pipeline's steppers, and what its API asks of
+        #: them.  The server names none of it: what it can be asked for is what its row's function made.
+        self.served = row.assemble(
             model,
             dtype=dtype,
             max_num_batched_tokens=max_num_batched_tokens,
-            steps=steps,
-            guidance=guidance,
-            sessions=sessions,
+            # A call has a slot set aside for it when the server starts, as many as it was told or its row says.
+            # The door then holds what the steppers say they have (`Manifest.slots`), whoever made them.
+            sessions=sessions or row.sessions,
+            **told,
         )
+        steppers = self.served.steppers
         self.engine = Engine(device, memory, chunk_for(steppers), sessions=sessions)
-        last = len(self.engine.devices) - 1
-        where = [p % (last + 1) for p in placement] if placement else [min(i, 1) * last for i in range(len(steppers))]
-        for i, s in enumerate(steppers):
-            # The thinker's vectors are written where the talker reads them.
-            self.engine.add(s, device=where[i], emit_device=where[1] if i == 0 and len(steppers) > 1 else None)
+        for s, (where, emit) in zip(steppers, self.served.place(len(self.engine.devices), placement)):
+            self.engine.add(s, device=where, emit_device=emit)
+        self.served.bound()  # what a model makes ready once its steppers hold their memory, before the first call
         #: The sessions the server holds, by the engine's name for each: held weakly, each is its reader's.
         self.held: weakref.WeakValueDictionary[int, Session] = weakref.WeakValueDictionary()
-        #: The calls' microphones, by session, and the task that takes a frame from each on the beat (`beat`).
         self.allocator: dict[str, int] = {}  # the device allocator's counts when the journal was last read
         self.cpu: dict[str, float] = {}  # and each thread's CPU seconds
+        #: The calls' microphones, by session, and the task that takes a frame from each on the beat (`beat`).
         self.mics: dict[int, Mic] = {}
         #: The calls whose lines are ringing, by session, and the task that asks the engine about them (`picked_up`).
         self.ringing: dict[int, asyncio.Future] = {}
@@ -146,18 +125,6 @@ class Server:
         self._thread = threading.Thread(target=self.engine.run, args=(self._stop,), name="cesium-engine", daemon=True)
 
     def start(self) -> None:
-        # The engine thread and the event loop share the interpreter; a long
-        # switch interval would hand each of them the lock in 5 ms slices.
-        sys.setswitchinterval(0.0005)
-        # Everything loaded so far stays: a full collection over the weights' and graphs' objects would stop the
-        # engine for the length of a frame, and the per-session objects die young.
-        gc.collect()
-        gc.freeze()
-        # And nothing is collected while a session is open.  The collector stops every thread: a collection of
-        # the second generation took 25 to 50 ms here, once in thirty seconds, under whatever step was running,
-        # and a hundred calls were late together for a frame time or two.  What a session makes dies when its
-        # count falls; the cycles left over are swept when nobody is on the line (`rest`).
-        gc.disable()
         self.engine.on_events = self._events_from_engine
         if os.environ.get("CESIUM_JOURNAL"):
             # With a journal, the collector's pauses are written down beside the steps: a step that took twice
@@ -176,15 +143,16 @@ class Server:
     def warm(self, words: int = 1500) -> None:
         """Before the first session: a short prompt and a long one through the pipeline the server answers with, so
         the kernels each needs (Triton compiles one per block size) are compiled now and not on someone's time."""
-        from .api import _request  # the API stands on this module: here, not at the top
-
-        if self.text_pipeline is None:
+        served = self.served
+        if served.text_pipeline is None:
             return
         for n in (8, words):  # the MoE kernel takes bigger blocks past 512 tokens
-            text = self.tok.chat([{"role": "user", "content": " ".join(["page"] * n)}], add_generation_prompt=True)
-            prompt = self.tok.encode(text)[: self.lm.cfg.max_position // 2]
-            pipeline_, prompts, sampling, clocks, conds, inputs = _request(
-                self, prompt, {"max_tokens": 4, "temperature": 0}, self.voices[0] if self.omni_pipeline else None
+            text = served.tok.chat([{"role": "user", "content": " ".join(["page"] * n)}], add_generation_prompt=True)
+            prompt = served.tok.encode(text)[: served.lm.cfg.max_position // 2]
+            pipeline_, prompts, sampling, clocks, conds, inputs = served.chat(
+                prompt,
+                {"temperature": 0.0, "top_p": 1.0, "top_k": -1, "max_new": 4, "eos": served.eos},
+                served.voices[0] if served.omni_pipeline else None,
             )
             sampling = {node: {**s, "max_new": min(s["max_new"], 8)} for node, s in sampling.items()}
             done = threading.Event()
@@ -195,7 +163,7 @@ class Server:
                 clocks,
                 conds=conds,
                 inputs=inputs,
-                on_event=lambda e, done=done: e.kind != "output" and done.set(),
+                on_event=lambda e, done=done: e.kind not in GOES_ON and done.set(),
             )
             done.wait()
         self.engine.recount()  # what is counted is what was served: not these, whose first token waited for a compiler
@@ -226,21 +194,15 @@ class Server:
         self.asking = None
 
     async def beat(self) -> None:
-        """The calls' one clock.  A frame time has a beat, and on it every call gives the frame it has: they go to
+        """The calls' one beat.  A frame time has a beat, and on it every call gives the frame it has: they go to
         the engine together and are one batch, whenever each caller picked up and however its packets came.
-        Nothing is asked of a client but its audio.  Runs while there are calls."""
-        frame, rate = self.frame, self.sample_rate
+        When a call's frames are given is what the scheduler dates the call by (`Engine.append_all`): this says
+        when, and how the wire lies against it.  Nothing is asked of a client but its audio.  Runs while there
+        are calls."""
+        served = self.served
+        frame, rate = served.frame, served.heard_rate or served.sample_rate
         period = frame / rate
-        source, audio = self.duplex_pipeline.inputs[0].name, _audio(self.duplex_pipeline)
-
-        def date(session: int, mic: Mic, clock: Clock, slipped: int = 0) -> None:
-            """The call's clock, for the engine and for whoever reads the call."""
-            mic.clock = clock
-            self.engine.clock(session, source, clock)
-            self.engine.clock(session, audio, clock)
-            if (call := self.held.get(session)) is not None:
-                call.clocks[audio], call.slipped = clock, call.slipped + slipped
-
+        source = served.duplex_pipeline.inputs[0].name
         n = int((time.monotonic() - self.epoch) / period) + 1
         while self.mics:
             await asyncio.sleep(max(0.0, self.epoch + n * period - time.monotonic()))
@@ -249,21 +211,8 @@ class Server:
                 pcm, moved = mic.take()
                 if pcm is None:
                     continue
-                if mic.heard == 1:
-                    # The call's clock starts on its first beat: frame f is given at start + f periods and its
-                    # answer is due a period later.  The lead is the wire's (8 ms to a client beside the engine,
-                    # measured): the answer is to be heard by then, not made by then.
-                    date(session, mic, Clock(now + period, 1 / period, lead=period / 8))
-                elif (slipped := round((now + period - mic.clock.start) / period) - (mic.heard - 1)) > 0:
-                    # A beat went without the call (its frame came late, or the beat itself did), so this frame
-                    # is given that much later than its clock said, and every frame after it.  The clock is the
-                    # call's and moves with it.  Left where it was, each of the call's frames would be due
-                    # before it could be answered: the scheduler would stop holding a batch for a call it took
-                    # to be late already, and what the wire was late by would be counted the engine's for the
-                    # rest of the call.
-                    date(session, mic, replace(mic.clock, start=mic.clock.start + slipped * period), slipped)
                 if moved or mic.heard == 1:
-                    # Where the call's audio is on that clock: this much silence is in it, so its frames end
+                    # Where the call's audio is on its clock: this much silence is in it, so its frames end
                     # that long before the ones the client counts.  Said whenever it changes.
                     asyncio.ensure_future(
                         mic.say(
@@ -287,9 +236,17 @@ class Server:
                             }
                         )
                     )
+                if mic.shown and now - mic.showed >= SHOWN_S - period / 2:
+                    # What the camera shows goes with the microphone of the moment, the latest of it once a
+                    # second: the model sees a second by the frame that came in it.
+                    pcm, mic.shown, mic.showed = pcm + mic.shown, b"", now
                 given.append((session, source, [(("bytes", pcm), 1)]))
             if given:
-                self.engine.append_all(given)
+                # A call whose clocks this set (its first beat) or moved (a beat went without it) is read
+                # against them from here on.
+                for session, (start, slipped) in self.engine.append_all(given, at=now):
+                    if (call := self.held.get(session)) is not None:
+                        call.dated(start, slipped)
             n = max(n + 1, int((time.monotonic() - self.epoch) / period) + 1)
         self.beating = None
 
@@ -303,11 +260,6 @@ class Server:
             session = self.held.get(e.session)
             if session is not None:
                 session.hear(e)
-
-    def rest(self) -> None:
-        """A session has ended: with nobody on the line, the cycles the sessions left are swept."""
-        if not self.held:
-            gc.collect()
 
     def closing(self, seconds: float) -> None:
         """The server is leaving (`front.Leaving`), and its calls are told: how long they have, in the way a
@@ -329,10 +281,6 @@ class Server:
     def close(self) -> None:
         self._stop.set()
         self._thread.join()
-
-    def playback(self) -> Clock:
-        """The clock of speech asked for now: it starts playing PLAYBACK_S from now."""
-        return Clock(start=time.monotonic() + PLAYBACK_S, rate=self.sample_rate, lead=0.05)
 
 
 def _error(code: str, message: str | None = None) -> dict:
@@ -395,11 +343,13 @@ class Session:
         self.server, self.pipeline, self.prompts, self.sampling = server, pipeline_, prompts, sampling or {}
         self.events: asyncio.Queue = asyncio.Queue()
         self.lag = lag
-        self.over: str | None = None  # how it ended, once its last event has been read: "finished" or "failed"
+        self.over: str | None = None
         self.open = False  # the engine has it, under `id`
         self.line = None  # a call's wire (`calls.Line`): where the server says what it has to say to it
-        #: Its streams' clocks, by name: an element read after its time is late.  A call's is set at its first frame.
+        #: Its streams' clocks, by name: an element read after its time is late.  One with no start keeps the
+        #: world's pace, and is known once the scheduler has dated the session (`dated`).
         self.clocks: dict[str, Clock] = dict(clocks or {})
+        self.paced = [stream for stream, clock in self.clocks.items() if clock.start is None]
         self.began, self.positions, self.late = time.monotonic(), 0, 0
         self.slipped = 0  # a call: beats that went without it, each of which moved its clock a frame time
         self.request = front.request.get()  # the request it was opened for, by name
@@ -423,12 +373,19 @@ class Session:
         if e.kind == "output":
             self.positions += 1
             clock = self.clocks.get(e.stream)
-            if clock is not None and time.monotonic() > clock.start + e.pos / clock.rate:
+            if clock is not None and clock.start is not None and time.monotonic() > clock.start + e.pos / clock.rate:
                 self.late += 1
-        else:
+        elif e.kind not in GOES_ON:
             self.over = e.kind
             self.close()
         return e
+
+    def dated(self, start: float, slipped: int) -> None:
+        """The scheduler set the clocks that keep the world's pace, or moved them: they start at `start`, and
+        `slipped` beats went without the session since they last were."""
+        self.slipped += slipped
+        for stream in self.paced:
+            self.clocks[stream] = replace(self.clocks[stream], start=start)
 
     def hear(self, e: tuple) -> None:
         """An event of the engine's, for whoever reads the session."""
@@ -463,7 +420,6 @@ class Session:
                     }
                 )
             )
-            self.server.rest()
 
     __del__ = close
 
@@ -476,29 +432,3 @@ def _lm(pipeline_: pipelines.Pipeline) -> str:
 def _audio(pipeline_: pipelines.Pipeline) -> str:
     """What is heard of a pipeline that speaks: its last output, after its text."""
     return pipeline_.outputs[-1].name
-
-
-@contextmanager
-def serving(a) -> Iterator[tuple]:
-    """A model as `cesium serve` serves it, from its arguments, loaded and warm: (the app, its engine)."""
-    from .api import create_app  # the API stands on this module: here, not at the top
-
-    server = Server(
-        a.model,
-        a.device,
-        a.memory,
-        a.max_num_batched_tokens,
-        pipeline=a.pipeline,
-        steps=a.steps,
-        guidance=a.guidance,
-        sessions=a.sessions,
-        idle_timeout=a.idle_timeout,
-        max_session_seconds=a.max_session_seconds,
-        ice_servers=a.ice_server,
-    )
-    server.start()
-    server.warm()
-    try:
-        yield create_app(server, a.api_key), server.engine
-    finally:
-        server.close()

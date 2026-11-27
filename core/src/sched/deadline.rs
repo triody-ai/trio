@@ -65,80 +65,20 @@ impl Scheduler {
     /// orders, splits and holds.
     pub(super) fn after_batch(&self, session: &Session, n: usize) -> u64 {
         let spec = &self.steppers[session.steppers[n]].spec;
-        let more = match (&session.nodes[n], spec.advance) {
-            (
-                NodeState::Denoise(Denoise { denoise_step, .. }),
-                Advance::Denoise {
-                    num_inference_steps,
-                },
-            ) => num_inference_steps.saturating_sub(denoise_step + 1) as u64,
-            (
-                NodeState::Autoregressive(Autoregressive {
-                    tokens,
-                    num_computed_tokens,
-                    ..
-                }),
-                _,
-            ) => (tokens.len().saturating_sub(*num_computed_tokens) as u64)
-                .div_ceil(spec.max_num_batched_tokens.max(1) as u64)
-                .saturating_sub(1),
-            _ => 0,
-        };
-        more * (self.period(session.steppers[n]) * 1e9) as u64
+        session.nodes[n].batches_after(spec) * (self.period(session.steppers[n]) * 1e9) as u64
     }
 
     /// Position of reader `m`'s outputs that position `pos` of its input goes into.
     fn out_of(&self, session: &Session, m: usize, pos: u64) -> u64 {
         let spec = &self.steppers[session.steppers[m]].spec;
         let main = &session.streams[session.pipeline.nodes[m].outputs[0]];
-        match (&session.nodes[m], spec.advance) {
-            (_, Advance::Window { stride, .. }) => window_out(&session.nodes[m], main, stride, pos),
-            // One token a position: the prompt yields output 0, every later position one more.
-            (
-                NodeState::Autoregressive(Autoregressive {
-                    reading: Some(r), ..
-                }),
-                _,
-            ) if spec.per_element == 1 => pos.saturating_sub(r.warmup.saturating_sub(1)),
-            // What it says of an element comes after what it has said: from its next output on.
-            (
-                NodeState::Autoregressive(Autoregressive {
-                    reading: Some(_), ..
-                }),
-                _,
-            ) => main.head(),
-            _ => 0,
-        }
+        session.nodes[m].out_of(spec, main, pos)
     }
 
-    /// Position of node `n`'s input that its step producing output position `pos` consumes: the first it
-    /// has not yet, for the next step, since the earliest due of what a step reads binds it.
+    /// Position of node `n`'s input that its step producing output position `pos` consumes.
     fn in_of(&self, session: &Session, n: usize, pos: u64) -> u64 {
         let spec = &self.steppers[session.steppers[n]].spec;
         let main = &session.streams[session.pipeline.nodes[n].outputs[0]];
-        match (&session.nodes[n], spec.advance) {
-            (_, Advance::Window { stride, .. }) => window_in(&session.nodes[n], main, stride, pos),
-            (
-                NodeState::Autoregressive(Autoregressive {
-                    reading: Some(r), ..
-                }),
-                _,
-            ) => {
-                if pos >= main.head() {
-                    // One token a position reads one more position for every output further on.
-                    r.consumed
-                        + if spec.per_element == 1 {
-                            pos - main.head()
-                        } else {
-                            0
-                        }
-                } else if spec.per_element == 1 {
-                    pos + r.warmup.saturating_sub(1)
-                } else {
-                    r.consumed
-                }
-            }
-            _ => 0,
-        }
+        session.nodes[n].in_of(spec, main, pos)
     }
 }

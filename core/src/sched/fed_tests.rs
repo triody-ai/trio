@@ -42,7 +42,7 @@ fn setup(window: u64) -> (Scheduler, ClassId, Pipeline) {
 fn a_prompt_of_pages_comes_from_upstream_then_one_page_per_step() {
     let (mut s, page_class, p) = setup(16);
     let mut prompts = HashMap::new();
-    prompts.insert(0, Payload::Tokens(vec![1, 2, 3, 4, 5])); // 5 prompt tokens
+    prompts.insert(0, Payload::Tokens(vec![1, 2, 3, 4, 5]));
     prompts.insert(1, Payload::Tokens(vec![-1; 6])); // downstream prompt: 5 prompt vectors + the first reply vector
     let mut sampling = HashMap::new();
     sampling.insert(
@@ -441,7 +441,7 @@ fn a_given_stream_reaches_an_encoder_whose_pages_fill_a_prompts_placeholders() {
         name: "upstream".into(),
         kv_class: Some(kv),
         tokens_per_page: 4,
-        max_num_batched_tokens: 3, // the prompt takes two chunks
+        max_num_batched_tokens: 3,
         max_batch_size: 8,
         emit_extra: 2,
         decode_steps: 1,
@@ -674,7 +674,7 @@ fn truncating_into_a_node_that_reads_pages_refuses_before_rewinding_anything() {
         Err("cannot truncate a node that reads pages".into())
     );
     assert_eq!(
-        s.append(1, embeds, &[(Payload::Bytes(vec![1]), 1)]),
+        s.append(1, embeds, &[(Payload::Bytes(vec![1]), 1)], 0),
         Err("the client cannot give encoder.pages, which a node writes".into())
     );
     assert_eq!(
@@ -683,14 +683,8 @@ fn truncating_into_a_node_that_reads_pages_refuses_before_rewinding_anything() {
     );
     // The encoder is as it was: done, its output whole; the upstream still runs.
     let session = &s.sessions[&1];
-    assert!(matches!(
-        session.nodes[e],
-        NodeState::Window(Window {
-            consumed: 2,
-            done: true,
-            ..
-        })
-    ));
+    let encoder = session.nodes[e].windowed();
+    assert_eq!((encoder.consumed, encoder.done), (2, true));
     assert_eq!(session.streams[embeds].head(), 2);
     assert_eq!(s.schedule(0).len(), 1);
 }
@@ -797,9 +791,8 @@ fn a_given_stream_stays_open_and_its_reader_keeps_up_until_it_closes() {
     )
     .unwrap();
     assert!(s.schedule(0).is_empty(), "nothing has come yet");
-    // Elements come one at a time, and the encoder takes each as it comes.
     for frame in 0..3u64 {
-        s.append(1, mic, &[(Payload::Bytes(vec![frame as u8]), 1)])
+        s.append(1, mic, &[(Payload::Bytes(vec![frame as u8]), 1)], 0)
             .unwrap();
         let l = s.schedule(0).remove(0);
         let StepKind::Window { from, to, last, .. } = &l.steps[0].kind else {
@@ -812,10 +805,10 @@ fn a_given_stream_stays_open_and_its_reader_keeps_up_until_it_closes() {
     }
     // The window bounds the client: the reader has them all, so four more fit, five do not.
     assert_eq!(
-        s.append(1, mic, &[(Payload::Bytes(vec![0; 5]), 5)]),
+        s.append(1, mic, &[(Payload::Bytes(vec![0; 5]), 5)], 0),
         Err("stream mic has room for 4 positions, not 5".into())
     );
-    s.append(1, mic, &[(Payload::Bytes(vec![0; 4]), 4)])
+    s.append(1, mic, &[(Payload::Bytes(vec![0; 4]), 4)], 0)
         .unwrap();
     for _ in 0..4 {
         let l = s.schedule(0).remove(0);
@@ -825,7 +818,7 @@ fn a_given_stream_stays_open_and_its_reader_keeps_up_until_it_closes() {
     // Closing ends it: one last step flushes, and the node is done.
     s.close(1, mic).unwrap();
     assert_eq!(
-        s.append(1, mic, &[(Payload::Bytes(vec![0]), 1)]),
+        s.append(1, mic, &[(Payload::Bytes(vec![0]), 1)], 0),
         Err("stream mic is closed".into())
     );
     assert_eq!(s.close(1, mic), Err("stream mic is already closed".into()));
@@ -913,18 +906,181 @@ fn a_batch_waits_for_the_frames_the_world_is_still_to_give_and_says_when_to_wake
     }
     // Call 1's frame is here and call 2's is not: the batch waits for it, until the frame is due less
     // the period and the guard, so that both ride in one batch.
-    s.append(1, mic, &[(Payload::Bytes(vec![0, 0]), 2)])
+    s.append(1, mic, &[(Payload::Bytes(vec![0, 0]), 2)], 0)
         .unwrap();
     assert!(s.schedule(0).is_empty());
     assert_eq!(s.wake(), Some(2_000_000_000 - 10_000_000 - HOLD_GUARD_NS));
     assert!(s.schedule(1_000_000_000).is_empty());
     // Call 2's frame comes: nothing more is coming, and the batch goes now with both.
-    s.append(2, mic, &[(Payload::Bytes(vec![0, 0]), 2)])
+    s.append(2, mic, &[(Payload::Bytes(vec![0, 0]), 2)], 0)
         .unwrap();
     let l = s.schedule(1_000_000_000);
     assert_eq!(l.len(), 1);
     assert_eq!(l[0].steps.len(), 2);
     assert_eq!(s.wake(), None);
+}
+
+/// A call on `duplex_sched`'s pipeline whose microphone and text keep the world's pace, a position a
+/// `period_ns`: (the microphone, the text).
+fn paced_call(s: &mut Scheduler, p: Pipeline, period_ns: u64) -> (usize, usize) {
+    let (mic, text) = (0, 2);
+    let mut prompts = HashMap::new();
+    prompts.insert(1, Payload::Tokens(vec![-1]));
+    s.open(
+        1,
+        p,
+        prompts,
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+        0,
+        HashMap::new(),
+    )
+    .unwrap();
+    let rate = 1e9 / period_ns as f64;
+    s.pace(1, mic, rate, period_ns / 8).unwrap();
+    s.pace(1, text, rate, 0).unwrap();
+    (mic, text)
+}
+
+#[test]
+fn a_call_is_dated_by_when_its_first_frame_is_given() {
+    let (mut s, _, p) = duplex_sched();
+    let period = 80_000_000;
+    let (mic, text) = paced_call(&mut s, p, period);
+    // Nobody has spoken: the call has no clock, and nobody waits on it.
+    assert!(s.sessions[&1].streams[mic].clock.is_none());
+    // Its first frame is given at one second: what is made of it is due a period later, and a clock that
+    // says so starts both streams, each with the lead it was given.
+    let frame = [(Payload::Bytes(vec![0, 0]), 2)];
+    let dated = s.append(1, mic, &frame, 1_000_000_000).unwrap();
+    let start = 1_000_000_000 + period;
+    assert_eq!(
+        dated,
+        Some(Paced {
+            start_ns: start,
+            slipped: 0
+        })
+    );
+    let clock = |stream: usize| s.sessions[&1].streams[stream].clock.unwrap();
+    assert_eq!(
+        (clock(mic).start_ns, clock(mic).lead_ns),
+        (start, period / 8)
+    );
+    assert_eq!((clock(text).start_ns, clock(text).lead_ns), (start, 0));
+    // A frame that comes on its beat changes nothing, a millisecond early or late.
+    for (k, jitter) in [(1u64, 1_000_000i64), (2, -1_000_000), (3, 0)] {
+        let now = (1_000_000_000 + 2 * k * period) as i64 + jitter;
+        assert_eq!(s.append(1, mic, &frame, now as u64), Ok(None));
+    }
+    assert_eq!(s.sessions[&1].streams[mic].clock.unwrap().start_ns, start);
+    assert!(s.pace(1, mic, 0.0, 0).is_err());
+}
+
+#[test]
+fn a_call_that_misses_a_beat_takes_its_clock_with_it() {
+    let (mut s, _, p) = duplex_sched();
+    let period = 80_000_000u64;
+    let (mic, text) = paced_call(&mut s, p, period);
+    let frame = [(Payload::Bytes(vec![0]), 1)];
+    let t0 = 1_000_000_000u64;
+    let mut given = Vec::new();
+    let mut moved = Vec::new();
+    // A frame a beat, but for the beat after the fifth, which goes without the call: its sixth frame
+    // comes a beat late, and every frame after it.
+    for beat in (0..12u64).filter(|&b| b != 5) {
+        let now = t0 + beat * period;
+        given.push(now);
+        if let Some(paced) = s.append(1, mic, &frame, now).unwrap() {
+            moved.push((given.len() - 1, paced));
+        }
+    }
+    // Dated once, and moved once, by the one beat: the two streams together.
+    let start = t0 + period;
+    assert_eq!(
+        moved,
+        vec![
+            (
+                0,
+                Paced {
+                    start_ns: start,
+                    slipped: 0
+                }
+            ),
+            (
+                5,
+                Paced {
+                    start_ns: start + period,
+                    slipped: 1
+                }
+            ),
+        ]
+    );
+    let session = &s.sessions[&1];
+    let clock = session.streams[text].clock.unwrap();
+    assert_eq!(session.streams[mic].clock.unwrap().start_ns, clock.start_ns);
+    // By the clock it has now, every frame it gave since is answered a beat after it was given.
+    for (f, at) in given.iter().enumerate().skip(5) {
+        assert_eq!(clock.time_ns(f as u64), at + period);
+    }
+}
+
+#[test]
+fn calls_of_one_rate_keep_one_beat() {
+    // The door lets a call in on the premise that every call's step runs once a beat, which holds while
+    // they are due together.  So a call that begins out of step with the calls that are open is dated on
+    // their beat, at the beat nearest to a period after its first frame was given.
+    let (mut s, _, p) = duplex_sched();
+    let period = 80_000_000u64;
+    let frame = [(Payload::Bytes(vec![0, 0]), 2)];
+    let mut start = Vec::new();
+    // The first call sets the beat; the others begin 30 ms, 50 ms and three beats and a millisecond after one.
+    for (id, given) in [
+        (1, 0u64),
+        (2, 30_000_000),
+        (3, 50_000_000),
+        (4, 3 * period + 1_000_000),
+    ] {
+        let mut prompts = HashMap::new();
+        prompts.insert(1, Payload::Tokens(vec![-1]));
+        s.open(
+            id,
+            p.clone(),
+            prompts,
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            0,
+            HashMap::new(),
+        )
+        .unwrap();
+        s.pace(id, 0, 1e9 / period as f64, 0).unwrap();
+        let t0 = 1_000_000_000 + given;
+        start.push(s.append(id, 0, &frame, t0).unwrap().unwrap().start_ns);
+    }
+    let first = 1_000_000_000 + period;
+    assert_eq!(
+        start,
+        vec![first, first, first + period, first + 3 * period]
+    );
+    // A call at another rate keeps a beat of its own.
+    s.abort(4, "aborted");
+    let mut prompts = HashMap::new();
+    prompts.insert(1, Payload::Tokens(vec![-1]));
+    s.open(
+        5,
+        p,
+        prompts,
+        HashMap::new(),
+        HashMap::new(),
+        HashMap::new(),
+        0,
+        HashMap::new(),
+    )
+    .unwrap();
+    s.pace(5, 0, 10.0, 0).unwrap();
+    let alone = s.append(5, 0, &frame, 1_030_000_000).unwrap().unwrap();
+    assert_eq!(alone.start_ns, 1_130_000_000);
 }
 
 #[test]
@@ -969,7 +1125,7 @@ fn nobody_waits_for_a_call_that_has_not_spoken() {
         )
         .unwrap();
     }
-    s.append(1, mic, &[(Payload::Bytes(vec![0, 0]), 2)])
+    s.append(1, mic, &[(Payload::Bytes(vec![0, 0]), 2)], 0)
         .unwrap();
     let l = s.schedule(0);
     assert_eq!(l.len(), 1);
@@ -1057,7 +1213,7 @@ fn deadlines_come_down_from_an_input_clock_and_up_from_an_output_clock() {
     // position, two a step): the microphone's clock reaches the lm through it.  Text 3 reads page 3,
     // which the step over mic positions 2 and 3 makes, due when mic 2 is: at 2 s, long before the
     // listener wants the text (103 s, a period early).
-    s.append(1, mic, &[(Payload::Bytes(vec![0, 0]), 2)])
+    s.append(1, mic, &[(Payload::Bytes(vec![0, 0]), 2)], 0)
         .unwrap();
     let l = s.schedule(0).remove(0);
     let out = encode(page_class, &l.steps[0].kind);
@@ -1192,7 +1348,7 @@ fn a_reader_takes_an_element_whole_says_its_piece_and_waits_for_the_next() {
     );
     // An element of three positions: the encoder makes one element of three pages of it, and the lm
     // takes them whole, as three positions of its own, and samples at their end.
-    s.append(1, mic, &[(Payload::Bytes(vec![1, 2, 3]), 3)])
+    s.append(1, mic, &[(Payload::Bytes(vec![1, 2, 3]), 3)], 0)
         .unwrap();
     let l = lm_launch(&mut s, page_class).unwrap();
     let StepKind::Autoregressive {
@@ -1228,7 +1384,7 @@ fn a_reader_takes_an_element_whole_says_its_piece_and_waits_for_the_next() {
     assert!(!s.is_empty(), "and the session goes on");
     // The next element: the stop token and the element's positions run as one chunk, laid out from
     // everything before.
-    s.append(1, mic, &[(Payload::Bytes(vec![4, 5, 6]), 3)])
+    s.append(1, mic, &[(Payload::Bytes(vec![4, 5, 6]), 3)], 0)
         .unwrap();
     let l = lm_launch(&mut s, page_class).unwrap();
     let StepKind::Autoregressive {
@@ -1327,7 +1483,8 @@ fn a_context_bound_frees_the_pages_before_the_window_and_moves_the_base() {
     // so the first page goes back before the step at 7, the second before the step at 9.
     let mut seen = Vec::new();
     for i in 0..9u8 {
-        s.append(1, mic, &[(Payload::Bytes(vec![i]), 1)]).unwrap();
+        s.append(1, mic, &[(Payload::Bytes(vec![i]), 1)], 0)
+            .unwrap();
         let l = lm_launch(&mut s, page_class).unwrap();
         let StepKind::Autoregressive {
             start, base, pages, ..
@@ -1353,6 +1510,78 @@ fn a_context_bound_frees_the_pages_before_the_window_and_moves_the_base() {
     assert_eq!(bases, vec![0, 0, 0, 0, 0, 2, 2, 4, 4]);
     let starts: Vec<u64> = seen.iter().map(|&(s, _, _)| s).collect();
     assert_eq!(starts, (2..11).collect::<Vec<u64>>());
+}
+
+#[test]
+fn a_prompt_that_is_kept_stays_first_in_the_table_as_the_window_moves_on() {
+    let (mut s, page_class) = encoder_sched(1);
+    let kv = s.arena.class("kv", 512 * 1024);
+    s.register(Manifest {
+        name: "lm".into(),
+        kv_class: Some(kv),
+        tokens_per_page: 2,
+        max_num_batched_tokens: 64,
+        max_batch_size: 8,
+        emit_extra: 2,
+        decode_steps: 1,
+        per_element: 1,
+        sliding_window: 6,
+        keep_prompt: true,
+        ..Default::default()
+    });
+    let mut p = Pipeline::default();
+    let mic = p.input("mic");
+    let heard = p.add("encoder", "encoder", Some(mic), &["pages"], 64)[0];
+    p.outputs = p.add("lm", "lm", Some(heard), &["text"], 64);
+    let prompts = HashMap::from([(1, Payload::Tokens(vec![5, 6]))]);
+    let talks = SamplingParams {
+        max_new: 100,
+        eos: vec![0],
+        ..Default::default()
+    };
+    s.open(
+        1,
+        p,
+        prompts,
+        HashMap::from([(1, talks)]),
+        HashMap::new(),
+        HashMap::new(),
+        0,
+        HashMap::new(),
+    )
+    .unwrap();
+    let l = lm_launch(&mut s, page_class).unwrap();
+    s.complete(l.id, vec![StepOutput::nothing()], 0.001)
+        .unwrap();
+    // The prompt is a page of two.  The step at position q attends to [q - 5, q] and to the prompt: the page
+    // after the prompt's goes back before the step at 9, the next before the step at 11, and the prompt's
+    // own never.  The table counts on from it: its length is still what `base` and `start` say.
+    let (mut seen, mut first) = (Vec::new(), None);
+    for i in 0..11u8 {
+        s.append(1, mic, &[(Payload::Bytes(vec![i]), 1)], 0)
+            .unwrap();
+        let l = lm_launch(&mut s, page_class).unwrap();
+        let StepKind::Autoregressive {
+            start, base, pages, ..
+        } = &l.steps[0].kind
+        else {
+            panic!()
+        };
+        seen.push((*start, *base));
+        assert_eq!(pages.len() as u64, (*start + 1).div_ceil(2) - *base / 2);
+        assert_eq!(l.resource.tokens_ctx, start + 1 - base);
+        assert_eq!(
+            *first.get_or_insert(pages[0]),
+            pages[0],
+            "the prompt's page"
+        );
+        s.complete(l.id, vec![StepOutput::token(7)], 0.001).unwrap();
+    }
+    let bases: Vec<u64> = seen.iter().map(|&(_, b)| b).collect();
+    assert_eq!(bases, vec![0, 0, 0, 0, 0, 0, 0, 2, 2, 4, 4]);
+    // And the door owes such a call its window and its prompt: three pages, one, and the one it is writing.
+    let spec = s.steppers[1].spec.clone();
+    assert_eq!(kv_bound(&spec, 2, 1 << 30), Some(3 + 1 + 1));
 }
 
 /// Calls: a microphone left open, an encoder a page a frame, a model that keeps a window of six
@@ -1408,7 +1637,7 @@ fn calls() -> (
 /// A frame of microphone to each of `ids`, and every step it leads to; the most pages of KV a step held.
 fn frame(s: &mut Scheduler, page_class: ClassId, ids: &[u64]) -> usize {
     for &id in ids {
-        s.append(id, 0, &[(Payload::Bytes(vec![0]), 1)]).unwrap();
+        s.append(id, 0, &[(Payload::Bytes(vec![0]), 1)], 0).unwrap();
     }
     let mut most = 0;
     loop {
@@ -1525,6 +1754,12 @@ fn a_session_the_world_feeds_is_not_let_in_when_a_round_would_no_longer_fit_the_
     learn(&mut s);
     assert_eq!(call(&mut s, 2), Err(NotOpened::Refused(Refusal::Late)));
     assert_eq!(s.len(), 1);
+    // On a worker of its own the model runs while the encoder does: the round is the longer of the two,
+    // 70 ms, and fits.
+    s.steppers[1].spec.worker = 1;
+    call(&mut s, 2).unwrap();
+    s.abort(2, "aborted");
+    s.steppers[1].spec.worker = 0;
     // A session whose input is whole is no part of the beat: it waits its turn, as it always did.
     let mut whole = Pipeline::default();
     whole.outputs = whole.add("lm", "lm", None, &["text"], 64);
@@ -1659,7 +1894,7 @@ fn a_stepper_that_runs_chunks_apart_gets_batches_of_one_kind_and_of_a_programs_r
     // Call 1 is under way and has a frame for the model; three sessions have just come, prompts unread.
     call(&mut s, 1).unwrap();
     frame(&mut s, page_class, &[1]);
-    s.append(1, 0, &[(Payload::Bytes(vec![0]), 1)]).unwrap();
+    s.append(1, 0, &[(Payload::Bytes(vec![0]), 1)], 0).unwrap();
     let l = s.schedule(0);
     s.complete(
         l[0].id,
@@ -1756,7 +1991,7 @@ fn a_chunk_gives_way_to_the_frame_a_call_is_about_to_give() {
     assert_eq!(rows(&s.schedule(go + 5_000_000)), []);
     assert_eq!(s.wake(), Some(due));
     // The frame comes, and its step goes: the prompt is not put before it, nor in its batch.
-    s.append(1, 0, &[(Payload::Bytes(vec![0]), 1)]).unwrap();
+    s.append(1, 0, &[(Payload::Bytes(vec![0]), 1)], 0).unwrap();
     let l = s.schedule(go - 500_000);
     s.complete(
         l[0].id,
@@ -1924,7 +2159,8 @@ fn a_reader_of_one_token_a_position_takes_its_first_element_as_a_position_after_
     s.complete(l.id, vec![StepOutput::nothing()], 0.001)
         .unwrap();
     assert!(lm_launch(&mut s, page_class).is_none());
-    s.append(1, mic, &[(Payload::Bytes(vec![1]), 1)]).unwrap();
+    s.append(1, mic, &[(Payload::Bytes(vec![1]), 1)], 0)
+        .unwrap();
     let l = lm_launch(&mut s, page_class).unwrap();
     let StepKind::Autoregressive {
         tokens,
@@ -1942,7 +2178,8 @@ fn a_reader_of_one_token_a_position_takes_its_first_element_as_a_position_after_
     );
     s.complete(l.id, vec![StepOutput::token(7)], 0.001).unwrap();
     // From then on the page rides with the token, one a step, as a talker's does.
-    s.append(1, mic, &[(Payload::Bytes(vec![2]), 1)]).unwrap();
+    s.append(1, mic, &[(Payload::Bytes(vec![2]), 1)], 0)
+        .unwrap();
     let l = lm_launch(&mut s, page_class).unwrap();
     let StepKind::Autoregressive {
         tokens,
@@ -1991,7 +2228,8 @@ fn a_prompt_that_no_step_could_push_on_a_second_output_is_refused() {
 #[test]
 fn a_reader_that_stopped_ends_when_its_input_closes() {
     let (mut s, page_class, kv, mic) = talking_sched(1, &[-1]); // the first element is the prompt
-    s.append(1, mic, &[(Payload::Bytes(vec![1]), 1)]).unwrap();
+    s.append(1, mic, &[(Payload::Bytes(vec![1]), 1)], 0)
+        .unwrap();
     let before = s.arena.available(kv);
     let l = lm_launch(&mut s, page_class).unwrap();
     s.complete(l.id, vec![StepOutput::token(0)], 0.001).unwrap();
@@ -2082,7 +2320,6 @@ fn a_second_outputs_window_holds_its_writer_back() {
         HashMap::new(),
     )
     .unwrap();
-    // Run only the upstream: 3 prompt positions + 3 decode feeds fill the window of 6.
     let mut upstream_launches = 0;
     for _ in 0..10 {
         let batches = s.schedule(0);

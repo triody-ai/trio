@@ -2,6 +2,56 @@
 
 ## Unreleased
 
+MiniCPM-o 4.5 is served as a call: `cesium serve openbmb/MiniCPM-o-4_5`,
+behind `/v1/realtime` and `/v1/realtime/calls`. The microphone is heard a
+second at a time, with the frame the camera sent in it
+(`input_image_buffer.append`, or a video track over WebRTC); the backbone
+reads a second and says a unit; a turn of speech is a stretch of the
+streams behind it, and the client is told a stretch is whole. `pip
+install 'cesium-engine[minicpm-o]'` brings what a voice is read with.
+
+A caller who has heard enough closes what the model is saying.
+`response.cancel`, of a model that takes turns, closes the stream of its
+voice from the caller's end (`Engine.close` on a stream the client
+reads): nothing more of the turn is made by any node behind it, the model
+is told with its next step (`step.cut`) and ends its turn as it would
+have ended one itself, and over WebRTC what the track had not played is
+let go. It was a flag set on the model behind the scheduler, and the turn
+went on being spoken until the model's next second.
+
+What keeps a call on time is the engine's, whoever runs it. A call's
+clock was set by the server, at each beat, and nothing is collected under
+a session because the server turned the collector off: an engine fed by
+anything else had neither. A clock may now have no start (`Clock(None,
+rate, lead)`), and the scheduler starts it when the client first gives
+(`Engine.append`, which says so), moves it with a session that fell a
+beat behind, and keeps the sessions of a rate on one beat. `Engine.run`
+keeps the collector from under a step and sweeps when no session is open,
+and leaves the process as it found it when it stops. A stepper that keeps
+a session's state in slots of its own says how many (`Manifest.slots`),
+and the door holds no more: one call more is refused there, not failed at
+the step that finds no slot.
+
+What a server is made of is a value. A catalog row's function
+(`assembly.py`) returned steppers and wrote the rest on the server; it
+now returns a `Served` and knows no server, and `Server` lists no
+modality. For code that drove a `Server` itself: `server.tok`,
+`server.lm`, `server.duplex` and the like are `server.served.tok` and so
+on, `server.playback()` is `server.served.playback()`, `Row.serving` is
+gone (`cesium serve` imports the module a row names), and
+`cesium.server.serving` is `cesium.api.serving`. Nothing a client of the
+HTTP API sees has changed.
+
+A manifest reaches the scheduler as it is. `PyScheduler.register` took a
+stepper's thirty fields as keywords, each with a default of its own; it
+takes the manifest (`register(manifest, kv_class=..., state_class=...,
+emit_class=..., worker=...)`) and reads the fields by name. `Engine.add`
+is as it was. `Server` no longer takes `steps` and `guidance` by name:
+what only a row understands passes through to it.
+
+A call over WebRTC heard nothing under aiortc 1.17, which asks a jitter
+buffer for a list of frames where it asked for one: ours answers either.
+
 A browser calls over WebRTC: `POST /v1/realtime/calls`, as OpenAI's
 Realtime API takes one, its SDP offer answered with the server's, the
 audio an Opus track each way and the events those of `/v1/realtime` on a
@@ -29,6 +79,45 @@ same speech. Without one, as before.
 `Engine.truncate` rolled a codec back to the wrong place in its input where
 the codec does not make a position of every position it reads (seven tokens
 a frame): it now reads again from the frame the cut fell in.
+
+A run can be kept for the schedulers after it to be held to. `cesium bench
+... --keep PATH` writes the engine's journal and, beside it, what its
+replay gives at each number of sessions; a run kept in `bench/journals/`
+is replayed by the tests through the scheduler as it is, on a CPU, in
+seconds, and a session that was on time and is late fails them. A change
+to how the scheduler packs or dates a step is checked where there is no
+card.
+
+`cesium bench` says what a batch of each stepper costs (a batch, a row, a
+token), which is what to read before and after a change to one model; and
+it installs with what it imports (httpx), as the MiniCPM-o extra does
+(transformers).
+
+A request the server cannot read is a 400 and not a 500: a body that is
+not a JSON object, a completion with no `prompt`, speech with no `input`
+or a sampling value that is not a number, pictures with an `n` or a
+`seed` that is not a whole number. A client retries a 500.
+
+A call's socket that is not to be a call is told why. A server with no
+full-duplex model, and one asked without its key, closed the socket
+before taking it up, which a client sees as a failed handshake (an HTTP
+403) and nothing more. It is taken up and closed with code 1008 and the
+reason, as the API's page had said.
+
+Qwen3.5 and Qwen3.8 run fla's gated-delta-rule kernels on a card where
+`flash-linear-attention` is installed. They were registered behind the
+torch references and never selected.
+
+Every model that needs a library cesium does not install has an extra
+that brings it: `cesium-engine[omni]` for Qwen3-Omni and Qwen2.5-Omni
+(transformers) and `cesium-engine[dit]` for DiT (diffusers) are new, and a
+server asked for one of them without it says so in a line before it loads
+anything, where it stopped with `ModuleNotFoundError`. The Docker image
+has every extra: it serves MiniCPM-o and takes a call over WebRTC, which
+it did not.
+
+For anyone upgrading: `Engine.submit` and `cesium.plan`, which have warned
+since 0.9.0, are gone. They are `Engine.open` and `cesium.pipeline`.
 
 ## 0.9.0: on time, or refused
 

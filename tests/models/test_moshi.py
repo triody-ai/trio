@@ -185,7 +185,7 @@ def follow_the_reference(tmp_path, monkeypatch, context: int = 64, n_frames: int
 
     stepper = pp.Moshi(str(tmp_path), dtype=torch.float32, tokens_per_page=tokens_per_page, max_batch_size=4)
     assert stepper.manifest.sliding_window == context
-    assert stepper.manifest.position_rows == (1, 2, 4)  # the sizes a batch of frames runs as, for the scheduler
+    assert stepper.manifest.position_rows == (1, 2, 4)
     steppers = [CodesEncoder(), stepper]
     engine = Engine("cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
     for s in steppers:
@@ -248,7 +248,6 @@ def test_mimi_steppers_stream_as_kyutai_does():
     waves = [0.3 * torch.sin(2 * np.pi * 440 * t), 0.2 * torch.sin(2 * np.pi * 220 * t) + 0.05 * torch.randn(t.numel())]
     pcm16 = [(w.clamp(-1, 1) * 32767).to(torch.int16) for w in waves]
 
-    # kyutai, one stream a session.
     mimi = loaders.get_mimi(MIMI, device="cpu")
     want = []
     for w in pcm16:
@@ -268,7 +267,6 @@ def test_mimi_steppers_stream_as_kyutai_does():
     engine = Engine("cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers), overlap=False)
     for s in steppers:
         engine.add(s)
-    # Encode: mic -> codes pages; the pages are read back here, as Moshi would.
     enc = pipeline.Pipeline()
     enc.output(enc.add("mimi_enc", enc.input("mic"), outputs=("codes",)))
     dec = pipeline.Pipeline()
@@ -301,7 +299,6 @@ def test_mimi_steppers_stream_as_kyutai_does():
         pass
     for i, (c, _) in enumerate(want):
         assert codes[i] == c, f"session {i}: codes differ"
-    # Decode the codes back, two sessions side by side again.
     outs = {}
     sessions = []
     for i in range(len(want)):

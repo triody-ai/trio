@@ -115,11 +115,13 @@ def bench(
     levels: list[int] | None = None,
     warm: bool = True,
     check: bool = True,
+    keep_as: str | None = None,
     **serve_args,
 ) -> dict:
     """`serve_args`: the server's, for tests on a CPU; `cesium bench` passes none, so what is measured is what `cesium serve`
-    gives; or `server`, one already made.  `journal`: a dict to leave the engine's journal in."""
-    row = catalog.BY[pipeline]  # the workload and the model a pipeline is measured with when none is named
+    gives; or `server`, one already made.  `journal`: a dict to leave the engine's journal in.  `keep_as`: where to
+    keep the run for later schedulers to be held to (`replay.keep`)."""
+    row = catalog.BY[pipeline]
     w = Workload.load(workload or row.workload)
     model = model or row.model
     nonce = uuid.uuid4().hex
@@ -218,6 +220,13 @@ def bench(
             if keep is not None:
                 keep["journal"] = journal
             result |= explain(journal, w, kept[1], runs, cap, say)
+            if keep_as is not None:
+                from .replay import keep as keep_run
+
+                recorded = {k: result[k] for k in ("pipeline", "model", "hardware", "commit", "workload")}
+                levels = [n for n, _ in runs]
+                keep_run(journal, engine_clocks(journal, w), levels, w.stagger, keep_as, recorded)
+                say(f"  kept at {keep_as}.journal: what its replay gives is in {keep_as}.json")
             result["engine"] = {"device": device, **{k: str(v) for k, v in serve_args.items()}}
         for stream, d in result["readings"]["streams"].items():
             ms = lambda x: "-" if x is None else f"{x * 1e3:.0f}ms"  # noqa: E731
@@ -275,6 +284,12 @@ def explain(journal, w: Workload, lone: Run, runs: list, cap: list[int], say) ->
     error = ruler.composition_error(predicted[1], cap[1])
     say(f"  replay predicts {predicted[1]} sessions" + ("" if error is None else f" (composition error {error:.0%})"))
     names = journal.names()
+    cost = {names[s]: dict(zip(("batch_s", "row_s", "token_s"), map(float, c))) for s, c in fit(journal).items()}
+    for name, c in cost.items():  # a stepper alone: what to read before and after a change to one
+        say(
+            f"  a batch of {name}: {c['batch_s'] * 1e3:.2f}ms + {c['row_s'] * 1e3:.3f}ms a row "
+            f"+ {c['token_s'] * 1e6:.1f}us a token"
+        )
     if w.truncate is not None:
         from .explain import stopping
 
@@ -286,6 +301,6 @@ def explain(journal, w: Workload, lone: Run, runs: list, cap: list[int], say) ->
         "attribution": attribution,
         "predicted": dict(zip(("tight", "target", "loose"), predicted)),
         "composition_error": error,
-        "cost": {names[s]: dict(zip(("batch_s", "row_s", "token_s"), map(float, c))) for s, c in fit(journal).items()},
+        "cost": cost,
         "least_free_chunks": journal.least_free,
     }

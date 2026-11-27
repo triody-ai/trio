@@ -151,7 +151,6 @@ impl Pipeline {
     /// Nodes in dependency order; fails on a cycle.
     pub fn topological(&self) -> Result<Vec<usize>, String> {
         let n = self.nodes.len();
-        // How many of its inputs a node still waits on a writer for.
         let mut waiting: Vec<usize> = self
             .nodes
             .iter()

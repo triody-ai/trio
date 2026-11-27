@@ -84,15 +84,25 @@ fn elements_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Vec<(Payload, u64)>> {
     Ok(elems)
 }
 
-fn clock_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Option<Clock>> {
+/// A clock as it comes: (start_ns, rate, lead_ns).  One whose start is None has not started: its stream keeps
+/// the world's pace, and is dated when the world starts giving (`Scheduler::pace`).
+enum Dated {
+    Clock(Clock),
+    Paced { rate: f64, lead_ns: u64 },
+}
+
+fn clock_from_py(obj: &Bound<'_, PyAny>) -> PyResult<Option<Dated>> {
     if obj.is_none() {
         return Ok(None);
     }
-    let (start_ns, rate, lead_ns): (u64, f64, u64) = obj.extract()?;
-    Ok(Some(Clock {
-        start_ns,
-        rate,
-        lead_ns,
+    let (start_ns, rate, lead_ns): (Option<u64>, f64, u64) = obj.extract()?;
+    Ok(Some(match start_ns {
+        Some(start_ns) => Dated::Clock(Clock {
+            start_ns,
+            rate,
+            lead_ns,
+        }),
+        None => Dated::Paced { rate, lead_ns },
     }))
 }
 
@@ -203,7 +213,6 @@ pub(crate) struct Step {
     pub node: usize,
     /// How its node advances: "autoregressive" | "window" | "denoise"
     pub kind: String,
-    // autoregressive
     pub tokens: Vec<i32>,
     pub start: u64,
     /// The page table from `base` on: position `p` is in `pages[(p - base) / tokens_per_page]`.
@@ -225,10 +234,13 @@ pub(crate) struct Step {
     pub from_pos: u64,
     pub to_pos: u64,
     pub fresh: u64,
+    /// The stretch of the node's input ends with what this step reads: a window's last step of it, and of
+    /// an autoregressive node that reads a stream, a step with nothing more to come of what it reads.
     pub last: bool,
+    /// An autoregressive node with a second output: whoever reads it closed it since the node's last step.
+    pub cut: bool,
     /// Tokens a decode step may sample in this batch, one after another.
     pub decode_steps: u32,
-    // denoise
     pub denoise_step: u32,
     pub num_inference_steps: u32,
     pub cond: Option<Py<PyAny>>,
@@ -271,6 +283,7 @@ fn step_to_py(py: Python<'_>, r: &crate::sched::Step) -> PyResult<Py<Step>> {
         to_pos: 0,
         fresh: 0,
         last: false,
+        cut: false,
         decode_steps: 0,
         denoise_step: 0,
         num_inference_steps: 0,
@@ -291,8 +304,12 @@ fn step_to_py(py: Python<'_>, r: &crate::sched::Step) -> PyResult<Py<Step>> {
             emit,
             decode_steps,
             context,
+            last,
+            cut,
             cond,
         } => {
+            step.last = *last;
+            step.cut = *cut;
             step.decode_steps = *decode_steps;
             step.generated = *generated;
             step.warmup = *warmup;
@@ -350,6 +367,7 @@ pub(crate) struct PyScheduler {
     inner: Scheduler,
     /// The events' types (cesium.events): tuples whose places have names.
     output: Py<PyAny>,
+    paused: Py<PyAny>,
     finished: Py<PyAny>,
     failed: Py<PyAny>,
 }
@@ -373,12 +391,11 @@ impl PyScheduler {
         Ok(PyScheduler {
             inner: Scheduler::new(Arena::new(arena_bytes, chunk_bytes)),
             output: events.getattr("Output")?.unbind(),
+            paused: events.getattr("Paused")?.unbind(),
             finished: events.getattr("Finished")?.unbind(),
             failed: events.getattr("Failed")?.unbind(),
         })
     }
-
-    // ----- memory -----
 
     /// Add a pool of memory (another device).  Returns its id.
     fn pool(&mut self, bytes: usize) -> usize {
@@ -426,39 +443,51 @@ impl PyScheduler {
         self.inner.arena.free_all(class, &pages)
     }
 
-    // ----- steppers -----
-
-    /// A stepper, and how it advances: `autoregressive`; or a window, `stride` positions a step with
-    /// `lookback` before them and a first step of `first`; or `steps` steps of denoising.  Exactly one.
-    #[pyo3(signature = (name, max_num_batched_tokens, max_batch_size, autoregressive=false, stride=0, lookback=0, first=0, steps=0,
-                        kv_class=None, tokens_per_page=16, state_bytes_per_token=0, state_pages=None, period=None, budget=None, emit=None,
-                        emit_extra=2, decode_steps=1, per_element=1, sliding_window=0, chunk_rows=0, chunk_tokens=vec![], position_rows=vec![]))]
-    #[allow(clippy::too_many_arguments)]
+    /// Register a stepper by its manifest: any object that says what `cesium.stepper.Manifest` says, by the
+    /// same names.  What a manifest says in bytes the engine has made page classes of (`kv_class`,
+    /// `state_class`, `emit_class`), and `worker` is what runs it.  A field is read here by its name and
+    /// nowhere else on the way from the stepper: a new one is a field of the manifest, a field of the
+    /// scheduler's `Manifest`, and a name in the list below.
+    #[pyo3(signature = (manifest, kv_class=None, state_class=None, emit_class=None, worker=0))]
     fn register(
         &mut self,
-        name: &str,
-        max_num_batched_tokens: u32,
-        max_batch_size: u32,
-        autoregressive: bool,
-        stride: u64,
-        lookback: u64,
-        first: u64,
-        steps: u32,
+        manifest: &Bound<'_, PyAny>,
         kv_class: Option<usize>,
-        tokens_per_page: u32,
-        state_bytes_per_token: u64,
-        state_pages: Option<(usize, u32)>,
-        period: Option<f64>,
-        budget: Option<f64>,
-        emit: Option<usize>,
-        emit_extra: u32,
-        decode_steps: u32,
-        per_element: u32,
-        sliding_window: u64,
-        chunk_rows: u32,
-        mut chunk_tokens: Vec<u32>,
-        mut position_rows: Vec<u32>,
+        state_class: Option<usize>,
+        emit_class: Option<usize>,
+        worker: u32,
     ) -> PyResult<usize> {
+        macro_rules! says {
+            ($($field:ident: $kind:ty),* $(,)?) => {
+                $(let $field: $kind = manifest.getattr(stringify!($field))?.extract()?;)*
+            };
+        }
+        says!(
+            name: String,
+            autoregressive: bool,
+            stride: u64,
+            lookback: u64,
+            first: u64,
+            num_inference_steps: u32,
+            max_num_batched_tokens: u32,
+            max_batch_size: u32,
+            tokens_per_page: u32,
+            state_bytes_per_token: u64,
+            state_pages: Option<(u64, u32)>,
+            period: Option<f64>,
+            budget: Option<f64>,
+            emit_extra: u32,
+            emit_beside: u32,
+            decode_steps: u32,
+            per_element: u32,
+            sliding_window: u64,
+            keep_prompt: bool,
+            chunk_rows: u32,
+            chunk_tokens: Vec<u32>,
+            position_rows: Vec<u32>,
+            slots: u32,
+        );
+        let (mut chunk_tokens, mut position_rows) = (chunk_tokens, position_rows);
         chunk_tokens.sort_unstable();
         chunk_tokens.dedup();
         position_rows.sort_unstable();
@@ -467,7 +496,7 @@ impl PyScheduler {
             rows: chunk_rows,
             tokens: chunk_tokens,
         });
-        let advance = match (autoregressive, stride, steps) {
+        let advance = match (autoregressive, stride, num_inference_steps) {
             (true, 0, 0) => Advance::Autoregressive,
             (false, 1.., 0) => Advance::Window {
                 stride,
@@ -475,7 +504,7 @@ impl PyScheduler {
                 first,
             },
             (false, 0, 1..) => Advance::Denoise {
-                num_inference_steps: steps,
+                num_inference_steps,
             },
             _ => {
                 return Err(PyValueError::new_err(format!(
@@ -491,8 +520,9 @@ impl PyScheduler {
         advance
             .check()
             .map_err(|e| PyValueError::new_err(format!("stepper {name}: {e}")))?;
+        let state_pages = state_class.zip(state_pages.map(|(_, pages)| pages));
         Ok(self.inner.register(Manifest {
-            name: name.to_string(),
+            name,
             advance,
             kv_class,
             tokens_per_page,
@@ -502,13 +532,17 @@ impl PyScheduler {
             max_batch_size,
             period,
             budget,
-            emit,
+            emit: emit_class,
             emit_extra,
             decode_steps,
             per_element,
             sliding_window,
             chunks,
             position_rows,
+            worker,
+            emit_beside,
+            keep_prompt,
+            slots,
         }))
     }
 
@@ -540,8 +574,6 @@ impl PyScheduler {
         self.inner.predict(stepper, asked)
     }
 
-    // ----- sessions -----
-
     /// `prompts`, `sampling` and `conds` are keyed by node, `clocks` and `inputs` by stream: by name.
     #[pyo3(signature = (id, pipeline, prompts, sampling=None, clocks=None, conds=None, now_ns=0, inputs=None))]
     #[allow(clippy::too_many_arguments)]
@@ -564,11 +596,22 @@ impl PyScheduler {
             sampling_from_py(v.cast::<PyDict>()?)
         })?;
         let conds = by_index(conds, node, "node", payload_from_py)?;
-        // A clock is (start_ns, rate, lead_ns); None dates nothing.
+        let mut paced = Vec::new();
         let clocks = by_index(clocks, stream, "stream", clock_from_py)?
             .into_iter()
-            .filter_map(|(s, c)| c.map(|c| (s, c)))
+            .filter_map(|(s, c)| match c? {
+                Dated::Clock(clock) => Some((s, clock)),
+                Dated::Paced { rate, lead_ns } => {
+                    paced.push((s, rate, lead_ns));
+                    None
+                }
+            })
             .collect();
+        if !paced.is_empty() && paced.iter().all(|&(s, ..)| pipeline.writer(s).is_some()) {
+            return Err(PyValueError::new_err(
+                "a clock with no start starts when the client first gives its stream: none of these is one the client gives",
+            ));
+        }
         // What the client gives on a stream: its elements, (payload, positions).
         let inputs = by_index(inputs, stream, "stream", elements_from_py)?;
         self.inner
@@ -578,7 +621,14 @@ impl PyScheduler {
             .map_err(|e| match e {
                 NotOpened::Invalid(why) => PyValueError::new_err(why),
                 NotOpened::Refused(why) => Refused::new_err(why.as_str()),
-            })
+            })?;
+        for (s, rate, lead_ns) in paced {
+            if let Err(why) = self.inner.pace(id, s, rate, lead_ns) {
+                self.inner.abort(id, "invalid");
+                return Err(PyValueError::new_err(why));
+            }
+        }
+        Ok(())
     }
 
     /// Let at most `sessions` be open at once; None, as many as come.
@@ -597,12 +647,22 @@ impl PyScheduler {
         self.inner.room()
     }
 
-    /// More of a stream the client gives: its elements, [(payload, positions), ...].
-    fn append(&mut self, id: u64, stream: &str, elements: &Bound<'_, PyAny>) -> PyResult<()> {
+    /// More of a stream the client gives: its elements, [(payload, positions), ...], given at `now_ns`.  On a
+    /// stream that keeps the world's pace that may set the session's clock, or move it: then (start_ns, the
+    /// beats that went without the session), and None otherwise.
+    #[pyo3(signature = (id, stream, elements, now_ns=0))]
+    fn append(
+        &mut self,
+        id: u64,
+        stream: &str,
+        elements: &Bound<'_, PyAny>,
+        now_ns: u64,
+    ) -> PyResult<Option<(u64, u64)>> {
         let s = self.stream(id, stream)?;
         let elements = elements_from_py(elements)?;
         self.inner
-            .append(id, s, &elements)
+            .append(id, s, &elements, now_ns)
+            .map(|paced| paced.map(|p| (p.start_ns, p.slipped)))
             .map_err(PyValueError::new_err)
     }
 
@@ -626,11 +686,13 @@ impl PyScheduler {
     /// Date a stream of a session that is open: `clock` is (start_ns, rate, lead_ns), as `open` takes them.
     fn clock(&mut self, id: u64, stream: &str, clock: &Bound<'_, PyAny>) -> PyResult<()> {
         let s = self.stream(id, stream)?;
-        let clock =
+        let dated =
             clock_from_py(clock)?.ok_or_else(|| PyValueError::new_err("a clock, not None"))?;
-        self.inner
-            .clock(id, s, clock)
-            .map_err(PyValueError::new_err)
+        match dated {
+            Dated::Clock(clock) => self.inner.clock(id, s, clock),
+            Dated::Paced { rate, lead_ns } => self.inner.pace(id, s, rate, lead_ns),
+        }
+        .map_err(PyValueError::new_err)
     }
 
     fn truncate(&mut self, id: u64, stream: &str, pos: u64) -> PyResult<()> {
@@ -643,8 +705,6 @@ impl PyScheduler {
     fn __len__(&self) -> usize {
         self.inner.len()
     }
-
-    // ----- the loop -----
 
     fn schedule(&mut self, py: Python<'_>, now_ns: u64) -> PyResult<Vec<Py<Batch>>> {
         self.inner
@@ -672,7 +732,10 @@ impl PyScheduler {
     /// `outputs[i]` is an int (sampled token), None, a list of
     /// (payload, len) for produced elements, (int, list) for a token
     /// with elements for the node's second output, or a list of ints for a
-    /// position that carries several (its first is the node's token).
+    /// position that carries several (its first is the node's token).  A third place, (int, list, True),
+    /// says the elements are the last of their stretch: the second output closes behind them.  None from a
+    /// node that reads a stream and was asked for a token is its stop: it has nothing more to say of what it
+    /// read.
     fn complete(&mut self, batch: u64, outputs: &Bound<'_, PyAny>, elapsed_s: f64) -> PyResult<()> {
         let mut outs = Vec::new();
         for o in outputs.try_iter()? {
@@ -686,6 +749,11 @@ impl PyScheduler {
                 StepOutput::position(codes)
             } else if let Ok((t, extras)) = o.extract::<(i32, Bound<'_, PyAny>)>() {
                 StepOutput::token_and(t, elements_from_py(&extras)?)
+            } else if let Ok((t, extras, last)) = o.extract::<(i32, Bound<'_, PyAny>, bool)>() {
+                StepOutput {
+                    last,
+                    ..StepOutput::token_and(t, elements_from_py(&extras)?)
+                }
             } else if let Ok((ts, extras)) = o.extract::<(Vec<i32>, Bound<'_, PyAny>)>() {
                 // Several steps' tokens, in a tuple: a bare list of ints is one position.
                 StepOutput::tokens(ts, elements_from_py(&extras)?)
@@ -712,6 +780,7 @@ impl PyScheduler {
 
     /// Events since the last call:
     ///   ("output", session, stream, pos, len, payload)
+    ///   ("paused", session, stream)
     ///   ("finished", session)
     ///   ("failed", session, reason)
     /// They are handed over at `now_ns`: an output that comes after its stream's clock says is counted late.
@@ -734,6 +803,11 @@ impl PyScheduler {
                         element.len,
                         payload_to_py(py, &element.payload)?,
                     ))?,
+                    Event::Paused { session, stream } => {
+                        self.paused
+                            .bind(py)
+                            .call1(("paused", *session, stream.as_str()))?
+                    }
                     Event::Finished { session } => {
                         self.finished.bind(py).call1(("finished", *session))?
                     }
@@ -767,7 +841,8 @@ impl PyScheduler {
         d.set_item("opened", c.opened)?;
         let refused = PyDict::new(py);
         for why in Refusal::ALL {
-            refused.set_item(why.as_str(), c.refused[why as usize])?;
+            let n = c.refused.get(why.as_str()).copied().unwrap_or(0);
+            refused.set_item(why.as_str(), n)?;
         }
         d.set_item("refused", refused)?;
         d.set_item("closed", c.closed.clone())?;

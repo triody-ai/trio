@@ -14,7 +14,7 @@ from support.h3 import MB, PROMPT, canvas, denoised, reference_hidden, tokens
 diffusers = pytest.importorskip("diffusers")
 transformers = pytest.importorskip("transformers")
 av = pytest.importorskip("av")
-pytest.importorskip("diffusers.modular_pipelines.minimax_h3")  # a diffusers with MiniMax-H3 in it
+pytest.importorskip("diffusers.modular_pipelines.minimax_h3")
 
 from diffusers.modular_pipelines.minimax_h3.before_denoise import (  # noqa: E402
     MiniMaxH3PrepareLayoutStep,

@@ -13,7 +13,7 @@ import torch
 import triton
 import triton.language as tl
 
-from . import cuda, register
+from .registry import cuda, register
 
 
 @triton.jit

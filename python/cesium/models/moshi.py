@@ -463,6 +463,7 @@ class Moshi(Stepper):
             # And a batch of frames is the decode graph, and the depformer's, of the size
             # that holds it.
             position_rows=position_rows(m.max_batch_size),
+            slots=m.max_batch_size,  # a row of the table of delays a call (`DelayBuffers`)
         )
         self.trace: list | None = None  # a bench sets a list: the first steps' parts, timed
         #: What a call may ask of the model, in the words voice-agent frameworks ask in (LiveKit's
@@ -481,6 +482,10 @@ class Moshi(Stepper):
             "manual_function_calls": False,
             "auto_tool_reply_generation": False,
         }
+        #: A frame of the model's audio leaves for every frame of microphone, on the microphone's clock.
+        self.paced = True
+        #: It is sent audio alone: a call has no camera to show it.
+        self.sees = False
         #: The token that ends a conversation, and the text's default sampling.
         self.end_token = self.cfg.text_initial
         self.sampling = {**SAMPLING, "eos": [self.end_token]}
@@ -492,8 +497,6 @@ class Moshi(Stepper):
         self.voiced: dict[str, tuple[torch.Tensor, DelayBuffer]] = {}  # by voice: `_voiced`
         self.voices: dict[str, dict] = {}
         self._tokenizer = None
-
-    # ----- the system prompt -----
 
     def voice(self, name: str) -> dict:
         """A voice's prompt, as the reference ships it: the embeddings its frames became and the delay buffer
@@ -521,6 +524,17 @@ class Moshi(Stepper):
         if not (text.startswith("<system>") and text.endswith("<system>")):
             text = f"<system> {text} <system>"
         return self._tokenizer.encode(text)
+
+    def open(self, voice: str, instructions: str = "") -> tuple[dict, dict, dict]:
+        """A call in `voice`, the model told it is `instructions`: the prompts, the sampling and the conds it is
+        opened with, each by the stepper it is for.  The model is the one that is told anything."""
+        prompt, cond = self.prompt(voice, instructions)
+        name = self.manifest.name
+        return {name: ("tokens", prompt)}, {name: dict(self.sampling)}, {name: cond}
+
+    def words(self):
+        """A call's text as it is read out: what gives each token's piece of a word."""
+        return self.piece
 
     def piece(self, token: int) -> str:
         """A text token as the word (or part) it is, a space where the tokenizer marks one."""
@@ -592,8 +606,6 @@ class Moshi(Stepper):
         return np.array(
             [of[r.session] if r.session in of else self.table.join(r.session, self.buffers[r.session]) for r in steps]
         )
-
-    # ----- binding -----
 
     def bind(self, b: Binding) -> None:
         lm = self.lm
@@ -709,8 +721,6 @@ class Moshi(Stepper):
             codes = out
         return codes[:B].clone()
 
-    # ----- the step -----
-
     def embed(self, columns: torch.Tensor) -> torch.Tensor:
         """The model's input for columns [B, STREAMS] of tokens: the sum of their seventeen embeddings, one
         lookup over the one table (none for -1)."""
@@ -805,9 +815,6 @@ class Moshi(Stepper):
 
         mark.parts = parts
         return mark
-
-
-# ----- Mimi -----
 
 
 class _Slots:
@@ -909,7 +916,12 @@ class MimiEncoder(Stepper):
     def __init__(self, model: str, slots: int = 64, weights: str | None = None):
         self.path = _mimi_path(model, weights)
         self.manifest = Manifest(
-            name="mimi_enc", stride=1, max_num_batched_tokens=1 << 20, max_batch_size=slots, emit=CODEBOOKS * 4
+            name="mimi_enc",
+            stride=1,
+            max_num_batched_tokens=1 << 20,
+            max_batch_size=slots,
+            emit=CODEBOOKS * 4,
+            slots=slots,
         )
 
     def bind(self, b: Binding) -> None:
@@ -960,7 +972,12 @@ class MimiDecoder(Stepper):
         # the device once hung with both workers waiting on it (bench-aligned-2), and on one worker the next run
         # crawled (bench-aligned-3): what happens between the workers' streams at that scale is not understood yet.
         self.manifest = Manifest(
-            name="mimi_dec", stride=1, max_num_batched_tokens=1 << 20, max_batch_size=slots, own_worker=True
+            name="mimi_dec",
+            stride=1,
+            max_num_batched_tokens=1 << 20,
+            max_batch_size=slots,
+            own_worker=True,
+            slots=slots,
         )
 
     def bind(self, b: Binding) -> None:

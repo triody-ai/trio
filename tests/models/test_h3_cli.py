@@ -11,7 +11,7 @@ from support.h3 import PROMPT, keyframe_pair
 diffusers = pytest.importorskip("diffusers")
 transformers = pytest.importorskip("transformers")
 av = pytest.importorskip("av")
-pytest.importorskip("diffusers.modular_pipelines.minimax_h3")  # a diffusers with MiniMax-H3 in it
+pytest.importorskip("diffusers.modular_pipelines.minimax_h3")
 
 
 def test_cesium_generate_makes_a_video_between_two_keyframes(h3_checkpoint, tmp_path, capsys):

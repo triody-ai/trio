@@ -179,6 +179,33 @@ def test_attribution_sums_to_the_whole(benched):
     assert 0 < first["total"] <= first["client"]
 
 
+def test_a_run_is_kept_with_what_its_replay_gives(benched, tmp_path):
+    """Kept, read back from its two files and replayed, a run gives what was written down beside it."""
+    from cesium.bench.local import engine_clocks
+    from cesium.bench.replay import held, keep
+    from cesium.bench.workload import Workload
+
+    _, journal, path = benched
+    w = Workload.load(str(path / "tiny.json"))
+    said = keep(journal, engine_clocks(journal, w), [1, 3], w.stagger, str(tmp_path / "run"), {"hardware": "a test"})
+    now, then = held(str(tmp_path / "run"))
+    assert now == then == said["on_time"] == {"1": [1, 1, 1], "3": [3, 3, 3]}
+
+
+KEPT = sorted((Path(__file__).resolve().parents[2] / "bench" / "journals").glob("*.json"))
+
+
+@pytest.mark.parametrize("run", KEPT, ids=lambda path: path.stem)
+def test_a_run_kept_in_the_repository_is_no_later_than_it_was(run):
+    """Every run of bench/journals, replayed through the scheduler as it is now: no session that was on time is
+    late.  One that is on time and was not is good news, and is written down by keeping the run again."""
+    from cesium.bench.replay import held
+
+    now, then = held(str(run.with_suffix("")))
+    later = {level: (then[level], now[level]) for level in then if any(n < t for n, t in zip(now[level], then[level]))}
+    assert not later, f"{run.stem}: on time at each grade, as kept and now, by sessions: {later}"
+
+
 def test_replay_is_the_run_again(benched):
     """Deterministic, and position for position what the engine made; more sessions and cheaper steps are other runs."""
     _, journal, _ = benched
@@ -287,7 +314,7 @@ def test_bench_on_a_pipeline_of_several_nodes(tmp_path):
         )
     )
     server = Server(str(tmp_path), device="cpu", memory=64 * MB, dtype=torch.float32, pipeline="qwen-omni")
-    server.talker.sampling.update(temperature=0.0, max_new=6)
+    server.served.talker.sampling.update(temperature=0.0, max_new=6)
     kept = {}
     result = bench(
         "qwen-omni",

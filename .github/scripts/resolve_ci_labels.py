@@ -1,13 +1,12 @@
 """What of CI a pull request's labels select.
 
-Lint, the layout of the tests, the docs and the Rust checks run for every pull request and need no label.
-Everything else waits for a maintainer to say which of it a change needs, with a label:
+Lint, the layout of the tests, the docs and the Rust checks run for every pull request.  So do the unit tests,
+of what the change touched: the rows of the table of components it is in, and the rows that need them
+(.github/scripts/components.py).  A label asks for more, or for less:
 
-- A stage runs only with its own stage label.  No label selects every stage.
-- Any stage label also runs the unit tests (the CPU suite).
-- `run-lint-only` says the change needs nothing more: the gate is satisfied and no stage runs.  It does not
-  turn off a stage label that is also there.
-- With none of these the gate fails: every pull request is looked at by someone who decides.
+- A stage label runs its stage, and with it the whole of the unit tests (the CPU suite), not the selection.
+- `run-lint-only` says the change needs nothing more than lint: no test runs.  It does not turn off a stage
+  label that is also there.
 - A card label names the GPU a stage runs on, never a stage.  Without one a stage takes the first card of
   its pool that can be had.  At most one card label.
 
@@ -39,8 +38,8 @@ class Card:
 
 
 STAGES = (
-    Stage("unit_test", "run-unit-test-ci-only", "CI: the unit tests (the CPU suite) and no other stage"),
-    Stage("gpu", "run-gpu-ci", "CI: the unit tests, then the GPU suite on a rented card"),
+    Stage("unit_test", "run-unit-test-ci-only", "CI: the whole CPU suite, not only the tests the change selects"),
+    Stage("gpu", "run-gpu-ci", "CI: the whole CPU suite, then the GPU suite on a rented card"),
 )
 
 # What a stage runs on unless a card label says otherwise: the cheapest cards that have FP8 (Ada or later).
@@ -63,31 +62,29 @@ class Selection:
     stages: tuple[str, ...]  # the names of the stages that run, `unit_test` among them if any does
     pool: tuple[str, ...]  # the cards the GPU stage may run on, in order of preference
     warnings: tuple[str, ...]
+    whole: bool = False  # the whole CPU suite, where the unit tests are otherwise those the change selects
 
 
 def resolve(labels: list[str]) -> Selection:
-    """The stages `labels` select; `Refused` if they select nothing and do not say so."""
+    """The stages `labels` select: with no label, the unit tests of what the change touched."""
     selected = [s for s in STAGES if s.label in labels]
-    if not selected and RUN_LINT_ONLY not in labels:
-        raise Refused(
-            "No CI label found. Add " + RUN_LINT_ONLY + " or a stage label: " + ", ".join(s.label for s in STAGES)
-        )
     cards = [c for c in CARDS if c.label in labels]
     if len(cards) > 1:
         raise Refused("Keep only one card label: " + ", ".join(c.label for c in cards))
     names = [s.name for s in selected]
-    if names and "unit_test" not in names:
+    if "unit_test" not in names and (names or RUN_LINT_ONLY not in labels):
         names.insert(0, "unit_test")
     warnings = []
     if cards and "gpu" not in names:
         warnings.append(f"Ignoring {cards[0].label}: its stage label ({STAGES[1].label}) is missing.")
-    return Selection(tuple(names), cards[0].pool if cards else POOL, tuple(warnings))
+    return Selection(tuple(names), cards[0].pool if cards else POOL, tuple(warnings), whole=bool(selected))
 
 
 def outputs(selection: Selection) -> dict[str, str]:
     """`selection` as the outputs of a workflow's job."""
     out = {f"run_{s.name}": str(s.name in selection.stages).lower() for s in STAGES}
     out["gpu_pool"] = json.dumps(list(selection.pool))
+    out["whole"] = str(selection.whole).lower()
     return out
 
 

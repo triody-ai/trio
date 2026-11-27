@@ -1,16 +1,17 @@
 """The OpenAI-compatible server on a tiny random model with a word-level tokenizer."""
 
-import gc
 import json
 from contextlib import contextmanager
 
 import pytest
 import torch
 from starlette.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
-from cesium import pipeline
+from cesium import api, pipeline
 from cesium.api import create_app
 from cesium.engine import Engine
+from cesium.events import Output
 from cesium.front import REFUSALS
 from cesium.models.llama import Llama
 from cesium.server import Server, Session
@@ -31,17 +32,12 @@ def path(tmp_path_factory):
 
 @contextmanager
 def running(server):
-    """`server`, started, and closed afterwards.  A server that starts turns the collector off for the whole
-    process, and keeps from it all there is: after the first of them to start, it is on again and has it all."""
-    collecting = gc.isenabled()
+    """`server`, started, and closed afterwards."""
     server.start()
     try:
         yield server
     finally:
         server.close()
-        if collecting:
-            gc.unfreeze()
-            gc.enable()
 
 
 @pytest.fixture(scope="module")
@@ -54,6 +50,97 @@ def server(path):
 def served(server):
     with TestClient(create_app(server)) as client:
         yield client
+
+
+class Made:
+    """In place of `Session`, for a route that only reads one out: what it was opened with, and one element."""
+
+    opened: list = []
+
+    def __init__(self, server, *asked):
+        Made.opened.append(asked)
+        self.left = [Output("output", 1, "out", 0, 1, ("bytes", b"\1\0\2\0"))]
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if not self.left:
+            raise StopAsyncIteration
+        return self.left.pop()
+
+
+def test_speech_and_pictures_are_asked_of_what_the_server_is_made_of(server, served, monkeypatch):
+    """The speech and image routes name no model.  What a text and a voice open, and what a prompt and a seed
+    open, is the row's to say (`Served.speak`, `Served.picture`); a server whose row made neither says so; a
+    prompt the row cannot read is refused in the row's words; and n pictures are n sessions, a seed each."""
+    for route, body in (("/v1/audio/speech", {"input": "hi"}), ("/v1/images/generations", {"prompt": "207"})):
+        r = served.post(route, json=body)
+        assert r.status_code == 400 and "server has no" in r.json()["error"]["message"]
+
+    said, drawn = [], []
+
+    def speak(text, voice, sampling):
+        said.append((text, voice, sampling))
+        return "speech", {"lm": ("tokens", [1])}, {"lm": sampling}, {}
+
+    def picture(prompt, seed):
+        if prompt != "207":
+            raise ValueError("prompt must be an ImageNet class index")
+        drawn.append(seed)
+        return "pictures", {"dit": ("tokens", [207])}
+
+    monkeypatch.setattr(api, "Session", Made)
+    monkeypatch.setattr(Made, "opened", [])
+    monkeypatch.setattr(server.served, "speak", speak)
+    monkeypatch.setattr(server.served, "picture", picture)
+    monkeypatch.setattr(server.served, "sample_rate", 16000)
+
+    r = served.post("/v1/audio/speech", json={"input": "hi", "temperature": 0.2, "response_format": "pcm"})
+    assert r.status_code == 200 and r.content == b"\1\0\2\0"
+    assert said == [("hi", None, {"temperature": 0.2})] and Made.opened[-1][0] == "speech"
+    r = served.post("/v1/audio/speech", json={"input": "hi", "voice": "leo"})
+    assert r.content[:4] == b"RIFF" and int.from_bytes(r.content[24:28], "little") == 16000  # a WAV at the row's rate
+    assert said[-1] == ("hi", "leo", {})
+    assert served.post("/v1/audio/speech", json={"input": "hi", "response_format": "mp3"}).status_code == 400
+    for body in ({}, {"input": 5}, {"input": "hi", "temperature": "warm"}):
+        assert served.post("/v1/audio/speech", json=body).status_code == 400, body
+
+    r = served.post("/v1/images/generations", json={"prompt": "207", "n": 2, "seed": 5})
+    assert r.status_code == 200 and len(r.json()["data"]) == 2 and drawn == [5, 6]
+    assert [asked[0] for asked in Made.opened[-2:]] == ["pictures", "pictures"]
+    r = served.post("/v1/images/generations", json={"prompt": "a cat"})
+    assert r.status_code == 400 and r.json()["error"]["message"] == "prompt must be an ImageNet class index"
+    for body in ({"prompt": "207", "n": "many"}, {"prompt": "207", "seed": "x"}):
+        assert served.post("/v1/images/generations", json=body).status_code == 400, body
+    for route in ("/v1/audio/speech", "/v1/images/generations"):
+        r = served.post(route, content=b"{not json", headers={"Content-Type": "application/json"})
+        assert r.status_code == 400 and r.json()["error"]["type"] == "invalid_request_error", route
+
+
+def test_what_a_row_makes_says_how_speech_and_a_picture_are_opened(server):
+    """Orpheus is asked for speech with a prompt that names a voice, its own sampling under what the request
+    names, and a clock on what is heard; a class-conditional DiT for a picture with a class's index, and a seed
+    after it if there is one."""
+    from cesium import assembly
+    from cesium.models.snac import END_OF_PROMPT, END_OF_TEXT, ORPHEUS_SAMPLING, START
+
+    lm, tok = server.served.lm, server.served.tok
+    made = assembly.Served(lm=lm, tok=tok, speech_pipeline=pipeline.orpheus(lm=lm.manifest.name), sample_rate=24000)
+    pipeline_, prompts, sampling, clocks = assembly._orpheus_request(made, "t5 t17", None, {"temperature": 0.1})
+    name = lm.manifest.name
+    assert pipeline_ is made.speech_pipeline
+    assert prompts[name][1] == [START, *tok.encode("tara: t5 t17", special=True), END_OF_TEXT, END_OF_PROMPT]
+    assert sampling[name] == {**ORPHEUS_SAMPLING, "temperature": 0.1}
+    assert list(clocks) == ["snac.audio"] and clocks["snac.audio"].rate == 24000
+    assert assembly._orpheus_request(made, "t5", "leo")[1][name][1][1:-2] == tok.encode("leo: t5", special=True)
+
+    made = assembly.Served(image_pipeline=pipeline.diffusion("dit", decoder="vae"))
+    assert assembly._dit_request(made, "207") == (made.image_pipeline, {"dit": ("tokens", [207])})
+    assert assembly._dit_request(made, 207, 9)[1] == {"dit": ("tokens", [207, 9])}
+    for unread in ("a cat", None):
+        with pytest.raises(ValueError, match="ImageNet class index"):
+            assembly._dit_request(made, unread)
 
 
 def words(ids):
@@ -155,6 +242,24 @@ def test_a_request_that_names_a_seed_draws_what_the_engine_draws_of_that_seed(se
     for seed in (-1, 1.5, "11", True, 1 << 63):
         r = client.post("/v1/completions", json={**ask, "seed": seed})
         assert r.status_code == 400 and "seed" in r.json()["error"]["message"], seed
+
+
+def test_a_body_that_cannot_be_read_is_the_clients_mistake(served):
+    """A body that is not a JSON object, or lacks what its route is asked with, is a 400 in OpenAI's shape: it
+    was a 500, which a client retries."""
+    for route in ("/v1/chat/completions", "/v1/completions"):
+        for sent in (b"{not json", b"[1, 2]"):
+            r = served.post(route, content=sent, headers={"Content-Type": "application/json"})
+            assert r.status_code == 400 and r.json()["error"]["type"] == "invalid_request_error", (route, sent)
+    r = served.post("/v1/completions", json={"max_tokens": 3})
+    assert r.status_code == 400 and "prompt" in r.json()["error"]["message"]
+
+
+def test_a_call_to_a_server_with_no_call_model_is_hung_up_on_and_told_why(served):
+    with served.websocket_connect("/v1/realtime") as ws:
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_text()
+    assert (closed.value.code, closed.value.reason) == (1008, "server has no full-duplex model")
 
 
 def test_too_long_is_rejected(served):
@@ -272,7 +377,7 @@ def test_a_session_left_unread_past_its_lag_is_let_go_of(server):
             session = Session(
                 server, pipeline.llm("lm"), {"lm": ("tokens", [5, 17, 42])}, {"lm": {"max_new": 64, "eos": []}}, lag=4
             )
-            while len(server.engine):  # until the engine has it no more
+            while len(server.engine):
                 await asyncio.sleep(0.01)
             events = [e async for e in session]
         assert [e[0] for e in events] == ["output"] * 4 + ["closed"] and events[-1][2] == "slow"
@@ -385,8 +490,9 @@ def test_a_call_turning_as_it_was_told_has_not_missed_again():
 
 
 def test_calls_out_of_step_are_given_on_one_beat():
-    """Three callers who picked up 23 ms apart and send 20 ms at a time.  Each is dated on its first beat, and
-    from then on a beat gives the engine a frame from every one of them together, one append for all."""
+    """Three callers who picked up 23 ms apart and send 20 ms at a time.  Once all three have begun, a beat gives
+    the engine a frame from every one of them together, one append for all, at one reading of the clock: what
+    the scheduler dates them by."""
     import asyncio
     import time
     from types import SimpleNamespace
@@ -396,18 +502,21 @@ def test_calls_out_of_step_are_given_on_one_beat():
     from cesium.models.moshi import FRAME
 
     frame = 2 * FRAME
-    appends, clocks, said = [], [], []
+    appends, said = [], []
     engine = SimpleNamespace(
-        append_all=lambda given: appends.append((time.monotonic(), [s for s, _, _ in given])),
-        clock=lambda session, stream, clock: clocks.append((session, stream)),
+        append_all=lambda given, at: appends.append((at, [s for s, _, _ in given])) or [],
     )
     server = SimpleNamespace(
         mics={},
         held={},
         epoch=time.monotonic(),
-        sample_rate=24000,
-        frame=FRAME,
-        duplex_pipeline=pipeline.personaplex(),
+        served=SimpleNamespace(
+            sample_rate=24000,
+            heard_rate=0,
+            frame=FRAME,
+            duplex=SimpleNamespace(paced=True),
+            duplex_pipeline=pipeline.personaplex(),
+        ),
         engine=engine,
         beating=None,
     )
@@ -436,7 +545,6 @@ def test_calls_out_of_step_are_given_on_one_beat():
     assert len(whole) >= 3 and all(sorted(s) == [1, 2, 3] for s in whole)  # every beat, once all three have begun
     times = [t for t, sessions in appends if len(sessions) == 3]
     assert all(abs((b - a) - 0.08) < 0.02 for a, b in zip(times, times[1:]))  # a beat a frame time
-    assert sorted(clocks) == sorted((s, stream) for s in (1, 2, 3) for stream in ("mic", "mimi_dec.pcm"))
     # Each is told where its audio starts when its clock does, and again whenever a late packet moves it.
     assert {s for s, _ in said} == {1, 2, 3} and all(-240 <= ms <= 80 for _, ms in said)
 
@@ -458,15 +566,19 @@ def test_a_call_that_listens_is_brought_to_the_beat():
     frame, period = 2 * FRAME, 0.08
     came, taken, told = {}, [], []
     engine = SimpleNamespace(
-        append_all=lambda given: taken.append((time.monotonic(), [s for s, _, _ in given])), clock=lambda *a: None
+        append_all=lambda given, at: taken.append((time.monotonic(), [s for s, _, _ in given])) or []
     )
     server = SimpleNamespace(
         mics={},
         held={},
         epoch=time.monotonic(),
-        sample_rate=24000,
-        frame=FRAME,
-        duplex_pipeline=pipeline.personaplex(),
+        served=SimpleNamespace(
+            sample_rate=24000,
+            heard_rate=0,
+            frame=FRAME,
+            duplex=SimpleNamespace(paced=True),
+            duplex_pipeline=pipeline.personaplex(),
+        ),
         engine=engine,
         beating=None,
     )
@@ -525,12 +637,11 @@ def test_a_call_that_listens_is_brought_to_the_beat():
     assert 1 <= len(told) <= 9  # told, and then left alone
 
 
-def test_a_call_that_misses_a_beat_takes_its_clock_with_it():
-    """A call's clock says frame f is given at its start and f beats, and answered a beat later.  A beat that goes
-    without the call (its frame came late) breaks that for the rest of the call: every frame after is given a
-    beat later than the clock says, so each would be due before it could be answered.  The scheduler would take
-    the call to be late for good and stop holding a batch for it, and what the wire was late by would be counted
-    the engine's.  The clock moves with the call instead, by the beats that went without it."""
+def test_a_call_is_read_against_the_clocks_the_scheduler_gave_it():
+    """When a call's frames are given is what the scheduler dates it by, and it says so: where the call's clocks
+    start, at its first beat, and where they start now when a beat went without it.  The server reads the call
+    against what it was told: the time each beat's frames were given at is one reading of the clock, and the
+    call as the server holds it has the clocks, and the count of the beats it missed."""
     import asyncio
     import time
     from types import SimpleNamespace
@@ -540,20 +651,26 @@ def test_a_call_that_misses_a_beat_takes_its_clock_with_it():
     from cesium.models.moshi import FRAME
 
     frame, period = 2 * FRAME, FRAME / 24000
-    dated, given = [], []
-    engine = SimpleNamespace(
-        append_all=lambda frames: given.append(time.monotonic()),
-        clock=lambda session, stream, clock: dated.append((stream, clock)),
-    )
-    call = SimpleNamespace(clocks={}, slipped=0)  # the call as the server holds it: what reads it is told too
+    given, told = [], []
+
+    def append_all(frames, at):
+        """The scheduler's part, as it would say it: dated at the first beat, moved a period at the sixth."""
+        given.append(at)
+        return {1: [(7, (at + period, 0))], 6: [(7, (given[0] + 2 * period, 1))]}.get(len(given), [])
+
+    call = SimpleNamespace(dated=lambda start, slipped: told.append((start, slipped)))
     server = SimpleNamespace(
         mics={},
         held={7: call},
         epoch=time.monotonic(),
-        sample_rate=24000,
-        frame=FRAME,
-        duplex_pipeline=pipeline.personaplex(),
-        engine=engine,
+        served=SimpleNamespace(
+            sample_rate=24000,
+            heard_rate=0,
+            frame=FRAME,
+            duplex=SimpleNamespace(paced=True),
+            duplex_pipeline=pipeline.personaplex(),
+        ),
+        engine=SimpleNamespace(append_all=append_all),
         beating=None,
     )
 
@@ -571,17 +688,8 @@ def test_a_call_that_misses_a_beat_takes_its_clock_with_it():
         await beat
 
     asyncio.run(run())
-    clocks = [clock for stream, clock in dated if stream == "mimi_dec.pcm"]
-    assert [stream for stream, _ in dated] == ["mic", "mimi_dec.pcm"] * 2  # dated once, and moved once
-    assert abs(clocks[1].start - clocks[0].start - period) < 1e-9 and (clocks[1].rate, clocks[1].lead) == (
-        clocks[0].rate,
-        clocks[0].lead,
-    )
-    assert call.clocks["mimi_dec.pcm"] == clocks[1] and call.slipped == 1
-    # By the clock it has now, every frame it gave since is answered a beat after it was given: frame f, given
-    # at the f-th time anything was, is due within a beat's jitter of a frame time later.
-    assert len(given) == 11
-    assert all(abs(clocks[1].start + f * period - (at + period)) < 0.03 for f, at in enumerate(given) if f >= 5)
+    assert len(given) == 11 and given == sorted(given)  # eleven beats had a frame, each given at its own time
+    assert told == [(given[0] + period, 0), (given[0] + 2 * period, 1)]
 
 
 def test_a_beat_missed_is_made_good():
@@ -609,21 +717,3 @@ def test_a_beat_missed_is_made_good():
     assert mic.margin == frame
     mic.push(bytes(frame))
     assert mic.take()[1] == 0 and len(mic.pcm) == frame  # two in hand and none let go: one is its margin
-
-
-def test_nothing_is_collected_while_a_session_is_open(served):
-    """The collector stops every thread, so a server does not run it under a session: it is off once the server
-    has started, and cycles are swept when the last session has gone."""
-    import gc
-
-    client = served
-    assert not gc.isenabled()
-    seen = []
-    gc.callbacks.append(lambda phase, info: seen.append(phase))
-    try:
-        r = client.post(
-            "/v1/completions", json={"prompt": "t5 t17 t42", "max_tokens": 4, "temperature": 0, "ignore_eos": True}
-        )
-        assert r.status_code == 200 and "start" in seen  # swept, after the session
-    finally:
-        gc.callbacks.pop()

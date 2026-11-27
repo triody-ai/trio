@@ -70,7 +70,7 @@ impl Denoise {
             *done = true;
             finished = true;
             *cond = None;
-            streams[main].close();
+            streams[main].end();
             free(pages, spec, arena);
         }
         Ok(Applied {
@@ -144,6 +144,16 @@ impl Denoise {
             pages: Vec::new(),
             cond: cond.or_else(|| prompt.cloned()),
             done: false,
+        }
+    }
+
+    /// Batches it still runs after its next before its output is made: its steps after this one.
+    pub(super) fn batches_after(&self, spec: &Manifest) -> u64 {
+        match spec.advance {
+            Advance::Denoise {
+                num_inference_steps,
+            } => num_inference_steps.saturating_sub(self.denoise_step + 1) as u64,
+            _ => 0,
         }
     }
 

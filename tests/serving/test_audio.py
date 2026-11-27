@@ -59,7 +59,6 @@ def test_decode_wav_mixes_channels_down(width):
 def test_decode_wav_rejects_what_is_not_wav():
     with pytest.raises(ValueError, match="WAV"):
         decode_wav(b"ID3\x03\x00\x00\x00\x00\x00\x00 not a wav")
-    # A header that says 0 Hz.
     data = bytearray(wav_bytes([tone(8000)[:4]], 8000, 2))
     data[24:28] = (0).to_bytes(4, "little")
     with pytest.raises(ValueError, match="sample rate of 0"):

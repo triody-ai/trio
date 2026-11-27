@@ -188,7 +188,6 @@ def test_gated_delta_rule_fla_matches_reference():
     out_fla, s_fla = gdn.gdn_chunk_fla(q, k, v, gate, beta, state)
     torch.testing.assert_close(out_fla.float(), out_ref, atol=5e-2, rtol=5e-2)
     torch.testing.assert_close(s_fla.float(), s_ref, atol=5e-2, rtol=5e-2)
-    # One decode token through both recurrent forms.
     B = 3
     q1, k1, v1 = (torch.randn(B, H, d, device="cuda", generator=g) for d in (Dk, Dk, Dv))
     g1, b1 = -torch.rand(B, H, device="cuda", generator=g), torch.rand(B, H, device="cuda", generator=g)

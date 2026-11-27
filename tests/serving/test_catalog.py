@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from cesium import catalog, cli
+from cesium import assembly, catalog, cli
 from cesium.bench.workload import HERE
 from cesium.models import loader
 
@@ -83,6 +83,14 @@ def test_the_command_line_reads_the_table(tmp_path, capsys):
     assert str(e.value).startswith("cesium: cesium does not know how to serve")
 
 
+def test_a_dit_as_diffusers_ships_it_is_told_how_to_be_served(tmp_path):
+    """The repository the dit row is tried with holds pickled weights: asked to serve it, cesium says the two
+    commands that do, and not that it does not know the model."""
+    shipped = ("scheduler/scheduler_config.json", "transformer/diffusion_pytorch_model.bin")
+    with pytest.raises(loader.Unavailable, match="cesium convert-dit .* --out ./dit-xl-2-256\n  cesium serve"):
+        catalog.find(checkpoint(tmp_path / "DiT-XL-2-256", None, *shipped))
+
+
 def test_ready_says_where_to_go(capsys):
     import argparse
 
@@ -96,13 +104,13 @@ def test_ready_says_where_to_go(capsys):
         assert "http://localhost:8000" in said and f"/cookbook/{row.pipeline}/" in said
         assert "playground/app.py --api-base http://localhost:8000" in said and "open " not in said
         assert all(e in said for e in row.endpoints)
-        assert ("ws://localhost:8000/v1/realtime" in said) == (row.pipeline == "personaplex")
+        assert ("ws://localhost:8000/v1/realtime" in said) == ("/v1/realtime" in row.endpoints)
         # Served over TLS, it says so: what it prints is what is typed next.
         a.ssl_certfile = "cert.pem"
         cli._ready(a, row, 3.0, Engine())
         said = capsys.readouterr().err
         assert "https://localhost:8000" in said and "http://localhost:8000" not in said
-        assert ("wss://localhost:8000/v1/realtime" in said) == (row.pipeline == "personaplex")
+        assert ("wss://localhost:8000/v1/realtime" in said) == ("/v1/realtime" in row.endpoints)
 
 
 @pytest.mark.parametrize(
@@ -122,15 +130,15 @@ def test_a_server_takes_the_devices_its_row_spreads_over(monkeypatch, gpus, expe
     monkeypatch.setattr(torch.cuda, "device_count", lambda: gpus)
     monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
     for pipeline, device in expected.items():
-        assert cli._device(None, catalog.BY[pipeline].devices) == device
-    assert cli._device("cuda:3", catalog.BY["h3"].devices) == "cuda:3"
+        assert assembly.device(None, catalog.BY[pipeline].devices) == device
+    assert assembly.device("cuda:3", catalog.BY["h3"].devices) == "cuda:3"
 
 
-def test_a_row_that_server_py_serves_says_what_a_server_of_it_is_made_of():
-    """`Server` names no model: its steppers are the ones its row assembles (assembly.py).  A row another module
-    serves by itself (videos.py) has none."""
+def test_a_row_the_api_serves_says_what_a_server_of_it_is_made_of():
+    """`Server` names no model: what it serves is what its row assembles (assembly.py), behind the API.  A row
+    another module serves by itself (videos.py) has none."""
     for row in catalog.ROWS:
-        assert (row.assemble is not None) == (row.server == "server"), row.pipeline
+        assert (row.assemble is not None) == (row.server == "api"), row.pipeline
 
 
 def test_every_row_has_a_server():

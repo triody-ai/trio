@@ -1,8 +1,9 @@
 # When it does not work
 
-What cesium says when it cannot do what was asked, and what to do. A
-message that starts with `cesium:` is the command line refusing before
-anything was loaded; the rest come from a running server.
+What cesium says when it cannot do what was asked, and what to do. An
+error that starts with `cesium:` is the command line's own, said in
+place of a traceback: most come before the server is up. The rest come
+from a running server.
 
 ## Starting a server
 
@@ -45,8 +46,9 @@ nothing. The message ends with the table of what cesium serves.
 - If it is a fine-tune of a model in the table under a name of its own,
   say which: `cesium serve ./my-voice --pipeline orpheus`.
 - If its architecture is not in the table, cesium has no stepper for it.
-- `facebook/DiT-XL-2-256` itself is not recognized: convert it first with
-  `cesium convert-dit --out ./dit-xl-2-256` and serve the directory.
+- `facebook/DiT-XL-2-256` itself holds pickled weights and is not served
+  as it is: `cesium serve` says the two commands that convert it and serve
+  what they wrote.
 
 ### `the <pipeline> pipeline needs <module>: pip install 'cesium-engine[<extra>]'`
 
@@ -56,22 +58,23 @@ the message gives:
 | Model | Extra |
 |---|---|
 | PersonaPlex | `pip install 'cesium-engine[duplex]'` |
+| MiniCPM-o | `pip install 'cesium-engine[minicpm-o]'` |
+| Qwen3-Omni, Qwen2.5-Omni | `pip install 'cesium-engine[omni]'` |
 | Orpheus | `pip install 'cesium-engine[tts]'` |
+| DiT | `pip install 'cesium-engine[dit]'` |
 | MiniMax-H3 | `pip install 'cesium-engine[h3]'` |
 
 ### `N GiB of weights do not fit what is left of cuda:0's arena (M GiB in all)`
 
-The model is larger than the arena on that device. The arena is a
-fraction of the card, 0.9 on the first device and 0.6 on the others by
-default. In order of what to try:
-
-1. Give the arena more of the device: `--gpu-memory-utilization 0.95`,
-   or for two devices `0.9,0.9`.
-2. Give the model a second device, where it spreads over two:
-   `--device cuda:0,cuda:1` (Qwen3-Omni puts the thinker on the first and
-   the rest on the second).
-3. Use a larger card. cesium does not quantize, and does not split one
-   language model over devices.
+The model is larger than the arena on that device, which is a fraction
+of the card: 0.9 on the first device and 0.6 on the others by default.
+The message ends with the two things to try, in order: give the arena
+more of the device ([Memory](deploy.md#memory):
+`--gpu-memory-utilization 0.95`, or for two devices `0.9,0.9`), or give
+the model a second device where it spreads over two
+([Devices](deploy.md#devices): Qwen3-Omni does). Failing both, use a
+larger card: cesium does not quantize a model to make it fit, and does
+not split one language model over devices.
 
 ### `CUDA out of memory` while starting
 
@@ -112,10 +115,10 @@ too slow for the rest.
 ### It takes minutes to say it is ready
 
 Loading reads the weights (the first time, it downloads them). Then the
-server warms up before it listens: it runs a short prompt and a long one
-through the pipeline, so that every kernel is compiled and every CUDA
-graph captured before the first session, not during it. The time is in
-the ready message. `GET /health` answers only after it.
+server warms up before it listens, so that kernels are compiled and CUDA
+graphs captured before the first session, not during it: a server that
+answers in text runs a short prompt and a long one through its pipeline.
+The time is in the ready message.
 
 The fast kernels are written in Triton, which compiles them on the
 machine and needs a C compiler to do it (`gcc` or `clang`). To rule the kernels out when an answer looks wrong, run
@@ -127,17 +130,16 @@ CESIUM_REFERENCE_KERNELS=1 cesium serve <model>
 
 ## Requests
 
-A refused request gets a 400 and
-`{"error": {"message": ..., "type": "invalid_request_error"}}`.
-[The API reference](api.md) lists every message by endpoint. The ones
-met most:
+A request refused for what it asks gets a 400 whose `error.message`
+says what to change. [The API reference](api.md) lists the messages by
+endpoint; these are the ones that need more said.
 
 ### `prompt (N) plus max_tokens (M) exceeds the context of L`
 
 The prompt and the answer you asked for do not fit the model's context
 together. Ask for fewer tokens, or shorten the prompt. A request that
-names no `max_tokens` is never refused for this: it gets 256 tokens, or
-as many as the context has room for.
+names no `max_tokens` gets 256 tokens, or as many as the context has
+room for, and meets this only when its prompt alone fills the context.
 
 ### `<model> does not speak` / `<model> takes no clips or images`
 
@@ -145,26 +147,13 @@ The request asked a text model for audio, or gave it a clip or a picture.
 Spoken answers need an omni model (Qwen3-Omni, Qwen2.5-Omni); clips and
 pictures in need Qwen2.5-Omni.
 
-### `video input is not supported`
-
-No model takes video in yet.
-
 ### `stop strings cannot cut speech`
 
 A spoken answer cannot be cut at a string: by the time the string is
 seen, the words before it are already being said. Drop `stop`, or ask for
 text alone.
 
-### `image_url must be a data URL`
-
-The server does not fetch pictures. Send the picture itself:
-`data:image/png;base64,...`.
-
-### `audio.voice must be one of [...]`
-
-`GET /v1/models` lists the server's voices.
-
-### `this server makes t2va and fl2va; ref2va is served by cesium serve --ref2va`
+### ``this server makes t2va and fl2va; ref2va is served by `cesium serve --ref2va` ``
 
 MiniMax-H3's reference task has a transformer of its own. A server makes
 one or the other.
@@ -172,12 +161,11 @@ one or the other.
 ### A 503: `the server holds as many sessions as it was told to, and all are taken`
 
 Nothing is wrong with the request: the server is full, and said so
-rather than take a session it could not keep on time. The sessions that
-are open are untouched. Send it again (OpenAI's clients do, on their
-own), or to another server; `error.code` says which of the door's reasons
-it was ([the API](api.md#refused-at-the-door)). To take more on this
-server, give it more (`--sessions`), having measured that the machine
-holds them: [Sessions at once](deploy.md#sessions-at-once).
+rather than take a session it could not keep on time.
+[Refused at the door](api.md#refused-at-the-door) has the other reasons
+and what a client does; to take more on this server, give it more
+(`--sessions`), having measured that the machine holds them:
+[Sessions at once](deploy.md#sessions-at-once).
 
 ## Calls
 
@@ -204,24 +192,30 @@ eight.
 
 ### The socket closes with code 1013, after an `error`
 
-The server refused the call when it picked up, and the `error` says why
-in `error.code`: `sessions` (as many calls are open as `--sessions`
-allows), `memory` or `late` (the machine has no room, or no time, for
-another). The calls that are open are untouched. Try again, or try
-another server; to take more on this one, see
-[Sessions at once](deploy.md#sessions-at-once).
+The server refused the call at its door, and `error.code` says why
+([A call's errors](api.md#a-calls-errors)). The calls that are open are
+untouched. Try again, or try another server; to take more on this one,
+see [Sessions at once](deploy.md#sessions-at-once).
 
 ### The socket closes with code 1008
 
-The server has no full-duplex model. `/v1/realtime` is served for
-PersonaPlex.
+The close's reason says which. Closed as soon as it opens: the server
+has no full-duplex model (`/v1/realtime` is served for PersonaPlex and
+MiniCPM-o), or it asks for a key the client did not send
+([Where it listens](deploy.md#where-it-listens)). A handshake that fails
+outright (HTTP 403) is a MiniMax-H3 server, which has no calls.
+
+Closed with 1008 during a call: the server ended it. Either the line
+sent no audio for `--idle-timeout` seconds, and was told `idle` first;
+or the client stopped reading what the model said, and was not told
+([A call's errors](api.md#a-calls-errors)).
 
 ### A call from a browser stutters
 
 The playground says under the Call button which wire the call is on. If
 it says WebSocket, the browser found no way to the server over UDP, and
-the call is over TCP, on which one lost packet holds up the audio after
-it: the server's session log counts the beats the call missed for it as
+the call is over TCP ([why that is late](api.md#v1realtimecalls)): the
+server's session log counts the beats the call missed for it as
 `slipped`. Give the server a way over UDP: open UDP to it, or start it
 with a TURN relay that can be reached
 ([A way to the server](api.md#a-way-to-the-server)).

@@ -20,12 +20,14 @@ use crate::count::Counts;
 use crate::page::{Arena, ClassId, OutOfMemory, PageId};
 use crate::pipeline::{Node, Pipeline};
 use crate::stream::{Clock, Element, Payload, Stream};
+use node::NodeState;
 
 mod autoregressive;
 mod complete;
 mod deadline;
 mod denoise;
 mod door;
+mod node;
 mod rewind;
 mod tick;
 mod window;
@@ -95,6 +97,38 @@ impl Advance {
     }
 }
 
+impl Advance {
+    /// A window's stride, and its lookback: 0 for any other way to advance.
+    pub(super) fn stride(&self) -> u64 {
+        match *self {
+            Advance::Window { stride, .. } => stride,
+            _ => 0,
+        }
+    }
+
+    pub(super) fn lookback(&self) -> u64 {
+        match *self {
+            Advance::Window { lookback, .. } => lookback,
+            _ => 0,
+        }
+    }
+
+    /// Positions of its input a node that advances this way takes a step, as the world gives them: a
+    /// window its stride, a conversation one.  None for a denoiser, which reads a stream once it has closed.
+    pub(super) fn positions(&self) -> Option<u64> {
+        match *self {
+            Advance::Window { stride, .. } => Some(stride),
+            Advance::Autoregressive => Some(1),
+            Advance::Denoise { .. } => None,
+        }
+    }
+
+    /// Whether a node that advances this way may read more than one stream: a denoiser does, each whole.
+    pub(super) fn reads_several(&self) -> bool {
+        matches!(self, Advance::Denoise { .. })
+    }
+}
+
 /// Positions a window takes in its next step, having consumed `consumed` (see `Advance::Window`).
 pub fn window_step(stride: u64, first: u64, consumed: u64) -> u64 {
     if first == 0 {
@@ -132,6 +166,9 @@ pub struct Manifest {
     pub emit: Option<ClassId>,
     /// Pages an autoregressive step may emit beyond its positions (what it adds around them).
     pub emit_extra: u32,
+    /// Pages a window step may emit beside one a position: what else it makes of what it took, which is
+    /// there some steps and not others (a second of a call's microphone, and the frame its camera sent in it).
+    pub emit_beside: u32,
     /// Tokens a decode step may sample in one batch, each the next one's input on the device: the
     /// host reads them back once, not once a token.  Rows that penalize repeats or read pages take one.
     pub decode_steps: u32,
@@ -144,12 +181,22 @@ pub struct Manifest {
     /// before its window are freed and `base` moves up, so a conversation's memory is bounded.  The node's
     /// step attends to its pages from `base`; positions stay absolute.
     pub sliding_window: u64,
+    /// With a window: the pages of the node's prompt are kept when the window moves past them, and the node's
+    /// step attends to them and then to its window.  A call that outlasts its window still knows what it was
+    /// told it is.
+    pub keep_prompt: bool,
     /// The programs the stepper runs chunks of prompts as, if it runs them apart from single positions.
     pub chunks: Option<Chunks>,
     /// The programs the stepper runs a batch of single positions as, by their rows (ascending): a batch is run
     /// as the smallest that holds it, the rows it is short of made up, and takes what that many take.  Empty:
     /// a batch takes what its own rows do.
     pub position_rows: Vec<u32>,
+    /// What runs it: steppers of one worker take turns, and those of different workers run at once.  The
+    /// door counts a round's time so.
+    pub worker: u32,
+    /// Sessions it has room for at once, where it keeps a session's state in a slot of its own and not in
+    /// pages (0: it keeps none, and takes as many as come).  The door holds no more than the fewest.
+    pub slots: u32,
 }
 
 /// A stepper's programs for chunks of prompts: a batch of chunks is at most `rows` of them, run as the
@@ -173,22 +220,6 @@ impl Manifest {
 pub struct Chunks {
     pub rows: u32,
     pub tokens: Vec<u32>,
-}
-
-impl NodeState {
-    /// Still in its prompt: nothing said yet, and positions of the prompt left to compute.
-    fn in_prompt(&self) -> bool {
-        match self {
-            NodeState::Autoregressive(Autoregressive {
-                tokens,
-                num_computed_tokens,
-                generated,
-                reading,
-                ..
-            }) => *generated == 0 && *num_computed_tokens < prompt_of(tokens, *generated, reading),
-            _ => false,
-        }
-    }
 }
 
 impl StepKind {
@@ -232,6 +263,12 @@ pub enum StepKind {
         /// value (a penalty counts a token once, and the set is bounded by the
         /// vocabulary where the history is not).
         context: Vec<i32>,
+        /// A node that reads a stream: the stretch of it ends with what this step reads, and what the node
+        /// says now is the last it says of it.
+        last: bool,
+        /// Since the node's last step its second output was closed by whoever reads it (`Scheduler::close`):
+        /// the stretch it was writing is over, though it did not say so.
+        cut: bool,
         cond: Option<Payload>,
     },
     Window {
@@ -259,6 +296,9 @@ pub enum StepKind {
 pub struct Step {
     pub session: SessionId,
     pub node: usize,
+    /// Which of the node's lives the step was made in (`Session::lives`): what it makes is the node's only
+    /// if the node is still in it.
+    pub life: u32,
     pub kind: StepKind,
 }
 
@@ -280,6 +320,9 @@ pub struct StepOutput {
     /// The elements the step made, each with the positions it covers: a window's or a denoiser's output; of an
     /// autoregressive step, what goes on the node's second output.
     pub elements: Vec<(Payload, u64)>,
+    /// An autoregressive step's elements are the last of their stretch: the node's second output closes
+    /// behind them, and opens again with the next the node makes.
+    pub last: bool,
 }
 
 impl StepOutput {
@@ -297,7 +340,7 @@ impl StepOutput {
     pub fn position(values: Vec<i32>) -> Self {
         StepOutput {
             sampled: vec![values],
-            elements: Vec::new(),
+            ..Self::default()
         }
     }
 
@@ -311,14 +354,15 @@ impl StepOutput {
         StepOutput {
             sampled: ts.into_iter().map(|t| vec![t]).collect(),
             elements,
+            last: false,
         }
     }
 
     /// Elements made, and nothing sampled.
     pub fn elements(elements: Vec<(Payload, u64)>) -> Self {
         StepOutput {
-            sampled: Vec::new(),
             elements,
+            ..Self::default()
         }
     }
 }
@@ -330,6 +374,12 @@ pub enum Event {
         session: SessionId,
         stream: String,
         element: ElementOut,
+    },
+    /// A stream the client reads closed, and its session goes on: a stretch of it is whole, and what the
+    /// node says next opens it again.
+    Paused {
+        session: SessionId,
+        stream: String,
     },
     Finished {
         session: SessionId,
@@ -355,7 +405,7 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    /// Every reason, in the order of its number (`as usize`): what is counted by reason is counted so.
+    /// Every reason: what is counted by reason is read out for each, the ones that never were at nothing.
     pub const ALL: [Refusal; 4] = [
         Refusal::Closing,
         Refusal::Sessions,
@@ -402,6 +452,14 @@ impl From<&str> for NotOpened {
     }
 }
 
+/// What the world gave on a stream that keeps its pace (`Scheduler::pace`) set its session's clock, or moved it:
+/// where the clock now starts, and the beats that went without the session since it last was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Paced {
+    pub start_ns: u64,
+    pub slipped: u64,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ElementOut {
     pub pos: u64,
@@ -415,13 +473,15 @@ struct Reading {
     /// Tokens of the prompt, placeholders included.
     prompt: usize,
     /// Positions of the stream that form the prompt (its -1s).
-    warmup: u64,
+    warmup: u32,
     /// Positions of the stream consumed so far.
     consumed: u64,
     /// Tokens sampled since it last took a position of the stream.
     said: u32,
-    /// It sampled a stop token since then: its piece on what it read is said.
+    /// It sampled a stop token since then, or said nothing when asked: its piece on what it read is said.
     stopped: bool,
+    /// Stretches of the stream it has read to the end.
+    stretch: u32,
 }
 
 impl Reading {
@@ -439,21 +499,16 @@ struct Applied {
     finished: bool,
 }
 
-/// A node of a session, by the way its stepper advances it: each way is a type, with what it keeps.
-#[derive(Debug)]
-enum NodeState {
-    Autoregressive(Autoregressive),
-    Window(Window),
-    Denoise(Denoise),
-}
-
 /// A node that advances a token at a time: its prompt, what it has computed and said, and the pages of both.
 #[derive(Debug)]
 struct Autoregressive {
     tokens: Vec<i32>,
     num_computed_tokens: usize,
     pages: Vec<PageId>,
-    /// Position of `pages[0]`: a multiple of tokens per page, 0 until a context bound frees pages.
+    /// The position the node's table of pages counts from: a multiple of tokens per page, 0 until a context
+    /// bound frees pages.  It is the position of `pages[0]`, unless the pages of its prompt are kept
+    /// (`Manifest::keep_prompt`): then, once the window has moved past them, those come first and the
+    /// window's are counted on from them.
     base: usize,
     state: Vec<PageId>,
     /// Full blocks already published to the content index.
@@ -464,6 +519,8 @@ struct Autoregressive {
     generated: u32,
     sampling: SamplingParams,
     reading: Option<Reading>,
+    /// Its second output was closed by its reader, which its next step tells its stepper.
+    cut: bool,
     cond: Option<Payload>,
     done: bool,
 }
@@ -472,6 +529,10 @@ struct Autoregressive {
 #[derive(Debug)]
 struct Window {
     consumed: u64,
+    /// Stretches of its input it has read to the end, and where the one it is in began: a window looks
+    /// back no further, and its first steps are short again.
+    stretch: u32,
+    start: u64,
     cond: Option<Payload>,
     done: bool,
 }
@@ -483,63 +544,6 @@ struct Denoise {
     pages: Vec<PageId>,
     cond: Option<Payload>,
     done: bool,
-}
-
-impl NodeState {
-    /// A node as it stands before its first step, by the way its stepper advances it: the one place a way to
-    /// advance is turned into the node that advances that way.
-    fn open(
-        node: &Node,
-        stepper: StepperId,
-        spec: &Manifest,
-        prompt: Option<&Payload>,
-        sampling: SamplingParams,
-        cond: Option<Payload>,
-        now_ns: u64,
-    ) -> Result<Self, String> {
-        Ok(match spec.advance {
-            Advance::Autoregressive => NodeState::Autoregressive(Autoregressive::open(
-                node, stepper, spec, prompt, sampling, cond, now_ns,
-            )?),
-            Advance::Window { .. } => NodeState::Window(Window::open(node, cond)?),
-            Advance::Denoise { .. } => NodeState::Denoise(Denoise::open(prompt, cond)),
-        })
-    }
-
-    /// The node, if it advances a token at a time.
-    fn autoregressive(&self) -> Option<&Autoregressive> {
-        match self {
-            NodeState::Autoregressive(node) => Some(node),
-            _ => None,
-        }
-    }
-
-    /// Every page the node holds goes back to the arena.
-    fn free(&mut self, spec: &Manifest, arena: &mut Arena) {
-        match self {
-            NodeState::Autoregressive(node) => node.free(spec, arena),
-            NodeState::Denoise(node) => node.free(spec, arena),
-            NodeState::Window(_) => {}
-        }
-    }
-
-    /// Over, outside a step: done, and holding no page.
-    fn end(&mut self, spec: &Manifest, arena: &mut Arena) {
-        self.free(spec, arena);
-        match self {
-            NodeState::Autoregressive(Autoregressive { done, .. })
-            | NodeState::Window(Window { done, .. })
-            | NodeState::Denoise(Denoise { done, .. }) => *done = true,
-        }
-    }
-
-    fn done(&self) -> bool {
-        match self {
-            NodeState::Autoregressive(Autoregressive { done, .. })
-            | NodeState::Window(Window { done, .. })
-            | NodeState::Denoise(Denoise { done, .. }) => *done,
-        }
-    }
 }
 
 /// An event as it waits to be read.  Whether an output is late is known only when it is handed over, and by
@@ -575,6 +579,15 @@ struct Session {
     /// Order of admission into running state, for preemption.
     seq: u64,
     failed: bool,
+    /// For each stream the client reads: the stretches of it the client was told have closed.
+    told: Vec<u32>,
+    /// The streams that keep the world's pace (`Scheduler::pace`), each with the rate and the lead its clock
+    /// has: they are dated together, when the world starts giving, and move together when it falls behind.
+    paced: Vec<(usize, f64, u64)>,
+    /// For each node: how often it was taken back or stopped outside a step of its own (a truncation, a
+    /// stream closed by its reader).  A step in flight then was made of what is no longer so, and what it
+    /// makes lands on nothing.
+    lives: Vec<u32>,
 }
 
 struct StepperState {
@@ -790,23 +803,19 @@ fn holes(tokens: &[i32], num_computed_tokens: usize, reading: &Reading) -> Optio
     }
 }
 
-/// A node that reads a stream with nothing left to read and nothing left to say: its input closed where
-/// it consumed, no placeholders pending, and it stopped (or read nothing, its prompt run).
-fn settled(session: &Session, n: usize) -> bool {
-    let NodeState::Autoregressive(Autoregressive {
-        tokens,
-        num_computed_tokens,
-        reading: Some(r),
-        done: false,
-        ..
-    }) = &session.nodes[n]
-    else {
-        return false;
-    };
-    let (_, input) = input_of(session, n);
-    input.closed() == Some(r.consumed)
-        && !tokens[*num_computed_tokens..].iter().any(|&t| t < 0)
-        && (r.stopped || (r.consumed == 0 && *num_computed_tokens >= r.prompt))
+/// What is over for a node outside a step, its input having closed where the node had read to.
+enum Settled {
+    /// The stretch: the input may open again, and the node with it.
+    Stretch,
+    /// The node: its input has ended.
+    Node,
+}
+
+/// A node with nothing left to read of its input's stretch and nothing left to say of it: whether that is the
+/// node's end is whether its input has ended.  Each way to advance says when it is so of a node of its own.
+fn settled(session: &Session, n: usize) -> Option<Settled> {
+    let &input = session.pipeline.nodes[n].inputs.first()?;
+    session.nodes[n].settled(&session.streams[input])
 }
 
 /// Whether node `n` is fed by the world: it, or a node before it, reads a stream the client gives and has not
@@ -831,6 +840,18 @@ fn given(session: &Session) -> impl Iterator<Item = usize> + '_ {
 /// sends it, and what it needs it needs then.
 fn fed(session: &Session) -> bool {
     given(session).next().is_some()
+}
+
+/// Once the client has closed every stream it gives, none of them opens again: they have ended, and their
+/// readers with what is there.  Until then one that closed is closed for now (a camera turned off).
+fn end_given(session: &mut Session) {
+    if !fed(session) {
+        for s in 0..session.streams.len() {
+            if session.pipeline.writer(s).is_none() {
+                session.streams[s].end();
+            }
+        }
+    }
 }
 
 /// A step of a node as `make_step` counts it: a stride of a window, a position of a conversation with
@@ -863,25 +884,9 @@ fn prompt_of(tokens: &[i32], generated: u32, reading: &Option<Reading>) -> usize
         .map_or(tokens.len() - generated as usize, |r| r.prompt)
 }
 
-/// What a step of a node costs once its session is under way: a conversation's, with all the context it will
-/// ever keep (`kept`; every position it has, where its stepper keeps no window).
+/// What a step of a node costs once its session is under way: with all the context it will ever keep.
 fn steady(spec: &Manifest, node: &NodeState) -> Resource {
-    let context = match node {
-        NodeState::Autoregressive(Autoregressive {
-            tokens,
-            generated,
-            sampling,
-            reading,
-            ..
-        }) => kept(
-            spec,
-            prompt_of(tokens, *generated, reading),
-            sampling.max_new as usize,
-        )
-        .unwrap_or(tokens.len()),
-        _ => 0,
-    };
-    a_step(spec, context as u64)
+    a_step(spec, node.kept_context(spec))
 }
 
 /// Positions of context a node keeps at most, when its stepper keeps a window of it: the window, or all it
@@ -889,7 +894,12 @@ fn steady(spec: &Manifest, node: &NodeState) -> Resource {
 /// that may last only so long is read only so far back.
 fn kept(spec: &Manifest, prompt: usize, max_new: usize) -> Option<usize> {
     let window = spec.sliding_window as usize;
-    (window > 0).then(|| window.min(prompt.saturating_add(max_new)))
+    // A prompt that is kept is kept beside the window, to the page it ends in.
+    let beside = match spec.keep_prompt {
+        true => prompt.next_multiple_of(spec.tokens_per_page.max(1) as usize),
+        false => 0,
+    };
+    (window > 0).then(|| (window + beside).min(prompt.saturating_add(max_new)))
 }
 
 /// Pages of KV a node holds at most, when its stepper keeps a window of it: what it keeps (`kept`), and the
@@ -939,38 +949,6 @@ fn pages_at(input: &Stream, from: u64, n: u64) -> Vec<PageId> {
     out
 }
 
-/// Output positions a window node has made per step so far (0 before its first).
-fn window_rate(state: &NodeState, out: &Stream, stride: u64) -> u64 {
-    let NodeState::Window(Window { consumed, .. }) = state else {
-        return 0;
-    };
-    out.head()
-        .checked_div(consumed.div_ceil(stride))
-        .unwrap_or(0)
-}
-
-/// Output position of a window node that corresponds to input position `pos`.
-fn window_out(state: &NodeState, out: &Stream, stride: u64, pos: u64) -> u64 {
-    (pos / stride) * window_rate(state, out, stride)
-}
-
-/// Input position of a window node whose step makes output position `pos`: `window_out` the other
-/// way.  For a position not yet made, the first the next step consumes, and a stride more for every
-/// step's worth beyond it.
-fn window_in(state: &NodeState, out: &Stream, stride: u64, pos: u64) -> u64 {
-    let NodeState::Window(Window { consumed, .. }) = state else {
-        return 0;
-    };
-    let per_step = window_rate(state, out, stride);
-    if per_step == 0 {
-        *consumed
-    } else if pos >= out.head() {
-        consumed + (pos - out.head()) / per_step * stride
-    } else {
-        (pos / per_step) * stride
-    }
-}
-
 /// The earlier of two deadlines, when there is one.
 fn earliest(a: Option<u64>, b: Option<u64>) -> Option<u64> {
     match (a, b) {
@@ -994,22 +972,19 @@ fn distinct(tokens: &[i32]) -> Vec<i32> {
     v
 }
 
-/// The end of the longest prefix of a prompt whose positions are all there: from `num_computed_tokens`, every
-/// placeholder (-1) up to it has one of the `head` input positions that have arrived.
-fn arrived(prompt: &[i32], num_computed_tokens: usize, head: u64) -> usize {
-    let mut holes = prompt[..num_computed_tokens]
-        .iter()
-        .filter(|&&t| t < 0)
-        .count() as u64;
-    for (i, &t) in prompt[num_computed_tokens..].iter().enumerate() {
+/// The end of the longest run of `tokens` from `num_computed_tokens` whose positions are all there: every
+/// placeholder (-1) in it has one of the `pending` positions of the input the node has not read yet.
+fn arrived(tokens: &[i32], num_computed_tokens: usize, pending: u64) -> usize {
+    let mut left = pending;
+    for (i, &t) in tokens[num_computed_tokens..].iter().enumerate() {
         if t < 0 {
-            if holes == head {
+            if left == 0 {
                 return num_computed_tokens + i;
             }
-            holes += 1;
+            left -= 1;
         }
     }
-    prompt.len()
+    tokens.len()
 }
 
 /// Chained hashes of every full block of `tokens` starting at block
@@ -1046,5 +1021,7 @@ mod denoise_reads_tests;
 mod fed_tests;
 #[cfg(test)]
 mod stateful_tests;
+#[cfg(test)]
+mod stretch_tests;
 #[cfg(test)]
 mod tests;

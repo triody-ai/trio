@@ -9,6 +9,9 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
+#: The kinds of event a session goes on after.  Any other is the last it says.
+GOES_ON = ("output", "paused")
+
 
 class Output(NamedTuple):
     """Positions `pos` to `pos + len` of a stream the client reads."""
@@ -24,6 +27,15 @@ class Output(NamedTuple):
     def data(self):
         """What the payload carries: the tokens, the bytes, or the pages."""
         return self.payload[-1]
+
+
+class Paused(NamedTuple):
+    """A stream the client reads closed, and the session goes on: a stretch of it is whole (a turn of a call),
+    and what its node says next opens it again."""
+
+    kind: str  # "paused"
+    session: int
+    stream: str
 
 
 class Finished(NamedTuple):

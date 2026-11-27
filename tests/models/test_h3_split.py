@@ -15,7 +15,7 @@ from support.h3 import MB, PROMPT, Frames, Latents, canvas, denoised, fl2va, tok
 diffusers = pytest.importorskip("diffusers")
 transformers = pytest.importorskip("transformers")
 av = pytest.importorskip("av")
-pytest.importorskip("diffusers.modular_pipelines.minimax_h3")  # a diffusers with MiniMax-H3 in it
+pytest.importorskip("diffusers.modular_pipelines.minimax_h3")
 
 
 def fl2va_latents(root, devices: int) -> torch.Tensor:

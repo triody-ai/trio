@@ -244,11 +244,7 @@ fn a_prompt_is_whole_at_submit_and_only_a_given_stream_takes_more() {
     let (mut s, _, _) = sched(8, 64);
     open(&mut s, 1, &[1, 2], 1);
     assert_eq!(
-        s.append(1, 0, &[(Payload::Tokens(vec![3]), 1)]),
-        Err("the client cannot give ar.tokens, which a node writes".into())
-    );
-    assert_eq!(
-        s.close(1, 0),
+        s.append(1, 0, &[(Payload::Tokens(vec![3]), 1)], 0),
         Err("the client cannot give ar.tokens, which a node writes".into())
     );
     for prompt in [None, Some(Payload::Tokens(vec![]))] {
@@ -316,6 +312,38 @@ fn the_door_holds_as_many_sessions_as_it_was_told_and_none_once_it_has_shut() {
 }
 
 #[test]
+fn the_door_holds_no_more_sessions_than_a_stepper_has_slots_for() {
+    // A stepper that keeps a session's state in a slot of its own has only so many: told nothing, the door
+    // holds that many, and one more is refused there and not failed at the step that finds no slot.
+    let (mut s, _, _) = sched(8, 64);
+    assert_eq!(s.room(), None);
+    s.steppers[0].spec.slots = 2;
+    assert_eq!(s.room(), Some(2));
+    let knock = |s: &mut Scheduler, id| {
+        s.open(
+            id,
+            lm_pipeline(),
+            HashMap::from([(0, Payload::Tokens(vec![1, 2]))]),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            0,
+            HashMap::new(),
+        )
+    };
+    knock(&mut s, 1).unwrap();
+    knock(&mut s, 2).unwrap();
+    assert_eq!(knock(&mut s, 3), Err(NotOpened::Refused(Refusal::Sessions)));
+    // Told to hold fewer, it holds fewer; told more, no more than there are slots.
+    s.hold(Some(1));
+    assert_eq!(s.room(), Some(0));
+    s.hold(Some(9));
+    assert_eq!(s.room(), Some(0));
+    s.abort(2, "aborted");
+    assert_eq!(s.room(), Some(1));
+}
+
+#[test]
 fn what_is_handed_over_is_counted_and_what_comes_after_its_time_is_late() {
     let (mut s, _, _) = sched(8, 64);
     s.hold(Some(2));
@@ -360,8 +388,8 @@ fn what_is_handed_over_is_counted_and_what_comes_after_its_time_is_late() {
     assert!(s.is_empty());
     let c = &s.counts;
     assert_eq!(c.opened, 2);
-    assert_eq!(c.refused[Refusal::Sessions as usize], 1);
-    assert_eq!(c.refused.iter().sum::<u64>(), 1);
+    assert_eq!(c.refused["sessions"], 1);
+    assert_eq!(c.refused.values().sum::<u64>(), 1);
     assert_eq!(c.closed, BTreeMap::from([("finished".to_string(), 2)]));
     // Six tokens on the one stream.  Three had a time: two met it (on the stroke is on time), and the
     // last came 150 ms after, between 80 and 160.
@@ -604,7 +632,6 @@ fn two_dated_prompts_costing(due_ns: u64, fixed: f64, per_row: f64) -> Scheduler
     let (mut s, _, _) = sched(8, 64);
     for round in 0..4 {
         for k in 1..=12u64 {
-            // Rows of one token or of three, so the fit can tell a row's cost from a step's.
             let r = Resource {
                 rows: k,
                 tokens: 2 * k,
@@ -807,14 +834,11 @@ fn running_request_preempts_a_newer_one_when_memory_runs_out() {
     };
     assert_eq!(pages.len(), 5);
     let session = &s.sessions[&2];
-    let NodeState::Autoregressive(Autoregressive {
+    let Autoregressive {
         num_computed_tokens,
         pages,
         ..
-    }) = &session.nodes[0]
-    else {
-        panic!()
-    };
+    } = session.nodes[0].tokens();
     assert_eq!((*num_computed_tokens, pages.len()), (0, 0));
 }
 
@@ -1165,7 +1189,7 @@ fn deadline_propagates_upstream() {
         pipeline: window_pipeline(),
         steppers: vec![0, 1],
         nodes: vec![
-            NodeState::Autoregressive(Autoregressive {
+            NodeState::from(Autoregressive {
                 tokens: vec![1],
                 num_computed_tokens: 1,
                 pages: vec![],
@@ -1177,11 +1201,14 @@ fn deadline_propagates_upstream() {
                 generated: 0,
                 sampling: Default::default(),
                 reading: None,
+                cut: false,
                 cond: None,
                 done: false,
             }),
-            NodeState::Window(Window {
+            NodeState::from(Window {
                 consumed: 0,
+                stretch: 0,
+                start: 0,
                 cond: None,
                 done: false,
             }),
@@ -1201,14 +1228,15 @@ fn deadline_propagates_upstream() {
         arrival: 0,
         seq: 0,
         failed: false,
+        told: vec![],
+        paced: Vec::new(),
+        lives: vec![],
     };
     // The window produces 2 positions per step; its period is 10 ms.
     session.streams[1]
         .push(Payload::Bytes(vec![0, 0]), 2)
         .unwrap();
-    if let NodeState::Window(Window { consumed, .. }) = &mut session.nodes[1] {
-        *consumed = 2;
-    }
+    session.nodes[1].windowed_mut().consumed = 2;
     // Token 2 goes to the window's step 1, whose output starts at position 2 -> 2 s.
     assert_eq!(s.deadline(&session, 0, 2), Some(2_000_000_000 - 10_000_000));
     assert_eq!(s.deadline(&session, 0, 3), Some(2_000_000_000 - 10_000_000));
@@ -1240,7 +1268,6 @@ fn truncate_rolls_back_generation_and_consumers() {
         HashMap::new(),
     )
     .unwrap();
-    // Prefill + 4 decodes; the window consumes the first 2 tokens.
     for _ in 0..6 {
         for l in s.schedule(0) {
             let outs = l
@@ -1259,32 +1286,24 @@ fn truncate_rolls_back_generation_and_consumers() {
     }
     s.drain_events(0);
     let session = &s.sessions[&1];
-    let NodeState::Autoregressive(Autoregressive { generated, .. }) = &session.nodes[0] else {
-        panic!()
-    };
-    assert!(*generated >= 3, "generated {generated}");
+    let generated = session.nodes[0].tokens().generated;
+    assert!(generated >= 3, "generated {generated}");
     s.truncate(1, 0, 1).unwrap();
     let session = &s.sessions[&1];
-    let NodeState::Autoregressive(Autoregressive {
+    let Autoregressive {
         tokens,
         generated,
         num_computed_tokens,
         done,
         ..
-    }) = &session.nodes[0]
-    else {
-        panic!()
-    };
+    } = session.nodes[0].tokens();
     assert_eq!(
         (tokens.as_slice(), *generated, *done),
         ([1, 2, 3, 5].as_slice(), 1, false)
     );
     assert!(*num_computed_tokens <= 4);
     assert_eq!(session.streams[0].head(), 1);
-    let NodeState::Window(Window { consumed, .. }) = &session.nodes[1] else {
-        panic!()
-    };
-    assert_eq!(*consumed, 0);
+    assert_eq!(session.nodes[1].windowed().consumed, 0);
     assert_eq!(session.streams[1].head(), 0);
     // Generation resumes from the kept token.
     let l = s.schedule(0);
@@ -1320,12 +1339,7 @@ fn a_window_rolled_back_reads_again_from_the_stride_its_input_was_cut_in() {
         HashMap::new(),
     )
     .unwrap();
-    let read = |s: &Scheduler| {
-        let NodeState::Window(Window { consumed, .. }) = &s.sessions[&1].nodes[1] else {
-            panic!()
-        };
-        *consumed
-    };
+    let read = |s: &Scheduler| s.sessions[&1].nodes[1].windowed().consumed;
     for _ in 0..32 {
         if read(&s) == 6 {
             break;

@@ -8,7 +8,6 @@ A new pipeline is a row here, and what a server of it is made of (`assembly.py`)
 
 from __future__ import annotations
 
-import importlib
 import importlib.util
 import json
 from collections.abc import Callable
@@ -43,16 +42,15 @@ class Row:
     #: What it imports that cesium alone does not install, and the extra that does: ("snac", "tts").
     extra: tuple[str, str] | None = None
     workload: str | None = None  # what `cesium bench` drives it with
-    #: The module that serves it: its `serving(a)` gives the app and the engine behind it.
-    server: str = "server"
-    #: What a server of it is made of (assembly.py): given the server and what `cesium serve` was told, the
-    #: pipeline's steppers.  None for a pipeline whose module serves it by itself.
+    #: The module that serves it, by name: its `serving(a)` gives the app and the engine behind it.  The row
+    #: only names it; whoever starts a server (`cesium serve`) is who imports it.
+    server: str = "api"
+    #: What a server of it is made of (assembly.py): given what `cesium serve` was told, what was made of the
+    #: checkpoint, its steppers and what an API asks of them.  None for a pipeline whose module serves it by itself.
     assemble: Callable | None = None
-    #: Sessions a server of it holds at once unless told (`cesium serve --sessions`); None, as many as come.
+    #: Sessions its steppers are made with slots for unless told (`cesium serve --sessions`), where they keep
+    #: any: what the door then holds is theirs to say (`Manifest.slots`).  None: no slots, and as many as come.
     sessions: int | None = None
-
-    def serving(self, a):
-        return importlib.import_module(f".{self.server}", __package__).serving(a)
 
     def check(self) -> None:
         """Refuse now, in a line, what would otherwise fail after the weights are loaded."""
@@ -79,6 +77,17 @@ ROWS = (
         sessions=64,  # a call has a slot set aside for it when the server starts
     ),
     Row(
+        "minicpm-o",
+        "Full duplex with a camera, a second at a time",
+        "openbmb/MiniCPM-o-4_5",
+        ("/v1/realtime", "/v1/realtime/calls"),
+        pipelines.minicpm_o,
+        model_types=("minicpmo",),
+        extra=("onnxruntime", "minicpm-o"),
+        assemble=assembly.minicpm_o,
+        sessions=64,  # a call has a slot set aside for it when the server starts
+    ),
+    Row(
         "qwen3-omni",
         "Text in; text and speech out",
         "Qwen/Qwen3-Omni-30B-A3B-Instruct",
@@ -87,6 +96,7 @@ ROWS = (
         curl=CHAT,
         model_types=("qwen3_omni_moe",),
         devices=2,
+        extra=("transformers", "omni"),
         workload="spoken-chat",
         assemble=assembly.qwen3_omni,
     ),
@@ -98,6 +108,7 @@ ROWS = (
         pipelines.qwen_omni,
         curl=CHAT,
         model_types=("qwen2_5_omni",),
+        extra=("transformers", "omni"),
         workload="spoken-chat",
         assemble=assembly.qwen_omni,
     ),
@@ -131,6 +142,7 @@ ROWS = (
         lambda: pipelines.diffusion("dit", decoder="vae"),
         curl=f'/v1/images/generations {JSON} -d \'{{"prompt": "207"}}\'',
         file="scheduler_config.json",
+        extra=("diffusers", "dit"),
         workload="image",
         assemble=assembly.dit,
     ),
@@ -195,6 +207,13 @@ def find(model: str) -> Row:
             return row
     if kind in DECODERS:
         return BY["llm"]
+    if has("scheduler/scheduler_config.json") and has("transformer/diffusion_pytorch_model.bin"):
+        local = f"./{name}"
+        raise loader.Unavailable(
+            f"{model} is a DiT as diffusers ships it, with pickled weights, which cesium does not load.\n"
+            f"Write the layout it serves, once, and serve that:\n\n"
+            f"  cesium convert-dit {model} --out {local}\n  cesium serve {local}"
+        )
     raise loader.Unavailable(
         f"cesium does not know how to serve {model}"
         + (f" (its model_type is {kind})" if kind else "")

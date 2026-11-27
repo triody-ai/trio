@@ -187,8 +187,6 @@ class H3(Stepper):
             parallel=split,
         )
 
-    # ----- weights -----
-
     #: Kept in float32, as the checkpoint ships them: the patch projections, the timestep MLP and the output heads.
     FP32 = ("video_in", "audio_in", "time", "video_out", "audio_out")
 
@@ -382,8 +380,6 @@ class H3(Stepper):
             zeros(2),
             self.ready(Layout.t2va(16, cv, self.seq)),
         )
-
-    # ----- the model, over one packed sequence -----
 
     def ready(self, layout: Layout) -> Layout:
         """`layout` with what its forward reads on this device: cos and sin [run, 3 rope_freq_dim] of its rotary
@@ -604,8 +600,6 @@ class H3(Stepper):
             y = (h[at : at + n] * (1.0 + scale[time]) + shift[time]).float()
             out.append(F.linear(y, w[f"{source}_out.w"], w[f"{source}_out.b"]))
         return tuple(out)
-
-    # ----- the step -----
 
     def read(self, runs: list, width: int, dtype: torch.dtype) -> torch.Tensor:
         """Rows [n, width] of `dtype` from the pages of `runs` ((pos, class, pages)), wherever they live."""

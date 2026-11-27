@@ -11,10 +11,9 @@ impl Scheduler {
             .sessions
             .iter()
             .filter(|(&id, r)| {
-                let decoders = || r.nodes.iter().filter_map(NodeState::autoregressive);
                 id != keep
-                    && decoders().all(Autoregressive::restartable)
-                    && decoders().any(|node| node.num_computed_tokens > 0)
+                    && r.nodes.iter().all(NodeState::restartable)
+                    && r.nodes.iter().any(NodeState::running)
             })
             .max_by_key(|(_, r)| r.seq)
             .map(|(&id, _)| id);
@@ -33,12 +32,8 @@ impl Scheduler {
             .iter()
             .filter(|(&id, r)| {
                 id != keep
-                    && r.nodes
-                        .iter()
-                        .all(|s| !matches!(s, NodeState::Autoregressive(Autoregressive { reading: Some(_), .. })))
-                    && r.nodes
-                        .iter()
-                        .any(|s| matches!(s, NodeState::Autoregressive(Autoregressive { num_computed_tokens, .. }) if *num_computed_tokens > 0))
+                    && r.nodes.iter().all(NodeState::restartable)
+                    && r.nodes.iter().any(NodeState::running)
             })
             .max_by_key(|(_, r)| r.seq)
             .map(|(&id, _)| id);
@@ -46,9 +41,7 @@ impl Scheduler {
         self.counts.preemptions += 1;
         let session = self.sessions.get_mut(&id).unwrap();
         for (n, state) in session.nodes.iter_mut().enumerate() {
-            if let NodeState::Autoregressive(node) = state {
-                node.forget(&self.steppers[session.steppers[n]].spec, &mut self.arena);
-            }
+            state.forget(&self.steppers[session.steppers[n]].spec, &mut self.arena);
         }
         true
     }
@@ -73,13 +66,7 @@ impl Scheduler {
         if session.pipeline.nodes[n].outputs.len() > 1 {
             return Err("cannot truncate a node that writes more than one stream".into());
         }
-        match &session.nodes[n] {
-            NodeState::Autoregressive(node) if !node.restartable() => {
-                return Err("cannot truncate a node that reads pages".into())
-            }
-            NodeState::Denoise(_) => return Err("cannot truncate a denoising node".into()),
-            _ => {}
-        }
+        session.nodes[n].rewindable()?;
         session
             .pipeline
             .downstream(n)
@@ -92,38 +79,27 @@ impl Scheduler {
         let spec = self.steppers[session.steppers[n]].spec.clone();
         let main = session.pipeline.nodes[n].outputs[0];
         // What a window read to make the positions it keeps, by what it has made so far: asked before they go.
-        let made_of = match spec.advance {
-            Advance::Window { stride, .. } => {
-                window_in(&session.nodes[n], &session.streams[main], stride, pos)
-            }
-            _ => 0,
-        };
+        let made_of = session.nodes[n].made_of(&spec, &session.streams[main], pos);
         let dropped = session.streams[main].truncate(pos);
         let head = session.streams[main].head();
+        session.lives[n] += 1;
         self.release_elements(dropped);
         let session = self.sessions.get_mut(&id).unwrap();
-        match (&mut session.nodes[n], spec.advance) {
-            (NodeState::Autoregressive(node), _) => node.rewind(head, &spec, &mut self.arena),
-            (NodeState::Window(node), Advance::Window { stride, .. }) => {
+        let (reader, input) = match session.pipeline.nodes[n].inputs.is_empty() {
+            true => (0, None),
+            false => {
                 let (reader, input) = input_reader(&session.pipeline, n);
-                node.rewind(made_of, stride, &mut session.streams[input], reader);
+                (reader, Some(&mut session.streams[input]))
             }
-            (NodeState::Window(_), _) => {
-                unreachable!("a window node's stepper advances by a window")
-            }
-            (NodeState::Denoise(_), _) => unreachable!("refused by rewindable"),
-        }
+        };
+        session.nodes[n].rewind(head, made_of, &spec, &mut self.arena, input, reader);
         let downstream: Vec<(usize, u64)> = session
             .pipeline
             .downstream(n)
             .map(|m| {
-                let out = match self.steppers[session.steppers[m]].spec.advance {
-                    Advance::Window { stride, .. } => {
-                        let main = &session.streams[session.pipeline.nodes[m].outputs[0]];
-                        window_out(&session.nodes[m], main, stride, head)
-                    }
-                    _ => 0,
-                };
+                let spec = &self.steppers[session.steppers[m]].spec;
+                let main = &session.streams[session.pipeline.nodes[m].outputs[0]];
+                let out = session.nodes[m].made_from(spec, main, head);
                 (m, out)
             })
             .collect();

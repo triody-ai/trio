@@ -43,8 +43,9 @@ impl Scheduler {
         ran.rows.observe(l.steps.len() as f64);
         let emit_class = self.steppers[l.stepper].spec.emit;
         for (step, out) in l.steps.into_iter().zip(outputs) {
-            if !self.sessions.contains_key(&step.session) {
-                // Aborted while in flight: nothing of its output has a home.
+            let lives = |s: &Session| s.lives[step.node] == step.life;
+            if !self.sessions.get(&step.session).is_some_and(lives) {
+                // Aborted while in flight, or its node taken back or stopped: nothing of its output has a home.
                 if let Some(class) = emit_class {
                     self.arena.free_all(class, emit_pages(&step.kind));
                 }
@@ -69,26 +70,12 @@ impl Scheduler {
             finished,
         } = {
             let (node, streams) = (&session.pipeline.nodes[n], &mut session.streams[..]);
-            match &mut session.nodes[n] {
-                NodeState::Autoregressive(state) => {
-                    state.apply(&step.kind, out, &spec, &mut self.arena, node, streams)
-                }
-                NodeState::Window(state) => {
-                    state.apply(&step.kind, out, &spec, &mut self.arena, node, streams)
-                }
-                NodeState::Denoise(state) => {
-                    state.apply(&step.kind, out, &spec, &mut self.arena, node, streams)
-                }
-            }?
+            session.nodes[n].apply(&step.kind, out, &spec, &mut self.arena, node, streams)?
         };
         let mut dropped = Vec::new();
         if let Some(to) = consumed_input {
-            let lookback = match spec.advance {
-                Advance::Window { lookback, .. } => lookback,
-                _ => 0,
-            };
             let (reader, input) = input_reader(&session.pipeline, n);
-            dropped = session.streams[input].advance(reader, to, lookback);
+            dropped = session.streams[input].advance(reader, to, spec.advance.lookback());
         }
         if finished {
             // A done node reads no more: its cursors must not hold their writers back.
@@ -103,10 +90,16 @@ impl Scheduler {
     }
 
     /// Hand client-visible output to the events queue and notice completion.
-    fn emit(&mut self, id: SessionId) {
+    pub(super) fn emit(&mut self, id: SessionId) {
         let session = self.sessions.get_mut(&id).unwrap();
         let mut dropped = Vec::new();
-        for &o in &session.pipeline.outputs {
+        for (i, &o) in session.pipeline.outputs.iter().enumerate() {
+            // A stream that closed while its writer goes on closed a stretch, which the client is told once it
+            // has all of it; one whose writer is done has ended, and the session's end says so.
+            let goes_on = session
+                .pipeline
+                .writer(o)
+                .is_some_and(|w| !session.nodes[w].done());
             let client = session.pipeline.readers(o).count();
             let s = &mut session.streams[o];
             let elems: Vec<ElementOut> = s
@@ -131,6 +124,22 @@ impl Scheduler {
                         element,
                     },
                 });
+            }
+            while s
+                .stretch_end(session.told[i])
+                .is_some_and(|end| end <= s.cursor(client))
+            {
+                session.told[i] += 1;
+                if goes_on {
+                    let stream = session.pipeline.streams[o].name.clone();
+                    self.events.push(
+                        Event::Paused {
+                            session: id,
+                            stream,
+                        }
+                        .into(),
+                    );
+                }
             }
         }
         let finished = session.nodes.iter().all(NodeState::done);
@@ -182,7 +191,7 @@ impl Scheduler {
         let session = self.sessions.get_mut(&id).unwrap();
         let spec = &self.steppers[session.steppers[n]].spec;
         for &s in &session.pipeline.nodes[n].outputs {
-            session.streams[s].close();
+            session.streams[s].end();
         }
         session.nodes[n].end(spec, &mut self.arena);
         let mut dropped = Vec::new();
@@ -191,6 +200,20 @@ impl Scheduler {
             dropped.extend(session.streams[s].release(reader));
         }
         self.release_elements(dropped);
+        self.emit(id);
+    }
+
+    /// The stretch node `n` of session `id` was reading is over outside a step: its outputs close, and it
+    /// starts over from its prompt when its input opens again.
+    pub(super) fn rest(&mut self, id: SessionId, n: usize) {
+        let session = self.sessions.get_mut(&id).unwrap();
+        let spec = &self.steppers[session.steppers[n]].spec;
+        if let Err(why) = session.nodes[n].rest(spec, &mut self.arena) {
+            return self.fail(id, why);
+        }
+        for &s in &session.pipeline.nodes[n].outputs {
+            session.streams[s].close();
+        }
         self.emit(id);
     }
 

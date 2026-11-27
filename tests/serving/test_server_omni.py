@@ -1,7 +1,6 @@
 """Speech in chat completions, and clips in: the qwen-omni pipeline on the tiny random model."""
 
 import base64
-import gc
 import io
 import json
 import wave
@@ -107,17 +106,11 @@ def served(tmp_path_factory):
     eos = engine_says(engine, tok.encode(PROMPT).ids, [], speak=False)[0][2]
     tok = make_tokenizer(path, eos)
     server = Server(str(path), device="cpu", memory=64 * MB, dtype=torch.float32, pipeline="qwen-omni")
-    server.talker.sampling.update(temperature=0.0, max_new=6)  # the model is random: greedy keeps it comparable
-    collecting = gc.isenabled()
+    server.served.talker.sampling.update(temperature=0.0, max_new=6)  # the model is random: greedy keeps it comparable
     server.start()
     with TestClient(create_app(server)) as client:
         yield client, engine, tok, eos, path
     server.close()
-    # A server that starts turns the collector off for the whole process, and keeps from it all there is:
-    # afterwards it is on again, and has it all.
-    if collecting:
-        gc.unfreeze()
-        gc.enable()
 
 
 def expected(engine, tok, eos):
@@ -384,13 +377,15 @@ def test_odd_sample_rates_are_refused(served):
 
 def test_a_picture_is_turned_upright(served):
     """A camera JPEG's EXIF orientation is applied, as transformers' loader does: the grid is the upright one."""
+    from types import SimpleNamespace
+
     from PIL import Image
 
     from cesium.api import _image
     from cesium.models.qwen_omni import Encoder
 
-    class Bare:  # what _image reads of a server
-        encoder = Encoder(str(served[4]))
+    # What _image reads of a server.
+    bare = SimpleNamespace(served=SimpleNamespace(encoder=Encoder(str(served[4]))))
 
     rgb = torch.randint(0, 256, (56, 84, 3), dtype=torch.uint8).numpy()
     img = Image.fromarray(rgb)
@@ -398,8 +393,8 @@ def test_a_picture_is_turned_upright(served):
     exif[0x0112] = 6  # stored sideways: shown turned 90 degrees
     buf = io.BytesIO()
     img.save(buf, format="JPEG", exif=exif.tobytes())
-    upright = _image(Bare, {"url": "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()})
-    plain = _image(Bare, {"url": "data:image/png;base64," + base64.b64encode(png_bytes(rgb)).decode()})
+    upright = _image(bare, {"url": "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()})
+    plain = _image(bare, {"url": "data:image/png;base64," + base64.b64encode(png_bytes(rgb)).decode()})
     assert (upright.grid, plain.grid) == ((3, 2), (2, 3))
 
 

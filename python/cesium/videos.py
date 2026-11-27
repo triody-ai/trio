@@ -199,7 +199,7 @@ def serving(a) -> Iterator[tuple]:
     """MiniMax-H3 as `cesium serve` serves it, from its arguments: (the app, its engine).  t2va and fl2va, or with
     --ref2va ref2va, its own transformer; 5 to 15 seconds at any aspect the model takes.  Its pages are sized for
     the largest video; it warms at the most common one, five seconds of 16:9."""
-    from .cli import h3_engine  # the engine `cesium generate` makes its video on
+    from .assembly import h3_engine  # the engine `cesium generate` makes its video on
     from .models import h3
 
     g = h3.Geometry.load(a.model)
@@ -247,7 +247,7 @@ def app(videos: Videos, api_key: str | None = None) -> Starlette:
         try:
             form = request.headers.get("content-type", "").startswith(("multipart/", "application/x-www-form"))
             data = await request.form() if form else None
-            body = dict(data) if form else await request.json()
+            body = dict(data) if form else await front.body(request)
             images = {k: await _picture(body.get(k)) for k in ("image", "last_image")}
             refs = [await _reference(f) for f in data.getlist("references")] if form else []
             if not body.get("prompt"):

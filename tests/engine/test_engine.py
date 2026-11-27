@@ -1,7 +1,10 @@
 """The engine loop on CPU with steppers that do no math."""
 
+import gc
 import threading
 import time
+import weakref
+from dataclasses import replace
 
 import pytest
 import torch
@@ -33,7 +36,6 @@ class Counter(Stepper):
         outs = []
         for r in steps:
             assert r.kind == "autoregressive"
-            # Touch the KV pages the scheduler gave us, as a model would.
             ppc = self.kv.shape[1]
             for p in r.pages:
                 self.kv[p // ppc, p % ppc].fill_(1)
@@ -112,7 +114,6 @@ def test_a_session_is_opened_or_refused_at_the_door():
     with pytest.raises(Refused) as refused:
         knock()
     assert refused.value.args == ("closing",) and engine.room() == 0
-    # What it has seen, read in one call; and counted from here, nothing yet.
     counted = engine.counts()
     assert (counted["opened"], counted["refused"]["sessions"], counted["refused"]["closing"]) == (2, 1, 1)
     assert counted["closed"] == {"finished": 2} and counted["streams"]["count.text"]["positions"] == 4
@@ -120,6 +121,30 @@ def test_a_session_is_opened_or_refused_at_the_door():
     engine.recount()
     counted = engine.counts()
     assert counted["opened"] == 0 and counted["closed"] == {} and list(counted["steppers"]) == ["count"]
+
+
+def test_an_engine_holds_no_more_sessions_than_its_steppers_have_slots_for():
+    """A stepper that keeps a session's state in a slot of its own has only so many.  The door holds that many,
+    told nothing: one more is refused there, and not failed at the step that would have found no slot.  Told
+    fewer, it holds fewer."""
+
+    class Slotted(Counter):
+        manifest = replace(Counter.manifest, slots=2)
+
+    def knock(engine):
+        return engine.open(pipeline.llm("count"), {"count": ("tokens", [1, 2])}, {"count": {"max_new": 2, "eos": []}})
+
+    engine = Engine("cpu", memory=8 * MB)
+    assert engine.room() is None
+    engine.add(Slotted())
+    assert engine.room() == 2
+    knock(engine), knock(engine)
+    with pytest.raises(Refused) as refused:
+        knock(engine)
+    assert refused.value.args == ("sessions",)
+    told = Engine("cpu", memory=8 * MB, sessions=1)
+    told.add(Slotted())
+    assert told.room() == 1
 
 
 def test_a_broken_engine_opens_nothing():
@@ -190,6 +215,173 @@ def test_speech_pipeline_streams_through_the_codec():
     assert [e[2] for e in out] == ["tenfold.audio"] * 3
     assert [e[5][1] for e in out] == [[80, 90], [100, 110], [120]]
     assert events[-1][0] == "finished"
+
+
+class Heard(Stepper):
+    """A window that emits a page for each position it takes: what a node that reads pages reads."""
+
+    manifest = Manifest(name="heard", stride=2, max_num_batched_tokens=64, max_batch_size=4, emit=64)
+
+    def bind(self, binding: Binding) -> None:
+        self.emit_class = binding.emit_class
+
+    def step(self, steps):
+        return [[(("pages", self.emit_class, list(r.emit)), r.fresh)] if r.fresh else [] for r in steps]
+
+
+class Speaker(Stepper):
+    """Reads pages an element at a time and answers each with what `says` scripts, a step each: a token, and
+    with a page for whoever reads its second output, which is then the last of its turn or is not."""
+
+    manifest = Manifest(
+        name="speaker", autoregressive=True, kv_page_bytes=1024, tokens_per_page=4, emit=64, per_element=0
+    )
+
+    def __init__(self, says):
+        self.says = list(says)
+
+    def bind(self, binding: Binding) -> None:
+        self.emit_class = binding.emit_class
+
+    def step(self, steps):
+        outs = []
+        for r in steps:
+            if not r.sample:
+                outs.append(None)
+                continue
+            token, last = self.says.pop(0)
+            page = [(("pages", self.emit_class, r.emit[:1]), 1)]
+            outs.append(token if last is None else (token, page, last))
+        return outs
+
+
+class Voice(Stepper):
+    """Reads the speaker's pages an element at a time, from no prompt: a code for each, and then nothing, which
+    is its stop.  `rows` is what each of its steps was handed: (tokens, start, last)."""
+
+    manifest = Manifest(name="voice", autoregressive=True, kv_page_bytes=1024, tokens_per_page=4, per_element=0)
+
+    def bind(self, binding: Binding) -> None:
+        self.rows = []
+
+    def step(self, steps):
+        outs = []
+        for r in steps:
+            self.rows.append((list(r.tokens), r.start, r.last))
+            outs.append(100 + len(self.rows) if -1 in r.tokens else None)
+        return outs
+
+
+def test_a_turn_closes_a_stream_and_the_next_opens_it_again():
+    """A call: what the speaker says of a turn closes its second output, and every node behind ends its stretch
+    there (the voice goes back to its prompt, the window flushes), the client is told the turn is whole, and
+    the session goes on.  The next turn opens the streams again."""
+    engine = Engine("cpu", memory=8 * MB)
+    voice = Voice()
+    # Two turns: two pages for the voice and then one; after each, the stop (0) the speaker waits at.
+    for stepper in (Heard(), Speaker([(7, False), (8, True), (0, None), (9, True), (0, None)]), voice, Tenfold()):
+        engine.add(stepper)
+    p = pipeline.Pipeline()
+    heard = p.add("heard", p.input("mic", 8), outputs=("pages",), buffer=8)
+    text, hidden = p.add("speaker", heard, outputs=("text", "hidden"), buffer=8)
+    p.output(text, p.add("tenfold", p.add("voice", hidden, outputs=("codes",), buffer=8), outputs=("audio",)))
+    events = []
+    session = engine.open(
+        p,
+        {"speaker": ("tokens", [5]), "voice": ("tokens", [])},
+        {"speaker": {"max_new": 100, "eos": [0]}, "voice": {"max_new": 100, "eos": []}},
+        on_event=events.append,
+    )
+    audio = lambda: [e.data for e in events if e.kind == "output" and e.stream == "tenfold.audio"]  # noqa: E731
+    paused = lambda: [e for e in events if e.kind == "paused"]  # noqa: E731
+
+    engine.append(session, "mic", [(("bytes", b"ab"), 2)])
+    drive(engine)
+    # Nothing it said nothing of is a position: the second element follows the first code, and is the stretch's last.
+    assert voice.rows == [([-1], 0, False), ([101], 1, False), ([-1], 2, True), ([103], 3, True)]
+    # The voice stops after each code, and the window takes what a writer that stopped has said: a code is heard
+    # when it is said, not when a second has come to fill the stride.
+    assert audio() == [[1010], [1030]]
+    assert paused() == [("paused", session, "tenfold.audio")]
+    assert len(engine) == 1
+
+    engine.append(session, "mic", [(("bytes", b"cd"), 2)])
+    drive(engine)
+    assert voice.rows[4:] == [([-1], 0, True), ([105], 1, True)], "from its prompt again"
+    assert audio() == [[1010], [1030], [1050]]
+    assert len(paused()) == 2
+
+    engine.close(session, "mic")
+    drive(engine)
+    assert events[-1] == ("finished", session)
+    assert len(paused()) == 2, "what ends with the session is its end"
+    assert len(engine) == 0
+
+
+def test_a_session_on_the_worlds_pace_is_dated_by_when_it_is_given():
+    """A call's clocks have no start when it opens: its microphone comes a frame a period, whenever it begins.
+    The first frame given starts them all, what is made of it due a period later; frames that come on the beat
+    change nothing; and after a beat that went without the call, its clocks have moved a period with it."""
+    engine = Engine("cpu", memory=8 * MB)
+    engine.add(Tenfold())
+    p = pipeline.Pipeline()
+    p.output(p.add("tenfold", p.input("mic", buffer=64), outputs=("audio",)))
+    pace = Clock(None, 12.5, lead=0.01)
+    session = engine.open(p, {}, clocks={"mic": pace, "tenfold.audio": pace})
+    frame = [(("tokens", [1]), 1)]
+    assert engine.append_all([(session, "mic", frame)], at=10.0) == [(session, (10.08, 0))]
+    assert engine.append_all([(session, "mic", frame)], at=10.081) == []
+    assert engine.append_all([(session, "mic", frame)], at=10.24) == [(session, (10.16, 1))]  # a beat missed
+    assert engine.append_all([(session, "mic", frame)], at=10.32) == []
+    # A clock with no start, and no stream of the client's to start it, is refused at the door.
+    with pytest.raises(ValueError, match="none of these is one the client gives"):
+        engine.open(p, {}, clocks={"tenfold.audio": pace})
+    assert len(engine) == 1
+
+
+def test_an_engine_that_runs_keeps_the_collector_from_under_its_sessions():
+    """The collector stops every thread, so an engine that runs does not let it under a step: it is off while the
+    engine runs, the cycles a session left behind are swept once none is open, and when the engine stops the
+    collector is as it was."""
+
+    class Watched(Counter):
+        def bind(self, binding: Binding) -> None:
+            super().bind(binding)
+            self.collecting = []
+
+        def step(self, steps):
+            self.collecting.append(gc.isenabled())
+            return super().step(steps)
+
+    class Left:
+        """What a session leaves: a cycle, which only the collector frees."""
+
+        def __init__(self):
+            self.me = self
+
+    assert gc.isenabled()
+    engine = Engine("cpu", memory=8 * MB)
+    stepper = Watched()
+    engine.add(stepper)
+    stop, done, swept = threading.Event(), threading.Event(), threading.Event()
+    thread = threading.Thread(target=engine.run, args=(stop,), daemon=True)
+    thread.start()
+    try:
+
+        def heard(e) -> None:
+            if e.kind == "finished":
+                weakref.finalize(Left(), swept.set)  # made while the engine runs, and dropped at once
+                done.set()
+
+        engine.open(
+            pipeline.llm("count"), {"count": ("tokens", [1, 2])}, {"count": {"max_new": 3, "eos": []}}, on_event=heard
+        )
+        assert done.wait(60) and swept.wait(60)
+        assert stepper.collecting and not any(stepper.collecting)
+    finally:
+        stop.set()
+        thread.join()
+    assert gc.isenabled()
 
 
 class Broken(Stepper):

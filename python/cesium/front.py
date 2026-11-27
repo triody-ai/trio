@@ -44,6 +44,30 @@ def refusal(why: str) -> dict:
     return {"message": REFUSALS[why], "type": "server_error", "code": why}
 
 
+def refuse(message: str, status: int = 400) -> JSONResponse:
+    """A request refused for what it asked, in OpenAI's shape: its clients show the message."""
+    return JSONResponse({"error": {"message": message, "type": "invalid_request_error"}}, status_code=status)
+
+
+class Invalid(ValueError):
+    """What a request asked cannot be done as it was asked: a 400, with why."""
+
+
+async def body(request: Request) -> dict:
+    """A request's JSON object.  A body that is not one is the client's mistake, and is told so: `Invalid`."""
+    try:
+        said = await request.json()
+    except ValueError:
+        raise Invalid("the body is not JSON") from None
+    if not isinstance(said, dict):
+        raise Invalid("the body is a JSON object")
+    return said
+
+
+async def _invalid(_: Request, invalid: Invalid) -> JSONResponse:
+    return refuse(str(invalid))
+
+
 async def _refused(_: Request, refused: Refused) -> JSONResponse:
     # 503, as vLLM and SGLang answer a full queue: the client, or the balancer before it, tries another server.
     return JSONResponse({"error": refusal(refused.args[0])}, status_code=503)
@@ -78,9 +102,18 @@ class _Named:
         await self.app(scope, receive, named)
 
 
+async def hang_up(receive, send, reason: str) -> None:
+    """A socket that is not to be a call is taken up and closed at once, with 1008 and why.  Closed before it
+    is taken up it is an HTTP 403 with no body: a client is told nothing, and a browser cannot tell it from a
+    server that is not there."""
+    await receive()
+    await send({"type": "websocket.accept"})
+    await send({"type": "websocket.close", "code": 1008, "reason": reason})
+
+
 class _Keyed:
     """One key for the whole server, as vLLM and SGLang have one: what is under /v1 is asked for with it
-    (`Authorization: Bearer <key>`), or is a 401; a call's socket is refused before it is taken up.  The probes
+    (`Authorization: Bearer <key>`), or is a 401; a call's socket is hung up on with the reason (`hang_up`).  The probes
     and the metrics are not under /v1 and ask for none: what watches a server is not what uses it.
 
     It is a lock on a door that is not on the open internet.  Who may come in, how often, and what each may do
@@ -93,7 +126,7 @@ class _Keyed:
         if scope["type"] in ("http", "websocket") and scope["path"].startswith("/v1/"):
             if not secrets.compare_digest(dict(scope["headers"]).get(b"authorization", b""), self.asked):
                 if scope["type"] == "websocket":
-                    return await send({"type": "websocket.close", "code": 1008})
+                    return await hang_up(receive, send, "this server asks for its key: Authorization: Bearer <key>")
                 denied = JSONResponse(
                     {
                         "error": {
@@ -237,7 +270,7 @@ def app(engine: Engine, routes: list, api_key: str | None = None) -> Starlette:
 
     return Starlette(
         routes=[Route("/health", health), Route("/ready", ready), Route("/metrics", metrics), *routes],
-        exception_handlers={Refused: _refused},
+        exception_handlers={Refused: _refused, Invalid: _invalid},
         middleware=[Middleware(_Named), *([Middleware(_Keyed, key=api_key)] if api_key else [])],
     )
 

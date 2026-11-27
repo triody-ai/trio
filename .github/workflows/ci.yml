@@ -1,14 +1,14 @@
 name: ci
 
-# The tests, which wait for a maintainer to say a change needs them: a label.
+# The unit tests.  Every pull request runs those its change selects: the tests of the components it touched and
+# of the components that need them (.github/scripts/components.py).  A label asks for more or for less:
 #
-#   run-lint-only            nothing more than lint: the gate is satisfied, and no test runs
-#   run-unit-test-ci-only    the unit tests (the CPU suite), here
-#   run-gpu-ci               the unit tests, and the GPU suite on a rented card (gpu-ci.yml)
+#   run-lint-only            nothing more than lint: no test runs
+#   run-unit-test-ci-only    the whole CPU suite, not the selection
+#   run-gpu-ci               the whole CPU suite, and the GPU suite on a rented card (gpu-ci.yml)
 #
-# With none of them the gate fails: a pull request is looked at by someone who decides what it needs.  The rules
-# are one file, .github/scripts/resolve_ci_labels.py; CONTRIBUTING.md says what each label is for.  A label put on or
-# taken off starts this again, and ends the run before it.
+# The rules are one file, .github/scripts/resolve_ci_labels.py; CONTRIBUTING.md says what each label is for.  A
+# label put on or taken off starts this again, and ends the run before it.
 on:
   pull_request:
     types: [opened, reopened, synchronize, labeled, unlabeled, ready_for_review, converted_to_draft]
@@ -34,6 +34,7 @@ jobs:
     timeout-minutes: 35
     outputs:
       run_unit_test: ${{ steps.gate.outputs.run_unit_test }}
+      whole: ${{ steps.gate.outputs.whole }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -59,6 +60,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0  # the base branch too: what the change touched is what differs from it
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-python@v7
         with:
@@ -66,15 +68,26 @@ jobs:
           cache: pip
           cache-dependency-path: |
             pyproject.toml
+            scripts/constraints.txt
             integrations/livekit/requirements.txt
       - run: scripts/dev_setup.sh --cpu
       # No card here, and none is looked for: what needs one is the GPU suite's.
-      - run: pytest -m "not gpu and not model"
+      - name: The unit tests the change selects, or all of them
         env:
           CUDA_VISIBLE_DEVICES: ""
+          OMP_NUM_THREADS: "2"  # tests run side by side: each left every core, they take turns
+          BASE: ${{ github.base_ref }}
+          WHOLE: ${{ needs.gate.outputs.whole }}
+        run: |
+          tests=tests
+          if [ "$WHOLE" != true ] && [ -n "$BASE" ]; then
+            python .github/scripts/components.py report --base "origin/$BASE" | tee -a "$GITHUB_STEP_SUMMARY"
+            tests=$(python .github/scripts/components.py select --base "origin/$BASE" --tests)
+          fi
+          if [ -n "$tests" ]; then pytest -m "not gpu and not model" -n auto --dist worksteal $tests; fi
 
   # The one check of this workflow to require: green when the gate let the change through and what it selected
-  # ran green; red when the gate refused, which is what a pull request with no label is.
+  # ran green; red when the gate refused (a draft, a conflict, a lint that failed).
   ci:
     if: always()
     needs: [gate, unit-test]

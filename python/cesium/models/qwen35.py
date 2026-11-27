@@ -143,8 +143,6 @@ class Qwen35(Stepper):
             state_pages=(state_bytes, 1),
         )
 
-    # ----- weights -----
-
     def _shapes(self) -> list[tuple[str, tuple[int, ...]]]:
         c = self.cfg
         shapes = [("embed", (c.vocab, c.hidden)), ("norm", (c.hidden,))]
@@ -258,8 +256,6 @@ class Qwen35(Stepper):
         self.gdn_chunk = select("gdn_chunk", b.device)
         self.gdn_recurrent = select("gdn_recurrent", b.device)
 
-    # ----- per-session state views -----
-
     def _state(self, page: int, j: int) -> tuple[torch.Tensor, torch.Tensor]:
         """(recurrent [Hv, Dk, Dv] fp32, conv [C, K-1] fp32) of linear layer index j on a page."""
         c = self.cfg
@@ -272,8 +268,6 @@ class Qwen35(Stepper):
             .view(c.conv_dim, c.conv_kernel - 1)
         )
         return rec, conv
-
-    # ----- the model -----
 
     def _linear(self, i: int, j: int, h: torch.Tensor, steps: list, batch: ArBatch) -> torch.Tensor:
         """Gated DeltaNet layer i (the j-th linear layer) over the packed rows."""

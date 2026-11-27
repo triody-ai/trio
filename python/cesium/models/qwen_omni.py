@@ -292,8 +292,6 @@ class Encoder(Stepper):
             emit=self.audio["output_dim"] * (4 if dtype == torch.float32 else 2),
         )
 
-    # ----- elements -----
-
     def clip(self, samples: np.ndarray) -> Element:
         """A clip at the encoder's rate, cut to the processor's window: a frame per hop, then the conv stride
         and the pooling halve the frames."""
@@ -330,8 +328,6 @@ class Encoder(Stepper):
             grid[0] * grid[1],
             grid,
         )
-
-    # ----- the model -----
 
     def bind(self, b: Binding) -> None:
         from transformers import Qwen2_5OmniAudioEncoderConfig, Qwen2_5OmniVisionEncoderConfig

@@ -9,15 +9,16 @@ import { b64, player, unb64 } from "./audio.js";
 import { canvas, colors, voice, TAU } from "./voice.js";
 
 const $ = (id) => document.getElementById(id);
-const RATE = 24000, FRAME = 1920, PERIOD = FRAME / RATE;
+// What a call sends and hears, until the line says otherwise (`session.created`): PCM16 at 24 kHz, 80 ms a frame.
+const RATE = 24000, FRAME = 1920;
 // How long the browser looks for its own addresses, and then for a way to the server, before the call goes
 // over the WebSocket instead.
 const GATHER_MS = 1500, CONNECT_MS = 6000;
 // The STUN servers the browser finds its public address through: the playground's to say (--ice-server).
 const ICE = fetch("/playground/ice").then((r) => (r.ok ? r.json() : [])).catch(() => []);
 
-// The worklet hands 1920 samples of float at a time; here they become PCM16 and go up as a frame.
-const worklet = `
+// The worklet hands a frame's samples of float at a time; here they become PCM16 and go up as a frame.
+const worklet = (FRAME) => `
 class Frames extends AudioWorkletProcessor {
   constructor() { super(); this.buf = new Float32Array(${FRAME}); this.n = 0; this.skip = 0; this.port.onmessage = (e) => { this.skip += e.data; }; }
   process(inputs) {
@@ -66,7 +67,9 @@ export function call(model) {
 
   // What the server says, on either wire.  `heard` takes the model's voice when it comes as events.
   function said(m, heard) {
-    if (m.type === "session.updated") {
+    // A model that stops speaking when asked says so as its line opens: the page has a button for it.
+    if (m.type === "session.created") $("hush").hidden = !m.session.cancel;
+    else if (m.type === "session.updated") {
       if (m.session.voice && !live) { live = true; reading(over); }  // picked up
     } else if (m.type === "response.output_audio.delta") heard?.(unb64(m.delta));
     else if (m.type === "response.output_audio_transcript.delta") {
@@ -80,7 +83,7 @@ export function call(model) {
   // Over WebRTC: the microphone is a track, the voice a track the browser plays, the events on a data channel.
   async function viaWebRTC() {
     const pc = new RTCPeerConnection({ iceServers: await ICE });
-    line = { close: () => pc.close() };
+    line = { close: () => pc.close(), say: () => {} };
     mic.getTracks().forEach((t) => pc.addTrack(t, mic));
     const events = pc.createDataChannel("oai-events");
     events.onopen = () => events.send(JSON.stringify({ type: "session.update", session: who() }));
@@ -107,7 +110,7 @@ export function call(model) {
     }
     await pc.setRemoteDescription({ type: "answer", sdp: await r.text() });
     try { await connected(pc, CONNECT_MS); } catch (err) { pc.close(); throw new NoWebRTC(err.message); }
-    line = { pc, close: () => { out.srcObject = null; pc.close(); } };
+    line = { pc, close: () => { out.srcObject = null; pc.close(); }, say: (m) => events.send(JSON.stringify(m)) };
     over = "WebRTC";
     watchStats(pc);
   }
@@ -143,22 +146,35 @@ export function call(model) {
     }
   }
 
-  // Over the WebSocket: the microphone in frames of PCM, the voice back in events, played here.
+  // Over the WebSocket: the microphone in frames of PCM, the voice back in events, played here.  The line
+  // says first what it hears at and how much of it a frame is, and what it speaks at; the microphone is heard
+  // in a context of that rate, which need not be the one the voice is played in.
   async function viaWebSocket(why) {
-    const ctx = sound.open();
-    await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([worklet], { type: "application/javascript" })));
+    const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/v1/realtime");
+    const created = await new Promise((done, fail) => {
+      ws.onmessage = (e) => done(JSON.parse(e.data).session || {});
+      ws.onerror = ws.onclose = () => fail(new Error("the line did not open"));
+    });
+    const rate = created.input_audio?.rate || RATE, frame = created.input_audio?.frame || FRAME;
+    const spoken = created.output_audio?.rate || RATE, period = frame / rate;
+    // A frame of the voice for every frame of microphone, or not: only then is one the answer to the other.
+    const paced = rate === spoken;
+    const ctx = new AudioContext({ sampleRate: rate });
+    await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([worklet(frame)], { type: "application/javascript" })));
     const frames = new AudioWorkletNode(ctx, "frames");
     ctx.createMediaStreamSource(mic).connect(frames);
-    const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/v1/realtime");
     line = {
       ws,
       close: () => {
         if (ws.readyState === 1) { ws.send(JSON.stringify({ type: "input_audio_buffer.commit" })); ws.close(); }
+        ctx.close();
       },
+      say: (m) => ws.readyState === 1 && ws.send(JSON.stringify(m)),
     };
+    $("hush").hidden = !created.cancel;
     over = `WebSocket: ${why}. Over a long way it may stutter`;
     let sent = [], heard = 0, before = 0, behind = [];
-    ws.onopen = () => ws.send(JSON.stringify({ type: "session.update", session: who() }));
+    ws.send(JSON.stringify({ type: "session.update", session: who() }));
     frames.port.onmessage = (e) => {
       if (ws.readyState !== 1) return;
       const f = e.data, pcm = new Int16Array(f.length);
@@ -170,13 +186,14 @@ export function call(model) {
       const m = JSON.parse(e.data);
       if (m.type === "session.updated") {
         // The server takes every call's frame on one beat and says when ours wait for it: start them that much later.
-        if (m.session.frame_early_ms) frames.port.postMessage(Math.round(m.session.frame_early_ms * RATE / 1000));
+        if (m.session.frame_early_ms) frames.port.postMessage(Math.round(m.session.frame_early_ms * rate / 1000));
         // It put silence before our audio to cut it to its beat: its frame k ends that much before ours.
-        if (m.session.audio_start_ms != null) before = Math.floor(-m.session.audio_start_ms / 1000 / PERIOD) * PERIOD;
+        if (m.session.audio_start_ms != null) before = Math.floor(-m.session.audio_start_ms / 1000 / period) * period;
       }
       said(m, (pcm) => {
-        sound.play(pcm, RATE);
+        sound.play(pcm, spoken);
         const k = heard++;
+        if (!paced) { if (live) reading(over); return; }
         if (k >= sent.length) return;
         const was = (performance.now() - sent[k]) / 1000 + before;
         behind.push(was); if (behind.length > 25) behind.shift();
@@ -189,7 +206,12 @@ export function call(model) {
 
   async function start() {
     const ctx = sound.open();
-    mic = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+    // With the camera: a video track beside the microphone's, which a model that sees is shown a frame a second of
+    // (over WebRTC; a model that does not see lets it go).
+    const camera = $("camera").checked ? { width: 640, height: 480, frameRate: 5 } : false;
+    mic = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true }, video: camera,
+    });
     micMeter = ctx.createAnalyser();
     micMeter.fftSize = 512;
     ctx.createMediaStreamSource(mic).connect(micMeter);
@@ -208,6 +230,7 @@ export function call(model) {
     sound.close();
     line = mic = micMeter = null;
     $("callBtn").textContent = "Call"; $("callBtn").dataset.on = false; $("you").setAttribute("aria-label", "Call");
+    $("hush").hidden = true;
     reading("&nbsp;");
   }
 
@@ -224,6 +247,8 @@ export function call(model) {
     }
   }
   $("callBtn").onclick = $("you").onclick = toggle;
+  // The model is asked to end what it is saying: it does within the second, and listens.
+  $("hush").onclick = () => line?.say?.({ type: "response.cancel" });
   $("whoBtn").onclick = () => {
     const open = $("who").hidden;
     $("who").hidden = !open; $("whoBtn").setAttribute("aria-expanded", open);

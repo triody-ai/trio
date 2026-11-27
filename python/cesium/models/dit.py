@@ -110,8 +110,6 @@ class Dit(Stepper):
             state_pages=(self.latent_bytes, 1),
         )
 
-    # ----- weights -----
-
     def _shapes(self) -> list[tuple[str, tuple[int, ...]]]:
         c = self.cfg
         d = c.dim
@@ -210,8 +208,6 @@ class Dit(Stepper):
         self.ratio = ratio
         self.generator = torch.Generator(device=b.device)
 
-    # ----- the model -----
-
     def forward(self, x: torch.Tensor, t: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
         """Noise prediction [B, out_channels, H, W] for latents x at timesteps t with labels y."""
         c, w = self.cfg, self.w
@@ -257,8 +253,6 @@ class Dit(Stepper):
         ]
         x0 = (x - (1 - a_t).sqrt() * eps) / a_t.sqrt()
         return a_prev.sqrt() * x0 + (1 - a_prev).sqrt() * eps
-
-    # ----- the step -----
 
     @torch.inference_mode()
     def step(self, steps: list) -> list:

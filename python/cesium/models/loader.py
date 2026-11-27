@@ -90,6 +90,16 @@ def tensors(path: Path, wanted: Container[str] | None = None) -> Iterator[tuple[
                         yield name, sf.get_tensor(name)
 
 
+def rows(path: Path, name: str, at: list[int]) -> torch.Tensor:
+    """Rows `at` of the tensor `name`, the rest of it never read: a few tokens of a table of embeddings."""
+    for f in _files(path):
+        with safe_open(f, framework="pt", device="cpu") as sf:
+            if name in sf.keys():
+                table = sf.get_slice(name)
+                return torch.cat([table[i : i + 1] for i in at])
+    raise KeyError(f"no {name} in {path}")
+
+
 def order(path: Path, wanted: Container[str] | None = None) -> list[str]:
     """The names `tensors` yields, in the order it yields them, from the headers alone."""
     out = []
