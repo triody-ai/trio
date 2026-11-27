@@ -5,8 +5,6 @@ import json
 import sys
 from pathlib import Path
 
-import pytest
-
 spec = importlib.util.spec_from_file_location(
     "resolve_ci_labels", Path(__file__).resolve().parents[2] / ".github" / "scripts" / "resolve_ci_labels.py"
 )
@@ -17,9 +15,9 @@ spec.loader.exec_module(rules)
 UNIT, GPU, H100 = "run-unit-test-ci-only", "run-gpu-ci", "run-on-h100"
 
 
-def test_a_pull_request_with_no_ci_label_is_refused_and_told_which_there_are():
-    with pytest.raises(rules.Refused, match=f"{rules.RUN_LINT_ONLY}.*{UNIT}.*{GPU}"):
-        rules.resolve(["bug"])
+def test_a_pull_request_with_no_ci_label_runs_the_unit_tests_its_change_selects():
+    unlabelled = rules.resolve(["bug"])
+    assert unlabelled.stages == ("unit_test",) and not unlabelled.whole
 
 
 def test_lint_only_satisfies_the_gate_and_runs_no_stage():
@@ -31,11 +29,13 @@ def test_lint_only_satisfies_the_gate_and_runs_no_stage():
 def test_a_stage_runs_only_with_its_label_and_any_stage_brings_the_unit_tests():
     assert rules.resolve([UNIT]).stages == ("unit_test",)
     assert rules.resolve([GPU]).stages == ("unit_test", "gpu")
+    # A stage that was asked for is the whole suite: someone decided the change needs it.
+    assert rules.resolve([UNIT]).whole and rules.resolve([GPU]).whole
 
 
 def test_a_card_label_names_a_card_and_never_a_stage():
-    with pytest.raises(rules.Refused):
-        rules.resolve([H100])
+    alone = rules.resolve([H100])
+    assert alone.stages == ("unit_test",) and H100 in alone.warnings[0]
     ignored = rules.resolve([H100, UNIT])
     assert ignored.stages == ("unit_test",) and H100 in ignored.warnings[0]
     assert rules.resolve([GPU]).pool == rules.POOL
@@ -49,6 +49,7 @@ def test_a_selection_is_handed_to_a_workflow_as_its_outputs():
         "run_unit_test": "true",
         "run_gpu": "false",
         "gpu_pool": json.dumps(list(rules.POOL)),
+        "whole": "true",
     }
 
 
