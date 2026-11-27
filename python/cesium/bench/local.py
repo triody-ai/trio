@@ -284,6 +284,12 @@ def explain(journal, w: Workload, lone: Run, runs: list, cap: list[int], say) ->
     error = ruler.composition_error(predicted[1], cap[1])
     say(f"  replay predicts {predicted[1]} sessions" + ("" if error is None else f" (composition error {error:.0%})"))
     names = journal.names()
+    cost = {names[s]: dict(zip(("batch_s", "row_s", "token_s"), map(float, c))) for s, c in fit(journal).items()}
+    for name, c in cost.items():  # a stepper alone: what to read before and after a change to one
+        say(
+            f"  a batch of {name}: {c['batch_s'] * 1e3:.2f}ms + {c['row_s'] * 1e3:.3f}ms a row "
+            f"+ {c['token_s'] * 1e6:.1f}us a token"
+        )
     if w.truncate is not None:
         from .explain import stopping
 
@@ -295,6 +301,6 @@ def explain(journal, w: Workload, lone: Run, runs: list, cap: list[int], say) ->
         "attribution": attribution,
         "predicted": dict(zip(("tight", "target", "loose"), predicted)),
         "composition_error": error,
-        "cost": {names[s]: dict(zip(("batch_s", "row_s", "token_s"), map(float, c))) for s, c in fit(journal).items()},
+        "cost": cost,
         "least_free_chunks": journal.least_free,
     }

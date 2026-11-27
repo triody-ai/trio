@@ -88,6 +88,11 @@ seconds, and a session that was on time and is late fails them. A change
 to how the scheduler packs or dates a step is checked where there is no
 card.
 
+`cesium bench` says what a batch of each stepper costs (a batch, a row, a
+token), which is what to read before and after a change to one model; and
+it installs with what it imports (httpx), as the MiniCPM-o extra does
+(transformers).
+
 For anyone upgrading: `Engine.submit` and `cesium.plan`, which have warned
 since 0.9.0, are gone. They are `Engine.open` and `cesium.pipeline`.
 

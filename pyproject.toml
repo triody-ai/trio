@@ -19,6 +19,7 @@ dependencies = [
     "pillow>=10",
     "starlette>=0.37",
     "uvicorn[standard]>=0.29",  # uvloop, and the WebSocket library /v1/realtime is served with
+    "httpx>=0.27",  # `cesium bench` measures a server from outside, over HTTP
 ]
 
 [project.optional-dependencies]
@@ -29,7 +30,7 @@ tts = ["snac>=1.2"]
 duplex = ["moshi>=0.2.13", "sentencepiece>=0.2", "aiortc>=1.9,<2", "python-multipart>=0.0.9"]
 # A voice of MiniCPM-o's is read from a recording by two ONNX models of the checkpoint's and torchaudio's
 # filterbanks; its calls come over the same wires as any call's.
-minicpm-o = ["onnxruntime>=1.17", "torchaudio", "aiortc>=1.9,<2", "python-multipart>=0.0.9"]
+minicpm-o = ["onnxruntime>=1.17", "torchaudio", "transformers>=4.45", "aiortc>=1.9,<2", "python-multipart>=0.0.9"]
 h3 = ["diffusers>=0.42.1", "accelerate", "av", "transformers>=5", "python-multipart>=0.0.9"]
 
 [project.scripts]
