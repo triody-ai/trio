@@ -683,14 +683,8 @@ fn truncating_into_a_node_that_reads_pages_refuses_before_rewinding_anything() {
     );
     // The encoder is as it was: done, its output whole; the upstream still runs.
     let session = &s.sessions[&1];
-    assert!(matches!(
-        session.nodes[e],
-        NodeState::Window(Window {
-            consumed: 2,
-            done: true,
-            ..
-        })
-    ));
+    let encoder = session.nodes[e].windowed();
+    assert_eq!((encoder.consumed, encoder.done), (2, true));
     assert_eq!(session.streams[embeds].head(), 2);
     assert_eq!(s.schedule(0).len(), 1);
 }

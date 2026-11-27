@@ -835,14 +835,11 @@ fn running_request_preempts_a_newer_one_when_memory_runs_out() {
     };
     assert_eq!(pages.len(), 5);
     let session = &s.sessions[&2];
-    let NodeState::Autoregressive(Autoregressive {
+    let Autoregressive {
         num_computed_tokens,
         pages,
         ..
-    }) = &session.nodes[0]
-    else {
-        panic!()
-    };
+    } = session.nodes[0].tokens();
     assert_eq!((*num_computed_tokens, pages.len()), (0, 0));
 }
 
@@ -1193,7 +1190,7 @@ fn deadline_propagates_upstream() {
         pipeline: window_pipeline(),
         steppers: vec![0, 1],
         nodes: vec![
-            NodeState::Autoregressive(Autoregressive {
+            NodeState::from(Autoregressive {
                 tokens: vec![1],
                 num_computed_tokens: 1,
                 pages: vec![],
@@ -1209,7 +1206,7 @@ fn deadline_propagates_upstream() {
                 cond: None,
                 done: false,
             }),
-            NodeState::Window(Window {
+            NodeState::from(Window {
                 consumed: 0,
                 stretch: 0,
                 start: 0,
@@ -1240,9 +1237,7 @@ fn deadline_propagates_upstream() {
     session.streams[1]
         .push(Payload::Bytes(vec![0, 0]), 2)
         .unwrap();
-    if let NodeState::Window(Window { consumed, .. }) = &mut session.nodes[1] {
-        *consumed = 2;
-    }
+    session.nodes[1].windowed_mut().consumed = 2;
     // Token 2 goes to the window's step 1, whose output starts at position 2 -> 2 s.
     assert_eq!(s.deadline(&session, 0, 2), Some(2_000_000_000 - 10_000_000));
     assert_eq!(s.deadline(&session, 0, 3), Some(2_000_000_000 - 10_000_000));
@@ -1293,32 +1288,24 @@ fn truncate_rolls_back_generation_and_consumers() {
     }
     s.drain_events(0);
     let session = &s.sessions[&1];
-    let NodeState::Autoregressive(Autoregressive { generated, .. }) = &session.nodes[0] else {
-        panic!()
-    };
-    assert!(*generated >= 3, "generated {generated}");
+    let generated = session.nodes[0].tokens().generated;
+    assert!(generated >= 3, "generated {generated}");
     s.truncate(1, 0, 1).unwrap();
     let session = &s.sessions[&1];
-    let NodeState::Autoregressive(Autoregressive {
+    let Autoregressive {
         tokens,
         generated,
         num_computed_tokens,
         done,
         ..
-    }) = &session.nodes[0]
-    else {
-        panic!()
-    };
+    } = session.nodes[0].tokens();
     assert_eq!(
         (tokens.as_slice(), *generated, *done),
         ([1, 2, 3, 5].as_slice(), 1, false)
     );
     assert!(*num_computed_tokens <= 4);
     assert_eq!(session.streams[0].head(), 1);
-    let NodeState::Window(Window { consumed, .. }) = &session.nodes[1] else {
-        panic!()
-    };
-    assert_eq!(*consumed, 0);
+    assert_eq!(session.nodes[1].windowed().consumed, 0);
     assert_eq!(session.streams[1].head(), 0);
     // Generation resumes from the kept token.
     let l = s.schedule(0);
@@ -1354,12 +1341,7 @@ fn a_window_rolled_back_reads_again_from_the_stride_its_input_was_cut_in() {
         HashMap::new(),
     )
     .unwrap();
-    let read = |s: &Scheduler| {
-        let NodeState::Window(Window { consumed, .. }) = &s.sessions[&1].nodes[1] else {
-            panic!()
-        };
-        *consumed
-    };
+    let read = |s: &Scheduler| s.sessions[&1].nodes[1].windowed().consumed;
     for _ in 0..32 {
         if read(&s) == 6 {
             break;

@@ -91,7 +91,7 @@ fn call_with(heard: u64, steps: u32) -> (Scheduler, ClassId, usize) {
 
 /// The pages of KV the voice of the call holds.
 fn voice_pages(s: &Scheduler) -> usize {
-    let voice = s.sessions[&1].nodes[2].autoregressive().unwrap();
+    let voice = s.sessions[&1].nodes[2].tokens();
     voice.pages.len()
 }
 
@@ -591,7 +591,7 @@ fn a_piece_said_several_codes_a_batch_stops_where_less_is_said_than_asked() {
     );
     // Seven codes said and seven computed, the last among them: it was the input of the step that said
     // nothing, and is not run again.
-    let voice = s.sessions[&1].nodes[2].autoregressive().unwrap();
+    let voice = s.sessions[&1].nodes[2].tokens();
     assert_eq!(voice.tokens, vec![-1, 11, 12, 13, 14, 15, 16, 17]);
     assert_eq!(voice.num_computed_tokens, 8);
     // The next element is read after them, and a piece of one code and then none is a piece like any other.
@@ -601,7 +601,7 @@ fn a_piece_said_several_codes_a_batch_stops_where_less_is_said_than_asked() {
         run(&mut s, &mut script),
         vec![(vec![-1], 8, 1), (vec![21], 9, 4)]
     );
-    let voice = s.sessions[&1].nodes[2].autoregressive().unwrap();
+    let voice = s.sessions[&1].nodes[2].tokens();
     assert_eq!((voice.tokens.len(), voice.num_computed_tokens), (10, 10));
 }
 
@@ -636,11 +636,7 @@ fn stream(s: &Scheduler, name: &str) -> usize {
 
 /// The pages of KV the lm of the call holds.
 fn lm_pages(s: &Scheduler) -> usize {
-    s.sessions[&1].nodes[1]
-        .autoregressive()
-        .unwrap()
-        .pages
-        .len()
+    s.sessions[&1].nodes[1].tokens().pages.len()
 }
 
 #[test]
