@@ -114,17 +114,12 @@ async def call(pcm16: bytes):  # 24 kHz, mono, 16-bit
 
 ## Request parameters
 
-All of them are in the first message, `session.update`, under `session`.
-
-| Field | Default | |
-|---|---|---|
-| `voice` | the first the checkpoint ships (`NATF2` if it ships none) | One of the checkpoint's voices. `GET /v1/models` lists them. |
-| `instructions` | `""` | Who the model is: its role prompt. |
-| `temperature` | 0.7 | The text's sampling temperature. |
-
-Audio in and out is PCM16, 24 kHz, mono, base64. A frame is 1920 samples,
-80 ms. A client may send audio in pieces of any size; the server cuts the
-frames.
+The three fields of `session.update`, which
+[What the client sends](../serving/api.md#what-the-client-sends) has, with the audio's
+format and how its frames are cut. What is this model's: `voice` is
+`NATF2` where the checkpoint ships no voices, `instructions` is the
+model's role prompt, and `temperature` is the temperature its text is
+sampled at.
 
 ## How many sessions
 
@@ -194,10 +189,11 @@ cesium bench personaplex                              # or one of its own: stop 
   One more reason to set `--sessions` to what the machine keeps on time,
   not to what it fits. A call with the voice and the instructions of one
   before it finds that call's prompt computed, and reads none of it.
-- A call that sends no audio for five minutes is hung up on
-  (`--idle-timeout`), and so is one that has stopped reading what the
-  model says. A call may last as long as it likes unless the server sets
-  `--max-session-seconds`.
+- A call that sends no audio for five minutes is told `idle` and hung up
+  on (`--idle-timeout`). One that has stopped reading what the model says
+  is hung up on without being told. Either way the socket closes with
+  1008 ([A call's errors](../serving/api.md#a-calls-errors)). A call may last as long
+  as it likes unless the server sets `--max-session-seconds`.
 - The model speaks, and may be spoken over, and that is all it does: the
   line says so when it opens (`session.created`, `capabilities`).
   `response.cancel` is refused, `not_supported`: the model yields on its

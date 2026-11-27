@@ -75,13 +75,10 @@ for i, image in enumerate(made.data):
 
 ## Request parameters
 
-For `/v1/images/generations`:
-
-| Field | Default | |
-|---|---|---|
-| `prompt` | | An ImageNet class index, 0 to 999, as a number or a string of one. |
-| `n` | 1 | How many pictures. They are denoised together. |
-| `seed` | none | Picture `i` of the request is drawn from `seed + i`. Without one, from the server's own generator: not repeatable. |
+Those of [`/v1/images/generations`](../serving/api.md#v1imagesgenerations): `prompt`,
+`n` and `seed`. What that page leaves unsaid of this model: the prompt is a
+class index from 0 to 999, as a number or a string of one, and the `n`
+pictures of a request are denoised together.
 
 The size is the checkpoint's (256×256 for DiT-XL-2-256). The steps and the
 guidance scale are the server's, set when it starts.

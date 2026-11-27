@@ -97,17 +97,15 @@ with wave.open("answer.wav", "wb") as wav:
 
 ## Request parameters
 
+Those of [`/v1/chat/completions`](../serving/api.md#v1chatcompletions), with these
+differences:
+
 | Field | Default | |
 |---|---|---|
-| `messages` | | OpenAI's chat messages. Text only. |
-| `modalities` | text | `["text", "audio"]` for a spoken answer. |
-| `audio.voice` | `Ethan` | One of the checkpoint's voices; `GET /v1/models` lists them. Case does not matter. |
-| `audio.format` | `wav` | `wav` or `pcm16`. The audio is 24 kHz, mono, 16-bit. |
-| `stream` | `false` | Server-sent events: text and audio as they are made. |
+| `messages` | | Text only: a clip, a picture or a video part is refused. |
+| `audio.voice` | `Ethan` | The server lists it first, whatever the checkpoint's order. Case does not matter. |
 
-`max_tokens`, `temperature`, `top_p`, `top_k`, `stop` and `ignore_eos` are
-as for the [text models](llm.md#request-parameters), and are the thinker's:
-the talker keeps its own sampling. `stop` is for text answers only.
+The sampling fields are the thinker's: the talker keeps its own sampling.
 
 ## How many sessions
 

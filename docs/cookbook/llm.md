@@ -56,21 +56,12 @@ cesium generate Qwen/Qwen2.5-0.5B-Instruct --chat --prompt "Hello!"
 
 ## Request parameters
 
-For `/v1/chat/completions` and `/v1/completions`:
-
-| Field | Default | |
-|---|---|---|
-| `messages` | | Chat: OpenAI's messages, through the checkpoint's chat template. |
-| `prompt` | | Completions: a string, or a list of token ids. |
-| `stream` | `false` | Server-sent events, a chunk a piece of text. |
-| `max_tokens` | 256, or what the context has room for | Also `max_completion_tokens`. |
-| `temperature` | 1.0 | 0 is greedy. |
-| `top_p` | 1.0 | |
-| `top_k` | off | |
-| `stop` | none | A string or a list of them. |
-| `ignore_eos` | `false` | Keep generating past the end token. |
-
-The `model` field is not read: a server serves one model.
+Those of [`/v1/chat/completions`](../serving/api.md#v1chatcompletions) and
+[`/v1/completions`](../serving/api.md#v1completions), with nothing of a text model's
+that differs from what is said there. `modalities` and `audio` ask for
+speech, which a text model refuses. Two things that page leaves unsaid:
+chat messages go through the checkpoint's chat template, and `ignore_eos`
+keeps generating past the end token.
 
 ## How many sessions
 

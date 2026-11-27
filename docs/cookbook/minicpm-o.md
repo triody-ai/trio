@@ -92,13 +92,14 @@ remembers about a seventh as many seconds.
 
 ## Request parameters
 
-All of them are in the first message, `session.update`, under `session`.
+The three fields of `session.update`, which
+[What the client sends](../serving/api.md#what-the-client-sends) has. What is this
+model's:
 
 | Field | Default | |
 |---|---|---|
-| `voice` | `HT_ref_audio` | One of the checkpoint's reference recordings (`assets/*.wav`). `GET /v1/models` lists them. |
-| `instructions` | `Streaming Omni Conversation.` | Who the model is: its system prompt. |
-| `temperature` | 0.7 | The text's sampling temperature. |
+| `voice` | `HT_ref_audio` | One of the checkpoint's reference recordings (`assets/*.wav`). |
+| `instructions` | `Streaming Omni Conversation.` | Its system prompt. |
 
 ## What was measured
 
