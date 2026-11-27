@@ -1,5 +1,5 @@
 """A workload is a file: which sessions, what each is given and when, where it is truncated, and the clock of
-every stream it reads (plan/BENCH.md: Workload 是数据).  It has no concept a session lacks."""
+every stream it reads (plan/BENCH.md: Workloads).  It has no concept a session lacks."""
 
 from __future__ import annotations
 

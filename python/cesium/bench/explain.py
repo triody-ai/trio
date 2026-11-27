@@ -1,4 +1,4 @@
-"""Attribution: where the time before a position went, node by node (plan/BENCH.md: 归因).
+"""Attribution: where the time before a position went, node by node (plan/BENCH.md: Attribution).
 
 There is one scheduler and one clock, so the time from a session opening to a position leaving the engine is
 cut into pieces that touch: a node computing, or a node waiting to be scheduled.  A node's wait for input is

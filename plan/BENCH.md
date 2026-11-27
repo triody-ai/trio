@@ -1,250 +1,315 @@
 # Benchmark
 
-2026-11-10 · 设计稿。实现到哪一步见文末「实现」
+2026-11-10 · Design draft. How much of it is built is in "Implementation" at the end.
 
-## 一句话
+## Summary
 
-**尺子只量一样东西：每个位置什么时候到。** 其余的数都是这份记录的读法。
+The ruler measures one thing: when each position arrives. Every other number is a
+reading of that record.
 
-能被量的才能被优化。量得准、量得便宜、各层互不干扰，决定了两件事：这个引擎能被
-优化到多远，以及它到那里有多快。所以 benchmark 不是引擎旁边的脚本，是引擎的一
-部分，和调度器一样要有数据结构、有规则、有测试。
+Only what is measured can be optimized. How far the engine can be optimized, and how
+fast it gets there, depends on measurements that are accurate, cheap, and independent
+from layer to layer. So the benchmark is part of the engine, not a script beside it.
+Like the scheduler, it has data structures, rules and tests.
 
-## 现状
+## State before this design
 
-想法已经在了，散在三处，三种形状：
+The ideas already existed, in four places and four shapes:
 
-- `bench/load.py`：TTFT、TPOT、吞吐，对任何 OpenAI 兼容的 server。
-- `bench/pipelines.py`：首字、首音、RTF，走真 HTTP。
-- `bench/h3/`、`bench/results/personaplex/`：按时钟数准时和迟到（「128 路没有一帧
-  迟到」）。
-- `plan/ROADMAP.md` 的「Goodput at a latency target」：每张卡守住目标的流数。
+- `bench/load.py`: TTFT, TPOT and throughput against any OpenAI-compatible server.
+- `bench/pipelines.py`: first text, first audio and RTF, over real HTTP.
+- `bench/h3/` and `bench/results/personaplex/`: on-time and late positions counted
+  against a clock ("128 sessions, not one frame late").
+- "Goodput at a latency target" in `plan/ROADMAP.md`: the number of streams a card
+  keeps on target.
 
-每个脚本自己起 server、自己定指标、自己写结果。数字是单次运行，10% 以内算噪声。
-调度器没有回放，时间花在哪一层要靠人读 trace。
+Each script started its own server, defined its own metrics and wrote its own results.
+Numbers were single runs, and differences under 10% were noise. The scheduler had no
+replay, so finding which layer the time went to meant reading a trace by hand.
 
-## 一份记录
+## The record
 
-客户端对它读的每条流，记下每个位置到达的时间。只有这个。
+For every stream it reads, the client writes down the time each position arrives.
+Nothing else.
 
 ```json
 {"session": 17, "stream": "code2wav.audio", "pos": 4800, "t": 1.2731}
 ```
 
-一次到达带来不止一个位置时（一块音频），记第一个位置，另加 `"n"`：这一块里最
-早到期的就是它。
+When one arrival brings several positions (a chunk of audio), the record holds the
+first position and adds `"n"`. The first position is the earliest one due in the chunk.
 
-`t` 是客户端的钟，从 session 打开算起。流的时钟（`start`、`rate`、`lead`）写在
-workload 里，不在记录里：同一份记录可以对着不同的时钟读。
+`t` is on the client's clock, in seconds from the session opening. The stream's clock
+(`start`, `rate`, `lead`) is in the workload, not in the record, so the same record can
+be read against different clocks.
 
-没有时钟的流（给人读的文字）由 workload 给一个：一对 TTFT 和 TPOT 的目标就是一
-个时钟，`start` 是前者，`rate` 是后者的倒数。行业里的 goodput（DistServe、
-`vllm bench serve --goodput`、MLPerf Server）就是这件事。
+A stream without a clock (text for a person to read) gets one from the workload: a pair
+of TTFT and TPOT targets is a clock, with `start` the TTFT target and `rate` the inverse
+of the TPOT target. This is what the industry calls goodput (DistServe,
+`vllm bench serve --goodput`, MLPerf Server).
 
-## 两种读法
+## Readings
 
-**新的**，用 cesium 自己的词：
+The same record is read two ways.
 
-| 读数 | 定义 |
+**New readings**, in cesium's own terms:
+
+| Reading | Definition |
 |---|---|
-| 迟到 | `t − (start + pos / rate)`，每个位置一个，报 p50 / p95 / p99 |
-| 准时的 session | 没有一个位置迟到超过容差的 session |
-| 容量 | 一台机器上准时 session 的最大数目。**这是唯一对外的数** |
+| Lateness | `t − (start + pos / rate)`, one per position, reported as p50 / p95 / p99 |
+| On-time session | A session with no position later than the tolerance |
+| Capacity | The largest number of on-time sessions on one machine. **This is the only number published** |
 
-**旧的**，从同一份记录读出来，定义逐字照 `vllm bench serve`：
+**Old readings**, from the same record, with definitions copied word for word from
+`vllm bench serve`:
 
-| 读数 | 定义 |
+| Reading | Definition |
 |---|---|
-| TTFT | 第一个带内容的位置的 `t` |
-| ITL | 相邻位置的间隔 |
-| TPOT | `(最后一个 t − TTFT) / (位置数 − 1)` |
-| E2EL | 最后一个位置的 `t` |
-| RTF | 生成用时 / 音频时长 |
-| 首音 | 音频流位置 0 的 `t` |
+| TTFT | `t` of the first position with content |
+| ITL | Interval between adjacent positions |
+| TPOT | `(last t − TTFT) / (positions − 1)` |
+| E2EL | `t` of the last position |
+| RTF | Generation time / audio duration |
+| First audio | `t` of position 0 of the audio stream |
 
-旧指标不删。它们是旧世界到新世界的桥：别人拿自己的工具对着 cesium 跑，数字要对得
-上。定义照抄 vLLM 而不是自己写，因为这些名字本来就不通用（AIPerf 的 ITL 是 vLLM
-的 TPOT，GuideLLM 的 TPOT 含首 token），再多一套只会更乱。
+The old readings stay. They connect cesium to existing tools: someone who runs their
+own tool against cesium should get matching numbers. The definitions are copied from
+vLLM rather than written anew because these names already mean different things in
+different tools (AIPerf's ITL is vLLM's TPOT; GuideLLM's TPOT includes the first
+token). Another set of definitions would only add confusion.
 
-全双工的两个数也是读法：响应延迟是用户停止说话到模型音频下一个位置的时间，停止
-延迟是 `truncate` 发出到最后一个位置到达的时间。
+The two full-duplex numbers are readings too. Response delay is the time from the user
+stopping speaking to the next position of the model's audio. Stop delay is the time
+from `truncate` being sent to the last position arriving.
 
-## 尺子分层
+## Layers
 
-客户端的钟下结论，引擎的钟做解释。每一层有自己的 oracle（改对了没有）和自己的尺
-子（快了没有），在自己那层就能跑完。
+The client's clock decides the result; the engine's clock explains it. Each layer has
+its own oracle (is the change correct?) and its own ruler (is it faster?), and both run
+within that layer.
 
-| 层 | oracle | 尺子 | 要 GPU |
+| Layer | Oracle | Ruler | Needs a GPU |
 |---|---|---|---|
-| kernel | 对 torch reference | 给定形状下每次调用的毫秒数 | 要，几秒 |
-| stepper | 对 transformers 逐 token 相同（小随机模型） | 单步代价 | 正确性在 CPU 上 |
-| scheduler | 单测；小模型上换调度输出不变 | 回放一份 trace 的迟到 | 不要 |
-| page | 页搬走再取回逐 bit 相同 | 内存吃紧时回放的迟到 | 不要 |
-| 端到端 | 各 pipeline 的输出检查 | 容量 | 要 |
+| kernel | Matches the torch reference | Milliseconds per call at given shapes | Yes, seconds |
+| stepper | Token-exact against transformers (tiny random models) | Cost of one step | Correctness runs on CPU |
+| scheduler | Unit tests; changing the schedule does not change outputs on tiny models | Lateness of a replayed trace | No |
+| page | A page moved out and back is bit-identical | Lateness of a replay under memory pressure | No |
+| end to end | Each pipeline's output checks | Capacity | Yes |
 
-三样东西把各层接起来，都还没有：
+Three things connect the layers. At the time of writing none of them existed.
 
-- **归因**。引擎按节点记每个位置的时间花在哪：等输入、等调度、在算。只有一个调
-  度器、一个钟，所以各段之和应当等于客户端的迟到减去网络。vLLM 的分段和端到端用
-  的不是同一个钟，加不起来；这里要加得起来，并且有测试守着。
-- **回放**。代价是按步可加的（`cost.rs`）。录一份 trace（每步的代价、流的到达和
-  截断），调度器就能在 CPU 上确定地重放，几秒一轮。
-- **组合误差**。用各层的数预测容量（单步代价进回放），再和 GPU 上实测的容量比。
-  差得小，这一层的优化才真的能和别的层叠加。正交不靠声明，靠这个数。
+### Attribution
 
-## 三种优化
+The engine records, per node, where the time before each position went: waiting for
+input, waiting to be scheduled, or computing. There is one scheduler and one clock, so
+the pieces should sum to the client's lateness minus the network. vLLM's per-stage
+times and its end-to-end times use different clocks and do not add up. Here they must
+add up, and a test checks it.
 
-任何优化只落在一处，判据是它能不能用四个数据结构说出来。
+### Replay
 
-| 种类 | 改的是什么 | 接口 | 例子 |
+Cost is additive per step (`cost.rs`). With a recorded trace (each step's cost, the
+streams' arrivals and truncations), the scheduler can replay the run deterministically
+on a CPU, in seconds per run.
+
+### Composition error
+
+Predict capacity from the layers' numbers (the step costs fed into a replay), then
+compare it with the capacity measured on a GPU. When the difference is small, an
+optimization in one layer really does add to optimizations in the others. Layers are
+shown to be independent by this number, not by assertion.
+
+## Three kinds of optimization
+
+Every optimization lands in exactly one place. The test is whether it can be described
+in terms of the four data structures.
+
+| Kind | What changes | Interface | Examples |
 |---|---|---|---|
-| 步更便宜 | 单步代价 | 代价模型 | kernel、CUDA graph、算子融合 |
-| 决定更好 | 顺序和去留 | 回放 | 调度策略、页的淘汰和分级、多机放置 |
-| 形状不同 | 节点和流 | pipeline | 投机解码、级联、提前退出 |
+| Cheaper steps | Cost of a step | Cost model | Kernels, CUDA graphs, operator fusion |
+| Better decisions | Order, and what is kept or dropped | Replay | Scheduling policy, page eviction and tiering, multi-machine placement |
+| Different shape | Nodes and streams | Pipeline | Speculative decoding, cascades, early exit |
 
-说不出来的，是数据结构要改，那是设计，不是优化，不进优化循环。往调度器里加一个
-认识模型的分支来换分数，是这套规则要挡住的头一件事。
+If a change cannot be described this way, the data structures need to change. That is
+design work, not optimization, and it does not go through the optimization loop. The
+first thing these rules exist to stop is a branch in the scheduler that knows about a
+model, added to improve a score.
 
-会改变输出的手段（量化、蒸馏、减少去噪步数）不属于上面任何一种：它换了模型。结
-果单独成行，标明，不和输出不变的优化排在一起。
+Techniques that change the output (quantization, distillation, fewer denoising steps)
+are none of the three kinds: they change the model. Their results go in a separate,
+labeled row, never ranked alongside optimizations that keep the output the same.
 
-## Workload 是数据，也是路线图
+## Workloads
 
-一个 workload 是一份文件：有哪些 session，每个 session 的输入流在什么时候给什么，
-在哪里截断，输出流的时钟是什么。它用的就是 session 自己的词，没有新概念。
+A workload is a file. It lists the sessions; for each session, what its input streams
+are given and when, where it is truncated, and the clocks of its output streams. It
+uses the session's own terms and adds no new concepts.
 
-没有对应 workload 的技术显不出收益，也就不会有人去做：
+A technique with no matching workload shows no benefit, so nobody works on it. The
+workloads therefore also act as the roadmap:
 
-| 想让人优化的方向 | 需要的 workload |
+| Direction to optimize | Workload it needs |
 |---|---|
-| 首音、RTF | 现有的问答（已有） |
-| 打断 | 带 `truncate` 的对话 |
-| 页的分级 | 很多 session，大部分时间空闲 |
-| 投机解码 | 真实文本分布（随机 token 的接受率是假的） |
-| 多机放置 | 多机的到达 trace |
+| First audio, RTF | The existing question-and-answer workload (exists) |
+| Barge-in | Conversations with `truncate` |
+| Page tiering | Many sessions, idle most of the time |
+| Speculative decoding | A realistic text distribution (acceptance rates on random tokens are meaningless) |
+| Multi-machine placement | Multi-machine arrival traces |
 
-所以加一个 workload 就是宣布一个方向。到达默认是开环的（按时间到，不等上一个完
-成），闭环的固定并发会把排队藏起来。
+Adding a workload announces a direction. Arrivals are open-loop by default (sessions
+arrive on a schedule and do not wait for earlier ones to finish). A closed loop with
+fixed concurrency hides queueing.
 
-## 尺子不能被改
+## Rules that keep the ruler honest
 
-- **尺子在引擎外**。结论只认客户端从线上字节读到的时间。引擎自报的数只用来解释。
-- **评分用 main 的尺子**。跑的是 main 的 `bench/` 对候选的引擎；一个改动不能同时
-  改尺子和被量的东西。
-- **只跑默认配置**。bench 不覆盖 `serve` 的默认值，量到的就是用户得到的。
-- **缓存跨 session 打散，session 内保留**。页是按内容索引的，重复的 prompt 会让
-  重跑白白变快。每个 session 的首个输入带一个唯一标记；多轮内的复用是真实收益，
-  留着。另加一个审计：同一输入重发，快得超过容差就是不对。
-- **输出要对得上**。性能运行里抽样的输出要和单独跑的一致；流式必须是真实有序的
-  增量，攒完一次吐不算。
-- **预算只报告，不设门槛**。启动时间、峰值页数、每步代价和结果一起写出来。优化
-  是取舍，取舍要看得见。
-- **重复可选**。`--repeats N`，默认 1，结果里记 n 和每次的值。单次运行的差异在
-  10% 以内不下结论。要跑自动化的优化循环时，重复次数由任务定，开工前先同版本对
-  跑一次量出噪声底。
+- **The ruler is outside the engine.** Results come only from the times the client
+  reads off the bytes on the wire. Numbers the engine reports about itself are used
+  only to explain.
+- **Scoring uses main's ruler.** A candidate engine is measured with `bench/` from
+  main. A change cannot modify both the ruler and what it measures.
+- **Default configuration only.** The benchmark does not override the defaults of
+  `serve`, so what it measures is what users get.
+- **Caches are defeated across sessions and kept within a session.** Pages are indexed
+  by content, so a repeated prompt would make a rerun faster for no real reason. The
+  first input of each session carries a unique marker. Reuse within a multi-turn
+  session is a real benefit and is kept. An extra audit resends the same input; if it
+  comes back faster than the tolerance allows, something is wrong.
+- **Outputs must match.** Outputs sampled during a performance run must equal the same
+  requests run alone. Streaming must be real, ordered increments; buffering everything
+  and sending it at once does not count.
+- **Budgets are reported, not enforced.** Startup time, peak pages and per-step cost
+  are written out with the result. An optimization is a trade-off, and the trade-off
+  must be visible.
+- **Repeats are optional.** `--repeats N`, default 1; the result records n and each
+  run's value. Differences under 10% between single runs are not conclusions. For an
+  automated optimization loop, the task sets the number of repeats, and the noise floor
+  is measured first by running the same version twice.
 
-## 贡献者怎么走
+## How a contributor works
 
-以「把某个模型的首音降下来」为例：
+Example: lowering a model's time to first audio.
 
-1. `cesium bench <pipeline>`：得到数和归因表。
-2. 归因表说是哪一层，去那一层。
-3. 在那一层迭代，用那一层的 oracle 和尺子。调度和页这两层不要 GPU。
-4. 把新的单步代价或新的策略放进回放，得到预计的容量；在 GPU 上跑一次确认。
-5. 一个 PR 只动一层，附前后两份结果（带 commit 和硬件）。评审看三样：那层的
-   oracle、那层的数、别的 pipeline 有没有退。
+1. Run `cesium bench <pipeline>` to get the numbers and the attribution table.
+2. The attribution table names the layer; go to that layer.
+3. Iterate in that layer with its oracle and its ruler. The scheduler and page layers
+   need no GPU.
+4. Put the new step cost or the new policy into replay to get a predicted capacity;
+   confirm it with one GPU run.
+5. A PR touches one layer and includes results from before and after (with commit and
+   hardware). Review checks three things: that layer's oracle, that layer's numbers,
+   and whether other pipelines regressed.
 
-给人的这五步和给自动化优化循环的任务是同一份：一个任务就是 pipeline、workload、
-要动的读数、允许编辑的那一层的路径。
+These five steps for a person are also the task given to an automated optimization
+loop: a task is a pipeline, a workload, the reading to move, and the path of the one
+layer it may edit.
 
-## 第一眼
+## What a user sees first
 
-- README 首屏一个数，和复现它的那一条命令。
-- 入口只有一个：`cesium bench <pipeline>`，和 `cesium explain` 并列，零配置。
-- 输出先是一行（模型、硬件、容量），再是归因表，再是旧指标。
-- 结果是一个 JSON：记录、读数、workload 的哈希、commit、硬件、引擎的配置。同一
-  个格式，谁跑的都能并排比。
-- 所有读数的定义只在一处（本文件），代码里引用它。
+- One number on the first screen of the README, and the one command that reproduces it.
+- One entry point: `cesium bench <pipeline>`, next to `cesium explain`, with no
+  configuration.
+- Output is one line first (model, hardware, capacity), then the attribution table,
+  then the old readings.
+- The result is one JSON file: the records, the readings, the workload's hash, the
+  commit, the hardware and the engine's configuration. Results in this format can be
+  compared side by side whoever ran them.
+- Every reading is defined in one place (this file), and the code cites it.
 
-## 先要改的
+## Changes needed first
 
-- **采样按 session 播种**。自回归采样现在整批共用一个 generator
-  （`kernels/sample.py`、`qwen3_omni.py`），同批有谁会改变掷出的结果；
-  `qwen_omni.py` 里还有一处没播种的 `randn`。H3 已经按 session 播种，照它改。没
-  有这一条，「换调度输出不变」在小模型上也测不了。
-- **投机解码要一条反馈边**。draft 要从 target 接受的位置接着写，这是环，
-  `pipeline.rs` 现在拒绝环；截断也只能由客户端发起。DESIGN.md 说过被拒绝的投机
-  就是截断，这里是把它做完。
-- **页的第三个去处**。现在只有留着和淘汰后重算。分级是降到慢一级的 arena，取回
-  有搬运代价，调度器比较重算和取回哪个便宜。
+- **Seed sampling per session.** At the time of writing, autoregressive sampling used
+  one generator for the whole batch (`kernels/sample.py`, `qwen3_omni.py`), so which
+  other sessions shared the batch changed the draws; `qwen_omni.py` also had an
+  unseeded `randn`. H3 already seeded per session, and the rest should follow it.
+  Without this, "changing the schedule does not change outputs" cannot be tested even
+  on tiny models.
+- **A feedback edge for speculative decoding.** The draft model must continue from the
+  positions the target accepted. That is a cycle, and `pipeline.rs` rejects cycles;
+  truncation can also only come from the client. DESIGN.md says a rejected speculation
+  is a truncation; this finishes that idea.
+- **A third place for pages.** Today a page is either kept or evicted and recomputed
+  later. Tiering moves it to a slower arena; bringing it back costs a copy, and the
+  scheduler chooses whichever of recomputing and copying back is cheaper.
 
-后两条是各自的设计，不在这份文档的范围里；列在这里是因为它们决定了哪些 workload
-现在加了也没用。
+The last two are designs of their own and outside this document. They are listed
+because until they exist, the workloads that would exercise them are useless.
 
-## 顺序
+## Order
 
-1. 记录的格式和两种读法，`cesium bench`，四个脚本并进来。
-2. 采样按 session 播种，小模型上的调度不变性测试。
-3. 归因，和「各段之和等于迟到」的测试。
-4. 调度器回放。
-5. 组合误差。
-6. 缓存打散和重复输入的审计。
-7. `--repeats`。
-8. 带截断的 workload 和全双工的两个读数。
+1. The record format and its two readings, `cesium bench`, and the four scripts merged
+   into it.
+2. Per-session seeding, and a test that the schedule does not change outputs on tiny
+   models.
+3. Attribution, and a test that the pieces sum to the lateness.
+4. Scheduler replay.
+5. Composition error.
+6. Cache defeating and the repeated-input audit.
+7. `--repeats`.
+8. Workloads with truncation, and the two full-duplex readings.
 
-前五步做完，才值得给自动化优化循环写第一个任务。
+Only after the first five steps is it worth writing the first task for an automated
+optimization loop.
 
-## 实现
+## Implementation
 
-| 顺序 | 在哪 | 状态 |
+| Step | Where | Status |
 |---|---|---|
-| 1 记录、两种读法、`cesium bench` | `cesium/bench/ruler.py`、`workload.py`、`client.py`、`local.py` | 有。`bench/load.py`、`bench/pipelines.py` 并进了 client，云上的对比脚本改用它（没在云上重跑过）。`pipelines.py image` 成了 `image` workload（一张图是一个位置）。`bench/h3/` 的两个场景还在进程里驱动引擎（它们演示的是客户端交给调度器的 deadline，`/v1/videos` 还不带），但「迟到」读的是尺子的定义，不再自己定 |
-| 2 采样按 session 播种 | `cesium/batch.py` 的 `uniform`：一次抽样由（session、位置、第几次）命名，没有状态 | 有，`tests/test_bench.py` 守着 |
-| 3 归因 | `cesium/journal.py` 记，`cesium/bench/explain.py` 读 | 有。三栏：等输入（上游各节点用掉的）、等调度、在算；后两栏之和等于总时间 |
-| 4 回放 | `cesium/bench/replay.py` | 有。节点之间传页的 pipeline（thinker 给 talker 的向量）也能回放，小的 qwen-omni 上逐位置对得上 |
-| 5 组合误差 | `ruler.composition_error`，`cesium bench` 每次都报 | 有 |
-| 6 缓存打散、重复输入的审计 | `Workload.sessions`、`local.audit` | 有 |
-| 7 `--repeats` | `cesium bench --repeats N` | 有 |
-| 8 截断、全双工的两个读数 | `workloads/barge-in.json`、`workloads/call.json`、`client.call`、`ruler.response_delay`、`ruler.stop_delay` | 有。通话走 `/v1/realtime`，截断是话筒停下、线不挂，停止延迟由客户端读。HTTP 的截断是断开连接，客户端读到 0，引擎多跑了多久由 journal 报（`explain.stopping`）。模型每帧都出声，静音也是一帧，所以响应延迟读的是话筒停下之后第一帧有声的（客户端按幅度分，`voice` 流）。两个读数都只对着假的 realtime 服务器测过：话筒喂的是底噪不是人声，真模型上要换成一段录音 |
+| 1 Record, two readings, `cesium bench` | `cesium/bench/ruler.py`, `workload.py`, `client.py`, `local.py` | Done. `bench/load.py` and `bench/pipelines.py` were merged into the client, and the cloud comparison scripts use it (not rerun in the cloud since). `pipelines.py image` became the `image` workload (one image is one position). The two scenarios in `bench/h3/` still drive the engine in-process (they show the scheduler a deadline the client hands over; `/v1/videos` has since taken a `deadline` too), but their lateness is the ruler's definition, not their own |
+| 2 Per-session seeding | `uniform` in `cesium/batch.py`: a draw is named by (session, position, draw number), with no state | Done; tested in `tests/bench/test_bench.py` |
+| 3 Attribution | Recorded by `cesium/journal.py`, read by `cesium/bench/explain.py` | Done. Three columns: waiting for input (what the upstream nodes took), waiting to be scheduled, and computing; the last two sum to the total |
+| 4 Replay | `cesium/bench/replay.py` | Done. Pipelines that pass pages between nodes (the thinker's vectors to the talker) replay too, and match position by position on a tiny qwen-omni |
+| 5 Composition error | `ruler.composition_error`, reported by every `cesium bench` | Done |
+| 6 Cache defeating, repeated-input audit | `Workload.sessions`, `local.audit` | Done |
+| 7 `--repeats` | `cesium bench --repeats N` | Done |
+| 8 Truncation and the two full-duplex readings | `workloads/barge-in.json`, `workloads/call.json`, `client.call`, `ruler.response_delay`, `ruler.stop_delay` | Done. A call goes over `/v1/realtime`; truncation is the microphone stopping while the line stays open, and the client reads the stop delay. Over HTTP, truncation is closing the connection: the client reads 0, and the journal reports how much longer the engine ran (`explain.stopping`). The model makes sound in every frame (silence is a frame too), so response delay is read at the first voiced frame after the microphone stops (the client classifies frames by amplitude, as the `voice` stream). Both readings have only been tested against a fake realtime server: the microphone is fed background noise, not speech, and a real model needs a recording instead |
 
-尺子在 `python/cesium/bench/` 而不是仓库根的 `bench/`：`cesium bench` 要能从装好的包里
-跑。`ruler`、`workload`、`client` 三个文件不 import 引擎，有测试守着；它们可以整个
-目录拷去量别的引擎（`python -m cesium.bench.client --url ...`）。
+The ruler lives in `python/cesium/bench/`, not in the repository's top-level `bench/`,
+because `cesium bench` must run from an installed package. `ruler`, `workload` and
+`client` do not import the engine, and a test checks that. The directory can be copied
+whole to measure another engine (`python -m cesium.bench.client --url ...`).
 
-## 不做
+## Out of scope
 
-- 不写自己的优化循环框架，用现成开源的。
-- 不为每个模型写一个入口脚本。
-- 不在引擎里做听感评分。质量护栏用现成的（WER 之类），在生成之后单独一个阶段
-  跑，不和被量的引擎抢 GPU。
-- 不强制多轮，不强制预算门槛。
+- No optimization-loop framework of our own; use an existing open-source one.
+- No entry script per model.
+- No listening-quality scoring inside the engine. Quality guardrails use existing
+  measures (WER and the like), run as a separate stage after generation, so they do not
+  compete with the measured engine for the GPU.
+- Multiple runs and budget thresholds are not mandatory.
 
-## 定了的
+## Decided
 
-- **官方的数由维护者跑。** 贡献者自己跑的是证据，不是结论。只有维护者从本仓库
-  跑出来的结果才进 `bench/results/`。
-- **容差写在 workload 里。** 「迟到超过多少算迟到」每条流不一样：音频是播放缓
-  冲，文字是人读的速度。每条流的时钟旁边写它的容差，读数同时报三档，像
-  C50 / C100 / C200。
-- **workload 全部公开。** 这是开源仓库，别人要能复现每一个数。代价是公开的内容
-  可以被针对；挡它的是每个 session 的唯一标记、输出对得上的审计和评审，不是藏
-  起来。
+- **Official numbers are run by maintainers.** What a contributor runs is evidence,
+  not a result. Only results a maintainer runs from this repository go into
+  `bench/results/`.
+- **Tolerance is in the workload.** How late counts as late differs by stream: for
+  audio it is the playback buffer, for text it is reading speed. Each stream's clock
+  carries its tolerance, and readings are reported at three tolerances, like
+  C50 / C100 / C200.
+- **All workloads are public.** This is an open-source repository, and others must be
+  able to reproduce every number. The cost is that public workloads can be gamed; the
+  defenses are the per-session unique marker, the output-match audit and review, not
+  secrecy.
 
-## 没定的
+## Open
 
-- **真实模型上的质量护栏。** 小模型上是相等；真实模型上浮点随 batch 形状漂，只
-  能是统计的。会分档，等有了真实场景再定数。
+- **Quality guardrails on real models.** On tiny models the check is equality. On real
+  models floating point drifts with batch shape, so the check can only be statistical.
+  It will have tiers; the numbers wait for real scenarios.
 
-## 参考
+## References
 
-- MLPerf Inference：负载发生器独立且不可改；Server 场景是延迟约束下的最大到达
-  率；审计测试专抓缓存、性能模式下偷工、token 数作假。
-- `vllm bench serve` 和 vLLM 的 `/metrics`：客户端定义和引擎内分段；
-  `--goodput`；随机数据集。
-- SGLang-Omni `benchmarks/`：流式的 C50 / C100 / C200；实时按墙上时间喂音频；
-  生成和打分分两阶段；`--fingerprint`。
-- OpenRSI 的任务包：可编辑路径白名单；测试不挂进工作容器；冻结的基线；同版本对
-  跑的噪声底。
-- InferenceX：缓存跨会话打散、会话内保留；每个点能追到一次公开的运行。
-- DistServe：goodput 的定义。
-- Full-Duplex-Bench：响应延迟和停止延迟。
+- MLPerf Inference: the load generator is separate and cannot be modified; the Server
+  scenario is the maximum arrival rate under a latency constraint; audit tests catch
+  caching, shortcuts in performance mode, and faked token counts.
+- `vllm bench serve` and vLLM's `/metrics`: client-side definitions and in-engine
+  stage times; `--goodput`; random datasets.
+- SGLang-Omni `benchmarks/`: streaming C50 / C100 / C200; audio fed in real time by
+  wall clock; generation and scoring in two stages; `--fingerprint`.
+- OpenRSI task packages: an allowlist of editable paths; tests not mounted in the
+  working container; frozen baselines; a noise floor from running the same version
+  twice.
+- InferenceX: caches defeated across sessions and kept within one; every point traces
+  to a public run.
+- DistServe: the definition of goodput.
+- Full-Duplex-Bench: response delay and stop delay.

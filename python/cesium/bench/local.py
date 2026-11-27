@@ -1,4 +1,4 @@
-"""`cesium bench <pipeline>`: one machine's capacity, why, and the old numbers, from one command (plan/BENCH.md: 第一眼).
+"""`cesium bench <pipeline>`: one machine's capacity, why, and the old numbers, from one command (plan/BENCH.md: What a user sees first).
 
 Starts the server as `cesium serve` would, with its defaults and nothing else, and measures it from outside over
 real HTTP.  The engine's journal explains the result (attribution) and predicts it (replay); neither decides it.
@@ -247,7 +247,7 @@ def bench(
 
 
 def audit(url: str, model: str, w: Workload, nonce: str, first: Run) -> dict:
-    """Two checks nobody should pass by accident (plan/BENCH.md: 尺子不能被改).  The lone session's input sent
+    """Two checks nobody should pass by accident (plan/BENCH.md: Rules that keep the ruler honest).  The lone session's input sent
     again, mark and all: what it says must be what it said (a run under load may not answer differently), and
     it may not come back faster than the workload tolerates (a cache that remembers the benchmark)."""
     again = asyncio.run(drive(url, model, w, w.sessions(1, f"{nonce}/1/0")))

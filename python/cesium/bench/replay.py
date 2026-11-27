@@ -1,4 +1,4 @@
-"""Replay: a journal run again through a fresh scheduler, on a clock that is only a number (plan/BENCH.md: 回放).
+"""Replay: a journal run again through a fresh scheduler, on a clock that is only a number (plan/BENCH.md: Replay).
 
 No device and no model: a step costs what the cost model fit to the journal says, and makes what the journal
 says it made.  The same inputs give the same run, every time, in seconds; a different policy, a cheaper step

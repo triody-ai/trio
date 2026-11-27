@@ -1,525 +1,745 @@
 # Production
 
-2026-11-12 · 分支 `production` · 设计稿。做成了什么、和稿子不一样在哪，见文末「实现」
+2026-11-12 · branch `production` · design draft. What was built, and
+where it differs from this draft, is in "Implementation" at the end.
 
-对标 vLLM 和 SGLang：一个推理引擎凭什么敢接真实流量。先说清引擎的边界，再框定
-要做的事。调研是读四个仓库当天的 HEAD 得来的，没有跑过它们的服务；出处在文末。
+The benchmark is vLLM and SGLang: what an inference engine needs before
+it can take real traffic. This note first draws the boundary of the
+engine, then lists the work. The research comes from reading the four
+repositories at their HEAD on that day; none of their servers was run.
+Sources are at the end.
 
-## 一句话
+## The goal
 
-**准时，否则说不。**
+The scheduler's job is that nothing is late. Today it is responsible only
+for sessions it has already admitted; nothing decides admission. One
+session too many makes every session late, and nothing outside the
+engine can tell. Production means completing the contract:
 
-调度器的工作是「没有东西迟到」。它今天只对已经进门的会话负责；门口没有人。多来
-一路，所有人一起迟到，而外面没有任何办法知道。生产就是把这句话补完：
+- Admitted sessions are on time.
+- A session the engine cannot keep on time is refused at admission, with
+  a reason, and no other session is affected.
+- Lateness is counted and visible from outside.
+- When the engine shuts down, it first stops admitting, then waits for
+  the sessions inside to finish.
 
-- 进了门的会话准时。
-- 守不住的会话在门口被拒绝，带着理由，别人不受影响。
-- 迟到被数出来，外面看得见。
-- 引擎要走的时候先关门，再等里面的人说完。
+Everything else follows from these four. This note adds no fifth data
+structure and puts no model name in `sched.rs`.
 
-其余全部从这句推出来。本文不引入第五个数据结构，也不往 `sched.rs` 里加任何模型
-的名字。
+## Where the engine ends
 
-## 边界
+vLLM and SGLang are called production-grade not because they have many
+features but because they keep the same contract with the layers outside
+them, and only that contract:
 
-vLLM 和 SGLang 被叫作生产级，不是因为功能多，是因为它们对外层守住了同一份契约，
-并且只守这一份：
-
-| 契约 | vLLM / SGLang | cesium 今天 |
+| Contract | vLLM / SGLang | cesium today |
 |---|---|---|
-| 看得见 | `/metrics`、请求日志、OTel | 没有。journal 只在 `CESIUM_JOURNAL` 下给 bench 用 |
-| 不说谎 | 就绪和存活分开；引擎死了进程退出 | `/health` 永远回 `ok`，不看引擎线程 |
-| 过载有界 | 上限，满了 503，外层换一个副本重试 | PersonaPlex 有槽位数；其余无界 |
-| 走得干净 | SIGTERM 排空，带超时；断开即取消 | 断开即取消有（`Server.generate`）；排空没有 |
-| 给外层信号 | 负载、余量，供路由和扩缩容读 | 没有 |
-| 接口稳定 | 弃用策略、发版前性能回归 | 没有成文 |
+| Observable | `/metrics`, request logs, OTel | Nothing. The journal exists only under `CESIUM_JOURNAL`, for bench |
+| Honest | Readiness and liveness are separate; if the engine dies the process exits | `/health` always returns `ok` and does not check the engine thread |
+| Bounded under overload | A limit; when full, 503, and the outer layer retries another replica | PersonaPlex has a slot count; everything else is unbounded |
+| Clean shutdown | SIGTERM drains, with a timeout; disconnect cancels | Disconnect cancels (`Server.generate`); no draining |
+| Signals for outer layers | Load and headroom, for routing and autoscaling | None |
+| Stable interface | Deprecation policy, performance regression checks before release | Nothing written down |
 
-划线的规则只有一条：
+There is one rule for drawing the line:
 
-> **要知道会话的状态和时钟才能做的事，归引擎。要知道身份、机群或网络才能做的事，
-> 归外层。**
+> **What needs the state and the clock of a session belongs to the
+> engine. What needs identity, the fleet or the network belongs to the
+> outer layers.**
 
-照这条规则：
+By that rule:
 
-| | 归谁 | 为什么 |
+| | Owner | Why |
 |---|---|---|
-| 准入、指标、健康、排空、会话的界 | 引擎 | 只有调度器知道谁会迟到 |
-| realtime 会话：状态、打断、能力 | 引擎 | 会话就在这个进程里。两个 Omni 项目也都放在 worker 里 |
-| 工具调用的解析和约束解码 | 引擎，随模型 | 是模型输出的读法。PersonaPlex 不会调工具，所以现在没有这件事 |
-| 工具的执行 | 外层 | 引擎不知道工具是什么 |
-| 限流、租户、配额、计费 | 网关 | 要知道是谁。引擎给出 `usage` 和指标就够了 |
-| 真正的鉴权 | 网关 | 引擎只做一把静态钥匙，和两家一样 |
-| 跨副本路由、扩缩容 | 路由层 | 要知道机群。引擎只把自己做成可被路由 |
-| WebRTC、SIP、Opus、G.711、重采样 | 语音框架 | 要知道网络。四个项目和两个参考服务没有一个在引擎里做 |
+| Admission, metrics, health, draining, session limits | Engine | Only the scheduler knows who will be late |
+| Realtime sessions: state, barge-in, capabilities | Engine | The session lives in this process. Both Omni projects also keep it in the worker |
+| Tool call parsing and constrained decoding | Engine, per model | It is how the model's output is read. PersonaPlex cannot call tools, so there is nothing to do now |
+| Tool execution | Outer layer | The engine does not know what a tool is |
+| Rate limits, tenants, quotas, billing | Gateway | Needs to know who the caller is. The engine providing `usage` and metrics is enough |
+| Real authentication | Gateway | The engine has one static key, as both projects do |
+| Cross-replica routing, autoscaling | Routing layer | Needs to know the fleet. The engine only makes itself routable |
+| WebRTC, SIP, Opus, G.711, resampling | Voice framework | Needs to know the network. None of the four projects or the two reference servers does this in the engine |
 
-## 要做的，七件
+## The work: seven items
 
-每件写明它是哪句话的推论，和第一个使用者。
+Each item says which part of the goal it follows from, and who its first
+user is.
 
-### 1. 门：`open` 可以被拒绝
+### 1. The door: `open` can refuse
 
-今天 `open` 总是成功，显存不够时靠抢占最后进来的那一路。`DUPLEX.md` 已经定了
-方案，只做了「等」，没做「拒」。现在做完：
+Today `open` always succeeds. When memory runs out, the engine preempts
+the most recently admitted session. `DUPLEX.md` already chose the design
+but built only "wait", not "refuse". This item finishes it:
 
 ```
-open(session) -> 会话，或拒绝(理由)
+open(session) -> a session, or a refusal(reason)
 
-理由 = closing | broken | sessions | memory | late
+reason = closing | broken | sessions | memory | late
 ```
 
-- `closing`、`broken`：引擎在走，或已经坏了。
-- `sessions`：到了 `--sessions`。这个参数今天只对 PersonaPlex 有意义，改成对所有
-  pipeline 都是同一个意思：同时开着的会话数。不给就不限。
-- `memory`：按 manifest 预留不下。全双工会话的占用是常数（`context` 已经做了），
-  所以这是一次比较，不是预测。
-- `late`：成本模型预测加上这一路之后，有一个活着的截止日赶不上。`pack` 里
-  拿预测的时间和余量相比的那个判断（`sched.rs` 的 `late = t - slack`）抽成一个函数，开门时调一次，打包时照旧。成本模型没有样本时
-  不预测，只看前四条。
+- `closing`, `broken`: the engine is shutting down, or has already
+  failed.
+- `sessions`: `--sessions` is reached. Today this flag means something
+  only for PersonaPlex. It changes to mean the same thing for every
+  pipeline: the number of sessions open at once. Without it there is no
+  limit.
+- `memory`: the manifest's reservation does not fit. A full-duplex
+  session's usage is constant (`context` already does this), so this is a
+  comparison, not a prediction.
+- `late`: the cost model predicts that with this session added, a live
+  deadline will be missed. The check in `pack` that compares predicted
+  time against slack (`late = t - slack` in `sched.rs`) becomes a
+  function, called once at open and as before while packing. When the
+  cost model has no samples it predicts nothing, and only the first four
+  reasons apply.
 
-**没有等待队列这个词。** 对有时钟的会话，排队就是迟到的另一个名字。没有时钟的
-会话没有被许诺过什么，只受 `sessions` 和 `memory` 约束，和今天一样。
+**There is no waiting queue.** For a session with a clock, queueing is
+another name for being late. A session without a clock was promised
+nothing; it is bounded only by `sessions` and `memory`, as today.
 
-拒绝对外只有一种形状：
+A refusal has one shape outside the engine:
 
-| 入口 | 拒绝 |
+| Entry point | Refusal |
 |---|---|
-| HTTP | 503，OpenAI 的错误形状，`type: "server_error"`，`code` 是理由 |
-| `/v1/realtime` | `error` 事件，`code` 是理由，`retryable: true`；然后以 1013 关闭 |
+| HTTP | 503, OpenAI's error shape, `type: "server_error"`, `code` is the reason |
+| `/v1/realtime` | An `error` event, `code` is the reason, `retryable: true`; then close with 1013 |
 
-今天满了回的是 `invalid_request_error`：那是在怪客户端。改掉。
+Today a full server returns `invalid_request_error`, which blames the
+client. That changes.
 
-这是 cesium 有而别人没有的东西。vLLM 和 SGLang 的准入是一个整数；vLLM-Omni 的
-文档写着「`/health` 回 200 不保证有准入容量」。它们没有截止日，所以只能数人头。
+Other engines do not have this. vLLM's and SGLang's admission is an
+integer. vLLM-Omni's documentation says that a 200 from `/health` does
+not guarantee admission capacity. They have no deadlines, so they can
+only count heads.
 
-第一个使用者：PersonaPlex 的第 65 路。
+First user: PersonaPlex's 65th call.
 
-### 2. 数：迟到看得见
+### 2. Counting: lateness is visible
 
-`cesium bench` 从客户端量每个位置什么时候到。服务端量同一样东西的另一半：每个
-位置什么时候交给了连接，离它的截止日多远。`GET /metrics`，Prometheus 格式：
+`cesium bench` measures, from the client, when each position arrives. The
+server measures the other half of the same thing: when each position was
+handed to the connection, and how far from its deadline.
+`GET /metrics`, in Prometheus format:
 
-| 指标 | 说的是 |
+| Metric | Meaning |
 |---|---|
-| `cesium:sessions` | 现在开着的会话 |
-| `cesium:sessions_free` | 还能开几路；没有上限时不导出 |
+| `cesium:sessions` | Sessions open now |
+| `cesium:sessions_free` | How many more can be opened; not exported when there is no limit |
 | `cesium:sessions_opened_total` | |
-| `cesium:sessions_refused_total{reason}` | 门拒绝了多少，按理由 |
-| `cesium:sessions_closed_total{how}` | `finished`、`aborted`、`failed`、`idle`、`slow`、`shutdown` |
-| `cesium:positions_total{stream}` | 交出去的位置 |
-| `cesium:positions_late_total{stream}` | 其中过了截止日的。**报警只该看这一个** |
-| `cesium:lateness_seconds{stream}` | 直方图，离截止日多远 |
-| `cesium:first_position_seconds{stream}` | 直方图，开门到第一个位置：首字、首音 |
-| `cesium:step_seconds{stepper}`、`cesium:batch_size{stepper}` | 直方图 |
-| `cesium:arena_bytes{device}`、`cesium:arena_used_bytes{device}` | |
-| `cesium:preemptions_total` | 全双工会话上它应当恒为零 |
+| `cesium:sessions_refused_total{reason}` | Refusals at the door, by reason |
+| `cesium:sessions_closed_total{how}` | `finished`, `aborted`, `failed`, `idle`, `slow`, `shutdown` |
+| `cesium:positions_total{stream}` | Positions handed over |
+| `cesium:positions_late_total{stream}` | Those past their deadline. **This is the only one alerts should watch** |
+| `cesium:lateness_seconds{stream}` | Histogram: distance from the deadline |
+| `cesium:first_position_seconds{stream}` | Histogram: open to first position (first token, first audio) |
+| `cesium:step_seconds{stepper}`, `cesium:batch_size{stepper}` | Histograms |
+| `cesium:arena_bytes{device}`, `cesium:arena_used_bytes{device}` | |
+| `cesium:preemptions_total` | Should always be zero for full-duplex sessions |
 
-两条规矩：
+Two rules:
 
-- **数记在 Rust 里，抓取时读一次。** 热路径上不多一个 Python 对象。经过
-  `cesium serve` 的零迟到容量今天是 64 路，引擎里是 128 路，差的就是解释器。
-  这件事不许让它更差。
-- **不发明第二套读数。** 定义逐字照 `BENCH.md`；文字会话另外用 vLLM 的名字导出
-  TTFT 和 ITL，已有的看板不用改。
+- **Counts are kept in Rust and read once per scrape.** No extra Python
+  object on the hot path. Through `cesium serve`, the zero-late capacity
+  today is 64 calls; inside the engine it is 128. The difference is the
+  interpreter. This work must not make it worse.
+- **No second set of readings.** Definitions follow `BENCH.md` word for
+  word. Text sessions additionally export TTFT and ITL under vLLM's
+  names, so existing dashboards work unchanged.
 
-日志：每路会话结束时一行，JSON：id、pipeline、时长、位置数、迟到数、怎么结束的。
-请求带 `X-Request-Id` 就原样带回，不带就用会话 id。
+Logs: one JSON line per session when it ends, with id, pipeline,
+duration, positions, late positions, and how it ended. A request with
+`X-Request-Id` gets it back unchanged; without one, the session id is
+used.
 
-OpenTelemetry 现在不做。一路会话的时间花在哪一层，journal 已经答得比 span 细。
+OpenTelemetry is not done now. The journal already answers where a
+session's time went in more detail than spans would.
 
-第一个使用者：`cesium bench --url` 跑着的时候抓 `/metrics`，服务端数到的迟到不多于
-客户端数到的。
+First user: scrape `/metrics` while `cesium bench --url` runs; the
+server's late count is no higher than the client's.
 
-### 3. 不说谎：`/health` 和 `/ready`
+### 3. Honest health checks: `/health` and `/ready`
 
-| | 200 的意思 | 给谁 |
+| | A 200 means | For |
 |---|---|---|
-| `/health` | 引擎线程活着，没有 `broken` | 存活探针 |
-| `/ready` | 门开着：不在 `closing`，会话数没到上限 | 就绪探针、负载均衡 |
+| `/health` | The engine thread is alive and not `broken` | Liveness probe |
+| `/ready` | The door is open: not `closing`, and the session count is below the limit | Readiness probe, load balancer |
 
-引擎线程死了，进程退出，退出码非零。今天它写一行 `engine loop died` 然后进程留
-着，`/health` 继续回 `ok`：这是最坏的一种失败。两家都是崩掉而不是当僵尸。
+If the engine thread dies, the process exits with a non-zero status.
+Today it logs one line, `engine loop died`, the process stays up, and
+`/health` keeps returning `ok`. That is the worst kind of failure. Both
+vLLM and SGLang crash instead of becoming zombies.
 
-`/ready` 说的是门开没开，不保证某一路进得来；进不进得来，`open` 时说。
+`/ready` says whether the door is open. It does not guarantee that a
+given session will get in; `open` says that.
 
-### 4. 走得干净：先关门，再等
+### 4. Clean shutdown: close the door, then wait
 
-SIGTERM 之后：
+After SIGTERM:
 
-1. 引擎进入 `closing`。`open` 一律拒绝，`/ready` 回 503。
-2. 每路通话收到一次通知，还剩多少毫秒。
-3. 等会话自己结束，最多 `--shutdown-timeout` 秒，默认 30（Kubernetes 的默认宽限期）。
-4. 还开着的会话收到 `error`，连接以 1001 关闭，进程退出。
+1. The engine enters `closing`. Every `open` is refused, and `/ready`
+   returns 503.
+2. Each call is told once how many milliseconds remain.
+3. The engine waits for sessions to end on their own, for at most
+   `--shutdown-timeout` seconds, default 30 (Kubernetes' default grace
+   period).
+4. Sessions still open get an `error`, their connections close with
+   1001, and the process exits.
 
-排空不是一个新机制：它是理由为 `closing` 的门，加一个计时器。
+Draining is not a new mechanism: it is the door with reason `closing`,
+plus a timer.
 
-会话恢复不做。超时到了通话就断；要通话不断，把超时调长。
+Session resumption is not done. When the timeout is reached the call
+drops; to keep calls up, set a longer timeout.
 
-第一个使用者：`cesium bench` 跑着的时候 `kill -TERM`，超时内结束的会话没有一帧
-迟到。
+First user: `kill -TERM` while `cesium bench` runs; sessions that end
+within the timeout have no late frames.
 
-### 5. 界：一路会话不能拖住别人
+### 5. Limits: one session cannot hold up the others
 
-三个界，都用流的话说，没有新概念：
+Three limits, all stated in terms of streams, with no new concept:
 
-| 参数 | 默认 | 说的是 |
+| Flag | Default | Meaning |
 |---|---|---|
-| `--idle-timeout` | 300 s | 输入流这么久没有 `append`，会话结束 |
-| `--max-session-seconds` | 不限 | 开了这么久，输入流被关闭，模型说完就结束 |
-| （不设参数） | 2 s 的输出 | 输出没人读，积到这么多，会话结束 |
+| `--idle-timeout` | 300 s | If an input stream gets no `append` for this long, the session ends |
+| `--max-session-seconds` | none | After the session has been open this long, its input stream is closed; it ends when the model finishes speaking |
+| (no flag) | 2 s of output | If output is not read and this much piles up, the session ends |
 
-第三条今天是一个没有上界的 `asyncio.Queue`：一个不读的客户端能把进程的内存吃光。
-流的缓冲本来就是唯一的流量控制，这只是把它用到最后一段上。
+The third is an unbounded `asyncio.Queue` today: a client that never
+reads can use up the process's memory. A stream's buffer is already the
+only flow control; this applies it to the last leg as well.
 
-### 6. realtime：说实话的协议
+### 6. Realtime: an honest protocol
 
-LiveKit 对一个 realtime 后端的要求是一张能力表，不是整套协议；它自带的
-PersonaPlex 插件除了「出音频」全填否。所以完整不是目标，诚实是：
+What LiveKit requires of a realtime backend is a capability table, not
+the whole protocol. Its own PersonaPlex plugin sets everything to false
+except "audio out". So the goal is not completeness but honesty:
 
-- 连上就发 `session.created`，带 `capabilities`：这个模型能做什么。今天 PersonaPlex
-  的答案是出音频、出自己说话的文字，别的都不能。
-- 做不到的事要说，不许静默。第二次 `session.update` 和 `response.cancel` 今天被
-  默默吞掉；改成回一个不致命的 `error`，`code: "not_supported"`，通话继续。
-- `error` 一律带 `code` 和 `retryable`。
-- 排空的通知不加新事件。`session.updated` 已经在带建议（`audio_start_ms`、
-  `frame_early_ms`），多一个 `closing_ms`。
-- 线上只有一种编码：PCM16，24 kHz，单声道，base64。不加第二种。
+- On connect, send `session.created` with `capabilities`: what this model
+  can do. For PersonaPlex today the answer is audio out and the text of
+  what it says, nothing else.
+- Say what cannot be done; never ignore it silently. Today a second
+  `session.update` and `response.cancel` are silently dropped. They change
+  to a non-fatal `error` with `code: "not_supported"`, and the call
+  continues.
+- Every `error` carries `code` and `retryable`.
+- The shutdown notice adds no new event. `session.updated` already
+  carries advice (`audio_start_ms`, `frame_early_ms`); it gains
+  `closing_ms`.
+- One encoding on the wire: PCM16, 24 kHz, mono, base64. No second one.
 
-随模型再加，现在不做：文本注入（`conversation.item.create`）、工具、用户一侧的
-转写、服务端的轮次检测。哪个模型第一次需要，哪个模型就是它的测试。
+Added later, per model, not now: text injection
+(`conversation.item.create`), tools, transcription of the user's side,
+server-side turn detection. The first model that needs one is its test.
 
-**接入就是一个插件。** `integrations/livekit/`，和 playground 一样是一个自己的
-程序：不 import cesium，不进 wheel，只通过 API 够到服务器。重采样和 WebRTC 是
-LiveKit 的。验收：一个 LiveKit 房间里的人和 PersonaPlex 通一次话，能插嘴。
+**Integration is a plugin.** `integrations/livekit/` is a program of its
+own, like the playground: it does not import cesium, is not in the
+wheel, and reaches the server only through the API. Resampling and
+WebRTC are LiveKit's. Acceptance: a person in a LiveKit room talks with
+PersonaPlex once and can interrupt it.
 
-### 7. 一把钥匙
+### 7. One key
 
-照两家做最小的，不多一步：
+The minimum, as vLLM and SGLang do it, and nothing more:
 
-- `--api-key`：一个静态的 bearer。只管 `/v1`；`/health`、`/ready`、`/metrics` 不管。
-- `--ssl-keyfile`、`--ssl-certfile`：原样交给 uvicorn。
-- playground 加 `--api-key`，替页面带上。
+- `--api-key`: one static bearer token. It covers `/v1` only, not
+  `/health`, `/ready` or `/metrics`.
+- `--ssl-keyfile`, `--ssl-certfile`: passed through to uvicorn.
+- The playground gets `--api-key` and sends it for the page.
 
-参数名照 vLLM。租户、限流、轮换，都是网关的。
+Flag names follow vLLM. Tenants, rate limits and key rotation belong to
+the gateway.
 
-## 多副本：做成可被路由的
+## Multiple replicas: making the engine routable
 
-不写路由器。一路通话是一条 WebSocket，天然钉在一个副本上，一个按最少连接分发
-的负载均衡就够了。引擎要给的已经在上面：
+No router is written. A call is one WebSocket, so it is naturally pinned
+to one replica, and a least-connections load balancer is enough. What the
+engine has to provide is already listed above:
 
-- `/ready`：满了或者在走，就不再接新的。
-- `cesium:sessions_free`：扩缩容读它。
-- 503 和 1013：客户端或网关换一个副本重试。
+- `/ready`: when full or shutting down, take no new sessions.
+- `cesium:sessions_free`: autoscaling reads it.
+- 503 and 1013: the client or gateway retries another replica.
 
-`docs/serving/deploy.md` 加一段 Kubernetes：存活探针指 `/health`，就绪探针指
-`/ready`，宽限期比 `--shutdown-timeout` 长一点，按 `sessions_free` 扩容。不带 Helm
-chart。
+`docs/serving/deploy.md` gets a Kubernetes section: the liveness probe on
+`/health`, the readiness probe on `/ready`, a grace period a little
+longer than `--shutdown-timeout`, and scaling on `sessions_free`. No Helm
+chart.
 
-`ROADMAP.md` 的「Across machines」是另一件事：一条 pipeline 拆到几台机器上。它
-不是上线的前提。
+`ROADMAP.md`'s "Across machines" is a different thing: one pipeline split
+across several machines. It is not a requirement for production.
 
-## 发版的门
+## Release checks
 
-README 上的数必须对发出去的那个版本成立。
+The numbers in the README must hold for the version that is released.
 
-- 每次发版前跑 `cesium bench personaplex`，容量掉了 10% 以上不发。
-- 一次浸泡：64 路，一小时，零迟到，arena 的占用是平的。今天最长的一次是 200 秒。
-- 对外的面是四样：HTTP API、命令行参数、指标名、realtime 事件。改其中一样，
-  旧的留一个小版本并警告，写进 CHANGELOG。
+- Before every release, run `cesium bench personaplex`. If capacity drops
+  by more than 10%, do not release.
+- One soak test: 64 calls, one hour, zero late frames, flat arena usage.
+  The longest run today is 200 seconds.
+- The public surface is four things: the HTTP API, the command-line
+  flags, the metric names and the realtime events. When one of them
+  changes, the old form stays for one minor version with a warning, and
+  the change goes in CHANGELOG.
 
-## 不做的
+## Not doing
 
-和要做的一样重要。
+As important as what is done.
 
-| | 为什么 |
+| | Why |
 |---|---|
-| 限流、租户、配额、计费 | 网关的 |
-| 路由器、服务发现、Helm chart | 路由层的 |
-| WebRTC、SIP、Opus、G.711 | 语音框架的 |
-| 工具的执行 | 外层的 |
-| 会话恢复 | 先用超时等待 |
-| OpenTelemetry | journal 已经更细 |
-| 量化、LoRA 热加载 | 成本，之后 |
+| Rate limits, tenants, quotas, billing | The gateway's |
+| Router, service discovery, Helm chart | The routing layer's |
+| WebRTC, SIP, Opus, G.711 | The voice framework's |
+| Tool execution | The outer layer's |
+| Session resumption | Use timeouts first |
+| OpenTelemetry | The journal is already more detailed |
+| Quantization, hot-loading LoRA | Cost; later |
 
-## 暂缓的
+## Deferred
 
-**长通话。** 显存已经有界（KV 只留最近 2048 帧），缺的是人设：2.7 分钟后系统提示
-滑出窗口。记下调研到的，回来时从这里接：
+**Long calls.** Memory is already bounded (KV keeps only the last 2048
+frames). What is missing is the persona: after 2.7 minutes the system
+prompt slides out of the window. The research so far, to pick up from
+later:
 
-- NVIDIA 的参考实现在 2026-11-05 改了做法（`NVIDIA/personaplex` 16419a2）。不是重新
-  编码提示，是把提示的 KV 钉住，每一步按窗口滑过的量重新旋转这些 key 的 RoPE，
-  让提示永远贴在窗口最老的一帧之前。和 `DUPLEX.md` 第 4 条的设计是同一件事。
-- 一个要先想清的问题：这里同一人设的提示页是跨会话共享的，而每路通话滑过的量
-  不同，不能原地改写。偏移要在注意力 kernel 里按行给。
-- 「无限稳定」只是它 README 的说法，没有数据。模型训练时最长就是 2048 帧。先要有
-  一个长通话的评测，才知道做对了没有。
+- NVIDIA's reference implementation changed its approach on 2026-11-05
+  (`NVIDIA/personaplex` 16419a2). It does not re-encode the prompt. It
+  pins the prompt's KV and, every step, re-rotates those keys' RoPE by how
+  far the window has moved, so that the prompt always sits just before
+  the window's oldest frame. This is the same design as item 4 of
+  `DUPLEX.md`.
+- One question to settle first: here, prompt pages for the same persona
+  are shared across sessions, and each call has moved its window by a
+  different amount, so the pages cannot be rewritten in place. The offset
+  has to be applied per row in the attention kernel.
+- "Infinitely stable" is only a claim in its README, with no data. The
+  model was trained on at most 2048 frames. A long-call evaluation is
+  needed first, to know whether the change is right.
 
-**随模型的。** 流式 ASR、可克隆的 TTS、Qwen3-Omni 的音频输入、工具调用的解析。
-每一样在 `ROADMAP.md` 里跟着它的第一个模型走。
+**Per model.** Streaming ASR, cloneable TTS, Qwen3-Omni audio input, tool
+call parsing. Each one goes with its first model in `ROADMAP.md`.
 
-**前端出进程。** `ROADMAP.md` 已列。它把经过服务器的容量从 64 路推向 128 路，
-比本文任何一项都更值钱，但它是性能，不是契约。本文每一项都要守一条：不往引擎
-线程上加 Python 的活。
+**Front end in its own process.** Already in `ROADMAP.md`. It would push
+capacity through the server from 64 calls toward 128, which is worth
+more than any item in this note, but it is performance, not contract.
+Every item here keeps one rule: no Python work is added to the engine
+thread.
 
-## 验证
+## Tests
 
-每件事有自己的 oracle，和别的层一样。
+Each item has its own oracle, as in the other layers.
 
-- `sched.rs`，CPU：
-  - 显存不够时 `open` 被拒绝，理由是 `memory`，没有抢占发生。
-  - 预测会迟到时被拒绝，理由是 `late`；活着的会话的截止日不动。
-  - `closing` 之后每个 `open` 被拒绝；已有的会话照常跑完。
-  - 计数：位置数、迟到数和回放同一份 journal 读出来的一致。
-- `tests/test_server.py`，CPU：
-  - 503 的形状；realtime 的 `error` 带 `code`，以 1013 关闭。
-  - 引擎线程死了，`/health` 是 503，进程退出。
-  - SIGTERM：`/ready` 立刻 503，会话跑完，超时后进程退出。
-  - 不读的客户端被关掉，别的会话不受影响。
-  - 没有钥匙的请求是 401；`/health` 不要钥匙。
-- GPU，`scripts/modal_personaplex.py`：
-  - 开到被拒绝为止：进了门的每一路零迟到。**这是整份文档的验收。**
-  - 开着 `/metrics` 抓取，64 路的中位数和 p99 不变。
+- `sched.rs`, CPU:
+  - When memory is short, `open` is refused with reason `memory`, and no
+    preemption happens.
+  - When lateness is predicted, it is refused with reason `late`; live
+    sessions' deadlines do not move.
+  - After `closing`, every `open` is refused; existing sessions run to
+    the end.
+  - Counts: positions and late positions match what a replay of the same
+    journal reads.
+- `tests/test_server.py`, CPU:
+  - The 503 shape; realtime `error` carries `code` and closes with 1013.
+  - When the engine thread dies, `/health` is 503 and the process exits.
+  - SIGTERM: `/ready` is 503 immediately, sessions finish, and the
+    process exits after the timeout.
+  - A client that does not read is closed, and other sessions are not
+    affected.
+  - A request without the key gets 401; `/health` needs no key.
+- GPU, `scripts/modal_personaplex.py`:
+  - Open calls until one is refused: every admitted call has zero late
+    frames. **This is the acceptance test for the whole note.**
+  - With `/metrics` being scraped, the median and p99 at 64 calls do not
+    change.
 
-## 顺序
+## Order
 
-| | 做什么 | 能看到什么 |
+| | Work | What it shows |
 |---|---|---|
-| 1 | 门：`open` 的五个理由，两种拒绝的形状 | 第 65 路被拒绝，前 64 路一帧不迟 |
-| 2 | `/health`、`/ready`，引擎死了进程退出 | 杀掉引擎线程，探针立刻知道 |
-| 3 | SIGTERM：关门、通知、等、退出 | 滚动发布不掐断超时内说完的通话 |
-| 4 | `/metrics` 和会话日志 | 看板上一条线：迟到数，恒为零 |
-| 5 | 三个界 | 一个不读的客户端拖不住任何人 |
-| 6 | realtime：能力、`not_supported`、`closing_ms` | 协议里没有一件静默的事 |
-| 7 | `integrations/livekit/` | 在 LiveKit 房间里和它通话 |
-| 8 | `--api-key`、TLS | |
-| 9 | 部署文档、浸泡、发版的门 | 一小时，64 路，零迟到 |
+| 1 | The door: five reasons for `open`, two refusal shapes | The 65th call is refused, the first 64 have no late frame |
+| 2 | `/health`, `/ready`, process exits when the engine dies | Kill the engine thread and the probes know at once |
+| 3 | SIGTERM: close the door, notify, wait, exit | A rolling deploy does not cut calls that finish within the timeout |
+| 4 | `/metrics` and session logs | One line on the dashboard: late count, always zero |
+| 5 | The three limits | A client that does not read holds up nobody |
+| 6 | Realtime: capabilities, `not_supported`, `closing_ms` | Nothing in the protocol is silent |
+| 7 | `integrations/livekit/` | A call with it in a LiveKit room |
+| 8 | `--api-key`, TLS | |
+| 9 | Deployment docs, soak test, release checks | One hour, 64 calls, zero late |
 
-门排第一：别的每一件都要用它。排空是它的一个理由，就绪是它的一次读数，
-`sessions_free` 是它的余量。
+The door comes first because every other item uses it. Draining is one
+of its reasons, readiness is one reading of it, and `sessions_free` is
+its headroom.
 
-每一步结束查一遍：`core/src/sched.rs` 里没有任何模型的名字，也没有 HTTP 的名字。
+After each step, check that `core/src/sched.rs` contains no model name
+and no HTTP name.
 
-## 出处
+## Sources
 
-2026-11-12 各仓库的 HEAD，读代码和仓库里的文档，没有运行。
+The HEAD of each repository on 2026-11-12, from reading code and the
+repository's docs, without running anything.
 
-| | 引擎自己做 | 留给外层 |
+| | What the engine does itself | What it leaves to outer layers |
 |---|---|---|
-| vLLM（94febce） | `/metrics`（`vllm/v1/metrics/loggers.py`）；`/health` 在引擎死时 503，看门狗让进程退出；`--shutdown-timeout`；`--max-num-queued-reqs` 满了 503；`--api-key`、TLS；工具解析 | `docs/usage/security.md`：鉴权、限流在反向代理；「不提供租户隔离」。路由和扩缩容在 production-stack、AIBrix |
-| SGLang（a8ff994） | `--enable-metrics`；`/ready` 和 `/health` 分开；子进程看门狗；SIGTERM 等在途请求清零；`--max-queued-requests` 满了 503；`--api-key`、TLS；工具解析 | 限流、JWT、多模型、缓存感知路由在它自己的 Rust 网关里，是另一个二进制 |
-| vLLM-Omni（7979211） | realtime 会话、能力协商、`max_sessions`、慢消费者上限（2 MiB / 512 个事件）、`session.resume` | 没有自己的路由器；服务器里没有 WebRTC |
-| SGLang-Omni（dace4cd） | realtime 会话、每级的运行和排队上限、空闲超时 300 s | 自己的路由器把会话钉在一个 worker 上，明确不重试；没有 WebRTC |
-| LiveKit Agents（b7c9e2d） | | 后端的契约是能力表（`llm/realtime.py`）；重采样、Opus 在插件里；自带的 PersonaPlex 插件只声明出音频 |
+| vLLM (94febce) | `/metrics` (`vllm/v1/metrics/loggers.py`); `/health` returns 503 when the engine dies, and a watchdog makes the process exit; `--shutdown-timeout`; `--max-num-queued-reqs`, 503 when full; `--api-key`, TLS; tool parsing | `docs/usage/security.md`: authentication and rate limiting in a reverse proxy; "does not provide tenant isolation". Routing and autoscaling are in production-stack and AIBrix |
+| SGLang (a8ff994) | `--enable-metrics`; `/ready` separate from `/health`; a subprocess watchdog; SIGTERM waits for in-flight requests to reach zero; `--max-queued-requests`, 503 when full; `--api-key`, TLS; tool parsing | Rate limiting, JWT, multiple models and cache-aware routing are in its own Rust gateway, a separate binary |
+| vLLM-Omni (7979211) | Realtime sessions, capability negotiation, `max_sessions`, a slow-consumer limit (2 MiB / 512 events), `session.resume` | No router of its own; no WebRTC in the server |
+| SGLang-Omni (dace4cd) | Realtime sessions, running and queued limits per stage, a 300 s idle timeout | Its own router pins a session to one worker and explicitly does not retry; no WebRTC |
+| LiveKit Agents (b7c9e2d) | | The backend contract is a capability table (`llm/realtime.py`); resampling and Opus are in plugins; its PersonaPlex plugin declares only audio out |
 
-没有核实的：四个服务的实际运行行为；PersonaPlex「无限稳定对话」的任何数据；
-OpenAI 更新的 realtime 协议（只在 LiveKit 的类型文件里见过）。
+Not verified: how the four servers actually behave at runtime; any data
+for PersonaPlex's "infinitely stable conversation"; OpenAI's newer
+realtime protocol (seen only in LiveKit's type files).
 
-## 实现
+## Implementation
 
-2026-11-12，分支 `production`，从 `usability` 开出。上面是设计稿，没有回头改；这里记做
-成了什么、和稿子不一样在哪、还没验的是什么。对外的说法在 `docs/serving/production.md`。
+2026-11-12, branch `production`, branched from `usability`. The draft
+above was not revised. This section records what was built, where it
+differs from the draft, and what is not yet verified. The public
+description is in `docs/serving/production.md`.
 
-| | 做了什么 | 在哪 |
+| | What was built | Where |
 |---|---|---|
-| 1 门 | `open` 被拒绝是一个返回值（`NotOpened::Refused(Refusal)`），不是错误；`hold`、`shut`、`room`；四个理由各有测试 | `core/src/sched.rs` 的 `admit`、`owed`、`beat`、`round` |
-| 2 探针 | `/health` 看引擎坏没坏，`/ready` 看门开没开；引擎线程或 worker 线程死了，引擎是 `broken`，进程以非零状态退出 | `engine.py`、`front.py` |
-| 3 离开 | 第一次信号关门、通知、等；第二次立刻走。借 uvicorn 每 0.1 秒一次的 tick，不起线程 | `front.Leaving` |
-| 4 数 | 计数在 `count.rs`，一次 `counts()` 读出；`/metrics`；每路会话一行日志；每个请求有名字（`X-Request-Id`） | `core/src/count.rs`、`front.exposition`、`server.Session.close` |
-| 5 界 | 空闲 300 s、未读 2 s、最长时长（可选） | `server.py` 的 `watch`、`Session.hear` |
-| 6 协议 | `session.created` 带模型自己说的能力；做不到的事回 `not_supported`；每个 `error` 带 `code` 和 `retryable` | `server.py`、`models/moshi.py` 的 `capabilities` |
-| 7 插件 | LiveKit 的 realtime 模型，一个自己的程序 | `integrations/livekit/` |
-| 8 钥匙 | `--api-key`（或 `CESIUM_API_KEY`）、`--ssl-keyfile`、`--ssl-certfile`；playground 和 bench 会带 | `front._Keyed` |
-| 9 文档和发版 | `docs/serving/production.md`（含 Kubernetes 一段）；`CONTRIBUTING.md` 的发版前两条命令；`call-hour` 负载 | |
+| 1 Door | A refusal of `open` is a return value (`NotOpened::Refused(Refusal)`), not an error; `hold`, `shut`, `room`; each of the four reasons has tests | `admit`, `owed`, `beat`, `round` in `core/src/sched.rs` |
+| 2 Probes | `/health` checks whether the engine is broken, `/ready` whether the door is open; if the engine thread or a worker thread dies, the engine is `broken` and the process exits with a non-zero status | `engine.py`, `front.py` |
+| 3 Shutdown | The first signal closes the door, notifies and waits; a second one exits at once. Uses uvicorn's tick every 0.1 s; no thread | `front.Leaving` |
+| 4 Counting | Counts in `count.rs`, read with one `counts()` call; `/metrics`; one log line per session; every request has a name (`X-Request-Id`) | `core/src/count.rs`, `front.exposition`, `server.Session.close` |
+| 5 Limits | Idle 300 s, unread 2 s, maximum duration (optional) | `watch` and `Session.hear` in `server.py` |
+| 6 Protocol | `session.created` carries the capabilities the model itself declares; what it cannot do returns `not_supported`; every `error` carries `code` and `retryable` | `server.py`, `capabilities` in `models/moshi.py` |
+| 7 Plugin | A LiveKit realtime model, a program of its own | `integrations/livekit/` |
+| 8 Key | `--api-key` (or `CESIUM_API_KEY`), `--ssl-keyfile`, `--ssl-certfile`; the playground and bench send it | `front._Keyed` |
+| 9 Docs and release | `docs/serving/production.md` (with a Kubernetes section); two pre-release commands in `CONTRIBUTING.md`; the `call-hour` workload | |
 
-服务器从此是一个东西持有一路会话（`server.Session`）：开门、读事件、放手都在这一处。
-它替掉了 `Server.generate`、通话处理函数手里的那个队列，和三处各写一遍的清理。
+From now on the server holds each session in one object
+(`server.Session`): opening, reading events and letting go all happen in
+that one place. It replaces `Server.generate`, the queue held by the call
+handler, and cleanup code that was written three times.
 
-### 和稿子不一样的
+### Differences from the draft
 
-- **`memory` 和 `late` 只对「世界还在喂」的会话判断。** 稿子写的是所有会话受
-  `memory` 约束。做的时候清楚了：输入是完整的会话（一个 prompt）可以等内存，和今天
-  一样边跑边拿、没有就等一轮；等不了的是麦克风还开着的会话，一帧来了就是来了。所以
-  划线的不是「有没有时钟」（通话在第一帧之前也没有时钟），是「有没有一条客户端给的流
-  还开着」，这是调度器本来就有的话（`fed`）。
-- **内存不是预留，是门口的一次算术。** 每路开着的会话按 manifest 的界（KV 的窗口、常驻
-  状态、一条页流的缓冲）减去它手里已有的，加起来，加上新来的，问 arena 放不放得下
-  （`Arena::fits`）。没有新的状态要维护；不为这个答案驱逐或回收任何东西，所以它错的
-  时候是往「拒绝」错。
-- **`late` 是「机器没时间了」，不是「不会有人迟到」。** 一拍（世界的时钟两步之间）里每
-  个 stepper 要带着所有会话的行跑一遍；成本模型预测加上这一路之后一轮放不进一拍，就
-  拒绝。它预见不到一步卡住（GC、别的进程抢核），也不知道散开的相位会让一拍发几车。
-  在量出来的容量和这条线之间，帧还是会迟。所以 `--sessions` 仍然要按 `cesium bench`
-  量的数来设，`late` 是它下面的那张网。成本模型没有样本时什么也不预测。
-- **迟到在两处数，两处的意思不同，是故意的。** `/metrics` 的迟到是引擎交出元素的那一刻
-  对着时钟判的，和 journal 记输出是同一刻；日志里一路会话的 `late` 是读者拿到的那一刻
-  判的。两者的差是服务器自己加的（事件循环和引擎线程共用一把解释器锁），这正是
-  `ROADMAP.md` 说的 64 路和 128 路之差，现在看得见了。
-- **没有用 vLLM 的名字另导一份 TTFT 和 ITL。** `cesium:first_position_seconds` 就是
-  首字、首音；同一个数两个名字是多出来的。
-- **没有名字的请求由服务器起一个，不是用会话 id。** 一个请求可以开几路会话（`n` 张图），
-  而名字要在开会话之前就有。
-- **修了两处顺路撞见的。** 一步的成本把一路通话算过的每个位置都算作它读的状态，而它
-  只读窗口里的：通话越长，预测越偏。一个既有测试没等它起的服务器线程退出，解释器走的
-  时候那个事件循环还在转，偶发段错误。
+- **`memory` and `late` apply only to sessions the world is still
+  feeding.** The draft said every session is bounded by `memory`. During
+  the work it became clear that a session whose input is complete (one
+  prompt) can wait for memory, as today: it takes pages as it runs and
+  waits a round when there are none. What cannot wait is a session whose
+  microphone is still open: a frame that has arrived has arrived. So the
+  line is not "has a clock" (a call has no clock before its first frame
+  either), but "has a client-given stream still open". The scheduler
+  already has a word for that (`fed`).
+- **Memory is not a reservation; it is one calculation at the door.** For
+  each open session, take its manifest bound (the KV window, resident
+  state, a page stream's buffer) minus what it already holds; add these
+  up, add the new session's, and ask the arena whether it fits
+  (`Arena::fits`). There is no new state to maintain. Nothing is evicted
+  or reclaimed to get this answer, so when it is wrong it errs toward
+  refusing.
+- **`late` means "the machine has no time left", not "nobody will be
+  late".** In one beat (two steps of the world's clock), every stepper has
+  to run once with the rows of all sessions. If the cost model predicts
+  that with this session added one round no longer fits in a beat, the
+  session is refused. It cannot foresee a stalled step (GC, another
+  process taking cores), nor that spread-out phases make one beat run
+  several batches. Between the measured capacity and this line, frames
+  can still be late. So `--sessions` must still be set from what
+  `cesium bench` measured, and `late` is the safety net under it. With no
+  samples, the cost model predicts nothing.
+- **Lateness is counted in two places, with different meanings, on
+  purpose.** The late count in `/metrics` is judged against the clock at
+  the moment the engine hands an element over, the same moment the
+  journal records the output. A session's `late` in its log line is
+  judged at the moment the reader gets it. The difference is what the
+  server itself adds (the event loop and the engine thread share one
+  interpreter lock). That is the 64-versus-128 gap in `ROADMAP.md`, now
+  visible.
+- **TTFT and ITL are not exported a second time under vLLM's names.**
+  `cesium:first_position_seconds` is first token and first audio; two
+  names for the same number would be redundant.
+- **A request without a name gets one from the server, not the session
+  id.** One request can open several sessions (`n` images), and the name
+  has to exist before a session is opened.
+- **Two bugs found along the way were fixed.** A step's cost counted
+  every position a call had ever computed as state it reads, but it reads
+  only those in the window, so the longer the call, the worse the
+  prediction. One existing test did not wait for the server thread it
+  started to exit; the event loop was still running when the interpreter
+  exited, causing occasional segfaults.
 
-### 在 GPU 上验了什么
+### GPU results
 
-2026-11-12 到 13，NUS Hopper 的一张 H200（140 GiB，arena 125.3 GiB，12 核，客户端和服务器同机），
-真的 PersonaPlex-7B，`scripts/accept.py`。每一项是单次运行，同一项前后几次之间的差别是噪声。
-门、离开和浸泡这几行是在分支最后一个改代码的提交（`cost: the fit forgets only along what it is
-shown`）上重跑的数。
+2026-11-12 to 13, one H200 on NUS Hopper (140 GiB, arena 125.3 GiB, 12
+cores, client and server on the same machine), the real PersonaPlex-7B,
+`scripts/accept.py`. Each entry is a single run; differences between runs
+of the same entry are noise. The door, shutdown and soak rows were rerun
+on the branch's last code-changing commit (`cost: the fit forgets only
+along what it is shown`).
 
-| | 结果 |
+| | Result |
 |---|---|
-| 和 `usability` 比 | 同一节点先后起两个服务，64 路：引擎自己「拿到帧到出声」的中位数 30.9 ms 对 31.4 ms，没有回归 |
-| 门：`sessions` | `--sessions 64`，80 路来电：64 路进、16 路被拒；进了门的 24 000 帧，服务器数到的迟到是 0。再跑 64 路、再边跑边每秒抓 5 次 `/metrics`，都是 0 |
-| 门：`memory` | `--sessions 192`、不限时长，192 路来电：112 路进、80 路被拒，抢占 0 次，28 006 帧迟到 0 |
-| 门：`late` | `--sessions 192 --max-session-seconds 60`，64 路在说话时再来 128 路：每次都放进一部分、拒掉其余，没有一路失败。放进多少不稳：十四次里 43 到 117 路（成本模型改之前的几次是 86 到 92 路，见下）。十四次里有六次带着后来没留的「门口排队」 |
-| 开着的通话听不到新来的 | 上面那一项里，说着话的 64 路在新电话拨进来的那一拍：十四次里九次迟到 0 帧，五次 64 帧（每路一帧，一次，不到 20 ms，多数不到 5 ms）。改之前是 576 到 1 152 帧，最多迟 0.64 秒 |
-| 门放满以后没有余量 | 十四次里三次，放进来的都开口以后全体迟了一拍或几拍：137 路时模型的一步 50 ms，有一步跑了 73 ms，之后四拍都迟，539 帧，全部不到 20 ms；另两次（137 路和 161 路）各一拍，不到 5 ms |
-| 新来的一接通就说话 | 同样 64 路说着话，再来 128 路，不等、接通就开口：46 路进、82 路在门口被拒（`late`），没有一路失败，40 602 帧迟到 0；新来的中位数 66 ms、最差 89 ms，46 路里 32 路全程在 80 ms 内（前一个提交上是 86 路进、42 路拒，同样 0 迟到、0 失败）。改成「读完 prompt 才接起」之前：新来的 95 分位迟 13 秒，13 路被挂断，46 363 帧里 22 670 帧迟到 |
-| 离开 | 16 路说着话时 SIGTERM：`/ready` 说 `closing`，16 路说完，27 到 28 秒后退出码 0 |
-| 浸泡：64 路，一小时 | 2 880 017 帧，**服务器数到的迟到是 0**。arena 从第 5 分钟到第 60 分钟是同一个数（80.453 GiB），抢占 0 次，64 路都说满一小时，服务器退出码 0。客户端（同机）中位数 68 ms、p99 94 ms、最差 113 ms：全在 160 ms 内，64 路里只有 6 路全程在 80 ms 内。修成本模型之前跑过两次，都不是零：64 路 4 848 帧迟到（0.17%，成串）；48 路从第 16 分钟起每批只剩一行，一小时只交出一半的帧（见下） |
-| 浸泡：48 路，一小时 | 修了以后重跑：2 160 005 帧，服务器数到的迟到是 0，arena 全程 63.953 GiB，抢占 0 次，48 路都说满，退出码 0；45 201 批里 49 批是单行（开头和收尾）。客户端中位数 52 ms、p99 67 ms、最差 82 ms：48 路里 43 路全程在 80 ms 内，其余 5 路最多过 2 ms |
-| `--sessions` 不是图的档位 | `--sessions 100 --max-session-seconds 60`，来 116 路：100 进、16 拒（`sessions`），37 500 帧迟到 0，模型的一步约 28 ms，客户端 100 路里 97 路全程在 80 ms 内。改之前同样的运行：一步约 60 ms，1 700 帧迟到，客户端没有一路全程在 80 ms 内（见下）。`--sessions 64` 两边一样：64 进、16 拒、迟到 0 |
-| 槽位在 arena 之外占的显存 | 64 槽 5 GiB，128 槽 8，192 槽 10，256 槽 14；默认的 arena 留 14.5，所以 256 槽的服务器把通话放进来再让它们 OOM |
+| Against `usability` | Two servers started one after the other on the same node, 64 calls: the engine's own median from frame received to audio out was 30.9 ms vs 31.4 ms; no regression |
+| Door: `sessions` | `--sessions 64`, 80 incoming calls: 64 admitted, 16 refused; 24 000 frames from admitted calls, server-counted late frames 0. Again with 64 calls, and again while scraping `/metrics` 5 times a second: both 0 |
+| Door: `memory` | `--sessions 192`, no time limit, 192 incoming calls: 112 admitted, 80 refused, 0 preemptions, 28 006 frames, 0 late |
+| Door: `late` | `--sessions 192 --max-session-seconds 60`, 128 more calls arriving while 64 are talking: each time some are admitted and the rest refused, none failed. How many are admitted is unstable: 43 to 117 across fourteen runs (86 to 92 in the runs before the cost-model change, see below). Six of the fourteen runs had a "queue at the door" that was later dropped |
+| Open calls unaffected by new arrivals | In the entry above, on the beat when new calls dialled in, the 64 talking calls: 0 late frames in nine of fourteen runs, 64 late frames in five (one frame per call, once, under 20 ms, mostly under 5 ms). Before the change: 576 to 1 152 frames, up to 0.64 s late |
+| No headroom once the door is full | In three of fourteen runs, after all admitted calls started talking, everyone was late by one or several beats: at 137 calls the model step was 50 ms, one step took 73 ms, and the next four beats were late, 539 frames, all under 20 ms; the other two runs (137 and 161 calls) were one beat each, under 5 ms |
+| New calls talk as soon as they connect | Same 64 talking calls, 128 more arriving and talking immediately with no wait: 46 admitted, 82 refused at the door (`late`), none failed, 40 602 frames, 0 late; new calls' median 66 ms, worst 89 ms, 32 of 46 within 80 ms throughout (on the previous commit: 86 admitted, 42 refused, also 0 late, 0 failed). Before "picked up only after the prompt is read": new calls' p95 was 13 s late, 13 calls were hung up, 22 670 of 46 363 frames were late |
+| Shutdown | SIGTERM while 16 calls talk: `/ready` says `closing`, the 16 calls finish, exit code 0 after 27 to 28 s |
+| Soak: 64 calls, one hour | 2 880 017 frames, **server-counted late frames 0**. Arena usage the same from minute 5 to minute 60 (80.453 GiB), 0 preemptions, all 64 calls ran the full hour, server exit code 0. Client (same machine): median 68 ms, p99 94 ms, worst 113 ms, all within 160 ms; only 6 of 64 calls stayed within 80 ms throughout. Two runs before the cost-model fix were not zero: 64 calls had 4 848 late frames (0.17%, in runs); 48 calls, from minute 16, had one row per batch and delivered only half the frames in the hour (see below) |
+| Soak: 48 calls, one hour | Rerun after the fix: 2 160 005 frames, server-counted late frames 0, arena 63.953 GiB throughout, 0 preemptions, all 48 calls ran the full hour, exit code 0; 49 of 45 201 batches had a single row (at start and end). Client median 52 ms, p99 67 ms, worst 82 ms: 43 of 48 calls within 80 ms throughout, the other 5 at most 2 ms over |
+| `--sessions` that is not a graph size | `--sessions 100 --max-session-seconds 60`, 116 incoming: 100 admitted, 16 refused (`sessions`), 37 500 frames, 0 late, model step about 28 ms, 97 of 100 client calls within 80 ms throughout. The same run before the change: step about 60 ms, 1 700 late frames, no client call within 80 ms throughout (see below). `--sessions 64` is the same on both: 64 admitted, 16 refused, 0 late |
+| GPU memory the slots use outside the arena | 64 slots 5 GiB, 128 slots 8, 192 slots 10, 256 slots 14; the default arena leaves 14.5, so a 256-slot server admits calls and then runs out of memory |
 
-**客户端听到的和服务器数到的不是一个数。** 服务器的迟到是引擎交出一帧的那一刻对着时钟判的；
-客户端的尺子从麦克风给出这一帧算起，多出等节拍的时间（每 20 ms 发一条时最多 20 ms）和线路。
-64 路时客户端的中位数在各次运行里是 42 到 71 ms，十二个波次里有一个波次 64 路中 29 路有帧过了
-80 ms（最差 104 ms），而服务器那边一帧不迟。110 路时客户端 110 路里 99 路全程在 80 ms 内；
-137 到 156 路（`late` 放进来的上限附近）中位数 67 到 91 ms，全在 160 ms 内。所以稿子里那句话照旧：
-`--sessions` 按量出来的容量设，两扇靠算的门是它下面的网。
+**What the client hears and what the server counts are different
+numbers.** The server's lateness is judged against the clock when the
+engine hands a frame over. The client's measurement starts when the
+microphone produced the frame, and adds the wait for the beat (up to
+20 ms when sending every 20 ms) and the wire. At 64 calls the client's
+median was 42 to 71 ms across runs; in one of twelve waves, 29 of 64
+calls had frames over 80 ms (worst 104 ms), while the server counted no
+late frame. At 110 calls, 99 of 110 client calls stayed within 80 ms
+throughout. At 137 to 156 calls (near the most `late` admits), the median
+was 67 to 91 ms, all within 160 ms. So the draft's statement stands:
+`--sessions` is set from measured capacity, and the two computed door
+checks are the net under it.
 
-### 验收逼出来的，稿子里没有
+### Problems acceptance forced, not in the draft
 
-验收第一次跑就不过，原因有三层，从外到里：
+Acceptance failed on its first run, for three reasons, from the outside
+in:
 
-- **尺子自己不准**（`bench`、`scripts/accept.py`）。基准客户端在计时开始之后才逐个样本地造每一路的
-  麦克风，64 路要几十秒，吃掉了接通前的 15 秒，于是每路一开线就开口；第二波在同一个事件循环里
-  造麦克风，把第一波的握手卡到超时。麦克风现在在计时之前造好；验收的来电共用一个房间，每 20 ms
-  发一条。
-- **`late` 拒得太早**。它把每一行都按整个窗口的上下文算，限时一分钟的通话最多只有 750 帧。
-  内存那扇门早就按「它最多会留多少」算了，现在两扇门读同一个量（`kept`）。
-- **说着话的时候来了新电话，说着话的人会迟到**。这是最大的一处，也是稿子完全没想到的。
-  读新电话的 prompt 和走帧在同一个 stepper 上，而一批跑起来不能打断。原来调度器要么把等着的
-  prompt 打成一大批（三分之一秒），要么把它们塞进帧的那一批（PersonaPlex 的一批里只要有一行
-  prompt，整批都走慢路径）。
+- **The measuring tool was wrong** (`bench`, `scripts/accept.py`). The
+  benchmark client built each call's microphone sample by sample after
+  timing had started. For 64 calls that took tens of seconds and used up
+  the 15 seconds before connecting, so every call started talking as soon
+  as it connected. The second wave built its microphones on the same
+  event loop, which delayed the first wave's handshakes until they timed
+  out. Microphones are now built before timing starts, and the acceptance
+  calls share one room and send every 20 ms.
+- **`late` refused too early.** It counted every row at the context of a
+  full window, but a call limited to one minute has at most 750 frames.
+  The memory check already counted "the most it will keep"; now both
+  checks read the same quantity (`kept`).
+- **A call arriving while others talk makes the talking calls late.**
+  This was the largest problem, and the draft did not anticipate it at
+  all. Reading a new call's prompt and stepping frames run on the same
+  stepper, and a running batch cannot be interrupted. The scheduler
+  either packed waiting prompts into one large batch (a third of a
+  second) or put them into the frame batch (in PersonaPlex, one prompt
+  row in a batch sends the whole batch down the slow path).
 
-第三处先是照「让成本模型更聪明」的路改的：一步多记一个「行」，prompt 批单独一个回归，调缩放，
-服务器启动时自己打电话教它。每一次回放都过，每一次上 GPU 都不过，一共五次，每次都是一个
-stepper 自己知道、回归从外面猜不出来的事实。最后换了做法（`sched: a batch of chunks is bounded
-by what its program was seen to take`）：
+The first attempt at the third problem was to make the cost model
+smarter: count one more "row" per step, fit a separate regression for
+prompt batches, tune the scaling, and have the server call itself at
+startup to train it. Every attempt passed in replay and failed on the
+GPU, five times in all, and each time the cause was a fact the stepper
+knew and the regression could not infer from outside. The final approach
+was different (`sched: a batch of chunks is bounded by what its program
+was seen to take`):
 
-- **stepper 说它把 prompt 块当成什么来跑**：最多几行，哪几种 token 尺寸的程序（`Manifest.chunks`）。
-  PersonaPlex 说的就是它捕获的 prefill 图。调度器对这样的 stepper 一批只装一种东西。
-- **调度器不预测，只记**：每个程序跑完记下花了多久，变长了马上信，变短了慢慢信。要给帧让路
-  的 prompt 批，拿到「能在下一帧必须开工之前跑完的最大程序」，装满它。没跑过的程序按跑过的
-  小一号的按 token 放大来算；一个都没跑过时放最小的。
-- **等到什么时候为止**：等到那一帧自己的截止时间过了。帧永远不来（对方掉线）时 prompt 不会
-  饿死。
-- **建会话的开销不在批里**：音色的嵌入每个音色只搬上显卡一次（原来每路约 5 ms，在第一步里）。
+- **The stepper says what it runs prompt chunks as**: at most how many
+  rows, and which token sizes of program (`Manifest.chunks`). PersonaPlex
+  declares the prefill graphs it captured. For such a stepper, the
+  scheduler puts only one kind of work in a batch.
+- **The scheduler does not predict; it records.** After each program
+  runs, it records how long it took. It trusts a longer time at once and
+  a shorter time slowly. A prompt batch that has to make way for frames
+  gets the largest program that can finish before the next frame must
+  start, and fills it. A program that has not run yet is estimated from
+  the next smaller one that has, scaled by tokens. If none has run, the
+  smallest is used.
+- **How long to wait**: until the frame's own deadline has passed. If the
+  frame never comes (the caller dropped), the prompt does not starve.
+- **Session setup cost is not in the batch**: a voice's embedding is moved
+  to the GPU once per voice (previously about 5 ms per call, in the first
+  step).
 
-回归还在，只用在它一直准的地方：一行一个 token 的帧批（`late` 的那一轮、批要不要等）。
-同时到达的 64 路的 prompt 也因此从两批（0.32 秒和 0.19 秒）变成四批、每批 16 行约 57 ms。
+The regression remains, used only where it has always been accurate:
+frame batches of one token per row (the round for `late`, and whether a
+batch should wait). As a result, the prompts of 64 calls arriving at
+once went from two batches (0.32 s and 0.19 s) to four batches of 16
+rows, about 57 ms each.
 
-再往下还有两处，都是「基准客户端等 15 秒才开口，真的客户端不等」逼出来的：
+Further down there were two more, both forced by the fact that the
+benchmark client waits 15 seconds before talking and real clients do
+not:
 
-- **读完 prompt 才算接起**（`server: a line is picked up when its prompt has been read`）。
-  原来电话一放进门就告诉客户端线路通了，prompt 还没读。马上开口的人从第一帧起就落后，追赶
-  落后的那些批又占掉读别人 prompt 的空隙，是连锁的。现在 `session.updated` 等模型读完 prompt
-  才发；线路最多响 5 秒，到时还没读完就按 `late` 拒绝。在声明了 prompt 程序的 stepper 上，
-  正在进行的对话永远排在 prompt 前面，prompt 不论有没有截止时间都让路。
-- **同音色同人设的电话不重读 prompt**（`sched: a call finds the prompt of a call like it
-  computed`）。读流的节点原来整个被排除在按内容索引的页之外；真正不能进索引的是「每步为位置
-  产出页」和「带循环状态」的节点，现在问的是这两条。块的名字从 stepper 和 cond 起算（原来只按
-  token，对任何带 cond 的节点是错的）。基准里每路的人设带一个唯一标记，所以上面的数字里它
-  没有起作用；起作用的是人设相同的部署。
-- **同音色不同人设的电话共享音色那一段**（`moshi: a prompt says what is at each of its
-  positions`）。prompt 的 token 原来只是位置的编号，内容全在 cond 里，所以人设差一个字就什么都
-  不共享。现在 prompt 自己说每个位置上是什么（音色帧的编号，然后是文字的 token），cond 只是
-  音色：和文字的 prompt 一样按内容命名，音色那一段的页谁用这个音色谁共享。CPU 上对着参考实现
-  逐帧验过（`tests/test_moshi.py`）；GPU 上（H200，人设各不相同的来电）一路要读的 prompt 从约
-  102 个位置变成约 54 个，16 行的一批从 56 到 59 ms 变成 34 到 41 ms，于是 64 路说着话时新来
-  的 prompt 整批就读得进两帧之间，不用再切成 384 到 768 个 token 的小程序（13 批变成 8 批）。
+- **A call is picked up only after its prompt is read** (`server: a line
+  is picked up when its prompt has been read`). Before, the client was
+  told the line was connected as soon as the call was admitted, before
+  the prompt was read. A caller who talked at once was behind from the
+  first frame, and the batches that caught up the late calls took the
+  gaps that other calls' prompts needed, so the delay cascaded. Now
+  `session.updated` is sent only after the model has read the prompt. A
+  line rings for at most 5 seconds; if the prompt is not read by then, the
+  call is refused with `late`. On a stepper that declares prompt
+  programs, ongoing conversation always comes before prompts, and prompts
+  make way whether or not they have a deadline.
+- **Calls with the same voice and persona do not reread the prompt**
+  (`sched: a call finds the prompt of a call like it computed`). Nodes
+  that read a stream were entirely excluded from content-indexed pages.
+  The nodes that really cannot be indexed are those that produce pages
+  for positions each step and those with recurrent state; the check now
+  asks those two things. Block names are now computed from the stepper
+  and the cond (before, only from tokens, which was wrong for any node
+  with a cond). In the benchmark each call's persona carries a unique
+  marker, so this had no effect on the numbers above; it matters for
+  deployments with a shared persona.
+- **Calls with the same voice and different personas share the voice
+  part** (`moshi: a prompt says what is at each of its positions`).
+  Prompt tokens used to be only position numbers, with all content in the
+  cond, so personas that differed by one character shared nothing. Now
+  the prompt says what is at each position (voice frame numbers, then
+  text tokens), and the cond is only the voice. It is named by content
+  like a text prompt, and the pages of the voice part are shared by
+  everyone using that voice. Checked frame by frame against the reference
+  implementation on CPU (`tests/test_moshi.py`). On GPU (H200, incoming
+  calls each with a different persona), the prompt a call reads went from
+  about 102 positions to about 54, and a 16-row batch from 56 to 59 ms to
+  34 to 41 ms. So with 64 calls talking, a whole batch of new prompts fits
+  between two frames, and no longer has to be split into small programs
+  of 384 to 768 tokens (13 batches became 8).
 
-最后一处是一小时的浸泡逼出来的，而且不是这条分支带进来的，`main` 上一直有：
+The last one was forced by the one-hour soak, and it was not introduced
+by this branch; it had always been on `main`:
 
-- **稳态把成本模型跑坏了**（`cost: the fit forgets only along what it is shown`）。窗口满了以后，
-  一台通话服务器每一拍跑的是同一批：同样的行数，每行同样满的窗口。递推最小二乘用 0.995 的遗忘
-  因子把所有方向一起忘，于是除了眼前这一批，别的批它每一拍都知道得更少；「什么都不知道」在
-  协方差里是无限增长，0.995 的负 7 500 次方超出了浮点数在一个方向旁边还能放下的大小。十分钟
-  以后权重是舍入误差：单独一行被预测成 0 秒，于是把一步从批里留出去「不花钱」，调度器把每一批
-  拆成了单行。48 路的一小时里，149 035 批中有 127 606 批只有一行，持续 32 分钟，交出的帧是
-  该交的九分之一。离线拿同样的批喂 45 000 次能复现（单独一行预测成两千万秒）。
-  现在见过的东西按信息量存，一个样本只淡化沿它自己方向见过的（方向性遗忘）：给它看的照旧跟，
-  没给它看的留着。64 路那次的 0.17% 在同样的配置下也没有了；那次没开 journal，说它是同一个
-  原因，凭的是修了以后它不见了，而不是当时看到了拆批。
+- **The steady state broke the cost model** (`cost: the fit forgets only
+  along what it is shown`). Once windows are full, a call server runs the
+  same batch every beat: the same number of rows, each with an equally
+  full window. Recursive least squares with a forgetting factor of 0.995
+  forgot all directions at once, so with each beat it knew less about
+  every batch except the current one. "Knowing nothing" grows without
+  bound in the covariance, and 0.995 to the power of -7 500 exceeds what a
+  float can hold next to another direction. After ten minutes the weights
+  were rounding error: a single row was predicted at 0 seconds, so leaving
+  a step out of a batch looked free, and the scheduler split every batch
+  into single rows. In the 48-call hour, 127 606 of 149 035 batches had
+  one row, for 32 minutes, and the frames delivered were a ninth of what
+  was due. It reproduces offline by feeding the same batch 45 000 times
+  (a single row predicted at twenty million seconds). Now what has been
+  seen is stored as information, and a sample fades only what was seen
+  along its own direction (directional forgetting): what it is shown it
+  tracks as before, and what it is not shown it keeps. The 0.17% in the
+  64-call run also disappeared under the same configuration. That run
+  had no journal, so the claim that it had the same cause rests on it
+  disappearing after the fix, not on seeing split batches at the time.
 
-**长通话的一步比短通话贵。** 浸泡里模型的一步平均 35.6 ms：窗口满了（2 048 帧，2.7 分钟以后）每一步
-要读整个窗口的 KV，而半分钟的通话里同样 64 行是 20 ms。一轮从 31 ms 变成 45 ms，在 70 ms 的一拍
-之内，所以服务器一帧不迟；但客户端听到的中位数是 68 ms、p99 94 ms，64 路里 58 路有帧过了
-80 ms。「64 路」是拿 30 秒的通话量出来的；跑长通话的服务要拿长通话来量
-（`--workload call-hour`），H200 上要客户端全程在一帧之内，`--sessions` 得比 64 小。
-48 路的一小时量的就是这个：一步平均 28.7 ms，客户端中位数 52 ms、最差 82 ms，48 路里 43 路
-全程在一帧之内，另外 5 路最差的一帧过了约 2 ms。所以 H200 上小时级通话「客户端全程一帧之内」
-的路数在 48 上下、略低于 48；只量了这两个点，没有往下搜。
-`late` 那扇门没有拦，是因为 64 路是一起进来的：还没有人说话，就没有一拍可以比。
+**A step in a long call costs more than in a short one.** In the soak the
+model step averaged 35.6 ms: once the window is full (2 048 frames, after
+2.7 minutes), each step reads the whole window's KV, whereas the same 64
+rows in a half-minute call take 20 ms. A round went from 31 ms to 45 ms,
+within the 70 ms beat, so the server was never late. But the client's
+median was 68 ms and p99 94 ms, and 58 of 64 calls had frames over
+80 ms. "64 calls" was measured with 30-second calls; a service with long
+calls must be measured with long calls (`--workload call-hour`), and on
+an H200, for the client to stay within one frame throughout,
+`--sessions` must be below 64. The 48-call hour measured exactly this:
+the step averaged 28.7 ms, client median 52 ms, worst 82 ms, 43 of 48
+calls within one frame throughout, the other 5 at most about 2 ms over
+on their worst frame. So on an H200, the number of hour-long calls for
+which the client stays within one frame throughout is around 48,
+slightly below. Only these two points were measured; no further search
+was done. The `late` check did not stop the 64 calls because they all
+arrived together: nobody was talking yet, so there was no beat to
+compare against.
 
-**多一路可能多一档。** 模型把一批帧按捕获的图的大小跑（1、2、4、8、16、24、32、48、64、96、128、
-192、256 行，不足的补齐），所以一步的时间对实际跑的那一档的行数是直线，对这一批自己的行数是台阶。
-H200 上逐档量到的（上下文短的时候）：
+**One more call can mean one more graph size.** The model runs a batch of
+frames at the size of a captured graph (1, 2, 4, 8, 16, 24, 32, 48, 64,
+96, 128, 192, 256 rows, padding the rest), so a step's time is linear in
+the rows of the size actually run, and a staircase in the batch's own
+rows. Measured per size on the H200 (with short context):
 
-| 行 | 1 | 16 | 32 | 48 | 64 | 96 | 128 | 192 |
+| Rows | 1 | 16 | 32 | 48 | 64 | 96 | 128 | 192 |
 |---|---|---|---|---|---|---|---|---|
-| 模型的一步，ms | 8.4 | 10.8 | 13.3 | 15.9 | 18.1 | 23.2 | 28.2 | 38.9 |
+| Model step, ms | 8.4 | 10.8 | 13.3 | 15.9 | 18.1 | 23.2 | 28.2 | 38.9 |
 
-8.3 ms 加每行 0.158 ms，每一档偏差不到 0.3 ms；编码和解码的一步各 6 到 7 ms，几乎不随行数变。两处
-跟着改了：
+That is 8.3 ms plus 0.158 ms per row, off by less than 0.3 ms at every
+size. The encode and decode steps are 6 to 7 ms each and barely change
+with rows. Two changes followed:
 
-- **上限不是档位时最后几路不走图**（`graph: a full batch is a graph whatever the most rows is`）。
-  `--sessions 100` 时最大的图是 96 行，第 97 路进来以后整批掉回一个核一个核发的慢路径：一步 60 ms，
-  100 路都迟。现在上限自己是一档。这是普通配置就踩得到的，和电话怎么来无关。
-- **成本模型按实际跑的那一档拟合**（`sched: a batch of positions costs what the program that runs
-  it costs`）。原来按这一批自己的行数，于是第 65 路、第 129 路进门时它以为只多 0.16 ms，实际多了
-  5 ms 和 11 ms。stepper 现在说它有哪几档（`Manifest.position_rows`）。上限按量到的容量定死的部署
-  （比如 64）碰不到它：台阶都在上限以下，离一拍还远（33 路比 32 路多 2.6 ms，一轮 28 ms）。它管的
-  是 `--sessions` 设得比机器撑得住的高的时候，`late` 那扇门在台阶上不再放错；电话一路一路来，被问
-  到的那一档以下的每一档到时都已经跑过。
+- **When the limit is not a graph size, the last calls did not use a
+  graph** (`graph: a full batch is a graph whatever the most rows is`).
+  With `--sessions 100` the largest graph was 96 rows, and once the 97th
+  call was admitted the whole batch fell back to the slow path that
+  launches kernels one by one: a 60 ms step, and all 100 calls late. Now
+  the limit is itself a size. Any ordinary configuration could hit this,
+  whatever the arrival pattern.
+- **The cost model fits by the size actually run** (`sched: a batch of
+  positions costs what the program that runs it costs`). Before, it used
+  the batch's own row count, so when the 65th and 129th calls were
+  admitted it expected 0.16 ms more, and the actual increase was 5 ms and
+  11 ms. The stepper now declares its sizes (`Manifest.position_rows`). A
+  deployment whose limit is fixed at measured capacity (for example 64)
+  never hits this: the steps are all below the limit and far from a beat
+  (33 rows take 2.6 ms more than 32, in a 28 ms round). It matters when
+  `--sessions` is set higher than the machine can handle: the `late`
+  check no longer admits wrongly at a step. When calls arrive one at a
+  time, every size below the one being asked about has already run by
+  then.
 
-### 定了不守的三种场景
+### Three scenarios we decided not to handle
 
-验收为了逼出问题用了三种极端的来法。量过、试过之后定下来：它们不是真的电话的来法，这个产品现在不为
-它们加东西。量到的留在这里，免得以后再量一遍。
+To force problems out, acceptance used three extreme arrival patterns.
+After measuring and trying fixes, we decided these are not how real calls
+arrive, and the product adds nothing for them now. The measurements stay
+here so they do not have to be repeated.
 
-- **一大批电话同一瞬间到。** 上表里「64 路说着话再来 128 路」那几行。真的电话是一路一路来的，每一路
-  只比服务器跑过的多一行，`late` 那扇门在这种来法下是准的。一下来 128 路时它要外推到没跑过的批，
-  十四次里放进 43 到 117 路。为它试过两样，都没留：
-  - 给门加四分之一余量：错的是七成，不是一成。
-  - 服务器开门前拿自己的通话把每一档批都跑一遍（八帧一档）。每一档的时间量得很准，四台新起的
-    服务器之间差不到 0.1 ms；但预热时上下文短，而且批越大上下文越短，回归把上下文那一项拟合成了
-    负的（64 行、每行 750 个位置的上下文，预测 8.6 ms，比 100 个位置时的 18.1 ms 还低），门照样偏
-    乐观（放进 73 到 98 路）。改成按通话最终留的上下文预热的版本写了，没上 GPU 就停了：多出一百
-    多行和十来秒的启动时间，守的是一个不存在的场景。
-- **128 条连接同一瞬间拨入。** 说着话的 64 路在那一拍迟一帧（不到 20 ms），约三次里一次。开着
-  journal 抓到过一次：那一拍前后没有 prompt 批，是握手、`session.created`、分词、开会话都在事件循环
-  上，而节拍和每路通话的音频也走这个循环，节拍晚了 30 ms，引擎那一拍的三步又因为抢解释器的锁
-  一共慢了 27 ms。为它试过三样，都没留：
-  - 节拍放到自己的线程上：把「晚交的一帧」换成了「往通话里插静音」。
-  - 握手之后排队，一次一条，中间歇 1 ms：GPU 上各跑六次，分不出来。
-  - 服务器自己从监听的 socket 一条一条取连接（不让 uvicorn 一次全收）：要靠 uvicorn 没公开的
-    几个属性拼出它的协议工厂；CPU 上循环最长的卡顿四次里两次从 23 ms 降到 3 ms，另两次没变。
-  `docs/serving/production.md` 的说法不变：连接来得多快是前面那层的事。
-- **小时级的通话。** 服务器自己数是零迟到（64 路和 48 路各一小时），内存是平的。客户端听到的在窗口
-  满了以后变慢（一步从 20 ms 到 35 ms）：64 路时只有 6 路全程在一帧之内，48 路时 43 路。要客户端
-  全程一帧之内，H200 上小时级通话的路数在 48 上下；只量了这两个点，不再往下搜。
+- **A large batch of calls arriving at the same instant.** The rows above
+  with "128 more while 64 are talking". Real calls arrive one at a time,
+  each only one row more than what the server has already run, and the
+  `late` check is accurate for that pattern. When 128 arrive at once it
+  has to extrapolate to batches it has never run, and it admitted 43 to
+  117 across fourteen runs. Two fixes were tried, and neither was kept:
+  - A 25% margin on the door: it was wrong by seventy percent, not ten.
+  - Before opening the door, the server runs every batch size once with
+    its own calls (eight frames per size). Each size's time was measured
+    precisely, within 0.1 ms across four freshly started servers. But
+    context is short during warm-up, and shorter the larger the batch, so
+    the regression fit the context term as negative (64 rows with 750
+    positions of context each predicted at 8.6 ms, lower than the 18.1 ms
+    at 100 positions), and the door was still optimistic (admitting 73 to
+    98). A version that warms up at the context calls finally keep was
+    written but stopped before it ran on a GPU: it added over a hundred
+    lines and about ten seconds of startup, to handle a scenario that
+    does not occur.
+- **128 connections dialling in at the same instant.** The 64 talking
+  calls are one frame late on that beat (under 20 ms), about one run in
+  three. One case was caught with the journal on: there was no prompt
+  batch around that beat. The handshakes, `session.created`,
+  tokenization and session opening all ran on the event loop, which also
+  carries the beat and every call's audio; the beat was 30 ms late, and
+  the engine's three steps in that beat were 27 ms slower in total from
+  contending for the interpreter lock. Three fixes were tried, and none
+  was kept:
+  - Moving the beat to its own thread: it traded "a frame handed over
+    late" for "silence inserted into the call".
+  - Queueing after the handshake, one at a time, 1 ms apart: six runs
+    each on the GPU, no measurable difference.
+  - The server accepting connections one at a time from the listening
+    socket itself (instead of letting uvicorn accept them all at once):
+    it needs several of uvicorn's private attributes to assemble its
+    protocol factory; on CPU the longest loop stall went from 23 ms to
+    3 ms in two of four runs and did not change in the other two.
+  `docs/serving/production.md` keeps its statement: how fast connections
+  arrive is the concern of the layer in front.
+- **Hour-long calls.** The server's own count is zero late frames (64
+  calls and 48 calls, one hour each), and memory is flat. What the client
+  hears slows once the window is full (step from 20 ms to 35 ms): at 64
+  calls only 6 stayed within one frame throughout, at 48 calls 43 did.
+  For the client to stay within one frame throughout, the number of
+  hour-long calls on an H200 is around 48. Only these two points were
+  measured; no further search.
 
-### 还没验的、还没做的
+### Not yet verified or not yet done
 
-- **容量附近读不进 prompt 的电话响 5 秒再被拒**。`late` 那扇门只算稳态的一轮，没算读 prompt 的
-  那一下；放进来却读不进的，现在是响铃到时被拒，而不是在门口立刻被拒。门把读 prompt 也算进去
-  会更干脆，没做。
-- 256 槽那样「放进来再 OOM」的情况，门不知道：它只数 arena 里的页。现在只写进了
-  `docs/serving/troubleshooting.md`。
-- LiveKit 插件对着服务器的协议和一个真的 `AgentSession` 的启动都验了，没有在一个有人的
-  房间里、后面是 GPU 上的 PersonaPlex 时验过（这台机器上起不了 `livekit-server`）。
-- TLS 用自签证书验过握手（`tests/test_front.py`），没有拿 CA 签的证书起过。
+- **Near capacity, a call whose prompt cannot be read rings for 5 seconds
+  before it is refused.** The `late` check counts only the steady-state
+  round, not the prompt read. A call admitted but unable to read its
+  prompt is now refused when the ring times out, rather than at the door
+  immediately. Having the door count the prompt read would be cleaner;
+  not done.
+- A case like the 256 slots, "admitted and then out of memory", is
+  invisible to the door, which counts only pages in the arena. For now it
+  is only written in `docs/serving/troubleshooting.md`.
+- The LiveKit plugin was verified against the server's protocol and the
+  startup of a real `AgentSession`, but not in a room with a person,
+  backed by PersonaPlex on a GPU (`livekit-server` could not be started
+  on this machine).
+- TLS was verified with a self-signed certificate for the handshake
+  (`tests/test_front.py`), not with a CA-signed certificate.

@@ -1,52 +1,69 @@
 # MiniCPM-o 4.5
 
-2026-11-24 · 分支 `minicpm-o` · 设计稿，接 `plan/DUPLEX.md` 的第 5、6 步
+2026-11-24 · branch `minicpm-o` · Design draft, continuing steps 5 and 6 of
+`plan/DUPLEX.md`
 
-`plan/DUPLEX.md` 把全双工定成「输入流不关」，PersonaPlex 已按它做完；MiniCPM-o 4.5
-那一半（四个 stepper、`response.cancel`）没动，`per_element=0`（取一个元素、采到停、
-等下一个）在 core 里建好了却没有使用者。这条分支把它接进来：麦克风加摄像头进，文字加
-语音出，`/v1/realtime` 同一个端点，`cesium serve openbmb/MiniCPM-o-4_5` 一条命令。
-语音通话、`response.cancel`、摄像头一条分支做完；声带（flow + HiFT）在 cesium 里原生
-重写，厂商包只当 oracle。动手之前先量 SGLang-Omni 在同一张卡上的路数，冻结成基线。
+`plan/DUPLEX.md` defined full duplex as "the input stream does not close", and
+PersonaPlex was built that way. The MiniCPM-o 4.5 half (four steppers,
+`response.cancel`) was untouched, and `per_element=0` (take an element, sample to a
+stop, wait for the next) existed in core with no user. This branch adds it: microphone
+and camera in, text and speech out, on the same `/v1/realtime` endpoint, with one
+command, `cesium serve openbmb/MiniCPM-o-4_5`. Voice calls, `response.cancel` and the
+camera are all done on this one branch. The vocoder (flow + HiFT) is rewritten natively
+in cesium, and the vendor package serves only as an oracle. Before any of this, measure
+how many sessions SGLang-Omni holds on the same card, and freeze that as the baseline.
 
-## 一句话
+## Summary
 
-**一轮话，就是一条流从开到关。** MiniCPM-o 和 PersonaPlex 的差别只有这一条：它有
-「轮」。轮末 TTS 清上下文、声带冲掉尾巴并复位、客户端收到 `response.done`、被打断时
-这一轮就此结束，四件事是同一件事：流关了，下一轮再开。不加新词，`close` 不再等于
-「永远」。
+A turn is a stream from open to close. This is the only difference between MiniCPM-o
+and PersonaPlex: MiniCPM-o has turns. At the end of a turn the TTS clears its context,
+the vocoder flushes its tail and resets, the client receives `response.done`, and when
+interrupted the turn ends there. These four are one event: the stream closed, and the
+next turn opens it again. No new terms are added; `close` just no longer means
+"forever".
 
-产品上只有一件事：打过去，它看着、听着、自己决定什么时候开口，你插嘴它就停。
-官方 PyTorch 是一张卡一路；我们要的数字是一张卡在零迟到下撑多少路。
+For the product there is one thing: you call it, it watches and listens, decides by
+itself when to speak, and stops when you talk over it. The official PyTorch runs one
+session per card; the number we want is how many sessions one card holds with zero late
+units.
 
-## 模型的事实（[核]，HF `fb09628e98`，minicpmo-utils 1.0.6）
+## Facts about the model ([ver], HF `fb09628e98`, minicpmo-utils 1.0.6)
 
-- 一拍 1 s，一个 unit：`<unit>` [`<image>` 64 `</image>`] [10 个音频向量] 控制符
-  (`<|speak|>` / `<|listen|>`) [至多 18 个文字 token] 结束符 `</unit>`。第 19 个位置
-  强制 `<|chunk_eos|>`；轮中采到 `<|listen|>` 改写成 `<|tts_bos|>`；`<|turn_eos|>` 结束一轮
-  但不结束这一拍。
-- 耳：Whisper-medium 编码器，带 KV 流式（约 30 s 复位），MLP 投影，AvgPool 5，10 向量/秒；
-  首拍左补零到 1035 ms，每拍 mel 两侧各带 2 帧冗余。16 kHz 进。
-- 眼：SigLIP（27 层，1152）加 64 query 的 resampler，双工下 448、不切片，1 帧/秒，64 向量。
-- 主干：Qwen3-8B（4096，36 层），`llama.py` 已覆盖这一族。
-- 嘴：20 层 768 的 Llama，条件是 `emb_text(token) + normalize(projector_semantic(hidden))`，
-  每 unit 末尾加 `audio_bos`；轮中每拍恰好 25 个 S3 token（25 Hz），轮首轮末允许 EOS(6561)
-  提前停；停止符不进 KV；`<|turn_eos|>` 后 KV 清空。没有说话人向量。
-- 声带：CosyVoice2 流匹配（上采样 Conformer + 16 层 DiT，Euler 10 步，CFG 0.7）加 HiFT，
-  24 kHz 出；一次 25 个 token 加 3 个右看（缓冲以 3 个静音码 4218 起头），轮末冲尾并复位。
-  音色来自参考音频：S3 prompt token、CAM++ x-vector、prompt mel；同一段参考音频的向量
-  也嵌在主干的系统提示里。
-- 采样：主干 0.7 / top-k 100 / top-p 0.8 / 重复惩罚 1.05（窗 512，不分正负号），先在原始
-  分布上抽一次判 `<|chunk_eos|>`，6965 个禁用 token；嘴 0.8、重复惩罚 1.05（窗 16）。
+- One beat is 1 s, one unit: `<unit>` [`<image>` 64 `</image>`] [10 audio vectors]
+  control token (`<|speak|>` / `<|listen|>`) [up to 18 text tokens] end token
+  `</unit>`. The 19th position is forced to `<|chunk_eos|>`; inside a turn a sampled
+  `<|listen|>` is rewritten to `<|tts_bos|>`; `<|turn_eos|>` ends a turn but not the
+  beat.
+- Ear: Whisper-medium encoder, streaming with KV (reset about every 30 s), an MLP
+  projection, AvgPool 5, 10 vectors per second. The first beat is left-padded with zeros
+  to 1035 ms, and each beat's mel carries 2 redundant frames on each side. 16 kHz in.
+- Eye: SigLIP (27 layers, 1152 wide) plus a 64-query resampler; in duplex 448 pixels,
+  no slicing, 1 frame per second, 64 vectors.
+- Backbone: Qwen3-8B (4096 wide, 36 layers), a family `llama.py` already covers.
+- Mouth: a 20-layer, 768-wide Llama conditioned on
+  `emb_text(token) + normalize(projector_semantic(hidden))`, with `audio_bos` appended
+  at the end of each unit. Inside a turn each beat makes exactly 25 S3 tokens (25 Hz); at
+  the start and end of a turn EOS (6561) may stop it early. The stop token does not go
+  into the KV; after `<|turn_eos|>` the KV is cleared. There is no speaker embedding.
+- Vocoder: CosyVoice2 flow matching (upsampling Conformer + 16-layer DiT, Euler 10
+  steps, CFG 0.7) plus HiFT, 24 kHz out. It takes 25 tokens at a time plus 3 of
+  lookahead (the buffer starts with 3 silence codes, 4218), and flushes its tail and
+  resets at the end of a turn. The voice comes from reference audio: S3 prompt tokens, a
+  CAM++ x-vector and a prompt mel; the vectors of the same reference audio are also
+  embedded in the backbone's system prompt.
+- Sampling: backbone at temperature 0.7, top-k 100, top-p 0.8, repetition penalty 1.05
+  (window 512, applied regardless of sign); it first draws once from the raw
+  distribution to decide `<|chunk_eos|>`; 6965 tokens are banned. Mouth at temperature
+  0.8, repetition penalty 1.05 (window 16).
 
-## 图
+## Pipeline
 
 ```python
 def minicpm_o(hear="hear", see="see", lm="omni", speech="speech", flow="flow") -> Pipeline:
     p = Pipeline()
-    heard = p.add(hear, p.input("mic"), outputs=("heard",))  # 窗：10 个位置一步，一秒
-    seen = p.add(see, p.input("cam"), outputs=("seen",))  # 窗：一帧一步
-    text, hidden = p.add(lm, seen, heard, every=1.0, outputs=("text", "hidden"))  # 按时间合并读，一秒一个元素
+    heard = p.add(hear, p.input("mic"), outputs=("heard",))  # window: 10 positions a step, one second
+    seen = p.add(see, p.input("cam"), outputs=("seen",))  # window: one frame a step
+    text, hidden = p.add(lm, seen, heard, every=1.0, outputs=("text", "hidden"))  # merged by time, an element a second
     pcm = p.add(flow, p.add(speech, hidden, outputs=("s3",)), outputs=("pcm",))
     p.output(text, pcm)
     return p
@@ -62,331 +79,462 @@ flow    stride 25, lookback 3  <- speech.s3                 -> flow.pcm
 outputs omni.text, flow.pcm
 ```
 
-几个决定，各有原因：
+Decisions, each with its reason:
 
-- **`mic` 的位置就是音频向量，10 Hz。** server 每 100 ms 给一个元素（1600 个采样点，长 1），
-  `Clock(rate=10)`；一秒一拍是 `hear` 的 `stride=10`，不是 server 的事。窗节点「每个新位置
-  一页 emit」的规则原样成立。server 仍然不懂拍。
-- **`omni` 的停止符是 `<unit>`。** 结束符、`</unit>`、`<unit>` 由 stepper 依次说出（强制
-  token），于是这一拍的最后一个 hidden 在这一拍内就交给了 `speech`，下一拍的元素只是
-  感知向量本身；提示以 `<unit>` 结尾。代价是每拍两步单 token，跨会话成批，记在 bench 里。
-- **stepper 没有会话状态。** 这一拍说到第几个、这一轮结束没有、重复惩罚的窗，全部从
-  `r.context` 算出。回滚、抢占、滑窗都不用同步第二份状态。
-- **`omni.hidden` 一个 unit 一个元素**：这一拍每个文字 token 一页（768 维，投影和
-  `emb_text` 在 `omni` 这边做，和 Qwen3 thinker 写 talker 宽度的向量一样），末尾一页
-  `audio_bos`。听的那一拍不写元素，下游整条链不动，静音就是没有数据。
-- **`speech` 用 `per_element=0`**，一拍取一个元素、采 25 个或到 EOS、等下一个。
-- **`flow` 是窗 `stride=25, lookback=3`**，恰好是厂商的 `stream(buf[:28])`，首步左补 3 个
-  静音码；轮末由流的关闭冲尾。`pcm` 不带时钟，截止日全部从 `mic` 继承（DUPLEX 第 2 条）。
-- **音色是提示的前缀**：每个音色的参考音频在加载时编码一次（Whisper 向量、S3 prompt、
-  x-vector、mel），提示里用索引指向它（Moshi 的做法）。同音色同人设的会话共享 KV 页。
+- **A `mic` position is one audio vector, 10 Hz.** The server gives an element every
+  100 ms (1600 samples, length 1), with `Clock(rate=10)`. One beat a second is `hear`'s
+  `stride=10`, not the server's job. The rule that a window node emits one page per new
+  position holds unchanged. The server still knows nothing of beats.
+- **`omni`'s stop token is `<unit>`.** The stepper says the end token, `</unit>` and
+  `<unit>` in turn (forced tokens), so the beat's last hidden state reaches `speech`
+  within the beat, and the next beat's element is just the perception vectors. The
+  prompt ends with `<unit>`. The cost is two single-token steps per beat, batched across
+  sessions, recorded in the benchmark.
+- **The stepper has no session state.** Which position of the beat it is at, whether
+  the turn has ended, and the repetition-penalty window are all computed from
+  `r.context`. Rollback, preemption and the sliding window need no second copy of state
+  to keep in sync.
+- **`omni.hidden` has one element per unit**: one page per text token of the beat (768
+  wide; the projection and `emb_text` are done on the `omni` side, as the Qwen3 thinker
+  writes vectors at the talker's width), plus a final `audio_bos` page. A listening beat
+  writes no element, so the whole downstream chain does nothing: silence is no data.
+- **`speech` uses `per_element=0`**: per beat it takes one element, samples 25 tokens or
+  until EOS, and waits for the next.
+- **`flow` is a window with `stride=25, lookback=3`**, exactly the vendor's
+  `stream(buf[:28])`, with 3 silence codes left-padded on the first step. Closing the
+  stream flushes the tail at the end of a turn. `pcm` has no clock; all its deadlines
+  are inherited from `mic` (DUPLEX change 2).
+- **The voice is a prompt prefix**: each voice's reference audio is encoded once at load
+  time (Whisper vectors, S3 prompt, x-vector, mel), and the prompt refers to it by index
+  (as Moshi does). Sessions with the same voice and persona share KV pages.
 
-## 要改的数据，四条
+## Four changes to data
 
-### 1. 流可以关了再开
+### 1. A stream can close and open again
 
-今天 `Stream.closed` 是终点。改成：写者关掉的是**这一段**；读者把关闭前的读完，照今天
-的规则收尾（窗带 `last` 冲尾，读流的自回归节点采到停后把输出也关掉、KV 退回到提示），
-之后再有位置进来，读者像刚打开一样重新起步（窗从 `first`，自回归从提示）。节点真正
-结束的条件不变，只是说全：输入关了，**而且写它的节点已经结束**（或它是客户端给的）。
+`Stream.closed` used to be final. The change: the writer closes **this stretch**.
+Readers finish what came before the close by the existing rules (a window flushes with
+`last`; an autoregressive node reading a stream samples to its stop, then closes its
+outputs too and returns its KV to the prompt). If more positions arrive after that, the
+reader starts again as if just opened (a window from `first`, an autoregressive node
+from its prompt). The condition for a node to really finish is unchanged, only stated
+in full: its input is closed, **and the node writing it has finished** (or it is a
+client stream).
 
-stepper 怎么说「这一段完了」：`step` 返回的输出可以带关闭（`omni` 采到 `<|turn_eos|>`
-那一拍结束时关 `text` 和 `hidden`）；`speech`、`flow` 不用说，规则替它们关。
+How a stepper says "this stretch is done": the outputs returned by `step` can carry a
+close (`omni` closes `text` and `hidden` at the end of the beat in which it sampled
+`<|turn_eos|>`). `speech` and `flow` need not say anything; the rule closes theirs.
 
-第一个使用者：`speech` 的轮末清 KV、`flow` 的冲尾复位、`calls.py` 的
-`response.created` / `response.done`（每一段一个 response；PersonaPlex 的流从不关，
-行为不变）。文件：`core/src/stream.rs`、`sched/{autoregressive,window,complete,mod}.rs`、
-`py.rs`。
+First users: `speech` clearing its KV at the end of a turn, `flow` flushing and
+resetting, and `response.created` / `response.done` in `calls.py` (one response per
+stretch; PersonaPlex's streams never close, so its behavior does not change). Files:
+`core/src/stream.rs`, `sched/{autoregressive,window,complete,mod}.rs`, `py.rs`.
 
-### 2. 一行什么都不说，就是停了
+### 2. A row that says nothing has stopped
 
-`speech` 的停止符不进 KV（厂商丢掉第 26 个采样和 EOS）。今天停止符总是下一块的第一个
-位置。改成：采样行返回 `None` 即「说完了」，`Reading.stopped` 置位，不追加 token。
-`omni` 仍然返回 `<unit>` 这个真 token。第一个使用者：`speech`。文件：
-`sched/autoregressive.rs` 的 `say`、`complete.rs`、`py.rs`。
+`speech`'s stop token does not go into the KV (the vendor drops the 26th sample and
+EOS). Until now the stop token was always the first position of the next chunk. The
+change: a sampling row that returns `None` means "done"; `Reading.stopped` is set and
+no token is appended. `omni` still returns `<unit>`, a real token. First user: `speech`.
+Files: `say` in `sched/autoregressive.rs`, `complete.rs`, `py.rs`.
 
-### 3. 一个节点按时间读几条流（STREAMS 第 3 条的 `time`）
+### 3. A node reads several streams by time (STREAMS item 3's `time`)
 
-`door.rs:197` 今天只许去噪节点读多条。放开给读流的自回归节点：合并规则是节点上的数据
-（`every=1.0` 秒），每条输入流带时钟；一个合并窗在「每条还开着的流都盖住它，或已关」时
-就绪，就绪后按声明顺序（先 `see.seen` 后 `hear.heard`）拼成一个元素喂给节点。没开摄像头
-就是 `cam` 一开始就关着，纯语音通话走同一条路径。摄像头中途开关是第 1 条的又一个用法。
-`feed`、`input_reader`、`deadline` 里的 `inputs[0]` 改成遍历。
+`door.rs:197` allowed only denoising nodes to read several streams. Open it to
+autoregressive nodes that read streams. The merge rule is data on the node
+(`every=1.0` seconds), and each input stream carries a clock. A merge window is ready
+when every stream still open covers it, or is closed; it is then concatenated into one
+element in declaration order (`see.seen` first, then `hear.heard`) and fed to the node.
+Without a camera, `cam` is closed from the start, so voice-only calls take the same
+path. Turning the camera on and off mid-call is another use of change 1. In `feed`,
+`input_reader` and `deadline`, `inputs[0]` becomes a loop.
 
-第一个使用者：`omni`。ROADMAP「Live audio and video in」的 Qwen-Omni 是第二个。
+First user: `omni`. The second is Qwen-Omni in the ROADMAP item "Live audio and video
+in".
 
-### 4. 截断一条流，上游这一段就此关掉
+### 4. Truncating a stream closes this stretch upstream
 
-`response.cancel` = `Engine.truncate(session, "flow.pcm", at=已播放的采样点)`。被截的流
-回到 `at`（窗节点的回滚今天就有）；它上游同一段里的流（`speech.s3`、`omni.hidden`、
-`omni.text`）在各自的 head 处关闭，**不回滚**。于是读页的节点不需要学会 rewind，
-`rewindable` 的那条拒绝原样留着。`omni` 的行上多一位「我写的这一段是否还开着」
-（`Step` 的一个字段）；被关而上下文还在轮中时，stepper 先说 `<|turn_eos|>`，再照常走，
-和官方 demo 的 `force_listen` 一致。主干上下文里会留下最多一两秒没播出的文字，官方也
-如此，写进 Limits。
+`response.cancel` = `Engine.truncate(session, "flow.pcm", at=samples played)`. The
+truncated stream returns to `at` (window nodes can already roll back). The streams
+upstream of it in the same stretch (`speech.s3`, `omni.hidden`, `omni.text`) close at
+their heads, **without rolling back**. So nodes that read pages need not learn to
+rewind, and the restriction in `rewindable` stays. `omni`'s row gains one bit, "is the
+stretch I write still open" (a field of `Step`). If it was closed while the context is
+mid-turn, the stepper first says `<|turn_eos|>` and then continues as usual, matching
+the official demo's `force_listen`. Up to a second or two of unplayed text stays in the
+backbone's context; the official code does the same, and this goes into Limits.
 
-第一个使用者：`response.cancel`。这替换 DUPLEX 第 5 条的说法（它要回滚主干，需要重读
-已消费的感知页，贵且没有必要）。
+First user: `response.cancel`. This replaces DUPLEX change 5 (which rolled back the
+backbone and so had to reread consumed perception pages: expensive and unnecessary).
 
-顺手的两处，不是结构：准入的 `round` 把自回归行算成一步 1 个 token，读元素的节点要算
-「一个元素加它说的」；`deadline.rs:23` 假设一个节点的输出齐头并进，`text` 和 `hidden`
-不是，按各自的 head 映射。
+Two smaller fixes along the way, not structural: admission's `round` counts an
+autoregressive row as one step of 1 token, but a node that reads elements should count
+"one element plus what it says"; `deadline.rs:23` assumes a node's outputs advance
+together, which `text` and `hidden` do not, so map each by its own head.
 
-## 模型代码
+## Model code
 
-`python/cesium/models/minicpm_o/`，一个文件一个部分，从 `cesium.models.minicpm_o` 取名字：
+`python/cesium/models/minicpm_o/`, one file per part, with names taken from
+`cesium.models.minicpm_o`:
 
-| 文件 | 内容 | 复用 |
+| File | Contents | Reuses |
 |---|---|---|
-| `layout.py` | 特殊 token、unit 的文法（从上下文算出这一步该强制什么）、禁用表、厂商的两段式采样 | — |
-| `hear.py` | 精确流式 mel、Whisper 编码器带 KV、投影、池化；`Manifest(stride=10, emit=4096·dtype)` | `qwen_omni.Encoder` 的 emit 页写法 |
-| `see.py` | SigLIP、resampler，`<image>`/`</image>` 两个向量；`stride=66` | 同上 |
-| `omni.py` | Qwen3 主干加 unit 规则加 emit；`autoregressive, per_element=0, sliding_window=context` | `llama.Llama`、`DecodeGraphs`/`PrefillGraphs`、`position_rows`（照 `moshi.Moshi`） |
-| `speech.py` | 20 层 Llama，读页，25 个一拍；`per_element=0` | `qwen3_omni.Talker` 的读页与图 |
-| `flow.py` | 上采样 Conformer、DiT 估计器、CFM（Euler、CFG、固定噪声缓冲）；窗，`own_worker` | `qwen_omni.Token2Wav`（DiT + 窗）、`dit.py` |
-| `hift.py` | HiFT 声码器和它的流式缓存（mel 8 帧、source 3840、交叉淡化） | — |
-| `voice.py` | 一个音色：参考音频的 Whisper 向量、S3 prompt、x-vector、prompt mel；提示怎么拼 | `moshi` 的 voices 目录惯例 |
+| `layout.py` | Special tokens, the unit grammar (what to force at this step, computed from the context), the ban list, the vendor's two-stage sampling | — |
+| `hear.py` | Exact streaming mel, Whisper encoder with KV, projection, pooling; `Manifest(stride=10, emit=4096·dtype)` | How `qwen_omni.Encoder` writes emit pages |
+| `see.py` | SigLIP, resampler, the `<image>`/`</image>` vectors; `stride=66` | Same |
+| `omni.py` | Qwen3 backbone plus the unit rules plus emit; `autoregressive, per_element=0, sliding_window=context` | `llama.Llama`, `DecodeGraphs`/`PrefillGraphs`, `position_rows` (as in `moshi.Moshi`) |
+| `speech.py` | 20-layer Llama, reads pages, 25 per beat; `per_element=0` | Page reading and graphs from `qwen3_omni.Talker` |
+| `flow.py` | Upsampling Conformer, DiT estimator, CFM (Euler, CFG, fixed noise buffer); window, `own_worker` | `qwen_omni.Token2Wav` (DiT + window), `dit.py` |
+| `hift.py` | The HiFT vocoder and its streaming cache (8 mel frames, 3840 source samples, crossfade) | — |
+| `voice.py` | A voice: the reference audio's Whisper vectors, S3 prompt, x-vector and prompt mel; how the prompt is built | The voices directory convention from `moshi` |
 
-每路的常驻状态（Whisper KV、flow 和 HiFT 的缓存）在 bind 时按槽位取，照 `moshi._Slots`；
-`flow` 每一轮开头把槽位复位到该音色的基准缓存。参考音频的 S3 tokenizer 和 CAM++ 是
-checkpoint 里的 ONNX，加载音色时用 onnxruntime 在 CPU 上各跑一次（新 extra `minicpm`），
-服务路径上没有厂商包。
+Each session's resident state (Whisper KV, flow and HiFT caches) is taken per slot at
+bind time, as in `moshi._Slots`. At the start of each turn, `flow` resets its slot to
+the voice's base cache. The S3 tokenizer and CAM++ for reference audio are ONNX files in
+the checkpoint; when a voice is loaded, onnxruntime runs each once on the CPU (a new
+extra; it shipped as `minicpm-o`). The serving path does not use the vendor package.
 
-`pipeline.py` 加 `minicpm_o`；`assembly.py` 加 `minicpm_o(server, model, **told)`；
-`catalog.py` 加一行（`"minicpm-o"`，`openbmb/MiniCPM-o-4_5`，`/v1/realtime` 与
-`/v1/realtime/calls`，`workload="call"`，`model_types` 取 `config.json` 的值）；
-`docs/cookbook/minicpm-o.md` 照 `personaplex.md` 的六节；`mkdocs.yml` 的 nav；
-`DECODERS` 不动（它是组装的，不是单个 decoder）。
+`pipeline.py` gets `minicpm_o`; `assembly.py` gets `minicpm_o(server, model, **told)`;
+`catalog.py` gets a row (`"minicpm-o"`, `openbmb/MiniCPM-o-4_5`, `/v1/realtime` and
+`/v1/realtime/calls`, `workload="call"`, `model_types` from `config.json`);
+`docs/cookbook/minicpm-o.md` follows the six sections of `personaplex.md`; plus the nav
+in `mkdocs.yml`. `DECODERS` does not change (this is an assembly, not a single decoder).
 
-## 服务
+## Serving
 
-`calls.py` 今天按 Moshi 的样子约定了 `server.duplex` 的六个名字。把约定说全，Moshi 跟着改：
+`calls.py` had a contract of six names on `server.duplex`, shaped after Moshi. State the
+contract in full, and change Moshi to follow:
 
-- `duplex.open(voice, instructions) -> (prompts, sampling, conds)`，都按节点名给（今天只能给 `lm`）。
-- 听和说两个采样率、一帧多少采样点由 `duplex` 给：`Server.sample_rate` 拆成两个，
-  `Ear` 按听的重采样，`Voice` 按说的播；`Mic` 的 `period` 不再有 0.08 的默认。
-- `Server.beat` 只给输入流盖时钟；输出要不要时钟由 `duplex` 说（PersonaPlex 要，这里不要）。
-- 每一段 `flow.pcm` 一个 response：开时 `response.created`，关时 `response.done`。
-- `response.cancel` 从 `NOT_DONE` 里拿掉，变成第 4 条的 `truncate`；`capabilities` 如实改。
-- 画面：`input_image_buffer.append`（扩展事件，JPEG）和 WebRTC 的视频轨（`rtc.py` 多收一条
-  轨，aiortc 已有）；server 每秒取最新一帧 `append` 到 `cam`，摄像头关了就 `close`。
-- 默认音色从 `server.voices` 取第一个，`"NATF2"` 这个字面量删掉。
-- `session.created` 带上两个采样率和帧长；`playground/frontend/{call,audio,ask}.js`、
-  `playground/room.py`、`bench/client.py` 里的 24000 / 1920 改成读它。playground 的通话页
-  加一个摄像头开关和停止键。`integrations/livekit/` 跟着 capabilities 走。
+- `duplex.open(voice, instructions) -> (prompts, sampling, conds)`, all keyed by node
+  name (before, only `lm` could be given).
+- The listening and speaking sample rates and the samples per frame come from `duplex`:
+  `Server.sample_rate` splits in two; `Ear` resamples to the listening rate and `Voice`
+  plays at the speaking rate; `Mic`'s `period` loses its default of 0.08.
+- `Server.beat` puts clocks only on input streams; whether outputs get a clock is up to
+  `duplex` (PersonaPlex yes, MiniCPM-o no).
+- One response per stretch of `flow.pcm`: `response.created` when it opens,
+  `response.done` when it closes.
+- `response.cancel` comes out of `NOT_DONE` and becomes change 4's `truncate`;
+  `capabilities` is updated to match.
+- Images: `input_image_buffer.append` (an extension event, JPEG) and the WebRTC video
+  track (`rtc.py` takes one more track; aiortc already supports it). Each second the
+  server appends the latest frame to `cam`, and closes it when the camera is off.
+- The default voice is the first of `server.voices`; the literal `"NATF2"` is removed.
+- `session.created` carries both sample rates and the frame length;
+  `playground/frontend/{call,audio,ask}.js`, `playground/room.py` and `bench/client.py`
+  read it instead of hard-coding 24000 / 1920. The playground's call page gets a camera
+  toggle and a stop button. `integrations/livekit/` follows the capabilities.
 
-`/v1/chat/completions`（非双工的 `chat()`）这条分支不做。
+`/v1/chat/completions` (the non-duplex `chat()`) is not part of this branch.
 
-## 验证
+## Verification
 
-每层各自的 oracle，全部先在 CPU 上：
+Each layer has its own oracle, all on CPU first:
 
-- **core**（`cargo test`，`pytest tests/core tests/engine`）：流关了再开，窗冲尾后从 `first`
-  重来，读流节点 KV 退回提示而节点不结束；采样行返回 `None` 即停、token 不进流；两条带
-  时钟的流按 1 s 合并，一条关着时只读另一条，晚到的一条让窗等到截止；截断 `pcm`，上游
-  三条流在 head 关闭、KV 页一页不退。PersonaPlex 的全部测试不改就过。
-- **models**（`tests/models/test_minicpm_o.py`，`tests/support/minicpm_o.py`）：tiny 随机
-  checkpoint；oracle 是厂商双工循环的移植（`prepare` / `streaming_prefill` /
-  `streaming_generate` / `generate_chunk`），贪心，照 `test_moshi.py` 的 `Reference`。
-  对拍 `omni.text` 和 `speech.s3` 逐 token 相等：听、说、被预算切断、轮末、连着两轮、
-  带画面、滑窗、三路并发与前缀共享。`hear`、`see` 的向量对厂商编码器 `atol`。
-- **flow / hift**：对 `stepaudio2.Token2wav.stream`，同样的切块、注入同一个噪声缓冲，波形
-  `atol`；厂商包和真权重在场才跑（`-m model`，照 `CESIUM_MIMI` 那条）。
-- **kernels**：不新增 kernel；若 DiT 或 HiFT 要快的，先有 torch 参考和对比测试。
-- **serving**（`tests/serving/test_realtime.py`）：tiny MiniCPM-o 加不做数学的 `flow`，
-  在 CPU 上走完整通话：每段一个 response、`response.cancel` 之后不再有这一轮的音频、
-  画面事件进 `cam`、两个采样率、容量满时拒绝。`test_catalog.py` 守住文档的表。
-- **GPU**（真权重，H200）：一段录音回放，贪心下 text 和 S3 与厂商代码逐 token 相等；对着
-  麦克风和摄像头打一通；`cesium bench minicpm-o` 量零迟到路数，结果进
-  `bench/results/minicpm-o/`。
-- 每一步结束：`pre-commit run --all-files`，`core/src/sched/` 里没有任何模型的名字，
-  `mkdocs build --strict`。
+- **core** (`cargo test`, `pytest tests/core tests/engine`): a stream closes and opens
+  again; a window flushes and restarts from `first`; a node reading a stream returns its
+  KV to the prompt without finishing; a sampling row returning `None` stops and adds no
+  token to the stream; two clocked streams merge per 1 s, only the open one is read when
+  the other is closed, and a late one makes the window wait until the deadline;
+  truncating `pcm` closes the three upstream streams at their heads and returns no KV
+  pages. All PersonaPlex tests pass unchanged.
+- **models** (`tests/models/test_minicpm_o.py`, `tests/support/minicpm_o.py`): a tiny
+  random checkpoint; the oracle is a port of the vendor's duplex loop (`prepare` /
+  `streaming_prefill` / `streaming_generate` / `generate_chunk`), greedy, like the
+  `Reference` in `test_moshi.py`. `omni.text` and `speech.s3` must match token for
+  token: listening, speaking, cut off by the budget, end of turn, two turns in a row,
+  with images, sliding window, three concurrent sessions with a shared prefix. `hear`
+  and `see` vectors match the vendor's encoders within `atol`.
+- **flow / hift**: against `stepaudio2.Token2wav.stream` with the same chunking and the
+  same noise buffer injected, waveforms within `atol`; runs only when the vendor package
+  and real weights are present (`-m model`, like the `CESIUM_MIMI` test).
+- **kernels**: no new kernels; if the DiT or HiFT needs fast ones, a torch reference and
+  a comparison test come first.
+- **serving** (`tests/serving/test_realtime.py`): a tiny MiniCPM-o plus a `flow` that
+  does no math runs a whole call on CPU: one response per stretch, no more audio from
+  the turn after `response.cancel`, image events going into `cam`, both sample rates,
+  refusal at capacity. `test_catalog.py` keeps the docs' table true.
+- **GPU** (real weights, H200): replay a recording; under greedy decoding, text and S3
+  match the vendor code token for token; make a call with microphone and camera;
+  `cesium bench minicpm-o` measures sessions at zero late units, with results in
+  `bench/results/minicpm-o/`.
+- After each step: `pre-commit run --all-files`, no model name in `core/src/sched/`,
+  and `mkdocs build --strict`.
 
-## 顺序
+## Order
 
-| | 做什么 | 能看到什么 |
+| | Work | What you can see |
 |---|---|---|
-| 0 | worktree、分支、`plan/MINICPM-O.md` | 这份稿在仓库里 |
-| 1 | 第 1、2 条 core 改动，带测试 | `cargo test` 过，PersonaPlex 不变 |
-| 2 | `layout`、`hear`、`omni`、`speech`，tiny 对拍；`pipeline.minicpm_o`（先只有 `mic`） | `cesium explain minicpm-o`；text 与 S3 和参考逐 token 一致 |
-| 3 | `flow`、`hift`、`voice`，对拍厂商 | 一段 S3 出一段波形，和参考一致 |
-| 4 | 服务：`duplex` 的约定、两个采样率、每段一个 response、assembly、catalog、cookbook、playground | 浏览器里打一通语音电话 |
-| 5 | GPU：真权重对拍、CUDA graph、bench | 一张卡的零迟到路数 |
-| 6 | 第 4 条和 `response.cancel` | 点停它就停 |
-| 7 | 第 3 条、`see`、画面事件、视频轨、摄像头开关 | 它看着摄像头说话 |
+| 0 | Worktree, branch, `plan/MINICPM-O.md` | This draft is in the repository |
+| 1 | Core changes 1 and 2, with tests | `cargo test` passes; PersonaPlex unchanged |
+| 2 | `layout`, `hear`, `omni`, `speech`, matched on tiny weights; `pipeline.minicpm_o` (`mic` only at first) | `cesium explain minicpm-o`; text and S3 match the reference token for token |
+| 3 | `flow`, `hift`, `voice`, matched against the vendor | A stretch of S3 makes a stretch of waveform matching the reference |
+| 4 | Serving: the `duplex` contract, two sample rates, one response per stretch, assembly, catalog, cookbook, playground | A voice call from a browser |
+| 5 | GPU: real-weight matching, CUDA graphs, bench | Sessions per card at zero late units |
+| 6 | Change 4 and `response.cancel` | Press stop and it stops |
+| 7 | Change 3, `see`, image events, video track, camera toggle | It talks while watching the camera |
 
-提交一条一件事，`subsystem: what changed`，例如 `core: a stream closes and opens again`、
-`sched: a row that says nothing has stopped`、`minicpm_o: the backbone speaks a unit a second`、
-`calls: a response is a stretch of the output`。
+One commit per change, `subsystem: what changed`, for example
+`core: a stream closes and opens again`, `sched: a row that says nothing has stopped`,
+`minicpm_o: the backbone speaks a unit a second`,
+`calls: a response is a stretch of the output`.
 
-## 风险
+## Risks
 
-- 厂商循环的细节（轮首的 `force_flush` 切块、参考音频的 mel 归一化随流式处理器状态变）
-  只读到调用点；第 2、3 步对拍时以源码为准，本稿相应处照实改。
-- Whisper 的流式 KV 每路约 150 MB（30 s 封顶），64 路近 10 GB；做成按需取的状态页，
-  不按槽位预留。
-- 每拍两步强制 token 的代价、`mic` 继承来的截止日是否就是用户听到的迟到，第 5 步上机才知道。
-- 上下文：Qwen3 位置上限 40960，说话时每秒约 33 个 token，约 20 分钟一通；`sliding_window`
-  今天只留后缀，会丢系统提示和参考音频。这条分支用 `max_session_seconds` 封顶。
+- Details of the vendor loop (the `force_flush` chunking at the start of a turn, the
+  reference audio's mel normalization changing with the streaming processor's state)
+  have been read only up to their call sites. When matching in steps 2 and 3, the source
+  code wins, and this draft is corrected to match.
+- Whisper's streaming KV is about 150 MB per session (capped at 30 s), close to 10 GB at
+  64 sessions. Make it state pages taken on demand, not reserved per slot.
+- The cost of two forced-token steps per beat, and whether the deadlines inherited from
+  `mic` match the lateness the user hears, are known only on hardware in step 5.
+- Context: Qwen3's position limit is 40960, and speech uses about 33 tokens per second,
+  so a call lasts about 20 minutes. `sliding_window` keeps only the suffix and would
+  lose the system prompt and the reference audio. This branch caps calls with
+  `max_session_seconds`.
 
-## 不做
+## Out of scope
 
-长通话（提示加滑窗，ROADMAP「Long calls」）、高刷新的叠帧、`/v1/chat/completions` 与
-半双工流式、上传自定义音色、PersonaPlex 与 MiniCPM-o 同进程、工具调用。
+Long calls (prompt plus sliding window, ROADMAP "Long calls"), stacked high-frame-rate
+images, `/v1/chat/completions` and half-duplex streaming, uploading custom voices,
+PersonaPlex and MiniCPM-o in one process, tool calls.
 
-## 第一轮（2026-11-24 至 25，H200）
+## First round (2026-11-24 to 25, H200)
 
-数字和读法在 `bench/results/minicpm-o/README.md`，这里只记结论和下一步。
+Numbers and how to read them are in `bench/results/minicpm-o/README.md`; this section
+records only conclusions and next steps.
 
-**量到的。** 同一通 90 秒的电话（每 15 秒一个问题），按 SGLang-Omni 自己的门槛（迟到单元不超过 1%）：
+**Measured.** The same 90-second call (a question every 15 seconds), by SGLang-Omni's own
+threshold (at most 1% late units):
 
-| | 守得住的路数 | 备注 |
+| | Sessions held | Notes |
 |---|---|---|
-| SGLang-Omni，文档默认 / 它自己记录里的内存配方 / 加 torch.compile | 48 | 64 路迟到 1.4% 到 2.0% |
-| SGLang-Omni，再加声码半精度（它列出的最强一档） | 64 | 72 路迟到 8.9%，80 路 15.9% |
-| cesium，主干加 speech decoder（没有耳朵和声带） | 104 | 96 路零迟到，112 路迟到 1.4% |
+| SGLang-Omni: documented defaults / the memory recipe from its own records / plus torch.compile | 48 | 1.4% to 2.0% late at 64 |
+| SGLang-Omni, plus half-precision vocoder (the strongest tier it lists) | 64 | 8.9% late at 72, 15.9% at 80 |
+| cesium, backbone plus speech decoder (no ear, no vocoder) | 104 | Zero late at 96, 1.4% at 112 |
 
-真权重第一次加载，fp32 贪心下 `omni.text` 282 个、`speech.s3` 50 个与厂商的 `MiniCPMODuplex`
-逐 token 相等；bf16 下文字全等，码在第 14 个分叉。
+On the first load of real weights, under fp32 greedy decoding, 282 tokens of
+`omni.text` and 50 of `speech.s3` match the vendor's `MiniCPMODuplex` token for token.
+In bf16 the text matches entirely, and the codes diverge at the 14th.
 
-**不能说的。** 两列不是同一件事：它是整个模型，我们少 Whisper 和 flow + HiFT。它自己的分阶段
-计时里，说话的一拍声码 39 ms、感知 8 ms，这些都还没进我们的数。104 是今天这份代码装上两端
-之后的上界，不是结论。
+**What cannot be claimed.** The two columns are not the same thing: theirs is the whole
+model, and ours lacks Whisper and flow + HiFT. In its own per-stage timing, a speaking
+beat spends 39 ms in the vocoder and 8 ms in perception, and none of that is in our
+number yet. 104 is an upper bound for this code once both ends are added, not a result.
 
-**沿路的四处。** 都是结构上的，前三处在这通电话之前没有使用者：
+**Four fixes along the way.** All structural; the first three had no user before this
+call:
 
-1. `pipeline.minicpm_o` 让主干的输出用默认缓冲，门给一通电话的第二输出预留一个缓冲的页，
-   于是每通电话都因 `memory` 被拒；分支自己的测试过不了。缓冲改成 8192。
-2. `deadline.rs` 的 `in_of`：读一个元素、说一段的节点（`per_element=0`），它正在说的这一段被
-   标成下一个元素的截止日，调度器「早于时钟没有价值」把说话那一拍的每一步都扣住，8 路就有
-   五分之一迟到而卡只有一成忙。改成按它上一次读的元素。
-3. `window.rs` 的 `runnable`：emit 页的窗节点只要一个空位就跑，一步却推一个 stride 的页，
-   读者落后时会话以 `output window full` 结束。改成等一步的空位，缓冲才是流控。
-4. 测试的覆盖守卫假设随机小模型「不会自己停」，不成立，只是从没跑到那一行。
+1. `pipeline.minicpm_o` gave the backbone's outputs the default buffer, and the door
+   reserves one buffer of pages for a call's second output, so every call was refused
+   for `memory`; the branch's own tests could not pass. The buffer is now 8192.
+2. `in_of` in `deadline.rs`: for a node that reads an element and then speaks a stretch
+   (`per_element=0`), the stretch it was speaking was given the next element's
+   deadline. The scheduler's rule "earlier than the clock has no value" then held back
+   every step of the speaking beat: at 8 sessions a fifth of units were late while the
+   card was only 10% busy. It now uses the element the node last read.
+3. `runnable` in `window.rs`: a window node with emit pages ran as soon as there was one
+   free slot, but a step pushes a stride of pages, so when a reader fell behind the
+   session ended with `output window full`. It now waits for room for a whole step, so
+   the buffer is the flow control.
+4. The tests' coverage guard assumed a tiny random model "does not stop by itself".
+   That is false; the line had just never been reached.
 
-**上限在哪。** 112 路时卡只有四成忙，停在一个 device 一条 worker 线程上：96 路时 90 秒里主干
-的 batch 占 40 秒、speech 占 17 秒，一共一万五千个 batch，speech 平均每个只有 3.5 行（一步一个
-码，一拍 26 步，各路说话的时刻错开）。
+**Where the ceiling is.** At 112 sessions the card is only 40% busy. The limit is the
+single worker thread per device: at 96 sessions, over 90 seconds, backbone batches take
+40 seconds and speech batches 17 seconds, 15,000 batches in all, and speech averages
+only 3.5 rows per batch (one code per step, 26 steps per beat, sessions speaking at
+staggered times).
 
-**下一轮，按顺序。**
+**Next round, in order.**
 
-1. `speech` 用 `decode_steps`：一拍的 25 个码在卡上连着采，batch 数少一个量级；或者给它
-   `own_worker`。先量再选。
-2. 主干每拍两步强制 token（`</unit>`、`<unit>`）并进下一拍的 chunk，听的一拍从三步变一步。
-3. 门的 `round`：读元素的节点一个 beat 里是「一个元素加它说的」，不是一步。现在门会放进
-   引擎守不住的电话；过了上限以后有几路饿死、单元晚一分钟才答，也要查。
-4. 本稿第 3 步起：`hear`、`flow`、`hift`、`voice`。装上之后重跑这张表，两列才是同一件事。
-5. 基线不重跑。64 到 72 之间它停在哪、我们 104 到 112 之间停在哪，都没量。
+1. `speech` with `decode_steps`: sample a beat's 25 codes back to back on the device,
+   for an order of magnitude fewer batches; or give it `own_worker`. Measure, then
+   choose.
+2. Merge the backbone's two forced tokens per beat (`</unit>`, `<unit>`) into the next
+   beat's chunk, so a listening beat takes one step instead of three.
+3. The door's `round`: in one beat, a node that reads elements does "one element plus
+   what it says", not one step. The door currently admits calls the engine cannot keep;
+   past the limit, some sessions starve and units are answered a minute late, which also
+   needs looking into.
+4. From step 3 of this draft on: `hear`, `flow`, `hift`, `voice`. Rerun this table once
+   they are in, so the two columns measure the same thing.
+5. The baseline is not rerun. Where between 64 and 72 it stops, and where between 104
+   and 112 we stop, has not been measured.
 
-## 第三轮：整个模型（2026-11-25，H200）
+## Third round: the whole model (2026-11-25, H200)
 
-数字和读法在 `bench/results/minicpm-o/README.md` 的 "The third round"，这里只记结论和下一步。
+Numbers and how to read them are in "The third round" of
+`bench/results/minicpm-o/README.md`; this section records only conclusions and next
+steps.
 
-**装上了。** `hear`（第二轮）、`flow.py`、`hift.py`、`voice.py`、`wave.py`：一通电话是麦克风进、
-波形出。每一段都在真权重上对厂商：flow 的 mel 7e-6，HiFT 的波形 6e-4，`Wave` 交出的每一拍
-1e-3；麦克风到码仍然逐 token 相等。厂商的录音要关掉 TF32 才能在 CPU 上对得上（HiFT 把基频
-累成相位，十一位的卷积会让同一段声音变成另一条波形）。
+**Installed.** `hear` (second round), `flow.py`, `hift.py`, `voice.py`, `wave.py`: a
+call is microphone in, waveform out. Each part is checked against the vendor on real
+weights: flow's mel within 7e-6, HiFT's waveform within 6e-4, each beat `Wave` hands
+over within 1e-3; microphone to codes still matches token for token. The vendor's
+recording matches on CPU only with TF32 off (HiFT accumulates the fundamental frequency
+into phase, and an 11-bit convolution turns the same sound into a different waveform).
 
-**量到的。** 同一通电话，flow 半精度、5 步（就是它 `half` 档跑的）：
+**Measured.** The same call, flow in half precision with 5 steps (what its `half` tier
+runs):
 
-| | 守得住的路数 | 备注 |
+| | Sessions held | Notes |
 |---|---|---|
-| SGLang-Omni（最强一档） | 64 | 4/5760 迟到，中位 88 ms、第 99 百分位 830 ms；72 路迟到 8.9% |
-| cesium，整个模型 | 112 | 0/10080 迟到，138 / 576 ms；要更多时接入 119 到 144 路，全部准时，其余拒绝 |
-| cesium，检查点自己的 10 步 | 96 | 11/8640 迟到，132 / 726 ms |
+| SGLang-Omni (strongest tier) | 64 | 4/5760 late, median 88 ms, p99 830 ms; 8.9% late at 72 |
+| cesium, whole model | 112 | 0/10080 late, 138 / 576 ms; asked for more, it admits 119 to 144, all on time, and refuses the rest |
+| cesium, the checkpoint's own 10 steps | 96 | 11/8640 late, 132 / 726 ms |
 
-提问到第一声：cesium 中位 1.30 到 1.35 秒，它 1.76 秒。
+Question to first sound: cesium median 1.30 to 1.35 s, SGLang-Omni 1.76 s.
 
-**沿路的六处。**
+**Six fixes along the way.**
 
-1. flow 只把「走得一样远、码一样多」的 turn 合成一批，电话又不同时开始：卡上每个 turn 自成
-   一批、120 ms，门只放进 8 路。改成任意进度、任意长度的行补齐成一批，卷积只读身后、注意力
-   带掩码，四个互不相同的 turn 合跑与各自单跑差 1e-4。
-2. 求解器一个 chunk 五千次 Python 发射，120 ms 与行数无关。抓成 CUDA graph（按批大小一张，
-   共用一组静态张量），单行 45 ms、64 行 230 ms。
-3. 门把每个 stepper 的一步串行相加，可 flow 在自己的 worker 上。调度器现在知道谁和谁共用
-   worker（`Manifest::worker`），一轮取最长的那个 worker。
-4. 首单元不足 5 个码时厂商这一秒不出声，节点什么都不交，bench 把它记成晚一秒：第 9 轮的迟到
-   全是这个。改成交一秒静音。
-5. HiFT 双向卷积，只有等长的帧能成批，turn 的首尾 chunk 长度任意：每个 turn 多一次三百个
-   kernel 的调用。按长度各抓一张图；`torch.istft` 会停下来看窗函数，图里跑不了，两个变换
-   写开了。
-6. bench 按最大档位建一台服务器跑所有档位，耳朵每路预留 147 MB：128 路因显存被拒 4 路。
-   改成每档一台自己大小的服务器（`EACH=1`）。
+1. flow batched only turns "at the same progress with the same number of codes", and
+   calls do not start together: each turn ran as its own batch, at 120 ms, and the door
+   admitted only 8 sessions. Now rows at any progress and of any length are padded into
+   one batch; convolutions look only backward and attention is masked. Four different
+   turns run together differ from each run alone by 1e-4.
+2. The solver made five thousand Python launches per chunk, 120 ms regardless of rows.
+   Captured as CUDA graphs (one per batch size, sharing one set of static tensors): 45 ms
+   for one row, 230 ms for 64.
+3. The door added up each stepper's step serially, but flow runs on its own worker. The
+   scheduler now knows which steppers share a worker (`Manifest::worker`), and a round
+   takes the longest worker.
+4. When the first unit has fewer than 5 codes, the vendor makes no sound for that
+   second, the node handed over nothing, and the benchmark recorded it as a second late:
+   all the late units in round 9 were this. Now it hands over a second of silence.
+5. HiFT has bidirectional convolutions, so only equal-length frames can be batched, and
+   a turn's first and last chunks have arbitrary lengths: each turn cost one more call
+   of three hundred kernels. Now one graph is captured per length; `torch.istft` stops
+   to inspect the window function and cannot run in a graph, so both transforms are
+   written out.
+6. The benchmark built one server at the largest level and ran every level on it, with
+   147 MB of ear state reserved per session: at 128 sessions 4 were refused for memory.
+   Now each level gets a server of its own size (`EACH=1`).
 
-**现在停在哪。** 门。门按「所有电话同一拍都在说话」算一轮，flow 的 worker 每多一路约 6 ms
-（HiFT 除整拍外一行一行跑；turn 的状态拷进批里再拷回），124 路就是 0.8 秒一拍。它放进来的
-每一档都准时。再往上是显存：context 3200 时每路 472 MB 的 KV 加耳朵 147 MB，约 146 路。
+**Where it stops now.** The door. It counts a round as "every call speaking in the same
+beat", and flow's worker costs about 6 ms more per session (HiFT runs row by row except
+for whole beats; a turn's state is copied into the batch and back), so 124 sessions is
+0.8 s per beat. Every level it admits is on time. Beyond that is memory: at context
+3200, 472 MB of KV plus 147 MB of ear per session, about 146 sessions.
 
-**下一轮，按顺序。**
+**Next round, in order.**
 
-1. HiFT 任意长度成批：每个卷积前按行掩码，STFT 的右端镜像按行取，ISTFT 的窗和按行算
-   （两个变换已经写开，正是为此）。之后一张图一个批大小，flow worker 每行 2 到 3 ms。
-2. turn 的 flow 状态进 arena 的槽，原地写（估计器的注意力没有位置，键是集合，顺序无所谓），
-   不再拷贝；同一音色的前 302 帧所有 turn 共用。现在它是 torch 自己的显存，bench 只能给
-   arena 0.75 到 0.82。
-3. 门的 `round`：读元素的节点一拍是「一个元素加它说的」；说话的比例是量得到的。两头都
-   该是量出来的，不是一步、也不是全体。
-4. 说话那一拍 250 ms 花在「麦克风到文字」上：主干一个 token 一步、每步等一轮调度。强制
-   token 并进 chunk，或 `decode_steps`。
-5. `see`、服务（`assembly.py`、`catalog.py`、`calls.py` 的双工契约、`response.cancel`）、cookbook。
+1. HiFT batching at any length: mask rows before each convolution, take the STFT's
+   right-edge reflection per row, compute the ISTFT window sum per row (the two
+   transforms were written out for exactly this). Then one graph per batch size, and
+   flow's worker at 2 to 3 ms per row.
+2. A turn's flow state in an arena slot, written in place (the estimator's attention
+   has no positions; keys are a set, and order does not matter), with no more copying;
+   the first 302 frames of one voice are shared by all turns. For now it is torch's own
+   memory, so the benchmark can give the arena only 0.75 to 0.82.
+3. The door's `round`: one beat of a node that reads elements is "one element plus what
+   it says", and the share of time spent speaking can be measured. Both should be
+   measured, not assumed to be one step or everyone.
+4. A speaking beat spends 250 ms from microphone to text: the backbone takes one token
+   per step and waits a scheduling round each step. Merge the forced tokens into the
+   chunk, or use `decode_steps`.
+5. `see`, serving (`assembly.py`, `catalog.py`, the duplex contract in `calls.py`,
+   `response.cancel`), cookbook.
 
-## 第四轮：眼睛和服务端（2026-11-25）
+## Fourth round: the eye and the server (2026-11-25)
 
-**眼睛接法改了，没有按本稿第 3 条做。** 本稿原来要主干按时钟读两条流（`cam` 和 `mic`）。实际
-做法：摄像头不是一条流。一帧属于它到达的那一秒，跟着那一秒的麦克风进来：server 每拍给的那
-一片麦克风（100 ms）后面带上这一拍之前摄像头送来的最新一帧。于是「有帧的一秒」和「没帧的
-一秒」是同一条流上同样的十个位置，感知节点（`Sense` = `Hear` + `See`）对前者多交 66 个向量
-（`<image>`、64、`</image>`），排在听到的十个之前，正是厂商 unit 的顺序。
+**The camera is wired differently from change 3 of this draft.** The draft had the
+backbone read two streams by clock (`cam` and `mic`). What was built instead: the
+camera is not a stream. A frame belongs to the second in which it arrived and comes in
+with that second's microphone audio: each 100 ms slice of microphone the server hands
+over in a beat carries the latest frame the camera sent before that beat. So "a second
+with a frame" and "a second without one" are the same ten positions on the same stream,
+and for the former the perception node (`Sense` = `Hear` + `See`) hands over 66 more
+vectors (`<image>`, 64, `</image>`) before the ten heard ones, exactly the vendor's unit
+order.
 
-- 调度器只多了一个数：`Manifest::emit_beside`，窗节点一步可以在「一个位置一页」之外多交的页。
-- 帧属于哪一秒由它到达的位置决定，不需要第二个时钟；摄像头开关就是「帧来或不来」，不需要关流
-  再开；一秒里来两帧，看后一帧。
-- 仓库里 Qwen-Omni 的 `media` 流已经是这个形状（一条客户端流、一个编码节点）。
-- 代价：两个网络在一个 stepper 里，成本模型看到的是有帧/没帧的混合；`See` 仍是一个独立的
-  stepper（窗 66，读一条帧流），以后别的模型要单独的 `cam` 流时可以直接用。
-- 第 3 条（节点按时间读几条流）没有做，Qwen-Omni 的直播视频需要时再做。
+- The scheduler gained one number: `Manifest::emit_beside`, the pages a window node may
+  hand over in a step beyond one page per position.
+- Which second a frame belongs to is decided by the position at which it arrives, so no
+  second clock is needed. Turning the camera on and off is just frames arriving or not,
+  with no closing and reopening of a stream. With two frames in one second, the later
+  one is used.
+- Qwen-Omni's `media` stream in the repository already has this shape (one client
+  stream, one encoder node).
+- Cost: two networks in one stepper, so the cost model sees a mix of seconds with and
+  without frames. `See` is still a separate stepper (window 66, reading a frame stream)
+  that a future model needing its own `cam` stream can use directly.
+- Change 3 (a node reading several streams by time) was not built; it waits until
+  Qwen-Omni's live video needs it.
 
-微型权重上：`See` 对厂商的移植 1.4e-6；一通带帧的电话（关、开、关，一秒两帧）与 `Reference`
-逐 token 相等。
+On tiny weights: `See` matches the port of the vendor's code within 1.4e-6; a call with
+frames (off, on, off, two frames in one second) matches `Reference` token for token.
 
-**服务端。** `calls.py` 的约定说全了（PersonaPlex 跟着改）：`duplex.open(voice, instructions)`
-按 stepper 给 prompts / sampling / conds，由 pipeline 对到节点；`duplex.words()` 给一个逐 token
-出字的读者（多 token 的汉字不再被拆开）；`duplex.paced` 说它的音频是否跟着麦克风的钟（PersonaPlex
-是，MiniCPM-o 不是，它的输出不带钟）；`Server.heard_rate` 与 `sample_rate` 分开，`session.created`
-带两个采样率和帧长。`input_image_buffer.append`（JPEG/PNG）在线程池里解码缩放，beat 每秒把最新
-一帧附在麦克风片上。目录多一行 `minicpm-o`，`assembly.minicpm_o`，cookbook 一页，
-`tests/serving/test_realtime_minicpm_o.py` 在 CPU 上用微型权重和不做数学的声带打一通电话。
+**Server.** The contract in `calls.py` is now stated in full (PersonaPlex follows):
+`duplex.open(voice, instructions)` gives prompts / sampling / conds per stepper, and the
+pipeline maps them to nodes; `duplex.words()` gives a reader that produces text token by
+token (Chinese characters spanning several tokens are no longer split); `duplex.paced`
+says whether its audio follows the microphone's clock (PersonaPlex yes; MiniCPM-o no,
+its output has no clock); `Server.heard_rate` is separate from `sample_rate`, and
+`session.created` carries both sample rates and the frame length.
+`input_image_buffer.append` (JPEG/PNG) is decoded and resized in a thread pool, and each
+second the beat attaches the latest frame to the microphone slice. The catalog has a
+`minicpm-o` row, plus `assembly.minicpm_o` and a cookbook page;
+`tests/serving/test_realtime_minicpm_o.py` makes a call on CPU with tiny weights and a
+vocoder that does no math.
 
-**没做的。** `response.cancel`（第 4 条的截断）；WebRTC 的视频轨；playground 通话页、LiveKit 插件、
-`bench/client.py` 还按 24 kHz / 1920 收发，没有读 `session.created`；`cesium bench minicpm-o`
-没有 workload；一个音色第一次被点到时在事件循环上加载（几秒，一次）。
+**Not done in this round.** `response.cancel` (change 4's truncation); the WebRTC video
+track; the playground call page, the LiveKit plugin and `bench/client.py` still send and
+receive at 24 kHz / 1920 without reading `session.created`; `cesium bench minicpm-o` has
+no workload; a voice is loaded on the event loop the first time it is picked (a few
+seconds, once).
 
-**第四轮量到的。**（数字和读法在 `bench/results/minicpm-o/README.md` 的 "The fourth round"。）
+**Measured in the fourth round.** (Numbers and how to read them are in "The fourth
+round" of `bench/results/minicpm-o/README.md`.)
 
-| | 守得住的路数 | 备注 |
+| | Sessions held | Notes |
 |---|---|---|
-| SGLang-Omni（最强一档，音频） | 64 | 冻结的基线 |
-| cesium，音频，声码器任意长度成批 | 144 | 3/12960 迟到，150 / 640 ms；要 160 路时接入 149 路，全部准时 |
-| cesium，带摄像头（每秒一帧，context 8192） | 32 | 1/2880 迟到，154 / 592 ms；没有再往上要 |
+| SGLang-Omni (strongest tier, audio) | 64 | Frozen baseline |
+| cesium, audio, vocoder batched at any length | 144 | 3/12960 late, 150 / 640 ms; asked for 160, it admits 149, all on time |
+| cesium, with camera (one frame a second, context 8192) | 32 | 1/2880 late, 154 / 592 ms; not pushed higher |
 
-真权重上：带帧的 30 秒电话与厂商逐 token 相等（文字 119、码 163）；`cesium serve` 起来后用
-`examples/realtime.py` 走 WebSocket 打了一通，30 秒麦克风上行、9.3 秒语音下行、零迟到。
+On real weights: a 30-second call with frames matches the vendor token for token (119
+text tokens, 163 codes); with `cesium serve` running, a call over WebSocket with
+`examples/realtime.py`: 30 seconds of microphone up, 9.3 seconds of speech down, zero
+late.
 
-**这一轮才看见的两件事。**
+**Two things seen only in this round.**
 
-1. 通话长度受 context 限制：窗口滑过去以后系统提示不在了，模型就开始胡言乱语（context 3200
-   的带帧电话半分钟后如此）。厂商在滑窗时保留提示。要做的是「钉住提示的页，中间的丢掉」：
-   KV 页本来就不要求位置连续，但 `base` 和页表要分成两段，核和批的假设都要查。这是服务端
-   上线前必须做的一件。
-2. flow 的状态进了 arena（一个 turn 一个槽，bind 时按最长音色预留），抓图的静态张量也是；
-   每个 chunk 仍然把状态拷进批里再拷回，原地写还没做。
+1. Call length is limited by the context: once the window slides past the system
+   prompt, the model starts talking nonsense (a call with frames at context 3200 did so
+   after half a minute). The vendor keeps the prompt when sliding. What is needed is
+   "pin the prompt's pages and drop the middle": KV pages never had to be contiguous in
+   position, but `base` and the page table must be split in two, and the kernels' and
+   batches' assumptions need checking. This must be done before the server goes into
+   production.
+2. flow's state is now in the arena (one slot per turn, reserved at bind time for the
+   longest voice), and so are the captured graphs' static tensors. Each chunk still
+   copies the state into the batch and back; writing in place is not done.
 
-**下一轮，按顺序。** 钉住提示的滑窗；`response.cancel`；WebRTC 视频轨；playground 和 LiveKit
-读 `session.created` 的采样率；带摄像头的上限在哪（32 路时 device 线程 73% 忙，眼睛每批
-25 到 45 ms，是逐算子跑的，可以抓图、可以给它自己的 worker）；门的 `round`。
+**Next round, in order.** Sliding window that pins the prompt; `response.cancel`; the
+WebRTC video track; the playground and LiveKit reading sample rates from
+`session.created`; the ceiling with a camera (at 32 sessions the device thread is 73%
+busy, and the eye takes 25 to 45 ms per batch running op by op; it could be captured as
+a graph or given its own worker); the door's `round`.
 
-**同一天的后续。** 钉住提示的滑窗做了（`Manifest::keep_prompt`，`sched/autoregressive.rs` 的
-`release`）：提示的页留在页表最前，窗口的页接在后面，`base` 从提示数起；核按页表的相对序号取键，
-不用改。微型模型上，一通十倍于 context 的电话答到最后一秒。flow 状态进 arena 之后重跑音频：
-5 步 144 路（1/12960 迟到），10 步 112 路（零迟到），再往上因显存被拒。
+**Later the same day.** The prompt-pinning sliding window is done
+(`Manifest::keep_prompt`, `release` in `sched/autoregressive.rs`): the prompt's pages
+stay at the front of the page table, the window's pages follow, and `base` counts from
+the prompt; kernels take keys by relative index in the page table and needed no change.
+On a tiny model, a call ten times longer than the context is answered up to its last
+second. Rerunning audio after moving flow's state into the arena: 144 sessions at 5
+steps (1/12960 late), 112 at 10 steps (zero late), with higher levels refused for
+memory.
+
+## Since this note
+
+Confirmed in the code of this worktree, after the fourth round:
+
+- `response.cancel` is handled for MiniCPM-o: `cancel` in `python/cesium/calls.py`
+  closes the call's audio stream with `Engine.close` (not `truncate`), drops audio the
+  wire still holds, and sends `response.cancelled`.
+- `python/cesium/rtc.py` takes a video track when the model sees
+  (`server.served.duplex.sees`).
+- The playground call page (`playground/frontend/call.js`) and the LiveKit plugin read
+  `session.created`.
