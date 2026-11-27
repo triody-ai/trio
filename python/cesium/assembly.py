@@ -55,6 +55,11 @@ class Served:
     omni_pipeline: pipelines.Pipeline | None = None
     media_pipelines: dict[bool, pipelines.Pipeline] = field(default_factory=dict)
     open: Callable | None = None
+    #: What a request for speech opens, given its text, the voice it names if it names one, and the sampling it
+    #: names: pipeline, prompts, sampling, clocks.  And what one for a picture opens, given its prompt and its
+    #: seed if it has one: pipeline, prompts; a ValueError says what is wrong with the prompt.
+    speak: Callable | None = None
+    picture: Callable | None = None
     #: Spoken answers: the steppers that speak, the voices, the audio's rate, the system prompt the model speaks
     #: under (if it needs one), and what a spoken chat opens (`chat` asks it).
     talker: object = None
@@ -136,11 +141,13 @@ def llm(model: str, **told) -> Served:
 
 
 def orpheus(model: str, **told) -> Served:
-    from .models.snac import OrpheusCodes, Snac
+    from .models.snac import SAMPLE_RATE, OrpheusCodes, Snac
 
     served = text(model, **told)
     served.steppers += [OrpheusCodes(), Snac()]
     served.speech_pipeline = pipelines.orpheus(lm=served.lm.manifest.name)
+    served.sample_rate = SAMPLE_RATE
+    served.speak = partial(_orpheus_request, served)
     return served
 
 
@@ -186,7 +193,9 @@ def dit(model: str, *, dtype, steps: int, guidance: float, **_) -> Served:
     from .models.vae import VaeDecoder
 
     steppers = [Dit(model, dtype=dtype, steps=steps, guidance=guidance), VaeDecoder(model, dtype=dtype)]
-    return Served(steppers=steppers, image_pipeline=pipelines.diffusion("dit", decoder="vae"))
+    served = Served(steppers=steppers, image_pipeline=pipelines.diffusion("dit", decoder="vae"))
+    served.picture = partial(_dit_request, served)
+    return served
 
 
 def personaplex(model: str, *, dtype, sessions: int, **_) -> Served:
@@ -253,6 +262,27 @@ def _media(served, pipeline_: pipelines.Pipeline, prompt: list[int], media: list
     opened = [x for t in prompt for x in ([-1] * next(left).tokens if t in tokens else [t])]
     inputs = {"media": [(("bytes", m.payload), m.tokens) for m in media]}
     return opened, inputs, [d for m in media if m.grid for d in m.grid]
+
+
+def _orpheus_request(served, text: str, voice: str | None = None, sampling: dict | None = None) -> tuple:
+    """Speech from text, as Orpheus is asked for it: the prompt names a voice (tara's unless said) and the text;
+    its own sampling, with what the request named over it; and every sample due from when playback starts."""
+    from .models.snac import ORPHEUS_SAMPLING, orpheus_prompt
+
+    lm = served.lm.manifest.name
+    prompt = orpheus_prompt(served.tok, text, voice or "tara")
+    clocks = {served.speech_pipeline.outputs[0].name: served.playback()}
+    return served.speech_pipeline, {lm: ("tokens", prompt)}, {lm: {**ORPHEUS_SAMPLING, **(sampling or {})}}, clocks
+
+
+def _dit_request(served, prompt, seed: int | None = None) -> tuple:
+    """A picture, as a class-conditional DiT is asked for one: the prompt is an ImageNet class's index."""
+    try:
+        label = int(prompt)
+    except (TypeError, ValueError):
+        raise ValueError("prompt must be an ImageNet class index") from None
+    node = served.image_pipeline.nodes[0].name
+    return served.image_pipeline, {node: ("tokens", [label] if seed is None else [label, seed])}
 
 
 def _seed(sampling: dict) -> dict:

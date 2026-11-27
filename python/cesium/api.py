@@ -429,27 +429,19 @@ async def completions(server: Server, request: Request):
 
 
 async def speech(server: Server, request: Request):
-    if server.served.speech_pipeline is None:
+    served = server.served
+    if served.speak is None:
         return refuse("server has no speech pipeline")
-    from .models.snac import ORPHEUS_SAMPLING, SAMPLE_RATE, orpheus_prompt
-
     body = await request.json()
-    prompt = orpheus_prompt(server.served.tok, body["input"], body.get("voice", "tara"))
-    sampling = dict(ORPHEUS_SAMPLING)
-    for k in ("temperature", "top_p", "repetition_penalty"):
-        if k in body:
-            sampling[k] = float(body[k])
     fmt = body.get("response_format", "wav")
     if fmt not in ("wav", "pcm"):
         return refuse("response_format must be wav or pcm")
-    # Every sample inherits a deadline from when playback starts.
-    clocks = {server.served.speech_pipeline.outputs[0].name: server.served.playback()}
-    lm = server.served.lm.manifest.name
-    opened = Session(server, server.served.speech_pipeline, {lm: ("tokens", prompt)}, {lm: sampling}, clocks)
+    named = {k: float(body[k]) for k in ("temperature", "top_p", "repetition_penalty") if k in body}
+    opened = Session(server, *served.speak(body["input"], body.get("voice"), named))
 
     async def stream():
         if fmt == "wav":
-            yield wav_header(SAMPLE_RATE)
+            yield wav_header(served.sample_rate)
         async for e in opened:
             if e.kind == "output":
                 yield e.data
@@ -460,26 +452,21 @@ async def speech(server: Server, request: Request):
 
 
 async def images(server: Server, request: Request):
-    pictures = server.served.image_pipeline
-    if pictures is None:
+    served = server.served
+    if served.picture is None:
         return refuse("server has no image pipeline")
     body = await request.json()
-    # Class-conditional DiT: the prompt is an ImageNet class index.
-    try:
-        label = int(body["prompt"])
-    except (KeyError, ValueError):
-        return refuse("prompt must be an ImageNet class index")
     n = int(body.get("n", 1))
     seed = body.get("seed")
+    seeds = [None if seed is None else int(seed) + i for i in range(n)]
+    try:
+        asked = [served.picture(body.get("prompt"), seed) for seed in seeds]
+    except ValueError as e:
+        return refuse(str(e))
     results = [None] * n
     # Every picture's session is opened before any is waited for: refused one, the request is refused, and
     # the ones that were opened are dropped with the list.
-    opened = [
-        Session(
-            server, pictures, {pictures.nodes[0].name: ("tokens", [label] if seed is None else [label, int(seed) + i])}
-        )
-        for i in range(n)
-    ]
+    opened = [Session(server, *ask) for ask in asked]
 
     async def one(i: int):
         async for e in opened[i]:

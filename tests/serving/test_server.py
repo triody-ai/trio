@@ -7,9 +7,10 @@ import pytest
 import torch
 from starlette.testclient import TestClient
 
-from cesium import pipeline
+from cesium import api, pipeline
 from cesium.api import create_app
 from cesium.engine import Engine
+from cesium.events import Output
 from cesium.front import REFUSALS
 from cesium.models.llama import Llama
 from cesium.server import Server, Session
@@ -48,6 +49,90 @@ def server(path):
 def served(server):
     with TestClient(create_app(server)) as client:
         yield client
+
+
+class Made:
+    """In place of `Session`, for a route that only reads one out: what it was opened with, and one element."""
+
+    opened: list = []
+
+    def __init__(self, server, *asked):
+        Made.opened.append(asked)
+        self.left = [Output("output", 1, "out", 0, 1, ("bytes", b"\1\0\2\0"))]
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if not self.left:
+            raise StopAsyncIteration
+        return self.left.pop()
+
+
+def test_speech_and_pictures_are_asked_of_what_the_server_is_made_of(server, served, monkeypatch):
+    """The speech and image routes name no model.  What a text and a voice open, and what a prompt and a seed
+    open, is the row's to say (`Served.speak`, `Served.picture`); a server whose row made neither says so; a
+    prompt the row cannot read is refused in the row's words; and n pictures are n sessions, a seed each."""
+    for route, body in (("/v1/audio/speech", {"input": "hi"}), ("/v1/images/generations", {"prompt": "207"})):
+        r = served.post(route, json=body)
+        assert r.status_code == 400 and "server has no" in r.json()["error"]["message"]
+
+    said, drawn = [], []
+
+    def speak(text, voice, sampling):
+        said.append((text, voice, sampling))
+        return "speech", {"lm": ("tokens", [1])}, {"lm": sampling}, {}
+
+    def picture(prompt, seed):
+        if prompt != "207":
+            raise ValueError("prompt must be an ImageNet class index")
+        drawn.append(seed)
+        return "pictures", {"dit": ("tokens", [207])}
+
+    monkeypatch.setattr(api, "Session", Made)
+    monkeypatch.setattr(Made, "opened", [])
+    monkeypatch.setattr(server.served, "speak", speak)
+    monkeypatch.setattr(server.served, "picture", picture)
+    monkeypatch.setattr(server.served, "sample_rate", 16000)
+
+    r = served.post("/v1/audio/speech", json={"input": "hi", "temperature": 0.2, "response_format": "pcm"})
+    assert r.status_code == 200 and r.content == b"\1\0\2\0"
+    assert said == [("hi", None, {"temperature": 0.2})] and Made.opened[-1][0] == "speech"
+    r = served.post("/v1/audio/speech", json={"input": "hi", "voice": "leo"})
+    assert r.content[:4] == b"RIFF" and int.from_bytes(r.content[24:28], "little") == 16000  # a WAV at the row's rate
+    assert said[-1] == ("hi", "leo", {})
+    assert served.post("/v1/audio/speech", json={"input": "hi", "response_format": "mp3"}).status_code == 400
+
+    r = served.post("/v1/images/generations", json={"prompt": "207", "n": 2, "seed": 5})
+    assert r.status_code == 200 and len(r.json()["data"]) == 2 and drawn == [5, 6]
+    assert [asked[0] for asked in Made.opened[-2:]] == ["pictures", "pictures"]
+    r = served.post("/v1/images/generations", json={"prompt": "a cat"})
+    assert r.status_code == 400 and r.json()["error"]["message"] == "prompt must be an ImageNet class index"
+
+
+def test_what_a_row_makes_says_how_speech_and_a_picture_are_opened(server):
+    """Orpheus is asked for speech with a prompt that names a voice, its own sampling under what the request
+    names, and a clock on what is heard; a class-conditional DiT for a picture with a class's index, and a seed
+    after it if there is one."""
+    from cesium import assembly
+    from cesium.models.snac import END_OF_PROMPT, END_OF_TEXT, ORPHEUS_SAMPLING, START
+
+    lm, tok = server.served.lm, server.served.tok
+    made = assembly.Served(lm=lm, tok=tok, speech_pipeline=pipeline.orpheus(lm=lm.manifest.name), sample_rate=24000)
+    pipeline_, prompts, sampling, clocks = assembly._orpheus_request(made, "t5 t17", None, {"temperature": 0.1})
+    name = lm.manifest.name
+    assert pipeline_ is made.speech_pipeline
+    assert prompts[name][1] == [START, *tok.encode("tara: t5 t17", special=True), END_OF_TEXT, END_OF_PROMPT]
+    assert sampling[name] == {**ORPHEUS_SAMPLING, "temperature": 0.1}
+    assert list(clocks) == ["snac.audio"] and clocks["snac.audio"].rate == 24000
+    assert assembly._orpheus_request(made, "t5", "leo")[1][name][1][1:-2] == tok.encode("leo: t5", special=True)
+
+    made = assembly.Served(image_pipeline=pipeline.diffusion("dit", decoder="vae"))
+    assert assembly._dit_request(made, "207") == (made.image_pipeline, {"dit": ("tokens", [207])})
+    assert assembly._dit_request(made, 207, 9)[1] == {"dit": ("tokens", [207, 9])}
+    for unread in ("a cat", None):
+        with pytest.raises(ValueError, match="ImageNet class index"):
+            assembly._dit_request(made, unread)
 
 
 def words(ids):
