@@ -1,284 +1,286 @@
-# 第 4 章 时钟与调度
+# Chapter 4 Clocks and Scheduling
 
-cesium 的调度器只做一件事：让每个时钟准时。这一章讲它怎么做到。
+cesium's scheduler does one thing: it keeps every clock on time. This chapter explains how.
 
-每一轮，对每个 stepper，调度器要回答三个问题：**谁先**（排序）、**带几个**（装 batch）、**什么时候发**（攒批）。回答这三个问题要两样数据：每一步的**截止时间**，和每个 batch 的**代价**。截止时间从时钟来，沿着流水线继承；代价从跑过的 batch 里学，在线拟合。这一章先讲这两样数据从哪里来，再讲三个问题怎样用它们回答。
+Every round, for every stepper, the scheduler answers three questions: **who goes first** (ordering), **how many go together** (packing a batch) and **when the batch goes** (holding). Answering them takes two pieces of data: the **deadline** of every step and the **cost** of every batch. Deadlines come from clocks and are inherited along the pipeline; cost is learned from the batches that have run, fitted online. The chapter first explains where these two come from, then how the three questions are answered with them.
 
-## 1 本章学习目标
+## 1 Learning objectives
 
-完成本章学习后，你将能够：
+After this chapter you will be able to:
 
-1. 从一条输出流的时钟出发，算出上游每个节点下一步的截止时间。
-2. 说明麦克风这样的输入时钟怎样把截止时间传给下游。
-3. 解释为什么按截止时间排序能让新会话的首音更快，又为什么它不能凭空造出算力。
-4. 说出一个 batch 在什么时候停止装入新的一步。
-5. 解释攒批：为什么要等，等到什么时候，和 `gather_window_ms` 这样的旋钮有什么不同。
-6. 描述代价模型的特征、拟合方法和它不回答的问题。
+1. Start from the clock of an output stream and work out the deadline of the next step of every node upstream of it.
+2. Explain how an input clock, such as a microphone's, passes deadlines downstream.
+3. Explain why ordering by deadline makes a new session's first audio come sooner, and why it cannot create compute that is not there.
+4. Say when a batch stops taking new steps.
+5. Explain holding a batch: why it waits, until when, and how it differs from a knob like `gather_window_ms`.
+6. Describe the cost model's features, how it is fitted, and what it does not answer.
 
-## 2 截止时间从哪里来
+## 2 Where deadlines come from
 
-### 2.1 一个位置的截止时间
+### 2.1 The deadline of a position
 
-一条带时钟的流，位置 p 的截止时间是：
+On a stream with a clock, the deadline of position p is:
 
 ```text
 deadline(p) = start + p / rate - lead
 ```
 
-对一个会说话的回答，时钟挂在 `code2wav.audio` 上：`start` 是请求到达后 0.3 秒，`rate` 是 24,000，`lead` 是 50 毫秒。第 48,000 个采样点（第 2 秒的开头）的截止时间就是请求到达后 2.25 秒。
+For a spoken answer the clock is on `code2wav.audio`: `start` is 0.3 seconds after the request arrives, `rate` is 24,000, and `lead` is 50 milliseconds. Sample 48,000 (the start of the second second) is due 2.25 seconds after the request arrives.
 
-调度器关心的不是某个采样点，而是某个节点的**下一步**。一个节点下一步产出它主输出流上 `head` 处的位置，所以它下一步的截止时间是 `deadline(head)`，如果这条流有时钟的话。
+The scheduler does not care about a single sample; it cares about a node's **next step**. A node's next step produces the position at `head` of its main output stream, so the deadline of its next step is `deadline(head)`, if that stream has a clock.
 
-### 2.2 往上游继承
+### 2.2 Inheriting upstream
 
-`thinker.text` 和 `talker.codes` 都没有时钟。但它们的下游有：thinker 写的每个 token，talker 要读，talker 说出的每帧编码，code2wav 要解，code2wav 解出的声音有播放的时刻。所以 thinker 的每一步也有截止时间，只是要从下游推回来：
+`thinker.text` and `talker.codes` have no clock. But what is downstream of them does: every token the thinker writes is read by the talker, every frame of codes the talker says is decoded by code2wav, and the audio code2wav decodes has a moment it is played. So every step of the thinker has a deadline too; it is worked back from downstream:
 
 ```text
-code2wav 产出第 k 段声音的截止时间  = 这段声音第一个采样点的 deadline
-talker 产出第 j 帧编码的截止时间    = 用到第 j 帧的那一步 code2wav 的截止时间 - code2wav 一步的时长
-thinker 产出第 i 个 token 的截止时间 = 读第 i 个 token 的那一步 talker 的截止时间 - talker 一步的时长
+deadline for code2wav to make chunk k of audio = deadline of the chunk's first sample
+deadline for talker to make frame j of codes   = deadline of the code2wav step that uses frame j - one code2wav step
+deadline for thinker to make token i           = deadline of the talker step that reads token i - one talker step
 ```
 
-每往上游走一层，就减去下游读者一步的时长：读者要在自己的截止时间之前跑完一步，这一步要用到的输入就必须在这一步开始之前到。
+Each level upstream takes off one step of the reader below it: the reader has to finish its step before its own deadline, so the input that step uses has to be there before the step starts.
 
 <div align="center">
-    <img src="./images/4-1-deadlines-inherited-upstream.svg" alt="截止时间沿流水线向上游继承" width="800">
-<p><em>图 1. 截止时间沿流水线向上游继承</em></p>
+    <img src="./images/4-1-deadlines-inherited-upstream.svg" alt="Deadlines are inherited upstream along the pipeline" width="800">
+<p><em>Figure 1. Deadlines are inherited upstream along the pipeline</em></p>
 </div>
 
-调度器的 `deadline(session, n, pos)` 就是这样一个递归：从节点 n 的主输出流开始，如果这条流有时钟，先取它自己的截止时间；然后对每个读者 m，算出 pos 会进入 m 的哪个输出位置（`out_of`），递归求 m 产出那个位置的截止时间，减去 m 的一步时长。所有这些里取最早的。
+The scheduler's `deadline(session, n, pos)` is this recursion. It starts at node n's main output stream: if that stream has a clock, it takes the stream's own deadline first. Then for every reader m it works out which of m's output positions pos goes into (`out_of`), finds recursively the deadline for m to make that position, and takes off one step of m. The earliest of all these is the answer.
 
-「pos 会进入读者的哪个位置」由读者的前进方式决定：窗口读者把 pos 映射到包含它的那一步的输出；一个位置一步的自回归读者（talker）就是一一对应，减去它 prompt 里占位符的偏移。
+Which reader position pos goes into is decided by how the reader advances. A window reader maps pos to the output of the step that contains it. An autoregressive reader that takes one position a step (the talker) maps them one to one, less the offset of the placeholders in its prompt. An autoregressive reader that takes a whole element of its input and then speaks about it (MiniCPM-o's backbone, which hears a second and says a unit) puts it into the output it makes next.
 
-### 2.3 往下游继承
+### 2.3 Inheriting downstream
 
-有的时钟在输入上。全双工电话的 `mic`：第 k 帧在某个时刻到达，模型对它的回应要在一帧时间之后播出。这时截止时间从输入流**往下游**传：一个节点要读的输入位置有截止时间，那么它读这个位置的那一步也不能晚于它；输入流的写者如果也有上游，再接着往上找。
+Some clocks are on inputs. Take the `mic` of a full-duplex call: frame k arrives at some moment, and the model's answer to it has to be played one frame later. Here deadlines pass **downstream** from the input stream: if an input position a node reads has a deadline, the step that reads it can be no later than that; if the writer of the input stream has inputs of its own, the walk carries on up from there.
 
-`deadline` 同时做两个方向的继承，取两者中较早的：
-
-```text
-deadline(n, pos) = min(往下游看：读者们要求的截止时间,
-                       往上游看：这一步要读的输入位置的截止时间)
-```
-
-一个回答只有下游的时钟（播放器），一通电话两头都有（麦克风和扬声器），一个调度器用同一个函数处理两者。
-
-### 2.4 一步的时长从哪里来
-
-继承时减去的「读者一步的时长」叫这个 stepper 的**周期**（period）。它有两个来源：
-
-1. manifest 里的 `period`：stepper 承诺的两步间隔，一个实时预留。实时系统里的做法就是这样：用承诺的周期而不是测出来的时长去推截止时间，免得「一步要多久」和「batch 里有什么」互相依赖。
-2. 没有承诺时，问代价模型：一步里如果有所有活着的会话各一行，要多久。
-
-目前 cesium 自带的模型都没有设 `period`，用的都是第二种。
-
-### 2.5 还要再跑几批
-
-有的节点要跑好几个 batch 才产出下一个位置。一个去噪节点要走 50 步才有输出；一个很长的 prompt 要切成好几段才算完。对它们来说，截止时间是**最后一批**的截止时间，而调度器现在排的是**下一批**。所以下一批的截止时间还要再提前：
+`deadline` inherits in both directions and takes the earlier of the two:
 
 ```text
-下一批的截止时间 = 产出的截止时间 - 之后还要跑的批数 × 周期
+deadline(n, pos) = min(looking downstream: the deadlines its readers ask for,
+                       looking upstream: the deadline of the input position this step reads)
 ```
 
-这就是 `after_batch`。一段 5 秒的视频还剩 30 步去噪，每步 1.44 秒，它下一步的截止时间就比出片的截止时间早 30 × 1.44 秒。急的视频和不急的视频因此可以放在同一张时间表上比较：比的是「下一步再不跑就来不及」的时刻。
+An answer has a clock only downstream (the player); a call has clocks at both ends (the microphone and the speaker). One scheduler handles both with one function.
 
-### 2.6 没有时钟的会话
+### 2.4 Where the length of a step comes from
 
-一个纯文字的回答没有任何时钟，它的每一步都没有截止时间。调度器把它记作「无穷远」，排在所有有截止时间的工作后面，同一类里按进门的先后。这不意味着它会饿死：有截止时间的工作只在快要到期时才抢在前面，其余时间 GPU 照样为没有时钟的会话工作。下面讲攒批时会看到，还有输入要从外界来的时候（一通电话），有时钟的工作还会主动推迟到不能再推迟的时刻。
+The "one step of the reader" taken off at each level is the stepper's **period**. It comes from one of two places:
 
-## 3 谁先：最早截止时间优先
+1. `period` in the manifest: the time between steps the stepper promises, a real-time reservation. This is how real-time systems do it: deadlines are worked out from the promised period, not from a measured step time, so that "how long a step takes" and "what is in the batch" do not depend on each other.
+2. With no promise, the cost model is asked: how long a step takes with one row for every live session.
 
-### 3.1 排序
+None of the models that come with cesium sets `period` today; they all use the second.
 
-每一轮，对一个 stepper，调度器找出它的所有能跑的节点（这一步的输入到了、要写的流有余量），为每个节点算出 `(下一批的截止时间, 进门顺序)`，从小到大排序。这就是**最早截止时间优先**（Earliest Deadline First，EDF）。
+### 2.5 Batches still to run
 
-EDF 是实时调度里最经典的策略。Liu 和 Layland 在 1973 年证明，在单处理器、可抢占的条件下，只要一组任务存在任何能让所有截止时间都满足的调度，EDF 就能找到。GPU 上的 batch 不能中途抢占，一个 batch 又同时服务多个会话，所以这个最优性不能直接搬过来；但它背后的直觉不变：**最急的先做**。
+Some nodes need several batches before they produce the next position. A denoising node takes 50 steps before it has an output; a very long prompt is cut into several chunks. For these nodes the deadline belongs to the **last batch**, and what the scheduler is ordering now is the **next batch**. So the next batch's deadline is moved earlier again:
 
-### 3.2 为什么 EDF 比先来先服务好
+```text
+deadline of the next batch = deadline of the output - batches still to run after it × period
+```
 
-假设 16 个会说话的回答同时到达。先来先服务的调度器按到达顺序给每个会话一个位置，于是 GPU 先把前面几个回答的 thinker 跑远，后面的回答很久才轮到第一步。可是前面的回答已经有好几秒的声音在缓冲里等着播放，它们的下一步一点也不急；后面的回答还一个字都没说，它的第一段声音 0.3 秒后就要播。
+This is `after_batch`. A 5-second video with 30 denoising steps left, at 1.44 seconds a step, has a next step due 30 × 1.44 = 43.2 seconds before the video is due. An urgent video and one that is not can then be compared on one timetable: what is compared is the moment after which the next step can no longer be on time.
 
-EDF 看得见这个差别：领先播放进度的会话，下一步的截止时间在几秒之后；刚开始的会话，截止时间就在眼前。在 mini-cesium 里用假模型做这个实验（第 7 章会完整地跑）：
+### 2.6 Sessions with no clock
 
-| 回答数 | 策略 | 首音 | 迟到的帧 |
+A text-only answer has no clock at all, and none of its steps has a deadline. The scheduler takes its deadline as infinitely far away: it goes after all the work that has deadlines, and among its kind by the order of admission. That does not mean it starves. Work with deadlines goes ahead of it only when that work is nearly due; the rest of the time the GPU works for the sessions with no clock as usual. Section 5 shows that, while some input is still to come from the world (a call), work with a clock is even put off until the last moment it can be.
+
+## 3 Who goes first: earliest deadline first
+
+### 3.1 Ordering
+
+Every round, for one stepper, the scheduler finds all its runnable nodes (the input for the step is there and the streams it writes have room), gives each node the key `(deadline of the next batch, order of admission)`, and sorts by it, smallest first. This is **earliest deadline first** (EDF).
+
+EDF is the classic policy of real-time scheduling. Liu and Layland proved in 1973 that on a single preemptible processor, if any schedule meets every deadline of a set of tasks, EDF finds one. A batch on a GPU cannot be preempted halfway, and one batch serves many sessions at once, so the optimality does not carry over directly. The intuition behind it does: **the most urgent goes first**.
+
+### 3.2 Why EDF beats first-come-first-served
+
+Suppose 16 spoken answers arrive at the same time. A first-come-first-served (FCFS) scheduler gives each session a place by arrival, so the GPU runs the thinkers of the first few answers far ahead while the later answers wait a long time for their first step. Yet the first answers already have seconds of audio buffered for playing, and their next steps are not urgent at all. The later answers have not said a word, and their first chunk of audio has to play in 0.3 seconds.
+
+EDF sees the difference: a session ahead of its playback has its next deadline seconds away; a session that has just started has its deadline right in front of it. The experiment on mini-cesium with fake models (Chapter 7 runs it in full):
+
+| Answers | Policy | First audio | Late frames |
 |---:|---|---:|---:|
-| 16 | 先来先服务 | 1.39 s | 176 / 640 |
+| 16 | FCFS | 1.39 s | 176 / 640 |
 | 16 | EDF | **0.28 s** | **0 / 640** |
 
-同样的算力，同样的模型，只是换了排序。EDF 让每个回答的第一段声音都在播放时刻之前出来，此后也没有一帧迟到。
+The same compute and the same models, with only the order changed. Under EDF the first chunk of every answer comes out before its playing time, and no frame is late after that.
 
-### 3.3 EDF 不能凭空造出算力
+### 3.3 EDF cannot create compute
 
-把回答数加到 32，GPU 无论怎么排都来不及了：
+With 32 answers, the GPU cannot keep up however the work is ordered:
 
-| 回答数 | 策略 | 首音最慢 | 迟到的帧 | 最晚的一帧迟到 |
+| Answers | Policy | Slowest first audio | Late frames | Latest frame late by |
 |---:|---|---:|---:|---:|
-| 32 | 先来先服务 | 3.86 s | 816 / 1280 | 3.56 s |
+| 32 | FCFS | 3.86 s | 816 / 1280 | 3.56 s |
 | 32 | EDF | 0.53 s | 1144 / 1280 | 1.77 s |
 
-EDF 把迟到摊开了：没有哪个回答要等将近四秒才出声，最晚的一帧也晚得少一半。代价是迟到的帧反而更多：每个回答都在追自己的截止时间，谁也追不上，于是人人都有几帧晚一点。Liu 和 Layland 的最优性只在「存在一个能让所有截止时间都满足的调度」时成立，过载时 EDF 没有这个保证。超出容量时，排序只能决定谁晚、晚多少，不能让大家都不晚。真正的办法是在门口拒绝那个会让大家都迟到的会话，这是第 6 章的门。
+EDF spreads the lateness out: no answer waits nearly four seconds to speak, and the latest frame is late by half as much. The price is more late frames: every answer chases its own deadline, none catches up, and so everyone has a few frames a little late. Liu and Layland's optimality only holds when a schedule meeting every deadline exists; under overload EDF has no such guarantee. Beyond capacity, ordering only decides who is late and by how much; it cannot make everyone on time. The real remedy is to refuse, at admission, the session that would make everyone late: that is the door of Chapter 6.
 
-还有一种情况 EDF 帮不上忙：所有会话的截止时间以同样的节奏到来。Part I 第 5 章提到，一群相同的机器人共用一张卡时，EDF 和轮询几乎一样。EDF 的价值来自截止时间之间的差异：有的急，有的不急；有的落后，有的领先。
+There is one more case where EDF does not help: when every session's deadlines come at the same pace. Part I Chapter 5 shows that when identical robots share one GPU, EDF is almost the same as round-robin. EDF's value comes from deadlines that differ: some urgent and some not, some behind and some ahead.
 
-## 4 带几个：装 batch
+## 4 How many go together: packing a batch
 
-### 4.1 三个上限
+### 4.1 Three limits
 
-排好序以后，调度器从最急的开始，一个一个地把步装进 batch。三个上限让它停下：
+Once the candidates are sorted, the scheduler starts from the most urgent and puts steps into the batch one at a time. Three limits stop it:
 
-| 上限 | 来自 | 含义 |
+| Limit | From | Meaning |
 |---|---|---|
-| `max_batch_size` | manifest | 一个 batch 最多几行 |
-| `max_num_batched_tokens` | manifest | 一个 batch 最多处理多少个 token；一个长 prompt 只能装进剩下的这么多，其余留到下一批 |
-| `budget` | manifest | 一个 batch 预计不能超过多少秒 |
+| `max_batch_size` | manifest | The most rows a batch holds |
+| `max_num_batched_tokens` | manifest | The most tokens a batch processes; a long prompt only gets the room that is left, and the rest goes into the next batch |
+| `budget` | manifest | The most seconds a batch is predicted to take |
 
-显存在装的同时分配：每装一步，就从 arena 为它要它需要的页。要不到时，如果这是一个正在运行的会话（它不能停在半路），调度器抢占一个更晚进门的会话，把它的页拿来；如果这是一个还没开始的会话，它就等下一轮。第 5 章详细讲抢占。
+Memory is allocated during packing: every step that goes in takes the pages it needs from the arena. When there are none, a running session (which cannot stop halfway) has the scheduler preempt a session admitted after it and take its pages; a session that has not started waits for the next round. Chapter 5 covers preemption.
 
-### 4.2 不让一个准时的 batch 被拖晚
+### 4.2 Not making an on-time batch late
 
-还有第四个停下的理由，它和截止时间有关。batch 越大，跑得越久。如果已经装好的几步本来能准时完成，再装一步就会让这个 batch 晚于其中最早的截止时间，那这一步就不该装进来：它留到下一批，让这一批准时。
+There is a fourth reason to stop, and it has to do with deadlines. The bigger the batch, the longer it runs. If the steps already in the batch would finish on time, and one more step would make the batch finish after the earliest of their deadlines, that step should not go in: it waits for the next batch, and this batch stays on time.
 
-但留下来也有代价。它要单独再跑一个 batch，而一个 batch 有固定开销：读一遍权重，启动一个 CUDA Graph。如果 batch 的代价主要是固定开销，5 行和 128 行差不多一样快，把它留下来反而让它自己晚很多。所以调度器的判断是：
+Waiting has a price too. The step has to run in a batch of its own, and every batch has a fixed cost: reading the weights once, launching a CUDA Graph. If a batch's cost is mostly fixed, 5 rows run about as fast as 128, and leaving the step out makes it much later itself. So the scheduler decides:
 
-> 只有在这个 batch 本来准时、装进它会迟到、而且让它等的代价不超过 batch 迟到的程度时，才把它留下。batch 本来就要迟到，那就带上它，拆开只会让剩下的更晚。
+> A step is left out only when the batch is on time without it, would be late with it, and waiting costs the step no more than the batch would be late. A batch that is late anyway takes it; splitting would only make the rest later still.
 
-这就是 `left_out`。它要用代价模型预测三个数：装进来的 batch 要多久，不装的 batch 要多久，这一步单独跑要多久。
+This is `left_out`. It asks the cost model for three numbers: how long the batch takes with the step, how long it takes without, and how long the step takes alone.
 
-## 5 什么时候发：攒批
+## 5 When the batch goes: holding
 
-### 5.1 早到没有价值
+### 5.1 Early is worth nothing
 
-前面说「最急的先做」，但还没说「什么时候做」。最简单的做法是有活就做：GPU 一空下来，就把能跑的都装进一个 batch 发出去。对没有时钟的工作，这是对的。对有时钟的工作，这常常是浪费。
+So far we have said "the most urgent goes first" but not "when". The simplest answer is to run whatever is ready: as soon as the GPU is free, everything runnable is packed into a batch and sent. For work with no clock that is right. For work with a clock it is often a waste.
 
-想象 64 通电话，每通每 80 毫秒从麦克风送来一帧，但它们开始的时刻不同，帧到达的时刻错开。有活就做的调度器，每来一两帧就发一个小 batch。每个 batch 都要付一次固定开销，80 毫秒里发了十几个 batch，固定开销加起来就超过了 80 毫秒，于是所有电话都开始迟到。
+Picture 64 calls, each sending a frame from its microphone every 80 milliseconds, but started at different moments, so their frames arrive staggered. A scheduler that runs whatever is ready sends a small batch for every frame or two. Every batch pays the fixed cost once; a dozen batches in 80 milliseconds add up to more than 80 milliseconds of fixed cost, and every call starts to fall behind.
 
-如果调度器知道「这些帧最早的截止时间在 60 毫秒以后，一个装满的 batch 只要 30 毫秒」，它就可以等一等，让后面陆续到达的帧搭同一班车，一个 batch 服务所有电话。
+If the scheduler knows that the earliest deadline of these frames is 60 milliseconds away and a full batch takes only 30, it can wait, let the frames that arrive meanwhile join the same batch, and serve every call with one batch.
 
-### 5.2 等到什么时候
+### 5.2 Until when
 
-cesium 的规则是：当所有候选都有截止时间，而且还有步要从外界来（某条客户端给的、带时钟的、还开着的流，比如麦克风）时，batch 等到
+cesium's rule: when every candidate has a deadline, and steps are still to come from the world (a stream the client gives, that has a clock and is still open, such as a microphone), the batch waits until
 
 ```text
-最晚开始时刻 = 最早的截止时间 - 这个 batch 预计要跑的时间 - 8 毫秒
+latest start = earliest deadline - time the batch is predicted to take - 8 ms
 ```
 
-才发。8 毫秒是给代价模型和引擎的误差留的余量（`HOLD_GUARD_NS`）。在这个时刻之前，调度器不发这个 batch，而是告诉引擎「到这个时刻叫醒我」；在此之前如果有新的帧到了，引擎立刻再调度一轮，新帧就装了进来。
+before it goes. The 8 milliseconds are a guard for the error of the cost model and of the engine (`HOLD_GUARD_NS`). Before that moment the scheduler does not send the batch; it tells the engine "wake me at this moment". If a new frame arrives before then, the engine schedules another round at once, and the new frame goes into the batch.
 
 <div align="center">
-    <img src="./images/4-2-holding-a-batch.svg" alt="攒批：等到最晚开始时刻才发" width="800">
-<p><em>图 2. 攒批：等到最晚开始时刻才发</em></p>
+    <img src="./images/4-2-holding-a-batch.svg" alt="Holding a batch: it goes at its latest start" width="800">
+<p><em>Figure 2. Holding a batch: it goes at its latest start</em></p>
 </div>
 
-两个条件缺一不可：
+In Figure 2, five calls' frames arrive over 20 milliseconds, and a batch costs 24 milliseconds fixed plus 1 millisecond a row. Run at once, the first frame goes alone and the other four go in a second batch: two batches, 53 milliseconds of GPU time. Held, the five frames go in one batch of 29 milliseconds, which starts at 60 − 29 − 8 = 23 milliseconds.
 
-- **所有候选都有截止时间**。只要有一个没有时钟的工作在等，batch 就马上发：没有时钟的工作越早做越好。
-- **还有步要从外界来**。如果能跑的步都已经在这里了，等下去不会多来一步，只会让 GPU 空着。
+Both conditions are needed:
 
-要来的步本身也有截止时间，而且它们到了以后，可能还要先经过上游的节点（麦克风的帧要先经过编码器，才到 moshi）。调度器为它们也算一个最晚开始时刻，再减去上游要跑的时间（`ahead`）。这个时刻用来约束不着急的工作：一通刚接通的电话要读几百个 token 的系统提示词，这段 prompt 的 chunk 只有在这个时刻之前跑得完，才会被装进 batch；跑不完就缩短，再不行就等，不让正在通话的人为它晚一帧。
+- **Every candidate has a deadline.** As long as one piece of work with no clock is waiting, the batch goes at once: work with no clock is better done sooner.
+- **Steps are still to come from the world.** If every step that can run is already here, waiting brings no more steps; it only leaves the GPU idle.
 
-### 5.3 推论，不是旋钮
+The steps still to come have deadlines too, and once they arrive they may have to pass through upstream nodes first (a microphone frame passes through the encoder before it reaches moshi). The scheduler works out a latest start for them as well, less the time the nodes upstream take to run (`ahead`). That moment bounds work that is not urgent: a call that has just connected has a system prompt of hundreds of tokens to read, and a chunk of that prompt goes into a batch only if it will be over by that moment; if not it is made shorter, and if even that will not do it waits, so no one already talking is a frame late because of it.
 
-在阶段式的引擎里，「等多久」是一个参数。SGLang-Omni 给 MiniCPM-o 的声码器设了 `gather_window_ms`，默认 22.5 毫秒；vLLM-Omni 的生成调度器可以设最长等待时间和最小 batch。这些参数都是在某一种负载下调好的：电话多了，22.5 毫秒可能不够攒满一个 batch；电话少了，22.5 毫秒是白等。
+### 5.3 Derived, not a knob
 
-在 cesium 里，等多久是从两样东西推出来的：每个候选的截止时间，和代价模型对这个 batch 的预测。电话多，batch 大，预测的时间长，等得就短；电话少，batch 小，等得就长；没有电话，不等。mini-cesium 的实验：
+In a stage engine, "how long to wait" is a parameter. SGLang-Omni gives MiniCPM-o's vocoder a `gather_window_ms` of 22.5 milliseconds by default; vLLM-Omni's generation scheduler can be given a longest wait and a smallest batch. These parameters are tuned under one load: with more calls, 22.5 milliseconds may not be enough to fill a batch; with fewer, 22.5 milliseconds is spent waiting for nothing.
 
-| 通话数 | 有活就做 | 攒批 |
+In cesium, how long to wait is derived from two things: each candidate's deadline, and the cost model's prediction for the batch. More calls make a bigger batch, a longer prediction and a shorter wait; fewer calls make a smaller batch and a longer wait; no calls, no wait. The experiment on mini-cesium:
+
+| Calls | Run at once | Held |
 |---:|---:|---:|
-| 8 | 40 / 400 帧迟到 | 0 / 400 |
+| 8 | 40 / 400 frames late | 0 / 400 |
 | 32 | 634 / 1600 | 0 / 1600 |
 | 64 | 2539 / 3200 | 0 / 3200 |
 
-## 6 代价从哪里来
+## 6 Where cost comes from
 
-### 6.1 可加的资源向量
+### 6.1 An additive resource vector
 
-截止时间的继承、`left_out`、攒批、门，每一处都要问「这个 batch 要多久」。cesium 的回答建立在一个观察上：一个 batch 的代价不是 batch 内容的任意函数。每一行贡献一个小小的资源向量，batch 的代价是这些向量之和的函数：
+Inheriting deadlines, `left_out`, holding and the door all ask "how long does this batch take". cesium's answer rests on one observation: a batch's cost is not an arbitrary function of what is in the batch. Each row contributes a small resource vector, and the batch's cost is a function of the sum of those vectors:
 
-| 特征 | 含义 |
+| Feature | Meaning |
 |---|---|
-| 常数 1 | 一个 batch 的固定开销：读权重、启动 kernel |
-| `rows` | 行数：采样、每行一次的小网络 |
-| `tokens` | 这一步处理的 token（或 patch、采样点）数 |
-| `tokens_ctx` | token 数乘以上下文长度：attention 的工作量 |
-| `state_bytes` | 读了多少每会话状态：KV cache 的流量 |
+| constant 1 | The fixed cost of a batch: reading the weights, launching kernels |
+| `rows` | Rows: sampling, a small network run once a row |
+| `tokens` | Tokens (or patches, samples) processed this step |
+| `tokens_ctx` | Tokens times context length: the work of attention |
+| `state_bytes` | Bytes of per-session state read: KV cache traffic |
 
-可加性让装 batch 变成一次扫描：每装一步，资源向量加上这一步的，就能预测新的 batch 要多久，不用搜索所有组合。
+Additivity makes packing a scan: each step that goes in adds its vector to the total, and the new batch's time can be predicted without searching every combination.
 
-### 6.2 在线拟合
+### 6.2 Fitting online
 
-代价函数用线性模型拟合：`时间 = w · 特征`。每跑完一个 batch，就多一个样本，用**递推最小二乘**（RLS）更新权重。RLS 每次只用这一个样本更新，不用存下所有历史。
+The cost function is a linear model: `time = w · features`. Every batch that finishes is one more sample, and the weights are updated by **recursive least squares** (RLS). RLS updates from that one sample alone, with no history kept.
 
-机器会变（温度、频率、别的进程），所以拟合要**遗忘**旧样本。普通的指数遗忘会把所有方向的信息一起衰减：一个服务器一个小时都在跑同样大小的 batch，别的 batch 大小的信息就全忘光了，下一次来了一个大 batch，预测会错得离谱。cesium 用的是**方向遗忘**（Cao 和 Schwartz，2000）：只在新样本所在的方向上遗忘，没见到的方向保持原样。遗忘因子是 0.995。
+Machines change (temperature, clock speed, other processes), so the fit has to **forget** old samples. Ordinary exponential forgetting fades the information in every direction together: if a server runs batches of one size for an hour, everything it knew about other sizes is forgotten, and when a big batch comes next, the prediction is far off. cesium uses **directional forgetting** (Cao and Schwartz, 2000): it forgets only along the direction of the new sample and keeps the directions it was not shown. The forgetting factor is 0.995.
 
-一个代价模型至少见过 10 个样本（特征数的两倍）才开始预测。在此之前，攒批和门都不起作用：不知道要多久，就不等，也不拒绝。服务器启动时会先跑一短一长两个回答（`Server.warm`），主要是为了提前编译 kernel，顺带让代价模型有了一些样本；只服务全双工电话的服务器没有这一步，它的代价模型从第一批电话开始学。
+A cost model predicts only after it has seen at least 10 samples (twice the number of features). Until then holding and the door do nothing: without knowing how long a batch takes, the scheduler neither waits nor refuses. A server first runs a short and a long answer (`Server.warm`), mainly to compile kernels ahead of time, and the cost model gets some samples along the way. A server with no text pipeline (one that only serves full-duplex calls) skips this, and its cost model learns from the first calls.
 
-### 6.3 台阶
+### 6.3 Staircases
 
-线性模型有一个盲区。GPU 上的 decode 常常用 CUDA Graph 跑，graph 只为几种 batch 大小捕获（Part I 第 2 章），一个 batch 按能装下它的最小的 graph 跑，不足的行用空行补齐。这时 batch 的时间对它自己的行数来说是一个**台阶**：PersonaPlex 在一张 H200 上，64 通电话一步 18 毫秒，65 通就是 23 毫秒，因为 65 要用下一个更大的 graph。
+A linear model has a blind spot. Decode on a GPU often runs as a CUDA Graph, and graphs are captured for only a few batch sizes (Part I Chapter 2): a batch runs as the smallest graph that holds it, padded with empty rows. A batch's time is then a **staircase** in its own rows: PersonaPlex on one H200 takes 18 milliseconds a step for 64 calls and 23 for 65, because 65 runs in the next bigger graph.
 
-一条直线拟合不了台阶。cesium 的做法是让 stepper 在 manifest 里说出它的 graph 大小（`position_rows`），代价模型拟合的是**实际跑的行数**：65 行记作下一个 graph 的行数。在 graph 的行数上，时间又是一条直线了。
+A straight line cannot fit a staircase. cesium has the stepper say its graph sizes in its manifest (`position_rows`), and the cost model fits on **the rows that actually ran**: 65 rows are recorded as the rows of the next graph. In the rows of the graphs, time is a straight line again.
 
-prompt 的 chunk 也一样。一个按固定大小程序跑 chunk 的 stepper（`chunk_rows`、`chunk_tokens`）不把 chunk 和单个位置放进同一个 batch，每种程序跑了多久单独记下来，而且记的是上界而不是平均：一个 chunk 必须在下一帧到来之前跑完，要的是「保证来得及」，不是「平均来得及」。调度器还会把记下的时间乘以 1.25 作为余量，因为程序在空闲时测得的时间，比和别的工作一起跑时短。
+Prompt chunks are handled the same way. A stepper that runs chunks as programs of fixed sizes (`chunk_rows`, `chunk_tokens`) never puts chunks and single positions in one batch, and how long each program took is recorded on its own. What is recorded is a bound, not a mean: a chunk has to be over before the next frame comes, so what is wanted is "sure to be in time", not "in time on average". The scheduler also multiplies the recorded time by 1.25 as a margin (`PROGRAM_ALLOWANCE`), because a program measured while nothing else runs takes less than it does beside other work.
 
-## 7 一轮调度的全貌
+## 7 One round in full
 
-把以上合在一起，一个 stepper 的一轮是这样的：
+Put together, one round of one stepper goes like this:
 
 ```text
 pack(stepper, now):
-    如果这个 stepper 有 batch 在跑：跳过
-    候选 = 它所有能跑的节点，按 (下一批的截止时间, 进门顺序) 排序
-    for 每个候选:
-        到了 max_batch_size 或 max_num_batched_tokens：停
-        为它做一步，同时要页；要不到：抢占或跳过
-        装进来会让一个准时的 batch 迟到，而且让它等更划算：停
-        装进来
-    如果所有候选都有截止时间，而且还有步要从外界来：
-        go = 最早的截止时间 - 预测的时长 - 8 ms
-        如果 go 还没到：把页还回去，记下 go，这一轮不发
-    发出 batch
+    if this stepper has a batch running: skip
+    candidates = all its runnable nodes, sorted by (deadline of the next batch, order of admission)
+    for each candidate:
+        max_batch_size or max_num_batched_tokens reached: stop
+        make a step for it, taking its pages; none to take: preempt or skip
+        putting it in would make an on-time batch late, and waiting is cheaper: stop
+        put it in
+    if every candidate has a deadline and steps are still to come from the world:
+        go = earliest deadline - predicted time - 8 ms
+        if go has not come yet: give the pages back, remember go, send nothing this round
+    send the batch
 ```
 
-调度器里没有任何一行提到 thinker、talker 或 code2wav，也没有提到语音或视频。它看到的只有节点、流、页、截止时间和代价。
+Not one line of the scheduler mentions the thinker, the talker or code2wav, or speech or video. All it sees are nodes, streams, pages, deadlines and costs.
 
-## 8 对照：上一代的调度器
+## 8 Compared: the schedulers before
 
 | | vLLM V1 | SGLang | vLLM-Omni / SGLang-Omni | cesium |
 |---|---|---|---|---|
-| 调度的范围 | 一个模型 | 一个模型 | 每个阶段一个调度器 | 所有模型、所有会话 |
-| 排序 | 先来先服务或优先级；正在跑的先于等待的 | 先来先服务、最长前缀匹配等策略 | 沿用各自底层引擎的策略 | 最早截止时间优先，截止时间从时钟继承 |
-| 预算 | token 预算（`max_num_batched_tokens`）、最大序列数 | 同类的 token 和请求预算 | 每个阶段各自的预算 | token、行数、秒数，加上截止时间 |
-| 攒批 | 不攒 | 不攒 | 手调的等待（`gather_window_ms`、`_generation_max_wait_s`） | 等到最晚开始时刻，从截止时间和代价推出 |
-| 代价 | 不建模 | 不建模 | 未在代码中找到 | 在线拟合的线性模型 |
+| What is scheduled | One model | One model | One scheduler per stage | Every model, every session |
+| Order | FCFS or priority; running before waiting | FCFS, longest prefix match and other policies | Whatever each underlying engine does | Earliest deadline first, deadlines inherited from clocks |
+| Budgets | Token budget (`max_num_batched_tokens`), most sequences | Token and request budgets of the same kind | Each stage its own | Tokens, rows, seconds, and deadlines |
+| Holding | None | None | Hand-tuned waits (`gather_window_ms`, `_generation_max_wait_s`) | Until the latest start, derived from deadlines and cost |
+| Cost | Not modelled | Not modelled | Not found in the code | A linear model fitted online |
 
-vLLM V1 的调度器有一句很有名的注释：调度器里没有 decode 阶段也没有 prefill 阶段，每个请求只有「已经算了多少 token」和「一共有多少 token」，每一步让前者追赶后者。cesium 继承了这个统一的视角：prompt 只是 n 个 token 的一步，切多大是调度器的选择。它在此之上加了时钟：不只是「追上」，而是「在什么时刻之前追上」。
+vLLM V1's scheduler has a well-known comment: there is no decode phase and no prefill phase in the scheduler; every request has only "tokens computed so far" and "tokens in all", and each step the first catches up with the second. cesium keeps this unified view: a prompt is just a step over n tokens, and how big a chunk is, is the scheduler's choice. On top of it cesium adds clocks: not only "catch up", but "catch up by when".
 
-按截止时间或服务目标（SLO）来调度 LLM 请求，在研究中并不新鲜：Andes 按每个用户读文字的速度安排 token 的交付，QLM 和 SLOs-Serve 用延迟的估计器做准入和排队。cesium 的不同在于对象和来源：它排的是一个多模型流水线里每个节点的每一步，截止时间不是请求自带的一个数字，而是从播放器、麦克风这些真实的时钟沿着流水线推出来的。截至本文写作时，在 vLLM-Omni（`777dc7a`）和 SGLang-Omni（`a385eac`）的代码里都没有找到按截止时间排序 GPU 工作的调度，也没有找到在线拟合的代价模型。
+Scheduling LLM requests by deadline or by a service-level objective (SLO) is not new in research: Andes paces the delivery of tokens by each user's reading speed, and QLM and SLOs-Serve use latency estimators for admission and queueing. cesium differs in what it schedules and where deadlines come from: it orders every step of every node of a multi-model pipeline, and a deadline is not a number a request brings along but is worked out along the pipeline from real clocks, a player's or a microphone's. At the time of writing, no scheduling of GPU work by deadline, and no cost model fitted online, was found in the code of vLLM-Omni (`777dc7a`) or SGLang-Omni (`a385eac`).
 
-## 9 总结与测试题
+## 9 Summary and quiz
 
-### 9.1 课程总结
+### 9.1 Summary
 
-截止时间从时钟来：输出流上的时钟沿着流水线向上游继承，每过一层减去读者的周期；输入流上的时钟向下游继承；两个方向取较早的。周期是 manifest 承诺的 `period`，没有承诺时是代价模型对满载一步的预测；还要跑好几批才产出的节点，下一批的截止时间再提前那么多批。排序用最早截止时间优先：它让领先播放进度的会话让路给刚开始的会话，但超出容量时只能把迟到摊开。装 batch 受行数、token 数和秒数的限制，显存在装的同时分配，会让准时的 batch 迟到的一步在等待更划算时留到下一批。攒批让有时钟的 batch 等到最早截止时间减去预测时长和 8 毫秒才发，让外界陆续到来的输入搭同一班车。代价模型把 batch 的代价看作资源向量之和的线性函数，用带方向遗忘的递推最小二乘在线拟合，用实际跑的程序大小消掉 CUDA Graph 的台阶。
+Deadlines come from clocks. A clock on an output stream is inherited upstream along the pipeline, with the reader's period taken off at each level; a clock on an input stream is inherited downstream; the earlier of the two is taken. The period is the `period` the manifest promises, or with no promise the cost model's prediction of a full step; a node that needs several batches before it produces has its next batch due that many periods sooner. Ordering is earliest deadline first: sessions ahead of their playback give way to sessions that have just started, but beyond capacity it can only spread the lateness. Packing is bounded by rows, tokens and seconds; memory is allocated during packing; a step that would make an on-time batch late waits for the next batch when waiting is cheaper. Holding makes a batch with clocks wait until the earliest deadline less its predicted time and 8 milliseconds, so input that arrives from the world meanwhile joins the same batch. The cost model takes a batch's cost as a linear function of the sum of resource vectors, fits it online by recursive least squares with directional forgetting, and removes the staircases of CUDA Graphs by fitting on the size of the program that actually ran.
 
-### 9.2 测试题
+### 9.2 Quiz
 
-1. 一个回答的播放时钟 `start = 0.3 s`、`rate = 12.5`（每秒 12.5 帧）、`lead = 0`，vocoder 一步 8 毫秒，talker 一步 12 毫秒。talker 产出第 0 帧的截止时间是多少？thinker 产出第 0 个 token 的呢？
-2. 为什么继承截止时间时用承诺的 `period` 比用测出来的时长更好？没有 `period` 时，cesium 怎样避免「一步要多久」和「batch 里有什么」互相依赖？
-3. 一个去噪节点还剩 20 步，每步 1.5 秒，出片的截止时间是 60 秒后。它下一步的截止时间是多少？它急吗？
-4. 16 个回答同时到达，所有回答的长度相同。在第一轮里，EDF 和先来先服务排出来的顺序有什么不同？什么时候开始不同？
-5. 攒批的两个条件是什么？如果去掉「还有步要从外界来」这个条件，会发生什么？
-6. 一个 stepper 的 graph 大小是 64 和 128。一个 65 行的 batch，代价模型记的是多少行？为什么？
-7. 代价模型还没有 10 个样本时，门和攒批会怎样？这对一个刚启动的服务器意味着什么？
+1. An answer's playback clock has `start = 0.3 s`, `rate = 12.5` (12.5 frames a second) and `lead = 0`; a vocoder step takes 8 milliseconds and a talker step 12. What is the deadline for the talker to make frame 0? For the thinker to make token 0?
+2. Why is the promised `period` better than a measured step time for inheriting deadlines? With no `period`, how does cesium keep "how long a step takes" and "what is in the batch" from depending on each other?
+3. A denoising node has 20 steps left at 1.5 seconds a step, and its video is due in 60 seconds. When is its next step due? Is it urgent?
+4. 16 answers of the same length arrive at the same time. In the first round, how do the orders EDF and FCFS give differ? When do they start to differ?
+5. What are the two conditions for holding a batch? What would happen without "steps are still to come from the world"?
+6. A stepper's graph sizes are 64 and 128. For a batch of 65 rows, how many rows does the cost model record? Why?
+7. While the cost model has fewer than 10 samples, what do the door and holding do? What does that mean for a server that has just started?
 
-## 参考资料
+## References
 
-- [Scheduling Algorithms for Multiprogramming in a Hard-Real-Time Environment（Liu & Layland, 1973）](https://dl.acm.org/doi/10.1145/321738.321743)
-- Directional Forgetting Algorithm Based on the Decomposition of the Information Matrix（Cao & Schwartz, Automatica, 2000）
-- [Orca: A Distributed Serving System for Transformer-Based Generative Models（Yu et al., OSDI 2022）](https://www.usenix.org/conference/osdi22/presentation/yu)
-- [Taming Throughput-Latency Tradeoff in LLM Inference with Sarathi-Serve（Agrawal et al., 2024）](https://arxiv.org/abs/2403.02310)
-- [Andes: Defining and Enhancing Quality-of-Experience in LLM-Based Text Streaming Services（Liu et al., 2024）](https://arxiv.org/abs/2404.16283)
-- [Queue Management for SLO-Oriented Large Language Model Serving（QLM，Patke et al., 2024）](https://arxiv.org/abs/2407.00047)
-- [SLOs-Serve: Optimized Serving of Multi-SLO LLMs（2025）](https://arxiv.org/abs/2504.08784)
-- [vLLM V1: A Major Upgrade to vLLM's Core Architecture（vLLM 博客，2025）](https://vllm.ai/blog/2025-01-27-v1-alpha-release)
-- [cesium `docs/DESIGN.md` 的 Scheduling 一节](https://github.com/justkyriecai/cesium/blob/main/docs/DESIGN.md)
+- [Scheduling Algorithms for Multiprogramming in a Hard-Real-Time Environment (Liu & Layland, 1973)](https://dl.acm.org/doi/10.1145/321738.321743)
+- Directional Forgetting Algorithm Based on the Decomposition of the Information Matrix (Cao & Schwartz, Automatica, 2000)
+- [Orca: A Distributed Serving System for Transformer-Based Generative Models (Yu et al., OSDI 2022)](https://www.usenix.org/conference/osdi22/presentation/yu)
+- [Taming Throughput-Latency Tradeoff in LLM Inference with Sarathi-Serve (Agrawal et al., 2024)](https://arxiv.org/abs/2403.02310)
+- [Andes: Defining and Enhancing Quality-of-Experience in LLM-Based Text Streaming Services (Liu et al., 2024)](https://arxiv.org/abs/2404.16283)
+- [Queue Management for SLO-Oriented Large Language Model Serving (QLM, Patke et al., 2024)](https://arxiv.org/abs/2407.00047)
+- [SLOs-Serve: Optimized Serving of Multi-SLO LLMs (2025)](https://arxiv.org/abs/2504.08784)
+- [vLLM V1: A Major Upgrade to vLLM's Core Architecture (vLLM blog, 2025)](https://vllm.ai/blog/2025-01-27-v1-alpha-release)
+- [The Scheduling section of cesium's `docs/DESIGN.md`](https://github.com/justkyriecai/cesium/blob/main/docs/DESIGN.md)

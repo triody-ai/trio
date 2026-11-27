@@ -1,11 +1,12 @@
-"""门和截断，跑在真实的 cesium 引擎上（CPU 即可）。
+"""The door and truncation, on the real cesium engine (a CPU is enough).
 
     pip install cesium-engine
     python door_and_truncate.py
 
-门：一个只许开两个会话的引擎，第三个以 sessions 被拒；一个显存只够两通电话的引擎，第三通以 memory 被拒；
-关门以后，一切以 closing 被拒。截断：count 说到一半，把它的话从第 2 个位置截掉，tenfold 跟着退回去重来；
-一个写两条流的节点，截断被拒绝。
+The door: an engine that may hold two sessions refuses the third, `sessions`; an engine with memory for two calls
+refuses the third, `memory`; once the door is shut, everything is refused, `closing`.  Truncation: count is cut
+back to position 2 halfway through what it says, and tenfold rolls back with it and starts again; a node that
+writes two streams cannot be truncated.
 """
 
 from cesium.engine import Engine, Refused
@@ -13,7 +14,7 @@ from cesium.pipeline import Pipeline
 from cesium.stepper import Binding, Manifest, Stepper
 
 KB = 1 << 10
-jump = 1  # count 的下一个 token 比上一个大多少；截断之后改成 100，好看出哪些是重新说的
+jump = 1  # how much bigger count's next token is than its last; 100 after the truncation, to show what is said again
 
 
 class Counter(Stepper):
@@ -48,7 +49,7 @@ class Tenfold(Stepper):
 
 
 class Encoder(Stepper):
-    """一帧麦克风编码成一页：一个交页的窗口，像 PersonaPlex 的 mimi_enc。"""
+    """A frame of microphone encoded into a page: a window that hands over pages, like PersonaPlex's mimi_enc."""
 
     manifest = Manifest(name="enc", stride=1, max_num_batched_tokens=64, max_batch_size=8, emit=KB)
 
@@ -62,59 +63,60 @@ class Encoder(Stepper):
 def refused(open_):
     try:
         open_()
-        return "打开"
+        return "opened"
     except Refused as why:
-        return f"拒绝：{why.args[0]}"
+        return f"refused: {why.args[0]}"
 
 
-print("== 门：会话数 ==")
+print("== The door: how many sessions ==")
 e = Engine("cpu", memory=64 * KB, chunk_bytes=16 * KB, sessions=2)
 e.add(Counter())
 p = Pipeline()
 p.output(p.add("count", outputs=("text",)))
 for i in range(1, 4):
-    print(f"  第 {i} 个回答：", refused(lambda: e.open(p, {"count": ("tokens", [1, 2, 3])}, {"count": {"max_new": 4}})))
+    print(f"  answer {i}:", refused(lambda: e.open(p, {"count": ("tokens", [1, 2, 3])}, {"count": {"max_new": 4}})))
 
-print("\n== 门：外界喂着的会话，先算显存 ==")
-e = Engine("cpu", memory=64 * KB, chunk_bytes=16 * KB)  # 4 块，一块 16 页，一共 64 页
+print("\n== The door: a session the world feeds is counted for memory first ==")
+e = Engine("cpu", memory=64 * KB, chunk_bytes=16 * KB)  # 4 chunks of 16 pages: 64 pages
 e.add(Encoder())
 e.add(Counter())
 call = Pipeline()
-call.output(call.add("enc", call.input("mic", buffer=24), outputs=("codes",), buffer=24))  # 一通电话最多压着 24 页
+# A call holds at most 24 pages: the buffer of enc.codes.
+call.output(call.add("enc", call.input("mic", buffer=24), outputs=("codes",), buffer=24))
 for i in range(1, 4):
-    print(f"  第 {i} 通电话：", refused(lambda: e.open(call, {})))
-print("  一个回答（输入是全的，不算账）：", refused(lambda: e.open(p, {"count": ("tokens", [1, 2, 3])})))
+    print(f"  call {i}:", refused(lambda: e.open(call, {})))
+print("  an answer (its input is whole, not counted):", refused(lambda: e.open(p, {"count": ("tokens", [1, 2, 3])})))
 e.shut()
-print("  关门以后：", refused(lambda: e.open(p, {"count": ("tokens", [1, 2, 3])})))
+print("  after the door is shut:", refused(lambda: e.open(p, {"count": ("tokens", [1, 2, 3])})))
 
-print("\n== 截断：count 的话从第 2 个位置截掉，tenfold 跟着退 ==")
+print("\n== Truncation: count is cut back to position 2, and tenfold rolls back with it ==")
 e = Engine("cpu", memory=64 * KB, chunk_bytes=16 * KB)
 e.add(Counter())
 e.add(Tenfold())
 both = Pipeline()
 said = both.add("count", outputs=("text",), buffer=8)
-both.output(said, both.add("tenfold", said, outputs=("audio",)))  # 客户端两条流都读
+both.output(said, both.add("tenfold", said, outputs=("audio",)))  # the client reads both streams
 heard = []
 
 
 def show(when):
     for stream in ("count.text", "tenfold.audio"):
         got = [(x.pos, x.data) for x in heard if getattr(x, "stream", None) == stream]
-        print(f"  {when} {stream:13} 收到 (位置, 内容)：{got}")
+        print(f"  {when:6} {stream:13} got (position, data): {got}")
     heard.clear()
 
 
 s = e.open(both, {"count": ("tokens", [1, 2, 3])}, {"count": {"max_new": 6, "eos": []}}, on_event=heard.append)
 for _ in range(5):
     e.step()
-show("截断前")
+show("before")
 e.truncate(s, "count.text", at=2)
 jump = 100
 while e.step():
     pass
-show("截断后")
+show("after")
 
-print("\n== 截断：写两条流的节点不能截 ==")
+print("\n== Truncation: a node that writes two streams cannot be truncated ==")
 jump = 1
 two = Pipeline()
 text, _ = two.add("count", outputs=("text", "hidden"))
@@ -125,10 +127,10 @@ e.step()
 try:
     e.truncate(s, "count.text", at=1)
 except ValueError as why:
-    print("  拒绝：", why)
+    print("  refused:", why)
 while e.step():
     pass
 print(
-    "  被拒的截断什么也没改：会话照常说完",
+    "  the refused truncation changed nothing: the session said all of",
     [t for x in heard if getattr(x, "stream", None) == "count.text" for t in x.data],
 )

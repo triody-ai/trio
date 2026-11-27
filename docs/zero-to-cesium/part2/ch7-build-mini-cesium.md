@@ -1,65 +1,65 @@
-# 第 7 章 动手：从零手搓 mini-cesium
+# Chapter 7 Hands-on: Building mini-cesium from Scratch
 
-前六章分别讲了四个数据结构、一个会话的旅程、调度、显存、门和打断，每一章末尾都读过 mini-cesium 的一小段。这一章把它们从头拼起来：一个只用 Python 标准库、不到 1,000 行的文件，有 cesium 的四个数据结构、一个调度器和一个引擎循环，在笔记本上 3 秒跑完。
+The first six chapters covered the four data structures, a session's journey, scheduling, memory, the door and barge-in, and each one ended by reading a small part of mini-cesium. This chapter puts the parts together from the beginning: one file of about 1,000 lines that uses only the Python standard library, has cesium's four data structures, a scheduler and an engine loop, and runs in a few seconds on a laptop.
 
-写完它，你就能回答这门课开头的问题：上一代推理引擎缺了什么，cesium 补上了什么，补上以后效果从哪里来。
+Once it is written, you can answer the question the course opened with: what the previous generation of inference engines lacked, what cesium adds, and where the effect of adding it comes from.
 
-完整的文件在 [`code/mini_cesium.py`](../code/mini_cesium.py)。建议你新建一个空文件，跟着这一章一节一节地写，每写完一节跑一下那一节的检查；卡住了再对照完整的文件。
+The whole file is [`code/mini_cesium.py`](../code/mini_cesium.py). Start a new empty file and write it section by section along with this chapter, running each section's check as you finish it; if you get stuck, compare with the whole file.
 
-这和 [nano-vllm](https://github.com/GeeeekExplorer/nano-vllm)、[Mini-SGLang](https://lmsys.org/blog/2025-12-17-minisgl/) 用一个小而完整的实现讲清一个大语言模型引擎是同一个思路。不同的是，mini-cesium 的模型是假的，省下的篇幅全部留给调度：它要讲清的不是一步怎么算得快，而是下一步该算谁。
+This is the same approach as [nano-vllm](https://github.com/GeeeekExplorer/nano-vllm) and [Mini-SGLang](https://lmsys.org/blog/2025-12-17-minisgl/), which explain a large language model engine with a small, complete implementation. The difference is that mini-cesium's models are fake, and all the space this saves goes to scheduling: what it has to explain is not how to compute a step fast, but whose step to compute next.
 
-## 1 本章学习目标
+## 1 Learning objectives
 
-完成本章学习后，你将能够：
+After this chapter you will be able to:
 
-1. 不看源码，写出 `Clock`、`Stream`、`Arena`、`Manifest`、`Stepper`、`Pipeline` 六个类。
-2. 写出一个按截止时间排序、会攒批、有门的调度器，以及一个离散事件的引擎循环。
-3. 用三个不做数学的模型拼出一个会说话的回答和一通全双工电话。
-4. 跑出 EDF 对照 FCFS、攒批对照不攒、门的三个实验，并解释每一个数字。
-5. 说出 mini-cesium 和真实的 cesium 每一处简化在哪里，以及把它补全要做什么。
+1. Write the six classes `Clock`, `Stream`, `Arena`, `Manifest`, `Stepper` and `Pipeline` without looking at the source.
+2. Write a scheduler that orders by deadline, holds batches and has a door, and a discrete-event engine loop.
+3. Put together a spoken answer and a full-duplex call from three models that do no math.
+4. Run the three experiments (EDF against FCFS, holding against not holding, the door) and explain every number.
+5. Say where each simplification of mini-cesium against real cesium is, and what completing it would take.
 
-## 2 游戏规则
+## 2 The rules of the game
 
-mini-cesium 有两个约定，让它小到一个文件、快到几秒钟：
+mini-cesium makes two agreements that keep it to one file and a few seconds:
 
-- **模型是假的。** 一个 stepper 的 `step` 不做矩阵乘法，只按规则产出 token（「上一个加一」「乘二」）；它另有一个 `seconds(rows, tokens)`，说这个 batch 在 GPU 上要多久。
-- **时间是虚拟的。** 引擎不真的等，而是按 `seconds` 把时钟往前拨。所以每次运行结果都一样，三个实验加起来 3 秒。
+- **The models are fake.** A stepper's `step` does no matrix multiplication; it produces tokens by a rule ("the last plus one", "times two"). It also has a `seconds(rows, tokens)` that says how long the batch takes on the GPU.
+- **Time is virtual.** The engine does not really wait; it moves the clock forward by `seconds`. So every run gives the same result, and the three experiments together take a few seconds.
 
-`seconds` 只有引擎能看到。调度器看不到它，只能像真实的 cesium 那样，从跑完的 batch 里学代价。这一点是整个实验成立的前提：调度器面对的处境和在真实的 GPU 上一样。
+Only the engine sees `seconds`. The scheduler cannot see it and, as in real cesium, has to learn the cost from the batches that have run. The whole experiment rests on this: the scheduler is in the same position as on a real GPU.
 
-它在八处做了简化：
+It simplifies in eight places:
 
-| | 真实的 cesium | mini-cesium |
+| | Real cesium | mini-cesium |
 |---|---|---|
-| 语言 | 调度器 Rust，模型 Python | 全部 Python |
-| 前进方式 | 自回归、窗口、去噪 | 自回归、窗口 |
-| 流的元素 | 一个元素可以占多个位置；读完的元素丢掉，页还回去 | 一个元素一个位置；读过的不丢 |
-| arena | 块、页类、池；LRU 索引 | 一个页类；按插入顺序淘汰 |
-| 前缀缓存 | prompt 和说出的 token 都进哈希链，种子是 stepper 和条件 | 只有 prompt；种子只有 stepper 的名字 |
-| 显存不够 | 抢占、失败、门的显存账 | 这一步等着 |
-| 截断 | 先检查能不能截 | 直接截 |
-| 代价模型 | 五个特征，带方向遗忘的递推最小二乘 | 三个特征，普通最小二乘 |
+| Language | Scheduler in Rust, models in Python | All Python |
+| Ways to advance | Autoregressive, window, denoising | Autoregressive, window |
+| Stream elements | An element can take several positions; elements that have been read are dropped and their pages returned | One element, one position; elements that have been read are kept |
+| Arena | Chunks, page classes, pools; an LRU index | One page class; eviction in insertion order |
+| Prefix cache | The prompt and the tokens said go into the hash chain; the seed is the stepper and its cond | The prompt only; the seed is the stepper's name only |
+| Out of memory | Preemption, failure, the door's memory account | The step waits |
+| Truncation | Checks first whether it can truncate | Truncates directly |
+| Cost model | Five features, recursive least squares that forgets by direction | Three features, ordinary least squares |
 
-第 12.2 节的测试题会请你把其中几处补回去。
+The quiz in Section 12.2 asks you to put several of these back.
 
-文件分八节，和下面的八步一一对应：
+The file has eight sections, one for each of the eight steps below:
 
-| 节 | 内容 | 行数 | 对应 |
+| Section | Contents | Lines | Counterpart |
 |---|---|---:|---|
-| 1 | 流与时钟 | 70 | `core/src/stream.rs` |
-| 2 | 页 | 65 | `core/src/page.rs` |
+| 1 | Streams and clocks | 75 | `core/src/stream.rs` |
+| 2 | Pages | 70 | `core/src/page.rs` |
 | 3 | Stepper | 50 | `python/cesium/stepper.py` |
-| 4 | Pipeline | 50 | `core/src/pipeline.rs`、`python/cesium/pipeline.py` |
-| 5 | 调度器 | 410 | `core/src/sched/`、`core/src/cost.rs` |
-| 6 | 引擎 | 50 | `python/cesium/engine.py` |
-| 7 | 假模型 | 95 | `python/cesium/models/` |
-| 8 | 实验 | 170 | `python/cesium/bench/` |
+| 4 | Pipeline | 55 | `core/src/pipeline.rs`, `python/cesium/pipeline.py` |
+| 5 | Scheduler | 425 | `core/src/sched/`, `core/src/cost.rs` |
+| 6 | Engine | 50 | `python/cesium/engine.py` |
+| 7 | Fake models | 100 | `python/cesium/models/` |
+| 8 | Experiments | 170 | `python/cesium/bench/` |
 
-调度器占了四成，和真实的 cesium 一样：它是这个系统的心脏。
+The scheduler is four tenths of the file, as in real cesium: it is the heart of the system.
 
-## 3 第一步：流与时钟
+## 3 Step one: streams and clocks
 
-时钟是三个数。位置 p 在 `start + p / rate` 时被消费，`lead` 是给自己留的余量：
+A clock is three numbers. Position p is consumed at `start + p / rate`, and `lead` is the margin it keeps for itself:
 
 ```python
 @dataclass(frozen=True)
@@ -75,23 +75,23 @@ class Clock:
         return self.time(pos) - self.lead
 ```
 
-流是一个列表加每个读者一个游标。有界缓冲是唯一的流控：写者领先最慢的读者不能超过 `buffer` 个位置。
+A stream is a list plus one cursor per reader. A bounded buffer is the only flow control: the writer may be at most `buffer` positions ahead of the slowest reader.
 
 ```python
 class Stream:
     def __init__(self, name: str, buffer: int, readers: int, clock: Clock | None = None):
         self.name, self.buffer, self.clock = name, buffer, clock
         self.items: list = []
-        self.cursors = [0] * max(readers, 1)  # 每个读者下一个要读的位置
+        self.cursors = [0] * max(readers, 1)  # the next position each reader will read
         self.closed = False
 
     @property
     def head(self) -> int:
-        """写者下一个要写的位置。"""
+        """The next position the writer will write."""
         return len(self.items)
 
     def credit(self) -> int:
-        """写者还能写几个位置：领先最慢的读者不能超过 buffer。"""
+        """How many positions the writer may still write: it may not be more than buffer ahead of the slowest reader."""
         return self.buffer - (self.head - min(self.cursors))
 
     def push(self, x) -> int:
@@ -101,41 +101,42 @@ class Stream:
         return self.head - 1
 
     def truncate(self, pos: int) -> None:
-        """从 pos 起全部丢掉：写者从 pos 重新写，读过头的读者退回 pos。"""
+        """Drop everything from pos on: the writer writes again from pos, and readers past it go back to pos."""
         del self.items[pos:]
         self.closed = False
         self.cursors = [min(c, pos) for c in self.cursors]
 ```
 
-再加上 `pending(reader)`（这个读者还有几个没读）、`close()`，和一个取两个可选截止时间里较早者的 `earliest(a, b)`。
+Add `pending(reader)` (how many positions this reader has not read yet), `close()`, and `earliest(a, b)`, which takes the earlier of two optional deadlines.
 
-**检查。**
+**Check.**
 
 ```python
 s = Stream("lm.text", buffer=2, readers=1)
 s.push("a")
 s.push("b")
-assert s.credit() == 0  # 领先读者两个位置，满了
-s.cursors[0] = 1  # 读者读了一个
+assert s.credit() == 0  # two positions ahead of the reader: full
+s.cursors[0] = 1  # the reader read one
 assert s.credit() == 1
 s.truncate(1)
 assert s.items == ["a"] and s.cursors == [1]
 assert abs(Clock(start=0.3, rate=12.5, lead=0.01).deadline(5) - 0.69) < 1e-9
 ```
 
-## 4 第二步：页
+## 4 Step two: pages
 
-arena 只记账：哪一页空着，哪一页被几个人引用，以及一个从内容哈希到页的索引。
+The arena only keeps the books: which page is free, how many hold each page, and an index from content hash to page.
 
 ```python
 class Arena:
     def __init__(self, pages: int):
         self.free_pages = list(range(pages - 1, -1, -1))
         self.refs = [0] * pages
-        self.index: dict[int, int] = {}  # 内容哈希 -> 页；索引自己也持有每页一个引用
+        self.index: dict[int, int] = {}  # content hash -> page; the index itself holds one reference to each page
 
     def alloc(self, n: int) -> list[int] | None:
-        """n 页，引用计数为 1；不够就先从索引里淘汰没人用的页，还不够就返回 None，什么也不改。"""
+        """n pages, each held once. If short, evict index entries nobody uses; if still short, return None and
+        change nothing."""
         while len(self.free_pages) < n and self.evict_one():
             pass
         if len(self.free_pages) < n:
@@ -146,9 +147,9 @@ class Arena:
         return pages
 ```
 
-`available` 是空闲列表的长度（只被索引持有的页不算空闲），`share` 加一个引用，`free` 减一个、到零回到空闲列表，`insert` 登记一页并替索引加一个引用，`lookup` 查，`evict_one` 淘汰一条只有索引还持有的记录。它们都只有三五行，照着第 5 章的 `page.rs` 写就行。
+`available` is the length of the free list (a page only the index holds does not count as free); `share` adds a reference; `free` takes one away and returns the page to the free list at zero; `insert` records a page and adds a reference for the index; `lookup` looks one up; `evict_one` evicts an entry that only the index still holds. Each is three to five lines; write them after Chapter 5's `page.rs`.
 
-哈希一页链着前一页，同一个键意味着同一个 stepper、从开头到这一页的 token 全都相同。链的起点是 stepper 的名字：两个模型读同一段提示词，算出的 KV 不是同一份，不能共用。
+Each page's hash is chained to the one before, so the same key means the same stepper and the same tokens from the start through this page. The chain starts from the stepper's name: when two models read the same prompt, the KV they compute is not the same, and they cannot share it.
 
 ```python
 def block_keys(tokens: list[int], per_page: int, seed=0) -> list[int]:
@@ -159,56 +160,58 @@ def block_keys(tokens: list[int], per_page: int, seed=0) -> list[int]:
     return keys
 ```
 
-**检查。**
+**Check.**
 
 ```python
 a = Arena(4)
 p = a.alloc(2)
-keys = block_keys([1, 2, 3, 4, 5, 6, 7, 8, 9], 4)  # 9 个 token，满 2 页
-a.insert(keys[0], p[0])  # 第一页登记进索引
-a.free(p)  # 会话结束
-assert a.available() == 3 and a.lookup(keys[0]) == p[0]  # 那一页还在缓存里
-assert a.alloc(4) is not None and a.lookup(keys[0]) is None  # 要页时，缓存第一个让出来
+keys = block_keys([1, 2, 3, 4, 5, 6, 7, 8, 9], 4)  # 9 tokens, 2 full pages
+a.insert(keys[0], p[0])  # the first page goes into the index
+a.free(p)  # the session ends
+assert a.available() == 3 and a.lookup(keys[0]) == p[0]  # that page is still in the cache
+assert a.alloc(4) is not None and a.lookup(keys[0]) is None  # when pages are needed, the cache gives way first
 ```
 
-## 5 第三步：Stepper
+## 5 Step three: Stepper
 
-`Manifest` 是 stepper 对调度器说的全部的话：
+The `Manifest` is everything a stepper tells the scheduler:
 
 ```python
 @dataclass(frozen=True)
 class Manifest:
     name: str
     autoregressive: bool = False
-    stride: int = 0  # 窗口：每步吃 stride 个新位置
-    tokens_per_page: int = 4  # 自回归：一页 KV 放几个位置
-    max_num_batched_tokens: int = 64  # 一个 batch 最多算几个位置
-    max_batch_size: int = 8  # 一个 batch 最多几行
-    period: float = 0.0  # 一步的预估时长：截止时间沿着它往上游继承
-    own_worker: bool = False  # 在自己的 worker 上跑，不和同一张卡上的别的 stepper 排队
+    stride: int = 0  # window: each step takes stride new positions
+    tokens_per_page: int = 4  # autoregressive: positions one page of KV holds
+    max_num_batched_tokens: int = 64  # positions one batch may compute
+    max_batch_size: int = 8  # rows one batch may hold
+    period: float = 0.0  # what a step is expected to take: deadlines inherit upstream through it
+    own_worker: bool = False  # runs on a worker of its own, not queued behind the other steppers of its device
 ```
 
-`Step` 是一个 batch 里属于一个会话的那一份：要算的 token、它们的起始位置、页表、要不要采样、读到的输入元素。`Stepper` 只有两个方法：
+A `Step` is one session's share of a batch: the tokens to compute, the position of the first, the page table, whether to sample, and the input elements it read. A `Stepper` has only two methods:
 
 ```python
 class Stepper:
-    """模型唯一要实现的接口。它从不决定跑哪些步、什么时候跑，也不自己分配显存。"""
+    """The only interface a model implements. It never chooses which steps run or when, nor allocates device memory."""
 
     manifest: Manifest
 
     def step(self, steps: list[Step]) -> list:
+        """Advance each step of the batch. Autoregressive: the sampled token (None if none); a window: what it made."""
         raise NotImplementedError
 
     def seconds(self, rows: int, tokens: int) -> float:
-        """这个 batch 在「GPU」上要多久。只有引擎用它推进虚拟时间；调度器看不见它，只能自己学。"""
+        """How long this batch takes on the "GPU". Only the engine uses it, to move virtual time on; the scheduler
+        never sees it and has to learn it."""
         raise NotImplementedError
 ```
 
-真实的 stepper 还有 `bind`（拿页类的视图和权重）和 `end`（会话结束时清理），mini-cesium 没有显存，用不上。
+A real stepper also has `bind` (take weights and views of its page classes from the arena) and `end` (drop what it kept for a session when the session is over). mini-cesium has no device memory and needs neither.
 
-## 6 第四步：Pipeline
+## 6 Step four: Pipeline
 
-流水线是纯数据：节点列表、每条流的缓冲、客户端读哪些流。`add` 返回节点的输出流的名字，`节点.输出`：
+A pipeline is plain data: a list of nodes, each stream's buffer, and which streams the client reads. `add` returns the names of the node's output streams, `node.output`:
 
 ```python
     def add(self, stepper: str, input: str | None = None, outputs=("out",), buffer: int = 1 << 20, name=None):
@@ -220,9 +223,9 @@ class Stepper:
         return made[0] if len(made) == 1 else made
 ```
 
-再加上 `input`（客户端给的流）、`output`、`writer(stream)`、`readers(stream)` 和一个打印用的 `explain`。
+Add `input` (a stream the client gives), `output`, `writer(stream)`, `readers(stream)` and an `explain` for printing.
 
-**检查。** 第七步会写出 `spoken()`，一个缩小的 Qwen3-Omni。到那时打印它：
+**Check.** Step seven writes `spoken()`, a Qwen3-Omni in miniature. Print it then:
 
 ```text
 thinker   autoregressive                     -> thinker.text
@@ -231,24 +234,24 @@ vocoder   stride 4        <- talker.codes    -> vocoder.audio
 outputs   thinker.text, vocoder.audio
 ```
 
-## 7 第五步：调度器
+## 7 Step five: the scheduler
 
-这是最长的一步。按一个会话在调度器里的顺序写：进门、算截止时间、排队装 batch、做一步、完成、截断。
+This is the longest step. Write it in the order a session goes through the scheduler: through the door, deadlines, ordering and packing a batch, making a step, completion, truncation.
 
-### 7.1 节点的状态
+### 7.1 Node state
 
 ```python
 @dataclass
 class Autoregressive:
-    tokens: list[int]  # 提示词，加上已经采出来的
-    max_new: int | None  # 最多说几个；None 不限：读流的节点说到输入读完为止（_settle）
+    tokens: list[int]  # the prompt, plus what has been sampled
+    max_new: int | None  # the most it says; None: a node that reads a stream says until its input ends (_settle)
     eos: tuple[int, ...] = ()
-    computed: int = 0  # KV 已经在页里的位置数
+    computed: int = 0  # positions whose KV is already in pages
     generated: int = 0
     pages: list[int] = field(default_factory=list)
-    keys: list[int] = field(default_factory=list)  # 提示词各满页的内容哈希
-    indexed: int = 0  # 已经发布到索引的页数
-    consumed: int = 0  # 读流的节点：读过几个输入位置
+    keys: list[int] = field(default_factory=list)  # the content hash of each full page of the prompt
+    indexed: int = 0  # pages already published to the index
+    consumed: int = 0  # a node that reads a stream: input positions read
     done: bool = False
 
 
@@ -258,9 +261,9 @@ class Window:
     done: bool = False
 ```
 
-`Session` 是 id、流水线、它自己的流、每个节点的状态和到达时刻。`Batch` 是一个 stepper 的一批步，带着最早的截止时间 `due`。
+A `Session` is an id, a pipeline, its own streams, each node's state and its arrival time. A `Batch` is one stepper's set of steps, with its earliest deadline `due`.
 
-### 7.2 门
+### 7.2 The door
 
 ```python
     def open(self, sid: int, pipeline: Pipeline, prompts: dict, sampling: dict, clocks: dict, now: float) -> None:
@@ -272,46 +275,49 @@ class Window:
             streams[name] = Stream(name, buffer, readers, clocks.get(name))
         ...
         session = Session(sid, pipeline, streams, nodes, now)
-        if self._fed(session) and clocks:  # 没有时钟就没有节拍，也就没有什么会迟到
-            # 外界还在喂的会话（一通电话）不能等：预测加上它以后，一轮里每个 stepper 各跑一步，还赶不赶得上一拍。
+        if self._fed(session) and clocks:  # no clock, no beat, and nothing can be late
+            # A session the world still feeds (a call) cannot wait: predict whether, with it, a round of one step
+            # per stepper still fits in a beat.
             beat = min(1 / c.rate - c.lead for c in clocks.values())
             if (round_ := self._round(session)) is not None and round_ + GUARD > beat:
                 raise Refused("late")
         self.sessions[sid] = session
 ```
 
-门有两道。第一道只数会话。第二道只问外界还在喂的会话（`_fed`：有一条客户端给的流还没关）：`_round` 把每个 stepper 现有的行数加上新会话，用代价模型预测各跑一步要多久，加起来；这一轮加上余量 `GUARD` 跑不进一拍，就以 `late` 拒绝。代价模型还没有样本时预测不了，门只能放行，这和第 6 章说的一样。
+The door has two checks. The first only counts sessions. The second applies only to a session the world is still feeding (`_fed`: a stream the client gives is still open). `_round` adds the new session to the rows each stepper already has, uses the cost model to predict how long one step of each takes, and adds them up; if this round plus the margin `GUARD` does not fit in a beat, the session is refused with `late`. While the cost model has no samples it cannot predict, and the door can only let the session in, as Chapter 6 said.
 
-再注意第 6 行：客户端读的流，客户端也算一个读者。它的游标在事件交出时跟上（7.6 节的 `_say`），这条流的缓冲因此也管着「领先客户端多少」。
+Note line 6 as well: for a stream the client reads, the client counts as a reader too. Its cursor follows as events are handed over (`_say` in Section 7.6), so the stream's buffer also bounds how far the writer runs ahead of the client.
 
-### 7.3 截止时间
+### 7.3 Deadlines
 
-两个方向，取较早的：
+Two directions, and the earlier one wins:
 
 ```python
 def deadline(self, s: Session, n: int, pos: int) -> float | None:
+    """When node n must produce position pos: the earliest of what depends on it and what it depends on."""
     return earliest(self._down(s, n, pos), self._up(s, n, pos))
 
 
 def _down(self, s: Session, n: int, pos: int) -> float | None:
-    """往下游找：读者用到 pos 的那一步的截止时间，再提前读者一步的时长。"""
+    """Downstream: the deadline of the reader's step that uses pos, a step of the reader early. This is how a
+    listener's clock reaches up the pipeline."""
     out = s.pipeline.nodes[n].outputs[0]
     clock = s.streams[out].clock
     d = clock.deadline(pos) if clock else None
     for m in s.pipeline.readers(out):
         spec = self.manifests[s.pipeline.nodes[m].stepper]
-        q = pos // spec.stride * spec.stride if spec.stride else pos  # 读者那一步产出的第一个位置
+        q = pos // spec.stride * spec.stride if spec.stride else pos  # the first position the reader's step makes
         dm = self._down(s, m, q)
         if dm is not None:
             d = earliest(d, dm - spec.period)
     return d
 ```
 
-`_up` 对称：看这一步要读的输入位置有没有时钟，有就取它的截止时间，再沿输入流的写者往上找。这里假设每个节点的输入和输出位置一一对应，真实的 cesium 用 `in_of` 和 `out_of` 做换算。
+`_up` is the mirror image: if the input position this step reads has a clock, take its deadline, then keep going up through the input stream's writer. It assumes each node's input and output positions correspond one to one; real cesium converts between them with each node's `in_of` and `out_of`.
 
-每往上游走一层，就减去读者一步的时长 `spec.period`。mini-cesium 的每个假模型都在 manifest 里承诺了它；真实的 cesium 没有承诺时，用代价模型对「所有会话各一行」那一步的预测（第 4 章代码篇的 `period`）。这个数决定上游要提前多少，也就决定了攒批能等多久，所以第 9 节把每个假模型的数都写了出来。
+Each level up subtracts the length of one of the reader's steps, `spec.period`. Every fake model in mini-cesium promises one in its manifest. When real cesium has no promise, it uses the cost model's prediction for a step with one row for every session (`period` in Chapter 4's code walkthrough). This number decides how far ahead upstream has to run, and so how long a batch can be held, which is why Section 9 writes out each fake model's value.
 
-**检查。** 用第七步的三个假模型，一个回答，播放时钟从 0.3 秒开始，每秒 12.5 帧：
+**Check.** With the three fake models of step seven, one answer, and a playback clock that starts at 0.3 seconds and runs at 12.5 frames a second:
 
 ```python
 sched = Scheduler(Arena(64))
@@ -336,11 +342,11 @@ talker   0.292 s
 vocoder  0.300 s
 ```
 
-vocoder 的第 0 帧在 0.3 秒播放；talker 要提前 vocoder 一步（8 毫秒），thinker 再提前 talker 一步（12 毫秒）。
+The vocoder's frame 0 plays at 0.3 seconds; the talker has to be one vocoder step (8 milliseconds) ahead of it, and the thinker one talker step (12 milliseconds) ahead of that.
 
-### 7.4 一轮
+### 7.4 A round
 
-每一轮，对每个不忙的 stepper，排队、装 batch：
+Each round, for each stepper that is not busy, order the candidates and pack a batch:
 
 ```python
     def _candidates(self, name: str) -> list[tuple]:
@@ -351,13 +357,13 @@ vocoder 的第 0 帧在 0.3 秒播放；talker 要提前 vocoder 一步（8 毫�
                     d = self.deadline(s, n, s.streams[node.outputs[0]].head)
                     cands.append((INF if d is None else d, s.arrival, s.id, n))
         if self.policy == "edf":
-            cands.sort()  # 截止时间最早的先；没有截止时间的排最后；同样早的先来先服务
+            cands.sort()  # earliest deadline first; no deadline goes last; equal deadlines first come, first served
         else:
-            cands.sort(key=lambda c: (c[1], c[2], c[3]))  # 先来先服务，看不见时钟
+            cands.sort(key=lambda c: (c[1], c[2], c[3]))  # first come, first served, blind to the clocks
         return cands
 ```
 
-EDF 和 FCFS 只差排序键。这一行就是第一个实验的全部变量。
+EDF and FCFS differ only in the sort key. That one line is the whole variable of the first experiment.
 
 ```python
     def _pack(self, name: str, m: Manifest, now: float) -> Batch | None:
@@ -367,10 +373,12 @@ EDF 和 FCFS 只差排序键。这一行就是第一个实验的全部变量。
         chosen = cands[: m.max_batch_size]
         due = min(c[0] for c in chosen)
         if self.hold and due < INF and all(c[0] < INF for c in cands) and self._coming(name):
-            # 比时钟更快没有价值：最早的截止时间还宽裕，就等外界的下一批输入一起上车。
+            # Faster than the clock is worth nothing: while the earliest deadline has room, wait for the world's
+            # next inputs to ride along.
             predicted = self.cost[name].predict(len(chosen), len(chosen))
             if predicted is None:
-                predicted = m.period or None  # 没有预测，就用承诺的周期；两样都没有，不知道要等多久，就不等
+                # No prediction: use the promised period. With neither, there is no telling how long to wait: don't.
+                predicted = m.period or None
             if predicted is not None and (go := due - predicted - GUARD) > now:
                 self.wake = go if self.wake is None else min(self.wake, go)
                 return None
@@ -388,11 +396,11 @@ EDF 和 FCFS 只差排序键。这一行就是第一个实验的全部变量。
         return Batch(next(self.ids), name, steps, due)
 ```
 
-中间那段是攒批，第二个实验的变量：所有候选都有截止时间、还有输入要从外界来（`_coming`）、最早的截止时间还宽裕，就不发，记下最晚该发的时刻 `wake`，交给引擎去等。等多久要知道这个 batch 跑多久：先问代价模型，它还没有样本时用 manifest 承诺的 `period`，两样都没有就不等，这和真实的 `starts_by` 一样。
+The middle part is holding, the variable of the second experiment. When every candidate has a deadline, more input is still to come from the world (`_coming`), and the earliest deadline still has room, the batch is not sent: the scheduler records the latest time it should be sent, `wake`, and leaves the waiting to the engine. To know how long it can wait, it has to know how long the batch will take: it asks the cost model first, falls back to the `period` the manifest promises while the model has no samples, and does not wait if it has neither, just like the real `starts_by` in `sched/tick.rs`.
 
-`runnable` 判断一个节点现在能不能走一步：没结束、输出流有空间（自回归一步写一个位置，要一个的余量；窗口一步最多写 `stride` 个，要 `stride` 个的余量），并且有东西可算（还有提示词没算，或者输入流里有没读的位置；窗口要够一个 `stride`，或者输入已经关了）。
+`runnable` decides whether a node can take a step now: it is not done, its output stream has room (an autoregressive step writes one position and needs room for one; a window step writes up to `stride` and needs room for `stride`), and it has something to compute (prompt tokens not yet computed, or unread positions in its input stream; a window needs a whole `stride`, or an input that has closed).
 
-### 7.5 做一步
+### 7.5 Making a step
 
 ```python
     def _make_step(self, s: Session, n: int, m: Manifest, room: int) -> Step | None:
@@ -402,26 +410,26 @@ EDF 和 FCFS 只差排序键。这一行就是第一个实验的全部变量。
             take = min(m.stride, src.head - st.consumed)
             return Step(s.id, n, elements=src.items[st.consumed : st.consumed + take])
         if node.input is not None:
-            # 读流的自回归节点：读一个输入位置，算一个位置，采一个 token。
+            # An autoregressive node that reads a stream: read an input position, compute a position, sample a token.
             src = s.streams[node.input]
             tokens, sample, elements = [-1], True, [src.items[st.consumed]]
         else:
             self._resume(st, m)
-            k = min(len(st.tokens) - st.computed, room)  # prefill 只是一步 n 个 token；n 多大是调度器的事
+            k = min(len(st.tokens) - st.computed, room)  # prefill is a step of n tokens; n is the scheduler's choice
             tokens, elements = st.tokens[st.computed : st.computed + k], []
             sample = st.computed + k == len(st.tokens)
         need = -(-(st.computed + len(tokens)) // m.tokens_per_page) - len(st.pages)
         if need > 0:
             pages = self.arena.alloc(need)
             if pages is None:
-                return None  # 没有页：这一步等着（真实的 cesium 会抢占最晚进来的会话）
+                return None  # no pages: this step waits (real cesium preempts the most recently admitted session)
             st.pages += pages
         return Step(s.id, n, tokens, st.computed, list(st.pages), sample, elements)
 ```
 
-三种步：窗口读 `stride` 个输入；读流的自回归节点读一个输入位置、算一个位置；不读流的自回归节点先查缓存（`_resume`），再算尽可能多的提示词，算完提示词才采样。prefill 和 decode 没有区别，都是「算 k 个 token」，k 由剩下的 token 预算决定。最后按要写的位置补页，拿不到就不做这一步。
+There are three kinds of step. A window reads `stride` input positions. An autoregressive node that reads a stream reads one input position and computes one position. An autoregressive node that reads no stream first looks in the cache (`_resume`), then computes as much of the prompt as it can, and samples only once the prompt is computed. Prefill and decode are no different: both "compute k tokens", and k is decided by the token budget left. Last, pages are added for the positions the step will write; if there are none to take, the step is not made.
 
-### 7.6 完成
+### 7.6 Completion
 
 ```python
     def complete(self, batch: Batch, outputs: list, seconds: float, now: float) -> None:
@@ -431,7 +439,7 @@ EDF 和 FCFS 只差排序键。这一行就是第一个实验的全部变量。
         for step, out in zip(batch.steps, outputs):
             s = self.sessions.get(step.session)
             if s is None:
-                continue  # 跑的时候被取消了
+                continue  # aborted while it ran
             node, st = s.pipeline.nodes[step.node], s.nodes[step.node]
             m = self.manifests[node.stepper]
             if m.autoregressive:
@@ -451,22 +459,22 @@ EDF 和 FCFS 只差排序键。这一行就是第一个实验的全部变量。
                     self._say(s, node.outputs[0], x, now)
 ```
 
-第三行是代价模型学习的地方：每个跑完的 batch 都是一个样本。`_publish` 把提示词里刚算满的页登记进索引，后来的会话按内容就找得到它。`_say` 把产出推上输出流；如果客户端读这条流，就记一个事件（会话、流、位置、值、时刻），客户端的游标跟上。`_finish` 关掉节点的输出流、还掉它的页，所有节点都结束了，会话就结束。一个节点在三种情况下结束：说够了 `max_new` 个、说出了 `eos`，或者它读的流关了、也读完了。最后一种由每一轮开头的 `_settle` 检查：talker 不给 `max_new`，thinker 说完、`thinker.text` 关上，talker 读完最后一个词就结束，vocoder 跟着做完最后一步。
+`self.cost[batch.stepper].update` is where the cost model learns: every batch that has run is a sample. `_publish` records the prompt's newly full pages in the index, so later sessions can find them by content. `_say` pushes an output onto its stream; if the client reads that stream, it records an event (session, stream, position, value, time) and moves the client's cursor along. `_finish` closes the node's output streams and gives back its pages; when every node is done, the session is over. A node finishes in three cases: it has said `max_new` tokens, it has said `eos`, or the stream it reads has closed and it has read all of it. The last is checked by `_settle` at the start of every round: the talker is given no `max_new`, so once the thinker is done and `thinker.text` closes, the talker finishes after reading the last word, and the vocoder follows with its last step.
 
-### 7.7 截断
+### 7.7 Truncation
 
 ```python
     def _rewind(self, s: Session, n: int, pos: int) -> None:
         node, st = s.pipeline.nodes[n], s.nodes[n]
         m = self.manifests[node.stepper]
         if m.stride:
-            pos = pos // m.stride * m.stride  # 窗口从它某一步的起点重来
+            pos = pos // m.stride * m.stride  # a window starts again from the start of one of its steps
         for o in node.outputs:
             s.streams[o].truncate(pos)
         if isinstance(st, Autoregressive):
             del st.tokens[len(st.tokens) - st.generated + pos :]
             st.generated = min(st.generated, pos)
-            ...  # 退回已计算位置，还掉多余的页
+            ...  # take back computed positions and return the pages no longer needed
         if node.input is not None:
             st.consumed = min(st.consumed, pos)
             s.streams[node.input].cursors[s.pipeline.readers(node.input).index(n)] = st.consumed
@@ -475,14 +483,14 @@ EDF 和 FCFS 只差排序键。这一行就是第一个实验的全部变量。
             self._rewind(s, m_, pos)
 ```
 
-和第 6 章的 `rewind.rs` 同一个结构：截断自己的输出，自己退，把输入游标拨回去，递归到每个读者。
+It has the same structure as `rewind` in Chapter 6's `rewind.rs`: truncate its own outputs, roll itself back, move its input cursor back, and recurse into every reader.
 
-### 7.8 代价模型
+### 7.8 The cost model
 
 ```python
 class CostModel:
     def __init__(self):
-        self.xx = [[1e-6 if i == j else 0.0 for j in range(3)] for i in range(3)]  # 一点点岭，防止奇异
+        self.xx = [[1e-6 if i == j else 0.0 for j in range(3)] for i in range(3)]  # a little ridge: never singular
         self.xy = [0.0, 0.0, 0.0]
         self.n = 0
 
@@ -501,11 +509,11 @@ class CostModel:
         return max(0.0, w[0] + w[1] * rows + w[2] * tokens)
 ```
 
-累积 `XᵀX` 和 `Xᵀy`，预测时解一个 3×3 的方程组（`_solve`，高斯消元）。少于 6 个样本不预测：门和攒批在那之前都不起作用。
+It accumulates `XᵀX` and `Xᵀy`, and to predict it solves a 3×3 linear system (`_solve`, Gaussian elimination). It does not predict with fewer than 6 samples: until then the door and holding have no effect.
 
-## 8 第六步：引擎
+## 8 Step six: the engine
 
-引擎是一个离散事件循环：一个按时刻排序的堆，里面是「到时刻 t 做某件事」（开一个会话、给一帧麦克风、报告一个 batch 跑完了）。
+The engine is a discrete-event loop: a heap ordered by time, holding "at time t, do this" (open a session, give a frame of microphone, report that a batch has finished).
 
 ```python
 def run(self, until: float = 600.0) -> None:
@@ -516,7 +524,7 @@ def run(self, until: float = 600.0) -> None:
             self._launch(b)
         nxt = min(self._timeline[0][0] if self._timeline else INF, self.sched.wake or INF)
         if nxt == INF or nxt > until:
-            return  # 没有要来的输入，没有在跑的 batch，也没有攒着的 batch
+            return  # no input to come, no batch running, no batch held
         self.now = max(self.now, nxt)
 
 
@@ -531,15 +539,16 @@ def _launch(self, b: Batch) -> None:
     self.at(start + took, lambda e: e.sched.complete(b, outputs, took, e.now))
 ```
 
-每一圈做三件事：处理到期的事件，问调度器要 batch 并发出去，把时钟拨到下一个事件或者攒着的 batch 该发的时刻。一张「GPU」是一个 worker，同一时刻只跑一个 batch；`own_worker` 的 stepper 另有一个 worker，和别的并排跑。真实的 cesium 里每张卡一个 worker 线程，worker 跑完一步自己去问调度器；这里用一个循环和虚拟时钟模拟同一件事。
+Each turn of the loop does three things: it handles the events that are due, asks the scheduler for batches and sends them, and moves the clock to the next event or to the time a held batch must be sent. A "GPU" is one worker that runs one batch at a time; an `own_worker` stepper has a worker of its own and runs beside the others. In real cesium each device has a worker thread, and a worker that finishes a step calls the scheduler itself; here one loop and a virtual clock simulate the same thing.
 
-## 9 第七步：假模型
+## 9 Step seven: the fake models
 
-一个会说话的回答，三个模型：
+A spoken answer is three models:
 
 ```python
 class Thinker(Stepper):
-    """自回归：下一个 token 是上一个加一。一个 batch 的代价：固定开销，加每行，加每个 token。"""
+    """Autoregressive: the next token is the last plus one. A batch costs a fixed overhead plus a little a row and
+    a little a token."""
 
     manifest = Manifest("thinker", autoregressive=True, max_batch_size=8, period=0.024)
 
@@ -551,7 +560,7 @@ class Thinker(Stepper):
 
 
 class Talker(Stepper):
-    """读 thinker 的文字，每读一个 token 说一帧码。"""
+    """Reads the thinker's text and says one frame of codes for every token it reads."""
 
     manifest = Manifest("talker", autoregressive=True, max_batch_size=8, period=0.012)
 
@@ -563,7 +572,7 @@ class Talker(Stepper):
 
 
 class Vocoder(Stepper):
-    """窗口：四帧码一步，每帧码变成一帧音频。"""
+    """A window: four frames of codes a step, each frame of codes turned into a frame of audio."""
 
     manifest = Manifest("vocoder", stride=4, max_batch_size=8, period=0.008, own_worker=True)
 
@@ -574,19 +583,19 @@ class Vocoder(Stepper):
         return 0.004 + 0.0005 * rows
 ```
 
-代价函数的形状照着 Part I 第 2 章的 roofline 定：一个固定开销（读一遍权重、发一次 kernel），加上每行、每个 token 一点点。thinker 一个 batch 最多 8 行，这是第一个实验里「容量」的来源。
+The shape of the cost functions follows the roofline of [Part I Chapter 2](../part1/ch2-gpus.md): a fixed overhead (reading the weights once, launching the kernels), plus a little for each row and each token. A thinker batch holds at most 8 rows, and that is where the "capacity" of the first experiment comes from.
 
-一通全双工电话也是三个模型，流水线是 `mic -> mimi_enc -> moshi -> mimi_dec -> pcm`（`personaplex()`，`mic`、`mimi_enc.codes`、`mimi_dec.pcm` 的缓冲都是 64）：
+A full-duplex call is also three models, in the pipeline `mic -> mimi_enc -> moshi -> mimi_dec -> pcm` (`personaplex()`; the buffers of `mic`, `mimi_enc.codes` and `mimi_dec.pcm` are all 64):
 
-| stepper | 前进方式 | 承诺的 `period` | 一个 batch 最多 | 一个 batch 的代价 |
+| Stepper | How it advances | Promised `period` | Most a batch holds | Cost of a batch |
 |---|---|---:|---:|---|
-| `mimi_enc`（`Encoder`） | 窗口，`stride=1` | 4 ms | 256 行 | 2 ms + 每行 0.05 ms |
-| `moshi`（`Duplex`） | 读一帧说一帧的自回归 | 30 ms | 256 行 | 18 ms + 每行 0.2 ms |
-| `mimi_dec`（`Decoder`） | 窗口，`stride=1`，自己的 worker | 4 ms | 256 行 | 2 ms + 每行 0.05 ms |
+| `mimi_enc` (`Encoder`) | Window, `stride=1` | 4 ms | 256 rows | 2 ms + 0.05 ms a row |
+| `moshi` (`Duplex`) | Autoregressive, reads a frame and says a frame | 30 ms | 256 rows | 18 ms + 0.2 ms a row |
+| `mimi_dec` (`Decoder`) | Window, `stride=1`, its own worker | 4 ms | 256 rows | 2 ms + 0.05 ms a row |
 
-承诺的周期大致是满载时的一步（`moshi` 64 行时一步 30.8 毫秒）。它决定上游要提前多少，也就决定了攒批能等多久。
+A promised period is roughly a step at full load (a `moshi` step with 64 rows takes 30.8 milliseconds). It decides how far ahead upstream must run, and so how long a batch can be held.
 
-**检查。** 跑一个会说话的回答：
+**Check.** Run one spoken answer:
 
 ```python
 e = Engine(Scheduler(Arena(4096)))
@@ -617,32 +626,32 @@ for sid, stream, pos, x, t in e.sched.events[:6]:
   96.2 ms  vocoder.audio  pos 0
 ```
 
-## 10 第八步：实验
+## 10 Step eight: the experiments
 
-`python mini_cesium.py` 跑 `demo()`，七段输出。前四段在前面的章节里都出现过：流水线、截止时间的继承、前缀缓存、截断。这里看后三段：两个对照实验和门。
+`python mini_cesium.py` runs `demo()`, which prints seven parts. The first four have appeared in earlier chapters: the pipeline, deadlines inherited upstream, the prefix cache, truncation. Here we look at the last three: the two controlled experiments and the door.
 
-### 10.1 截止时间优先对照先来先服务
+### 10.1 Earliest deadline first against first come, first served
 
-`answers(n, policy)`：n 个会说话的回答同时到达，提示词都是 `[1, 2, 3, 4, 5, 6, 7]`（第一页四个 token 大家一样），每个说 40 个词，`vocoder.audio` 的时钟是 `Clock(start=到达 + 0.3, rate=12.5)`，`lead` 为 0。量两样：**首音**（到达到第一帧音频交出，p50 取排序后第 n/2 个），和**迟到的帧**（交出的时刻晚于它的播放时刻 `time(p)`）。
+`answers(n, policy)`: n spoken answers arrive at once, all with the prompt `[1, 2, 3, 4, 5, 6, 7]` (the first page of four tokens is the same for all of them); each says 40 words, and the clock of `vocoder.audio` is `Clock(start=arrival + 0.3, rate=12.5)` with a `lead` of 0. It measures two things: **first audio** (from arrival to the first frame of audio handed over; p50 is the n/2-th after sorting), and **late frames** (frames handed over after their playback time `time(p)`).
 
 ```text
-   回答数    策略    首音 p50      首音最慢         迟到的帧
-     8  fcfs     0.16s     0.16s     0 / 320
-     8   edf     0.16s     0.16s     0 / 320
-    16  fcfs     1.39s     1.39s   176 / 640
-    16   edf     0.28s     0.28s     0 / 640
-    24  fcfs     1.39s     2.62s   496 / 960
-    24   edf     0.28s     0.41s   632 / 960
-    32  fcfs     2.62s     3.86s   816 / 1280
-    32   edf     0.41s     0.53s  1144 / 1280
+answers policy  first p50  first max   late frames
+      8   fcfs      0.16s      0.16s      0 / 320
+      8    edf      0.16s      0.16s      0 / 320
+     16   fcfs      1.39s      1.39s    176 / 640
+     16    edf      0.28s      0.28s      0 / 640
+     24   fcfs      1.39s      2.62s    496 / 960
+     24    edf      0.28s      0.41s    632 / 960
+     32   fcfs      2.62s      3.86s    816 / 1280
+     32    edf      0.41s      0.53s   1144 / 1280
 ```
 
-**8 个回答，两者相同。** thinker 一个 batch 装得下 8 行，没有谁需要排队，排序无关紧要。
+**With 8 answers, the two are the same.** A thinker batch holds 8 rows, nobody has to queue, and the order does not matter.
 
-**16 个回答，差别出现了。** FCFS 总是先服务先到的 8 个，直到它们说完 40 个词，后 8 个才开始：它们的首音要等 1.39 秒，远远过了 0.3 秒的播放时刻，于是 176 帧迟到。EDF 的做法可以从 thinker 的 batch 里直接看到：
+**With 16 answers, the difference appears.** FCFS always serves the first 8 to arrive until they have said all 40 words, and only then do the other 8 start: their first audio waits 1.39 seconds, far past the playback time of 0.3 seconds, so 176 frames are late. What EDF does can be read directly from the thinker's batches:
 
 ```text
- 发出时刻   会话     截止时间
+    sent   sessions   deadline
    0.0 ms   0–7      0.28 s
   25.6 ms   0–7      0.28 s
   46.4 ms   0–7      0.28 s
@@ -653,109 +662,111 @@ for sid, stream, pos, x, t in e.sched.events[:6]:
  232.8 ms   0–7      0.60 s
 ```
 
-前 8 个说出 4 个词，够声码器做出第一段音频（它的窗口是 4），下一个词要到第 4 帧才播放，截止时间从 0.28 秒推到 0.60 秒；后 8 个一个字都还没说，截止时间还是 0.28 秒，于是 thinker 转去服务它们。两组轮流，每组每次只说到下一段音频够用为止，首音最慢的也只要 0.28 秒，没有一帧迟到。**同样的算力，同样的 batch 大小，只是换了排序键。**
+Once the first 8 have said 4 words, enough for the vocoder to make its first piece of audio (its window is 4), their next word does not play until frame 4, and its deadline moves from 0.28 seconds to 0.60 seconds. The other 8 have not said a word yet, and their deadline is still 0.28 seconds, so the thinker turns to them. The two groups take turns, each saying only as much as the next piece of audio needs, and even the slowest first audio is 0.28 seconds, with no frame late. **The same compute and the same batch size; only the sort key changed.**
 
-（后 8 个的第一步只算了 3 个 token，不是 7 个：提示词的第一页在前缀缓存里，是前 8 个算好的。）
+(The first step of the second 8 computed only 3 tokens, not 7: the first page of the prompt was in the prefix cache, computed by the first 8.)
 
-**24 和 32 个回答，EDF 也迟到了，而且迟到的帧比 FCFS 还多。** 机器的容量不够了：每秒要说的词比 thinker 每秒能说的多。EDF 不能凭空造出算力，它做的是把迟到摊开。把每个会话、每一帧的迟到都数一遍：
+**With 24 and 32 answers, EDF is late too, and with more late frames than FCFS.** The machine has run out of capacity: more words have to be said each second than the thinker can say. EDF cannot create compute; what it does is spread the lateness. Counting the lateness of every frame of every session:
 
-| 回答数 | 策略 | 有帧迟到的会话 | 迟到的帧 | 最晚的一帧迟到 | 每帧迟到的时间加起来 |
+| Answers | Policy | Sessions with late frames | Late frames | Latest frame | Lateness of all frames added up |
 |---:|---|---:|---:|---:|---:|
 | 24 | FCFS | 16 | 496 | 2.32 s | 515 s |
 | 24 | EDF | 24 | 632 | 0.53 s | 124 s |
 | 32 | FCFS | 24 | 816 | 3.56 s | 1331 s |
 | 32 | EDF | 32 | 1144 | 1.77 s | 919 s |
 
-FCFS 让先到的 8 个准时说完，把迟到全推给后来的人，他们干等两秒多才听到第一个字。EDF 让每个会话都去追自己的截止时间，过载时谁也追不上，于是人人都有几帧晚一点：晚的帧更多，每帧晚得少。最晚的一帧从 2.32 秒降到 0.53 秒，所有帧迟到的时间加起来只有 FCFS 的四分之一（24 个回答）和七成（32 个），首音快了 5 到 7 倍。
+FCFS lets the first 8 finish on time and pushes all the lateness onto those who came later, who wait more than two seconds before they hear the first word. EDF has every session chase its own deadlines; under overload none of them catches up, so everyone has a few frames a little late: more frames are late, but each is late by less. The latest frame goes from 2.32 seconds to 0.53 seconds, the lateness of all frames added up is a quarter of FCFS's (24 answers) and seven tenths (32 answers), and first audio comes 5 to 7 times sooner.
 
-这是 EDF 在过载时的老毛病。第 4 章引的 Liu 和 Layland 的最优性，前提是存在一个能让所有截止时间都满足的调度；不存在的时候，EDF 会让一个又一个任务接连错过，实时调度的文献管这叫多米诺效应。所以看 EDF 的好处要看对读数：首音、最坏的一帧、迟到加起来的时间，它好得多；数「有几帧准时」，过载时 FCFS 反而多。两种都是晚：容量不够时该做的是第 6 章的事，在门口拒绝。
+This is EDF's old weakness under overload. The optimality of Liu and Layland, cited in [Chapter 4](ch4-clocks-and-scheduling.md), assumes a schedule exists that meets every deadline; when none does, EDF can make one task after another miss, which the real-time scheduling literature calls the domino effect. So the benefit of EDF has to be read from the right measurements: on first audio, the worst frame and the lateness added up, it is far better; counted as "how many frames were on time", FCFS has more under overload. Both are late: when capacity runs out, what to do is Chapter 6's answer, refusing at the door.
 
-这个实验对应真实的基准：Qwen3-Omni-30B-A3B 在两张 H100 上、16 个同时的回答，cesium 的首音 0.14 秒，vLLM-Omni 1.19 秒（第 8 章）。
+This experiment has a counterpart in a real benchmark: Qwen3-Omni-30B-A3B on two H100s with 16 answers at once, cesium's first audio is 0.14 seconds and vLLM-Omni's is 1.19 seconds ([Chapter 8](ch8-against-vllm-omni-and-sglang-omni.md)).
 
-### 10.2 攒批对照见活就发
+### 10.2 Holding against sending as soon as there is work
 
-`calls(n, hold)`：n 通电话，第 i 通在 `i × 80 / n` 毫秒开始，开始的时刻在一帧（80 毫秒）里均匀错开。每通电话没有提示词；麦克风从开始那一刻起每 80 毫秒给一帧，给满 50 帧（4 秒）就关上；`mic` 和 `mimi_dec.pcm` 共用一个时钟 `Clock(start=开始 + 80 ms, rate=12.5, lead=10 ms)`，所以第 k 帧在到达后一帧之内要说出回音。开门之前先跑 `warm`：给每个 stepper 的代价模型喂 1 到 8 行各一个样本，这是真实的 cesium 在启动时跑的 warmup 步。样本要覆盖不同的行数：只见过 1 行的 batch，代价模型分不清固定开销和每行的代价，对 100 行的预测就是瞎猜。量迟到的帧，和每帧时间（三个 stepper 跑的 batch 总数 ÷ 50 帧）的 batch 数。
-
-```text
-   通话数  hold           迟到的帧      每帧时间的 batch 数
-     8 False     40 / 400            11.9
-     8  True      0 / 400             8.0
-    32 False    634 / 1600           11.0
-    32  True      0 / 1600            8.8
-    64 False   2539 / 3200            9.8
-    64  True      0 / 3200            9.6
-```
-
-要读懂这张表，先算一笔账。`mimi_enc` 和 `moshi` 在同一个 worker 上，一个 batch 的固定开销加起来是 20 毫秒（2 + 18），不管装了几行；每行另加 0.25 毫秒。一帧是 80 毫秒，这个 worker 每帧时间里能付的固定开销就有上限。
-
-**8 通电话。** 不攒的时候，哪通电话的帧先到，调度器就带着当时在场的几通发一个 batch：每个 stepper 每帧时间跑 4.0 个 batch，每个只有 2 行。光固定开销就是 4 × 20 = 80 毫秒，一帧的时间全花在发 batch 上，帧一帧比一帧晚。攒的时候，batch 等到「最早的截止时间减去预测时长，再减 8 毫秒」才发，这之前到的电话都搭上同一班车：每帧时间 2.7 个 batch，每个 3 行，worker 每帧只忙 56 毫秒，剩下的 24 毫秒是余量。
-
-**64 通电话。** 两者每帧都跑 3.2 到 3.3 个 batch，每个 20 行左右，worker 几乎每一毫秒都在忙。不攒的那一版每帧多出 0.1 个 batch，也就是多 2 毫秒，就够让队伍越排越长：3,200 帧里 2,539 帧迟到。攒的那一版刚好放得下。贴着容量跑的时候，多发一个 batch 的代价最大。
-
-这是第 4 章说的「比时钟更快没有价值」：早发一个 batch 不会让谁更准时，只会让后到的人多等一个 batch，让机器多付一次固定开销。SGLang-Omni 用一个手调的等待（`gather_window_ms`）做同一件事，cesium 的等待从截止时间和代价推出来。真实的基准里，64 通相位错开的 PersonaPlex 电话，一帧时间 1.9 个 batch，从第 4 帧起没有一帧迟到（`bench/results/personaplex`）。
-
-### 10.3 门
+`calls(n, hold)`: n calls, call i starting at `i × 80 / n` milliseconds, so the starts are spread evenly over one frame (80 milliseconds). No call has a prompt; from its start, its microphone gives one frame every 80 milliseconds, and closes after 50 frames (4 seconds). `mic` and `mimi_dec.pcm` share one clock, `Clock(start=start + 80 ms, rate=12.5, lead=10 ms)`, so the answer to frame k has to be said within one frame of its arrival. Before the door opens, `warm` gives each stepper's cost model one sample each of 1 to 8 rows: these are the warm-up steps real cesium runs when it starts. The samples have to cover different numbers of rows: from batches of 1 row alone, a cost model cannot tell the fixed overhead from the cost a row, and its prediction for 100 rows is a guess. It measures the late frames and the batches per frame time (the total of the three steppers' batches ÷ 50 frames).
 
 ```text
-开了 133 通，第 134 通被拒绝，原因：late
+calls  hold   late frames  batches a frame time
+    8 False     40 / 400                    11.9
+    8  True      0 / 400                     8.0
+   32 False    634 / 1600                   11.0
+   32  True      0 / 1600                    8.8
+   64 False   2539 / 3200                    9.8
+   64  True      0 / 3200                    9.6
 ```
 
-门用的预测来自同一个 `warm`。一轮是三个 stepper 各跑一步：22 毫秒的固定开销（2 + 18 + 2），加每通 0.3 毫秒（0.05 + 0.2 + 0.05）。节拍是一帧减去时钟的余量，80 − 10 = 70 毫秒，再留 8 毫秒给预测误差，一轮最多 62 毫秒。133 通是 61.9 毫秒，放得下；第 134 通会让它变成 62.2 毫秒，门在它进来之前就说了不，而不是让它进来，让 134 通一起迟到。
+To read this table, first do the arithmetic. `mimi_enc` and `moshi` share a worker, and their fixed overheads add up to 20 milliseconds a batch (2 + 18), however many rows it holds; each row adds 0.25 milliseconds. A frame is 80 milliseconds, so the fixed overhead this worker can pay in one frame time has a ceiling.
 
-`_round` 假设每个 stepper 一拍只跑一个 batch，装下所有电话。这个实验里所有电话共用一个时钟，假设成立。10.2 节里电话错开在一帧之内，一拍要跑三个多 batch，按这个假设算就偏乐观了。真实的服务器把所有电话的帧对齐到同一拍再交给引擎（第 6 章的 `Server.beat`），让这个假设在服务的时候也成立。
+**8 calls.** Without holding, whenever one call's frame arrives the scheduler sends a batch with whatever calls are there: each stepper runs 4.0 batches per frame time, each with only 2 rows. The fixed overhead alone is 4 × 20 = 80 milliseconds, the whole of a frame goes to sending batches, and each frame is later than the one before. With holding, a batch waits until "the earliest deadline, less the predicted time, less 8 milliseconds", and the calls that arrive before then ride along: 2.7 batches per frame time, 3 rows each, and the worker is busy only 56 milliseconds a frame, leaving 24 milliseconds to spare.
 
-## 11 对照：mini-cesium 和真实的 cesium
+**64 calls.** Both run 3.2 to 3.3 batches per frame time, around 20 rows each, and the worker is busy almost every millisecond. The version that does not hold runs 0.1 batches more per frame, 2 milliseconds more, and that is enough to make the queue grow without end: 2,539 of 3,200 frames are late. The version that holds just fits. When running close to capacity, an extra batch costs the most.
 
-| mini-cesium | 真实的 cesium | 真实的多了什么 |
+This is Chapter 4's "faster than the clock is worth nothing": sending a batch early makes nobody more on time; it only makes those who arrive later wait one more batch, and makes the machine pay the fixed overhead once more. SGLang-Omni does the same thing with a hand-tuned wait (`gather_window_ms`); cesium derives its wait from deadlines and cost. In the real benchmark, 64 PersonaPlex calls with staggered phases run 1.9 batches per frame time, with no frame late from frame 4 on (`bench/results/personaplex`).
+
+### 10.3 The door
+
+```text
+opened 133 calls; call 134 was refused: late
+```
+
+The door's prediction comes from the same `warm`. A round is one step of each of the three steppers: 22 milliseconds of fixed overhead (2 + 18 + 2), plus 0.3 milliseconds a call (0.05 + 0.2 + 0.05). The beat is a frame less the clock's lead, 80 − 10 = 70 milliseconds, and with 8 milliseconds kept for prediction error, a round can take at most 62 milliseconds. 133 calls is 61.9 milliseconds and fits; a 134th would make it 62.2 milliseconds, so the door says no before it comes in, rather than letting it in and making all 134 late.
+
+`_round` adds up the three steppers as if they ran one after another. Real cesium's `round` (in `sched/door.rs`) adds up the steppers of each worker and takes the largest worker, since workers run at the same time; here `mimi_dec` has its own worker, so real cesium would count 20 milliseconds plus 0.25 a call, and mini-cesium's door is the more cautious of the two.
+
+`_round` also assumes each stepper runs one batch a beat, holding every call. In this experiment every call shares one clock, and the assumption holds. In Section 10.2 the calls are spread across a frame and a beat runs more than three batches, so the same assumption would be optimistic. The real server lines up every call's frames to one beat before handing them to the engine (`Server.beat` in Chapter 6), which keeps the assumption true while serving.
+
+## 11 mini-cesium against real cesium
+
+| mini-cesium | Real cesium | What the real one adds |
 |---|---|---|
-| `Clock`、`Stream` | `core/src/stream.rs` | 元素占多个位置；`keeps`（回看）；读完的元素丢掉、还页；`released` 读者 |
-| `Arena`、`block_keys` | `core/src/page.rs`、`autoregressive.rs` 的 `open` | 块、页类、池；LRU；`fits`；哈希链的种子 |
-| `Manifest`、`Stepper` | `python/cesium/stepper.py`、`sched/mod.rs` 的 `Manifest` | 去噪；`emit`、`state_pages`、`sliding_window`、`chunk_rows`、`position_rows` 等 |
-| `Pipeline` | `core/src/pipeline.rs`、`python/cesium/pipeline.py` | `validate`；去噪节点读多条流；cond |
-| `Scheduler.open`、`_round` | `sched/door.rs` | 关门、显存的账、`beat` 按读者的 stride 算 |
-| `deadline`、`_down`、`_up` | `sched/deadline.rs` | `in_of`、`out_of` 的位置换算；没有 `period` 时用代价模型；`after_batch` |
-| `_candidates`、`_pack`、`_coming` | `sched/tick.rs` | `left_out`；chunk 程序的排序和 `ahead`；`starts_by` |
-| `_make_step`、`_resume` | `sched/autoregressive.rs`、`window.rs` | 多步 decode；交页；滑动窗口；读页的 prompt 块 |
-| `complete`、`_say`、`_publish` | `sched/complete.rs` | 事件带 `due` 和 `opened`；计数；放弃的步还页 |
-| `truncate`、`_rewind` | `sched/rewind.rs` | `rewindable`；窗口的 `window_in`、`window_out` |
-| `CostModel` | `core/src/cost.rs`、`sched/mod.rs` 的 `as_run` | 五个特征；方向遗忘；按 CUDA Graph 实际跑的大小算代价 |
-| `Engine` | `python/cesium/engine.py` | 真实的线程和 CUDA stream；worker 跑完一步自己调调度器 |
+| `Clock`, `Stream` | `core/src/stream.rs` | Elements that take several positions; `keeps` (lookback); elements every reader has read are dropped and their pages returned; `released` readers |
+| `Arena`, `block_keys` | `core/src/page.rs`, `open` in `autoregressive.rs` | Chunks, page classes, pools; LRU; `fits`; a seed for the hash chain from the stepper and its cond |
+| `Manifest`, `Stepper` | `python/cesium/stepper.py`, `Manifest` in `sched/mod.rs` | Denoising; `lookback`, `first`; `emit`, `emit_beside`, `state_pages`, `sliding_window`, `decode_steps`, `per_element`, `chunk_rows`, `position_rows`, `slots` and more |
+| `Pipeline` | `core/src/pipeline.rs`, `python/cesium/pipeline.py` | `validate`; a denoising node reads several streams; conds |
+| `Scheduler.open`, `_round` | `sched/door.rs` | Closing; the steppers' slots; the memory account (`owed`); `beat` counted from the readers' strides; a round counted by worker |
+| `deadline`, `_down`, `_up` | `sched/deadline.rs` | Position conversion by `in_of`, `out_of`; the cost model when there is no `period`; `after_batch` |
+| `_candidates`, `_pack`, `_coming` | `sched/tick.rs` | `left_out`; the ordering of chunk programs and `ahead`; `starts_by`; a step left out of the batch gives back its pages (`unmake_step`) |
+| `Autoregressive`, `Window`, `_make_step`, `_resume` | `sched/node.rs`, `sched/autoregressive.rs`, `window.rs` | `node.rs` holds a node's state whichever way it advances and asks that way; multi-step decode; emitted pages; sliding windows; prompts with placeholders that read pages |
+| `complete`, `_say`, `_publish` | `sched/complete.rs` | Events carry `due` and `opened`; counts; read elements give back their pages (`release_elements`); a failed batch (`fail_batch`) |
+| `truncate`, `_rewind` | `sched/rewind.rs` | `rewindable`; a window's `made_of` and `made_from`; preemption (`preempt`) |
+| `CostModel` | `core/src/cost.rs`, `as_run` in `sched/mod.rs` | Five features; forgetting by direction; cost counted at the size the CUDA graph actually runs |
+| `Engine` | `python/cesium/engine.py` | Real threads and CUDA streams; a worker that finishes a step calls the scheduler itself |
 
-一个读法：mini-cesium 的每一行都在真实的 cesium 里有对应，真实的 cesium 多出来的部分，几乎都是为了应付真实的硬件（多步 decode、CUDA Graph 的台阶、跨卡的页）和真实的模型（交页、递归状态、滑动窗口、去噪）。调度的骨架是同一个。
+One way to read this table: every row of mini-cesium has a counterpart in real cesium, and almost everything real cesium adds is there to deal with real hardware (multi-step decode, the steps of CUDA graph sizes, pages across devices) and real models (emitted pages, recurrent state, sliding windows, denoising). The skeleton of the scheduling is the same.
 
-## 12 总结与测试题
+## 12 Summary and quiz
 
-### 12.1 课程总结
+### 12.1 Summary
 
-mini-cesium 用不到 1,000 行，把这门课的论点跑了出来：
+In about 1,000 lines, mini-cesium runs the argument of this course:
 
-- **一句话推出四个数据结构。** 流和时钟、页、stepper、流水线，每一个都是「真实世界是带时钟的流」的直接后果。
-- **截止时间是从时钟推出来的，不是请求自带的。** 播放器的时钟沿着流水线向上游继承，麦克风的时钟向下游继承，`deadline` 取两者中较早的一个。
-- **排序键换成截止时间，同样的算力，首音快了 4 倍，迟到消失。** 超出容量时，EDF 把迟到摊开，而不是让后来的人干等。
-- **攒批的等待是推出来的，不是调出来的。** 等到最晚开始时刻，让先后到达的输入搭同一班车，少付固定开销，迟到的帧变成零。
-- **门让「准时」成为一个承诺。** 一轮跑不进一个节拍，就在门口拒绝，已经在里面的人不受影响。
+- **Four data structures follow from one sentence.** Streams and clocks, pages, steppers and pipelines each follow directly from "the real world is streams with clocks".
+- **Deadlines are derived from clocks, not carried by requests.** A player's clock is inherited upstream along the pipeline, a microphone's is inherited downstream, and `deadline` takes the earlier of the two.
+- **With deadlines as the sort key, the same compute gives first audio five times sooner, and no frame is late.** Past capacity, EDF spreads the lateness instead of making later arrivals wait.
+- **How long to hold is derived, not tuned.** Waiting until the latest start lets inputs that arrive at different times ride together, pays the fixed overhead fewer times, and brings late frames to zero.
+- **The door makes "on time" a promise.** If a round no longer fits in a beat, a session is refused at the door, and those already inside are not affected.
 
-这五条都不依赖任何一个具体的模型。下一章拿它们和 vLLM-Omni、SGLang-Omni 逐条对照，看上一代引擎在哪里缺了这些，cesium 又还缺什么。
+None of these five depends on any particular model. The next chapter sets them against vLLM-Omni and SGLang-Omni one by one, to see where the previous generation of engines lacks them, and what cesium still lacks.
 
-### 12.2 测试题
+### 12.2 Quiz
 
-按难度排列。每一个都可以在 mini-cesium 上独立完成，并在真实的 cesium 里找到参考答案。
+In order of difficulty. Each can be done on mini-cesium alone, and each has a reference answer in real cesium.
 
-1. **说出的 token 进哈希链。** 让 `complete` 在**不读流的**自回归节点采样后，把新 token 接到 `st.keys` 上（参考 `autoregressive.rs` 的 `say`；链的种子是 stepper 的名字）。截断时 `_rewind` 也要把 `st.keys` 剪到 `len(st.tokens) // tokens_per_page`，否则索引会把新内容记在旧内容的键下（参考同一个文件里截断时的 `hashes.truncate`）。写一个两轮对话的实验：第二轮的 prompt 是第一轮的 prompt 加上第一轮的回答，验证它命中了第一轮说的话。
-2. **LRU。** 把 `Arena` 的淘汰改成淘汰最久没用的记录：`lookup` 时刷新它的时刻（参考 `page.rs` 的 `lookup` 和 `evict_one`）。构造一个例子，让按插入顺序淘汰和 LRU 淘汰选出不同的页。
-3. **截断的检查。** 给 `truncate` 加上 `rewindable`：写多条流的节点和读流的自回归节点不能截断，下游有一个不行就什么都不改（参考 `rewind.rs` 的 `rewindable`，和 `autoregressive.rs` 的 `restartable`）。截断一个 `spoken()` 回答的 `thinker.text`，它应该被拒绝。7.7 节在 mini-cesium 里明明把 talker 退回去了，为什么真实的 cesium 不行？（提示：第 2 节表里「读完的元素丢掉，页还回去」，和第 5 章读页的节点为什么不能重来。）加上检查以后，`demo()` 里的截断也会被拒绝，把它换成一条 thinker → vocoder 的流水线。
-4. **抢占。** 先用一个只有 8 页的 arena 搭出第 5 章 `pages.py` 那样的场景：两个会话一起说，页不够用。原样的 mini-cesium 在这里会卡住：8 页全被占着，谁也走不下去。然后在 `_make_step` 拿不到页时，如果这个节点已经在跑（在 `_resume` 之前看 `computed > 0`；否则一个刚从缓存里找回提示词的会话也算在跑），挑一个最晚进门、没有读流的节点、已经算过东西、这一轮还没有步装进 batch 的会话，把它的页全部还掉、`computed` 归零（参考 `rewind.rs` 的 `preempt` 和 `autoregressive.rs` 的 `forget`），再试一次。验证最晚进门的那个让了出来，等页空出来再从头算。最后一个条件漏掉了会怎样？
-5. **显存的门。** 给 `Manifest` 加一个 `emit`：这个 stepper 交出的是页（比如 PersonaPlex 的 `mimi_enc` 交给语言模型的编码）。给 `open` 加上第三本账：外界喂着的会话进门时，把所有会话里 `emit` 的窗口节点欠的页（它输出流的缓冲那么多）加起来，比 `arena.available()` 多，就以 `memory` 拒绝（参考 `door.rs` 的 `admit` 和 `owed`，以及 `page.rs` 的 `fits`）。为什么只算 `emit` 的窗口？
-6. **去噪。** 加第三种前进方式：`Manifest(num_inference_steps=20)`，一个节点要跑 20 步才在输出流上交出一个位置。真实的 cesium 交出一个位置就结束；这里让它交完一帧接着做下一帧。它第 k 步的截止时间要比这一帧的截止时间提前多少？（提示：第 4 章的 `after_batch`。）像 10.2 节那样开两路、每一帧的条件从外界来、`hold=True`，给输出一个出片的时钟，验证每一帧都在时钟之前交出；再把 `after_batch` 去掉跑一次，看哪几帧迟到。
-7. **方向遗忘。** 先把 `CostModel` 改成 `cost.rs` 那样的递推最小二乘（存权重 `w` 和信息矩阵 `seen`，每个样本更新一次），再加两种遗忘：普通的指数遗忘，和只忘掉被新样本覆盖的方向（参考 `cost.rs` 的 `update` 和它的测试 `an_hour_of_one_batch_forgets_nothing_of_the_others`）。先用 `warm` 让它见过 1 到 8 行，再让服务器跑一小时 8 行的 batch，然后问它 1 行要多久。指数遗忘在 mini-cesium 里撑不过几分钟：解码 batch 的行数总等于 token 数，只有一个方向一直有样本，别的方向被忘光，`seen` 变成奇异矩阵。方向遗忘为什么不会？
-8. **换上真的模型。** 把 `Thinker` 换成一个用 PyTorch 写的两层小 transformer：KV 存在一个 `[层数, 2, 页数, 每页位置数, 维度]` 的张量里，页数和 `Arena` 的一样（mini-cesium 没有 `bind`，自己传给 stepper），按 `Step.pages` 和 `Step.start` 读写。拿不带缓存、整段前向的同一个模型作参考，验证分块的 prompt、几行一起的 batch、前缀命中之后，说出的 token 都一模一样。不改调度器的任何一行。这就是 cesium 的 stepper 接口。
+1. **Tokens said go into the hash chain.** Make `complete` append a new token to `st.keys` after an autoregressive node that **reads no stream** samples it (see `say` in `autoregressive.rs`; the chain's seed is the stepper's name). On truncation, `_rewind` must also cut `st.keys` back to `len(st.tokens) // tokens_per_page`, or the index will record new content under the keys of the old (see `hashes.truncate` in `rewind` in the same file). Write a two-turn conversation where the second turn's prompt is the first turn's prompt plus its answer, and check that it hits what the first turn said.
+2. **LRU.** Change the `Arena`'s eviction to evict the entry used least recently: `lookup` refreshes its time (see `lookup` and `evict_one` in `page.rs`). Construct an example where eviction in insertion order and LRU eviction pick different pages.
+3. **Checking truncation.** Give `truncate` a `rewindable`: a node that writes more than one stream and an autoregressive node that reads a stream cannot be truncated, and if one node downstream cannot, nothing changes (see `rewindable` in `rewind.rs` and `node.rs`, and `restartable` in `autoregressive.rs`). Truncate `thinker.text` of a `spoken()` answer; it should be refused. Section 7.7 does roll the talker back in mini-cesium; why can real cesium not? (Hint: "elements that have been read are dropped and their pages returned" in the table of Section 2, and why a node that reads pages cannot start over, from Chapter 5.) With the check in place, the truncation in `demo()` is refused too; replace it with a thinker → vocoder pipeline.
+4. **Preemption.** First build a scene like Chapter 5's `pages.py` with an arena of only 8 pages: two sessions speaking together, not enough pages. Unchanged, mini-cesium gets stuck here: all 8 pages are taken, and neither can go on. Then, when `_make_step` gets no pages and the node is already running (look at `computed > 0` before `_resume`; otherwise a session that has just found its prompt in the cache would count as running too), pick the most recently admitted session that has no node reading a stream, has computed something, and has no step packed into a batch this round; give back all its pages, set `computed` to zero (see `preempt` in `rewind.rs` and `forget` in `autoregressive.rs`), and try again. Check that the most recently admitted one gives way and computes again from the start once pages free up. What happens if the last condition is left out? (Real cesium also has a last resort when nothing can be preempted: `evict_for` in `rewind.rs` fails the newest session that holds pages.)
+5. **The door's memory account.** Give `Manifest` an `emit`: this stepper hands over pages (say, the codes PersonaPlex's `mimi_enc` hands to the language model). Give `open` a third check: when a session the world feeds comes to the door, add up the pages every session may still take, which for a window node with `emit` is as many as its output stream's buffer; if that is more than `arena.available()`, refuse with `memory` (see `admit` and `owed` in `door.rs`, and `fits` in `page.rs`). Real `owed` counts only what a manifest bounds: a sliding window of KV, resident state, a stream of pages no longer than its buffer. Why is a node that keeps every position it computes owed nothing?
+6. **Denoising.** Add a third way to advance: `Manifest(num_inference_steps=20)`, a node that takes 20 steps before it hands over one position on its output stream. In real cesium the node is done once it hands that position over; here, let it go on to the next frame after each one. How much earlier than the frame's deadline must its k-th step be due? (Hint: `after_batch` in Chapter 4.) As in Section 10.2, open two sessions whose every frame's condition comes from the world, with `hold=True`, give the output a clock for frames coming out, and check that every frame is handed over before its clock; then run again without `after_batch` and see which frames are late.
+7. **Forgetting by direction.** First change `CostModel` to recursive least squares as in `cost.rs` (keep the weights `w` and the information matrix `seen`, and update once per sample), then add two kinds of forgetting: ordinary exponential forgetting, and forgetting only the directions a new sample covers (see `update` in `cost.rs` and its test `an_hour_of_one_batch_forgets_nothing_of_the_others`). Use `warm` to show it 1 to 8 rows, let the server run batches of 8 rows for an hour, then ask it how long 1 row takes. In mini-cesium exponential forgetting does not last more than a few minutes: a decode batch always has as many rows as tokens, only one direction keeps getting samples, the others are forgotten completely, and `seen` becomes singular. Why does forgetting by direction not?
+8. **A real model.** Replace `Thinker` with a two-layer transformer written in PyTorch: the KV lives in a tensor of `[layers, 2, pages, positions per page, dim]` with as many pages as the `Arena` (mini-cesium has no `bind`, so pass it to the stepper yourself), read and written by `Step.pages` and `Step.start`. With the same model run without a cache over the whole sequence as the reference, check that the tokens said are identical after a chunked prompt, a batch of several rows, and a prefix hit. Change no line of the scheduler. This is cesium's stepper interface.
 
-## 参考资料
+## References
 
-- [cesium 源码：`core/src/sched/`（door、deadline、tick、complete、rewind 和三种前进方式）](https://github.com/justkyriecai/cesium/tree/main/core/src/sched)
-- [cesium 源码：`core/src/cost.rs`（带方向遗忘的代价模型）](https://github.com/justkyriecai/cesium/blob/main/core/src/cost.rs)
-- [cesium 源码：`python/cesium/engine.py`（引擎循环与 worker）](https://github.com/justkyriecai/cesium/blob/main/python/cesium/engine.py)
+- [cesium source: `core/src/sched/` (door, deadline, tick, complete, rewind, node, and the three ways to advance)](https://github.com/justkyriecai/cesium/tree/main/core/src/sched)
+- [cesium source: `core/src/cost.rs` (the cost model that forgets by direction)](https://github.com/justkyriecai/cesium/blob/main/core/src/cost.rs)
+- [cesium source: `python/cesium/engine.py` (the engine loop and workers)](https://github.com/justkyriecai/cesium/blob/main/python/cesium/engine.py)
 - [cesium `docs/DESIGN.md`](https://github.com/justkyriecai/cesium/blob/main/docs/DESIGN.md)
-- [Scheduling Algorithms for Multiprogramming in a Hard-Real-Time Environment（Liu & Layland, 1973）](https://dl.acm.org/doi/10.1145/321738.321743)
+- [Scheduling Algorithms for Multiprogramming in a Hard-Real-Time Environment (Liu & Layland, 1973)](https://dl.acm.org/doi/10.1145/321738.321743)
 - [nano-vllm](https://github.com/GeeeekExplorer/nano-vllm)
-- [Mini-SGLang: Efficient Inference Engine in a Nutshell（LMSYS 博客，2025）](https://lmsys.org/blog/2025-12-17-minisgl/)
+- [Mini-SGLang: Efficient Inference Engine in a Nutshell (LMSYS blog, 2025)](https://lmsys.org/blog/2025-12-17-minisgl/)

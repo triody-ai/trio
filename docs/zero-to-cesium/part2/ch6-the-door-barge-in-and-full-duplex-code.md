@@ -1,39 +1,42 @@
-# 第 6 章 门、打断与全双工（代码走读）
+# Chapter 6 The Door, Barge-In and Full Duplex (Code Walkthrough)
 
-这一章按一通电话的顺序读代码：它先过门（`door.rs`），被拒绝时客户端收到什么（`front.py`、`calls.py`）；过了门要响铃（`server.py`）；接通以后，每个节拍取一帧（`Server.beat`、`Mic`）。然后读截断（`rewind.rs`）：电话用不上它，但它是 cesium 回滚一条流的全部机制。
+This chapter reads the code in the order of a call. The call first passes the door (`door.rs`), and if it is refused the client receives a refusal (`front.py`, `server.py`); past the door its line rings (`server.py`); once it is connected, every beat takes a frame of it (`Server.beat`, `Mic`), and the scheduler dates it by when its frames are given (`keep_pace`). Then come the two ways to take back what a model is saying: closing a stream (`Line.cancel`, `Scheduler::stop`), which stops a MiniCPM-o turn, and truncation (`rewind.rs`), cesium's whole mechanism for rolling a stream back, which no server uses yet.
 
-读完以后，我们在真实的引擎上让门拒绝三次，再截断一个说到一半的会话。
+At the end we make the door refuse three times on a real engine, and truncate a session halfway through what it is saying.
 
-## 1 本章学习目标
+## 1 Learning objectives
 
-完成本章学习后，你将能够：
+After this chapter you will be able to:
 
-1. 读懂 `admit`、`beat`、`round`，手算一个会话的节拍。
-2. 说出一个拒绝从 Rust 的 `Refusal` 走到客户端的每一站。
-3. 读懂 `Line.begin` 里过门和响铃的两次拒绝。
-4. 读懂 `Server.beat` 怎样给所有电话一个共同的节拍，怎样给每通电话定时钟、挪时钟。
-5. 读懂 `truncate`、`rewindable`、`rewind`，以及自回归节点和窗口节点各自怎样退。
-6. 在真实的引擎上观察三种拒绝和一次截断，并在 mini-cesium 里找到门的对应。
+1. Read `room`, `admit`, `beat` and `round`, and work out a session's beat by hand.
+2. Name every stop a refusal makes from Rust's `Refusal` to the client.
+3. Read the two refusals in `Line.begin`: at the door and while ringing.
+4. Read how `Server.beat` gives every call a common beat, and how `keep_pace` starts and moves each call's clock.
+5. Read how `response.cancel` becomes `Engine.close` on the stream of the model's voice, and how `stop` ends a turn up the pipeline.
+6. Read `truncate`, `rewindable` and `rewind`, and how an autoregressive node and a window node each roll back.
+7. Watch three refusals and one truncation on a real engine, and find the door's counterpart in mini-cesium.
 
-## 2 定位源码
+## 2 Where the code is
 
-| 文件 | 行数 | 内容 |
+| File | Lines | What it holds |
 |---|---:|---|
-| `core/src/sched/door.rs` | 381 | `room`、`admit`、`beat`、`round`、`owed`，以及 `open` 本身 |
-| `core/src/sched/mod.rs` | 1050 | `Refusal`、`HOLD_GUARD_NS`、`window_in`、`window_out` |
-| `python/cesium/front.py` | 330 | 拒绝的样子、`/health`、`/ready`、`Leaving` |
-| `python/cesium/server.py` | 499 | `RING_S`、`picked_up`、`beat` |
-| `python/cesium/calls.py` | 372 | `/v1/realtime` 的处理器、`Line`、`Mic` |
-| `core/src/sched/rewind.rs` | 134 | `truncate`、`rewindable`、`rewind`（以及第 5 章的 `preempt`） |
-| `core/src/sched/autoregressive.rs`、`window.rs` | 579、153 | 两种节点各自的 `rewind` |
-| `core/src/count.rs` | 180 | 交出的位置、晚了的位置、拒绝的理由 |
+| `core/src/sched/door.rs` | 530 | `room`, `admit`, `beat`, `round`, `owed`, `open` itself, `keep_pace`, `close` and `stop` |
+| `core/src/sched/mod.rs` | 1027 | `Refusal`, `HOLD_GUARD_NS`, `Advance::positions`, `fed`, `given`, `steady` |
+| `core/src/sched/node.rs` | 370 | `NodeState`: what the parts ask of a node, whichever way it advances (`rewindable`, `rewind`, `made_of`, `made_from`) |
+| `python/cesium/front.py` | 363 | What a refusal looks like, `/health`, `/ready`, `Leaving` |
+| `python/cesium/server.py` | 434 | `RING_S`, `picked_up`, `beat`, `Session` |
+| `python/cesium/calls.py` | 487 | The `/v1/realtime` handler, `Line`, `Mic` |
+| `python/cesium/rtc.py` | 403 | `/v1/realtime/calls`: a call over WebRTC (`Ear`, `Voice`, `Call`) |
+| `core/src/sched/rewind.rs` | 110 | `truncate`, `rewindable`, `rewind` (and `preempt` from Chapter 5) |
+| `core/src/sched/autoregressive.rs`, `window.rs` | 829, 249 | Each kind of node's own `rewind` |
+| `core/src/count.rs` | 182 | Positions handed over, positions late, reasons for refusal |
 
-## 3 门：`door.rs`
+## 3 The door: `door.rs`
 
 ### 3.1 `admit`
 
 ```rust
-// core/src/sched/door.rs
+// core/src/sched/door.rs (excerpt)
     fn admit(&self, session: &Session) -> Result<(), Refusal> {
         if self.shut {
             return Err(Refusal::Closing);
@@ -58,28 +61,32 @@
     }
 ```
 
-整个函数就是概念篇那张表。三个细节：
+The whole function is the table in the concept chapter. Three details:
 
-- `open` 是一个闭包：已经打开的会话，加上这个新会话。显存的账和节拍都在「它进来以后」的世界里算。
-- `fed` 是「还有客户端给的流没关」（第 5 章）。一个输入是全的会话，后两个检查都跳过。
-- `beat` 和 `round` 任何一个是 `None`（没有带时钟的输入，或者代价模型还预测不了），时间的账就不算。门宁可放进来，也不凭空拒绝。
+- `open` is a closure: the sessions already open, plus the new one. The memory account and the beat are both computed in the world "after it comes in".
+- `fed` means "a stream the client gives is still open" (Chapter 5). For a session whose input is whole, the last two checks are skipped.
+- If either `beat` or `round` is `None` (no input with a clock, or a cost model that cannot predict yet), the time account is not taken. The door would rather let a session in than refuse it on no evidence.
 
-`room` 是会话数的那一半：
+`room` is the half about the number of sessions:
 
 ```rust
+// core/src/sched/door.rs (excerpt)
     pub fn room(&self) -> Option<usize> {
-        match (self.shut, self.max_sessions) {
+        let slots = self.steppers.iter().map(|s| s.spec.slots as usize);
+        let most = slots.filter(|&n| n > 0).chain(self.max_sessions).min();
+        match (self.shut, most) {
             (true, _) => Some(0),
             (false, most) => most.map(|most| most.saturating_sub(self.sessions.len())),
         }
     }
 ```
 
-`None` 表示不设上限。服务器的 `/ready` 也读它：剩 0，就是 503。
+The bound is the smallest of what the door was told to hold (`hold`, which `cesium serve --sessions` sets) and the slots of every stepper that keeps slots (`Manifest::slots` greater than 0). One session more than the fewest slots would find no slot at its first step, so it is refused here instead. `None` means no bound. The server's `/ready` reads it too: 0 left means a 503, and `/metrics` shows it as `cesium:sessions_free`.
 
-### 3.2 节拍
+### 3.2 The beat
 
 ```rust
+// core/src/sched/door.rs (excerpt)
     fn beat(&self, session: &Session) -> Option<u64> {
         given(session)
             .filter_map(|s| {
@@ -87,11 +94,7 @@
                 let positions = session
                     .pipeline
                     .readers(s)
-                    .filter_map(|n| match self.steppers[session.steppers[n]].spec.advance {
-                        Advance::Window { stride, .. } => Some(stride),
-                        Advance::Autoregressive => Some(1),
-                        Advance::Denoise { .. } => None, // it reads a stream once it has closed
-                    })
+                    .filter_map(|n| self.steppers[session.steppers[n]].spec.advance.positions())
                     .min()?;
                 Some(((positions as f64 * 1e9 / clock.rate) as u64).saturating_sub(clock.lead_ns))
             })
@@ -99,11 +102,14 @@
     }
 ```
 
-对每条客户端还在给的流：它有时钟，就看它的读者一步要几个位置（窗口是 `stride`，自回归是 1），换算成纳秒，减去提前量。去噪节点不算：它要等整条输入关了才读。PersonaPlex 的 `mic` 由 `mimi_enc` 读，`stride` 是 1，`rate` 是 12.5，`lead` 是 10 毫秒，节拍是 70 毫秒。
+For each stream the client is still giving: if it has a clock, see how many positions its readers take a step, turn that into nanoseconds, and subtract the lead. How many positions a step takes is asked of the way the reader advances (`Advance::positions` in `mod.rs`): a window takes its `stride`, an autoregressive node 1, and a denoiser `None`, because it reads a stream only once it has closed. PersonaPlex's `mic` is read by `mimi_enc` with `stride` 1, `rate` 12.5 and `lead` 10 ms, so the beat is 70 ms. MiniCPM-o's `mic` is read by `hear` with `stride` 10, `rate` 10 and `lead` 12.5 ms, so the beat is 987.5 ms.
 
-### 3.3 一轮
+A call's clock has no start until its first frame is given (Section 5.2), and until then its stream has no clock at all. So at the door a new call's own `beat` is `None` (the doc comment says so: "a call's is set at its first frame"), and the beat `admit` compares with comes from the calls already open, which keep the same rate. The first call on a server is let in with no time account.
+
+### 3.3 The round
 
 ```rust
+// core/src/sched/door.rs (excerpt)
     fn round(&self, session: &Session) -> Option<f64> {
         let mut rows = vec![Resource::default(); self.steppers.len()];
         for s in self.sessions.values().chain([session]) {
@@ -114,21 +120,25 @@
         let mut through = session.steppers.clone();
         through.sort_unstable();
         through.dedup();
-        through
-            .into_iter()
-            .map(|stepper| self.steppers[stepper].predict(rows[stepper]))
-            .sum()
+        let mut workers: HashMap<u32, f64> = HashMap::new();
+        for stepper in through {
+            let state = &self.steppers[stepper];
+            *workers.entry(state.spec.worker).or_default() += state.predict(rows[stepper])?;
+        }
+        workers.into_values().reduce(f64::max)
     }
 ```
 
-先把所有没结束的节点按 stepper 加起来：每个节点贡献它「平常的一步」（`steady`：窗口的一个 stride，对话里带着上下文的一个位置，去噪的一步）。然后只对新会话流经的 stepper 求预测之和。`predict` 返回 `Option<f64>`，对一串 `Option` 求和，有一个 `None` 结果就是 `None`：任何一个 stepper 还预测不了，这本账就不算。
+First, every unfinished node is added up by stepper: each node contributes its "usual step" (`steady`: a window's stride, a position of a conversation with its context, a step of denoising). Then, for the steppers the new session runs through, the predictions are added up by worker (`spec.worker`, the number the engine gave the stepper's worker when it was added), and the round is the largest worker's sum. Steppers of one worker take turns, so their steps add; workers run at the same time. For PersonaPlex that is `mimi_enc` plus `moshi` on the device's worker, and `mimi_dec` on a worker of its own (`own_worker`).
 
-### 3.4 拒绝怎样走到客户端
+`predict` returns `Option<f64>`, and the `?` inside the loop returns `None` from `round` as soon as one stepper cannot predict yet: then this account is not taken.
 
-Rust 的 `Refusal` 有四个值，`as_str` 把它们变成 `closing`、`sessions`、`memory`、`late`。`py.rs` 把它变成 Python 的 `Refused` 异常，`Engine.open` 原样抛出。HTTP 的路由把它交给 `front.py`：
+### 3.4 How a refusal reaches the client
+
+Rust's `Refusal` has four values, and `as_str` turns them into `closing`, `sessions`, `memory` and `late`. `open` counts the refusal (`self.counts.refused`) and returns it; `py.rs` turns it into Python's `Refused` exception, and `Engine.open` raises it as it is. `Engine.open` raises the fifth reason itself, `Refused("broken")`, once the engine cannot go on, without asking the door. An HTTP route hands it to `front.py`:
 
 ```python
-# python/cesium/front.py
+# python/cesium/front.py (excerpt)
 REFUSALS = {
     "closing": "the server is shutting down and opens no more sessions",
     "broken": "the server's engine has stopped",
@@ -149,53 +159,68 @@ async def _refused(_: Request, refused: Refused) -> JSONResponse:
     return JSONResponse({"error": refusal(refused.args[0])}, status_code=503)
 ```
 
-拒绝也被数进 `count.rs`，`/metrics` 里是 `cesium:sessions_refused_total{reason="late"}` 这样的一行。
+A call is told in the same words. `server.py`'s `_error` wraps a refusal in a call's `error` event and marks it `"retryable": true`; the reasons a call ends that are its own doing (`idle`, `session_expired`) are `false`.
 
-## 4 一通电话怎样开始：`calls.py`
+The refusal is also counted in `count.rs`; in `/metrics` it is a line like `cesium:sessions_refused_total{reason="late"}`.
 
-### 4.1 过门，然后响铃
+## 4 How a call begins: `calls.py`
+
+### 4.1 Through the door, then ringing
 
 ```python
-# python/cesium/calls.py，Line.begin
-        if server.max_session_seconds:
+# python/cesium/calls.py, Line.begin (excerpt)
+        if server.max_session_seconds and duplex.paced:
             # A call that may last only so long says only so many frames, and the door owes it only
             # their memory, not a whole window's: a server of short calls holds more of them.
-            sampling["max_new"] = math.ceil(server.max_session_seconds / period)
+            sampling[lm]["max_new"] = math.ceil(server.max_session_seconds / period)
+        # The call keeps the world's pace: its microphone comes a frame a period, and is dated when its first
+        # frame is given.  The lead is the wire's (8 ms to a client beside the engine, measured): an answer is to
+        # be heard by its time, not made by it.  What the model says is dated with the microphone where a frame
+        # of it leaves for every frame heard; where it does not (a model that answers a second with a second of
+        # sound, or with nothing), what it says is due when what it was made of is, and has no clock of its own.
+        beat = Clock(None, 1 / period, lead=period / 8)
+        clocks = {self.source: beat, **({_audio(self.served.duplex_pipeline): beat} if duplex.paced else {})}
         try:
+            # What it may leave unread: `LAG_S` of frames, on each of the streams it reads.
             call = Session(
                 server,
-                server.duplex_pipeline,
-                {lm: ("tokens", prompt)},
-                {lm: sampling},
-                conds={lm: cond},
-                lag=round(LAG_S / period) * len(server.duplex_pipeline.outputs),
+                self.served.duplex_pipeline,
+                prompts,
+                sampling,
+                clocks,
+                conds=conds,
+                lag=round(LAG_S / period) * len(self.served.duplex_pipeline.outputs),
             )
         except Refused as refused:
             # One call more than the server keeps on time is refused here, alone: the calls that
             # are open do not hear of it.  1013, try again later: here, or at another server.
-            await _say(self.ws, _error(refused.args[0]), close=1013)
+            await _say(self.wire, _error(refused.args[0]), close=1013)
             return False
         self.call = call
-        call.line, self.since, self.mic = self.ws, call.began, self.microphone()
+        call.line, self.since, self.mic = self.wire, call.began, self.microphone()
         if not await server.picked_up(call):
             # Let in, and no time found to read its prompt: it is refused after all, as late as
             # a line may ring, and the calls that are talking were not made late for it.
             call.close("late")
             self.call = None
-            await _say(self.ws, _error("late"), close=1013)
+            await _say(self.wire, _error("late"), close=1013)
             return False
 ```
 
-两次拒绝，一个代码。第一次在门口：`Session(...)` 调 `Engine.open`，被拒就抛 `Refused`。第二次在响铃：`picked_up` 等语言模型读完 prompt，最多 `RING_S` 秒，等不到也算 `late`。
+Two refusals, one code. The first is at the door: `Session(...)` calls `Engine.open`, which raises `Refused` when the door says no. The second is while ringing: `picked_up` waits for the language model to read the prompt, at most `RING_S` seconds, and not getting there also counts as `late`.
 
-开头那几行把第 5 章的显存账接上了：服务器设了单通电话的最长时长，就把 `max_new` 设成那么多帧。`kept` 取窗口和「prompt 加 `max_new`」中较小的，所以短电话在门口欠下的页更少，同一张卡能放进更多通。
+`Line` is the same whatever wire the call comes over. A WebSocket is a wire as it is; over WebRTC, `rtc.py` makes the data channel a wire (`Channel`) and gives `Line` two functions of its own: `speak`, which puts the model's voice on an audio track (`Voice`), and `hush`, which drops what that track has not played yet.
 
-`picked_up` 自己不轮询每一通电话：所有在响铃的电话，由一个任务每 10 毫秒一起问引擎一次（`Engine.prompted`）。
+The clocks are made here, with no start (`Clock(None, ...)`): a clock that keeps the world's pace, which the scheduler starts when the call's first frame is given (Section 5.2). `duplex.paced` is what the model says of itself: PersonaPlex says a frame for every frame it hears (`True`), so the clock is on its voice too; MiniCPM-o does not (`False`), so its voice has no clock of its own.
 
-### 4.2 一个节拍
+The first lines connect to Chapter 5's memory account: if the server sets a maximum length for a call, `max_new` is set to that many frames. `kept` takes the smaller of the window and "the prompt plus `max_new`", so a short call owes fewer pages at the door, and the same card lets in more calls. Only a paced model's frames can be counted this way.
+
+`picked_up` does not poll each call itself: one task asks the engine about every ringing call at once, every 10 ms (`Engine.prompted`).
+
+### 4.2 One beat
 
 ```python
-# python/cesium/server.py，Server.beat（节选）
+# python/cesium/server.py, Server.beat (excerpt)
         n = int((time.monotonic() - self.epoch) / period) + 1
         while self.mics:
             await asyncio.sleep(max(0.0, self.epoch + n * period - time.monotonic()))
@@ -204,61 +229,164 @@ async def _refused(_: Request, refused: Refused) -> JSONResponse:
                 pcm, moved = mic.take()
                 if pcm is None:
                     continue
-                if mic.heard == 1:
-                    # The call's clock starts on its first beat: frame f is given at start + f periods and its
-                    # answer is due a period later.  The lead is the wire's (8 ms to a client beside the engine,
-                    # measured): the answer is to be heard by then, not made by then.
-                    date(session, mic, Clock(now + period, 1 / period, lead=period / 8))
-                elif (slipped := round((now + period - mic.clock.start) / period) - (mic.heard - 1)) > 0:
-                    # A beat went without the call ...
-                    date(session, mic, replace(mic.clock, start=mic.clock.start + slipped * period), slipped)
-                ...
+                ...  # where the call's audio is on its clock (`audio_start_ms`), and `frame_early_ms`
+                if mic.shown and now - mic.showed >= SHOWN_S - period / 2:
+                    # What the camera shows goes with the microphone of the moment, the latest of it once a
+                    # second: the model sees a second by the frame that came in it.
+                    pcm, mic.shown, mic.showed = pcm + mic.shown, b"", now
                 given.append((session, source, [(("bytes", pcm), 1)]))
             if given:
-                self.engine.append_all(given)
+                # A call whose clocks this set (its first beat) or moved (a beat went without it) is read
+                # against them from here on.
+                for session, (start, slipped) in self.engine.append_all(given, at=now):
+                    if (call := self.held.get(session)) is not None:
+                        call.dated(start, slipped)
             n = max(n + 1, int((time.monotonic() - self.epoch) / period) + 1)
 ```
 
-这一个循环就是概念篇 4.2 和 4.3 节：
+This one loop is Sections 4.2 and 4.3 of the concept chapter:
 
-- `epoch` 是服务器启动的时刻，节拍是从它起每 `period` 一次。所有电话共用它，不管谁什么时候接通。
-- 每个节拍，从每通电话的 `Mic` 取一帧（`take`），取不到（不到半帧）就跳过这通电话。
-- 第一帧定时钟；之后如果这通电话落后了几个节拍，`slipped` 就是落后的节拍数，时钟往后挪那么多。`date` 同时把时钟交给引擎的 `mic` 和 `mimi_dec.pcm`。
-- 所有电话的帧放进一个列表，`append_all` 在一把锁、一次唤醒里交给引擎，调度器看到的是一百通电话的帧一起来，而不是一百次各来一帧。
-- 最后一行：如果这一轮自己晚了（事件循环被别的事拖住），下一个节拍直接跳到当前时刻之后，不补跑错过的节拍。
+- `epoch` is when the server started, and a beat falls every `period` from it. Every call shares it, whenever each connected.
+- On each beat, one frame is taken from each call's `Mic` (`take`); if there is none (less than half a frame), that call is skipped.
+- For a model that sees, the latest camera frame goes with the microphone frame, once a second (`SHOWN_S`).
+- All calls' frames go into one list, and `append_all` gives them to the engine under one lock and one wake-up, dated by one reading of the clock (`at=now`). The scheduler sees a hundred calls' frames arrive together, not a hundred single frames.
+- `append_all` returns the calls whose clocks this append started or moved, each with the clock's start and the beats it slipped. `Session.dated` records them, so the server's own count of `late` and `slipped` is against the clock the scheduler set.
+- The last line: if this beat was itself late (something else held up the event loop), the next beat jumps to after the current time; missed beats are not run to catch up.
 
-### 4.3 麦克风缓冲
+The server no longer sets a call's clock. In the first version of this course `Server.beat` made a `Clock` at a call's first frame and worked out `slipped` itself; both moved into the scheduler (Section 5.2), which already knows when each frame is given.
 
-`Mic.take` 有一百多行，大部分在处理网络的各种不守时。它的骨架是：
+### 4.3 The microphone buffer
+
+`Mic.take` is about forty-five lines, and most of them handle the network's ways of keeping no time. Its skeleton:
 
 ```python
-# python/cesium/calls.py，Mic.take（骨架）
+# python/cesium/calls.py, Mic.take (skeleton)
+        moved = 0
         if not self.heard:
-            # 第一个节拍：不够一帧的部分在前面补静音
+            # The first beat: what has come is short of a frame, and silence is put before it.
             ...
+            n = min(self.frame, len(self.pcm) - self.margin)
+            moved = self.frame - n
             pcm = bytes(moved) + bytes(self.pcm[:n])
         else:
             over = len(self.pcm) - self.frame  # in hand beyond a frame
             if over < -(self.frame // 2):
-                ...  # 不到半帧：这个节拍没有这通电话，记一次 miss
+                ...  # not half a frame: this beat goes without the call, and a miss is counted
                 return None, 0
             while over - self.margin >= self.frame:  # a whole frame it has no use for: a beat it missed
                 del self.pcm[: self.frame]
                 ...
+            ...  # every 64 beats, what was held at every beat and never needed is let go
             if over < 0:  # short: made up with silence, and what was late is the call's margin from here
                 ...
             n = min(self.frame, len(self.pcm))
             pcm = bytes(self.pcm[:n]) + bytes(self.frame - n)
 ```
 
-三种情况：第一帧补静音对齐；差一点补静音，晚到的部分留作余量（`margin`）；差太多跳过这个节拍。积压了整帧用不上的（客户端一次发来一大段，或者错过了一个节拍），丢掉，不让这通电话越拖越晚。`moved` 记着这一帧和客户端的音频之间错开了多少字节（补的静音减去丢的音频），服务器用它告诉客户端它的音频在时钟上从哪里开始（`audio_start_ms`）。
+Three cases: the first frame is padded with silence to line up; a little short is padded with silence and the late part kept as margin (`margin`); far short skips this beat. A backlog of whole frames it has no use for (the client sent a large burst, or a beat was missed) is dropped, so the call does not fall further and further behind. Every 64 beats (`WINDOW`, five seconds), what the call held beyond its margin at every beat of the window and never needed is dropped too. `moved` counts how many bytes this frame moved against the client's audio (silence put in, less audio dropped); the server uses it to tell the client where its audio starts on the clock (`audio_start_ms`).
 
-## 5 截断：`rewind.rs`
+Over WebRTC the bytes reach `Mic` differently but end up the same. `rtc.py`'s `Ear` puts each decoded Opus frame where its RTP timestamp says, filling a gap before it with silence (up to `HOLE_S`, half a second), so a lost packet has a place and does not move the call. aiortc's own jitter buffer gives nothing after a lost packet until sixteen more have arrived (320 ms); `rtc.py` replaces it with `Prompt`, which gives each packet as it comes.
 
-### 5.1 先检查，再动手
+## 5 Clocks and stopping: the rest of `door.rs`
+
+### 5.1 Who gives, who dates
+
+`Scheduler::append` is what `append_all` calls for each call. After pushing the elements, it asks two things: where the beat of this rate already falls (`beat_of`: the start of the clock of another open session that keeps the world's pace at the same rate), and then `keep_pace`.
+
+### 5.2 `keep_pace`
 
 ```rust
-// core/src/sched/rewind.rs
+// core/src/sched/door.rs (excerpt)
+        let &(_, rate, _) = session.paced.iter().find(|&&(p, ..)| p == s)?;
+        let period = 1e9 / rate;
+        let due = now_ns as f64 + period;
+        let paced = match session.streams[s].clock {
+            None => {
+                let start = due - at as f64 * period;
+                let off = beat.map_or(0.0, |beat| {
+                    let off = (beat as f64 - start).rem_euclid(period);
+                    off - if off >= period / 2.0 { period } else { 0.0 }
+                });
+                Paced {
+                    start_ns: (start + off).max(0.0) as u64,
+                    slipped: 0,
+                }
+            }
+            Some(clock) => {
+                let slipped = ((due - clock.time_ns(at) as f64) / period).round();
+                if slipped < 1.0 {
+                    return None;
+                }
+                Paced {
+                    start_ns: clock.start_ns + (slipped * period) as u64,
+                    slipped: slipped as u64,
+                }
+            }
+        };
+        for &(p, rate, lead_ns) in &session.paced {
+            session.streams[p].clock = Some(Clock {
+                start_ns: paced.start_ns,
+                rate,
+                lead_ns,
+            });
+        }
+        Some(paced)
+```
+
+A position given now is due a period later (`due`). Two cases:
+
+- **No clock yet** (the first frame): the clock starts so that position `at` is due at `due`. If other calls of this rate keep a beat, the start is moved to the nearest point on it, by half a period at most; for a call the server gives on the beat, that is next to nothing.
+- **A clock already**: compare when this position is due now with when the clock says it is due. If that is a whole beat or more (`slipped >= 1`), the call's frame came late enough that a beat went without it, and the clock moves forward by those whole beats. Otherwise nothing changes.
+
+Either way, every paced stream of the session gets the same start, each with its own rate and lead: for PersonaPlex, `mic` and `mimi_dec.pcm`. `session.paced` is filled by `Scheduler::pace`, which the binding (`py.rs`) calls at `open` for each clock that has no start.
+
+### 5.3 Stopping a turn: `close` and `stop`
+
+A MiniCPM-o call's `response.cancel` reaches `Line.cancel`:
+
+```python
+# python/cesium/calls.py, Line.cancel (excerpt)
+        self.server.engine.close(self.call.id, _audio(self.served.duplex_pipeline))
+        self.hush()
+        await self.wire.send_text(json.dumps({"type": "response.cancelled"}))
+```
+
+`_audio` is the pipeline's last output, `flow.pcm`. `Line.take` only calls `cancel` for a model that is not paced; to PersonaPlex, `response.cancel` is answered `not_supported` with the reason in `NOT_DONE`.
+
+`Engine.close` calls `Scheduler::close`. On a stream the client gives, it means nothing more comes; on a stream the client reads, it calls `stop`:
+
+```rust
+// core/src/sched/door.rs (excerpt)
+    fn stop(&mut self, id: SessionId, s: usize) {
+        let session = self.sessions.get_mut(&id).unwrap();
+        let Some(n) = session.pipeline.writer(s) else {
+            return;
+        };
+        if session.pipeline.nodes[n].outputs[0] != s {
+            if session.streams[s].closed().is_none() {
+                session.streams[s].close();
+                session.nodes[n].cut();
+            }
+            return;
+        }
+        let input = session.pipeline.nodes[n].inputs.first().copied();
+        if let Some(i) = input {
+            self.stop(id, i);
+        }
+        ...  // the writer skips the rest of its input's stretch, and its outputs close
+    }
+```
+
+`stop` walks up the pipeline from the stream the client closed. For each writer whose first output this is, it first stops the writer's input, then has the writer skip what it has not read of the input's stretch and close its outputs. When it reaches a stream that is a node's second output, it closes that stream and tells the node (`cut`), and stops there. For `flow.pcm`: `flow` and then `speech` stop; `omni.hidden` is `omni`'s second output, so it closes and `omni` is told at its next step (`StepKind::Autoregressive::cut`). The backbone ends its turn as it would have ended one itself and keeps reading the microphone. A node that reads nothing, or whose input has ended, has nothing to begin again with, and finishes.
+
+Nothing is rolled back and no page is recomputed. That is why `stop` works where `truncate` cannot: `omni` writes two streams.
+
+## 6 Truncation: `rewind.rs`
+
+### 6.1 Check first, then act
+
+```rust
+// core/src/sched/rewind.rs (excerpt)
     pub fn truncate(&mut self, id: SessionId, s: usize, pos: u64) -> Result<(), String> {
         let session = self.sessions.get(&id).ok_or("unknown session")?;
         let n = session
@@ -271,17 +399,12 @@ async def _refused(_: Request, refused: Refused) -> JSONResponse:
         Ok(())
     }
 
+    /// Whether node `n` and everything downstream of it can be rewound.
     fn rewindable(session: &Session, n: usize) -> Result<(), String> {
         if session.pipeline.nodes[n].outputs.len() > 1 {
             return Err("cannot truncate a node that writes more than one stream".into());
         }
-        match &session.nodes[n] {
-            NodeState::Autoregressive(node) if !node.restartable() => {
-                return Err("cannot truncate a node that reads pages".into())
-            }
-            NodeState::Denoise(_) => return Err("cannot truncate a denoising node".into()),
-            _ => {}
-        }
+        session.nodes[n].rewindable()?;
         session
             .pipeline
             .downstream(n)
@@ -289,38 +412,65 @@ async def _refused(_: Request, refused: Refused) -> JSONResponse:
     }
 ```
 
-客户端给的流不能截断：它没有写者可以退。`rewindable` 递归地检查写者和每个下游节点，全部通过才开始改。这让截断是原子的：要么整条流水线一起退，要么什么都不变。
+A stream the client gives cannot be truncated: it has no writer to roll back. `rewindable` checks the writer and every downstream node recursively, and changes start only if all pass. This makes truncation atomic: either the whole pipeline rolls back together, or nothing changes.
 
-### 5.2 一层一层地退
+What a node itself can do is asked of the node (`NodeState::rewindable` in `node.rs`), which is how the scheduler's parts ask a node anything since `node.rs` was added:
 
 ```rust
+// core/src/sched/node.rs (excerpt)
+    pub(super) fn rewindable(&self) -> Result<(), String> {
+        match &self.0 {
+            Way::Autoregressive(node) if !node.restartable() => {
+                Err("cannot truncate a node that reads pages".into())
+            }
+            Way::Denoise(_) => Err("cannot truncate a denoising node".into()),
+            _ => Ok(()),
+        }
+    }
+```
+
+`restartable` is true for an autoregressive node that reads no stream (`self.reading.is_none()` in `autoregressive.rs`).
+
+### 6.2 Rolling back layer by layer
+
+```rust
+// core/src/sched/rewind.rs (excerpt)
     fn rewind(&mut self, id: SessionId, n: usize, pos: u64) {
-        // ……窗口节点：先问清楚保留的输出是用多少输入做出来的（window_in）
+        let session = self.sessions.get_mut(&id).unwrap();
+        let spec = self.steppers[session.steppers[n]].spec.clone();
+        let main = session.pipeline.nodes[n].outputs[0];
+        // What a window read to make the positions it keeps, by what it has made so far: asked before they go.
+        let made_of = session.nodes[n].made_of(&spec, &session.streams[main], pos);
         let dropped = session.streams[main].truncate(pos);
         let head = session.streams[main].head();
+        session.lives[n] += 1;
         self.release_elements(dropped);
-        match (&mut session.nodes[n], spec.advance) {
-            (NodeState::Autoregressive(node), _) => node.rewind(head, &spec, &mut self.arena),
-            (NodeState::Window(node), Advance::Window { stride, .. }) => {
-                let (reader, input) = input_reader(&session.pipeline, n);
-                node.rewind(made_of, stride, &mut session.streams[input], reader);
-            }
-            ...
-        }
-        // 每个下游节点：上游退到 head，它自己的输出退到哪里（window_out），递归
+        ...  // the stream the node reads, if it reads one, and its reader of it
+        session.nodes[n].rewind(head, made_of, &spec, &mut self.arena, input, reader);
+        let downstream: Vec<(usize, u64)> = session
+            .pipeline
+            .downstream(n)
+            .map(|m| {
+                let spec = &self.steppers[session.steppers[m]].spec;
+                let main = &session.streams[session.pipeline.nodes[m].outputs[0]];
+                let out = session.nodes[m].made_from(spec, main, head);
+                (m, out)
+            })
+            .collect();
         for (m, out) in downstream {
             self.rewind(id, m, out);
         }
     }
 ```
 
-三步：截断这个节点的输出流，把被截掉的元素里的页还回去（第 5 章）；让节点自己退；对每个下游节点，算出它的输出要退到哪里，递归。注意截断后用的是流的 `head` 而不是 `pos`：第 2 章讲过，跨过截断点的元素整个被丢掉，所以实际退到的位置可能比 `pos` 更早。
+Three steps: truncate this node's output stream and return the pages in the dropped elements (Chapter 5); let the node roll itself back; for each downstream node, work out where its own output must roll back to (`made_from`), and recurse. Note that after truncating it uses the stream's `head`, not `pos`: as Chapter 2 explained, an element that spans the truncation point is dropped whole, so the actual position rolled back to may be earlier than `pos`. `lives[n]` counts a new life of the node, so a step already in flight for its old life is not taken for this one.
 
-### 5.3 两种节点怎样退
+### 6.3 How the two kinds of node roll back
 
-自回归节点（`Autoregressive::rewind`）：
+An autoregressive node (`Autoregressive::rewind`):
 
 ```rust
+// core/src/sched/autoregressive.rs (excerpt)
         // Output position p is generated token p.
         let prompt = tokens.len() - *generated as usize;
         let keep = prompt + head as usize;
@@ -334,13 +484,27 @@ async def _refused(_: Request, refused: Refused) -> JSONResponse:
             *num_computed_tokens = 0;
             ...
         }
+        let (class, tpp) = spec.kv();
+        if *num_computed_tokens < *base || (spec.keep_prompt && *base > 0) {
+            // Before what a context bound kept, or into a table that is no longer one run of positions: from
+            // the start again.
+            *num_computed_tokens = 0;
+            *base = 0;
+            ...
+        }
+        let need = num_computed_tokens.div_ceil(tpp as usize) - *base / tpp as usize;
+        *indexed = (*indexed).min(need);
+        for p in pages.drain(need..) {
+            arena.free(class, p);
+        }
 ```
 
-输出流上的第 p 个位置就是第 p 个生成的 token，所以保留 prompt 加上 `head` 个 token；哈希链截到对应的页；已计算位置数退到保留的最后一个 token 之前，它会被重算一遍。有递归状态的从头算。KV 页只留到已计算位置需要的那么多，其余还回去。
+Position p of the output stream is the p-th generated token, so it keeps the prompt plus `head` tokens; the hash chain is cut to the matching pages; the count of computed positions goes back to before the last kept token, which is computed again. A node with recurrent state starts over. A node with a sliding window (`base` is where its page table starts) that is rolled back to before what its window kept also starts over, and so does one that keeps its prompt beside the window once the window has moved (`keep_prompt`): its table is no longer one run of positions. KV pages are kept only as far as the computed positions need, and the rest go back to the arena.
 
-窗口节点（`Window::rewind`）：
+A window node (`Window::rewind`):
 
 ```rust
+// core/src/sched/window.rs (excerpt)
     pub(super) fn rewind(&mut self, made_of: u64, stride: u64, input: &mut Stream, reader: usize) {
         let held = if input.head() < self.consumed {
             input.head() / stride * stride
@@ -348,70 +512,79 @@ async def _refused(_: Request, refused: Refused) -> JSONResponse:
             self.consumed
         };
         self.consumed = held.min(made_of);
+        // The stretches it has read through are those that ended by there; it is in the one after.
+        self.stretch = input.stretches_by(self.consumed);
+        self.start = match self.stretch {
+            0 => 0,
+            i => input
+                .stretch_end(i - 1)
+                .expect("counted among those that ended"),
+        };
         input.reread(reader, self.consumed);
         self.done = false;
     }
 ```
 
-`made_of` 是「保留的输出是用多少输入做出来的」（`window_in`）。窗口退到那里，把自己在输入流上的游标拨回去（`reread`），下一步从那里重新读。如果上游也被截断了、输入流比它读到的还短，就退到上游 `head` 所在那一步的起点。
+`made_of` is "how much input the kept output was made from" (`made_of` in `node.rs`, which asks the window). The window goes back there and moves its cursor on the input stream back (`reread`), so the next step reads from there again. If the upstream was truncated too and the input stream is now shorter than what it had read, it goes back to the start of the step that the upstream `head` falls in. The middle lines are new since the first version of this course: a stream may close and open again (Section 5.3), so the window also works out which stretch of its input it is in after rolling back, and where that stretch starts.
 
-## 6 跑一跑：门和截断
+## 7 Run it: the door and truncation
 
-`docs/zero-to-cesium/code/door_and_truncate.py` 用三个不做数学的 stepper：第 2 章的 `count` 和 `tenfold`，加一个像 `mimi_enc` 那样一步编码一帧、交出一页的 `enc`。
+`docs/zero-to-cesium/code/door_and_truncate.py` uses three steppers that do no math: `count` and `tenfold` from Chapter 2, and `enc`, which encodes one frame a step and hands over a page, like `mimi_enc`.
 
 ```bash
 python docs/zero-to-cesium/code/door_and_truncate.py
 ```
 
-输出：
+Output:
 
 ```text
-== 门：会话数 ==
-  第 1 个回答： 打开
-  第 2 个回答： 打开
-  第 3 个回答： 拒绝：sessions
+== The door: how many sessions ==
+  answer 1: opened
+  answer 2: opened
+  answer 3: refused: sessions
 
-== 门：外界喂着的会话，先算显存 ==
-  第 1 通电话： 打开
-  第 2 通电话： 打开
-  第 3 通电话： 拒绝：memory
-  一个回答（输入是全的，不算账）： 打开
-  关门以后： 拒绝：closing
+== The door: a session the world feeds is counted for memory first ==
+  call 1: opened
+  call 2: opened
+  call 3: refused: memory
+  an answer (its input is whole, not counted): opened
+  after the door is shut: refused: closing
 
-== 截断：count 的话从第 2 个位置截掉，tenfold 跟着退 ==
-  截断前 count.text    收到 (位置, 内容)：[(0, [4]), (1, [5]), (2, [6]), (3, [7]), (4, [8])]
-  截断前 tenfold.audio 收到 (位置, 内容)：[(0, [40, 50]), (2, [60, 70])]
-  截断后 count.text    收到 (位置, 内容)：[(2, [105]), (3, [205]), (4, [305]), (5, [405])]
-  截断后 tenfold.audio 收到 (位置, 内容)：[(2, [1050, 2050]), (4, [3050, 4050])]
+== Truncation: count is cut back to position 2, and tenfold rolls back with it ==
+  before count.text    got (position, data): [(0, [4]), (1, [5]), (2, [6]), (3, [7]), (4, [8])]
+  before tenfold.audio got (position, data): [(0, [40, 50]), (2, [60, 70])]
+  after  count.text    got (position, data): [(2, [105]), (3, [205]), (4, [305]), (5, [405])]
+  after  tenfold.audio got (position, data): [(2, [1050, 2050]), (4, [3050, 4050])]
 
-== 截断：写两条流的节点不能截 ==
-  拒绝： cannot truncate a node that writes more than one stream
-  被拒的截断什么也没改：会话照常说完 [4, 5, 6, 7]
+== Truncation: a node that writes two streams cannot be truncated ==
+  refused: cannot truncate a node that writes more than one stream
+  the refused truncation changed nothing: the session said all of [4, 5, 6, 7]
 ```
 
-**会话数。** `Engine(..., sessions=2)`，第三个以 `sessions` 被拒。三个都是回答，不是外界喂着的，后两本账根本没算。
+**Sessions.** `Engine(..., sessions=2)`, and the third is refused with `sessions`. All three are answers, not sessions the world feeds, so the other two accounts are never taken. None of these steppers keeps slots, so the bound is `sessions` alone.
 
-**显存。** arena 是 4 块、每块 16 页，一共 64 页。一通电话的 `enc.codes` 缓冲是 24，`owed` 给它记 24 页：两通 48 页，放得下；三通 72 页，放不下，以 `memory` 被拒。一个回答在同一个 arena 上照样打开：它的输入是全的，`fed` 为假，显存的账跳过。三通电话此刻一页都还没用，门拒绝的是它们**最多可能要**的页。
+**Memory.** The arena is 4 chunks of 16 pages each, 64 pages in all. A call's `enc.codes` buffer is 24, and `owed` counts 24 pages for it: two calls are 48 pages, which fit; three are 72, which do not, and the third is refused with `memory`. An answer still opens on the same arena: its input is whole, `fed` is false, and the memory account is skipped. The three calls have not used a single page yet; what the door refuses is the pages they **may need at most**.
 
-**关门。** `Engine.shut()` 以后，任何会话都以 `closing` 被拒，无论它要什么。
+**Shutting the door.** After `Engine.shut()`, every session is refused with `closing`, whatever it needs.
 
-**截断。** 客户端同时读 `count.text` 和 `tenfold.audio`。截断前，`count` 说到了第 4 个位置，`tenfold` 交出了 `[0, 2)` 和 `[2, 4)`。在第 2 个位置截断 `count.text`：`count` 保留 `[4, 5]`，把 5 重算一遍拿回 logits，接着说；我们在这时把步长改成 100，所以新说的是 105、205……`tenfold` 的 `[2, 4)` 是用 `count` 的第 2、3 个位置做的，跟着作废，它从 `count.text` 的第 2 个位置重新读。`[0, 2)` 只用到截断点之前的位置，保留。
+**Truncation.** The client reads both `count.text` and `tenfold.audio`. Before the truncation, `count` has said up to position 4, and `tenfold` has handed over `[0, 2)` and `[2, 4)`. Truncating `count.text` at position 2: `count` keeps `[4, 5]`, computes 5 again to get its logits back, and goes on; at this point the script changes the step to 100, so what it says next is 105, 205, and so on. `tenfold`'s `[2, 4)` was made from `count`'s positions 2 and 3, so it is discarded with them, and `tenfold` reads `count.text` again from position 2. `[0, 2)` used only positions before the truncation point, and is kept.
 
-客户端收到了第 2、3、4 个位置两次。截断前交出的那一份，由调用截断的一方负责丢掉：引擎不为截断发事件。
+The client received positions 2, 3 and 4 twice. The copy handed over before the truncation is for the caller of the truncation to drop: the engine sends no event for a truncation.
 
-**被拒的截断。** 一个写 `text` 和 `hidden` 两条流的 `count`，截断被 `rewindable` 拒绝；会话照常说完了 4、5、6、7，什么都没被改动。
+**The refused truncation.** A `count` that writes two streams, `text` and `hidden`, has its truncation refused by `rewindable`; the session goes on to say 4, 5, 6 and 7, and nothing was changed.
 
-## 7 mini-cesium：门
+## 8 mini-cesium: the door
 
-mini-cesium 的门只有会话数和时间两本账（它没有交页的 stepper，显存的账就省了）：
+mini-cesium's door has only two accounts, sessions and time (none of its steppers hands over pages, so there is no memory account):
 
 ```python
-# docs/zero-to-cesium/code/mini_cesium.py，Scheduler.open（节选）
+# docs/zero-to-cesium/code/mini_cesium.py, Scheduler.open (excerpt)
         if self.max_sessions is not None and len(self.sessions) >= self.max_sessions:
             raise Refused("sessions")
         ...
-        if self._fed(session):
-            # 外界还在喂的会话（一通电话）不能等：预测加上它以后，一轮里每个 stepper 各跑一步，还赶不赶得上一拍。
+        if self._fed(session) and clocks:  # no clock, no beat, and nothing can be late
+            # A session the world still feeds (a call) cannot wait: predict whether, with it, a round of one step
+            # per stepper still fits in a beat.
             beat = min(1 / c.rate - c.lead for c in clocks.values())
             if (round_ := self._round(session)) is not None and round_ + GUARD > beat:
                 raise Refused("late")
@@ -427,41 +600,46 @@ mini-cesium 的门只有会话数和时间两本账（它没有交页的 stepper
         for name in {n.stepper for n in extra.pipeline.nodes}:
             t = self.cost[name].predict(rows[name], rows[name])
             if t is None:
-                return None  # 没见过样本就预测不了：只能放进来
+                return None  # no samples yet, so no prediction: it can only be let in
             total += t
         return total
 ```
 
-`demo()` 的最后一个实验先让代价模型见过样本（`warm`），然后一通接一通地开电话，直到门说不：
+Two simplifications against the real door: the beat assumes every reader takes one position a step, and the round adds up every stepper, as if they all ran on one worker. Real cesium takes the longest worker's sum, so for a pipeline with a stepper on a worker of its own, mini-cesium's door is the more cautious of the two.
+
+The last experiment in `demo()` first gives the cost models samples (`warm`), then opens one call after another until the door says no:
 
 ```text
-== 门：一通会让大家都迟到的电话，不让进 ==
-开了 133 通，第 134 通被拒绝，原因：late
+== The door: a call that would make everyone late is not let in ==
+opened 133 calls; call 134 was refused: late
 ```
 
-mini-cesium 的三个假模型一步的时长随行数线性增长，三步加起来是 22 毫秒加每通 0.3 毫秒。节拍是 80 毫秒减去 10 毫秒提前量，即 70 毫秒；一轮加 8 毫秒余量不能超过它，所以一轮最多 62 毫秒。133 通时一轮约 61.9 毫秒，还放得进；第 134 通让它超过 62 毫秒，门说不。截断在 mini-cesium 里是 `Scheduler.truncate` 和 `_rewind`，第 2 章的 mini 对照已经读过；它没有 `rewindable` 的检查，这是第 7 章的一道测试题。
+mini-cesium's three fake models take a step whose time grows linearly with the rows; the three steps add up to 22 ms plus 0.3 ms per call. The beat is 80 ms less the 10 ms lead, 70 ms; a round plus the 8 ms margin may not exceed it, so a round may take at most 62 ms. At 133 calls a round is about 61.9 ms, which still fits; the 134th pushes it past 62 ms, and the door says no. Truncation in mini-cesium is `Scheduler.truncate` and `_rewind`, which the mini comparison in Chapter 2 already read; it has no `rewindable` check, which is an exercise in Chapter 7.
 
-## 8 总结与测试题
+## 9 Summary and quiz
 
-### 8.1 课程总结
+### 9.1 Summary
 
-`admit` 按关门、会话数、显存、时间的顺序检查，后两个只对 `fed` 的会话，都在「新会话进来以后」的世界里算；`beat` 是客户端给的、有时钟的流上读者一步的位置数除以速率减提前量，取最小；`round` 是新会话流经的每个 stepper 带上所有没结束节点的一步的预测之和，任何一个预测不了就不算。拒绝从 `Refusal` 变成 `Refused`，HTTP 是 503 加 OpenAI 错误对象，电话是 `error` 加 1013，并被数进 `/metrics`。`Line.begin` 先过门再响铃，两次拒绝都可能是 `late`；单通电话的时长上限通过 `max_new` 缩小门的显存账。`Server.beat` 是所有电话共用的一个循环：每个节拍从每个 `Mic` 取一帧，第一帧定时钟，落后了就挪时钟并记 `slipped`，所有帧用 `append_all` 一次交给引擎。`truncate` 先用 `rewindable` 递归检查，再由 `rewind` 一层层地退：截断输出、还页、节点自己退、下游按换算后的位置递归。自回归节点保留 prompt 加 `head` 个 token 并重算最后一个，窗口节点把输入游标拨回产出保留位置的那一步。
+`admit` checks the shut door, the number of sessions, memory and time, in that order; the last two only for `fed` sessions, and both in the world "after the new session comes in". `room` bounds the number of sessions by what the door was told to hold and by the fewest slots of any stepper. `beat` is, for a stream the client gives with a clock, the positions its reader takes a step divided by the rate, less the lead, the smallest of them; `round` is the predicted step of every stepper the new session runs through, with every unfinished node in it, summed per worker, the longest worker's sum; if any stepper cannot predict, the account is not taken. A refusal goes from `Refusal` to `Refused`; over HTTP it is a 503 with an OpenAI error object, on a call an `error` and a close with 1013, and it is counted in `/metrics`. `Line.begin` makes the call's clocks with no start, passes the door, then rings; both refusals can be `late`; a maximum call length shrinks the door's memory account through `max_new`. `Server.beat` is one loop shared by all calls: on each beat it takes a frame from each `Mic` and gives them all to the engine at once with `append_all`; the scheduler's `keep_pace` starts each call's clocks at its first frame, on the beat of the calls already open, and moves them by whole beats when a frame came a beat late, returning `slipped`. `response.cancel` on a model that takes turns closes the stream of its voice, and `stop` ends the turn up to the node whose second output it reaches, which is told with `cut`; nothing is rolled back. `truncate` first checks recursively with `rewindable`, then `rewind` rolls back layer by layer: truncate the output, return its pages, let the node roll itself back, recurse into each downstream node at its converted position. An autoregressive node keeps the prompt plus `head` tokens and recomputes the last one, or starts over where its window or recurrent state cannot be rolled back; a window node moves its input cursor back to the step that made the kept positions.
 
-### 8.2 测试题
+### 9.2 Quiz
 
-1. `admit` 为什么先查 `closing` 和 `sessions`，再查显存和时间？如果顺序反过来，`/metrics` 里的拒绝理由会有什么不同？
-2. 一个会话有两条客户端给的、有时钟的流：麦克风每秒 12.5 帧、由 `stride` 1 的窗口读，摄像头每秒 2 帧、由 `stride` 1 的窗口读，提前量都是 0。它的节拍是多少？
-3. `round` 只对新会话流经的 stepper 求和。如果服务器上还有另一种流水线的会话，用着别的 stepper，它们会不会因为新会话变晚？门看得到吗？
-4. `door_and_truncate.py` 的显存实验里，如果把 `enc.codes` 的缓冲从 24 改成 16，门会放进几通电话？
-5. `Server.beat` 的最后一行为什么是 `max(n + 1, ...)`，而不是 `n + 1`？
-6. 截断实验里，如果在第 3 个位置截断 `count.text`，`tenfold.audio` 会退到哪里？为什么？
-7. `Autoregressive::rewind` 为什么要截断 `hashes`？如果不截，被抢占后重新开始的会话可能会怎样？
+1. Why does `admit` check `closing` and `sessions` before memory and time? If the order were reversed, how would the reasons in `/metrics` differ?
+2. A session has two streams the client gives, both with clocks: a microphone at 12.5 frames a second read by a window with `stride` 1, and a camera at 2 frames a second read by a window with `stride` 1, both with a lead of 0. What is its beat?
+3. `round` adds up only the steppers the new session runs through. If the server also has sessions of another pipeline, on other steppers but on the same worker, can they be made late by the new session? Does the door see it?
+4. In the memory experiment of `door_and_truncate.py`, if the buffer of `enc.codes` were 16 instead of 24, how many calls would the door let in?
+5. Why is the last line of `Server.beat` `max(n + 1, ...)` and not `n + 1`?
+6. `keep_pace` moves a new clock to the nearest point on the beat of the open calls of the same rate. What would go wrong for holding batches (Chapter 4) if it did not?
+7. Why can `stop` end a MiniCPM-o turn at `omni.hidden` when `truncate` would refuse `omni`?
+8. In the truncation experiment, if `count.text` were truncated at position 3, where would `tenfold.audio` roll back to? Why?
+9. Why does `Autoregressive::rewind` truncate `hashes`? If it did not, what might happen to a session that is preempted and restarted afterwards?
 
-## 参考资料
+## References
 
-- [cesium `core/src/sched/door.rs`、`rewind.rs`、`window.rs`](https://github.com/justkyriecai/cesium/tree/main/core/src/sched)
+- [cesium `core/src/sched/door.rs`, `rewind.rs`, `node.rs`, `window.rs`](https://github.com/justkyriecai/cesium/tree/main/core/src/sched)
 - [cesium `python/cesium/calls.py`](https://github.com/justkyriecai/cesium/blob/main/python/cesium/calls.py)
 - [cesium `python/cesium/server.py`](https://github.com/justkyriecai/cesium/blob/main/python/cesium/server.py)
+- [cesium `python/cesium/rtc.py`](https://github.com/justkyriecai/cesium/blob/main/python/cesium/rtc.py)
 - [cesium `docs/serving/production.md`](https://github.com/justkyriecai/cesium/blob/main/docs/serving/production.md)
 - [OpenAI Realtime API](https://platform.openai.com/docs/guides/realtime)
-- [IANA WebSocket 关闭码注册表（1013 Try Again Later）](https://www.iana.org/assignments/websocket/websocket.xhtml)
+- [IANA WebSocket close code registry (1013 Try Again Later)](https://www.iana.org/assignments/websocket/websocket.xhtml)

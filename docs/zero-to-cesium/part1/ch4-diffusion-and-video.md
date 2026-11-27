@@ -1,32 +1,32 @@
-# 第 4 章 扩散模型与视频生成
+# Chapter 4 Diffusion and Video
 
-语言模型和语音模型都是一个位置一个位置往前推的。图像和视频换了一种生成方式：先有一整块噪声，再一步一步把它去噪成画面，每一步处理的都是整张图、整段视频。步数是事先定好的，一步的代价可能是几秒钟。
+Language models and speech models advance a position at a time. Images and video are generated another way: you start from a whole block of noise and denoise it into a picture step by step, and every step works on the whole image or the whole video. The number of steps is fixed in advance, and one step can cost seconds.
 
-这一章讲扩散模型的基本原理，从图像讲到视频，再讲这种生成方式对推理系统意味着什么。读完之后你会发现，扩散模型和自回归模型差别很大，但放在一个调度器里并不别扭：去噪的一步就是一步，和 decode 的一步、声码器的一步一样，都可以排进同一张时间表。
+This chapter covers the basic principles of diffusion models, from images to video, and then what this way of generating means for an inference system. By the end you will see that diffusion models are very different from autoregressive ones, yet they sit naturally in one scheduler: a denoising step is a step, like a decode step or a vocoder step, and all of them go into the same timetable.
 
-## 1 本章学习目标
+## 1 Learning objectives
 
-完成本章学习后，你将能够：
+After this chapter you will be able to:
 
-1. 说明扩散模型怎样从噪声一步步生成图像，什么是潜空间和 VAE。
-2. 描述 DiT 的结构，解释无分类器引导为什么会让 batch 翻倍。
-3. 说明视频生成比图像贵在哪里，一步的代价为什么随视频长度超线性增长。
-4. 对比扩散模型和自回归模型的推理形状：步数、状态、批处理。
-5. 解释「按步调度」和「边解码边播放」怎样改善一段视频的等待时间。
+1. Explain how a diffusion model generates an image from noise step by step, and what a latent space and a VAE are.
+2. Describe the structure of a DiT, and explain why classifier-free guidance doubles the batch.
+3. Explain what makes video dearer than images, and why the cost of a step grows faster than linearly with the length of the video.
+4. Compare the inference shapes of diffusion and autoregressive models: steps, state and batching.
+5. Explain how scheduling by step and playing while decoding shorten the wait for a video.
 
-## 2 去噪：从噪声到图像
+## 2 Denoising: from noise to an image
 
-### 2.1 扩散的直觉
+### 2.1 The intuition of diffusion
 
-往一张图上一点点加高斯噪声，加够了步数，它就变成了纯噪声。扩散模型学的是反过来的事：给它一张带噪声的图和当前的噪声强度，它预测出噪声（或者预测从噪声指向图像的方向），从而去掉一点噪声。生成时从纯噪声出发，反复去噪若干步，最后得到一张图。3Blue1Brown 和 Welch Labs 合作的 [But how do AI images and videos actually work?](https://www.youtube.com/watch?v=iv-5mZ_9CPY) 把这个过程画了出来，是建立直觉最快的方式。
+Add Gaussian noise to an image a little at a time, and after enough steps it becomes pure noise. A diffusion model learns the reverse: given a noisy image and the current noise level, it predicts the noise (or the direction from noise towards the image), and so removes a little of the noise. To generate, it starts from pure noise and denoises it over a number of steps until it has an image. [But how do AI images and videos actually work?](https://www.youtube.com/watch?v=iv-5mZ_9CPY), by 3Blue1Brown with Welch Labs, draws this process and is the fastest way to build the intuition.
 
-步数是生成质量和速度之间的旋钮。早期的 DDPM 要上千步，DDIM 把它降到几十步。流匹配（flow matching）和整流（rectified flow）让模型学习从噪声到图像尽量直的路径，路径越直，少量的步数就能走完。现在常见的图像和视频模型用 30 到 50 步；经过步数蒸馏的模型可以压到 4 步甚至 1 步。想看这些做法背后的数学，Lilian Weng 的 [What are Diffusion Models?](https://lilianweng.github.io/posts/2021-07-11-diffusion-models/) 从 DDPM 一路推到 DDIM 和潜空间扩散；Sander Dieleman 的 [Perspectives on diffusion](https://sander.ai/2023/07/20/perspectives.html) 把同一个模型看成自编码器、ODE、流等好几种东西，读完会明白为什么步数可以这样省；Hugging Face 的 [The Annotated Diffusion Model](https://huggingface.co/blog/annotated-diffusion) 用 PyTorch 一行一行写了一个。
+The number of steps is the knob between quality and speed. The early DDPM took a thousand steps; DDIM brought that down to a few dozen. Flow matching and rectified flow teach the model a path from noise to image that is as straight as possible, and the straighter the path, the fewer steps it takes to travel. Common image and video models today use 30 to 50 steps; models with step distillation can get down to 4 steps or even 1. For the mathematics behind these methods, Lilian Weng's [What are Diffusion Models?](https://lilianweng.github.io/posts/2021-07-11-diffusion-models/) derives everything from DDPM through DDIM to latent diffusion; Sander Dieleman's [Perspectives on diffusion](https://sander.ai/2023/07/20/perspectives.html) looks at the same model as an autoencoder, an ODE, a flow and several other things, and after it you will see why the steps can be cut like this; Hugging Face's [The Annotated Diffusion Model](https://huggingface.co/blog/annotated-diffusion) writes one in PyTorch line by line.
 
-### 2.2 潜空间与 VAE
+### 2.2 Latent space and the VAE
 
-直接在像素上去噪太贵：一张 256×256 的彩色图有近 20 万个数。现代扩散模型先用一个**变分自编码器**（VAE）把图像压到**潜空间**，长宽各缩小 8 倍，在那里去噪，最后用 VAE 的解码器还原成像素。DiT-XL/2 的 256×256 模型，潜变量只有 32×32×4 个数。
+Denoising directly in pixels is too dear: a 256×256 colour image has nearly 200,000 numbers. Modern diffusion models first use a **variational autoencoder** (VAE) to compress the image into a **latent space**, 8 times smaller in each of height and width, denoise there, and finally turn the result back into pixels with the VAE's decoder. For DiT-XL/2's 256×256 model, the latent is only 32×32×4 numbers.
 
-所以一次图像生成是两个模型：去噪网络跑几十步，VAE 解码器在最后跑一次。在 cesium 里这是一条两个节点的流水线：
+So generating an image takes two models: the denoising network runs dozens of steps, and the VAE decoder runs once at the end. In cesium this is a pipeline of two nodes:
 
 ```text
 dit                      -> dit.latents
@@ -36,117 +36,117 @@ outputs  vae.image
 
 ### 2.3 DiT
 
-去噪网络最早是 U-Net。**DiT**（Diffusion Transformer）把潜变量切成小块（patch），每块当作一个 token，用 Transformer 处理。时间步和条件（类别或者文字）通过自适应归一化（AdaLN）注入每一层。DiT 证明了扩散模型和语言模型一样，规模越大效果越好，现在的图像和视频模型基本都是 DiT 的变体。
+The first denoising networks were U-Nets. **DiT** (Diffusion Transformer) cuts the latent into small patches, treats each patch as a token, and processes them with a Transformer. The timestep and the condition (a class or a text) are injected into every layer through adaptive normalization (AdaLN). DiT showed that diffusion models, like language models, get better as they get bigger, and today's image and video models are nearly all variants of it.
 
-DiT 里的 attention 没有因果掩码：每个 patch 看所有 patch。这和语言模型的一个重要区别是，**每一步都要重新处理全部 token**，没有 KV cache 可以复用。
+Attention in a DiT has no causal mask: every patch looks at every patch. An important difference from a language model follows: **every step processes all the tokens again**, and there is no KV cache to reuse.
 
-大部分扩散模型还会用**无分类器引导**（classifier-free guidance，CFG）：每一步同时算一次带条件和一次不带条件的预测，按一个系数把两者外推，让结果更贴合条件。代价是每步的计算翻倍，在实现上通常是把 batch 复制一份。
+Most diffusion models also use **classifier-free guidance** (CFG): every step computes one prediction with the condition and one without, and extrapolates from the two by a coefficient so that the result follows the condition more closely. The price is twice the compute per step, which implementations usually pay by duplicating the batch.
 
-## 3 视频
+## 3 Video
 
-### 3.1 时空潜变量
+### 3.1 Spatio-temporal latents
 
-视频是一叠帧。视频 VAE 除了在长宽上压缩，也在时间上压缩，几帧合成一帧潜变量。即便如此，一段视频的 token 数也很惊人：几秒钟的高清视频，切成 patch 后是几万到几十万个 token，而每一步的 attention 都要在所有 token 之间两两计算，代价随 token 数的平方增长。
+A video is a stack of frames. A video VAE compresses in time as well as height and width, merging several frames into one latent frame. Even so, a video has a startling number of tokens: a few seconds of high-definition video is tens to hundreds of thousands of tokens once cut into patches, and every step's attention compares all of them in pairs, so its cost grows with the square of the number of tokens.
 
-MiniMax-H3 是一个同时生成画面和声音的视频模型：24 fps 的视频加上 32 kHz 的立体声，长度 5 到 15 秒，画面和声音的潜变量在同一个去噪过程里一起生成。cesium 在 bench 里给出了它的实测数字（1344×768，50 步）：
+MiniMax-H3 is a video model that generates picture and sound together: 24 fps video with 32 kHz stereo, 5 to 15 seconds long, the latents of picture and sound generated together in one denoising process. cesium's bench gives its measured numbers (1344×768, 50 steps):
 
-| | 5 秒（124 帧） | 15 秒（345 帧） |
+| | 5 s (124 frames) | 15 s (345 frames) |
 |---|---|---|
-| 一步，四张 H200 | 1.44 s | 7.71 s |
-| 从提示词到 mp4，一张 H200 | 331 s | |
-| 从提示词到 mp4，四张 H200 | 73.9 s | 397.8 s |
+| A step, four H200s | 1.44 s | 7.71 s |
+| Prompt to mp4, one H200 | 331 s | |
+| Prompt to mp4, four H200s | 73.9 s | 397.8 s |
 
-15 秒视频的帧数是 5 秒的 2.8 倍，一步的时间却是 5.4 倍：一半的时间花在 attention 上，而 attention 随长度的平方增长。
+The 15-second video has 2.8 times the frames of the 5-second one, but a step takes 5.4 times as long: half of the time is attention, and attention grows with the square of the length.
 
-一步要一两秒，一个模型要放到多张卡上。视频模型常用**序列并行**：把 token 序列切到几张卡上，在 attention 前后用 all-to-all 交换，让每张卡算一部分注意力头。cesium 跑 H3 时就是这样把 transformer 和解码器分到四张卡上的。
+At a second or two a step, a model has to be spread over several cards. Video models commonly use **sequence parallelism**: the token sequence is split over several cards, and an all-to-all exchange before and after attention lets each card compute some of the attention heads. This is how cesium spreads H3's transformer and decoder over four cards.
 
-### 3.2 少步和流式
+### 3.2 Fewer steps, and streaming
 
-视频这么贵，减少步数是最直接的办法。步数蒸馏把 50 步的教师模型蒸馏成 4 步的学生模型，FastVideo 为 H3 做的 FastH3 就是这样一个四步的学生。更进一步，CausVid 和 Self Forcing 把视频模型改成**因果**的：一段一段地生成，后面的段只看前面的段，前面的段用 KV cache 存下来，于是视频可以像语音一样边生成边播放。CausVid 报告在一张卡上以约 9 帧每秒流式生成。
+With video this dear, cutting the steps is the most direct remedy. Step distillation distills a 50-step teacher into a 4-step student; FastH3, which FastVideo made for H3, is one such four-step student. Going further, CausVid and Self Forcing make the video model **causal**: it generates a segment at a time, later segments look only at earlier ones, and the earlier ones are kept in a KV cache, so a video can be played while it is generated, like speech. CausVid reports streaming generation at about 9 frames a second on one card.
 
-这条路线把视频生成拉近了自回归模型。但目前大部分视频模型（包括 H3）还是双向的：要等所有帧一起去噪完，才能开始解码。
+This line of work brings video generation closer to autoregressive models. But most video models today (H3 among them) are still bidirectional: all the frames are denoised together, and decoding can start only when that is done.
 
-## 4 扩散推理的形状
+## 4 The shape of diffusion inference
 
-### 4.1 和自回归的不同
+### 4.1 How it differs from autoregression
 
-把扩散模型和上一章的语言模型、语音模型放在一起比：
+Put diffusion models next to the language and speech models of the previous chapter:
 
-| | 自回归（LLM、talker） | 窗口（声码器、编解码器） | 去噪（DiT、视频） |
+| | Autoregressive (LLM, talker) | Window (vocoder, codec) | Denoising (DiT, video) |
 |---|---|---|---|
-| 怎样前进 | 一步一个位置，采样结果是下一步的输入 | 一步吃若干个新位置，连同左侧上下文 | 固定步数，每步处理整个潜变量 |
-| 一个会话要几步 | 事先不知道，采到结束 token 为止 | 取决于输入有多长 | 事先知道，比如 50 步 |
-| 每会话的状态 | KV cache，随长度增长 | 无，或者很小 | 潜变量，大小固定 |
-| 什么时候有输出 | 每步都有 | 每步都有 | 最后一步才有 |
+| How it advances | A position a step; the sample is the next step's input | A step takes some new positions, with the lookback | A fixed number of steps, each over the whole latent |
+| Steps a session takes | Not known in advance: until an end token is sampled | Depends on how long the input is | Known in advance, say 50 |
+| State per session | A KV cache that grows with the length | None, or very little | A latent of fixed size |
+| When there is output | At every step | At every step | Only at the last step |
 
-这张表里的三列，就是 cesium 的 stepper 唯一允许的三种前进方式：**自回归、窗口、去噪**。一个 stepper 必须是其中之一，调度器按这三种方式之一推进它。Part II 第 2 章会讲这件事。
+The three columns of this table are the only three ways a cesium stepper may advance: **autoregressive, window and denoising**. A stepper must be exactly one of them, and the scheduler advances it that way. Part II, Chapter 2 covers this.
 
-去噪的批处理也有自己的特点：batch 里的几个会话可以处在不同的时间步上，一个在第 3 步，另一个在第 40 步，照样可以放进同一个 batch 一起算，因为每一行都带着自己的时间步。这让扩散模型也能做「连续批处理」：一个会话做完了就退出，新会话随时加入，粒度是一步去噪。vLLM-Omni 的扩散调度器就支持这种按步的连续批处理。
+Denoising has a batching property of its own: sessions in one batch can be at different timesteps, one at step 3 and another at step 40, and still be computed together, because each row carries its own timestep. This gives diffusion models continuous batching too: a session leaves when it is done and a new one can join at any time, at the granularity of one denoising step. vLLM-Omni's diffusion scheduler supports this kind of step-level continuous batching.
 
-### 4.2 按步调度
+### 4.2 Scheduling by step
 
-如果一个服务一次只做一个视频，一个 10 秒的长视频进来，接着来了一个很急的短视频，短视频就得等长视频全部做完。按步调度不一样：每一步结束都重新决定下一步算谁，急的视频从下一步起就能插到前面。
+If a server makes one video at a time, and a long 10-second video comes in followed by an urgent short one, the short video has to wait until the long one is finished. Scheduling by step is different: at the end of every step it decides again what to compute next, and the urgent video can go ahead from the next step on.
 
-cesium 的 bench 里有这样一个实验（四张 H200，两段都是 5 秒、50 步的视频）：先来一段，15 秒后来一段要求 90 秒内出片的急视频。
+cesium's bench has this experiment (four H200s, both videos 5 seconds and 50 steps): one video comes in, and 15 seconds later an urgent one that wants its mp4 within 90 seconds.
 
-| | 急视频开始第一步 | 急视频出片的延迟 | 先来的视频出片 |
+| | Urgent video's first step | Urgent video's latency | First video's mp4 out |
 |---|---|---|---|
-| 一次做完一个 | 到达后 61.1 s | 137.2 s | 76.1 s |
-| 按截止时间，一步一调度 | 到达后 1.8 s | 77.8 s | 151.3 s |
+| One at a time | 61.1 s after it arrives | 137.2 s | 76.1 s |
+| By deadline, a step at a time | 1.8 s after it arrives | 77.8 s | 151.3 s |
 
 <div align="center">
-    <img src="./images/4-1-scheduling-by-step.svg" alt="一次做完一个与按步调度的时间线" width="800">
-<p><em>图 1. 按步调度：急视频等一步，不等一个视频</em></p>
+    <img src="./images/4-1-scheduling-by-step.svg" alt="Timelines of one video at a time and of scheduling by step" width="800">
+<p><em>Figure 1. Scheduling by step: the urgent video waits a step, not a video</em></p>
 </div>
 
-急视频只等了一步，而不是一整段视频，在 90 秒内出了片。卡始终没有闲着，所以先来的那段出片的时间，和它排在后面时一样。它晚了，但它本来就不急。
+The urgent video waited one step instead of a whole video, and its mp4 was out within 90 seconds. The cards were never idle, so the first video came out when it would have if it had run second. It was late, but it was not urgent.
 
-### 4.3 边解码边播放
+### 4.3 Playing while decoding
 
-去噪完成以后，还要用 VAE 把潜变量解成像素，视频的解码本身也要几秒。如果把整段视频解完再交给客户端，用户又要多等这几秒。cesium 把 H3 的解码器做成一个窗口：每一步解一段，封装成一段分片的 mp4 交出去，客户端拿到第一段就能开始播放。15 秒的视频在完整生成前 8.2 秒就开始播放了。
+After denoising, the VAE still has to turn the latents into pixels, and decoding a video takes seconds of its own. If the whole video is decoded before it is handed to the client, the user waits those seconds too. cesium makes H3's decoder a window: each step decodes a clip and wraps it as a fragment of an mp4 that is handed over at once, and the client can start playing as soon as it has the first fragment. A 15-second video starts playing 8.2 seconds before it is whole.
 
-这样一来，视频也有了时钟：第一段要在某个时刻之前开始播放，之后每段在前一段播完之前到达。有了时钟，就有截止时间；有了截止时间，急视频的步和长视频的步就可以放在同一张时间表上比较谁先。
+This gives video a clock too: the first clip must start playing by some moment, and each clip after it must arrive before the one before it finishes playing. With a clock there are deadlines, and with deadlines the steps of an urgent video and of a long one go on the same timetable, where they can be compared for which goes first.
 
-## 5 扩散对推理系统的要求
+## 5 What diffusion asks of an inference system
 
-| 要求 | 来自 | cesium 里的对应物 |
+| Requirement | From | What answers it in cesium |
 |---|---|---|
-| 固定步数的前进方式 | 去噪 | stepper 的 `num_inference_steps` |
-| 大小固定、常驻显存的每会话状态 | 潜变量 | arena 里的状态页（`state_pages`），最后一步直接把页交给下游 |
-| 不同进度的会话可以一起批处理 | 每一行带着自己的时间步 | 调度器对每一行单独记步数 |
-| 一步结束即可重新排序 | 急视频不该等完整个长视频 | 截止时间优先，一步一调度 |
-| 解码边做边交 | 视频解码要几秒 | 解码器是一个窗口 |
-| 一个模型跨多张卡 | 视频一步太贵 | stepper 声明 `parallel="sequence"` |
+| A way to advance by a fixed number of steps | Denoising | The manifest's `num_inference_steps` |
+| Per-session state of fixed size, resident in device memory | The latent | State pages in the arena (`state_pages`); at the last step the pages are handed straight to the stream downstream |
+| Sessions at different points batched together | Every row carries its own timestep | The scheduler counts steps for every row on its own |
+| Reordering at the end of every step | An urgent video should not wait out a long one | Earliest deadline first, scheduled a step at a time |
+| Decoding handed over as it goes | Decoding a video takes seconds | The decoder is a window |
+| One model across several cards | A video step is too dear for one | The manifest says `parallel="sequence"` |
 
-## 6 总结与测试题
+## 6 Summary and exercises
 
-### 6.1 课程总结
+### 6.1 Summary
 
-扩散模型从噪声出发，固定步数地去噪，在 VAE 压缩出的潜空间里进行，最后由 VAE 解码成像素。DiT 用 Transformer 处理潜变量的 patch，attention 没有因果掩码，每一步都要处理全部 token；无分类器引导让每步的计算翻倍。视频在时间上也被压缩，但 token 数依然巨大，一步的代价随长度超线性增长，需要序列并行和少步蒸馏。扩散推理的形状和自回归不同：步数已知，状态大小固定，只有最后一步才有输出，不同进度的会话可以一起批处理。按步调度让急的视频不必等完长视频，把解码器做成窗口让视频边解码边播放，视频也就有了时钟和截止时间。
+A diffusion model starts from noise and denoises over a fixed number of steps, in a latent space compressed by a VAE whose decoder finally turns the result into pixels. A DiT processes the latent's patches with a Transformer whose attention has no causal mask, so every step processes all the tokens; classifier-free guidance doubles each step's compute. Video is compressed in time as well, but its token count is still huge, the cost of a step grows faster than linearly with its length, and it needs sequence parallelism and step distillation. The inference shape of diffusion differs from autoregression: the number of steps is known, the state has a fixed size, only the last step produces output, and sessions at different points can be batched together. Scheduling by step means an urgent video does not wait out a long one, and making the decoder a window lets a video play while it is decoded, which gives video a clock and deadlines too.
 
-### 6.2 测试题
+### 6.2 Exercises
 
-1. 为什么扩散模型要在潜空间里去噪，而不是直接在像素上？
-2. DiT 的每一步都要处理全部 token，没有 KV cache 可以复用。为什么？因果的视频模型（如 CausVid）为什么又能用 KV cache？
-3. 一个 5 秒的视频一步 1.44 s，15 秒的一步 7.71 s。如果 attention 占 5 秒视频一步的一半，试着解释这个比例。
-4. 两个会话一个在第 3 步、一个在第 40 步，为什么可以放进同一个 batch？
-5. 在「按步调度」的实验里，先来的视频晚出片了 75 秒，为什么说卡的利用率没有下降？
-6. 一个双向的视频模型，为什么去噪时不能边生成边播放，解码时却可以？
+1. Why do diffusion models denoise in a latent space rather than directly in pixels?
+2. Every DiT step processes all the tokens, with no KV cache to reuse. Why? And why can a causal video model (such as CausVid) use a KV cache?
+3. A step of a 5-second video takes 1.44 s, and of a 15-second one 7.71 s. If attention is half of the 5-second step, try to explain this ratio.
+4. Why can a session at step 3 and one at step 40 go into the same batch?
+5. In the scheduling-by-step experiment, the first video's mp4 came out 75 seconds later. Why does that not mean the cards were used less?
+6. Why can a bidirectional video model not be played while it is being denoised, yet can be while it is being decoded?
 
-## 参考资料
+## References
 
-- [Denoising Diffusion Probabilistic Models（Ho et al., 2020）](https://arxiv.org/abs/2006.11239)
-- [Denoising Diffusion Implicit Models（Song et al., 2020）](https://arxiv.org/abs/2010.02502)
-- [High-Resolution Image Synthesis with Latent Diffusion Models（Rombach et al., 2022）](https://arxiv.org/abs/2112.10752)
-- [Classifier-Free Diffusion Guidance（Ho & Salimans, 2022）](https://arxiv.org/abs/2207.12598)
-- [Scalable Diffusion Models with Transformers（DiT，Peebles & Xie, 2022）](https://arxiv.org/abs/2212.09748)
-- [Flow Matching for Generative Modeling（Lipman et al., 2022）](https://arxiv.org/abs/2210.02747)
-- [Flow Straight and Fast: Learning to Generate and Transfer Data with Rectified Flow（Liu et al., 2022）](https://arxiv.org/abs/2209.03003)
-- [From Slow Bidirectional to Fast Autoregressive Video Diffusion Models（CausVid，Yin et al., 2024）](https://arxiv.org/abs/2412.07772)
-- [Self Forcing: Bridging the Train-Test Gap in Autoregressive Video Diffusion（Huang et al., 2025）](https://arxiv.org/abs/2506.08009)
-- [Fast Video Generation with Sliding Tile Attention（Zhang et al., 2025）](https://arxiv.org/abs/2502.04507)
-- [cesium bench：MiniMax-H3 的实测结果](https://github.com/justkyriecai/cesium/tree/main/bench/results/h3)
-- [3Blue1Brown × Welch Labs：But how do AI images and videos actually work?（视频）](https://www.youtube.com/watch?v=iv-5mZ_9CPY)
-- [Lilian Weng：What are Diffusion Models?](https://lilianweng.github.io/posts/2021-07-11-diffusion-models/)
-- [Sander Dieleman：Perspectives on diffusion](https://sander.ai/2023/07/20/perspectives.html)
-- [Hugging Face：The Annotated Diffusion Model](https://huggingface.co/blog/annotated-diffusion)
+- [Denoising Diffusion Probabilistic Models (Ho et al., 2020)](https://arxiv.org/abs/2006.11239)
+- [Denoising Diffusion Implicit Models (Song et al., 2020)](https://arxiv.org/abs/2010.02502)
+- [High-Resolution Image Synthesis with Latent Diffusion Models (Rombach et al., 2022)](https://arxiv.org/abs/2112.10752)
+- [Classifier-Free Diffusion Guidance (Ho & Salimans, 2022)](https://arxiv.org/abs/2207.12598)
+- [Scalable Diffusion Models with Transformers (DiT, Peebles & Xie, 2022)](https://arxiv.org/abs/2212.09748)
+- [Flow Matching for Generative Modeling (Lipman et al., 2022)](https://arxiv.org/abs/2210.02747)
+- [Flow Straight and Fast: Learning to Generate and Transfer Data with Rectified Flow (Liu et al., 2022)](https://arxiv.org/abs/2209.03003)
+- [From Slow Bidirectional to Fast Autoregressive Video Diffusion Models (CausVid, Yin et al., 2024)](https://arxiv.org/abs/2412.07772)
+- [Self Forcing: Bridging the Train-Test Gap in Autoregressive Video Diffusion (Huang et al., 2025)](https://arxiv.org/abs/2506.08009)
+- [Fast Video Generation with Sliding Tile Attention (Zhang et al., 2025)](https://arxiv.org/abs/2502.04507)
+- [cesium bench: measured results for MiniMax-H3](https://github.com/justkyriecai/cesium/tree/main/bench/results/h3)
+- [3Blue1Brown × Welch Labs: But how do AI images and videos actually work? (video)](https://www.youtube.com/watch?v=iv-5mZ_9CPY)
+- [Lilian Weng: What are Diffusion Models?](https://lilianweng.github.io/posts/2021-07-11-diffusion-models/)
+- [Sander Dieleman: Perspectives on diffusion](https://sander.ai/2023/07/20/perspectives.html)
+- [Hugging Face: The Annotated Diffusion Model](https://huggingface.co/blog/annotated-diffusion)

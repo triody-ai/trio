@@ -1,82 +1,84 @@
-# Part 0.1 编码伦理与开源精神
+# Part 0.1 Coding ethics and open source
 
-欢迎来到 zero-to-cesium。动手之前，先讲几条在 cesium 里写代码、提 PR、和人讨论时要守的规矩。它们听上去像常识，但每一条背后都有具体的教训。cesium 又是一个实时推理引擎：一个改动错了，用户听到的是卡顿、错字或者一段静音，所以这些规矩比一般项目更严一些。
+Welcome to zero-to-cesium. Before any code, here are the rules to keep when you write code in cesium, open a pull request or discuss a change. They sound like common sense, but each one comes from a concrete lesson. cesium is also a real-time inference engine: when a change is wrong, the user hears a stutter, a wrong word or a stretch of silence, so these rules are a little stricter than in most projects.
 
 ---
 
 ## Coding ethics
 
-### 1. 对自己的代码负责
+### 1. Own your code
 
-开源社区不反对用 AI 写代码，几乎所有人都在用。要求只有一条：提交出去的每一行，作者自己读过，知道它为什么这么写。
+The open-source community does not object to code written with AI; almost everyone uses it. There is one requirement: every line you submit, you have read yourself, and you know why it is written that way.
 
-现在写 500 行只要 30 秒，可 reviewer 读懂这 500 行、判断它对不对，还是要一个下午。生成代码的成本降下来了，审查的成本没有降，这部分工作量就转嫁到了维护者身上。所以提 PR 之前，先问自己几个问题：
+Writing 500 lines now takes 30 seconds, but a reviewer still needs an afternoon to understand those 500 lines and judge whether they are right. The cost of producing code has come down; the cost of reviewing it has not, and the difference lands on the maintainers. So before you open a pull request, ask yourself:
 
-- 这个 PR 解决什么问题，动机是否明确？
-- 结果是什么，别人怎样复现？
-- 它动了哪些模块，调用链是什么，侵入性有多大？
-- 随便指一个函数，我能说出删掉它会怎样吗？
+- What problem does this pull request solve, and is the motivation clear?
+- What is the result, and how can someone else reproduce it?
+- Which modules does it touch, what is the call chain, and how far does it reach?
+- Point at any function: can I say what would happen if it were deleted?
 
-有一个答不上来，就先不要提交。PR 尽量小，小到自己完全理解，reviewer 读起来也快。
+If you cannot answer one of them, do not submit yet. Keep the pull request small: small enough that you understand all of it, and that a reviewer reads it quickly.
 
-在 cesium 里，「对自己的代码负责」还有一层具体的含义：**每一层有每一层的尺子**。一个改动要在它自己那一层被检验：
+In cesium, owning your code has a concrete meaning as well: **each layer has its own oracle**. A change is checked in its own layer:
 
-| 改了什么 | 拿什么检验 |
+| What changed | What it is checked against |
 |---|---|
-| 调度器、arena、流（`core/`） | Rust 单元测试，再跑 `pytest tests/core tests/engine` |
-| 一个模型文件 | 和 transformers（或 diffusers）在测试里现搭的小随机模型上逐 token 对齐 |
-| 一个快速 kernel | 它的 torch 参考实现 |
-| 服务端（`server.py`、`api.py` 等） | 同一个请求下引擎给出的结果，以及 API 的约定 |
+| The scheduler, the arena, streams (`core/`) | Rust unit tests, then `pytest tests/core tests/engine` |
+| A model file | transformers, diffusers or the vendor's own loop, token for token, on tiny random models built in the test |
+| A fast kernel | its torch reference |
+| A server (`server.py`, `api.py`, `calls.py`, `rtc.py`) | what the engine gives for the same request, and the contract of the API |
 
-尺子分层的好处是错误能被定位。模型输出不对时，设置 `CESIUM_REFERENCE_KERNELS=1` 让所有 kernel 换成 torch 参考实现再跑一次：结果对了，错在 kernel；还是错，错在模型。改模型文件之前，先在 `tests/models/` 里给它加一个对齐的用例；改了调度器，就补一个调度器的单元测试。一个改动如果说不清该用哪把尺子量，多半是它跨了层，应该拆开。
+Layered oracles let an error be located. When a model's output is wrong, set `CESIUM_REFERENCE_KERNELS=1` so that every kernel is replaced by its torch reference, and run again: if the answer is now right, the kernel is wrong; if it is still wrong, the model is. Before you change a model file, add a case for it in `tests/models/`; when you change the scheduler, add a unit test for the scheduler. If you cannot say which oracle a change should be checked against, it probably crosses layers and should be split.
 
-### 2. 沟通时说人话
+You do not have to work out by hand what to run. `scripts/check` reads what differs from `main` and runs what that has to pass: lint, then the tests of the components the change is in and of the components that import them. It first says how many components the change touches, which is how far it reaches. CONTRIBUTING.md has the table of components, what each imports and what tests it.
 
-issue、PR 描述、review 回复，请用自己的话写，不要整段贴 AI 的回复。道理和上一条一样：尊重别人的时间。
+### 2. Write in your own words
 
-比较下面两段回复：
+Write issues, pull request descriptions and review replies in your own words; do not paste an AI's answer whole. The reason is the same as above: respect other people's time.
 
-> 感谢您的 review！您提出的观点非常有价值。关于是否为全双工打开攒批，我进行了深入的分析。1. 延迟方面：攒批会让一部分帧等待…… 2. 吞吐方面：攒批可以减少权重的重复读取…… 综上所述，这是一个合理的权衡，期待您的进一步指导……
+Compare these two replies:
 
-> 试了。64 路通话，开攒批后每帧时间里的 batch 从 x 个降到 y 个，迟到的帧从 a% 降到 0。命令和 trace 附在下面。
+> Thank you for the review! Your point is extremely valuable. On whether to enable batching for full duplex, I carried out an in-depth analysis. 1. Latency: batching makes some frames wait... 2. Throughput: batching reduces repeated reads of the weights... In summary, this is a reasonable trade-off, and I look forward to your further guidance...
 
-第二段一眼就知道说了什么。第一段是典型的 AI slop：两百个字里有用的不到二十个，读的人对它的信任也随之降到很低，连带着怀疑这个 PR 本身是不是也没人读过。
+> Tried it. With 64 calls, holding batches brought the batches in a frame's time from x to y, and late frames from a% to 0. The command and the trace are below.
 
-cesium 对文字有一条额外的要求：**用词有边界**。仓库里的 `docs/NAMING.md` 列出了全部词汇：每个名字要么是对一条流做的事（open、append、close、truncate、read），要么是时钟的一个量（time、rate、lead、deadline）。借自 vLLM 的词保持 vLLM 的意思。如果一个新概念没法用这些词说清楚，NAMING.md 的态度是删掉它，而不是给它起个新名字。commit message 也一样：标题写 `子系统: 改了什么`，全小写的一句话，比如仓库历史里的 `sched: a window rolled back reads again from its input, on a stride`；正文写为什么。
+The second says what it means at a glance. The first is typical AI slop: out of a hundred words, fewer than twenty carry anything, and the reader's trust in it drops accordingly, along with the suspicion that nobody has read the pull request either.
 
-### 3. 先量，再改
+cesium asks one more thing of its writing: **its words have edges**. `docs/NAMING.md` in the repository lists the whole vocabulary: every name is either something done to a stream (open, append, close, truncate, read) or a quantity of a clock (time, rate, lead, deadline). A word borrowed from vLLM keeps vLLM's meaning. If a new concept cannot be said in these words, NAMING.md says to delete it rather than give it a new name. Commit messages are the same: the subject is `subsystem: what changed`, one sentence in lowercase, such as `sched: a window rolled back reads again from its input, on a stride` from the repository's history; the body says why.
 
-任何性能工作的第一步都是测量。顺序是：测，找到瓶颈，改，再测，对比。很多人会去优化一段只占 3% 耗时的代码，把它降到零，端到端也只快 3%。动手之前先回答：我要改的这段，在真实负载下占多少时间？答不上来就先去测，这一个小时能省下两个星期。
+### 3. Measure, then change
 
-cesium 有自己的量法。`cesium bench <pipeline>` 会逐步加压，报告一台机器能**准时**维持多少路会话，以及首个位置之前的时间花在了哪里。Part I 第 6 章会细讲这些读数。这里只记住两件事：
+The first step of any performance work is to measure. The order is: measure, find the bottleneck, change, measure again, compare. Many people optimize a piece of code that takes 3% of the time; brought down to zero, the whole thing is only 3% faster. Before you start, answer: under a real load, how much of the time does the part I am about to change take? If you cannot answer, go and measure first; that hour can save two weeks.
 
-1. `bench/results/` 里的数字都是单次运行，差别在 10% 以内就当作噪声。「快了 5%」不足以支撑一个结论。
-2. 实时系统要看尾部和迟到，不能只看平均值。平均延迟降了，p99 却变差的改动，对一通电话来说是退步。
+cesium has its own way of measuring. `cesium bench <pipeline>` raises the load step by step and reports how many sessions a machine keeps **on time**, and where the time before the first position went. Part I chapter 6 covers these readings in detail. For now, remember two things:
 
-所以性能 PR 至少要带上三样东西：改动前后的对比数据，能复现的命令，以及说明「为什么快了」的证据，比如 trace 里哪一段变短了。
+1. The numbers in `bench/results/` are single runs, and differences under 10% are noise. "5% faster" is not enough to support a conclusion.
+2. A real-time system is judged by its tail and by what is late, not by the mean. A change that lowers the mean latency and makes p99 worse is a step back for a call.
 
-### 4. 总结：什么样的第一个 PR 不受欢迎
+So a performance pull request carries at least three things: numbers from before and after the change, a command that reproduces them, and evidence of why it is faster, such as which part of the trace became shorter.
 
-1. AI 生成、作者本人没读过的大 PR，问到哪里都答不上来。
-2. 性能 PR 不带数据，没有可复现的命令。
-3. 在调度器里为某个模型加特判。cesium 的规则写得很明白：调度器里没有任何模型相关的代码；模型需要调度器表达不了的东西时，改数据结构，不加分支。
-4. 让 stepper 自己分配显存。stepper 的权重和每个会话的状态都在 bind 时从 arena 里拿。
-5. 一个快速 kernel 没有 torch 参考实现，也没有对比测试。
-6. 未经讨论就做设计决定：加依赖、引入新抽象、改默认参数。
-7. 同时开十个 PR，每个都没有清楚的动机。
+### 4. In short: what a first pull request should not be
 
-好的第一个 PR 小而完整，真正解决一个已有的 issue，并带着验证。顺序是：先了解，再提问，最后贡献。能先把问题定位清楚、写成一个好 issue 的人，往往也能写出好 PR。
+1. A large pull request generated by AI that its author has not read, who cannot answer a question about any part of it.
+2. A performance pull request without numbers or a command that reproduces them.
+3. A special case for one model in the scheduler. cesium's rule is plain: the scheduler has no model-specific code; when a model needs something the scheduler cannot express, change the data structures, do not add a branch.
+4. A stepper that allocates device memory itself. A stepper takes its weights and every session's state from the arena at bind time.
+5. A fast kernel without a torch reference and a test comparing the two.
+6. A design decision made without discussion: a new dependency, a new abstraction, a changed default.
+7. Ten pull requests at once, none with a clear motivation.
+
+A good first pull request is small and complete, solves an existing issue, and comes with its checks. The order is: understand first, then ask, then contribute. Someone who can first pin a problem down and write it up as a good issue can usually write a good pull request too.
 
 ---
 
 ## Open-source spirit
 
-### 我为人人，人人为我
+### One for all, all for one
 
-这门课用到的每样东西，PyTorch、Triton、FlashAttention、transformers、vLLM 和 SGLang，还有你下载的开源权重，都是别人无偿留下的。开源的默认心态很简单：你从别人留下的东西里受益，也顺手把自己的东西留下来。
+Everything this course uses, PyTorch, Triton, FlashAttention, transformers, vLLM and SGLang, and the open weights you download, was left by other people for free. The default attitude of open source is simple: you benefit from what others left, and you leave what you make behind too.
 
-落到这门课上：你在部署环境、跑 mini-cesium 时会踩坑，花十分钟把坑写清楚发出来，下一个人就少花几个小时。贡献也不只是代码，文档、复现 benchmark、帮别人定位 issue，和写 kernel 一样重要。cesium 的文档就是网站本身，`docs/` 里任何一页写得不清楚，都欢迎直接改。
+For this course, that means: you will hit problems setting up an environment or running the mini cesium. Ten minutes spent writing a problem up clearly and posting it saves the next person hours. Contributions are not only code, either: documentation, reproducing a benchmark and helping someone locate an issue matter as much as writing a kernel. cesium's documentation is the site itself, and if any page in `docs/` is unclear, a change to it is welcome.
 
-为了简历参与开源本身没有问题，问题在于把手段和目的搞反，目标变成了 PR 的数量，而不是解决问题。
+Taking part in open source for your résumé is fine in itself. The trouble is mixing up the means and the end, so that the goal becomes a count of pull requests instead of problems solved.
 
-这一课只有三点：尊重别人的时间，尊重技术，对自己的代码负责。带着这三点，进入下一课。
+This lesson comes down to three points: respect other people's time, respect the technology, and own your code. Take them into the next lesson.

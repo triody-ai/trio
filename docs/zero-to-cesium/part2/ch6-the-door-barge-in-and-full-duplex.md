@@ -1,229 +1,249 @@
-# 第 6 章 门、打断与全双工
+# Chapter 6 The Door, Barge-In and Full Duplex
 
-第 4 章让每一步按时钟排队，第 5 章让每一步有页可用。这一章讲剩下的三件事：服务器对外承诺什么，用户插话时引擎怎么办，以及一通全双工电话怎样从麦克风走到扬声器。
+Chapter 4 put every step in line by its clock, and Chapter 5 gave every step the pages it needs. This chapter covers the three things that are left: what a server promises the outside, what the engine does when the user talks over the model, and how a full-duplex call goes from the microphone to the speaker.
 
-三件事共用一句话：
+The three share one sentence:
 
-> **准时，或者拒绝。** 服务器放进来的会话，一定准时；保证不了准时的，在门口就拒绝，并说明原因，已经在里面的会话不受影响。
+> **On time, or refused.** A session the server lets in is kept on time. A session it could not keep on time is refused at the door, with the reason, and the sessions already inside are not affected.
 
-这句话写在 cesium 的 `docs/serving/production.md` 开头，这一章的内容都从它推出来。
+The sentence is at the top of cesium's `docs/serving/production.md`, and everything in this chapter follows from it.
 
-## 1 本章学习目标
+## 1 Learning objectives
 
-完成本章学习后，你将能够：
+After this chapter you will be able to:
 
-1. 说出门的四个拒绝理由、检查的顺序，以及客户端收到的样子。
-2. 解释为什么外界喂着的会话要在门口检查显存和时间，而一个回答不用。
-3. 用节拍（beat）和一轮（round）判断门会不会放进下一通电话。
-4. 说明截断怎样沿流水线回滚，哪些节点不能截断。
-5. 解释全双工模型为什么不需要「取消回答」：打断是模型自己学会的。
-6. 描述一通 PersonaPlex 电话的一个节拍：帧怎样被切出来、标上时钟、一起进同一个 batch。
-7. 对比 vLLM-Omni、SGLang-Omni 的会话准入与打断。
+1. Name the door's four reasons for refusing, the order it checks them in, and what a client receives.
+2. Explain why a session the world feeds has its memory and time checked at the door, and an answer does not.
+3. Use the beat and the round to decide whether the door lets in the next call.
+4. Explain how truncation rolls back along a pipeline, and which nodes cannot be truncated.
+5. Explain how a model that takes turns is asked to stop (closing a stream), and why a full-duplex model that speaks every frame needs no "cancel the answer" at all.
+6. Describe one beat of a PersonaPlex call: how frames are cut, dated by a clock, and put into the same batch.
+7. Compare session admission and barge-in in vLLM-Omni, SGLang-Omni and cesium.
 
-## 2 门
+## 2 The door
 
-### 2.1 为什么要有门
+### 2.1 Why a door
 
-对一个文字回答，晚一点只是慢一点。对一通电话，晚一帧就是一次卡顿，而且不止一通：同一张卡上的电话共用每一个 batch，多放进来一通，每一步就慢一点，所有电话一起变晚。一个过载的实时服务器不是「有些人慢」，而是「所有人都卡」。
+For a text answer, late only means slow. For a call, one late frame is a glitch, and not for one call only: the calls on one card share every batch, so each call let in makes every step a little slower, and all calls become late together. An overloaded real-time server does not have "some slow users"; it has every user glitching.
 
-所以实时服务器必须能说「不」。上一代的做法是一个会话数上限：vLLM-Omni 的全双工会话满了返回 `resource_exhausted`，SGLang-Omni 的 PersonaPlex 默认只允许 1 个会话，再来的连接收到 503。这个数字要有人在每一种卡、每一个模型、每一种通话长度上量出来，量错了，要么浪费卡，要么所有人卡顿。
+So a real-time server must be able to say no. The previous generation does it with a cap on sessions: vLLM-Omni returns `resource_exhausted` when its full-duplex sessions are full, and SGLang-Omni's PersonaPlex allows 1 session by default and answers further connections with a 503. Someone has to measure that number on every card, every model and every call length. If it is wrong, either the card is wasted or every call glitches.
 
-cesium 保留了会话数上限，又加了两个从数据推出来的理由：显存够不够（第 5 章），时间够不够（本节）。
+cesium keeps the cap on sessions, and adds two reasons derived from data: whether there is enough memory (Chapter 5), and whether there is enough time (this section).
 
-### 2.2 四个理由
+### 2.2 Four reasons
 
-`Scheduler::open` 打开一个会话之前先过门（`admit`），按这个顺序检查：
+`Scheduler::open` passes a session through the door (`admit`) before it opens it, and checks in this order:
 
-| 理由 | 什么时候 | 对谁 |
+| Reason | When | For whom |
 |---|---|---|
-| `closing` | 服务器正在退出，门已经关了 | 所有会话 |
-| `sessions` | 打开的会话数到了 `--sessions` | 所有会话 |
-| `memory` | 所有会话最多还要的页，加上这一个，arena 给不出 | 外界喂着的会话 |
-| `late` | 加上这一个，一轮跑不进一个节拍 | 外界喂着的会话 |
+| `closing` | The server is leaving, and the door is shut | Every session |
+| `sessions` | The open sessions have reached `--sessions`, or the slots of the stepper with the fewest | Every session |
+| `memory` | The pages all sessions may still take, plus this one's, do not fit in the arena | Sessions the world feeds |
+| `late` | With this one, a round no longer fits in a beat | Sessions the world feeds |
 
-服务器的外层还有一个 `broken`：引擎的线程或 worker 已经死了，什么都不再打开。
+The slots are new since the first version of this course. A stepper that keeps a session's state in a slot of its own rather than in pages (a codec's streaming state, a table with a row per call) says how many slots it has (`Manifest.slots`), and the door holds no more sessions than the fewest of them. A session is then refused at the door, not failed at the first step that finds no slot. A server of calls (PersonaPlex, MiniCPM-o) makes its steppers with 64 slots unless `--sessions` says otherwise, so it always has a number.
 
-被拒绝的 HTTP 请求收到 503，正文是 OpenAI 风格的错误对象，`code` 是上面的一个词：
+Outside the door, the server has one more reason, `broken`: the engine's thread or a worker has died, and nothing opens any more.
+
+A refused HTTP request gets a 503 whose body is an OpenAI-style error object, with one of the words above as its `code`:
 
 ```json
 {"error": {"message": "with another session the ones that are open would be late", "type": "server_error", "code": "late"}}
 ```
 
-被拒绝的电话收到一个 `error` 事件，WebSocket 以 1013（稍后再试）关闭。拒绝不是故障：客户端或者它前面的负载均衡器换一台服务器再试；OpenAI 的客户端遇到 503 会自己重试。`/ready` 在门不会再放人时也返回 503，负载均衡器据此把新会话发往别处。
+A refused call gets an `error` event, and its WebSocket closes with 1013 (try again later). A refusal is not a failure: the client, or the load balancer in front of it, tries another server, and OpenAI's clients retry a 503 on their own. `/ready` also answers 503 once the door would let nobody else in, so the balancer sends new sessions elsewhere.
 
-### 2.3 只对外界喂着的会话算账
+### 2.3 Only sessions the world feeds are counted
 
-后两个理由只对**外界喂着的**会话检查：它有一条客户端给的流还没关，比如一通电话的麦克风。
+The last two reasons are checked only for a session **the world feeds**: one with a stream the client gives that is still open, such as a call's microphone.
 
-一个回答的输入一开始就是全的。它可以等：被放进来以后，显存在装 batch 时才拿，拿不到就下一轮再试，正在跑时还能抢占别人或被别人抢占（第 5 章）。它晚开始几十毫秒，第一个字晚几十毫秒，没有更坏的后果。
+An answer has all its input from the start. It can wait: once let in, it takes memory as its steps are packed into batches, and if there is none it tries again next round; while it runs it can preempt others or be preempted (Chapter 5). If it starts a few tens of milliseconds late, its first token is a few tens of milliseconds late, and nothing worse happens.
 
-一通电话不能等。麦克风的帧什么时候来由用户说话决定，来了就必须有页放它、有时间算它；电话里的语言模型读页，不能被抢占。所以电话的显存和时间必须在门口就算清楚。
+A call cannot wait. When the microphone's frames arrive is decided by the user speaking, and when one arrives there must be a page to put it in and time to compute it. A call's language model reads pages and cannot be preempted. So a call's memory and time must be settled at the door.
 
-### 2.4 时间的账：节拍与一轮
+### 2.4 The time account: beat and round
 
-**节拍**（beat）是外界的时钟要求的步与步之间的间隔。对一条客户端给的、有时钟的流，它是读者一步消耗的位置数除以时钟的速率，再减去时钟的提前量：
-
-```text
-beat = 一步的位置数 / rate - lead
-```
-
-一通 PersonaPlex 电话的麦克风每秒 12.5 帧，编码器一步读一帧，提前量是 10 毫秒，所以节拍是 80 - 10 = 70 毫秒。所有打开的会话取最小的节拍。
-
-**一轮**（round）是这个会话流经的每个 stepper 各跑一步的预测时长之和，每一步里有所有打开的会话的一行，加上新会话的一行。预测来自第 4 章的代价模型。
-
-门的判断是：
+The **beat** is the time between steps that the world's clock asks for. For a stream the client gives, with a clock, it is the positions a reader consumes in one step divided by the clock's rate, less the clock's lead:
 
 ```text
-一轮 + 8 ms > 节拍  →  以 late 拒绝
+beat = positions a step / rate - lead
 ```
 
-8 毫秒是第 4 章攒批用的同一个余量。直觉是：每过一个节拍，每个会话的每个 stepper 都要跑一步；一轮跑不进一个节拍，每个节拍就落后一点，越积越多，并且所有会话一起落后。
+A PersonaPlex call's microphone gives 12.5 frames a second, its encoder reads one frame a step, and the lead is 10 ms, so the beat is 80 - 10 = 70 ms. A MiniCPM-o call's microphone gives a position every tenth of a second, its ear (`hear`) reads ten of them a step (a second), and the lead is an eighth of a tenth, 12.5 ms, so its beat is 1000 - 12.5 = 987.5 ms. The door takes the smallest beat among all open sessions. A new call's clock starts only with its first frame (Section 4.2), so at the door the beat comes from the calls already open; the first call on a server has no beat to be checked against.
 
-PersonaPlex 在一张 H100 上 128 通电话时，编码、语言模型、解码三步分别约 6、34、6 毫秒，加起来约 46 毫秒，离 62 毫秒还有余量。三步其实在两个 worker 上重叠着跑（解码器有自己的 worker），把它们加起来是偏保守的估计。
+The **round** is the predicted time for every stepper the new session runs through to take one step, with a row in each step for every open session plus one for the new session. The predictions come from the cost model of Chapter 4. Steppers on one worker take turns, so their steps add up; workers run at the same time, so the round is the longest worker's sum.
 
-门的注释也写明了它看不见的东西：它能预见「机器没有时间了」，不能预见某一步突然卡住；代价模型还没有样本时，它什么也预见不了。所以一台刚启动的服务器，在每个 stepper 攒够样本（第 4 章：10 个 batch）之前，门只按会话数和显存把关。
+The door's test is:
 
-### 2.5 响铃
+```text
+round + 8 ms > beat  →  refused, late
+```
 
-一通电话过了门，还要等语言模型读完它的 prompt（音色和人设），线路才算接通。服务器最多等 5 秒（`RING_S`）。5 秒里没找到时间读 prompt，说明服务器已经没有余力，这通电话还是以 `late` 被拒绝，正在通话的电话没有因为它变晚。
+The 8 ms is the same margin Chapter 4 uses when it holds a batch. The intuition: every beat, every stepper has to take one step for every session. If a round does not fit in a beat, every beat falls a little further behind, the delay grows, and all sessions fall behind together.
 
-## 3 打断
+PersonaPlex at 128 calls on one H100 takes about 6, 34 and 6 ms for the encode, language-model and decode steps. The encoder and the language model share a worker, so they add up to about 40 ms; the decoder has a worker of its own and runs at the same time. The round is about 40 ms, well under the 62 ms (70 - 8) it may take.
 
-### 3.1 两种模型，两种打断
+The door's comment also says what it cannot see. It can foresee "the machine has no time left"; it cannot foresee a step that suddenly stalls; and while the cost model has no samples, it foresees nothing. So a server that has just started lets sessions in by their number and their memory alone until every stepper has enough samples (Chapter 4: 10 batches).
 
-半双工的语音助手一轮一轮地说：用户说完，助手回答。用户在助手说话时插话，服务器要做三件事：检测到用户在说话（VAD），取消正在生成的回答，把对话历史截到用户实际听到的地方。
+### 2.5 Ringing
 
-全双工模型不分轮。PersonaPlex（基于 Moshi）一直在听，每 80 毫秒既读一帧用户的声音，也说一帧自己的声音。它在训练里见过人和人互相打断的对话，用户插话时，它自己会停下来，接下来的帧变成安静。没有一个「回答」需要取消。cesium 的电话协议里，`response.cancel` 会得到一句说明：模型被插话时会自己让路，没有回答可以取消。
+A call that has passed the door is connected only once its language model has read the call's prompt (its voice and persona). The server waits at most 5 seconds (`RING_S`). If it found no time to read the prompt in 5 seconds, the server has no capacity left, and the call is still refused with `late`; the calls already talking were not made late for it. Over WebRTC the caller's microphone is on from the start, and what it heard while the line rang is not given to the call: the call's clock would start on it and be behind from the first frame.
 
-cesium 为两种打断各提供了一样东西：给第一种的是截断，给第二种的是什么都不做。
+## 3 Barge-in
 
-### 3.2 截断：把一条流退回去
+### 3.1 Two kinds of model, two kinds of barge-in
 
-`Engine.truncate(session, stream, at)` 从位置 `at` 起丢掉一条流，它的写者和下游的每个节点跟着退回去：
+A half-duplex voice assistant talks in turns: the user finishes, the assistant answers. When the user talks over the assistant, the server has to do three things: detect that the user is speaking (VAD), cancel the answer being generated, and cut the conversation history back to what the user actually heard.
 
-- **自回归节点**：`at` 之后说的 token 不算了，对应的 KV 页还回去；保留的最后一个 token 再算一遍，拿回它的 logits；然后从那里接着说。有递归状态的 stepper 无法回退状态，只能从头重算。
-- **窗口节点**：退回到产出保留位置的那一步的起点，重新读输入。
-- **下游**：每个读者按自己的前进方式，把上游的截断点换算成自己输出流上的位置，递归地退。
+A full-duplex model has no turns. PersonaPlex (built on Moshi) is always listening: every 80 ms it reads a frame of the user's voice and says a frame of its own. It has seen people interrupting each other in its training data, and when the user talks over it, it stops by itself: its next frames become silence. There is no "answer" to cancel. On a cesium call to PersonaPlex, `response.cancel` gets an explanation: the model yields on its own when it is spoken over, and there is no response to cancel.
 
-以 Orpheus（`lm → filter → snac`）为例：截断 `lm.text`，语言模型退回截断点，过滤器和 SNAC 也退回去，已经算好但还没播放的声音作废。客户端已经收到、但还没播放的那部分，由调用截断的一方负责丢掉；引擎不为截断发事件，调用者知道自己截到了哪里。
+MiniCPM-o 4.5, the other model cesium serves calls of, is in between. It hears the call a second at a time and, of its own accord, either says a second of speech or goes on listening; spoken over, it also stops by itself. But it does take turns: a turn of its speech has an end, and a client can ask it to stop (`response.cancel`). The LiveKit plugin in `integrations/livekit/` does so when LiveKit asks it to interrupt, for a model that can be asked.
 
-### 3.3 截断的边界
+cesium has one mechanism for each. A model that takes turns is asked to stop by closing the stream of its voice. A model that speaks every frame needs nothing. And the engine has a third, more general operation, truncation, which rolls a stream back to a position; no server uses it yet.
 
-截断在动手之前检查写者和整个下游，有一个不行就整个拒绝，什么都不改：
+### 3.2 Stopping a turn: closing a stream
 
-- **写多条流的节点**不能截断。Qwen3-Omni 的 thinker 同时写文字和交给 talker 的向量，PersonaPlex 的语言模型同时写文字和声音的编码。现在的回滚只沿一条输出往下走。
-- **读页的节点**不能截断。它读过的页已经还掉了，退回去也找不回来。这和第 5 章「读页的节点不能被抢占」是同一个原因。代码里的条件更宽一点：读流的自回归节点都不能截断（`autoregressive.rs` 的 `restartable`），在真实的流水线里它们读的都是页。
-- **去噪节点**不能截断。它在最后一步才一次交出整块结果，没有可以退回的中间位置。
+`Engine.close(session, stream)` on a stream the client **reads** means: nothing more of the stretch this stream is in is wanted. A stream may close and open again, and each run between is a **stretch**; MiniCPM-o's voice is one stretch a turn. The writer makes no more of the stretch, its own input's stretch is over by the same wish, and so on up the pipeline, each stream closing where it is. It stops at the node whose second output the stream is, because that node decides where its turns begin and end: the stream closes, the node is told at its next step, ends its turn as if it had ended it itself, and keeps listening.
 
-所以今天能截断的是 Orpheus 这样「一个语言模型加一串窗口」的流水线。Qwen3-Omni 的回答不能截断，`python/cesium` 里也没有代码调用 `Engine.truncate`：服务器没有把它接到任何协议上。半双工 omni 模型的插话处理，是 cesium 还没有做的事；vLLM-Omni 为 Qwen3-Omni 和 MiniCPM-o 声明了 `supports_barge_in`，并有按播放位置截断历史的设计，SGLang-Omni 有可以抢占的 `interrupt` 控制边和 `turn.interrupted` 事件。
+MiniCPM-o's call pipeline is `mic → hear → omni → speech → flow`, and its voice is `flow.pcm`. When a client sends `response.cancel`, the server closes `flow.pcm`: `flow` and `speech` make no more of the turn, the stream `omni.hidden` closes, and `omni`, the backbone, is told that its turn was cut. Nothing is rolled back: what was made stays made, only nothing more is made. The server answers `response.cancelled`. What was already sent and not yet played is dropped by the server where the wire holds it (the WebRTC audio track lets go of it); over a WebSocket it is the client's to drop.
 
-### 3.4 全双工：打断不需要引擎
+Which models can be asked is said when the line opens: `session.created` carries `"cancel": true` for MiniCPM-o and `false` for PersonaPlex.
 
-对 PersonaPlex，引擎什么都不用退。一通电话是一个一直开着的会话：麦克风流在挂断前不关，语言模型每读一帧就说一帧，说什么由模型决定。用户插话时，模型的下一帧就是它的反应。
+### 3.3 Truncation: rolling a stream back
 
-这让一通电话在调度器眼里很简单：三个节点，每 80 毫秒各走一步，没有分支，没有回滚，没有阶段切换。复杂的部分（什么时候让、什么时候接话）在权重里。
+`Engine.truncate(session, stream, at)` drops a stream from position `at` on, and its writer and every node downstream roll back with it, to make it again:
 
-## 4 一通电话
+- **An autoregressive node**: the tokens it said after `at` no longer count, and the KV pages for them go back to the arena; the last kept token is computed once more to get its logits back; then it goes on generating from there. A stepper with recurrent state cannot roll its state back, so it recomputes from the start.
+- **A window node**: it goes back to the start of the step that made the kept positions, and reads its input again.
+- **Downstream**: each reader turns the upstream truncation point into a position on its own output, by the way it advances, and rolls back recursively.
+
+Take Orpheus (`lm → filter → snac`). Truncating `lm.text` rolls the language model back to the truncation point, the filter and SNAC roll back too, and sound that was computed but not yet played is discarded. What the client has already received but not yet played is for the caller of the truncation to drop; the engine sends no event for a truncation, because the caller knows where it truncated.
+
+Closing a stream and truncating it are different operations. Closing says "nothing more of this"; truncating says "take back everything after this point, and say it again". `docs/NAMING.md` names truncation's use case: rejected speculation.
+
+### 3.4 What cannot be truncated
+
+Before it changes anything, truncation checks the writer and everything downstream; if any of them cannot roll back, the whole truncation is refused and nothing changes:
+
+- **A node that writes more than one stream** cannot be truncated. Qwen3-Omni's thinker writes text and the vectors it hands to the talker; PersonaPlex's language model writes text and the codes of its voice; MiniCPM-o's backbone writes text and what its speech decoder reads. Rolling back today follows a single output down.
+- **A node that reads pages** cannot be truncated. The pages it read have gone back to the arena, and rolling back would not bring them back. This is the same reason a node that reads pages cannot be preempted in Chapter 5. The condition in the code is a little wider: no autoregressive node that reads a stream can be truncated (`restartable` in `autoregressive.rs`), and in real pipelines the streams such nodes read are pages.
+- **A denoising node** cannot be truncated. It hands over its whole result at its last step, so there is no intermediate position to roll back to.
+
+So what can be truncated today is a pipeline like Orpheus, one language model followed by a chain of windows. Qwen3-Omni's answers cannot be truncated, and nothing in `python/cesium` calls `Engine.truncate`: the server does not expose it in any protocol. Barge-in on a half-duplex omni model such as Qwen3-Omni, which answers with text and speech, is something cesium has not done yet. For comparison, vLLM-Omni declares `supports_barge_in` for Qwen3-Omni and MiniCPM-o and has a design that cuts history back by playback position, and SGLang-Omni has a preemptible `interrupt` control edge and a `turn.interrupted` event.
+
+### 3.5 Full duplex: barge-in without the engine
+
+For PersonaPlex the engine rolls nothing back. A call is a session that stays open: the microphone stream does not close until hang-up, and the language model says one frame for every frame it reads, and what it says is up to the model. When the user talks over it, the model's next frame is its reaction.
+
+This makes a call simple in the scheduler's eyes: three nodes, each taking one step every 80 ms, with no branches, no rollback and no change of phase. The hard part (when to yield, when to take the floor) is in the weights.
+
+## 4 A call
 
 <div align="center">
-    <img src="./images/6-1-a-call.svg" alt="一通电话：一个节拍里的帧、时钟和 batch" width="800">
-<p><em>图 1. 一通电话：一个节拍里的帧、时钟和 batch</em></p>
+    <img src="./images/6-1-a-call.svg" alt="A call: the frames, the clock and the batches of one beat" width="800">
+<p><em>Figure 1. A call: the frames, the clock and the batches of one beat</em></p>
 </div>
 
-### 4.1 流水线
+### 4.1 The pipeline
 
 ```text
 mic ─▶ mimi_enc ─▶ mimi_enc.codes ─▶ moshi ─▶ moshi.text
                                           └─▶ moshi.codes ─▶ mimi_dec ─▶ mimi_dec.pcm
 ```
 
-- `mic`：客户端给的流，一个元素是一帧 PCM16（1,920 个采样点，80 毫秒）。
-- `mimi_enc`：一个窗口，一步读一帧，把它编码成 8 个码本，写进一页交给下游。
-- `moshi`：自回归节点，读一页走一步，写两条流：文字（大多是表示「不说话」的填充）和 8 个码本的声音编码。它有滑动窗口，KV 不会随通话无限增长。
-- `mimi_dec`：一个窗口，一步解一帧，写出 PCM。它在自己的 worker 上跑，和语言模型重叠。
+- `mic`: the stream the client gives; an element is a frame of PCM16 (1,920 samples, 80 ms).
+- `mimi_enc`: a window that reads one frame a step, encodes it into 8 codebooks, and writes them into a page for the next node.
+- `moshi`: an autoregressive node that reads a page a step and writes two streams: text (mostly a padding token meaning "not speaking") and the 8 codebooks of its voice. It has a sliding window (2,048 frames, 2.7 minutes), so its KV does not grow without bound over a call.
+- `mimi_dec`: a window that decodes one frame a step and writes PCM. It runs on a worker of its own, overlapping the language model.
 
-### 4.2 一个节拍
+A MiniCPM-o call has four nodes: `hear` (the ear, a second of microphone a step, with the camera's frame of that second if there is one), `omni` (the backbone, which writes `omni.text` and `omni.hidden`), `speech` (codes, 25 a second) and `flow` (the waveform). The rest of this section follows PersonaPlex; where MiniCPM-o differs, it says so.
 
-服务器所有的电话共用一个节拍（`Server.beat`）：一个 asyncio 任务，每 80 毫秒醒一次，从每通电话的麦克风缓冲里各取一帧，一次交给引擎（`append_all`）。不管每通电话什么时候接通、网络包怎样到达，同一个节拍的帧一起到达调度器，于是每个 stepper 一个 batch，里面是所有电话。
+### 4.2 One beat
 
-一通电话的时钟在它的第一个节拍定下：
+All of a server's calls share one beat (`Server.beat`): an asyncio task that wakes every 80 ms, takes one frame from each call's microphone buffer, and gives them to the engine in one call (`append_all`). Whenever each call connected and however its packets arrived, the frames of one beat reach the scheduler together, so each stepper gets one batch with every call in it. For a model that sees, the beat also gives the latest frame the call's camera sent, once a second, together with that moment's microphone.
+
+The server opens a call with a clock that has no start yet: a clock that keeps the world's pace.
 
 ```text
-Clock(start = now + period, rate = 1 / period, lead = period / 8)
+Clock(start = None, rate = 1 / period, lead = period / 8)
 ```
 
-第 f 帧在 `now + f × period` 交给引擎，它的回音在 `now + (f + 1) × period - lead` 之前要送到客户端。提前量是网线的：送到不等于听到，在引擎旁边的客户端实测要 8 毫秒，取一帧的八分之一。
+The scheduler starts it when the first frame is given: frame 0 given at `now` is due a period later, so `start = now + period`. Frame f is given to the engine at `now + f × period`, and its reply must reach the client by `now + (f + 1) × period - lead`. Where other calls of the same rate are open, the scheduler puts the new clock's start on their beat, the one nearest to where it would have been; a server gives every call's frames on the beat, so that moves it by next to nothing. The lead is the wire's: delivered is not heard, and a client next to the engine measured 8 ms, so it is an eighth of a frame.
 
-这个时钟同时挂在 `mic` 和 `mimi_dec.pcm` 上。挂在输出上，截止时间向上游继承：语言模型和编码器要给解码器留出时间。挂在输入上，截止时间向下游传：读第 f 帧的那一步，不能晚于第 f 帧的截止时间。第 4 章的双向继承就是为这种两头都有时钟的会话准备的。
+For PersonaPlex the clock is on both `mic` and `mimi_dec.pcm`. On the output, deadlines are inherited upstream: the language model and the encoder must leave time for the decoder. On the input, deadlines are passed downstream: the step that reads frame f cannot be later than frame f's deadline. The inheritance in both directions in Chapter 4 exists for sessions like this, with a clock at each end. A MiniCPM-o call has the clock on `mic` alone (a tenth of a second, lead 12.5 ms): what it says is not a frame for every frame heard, so its voice has no clock of its own and is due when what it was made of is due.
 
-### 4.3 网络不守时
+### 4.3 The network keeps no time
 
-网络包不按节拍来。麦克风缓冲（`Mic`）负责把不守时的包变成守时的帧：
+Network packets do not arrive on the beat. The microphone buffer (`Mic`) turns packets that keep no time into frames that do:
 
-- **第一个节拍**：缓冲里不够一帧，前面补静音。从此每个节拍都有一帧可取，电话一开始就和节拍对齐，什么也没等。
-- **差一点**：某个节拍时缓冲里比一帧少一些，补静音凑齐；晚到的那部分从此留在缓冲里当余量。
-- **差太多**：不到半帧，这个节拍就不取这通电话。等它的帧到了，这通电话的时钟往后挪一帧。这记作 `slipped`：是网络或客户端的晚，不算服务器的。
+- **The first beat**: the buffer holds less than a frame, so silence is put in front. From then on every beat has a frame to take: the call is in step with the beat from the start, having waited for nothing.
+- **A little short**: at some beat the buffer holds a bit less than a frame, and silence makes up the rest; what arrives late stays in the buffer from then on as a margin.
+- **Far short**: with less than half a frame, this beat goes without the call. When its frame arrives, the call's clock is moved a frame later. This is counted as `slipped`: the lateness of the network or the client, not the server's.
 
-如果时钟不挪，这通电话之后的每一帧在能算之前就已经过了截止时间：调度器会认为它反正已经晚了，不再为它攒 batch，网线上的晚就会一直被记成引擎的晚。
+If the clock were not moved, every later frame of the call would be past its deadline before it could be computed. The scheduler would take the call as late anyway and stop holding batches for it, and the wire's lateness would be counted as the engine's for the rest of the call. The scheduler moves the clock itself, when the late frame is given (it sees that the frame came a whole beat after the clock says), and tells the server by how many beats; the server adds them to the call's `slipped`.
 
-服务器还会告诉客户端它的帧早到了多少（`frame_early_ms`）：一个听话的客户端把发送推迟这么多，就能少等这么多。
+The server also tells the client how early its frames arrive (`frame_early_ms`): a client that listens delays its sending by that much and is heard that much sooner.
 
-### 4.4 什么叫准时
+A call comes over one of two wires. A WebSocket (`/v1/realtime`) suits a client next to the server. Across the internet it is TCP, and one lost packet holds back every packet after it until it is sent again, so frames arrive hundreds of milliseconds late all at once. WebRTC (`/v1/realtime/calls`, `rtc.py`) carries Opus over UDP: the server puts the caller's audio where its RTP timestamps say, a lost packet becomes silence in its place, and no packet is held back waiting for a lost one. Either way the audio ends up in the same `Mic`, and the beat is the same.
 
-一帧的回音晚于它的时钟给的时刻 `time(p)` 送出，就是晚了。比的是 `time(p)`，不是截止时间：截止时间比 `time(p)` 早一个 `lead`，那是调度器给自己和网线留的余量（一通电话是 10 毫秒）；计数只问交出的那一刻有没有过 `time(p)`。调度器在交出每个位置时数它（`core/src/count.rs`），`/metrics` 的 `cesium:positions_late_total` 是服务器最该报警的那个数。每个会话结束时，服务器写一行日志：
+### 4.4 What on time means
+
+A frame's reply is late if it is handed over after the time its clock gives, `time(p)`. The comparison is with `time(p)`, not the deadline: the deadline is one `lead` earlier than `time(p)`, a margin the scheduler keeps for itself and the wire (10 ms for a PersonaPlex call); the count asks only whether the moment of handing over was past `time(p)`. The scheduler counts every position as it hands it over (`core/src/count.rs`), and `cesium:positions_late_total` in `/metrics` is the number a server should alarm on. When each session ends, the server writes one log line:
 
 ```json
 {"session": 412, "request": "call-7", "pipeline": "personaplex", "seconds": 184.201, "positions": 4605, "late": 0, "slipped": 0, "ended": "finished"}
 ```
 
-`late` 是服务器的晚，`slipped` 是网线的晚，分开记。
+`late` is the server's lateness and `slipped` the wire's, counted apart.
 
-### 4.5 结果
+### 4.5 Results
 
-cesium 仓库里的 PersonaPlex 基准（`bench/results/personaplex/`），一张 H100，bf16，每通电话 30 秒、375 帧，从麦克风到扬声器：
+The PersonaPlex benchmark in the cesium repository (`bench/results/personaplex/`), one H100, bf16, 30 seconds and 375 frames a call, microphone to speaker:
 
-| 电话数 | p50 | p90 | p99 | 最慢 | 晚了的帧 | 编码 | 语言模型 | 解码 |
+| Calls | p50 | p90 | p99 | Worst | Late frames | Encode | Language model | Decode |
 |---|---|---|---|---|---|---|---|---|
 | 128 | 46.2 ms | 49.0 ms | 50.2 ms | 74.1 ms | 0 / 48,000 | 6.2 ms | 33.9 ms | 5.6 ms |
 
-语言模型一步从 1 通到 128 通每多一通只多约 0.2 毫秒：7B 的权重一步只读一次，这正是 Part I 第 2 章讲的「decode 受显存带宽限制，batch 越大越划算」。另一次运行在一张 H200 上跑了一小时、64 通电话，288 万帧没有一帧晚。
+From 1 call to 128, the language model's step grows by only about 0.2 ms per call: the 7B weights are read once a step, which is what Part I Chapter 2 says about decode being bound by memory bandwidth, so that a bigger batch costs less per row. Another run, on an H200, held 64 calls for an hour, and none of its 2.88 million frames was handed over late.
 
-读这些数字要注意：每通电话用的是同一段音频，没有人打断别人；每个数字只跑了一次。作为对照，在本文调研的提交上，SGLang-Omni 的 PersonaPlex 默认只开 1 个会话；vLLM-Omni 的文档写明 PersonaPlex 在 vLLM 0.34 上不可用。
+Read these numbers with care: every call uses the same audio, no one talks over anyone, and each number is from a single run. For comparison, at the commits this course surveyed, SGLang-Omni's PersonaPlex opens 1 session by default, and vLLM-Omni's documentation says PersonaPlex does not work on vLLM 0.34.
 
-## 5 对照
+## 5 Comparison
 
 | | vLLM-Omni | SGLang-Omni | cesium |
 |---|---|---|---|
-| 准入 | 按容量：`max_sessions_per_replica`，满了返回 `resource_exhausted` | 按容量：`max_sessions`（PersonaPlex 默认 1）、队列满返回 503；`UMMController` 可以丢弃适配器判断赶不上截止时间的请求 | 会话数、显存、时间三本账；时间的账用节拍和代价模型预测的一轮 |
-| 拒绝的样子 | 可重试的错误 | 503 | 503 或 1013，`code` 说明原因 |
-| 半双工插话 | Qwen3-Omni、MiniCPM-o 声明 `supports_barge_in`，按播放位置截断历史 | `interrupt` 控制边、`turn.interrupted` | 引擎有截断，有边界；服务器还没接上 |
-| 全双工 | 统一的全双工框架；PersonaPlex 在 vLLM 0.34 上不可用 | 服务 PersonaPlex、MiniCPM-o 4.5 等；每 80 ms 的预算由所有会话共享 | 所有电话共用一个节拍，每个 stepper 一个 batch |
-| 晚的记账 | 有基准和 RTF 的 SLO 红线 | 基准报告节奏违规、欠载的回复 | 调度器数每个交出的位置；`late` 和 `slipped` 分开 |
+| Admission | By capacity: `max_sessions_per_replica`, returns `resource_exhausted` when full | By capacity: `max_sessions` (1 by default for PersonaPlex), 503 when the queue is full; `UMMController` can drop requests an adapter judges unable to meet their deadline | Three accounts: sessions (and slots), memory, time; the time account uses the beat and a round predicted by the cost model |
+| What a refusal looks like | A retryable error | 503 | 503 or 1013, with `code` saying why |
+| Half-duplex barge-in | Qwen3-Omni and MiniCPM-o declare `supports_barge_in`; history cut back by playback position | `interrupt` control edge, `turn.interrupted` | A model that takes turns (MiniCPM-o) is stopped by closing the stream of its voice (`response.cancel`); the engine also has truncation, with limits, which the server does not expose |
+| Full duplex | A common full-duplex framework; PersonaPlex does not work on vLLM 0.34 | Serves PersonaPlex, MiniCPM-o 4.5 and others; the 80 ms budget is shared by all sessions | All calls share one beat, one batch per stepper |
+| Counting lateness | Benchmarks, and an SLO red line on RTF | Benchmarks report cadence violations and underrun replies | The scheduler counts every position it hands over; `late` and `slipped` apart |
 
-这张表里，「拒绝」「全双工」「按时计数」都不是 cesium 独有的概念。cesium 的不同在于它们从哪里来：节拍是麦克风时钟的速率，一轮是代价模型的预测，显存的账是窗口和缓冲的大小，截断是对一条流的操作。门、截断和电话都没有一行针对某个模型的代码。截至本文写作时，在 vLLM-Omni（`777dc7a`）和 SGLang-Omni（`a385eac`）里没有找到在打开会话时、用拟合的代价模型预测「会不会让大家迟到」的准入。
+None of "refusing", "full duplex" or "counting on time" in this table is a concept only cesium has. What is different is where they come from in cesium: the beat is the rate of the microphone's clock, the round is the cost model's prediction, the memory account is the size of windows and buffers, and stopping and truncation are operations on a stream. The door, the stopping, the truncation and the calls have no line of code specific to any model. At the time of writing, no admission that uses a fitted cost model at session open to predict "will this make everyone late" was found in vLLM-Omni (`777dc7a`) or SGLang-Omni (`a385eac`).
 
-## 6 总结与测试题
+## 6 Summary and quiz
 
-### 6.1 课程总结
+### 6.1 Summary
 
-门在打开会话之前按 `closing`、`sessions`、`memory`、`late` 的顺序检查，后两个只对外界喂着的会话：它们不能等，也不能被抢占。被拒绝的请求收到 503，电话收到 `error` 并以 1013 关闭，`code` 是原因。时间的账比较一轮和一个节拍：节拍是一步的位置数除以速率再减提前量，一轮是会话流经的每个 stepper 带上所有会话的一步的预测之和，一轮加 8 毫秒超过节拍就拒绝。过了门的电话还要在 5 秒内读完 prompt。打断有两种：半双工模型要取消和截断，cesium 的截断沿流水线回滚，但写多条流、读页和去噪的节点不能截断，服务器也还没有接上它；全双工模型自己学会让路，引擎什么都不用退。一通 PersonaPlex 电话是四段流水线，所有电话共用一个 80 毫秒的节拍，每通电话的时钟在第一个节拍定下，挂在麦克风和扬声器两头；麦克风缓冲把不守时的包变成守时的帧，网络的晚记作 `slipped`，服务器的晚记作 `late`。
+Before opening a session, the door checks `closing`, `sessions`, `memory` and `late`, in that order; the number of sessions is bounded by `--sessions` and by the fewest slots of any stepper, and the last two checks apply only to sessions the world feeds, which can neither wait nor be preempted. A refused request gets a 503, a refused call gets `error` and a close with 1013, and `code` is the reason. The time account compares a round with a beat: the beat is a step's positions divided by the rate, less the lead; the round is the predicted step of every stepper the session runs through, with every session in it, summed over the steppers of a worker and the longest of the workers; if the round plus 8 ms exceeds the beat, the session is refused. A call that passed the door must still have its prompt read within 5 seconds. Barge-in comes in three forms: a model that takes turns (MiniCPM-o) is asked to stop by closing the stream of its voice, which ends the turn up to the backbone and rolls nothing back; a full-duplex model that speaks every frame (PersonaPlex) yields by itself, and the engine rolls nothing back; truncation rolls a stream and everything downstream back, but nodes that write several streams, read pages or denoise cannot be truncated, and no server uses it yet. A PersonaPlex call is a four-part pipeline; all calls share one 80 ms beat; each call's clock is started by the scheduler at its first frame, on the beat of the calls already open, and is on both the microphone and the speaker. The microphone buffer turns packets that keep no time into frames that do; the network's lateness is counted as `slipped`, the server's as `late`.
 
-### 6.2 测试题
+### 6.2 Quiz
 
-1. 一个回答和一通电话同时来到一个显存已经很紧的服务器。门对它们分别检查什么？为什么不一样？
-2. 一个模型的麦克风时钟每秒 25 帧，编码器的 `stride` 是 2，提前量是 5 毫秒。节拍是多少？
-3. 门的时间账把编码、语言模型、解码三步的预测加起来，而它们其实在两个 worker 上重叠着跑。这会让门多拒绝还是少拒绝？为什么 cesium 选择这样算？
-4. 为什么截断 Orpheus 的 `lm.text` 可以，截断 Qwen3-Omni 的 `thinker.text` 不行？
-5. 一通电话的网络突然慢了 200 毫秒，之后恢复正常。它的 `slipped` 会是多少？如果服务器不挪它的时钟，会发生什么？
-6. 为什么所有电话要共用一个节拍，而不是每通电话按自己接通的时刻各走各的？（提示：第 4 章的攒批。）
-7. PersonaPlex 的语言模型一步从 1 通到 128 通每多一通只多 0.2 毫秒。用 Part I 第 2 章的 roofline 解释这个数字。
+1. An answer and a call arrive at a server whose memory is already tight. What does the door check for each? Why do they differ?
+2. A model's microphone clock gives 25 frames a second, its encoder's `stride` is 2, and the lead is 5 ms. What is the beat?
+3. PersonaPlex's three steps run on two workers: the encoder and the language model on one, the decoder on its own. What is the round at 128 calls from the table in Section 4.5? If all three ran on one worker, would the door let in more calls or fewer?
+4. Why can Orpheus's `lm.text` be truncated, but not Qwen3-Omni's `thinker.text`?
+5. A client sends `response.cancel` on a MiniCPM-o call. Which streams close, which node is told, and what happens to the audio already sent? Why is this not a truncation?
+6. A call's network suddenly slows down by 200 ms, then recovers. What will its `slipped` be? If its clock were not moved, what would happen?
+7. Why do all calls share one beat, instead of each call keeping its own from the moment it connected? (Hint: holding batches in Chapter 4.)
+8. PersonaPlex's language model step grows by only 0.2 ms per call from 1 call to 128. Explain the number with the roofline of Part I Chapter 2.
 
-## 参考资料
+## References
 
 - [cesium `docs/serving/production.md`](https://github.com/justkyriecai/cesium/blob/main/docs/serving/production.md)
+- [cesium `docs/cookbook/minicpm-o.md`](https://github.com/justkyriecai/cesium/blob/main/docs/cookbook/minicpm-o.md)
 - [cesium `bench/results/personaplex/`](https://github.com/justkyriecai/cesium/tree/main/bench/results/personaplex)
-- [Moshi: a speech-text foundation model for real-time dialogue（Défossez et al., 2024）](https://arxiv.org/abs/2410.00037)
-- [PersonaPlex: Voice and Role Control for Full Duplex Conversational Speech Models（Roy et al., 2026）](https://arxiv.org/abs/2602.06053)
+- [Moshi: a speech-text foundation model for real-time dialogue (Défossez et al., 2024)](https://arxiv.org/abs/2410.00037)
+- [PersonaPlex: Voice and Role Control for Full Duplex Conversational Speech Models (Roy et al., 2026)](https://arxiv.org/abs/2602.06053)
 - [OpenAI Realtime API](https://platform.openai.com/docs/guides/realtime)
 - [vLLM-Omni](https://github.com/vllm-project/vllm-omni)
 - [SGLang-Omni](https://github.com/sgl-project/sglang-omni)

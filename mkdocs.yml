@@ -62,27 +62,27 @@ nav:
       - Naming: NAMING.md
   - Zero to cesium:
       - zero-to-cesium/index.md
-      - Part 0 — Before you learn:
-          - 编码伦理与开源精神: zero-to-cesium/part0/ethics-and-open-source.md
-          - 部署你的第一个 cesium 服务: zero-to-cesium/part0/your-first-cesium-server.md
-      - Part I — Foundations:
-          - 第 1 章 LLM 推理入门: zero-to-cesium/part1/ch1-llm-inference.md
-          - 第 2 章 GPU 入门: zero-to-cesium/part1/ch2-gpus.md
-          - 第 3 章 语音模型与实时语音推理: zero-to-cesium/part1/ch3-speech-models-and-real-time-speech.md
-          - 第 4 章 扩散模型与视频生成: zero-to-cesium/part1/ch4-diffusion-and-video.md
-          - 第 5 章 具身智能与控制回路: zero-to-cesium/part1/ch5-embodied-ai-and-control-loops.md
-          - 第 6 章 Benchmark 入门: zero-to-cesium/part1/ch6-benchmarks.md
-      - Part II — Build Your Own Mini cesium:
-          - 第 1 章 cesium：实时推理引擎长什么样: zero-to-cesium/part2/ch1-what-a-real-time-engine-looks-like.md
-          - 第 2 章 四个数据结构: zero-to-cesium/part2/ch2-four-data-structures.md
-          - 第 2 章 四个数据结构（代码走读）: zero-to-cesium/part2/ch2-four-data-structures-code.md
-          - 第 3 章 一个会话的旅程: zero-to-cesium/part2/ch3-a-sessions-journey.md
-          - 第 3 章 一个会话的旅程（代码走读）: zero-to-cesium/part2/ch3-a-sessions-journey-code.md
-          - 第 4 章 时钟与调度: zero-to-cesium/part2/ch4-clocks-and-scheduling.md
-          - 第 4 章 时钟与调度（代码走读）: zero-to-cesium/part2/ch4-clocks-and-scheduling-code.md
-          - 第 5 章 页与显存: zero-to-cesium/part2/ch5-pages-and-memory.md
-          - 第 5 章 页与显存（代码走读）: zero-to-cesium/part2/ch5-pages-and-memory-code.md
-          - 第 6 章 门、打断与全双工: zero-to-cesium/part2/ch6-the-door-barge-in-and-full-duplex.md
-          - 第 6 章 门、打断与全双工（代码走读）: zero-to-cesium/part2/ch6-the-door-barge-in-and-full-duplex-code.md
-          - 第 7 章 动手：从零手搓 mini-cesium: zero-to-cesium/part2/ch7-build-mini-cesium.md
-          - 第 8 章 对照 vLLM-Omni 与 SGLang-Omni: zero-to-cesium/part2/ch8-against-vllm-omni-and-sglang-omni.md
+      - "Part 0: Before you start":
+          - Ethics and open source: zero-to-cesium/part0/ethics-and-open-source.md
+          - Your first cesium server: zero-to-cesium/part0/your-first-cesium-server.md
+      - "Part I: Foundations":
+          - 1. LLM inference: zero-to-cesium/part1/ch1-llm-inference.md
+          - 2. GPUs: zero-to-cesium/part1/ch2-gpus.md
+          - 3. Speech models and real-time speech: zero-to-cesium/part1/ch3-speech-models-and-real-time-speech.md
+          - 4. Diffusion and video: zero-to-cesium/part1/ch4-diffusion-and-video.md
+          - 5. Embodied AI and control loops: zero-to-cesium/part1/ch5-embodied-ai-and-control-loops.md
+          - 6. Benchmarks: zero-to-cesium/part1/ch6-benchmarks.md
+      - "Part II: Build your own mini cesium":
+          - 1. What a real-time engine looks like: zero-to-cesium/part2/ch1-what-a-real-time-engine-looks-like.md
+          - 2. Four data structures: zero-to-cesium/part2/ch2-four-data-structures.md
+          - "2. Four data structures: the code": zero-to-cesium/part2/ch2-four-data-structures-code.md
+          - "3. A session's journey": zero-to-cesium/part2/ch3-a-sessions-journey.md
+          - "3. A session's journey: the code": zero-to-cesium/part2/ch3-a-sessions-journey-code.md
+          - 4. Clocks and scheduling: zero-to-cesium/part2/ch4-clocks-and-scheduling.md
+          - "4. Clocks and scheduling: the code": zero-to-cesium/part2/ch4-clocks-and-scheduling-code.md
+          - 5. Pages and memory: zero-to-cesium/part2/ch5-pages-and-memory.md
+          - "5. Pages and memory: the code": zero-to-cesium/part2/ch5-pages-and-memory-code.md
+          - 6. The door, barge-in and full duplex: zero-to-cesium/part2/ch6-the-door-barge-in-and-full-duplex.md
+          - "6. The door, barge-in and full duplex: the code": zero-to-cesium/part2/ch6-the-door-barge-in-and-full-duplex-code.md
+          - 7. Build mini cesium: zero-to-cesium/part2/ch7-build-mini-cesium.md
+          - 8. Against vLLM-Omni and SGLang-Omni: zero-to-cesium/part2/ch8-against-vllm-omni-and-sglang-omni.md

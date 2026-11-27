@@ -1,91 +1,95 @@
-# Part 0.2 部署你的第一个 cesium 服务
+# Part 0.2 Your first cesium server
 
-本课用 cesium 跑起 Qwen2.5-0.5B-Instruct，发出第一个请求，再看一眼 cesium 怎样把一个模型看成一条流水线。这个模型权重约 1 GB，在 NVIDIA 显卡、Apple Silicon 甚至纯 CPU 上都能回答，适合作为第一个服务。本课最后会介绍怎样起一个会说话的模型和一通全双工电话，它们需要数据中心级的显卡，没有条件的读者看一眼即可，不影响后面的学习。
+In this lesson you serve Qwen2.5-0.5B-Instruct with cesium, send it a first request, and take a first look at how cesium sees a model as a pipeline. The model's weights are about 1 GB, and it answers on an NVIDIA GPU, on Apple Silicon and even on a CPU alone, which makes it a good first server. The end of the lesson shows how to start a model that speaks and a full-duplex call. Those need a data-center GPU; a reader without one can just read along, and nothing later depends on it.
 
-## 本地部署 cesium
+## Deploying cesium locally
 
-### 环境要求
+### Requirements
 
-- **系统**：Linux 加 NVIDIA 显卡是正式支持的环境，快速 kernel 和 CUDA Graph 只在 CUDA 上有。macOS（Apple Silicon）和纯 CPU 也能跑小的文本模型，足够完成本课和开发调试。
-- **Python**：3.10 或更新。
-- **C 编译器**：快速 kernel 用 Triton 写成，第一次启动服务时在本机编译，需要 `gcc` 或 `clang`。Ubuntu 上用 `sudo apt install build-essential` 安装。
-- **NVIDIA 驱动**（有 N 卡时）：用下面的命令确认：
+- **System**: Linux with an NVIDIA GPU is the supported setup; the fast kernels and CUDA graphs exist only on CUDA. macOS (Apple Silicon) and a plain CPU run small text models too, which is enough for this lesson and for development.
+- **Python**: 3.10 or later.
+- **A C compiler**: the fast kernels are written in Triton, which compiles them on the machine the first time a server starts, so it needs `gcc` or `clang`. On Ubuntu, install one with `sudo apt install build-essential`.
+- **An NVIDIA driver** (with an NVIDIA GPU): check it with
 
 ```bash
 nvidia-smi
 ```
 
-能显示显卡信息就可以。CUDA Toolkit 不需要单独安装，PyTorch 的 Linux wheel 自带 CUDA 运行时。
+If it shows the GPU, you are set. The CUDA Toolkit need not be installed separately: PyTorch's Linux wheel carries its own CUDA runtime.
 
-### Python 环境
+### A Python environment
 
-建议在独立的环境里安装：
+Install into an environment of its own:
 
 ```bash
 python3 -m venv ~/cesium-env
 source ~/cesium-env/bin/activate
 ```
 
-用 conda 效果相同：
+conda does the same:
 
 ```bash
 conda create -n cesium python=3.12 -y
 conda activate cesium
 ```
 
-后面所有命令都在这个环境里执行，新开的终端要重新 activate。
+Every command that follows runs in this environment; activate it again in each new terminal.
 
-### 安装 cesium
+### Installing cesium
 
 ```bash
 pip install --upgrade pip
 pip install cesium-engine
 ```
 
-wheel 里带着已经编译好的 Rust 调度器，不需要装 Rust 工具链；PyTorch 会作为依赖一起装上。验证：
+The wheel carries the Rust scheduler already built, so no Rust toolchain is needed; PyTorch is installed with it as a dependency. Check it:
 
 ```bash
 cesium --version
 ```
 
-能打印出版本号（例如 `cesium 0.9.0`）就说明装好了。
+If it prints a version (such as `cesium 0.9.0`), it is installed.
 
-有的模型需要额外的库，cesium 默认不装，用 extra 按需加上：
+Some models need a library that cesium does not install by default. Each has an extra that adds it:
 
-| extra | 给谁用 | 加了什么 |
+| Extra | For | What it adds |
 |---|---|---|
-| `cesium-engine[duplex]` | PersonaPlex（全双工） | Mimi 编解码器（kyutai 的 `moshi`） |
-| `cesium-engine[tts]` | Orpheus（语音合成） | SNAC 编解码器 |
-| `cesium-engine[h3]` | MiniMax-H3（视频） | 文本编码器和 mp4 封装（`diffusers`、`av`） |
+| `cesium-engine[duplex]` | PersonaPlex (full duplex) | the Mimi codec (kyutai's `moshi`), and WebRTC for a browser's call (`aiortc`) |
+| `cesium-engine[minicpm-o]` | MiniCPM-o (full duplex with a camera) | what a voice is read from a recording with (`onnxruntime`, `torchaudio`, `transformers`), and WebRTC (`aiortc`) |
+| `cesium-engine[omni]` | Qwen3-Omni, Qwen2.5-Omni (models that answer aloud) | the vocoder and the encoders, which are `transformers` modules |
+| `cesium-engine[tts]` | Orpheus (speech synthesis) | the SNAC codec |
+| `cesium-engine[dit]` | DiT (images) | the VAE that turns latents into a picture (`diffusers`) |
+| `cesium-engine[h3]` | MiniMax-H3 (video) | the text encoder and the mp4 muxer (`diffusers`, `transformers`, `av`) |
 
-`duplex` 和 `h3` 不能装进同一个环境，`moshi` 锁定的 `huggingface_hub` 比 `diffusers` 要的旧。需要两个都用时，各建一个环境，或者直接用 Docker 镜像。本课只用到基础安装。
+A server asked for a model whose extra is missing says so, and what to install, before it loads anything. `duplex` and `h3` cannot be installed into one environment: `moshi` pins a `huggingface_hub` older than the one `diffusers` needs. To use both, give each its own environment, or use the Docker image, which has every extra. This lesson needs only the base install.
 
-### 模型下载加速（国内用户）
+### Faster model downloads (in mainland China)
 
-权重在 Hugging Face 上，第一次启动服务时自动下载。国内直连很慢，可以用 hf-mirror 镜像：
+The weights are on Hugging Face and are downloaded the first time a server starts. A direct connection from mainland China is slow; the hf-mirror mirror helps:
 
 ```bash
 export HF_ENDPOINT=https://hf-mirror.com
 ```
 
-`export` 只对当前终端有效，必须在启动服务的那个终端里设置。想让它一直生效：
+`export` lasts only for the current terminal, so set it in the terminal that starts the server. To keep it set:
 
 ```bash
 echo 'export HF_ENDPOINT=https://hf-mirror.com' >> ~/.bashrc
 ```
 
-### 看看 cesium 能服务什么
+### What cesium serves
 
 ```bash
 cesium models
 ```
 
-输出是一张表，每一行是一种**流水线**（pipeline）：
+It prints a table, one row a **pipeline**:
 
 ```text
 | Pipeline      | A session is                                      | Try it with                        | Serves                                     |
 |---------------|---------------------------------------------------|------------------------------------|--------------------------------------------|
-| `personaplex` | Full-duplex speech: a call, both sides at once    | `nvidia/personaplex-7b-v1`         | `/v1/realtime`                             |
+| `personaplex` | Full-duplex speech: a call, both sides at once    | `nvidia/personaplex-7b-v1`         | `/v1/realtime`, `/v1/realtime/calls`       |
+| `minicpm-o`   | Full duplex with a camera, a second at a time     | `openbmb/MiniCPM-o-4_5`            | `/v1/realtime`, `/v1/realtime/calls`       |
 | `qwen3-omni`  | Text in; text and speech out                      | `Qwen/Qwen3-Omni-30B-A3B-Instruct` | `/v1/chat/completions`                     |
 | `qwen-omni`   | Text, speech and pictures in; text and speech out | `Qwen/Qwen2.5-Omni-3B`             | `/v1/chat/completions`                     |
 | `llm`         | Text: chat and completions                        | `Qwen/Qwen2.5-0.5B-Instruct`       | `/v1/chat/completions`, `/v1/completions`  |
@@ -94,17 +98,17 @@ cesium models
 | `h3`          | Video with sound, 5 to 15 s                       | `MiniMaxAI/MiniMax-H3`             | `/v1/videos`                               |
 ```
 
-第二列说明在这条流水线上，一个**会话**（session）是什么：一段对话、一段会出声的回答、一通电话、一段视频。这张表本身来自代码里的一个文件 `python/cesium/catalog.py`，命令行的选项、服务启动时打印的提示、文档里的表格都从它读出来。
+The second column says what a **session** is on that pipeline: a conversation, an answer that is spoken, a call, a video. The table comes from one file in the code, `python/cesium/catalog.py`, a row a pipeline. The command line's choices, the message a server prints when it is ready and the table in the docs are all read from it.
 
-### 启动服务
+### Starting a server
 
 ```bash
 cesium serve Qwen/Qwen2.5-0.5B-Instruct
 ```
 
-参数是一个 Hugging Face 仓库名或者本地目录，别的都不用说：cesium 从 checkpoint 里读出它是什么模型、该用哪条流水线，然后用机器上有的设备来跑。有 CUDA 用 CUDA，没有就退到 Apple 的 MPS，再退到 CPU。第一行日志会告诉你它的判断，形如 `cesium: <model> as llm on cuda:0`。
+The argument is a Hugging Face repository or a local directory, and nothing else needs saying: cesium reads from the checkpoint what model it is and which pipeline serves it, and runs it on the devices the machine has. With CUDA it uses CUDA; without, it falls back to Apple's MPS, then to the CPU. The first line it prints says what it decided, in the form `cesium: <model> as llm on <devices>`, for example `on cuda (NVIDIA H100 80GB HBM3)` or `on cpu`.
 
-它会下载权重、加载、预热，然后打印：
+It downloads the weights, loads them, warms up, and prints:
 
 ```text
   cesium 0.9.0 · Qwen/Qwen2.5-0.5B-Instruct
@@ -117,34 +121,34 @@ cesium serve Qwen/Qwen2.5-0.5B-Instruct
   docs     https://justkyriecai.github.io/cesium/cookbook/llm/
 ```
 
-有两处值得留意。「预热」不是可有可无的步骤：服务在开始监听之前，会让一个短提示词和一个长提示词各走一遍流水线，把 Triton kernel 按要用到的块大小编译好（CUDA Graph 在加载模型时就已经捕获），这样第一个真实请求不用为编译买单。`arena 20.3 GiB` 是 cesium 在这张卡上一次性划下的显存，权重、KV cache、各种中间状态都从这一块里按页分配，Part II 第 5 章会细讲。
+Two things are worth noticing. Warming up is not optional: before the server listens, it runs a short prompt and a long one through the pipeline, so that the Triton kernels are compiled for the block sizes they will use and CUDA graphs are captured before the first session rather than during it. The first real request does not pay for a compiler. `arena 20.3 GiB` is the memory cesium set aside on the card, once: weights, the KV cache and every other per-session state are taken from it in pages, which Part II chapter 5 covers.
 
-这个终端关掉，服务就停了。保持它运行，后面的操作在新终端里做。
+Closing this terminal stops the server. Leave it running and do the rest in a new terminal.
 
-### 发请求
+### Sending requests
 
-确认服务活着：
+Check that the server is up:
 
 ```bash
 curl http://localhost:8000/health
 ```
 
-返回 `{"status":"ok","sessions":0}`，`sessions` 是此刻打开着的会话数。
+It answers `{"status":"ok","sessions":0}`; `sessions` is how many sessions are open now.
 
-发第一个对话请求：
+Send a first chat request:
 
 ```bash
 curl -s http://localhost:8000/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
-    "messages": [{"role": "user", "content": "用一句话介绍一下你自己。"}],
+    "messages": [{"role": "user", "content": "Introduce yourself in one sentence."}],
     "max_tokens": 128
   }'
 ```
 
-返回的 JSON 里有模型的回答，就成功了。服务只加载了一个模型，所以请求里可以不写 `model`。
+If the JSON that comes back has the model's answer in it, it worked. The server has loaded one model, so the request may leave out `model`.
 
-cesium 的接口和 OpenAI 的 API 兼容，用 OpenAI 的 Python 客户端就能调（`pip install openai`）。下面用流式输出，一边生成一边打印：
+cesium's API is compatible with OpenAI's, so OpenAI's Python client works with it (`pip install openai`). This one streams, printing the answer as it is generated:
 
 ```python
 from openai import OpenAI
@@ -153,24 +157,24 @@ client = OpenAI(base_url="http://localhost:8000/v1", api_key="none")
 model = client.models.list().data[0].id
 stream = client.chat.completions.create(
     model=model,
-    messages=[{"role": "user", "content": "天空为什么是蓝色的？"}],
+    messages=[{"role": "user", "content": "Why is the sky blue?"}],
     stream=True,
 )
 for chunk in stream:
     print(chunk.choices[0].delta.content or "", end="", flush=True)
 ```
 
-如果手边有一份 cesium 的源码，还可以在另一个终端起 playground，用浏览器和服务对话：
+With a clone of cesium's source at hand, you can also start the playground in another terminal and talk to the server in a browser:
 
 ```bash
 python playground/app.py --api-base http://localhost:8000
 ```
 
-打开 <http://localhost:7860>。playground 是一个独立的程序，不 import cesium，只通过 API 和服务说话，和任何客户端一样。页面会按模型变化：文本模型是一段对话，会说话的模型是一段出声的对话，全双工模型是一通电话。
+Open <http://localhost:7860>. The playground is a program of its own: it imports nothing of cesium and talks to the server only through the API, like any client. The page becomes what the model is: a conversation for a text model, a conversation that answers aloud for a model that speaks, a call for a full-duplex model. The repository's `examples/` also has one short program for each kind of model (`chat.py`, `spoken_chat.py`, `speech.py`, `image.py`, `video.py`, `realtime.py`).
 
-### 看一眼流水线
+### A look at the pipeline
 
-cesium 把每个模型都看成一条**流水线**：若干个节点，节点之间是流。`cesium explain` 不加载任何权重，只把流水线打印出来：
+cesium sees every model as a **pipeline**: some nodes, with streams between them. `cesium explain` loads no weights; it only prints the pipeline:
 
 ```bash
 cesium explain llm
@@ -181,7 +185,7 @@ lm       -> lm.text
 outputs  lm.text
 ```
 
-文本模型只有一个节点 `lm`，它写一条流 `lm.text`，客户端读这条流。再看一个会说话的模型：
+A text model has one node, `lm`, which writes one stream, `lm.text`, and the client reads that stream. Now a model that speaks:
 
 ```bash
 cesium explain qwen3-omni
@@ -194,7 +198,7 @@ code2wav  <- talker.codes    -> code2wav.audio
 outputs   thinker.text, code2wav.audio
 ```
 
-三个模型，三个节点：thinker 写文字，也写自己的隐状态；talker 读隐状态，写语音编码；code2wav 读编码，写声音。客户端同时读文字和声音。一通全双工电话是这样的：
+Three models, three nodes: the thinker writes text and also its hidden states; the talker reads the hidden states and writes speech codes; code2wav reads the codes and writes sound. The client reads the text and the sound together. A full-duplex call looks like this:
 
 ```bash
 cesium explain personaplex
@@ -208,31 +212,32 @@ mimi_dec  <- moshi.codes     -> mimi_dec.pcm
 outputs   moshi.text, mimi_dec.pcm
 ```
 
-多了一行 `inputs mic`：麦克风这条流没有节点写它，是客户端在通话期间一帧一帧送进来的。
+There is one more line, `inputs mic`: no node writes the microphone's stream; the client sends it in, frame by frame, for as long as the call lasts.
 
-记住这三张图。Part II 的全部内容，就是讲清楚这些节点和流在 cesium 里是什么数据结构、谁来决定下一步跑哪个节点，以及为什么这样设计能让声音准时。
+Keep these three pictures in mind. All of Part II is about what these nodes and streams are as data structures in cesium, who decides which node runs next, and why this design keeps the sound on time.
 
-### 量一量
+### Measuring it
 
 ```bash
 cesium bench llm Qwen/Qwen2.5-0.5B-Instruct --url http://localhost:8000
 ```
 
-它向服务施加越来越多的并发会话，报告这台机器**准时**维持住的最多会话数，以及首个 token 之前的时间都花在了哪里，同时给出 TTFT、TPOT 这些熟悉的读数。Part I 第 6 章会讲每个读数的定义。去掉 `--url`，它会自己起一个服务来量。
+It drives the server with more and more sessions at once and reports the most this machine kept **on time**, with the familiar readings, TTFT and TPOT, read from the same records. Part I chapter 6 defines each reading. Without `--url` it starts a server of its own, and then also says where the time before the first token went and what a batch of each stepper costs. On a GPU, stop the server you started first: the second would find the card's memory taken.
 
-### 再起两个模型（可选）
+### More models (optional)
 
-下面两个需要数据中心级的显卡，读者有条件可以试，没有条件看看即可。
+These need data-center GPUs. Try them if you have the hardware; otherwise read along.
 
-**会说话的模型**。Qwen3-Omni-30B-A3B 实测用的是两张 H100 80 GB，thinker 在第一张卡，talker 和 code2wav 在第二张：
+**A model that speaks.** Qwen3-Omni-30B-A3B was measured on two H100 80 GB, the thinker on the first card and the talker and code2wav on the second. It also runs on one large card (an H200). It needs the `omni` extra:
 
 ```bash
+pip install 'cesium-engine[omni]'
 cesium serve Qwen/Qwen3-Omni-30B-A3B-Instruct
 ```
 
-请求里加上 `"modalities": ["text", "audio"]`，回答就会同时以文字和声音流回来。
+Add `"modalities": ["text", "audio"]` to a request, and the answer comes back as both text and speech.
 
-**一通全双工电话**。PersonaPlex-7B 实测用的是一张 H100 80 GB，需要 `duplex` extra。权重是 gated 的，要先在它的 Hugging Face 页面上接受协议，再在机器上登录：
+**A full-duplex call.** PersonaPlex-7B was measured on one H100 80 GB and needs the `duplex` extra. Its weights are gated: accept the license on its Hugging Face page first, then log in on the machine:
 
 ```bash
 pip install 'cesium-engine[duplex]'
@@ -240,38 +245,40 @@ hf auth login
 cesium serve nvidia/personaplex-7b-v1
 ```
 
-电话走的是 `/v1/realtime` 这个 WebSocket，用 playground 打开就能直接通话。
+A call comes over `/v1/realtime`, a WebSocket, or over `/v1/realtime/calls`, WebRTC, the wire a browser calls over. Open the playground and you can talk to it directly.
 
-### 常见问题
+MiniCPM-o 4.5 is a call too, and it also sees what a camera shows, a second at a time. It needs the `minicpm-o` extra and was measured on one H200; the serve command is `cesium serve openbmb/MiniCPM-o-4_5`. The playground gives it the call page, but that page has not yet been run against this model in a browser.
 
-**启动后发现跑在 `cpu` 或 `mps` 上**：第一行日志说明了设备。机器有 N 卡却跑到了 CPU 上，说明 torch 看不到 GPU：
+### Common problems
+
+**It started on `cpu` or `mps`**: the first line it printed names the device. On a machine with an NVIDIA GPU, this means torch cannot see the GPU:
 
 ```bash
 python -c "import torch; print(torch.cuda.is_available(), torch.version.cuda)"
 ```
 
-`False` 加一个 CUDA 版本号是驱动的问题；`None` 说明装成了只支持 CPU 的 torch。
+`False` with a CUDA version means the driver is the problem; `None` means a CPU-only build of torch was installed.
 
-**`N GiB of weights do not fit ...`**：arena 默认占第一张卡的 0.9、其余卡的 0.6，模型比它大。先试 `--gpu-memory-utilization 0.95`；两张卡时可以写 `0.9,0.9`。cesium 目前不做量化，也不把一个语言模型拆到多张卡上。
+**`N GiB of weights do not fit what is left of cuda:0's arena`**: the arena takes 0.9 of the first device and 0.6 of the others by default, and the model is larger than that. Try `--gpu-memory-utilization 0.95` first; with two devices, `0.9,0.9`. cesium does not quantize models today, and does not split one language model over several cards.
 
-**启动时 `CUDA out of memory`**：arena 是一次性申请的，卡上没有那么多空闲显存，通常是别的进程占着。用 `nvidia-smi` 看看，或者换一张卡（`CUDA_VISIBLE_DEVICES=1`），或者把 `--gpu-memory-utilization` 调小。
+**`CUDA out of memory` while starting**: the arena is one allocation, and the card did not have that much free, usually because another process holds memory there. Look with `nvidia-smi`, pick another card (`CUDA_VISIBLE_DEVICES=1`), or make `--gpu-memory-utilization` smaller.
 
-**等了好几分钟才 ready**：第一次要下载权重，之后还要加载：捕获 CUDA Graph，再预热、编译 Triton kernel。ready 信息里写了总耗时。没有 C 编译器时 Triton 编译会失败。
+**Minutes before it is ready**: the first time, it downloads the weights; then it loads them, captures CUDA graphs, and warms up, compiling the Triton kernels. The ready message gives the total time. Without a C compiler, the Triton compile fails.
 
-**返回 503**：请求本身没问题，是服务满了，`error.code` 说明了原因：`sessions` 是会话数到了上限，`memory` 是显存放不下，`late` 是再多一个会话，已经打开的会话就要迟到。cesium 宁可拒绝，也不接一个保证不了准时的会话。这一点 Part II 第 6 章会细讲。
+**A 503**: nothing is wrong with the request; the server is full, and `error.code` says why: `sessions`, it holds as many sessions as it was told to (`--sessions`); `memory`, there is no memory for another session; `late`, one more session would make the open ones late; `closing`, the server is shutting down. cesium refuses a session rather than take one it cannot keep on time. Part II chapter 6 covers this.
 
-**`address already in use`**：8000 端口被占了，换一个：`cesium serve ... --port 8001`，请求里的端口也一起改。
+**`address already in use`**: port 8000 is taken. Pick another, `cesium serve ... --port 8001`, and change the port in your requests too.
 
-**模型的回答看起来不对**：让所有 kernel 换成 torch 参考实现再试一次：
+**The answers look wrong**: run every kernel on its torch reference and try again:
 
 ```bash
 CESIUM_REFERENCE_KERNELS=1 cesium serve Qwen/Qwen2.5-0.5B-Instruct
 ```
 
-对了，问题在 kernel；还是错，问题在模型。
+If the answers are now right, the problem is in a kernel; if they are still wrong, it is in the model.
 
-**其他问题**：提 issue 时附上你运行的命令、cesium 打印的第一行（`cesium: <model> as <pipeline> on <devices>`）和完整的报错文本。服务端的常见问题在官方文档的 [When it does not work](../../serving/troubleshooting.md) 一页。
+**Anything else**: in an issue, give the command you ran, the first line cesium printed (`cesium: <model> as <pipeline> on <devices>`) and the whole error message. The server's common problems are on the documentation's [When it does not work](../../serving/troubleshooting.md) page.
 
-### 没有 NVIDIA 显卡
+### Without an NVIDIA GPU
 
-本课在 Mac 或 CPU 上就能完成。Part I 只讲概念，Part II 手搓的 mini-cesium 只用 Python 标准库，都不需要 GPU。只有本课最后两个可选的模型和 Part II 里引用的 benchmark 数字需要数据中心级的显卡，想亲手复现时，可以按小时租一张 H100。
+This lesson can be done on a Mac or a CPU. Part I is concepts only, and the mini cesium of Part II uses only the Python standard library; neither needs a GPU. Only the optional models at the end of this lesson and the benchmark numbers quoted in Part II need data-center GPUs. To reproduce them yourself, rent an H100 by the hour.

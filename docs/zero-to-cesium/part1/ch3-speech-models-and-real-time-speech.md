@@ -1,81 +1,81 @@
-# 第 3 章 语音模型与实时语音推理
+# Chapter 3 Speech Models and Real-Time Speech
 
-前两章讲的是文字。从这一章开始，输出有了时钟。语音是最先把「准时」变成硬要求的模态：播放器每秒消费固定数量的采样，晚到一点就是一段静音，人耳对这种断续非常敏感。
+The first two chapters were about text. From this chapter on, the output has a clock. Speech is the first modality that makes being on time a hard requirement: a player consumes a fixed number of samples every second, anything that comes late is heard as a gap of silence, and the ear is very sensitive to that kind of break.
 
-这一章先讲声音作为数据长什么样，再讲把声音变成 token 的神经编解码器，然后依次看三类模型：直接说 codec token 的语音合成模型（Orpheus）、一边想一边说的 Thinker-Talker 模型（Qwen3-Omni）、一边听一边说的全双工模型（Moshi 与 PersonaPlex）。每一类都会落到同一个问题上：它对推理系统提出了什么要求。这些要求就是 Part II 里 cesium 各个数据结构的来历。
+This chapter first describes what sound looks like as data, then the neural codecs that turn sound into tokens, and then three kinds of model in turn: a speech synthesis model that speaks codec tokens directly (Orpheus), a Thinker-Talker model that speaks while it thinks (Qwen3-Omni), and full-duplex models that speak while they listen (Moshi and PersonaPlex, and MiniCPM-o, which also watches a camera). Each kind comes down to the same question: what does it ask of an inference system? Those requirements are where the data structures of cesium in Part II come from.
 
-## 1 本章学习目标
+## 1 Learning objectives
 
-完成本章学习后，你将能够：
+After this chapter you will be able to:
 
-1. 用采样率和帧换算声音的数据量和时间，说明播放器为什么是一个时钟。
-2. 解释神经音频编解码器怎样把声音变成离散 token，说出帧率和码本数的含义。
-3. 说明解码器为什么需要左侧上下文，以及「第一块小、后面逐渐变大」的窗口为什么能降低首音延迟。
-4. 描述 Orpheus、Qwen3-Omni 和 PersonaPlex 三种语音模型的结构和各自的推理流水线。
-5. 列出实时语音对推理系统的要求：时钟、截止时间、多模型、窗口、打断和准入。
+1. Work out the size and duration of sound from its sample rate and frames, and explain why a player is a clock.
+2. Explain how a neural audio codec turns sound into discrete tokens, and what its frame rate and number of codebooks mean.
+3. Explain why a decoder needs left context, and why a window whose first step is small and grows lowers the time to first audio.
+4. Describe the structure and inference pipeline of three speech models: Orpheus, Qwen3-Omni and PersonaPlex.
+5. List what real-time speech asks of an inference system: clocks, deadlines, several models, windows, barge-in and admission.
 
-## 2 声音是什么样的数据
+## 2 What sound looks like as data
 
-### 2.1 采样率与帧
+### 2.1 Sample rate and frames
 
-麦克风每秒对声压采样若干次，每次得到一个数，这串数就是 PCM 音频。语音模型常用 24 kHz：每秒 24,000 个采样，每个采样用 16 位整数存，一秒的单声道语音是 48 KB。
+A microphone samples the sound pressure a fixed number of times a second, one number each time, and that sequence of numbers is PCM audio. Speech models commonly use 24 kHz: 24,000 samples a second. Each sample is stored as a 16-bit integer, so one second of mono speech is 48 KB.
 
-模型一般不逐个采样地处理声音，而是按**帧**处理：一帧是固定长度的一段采样。本章会反复出现 80 ms 这个数：24 kHz 下 80 ms 是 1,920 个采样，一秒 12.5 帧。
+Models usually do not process sound sample by sample but **frame** by frame, where a frame is a fixed run of samples. This chapter keeps coming back to 80 ms: at 24 kHz, 80 ms is 1,920 samples, and a second is 12.5 frames.
 
-### 2.2 播放器是一个时钟
+### 2.2 A player is a clock
 
-声音生成出来之后要播放。播放器每 80 ms 取走一帧，节奏不会因为数据没准备好而放慢。数据晚到，播放器只能放静音或者跳过，用户听到的是卡顿；数据早到，就在缓冲区里排队等着被取走。
+Generated sound has to be played. A player takes a frame every 80 ms, and it does not slow down because the data is not ready. If the data comes late, the player can only play silence or skip, and the user hears a stutter. If it comes early, it waits in a buffer until it is taken.
 
-所以对一条语音输出，每一帧都有一个确定的**截止时间**：它被播放的时刻。如果第一帧在时刻 `start` 开始播放，帧率是 `rate`，第 p 帧的截止时间就是：
+So every frame of a speech output has a definite **deadline**: the moment it is played. If the first frame starts playing at time `start` and the frame rate is `rate`, frame p's deadline is:
 
 ```text
-第 p 帧的截止时间 = start + p / rate
+deadline of frame p = start + p / rate
 ```
 
-这个式子在 cesium 里原样出现，叫作一条流的**时钟**（clock）。早于截止时间多少都没有额外价值；晚于它，哪怕一毫秒，都会被听到。这和文字完全不同：文字没有播放器，早到总是更好。
+This formula appears in cesium as it is, and it is called a stream's **clock**. Coming any earlier than the deadline is worth nothing more; coming later, even by a millisecond, is heard. That is the opposite of text: text has no player, and earlier is always better.
 
-客户端通常会先缓冲一小段再开始播放，用一点延迟换取对抖动的容忍。cesium 的服务在打开一个会出声的会话时，把播放的起点定在 0.3 s 之后（`python/cesium/server.py` 里的 `PLAYBACK_S`），这 0.3 s 就是留给第一帧的全部时间。
+A client usually buffers a little before it starts playing, trading a little delay for tolerance to jitter. When a cesium server opens a session that speaks, it puts the start of playback 0.3 s ahead (`PLAYBACK_S` in `python/cesium/assembly.py`), and those 0.3 s are all the time the first frame has.
 
-## 3 神经音频编解码器
+## 3 Neural audio codecs
 
-### 3.1 把声音变成 token
+### 3.1 Turning sound into tokens
 
-语言模型擅长预测离散的 token，可声音是连续的。**神经音频编解码器**（neural audio codec）在两者之间架了一座桥：编码器把一帧声音压成一个向量，再用**残差向量量化**（RVQ）把这个向量变成几个整数；解码器把这几个整数还原成声音。
+Language models are good at predicting discrete tokens, but sound is continuous. A **neural audio codec** bridges the two: its encoder compresses a frame of sound into a vector, **residual vector quantization** (RVQ) turns that vector into a few integers, and its decoder turns those integers back into sound.
 
-RVQ 的做法是逐级逼近：第一个码本找一个最接近的码字，把差值交给第二个码本，再把剩下的差值交给第三个，依此类推。码本越多，还原得越细。所以一帧声音对应的不是一个 token，而是一组 token，一个码本一个。SoundStream 和 EnCodec 奠定了这个做法，之后的编解码器大多沿用。
+RVQ approximates in stages. The first codebook picks the closest code word, the difference goes to the second codebook, what is left of it goes to the third, and so on. The more codebooks, the finer the result. So a frame of sound is not one token but a group of tokens, one per codebook. SoundStream and EnCodec established this approach, and most codecs since have followed it.
 
-描述一个编解码器，最重要的是两个数：**帧率**（每秒几帧）和**每帧的码本数**。cesium 服务的模型用到了三种：
+The two numbers that matter most for a codec are its **frame rate** (frames a second) and its **codebooks per frame**. Three of the codecs used by the models cesium serves:
 
-| 编解码器 | 用在 | 帧率 | 每帧的 token | 特点 |
+| Codec | Used by | Frame rate | Tokens per frame | Notes |
 |---|---|---|---|---|
-| SNAC（24 kHz） | Orpheus | 约 11.7 帧/s（每帧 2,048 个采样） | 7 个：三层，分别 1、2、4 个 | 多尺度：粗的一层帧率低，细的一层帧率高 |
-| Mimi | Moshi / PersonaPlex | 12.5 帧/s（80 ms） | 8 个码本 | 第一个码本蒸馏了语义信息，其余是声学细节 |
-| Qwen3-Omni 的 codec | Qwen3-Omni | 12.5 帧/s（80 ms） | 16 个码本 | 解码器 code2wav 是因果卷积网络 |
+| SNAC (24 kHz) | Orpheus | about 11.7 frames/s (2,048 samples a frame) | 7, in three levels of 1, 2 and 4 | Multi-scale: the coarse level has a low frame rate, the fine level a high one |
+| Mimi | Moshi / PersonaPlex | 12.5 frames/s (80 ms) | 8 codebooks | The first codebook is distilled to carry semantics, the rest carry acoustic detail |
+| Qwen3-Omni's codec | Qwen3-Omni | 12.5 frames/s (80 ms) | 16 codebooks | Its decoder, code2wav, is a causal convolutional network |
 
-### 3.2 解码器的窗口
+### 3.2 The decoder's window
 
-编解码器的解码器里有卷积，有的还有 attention，算一帧的声音要看它之前的若干帧，否则帧与帧的接缝处会有咔嗒声。这些之前的帧叫**左侧上下文**（lookback）。
+A codec's decoder has convolutions, and some also have attention. To compute a frame of sound it has to see some of the frames before it; otherwise there are clicks at the seams between frames. Those earlier frames are its **left context** (lookback).
 
-流式解码因此是一个窗口：每一步取若干新帧，连同它们之前的若干帧一起送进解码器，只保留新帧对应的那段声音。新帧的数量叫**步长**（stride）。步长大，每帧分摊的开销小，但要攒够一个步长才能出声；步长小，出声早，但开销大。
+Streaming decoding is therefore a window: every step takes some new frames, feeds them to the decoder along with some frames before them, and keeps only the sound of the new frames. The number of new frames is the **stride**. A large stride spreads the cost of a step over more frames, but sound comes out only once a stride's worth has arrived; a small stride speaks sooner but costs more.
 
-Qwen3-Omni 的 code2wav 在 cesium 里是一个步长 25 帧、左侧上下文 25 帧的窗口，再加一个参数 `first=1`：第一步只解 1 帧，之后的步长随已经解出的帧数增长（1、1、2、4……），直到 25。第一帧的声音不用等 2 秒的帧攒齐，最快就能出来；之后步长逐渐变大，开销降下来。因为它的解码器是因果的，一块声音在右边界处就已经定型，不需要右侧的上下文。
+In cesium, Qwen3-Omni's code2wav is a window with a stride of 25 frames and a lookback of 25 frames, plus one more parameter, `first=1`: the first step decodes 1 frame, and after that each step's length grows with the frames already decoded (1, 1, 2, 4, 8, 16) until it reaches 25. The first frame's sound does not have to wait for 2 s of frames to arrive; it can come out as soon as there is one. After that the steps grow and the cost per frame comes down. Because the decoder is causal, a chunk of sound is final at its right edge and needs no context on the right.
 
 <div align="center">
-    <img src="./images/3-1-a-decoders-window.svg" alt="解码器的窗口：步长、左侧上下文和逐渐变大的第一步" width="800">
-<p><em>图 1. 解码器的窗口：步长、左侧上下文和逐渐变大的第一步</em></p>
+    <img src="./images/3-1-a-decoders-window.svg" alt="A decoder's window: the stride, the lookback, and a first step that grows" width="800">
+<p><em>Figure 1. A decoder's window: the stride, the lookback, and a first step that grows</em></p>
 </div>
 
-## 4 语音合成：让 LLM 直接说 codec token
+## 4 Speech synthesis: an LLM that speaks codec tokens
 
 ### 4.1 Orpheus
 
-Orpheus 是一个在 Llama 3.2 3B 上继续训练的语音合成模型。它的词表里加入了 SNAC 的码字，给它一段文字，它就像生成文字一样，一个一个地生成 SNAC token，每 7 个 token 组成一帧，交给 SNAC 解码成声音。
+Orpheus is a speech synthesis model trained further from Llama 3.2 3B. SNAC's code words were added to its vocabulary. Given some text, it generates SNAC tokens one by one, just as it would generate text; every 7 tokens make a frame, which SNAC decodes into sound.
 
-这带来了一个文字生成里没有的约束：**速度要求**。一帧是 2,048 个采样，约 85 ms，含 7 个 token。要实时播放，每条流每秒至少要生成约 82 个 token，而且要一直保持这个速度。平均快不够，任何一段落后都会卡顿。Orpheus 的项目页给出的流式首音延迟约 200 ms。
+This brings a constraint that text generation does not have: a **required speed**. A frame is 2,048 samples, about 85 ms, and holds 7 tokens. To play in real time, each stream must generate at least about 82 tokens a second, and keep that speed the whole time. Being fast on average is not enough: falling behind anywhere is a stutter. The Orpheus project page gives a streaming time to first audio of about 200 ms.
 
-### 4.2 一条流水线
+### 4.2 A pipeline
 
-在 cesium 里，Orpheus 是一条三个节点的流水线：
+In cesium, Orpheus is a pipeline of three nodes:
 
 ```text
 lm                        -> lm.text
@@ -84,17 +84,17 @@ snac     <- filter.codes  -> snac.audio
 outputs  snac.audio
 ```
 
-`lm` 是那个 3B 的语言模型；`filter` 从它的输出里挑出 SNAC 码字（模型也会生成别的特殊 token）；`snac` 是一个步长 7 个 token、左侧上下文 21 个 token 的窗口，把码字变成声音。客户端读的是 `snac.audio`，这条流有时钟：每 2,048 个采样一帧，从播放起点开始计时。
+`lm` is the 3B language model; `filter` picks the SNAC code words out of its output (the model also generates other special tokens); `snac` is a window with a stride of 7 tokens and a lookback of 21 tokens, which turns code words into sound. The client reads `snac.audio`, and that stream has a clock: a frame every 2,048 samples, counted from the start of playback.
 
-## 5 会说话的助手：Thinker-Talker
+## 5 An assistant that talks: Thinker-Talker
 
 ### 5.1 Qwen3-Omni
 
-一个会说话的助手不只是朗读：它要先想好说什么，再说出来，而且最好一边想一边说。Qwen2.5-Omni 和 Qwen3-Omni 用的是 **Thinker-Talker** 结构：
+An assistant that talks does more than read aloud: it has to work out what to say before it says it, and preferably say it while it is still working it out. Qwen2.5-Omni and Qwen3-Omni use a **Thinker-Talker** structure:
 
-- **thinker** 是一个大语言模型，读用户的输入，生成回答的文字。Qwen3-Omni 的 thinker 是一个混合专家模型，总参数约 300 亿，每个 token 激活约 30 亿。
-- **talker** 是一个小一些的自回归模型，读 thinker 的**隐状态**（而不只是文字），每 80 ms 生成一帧语音编码。Qwen3-Omni 的 talker 每步先采出一帧的第一个码本，再由一个小的码本预测模块依次采出其余 15 个。
-- **code2wav** 把一帧帧编码解成 24 kHz 的声音，就是上一节说的窗口。
+- The **thinker** is a large language model that reads the user's input and generates the text of the answer. Qwen3-Omni's thinker is a mixture-of-experts model with about 30B parameters in all, of which about 3B are active per token.
+- The **talker** is a smaller autoregressive model that reads the thinker's **hidden states** (not only its text) and generates a frame of speech codes every 80 ms. At every step, Qwen3-Omni's talker first samples a frame's first codebook, and a small code predictor then samples the other 15 in turn.
+- **code2wav** decodes the frames of codes into 24 kHz sound; it is the window of the previous section.
 
 ```text
 thinker                      -> thinker.text, thinker.hidden
@@ -103,40 +103,40 @@ code2wav  <- talker.codes    -> code2wav.audio
 outputs   thinker.text, code2wav.audio
 ```
 
-talker 读的是 thinker 每生成一个 token 时的隐状态，所以 thinker 写出第一个字，talker 就能开始说。三个模型是同时在跑的：thinker 在写第 30 个字的时候，talker 可能在说第 20 个字对应的那一帧，code2wav 在解第 15 帧。
+The talker reads the hidden state the thinker has at every token it generates, so the talker can start speaking as soon as the thinker has written its first token. The three models run at the same time: while the thinker writes its 30th token, the talker may be saying the frame for the 20th, and code2wav decoding frame 15.
 
 <div align="center">
-    <img src="./images/3-2-thinker-talker-pipeline.svg" alt="Thinker-Talker：三个模型同时在跑" width="800">
-<p><em>图 2. Thinker-Talker：三个模型同时在跑</em></p>
+    <img src="./images/3-2-thinker-talker-pipeline.svg" alt="Thinker-Talker: three models running at once" width="800">
+<p><em>Figure 2. Thinker-Talker: three models running at once</em></p>
 </div>
 
-### 5.2 首音
+### 5.2 First audio
 
-对会说话的助手，用户最先感知到的是**首音**：从请求发出到听见第一个声音的时间。这条路径上要依次完成：thinker 读完提示词（prefill）并生成开头的几个 token，talker 做自己的 prefill 并生成第一帧，code2wav 解出第一帧的声音。三个模型的第一步首尾相接，任何一个排了队，首音就晚了。
+For an assistant that talks, what the user notices first is **first audio**: the time from sending the request to hearing the first sound. Along that path, in order, the thinker reads the prompt (prefill) and generates its first few tokens, the talker does its own prefill and generates the first frame, and code2wav decodes that frame into sound. The three models' first steps run end to end, and if any one of them waits in a queue, first audio is late.
 
-Qwen3-Omni 的技术报告给出，冷启动、单路并发时理论上的首包延迟是 234 ms；并发到 6 路时，实测涨到 1,172 ms。模型本身决定了下限，推理系统决定了并发上来以后离这个下限有多远。
+The Qwen3-Omni technical report gives a theoretical first-packet latency of 234 ms for a cold start with one request at a time; at 6 concurrent requests, it measured 1,172 ms. The model sets the lower bound; the inference system decides how far from it you end up once load arrives.
 
-### 5.3 实时率
+### 5.3 Real-time factor
 
-首音之后，声音还要一直跟得上播放。常用的读数是**实时率**（RTF）：生成一段声音所用的时间除以这段声音的时长。RTF 小于 1 才跟得上，但这个数通常是整段的平均值，它会掩盖中间的卡顿：一段 10 秒的回答 RTF 是 0.5，中间仍可能有一秒落后于播放。实时系统真正关心的是每一帧是否在它的截止时间之前到达。第 6 章会把这件事定义成一个读数。
+After first audio, the sound has to keep up with playback. The usual reading is the **real-time factor** (RTF): the time taken to generate a piece of sound divided by its duration. It keeps up only if RTF is below 1, but the number is usually an average over the whole piece, and it hides the stutters in the middle: a 10-second answer with an RTF of 0.5 can still fall a second behind playback partway through. What a real-time system really cares about is whether every frame arrives before its deadline. Chapter 6 turns that into a reading.
 
-## 6 全双工：一边听一边说
+## 6 Full duplex: speaking while listening
 
-### 6.1 半双工的问题
+### 6.1 The trouble with half duplex
 
-传统的语音助手是一个级联：语音活动检测（VAD）判断用户说完了，语音识别（ASR）转成文字，语言模型生成回答，TTS 读出来。每一环都要等上一环完成，延迟层层叠加。更根本的问题是它是**半双工**的：同一时刻只有一方在说话。它要猜用户什么时候说完，猜早了会抢话，猜晚了会冷场；用户在它说话时插嘴，它要么听不见，要么得有一套额外的逻辑把已经生成、还没播放的声音撤回来。
+A traditional voice assistant is a cascade: voice activity detection (VAD) decides the user has finished, speech recognition (ASR) turns the speech into text, a language model generates the answer, and TTS reads it out. Each stage waits for the one before it, and the delays add up. The deeper problem is that it is **half duplex**: only one side speaks at a time. It has to guess when the user has finished; guess too early and it cuts in, too late and there is a dead pause. If the user cuts in while it is speaking, either it cannot hear, or it needs extra logic to take back the sound it has generated but not yet played.
 
-人和人对话时，轮流说话之间的间隙平均只有大约 200 ms，而说出一个词本身就要 600 ms 以上：人是一边听一边准备回答的，还会边听边发出「嗯」「对」这样的应和。级联系统很难做到这一点。
+When people talk, the gap between turns averages only about 200 ms, while saying a word takes 600 ms or more: people prepare their answer while they listen, and give backchannels such as "mm" and "right" as they do. A cascade finds this very hard.
 
 ### 6.2 Moshi
 
-Moshi 换了一种做法：模型同时建模两条音频流，一条是用户的声音，一条是自己的声音，每 80 ms 一帧。不管有没有人在说话，模型每 80 ms 都读入用户的一帧、输出自己的一帧，自己的那一帧可能是说话，也可能是沉默或者应和。说不说、什么时候插话、被打断时停不停，全由模型自己学会，不需要外部的轮次检测。
+Moshi takes a different approach: the model models two audio streams at once, the user's voice and its own, at a frame every 80 ms. Whether anyone is speaking or not, every 80 ms the model reads a frame of the user's and outputs a frame of its own, which may be speech, silence or a backchannel. Whether to speak, when to cut in, and whether to stop when interrupted are all learned by the model; no external turn detection is needed.
 
-Moshi 的主干是一个 7B 的时间方向 Transformer，每帧前进一步；每一步里，一个小的深度方向 Transformer 依次生成这一帧的 8 个 Mimi 码本。它还会先生成一个文字 token 作为「内心独白」，帮助自己组织语言。各条流之间有一两帧的延迟，模型在每一步看到的是用户上一帧和自己上一帧，这让它能一边听一边说。论文给出的理论延迟是 160 ms（一帧 80 ms 加上 80 ms 的声学延迟），在一张 L4 上实测约 200 ms。想听听它实际说话的样子，Kyutai 在 AI Engineer Paris 2025 的演讲 [Scaling real-time voice AI](https://www.youtube.com/watch?v=3z9eWEy207w) 讲了 Moshi 怎样做到全双工，[Moshi 的仓库](https://github.com/kyutai-labs/moshi) 里有可以本地运行的服务端和网页客户端。
+Moshi's backbone is a 7B temporal Transformer that advances one step a frame; within each step, a small depth Transformer generates the frame's 8 Mimi codebooks in turn. It also first generates a text token as an "inner monologue", which helps it organize what it says. The streams are offset by a frame or two, and at each step the model sees the user's previous frame and its own, which lets it listen and speak at once. The paper gives a theoretical latency of 160 ms (an 80 ms frame plus 80 ms of acoustic delay), and about 200 ms measured on an L4. To hear it speak, Kyutai's talk at AI Engineer Paris 2025, [Scaling real-time voice AI](https://www.youtube.com/watch?v=3z9eWEy207w), explains how Moshi does full duplex, and [the Moshi repository](https://github.com/kyutai-labs/moshi) has a server and a web client you can run locally.
 
 ### 6.3 PersonaPlex
 
-PersonaPlex 是 NVIDIA 在 Moshi 上训练的全双工模型，加入了声音和角色的控制：通话开始时给一段说话人的声音样本和一段描述角色的文字提示，模型就用这个声音、按这个角色来对话。在 cesium 里，这段提示是会话的提示词，开始时一次性 prefill，之后每 80 ms 前进一步：
+PersonaPlex is a full-duplex model NVIDIA trained from Moshi, with control over voice and role: at the start of a call it is given a sample of a speaker's voice and a text prompt describing a role, and it converses in that voice, in that role. In cesium this prompt is the session's prompt, prefilled once at the start; after that the model advances a step every 80 ms:
 
 ```text
 inputs    mic
@@ -146,59 +146,75 @@ mimi_dec  <- moshi.codes     -> mimi_dec.pcm
 outputs   moshi.text, mimi_dec.pcm
 ```
 
-### 6.4 全双工对推理系统意味着什么
+### 6.4 MiniCPM-o: full duplex with a camera
 
-一通全双工电话是一条没有尽头的流，节拍是死的：每 80 ms，麦克风送来一帧，这一帧的回应必须在 80 ms 内经过 Mimi 编码、模型一步和 Mimi 解码，回到用户耳朵里。几个后果：
+MiniCPM-o 4.5 is OpenBMB's full-duplex model, and it also sees. It takes a call a second at a time: it hears the second, sees what the camera showed in it, and either says a second of speech or goes on listening. cesium serves the whole model: the ear (Whisper), the eye (SigLIP), the backbone (Qwen3-8B), a speech decoder, and the flow model and vocoder that turn its codes into a waveform. A position of the `mic` stream is a tenth of a second of microphone, with whatever the camera sent in that tenth:
 
-- **每一步都有截止时间，而且来自输入**。文字生成的截止时间（如果有的话）来自输出端的播放器；电话的截止时间同样来自麦克风：第 k 帧送来的时刻加上一帧的时间。
-- **所有电话的同一拍应该一起跑**。一步的代价有一大块是固定的（第 2 章），64 通电话每拍各跑一次，就要付 64 次固定开销；等这一拍的帧都到齐了一起跑，只付一次。但不能等太久，等过头了就全体迟到。
-- **容量是一个硬数字**。一台机器能同时接多少通电话，取决于一拍里所有电话的一步能不能在 80 ms 内跑完。接多了，不是某一通变慢，而是所有通话一起卡。所以系统必须在门口拒绝那一通会让大家都迟到的电话。
+```text
+inputs   mic
+hear     <- mic          -> hear.heard
+omni     <- hear.heard   -> omni.text, omni.hidden
+speech   <- omni.hidden  -> speech.s3
+flow     <- speech.s3    -> flow.pcm
+outputs  omni.text, flow.pcm
+```
 
-PersonaPlex 的打断是模型自己学会的：它一直在听，用户插话，它自己会停下来。对级联式的系统，打断则需要推理系统的支持：已经生成、还没播放的文字和声音要撤回，下游模型的状态要退回到打断的位置。cesium 为此提供了截断（truncate）操作，Part II 第 6 章细讲它能回滚什么、不能回滚什么。
+Its beat is a second, not 80 ms, but the shape is the same as PersonaPlex's: the input never stops, and every beat has a deadline.
 
-## 7 实时语音对推理系统的要求
+### 6.5 What full duplex means for an inference system
 
-把这一章的模型放在一起，可以列出一张清单。后面的章节会看到，cesium 的每个数据结构都对应其中一项：
+A full-duplex call is a stream with no end, and its beat is fixed: every 80 ms the microphone sends a frame, and the answer to that frame must go through Mimi's encoder, a step of the model and Mimi's decoder, and back to the user's ear, within 80 ms. Some consequences:
 
-| 要求 | 来自 | cesium 里的对应物 |
+- **Every step has a deadline, and it comes from the input.** The deadline of text generation, if it has one, comes from a player at the output end; a call's deadline comes from the microphone too: the moment frame k was sent, plus one frame.
+- **Every call's step of the same beat should run together.** A large part of a step's cost is fixed (Chapter 2): 64 calls each running their own step every beat pay the fixed cost 64 times; waiting until the beat's frames are all in and running them together pays it once. But it cannot wait too long, or they are all late together.
+- **Capacity is a hard number.** How many calls a machine can hold at once depends on whether one step of every call in a beat can finish within 80 ms. Take on too many, and it is not one call that slows down but every call that stutters at once. So the system must refuse, at the door, the call that would make everyone late.
+
+PersonaPlex learned barge-in itself: it is always listening, and when the user cuts in, it stops by itself. For a cascade, barge-in needs support from the inference system: the text and sound generated but not yet played must be taken back, and the state of the downstream models rolled back to where the interruption came. cesium provides truncation (truncate) for this, and Part II, Chapter 6 covers what it can roll back and what it cannot.
+
+## 7 What real-time speech asks of an inference system
+
+Put this chapter's models together and you get a list. Later chapters will show that each data structure of cesium answers one of its items:
+
+| Requirement | From | What answers it in cesium |
 |---|---|---|
-| 每条输出流有自己的时钟 | 播放器按采样率消费 | 流的 clock：`start`、`rate`、`lead` |
-| 截止时间沿着流水线传给上游的每个模型 | thinker 写慢了，talker 和 code2wav 都赶不上 | 截止时间的继承 |
-| 截止时间也可能来自输入 | 全双工的麦克风 | 输入流的 clock |
-| 一个会话横跨多个模型 | Thinker-Talker、编码器加主干加解码器 | 流水线：节点和流 |
-| 解码器按窗口前进 | 编解码器的左侧上下文和步长 | stepper 的三种前进方式之一：窗口 |
-| 模型之间传隐状态，而不只是 token | talker 读 thinker 的隐状态 | 隐状态也是 arena 里的页 |
-| 撤回已经生成的部分 | 打断 | 流的截断，连同下游一起回滚 |
-| 保证不了准时就拒绝 | 全双工的容量 | 调度器门口的准入 |
+| Every output stream has its own clock | A player consumes at the sample rate | A stream's clock: `start`, `rate`, `lead` |
+| Deadlines are passed upstream to every model in the pipeline | If the thinker writes slowly, the talker and code2wav cannot keep up | Inherited deadlines |
+| Deadlines can come from the input too | A full-duplex microphone | An input stream's clock |
+| A session spans several models | Thinker-Talker; encoder, backbone and decoder | A pipeline: nodes and streams |
+| Decoders advance by windows | A codec's lookback and stride | One of the three ways a stepper advances: a window |
+| Models pass hidden states to each other, not only tokens | The talker reads the thinker's hidden states | Hidden states are pages in the arena too |
+| Taking back what has been generated | Barge-in | Truncating a stream, rolled back with everything downstream |
+| Refusing what cannot be served on time | Full-duplex capacity | Admission at the scheduler's door |
 
-## 8 总结与测试题
+## 8 Summary and exercises
 
-### 8.1 课程总结
+### 8.1 Summary
 
-24 kHz 的语音一秒 24,000 个采样，模型按帧处理，80 ms 一帧。播放器是一个时钟，每一帧都有确定的截止时间，早到没有价值，晚到会被听见。神经音频编解码器用残差向量量化把一帧声音变成一组 token，解码器需要左侧上下文，流式解码是一个窗口，第一步小可以降低首音。Orpheus 直接生成 SNAC token，每条流有持续的速度要求；Qwen3-Omni 的 thinker、talker 和 code2wav 三个模型同时在跑，首音是三者第一步首尾相接的结果；Moshi 和 PersonaPlex 每 80 ms 读一帧、说一帧，节拍是死的，容量是硬数字。这些模型共同要求推理系统看得见时钟，看得见整条流水线，能撤回，能拒绝。
+24 kHz speech is 24,000 samples a second, and models process it in frames of 80 ms. A player is a clock: every frame has a definite deadline, coming early is worth nothing and coming late is heard. A neural audio codec turns a frame of sound into a group of tokens by residual vector quantization; its decoder needs left context, streaming decoding is a window, and a small first step lowers the time to first audio. Orpheus generates SNAC tokens directly, and each stream has a required speed it must keep up. Qwen3-Omni's thinker, talker and code2wav run at the same time, and first audio is their three first steps end to end. Moshi and PersonaPlex read a frame and say a frame every 80 ms, MiniCPM-o a second at a time, with a camera; the beat is fixed and capacity is a hard number. Together these models ask an inference system to see clocks, to see the whole pipeline, to take things back, and to refuse.
 
-### 8.2 测试题
+### 8.2 Exercises
 
-1. 一段 3 秒、24 kHz、16 位单声道的语音有多少字节？按 80 ms 一帧，有多少帧？
-2. 为什么说一帧声音在截止时间之前多早到达都没有额外价值？举一个反例：在什么情况下早到是有用的？
-3. 一个编解码器 12.5 帧/s、每帧 8 个码本，每个码本 2,048 个码字，它的码率是多少 bit/s？
-4. code2wav 如果第一步就解 25 帧，首音会怎样变化？为什么 `first=1` 之后要让步长逐渐变大，而不是一直保持 1？
-5. Orpheus 一条流每秒至少要 82 个 token。一张卡上同时跑 32 条流，每步 decode 需要多快？
-6. 全双工电话的截止时间来自哪里？它和会说话的助手的截止时间有什么不同？
-7. 为什么说全双工的容量超了，「不是某一通变慢，而是所有通话一起卡」？
+1. How many bytes are 3 seconds of 24 kHz, 16-bit mono speech? At 80 ms a frame, how many frames is that?
+2. Why is a frame of sound worth nothing more however early it arrives before its deadline? Give a counterexample: when is arriving early useful?
+3. A codec runs at 12.5 frames/s with 8 codebooks a frame and 2,048 code words per codebook. What is its bit rate in bit/s?
+4. If code2wav decoded 25 frames in its first step, what would happen to first audio? Why let the steps grow after `first=1` instead of staying at 1?
+5. An Orpheus stream needs at least 82 tokens a second. With 32 streams on one card at once, how fast must each decode step be?
+6. Where does a full-duplex call's deadline come from? How is it different from the deadline of an assistant that talks?
+7. Why, when full-duplex capacity is exceeded, is it "not one call that slows down but every call that stutters at once"?
 
-## 参考资料
+## References
 
-- [SoundStream: An End-to-End Neural Audio Codec（Zeghidour et al., 2021）](https://arxiv.org/abs/2107.03312)
-- [High Fidelity Neural Audio Compression（EnCodec，Défossez et al., 2022）](https://arxiv.org/abs/2210.13438)
-- [SNAC: Multi-Scale Neural Audio Codec（Siuzdak et al., 2024）](https://arxiv.org/abs/2410.14411)
-- [Orpheus TTS（Canopy Labs）](https://github.com/canopyai/Orpheus-TTS)
-- [Moshi: a speech-text foundation model for real-time dialogue（Défossez et al., 2024）](https://arxiv.org/abs/2410.00037)
-- [Moshi 仓库（Kyutai）](https://github.com/kyutai-labs/moshi)
-- [Scaling real-time voice AI（Kyutai，AI Engineer Paris 2025，视频）](https://www.youtube.com/watch?v=3z9eWEy207w)
-- [PersonaPlex: Voice and Role Control for Full Duplex Conversational Speech Models（Roy et al., 2026）](https://arxiv.org/abs/2602.06053)
-- [PersonaPlex-7B（NVIDIA，Hugging Face 模型页）](https://huggingface.co/nvidia/personaplex-7b-v1)
-- [Qwen2.5-Omni Technical Report（2025）](https://arxiv.org/abs/2503.20215)
-- [Qwen3-Omni Technical Report（2025）](https://arxiv.org/abs/2509.17765)
-- [Universals and cultural variation in turn-taking in conversation（Stivers et al., PNAS 2009）](https://www.pnas.org/doi/10.1073/pnas.0903616106)
-- [Timing in turn-taking and its implications for processing models of language（Levinson & Torreira, 2015）](https://www.frontiersin.org/journals/psychology/articles/10.3389/fpsyg.2015.00731/full)
+- [SoundStream: An End-to-End Neural Audio Codec (Zeghidour et al., 2021)](https://arxiv.org/abs/2107.03312)
+- [High Fidelity Neural Audio Compression (EnCodec, Défossez et al., 2022)](https://arxiv.org/abs/2210.13438)
+- [SNAC: Multi-Scale Neural Audio Codec (Siuzdak et al., 2024)](https://arxiv.org/abs/2410.14411)
+- [Orpheus TTS (Canopy Labs)](https://github.com/canopyai/Orpheus-TTS)
+- [Moshi: a speech-text foundation model for real-time dialogue (Défossez et al., 2024)](https://arxiv.org/abs/2410.00037)
+- [The Moshi repository (Kyutai)](https://github.com/kyutai-labs/moshi)
+- [Scaling real-time voice AI (Kyutai, AI Engineer Paris 2025, video)](https://www.youtube.com/watch?v=3z9eWEy207w)
+- [PersonaPlex: Voice and Role Control for Full Duplex Conversational Speech Models (Roy et al., 2026)](https://arxiv.org/abs/2602.06053)
+- [PersonaPlex-7B (NVIDIA, Hugging Face model page)](https://huggingface.co/nvidia/personaplex-7b-v1)
+- [MiniCPM-o 4.5 (OpenBMB, Hugging Face model page)](https://huggingface.co/openbmb/MiniCPM-o-4_5)
+- [Qwen2.5-Omni Technical Report (2025)](https://arxiv.org/abs/2503.20215)
+- [Qwen3-Omni Technical Report (2025)](https://arxiv.org/abs/2509.17765)
+- [Universals and cultural variation in turn-taking in conversation (Stivers et al., PNAS 2009)](https://www.pnas.org/doi/10.1073/pnas.0903616106)
+- [Timing in turn-taking and its implications for processing models of language (Levinson & Torreira, 2015)](https://www.frontiersin.org/journals/psychology/articles/10.3389/fpsyg.2015.00731/full)

@@ -1,9 +1,11 @@
-"""一个会说话的回答走完整个 cesium：HTTP 请求、门、调度器、worker、事件、SSE。在 CPU 上跑。
+"""A spoken answer through the whole of cesium: the HTTP request, the door, the scheduler, the events, the SSE.
+Runs on a CPU.
 
-    python docs/zero-to-cesium/code/journey.py     # 在 cesium 仓库的根目录下
+    python docs/zero-to-cesium/code/journey.py     # from the root of the cesium repository
 
-模型是 cesium 测试里的那个随机初始化的小 Qwen3-Omni（tests/support/qwen3_omni.py）：结构和真的一样，
-权重是随机的，所以说出来的是噪声，但走的路和真的一模一样。需要仓库的源码（tests/ 不在 wheel 里）和 transformers。
+The model is the tiny random Qwen3-Omni of cesium's tests (tests/support/qwen3_omni.py): built as the real
+one is, with random weights, so what it says is noise, but the path it takes is the real one's. It needs the
+repository's source (tests/ is not in the wheel) and transformers.
 """
 
 import base64
@@ -20,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT / "tests" / "serving"))
 
-from test_server_qwen3_omni import make_tokenizer  # noqa: E402  (测试里的分词器：词表就是 t0、t1……)
+from test_server_qwen3_omni import make_tokenizer  # noqa: E402  (the tests' tokenizer: its words are t0, t1, ...)
 
 from cesium.api import create_app  # noqa: E402
 from cesium.server import Server  # noqa: E402
@@ -30,15 +32,15 @@ path = Path(tempfile.mkdtemp())
 make(path)
 make_tokenizer(path)
 server = Server(str(path), device="cpu", memory=64 << 20, dtype=torch.float32, pipeline="qwen3-omni")
-server.talker.sampling.update(temperature=0.0, max_new=8)
-print(server.engine.explain(server.omni_pipeline), end="\n\n")
+server.served.talker.sampling.update(temperature=0.0, max_new=8)
+print(server.engine.explain(server.served.omni_pipeline), end="\n\n")
 
 t0 = 0.0
 seen: list[str] = []
 
 
 def heard(name: str, sessions: list[int], seconds: float) -> None:
-    """引擎每跑完一个 batch 调一次：哪个 stepper，哪几个会话，花了多久。"""
+    """Called by the engine as each batch lands: which stepper, which sessions, how long it took."""
     if t0:
         seen.append(
             f"{1e3 * (time.monotonic() - t0):7.1f} ms  batch  {name:9} sessions={sessions} {1e3 * seconds:.1f} ms"

@@ -1,51 +1,75 @@
-# 第 3 章 一个会话的旅程（代码走读）
+# Chapter 3 A Session's Journey (Code Walkthrough)
 
-上一章按七站讲了一个会说话的回答怎样走完 cesium。这一章沿着同一条路读代码：每一站给出入口函数和关键的几行，把站与站之间的交接点讲清楚。调度器内部的排序和装 batch 留给第 4 章，这里只看它的入口和出口。
+The last chapter followed a spoken answer through cesium in seven stops. This one reads the code along the same path: for each stop, the entry function and the few lines that matter, with the hand-offs between stops made clear. What the scheduler does inside, ordering and packing, is left for Chapter 4; here we look only at its way in and its way out.
 
-读完以后，我们在 CPU 上用一个随机初始化的小 Qwen3-Omni 把整条路真的走一遍：真实的 HTTP 服务器、真实的门、真实的调度器，只是模型很小。
+After reading, we walk the whole path for real on a CPU with a small random Qwen3-Omni: a real HTTP server, a real door, a real scheduler, only the model is tiny.
 
-## 1 本章学习目标
+## 1 Learning objectives
 
-完成本章学习后，你将能够：
+After this chapter you will be able to:
 
-1. 从 `api.chat` 出发，追踪一个请求被翻译成会话的全过程。
-2. 读懂 `Session` 的构造，说明拒绝为什么能变成一个干净的 503。
-3. 找到引擎线程、worker 线程和调度器之间的三个交接点：`_launch`、`_run`、`_report`。
-4. 读懂 `complete` 怎样把一步的输出写回流、产生事件，并触发下一轮。
-5. 在 CPU 上跑通一个会说话的回答，读懂每个 batch 和每个 SSE chunk 的先后。
+1. Trace, starting from `api.chat`, how a request is translated into a session.
+2. Read how a `Session` is made, and explain why a refusal can become a clean 503.
+3. Find the three hand-offs between the engine thread, the worker threads and the scheduler: `_launch`, `_run` and `_report`.
+4. Read how `complete` writes a step's output back to the streams, makes events and starts the next round.
+5. Run a spoken answer through on a CPU, and read the order of every batch and every SSE chunk.
 
-## 2 定位源码
+## 2 Finding the code
 
-| 站 | 文件 | 入口 |
+| Stop | File | Entry |
 |---|---|---|
-| 1 HTTP | `python/cesium/api.py` | `chat`、`_request` |
-| | `python/cesium/assembly.py` | `_qwen3_omni_request` |
-| 2 门 | `python/cesium/server.py` | `Session.__init__` |
+| 1 HTTP | `python/cesium/api.py` | `chat`, `_request` |
+| | `python/cesium/assembly.py` | `Served.chat`, `_qwen3_omni_request` |
+| 2 Door | `python/cesium/server.py` | `Session.__init__` |
 | | `python/cesium/engine.py` | `Engine.open` |
-| | `core/src/sched/door.rs` | `Scheduler::open`、`admit` |
+| | `core/src/sched/door.rs` | `Scheduler::open`, `admit` |
 | | `python/cesium/front.py` | `_refused` |
-| 3 调度 | `python/cesium/engine.py` | `Engine.step`、`_launch` |
-| | `core/src/sched/tick.rs` | `Scheduler::schedule`、`pack` |
-| 4 运行 | `python/cesium/engine.py` | `Worker._loop`、`Engine._run` |
-| 5 完成 | `python/cesium/engine.py` | `Engine._report` |
-| | `core/src/sched/complete.rs` | `complete`、`apply`、`emit` |
-| 6 交付 | `python/cesium/server.py` | `_events_from_engine`、`_deliver`、`Session.__anext__` |
-| | `python/cesium/api.py` | `_run`、`chat` 里的 `stream` |
-| 7 结束 | `python/cesium/server.py` | `Session.close` |
+| 3 Schedule | `python/cesium/engine.py` | `Engine.run`, `Engine.step`, `_launch` |
+| | `core/src/sched/tick.rs` | `Scheduler::schedule`, `pack` |
+| 4 Run | `python/cesium/engine.py` | `Worker._loop`, `Engine._run` |
+| 5 Complete | `python/cesium/engine.py` | `Engine._report` |
+| | `core/src/sched/complete.rs` | `complete`, `apply`, `emit` |
+| | `core/src/sched/node.rs` | `NodeState::apply` |
+| 6 Deliver | `python/cesium/server.py` | `_events_from_engine`, `_deliver`, `Session.__anext__` |
+| | `python/cesium/api.py` | `_run`, `stream` inside `chat` |
+| 7 End | `python/cesium/server.py` | `Session.close` |
 
-## 3 第一站：`api.chat` 与 `_request`
+The sizes of the files on this path:
+
+| File | Lines |
+|---|---:|
+| `python/cesium/api.py` | 582 |
+| `python/cesium/assembly.py` | 432 |
+| `python/cesium/server.py` | 434 |
+| `python/cesium/front.py` | 363 |
+| `python/cesium/engine.py` | 594 |
+| `python/cesium/events.py` | 61 |
+| `core/src/sched/door.rs` | 530 |
+| `core/src/sched/tick.rs` | 393 |
+| `core/src/sched/complete.rs` | 238 |
+| `core/src/sched/node.rs` | 370 |
+
+`python/cesium/worker.py` (320 lines) is the other kind of worker, a process per device, which only MiniMax-H3 spread over several devices uses; a spoken answer does not pass through it.
+
+## 3 Stop 1: `api.chat`, `_request` and `Served.chat`
 
 ```python
-# python/cesium/api.py（节选）
+# python/cesium/api.py (excerpt)
 async def chat(server: Server, request: Request):
-    body = await request.json()
-    # 解码、重采样客户端送来的音频和图片：放到线程里做，别的流不受影响
-    messages, media = await asyncio.to_thread(_media, server, body.get("messages"))
+    if server.served.text_pipeline is None:
+        return no_text()
+    body = await front.body(request)
+    voice = fmt = None
+    try:
+        # Decoding and resampling media is work: off the event loop, so other streams keep flowing.
+        messages, media = await asyncio.to_thread(_media, server, body.get("messages"))
+    except ValueError as e:
+        return refuse(str(e))
     if "audio" in (body.get("modalities") or []):
-        ...  # 检查模型会不会说话、格式、音色；没有 system 提示就加上模型默认的
-        voice = next((n for n in server.voices if n.lower() == want.lower()), None)
-    text = server.tok.chat(messages, add_generation_prompt=True)
-    prompt = server.tok.encode(text)
+        ...  # does the model speak, is the format one it writes, is the voice one it has; the model's system prompt if none
+        voice = next((n for n in server.served.voices if n.lower() == want.lower()), None)
+    text = server.served.tok.chat(messages, add_generation_prompt=True)
+    prompt = server.served.tok.encode(text)
     try:
         submission = _request(server, prompt, body, voice, media)
     except ValueError as e:
@@ -54,64 +78,99 @@ async def chat(server: Server, request: Request):
     ...
 ```
 
-HTTP 层只做三件事：检查请求、套模板分词、调用 `_request`。`_request` 处理采样参数和上下文长度，然后把会说话的请求交给流水线自己的组装函数：
+The HTTP layer does three things: it checks the request, applies the template and tokenizes, and calls `_request`. Everything a server knows of its model is in `server.served`, the `Served` that the catalog row's function in `assembly.py` made of the checkpoint. `_request` is two lines, and hands the rest to it:
 
 ```python
-# python/cesium/api.py（节选）
-def _request(server, prompt, body, voice, media=()) -> tuple:
+# python/cesium/api.py (excerpt)
+def _request(server: Server, prompt: list[int], body: dict, voice: str | None, media: list = ()) -> tuple:
     """What one chat or completion opens to the engine; raises ValueError before anything is sent."""
-    sampling = _sampling(body, server.eos)
-    ...
-    if len(prompt) + sampling["max_new"] > limit:
-        raise TooLong(f"prompt ({len(prompt)}) plus max_tokens ({sampling['max_new']}) exceeds the context of {limit}")
-    if voice is not None:
-        return server.omni_request(pipeline_, prompt, sampling, voice, inputs, grids)
-    lm = _lm(pipeline_)
-    return pipeline_, {lm: ("tokens", prompt)}, {lm: sampling}, None, ..., inputs
+    asked = bool(body.get("max_tokens") or body.get("max_completion_tokens"))
+    return server.served.chat(prompt, _sampling(body, server.served.eos), voice, media, asked)
 ```
 
-`server.omni_request` 是在 `assembly.py` 里按流水线装上去的，`api.py` 不认识 Qwen3-Omni。Qwen3-Omni 的版本：
+`Served.chat` chooses the pipeline, checks the context, and gives a spoken answer to the pipeline's own function:
 
 ```python
-# python/cesium/assembly.py（节选）
-def _qwen3_omni_request(server, pipeline_, prompt, sampling, voice, inputs, grids) -> tuple:
+# python/cesium/assembly.py (excerpt)
+    def chat(
+        self, prompt: list[int], sampling: dict, voice: str | None = None, media: list = (), asked: bool = True
+    ) -> tuple:
+        """What one chat or completion opens to the engine: pipeline, prompts, sampling, clocks, conds, inputs.
+        ..."""
+        inputs, grids = None, []
+        if media:
+            pipeline_ = self.media_pipelines[voice is not None]
+            prompt, inputs, grids = self.open(pipeline_, prompt, media)
+        else:
+            pipeline_ = self.text_pipeline if voice is None else self.omni_pipeline
+        limit = self.lm.cfg.max_position
+        ...
+        if len(prompt) + sampling["max_new"] > limit:
+            raise TooLong(
+                f"prompt ({len(prompt)}) plus max_tokens ({sampling['max_new']}) exceeds the context of {limit}"
+            )
+        if voice is not None:
+            return self.omni_request(pipeline_, prompt, sampling, voice, inputs, grids)
+        lm = pipeline_.writer(pipeline_.outputs[0]).name
+        conds = {lm: ("tokens", grids)} if grids else None
+        return pipeline_, {lm: ("tokens", prompt)}, {lm: sampling}, None, conds, inputs
+```
+
+`omni_request` is installed by the function that assembles the pipeline, `qwen3_omni` in `assembly.py`, as `partial(_qwen3_omni_request, served)`; neither `api.py` nor `Served.chat` knows Qwen3-Omni. Qwen3-Omni's version:
+
+```python
+# python/cesium/assembly.py (excerpt)
+def _qwen3_omni_request(served, pipeline_, prompt, sampling, voice, inputs, grids) -> tuple:
     """Qwen3-Omni: the talker hears the user turns (each from its <|im_start|> to the next) and then the
     answer; its prompt is those positions and the nine the thinker adds around the first token."""
-    start, user = server.turns
+    start, user = served.turns
     marks = [i for i, t in enumerate(prompt) if t == start] + [len(prompt)]
     spans = [x for a, b in zip(marks, marks[1:]) if a + 1 < len(prompt) and prompt[a + 1] == user for x in (a, b)]
     heard = sum(b - a for a, b in zip(spans[::2], spans[1::2])) + 9
-    ...
-    t, k, w = server.lm.manifest.name, server.talker.manifest.name, server.wav.manifest.name
+    ...  # the talker's own context must have room for it
+    t, k, w = served.lm.manifest.name, served.talker.manifest.name, served.wav.manifest.name
     return (
-        server.omni_pipeline,  # 流水线
-        {t: ("tokens", prompt), k: ("tokens", [-1] * heard)},  # 提示词，按节点
-        {t: {**sampling, "max_new": max(2, sampling["max_new"])}, k: talker},  # 采样参数，按节点
-        {f"{w}.audio": server.playback()},  # 时钟，按流
-        {t: ("tokens", [*prompt[-3:], *spans]), k: ("tokens", [server.talker.speakers[voice.lower()]])},  # 条件
-        None,  # 输入
+        served.omni_pipeline,  # pipeline
+        {t: ("tokens", prompt), k: ("tokens", [-1] * heard)},  # prompts, by node
+        {t: {**sampling, "max_new": max(2, sampling["max_new"])}, k: talker},  # sampling, by node
+        {f"{w}.audio": served.playback()},  # clocks, by stream
+        {t: ("tokens", [*prompt[-3:], *spans]), k: ("tokens", [served.talker.speakers[voice.lower()]])},  # conds
+        None,  # inputs
     )
 ```
 
-这就是上一章那张六行表的出处。`spans` 是用户每一轮对话在 prompt 里的起止位置，`heard` 是 talker 要听的位置数：用户的几轮，加上 thinker 在回答开头加的 9 个向量。talker 的提示词就是 `heard` 个 `-1`。thinker 的条件告诉它哪些位置的隐状态要写进 `thinker.hidden`；talker 的条件是音色对应的编码 token。
+This is where the last chapter's six-row table comes from. `spans` is the start and end of every user turn in the prompt, and `heard` is how many positions the talker hears: the user turns, plus the 9 vectors the thinker adds at the start of the answer. The talker's prompt is `heard` copies of `-1`. The thinker's cond tells it which positions' hidden states to write to `thinker.hidden`; the talker's cond is the code token of the voice.
 
-## 4 第二站：门
+## 4 Stop 2: the door
 
-### 4.1 `Session`：先打开，再回答
+### 4.1 `Session`: open first, then answer
 
 ```python
-# python/cesium/server.py（节选）
+# python/cesium/server.py (excerpt)
 class Session:
     """A session as the server holds it: opened at the door, read as its events come, let go of with its reader.
 
     Making one opens it, and the door may refuse it (`Refused`): then nothing was started and nothing is held,
-    which is why a session is opened before its answer is begun, while a refusal can still be the answer."""
+    which is why a session is opened before its answer is begun, while a refusal can still be the answer.
+    ..."""
 
-    def __init__(self, server, pipeline_, prompts, sampling=None, clocks=None, conds=None, inputs=None, lag=0):
+    def __init__(
+        self,
+        server: Server,
+        pipeline_: pipelines.Pipeline,
+        prompts: dict,
+        sampling: dict | None = None,
+        clocks: dict | None = None,
+        conds: dict | None = None,
+        inputs: dict | None = None,
+        lag: int = 0,
+    ):
         self.server, self.pipeline, self.prompts, self.sampling = server, pipeline_, prompts, sampling or {}
         self.events: asyncio.Queue = asyncio.Queue()
+        ...
         self.clocks: dict[str, Clock] = dict(clocks or {})
         self.began, self.positions, self.late = time.monotonic(), 0, 0
+        self.request = front.request.get()  # the request it was opened for, by name
         server.loop = asyncio.get_running_loop()  # where the engine's events are delivered
         # Opened and held in one turn of the loop: its first event is delivered on a later one, and finds it.
         self.id = server.engine.open(pipeline_, prompts, sampling, clocks, conds=conds, inputs=inputs)
@@ -119,48 +178,63 @@ class Session:
         self.open = True
 ```
 
-`engine.open` 抛出 `Refused` 时，`Session` 还没登记到 `server.held`，也没有任何字节发给客户端。异常一路传到 Starlette，被 `front.py` 注册的处理器接住：
+When `engine.open` raises `Refused`, the `Session` has not been entered in `server.held`, and not a byte has gone to the client. The exception travels up to Starlette, where the handler `front.py` registers (`exception_handlers={Refused: _refused, ...}`) catches it:
 
 ```python
-# python/cesium/front.py（节选）
+# python/cesium/front.py (excerpt)
 async def _refused(_: Request, refused: Refused) -> JSONResponse:
     # 503, as vLLM and SGLang answer a full queue: the client, or the balancer before it, tries another server.
     return JSONResponse({"error": refusal(refused.args[0])}, status_code=503)
 ```
 
-注释里那句「Opened and held in one turn of the loop」说的是一个时序细节：`open` 和登记在事件循环的同一次执行里完成，引擎线程产生的第一个事件要等到事件循环的下一次执行才会被投递，那时 `server.held` 里已经有这个会话了，事件不会丢。
+`refusal` looks the reason up in `REFUSALS`, one sentence for each of the door's words: `closing`, `broken`, `sessions`, `memory`, `late`.
 
-### 4.2 `Engine.open` 与 `Scheduler::open`
+The comment "Opened and held in one turn of the loop" is about timing: `open` and the entry in `server.held` happen in the same run of the event loop, and the first event the engine thread makes cannot be delivered until a later run of the loop, by which time `server.held` has the session. No event is lost.
+
+### 4.2 `Engine.open` and `Scheduler::open`
 
 ```python
-# python/cesium/engine.py（节选）
+# python/cesium/engine.py (excerpt)
     def open(self, pipeline, prompts, sampling=None, clocks=None, on_event=None, conds=None, inputs=None) -> int:
         clocks = {s: c.ns() for s, c in (clocks or {}).items()}
         with self.wake:
             if self.broken:
                 raise Refused("broken")
-            self.core.open(self.next_id, pipeline.to_dict(), prompts, sampling or {}, clocks,
-                           conds or {}, time.monotonic_ns(), inputs or {})
+            self.core.open(
+                self.next_id,
+                pipeline.to_dict(),
+                prompts,
+                sampling or {},
+                clocks,
+                conds or {},
+                time.monotonic_ns(),
+                inputs or {},
+            )
             session = self.next_id
             self.next_id += 1
-            ...
+            if on_event is not None:
+                self.callbacks[session] = on_event
             self.wake.notify()
         return session
 ```
 
-`self.wake` 是一个条件变量，它的锁就是保护调度器的那把锁。`open` 持锁调用 Rust，返回前 `notify` 一下，正在等待的引擎线程醒来，开始调度这个新会话。
+`self.wake` is a condition variable whose lock is the lock that guards the scheduler. `open` calls Rust with the lock held, and before returning it `notify`s, so the waiting engine thread wakes and starts scheduling the new session.
 
 ```rust
-// core/src/sched/door.rs（节选）
+// core/src/sched/door.rs (excerpt)
     pub fn open(&mut self, id: SessionId, pipeline: Pipeline, prompts: ..., sampling: ..., clocks: ...,
                 conds: ..., now_ns: u64, inputs: ...) -> Result<(), NotOpened> {
+        if self.sessions.contains_key(&id) {
+            return Err(format!("session {id} already exists").into());
+        }
         let session = self.build(pipeline, prompts, sampling, clocks, conds, now_ns, inputs)?;
         if let Err(why) = self.admit(&session) {
-            self.counts.refused[why as usize] += 1;
+            self.counts.refused(why.as_str());
             return Err(NotOpened::Refused(why));
         }
         self.counts.opened += 1;
         self.sessions.insert(id, session);
+        self.next_seq += 1;
         self.order.push_back(id);
         Ok(())
     }
@@ -173,30 +247,41 @@ async def _refused(_: Request, refused: Refused) -> JSONResponse:
             return Err(Refusal::Sessions);
         }
         if fed(session) {
-            // 世界还在喂的会话：它将来要的页现在必须够，加上它以后一轮必须来得及（第 6 章）
+            // A session the world still feeds: the pages it may still take must be there now (Memory),
+            // and a round with it in must be predicted to fit the world's beat (Late); Chapter 6
             ...
         }
         Ok(())
     }
 ```
 
-`build` 失败是 `NotOpened` 的另一种，Python 那边变成 `ValueError`；`admit` 失败变成 `Refused`。两种错误的区分很重要：前者是请求的问题，换一台服务器也没用，是 400；后者是这台服务器此刻的问题，换一台或者等一会儿就好，是 503。`order` 记下会话进门的先后，截止时间相同时按它排。
+A failed `build` is the other kind of `NotOpened`, and becomes a `ValueError` in Python; a failed `admit` becomes `Refused`. The difference matters: the first is the request's fault, and another server would do no better, so it is a 400; the second is this server's state at this moment, and another server, or this one a little later, will do, so it is a 503. `room()` is the fewest of what the server was told to hold (`hold`, from `--sessions`) and the slots its steppers have (`Manifest.slots`), less the sessions open. `order` records the order sessions came in, which breaks ties between equal deadlines.
 
-## 5 第三站：调度的入口
+## 5 Stop 3: the way into scheduling
 
-引擎线程的循环很短：
+The engine thread's loop is short:
 
 ```python
-# python/cesium/engine.py（节选）
+# python/cesium/engine.py (excerpt)
     def run(self, stop: threading.Event) -> None:
-        while not stop.is_set():
-            if self.step():
-                continue
-            with self.wake:
-                self.wake.wait(timeout=self._nap() if len(self.core) == 0 or self.workers else min(0.001, self._nap()))
+        try:
+            with _unstopped():
+                while not stop.is_set():
+                    if self.step():
+                        continue
+                    ...  # with no session open, sweep what the sessions left behind (gc.collect)
+                    with self.wake:
+                        # Workers tick when they land, and only an event (a session, input, a landing, a held
+                        # batch coming due) makes work.
+                        self.wake.wait(timeout=self._nap() if idle or self.workers else min(0.001, self._nap()))
+        except BaseException as e:
+            log.exception("engine loop died")
+            self._break(f"the engine's loop died: {type(e).__name__}: {e}")
+            raise
 
     def _launch(self) -> list:
-        """With the lock held: what the scheduler would run now, handed to the workers when there are workers."""
+        """With the lock held: what the scheduler would run now, handed to the workers when there are workers; and
+        what a tick itself decided (a node over once its input closed, a session starved), to its callbacks."""
         batches = self.core.schedule(time.monotonic_ns())
         self._dispatch(self.core.events())
         if self.workers:
@@ -206,18 +291,29 @@ async def _refused(_: Request, refused: Refused) -> JSONResponse:
         return batches
 ```
 
-`step` 持锁调用 `_launch`：问调度器现在该跑什么，把调度本身产生的事件（比如某个会话因为等不到提示词而失败）分发出去，再把 batch 放进对应 worker 的队列。有 worker 时，引擎线程自己不跑 batch，放完就去等；等的时间由 `_nap` 决定：如果调度器攒着一个 batch，就等到它该发的时刻，否则最多等 50 毫秒。
+`step` calls `_launch` with the lock held: it asks the scheduler what to run now, hands out the events the round itself made (a session failing because it can never get its prompt, say), and puts each batch on its worker's queue. With workers, the engine thread runs no batch itself: it puts them on the queues and waits. How long it waits is `_nap`'s: until the moment a batch the scheduler is holding is due, or at most 50 ms. `_unstopped` keeps the garbage collector from stopping every thread under a step while the engine runs; with no session open, the loop collects what the sessions left behind. A loop that dies marks the engine `broken`, and from then on `open` refuses.
 
-`schedule` 在 Rust 里：
+`schedule` is in Rust:
 
 ```rust
-// core/src/sched/tick.rs（节选）
+// core/src/sched/tick.rs (excerpt)
     pub fn schedule(&mut self, now_ns: u64) -> Vec<Batch> {
-        // 输入关了却等不到提示词的节点：会话失败
-        for (id, why) in starved { self.fail(id, why); }
-        // 输入关了、话也说完了的节点：结束
-        for (id, n) in settled { self.finish(id, n); }
-        // 读流的节点说完了上一段：取下一个元素
+        // A node whose input closed and that can never get its prompt: its session fails
+        for (id, why) in starved {
+            self.fail(id, why);
+        }
+        // A node whose input closed after it said its piece has nothing to read and nothing to say: of the
+        // stretch, or for good.  What that closes may leave the node behind it the same, so until none is.
+        loop {
+            ...
+            for (id, n, what) in settled {
+                match what {
+                    Settled::Stretch => self.rest(id, n),
+                    Settled::Node => self.finish(id, n),
+                }
+            }
+        }
+        // A node that reads a stream and has said its last piece: take the next element
         self.feed();
         self.held = None;
         let mut batches = Vec::new();
@@ -230,12 +326,12 @@ async def _refused(_: Request, refused: Refused) -> JSONResponse:
     }
 ```
 
-每个 stepper 调一次 `pack`，最多得到一个 batch。`pack` 开头一句 `if self.steppers[stepper].busy { return None; }`：这个 stepper 已经有 batch 在跑，这一轮就跳过它。`pack` 的其余部分是第 4 章的主角。
+`pack` is called once per stepper and gives at most one batch. It opens with `if self.steppers[stepper].busy { return None; }`: a stepper that already has a batch running is skipped this round. The rest of `pack` is the subject of Chapter 4.
 
-## 6 第四站：worker
+## 6 Stop 4: the worker
 
 ```python
-# python/cesium/engine.py（节选）
+# python/cesium/engine.py (excerpt)
 class Worker:
     """A thread with a CUDA stream on every device: the batches of the steppers it serves run there, in order.
 
@@ -249,32 +345,40 @@ class Worker:
         self.batches: queue.SimpleQueue = queue.SimpleQueue()
         threading.Thread(target=self._loop, name=f"cesium-{name}", daemon=True).start()
 
+    def put(self, batch) -> None:
+        self.batches.put(batch)
+
     def _loop(self) -> None:
         with contextlib.ExitStack() as current:
             for s in self.cuda_streams:
                 current.enter_context(torch.cuda.stream(s))
-                torch.zeros(1, device=s.device)  # 线程第一次碰设备要建上下文：在这里付掉，不算在第一个 batch 上
+                # The thread's first touch of the device sets its context up: tens of milliseconds, paid here
+                # and not on the first batch of the run.
+                torch.zeros(1, device=s.device)
                 torch.cuda.synchronize(s.device)
-            while True:
-                self.engine._run(self.batches.get(), self.cuda_streams)
+            try:
+                while True:
+                    self.engine._run(self.batches.get(), self.cuda_streams)
+            except BaseException as e:
+                ...  # a worker that dies breaks the engine (`_break`): the batch it held never lands
 ```
 
-一个 worker 是一个线程、一个队列，和每张卡上一条 CUDA stream。`Engine.add` 注册 stepper 时决定它用哪个 worker：声明了 `own_worker` 的，单独起一个；否则用它所在那张卡的 worker。`add` 里还有一道检查：
+A worker is a thread, a queue, and a CUDA stream on every device. `Engine.add` decides which worker a stepper uses when it registers it: one that declares `own_worker` gets a new worker of its own, any other uses the worker of its device. `add` also holds a check:
 
 ```python
-# python/cesium/engine.py（节选）
+# python/cesium/engine.py (excerpt)
             if m.own_worker:
                 if m.kv_page_bytes or m.state_pages or m.emit:
                     raise ValueError(f"{m.name} holds arena pages in its steps and cannot run on a worker of its own")
                 self.workers[sid] = Worker(self, m.name)
 ```
 
-上一章说的安全条件，在这里变成了一行 `raise`。
+The safety condition of the last chapter is this one `raise`.
 
-`_run` 跑一个 batch：
+`_run` runs one batch:
 
 ```python
-# python/cesium/engine.py（节选）
+# python/cesium/engine.py (excerpt)
     def _run(self, batch, cuda_streams: list | None = None) -> None:
         """Run one batch and report it; on a worker's thread, on its CUDA streams, and then tick for what it freed."""
         stepper = self.steppers[batch.stepper]
@@ -290,15 +394,20 @@ class Worker:
         self._report(batch, outputs, time.perf_counter() - t0, worker=cuda_streams is not None)
 ```
 
-三个细节：`_drop_ended` 先让 stepper 丢掉已经结束的会话（在这个线程上做，所以不会和 `step` 撞在一起）；`_sync` 只等这个 worker 自己的 stream，别的 worker 照跑；模型抛出的异常不会让引擎停下，它作为这个 batch 的结果报回去，batch 里的会话失败，别的会话不受影响。
+Three details. `_drop_ended` first lets the stepper drop the sessions that are over (on this thread, so it never runs under a `step`). `_sync` waits only for this worker's own streams, and the other workers run on. An exception from the model does not stop the engine: it is reported as this batch's result, the sessions in the batch fail, and the others are untouched.
 
-计时包括了同步，所以 `elapsed` 是这个 batch 在 GPU 上真正花的时间，代价模型学的就是它。
+The timing includes the sync, so `elapsed` is the time the batch really took on the GPU, and that is what the cost model learns.
 
-## 7 第五站：完成
+## 7 Stop 5: completion
 
 ```python
-# python/cesium/engine.py（节选）
+# python/cesium/engine.py (excerpt)
     def _report(self, batch, outputs, elapsed: float, worker: bool = True) -> None:
+        """What a batch made, or the exception it raised, to the scheduler; and, from a worker, the next tick."""
+        name, sessions = self.steppers[batch.stepper].manifest.name, [r.session for r in batch.steps]
+        ...
+        for heard in self.on_batch:
+            heard(name, sessions, elapsed)
         with self.wake:
             if isinstance(outputs, Exception):
                 self.core.fail_batch(batch.id, f"{type(outputs).__name__}: {outputs}")
@@ -313,22 +422,30 @@ class Worker:
                     self.wake.notify()
 ```
 
-这是整个引擎里最关键的十几行。worker 持锁把结果交给调度器，分发事件，然后**自己调用 `_launch`**：刚才释放出来的工作，在同一次持锁里就被排了出去，交给相应的 worker。thinker 的 worker 跑完一步，可能顺手就把 talker 的下一步交给了 `cuda:1` 的 worker。
+These are the most important lines of the engine. The listeners of `on_batch` hear of the batch first, outside the lock (this chapter's `journey.py` is one). Then the worker, holding the lock, hands the result to the scheduler, dispatches the events, and **calls `_launch` itself**: the work just set free is sent out to its workers within the same hold of the lock. The thinker's worker finishing a step may, on its way, hand the talker's next step to the worker of `cuda:1`.
 
-`complete` 在 Rust 里：
+`complete` is in Rust:
 
 ```rust
-// core/src/sched/complete.rs（节选）
+// core/src/sched/complete.rs (excerpt)
     pub fn complete(&mut self, batch: u64, outputs: Vec<StepOutput>, elapsed_s: f64) -> Result<(), String> {
         let l = self.batches.remove(&batch).ok_or("unknown batch")?;
         self.steppers[l.stepper].busy = false;
+        ...
         let ran = &mut self.steppers[l.stepper];
-        // ……按程序跑的 chunk batch 记在它的程序上；其余的交给代价模型
-        let ran_as = ran.as_run(l.resource);
-        ran.cost.update(ran_as, elapsed_s);
+        match &ran.spec.chunks {
+            // A batch of chunks ran as a program: what it took is kept for that program
+            Some(programs) if l.steps.first().is_some_and(|step| step.kind.chunk()) => { ... }
+            _ => {
+                let ran_as = ran.as_run(l.resource);
+                ran.cost.update(ran_as, elapsed_s)
+            }
+        }
+        ...
         for (step, out) in l.steps.into_iter().zip(outputs) {
-            if !self.sessions.contains_key(&step.session) {
-                // Aborted while in flight: nothing of its output has a home.
+            let lives = |s: &Session| s.lives[step.node] == step.life;
+            if !self.sessions.get(&step.session).is_some_and(lives) {
+                // Aborted while in flight, or its node taken back or stopped: nothing of its output has a home.
                 if let Some(class) = emit_class {
                     self.arena.free_all(class, emit_pages(&step.kind));
                 }
@@ -342,18 +459,21 @@ class Worker:
     }
 ```
 
-先清掉 `busy`，再让代价模型学这个 batch 的耗时，然后逐步应用输出。`apply` 把输出交给节点自己的那一种前进方式（`Autoregressive::apply`、`Window::apply`、`Denoise::apply`），它们把 token、页或字节推进输出流；再推进输入流上的游标，归还丢弃的元素的页；最后调用 `emit`：
+It clears `busy` first, lets the cost model learn the batch's time, then applies the outputs step by step. A step whose session is gone, or whose node has been rolled back since (`lives`), has nothing to apply its output to, and the pages it emitted go back. `apply` hands the output to the node, and `NodeState::apply` in `node.rs` passes it to the node's own way of advancing (`Autoregressive::apply`, `Window::apply`, `Denoise::apply`), which pushes tokens, pages or bytes onto the output streams. `apply` then moves the cursor on the input stream, gives back the pages of the elements dropped, and finally calls `emit`:
 
 ```rust
-// core/src/sched/complete.rs（节选）
-    fn emit(&mut self, id: SessionId) {
+// core/src/sched/complete.rs (excerpt)
+    pub(super) fn emit(&mut self, id: SessionId) {
         let session = self.sessions.get_mut(&id).unwrap();
-        for &o in &session.pipeline.outputs {
-            let client = session.pipeline.readers(o).count();   // 客户端是这条流的最后一个读者
+        let mut dropped = Vec::new();
+        for (i, &o) in session.pipeline.outputs.iter().enumerate() {
+            ...
+            let client = session.pipeline.readers(o).count();  // the client is the stream's last reader
             let s = &mut session.streams[o];
             let elems: Vec<ElementOut> = s.read(client).map(...).collect();
             if let Some(last) = elems.last() {
-                dropped.extend(s.advance(client, last.pos + last.len, 0));
+                let end = last.pos + last.len;
+                dropped.extend(s.advance(client, end, 0));
             }
             for element in elems {
                 self.events.push(Made {
@@ -362,19 +482,22 @@ class Worker:
                     event: Event::Output { session: id, stream: ..., element },
                 });
             }
+            ...  // a stretch the client now has whole, while its writer goes on: Event::Paused (a call's turn)
         }
-        if session.nodes.iter().all(NodeState::done) {
-            // 所有节点都结束了：会话从表里删掉，发出 Finished
+        let finished = session.nodes.iter().all(NodeState::done);
+        self.release_elements(dropped);
+        if finished {
+            // every node is over: the session leaves the table, its pages go back, Finished is emitted
         }
     }
 ```
 
-客户端在流水线里也是一个读者，排在所有节点之后。`emit` 把客户端读的每条流上的新元素变成事件，客户端的游标跟着前进。每个事件带着它的时钟时间（`due`）；事件被读走时，调度器拿它和当时的时间比，把迟到计进 `count.rs` 的计数里。第一个位置的事件还带着会话打开的时刻，首音延迟就是从这里算出来的。
+The client is a reader in the pipeline too, after every node. `emit` turns the new elements on each stream the client reads into events, and the client's cursor moves with them. Every event carries its clock time (`due`). When the events are taken (`events(now_ns)`, which `Journal.events` calls with the time they are handed over), the scheduler compares that time with `due` and counts a late one in `count.rs`. The event of the first position also carries the moment the session opened, which is where the first-audio latency is measured from.
 
-## 8 第六站：事件回到客户端
+## 8 Stop 6: events back to the client
 
 ```python
-# python/cesium/server.py（节选）
+# python/cesium/server.py (excerpt)
     def _events_from_engine(self, events: list[tuple]) -> None:
         """Engine thread: one wake-up of the loop per tick, not one per token."""
         if self.loop is not None:
@@ -387,55 +510,79 @@ class Worker:
                 session.hear(e)
 ```
 
-`_events_from_engine` 在持锁的 worker 线程上被调用，它只做一件事：把这一轮的事件整包交给事件循环。`_deliver` 在事件循环线程上把事件分给各个 `Session`，放进它们的队列。
+`Server.start` sets `engine.on_events = self._events_from_engine`. It is called on whichever thread holds the lock, the engine thread or a worker, and does one thing: hand the whole round's events to the event loop. `_deliver` runs on the event loop thread and gives the events to their `Session`s, which put them on their queues.
 
-`api._run` 读这个队列，把事件变成文字和声音：
+`api._run` reads the queue and turns the events into text and sound:
 
 ```python
-# python/cesium/api.py（节选）
-async def _run(server, request, session, body):
-    """Drive one generation; yields (delta_text, finish_reason | None, tokens so far, pcm | None)."""
+# python/cesium/api.py (excerpt)
+async def _run(server: Server, request: Request, session: Session, body: dict):
+    """Drive one generation; yields (delta_text, finish_reason | None, tokens so far, pcm | None).
+    ..."""
     text = session.pipeline.outputs[0].name
+    sampling = session.sampling[_lm(session.pipeline)]
+    speaking = len(session.pipeline.outputs) > 1  # the client reads a second stream: the answer's voice
     c = Completion(server, _stops(body))
-    how = "aborted"
+    text_done = False
+    how = "aborted"  # unless the answer ends of itself, short of the session: the client went
     try:
         async for e in session:
             if e.kind == "output" and e.stream != text:
-                yield "", None, c.tokens, e.data  # 声音：PCM 字节
+                yield "", None, c.tokens, e.data  # sound: PCM bytes
                 if await request.is_disconnected():
                     return
             elif e.kind == "output":
                 token = e.data[0]
+                if token in sampling["eos"]:
+                    text_done = True
+                    yield c.flush(), "stop", c.tokens, None
+                    ...  # a spoken answer goes on: its sound is still coming
+                    continue
+                delta = c.push(token)  # incremental decoding: one token is not always a whole character
                 ...
-                delta = c.push(token)  # 增量解码：一个 token 不一定是一个完整的字
                 if delta:
                     yield delta, None, c.tokens, None
+                if await request.is_disconnected():
+                    return
             elif e.kind == "finished":
                 ...
+            else:
+                raise RuntimeError(e.reason)
     finally:
-        session.close(how)
+        session.close(how)  # an answer that stops short of the session (a stop string, a client gone) ends it
 ```
 
-`chat` 里的 `stream` 再把它们包成 SSE：
+`e.stream` and `e.data` are names: an event is a tuple whose places are named (`Output` in `events.py`). `async for e in session` is `Session.__anext__`, which also counts the positions read and the ones read after their clock time.
+
+The `stream` inside `chat` wraps them as SSE:
 
 ```python
-# python/cesium/api.py（节选）
+# python/cesium/api.py (excerpt)
         async def stream():
             yield _sse(chunk({"role": "assistant", "content": ""}, None))
+            finish = "stop"
             async for delta, f, _, pcm in _run(server, request, opened, body):
                 if delta:
-                    yield _sse(chunk({"audio": {"id": aid, "transcript": delta}}, None, "text"))
+                    yield _sse(
+                        chunk(
+                            {"content": delta} if voice is None else {"audio": {"id": aid, "transcript": delta}},
+                            None,
+                            "text",
+                        )
+                    )
                 if pcm is not None:
-                    header = wav_header(server.sample_rate, data_bytes=len(pcm)) if fmt == "wav" else b""
+                    # A streamed wav chunk is a file of its own, so a player (or a benchmark) can take each as it comes.
+                    header = wav_header(server.served.sample_rate, data_bytes=len(pcm)) if fmt == "wav" else b""
                     yield _sse(chunk({"audio": {"id": aid, "data": encode(pcm, header)}}, None, "audio"))
+                finish = f or finish
             yield _sse(chunk({}, finish))
             yield b"data: [DONE]\n\n"
 ```
 
-## 9 第七站：`Session.close`
+## 9 Stop 7: `Session.close`
 
 ```python
-# python/cesium/server.py（节选）
+# python/cesium/server.py (excerpt)
     def close(self, how: str = "aborted") -> None:
         if self.open:
             self.open = False
@@ -443,25 +590,35 @@ async def _run(server, request, session, body):
             if not self.over:
                 self.server.engine.abort(self.id, how)
                 self.events.put_nowait(Closed("closed", self.id, how))
-            sessions.info(json.dumps({"session": self.id, "request": self.request, "pipeline": self.server.pipeline,
-                                      "seconds": ..., "positions": self.positions, "late": self.late,
-                                      "slipped": self.slipped, "ended": self.over or how}))
-            self.server.rest()
+            sessions.info(
+                json.dumps(
+                    {
+                        "session": self.id,
+                        "request": self.request,
+                        "pipeline": self.server.pipeline,
+                        "seconds": round(time.monotonic() - self.began, 3),
+                        "positions": self.positions,
+                        "late": self.late,
+                        "slipped": self.slipped,
+                        "ended": self.over or how,
+                    }
+                )
+            )
 
     __del__ = close
 ```
 
-正常结束时 `self.over` 已经是 `"finished"`，不需要中止引擎里的会话，只留一行日志。客户端断开时 `_run` 的 `finally` 调用 `close("aborted")`，引擎中止会话、归还它的页。最后一行 `__del__ = close`：没有人再引用这个 `Session` 时，Python 回收它，回收时同样会放开它。
+When a session ends of itself, `self.over` is already `"finished"`: there is nothing in the engine to abort, and only the log line is left. When the client disconnects, the `finally` of `_run` calls `close("aborted")`, and the engine aborts the session and gives its pages back. The last line, `__del__ = close`: when nothing refers to this `Session` any more, Python collects it, and collecting it lets go of it the same way.
 
-## 10 跑一跑：一个会说话的回答走完全程
+## 10 Run it: a spoken answer all the way through
 
-[`code/journey.py`](../code/journey.py) 用 cesium 测试里那个随机初始化的小 Qwen3-Omni（`tests/support/qwen3_omni.py`）起一个真实的 `Server`，挂上真实的 `create_app`，用 Starlette 的测试客户端发一个流式的、要语音的 chat 请求。它在引擎的 `on_batch` 上挂了一个监听，记下每个 batch；同时记下每个 SSE chunk 到达的时刻。在仓库根目录下运行（需要源码，因为 `tests/` 不在 wheel 里）：
+[`code/journey.py`](../code/journey.py) starts a real `Server` on the small random Qwen3-Omni of cesium's tests (`tests/support/qwen3_omni.py`), mounts the real `create_app`, and sends a streamed chat request that asks for speech through Starlette's test client. It listens on the engine's `on_batch` to record every batch, and records when every SSE chunk arrives. Run it from the root of the repository (it needs the source, because `tests/` is not in the wheel):
 
 ```bash
 python docs/zero-to-cesium/code/journey.py
 ```
 
-输出（省略了 transformers 的警告；时间在不同机器上会不同）：
+The output (transformers' warnings left out; the times differ from machine to machine, and from run to run on a busy one):
 
 ```text
 thinker   autoregressive                                      -> thinker.text, thinker.hidden
@@ -469,55 +626,55 @@ talker    autoregressive                   <- thinker.hidden  -> talker.codes
 code2wav  stride 25, lookback 25, first 1  <- talker.codes    -> code2wav.audio
 outputs   thinker.text, code2wav.audio
 
-    1.6 ms  sse    {'role': 'assistant', 'content': ''}
-    2.9 ms  batch  thinker   sessions=[3] 1.8 ms
-    3.3 ms  sse    text 't158'
-    4.1 ms  batch  thinker   sessions=[3] 1.1 ms
-    4.3 ms  sse    text ' t189'
-    6.4 ms  batch  talker    sessions=[3] 2.4 ms
-    7.2 ms  batch  thinker   sessions=[3] 0.7 ms
-    7.4 ms  sse    text ' t123'
-    9.0 ms  batch  talker    sessions=[3] 1.8 ms
-   10.3 ms  batch  code2wav  sessions=[3] 1.3 ms
-   10.5 ms  sse    audio 10 samples
-   11.3 ms  batch  thinker   sessions=[3] 1.0 ms
-   11.6 ms  sse    text ' t123'
-   13.1 ms  batch  talker    sessions=[3] 1.8 ms
-   14.5 ms  batch  code2wav  sessions=[3] 1.3 ms
-   14.8 ms  sse    audio 16 samples
-   15.6 ms  batch  thinker   sessions=[3] 1.2 ms
-   15.9 ms  sse    text ' t123'
-   17.7 ms  batch  talker    sessions=[3] 2.0 ms
-   19.4 ms  batch  talker    sessions=[3] 1.6 ms
-   21.0 ms  batch  code2wav  sessions=[3] 1.6 ms
-   21.3 ms  sse    audio 32 samples
-   23.0 ms  batch  talker    sessions=[3] 2.0 ms
-   24.6 ms  batch  talker    sessions=[3] 1.6 ms
-   26.3 ms  batch  talker    sessions=[3] 1.6 ms
-   27.9 ms  batch  code2wav  sessions=[3] 1.6 ms
-   28.1 ms  sse    audio 48 samples
-   28.5 ms  sse    {}
+    6.2 ms  sse    {'role': 'assistant', 'content': ''}
+   13.0 ms  batch  thinker   sessions=[3] 9.1 ms
+   14.1 ms  sse    text 't158'
+   17.1 ms  batch  thinker   sessions=[3] 4.0 ms
+   18.2 ms  sse    text ' t189'
+   24.7 ms  batch  talker    sessions=[3] 7.5 ms
+   27.2 ms  batch  thinker   sessions=[3] 2.4 ms
+   28.2 ms  sse    text ' t123'
+   33.7 ms  batch  talker    sessions=[3] 6.5 ms
+   38.9 ms  batch  code2wav  sessions=[3] 5.2 ms
+   40.1 ms  sse    audio 10 samples
+   42.7 ms  batch  thinker   sessions=[3] 3.7 ms
+   43.5 ms  sse    text ' t123'
+   49.1 ms  batch  talker    sessions=[3] 6.3 ms
+   55.8 ms  batch  code2wav  sessions=[3] 6.7 ms
+   61.0 ms  sse    audio 16 samples
+   67.4 ms  batch  thinker   sessions=[3] 11.4 ms
+   69.1 ms  sse    text ' t123'
+   84.6 ms  batch  talker    sessions=[3] 17.1 ms
+   97.7 ms  batch  talker    sessions=[3] 13.0 ms
+  104.5 ms  batch  code2wav  sessions=[3] 6.7 ms
+  107.2 ms  sse    audio 32 samples
+  114.2 ms  batch  talker    sessions=[3] 9.6 ms
+  121.7 ms  batch  talker    sessions=[3] 7.4 ms
+  127.8 ms  batch  talker    sessions=[3] 6.0 ms
+  132.9 ms  batch  code2wav  sessions=[3] 5.0 ms
+  134.3 ms  sse    audio 48 samples
+  134.7 ms  sse    {}
 ```
 
-会话编号是 3，因为服务器启动时用两个会话预热过（`server.warm`）。模型的权重是随机的，所以文字是没有意义的 token，声音是噪声；但每一行都是真实的组件在做真实的事：
+The session is number 3, because the server warmed itself with two sessions when it started (`server.warm`). The weights are random, so the text is meaningless tokens and the sound is noise; but every line is a real component doing its real work:
 
-- **SSE 先发了一个空的开头**，这时会话已经打开，门已经放行。
-- **thinker 先跑两步**：第一步是 prompt，第二步是第一个 decode。每一步之后马上有一个文字 chunk，文字是流式的。
-- **talker 在 thinker 第二步之后才开始**：它的提示词是等 `thinker.hidden` 的占位符，要等 thinker 把用户那几轮的隐状态和回答开头的几个向量都写出来。
-- **code2wav 拿到编码就解**：第一段声音（10 个采样点，小模型的帧很短）在 10.5 毫秒到达客户端。此后的段落越来越长，这是 `first=1` 的窗口在翻倍。
-- **thinker 说完以后**（第 5 个 token），talker 还在继续说完它的最后几帧，code2wav 解完最后一段，会话结束，最后一个 chunk 是 `{}` 加上 `finish_reason`。
+- **The SSE starts with an empty opening**: by then the session is open and the door has let it in.
+- **The thinker runs two steps first**: the first is the prompt, the second is the first decode. Each step is followed at once by a text chunk: the text is streamed.
+- **The talker starts only after the thinker's second step**: its prompt is placeholders waiting for `thinker.hidden`, and it waits until the thinker has written the hidden states of the user turn and the vectors at the start of the answer.
+- **code2wav decodes as soon as it has codes**: the first piece of sound (10 samples; the small model's frames are short) reaches the client at 40.1 ms. The pieces after it grow longer: that is the `first=1` window doubling.
+- **After the thinker is done** (its 5th token), the talker goes on to say its last frames, code2wav decodes the last piece, the session ends, and the last chunk is `{}` with its `finish_reason`.
 
-在 CPU 上没有 worker，所有 batch 由引擎线程依次跑，所以这里的 batch 一个接一个。在 GPU 上，thinker 和 talker 各在自己卡的 worker 上，code2wav 在自己的 worker 上，三者的 batch 会重叠。
+On a CPU there are no workers, and the engine thread runs every batch in turn, so here the batches come one after another. On GPUs the thinker and the talker are each on their device's worker and code2wav on its own, and their batches overlap.
 
-## 11 mini-cesium：同一条路，虚拟的时间
+## 11 mini-cesium: the same path, in virtual time
 
-mini-cesium 没有 HTTP、没有线程，只保留调度器和引擎之间的那个循环，用一个按时间排序的堆代替真实的时间：
+mini-cesium has no HTTP and no threads. It keeps only the loop between the scheduler and the engine, and replaces real time with a heap ordered by time:
 
 ```python
-# docs/zero-to-cesium/code/mini_cesium.py（节选）
+# docs/zero-to-cesium/code/mini_cesium.py (excerpt)
 class Engine:
     def at(self, t: float, fn) -> None:
-        """在虚拟时刻 t 做 fn(engine)：开一个会话、给一帧麦克风、报告一个 batch 跑完了……"""
+        """At virtual time t, do fn(engine): open a session, give a frame of microphone, report a batch done..."""
         heapq.heappush(self._timeline, (t, next(self._order), fn))
 
     def run(self, until: float = 600.0) -> None:
@@ -528,7 +685,7 @@ class Engine:
                 self._launch(b)
             nxt = min(self._timeline[0][0] if self._timeline else INF, self.sched.wake or INF)
             if nxt == INF or nxt > until:
-                return
+                return  # no input to come, no batch running, no batch held
             self.now = max(self.now, nxt)
 
     def _launch(self, b: Batch) -> None:
@@ -538,25 +695,26 @@ class Engine:
         outputs = stepper.step(b.steps)
         took = stepper.seconds(len(b.steps), sum(max(len(s.tokens), 1) for s in b.steps))
         self.free[worker] = start + took
+        self.batches += 1
         self.at(start + took, lambda e: e.sched.complete(b, outputs, took, e.now))
 ```
 
-和真实引擎一一对应：
+It matches the real engine one to one:
 
-| 真实的 cesium | mini-cesium |
+| Real cesium | mini-cesium |
 |---|---|
 | `Session.__init__` → `engine.open` → `Scheduler::open` | `engine.at(t, lambda e: e.sched.open(...))` |
-| `Engine._launch` → `core.schedule` | `run` 里的 `self.sched.schedule(self.now)` |
-| worker 队列和 CUDA stream | `self.free[worker]`：每个 worker 什么时候空出来 |
-| `_run` 里的 `stepper.step` 和计时 | `stepper.step` 加上 `stepper.seconds` |
-| `_report` → `core.complete` → `_launch` | 堆里的一个完成事件；`complete` 之后 `run` 立刻再 `schedule` |
-| `Session.hear` 和 SSE | `sched.events` 列表 |
-| `_nap`：等到攒着的 batch 该发的时刻 | `self.sched.wake` 参与计算下一个时刻 |
+| `Engine._launch` → `core.schedule` | `self.sched.schedule(self.now)` in `run` |
+| A worker's queue and CUDA streams | `self.free[worker]`: when each worker is free again |
+| `stepper.step` and its timing in `_run` | `stepper.step` plus `stepper.seconds` |
+| `_report` → `core.complete` → `_launch` | A completion on the heap; after `complete`, `run` schedules again at once |
+| `Session.hear` and SSE | The list `sched.events` |
+| `_nap`: wait until a held batch is due | `self.sched.wake` counts in the next moment |
 
-`complete` 也是同样的三件事：学习耗时、把输出写进流、把客户端读的流上的新位置记成事件：
+`complete` does the same three things: learn the time, write the outputs to the streams, record the new positions on the streams the client reads as events:
 
 ```python
-# docs/zero-to-cesium/code/mini_cesium.py（节选）
+# docs/zero-to-cesium/code/mini_cesium.py (excerpt)
     def complete(self, batch: Batch, outputs: list, seconds: float, now: float) -> None:
         self.busy[batch.stepper] = False
         tokens = sum(max(len(st.tokens), 1) for st in batch.steps)
@@ -564,18 +722,18 @@ class Engine:
         for step, out in zip(batch.steps, outputs):
             s = self.sessions.get(step.session)
             if s is None:
-                continue  # 跑的时候被取消了
+                continue  # aborted while it ran
             ...
 
     def _say(self, s: Session, stream: str, x, now: float) -> None:
         out = s.streams[stream]
         pos = out.push(x)
-        if stream in s.pipeline.outputs:  # 客户端是这条流的最后一个读者：交给它，它的游标跟上
+        if stream in s.pipeline.outputs:  # the client is the stream's last reader: hand it over, its cursor follows
             self.events.append((s.id, stream, pos, x, now))
             out.cursors[-1] = out.head
 ```
 
-在 mini-cesium 里跑一个会说话的回答（在 `docs/zero-to-cesium/code/` 下运行）：
+A spoken answer in mini-cesium (run from `docs/zero-to-cesium/code/`):
 
 ```python
 from mini_cesium import Arena, Engine, Scheduler, Thinker, Talker, Vocoder, spoken, Clock, PLAYBACK_S, FRAME
@@ -608,38 +766,39 @@ for sid, stream, pos, x, t in e.sched.events[:6]:
   96.2 ms  vocoder.audio  pos 0
 ```
 
-时间是虚拟的，由假模型的代价函数给出，所以每次运行都一样。文字先出；talker 每读一个 token 说一帧编码，vocoder 攒够 4 帧解一步，第一帧音频在 96 毫秒出来，离 300 毫秒的播放时刻还有余量。第 7 章会把它和 EDF、攒批、门组合起来，跑完整的实验。
+The time is virtual, given by the fake models' cost functions, so every run is the same. The text comes first; the talker says one frame of codes for every token it reads, the vocoder decodes a step once it has 4 frames, and the first frame of audio comes out at 96 ms, well ahead of the playback time at 300 ms. Chapter 7 puts this together with EDF, holding a batch and the door, and runs the full experiments.
 
-## 12 对照：vLLM-Omni 的入口和出口
+## 12 Compared: vLLM-Omni's way in and way out
 
-| 交接点 | vLLM-Omni | cesium |
+| Hand-off | vLLM-Omni | cesium |
 |---|---|---|
-| 请求进入引擎 | `AsyncOmniEngine` → Orchestrator → 阶段 0 的 `StageEngineCoreClient`，经 ZMQ 到 EngineCore 进程 | `Session` → `Engine.open`，持锁调用 Rust |
-| 满载时拒绝 | 全双工会话超出容量时返回可重试的错误（`resource_exhausted`） | 门：`closing`、`sessions`；对世界在喂的会话还有 `memory`、`late`，一律 503 |
-| 下游阶段开始 | `_prewarm_async_chunk_stages` 预先提交占位请求，`WAITING_FOR_CHUNK` | 节点在打开时就在，输入流上有位置就可跑 |
-| 一步跑完以后 | 每个 EngineCore 的忙循环取下一批；输出经连接器给下游，经 Orchestrator 给客户端 | worker 持锁 `complete`，分发事件，立刻 `_launch` 下一轮 |
-| 输出排序 | Orchestrator 负责跨阶段的输出排序 | 每条流的位置本身就是顺序 |
+| A request enters the engine | `AsyncOmniEngine` → Orchestrator → stage 0's `StageEngineCoreClient`, over ZMQ to an EngineCore process | `Session` → `Engine.open`, a call into Rust with the lock held |
+| Refusal when full | A full-duplex session over capacity gets a retryable error (`resource_exhausted`) | The door: `closing`, `sessions`, `broken`; for a session the world feeds also `memory`, `late`; always a 503 |
+| A downstream stage starts | `_prewarm_async_chunk_stages` submits placeholder requests ahead, `WAITING_FOR_CHUNK` | The node exists from the moment the session opens, and can run once its input stream has positions |
+| After a step | Each EngineCore's busy loop takes the next batch; outputs go downstream through connectors and to the client through the Orchestrator | The worker `complete`s with the lock held, dispatches the events and `_launch`es the next round at once |
+| Ordering outputs | The Orchestrator orders outputs across stages | Each stream's positions are the order |
 
-## 13 总结与测试题
+## 13 Summary and exercises
 
-### 13.1 课程总结
+### 13.1 Summary
 
-`api.chat` 检查请求、分词，由 `_request` 和流水线自己的组装函数（`_qwen3_omni_request`）翻译成流水线、提示词、采样参数、时钟和条件。`Session` 在构造时打开会话，`Scheduler::open` 先 `build` 再 `admit`，`build` 的错误是 400，`admit` 的拒绝经 `front._refused` 变成 503。引擎线程的 `_launch` 持锁调用 `schedule`，把每个 stepper 的 batch 放进 worker 的队列；worker 在自己的 CUDA stream 上 `_run`，计时包括同步；`_report` 持锁调用 `complete`，代价模型学习耗时，输出写回流，客户端读的流上的新元素变成带时钟时间的事件，然后 worker 自己 `_launch` 下一轮。事件每轮一次 `call_soon_threadsafe` 回到事件循环，由 `_run` 变成文字和 PCM，再包成 SSE。`Session.close` 留下一行日志，客户端断开时中止会话。在 CPU 上跑的小 Qwen3-Omni 展示了文字先出、talker 等隐状态、声音段落由短变长的全过程。
+`api.chat` checks the request and tokenizes it; `_request` hands it to `Served.chat` in `assembly.py`, which checks the context and lets the pipeline's own function (`_qwen3_omni_request`) translate it into a pipeline, prompts, sampling, clocks and conds. `Session` opens the session as it is made; `Scheduler::open` first `build`s, then `admit`s; an error from `build` is a 400, and a refusal from `admit` becomes a 503 through `front._refused`. The engine thread's `_launch` calls `schedule` with the lock held and puts each stepper's batch on its worker's queue. The worker `_run`s it on its own CUDA streams, timing it with the sync included. `_report` calls `complete` with the lock held: the cost model learns the time, the outputs are written back to the streams, the new elements on the streams the client reads become events with their clock times, and the worker `_launch`es the next round itself. The events go back to the event loop with one `call_soon_threadsafe` per round, `_run` turns them into text and PCM, and `stream` wraps them as SSE. `Session.close` leaves one line in the log, and aborts the session when the client disconnects. The small Qwen3-Omni on a CPU shows the whole of it: the text first, the talker waiting for hidden states, the pieces of sound growing from short to long.
 
-### 13.2 测试题
+### 13.2 Exercises
 
-1. `api.py` 不认识 Qwen3-Omni，它是怎样拿到 talker 的提示词和音色的？
-2. `Session.__init__` 里，为什么 `engine.open` 和 `server.held[self.id] = self` 必须在事件循环的同一次执行里完成？
-3. `Engine._run` 的计时为什么要包括 `_sync`？如果不包括，代价模型会学到什么？
-4. `_report` 里为什么要在持锁的状态下调用 `_dispatch`？注释里说的「两个线程」是哪两个？
-5. 在 `journey.py` 的输出里，第一个 talker 的 batch 为什么出现在 thinker 第二步之后，而不是第一步之后？
-6. 把 `journey.py` 的 `max_tokens` 改成 1，你预期输出会怎样变化？跑一下验证。
-7. vLLM-Omni 的 Orchestrator 要负责跨阶段的输出排序，cesium 为什么不需要这样一个组件？
+1. `api.py` does not know Qwen3-Omni. How does it get the talker's prompt and the voice?
+2. In `Session.__init__`, why must `engine.open` and `server.held[self.id] = self` happen in the same run of the event loop?
+3. Why does the timing in `Engine._run` include `_sync`? Without it, what would the cost model learn?
+4. Why does `_report` call `_dispatch` with the lock held? Which are the "two threads" of its comment?
+5. In the output of `journey.py`, why does the first talker batch come after the thinker's second step and not after its first?
+6. Change `max_tokens` in `journey.py` to 1. What do you expect the output to look like? Run it and check.
+7. vLLM-Omni's Orchestrator has to order outputs across stages. Why does cesium need no such component?
 
-## 参考资料
+## References
 
 - [cesium `python/cesium/engine.py`](https://github.com/justkyriecai/cesium/blob/main/python/cesium/engine.py)
-- [cesium `core/src/sched/door.rs`、`tick.rs`、`complete.rs`](https://github.com/justkyriecai/cesium/tree/main/core/src/sched)
-- [cesium `tests/serving/test_server_qwen3_omni.py`：小 Qwen3-Omni 上的会说话的回答](https://github.com/justkyriecai/cesium/blob/main/tests/serving/test_server_qwen3_omni.py)
+- [cesium `python/cesium/assembly.py`](https://github.com/justkyriecai/cesium/blob/main/python/cesium/assembly.py)
+- [cesium `core/src/sched/door.rs`, `tick.rs`, `complete.rs`, `node.rs`](https://github.com/justkyriecai/cesium/tree/main/core/src/sched)
+- [cesium `tests/serving/test_server_qwen3_omni.py`: spoken answers on the small Qwen3-Omni](https://github.com/justkyriecai/cesium/blob/main/tests/serving/test_server_qwen3_omni.py)
 - [vLLM-Omni `vllm_omni/engine/orchestrator.py`](https://github.com/vllm-project/vllm-omni/blob/main/vllm_omni/engine/orchestrator.py)
-- [Starlette：StreamingResponse 与测试客户端](https://www.starlette.io/responses/#streamingresponse)
+- [Starlette: StreamingResponse and the test client](https://www.starlette.io/responses/#streamingresponse)

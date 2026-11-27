@@ -1,41 +1,43 @@
-# 第 5 章 页与显存（代码走读）
+# Chapter 5 Pages and memory (code walkthrough)
 
-这一章从下往上读显存：先读 arena 的账本（`page.rs`），再读账本怎样变成张量（`arena.py`）和引擎怎样建起它（`engine.py`），然后读一个自回归节点怎样拿页、发布页、还页（`autoregressive.rs`），最后读显存不够时的抢占和门的账（`rewind.rs`、`door.rs`）。
+This chapter reads memory from the bottom up. First the arena's accounts (`page.rs`), then how the accounts become tensors (`arena.py`) and how the engine builds them (`engine.py`), then how an autoregressive node takes, publishes and gives back pages (`autoregressive.rs`), and last, preemption when memory runs out and the door's sum (`rewind.rs`, `door.rs`).
 
-读完以后，我们在一个只有 8 页的 arena 上跑真实的引擎，亲眼看前缀缓存和抢占。
+After the reading, we run the real engine on an arena of only 8 pages and watch the prefix cache and a preemption happen.
 
-## 1 本章学习目标
+## 1 Learning objectives
 
-完成本章学习后，你将能够：
+After this chapter you will be able to:
 
-1. 读懂 `Chunk` 的四种状态，以及 `alloc` 为什么「失败时没有副作用」。
-2. 读懂索引的 `insert`、`lookup`、`evict_one`，说出 cesium 的缓存和 vLLM 的缓存在数据结构上的不同。
-3. 读懂 `Arena.pages` 返回的视图，按页号找到一页的字节。
-4. 读懂一个自回归节点的 `open`、`resume`、`step`、`publish`、`release`、`forget`。
-5. 读懂 `step_for`、`preempt`、`evict_for` 的配合，以及 `owed` 怎样给门算账。
-6. 在真实的引擎上观察一次前缀命中和一次抢占，逐行解释输出。
+1. Read the four states of a `Chunk`, and why `alloc` "fails without side effects".
+2. Read the index's `insert`, `lookup` and `evict_one`, and say how cesium's cache differs from vLLM's as a data structure.
+3. Read the view `Arena.pages` returns, and find the bytes of a page by its number.
+4. Read an autoregressive node's `open`, `resume`, `step`, `publish`, `release` and `forget`.
+5. Read how `step_for`, `preempt` and `evict_for` work together, how `owed` does the door's sum, and how `Manifest.slots` bounds the sessions a door lets in.
+6. Watch a prefix hit and a preemption on the real engine, and explain the output line by line.
 
-## 2 定位源码
+## 2 Where the code is
 
-| 文件 | 行数 | 内容 |
+| File | Lines | What it holds |
 |---|---:|---|
-| `core/src/page.rs` | 587 | 块、页类、池；分配、引用计数、回收；内容索引与 LRU |
-| `python/cesium/arena.py` | 134 | 显存本身：页类的视图，权重的 run |
-| `python/cesium/engine.py` | 559 | `_arena_bytes`、`chunk_for`、`Engine.add` 注册页类 |
-| `core/src/sched/autoregressive.rs` | 579 | 节点的页：`open`、`resume`、`step`、`publish`、`release`、`forget`、`rewind` |
-| `core/src/sched/rewind.rs` | 134 | `preempt`、`evict_for`，以及截断（第 6 章） |
-| `core/src/sched/door.rs` | 381 | `admit`、`owed` |
-| `core/src/sched/mod.rs` | 1050 | `block_hashes`、`give_back`、`kv_bound` |
-| `core/src/sched/tick.rs` | 434 | `step_for` |
+| `core/src/page.rs` | 584 | chunks, page classes, pools; allocation, reference counts, reclaiming; the content index and LRU |
+| `python/cesium/arena.py` | 144 | the device memory itself: views of page classes, runs for weights, `arena_bytes` |
+| `python/cesium/engine.py` | 594 | `chunk_for`; `Engine.add`, which registers page classes |
+| `python/cesium/stepper.py` | 179 | `Manifest` (what a stepper asks for, `slots` among it) and `Binding` (what it is handed) |
+| `core/src/sched/autoregressive.rs` | 829 | a node's pages: `open`, `resume`, `step`, `publish`, `release`, `forget`, `rewind` |
+| `core/src/sched/node.rs` | 370 | `NodeState`, which the other parts ask: `restartable`, `running`, `forget`, `holds` |
+| `core/src/sched/rewind.rs` | 110 | `preempt`, `evict_for`, and truncation (Chapter 6) |
+| `core/src/sched/door.rs` | 530 | `room`, `admit`, `owed` |
+| `core/src/sched/mod.rs` | 1027 | `block_hashes`, `give_back`, `kept`, `kv_bound` |
+| `core/src/sched/tick.rs` | 393 | `step_for` |
 
-## 3 账本：`page.rs`
+## 3 The accounts: `page.rs`
 
-### 3.1 块与页类
+### 3.1 Chunks and page classes
 
-文件开头的注释把整个设计说完了：
+The comment at the top of the file states the whole design:
 
 ```rust
-// core/src/page.rs
+// core/src/page.rs (excerpt)
 //! Page allocator: one pool of fixed-size chunks per device.
 //!
 //! Every byte a model touches comes from here: weights are pinned runs of
@@ -48,7 +50,7 @@
 //! decides which byte ranges belong to whom and never touches the bytes.
 ```
 
-每一块处于四种状态之一：
+Each chunk is in one of four states:
 
 ```rust
 enum Chunk {
@@ -66,9 +68,9 @@ enum Chunk {
 }
 ```
 
-`Run` 和 `RunTail` 是权重：一段连续的块，第一块记长度，其余标成尾巴。`Slab` 属于一个页类，`used` 数着里面有几页正在用，到零时这块可以还回池里。
+`Run` and `RunTail` are weights: a contiguous run of chunks, the first recording the length and the rest marked as its tail. A `Slab` belongs to one page class, and `used` counts how many of its pages are in use; at zero, the chunk can go back to the pool.
 
-页类记着自己的页多大、一块装几页、空闲页的列表，和**每一页的引用计数**：
+A page class records how large its pages are, how many fit in a chunk, its list of free pages, and **a reference count for every page**:
 
 ```rust
 pub struct Class {
@@ -82,9 +84,9 @@ pub struct Class {
 }
 ```
 
-页号是一个池里的编号：第 p 页在这个池的第 `p / pages_per_chunk` 块、第 `p % pages_per_chunk` 格。`refs` 的长度是整个池能放下的这个类的页数，所以一个页号不管落在哪一块，都有它的计数。
+A page number counts within a pool: page p is in the pool's chunk `p / pages_per_chunk`, slot `p % pages_per_chunk`. `refs` is as long as the number of pages of this class the whole pool could hold, so a page number has its count whichever chunk it falls in.
 
-### 3.2 分配：要么全给，要么什么都不变
+### 3.2 Allocation: all of it, or no change at all
 
 ```rust
     /// Allocate `n` pages with refcount 1.  Fails without side effects.
@@ -104,16 +106,16 @@ pub struct Class {
             let first = (chunk - base) * c.pages_per_chunk;
             c.free.extend((first..first + c.pages_per_chunk).rev());
         }
-        // ……从 free 的末尾取 n 页，计数设为 1，所在块的 used 加一
+        // ... take n pages from the end of `free`, set their counts to 1, add one to their chunks' `used`
 ```
 
-三件事值得注意：
+Three things are worth noticing:
 
-1. **先算够不够，再动手。** `available` 是这个类的空闲页，加上池里的空闲块能切出的页。不够就返回错误，什么都没改。调度器因此可以放心地「试着给一步拿页」：拿不到，这一步就不进 batch，没有什么要撤销。
-2. **回收是懒的。** 只有在不够时才 `reclaim`：把 `used` 为 0 的 slab 还回池里，同时从它的类的空闲列表里删掉这一块的页。平时一块空了也留在类里，下次这个类要页时直接用。
-3. **类按需拿块。** 空闲页不够，就从池里拿一块，标成这个类的 slab，切成页。这就是「显存在模型之间流动」的全部实现。
+1. **It checks first, then acts.** `available` is the class's free pages plus the pages the pool's free chunks could be cut into. If that is not enough, it returns an error and has changed nothing. So the scheduler can safely "try to take pages for a step": if it gets none, the step stays out of the batch, and there is nothing to undo.
+2. **Reclaiming is lazy.** `reclaim` runs only when pages run short: it returns slabs whose `used` is 0 to the pool, and removes that chunk's pages from its class's free list. Otherwise an empty chunk stays with its class, which uses it directly the next time it needs pages.
+3. **A class takes chunks as it needs them.** When its free pages run short, it takes a chunk from the pool, marks it as a slab of the class and cuts it into pages. That is the whole implementation of "memory flows between models".
 
-### 3.3 引用计数
+### 3.3 Reference counts
 
 ```rust
     /// Take one more reference on a page (sharing between sessions).
@@ -140,9 +142,9 @@ pub struct Class {
     }
 ```
 
-调度器里所有「还页」的地方最后都落到这个 `free`。它不区分谁持有这一页：会话、索引、流里的一个元素，每个持有者一个引用，各还各的。
+Every place in the scheduler that gives a page back ends in this `free`. It does not care who holds the page: a session, the index, an element of a stream; each holder has one reference and gives back its own.
 
-### 3.4 内容索引
+### 3.4 The content index
 
 ```rust
     /// Remember `pages` under `hash`.  The index takes its own reference.
@@ -167,7 +169,7 @@ pub struct Class {
 
     /// Look up `hash`, marking it recently used.  The caller must `share`
     /// the pages it keeps.
-    pub fn lookup(&mut self, hash: u64) -> Option<(ClassId, &[PageId])> { /* 刷新 last_use */ }
+    pub fn lookup(&mut self, hash: u64) -> Option<(ClassId, &[PageId])> { /* refreshes last_use */ }
 
     /// Drop the least recently used entry whose pages nobody else holds.
     pub fn evict_one(&mut self) -> bool {
@@ -185,9 +187,9 @@ pub struct Class {
     }
 ```
 
-索引是一个**持有者**：登记时它对每一页加一个引用，淘汰时还掉这个引用。`lru` 是一个按 `(last_use, hash)` 排序的集合，`evict_one` 从最旧的开始找第一个「每一页计数都是 1」的条目，也就是只有索引自己还拿着的。
+The index is a **holder**: when it records a page it takes a reference on it, and when it evicts the entry it drops that reference. `lru` is a set ordered by `(last_use, hash)`, and `evict_one` searches it from the oldest for the first entry whose every page has a count of 1, that is, one only the index still holds.
 
-`alloc_or_evict` 把分配和淘汰接起来：
+`alloc_or_evict` joins allocation and eviction:
 
 ```rust
     pub fn alloc_or_evict(&mut self, class: ClassId, n: usize) -> Result<Vec<PageId>, OutOfMemory> {
@@ -201,11 +203,11 @@ pub struct Class {
     }
 ```
 
-调度器给节点拿页，用的都是这个函数。
+Every time the scheduler takes pages for a node, it uses this function.
 
-### 3.5 「够不够」的问法
+### 3.5 Asking whether there is enough
 
-门要回答的是另一个问题：几个类**一起**再要这么多页，给不给得出。
+The door asks a different question: whether several classes **together** can give this many more pages.
 
 ```rust
     pub fn fits(&self, pages: &[(ClassId, usize)]) -> bool {
@@ -226,18 +228,18 @@ pub struct Class {
     }
 ```
 
-每个类先用自己的空闲页，不够的部分换算成块，同一个池的块加在一起，和池里的空闲块比。它不淘汰、不回收，所以它可能把「给得出」说成「给不出」，但不会反过来。
+Each class first uses its own free pages; what they do not cover is converted to chunks, the chunks of one pool are added up and compared with the pool's free chunks. It neither evicts nor reclaims, so it may say "no" where the answer is "yes", but never the other way round.
 
-## 4 字节：`arena.py`
+## 4 The bytes: `arena.py`
 
-Rust 记账，Python 持有显存。一个 `Arena` 就是一个 `torch.uint8` 的一维张量，长度是块大小的整数倍：
+Rust keeps the accounts; Python holds the memory. An `Arena` is a one-dimensional `torch.uint8` tensor whose length is a whole number of chunks:
 
 ```python
-# python/cesium/arena.py
+# python/cesium/arena.py (excerpt)
         self.buf = torch.empty(nbytes - nbytes % chunk_bytes, dtype=torch.uint8, device=device)
 ```
 
-stepper 在 `bind` 时向它要一个页类的视图：
+At `bind`, a stepper asks it for a view of a page class:
 
 ```python
     def pages(self, cls: int, shape: tuple[int, ...], dtype: torch.dtype) -> torch.Tensor:
@@ -254,9 +256,9 @@ stepper 在 `bind` 时向它要一个页类的视图：
         return torch.as_strided(arena.buf.view(dtype), size, strides)
 ```
 
-这个视图覆盖整个 arena：第一维跨一块，第二维跨一页，后面是一页自己的形状。它不复制任何东西，只是同一段字节的另一种看法。哪些块此刻真的属于这个类，视图不管，那是账本的事；stepper 只用调度器给它的页号去索引，所以永远只碰属于自己的字节。
+The view covers the whole arena: the first dimension steps over a chunk, the second over a page, and the rest is a page's own shape. It copies nothing; it is another way of looking at the same bytes. Which chunks belong to the class right now is not the view's business but the accounts'; a stepper only indexes the view with the page numbers the scheduler gives it, so it only ever touches its own bytes. The first `...` hides one check: with worker processes (`Engine(processes=True)`), a class on a device another process holds has no arena here, and `pages` refuses it, since a page is read in the process of its device.
 
-权重走另一条路：
+Weights take another path:
 
 ```python
     def reserve(self, nbytes: int) -> Run:
@@ -274,57 +276,79 @@ stepper 在 `bind` 时向它要一个页类的视图：
         return Run(self, start, chunks)
 ```
 
-`Run.tensor(shape, dtype)` 在这段连续的字节上依次切出张量，每个从 256 字节对齐处开始。一个 stepper 先用 `weight_bytes` 算出所有权重要多少字节，`reserve` 一次，再逐个 `tensor`。
+`Run.tensor(shape, dtype)` carves tensors out of these contiguous bytes one after another, each starting at a 256-byte boundary. A stepper first works out with `weight_bytes` how many bytes all its weights take, calls `reserve` once, then calls `tensor` for each.
 
-## 5 引擎怎样建起 arena：`engine.py`
+How large an arena is, is worked out here too:
 
 ```python
-# python/cesium/engine.py
-def _arena_bytes(device: torch.device, memory: int | float) -> int:
+def arena_bytes(device: torch.device, memory: int | float) -> int:
+    """What a device gives its arena: `memory` bytes, or that fraction of the device, less what is taken already."""
     if isinstance(memory, int):
         return memory
     if device.type == "cuda":
         free, total = torch.cuda.mem_get_info(device)
         return int(total * memory) - (total - free)
     return int((8 << 30) * memory)
+```
 
+`total - free` is the memory already taken at this moment, and it comes off the fraction. A CPU has no "whole device", so a fraction is taken of 8 GiB; tests usually give bytes directly.
 
+## 5 How the engine builds the arenas: `engine.py`
+
+```python
+# python/cesium/engine.py (excerpt)
 def chunk_for(steppers: list[Stepper], minimum: int = 2 << 20) -> int:
-    """The smallest power-of-two chunk that holds every stepper's largest page."""
-    largest = minimum
-    for s in steppers:
-        for size in (s.manifest.kv_page_bytes, s.manifest.state_pages and s.manifest.state_pages[0]):
-            if size:
-                largest = max(largest, size)
-    return 1 << (largest - 1).bit_length()
+    """The smallest chunk of whole pages of the steppers' largest that is at least `minimum`.  A chunk is cut into
+    whole pages of one class and what is left of it is nobody's: rounded up to a power of two, the chunk of an
+    8B decoder (a page of 2.25 MiB) was 4 MiB, and nearly half the arena lay empty behind its KV."""
+    sizes = [
+        size
+        for s in steppers
+        for size in (s.manifest.kv_page_bytes, s.manifest.state_pages and s.manifest.state_pages[0])
+        if size
+    ]
+    largest = max(sizes, default=minimum)
+    return largest * -(-minimum // largest)
 ```
 
-`total - free` 是此刻已经被占用的显存，从比例里扣掉。CPU 上没有「整张卡」，比例按 8 GiB 算，测试里通常直接给字节数。
+`-(-minimum // largest)` is `ceil(minimum / largest)`. A largest page of 2.25 MiB gives a chunk of 2.25 MiB; a largest page of 512 KiB gives 4 of them, 2 MiB. A server computes the chunk once from all its steppers and gives it to the engine: `Engine(device, memory, chunk_for(steppers), sessions=sessions)`. The engine then makes one arena per device from `arena_bytes`, the first with a new allocator and the rest beside it (`Arena.beside`), all under one allocator.
 
-`Engine.add` 注册一个 stepper 时，按它的 manifest 建页类，再把页类的编号交给 stepper 的 `bind`：
+When `Engine.add` registers a stepper, it makes page classes from its manifest and hands their numbers to the stepper's `bind`:
 
 ```python
-if m.kv_page_bytes is not None:
-    kv_bytes = m.kv_page_bytes
-    kv_class = self._page_class(f"{m.name}.kv", kv_bytes, device)
-state = state_class = state_bytes = None
-if m.state_pages is not None:
-    state_bytes, n = m.state_pages
-    state_class = self._page_class(f"{m.name}.state", state_bytes, device)
-    state = (state_class, n)
-emit_class = (
-    self._page_class(f"{m.name}.emit", m.emit, device if emit_device is None else emit_device) if m.emit else None
-)
+        kv_class = kv_bytes = None
+        if m.kv_page_bytes is not None:
+            kv_bytes = m.kv_page_bytes
+            kv_class = self._page_class(f"{m.name}.kv", kv_bytes, device)
+        state_class = state_bytes = None
+        if m.state_pages is not None:
+            state_bytes, _ = m.state_pages
+            state_class = self._page_class(f"{m.name}.state", state_bytes, device)
+        emit_class = (
+            self._page_class(f"{m.name}.emit", m.emit, device if emit_device is None else emit_device)
+            if m.emit
+            else None
+        )
 ```
 
-交出的页类可以建在另一张卡上（`emit_device`）。服务器用它把 thinker 交出的页放在 talker 那张卡上：
+The manifest then goes to the scheduler as it is, read there by its fields' names, with the bytes it names replaced by the classes just made (`self.core.register(m, kv_class=..., state_class=..., emit_class=..., worker=...)`). The stepper gets the same classes in its `Binding`: `stepper.bind(Binding(arena.device, arena, *spec))`, where `spec` is `(kv_class, kv_bytes, state_class, state_bytes, emit_class, m.emit or None)`.
+
+The emit class can be made on another device (`emit_device`). Where each stepper goes is said by the pipeline's assembly (`Served.place` in `assembly.py`), and the server passes it on:
 
 ```python
-# python/cesium/server.py
-            self.engine.add(s, device=where[i], emit_device=where[1] if i == 0 and len(steppers) > 1 else None)
+# python/cesium/assembly.py (excerpt), Served.place
+        return [(d, where[1] if i == 0 and len(where) > 1 else None) for i, d in enumerate(where)]
 ```
 
-还有一条检查值得看：一个有自己 worker 的 stepper（`own_worker`）不能持有 arena 的页。同一张卡上的 stepper 在同一个 worker 上按顺序跑，所以一页在一步还没跑完时不会被别人重新拿去用；一个单独的 worker 打破了这个顺序。
+```python
+# python/cesium/server.py (excerpt)
+        for s, (where, emit) in zip(steppers, self.served.place(len(self.engine.devices), placement)):
+            self.engine.add(s, device=where, emit_device=emit)
+```
+
+The first stepper (the thinker) has its emitted pages placed where the second (the talker) runs, so the thinker writes them there once, rather than the talker gathering them across devices at every step.
+
+One more check is worth a look: a stepper with a worker of its own (`own_worker`) cannot hold arena pages. Steppers on one device run in turn on one worker, so a page cannot be taken by another step while a step that uses it is still running; a separate worker breaks that order.
 
 ```python
             if m.own_worker:
@@ -332,12 +356,12 @@ emit_class = (
                     raise ValueError(f"{m.name} holds arena pages in its steps and cannot run on a worker of its own")
 ```
 
-## 6 节点的页：`autoregressive.rs`
+## 6 A node's pages: `autoregressive.rs`
 
-### 6.1 打开：先算好哈希链
+### 6.1 Opening: the hash chain is worked out first
 
 ```rust
-// core/src/sched/autoregressive.rs，Autoregressive::open
+// core/src/sched/autoregressive.rs (excerpt), Autoregressive::open
         let mut seed = DefaultHasher::new();
         stepper.hash(&mut seed);
         match &cond {
@@ -351,10 +375,10 @@ emit_class = (
         let hashes = block_hashes(&tokens[..plain], tpp as usize, 0, &[], seed);
 ```
 
-链的起点 `seed` 是 stepper 的编号和节点的条件；条件是页时，加上它到达的时刻，没人能撞上。`plain` 是第一个占位符 `-1` 的位置，哈希只算到这里。`block_hashes` 每满一页算一个哈希，父哈希接着子哈希：
+The chain starts from `seed`, made of the stepper's number and the node's cond; when the cond is pages, the moment it arrived goes in too, so nobody can collide with it. `plain` is the position of the first placeholder `-1`, and the hashes go only that far. `block_hashes` makes one hash per full page, each hashed from its parent:
 
 ```rust
-// core/src/sched/mod.rs
+// core/src/sched/mod.rs (excerpt), block_hashes
         let mut h = DefaultHasher::new();
         parent.hash(&mut h);
         tokens[b * tpp..(b + 1) * tpp].hash(&mut h);
@@ -362,9 +386,9 @@ emit_class = (
         out.push(parent);
 ```
 
-它可以从中间接着算（`from_token` 和 `prev`），节点每说出一个 token，`say` 就用它把链往后接。
+It can carry on from the middle (`from_token` and `prev`): each time a node that reads no stream says a token, `say` uses it to extend the chain.
 
-### 6.2 第一步之前：查缓存
+### 6.2 Before the first step: the cache is looked up
 
 ```rust
     fn resume(&mut self, spec: &Manifest, arena: &mut Arena) {
@@ -390,12 +414,12 @@ emit_class = (
     }
 ```
 
-`resume` 在 `step` 的开头被调用，所以它只在节点还没有任何页、还没算过任何位置时起作用：会话第一次被装进 batch 时，或者被抢占之后重新开始时。最后一行的 `min` 就是「最后一个 token 总要重算」。
+`resume` is called at the start of `step`, so it only does anything while the node has no pages and has computed nothing: the first time the session is packed into a batch, or when it starts over after a preemption. The `min` on the last line is "the last token is always computed again".
 
-### 6.3 一步要几页
+### 6.3 How many pages a step takes
 
 ```rust
-// Autoregressive::step
+// Autoregressive::step (excerpt)
         let need = (end + steps as usize - 1).div_ceil(tpp as usize) - *base / tpp as usize;
         if pages.len() < need {
             let want = need - pages.len();
@@ -415,11 +439,11 @@ emit_class = (
         };
 ```
 
-`end` 是这一步算到的位置，`steps` 是一个 batch 里在卡上连跑几步 decode（`decode_steps`），`base` 是滑动窗口已经丢掉的位置数。所以 `need` 是从窗口起点到这一步最后一个位置要的页数。拿不到就返回 `None`，这一步不进 batch。
+`end` is the position this step computes up to, `steps` is how many decode steps a batch runs on the device in a row (`decode_steps`), and `base` is the number of positions the sliding window has already dropped. So `need` is the number of pages from the window's start to the last position of this step. If they cannot be had, the function returns `None` and the step stays out of the batch. A stepper with resident state takes its state pages the same way, just above this, at the node's first step.
 
-交出的页按这一步会产出的位置数给，加上 `emit_extra`。Qwen3-Omni 的 thinker 设 `emit_extra=9`：一个回答开头，它要多交九个向量（助手轮的开头和几个标记）。
+Emitted pages are given for the positions the step will produce, plus `emit_extra`. Qwen3-Omni's thinker sets `emit_extra=9`: at the start of a turn it emits nine vectors more around its first token (the assistant's opening and the markers). A window that emits pages takes one per new position plus the manifest's `emit_beside` (`window.rs`); MiniCPM-o's microphone encoder uses that for the camera frame that came during the second it reads.
 
-### 6.4 一步之后：发布与释放
+### 6.4 After a step: publish and release
 
 ```rust
     fn publish(&mut self, spec: &Manifest, arena: &mut Arena) {
@@ -437,7 +461,7 @@ emit_class = (
     }
 ```
 
-`indexed` 记着已经发布到第几页，每次只发布新满的页。第一个条件说只有算过哈希的页才发布（读流的节点只有 prompt 的哈希）；后三个就是概念篇 4.1 节的三种「不发布」：有常驻状态、交出页、窗口移动过。
+`indexed` records how many pages have been published, so each call publishes only newly full pages. The first condition says only pages with a hash are published (a node that reads a stream has hashes only for its prompt); the other three are the three cases of "nothing is published" from section 4.1 of the concept chapter: resident state, emitted pages, a window that has moved.
 
 ```rust
     fn release(&mut self, spec: &Manifest, arena: &mut Arena) {
@@ -446,29 +470,35 @@ emit_class = (
         if self.done {
             self.free(spec, arena);
         } else if spec.sliding_window > 0 {
+            // ...
             let first =
                 (self.num_computed_tokens + 1).saturating_sub(spec.sliding_window as usize) / tpp;
-            let have = self.base / tpp;
-            for p in self.pages.drain(..first.saturating_sub(have)) {
+            let pinned = match spec.keep_prompt {
+                true => prompt_of(&self.tokens, self.generated, &self.reading).div_ceil(tpp),
+                false => 0,
+            };
+            // Until the window has left the prompt's pages nothing has gone, and `base` is 0.
+            let gone = first.saturating_sub(self.base / tpp + pinned);
+            for p in self.pages.drain(pinned..pinned + gone) {
                 arena.free(class, p);
             }
-            self.base = first.max(have) * tpp;
+            self.base += gone * tpp;
         }
     }
 ```
 
-说完了就全部还掉；没说完但有滑动窗口，就把下一步看不到的那些页还掉，`base` 跟着往后挪。
+A node that is done gives everything back. One that is not done but keeps a sliding window gives back the pages its next step can no longer see, and `base` moves forward with them. `first` is the first page the window still covers. With `keep_prompt` (MiniCPM-o's backbone), the `pinned` pages of the prompt stay at the front of the table and only the pages between them and the window go; without it, `pinned` is 0 and the pages go from the front.
 
-交出的页在 `apply` 里处理：这一步实际用了哪几页，就把那几页作为元素推上第二条输出流；没用上的，或者这一步的产出被拒绝（比如输出流满了），通过 `give_back` 还回去：
+Emitted pages are dealt with in `apply`: the pages a step actually used are pushed as elements onto its second output stream; the ones it did not use, or all of them if the step's output is refused (because the output stream is full, for example), go back through `give_back`:
 
 ```rust
-// core/src/sched/mod.rs
+// core/src/sched/mod.rs (excerpt)
 /// Of the pages a step was given for what it emits, those it did not put in what it made go back to the arena:
 /// all of them, if what it made is refused.
 fn give_back(arena: &mut Arena, class: ClassId, given: &[PageId], made: Option<&[(Payload, u64)]>) {
 ```
 
-### 6.5 被抢占：忘掉
+### 6.5 Preempted: forget
 
 ```rust
     /// Whether the node can start over from its prompt: one that reads pages cannot, the pages are gone.
@@ -485,14 +515,31 @@ fn give_back(arena: &mut Arena, class: ClassId, given: &[PageId], made: Option<&
     }
 ```
 
-`forget` 不动 `tokens` 和 `hashes`：节点说过的话还在，只是 KV 没了。下一次 `step` 调 `resume`，沿着完整的哈希链查索引，把发布过的页找回来。
+`forget` leaves `tokens` and `hashes` alone: what the node said is still there, only its KV is gone. The next `step` calls `resume`, which walks the whole hash chain in the index and finds the pages it published.
 
-`restartable` 只有一行：读流的节点（`reading` 不为空）不能重来。这一行决定了哪些会话可以被抢占。
+`restartable` is one line: a node that reads a stream (`reading` is not empty) cannot start over. This line decides which sessions can be preempted.
 
-## 7 不够的时候：`step_for`、`preempt`、`evict_for`
+The rest of the scheduler does not see `Autoregressive` directly. It holds a `NodeState` for each node and asks it (`node.rs`), and a node of another kind answers for itself:
 
 ```rust
-// core/src/sched/tick.rs
+// core/src/sched/node.rs (excerpt)
+    pub(super) fn restartable(&self) -> bool {
+        self.autoregressive()
+            .is_none_or(Autoregressive::restartable)
+    }
+
+    /// The node has computed something that pages taken back would undo.
+    pub(super) fn running(&self) -> bool {
+        self.autoregressive().is_some_and(Autoregressive::running)
+    }
+```
+
+`Autoregressive::running` is `num_computed_tokens > 0`. A window or denoising node is always restartable and never running: it is never preempted for, and it only ever waits.
+
+## 7 When there is not enough: `step_for`, `preempt`, `evict_for`
+
+```rust
+// core/src/sched/tick.rs (excerpt)
     fn step_for(
         &mut self,
         id: SessionId,
@@ -500,9 +547,7 @@ fn give_back(arena: &mut Arena, class: ClassId, given: &[PageId], made: Option<&
         spec: &Manifest,
         room: u32,
     ) -> Option<(StepKind, Resource)> {
-        let running = self.sessions[&id].nodes[n]
-            .autoregressive()
-            .is_some_and(|node| node.num_computed_tokens > 0);
+        let running = self.sessions[&id].nodes[n].running();
         match self.make_step(id, n, spec, room) {
             None if running && (self.preempt(id) || self.evict_for(id)) => {
                 self.make_step(id, n, spec, room)
@@ -512,62 +557,64 @@ fn give_back(arena: &mut Arena, class: ClassId, given: &[PageId], made: Option<&
     }
 ```
 
-`pack` 给每个候选调 `step_for`。拿不到页时：
+`pack` calls `step_for` for each candidate. When the pages cannot be had:
 
-- 节点不在跑（`running` 为假）：返回 `None`，等。
-- 节点在跑：先 `preempt`，抢到了就再做一次这一步；抢不到就 `evict_for`。
+- The node is not running (`running` is false): it returns `None`, and waits.
+- The node is running: it first tries `preempt`, and if that preempts someone, it makes the step again; if not, it calls `evict_for`.
 
 ```rust
-// core/src/sched/rewind.rs
+// core/src/sched/rewind.rs (excerpt)
     pub fn preempt(&mut self, keep: SessionId) -> bool {
         let victim = self
             .sessions
             .iter()
             .filter(|(&id, r)| {
                 id != keep
-                    && r.nodes
-                        .iter()
-                        .all(|s| !matches!(s, NodeState::Autoregressive(Autoregressive { reading: Some(_), .. })))
-                    && r.nodes
-                        .iter()
-                        .any(|s| matches!(s, NodeState::Autoregressive(Autoregressive { num_computed_tokens, .. }) if *num_computed_tokens > 0))
+                    && r.nodes.iter().all(NodeState::restartable)
+                    && r.nodes.iter().any(NodeState::running)
             })
             .max_by_key(|(_, r)| r.seq)
             .map(|(&id, _)| id);
         let Some(id) = victim else { return false };
         self.counts.preemptions += 1;
-        // ……对受害者的每个自回归节点调 forget
+        let session = self.sessions.get_mut(&id).unwrap();
+        for (n, state) in session.nodes.iter_mut().enumerate() {
+            state.forget(&self.steppers[session.steppers[n]].spec, &mut self.arena);
+        }
         true
     }
 ```
 
-受害者的三个条件：不是自己；没有读页的节点；有东西可还。三个条件里取 `seq` 最大的，也就是最晚进门的。
+A victim must meet three conditions: it is not the session itself; every node of it can start over; one of its nodes has computed something to give back. Among those, the one with the largest `seq`, the latest through the door, is chosen.
 
-`evict_for` 用同样的条件挑受害者，挑不到就让 `keep` 自己失败：
+`evict_for` picks a victim by the same conditions, and if it finds none it fails `keep` itself:
 
 ```rust
     pub(super) fn evict_for(&mut self, keep: SessionId) -> bool {
-        let victim = /* 和 preempt 相同的筛选，取 seq 最大的 */;
+        let victim = /* the same filter as preempt, the largest seq */;
         let id = victim.unwrap_or(keep);
         self.fail(id, "out of memory".into());
         id != keep
     }
 ```
 
-在 `step_for` 里，`evict_for` 只在 `preempt` 返回假之后才调用，这时没有符合条件的受害者，所以失败的总是 `keep` 自己。测试 `out_of_memory_with_nothing_to_preempt_fails_instead_of_spinning`（`fed_tests.rs`）就是这个场景：两个会话各有一个读页的节点，挤在四页 KV 里，谁也不能被抢占，最后有一个以 `out of memory` 失败，所有会话都结束，没有一个原地打转。
+In `step_for`, `evict_for` is only called after `preempt` returned false, when there is no eligible victim, so the session that fails is always `keep` itself. The test `out_of_memory_with_nothing_to_preempt_fails_instead_of_spinning` (`fed_tests.rs`) is this case: two sessions, each with a node that reads pages, squeezed into four KV pages; neither can be preempted, and in the end one fails with `out of memory`, every session ends, and none spins in place.
 
-## 8 门的账：`owed`
+## 8 The door's sums
+
+### 8.1 Pages: `owed`
 
 ```rust
-// core/src/sched/door.rs
+// core/src/sched/door.rs (excerpt)
     /// Pages `session` may still take, by class, wherever a manifest bounds what a node holds: a window of KV,
     /// resident state, a stream of pages no longer than its buffer.  A node that keeps every position it
     /// computes has no bound, and is owed nothing.
     fn owed(&self, session: &Session) -> Vec<(ClassId, usize)> {
         let mut owed = Vec::new();
         for (n, node) in session.nodes.iter().enumerate() {
-            // ……对自回归节点：kv_bound 给出 KV 的上界，减去已有的页
-            //     对去噪节点：已有的状态页；对窗口：它交出的那条流
+            let spec = &self.steppers[session.steppers[n]].spec;
+            let outputs = &session.pipeline.nodes[n].outputs;
+            let (kv, state, emits) = node.holds(spec, outputs);
             owed.extend(kv);
             if let Some((class, most)) = spec.state_pages {
                 owed.push((class, (most as usize).saturating_sub(state)));
@@ -581,13 +628,18 @@ fn give_back(arena: &mut Arena, class: ClassId, given: &[PageId], made: Option<&
     }
 ```
 
-KV 的上界来自 `kv_bound`：
+The door asks each node what it holds (`holds`): an autoregressive node answers with the KV it may still take (`kv_bound` less the pages it has), the pages of state it has, and its second output; a denoising node with its state pages; a window with the stream it emits on. The bound on KV comes from `kv_bound`:
 
 ```rust
-// core/src/sched/mod.rs
+// core/src/sched/mod.rs (excerpt)
 fn kept(spec: &Manifest, prompt: usize, max_new: usize) -> Option<usize> {
     let window = spec.sliding_window as usize;
-    (window > 0).then(|| window.min(prompt.saturating_add(max_new)))
+    // A prompt that is kept is kept beside the window, to the page it ends in.
+    let beside = match spec.keep_prompt {
+        true => prompt.next_multiple_of(spec.tokens_per_page.max(1) as usize),
+        false => 0,
+    };
+    (window > 0).then(|| (window + beside).min(prompt.saturating_add(max_new)))
 }
 
 fn kv_bound(spec: &Manifest, prompt: usize, max_new: usize) -> Option<usize> {
@@ -601,9 +653,9 @@ fn kv_bound(spec: &Manifest, prompt: usize, max_new: usize) -> Option<usize> {
 }
 ```
 
-没有滑动窗口时 `kept` 返回 `None`，`?` 让 `kv_bound` 也返回 `None`，这个节点不计入。有窗口时，上界是窗口（或者这个节点一辈子能有的位置数，取小的），prompt 比窗口长时加一个 prompt 块（一步 prompt 要在窗口之外再写这么多位置），再加新位置所在的一页。
+Without a sliding window, `kept` returns `None`, the `?` makes `kv_bound` return `None` too, and the node is not counted. With a window, the bound is the window (with the prompt beside it, to a whole page, where the manifest says `keep_prompt`), or all the positions the node will ever have if that is less; plus a chunk of prompt when the prompt is longer than the window (a step of the prompt writes that many positions beyond the window); plus the page the newest position is in.
 
-`admit` 把所有已打开的会话和新会话的 `owed` 拼在一起，问一次 `fits`：
+`admit` puts together the `owed` of every open session and the new one, and asks `fits` once:
 
 ```rust
         if fed(session) {
@@ -614,65 +666,107 @@ fn kv_bound(spec: &Manifest, prompt: usize, max_new: usize) -> Option<usize> {
             }
 ```
 
-`fed` 是「这个会话还有客户端给的流没关」。只有这样的会话才走这笔账。
+`fed` means "this session still has an open stream the client gives". Only such a session goes through this sum. (The lines after it are the door's other sum, of time: `Refusal::Late`, Chapter 6.)
 
-## 9 跑一跑：前缀命中和一次抢占
+### 8.2 State outside pages: `Manifest.slots`
 
-`docs/zero-to-cesium/code/pages.py` 用第 2 章的 `count`（下一个 token 是上一个加一，一页 4 个位置），在一个 2 块、每块 4 页、一共 8 页的 arena 上跑两个实验：
+Some steppers keep a session's state outside the arena. PersonaPlex's Mimi encoder and decoder run kyutai's streaming Mimi, with a slot per call inside its own object; PersonaPlex's language model keeps a table of delays a row a call; MiniCPM-o's microphone encoder and its vocoder keep per-call state the same way. None of that is in pages, so `owed` cannot count it. Instead such a stepper says how many sessions it has room for:
+
+```python
+# python/cesium/stepper.py (excerpt), Manifest
+    #: Sessions it has room for at once, where it keeps a session's state in a slot of its own and not in pages
+    #: (a codec's streaming state, a table a row a call): the door holds no more than the fewest of an engine's
+    #: steppers have, so a session is refused there and not failed at the step that finds no slot.  0: it keeps
+    #: no slots, and takes as many as come.
+    slots: int = 0
+```
+
+```python
+# python/cesium/models/moshi.py (excerpt), MimiEncoder
+        self.manifest = Manifest(
+            name="mimi_enc",
+            stride=1,
+            max_num_batched_tokens=1 << 20,
+            max_batch_size=slots,
+            emit=CODEBOOKS * 4,
+            slots=slots,
+        )
+```
+
+The door reads the slots itself, as the first thing it checks after whether it has shut:
+
+```rust
+// core/src/sched/door.rs (excerpt)
+    pub fn room(&self) -> Option<usize> {
+        let slots = self.steppers.iter().map(|s| s.spec.slots as usize);
+        let most = slots.filter(|&n| n > 0).chain(self.max_sessions).min();
+        match (self.shut, most) {
+            (true, _) => Some(0),
+            (false, most) => most.map(|most| most.saturating_sub(self.sessions.len())),
+        }
+    }
+```
+
+The bound is the fewest slots of any stepper that has slots, and the engine's `sessions` if it was given one. When `room()` is `Some(0)`, `admit` refuses with `Refusal::Sessions`. A server sets the slots aside when it starts: `cesium serve --sessions`, or the catalog row's `sessions` (64 for PersonaPlex and MiniCPM-o), goes to the pipeline's assembly, which makes its steppers with that many slots (`moshi.MimiEncoder(model, slots=sessions)` in `assembly.py`).
+
+## 9 Running it: a prefix hit and a preemption
+
+`docs/zero-to-cesium/code/pages.py` uses `count` from Chapter 2 (the next token is the last one plus one, 4 positions a page) and runs two experiments on an arena of 2 chunks of 4 pages each, 8 pages in all:
 
 ```bash
 python docs/zero-to-cesium/code/pages.py
 ```
 
-输出：
+Output:
 
 ```text
-== 前缀缓存：第二个会话前 8 个 token 和第一个一样 ==
-  会话 1  算  9 个位置，从  0 开始，页 [2, 1, 0]
-  第一个会话结束，空闲页 6 / 8：两页留在索引里
-  会话 2  算  1 个位置，从  8 开始，页 [2, 1, 0]
+== prefix cache: the second session's first 8 tokens are the first's ==
+  session 1  computes  9 positions from  0, pages [2, 1, 0]
+  the first session is over, free pages 6 / 8: two stay in the index
+  session 2  computes  1 position  from  8, pages [2, 1, 0]
 
-== 抢占：会话 1 要第 5 页，8 页全在用 ==
-  会话 1  算 12 个位置，从  0 开始，页 [2, 1, 0]
-  会话 2  算  4 个位置，从  0 开始，页 [3]
-  会话 1  算  1 个位置，从 12 开始，页 [2, 1, 0, 4]
-  会话 2  算  8 个位置，从  4 开始，页 [3, 6, 5]
-  会话 1  算  1 个位置，从 13 开始，页 [2, 1, 0, 4]
-  会话 2  算  1 个位置，从 12 开始，页 [3, 6, 5, 7]
-  会话 1  算  1 个位置，从 14 开始，页 [2, 1, 0, 4]
-  会话 2  算  1 个位置，从 13 开始，页 [3, 6, 5, 7]
-  会话 1  算  1 个位置，从 15 开始，页 [2, 1, 0, 4]
-  会话 2  算  1 个位置，从 14 开始，页 [3, 6, 5, 7]
-  会话 1  算  1 个位置，从 16 开始，页 [2, 1, 0, 4, 7]
-  会话 2  算  4 个位置，从 12 开始，页 [3, 6, 5, 7]
-  会话 2  算  1 个位置，从 16 开始，页 [3, 6, 5, 7, 2]
-  抢占了 1 次；空闲页 1 / 8
+== preemption: session 1 needs a 5th page, and all 8 are in use ==
+  session 1  computes 12 positions from  0, pages [2, 1, 0]
+  session 2  computes  4 positions from  0, pages [3]
+  session 1  computes  1 position  from 12, pages [2, 1, 0, 4]
+  session 2  computes  8 positions from  4, pages [3, 6, 5]
+  session 1  computes  1 position  from 13, pages [2, 1, 0, 4]
+  session 2  computes  1 position  from 12, pages [3, 6, 5, 7]
+  session 1  computes  1 position  from 14, pages [2, 1, 0, 4]
+  session 2  computes  1 position  from 13, pages [3, 6, 5, 7]
+  session 1  computes  1 position  from 15, pages [2, 1, 0, 4]
+  session 2  computes  1 position  from 14, pages [3, 6, 5, 7]
+  session 1  computes  1 position  from 16, pages [2, 1, 0, 4, 7]
+  session 2  computes  4 positions from 12, pages [3, 6, 5, 7]
+  session 2  computes  1 position  from 16, pages [3, 6, 5, 7, 2]
+  preemptions 1; free pages 1 / 8
 ```
 
-**前缀缓存。** 会话 1 的 prompt 是 9 个 token，一步算完，用 3 页（页号从空闲列表末尾取，顺序无关紧要）。它说出一个 token 就结束了：算过 9 个位置，满了 2 页，这 2 页（2 和 1）发布到索引里；结束时 3 页都还一个引用，第 2、1 页还剩索引的引用，第 0 页回到空闲列表。所以空闲页是 6。会话 2 的前 8 个 token 相同，`resume` 沿哈希链查到这 2 页，从位置 8 开始只算 1 个位置，再拿 1 页新的（恰好又是第 0 页）。
+**The prefix cache.** Session 1's prompt is 9 tokens, computed in one step on 3 pages (page numbers come from the end of the free list; their order does not matter). It says one token and is done: it has computed 9 positions and filled 2 pages, and those 2 pages (2 and 1) are published to the index. When it ends, each of its 3 pages loses a reference: pages 2 and 1 keep the index's reference, and page 0 goes back to the free list. So there are 6 free pages. Session 2's first 8 tokens are the same; `resume` finds those 2 pages along the hash chain, so it starts at position 8 and computes 1 position, taking 1 new page (which happens to be page 0 again).
 
-**chunk 是调度器的选择。** 抢占实验的第一批里，两个会话的 prompt 都是 12 个 token，但 `max_num_batched_tokens` 是 16：会话 1 拿了 12，会话 2 只剩 4，于是会话 2 的 prompt 被切成 4 和 8 两块。没有哪个参数说「chunk 多大」，这是装 batch 时 token 预算自然切出来的。
+**Chunking is the scheduler's choice.** In the first batch of the preemption experiment, both prompts are 12 tokens, but `max_num_batched_tokens` is 16: session 1 takes 12, leaving 4 for session 2, so session 2's prompt is cut into chunks of 4 and 8. No setting says how large a chunk is; the token budget cuts it as the batch is packed.
 
-**抢占。** 到第 6 批，会话 1 要写第 16 个位置，需要第 5 页，而 8 页全在用：会话 1 的 4 页都满了、都已发布，会话 2 的 4 页里 3 页已发布，第 7 页还没满。索引里的每一页都还有会话持有，计数是 2，淘汰不了。会话 1 在跑，`step_for` 调 `preempt`：会话 2 是唯一的候选，也是最晚进门的。它的 4 页各还一个引用：已发布的 3、6、5 留在索引里，没满的第 7 页回到空闲列表，会话 1 立刻拿走了它。这一批里没有会话 2：它重新开始的第一步要一页新的，此刻已经没有了。
+**The preemption.** In the 6th batch, session 1 is to write position 16 and needs a 5th page, and all 8 pages are in use: session 1's 4 pages are all full and published, and of session 2's 4 pages, 3 are published and page 7 is not yet full. Every page in the index is still held by a session as well, with a count of 2, so none can be evicted. Session 1 is running, so `step_for` calls `preempt`: session 2 is the only candidate, and the latest through the door. Each of its 4 pages loses a reference: the published 3, 6 and 5 stay in the index, the unfilled page 7 goes back to the free list, and session 1 takes it at once. Session 2 is not in this batch: the first step of its restart needs a new page, and there is none left.
 
-**恢复。** 会话 1 说完第 6 个 token 后结束，还掉自己的页（发布过的留在索引）。会话 2 重新开始：`resume` 找回 3 页，也就是 12 个位置；它说过的 4 个 token 里，前 3 个的 KV 在那张没满的页上，已经没了，要重算，第 4 个本来就是下一步要算的。所以它「从 12 开始算 4 个位置」，用的是刚刚空出来的第 7 页。下一步它要第 5 页，这时没有空闲页，`alloc_or_evict` 淘汰索引里最久没用的条目，也就是会话 1 的第一页（第 2 页），会话 2 拿走它。
+**The recovery.** Session 1 ends after its 6th token and gives back its pages (the published ones stay in the index). Session 2 starts over: `resume` finds 3 pages, that is 12 positions. Of the 4 tokens it had said, the KV of the first 3 was on the page that was not full, which is gone, so they are computed again, and the 4th was the one to compute next anyway. So it "computes 4 positions from 12", on page 7, which has just come free. Its next step needs a 5th page, and there is no free page, so `alloc_or_evict` evicts the least recently used entry in the index, session 1's first page (page 2), and session 2 takes it.
 
-最后空闲页是 1：会话 2 结束时那张没满的第 2 页回到空闲列表；其余 7 页都是两个会话留在索引里的满页，谁要页，它们就按最久没用的顺序让出来。
+At the end there is 1 free page: when session 2 ends, page 2, which it had not filled, goes back to the free list. The other 7 pages are the full pages both sessions left in the index, and whoever needs pages gets them in order of least recent use.
 
-## 10 mini-cesium：同样的账，更少的行
+## 10 mini-cesium: the same accounts in fewer lines
 
-`mini_cesium.py` 的 `Arena` 只有一个页类，没有块和池，但引用计数和索引的语义与真实的 arena 相同：
+The `Arena` of `mini_cesium.py` has a single page class and no chunks or pools, but its reference counts and index mean the same as the real arena's:
 
 ```python
-# docs/zero-to-cesium/code/mini_cesium.py
+# docs/zero-to-cesium/code/mini_cesium.py (excerpt)
 class Arena:
     def __init__(self, pages: int):
         self.free_pages = list(range(pages - 1, -1, -1))
         self.refs = [0] * pages
-        self.index: dict[int, int] = {}  # 内容哈希 -> 页；索引自己也持有每页一个引用
+        self.index: dict[int, int] = {}  # content hash -> page; the index itself holds one reference to each page
 
     def alloc(self, n: int) -> list[int] | None:
-        """n 页，引用计数为 1；不够就先从索引里淘汰没人用的页，还不够就返回 None，什么也不改。"""
+        """n pages, each held once. If short, evict index entries nobody uses; if still short, return None and
+        change nothing."""
         while len(self.free_pages) < n and self.evict_one():
             pass
         if len(self.free_pages) < n:
@@ -688,7 +782,7 @@ class Arena:
             self.index[key] = page
 
     def evict_one(self) -> bool:
-        """淘汰一条只有索引还在引用的记录。dict 按插入顺序遍历，最早的先走（真实的 cesium 用 LRU）。"""
+        """Evict an entry only the index holds. A dict keeps insertion order: the oldest goes (real cesium: LRU)."""
         for key, page in self.index.items():
             if self.refs[page] == 1:
                 del self.index[key]
@@ -697,11 +791,12 @@ class Arena:
         return False
 ```
 
-调度器里的 `_resume` 和 `_publish` 对应 `autoregressive.rs` 的 `resume` 和 `publish`：
+The scheduler's `_resume` and `_publish` correspond to `resume` and `publish` in `autoregressive.rs`:
 
 ```python
 def _resume(self, st: Autoregressive, m: Manifest) -> None:
-    """第一步之前：提示词前面那几页，别的会话算过的，直接引用。最后一个 token 总要重算，为了它的 logits。"""
+    """Before the first step: take the prompt's leading pages another session computed. The last token is
+    always computed again, for its logits."""
     if st.computed or st.pages:
         return
     for key in st.keys:
@@ -715,20 +810,20 @@ def _resume(self, st: Autoregressive, m: Manifest) -> None:
 
 
 def _publish(self, st: Autoregressive, m: Manifest) -> None:
-    """提示词里刚算满的页发布到索引，后来的会话按内容找得到它。"""
+    """Publish the prompt's newly full pages to the index, so later sessions find them by content."""
     while st.indexed < min(st.computed // m.tokens_per_page, len(st.keys)):
         self.arena.insert(st.keys[st.indexed], st.pages[st.indexed])
         st.indexed += 1
 ```
 
-mini-cesium 省掉了三样东西：块和页类（只有一种页）、抢占（拿不到页的一步就等着）、说出的 token 的哈希（只缓存 prompt）。第 7 章的测试题会请你把抢占加回去：照着 `preempt` 的三个条件挑受害者，调 `forget`，再看它怎样从索引里找回自己。
+mini-cesium leaves out three things: chunks and page classes (there is one kind of page), preemption (a step that cannot get pages waits), and hashes of the tokens a node says (only prompts are cached). An exercise in Chapter 7 asks you to put preemption back: pick a victim by `preempt`'s three conditions, call `forget`, and watch it find itself again in the index.
 
-## 11 对照：vLLM 的 `BlockPool`
+## 11 Compared: vLLM's `BlockPool`
 
-vLLM V1 的前缀缓存和 cesium 的语义几乎相同，数据结构上有一处有意思的不同：**谁持有缓存里的块**。
+vLLM V1's prefix cache means almost the same as cesium's, but one difference in the data structure is interesting: **who holds the blocks in the cache**.
 
 ```python
-# vllm/v1/core/block_pool.py，BlockPool.touch
+# vllm/v1/core/block_pool.py (excerpt), BlockPool.touch
         for block in blocks:
             if block.is_null:
                 continue
@@ -739,44 +834,45 @@ vLLM V1 的前缀缓存和 cesium 的语义几乎相同，数据结构上有一�
             block.ref_cnt += 1
 ```
 
-在 vLLM 里，一个请求用完的块计数降到 0，回到空闲队列，但它的哈希还在，仍然能被查到：**缓存就是空闲队列里还记得自己内容的块**。命中时把它从空闲队列里摘出来；分配新块时从队头取，取到一个还带着哈希的块，就顺手把它从哈希表里删掉，这就是淘汰。空闲队列的顺序就是 LRU 的顺序。nano-vllm 的 `BlockManager` 是同一个思路的极简版。
+In vLLM, when a request is done with a block, its count drops to 0 and it goes back to the free queue, but its hash stays, and it can still be found: **the cache is the blocks in the free queue that still remember their content**. A hit takes the block out of the free queue; allocating a new block takes one from the head of the queue, and if it still carries a hash, removes it from the hash table on the way, which is the eviction. The order of the free queue is the LRU order. nano-vllm's `BlockManager` is a minimal version of the same idea.
 
-在 cesium 里，索引是一个持有者，自己拿着一个引用：**缓存里的页不在空闲列表里**。空闲列表只有真正没人要的页，淘汰是一个显式的动作（`evict_one`），而且只淘汰除了索引没人持有的条目。
+In cesium, the index is a holder with a reference of its own: **pages in the cache are not on the free list**. The free list has only pages nobody wants, eviction is an explicit act (`evict_one`), and only entries nobody but the index holds are evicted.
 
-两种做法的效果一样：缓存不挡任何人的路。cesium 的做法多了一次显式的淘汰，换来的是一个统一的规则：每个持有者一个引用，不管它是会话、索引还是流里的一个元素。第 2 章的流里装着页的元素，也是用同一套 `share` 和 `free`。
+The two designs have the same effect: the cache stands in nobody's way. cesium's costs one explicit eviction, and buys one rule for everything: each holder has one reference, whether it is a session, the index or an element of a stream. The elements of Chapter 2's streams that carry pages use the same `share` and `free`.
 
-SGLang 的 `RadixCache` 走的是另一条路：按 token 建一棵基数树，节点记着自己那段 token 的 KV 和一个锁计数，淘汰时从没被锁的叶子开始。它的优势是任意长度的公共前缀都能命中，不受页的边界限制，还能配合按最长前缀匹配给请求排序。
+SGLang's `RadixCache` goes another way: it builds a radix tree over tokens, each node recording the KV of its run of tokens and a lock count, and evicts from unlocked leaves. Its strength is that a common prefix of any length hits, not limited by page boundaries, and it can order requests by longest prefix match.
 
 | | vLLM `BlockPool` | SGLang `RadixCache` | cesium `Arena` |
 |---|---|---|---|
-| 缓存的单位 | 满块 | 树上的一段 token | 满页 |
-| 怎么找 | 哈希链 → 块 | 沿树匹配最长前缀 | 哈希链 → 页 |
-| 谁持有缓存 | 没人：计数为 0、还带着哈希的空闲块 | 树本身，加锁计数 | 索引，持有一个引用 |
-| 淘汰 | 分配时从空闲队列头取到带哈希的块 | 从没被锁的叶子开始 | `evict_one`：最久没用、只有索引持有的条目 |
-| 排序是否看命中 | 否 | 可以（最长前缀匹配等策略） | 否，按截止时间 |
+| Unit cached | a full block | a run of tokens on the tree | a full page |
+| How it is found | hash chain → block | longest prefix match down the tree | hash chain → page |
+| Who holds the cache | nobody: free blocks with count 0 that still carry a hash | the tree itself, with lock counts | the index, with a reference |
+| Eviction | allocation takes a block with a hash from the head of the free queue | from unlocked leaves | `evict_one`: the least recently used entry only the index holds |
+| Order considers hits | no | can (longest prefix match and other policies) | no, deadlines |
 
-## 12 总结与测试题
+## 12 Summary and exercises
 
-### 12.1 课程总结
+### 12.1 Summary
 
-`page.rs` 是一本账：块有空闲、run、run 尾、slab 四种状态，页类按需拿块，`alloc` 先算够不够再动手，失败时什么都不变，回收在不够时才做。每一页有引用计数，会话、索引、流里的元素各持一个。索引登记时加引用，`evict_one` 只淘汰最久没用且只有索引持有的条目，`alloc_or_evict` 把分配和淘汰接起来；`fits` 回答几个类一起再要多少页给不给得出，宁可说不。`arena.py` 持有显存本身，用 `as_strided` 把整个 arena 看成一个页类的 `[块, 页, *形状]` 视图，权重在钉住的 run 上依次切出。`Engine.add` 按 manifest 建 KV、状态、交出三种页类。一个自回归节点在 `open` 时算好哈希链，在第一步前 `resume` 查缓存，在 `step` 里按窗口起点到这一步的位置补页，在 `apply` 后 `publish` 新满的页、`release` 说完或滑出窗口的页，被抢占时 `forget`。拿不到页时，不在跑的节点等，在跑的节点抢占最晚进门的可重来会话，抢不到就让自己失败。门用 `owed` 和 `kv_bound` 算出所有会话有上界的那部分显存，替外界喂着的会话先问一次 `fits`。
+`page.rs` is a set of accounts: a chunk is free, a run, a run's tail or a slab; a page class takes chunks as it needs them; `alloc` checks before it acts and changes nothing when it fails; reclaiming happens only when pages run short. Every page has a reference count, and a session, the index and an element of a stream each hold one. The index takes a reference when it records a page, `evict_one` evicts only the least recently used entry nobody but the index holds, and `alloc_or_evict` joins allocation and eviction; `fits` answers whether several classes together can give so many more pages, and would rather say no. `arena.py` holds the memory itself, uses `as_strided` to see the whole arena as a `[chunks, pages, *shape]` view of a page class, carves weights out of a pinned run in order, and works out an arena's size (`arena_bytes`). `chunk_for` makes a chunk the smallest whole number of the largest page that is at least 2 MiB, and `Engine.add` makes the KV, state and emit classes from the manifest. An autoregressive node works out its hash chain at `open`, looks up the cache with `resume` before its first step, tops up its pages in `step` from the window's start to the step's last position, then after `apply` `publish`es newly full pages and `release`s the pages of a finished node or those that left its window (but the prompt's, with `keep_prompt`), and `forget`s when preempted. When pages cannot be had, a node that is not running waits, a running one preempts the latest session through the door that can start over, and failing that fails itself. The door uses `owed`, `holds` and `kv_bound` to work out the bounded part of every session's memory and asks `fits` once for a session the world feeds; state kept outside pages is bounded by `Manifest.slots`, which the door reads in `room`.
 
-### 12.2 测试题
+### 12.2 Exercises
 
-1. `alloc` 为什么要在动手之前先判断 `available`？如果改成「边拿边判断，不够就把拿到的还回去」，对调度器有什么影响？
-2. 一个页类的页是 1 MiB，块是 4 MiB。arena 有 10 块，其中 3 块是权重，这个类已经有 2 块 slab，里面用了 5 页。`available` 返回多少？
-3. `Arena.pages` 返回的视图覆盖整个 arena，包括权重占的块。为什么这不危险？
-4. 在 `pages.py` 的前缀缓存实验里，如果会话 2 的 prompt 是 `[1, 2, 3, 4, 5, 6, 7, 8]`，和会话 1 的前 8 个 token 完全相同，它的第一步从哪个位置开始、算几个位置？为什么？
-5. `resume` 为什么不在 `open` 时调用，而是在 `step` 的开头？
-6. 假设一个语言模型的 `sliding_window` 是 3,000，每页 16 个位置，一通电话的 prompt 是 200 个 token，`max_new` 很大。`kv_bound` 是多少？如果 prompt 是 4,000 个 token、`max_num_batched_tokens` 是 2,048 呢？
-7. vLLM 的缓存块在空闲队列里，cesium 的缓存页不在空闲列表里。哪一种做法让「这张卡还有多少空闲显存」这个问题更好回答？门的 `fits` 为什么选择不把缓存算作可用？
+1. Why does `alloc` check `available` before doing anything? If it were changed to "take pages as it goes, and give back what it took if there are not enough", what would that mean for the scheduler?
+2. A page class has 1 MiB pages and chunks are 4 MiB. The arena has 10 chunks, 3 of them weights; the class already has 2 slabs with 5 pages in use, and there are no other classes. What does `available` return?
+3. The view `Arena.pages` returns covers the whole arena, including the chunks the weights take. Why is that not dangerous?
+4. In the prefix-cache experiment of `pages.py`, if session 2's prompt were `[1, 2, 3, 4, 5, 6, 7, 8]`, exactly the first 8 tokens of session 1's, from which position would its first step start, and how many positions would it compute? Why?
+5. Why is `resume` called at the start of `step` and not at `open`?
+6. Suppose a language model's `sliding_window` is 3,000 with 16 positions a page, a call's prompt is 200 tokens and `max_new` is very large. What is `kv_bound`? What if the prompt is 4,000 tokens and `max_num_batched_tokens` is 2,048? And with `keep_prompt` and the 200-token prompt?
+7. vLLM's cached blocks are in its free queue; cesium's cached pages are not on its free list. Which design makes "how much free memory does this device have" easier to answer? Why does the door's `fits` choose not to count the cache as available?
+8. Why is a codec that keeps its streaming state in its own object bounded by `slots` at the door, and not by `owed`? What would happen to the sixty-fifth call on a server whose `mimi_enc` has 64 slots?
 
-## 参考资料
+## References
 
 - [cesium `core/src/page.rs`](https://github.com/justkyriecai/cesium/blob/main/core/src/page.rs)
 - [cesium `python/cesium/arena.py`](https://github.com/justkyriecai/cesium/blob/main/python/cesium/arena.py)
-- [cesium `core/src/sched/autoregressive.rs`、`rewind.rs`、`door.rs`](https://github.com/justkyriecai/cesium/tree/main/core/src/sched)
+- [cesium `core/src/sched/autoregressive.rs`, `node.rs`, `rewind.rs`, `door.rs`](https://github.com/justkyriecai/cesium/tree/main/core/src/sched)
 - [vLLM `vllm/v1/core/block_pool.py`](https://github.com/vllm-project/vllm/blob/main/vllm/v1/core/block_pool.py)
-- [vLLM 设计文档：Automatic Prefix Caching](https://docs.vllm.ai/en/latest/design/prefix_caching.html)
+- [vLLM design docs: Automatic Prefix Caching](https://docs.vllm.ai/en/latest/design/prefix_caching.html)
 - [SGLang `python/sglang/srt/mem_cache/radix_cache.py`](https://github.com/sgl-project/sglang/blob/main/python/sglang/srt/mem_cache/radix_cache.py)
 - [nano-vllm `nanovllm/engine/block_manager.py`](https://github.com/GeeeekExplorer/nano-vllm/blob/main/nanovllm/engine/block_manager.py)

@@ -1,183 +1,189 @@
-# 第 2 章 四个数据结构
+# Chapter 2 Four Data Structures
 
-上一章说，cesium 从「真实世界是带时钟的流」这一句话推出了四个数据结构：流、stepper、页、流水线。这一章把它们一个一个讲清楚：每个结构里有什么字段，支持哪几种操作，为什么只需要这些。
+The previous chapter said that cesium derives four data structures from one sentence, "the real world is streams with clocks": the stream, the stepper, the page and the pipeline. This chapter explains them one at a time: what fields each structure has, which operations it supports, and why those are all it needs.
 
-读这一章时可以带着一个问题：上一代引擎里那些专门的机制，比如阶段之间的连接器、打断时的回滚、前缀缓存、按阶段切分的显存，在这四个结构里各自变成了什么？答案在第 6 节。
+Keep one question in mind while reading: the previous generation of engines has dedicated mechanisms for connecting stages, rolling back on barge-in, prefix caching and partitioning memory by stage. What does each of them become in these four structures? The answer is in Section 6.
 
-## 1 本章学习目标
+## 1 Learning objectives
 
-完成本章学习后，你将能够：
+After this chapter you will be able to:
 
-1. 说明流的位置、元素和载荷，解释有界缓冲为什么是唯一需要的流控。
-2. 写出时钟的公式，说明时钟可以挂在哪些流上。
-3. 说出 stepper 的三个方法和三种前进方式，读懂一个真实模型的 manifest。
-4. 描述 arena 怎样同时放下权重、KV cache 和模型之间传递的隐状态，引用计数和内容索引各起什么作用。
-5. 用节点和流画出一条流水线，说明一个会话怎样按名字说明自己的提示词和时钟。
-6. 说出打断、背压、前缀缓存、抢占和模型间流式衔接分别落在哪个数据结构上。
+1. Explain a stream's positions, elements and payloads, and why a bounded buffer is the only flow control it needs.
+2. Explain how a stream closes, opens again for a new stretch, ends, and is truncated.
+3. Write down the formula of a clock and say which streams a clock can be attached to.
+4. Name the three methods of a stepper and its three ways to advance, and read the manifest of a real model.
+5. Describe how the arena holds weights, KV cache and the hidden states passed between models at once, and what reference counts and the content index each do.
+6. Draw a pipeline as nodes and streams, and explain how a session names its prompts and clocks.
+7. Say which data structure barge-in, taking back, back-pressure, prefix caching, preemption and streaming between models each land on.
 
-## 2 流
+## 2 Streams
 
-### 2.1 位置与元素
+### 2.1 Positions and elements
 
-流是一串按位置编号的数据。位置是流里最小的计数单位，它的含义由流自己决定：在 `lm.text` 里，一个位置是一个 token；在 `talker.codes` 里，一个位置是一帧语音编码；在 `mic` 里，一个位置是麦克风的一帧 PCM。
+A stream is data numbered by position. A position is the smallest unit a stream counts in, and the stream decides what it means: in `lm.text` a position is a token; in `talker.codes` it is a frame of speech codes; in `mic` it is a frame of microphone PCM.
 
-写进流的单位是**元素**（element）。一个元素覆盖从 `pos` 开始的 `len` 个位置，带着一份**载荷**（payload）。载荷只有三种：
+What is written into a stream is an **element**. An element covers `len` positions starting at `pos`, and carries a **payload**. There are only three kinds of payload:
 
-| 载荷 | 装的是什么 | 例子 |
+| Payload | What it holds | Examples |
 |---|---|---|
-| `Tokens` | 一串整数 | 文字 token、语音编码 |
-| `Pages` | arena 里的若干页 | thinker 交给 talker 的隐状态、编码器输出的嵌入 |
-| `Bytes` | 一段字节 | 声码器输出的 PCM、视频解码器输出的 mp4 片段 |
+| `Tokens` | A list of integers | Text tokens, speech codes |
+| `Pages` | Some pages of the arena | The hidden states the thinker hands the talker, the embeddings an encoder produces |
+| `Bytes` | A run of bytes | The PCM a vocoder produces, the mp4 clips a video decoder produces |
 
-`Pages` 这种载荷值得多说一句。thinker 的隐状态是显存里的张量，体积大，不能每次都拷一份交给 talker。在 cesium 里，thinker 把隐状态写进 arena 的页，流里只放页的编号；talker 读到元素，就直接用这几页。两个模型之间没有连接器，也没有拷贝，传的只是编号。
+The `Pages` payload deserves a word more. The thinker's hidden states are tensors in device memory; they are large, and copying them to the talker at every step is too expensive. In cesium the thinker writes its hidden states into pages of the arena, and the stream holds only the page numbers; the talker reads the element and uses those pages directly. There is no connector and no copy between the two models: only page numbers pass.
 
-### 2.2 有界缓冲
+### 2.2 The bounded buffer
 
-一条流由一个节点写，可以有多个读者。流记着写到了哪里（`head`），也记着每个读者读到了哪里（游标，cursor）。写的一方最多领先**最慢的读者** `buffer` 个位置：
+A stream is written by one node and can have many readers. It records how far it has been written (`head`) and how far each reader has read (its cursor). The writer may run at most `buffer` positions ahead of the **slowest reader**:
 
 ```text
-credit = buffer - (head - 最慢读者的游标)
+credit = buffer - (head - slowest reader's cursor)
 ```
 
-`credit` 是写者还能写多少个位置。它为零时，写者所在的节点就不再被调度，直到读者往前读。这就是背压（back-pressure）。
+`credit` is how many more positions the writer may write. When it is zero, the writer's node is not scheduled until a reader moves forward. This is back-pressure.
 
-在 cesium 里，这是**唯一的流控**。没有专门的队列长度参数，没有阶段之间的令牌桶，也没有「下游忙不过来时通知上游」的消息：一个节点能不能跑，只看它要写的流还有没有余量，要读的流有没有新数据。`buffer` 是流水线的一部分，由流水线的作者决定。Orpheus 的 `lm.text` 只留 56 个位置（8 帧 SNAC 编码），语言模型就不会远远跑在解码器前面，白白占着 KV cache。
+In cesium this is **the only flow control**. There is no queue-length parameter, no token bucket between stages, and no message telling the upstream that the downstream is too busy: whether a node can run depends only on whether the streams it writes have room and the streams it reads have new data. `buffer` is part of the pipeline, chosen by whoever writes the pipeline. Orpheus's `lm.text` keeps only 56 positions (8 frames of SNAC codes), so the language model never runs far ahead of the decoder and holds KV cache for nothing.
 
-读者读过的数据不会马上丢掉。声码器这样的窗口节点每一步要看新数据左边的若干个位置（lookback），所以每个读者还声明自己要保留游标之前的多少个位置。所有读者都不再需要的元素才会被丢弃；如果元素的载荷是页，这些页同时还给 arena。
+What a reader has read is not dropped at once. A window node such as a vocoder looks at some positions to the left of its new data at every step (its lookback), so each reader also says how many positions before its cursor it keeps. An element is dropped only when no reader needs it any more; if its payload is pages, those pages go back to the arena at the same time.
 
 <div align="center">
-    <img src="./images/2-1-a-stream.svg" alt="一条流的缓冲、游标与 credit" width="800">
-<p><em>图 1. 一条流：一个写者，两个读者，一个缓冲</em></p>
+    <img src="./images/2-1-a-stream.svg" alt="A stream's buffer, cursors and credit" width="800">
+<p><em>Figure 1. A stream: one writer, two readers, one buffer</em></p>
 </div>
 
-### 2.3 关闭与截断
+### 2.3 Closing, ending and truncation
 
-流写完了就**关闭**（close）：在当前的 `head` 处做个记号，以后不再追加。读者读到这个位置，就知道后面没有了。一个窗口节点读到关闭的流，会把剩下不满一个窗口的数据也处理掉（最后一步，`last`）；一个自回归节点读的流关闭了，它说完最后一段就结束。
+When nothing more comes, a stream **closes**: it marks where its `head` is. A reader that reaches that position knows the stretch it is reading is over. A window node that reads a closed stream also processes what is left, even if it is less than a window (a last step, `last`); a node that reads a stream ends what it says of that stretch there.
 
-**截断**（truncate）把一条流从某个位置开始的内容全部丢掉，`head` 退回到那个位置，读者的游标也跟着退回。跨过截断点的元素整个丢掉。截断还会让流重新打开：被截掉的部分可以重新写。
+Closing is not for ever. What its writer pushes after a close opens the stream again: a turn of a call is a **stretch** of a stream, from where it opened to where it closed. The stream keeps where it closed each time, so a reader still behind the writer ends its stretch at the right place, and the nodes behind it begin again with the next stretch. A stream has **ended** when it is closed and nothing will open it again: its writer is done, or the client, who gives it, has closed every stream it gives.
 
-截断是回滚的全部机制。以 Orpheus 的流水线为例：用户在模型说话时插话，截断 `lm.text`，语言模型退回到截断点，读它的过滤器和 SNAC 也跟着退回去，已经算好但还没播放的部分作废。截断也有边界：写多条流的节点（比如同时写文字和隐状态的 thinker）、读页的节点（talker）和去噪节点，现在都不能截断，调度器会直接拒绝。第 6 章会讲这条回滚是怎样沿着流水线传下去的，以及全双工模型为什么不靠它来处理插话。
+A stream can also be closed from the reading end. A caller who speaks over what the model is saying has heard enough: the client closes the stream it reads, and the stretch it was in is over. No node behind it makes more of that stretch, as far up as the node whose stretch it was, which is told so with its next step. This is barge-in, and it takes nothing back.
 
-### 2.4 时钟
+**Truncation** takes back. It drops everything in a stream from some position on: `head` goes back to that position, and the readers' cursors go back with it. An element that straddles the cut is dropped whole, and where the stream closed after the cut is forgotten. The truncated part can then be written again. The scheduler rolls back the stream's writer and everything downstream with it: truncating Orpheus's `lm.text` rolls the language model back to the cut, and the filter and SNAC that read it roll back too, so what was computed past the cut is discarded and made again. This is how rejected speculation works without special machinery. Truncation has limits: a stream the client gives, a node that writes several streams (such as the thinker, which writes text and hidden states), a node that reads pages (the talker) and a denoising node cannot be truncated, and the scheduler refuses. Chapter 6 shows how barge-in and the rollback travel along the pipeline.
 
-一条流可以带一个时钟，三个数：
+### 2.4 Clocks
 
-| 字段 | 含义 |
+A stream can carry a clock, which is three numbers:
+
+| Field | Meaning |
 |---|---|
-| `start` | 位置 0 被消费的墙上时间 |
-| `rate` | 每秒消费多少个位置 |
-| `lead` | 每个位置要比它被消费的时刻提前多久准备好：调度器的余量 |
+| `start` | The wall-clock time at which position 0 is consumed |
+| `rate` | Positions consumed per second |
+| `lead` | How long before it is consumed each position should be ready: the scheduler's margin |
 
-位置 p 被消费的时刻是：
+Position p is consumed at:
 
 ```text
 time(p) = start + p / rate
 ```
 
-它的截止时间是 `time(p) - lead`。
+Its deadline is `time(p) - lead`.
 
-时钟可以挂在输出流上，也可以挂在输入流上。挂在 `code2wav.audio` 上的时钟来自播放器：`rate` 是每秒多少个音频位置，`start` 是第一段声音开始播的时刻。挂在 `mic` 上的时钟来自麦克风：服务器在第一帧到达时把 `start` 定在一帧之后，于是第 k 帧到达以后，模型有一帧的时间算出对它的回应，第 k 帧的回应在 `time(k)` 之前要交出（第 6 章）。
+A clock can be attached to an output stream or to an input stream. A clock on `code2wav.audio` comes from the player: `rate` is audio positions per second, and `start` is when the first sound begins to play. A clock on `mic` comes from the microphone, and it has not started when the call opens: it has a `rate` and a `lead` and no `start`, and the scheduler starts it when the client gives the first frame. What is made of frame k is then due one period after frame k came, so the model has one frame's time to compute its answer to each frame (Chapter 6).
 
-没有时钟的流（比如只给人读的 `lm.text`）没有截止时间，调度器把它排在有截止时间的工作之后。一条流的截止时间还会沿着流水线传给上游的节点，这是第 4 章的内容。
+A stream without a clock (such as `lm.text` that only a person reads) has no deadline, and the scheduler puts it after work that has one. A stream's deadline is also passed upstream along the pipeline to the nodes that feed it; that is Chapter 4.
 
-## 3 Stepper
+## 3 Steppers
 
-### 3.1 三个方法
+### 3.1 Three methods
 
-一个模型在 cesium 里是一个 **stepper**。它只实现三个方法：
+In cesium a model is a **stepper**. It implements three methods:
 
-| 方法 | 什么时候调用 | 做什么 |
+| Method | When it is called | What it does |
 |---|---|---|
-| `manifest` | 注册时读一次 | 说明自己怎样前进、要什么资源 |
-| `bind` | 启动时调用一次 | 从 arena 里拿走权重和每会话状态的显存视图 |
-| `step(steps)` | 每个 batch 调用一次 | 把 batch 里的每一步往前推一步，返回每一步的输出 |
+| `manifest` | Read once, at registration | Says how it advances and what resources it needs |
+| `bind` | Called once, at startup | Takes views of the arena for its weights and per-session state |
+| `step(steps)` | Called once per batch | Advances every step in the batch by one step and returns each step's output |
 
-还有一个可选的 `end(session)`：会话结束时，stepper 丢掉自己为它留的东西（比如 CUDA Graph 里的一个槽位）。
+There is also an optional `end(session)`: when a session ends, the stepper drops what it kept for it (a slot in a CUDA graph, for example).
 
-两件事 stepper 从来不做：**决定跑哪些步**，和**自己分配显存**。前者是调度器的事，后者在 `bind` 时一次性从 arena 拿。这两条约束让调度器可以完全不认识模型，也让所有显存都在一个账本上。
+A stepper never does two things: **decide which steps to run**, and **allocate device memory itself**. The first is the scheduler's job; for the second, the stepper takes what it needs from the arena once, in `bind`. These two constraints let the scheduler know nothing about models, and keep all device memory in one ledger.
 
-### 3.2 三种前进方式
+### 3.2 Three ways to advance
 
-manifest 必须恰好选一种前进方式：
+A manifest must choose exactly one way to advance:
 
-**自回归**（`autoregressive=True`）：一步一个位置，每一步采样出的 token 是下一步的输入。prompt 也是一步，只是这一步处理很多个 token。读一条流的自回归节点（talker 读 thinker 的隐状态，moshi 读麦克风的编码）每一步从输入流里取一页，和自己上一步的 token 一起算。
+**Autoregressive** (`autoregressive=True`): one position a step, each sampled token the next step's input. A prompt is one step too, a step that processes many tokens. An autoregressive node that reads a stream (the talker reads the thinker's hidden states, moshi reads the microphone's codes) takes a page from its input stream at every step and computes it together with its own previous token.
 
-**窗口**（`stride`、`lookback`、`first`）：每一步取输入流里最多 `stride` 个新位置，连同它们左边的 `lookback` 个位置一起处理。声码器和编解码器都是窗口。`first` 让开头的几步短一些：Qwen3-Omni 的 code2wav 是 `stride=25, lookback=25, first=1`，前几步依次解 1、1、2、4、8、16 帧（每一步取的帧数等于已经解出的总数），之后每步 25 帧。第一步短，第一段声音就出来得早；之后的步长，每一步的固定开销就摊得薄。
+**Window** (`stride`, `lookback`, `first`): every step takes up to `stride` new positions of the input stream, together with the `lookback` positions to their left. Vocoders and codecs are windows. `first` makes the first few steps shorter: Qwen3-Omni's code2wav is `stride=25, lookback=25, first=1`, so its first steps decode 1, 1, 2, 4, 8 and 16 frames (each step takes as many frames as have been decoded so far), and every step after that 25 frames. A short first step brings the first sound out early; long steps after it spread each step's fixed cost thin. A window counts from the start of the stretch it is in: when its input opens again, it looks back no further than where the new stretch began, and its first steps are short again.
 
-**去噪**（`num_inference_steps`）：在常驻的状态上走固定的步数，最后一步才产出。DiT 和视频模型是这一种。读流的去噪节点要等输入流关闭以后才开始，每一步都看到输入的全部。
+**Denoising** (`num_inference_steps`): a fixed number of steps over resident state, producing only at the last. DiTs and video models are of this kind. A denoising node that reads a stream starts only after the input stream has closed, and every step sees all of the input.
 
-`Manifest` 在构造时就检查这一条：三种方式恰好选了一种，否则直接报错。调度器的 Rust 代码里，这三种方式各是一个文件（`autoregressive.rs`、`window.rs`、`denoise.rs`），每个文件定义一种节点状态，以及这种节点在打开、被调度、完成和回滚时做什么。要加第四种前进方式，就是加第四个文件。
+`Manifest` checks this rule when it is constructed: exactly one of the three ways, or it raises an error. When the engine registers the stepper, the Rust core reads the manifest's fields by name and checks the same rule again. In the scheduler's Rust code each of the three ways is a file (`autoregressive.rs`, `window.rs`, `denoise.rs`): each file defines the state of one kind of node and what that node does when it is opened, scheduled, completed and rolled back. Which way a node advances is known only to `node.rs`: the other parts of the scheduler hold a node and ask it, and cannot tell one way from another. Adding a fourth way to advance means adding a fourth file.
 
-### 3.3 manifest 里的其余字段
+### 3.3 The other fields of a manifest
 
-前进方式之外，manifest 用几个字段说明 stepper 需要什么、承诺什么。每个字段都有一个「什么也不要」的默认值，所以一个 manifest 只写它需要的：
+Besides the way to advance, a manifest uses a few fields to say what the stepper needs and what it promises. Every field has a default that asks for nothing, so a manifest writes only what it needs. The main ones:
 
-| 字段 | 说明 |
+| Field | Meaning |
 |---|---|
-| `kv_page_bytes`、`tokens_per_page` | 自回归节点的 KV cache：一页多少字节，装多少个位置 |
-| `state_pages` | 每会话常驻的状态：一页多少字节，每会话几页（去噪的潜变量、线性注意力的递归状态） |
-| `emit` | 第二个输出每个位置一页，每页多少字节（thinker 交给 talker 的隐状态） |
-| `max_num_batched_tokens`、`max_batch_size` | 一个 batch 最多处理多少个 token、多少行 |
-| `period`、`budget` | 实时的承诺：两步之间的间隔，一个 batch 必须在多少秒内跑完 |
-| `sliding_window` | 自回归节点只保留最近多少个位置的 KV，更早的页随用随还 |
-| `chunk_rows`、`chunk_tokens`、`position_rows` | 这个 stepper 的 batch 以哪些固定大小运行（对应捕获好的 CUDA Graph），调度器按这些大小计算代价 |
-| `own_worker` | 在自己的线程和 CUDA stream 上运行，不让长步拖住同一张卡上的 decode |
+| `kv_page_bytes`, `tokens_per_page` | An autoregressive node's KV cache: bytes per page, and how many positions a page holds |
+| `state_pages` | Per-session resident state: bytes per page and pages per session (a denoiser's latents, the recurrent state of linear attention) |
+| `emit` | The second output: one page per position, and the bytes of each page (the hidden states the thinker hands the talker) |
+| `max_num_batched_tokens`, `max_batch_size` | The most tokens and the most rows one batch may hold |
+| `period`, `budget` | A real-time reservation: the seconds between the steps it is promised, and the seconds a batch must fit |
+| `decode_steps` | Tokens a decode step may sample in one batch on the device, so the host reads them back once instead of once a token |
+| `per_element` | An autoregressive node that reads a stream: tokens it samples per element it reads (1 for a talker), or 0 to sample until a stop token |
+| `sliding_window`, `keep_prompt` | An autoregressive node keeps the KV of only its last so many positions, freeing older pages as it goes; with `keep_prompt` it keeps its prompt's pages too |
+| `chunk_rows`, `chunk_tokens`, `position_rows` | The fixed sizes this stepper's batches run as (one captured CUDA graph a size); the scheduler counts a batch's cost by these sizes |
+| `own_worker` | Runs on a thread and CUDA streams of its own, so a long step does not hold up the decoders on the same device |
+| `slots` | Sessions it has room for, where it keeps a session's state in a slot of its own rather than in pages (a codec's streaming state); the door admits no more sessions than that |
 
-`period` 是一个可选的承诺。没有它时，截止时间按代价模型预测的一步时长往上游传。目前随 cesium 发布的模型都没有设它，走的都是代价模型。
+`period` is an optional promise. Without it, deadlines are passed upstream by the step time the cost model predicts. None of the models that ship with cesium sets it today; they all use the cost model.
 
-### 3.4 一步里有什么
+### 3.4 What a step holds
 
-调度器交给 `step` 的是一个列表，每个元素是一**步**（step）：哪个会话、哪个节点，以及这一步要做的事。三种前进方式的步长得不一样：
+What the scheduler hands `step` is a list, and each item is a **step**: which session, which node, and what this step is to do. The three ways to advance have differently shaped steps:
 
-- 自回归的一步：要处理的 token（读流的节点在放页的地方写 -1）、第一个 token 的位置、这个节点的页表、这一步要不要采样、采样参数，以及第二个输出要写进的页。
-- 窗口的一步：输入流里的若干元素，`[from, to)` 的范围，其中多少个位置是新的，这是不是最后一步。
-- 去噪的一步：当前是第几步、一共几步、状态所在的页。
+- An autoregressive step: the tokens to process (-1 where a page of the input goes), the position of the first token, the node's page table from `base` on, whether this step samples and with what parameters, the pages its input gives (`embeds`), and the pages its second output is written into (`emit`). A node that reads a stream is also told whether this step ends the stretch it reads (`last`), and whether whoever reads its second output has closed it since the last step (`cut`).
+- A window step: some elements of the input stream, the range `[from, to)`, how many of those positions are new, the pages for what it emits, and whether this is the last step of the stretch.
+- A denoising step: which step it is, how many there are in all, the pages of its state, and the whole of its input stream if it reads one.
 
-页表、元素、步数全部由调度器算好交过来。stepper 只管把这些变成张量，跑一遍模型，把结果交回去：自回归的一步返回一个 token，窗口和去噪的一步返回若干个 `(载荷, 长度)`。
+The page table, the elements and the step counts are all computed by the scheduler and handed over. The stepper only turns them into tensors, runs the model once and hands the results back: an autoregressive step returns a token (with the elements of its second output, if it has one), and a window or denoising step returns some `(payload, length)` pairs.
 
-## 4 页
+## 4 Pages
 
-### 4.1 一张卡一个 arena
+### 4.1 One arena per device
 
-cesium 在每张卡上申请一大块显存，叫 **arena**。显存的比例由 `--gpu-memory-utilization` 决定，第一张卡默认 0.9。arena 切成固定大小的**块**（chunk），块的大小是能放下所有 stepper 最大一页的最小的 2 的幂，至少 2 MiB。
+cesium takes one large block of memory on each device, called the **arena**. How much of the device it takes is set by `--gpu-memory-utilization`: by default 0.9 of the first device and 0.6 of the rest when serving. The arena is cut into fixed-size **chunks**. A chunk is the smallest multiple of the largest page any stepper has that is at least 2 MiB, so the largest pages fill a chunk with nothing left over.
 
-块有两种用法：
+A chunk is used in one of two ways:
 
-- **钉住的连续块**（run）：权重。一个模型的权重占一段连续的块，从启动到退出不动。
-- **slab**：一块切成同样大小的若干**页**，属于某一个**页类**（page class）。每种页的大小是一个类：thinker 的 KV 页一类，talker 的 KV 页一类，thinker 交给 talker 的隐状态一类。
+- **A pinned run**: weights. A model's weights take a contiguous run of chunks and stay there from startup to exit.
+- **A slab**: a chunk cut into **pages** of one size, belonging to one **page class**. Each page size is a class: the thinker's KV pages are one class, the talker's KV pages another, and the hidden states the thinker hands the talker a third.
 
-页类不预先占块。一个类的页不够了，就从 arena 的空闲块里取一块切成页；一块里的页全部还回来以后，这块又回到空闲块里，可以给别的类用。所以显存在模型之间是流动的：同一张卡上，这一刻 talker 的 KV 多一些，下一刻 code2wav 的隐状态多一些，没有谁需要事先估好自己的比例。
+A page class takes no chunks in advance. When a class runs out of pages, it takes a free chunk of the arena and cuts it into pages; once every page in a chunk has come back, the chunk returns to the free chunks and can go to another class. So memory flows between models: on one device, the talker may have more KV at one moment and code2wav more hidden states the next, and no one has to estimate their share in advance.
 
-多张卡时，每张卡是一个池（pool），一个分配器管所有池。一个类和一段权重只在一个池里，块不会在池之间移动。
+With several devices, each device is a pool, and one allocator manages all the pools. A class or a run of weights lives in one pool, and chunks never move between pools.
 
-Rust 里的 arena 只记账：它决定哪些字节属于谁，从不碰这些字节。真正的显存是 Python 那边的一个 `torch.uint8` 张量，`arena.py` 把页类变成这个张量上的视图，stepper 在 `bind` 时拿到这些视图，按页号索引。
+The arena in Rust only keeps accounts: it decides which bytes belong to whom and never touches them. The actual device memory is a `torch.uint8` tensor on the Python side; `arena.py` turns each page class into a view of that tensor, and a stepper takes those views in `bind` and indexes them by page number.
 
-### 4.2 引用计数与内容索引
+### 4.2 Reference counts and the content index
 
-每一页有一个**引用计数**。分配时为 1；另一个会话要共用这一页，计数加一（`share`）；不用了减一（`free`），减到零才回到空闲列表。
+Every page has a **reference count**. It is 1 when the page is allocated; another session that shares the page adds one (`share`); releasing it subtracts one (`free`), and only at zero does the page go back to the free list.
 
-arena 里还有一个按内容的**索引**：一个哈希值对应若干页。一个会话的 prompt 算完一整页的 KV，调度器用这一页的 token 和前一页的哈希算出这一页的哈希，把这一页登记进索引，索引自己也持有一个引用。哈希一页接一页地链下去，所以相同的哈希意味着从开头到这一页的 token 全部相同；链的起点是 stepper 的名字和这个节点的条件（比如音色），不同的模型、不同的音色不会误用彼此的页。下一个会话的 prompt 开头相同，算出同样的哈希，就直接共用这些页，不用重算。这就是前缀缓存，它是引用计数和索引的副产品，不是一个单独的子系统。
+The arena also has an **index by content**: a hash maps to some pages. When a session's prompt has computed a whole page of KV, the scheduler hashes that page's tokens together with the previous page's hash, and registers the page in the index under it; the index holds a reference of its own. The hashes chain page after page, so an equal hash means every token from the start through that page is equal. The chain starts from the stepper and the node's condition (a voice, for example), so different models and different voices never use each other's pages by mistake. When the next session's prompt starts the same way, it computes the same hashes and shares those pages instead of computing them again. This is prefix caching. It is a by-product of reference counts and the index, not a separate subsystem.
 
-索引里的条目按最近使用排序。arena 不够用时，从最久没用的条目开始淘汰，但只淘汰那些除了索引以外没人持有的页：正在用的页不会被淘汰。
+The index entries are ordered by last use. When the arena runs short, it evicts from the least recently used entry, but only pages that nobody but the index holds: a page in use is never evicted.
 
-### 4.3 为什么权重也是页
+### 4.3 Why weights are pages too
 
-把权重也放进 arena，是为了让「显存够不够」只有一个答案。在阶段式的引擎里，每个阶段启动时声明自己占多少显存，里面再分权重和 KV；一张卡上的几个阶段，各自的比例要事先加起来不超过 1。在 cesium 里，所有模型的权重先钉进 arena，剩下的就是所有模型共享的页。
+Weights go into the arena too, so that "is there enough memory" has one answer. In a staged engine, each stage declares at startup how much memory it takes, and splits that between weights and KV inside; the shares of the stages on one device must add up to no more than 1 in advance. In cesium, every model's weights are pinned in the arena first, and what is left is pages that all the models share.
 
-抢占也因此变得通用。一个会话的所有状态（KV、潜变量、隐状态）都是页，抢占它就是把它的页全部释放掉，以后从头重算；不管它是哪种模型，做法都一样。
+This also makes preemption generic. All of a session's state (KV, latents, hidden states) is pages, so preempting it means freeing all its pages and recomputing later, whatever kind of model it is.
 
-## 5 流水线
+## 5 Pipelines
 
-### 5.1 节点与流
+### 5.1 Nodes and streams
 
-流水线是节点和流组成的纯数据。一个**节点**说明三件事：用哪个 stepper，读哪条流，写哪些流。
+A pipeline is plain data made of nodes and streams. A **node** says three things: which stepper it uses, which stream it reads and which streams it writes.
 
-- 一个节点最多读一条流，沿着它前进。去噪节点是例外：它可以读多条流，每条读完整的，一条接一条。
-- 一个节点写一条或多条流，流的名字是 `节点.输出`。第一条是主输出（自回归节点的 token），其余的是 stepper 额外产出的东西（比如隐状态）。
-- 一条流只能有一个写者。没有节点写的流是客户端给的，比如 `mic`。
-- 流水线还列出客户端读哪些流。
+- A node reads at most one stream, and advances along it. A denoising node is the exception: it may read several streams, each whole, one after another.
+- A node writes one or more streams, named `node.output`. The first is its main output (an autoregressive node's tokens); the others are what its stepper produces besides (hidden states, for example).
+- A stream has exactly one writer. A stream no node writes is one the client gives, such as `mic`.
+- A pipeline also lists which streams the client reads.
 
-Python 里构造一条流水线，就是一句一句 `add`：
+In Python a pipeline is built one `add` at a time:
 
 ```python
 p = Pipeline()
@@ -186,7 +192,7 @@ codes = p.add("talker", hidden, outputs=("codes",))
 p.output(text, p.add("code2wav", codes, outputs=("audio",)))
 ```
 
-这就是 Qwen3-Omni 的流水线。`cesium explain qwen3-omni` 把它打印出来（Part 0.2）：
+This is the Qwen3-Omni pipeline. `cesium explain qwen3-omni` prints it (Part 0.2):
 
 ```text
 thinker                      -> thinker.text, thinker.hidden
@@ -196,90 +202,95 @@ outputs   thinker.text, code2wav.audio
 ```
 
 <div align="center">
-    <img src="./images/2-2-qwen3-omni-pipeline.svg" alt="Qwen3-Omni 的流水线：节点和流" width="800">
-<p><em>图 2. Qwen3-Omni 的流水线：节点和流</em></p>
+    <img src="./images/2-2-qwen3-omni-pipeline.svg" alt="The Qwen3-Omni pipeline: nodes and streams" width="800">
+<p><em>Figure 2. The Qwen3-Omni pipeline: nodes and streams</em></p>
 </div>
 
-流水线里没有任何模型的数学，也不重复 stepper 的前进方式（那是 manifest 的事），所以不加载权重就能打印、比较、检查。
+A pipeline holds none of a model's math, and does not repeat how its steppers advance (that is the manifest's job), so it can be printed, compared and checked without loading any weights.
 
-### 5.2 会话按名字说话
+### 5.2 A session speaks by name
 
-一个会话打开时，要告诉引擎它是哪条流水线，以及几样东西。它们按名字说，有的按节点名，有的按流名：
+When a session opens, it tells the engine which pipeline it uses and a few more things. It names them: some by node, some by stream.
 
-| 按节点名 | 按流名 |
+| By node name | By stream name |
 |---|---|
-| 提示词（`prompts`）：每个节点的输入 token | 时钟（`clocks`）：哪条流按什么时钟被消费 |
-| 采样参数（`sampling`）：温度、最多生成多少 | 输入（`inputs`）：客户端在开会话时一次给完的流 |
-| 条件（`conds`）：去噪节点的条件，比如文字嵌入 | |
+| Prompts (`prompts`): each node's input tokens | Clocks (`clocks`): which stream is consumed by which clock |
+| Sampling parameters (`sampling`): temperature, the most tokens to generate | Inputs (`inputs`): streams the client gives whole when the session opens |
+| Conditions (`conds`): a node's conditions, such as a denoiser's text embeddings | |
 
-一条客户端给的流如果在打开时没给完，它就保持打开：客户端随着世界的进展一段段 `append`，最后 `close`。全双工通话的麦克风就是这样一条流，通话多长，它就开多久。
+A stream the client gives that was not given whole at open stays open: the client `append`s to it as the world goes on, and finally `close`s it. The microphone of a full-duplex call is such a stream, open for as long as the call lasts. What the client appends after a close opens the stream again, until it has closed every stream it gives: a camera turned off and on again.
 
-### 5.3 几条真实的流水线
+### 5.3 Some real pipelines
 
-`python/cesium/pipeline.py` 里的构造器覆盖了 cesium 服务的所有模型：
+The builders in `python/cesium/pipeline.py` cover every pipeline cesium serves:
 
-| 构造器 | 节点 | 说明 |
+| Builder | Nodes | Notes |
 |---|---|---|
-| `llm` | `lm` | 一个节点；带编码器时，`media` 流先经过编码器变成嵌入页 |
-| `orpheus` | `lm → filter → snac` | 语言模型写编码 token，过滤后交给 SNAC 解码 |
-| `qwen3_omni` | `thinker → talker → code2wav` | thinker 同时写文字和隐状态 |
-| `personaplex` | `mic → mimi_enc → moshi → mimi_dec` | 输入是一条一直开着的麦克风流 |
-| `diffusion` | `dit → vae` | 去噪节点后接一个解码器 |
-| `h3` | `encoder → h3 → decoder` | 视频；多个 draw 就是多个 transformer 和解码器节点读同一条流 |
+| `llm` | `lm` | One node; with an encoder, the `media` stream first goes through the encoder and becomes pages of embeddings |
+| `orpheus` | `lm → filter → snac` | The language model writes code tokens, which are filtered and handed to SNAC to decode |
+| `qwen_omni` | `thinker → talker → token2wav` | Qwen2.5-Omni; with an encoder, clips and images come in on `media` |
+| `qwen3_omni` | `thinker → talker → code2wav` | The thinker writes text and hidden states at once |
+| `personaplex` | `mic → mimi_enc → moshi → mimi_dec` | The input is a microphone stream that stays open |
+| `minicpm_o` | `mic → hear → omni → speech → flow` | Full duplex with a camera: the microphone is heard a second at a time, with the camera frame sent in that second; each turn of speech is a stretch of the three streams behind `omni` |
+| `diffusion` | `dit → vae` | A denoising node followed by a decoder |
+| `h3` | `encoder → h3 → decoder` | Video; several draws are several transformer and decoder nodes reading the same streams |
 
-六种完全不同的模型，用的是同样的节点和流。新加一个模型，就是写一个 stepper、一个构造器，再在 `catalog.py` 里加一行。
+Very different models use the same nodes and streams. Adding a model means writing a stepper and a builder, a row in `catalog.py`, and the function in `assembly.py` that the row names.
 
-## 6 四个数据结构推出了什么
+## 6 What the four data structures give
 
-回到本章开头的问题。上一代引擎里需要专门实现的机制，在 cesium 里都落在某个数据结构的某个操作上：
+Back to the question at the start of this chapter. Each mechanism that the previous generation of engines implements on its own lands, in cesium, on some operation of some data structure:
 
-| 机制 | 在 cesium 里是 |
+| Mechanism | In cesium it is |
 |---|---|
-| 模型之间的流式衔接 | 流：上游写一个位置，下游就能读 |
-| 背压 | 流的 `buffer`：写者领先最慢读者不超过它 |
-| 模型之间传隐状态 | 载荷为 `Pages` 的元素：传页号，不拷贝 |
-| 打断 | 截断：流退回，写者和下游跟着回滚 |
-| 全双工 | 一条客户端给的、一直开着的输入流 |
-| 实时性 | 时钟：每个位置的截止时间 |
-| 前缀缓存 | 页的引用计数加内容索引 |
-| 抢占 | 释放一个会话的所有页，以后重算 |
-| 显存的分配 | 每张卡一个 arena，所有模型共用 |
-| 新模型 | 一个 stepper 加一条流水线 |
+| Streaming between models | A stream: the upstream writes a position and the downstream can read it |
+| Back-pressure | A stream's `buffer`: the writer stays at most that far ahead of the slowest reader |
+| Passing hidden states between models | Elements with a `Pages` payload: page numbers pass, nothing is copied |
+| Turns of a call | Stretches of a stream: it closes, and opens again with what comes next |
+| Barge-in | The client closes a stream it reads: nothing more of the stretch is made |
+| Taking back (rejected speculation) | Truncation: the stream goes back, and its writer and the downstream roll back with it |
+| Full duplex | An input stream the client gives that stays open |
+| Real time | A clock: every position's deadline |
+| Prefix caching | Pages' reference counts plus the content index |
+| Preemption | Free all of a session's pages and recompute later |
+| Memory allocation | One arena per device, shared by all models |
+| A new model | A stepper plus a pipeline |
 
-有了这些，调度器就不需要知道任何模型：它看到的只有流、页，和等着位置的节点。
+With these, the scheduler needs to know nothing about any model: all it sees are streams, pages and nodes waiting for positions.
 
-## 7 对照：上一代引擎里的同一件事
+## 7 Comparison: the same things in the previous generation of engines
 
 | | vLLM / vLLM-Omni | SGLang / SGLang-Omni | cesium |
 |---|---|---|---|
-| 一个请求的进度 | `Request` 的 `num_computed_tokens` 追赶 `num_tokens` | `Req` 与 radix tree 上的前缀 | 节点状态，沿着流的位置前进 |
-| KV cache | `BlockPool` 里固定大小的块，按请求的块表索引 | token 粒度的池，radix tree 管前缀 | arena 里的页类之一，和权重、隐状态同在一个分配器里 |
-| 显存切分 | 每个阶段一个 `gpu_memory_utilization` | 每个阶段一个 `gpu_memory_fraction` | 每张卡一个 arena |
-| 模型之间传数据 | 连接器的 `put` / `get`，单机默认经过共享内存 | 按位置选路：同进程传引用，同卡 CUDA IPC，跨机 Mooncake | 流里的一个元素，载荷是页号 |
-| 拓扑 | 部署 YAML 里的阶段和上游 | pydantic 的 `PipelineConfig` 和每个阶段的 `next`、`stream_to` | `Pipeline`：节点和流 |
-| 实时 | 全双工框架里的会话、背压、租约 | 会话图的有界边、`max_output_lead_ms` 的输出节流、共享媒体时钟 | 流的时钟 |
+| A request's progress | A `Request`'s `num_computed_tokens` catching up with `num_tokens` | `Req` and its prefix in the radix tree | Node states, moving forward along the positions of streams |
+| KV cache | Fixed-size blocks in a `BlockPool`, indexed by each request's block table | A token-granular pool, with prefixes managed by the radix tree | One of the page classes in the arena, in the same allocator as weights and hidden states |
+| Memory partitioning | One `gpu_memory_utilization` per stage | One `gpu_memory_fraction` per stage | One arena per device |
+| Data between models | A connector's `put` / `get`, through shared memory by default on one machine | Routed by placement: a reference in the same process, CUDA IPC on the same device, Mooncake across machines | An element in a stream, whose payload is page numbers |
+| Topology | Stages and their upstreams in the deployment YAML | A pydantic `PipelineConfig` and each stage's `next` and `stream_to` | `Pipeline`: nodes and streams |
+| Real time | Sessions, back-pressure and leases in the full-duplex framework | Bounded edges of the session graph, output throttling by `max_output_lead_ms`, a shared media clock | A stream's clock |
 
-两边都已经有了有界的边、模型之间的流式传输和会话的概念，cesium 并不是第一个想到这些的。不同在于：在上一代引擎里，它们分散在连接器、协调者和每个阶段的调度器里，各自配置；在 cesium 里，它们是四个数据结构上的几个操作，调度器在同一个地方看见所有这些。
+Both already have bounded edges, streaming between models and the notion of a session; cesium is not the first to think of these. The difference is that in the previous generation of engines they are spread across connectors, coordinators and each stage's scheduler, each configured on its own; in cesium they are a few operations on four data structures, and the scheduler sees all of them in one place.
 
-## 8 总结与测试题
+## 8 Summary and quiz
 
-### 8.1 课程总结
+### 8.1 Summary
 
-流是按位置编号的数据，由元素组成，载荷是 token、页或字节；写者最多领先最慢的读者 `buffer` 个位置，这是唯一的流控；关闭表示写完，截断让流和下游一起退回。时钟用 `start + p / rate` 给出每个位置被消费的时刻，可以挂在输出流或输入流上。stepper 只有 `manifest`、`bind`、`step` 三个方法，恰好选一种前进方式：自回归、窗口或去噪；它不决定跑什么，也不自己分配显存。每张卡一个 arena，权重是钉住的连续块，其余状态是按类切分的页，页类按需取块、用完归还，引用计数和内容索引让前缀缓存成为副产品。流水线是节点和流组成的纯数据，一个会话按节点名给提示词和采样参数，按流名给时钟和输入。阶段之间的连接器、打断的回滚、前缀缓存、抢占、显存切分，在 cesium 里都是这四个结构上的操作。
+A stream is data numbered by position, made of elements whose payloads are tokens, pages or bytes; its writer runs at most `buffer` positions ahead of the slowest reader, and that is the only flow control. A stream closes when nothing more comes and opens again with what comes next, so a turn is a stretch of it; it has ended when nothing will open it again. Closing a stream it reads is how a client barges in, and truncation takes back, rolling a stream and everything downstream back together. A clock gives the time each position is consumed by `start + p / rate`, and can be attached to an output stream or an input stream; a clock without a start begins when the world first gives. A stepper has only three methods, `manifest`, `bind` and `step`, and chooses exactly one way to advance: autoregressive, a window or denoising; it never decides what runs, and never allocates its own memory. There is one arena per device: weights are pinned runs of chunks, and all other state is pages cut by class; page classes take chunks as they need them and give them back when they are done, and reference counts and the content index make prefix caching a by-product. A pipeline is plain data made of nodes and streams; a session gives prompts and sampling parameters by node name, and clocks and inputs by stream name. Connectors between stages, rollback, prefix caching, preemption and memory partitioning are all, in cesium, operations on these four structures.
 
-### 8.2 测试题
+### 8.2 Quiz
 
-1. thinker 交给 talker 的隐状态为什么用 `Pages` 载荷，而不是把张量本身放进流里？
-2. 一条流有两个读者，一个读到位置 10，一个读到位置 4，`buffer` 是 8，写者写到了位置 12。写者还能写几个位置？
-3. 一个窗口节点 `stride=25, lookback=25, first=1`，它前五步各取多少个新位置？为什么要这样设计？
-4. 为什么 stepper 不能自己分配显存？如果允许，调度器会失去什么？
-5. 两个会话的 prompt 前 40 个 token 相同，`tokens_per_page=16`。第二个会话能共用几页 KV？为什么不是 40 个 token 都能共用？
-6. 用 `Pipeline.add` 写出 Orpheus 的流水线（语言模型、过滤器、SNAC），并说明 `lm.text` 的 `buffer` 设得太大会怎样。
+1. Why do the hidden states the thinker hands the talker use a `Pages` payload instead of putting the tensors themselves in the stream?
+2. A stream has two readers, one at position 10 and one at position 4; `buffer` is 8, and the writer has written up to position 12. How many more positions can the writer write?
+3. A window node has `stride=25, lookback=25, first=1`. How many new positions does each of its first five steps take? Why is it designed this way?
+4. Why can't a stepper allocate its own memory? If it could, what would the scheduler lose?
+5. Two sessions' prompts share their first 40 tokens, and `tokens_per_page=16`. How many pages of KV can the second session share? Why not all 40 tokens?
+6. Write the Orpheus pipeline (language model, filter, SNAC) with `Pipeline.add`, and explain what happens if the `buffer` of `lm.text` is set too large.
+7. A caller speaks over the model. Why does cesium handle this by closing a stream rather than by truncating one?
 
-## 参考资料
+## References
 
-- [cesium `docs/DESIGN.md`：四个数据结构的设计理由](https://github.com/justkyriecai/cesium/blob/main/docs/DESIGN.md)
-- [cesium `docs/NAMING.md`：词汇表](https://github.com/justkyriecai/cesium/blob/main/docs/NAMING.md)
-- [Efficient Memory Management for Large Language Model Serving with PagedAttention（Kwon et al., 2023）](https://arxiv.org/abs/2309.06180)
-- [SGLang: Efficient Execution of Structured Language Model Programs（Zheng et al., 2024）](https://arxiv.org/abs/2312.07104)
-- [vLLM V1: A Major Upgrade to vLLM's Core Architecture（vLLM 博客，2025）](https://vllm.ai/blog/2025-01-27-v1-alpha-release)
+- [cesium `docs/DESIGN.md`: the reasoning behind the four data structures](https://github.com/justkyriecai/cesium/blob/main/docs/DESIGN.md)
+- [cesium `docs/NAMING.md`: the vocabulary](https://github.com/justkyriecai/cesium/blob/main/docs/NAMING.md)
+- [Efficient Memory Management for Large Language Model Serving with PagedAttention (Kwon et al., 2023)](https://arxiv.org/abs/2309.06180)
+- [SGLang: Efficient Execution of Structured Language Model Programs (Zheng et al., 2024)](https://arxiv.org/abs/2312.07104)
+- [vLLM V1: A Major Upgrade to vLLM's Core Architecture (vLLM blog, 2025)](https://vllm.ai/blog/2025-01-27-v1-alpha-release)

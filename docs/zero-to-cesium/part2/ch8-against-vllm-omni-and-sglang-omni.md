@@ -1,249 +1,288 @@
-# 第 8 章 对照 vLLM-Omni 与 SGLang-Omni
+# Chapter 8 Against vLLM-Omni and SGLang-Omni
 
-前七章从一句话出发，把 cesium 拆开又拼了一遍。这一章回到第 1 章提出的问题：上一代推理引擎卡在哪个底层问题上，cesium 怎么解决，今天的数字是怎么来的。
+The first seven chapters started from one sentence, took cesium apart and put it back together. This chapter returns to the question of Chapter 1: which underlying problems the previous generation of inference engines is stuck on, how cesium solves them, and where today's numbers come from.
 
-先把三个系统放进同一张表，分清哪些是大家都有的，哪些不同；再一个一个讲底层问题；然后逐行读基准，说清每个差距从哪里来；最后列出 cesium 还差什么。
+First the three systems go into one table, to separate what all of them have from what differs; then the underlying problems, one at a time; then the benchmarks, row by row, saying where each gap comes from; and last, what cesium still lacks.
 
-文中关于 vLLM-Omni 和 SGLang-Omni 的说法，以 2026 年 11 月的两个快照为准：vLLM-Omni `777dc7a`、SGLang-Omni `a385eac`；它们为什么这样设计，以各自的论文、技术报告和博客为准。说「没有找到」的地方，是对这两个快照的检索结论，不是对它们未来的断言。
+What this chapter says of vLLM-Omni and SGLang-Omni holds for two snapshots of November 2026: vLLM-Omni `777dc7a` and SGLang-Omni `a385eac` (the MiniCPM-o baseline below ran SGLang-Omni `ae65c7c5`). Why they are designed as they are is taken from their own papers, technical reports and blog posts. Where it says "not found", that is the result of searching these snapshots, not a claim about their future.
 
-## 1 本章学习目标
+## 1 Learning objectives
 
-完成本章学习后，你将能够：
+After this chapter you will be able to:
 
-1. 说出 vLLM-Omni、SGLang-Omni 和 cesium 在进程、调度、显存、数据传递上的结构差别。
-2. 分清哪些能力三者都有，哪些是 cesium 的不同之处。
-3. 对每一个底层问题，说出上一代的症状、cesium 用哪个数据结构解决、在哪个数字上看得到。
-4. 读懂 Qwen3-Omni、PersonaPlex、MiniMax-H3 三组基准：每个差距从哪里来，哪些对比条件相同，哪些不同。
-5. 说出 cesium 现在落后或还没有的地方。
+1. Name the structural differences between vLLM-Omni, SGLang-Omni and cesium in processes, scheduling, memory and data transfer.
+2. Tell which capabilities all three have and which are cesium's own.
+3. For each underlying problem, give the previous generation's symptom, the data structure cesium solves it with, and the number it shows in.
+4. Read the four sets of benchmarks, Qwen3-Omni, PersonaPlex, MiniCPM-o and MiniMax-H3: where each gap comes from, which conditions of a comparison are the same and which are not.
+5. Name where cesium is behind today or has nothing yet.
 
-## 2 三个系统，一张表
+## 2 Three systems, one table
 
-### 2.1 结构
+### 2.1 Structure
 
 | | vLLM-Omni | SGLang-Omni | cesium |
 |---|---|---|---|
-| 一个模型是 | 一个阶段（stage）：自回归、生成或扩散 | 一个阶段 | 一个 stepper：自回归、窗口或去噪 |
-| 进程 | 每个阶段的副本一个 EngineCore 子进程，前面一个 Orchestrator | 默认每个阶段一个进程，前面一个 Coordinator | 一个进程；每张卡一个 worker 线程（也可以是 worker 进程） |
-| 调度 | 每个阶段一个 vLLM 调度器的子类，先来先服务或按优先级 | 每个阶段一个调度器（`OmniScheduler`、`SimpleScheduler`、`SessionScheduler` 等） | 一个调度器，看所有会话的所有节点 |
-| 阶段之间 | 连接器；单机默认走共享内存，经过主机内存；RDMA、NIXL 连接器可以直接搬显存 | 按位置选：同进程传引用，同机走 CUDA IPC，跨机走 Mooncake | 流；同一张卡上是页的引用，跨卡由写者直接写到读者的卡上，拷一次 |
-| 显存 | 每个阶段一个 `gpu_memory_utilization`，部署时写定 | 每个阶段一个 `gpu_memory_fraction` | 每张卡一个 arena，所有模型的页从里面拿 |
-| 时间 | 全双工会话有准入、背压和租约；RTF 是监控的指标，不进调度 | 会话图；`max_output_lead_ms` 按墙上时间节流输出；级联共享一个媒体时钟 | 流的时钟；截止时间沿流水线继承，调度按它排序 |
+| A model is | a stage: autoregressive, generation or diffusion | a stage | a stepper: autoregressive, window or denoise |
+| Processes | an EngineCore subprocess per stage replica, an Orchestrator in front | by default a process per stage, a Coordinator in front | one process; a worker thread per device (or a worker process) |
+| Scheduling | a subclass of the vLLM scheduler per stage, first come first served or by priority | a scheduler per stage (`OmniScheduler`, `SimpleScheduler`, `SessionScheduler` and others) | one scheduler, seeing every node of every session |
+| Between models | connectors; on one machine shared memory by default, through host memory; RDMA and NIXL connectors move device memory directly | chosen by placement: a reference within a process, CUDA IPC within a machine, Mooncake across machines | streams; on one device a reference to a page, across devices the writer writes straight to the reader's device, one copy |
+| Memory | a `gpu_memory_utilization` per stage, fixed at deployment | a `gpu_memory_fraction` per stage | one arena per device; every model's pages come from it |
+| Time | full-duplex sessions have admission, backpressure and leases; RTF is a monitored metric, not a scheduling input | session graphs; `max_output_lead_ms` throttles output against wall-clock time; a cascade shares a media clock | streams' clocks; deadlines are inherited along the pipeline, and scheduling orders by them |
 
-### 2.2 大家都有的
+### 2.2 What all three have
 
-单看功能清单，三者的重合比差别多：
+On a feature list, the three overlap more than they differ:
 
-- **模型之间流式传递。** vLLM-Omni 的 `async_chunk` 默认打开，thinker 每生成一个 token 就把隐状态推给 talker；SGLang-Omni 用 `stream_to` 和 `enable_partial_start` 让 talker 收到第一块就开始。
-- **图是数据。** 两者的流水线配置都是声明式的有向图。
-- **有界的边。** SGLang-Omni 会话图的边可以设容量和溢出策略（阻塞或丢最旧的），全双工的节点因此「听到的是最新的音频，而不是积压」。
-- **全双工和打断。** 两者都在 `/v1/realtime` 上服务全双工；vLLM-Omni 的 Qwen3-Omni 和 MiniCPM-o 声明支持插话，SGLang-Omni 有打断用的控制边。
-- **一拍里攒多路。** SGLang-Omni 的 `append_batch` 加 `gather_window_ms`；vLLM-Omni 的 code2wav 跨请求批处理。
-- **去噪步作为调度单位。** vLLM-Omni 的 `StepScheduler` 一步一步地连续批处理扩散模型。
-- **满载时拒绝。** 两者都按会话数或副本容量拒绝新会话。
-- **大语言模型的基本功。** 连续批处理、chunked prefill、前缀缓存、按 batch 大小捕获的 CUDA Graph、释放页再重算的抢占，三者都有；cesium 的做法和 vLLM V1 最像（第 5 章）。
+- **Streaming between models.** vLLM-Omni's `async_chunk` is on by default and pushes the thinker's hidden state to the talker for every token; SGLang-Omni uses `stream_to` and `enable_partial_start` so that the talker starts on the first chunk it receives.
+- **The graph is data.** Both configure pipelines as declarative directed graphs.
+- **Bounded edges.** An edge of an SGLang-Omni session graph can have a capacity and an overflow policy (block, or drop the oldest), so a full-duplex node "hears the latest audio rather than a backlog".
+- **Full duplex and barge-in.** Both serve full duplex on `/v1/realtime`; vLLM-Omni declares barge-in support for Qwen3-Omni and MiniCPM-o, and SGLang-Omni has control edges for interrupting.
+- **Several sessions gathered into one beat.** SGLang-Omni's `append_batch` with `gather_window_ms`; vLLM-Omni's code2wav batches across requests.
+- **A denoising step as the unit of scheduling.** vLLM-Omni's `StepScheduler` batches diffusion models continuously, one step at a time.
+- **Refusal when full.** Both refuse new sessions by session count or replica capacity.
+- **The basics of serving language models.** Continuous batching, chunked prefill, prefix caching, CUDA graphs captured per batch size, and preemption by freeing pages and recomputing: all three have them, and cesium's way is closest to vLLM V1's (Chapter 5).
 
-所以 cesium 的优势不在清单上。这两个项目支持的模型和部署方式比 cesium 多得多（第 6 节）。差别在清单背后：谁做决定，按什么做决定。
+So cesium's advantage is not on the list. These two projects support far more models and deployments than cesium (Section 6). The difference is behind the list: who decides, and by what.
 
-### 2.3 不同的
+### 2.3 What differs
 
-在两个快照里没有找到、cesium 有的，是四样东西：
+Four things cesium has were not found in the two snapshots:
 
-1. 一个调度器，在所有模型之间做决定。
-2. 从流的时钟推出、沿流水线继承的截止时间，用来给 GPU 上的工作排序。
-3. 一个在线拟合的代价模型，以及由它推出的攒批等待和准入。
-4. 所有模型共用一个池、在模型之间按需流动的显存（两者都按阶段切分显存）。
+1. One scheduler deciding across all models.
+2. Deadlines derived from streams' clocks and inherited along the pipeline, used to order work on the GPU.
+3. A cost model fitted online, and the batching wait and admission derived from it.
+4. Memory in one pool shared by all models and flowing between them as needed (both split memory by stage).
 
-下一节讲它们分别回答上一代的哪个底层问题，最后再加一个不靠数据结构、靠分层解决的问题。
+The next section says which of the previous generation's underlying problems each one answers, and adds at the end one more problem, solved not by a data structure but by layering.
 
-## 3 上一代的底层问题，cesium 的回答
+## 3 The previous generation's underlying problems, and cesium's answers
 
-### 3.1 没有谁为「什么时候被听到」排程
+### 3.1 Nobody schedules for "when it is heard"
 
-**症状。** 每个阶段的调度器只看自己的队列。thinker 的调度器不知道 talker 那边哪个会话快要断音，code2wav 的调度器不知道 thinker 那边哪个会话的首音还没出来。阶段之间只靠「数据到没到」耦合，负载上来，每一层加一段排队，首音是各层排队之和。
+**Symptom.** Each stage's scheduler sees only its own queue. The thinker's scheduler does not know which session on the talker's side is about to run out of audio, and code2wav's scheduler does not know which session on the thinker's side has not made its first sound yet. Stages are coupled only through "has the data arrived"; under load each layer adds a stretch of queueing, and the first sound is the sum of all of them.
 
-vLLM-Omni 的架构文档给出了每个阶段一个运行时的理由：一个调度器、一种执行策略不可能适合所有组件。这句话说对了一半。自回归、窗口、去噪的执行方式确实不同，可是执行方式和调度决策是两件事。
+vLLM-Omni's architecture document gives its reason for a runtime per stage: no single scheduler or execution strategy suits every component. That is half right. Autoregressive, window and denoising execution really are different, but how a model executes and what is scheduled next are two different things.
 
-**回答。** cesium 把它们拆开。执行方式留在 stepper 的 manifest 里，只有三种前进方式；调度决策只看和模型无关的东西：节点、流、页、截止时间（第 2 章）。于是一个调度器可以看所有模型，而调度器里没有一行模型相关的代码。
+**Answer.** cesium separates them. How a model executes stays in the stepper's manifest, as one of three ways to advance; scheduling decisions look only at what has nothing to do with the model: nodes, streams, pages, deadlines (Chapter 2). So one scheduler can see every model, and the scheduler has not one line of model-specific code.
 
-截止时间从时钟来：播放器给出 code2wav 每个位置被播放的时刻，减去 code2wav 一步的时长，是 talker 对应位置的截止时间，再减去 talker 一步的时长，是 thinker 的（第 4 章 `deadline.rs`）。每一轮对每个 stepper 按截止时间排序装批，thinker 的一步和 code2wav 的一步可以直接比谁更急。
+Deadlines come from clocks: the player gives the moment each of code2wav's positions is played; less the duration of a code2wav step, that is the deadline of the talker's matching position; less the duration of a talker step, it is the thinker's (Chapter 4, `deadline.rs`). Each round, for each stepper, the batch is packed in deadline order, and a thinker step and a code2wav step can be compared directly for urgency.
 
-**看得见的地方。**
+**Where it shows.**
 
-- Qwen3-Omni：从 2 个到 32 个同时的回答，cesium 的首音从 0.10 秒涨到 0.36 秒，vLLM-Omni 从 0.16 秒涨到 1.49 秒；32 个回答时，听众听到的静音是 0.03 秒对 0.54 秒（第 4 节）。
-- MiniMax-H3：一个急着要的视频排在一个长视频后面，它等的是一步（1.8 秒），不是一个视频（61 秒）（第 5.2 节）。
-- mini-cesium：同样的算力，只换排序键，16 个回答的首音从 1.39 秒降到 0.28 秒（第 7 章）。
+- Qwen3-Omni: from 2 to 32 answers at once, cesium's first audio grows from 0.10 s to 0.36 s and vLLM-Omni's from 0.16 s to 1.49 s; at 32 answers the silence a listener hears is 0.03 s against 0.54 s (Section 4).
+- MiniMax-H3: an urgent video behind a long one waits a step (1.8 s), not a video (61 s) (Section 5.3).
+- mini-cesium: with the same compute and only the sort key changed, the first audio of 16 answers drops from 1.39 s to 0.28 s (Chapter 7).
 
-### 3.2 显存在启动时就切好了
+### 3.2 Memory is carved up at start
 
-**症状。** vLLM-Omni 官方的双卡部署里，第二张卡上 talker 占 0.6、code2wav 占 0.1。这两个数要事先估好；运行时 talker 的 KV 不够，也借不到 code2wav 闲着的那部分。同一张卡上的几个阶段进程分时共享 GPU，谁先用由驱动决定，不由谁更急决定。SGLang-Omni 为此在共置部署里把 code2wav 搬进 talker 的进程，放在一个高优先级的 CUDA stream 上，免得它等自己的轮次。
+**Symptom.** In vLLM-Omni's official two-GPU deployment the talker takes 0.6 of the second GPU and code2wav 0.1. Both numbers have to be estimated in advance; at run time, when the talker runs short of KV, it cannot borrow what code2wav is not using. Several stage processes on one GPU share it by time slices, and who goes first is the driver's decision, not a matter of who is more urgent. That is why SGLang-Omni, in co-located deployments, moves code2wav into the talker's process on a high-priority CUDA stream, so that it does not wait for its turn.
 
-**回答。** 每张卡一个 arena（第 5 章）。权重是钉住的连续块；KV、递归状态、模型之间传的隐状态都是页，各个页类按需从池里拿块。没有每个模型的显存比例。同一张卡上的 stepper 在同一个 worker 上，按调度器给的顺序跑，谁先用 GPU 由截止时间决定。
+**Answer.** One arena per device (Chapter 5). Weights are pinned contiguous blocks; KV, recurrent state and the hidden states passed between models are pages, and each page class takes blocks from the pool as it needs them. There is no memory fraction per model. Steppers on the same device are on the same worker and run in the order the scheduler gives, so who uses the GPU first is decided by deadlines.
 
-**看得见的地方。** `cesium serve` 没有每个模型的显存参数，只有每张卡给 arena 多少（`--gpu-memory-utilization`）。一张 H100 上 128 通 30 秒的 PersonaPlex 电话，KV 全放进一个 arena，还剩 8 GiB；MiniMax-H3 的 15 秒视频和整个 transformer 放在同一张卡上，第一张卡上还有编码器。
+**Where it shows.** `cesium serve` has no memory option per model, only how much of each device the arena gets (`--gpu-memory-utilization`). On one H100, 128 PersonaPlex calls of 30 s keep all their KV in one arena with 8 GiB to spare; MiniMax-H3's 15 s video fits on the same cards as a whole transformer, with the encoder on the first one as well. MiniCPM-o's flow model once kept a quarter of a gigabyte per turn in tensors of its own; it is now a slot per turn in the arena, and what a call costs is counted whole (Section 5.2).
 
-**还不完整的地方。** arena 占整张卡的比例仍然是一个旋钮；PersonaPlex 的 Mimi 编解码器的状态在 kyutai 的对象里，不在页里；跨 worker 进程共享页（CUDA IPC）还没有做（第 5 章）。
+**Not complete yet.** The fraction of the card the arena takes is still a knob; the state of PersonaPlex's Mimi codec lives in kyutai's objects, not in pages; sharing pages across worker processes (CUDA IPC) is not done yet (Chapter 5).
 
-### 3.3 等多久是一个旋钮
+### 3.3 How long to wait is a knob
 
-**症状。** 攒批就要等：等一等，让更多会话搭同一班车，一步的固定开销只付一次。等多久，在阶段式引擎里是参数：SGLang-Omni 的 `gather_window_ms`（MiniCPM-o 默认 22.5 毫秒），vLLM-Omni 生成调度器的 `_generation_max_wait_s` 和 `_generation_min_batch_size`，以及自回归阶段一个默认关闭的 prefill 准入闸门。这些参数在一种负载下调好，换一种负载就不对了。能等多久本来取决于每个会话离它的截止时间还有多远，而阶段的调度器看不见截止时间。
+**Symptom.** Batching means waiting: wait a little so that more sessions ride in the same batch and a step's fixed cost is paid once. How long to wait is a parameter in stage engines: SGLang-Omni's `gather_window_ms` (22.5 ms by default for MiniCPM-o), vLLM-Omni's generation scheduler's `_generation_max_wait_s` and `_generation_min_batch_size`, and a prefill admission gate in autoregressive stages, off by default. These are tuned under one load and are wrong under another. How long a batch can wait depends on how far each session is from its deadline, and a stage's scheduler cannot see deadlines.
 
-**回答。** 等到最早的截止时间减去这个 batch 预计要跑的时间，再留 8 毫秒（第 4 章 `tick.rs`）。预计的时间来自在线拟合的代价模型（`cost.rs`）。它是推出来的，不是调出来的。
+**Answer.** Wait until the earliest deadline less the time this batch is predicted to take, with 8 ms to spare (Chapter 4, `tick.rs`). The prediction comes from the cost model fitted online (`cost.rs`). It is derived, not tuned.
 
-**看得见的地方。** 一张 H100 上 64 通 PersonaPlex 电话，开始的时刻在一帧里错开，帧落在 80 毫秒里的任意时刻：每帧时间 1.9 个 batch，而不是每通电话一个；除了开头几帧（电话的提示词撞上了第 0 帧），371 个帧时间里没有一帧迟到。在 mini-cesium 里，8 通错开的电话，迟到的帧从 40 降到 0（第 7 章）。
+**Where it shows.** On one H100, 64 PersonaPlex calls with their start times spread over a frame, so that frames arrive at any moment of the 80 ms: 1.9 batches a frame time instead of one a call; apart from the first few frames (the calls' prompts ran into frame 0), not one frame was late in 371 frame times. In mini-cesium, with 8 staggered calls, late frames go from 40 to 0 (Chapter 7).
 
-### 3.4 「准时」不是一个承诺
+### 3.4 "On time" is not a promise
 
-**症状。** 两者都在满载时拒绝新会话，但「满」是按会话数或副本容量算的：SGLang-Omni 的 PersonaPlex 默认 `max_sessions` 是 1；vLLM-Omni 按副本的 `max_sessions_per_replica` 分配会话。一个整数说不出「再进一个，大家还准不准时」：电话短、模型小的时候它太保守，模型大、电话长的时候它太乐观。SGLang-Omni 的 `UMMController` 会丢掉适配器判断赶不上截止时间的请求，是往这个方向走的一步，但它由每个适配器自己判断，只管交错的理解和生成请求，也不给 GPU 上的工作排序。
+**Symptom.** Both refuse new sessions when full, but "full" is counted in sessions or replica capacity: SGLang-Omni's PersonaPlex has a default `max_sessions` of 1; vLLM-Omni assigns sessions by a replica's `max_sessions_per_replica`. An integer cannot say "with one more, is everyone still on time": with short calls and a small model it is too cautious, with a large model and long calls it is too optimistic. SGLang-Omni's `UMMController` drops requests that an adapter judges cannot meet their deadline, which is a step in this direction; but each adapter judges for itself, it covers only interleaved understanding and generation requests, and it does not order work on the GPU.
 
-**回答。** 门（第 6 章 `door.rs`）。外界还在喂的会话，进门前算两本账：显存，所有会话欠的页加上它还放不放得下；时间，加上它以后一轮还跑不跑得进一拍。哪本账不过，就以 `memory` 或 `late` 拒绝，客户端拿到一个说明原因的 503。交出了多少位置、迟到了多少，在调度器里计数，任何人都可以在 `/metrics` 上读到。
+**Answer.** The door (Chapter 6, `door.rs`). A session the world is still feeding is checked twice before it comes in: memory, whether the pages owed to every open session still fit with it added; and time, whether a round with it added still runs within one beat. If either fails, it is refused as `memory` or `late`, and the client gets a 503 that says why. How many positions were handed over and how many came late is counted in the scheduler, and anyone can read it at `/metrics`.
 
-**看得见的地方。** 一张 H200 上 64 通 PersonaPlex 电话跑了一小时，2,880,000 帧没有一帧迟到。
+**Where it shows.** On one H200, 64 PersonaPlex calls ran for an hour: of 2,880,000 frames, the server counted none late. On one H200, MiniCPM-o asked for 160 calls: the door let 135 in, refused the rest for memory, and 3 units of 12,150 were late (Section 5.2).
 
-**还不完整的地方。** 代价模型攒够样本之前，门只按会话数和显存把关（第 6 章）。上面 128 通电话的那组数字，是在门有时间这本账之前测的。
+**Not complete yet.** Where the cost model has no samples yet, it predicts nothing, and the door then checks only session count and memory (Chapter 6). The 128-call figures above were measured before the door had the time check.
 
-### 3.5 优化是耦合的
+### 3.5 Optimizations are coupled
 
-**症状。** 在阶段式引擎里，一个改动往往同时穿过阶段、连接器和协调者，验证一次要把整条链跑起来。优化的空间被架构的边界切碎，每个改动的验证成本都很高。
+**Symptom.** In a stage engine a change often goes through a stage, a connector and the coordinator at once, and verifying it once means running the whole chain. The room for optimization is cut up by the architecture's boundaries, and every change is expensive to verify.
 
-**回答。** 层与层正交，每层有自己的尺子（Part 0 第 1 课）：kernel 对 torch 的参考实现，模型对 transformers 逐 token 一致，调度器有单元测试。改哪一层，就只在那一层验证。
+**Answer.** Layers are orthogonal, and each has its own ruler (Part 0.1): kernels against torch references, models token-exact against transformers, the scheduler by unit tests. A change to one layer is checked in that layer only.
 
-**看得见的地方。** Qwen3-Omni 的八轮优化，每一轮只动一层（依次是放置、kernel、执行、kernel、一个模型、kernel、调度器、kernel），各自用那一层的尺子验证，把 vLLM-Omni 自己的基准里 16 路的 p99 首音从 4.4 秒降到 1.23 秒。
+**Where it shows.** The Qwen3-Omni notes list seven changes, each within one layer, that took the tail of long prompts on vLLM-Omni's own benchmark from 3 to 5 s to the 1.23 s p99 at 16 streams of today (Section 4.2).
 
-## 4 逐行读 Qwen3-Omni 的表
+## 4 Reading the Qwen3-Omni table row by row
 
-两张 H100，切分相同：thinker 在第一张卡，talker 和 code2wav 在第二张卡。vLLM-Omni 0.32.0 用官方的双卡部署（CUDA Graph 打开，异步分块先 4 帧、再 25 帧）。两个客户端各打一遍两个服务器。
+Two H100s, the same split: the thinker on the first card, the talker and code2wav on the second. vLLM-Omni 0.32.0 runs its official two-GPU deployment (CUDA graphs on, async chunks of 4 frames, then 25). Two clients, each run against both servers.
 
-### 4.1 短的真实问题
+### 4.1 Short real prompts
 
-cesium 的客户端：两个真实的问题（两句话的回答、一个短故事），每个同时发 N 次，所以同时在途的回答是 2N 个；贪心采样，同一个音色。量三样：首音；实时率（RTF，生成用的时间除以音频的长度，越小越快）；**静音**，一个从第一块就开始播放的听众听到的空白。
+cesium's client: two real prompts (a two-sentence answer, a short story), each sent N times at once, so 2N answers are in flight; greedy sampling, one voice. It measures three things: first audio; the real-time factor (RTF, generation time divided by audio length, lower is faster); and **silence**, the gaps heard by a listener who starts playing at the first chunk.
 
-| 同时的回答 | 首音 cesium / vLLM-Omni | RTF | 静音 |
+| Answers at once | First audio cesium / vLLM-Omni | RTF | Silence |
 |---:|---|---|---|
 | 2 | **0.10** / 0.16 s | 0.12 / **0.11** | **0.00** / 0.04 s |
 | 8 | **0.13** / 1.00 s | **0.15** / 0.16 | **0.00** / 0.03 s |
 | 16 | **0.14** / 1.19 s | **0.18** / 0.20 | **0.00** / 0.18 s |
 | 32 | **0.36** / 1.49 s | **0.27** / 0.30 | **0.03** / 0.54 s |
 
-一行一行读：
+Row by row:
 
-**2 个回答。** 没有什么要排队，0.10 秒对 0.16 秒的差距主要在模型之间怎么接：cesium 的 talker 在 thinker 的向量到达时就边收边 prefill，code2wav 的第一块是一帧；vLLM-Omni 官方部署的第一块是 4 帧。
+**2 answers.** Nothing has to queue, and the gap between 0.10 s and 0.16 s is mostly in how the models are joined: cesium's talker prefills as the thinker's vectors arrive, and code2wav's first chunk is one frame; vLLM-Omni's official deployment has a first chunk of 4 frames.
 
-**8 个回答。** vLLM-Omni 的首音从 0.16 秒跳到 1.00 秒，cesium 从 0.10 秒到 0.13 秒。这时两边的 RTF 都在 0.15 左右，生成比播放快六倍多，GPU 远没有满。多出来的 0.87 秒不是算不过来，而是在等：等在某一个阶段的队列里，或者等一块编码攒满。在 cesium 里，每个回答的第一段音频有一个截止时间，从 thinker 到 code2wav，每个 stepper 都按它排；只要别人的后续步骤还不急，首音的那几步就排在前面。
+**8 answers.** vLLM-Omni's first audio jumps from 0.16 s to 1.00 s, cesium's goes from 0.10 s to 0.13 s. Both RTFs are around 0.15 here: generation is more than six times faster than playback, and the GPU is far from full. The extra 0.87 s is not compute that cannot keep up but waiting: in some stage's queue, or for a chunk of codes to fill. In cesium, the first piece of audio of every answer has a deadline, and every stepper from the thinker to code2wav orders by it; as long as other answers' later steps are not urgent, the steps of a first sound go first.
 
-**32 个回答。** 静音是 0.03 秒对 0.54 秒。首音只看第一个位置，静音看的是之后的每一个位置。截止时间对每个位置都成立，开始播放之后，后面的每一段也按它的播放时刻排，所以 32 个回答时听众几乎听不到空白。
+**32 answers.** Silence is 0.03 s against 0.54 s. First audio looks only at the first position; silence looks at every position after it. A deadline holds for every position, so once playback starts every later piece is also ordered by when it is played, and at 32 answers a listener hears almost no gap.
 
-**RTF 一列两边几乎一样。** cesium 在这张表里的优势不是来自算得更快，而是来自先算谁。
+**The RTF column is nearly the same on both sides.** cesium's lead in this table does not come from computing faster but from choosing what to compute first.
 
-### 4.2 vLLM-Omni 自己的基准
+### 4.2 vLLM-Omni's own benchmark
 
-`vllm bench serve --omni` 的随机负载：2500 个 token 进，900 个 token 出，文字和音频都要。
+The random workload of `vllm bench serve --omni`: 2500 tokens in, 900 tokens out, text and audio both requested.
 
-| 路数 | 首音均值 | 中位数 | p99 | RTF | 每秒墙上时间的音频 |
+| Streams | Mean first audio | Median | p99 | RTF | Audio per wall second |
 |---:|---|---|---|---|---|
 | 1 | **133** / 523 ms | **132** / 194 | **136** / 1478 | **0.116** / 0.119 | 7.9 / **8.5** s |
 | 4 | **244** / 733 ms | **169** / 731 | **457** / 1254 | **0.146** / 0.148 | 22.0 / **23.8** s |
 | 8 | **369** / 795 ms | **199** / 1097 | **737** / 1246 | 0.182 / **0.177** | 32.9 / **40.5** s |
 | 16 | **523** / 813 ms | **328** / 894 | **1230** / 1241 | 0.249 / **0.229** | 53.8 / **60.3** s |
 
-这张表要带着三条注意读：
+Read this table with three cautions:
 
-- **1 路只有 4 个请求。** p99 几乎就是最慢的那一个。vLLM-Omni 的中位数 194 毫秒离 cesium 的 132 毫秒不远，1478 毫秒是一个慢的请求，不要从这一格读出太多。
-- **答案的长度是随机的。** 这一轮 4 路时 cesium 生成了 1247 秒音频，vLLM-Omni 生成了 1505 秒。4 路及以上，20% 以内的差别是噪声，「每秒墙上时间的音频」跟着答案碰巧有多长走。
-- **16 路时 p99 持平**（1230 对 1241 毫秒）。这时 GPU 到了上限：thinker 的 MoE 每一步几乎要读遍所有专家，只用到 H100 带宽的一半左右；talker 一步 16 毫秒。排序帮不上忙了，剩下的是 kernel 的事。
+- **1 stream is only 4 requests.** The p99 is nearly the slowest one. vLLM-Omni's median of 194 ms is not far from cesium's 132 ms; 1478 ms is one slow request, and this cell should not be read for much.
+- **Answer lengths are random.** In this run, at 4 streams, cesium generated 1247 seconds of audio and vLLM-Omni 1505. At 4 streams and up, differences under 20% are noise, and "audio per wall second" follows how long the answers happened to be.
+- **At 16 streams the p99 is level** (1230 against 1241 ms). Here the GPUs are the limit: the thinker's MoE reads nearly every expert each step at about half the H100's bandwidth, and a talker step takes 16 ms. Ordering cannot help any more; what is left is kernels.
 
-16 路的 p99 是一层一层优化下来的，从 4.4 秒到 1.23 秒（3.5 节）。按收益从大到小，这些改动是：thinker 给 talker 拼提示词，原来在 Python 里一个 token 一个向量，现在是一次 gather，长提示词的尾巴从 3 到 5 秒降到 1.3 秒；提示词的 batch 也从 CUDA Graph 回放；decode 的注意力把一行的 key 分给 16 个程序，长回答的一帧从 11.6 毫秒降到 9.3 毫秒；thinker 的一个 decode batch 在设备上连走 4 个 token 再让主机读；code predictor 的一层从 19 个 batch 合成 9 个；注意力一步取 64 个 key；MoE 的分块按大小选。每一条都在一层之内。
+The 16-stream p99 came down one layer at a time (Section 3.5). From the largest gain down, the changes are: the thinker built the talker's prompt one vector per token in Python and now does it with one gather, which took the long-prompt tail from 3 to 5 s down to 1.3 s; prompt batches replay from CUDA graphs too; decode attention splits a row's keys over 16 programs, which takes a long answer's frame from 11.6 ms to 9.3 ms; a thinker decode batch takes 4 tokens on the device before the host reads them; the code predictor's layer is 9 batches where it was 19; attention takes 64 keys a step; the MoE tile is chosen by size. Each one is within a single layer.
 
-### 4.3 差距从哪里来
+### 4.3 Where the gaps come from
 
-| 差距 | 来自 |
+| Gap | Comes from |
 |---|---|
-| 轻载的首音 | 模型之间的接法：talker 边收边 prefill，code2wav 第一块一帧 |
-| 负载上来以后的首音和静音 | 整图调度：截止时间从播放时钟继承，按截止时间排序 |
-| 长提示词的尾巴 | 一层一层的优化，各自验证 |
-| 满载的吞吐 | GPU 的上限，这里 vLLM-Omni 略领先 |
+| First audio under light load | How the models are joined: the talker prefills as data arrives, code2wav's first chunk is one frame |
+| First audio and silence as load grows | Scheduling the whole graph: deadlines inherited from the playback clock, ordered by deadline |
+| The tail of long prompts | Optimizations one layer at a time, each checked on its own |
+| Throughput at full load | The GPUs' limit; here vLLM-Omni leads slightly |
 
-最后一行要说清楚：长回答、8 路及以上，vLLM-Omni 每秒墙上时间产出的音频更多（8 路多 23%，16 路多 12%，后者在噪声以内），RTF 也低几个百分点。cesium 在这里还落后。
+The last row needs saying plainly: with long answers at 8 streams and up, vLLM-Omni makes more audio per wall-clock second (23% more at 8 streams, 12% at 16, the latter within noise), and its RTF is a few percent lower. cesium is still behind here.
 
-## 5 全双工和视频
+## 5 Full duplex and video
 
 ### 5.1 PersonaPlex
 
-cesium 在一张 H100 上，128 通电话共用一个帧时钟：从麦克风到扬声器 p50 46.2 毫秒，p99 50.2 毫秒，48,000 帧里没有一帧迟到；128 通时模型一步 33.9 毫秒，每多一通只多 0.2 毫秒（第 6 章）。
+**The engine in process.** On one H100, 128 calls sharing one frame clock: microphone to speaker p50 46.2 ms, p99 50.2 ms, not one late frame in 48,000. At 128 calls a model step takes 33.9 ms, and each call added costs only 0.2 ms more (Chapter 6).
 
-另外三家各自公布的情况：
+**Through the server.** The same calls over WebSockets to `cesium serve`: 64 calls with no frame late in both of two runs (p50 43 ms, p99 50 to 53 ms). At 96 and 128 calls some frame times run past 80 ms, though at 128 every frame of one run of the two stayed within 160 ms. "128 calls, no frame late" is the engine's number in process; through the server it is 64 today.
 
-- **SGLang-Omni** 服务 PersonaPlex 全双工，默认 `max_sessions` 是 1，多的连接拿到 503。它的文档写明：每 80 毫秒的输入要在 80 毫秒内过完 Mimi 编码、语言模型和 Mimi 解码，并发的会话分这个预算。
-- **vLLM-Omni** 的文档把 PersonaPlex 的全双工接入标为 V1 时代的历史契约，在 vLLM 0.34 上不可用。cesium 的基准记录了一个社区 PR 的测量：一张 H100 上 8 路，每帧 p99 约 150 毫秒，每多一路约 4.4 毫秒。
-- **NVIDIA 自己的全双工服务器**（VoiceChat-11B）：cesium 的基准引用的数字是一张 H100 PCIe 上 4 个会话（arXiv 2609.21967）。
+**Against vLLM-Omni on the same card.** vLLM-Omni 0.32.0 serves PersonaPlex full duplex on `/v1/realtime?duplex=1`. On the same H100, with its own deployment file (`personaplex.yaml`, set up for 24 calls as its notes say), its own client and the same workload, three runs a level, calls sharing one frame clock:
 
-这不是同一台机器上的同条件对比，读数字时要记住。但斜率说明了差别在哪里：cesium 每多一通电话，模型一步只多 0.2 毫秒，因为所有电话的这一帧是同一个 batch 里的一行，7B 的权重一步只读一遍。要做到这一点，三件事要同时成立：服务器把所有电话的帧对齐到同一拍（`Server.beat`）；调度器把每个 stepper 的这一拍装成一个 batch；Mimi 的编码和解码也跨电话批处理，每通电话一个槽位。这没有什么新奇的，就是连续批处理对文字做的事，搬到了帧上。
+| | cesium | vLLM-Omni |
+|---|---:|---:|
+| Calls with every frame within 80 ms | 32 in every run, 64 in one of three | 8, in two runs of three |
+| Calls with every frame within 160 ms | 128 | 16 |
+| One call alone, lateness p50 | 25 ms | 29 ms |
+| What one call added costs | 0.3 ms | 4 ms |
 
-还要记住：每通电话用的是同一段音频，没有人打断别人，每个数字只跑了一次，电话长 30 秒。
+Calls 200 s long, callers picking up at moments of their own, show the same thing at a length where KV matters: cesium at 48 calls had 4 of 120,001 frames past 80 ms and none past 160 ms; vLLM-Omni at 16 calls had 95% of its frames past 80 ms. The vLLM-Omni runs with fewer calls landed on an H200, a faster card, and 8 calls there had 1.4% of frames late; counted as on-time audio a second, that is 48 for cesium against 7.9 for vLLM-Omni.
 
-### 5.2 MiniMax-H3
+**The others, as they publish it.** These are not measured on the same machine:
 
-视频这一组，有一个和别人的对比，其余是 cesium 和它自己按别的顺序跑的对比。
+- **SGLang-Omni** serves PersonaPlex full duplex with a Mimi encoder per session and a default `max_sessions` of 1; extra connections get a 503. Its documentation says that each 80 ms of input has to pass through Mimi encoding, the language model and Mimi decoding within 80 ms, and concurrent sessions share that budget.
+- **NVIDIA's own full-duplex server** (VoiceChat-11B): cesium's benchmark cites 4 sessions on one H100 PCIe (arXiv 2609.21967).
 
-- **原始速度。** 四张 H200，一个 5 秒、50 步的视频，从提示词到 mp4，cesium 73.9 秒，SGLang 官方在同样的卡上公布的是 75.10 秒。这说明为整图调度设计的引擎不必在单个请求的速度上让步：一步去噪就是一步，transformer 在四张卡组成的组上跑，调度器把它当一个 stepper。
-- **排序。** 一个长视频先到，15 秒后来一个 90 秒内要出片的急视频。按截止时间一步一步排，急视频到达 1.8 秒后就开始第一步，到达后 77.8 秒出片；一个请求跑完再跑下一个，它要等 61.1 秒才开始，137.2 秒才出片。对照组是同一个 cesium 按请求顺序跑。vLLM-Omni 的 `StepScheduler` 同样以去噪步为单位做连续批处理，所以不同之处不在步的粒度，而在按什么排。
-- **边做边播。** 15 秒的视频，第一块 mp4 在整个文件完成前 8.2 秒就可以播放；vLLM-Omni 只给整个文件。
+The slope shows where the difference is: each call added makes cesium's model step only 0.2 ms longer, because every call's frame is one row of the same batch and the 7B weights are read once a step. Three things have to hold at once for that: the server lines every call's frames up on one beat (`Server.beat`); the scheduler packs each stepper's beat into one batch; and Mimi's encoding and decoding are batched across calls too, with a slot per call. There is nothing new in it: it is what continuous batching does for text, moved to frames.
 
-这组实验也照出了 cesium 自己的一个缺口：每个 stepper 各自排序，同一张卡上不同 stepper 之间还没有统一排。混合长度的实验里，短视频的 transformer 步做完以后，transformer 去做长视频的下一步（4.2 秒），短视频最后两块等在同一组卡上的解码器后面。它们仍然准时，但如果一张卡上跨 stepper 统一排序，那个视频能早 9 秒完整。这是第 1 章批评阶段式架构的那一条，换了一个小一号的形状。
+Keep in mind as well: every call uses the same audio clip, nobody interrupts anybody, and every number is one run (three a level for the comparison with vLLM-Omni).
 
-## 6 还差什么
+### 5.2 MiniCPM-o
 
-**广度。** vLLM-Omni 和 SGLang-Omni 支持的模型多得多（MiniCPM-o、Nemotron VoiceChat、π0、π0.5、GR00T、LingBot World、CausVid 等），有副本、多机部署、RDMA 连接器、会话的租约和恢复。cesium 今天服务 7 条流水线。
+MiniCPM-o 4.5 is a full-duplex model that hears, sees and speaks: it takes a second of microphone at a time (a unit), with a camera frame if that second had one, and answers each second by listening or by saying a second of speech. In cesium it is a pipeline of four nodes: the ear (which also sees), the backbone, the speech decoder, and the flow model with the vocoder that turn codes into a waveform. This is the one comparison against SGLang-Omni on the same card.
 
-**还没做的。** 张量并行、多机、投机解码、量化、omni 模型的视频输入；cesium 也还没有服务任何 VLA 模型（第 1 章）。
+**The setup.** One H200, the whole model from microphone to waveform, the flow model in half precision at five Euler steps on both sides (SGLang-Omni's `half` configuration). Each call is 90 s: a question every 15 s, then silence to answer in; the calls open across the first 15 s. A unit is **late** when its answer is whole more than a second after its last audio was sent. The gate is SGLang-Omni's own: a level is held when at most 1% of units are late and no call failed or was refused.
 
-**吞吐。** 长回答、8 路及以上，vLLM-Omni 每秒产出的音频更多（4.3 节）。
+| | SGLang-Omni | cesium |
+|---|---:|---:|
+| Calls held | 64 (4 of 5,760 units late) | **144** (1 of 12,960 late) |
+| Lag of a unit, p50 / p99, at the level held | 88 / 830 ms | 145 / 613 ms |
+| One level more | 72 calls: 8.9% of units late | 160 asked: 135 let in, the rest refused for memory, 3 of 12,150 late |
+| First sound of an answer, median | 1.76 s | 1.34 s |
 
-**打断。** 引擎有截断，但 omni 的服务器还没有接上它；写多条流、读页和去噪的节点不能截断（第 6 章）。
+With the checkpoint's own ten flow steps, cesium holds 112 calls with no unit late. With a camera on, a frame a second, it kept 32 calls, the most that was asked; SGLang-Omni's baseline was run by voice only, so there is nothing to hold that number against.
 
-**显存。** arena 的比例是旋钮；Mimi 的状态不在页里；跨进程的页还没有。
+Before any of this, cesium was held to the vendor's own loop on the real weights: in float32, microphone to codes is the vendor's token for token (282 text tokens, 50 speech codes), and with a camera too (119 text tokens, 163 codes).
 
-**调度。** 同一张卡上跨 stepper 的统一排序还没有（5.2 节）；代价模型攒够样本之前，门只按会话数和显存把关。
+What stops cesium at 144 is the door, and what it counts is real: past 144 a call is refused for memory, which is a call's cost counted whole (472 MB of KV at 3200 positions, 147 MB for the ear, and 106 MB for a turn of the flow). The card was 65 to 72% busy.
 
-**工程。** HTTP 服务器和分词器与引擎的 worker 共用一个解释器锁，应该搬进自己的进程；code2wav 放在 thinker 的卡上时曾经让 16 个长回答里的 10 个卡住半小时，原因还没查清，所以它暂时和 talker 放在一起。
+The rounds that got it there are a lesson of their own. In the first run, a fifth of the units were late at 8 calls with the card a tenth busy: not a slow engine but a wrong clock. A node that reads an element and says a piece of it had its steps dated by the next element, so the scheduler, for which sooner than the clock is worth nothing, held every step of a spoken unit back. The fix was in the data structure, in `deadline.rs`: what a node says of an element is due when that element is. Late units dropped to none from 8 to 80 calls. Later fixes were the same kind: a batch of whatever is ready instead of waiting for everyone's talk to end, the door adding up a round per worker rather than over all steppers, and the flow's per-turn state moved into the arena.
 
-这些缺口里，没有一个要求回到阶段式的结构。一个 stepper 已经可以跑在一组卡上（H3 就在四张卡上这样跑），张量并行可以走同一条路；跨 stepper 统一排序是调度器多看一个维度；跨进程的页是每张卡的 arena 导出一次（`docs/DESIGN.md` 的进程模型一节）。数据结构不变，要补的是实现。
+Keep in mind: every level is one run, and the number the door lets in moves between runs (119 to 144 of 120 to 152 asked); these are calls on the engine, and only one call was made through the server over its socket.
 
-## 7 一张表收尾
+### 5.3 MiniMax-H3
 
-| 底层问题 | 上一代 | cesium | 看得见的地方 |
+For video there is one comparison against someone else; the rest compares cesium with itself run in another order.
+
+- **Raw speed.** On four H200s, one 5 s video at 50 steps, from prompt to mp4: cesium 73.9 s, against 75.10 s, SGLang's official figure on the same cards. An engine built to schedule the whole graph does not have to give up single-request speed: a denoising step is a step, the transformer runs on a group of four cards, and the scheduler treats it as one stepper.
+- **Ordering.** A long video arrives first, and 15 s later an urgent one that wants its mp4 within 90 s. Ordered by deadline one step at a time, the urgent video starts its first step 1.8 s after it arrives and is out 77.8 s after it arrives; run one request to its end before the next, and it waits 61.1 s to start and is out after 137.2 s. The control is the same cesium in request order. vLLM-Omni's `StepScheduler` also batches continuously by denoising step, so the difference is not the step granularity but what the steps are ordered by.
+- **Playing while it is made.** For a 15 s video, the first part of the mp4 can play 8.2 s before the whole file is done; vLLM-Omni gives only the whole file.
+
+This set also shows one of cesium's own gaps: each stepper orders its own work, and different steppers on the same cards are not yet ordered together. In the mixed-length experiment, once the short videos' transformer steps were done, the transformer took the long video's next step (4.2 s), and the first short video's last two clips waited behind it for the decoder on the same cards. They were still on time, but a scheduler that ordered a card's work across steppers would have had that video whole 9 s sooner. It is the criticism Chapter 1 made of the stage architecture, in a smaller shape.
+
+## 6 What is still missing
+
+**Breadth.** vLLM-Omni and SGLang-Omni support many more models (Nemotron VoiceChat, π0, π0.5, GR00T, LingBot World, CausVid and others), and have replicas, multi-machine deployment, RDMA connectors, and leases and recovery for sessions. cesium serves 8 pipelines today.
+
+**Not done yet.** Tensor parallelism, multiple machines, speculative decoding, quantization (beyond MiniMax-H3's FP8 and NVFP4 options), and video input to the Qwen omni models; cesium does not serve any VLA model yet either (Chapter 1).
+
+**Throughput.** With long answers at 8 streams and up, vLLM-Omni makes more audio per second (Section 4.3).
+
+**Barge-in.** The engine has truncation, but the omni servers do not use it yet; nodes that write several streams, read pages, or denoise cannot be truncated (Chapter 6).
+
+**Memory.** The arena's fraction is a knob; Mimi's state is not in pages; pages across processes are not done yet.
+
+**Scheduling.** Ordering across steppers on the same cards is not done yet (Section 5.3); where the cost model has no samples, the door checks only session count and memory. PersonaPlex holds 128 calls on time in process but 64 through the server (Section 5.1).
+
+**Engineering.** The Qwen3-Omni notes list moving the HTTP server and tokenizer into a process of their own, since they share an interpreter lock with the engine's workers (for PersonaPlex calls, the journal later found the interpreter was not what limited them); code2wav placed on the thinker's card once stalled 10 of 16 long answers for half an hour, the cause is not understood yet, so for now it stays with the talker.
+
+None of these gaps requires going back to a stage structure. A stepper can already run on a group of cards (H3 runs that way on four), and tensor parallelism can take the same road; ordering across steppers is the scheduler looking at one more dimension; pages across processes are each device's arena exported once (the process model section of `docs/DESIGN.md`). The data structures stay; what is missing is implementation.
+
+## 7 One table to close
+
+| Underlying problem | Previous generation | cesium | Where it shows |
 |---|---|---|---|
-| 没有谁为「什么时候被听到」排程 | 每个阶段一个调度器，靠数据到没到耦合 | 一个调度器；截止时间从时钟继承，按它排序 | 32 个回答首音 0.36 对 1.49 秒，静音 0.03 对 0.54 秒；急视频等一步 |
-| 显存在启动时切好 | 每个阶段一个显存比例；同卡的进程分时 | 每张卡一个 arena，页按需流动 | 没有每个模型的显存参数；128 通电话还剩 8 GiB |
-| 等多久是旋钮 | `gather_window_ms`、`_generation_max_wait_s` | 等到最晚开始时刻，从截止时间和代价推出 | 64 通错开的电话，每帧时间 1.9 个 batch |
-| 准时不是承诺 | 按会话数或副本容量拒绝 | 门：显存和时间两本账；迟到在调度器里计数 | 一小时 288 万帧，没有一帧迟到 |
-| 优化是耦合的 | 改动穿过阶段、连接器、协调者 | 正交的层，各有尺子 | 八轮优化，16 路 p99 从 4.4 秒到 1.23 秒 |
+| Nobody schedules for "when it is heard" | A scheduler per stage, coupled by whether data has arrived | One scheduler; deadlines inherited from clocks, ordered by them | First audio at 32 answers 0.36 against 1.49 s, silence 0.03 against 0.54 s; the urgent video waits a step |
+| Memory carved up at start | A memory fraction per stage; processes on one card take turns | One arena per device; pages flow as needed | No memory option per model; 128 calls with 8 GiB to spare |
+| How long to wait is a knob | `gather_window_ms`, `_generation_max_wait_s` | Wait until the latest start, derived from deadlines and cost | 64 staggered calls, 1.9 batches a frame time |
+| On time is not a promise | Refusal by session count or replica capacity | The door: memory and time checked; lateness counted in the scheduler | An hour, 2.88 million frames, none late; MiniCPM-o: 144 calls on time, beyond that refused for memory |
+| Optimizations are coupled | A change crosses stage, connector and coordinator | Orthogonal layers, each with its own ruler | Seven changes, each in one layer, took the long-prompt tail to a 1.23 s p99 at 16 streams |
 
-## 8 总结与测试题
+## 8 Summary and quiz
 
-### 8.1 课程总结
+### 8.1 Summary
 
-vLLM-Omni 和 SGLang-Omni 把为一个自回归模型设计的引擎扩展到多个模型：一个模型一个阶段，每个阶段自己调度、自己占一块显存，协调者路由请求，连接器传数据。它们已经做到了模型之间流式传递、图是数据、全双工、打断、满载拒绝、去噪步级的批处理。它们缺的是一个位置：没有任何一个组件能看见整个会话，并据此决定 GPU 下一步算什么。cesium 从「真实世界是带时钟的流」出发，用四个数据结构填上了这个位置：一个调度器看所有模型，截止时间从时钟继承，攒批的等待和准入从代价模型推出，显存在模型之间流动。效果在负载上来时最明显：Qwen3-Omni 的首音和静音、急视频的等待、一张卡上的电话数。生成本身的速度两边相当，满载的吞吐 vLLM-Omni 还略领先；cesium 支持的模型和部署方式也少得多。
+vLLM-Omni and SGLang-Omni extend an engine designed for one autoregressive model to several models: a stage per model, each scheduling itself and holding its own share of memory, a coordinator routing requests and connectors passing data. They already have streaming between models, graphs as data, full duplex, barge-in, refusal when full, and batching by denoising step. What they lack is a place: no component sees the whole session and decides from it what the GPU computes next. cesium starts from "the real world is streams with clocks" and fills that place with four data structures: one scheduler sees every model, deadlines are inherited from clocks, the batching wait and admission are derived from a cost model, and memory flows between models. The effect is largest under load: Qwen3-Omni's first audio and silence, the urgent video's wait, the number of calls a card keeps (MiniCPM-o: 144 on one H200 against SGLang-Omni's 64). Raw generation speed is about even, at full load vLLM-Omni still leads slightly in throughput, and cesium supports far fewer models and deployments.
 
-### 8.2 测试题
+### 8.2 Quiz
 
-1. vLLM-Omni 和 SGLang-Omni 都能让 talker 在 thinker 说完之前开始。既然如此，为什么还说它们「没有谁看得见整个会话」？
-2. 2 个回答时，cesium 和 vLLM-Omni 的首音是 0.10 秒和 0.16 秒；8 个回答时是 0.13 秒和 1.00 秒，而两边的 RTF 都在 0.15 左右。多出来的 0.87 秒是什么？为什么按截止时间排序能消掉它？
-3. vLLM-Omni 自己的基准里，16 路时两边的 p99 首音几乎一样。为什么这时整图调度帮不上忙？要再降下来，该改哪一层？
-4. SGLang-Omni 的 `UMMController` 也按截止时间拒绝请求。它和 cesium 的门有哪些不同？
-5. PersonaPlex 每多一通电话，cesium 的模型一步只多 0.2 毫秒。要做到这一点，需要哪三件事同时成立？
-6. MiniMax-H3 的混合长度实验里，cesium 自己也有一个「各排各的」的问题。它是什么？它和阶段式架构的问题有什么相同，有什么不同？
+1. vLLM-Omni and SGLang-Omni can both start the talker before the thinker has finished. Then why say that "nobody sees the whole session" in them?
+2. At 2 answers, cesium's and vLLM-Omni's first audio are 0.10 s and 0.16 s; at 8 answers 0.13 s and 1.00 s, while both RTFs are around 0.15. What are the extra 0.87 s? Why does ordering by deadline remove them?
+3. On vLLM-Omni's own benchmark, at 16 streams both p99 first audio figures are nearly the same. Why can scheduling the whole graph not help here? To bring it down further, which layer should change?
+4. SGLang-Omni's `UMMController` also refuses requests by deadline. How does it differ from cesium's door?
+5. Each PersonaPlex call added makes cesium's model step only 0.2 ms longer. Which three things have to hold at once for that?
+6. In MiniCPM-o's first run, a fifth of the units were late at 8 calls with the card a tenth busy. What was wrong, and why was the fix in a data structure rather than a parameter?
+7. In MiniMax-H3's mixed-length experiment, cesium has an "each orders its own" problem of its own. What is it? What does it share with the stage architecture's problem, and how does it differ?
 
-## 参考资料
+## References
 
 - [cesium `bench/results/qwen3-omni/`](https://github.com/justkyriecai/cesium/tree/main/bench/results/qwen3-omni)
 - [cesium `bench/results/personaplex/`](https://github.com/justkyriecai/cesium/tree/main/bench/results/personaplex)
+- [cesium `bench/results/ruler/`](https://github.com/justkyriecai/cesium/tree/main/bench/results/ruler)
+- [cesium `bench/results/minicpm-o/`](https://github.com/justkyriecai/cesium/tree/main/bench/results/minicpm-o)
 - [cesium `bench/results/h3/`](https://github.com/justkyriecai/cesium/tree/main/bench/results/h3)
 - [cesium `docs/DESIGN.md`](https://github.com/justkyriecai/cesium/blob/main/docs/DESIGN.md)
 - [vLLM-Omni](https://github.com/vllm-project/vllm-omni)
-- [vLLM-Omni: Fully Disaggregated Serving for Any-to-Any Multimodal Models（Yin et al., 2026）](https://arxiv.org/abs/2602.02204)
-- [vLLM-Omni Technical Report: A Unified Serving Runtime for Omni-Modality Generation（2026）](https://arxiv.org/abs/2610.09307)
+- [vLLM-Omni: Fully Disaggregated Serving for Any-to-Any Multimodal Models (Yin et al., 2026)](https://arxiv.org/abs/2602.02204)
+- [vLLM-Omni Technical Report: A Unified Serving Runtime for Omni-Modality Generation (2026)](https://arxiv.org/abs/2610.09307)
+- [vLLM-Omni's realtime duplex API](https://docs.vllm.ai/projects/vllm-omni/en/latest/serving/realtime_duplex_api/)
 - [SGLang-Omni](https://github.com/sgl-project/sglang-omni)
-- [Unified Runtime for Full-Duplex Interactive Intelligence with SGLang Omni（SGLang 博客，2026）](https://www.sglang.io/blog/omni-interactive-runtime)
-- [SGLang Omni: Serving Multi-Stage Omni Models with Heterogeneous Stage Scheduling（SGLang 博客，2026）](https://www.sglang.io/blog/spg-topology)
-- [SGLang 的 MiniMax-H3 cookbook](https://docs.sglang.io/cookbook/diffusion/MiniMax/MiniMax-H3)
-- [vLLM V1: A Major Upgrade to vLLM's Core Architecture（vLLM 博客，2025）](https://vllm.ai/blog/2025-01-27-v1-alpha-release)
+- [Unified Runtime for Full-Duplex Interactive Intelligence with SGLang Omni (SGLang blog, 2026)](https://www.sglang.io/blog/omni-interactive-runtime)
+- [SGLang Omni: Serving Multi-Stage Omni Models with Heterogeneous Stage Scheduling (SGLang blog, 2026)](https://www.sglang.io/blog/spg-topology)
+- [SGLang's MiniMax-H3 cookbook](https://docs.sglang.io/cookbook/diffusion/MiniMax/MiniMax-H3)
+- [vLLM V1: A Major Upgrade to vLLM's Core Architecture (vLLM blog, 2025)](https://vllm.ai/blog/2025-01-27-v1-alpha-release)

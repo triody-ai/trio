@@ -1,252 +1,268 @@
-# 第 3 章 一个会话的旅程
+# Chapter 3 A Session's Journey
 
-上一章的四个数据结构是静止的。这一章让它们动起来：跟着一个请求，从客户端发出 HTTP 请求开始，到最后一段声音送回客户端为止，看它经过哪些组件，每一站做了什么决定。
+The four data structures of the last chapter stood still. This chapter sets them moving: we follow one request from the moment a client sends it over HTTP to the moment the last piece of sound reaches the client, and look at which components it passes through and what each of them decides.
 
-我们跟的是一个会说话的回答：客户端请 Qwen3-Omni 回答一个问题，要文字，也要语音，以流式返回。这是 cesium 服务的会话里路径最长的一种，三个模型都要经过。一通全双工电话走的路有所不同，第 6 章再讲。
+The request we follow is a spoken answer: a client asks Qwen3-Omni a question and wants the answer as text and as speech, streamed. Of the sessions cesium serves, it takes the longest path, through all three models. A full-duplex call takes a different path, which is Chapter 6's.
 
-## 1 本章学习目标
+## 1 Learning objectives
 
-完成本章学习后，你将能够：
+After this chapter you will be able to:
 
-1. 说出一个会说话的回答从请求到结束经过的七站，以及每一站在哪个线程上。
-2. 说明一个 chat 请求怎样被翻译成流水线、提示词、采样参数和时钟。
-3. 解释为什么会话要在回答开始之前打开，被拒绝的会话为什么什么都不会留下。
-4. 描述一个 batch 从被调度、在 worker 上运行到完成的过程，说明「worker 跑完就自己调度下一轮」的含义。
-5. 说明引擎的事件怎样变成客户端收到的 SSE。
-6. 对比 vLLM-Omni 服务同一个回答时，请求要跨过几个进程和几个调度器。
+1. Name the seven stops a spoken answer makes from request to end, and the thread each stop runs on.
+2. Explain how a chat request is translated into a pipeline, prompts, sampling parameters and a clock.
+3. Explain why a session is opened before its answer begins, and why a refused session leaves nothing behind.
+4. Describe how a batch is scheduled, run on a worker and completed, and what "a worker that finishes schedules the next round itself" means.
+5. Explain how the engine's events become the SSE a client receives.
+6. Count, for the same answer served by vLLM-Omni, how many processes and how many schedulers the request crosses.
 
-## 2 全景
+## 2 The whole picture
 
-一个会说话的回答经过七站：
+A spoken answer makes seven stops:
 
-| 站 | 在哪里 | 做什么 |
+| Stop | Where | What it does |
 |---|---|---|
-| 1 HTTP | `api.py`，事件循环线程 | 解析请求，把对话变成 token，翻译成一个会话 |
-| 2 门 | `server.py` → `engine.py` → `sched/door.rs` | 打开会话，或者拒绝它 |
-| 3 调度 | `sched/tick.rs`，引擎线程或 worker 线程 | 每个 stepper 装一个 batch |
-| 4 运行 | `engine.py` 的 `Worker`，每张卡一个线程 | 在 GPU 上跑 stepper 的 `step` |
-| 5 完成 | `sched/complete.rs` | 把输出写回流，学习这一步花了多久，产生事件 |
-| 6 交付 | `server.py` → `api.py` | 事件回到事件循环，变成 SSE 发给客户端 |
-| 7 结束 | `server.py` 的 `Session.close` | 会话结束，归还一切，留下一行日志 |
+| 1 HTTP | `api.py` and `assembly.py`, event loop thread | Parses the request, turns the conversation into tokens, translates it into a session |
+| 2 Door | `server.py` → `engine.py` → `sched/door.rs` | Opens the session, or refuses it |
+| 3 Schedule | `sched/tick.rs`, engine thread or a worker thread | Packs one batch per stepper |
+| 4 Run | `Worker` in `engine.py`, one thread per device | Runs the stepper's `step` on the GPU |
+| 5 Complete | `sched/complete.rs` | Writes the outputs back to the streams, learns how long the step took, makes events |
+| 6 Deliver | `server.py` → `api.py` | Hands the events back to the event loop, where they become SSE for the client |
+| 7 End | `Session.close` in `server.py` | Ends the session, gives everything back, leaves one line in the log |
 
-第 3 到第 5 站会循环很多次：thinker 每生成一个 token、talker 每生成一帧编码、code2wav 每解一段声音，都是一圈。
+Stops 3 to 5 repeat many times: every token the thinker makes, every frame of codes the talker makes and every piece of sound code2wav decodes is one more round.
 
 <div align="center">
-    <img src="./images/3-1-a-sessions-journey.svg" alt="一个会说话的回答经过的七站" width="800">
-<p><em>图 1. 一个会说话的回答经过的七站</em></p>
+    <img src="./images/3-1-a-sessions-journey.svg" alt="The seven stops of a spoken answer" width="800">
+<p><em>Figure 1. The seven stops of a spoken answer</em></p>
 </div>
 
-cesium 是**一个进程**。（只有一个例外：MiniMax-H3 跨几张卡做序列并行时，每张卡一个 worker 进程，见 `python/cesium/worker.py`；调度器仍然在主进程里，仍然只有一个。）进程里有三类线程：
+The server itself is six files, each with one job:
 
-- **事件循环线程**：Starlette 和 asyncio，处理所有 HTTP 和 WebSocket 连接。它不碰 GPU，也不做调度决定。
-- **引擎线程**：`Engine.run` 的循环。没有 batch 在跑的时候，由它调用调度器。
-- **worker 线程**：每张卡一个，每个线程在每张卡上有自己的 CUDA stream。声码器这样声明了 `own_worker` 的 stepper 另有一个自己的 worker。worker 跑完一个 batch，会自己调用一次调度器。
+| File | Lines | What it is |
+|---|---:|---|
+| `front.py` | 363 | What every server has whatever it serves: the refusal's shape, `/health`, `/ready`, `/metrics`, the request's name, the API key, how a server leaves |
+| `server.py` | 434 | `Server` (the checkpoint's steppers on one engine) and `Session` (a session as the server holds it) |
+| `api.py` | 582 | The OpenAI-compatible API: the routes, and the text the server writes back, including streamed audio |
+| `calls.py` | 487 | Full-duplex calls whatever their wire, and the WebSocket handler of `/v1/realtime` |
+| `rtc.py` | 403 | WebRTC, the wire a browser calls over (`/v1/realtime/calls`) |
+| `assembly.py` | 432 | What a server of each pipeline is made of (`Served`), and how a chat is opened as a session |
 
-调度器本身是 Rust 里的一个对象，所有线程调用它时都持有同一把锁。所以只有一个调度器，它在任何时刻看到的都是所有会话的完整状态。
+`api.py`, `calls.py` and `rtc.py` stand on `server.py`, which imports none of them. A spoken answer passes through `api.py`, `assembly.py`, `server.py` and `front.py`; calls and WebRTC are Chapter 6's.
 
-## 3 第一站：把请求翻译成会话
+cesium is **one process**. (There is one exception: MiniMax-H3 spread over several devices runs a worker process per device, `python/cesium/worker.py`; the scheduler stays in the main process, and there is still only one.) The process has three kinds of thread:
 
-客户端发来的是一个 OpenAI 格式的 chat 请求：
+- **The event loop thread**: Starlette and asyncio, handling every HTTP and WebSocket connection. It never touches the GPU and makes no scheduling decision.
+- **The engine thread**: the loop of `Engine.run`. While no batch is running, it is the one that calls the scheduler.
+- **Worker threads**: one per device, each with its own CUDA stream on every device. A stepper that declares `own_worker`, like the vocoder, gets a worker of its own besides. A worker that finishes a batch calls the scheduler once itself.
+
+The scheduler is a single Rust object, and every thread holds the same lock while it calls it. So there is one scheduler, and at any moment it sees the full state of every session.
+
+## 3 Stop 1: translating the request into a session
+
+The client sends an OpenAI-style chat request:
 
 ```json
 {
-  "messages": [{"role": "user", "content": "讲一个关于时钟的故事"}],
+  "messages": [{"role": "user", "content": "Tell me a story about a clock"}],
   "modalities": ["text", "audio"],
   "audio": {"voice": "Ethan", "format": "wav"},
   "stream": true
 }
 ```
 
-`api.py` 的 `chat` 先做 HTTP 层的事：检查这个模型会不会说话、音色在不在、格式对不对；用模型的对话模板把消息拼成一段文字，再用分词器变成 token。任何一项不对，直接返回 400，引擎什么都没看到。
+`chat` in `api.py` first does the HTTP layer's work: it checks that this model can speak, that the voice exists and that the format is one it writes; it applies the model's chat template to the messages and tokenizes the text. If any of this is wrong, it answers 400 at once, and the engine never sees the request.
 
-然后它把请求翻译成一个会话要的六样东西，也就是上一章说的「会话按名字说话」：
+Then the request is translated into the six things a session needs, which is what the last chapter meant by "a session says what it means by name". The translation is `Served.chat` in `assembly.py`: it checks that the prompt and the answer fit the model's context, and hands a spoken answer to the function the pipeline's catalog row installed, for Qwen3-Omni `_qwen3_omni_request`:
 
-| 东西 | Qwen3-Omni 的回答里是什么 |
+| What | In a Qwen3-Omni answer |
 |---|---|
-| 流水线 | `qwen3_omni()`：thinker → talker → code2wav |
-| 提示词（按节点） | thinker：对话的 token；talker：一串 `-1`，每个 `-1` 等 `thinker.hidden` 里的一页 |
-| 采样参数（按节点） | thinker：温度、最多多少个 token；talker：它自己的采样参数 |
-| 时钟（按流） | `code2wav.audio`：播放器的时钟 |
-| 条件（按节点） | talker：音色；thinker：用户那几轮对话在 prompt 里的位置，也就是 talker 要听的部分 |
-| 输入（按流） | 有音频或图片输入时才有 |
+| Pipeline | `qwen3_omni()`: thinker → talker → code2wav |
+| Prompts (by node) | thinker: the conversation's tokens; talker: a row of `-1`, each waiting for one page of `thinker.hidden` |
+| Sampling (by node) | thinker: temperature, the most tokens it may make; talker: its own sampling |
+| Clocks (by stream) | `code2wav.audio`: the player's clock |
+| Conds (by node) | talker: the voice; thinker: where the user turns sit in the prompt, which is what the talker has to hear |
+| Inputs (by stream) | Only when the request carries audio or images |
 
-talker 的提示词全是占位符，这一点值得注意。talker 要「听」用户说了什么，听的是 thinker 读用户那几轮对话时的隐状态。这些隐状态 thinker 还没算，所以 talker 的提示词里只写 `-1`，等 thinker 算完 prompt，把隐状态一页一页写进 `thinker.hidden`，talker 才能开始。两个模型之间的依赖，完全由流来表达。
+The talker's prompt is all placeholders, and this is worth noticing. The talker has to "hear" what the user said, and what it hears is the thinker's hidden states as the thinker reads the user turns. The thinker has not computed them yet, so the talker's prompt holds only `-1`; once the thinker has read its prompt and written the hidden states page by page into `thinker.hidden`, the talker can start. The dependency between the two models is said entirely by a stream.
 
-时钟只有一个，挂在 `code2wav.audio` 上：
+There is one clock, on `code2wav.audio`:
 
 ```python
+# python/cesium/assembly.py (excerpt)
 #: When a spoken answer's playback is taken to start, after its session; every sample is due
-#: then plus its place in the speech, and the deadline is inherited up the graph.
+#: then plus its place in the speech, and the deadline is inherited up the graph.  The scheduler
+#: then serves first the stream about to run dry, and a new session's first words.
 PLAYBACK_S = 0.3
 
 
-def playback(self) -> Clock:
-    return Clock(start=time.monotonic() + PLAYBACK_S, rate=self.sample_rate, lead=0.05)
+    def playback(self) -> Clock:
+        """The clock of speech asked for now: it starts playing PLAYBACK_S from now."""
+        return Clock(start=time.monotonic() + PLAYBACK_S, rate=self.sample_rate, lead=0.05)
 ```
 
-意思是：这段语音的第一个采样点在 0.3 秒后开始播放，之后每秒播 24,000 个采样点，每个采样点要提前 50 毫秒准备好。从这一刻起，这个会话的每一个音频位置都有了截止时间，而且这个截止时间会沿着流水线传给 code2wav、talker 和 thinker（第 4 章）。
+It says: the first sample of this speech starts playing 0.3 seconds from now, after that 24,000 samples play every second, and each sample should be ready 50 milliseconds before its time. From this moment every audio position of the session has a deadline, and that deadline is inherited along the pipeline by code2wav, the talker and the thinker (Chapter 4).
 
-0.3 秒是 cesium 替客户端做的一个假设：播放器拿到第一段声音以后马上开始播。`PLAYBACK_S` 越小，首音要求得越急；它也决定了调度器的优先次序：快要断音的会话和刚开始、还没出声的会话排在最前面。
+The 0.3 seconds is an assumption cesium makes on the client's behalf: the player starts playing as soon as it has the first piece of sound. The smaller `PLAYBACK_S`, the sooner the first sound is wanted. It also sets the scheduler's priorities: the sessions whose sound is about to run dry, and the new ones that have not made a sound yet, go first.
 
-## 4 第二站：门
+## 4 Stop 2: the door
 
-翻译好的六样东西交给 `Session`：
+The six things are handed to a `Session`:
 
 ```python
 opened = Session(server, *submission)
 ```
 
-`Session` 是服务器这一侧对一个会话的持有：它在构造时就调用 `engine.open` 打开会话，此后读它的事件，最后放开它。会话在回答开始**之前**打开，是有意的：如果门拒绝了它，这时客户端还什么都没收到，拒绝本身就可以作为回答，一个 503。
+`Session` is how the server holds a session: making one calls `engine.open`, which opens the session; from then on it reads the session's events, and at the end it lets go of it. The session is opened **before** the answer begins on purpose: if the door refuses it, the client has received nothing yet, so the refusal itself can be the answer, a 503.
 
-`engine.open` 把流水线转成字典，连同提示词、采样参数、时钟一起交给 Rust 的 `Scheduler::open`。`open` 做两件事：
+`engine.open` turns the pipeline into a dictionary and hands it, with the prompts, sampling and clocks, to the Rust `Scheduler::open`. `open` does two things:
 
-1. **建**（`build`）：检查流水线，按每个节点的 stepper 把它变成对应的节点状态（上一章的 `NodeState`），挂上时钟，放进客户端给的输入。哪里不对，就是一个 `ValueError`，说明会话本身有问题，返回 400。
-2. **准入**（`admit`）：这个会话能不能和已经打开的会话一起跑。
+1. **Build** (`build`): it checks the pipeline, turns each node into the node state its stepper's way of advancing calls for (the last chapter's `NodeState`), attaches the clocks and puts in the inputs the client gave. If anything is wrong, the result is a `ValueError`: the session itself is at fault, and the answer is 400.
+2. **Admit** (`admit`): whether this session can run beside the ones already open.
 
-一个会说话的回答，它的输入在打开时就已经完整（对话就是全部的输入），门只问两件事：服务器是不是在关门（`closing`），打开的会话数是不是到了上限（`sessions`）。它不需要现在就拿到显存：显存在它的步被装进 batch 时才分配，不够了就等，或者抢占别人。
+A spoken answer has all of its input when it opens (the conversation is the whole input), so the door asks only two questions of it: is the server closing (`closing`), and are as many sessions open as it may hold (`sessions`; the bound is what `cesium serve --sessions` said, or the slots its steppers have, `Manifest.slots`, whichever is fewer). It does not need its memory now: memory is taken when its steps are packed into a batch, and when there is not enough, the session waits or preempts another.
 
-一个**世界还在喂**的会话（比如全双工电话，麦克风一直在送帧）就不一样了。麦克风的帧什么时候来，不由服务器决定；帧来了却没有显存，或者算不过来，这通电话就会断。所以对这种会话，门还要问：它将来要的页现在够不够（`memory`），加上它以后一轮还来不来得及（`late`）。这是第 6 章的内容。
+A session **the world is still feeding** is different (a full-duplex call, say, whose microphone keeps sending frames). When a microphone frame arrives is not the server's choice; a frame that comes when there is no memory for it, or no time to compute it, breaks the call. So for such a session the door also asks whether the pages it will need are there now (`memory`), and whether every round will still be on time with it in (`late`). That is Chapter 6.
 
-被拒绝的会话什么都不会留下：不在引擎里，不在调度器里，也不在供重放的 journal 里。拒绝到了 HTTP 层，变成一个 503，正文是 OpenAI 格式的错误对象：
+A refused session leaves nothing behind: not in the engine, not in the scheduler, not in the journal kept for replay. The refusal reaches the HTTP layer as `Refused`, and `front.py` makes it a 503 whose body is an OpenAI-style error object:
 
 ```json
 {"error": {"message": "the server holds as many sessions as it was told to, and all are taken (cesium serve --sessions)",
            "type": "server_error", "code": "sessions"}}
 ```
 
-`code` 说明为什么被拒，客户端或负载均衡可以据此换一台服务器重试。
+`code` says why it was refused, and a client or a load balancer can use it to retry on another server. An engine that cannot go on (its loop or a worker died) refuses every session too, with `broken`.
 
-## 5 第三站：一轮调度
+## 5 Stop 3: one round of scheduling
 
-会话打开以后，引擎线程被唤醒，调用 `Scheduler::schedule(now)`。这就是一**轮**（tick）。一轮做的事：
+Once the session is open, the engine thread is woken and calls `Scheduler::schedule(now)`. That is one **round** (a tick). A round does three things:
 
-1. 清理：输入已经关闭、却等不到提示词的节点，让它的会话失败；输入已经读完、话也说完了的节点，让它结束。
-2. 喂：读流的自回归节点，如果上一段话已经说完，就从输入流里取下一个元素。
-3. 装 batch：对**每个 stepper**，找出所有能跑的节点，按它们下一个产出的截止时间排序，依次装进一个 batch，同时分配显存。装不下、显存不够、再装就会让 batch 迟到，就停。
+1. Clean up: a node whose input has closed and that can never get its prompt fails its session; a node whose input has closed after it said its piece is over (for good, or, in a call, for the stretch it was reading).
+2. Feed: an autoregressive node that reads a stream and has finished its last piece takes the next element from its input stream.
+3. Pack: for **each stepper**, find every node that can run, order them by the deadline of what each makes next, and pack them into a batch one by one, taking memory as it goes. It stops when the batch is full, memory runs out, or one more step would make the batch late.
 
-每个 stepper 同一时刻最多只有一个 batch 在跑（`busy`）。一轮结束，调度器返回一组 batch，每个 stepper 至多一个。
+Each stepper has at most one batch running at a time (`busy`). At the end of a round the scheduler returns a list of batches, at most one per stepper.
 
-第一轮里，这个回答只有 thinker 能跑：talker 在等 `thinker.hidden`，code2wav 在等 `talker.codes`。所以第一轮的 batch 里，thinker 处理这个会话的 prompt。prompt 太长时，调度器会把它切成几段，每段不超过 `max_num_batched_tokens`，和别的会话的 decode 放在一起（chunked prefill）。
+In the first round only the thinker can run: the talker is waiting for `thinker.hidden`, and code2wav for `talker.codes`. So the first round's batch is the thinker reading this session's prompt. When the prompt is long, the scheduler cuts it into chunks of at most `max_num_batched_tokens` and puts them beside other sessions' decodes (chunked prefill).
 
-排序和装 batch 是 cesium 的核心，第 4 章会逐行读。这里只需要知道：一轮决定的是**每个 stepper 下一步算谁**，决定的依据是截止时间。
+Ordering and packing are the core of cesium, and Chapter 4 reads them line by line. Here it is enough to know that a round decides **what each stepper computes next**, and that it decides by deadline.
 
-## 6 第四站：worker 上的一步
+## 6 Stop 4: a step on a worker
 
-调度器返回的 batch 交给对应的 worker：
+The batches the scheduler returns go to their workers:
 
-| stepper | 双卡部署时的 worker |
+| Stepper | Its worker on two GPUs |
 |---|---|
-| thinker | `cuda:0` 的 worker |
-| talker | `cuda:1` 的 worker |
-| code2wav | 它自己的 worker（`own_worker`），也在 `cuda:1` 上 |
+| thinker | The worker of `cuda:0` |
+| talker | The worker of `cuda:1` |
+| code2wav | A worker of its own (`own_worker`), also on `cuda:1` |
 
-worker 是一个线程，带一个 batch 队列。它取出 batch，在自己的 CUDA stream 上调用 stepper 的 `step`，然后等这个 stream 同步，记下这一步花了多少秒。
+A worker is a thread with a queue of batches. It takes a batch, calls the stepper's `step` on its own CUDA stream, waits for that stream to finish, and records how many seconds the step took.
 
-同一张卡上的 stepper 共用一个 worker，它们的 batch 按顺序跑。这是为了安全：一个会话被中止时，它的页会被释放；如果同一张卡上另一个 worker 正好拿到这些页，而第一个 batch 还在用它们，就会出错。所以只有**不持有任何 arena 页**的 stepper 才可以有自己的 worker，code2wav 就是这样：它的输入是编码 token，输出是字节，不读写页。它在自己的 stream 上跑，一个 25 帧的窗口不会挡住同一张卡上 talker 的 decode。
+The steppers of one device share its worker, and their batches run one after another. This is for safety: when a session is aborted its pages are freed, and if another worker on the same device picked those pages up while a batch still in flight was using them, the result would be wrong. So only a stepper that **holds no arena pages** may have a worker of its own. code2wav is one: its input is code tokens and its output is bytes, and it reads and writes no pages. It runs on its own stream, so a 25-frame window does not hold up the talker's decode on the same device.
 
-在 CPU 上没有 worker，引擎线程自己跑每一个 batch。
+On a CPU there are no workers: the engine thread runs every batch itself.
 
-## 7 第五站：完成
+## 7 Stop 5: completion
 
-`step` 返回以后，worker 把输出和耗时交给 `Scheduler::complete`。这是调度器知道「刚才发生了什么」的唯一途径：
+When `step` returns, the worker hands the outputs and the time to `Scheduler::complete`. This is the only way the scheduler learns what just happened:
 
-- **学习**：这个 batch 有多少行、多少 token、多少上下文，花了多少秒，代价模型据此更新（第 4 章）。
-- **写回**：每一步的输出写进对应的流。thinker 的一步写一个 token 进 `thinker.text`，写一页隐状态进 `thinker.hidden`；talker 的一步写一帧编码进 `talker.codes`；code2wav 的一步写一段 PCM 字节进 `code2wav.audio`。
-- **推进与归还**：读流的节点推进它在输入流上的游标；所有读者都不再需要的元素被丢弃，它们的页还给 arena。
-- **产生事件**：客户端读的流（`thinker.text` 和 `code2wav.audio`）上新写的元素，变成 `Output` 事件。所有节点都结束了，再加一个 `Finished`。
+- **Learn**: how many rows, tokens and positions of context the batch had, and how many seconds it took; the cost model updates on it (Chapter 4).
+- **Write back**: each step's output is written to its stream. A thinker step writes one token to `thinker.text` and one page of hidden state to `thinker.hidden`; a talker step writes one frame of codes to `talker.codes`; a code2wav step writes a piece of PCM bytes to `code2wav.audio`.
+- **Advance and give back**: a node that reads a stream moves its cursor on its input stream; the elements no reader needs any more are dropped, and their pages go back to the arena.
+- **Make events**: what was newly written on the streams the client reads (`thinker.text` and `code2wav.audio`) becomes `Output` events. When every node is over, a `Finished` follows. (The other events of `events.py` are `Failed`, a session that could not go on, and `Paused`, a stretch of a call's stream that is whole.)
 
-然后，worker 不回去睡觉，而是**马上自己调用一次调度器**，把这一步释放出来的工作排出去：thinker 刚写了一页隐状态，talker 就可能有了可跑的一步；talker 刚写了一帧编码，code2wav 就可能有了可解的窗口。没有一个中心循环每隔几毫秒醒来看看，下一轮由刚落地的 batch 立刻触发。
+Then the worker does not go back to sleep: it **calls the scheduler once itself, at once**, to send out the work this step set free. The thinker has just written a page of hidden state, so the talker may have a step it can take; the talker has just written a frame of codes, so code2wav may have a window it can decode. No central loop wakes every few milliseconds to look around: the next round is started by the batch that just landed.
 
-## 8 第六站：事件回到客户端
+## 8 Stop 6: events back to the client
 
-事件在 worker 线程上产生，客户端连接在事件循环线程上。中间只有一次跨线程：
+Events are made on a worker thread, and the client's connection lives on the event loop thread. There is exactly one thread crossing between them:
 
 ```text
-Scheduler 的事件
-  → Engine 的 on_events（worker 线程，持锁）
-  → loop.call_soon_threadsafe（一轮一次，不是一个 token 一次）
-  → Session.hear：放进这个会话的 asyncio 队列（事件循环线程）
-  → api._run 里的 async for：取出事件
-  → SSE 的一个 chunk
+the scheduler's events
+  → the engine's on_events (worker thread, lock held)
+  → loop.call_soon_threadsafe (once per round, not once per token)
+  → Session.hear: into the session's asyncio queue (event loop thread)
+  → async for in api._run: the event taken out
+  → one SSE chunk
 ```
 
-一轮里所有会话的所有事件，打包成一次 `call_soon_threadsafe`：一百个会话各出一个 token，事件循环只被唤醒一次。
+All the events of all sessions in a round go in one `call_soon_threadsafe`: if a hundred sessions each make a token, the event loop is woken once.
 
-`_run` 区分两种事件：`thinker.text` 上的 token 经过增量解码变成文字，作为语音的转写（`transcript`）发出；`code2wav.audio` 上的字节是 PCM，格式是 `wav` 时每段前面加一个 wav 头，base64 编码后发出。每个 chunk 带一个 `modality` 字段，标明它装的是文字还是声音，和 vLLM-Omni 的服务端一致，它们的 benchmark 客户端可以直接测 cesium。
+`_run` tells two kinds of event apart. Tokens on `thinker.text` are decoded incrementally into text and sent as the speech's transcript (`transcript`); bytes on `code2wav.audio` are PCM, and with format `wav` each piece gets a wav header of its own, then is sent base64-encoded. Every chunk carries a `modality` field saying whether it holds text or sound, as vLLM-Omni's server has it, so its benchmark client can measure cesium as it is.
 
-`Session` 在交出每个输出事件时还做一件事：拿这个位置的时钟时间和现在比，晚了就记一笔。会话结束时，这个数字写进日志。
+As `Session` hands over each output event it also compares the position's clock time with now, and counts the event if it is late. When the session ends, that count goes into the log.
 
-## 9 第七站：结束
+## 9 Stop 7: the end
 
-thinker 采到结束 token，它的节点结束，`thinker.text` 关闭；talker 读完 thinker 的隐状态、说完最后一帧，结束，`talker.codes` 关闭；code2wav 读到关闭的流，把剩下的帧解完，结束。三个节点都结束，调度器发出 `Finished`，把会话从自己的表里删掉，所有页归还 arena。
+The thinker samples its end token, its node is over, and `thinker.text` closes. The talker reads the last of the thinker's hidden states, says its last frame, and is over, and `talker.codes` closes. code2wav reads a closed stream, decodes the frames left, and is over. With all three nodes over, the scheduler emits `Finished`, deletes the session from its table and gives every page back to the arena.
 
-`Session` 读到 `Finished`，放开会话，在日志里留下一行（数值是示意）：
+`Session` reads `Finished`, lets go of the session and leaves one line in the log (the values here are illustrative):
 
 ```json
 {"session": 3, "request": "...", "pipeline": "qwen3-omni", "seconds": 2.481,
  "positions": 61, "late": 0, "slipped": 0, "ended": "finished"}
 ```
 
-客户端中途断开，走的是另一条路：`_run` 发现连接断了，`Session.close("aborted")` 调用 `engine.abort`，调度器把会话的页全部释放；如果它还有一步在某个 worker 上跑，那一步的输出回来时没有归宿，直接丢掉，它要写的页也一并归还。各个 stepper 在下一个 batch 之前收到 `end(session)`，丢掉为这个会话留的东西。
+A client that disconnects halfway takes another path: `_run` notices the connection is gone, and `Session.close("aborted")` calls `engine.abort`, which has the scheduler free all the session's pages. If one of its steps is still running on a worker, that step's output comes back with no home and is dropped, and the pages it was to write are given back too. Each stepper is told `end(session)` before its next batch, and drops what it kept for the session.
 
-`Session` 还有一个兜底：服务器只用弱引用持有会话，没有人再读一个会话时，它被回收，回收时也会放开它。一个没人听的会话不会一直占着 GPU。
+`Session` has one more safety net: the server holds its sessions only through weak references, so when nobody reads a session any more it is collected, and being collected lets go of it too. A session nobody listens to does not keep the GPU busy.
 
-## 10 沿途的时间
+## 10 Time along the way
 
-把这个回答画在时间轴上，大致是这样：
+On a timeline, the answer goes roughly like this:
 
-1. 第 0 毫秒：请求到达，会话打开，播放时钟定为 300 毫秒以后开始。
-2. thinker 处理 prompt。prompt 越长，这一步越久。
-3. thinker 写出第一个 token 和第一页隐状态。第一个文字 chunk 发出。
-4. talker 读到它需要的隐状态，处理自己的 prompt，开始一帧一帧生成编码。
-5. code2wav 拿到第一帧编码，用 `first=1` 的短窗口解出第一段声音。第一个音频 chunk 发出：这是**首音**。
-6. 此后三个模型交替前进，文字领先，声音跟在后面，每段声音都要在播放器播到它之前送达。
+1. At 0 ms the request arrives, the session opens, and the playback clock is set to start 300 ms later.
+2. The thinker reads the prompt. The longer the prompt, the longer this step.
+3. The thinker writes its first token and its first page of hidden state. The first text chunk goes out.
+4. The talker reads the hidden states it needs, reads its own prompt, and starts making codes a frame at a time.
+5. code2wav takes the first frame of codes and decodes the first piece of sound with a short `first=1` window. The first audio chunk goes out: this is the **first audio**.
+6. From then on the three models take turns: the text runs ahead, the sound follows, and every piece of sound has to arrive before the player reaches it.
 
-在 CPU 上用一个随机初始化的小模型跑一遍（本章代码篇的「跑一跑」），整个回答在几十毫秒内走完，可以清楚地看到文字先出、声音随后、声音的段落由短变长。在两张 H100 上服务真实的 Qwen3-Omni，16 个回答同时进来时，cesium 的首音是 0.14 秒，在 0.3 秒的播放时钟之内。
+Run once on a CPU with a small random model (the "run it" section of this chapter's code walkthrough), the whole answer takes about a tenth of a second, and you can see the text come first, the sound after it, and the pieces of sound grow from short to long. Serving the real Qwen3-Omni on two H100s with 16 answers coming in at once, cesium's first audio is at 0.14 seconds, inside the 0.3-second playback clock.
 
-## 11 对照：vLLM-Omni 和 SGLang-Omni 里的同一个回答
+## 11 Compared: the same answer in vLLM-Omni and SGLang-Omni
 
-在 vLLM-Omni 里，同一个回答要经过更多的边界：
+In vLLM-Omni the same answer crosses more boundaries:
 
-1. API 服务器把请求交给 `AsyncOmniEngine`，由 Orchestrator 负责它在各个阶段之间的路由。
-2. Orchestrator 把请求提交给 thinker 阶段。thinker 是一个独立的 EngineCore **进程**，通过 ZMQ 收发，进程里跑一个 vLLM 调度器的子类。
-3. 开启 `async_chunk` 时，Orchestrator 在请求到达时就给 talker 和 code2wav 阶段各提交一个占位请求，状态是 `WAITING_FOR_CHUNK`，不进入它们的调度器。
-4. thinker 每 decode 一步，就把隐状态经连接器送给 talker 阶段；单机默认的连接器经过共享内存，数据从显存到内存再到显存。
-5. talker 阶段的调度器看到 chunk 到了，才把请求放进自己的队列；talker 攒够一块编码，再经连接器送给 code2wav 阶段。
-6. 三个阶段的输出经 Orchestrator 排好序，回到 API 服务器。
+1. The API server hands the request to `AsyncOmniEngine`, whose Orchestrator routes it between the stages.
+2. The Orchestrator submits the request to the thinker stage. The thinker is an EngineCore **process** of its own, reached over ZMQ, running a subclass of vLLM's scheduler.
+3. With `async_chunk` on, the Orchestrator submits a placeholder request to the talker and code2wav stages as soon as the request arrives, in state `WAITING_FOR_CHUNK`, outside their schedulers.
+4. Every decode step of the thinker sends its hidden state through a connector to the talker stage; the default connector on one machine goes through shared memory, so the data moves from device memory to host memory and back.
+5. Only when the talker stage's scheduler sees a chunk arrive does it put the request in its queue; when the talker has a block of codes, it sends it through a connector to the code2wav stage.
+6. The three stages' outputs are put in order by the Orchestrator and go back to the API server.
 
-SGLang-Omni 的形状相近：一个 Coordinator 负责路由，Qwen3-Omni 的语音流水线默认是 7 个阶段，每个阶段一个进程、一个调度器；同一台机器上的阶段之间用 CUDA IPC 直接传张量，不经过内存。
+SGLang-Omni has a similar shape: a Coordinator routes, and Qwen3-Omni's speech pipeline defaults to 7 stages, each a process with a scheduler of its own; stages on the same machine pass tensors directly over CUDA IPC, without going through host memory.
 
-两者都做到了阶段之间的流式衔接，一个回答不必等上一个模型说完。不同在于决策的位置：一个回答在 vLLM-Omni 里经过三个调度器，每个调度器只看自己阶段的队列，它们之间通过「chunk 到了没有」耦合；在 cesium 里，三个模型的每一步都由同一个调度器决定，它在决定 thinker 下一步算谁的时候，看得见 code2wav 那边哪个会话的声音快要断了。
+Both stream between stages, so an answer does not wait for one model to finish before the next starts. What differs is where decisions are made. In vLLM-Omni an answer goes through three schedulers, each seeing only its own stage's queue, coupled only by whether a chunk has arrived. In cesium every step of the three models is decided by the same scheduler, which, while choosing what the thinker computes next, can see which session's sound is about to run dry on the code2wav side.
 
 | | vLLM-Omni | SGLang-Omni | cesium |
 |---|---|---|---|
-| 进程 | API、Orchestrator、每个阶段一个 EngineCore | Coordinator、每个阶段一个进程（可合并） | 一个进程 |
-| 调度器 | 每个阶段一个 | 每个阶段一个 | 一个 |
-| 模型之间的数据 | 连接器（单机默认共享内存） | 按位置选路，同机 CUDA IPC | 流里的页号，同一个 arena |
-| 下游何时开始 | chunk 到达，占位请求进入调度 | 部分启动（`enable_partial_start`） | 输入流上有了它要的位置 |
-| 截止时间 | 无 | 输出节流到墙上时间（`max_output_lead_ms`），调度不按截止时间 | 时钟给出，沿流水线继承 |
+| Processes | API, Orchestrator, an EngineCore per stage | Coordinator, a process per stage (can be merged) | One |
+| Schedulers | One per stage | One per stage | One |
+| Data between models | Connectors (shared memory by default on one machine) | Routed by placement, CUDA IPC on one machine | Page numbers in a stream, one arena |
+| When downstream starts | A chunk arrives and the placeholder request is scheduled | Partial start (`enable_partial_start`) | Its input stream has the positions it needs |
+| Deadlines | None | Output paced to wall-clock time (`max_output_lead_ms`); scheduling is not by deadline | Given by clocks, inherited along the pipeline |
 
-## 12 总结与测试题
+## 12 Summary and exercises
 
-### 12.1 课程总结
+### 12.1 Summary
 
-一个会说话的回答经过七站：HTTP 层把对话变成 token，翻译成流水线、提示词、采样参数、时钟和条件；`Session` 在回答开始前打开会话，门要么放行，要么以 503 拒绝且不留痕迹；调度器每一轮为每个 stepper 按截止时间装一个 batch；worker 在自己的 CUDA stream 上跑 `step`；`complete` 学习耗时、写回流、归还页、产生事件，然后由 worker 立刻触发下一轮；事件每轮一次跨回事件循环，变成 SSE；所有节点结束后会话结束，留下一行日志。talker 的提示词是等待 thinker 隐状态的占位符，播放器的时钟在请求到达时就定下，从此每个音频位置都有截止时间。和阶段式引擎相比，cesium 的一个回答只在一个进程里、由一个调度器决定每一步。
+A spoken answer makes seven stops. The HTTP layer turns the conversation into tokens, and `Served.chat` translates it into a pipeline, prompts, sampling, clocks and conds. `Session` opens the session before the answer begins, and the door either lets it in or refuses it with a 503, leaving nothing behind. In every round the scheduler packs one batch per stepper by deadline. A worker runs `step` on its own CUDA stream. `complete` learns the time, writes back to the streams, gives pages back and makes events, and then the worker starts the next round at once. Events cross back to the event loop once per round and become SSE. When every node is over the session ends and leaves one line in the log. The talker's prompt is placeholders waiting for the thinker's hidden states, and the player's clock is set when the request arrives, so from then on every audio position has a deadline. Compared with staged engines, every step of a cesium answer is decided in one process by one scheduler.
 
-### 12.2 测试题
+### 12.2 Exercises
 
-1. 为什么 `Session` 要在回答开始之前打开会话？如果先返回 200、再发现会话被拒绝，会怎样？
-2. 一个会说话的回答和一通全双工电话，门对它们的检查有什么不同？为什么？
-3. talker 的提示词为什么全是 `-1`？它什么时候才能开始第一步？
-4. code2wav 为什么可以有自己的 worker，而 talker 不行？
-5. 「worker 跑完一个 batch 就自己调用调度器」和「一个中心循环每隔 1 毫秒调度一次」相比，好在哪里？
-6. 一百个会话在同一轮里各出一个 token，事件循环被唤醒几次？为什么要这样设计？
-7. 在 vLLM-Omni 里，一个会说话的回答经过几个调度器？code2wav 阶段的调度器知道这个回答的播放时钟吗？
+1. Why does `Session` open the session before the answer begins? What would happen if the server first answered 200 and only then found the session refused?
+2. How do the door's checks differ for a spoken answer and for a full-duplex call? Why?
+3. Why is the talker's prompt all `-1`? When can it take its first step?
+4. Why may code2wav have a worker of its own while the talker may not?
+5. What does "a worker that finishes a batch calls the scheduler itself" gain over "a central loop schedules every millisecond"?
+6. A hundred sessions each make a token in the same round. How many times is the event loop woken? Why is it built this way?
+7. In vLLM-Omni, how many schedulers does a spoken answer pass through? Does the scheduler of the code2wav stage know the answer's playback clock?
 
-## 参考资料
+## References
 
-- [cesium `python/cesium/api.py`、`server.py`、`engine.py`](https://github.com/justkyriecai/cesium/tree/main/python/cesium)
-- [cesium `docs/serving/production.md`：服务器对外承诺什么](https://github.com/justkyriecai/cesium/blob/main/docs/serving/production.md)
-- [vLLM-Omni `docs/design/feature/async_chunk.md`：阶段之间的流式衔接](https://github.com/vllm-project/vllm-omni/blob/main/docs/design/feature/async_chunk.md)
-- [SGLang-Omni `docs/developer_reference/pipeline.md`：Coordinator 与阶段](https://github.com/sgl-project/sglang-omni/blob/main/docs/developer_reference/pipeline.md)
-- [OpenAI Chat Completions API：音频输出](https://platform.openai.com/docs/guides/audio)
+- [cesium `python/cesium/api.py`, `assembly.py`, `server.py`, `engine.py`](https://github.com/justkyriecai/cesium/tree/main/python/cesium)
+- [cesium `docs/serving/production.md`: what a server owes the outside](https://github.com/justkyriecai/cesium/blob/main/docs/serving/production.md)
+- [vLLM-Omni `docs/design/feature/async_chunk.md`: streaming between stages](https://github.com/vllm-project/vllm-omni/blob/main/docs/design/feature/async_chunk.md)
+- [SGLang-Omni `docs/developer_reference/pipeline.md`: the Coordinator and stages](https://github.com/sgl-project/sglang-omni/blob/main/docs/developer_reference/pipeline.md)
+- [OpenAI Chat Completions API: audio output](https://platform.openai.com/docs/guides/audio)

@@ -1,128 +1,128 @@
-# 第 5 章 具身智能与控制回路
+# Chapter 5 Embodied AI and Control Loops
 
-语音的时钟来自播放器，视频的时钟来自帧率，机器人的时钟来自电机。一台机械臂的控制器每 20 毫秒要执行一个动作，不会因为模型还没算完就停下来等；动作晚了，机器人要么僵住，要么抖动，要么撞到东西。
+The clock of speech comes from a player, the clock of video from its frame rate, and the clock of a robot from its motors. A robot arm's controller has to execute an action every 20 milliseconds, and it does not stop to wait for a model that has not finished; if an action is late, the robot freezes, jitters or hits something.
 
-这一章介绍视觉-语言-动作模型（VLA）和它们的控制回路。先交代清楚一件事：cesium 现在还不服务任何 VLA 模型。之所以在 Part I 讲它，是因为具身智能把「时钟」推到了最硬的形态，而且有一个语音和视频里不明显的特点：一个系统里往往同时有好几个不同频率的时钟。理解了它，就更容易理解为什么 cesium 把时钟放在数据结构里，而不是写进某个模型的特殊逻辑。
+This chapter introduces vision-language-action models (VLAs) and their control loops. One thing first: cesium does not serve any VLA today. The reason it is in Part I is that embodied AI pushes the clock to its hardest form, and has a feature that speech and video hide: one system often has several clocks at different rates at once. Once you understand it, it is easier to see why cesium puts the clock in its data structures rather than in some model's special logic.
 
-## 1 本章学习目标
+## 1 Learning objectives
 
-完成本章学习后，你将能够：
+After this chapter you will be able to:
 
-1. 说明 VLA 模型怎样把图像和指令变成动作，动作有哪几种表示方式。
-2. 解释动作块（action chunk）为什么能让慢的模型驱动快的控制回路。
-3. 区分同步执行和异步执行，说明实时动作块（RTC）解决了什么问题。
-4. 用流和时钟描述一个机器人控制回路，说出它的截止时间从哪里来。
-5. 说明调度策略在什么条件下才有意义：为什么多台相同的机器人共用一张卡时，截止时间优先几乎不比轮询好。
+1. Explain how a VLA turns images and an instruction into actions, and the ways actions are represented.
+2. Explain why action chunks let a slow model drive a fast control loop.
+3. Tell synchronous from asynchronous execution, and explain the problem real-time chunking (RTC) solves.
+4. Describe a robot's control loop with streams and clocks, and say where its deadlines come from.
+5. Explain when a scheduling policy matters at all: why earliest deadline first is hardly better than round robin when identical robots share a card.
 
-## 2 从语言模型到动作
+## 2 From language models to actions
 
-### 2.1 VLA
+### 2.1 VLAs
 
-**VLA**（vision-language-action）模型在一个视觉-语言模型的基础上加了动作输出：输入是摄像头的图像、机器人自身的状态（各关节的角度）和一句指令，比如「把杯子放到盘子上」，输出是机器人下一步要怎么动。
+A **VLA** (vision-language-action) model adds an action output to a vision-language model. Its input is the camera images, the robot's own state (the angles of its joints) and an instruction such as "put the cup on the plate"; its output is how the robot should move next.
 
-最早的做法把动作当作文字。RT-2 把每个动作维度离散成若干个区间，每个区间对应词表里的一个 token，模型像生成文字一样生成动作。OpenVLA 沿用了这个思路，7B 参数，每个动作维度 256 个区间。
+The earliest approach treated actions as text. RT-2 discretizes each dimension of an action into bins, each bin a token in the vocabulary, and the model generates actions as it would generate text. OpenVLA follows the same idea, with 7B parameters and 256 bins per action dimension.
 
-这样做的代价是速度。RT-2 的 55B 模型部署在云端的多块 TPU 上，通过网络调用，控制频率只有 1 到 3 Hz，5B 的版本约 5 Hz；OpenVLA 在一张 RTX 4090 上约 6 Hz。而灵巧的操作往往需要 50 Hz 甚至更高的控制频率。
+The price of this is speed. RT-2's 55B model was deployed on several cloud TPUs and called over the network, at a control rate of only 1 to 3 Hz; the 5B version ran at about 5 Hz. OpenVLA runs at about 6 Hz on an RTX 4090. Dexterous manipulation often needs a control rate of 50 Hz or more.
 
-### 2.2 动作块
+### 2.2 Action chunks
 
-解决办法是一次多预测几步。**动作块**（action chunk）让模型一次输出未来 H 步的动作，控制器按自己的频率一步一步执行，执行完之前再请模型预测下一块。模型的推理频率因此可以远低于控制频率。
+The fix is to predict several steps at once. With **action chunks**, the model outputs the actions for the next H steps in one go; the controller executes them one by one at its own rate, and asks the model for the next chunk before it has finished. The model's inference rate can then be far below the control rate.
 
-两个代表性的工作：
+Two representative works:
 
-- **ACT**（ALOHA 项目）：一个约 8,000 万参数的小模型，以 50 Hz 记录数据，一次预测 100 步的动作块，在一张 RTX 2080 Ti 上推理约 10 ms。它还会把相邻几块对同一时刻的预测加权平均（temporal ensembling），让动作更平滑。
-- **π0**：在一个视觉-语言模型上接一个约 3 亿参数的「动作专家」，用流匹配（第 4 章）生成连续的动作，而不是离散的 token。它一次生成 50 步的动作块，流匹配积分 10 步，在 RTX 4090 上推理约 73 ms，控制频率最高 50 Hz。执行 25 个动作，也就是 0.5 秒之后，再推理下一块。
+- **ACT** (from the ALOHA project): a small model of about 80 million parameters, trained on data recorded at 50 Hz, that predicts a chunk of 100 steps at a time, in about 10 ms on an RTX 2080 Ti. It also takes a weighted average of what neighbouring chunks predict for the same moment (temporal ensembling), which smooths the motion.
+- **π0**: a vision-language model with an "action expert" of about 300 million parameters attached, which generates continuous actions by flow matching (Chapter 4) rather than discrete tokens. It generates a chunk of 50 steps at a time, integrating the flow over 10 steps, in about 73 ms on an RTX 4090, for a control rate of up to 50 Hz. After executing 25 actions, that is 0.5 seconds, it infers the next chunk.
 
-π0 的结构值得多看一眼：一个大的视觉-语言模型读图像和指令，一个小的去噪网络生成动作。这和上一章的扩散模型、第 3 章的 Thinker-Talker 都是同一类形状：几个模型连成一条流水线，各自按自己的方式前进。
+π0's structure deserves a second look: a large vision-language model reads the images and the instruction, and a small denoising network generates the actions. That is the same shape as the diffusion models of the previous chapter and the Thinker-Talker of Chapter 3: several models joined in a pipeline, each advancing its own way.
 
-## 3 控制回路的时钟
+## 3 The clock of a control loop
 
-### 3.1 截止时间从哪里来
+### 3.1 Where deadlines come from
 
-控制器在 50 Hz 下每 20 ms 消费一个动作。设某一块动作在时刻 `start` 开始执行，第 p 个动作的执行时刻就是 `start + p / 50`。这和第 3 章播放器的式子一模一样，只是消费者从扬声器换成了电机。
+At 50 Hz a controller consumes an action every 20 ms. If a chunk of actions starts executing at time `start`, its p-th action is executed at `start + p / 50`. This is exactly the formula of Chapter 3's player, with the speaker replaced by a motor.
 
-动作块的截止时间也由此而来：如果当前这一块还剩 k 个动作没执行，下一块必须在 `k / 50` 秒内准备好，再减去一点余量。π0 执行 25 个动作后开始推理下一块，留给推理的时间就是剩下 25 个动作的 0.5 秒。
+A chunk's deadline follows from it: if the current chunk has k actions left to execute, the next chunk must be ready within `k / 50` seconds, less a little margin. π0 starts inferring the next chunk after executing 25 actions, so inference has the 0.5 seconds of the 25 actions that are left.
 
-### 3.2 同步执行与异步执行
+### 3.2 Synchronous and asynchronous execution
 
-最简单的做法是**同步**执行：一块执行完，机器人停下来，等模型算出下一块再继续。动作会一顿一顿的，而且停顿期间机器人对外界毫无反应。
+The simplest way is **synchronous** execution: when a chunk is done, the robot stops and waits for the model to compute the next one before going on. The motion comes in jerks, and while it is stopped the robot does not respond to the world at all.
 
-**异步**执行在执行当前块的同时推理下一块。问题出在接缝处：下一块是根据推理开始时的观测生成的，等它算完，机器人已经按旧块又走了几步，两块在衔接处可能对不上，动作会突然跳一下。
+**Asynchronous** execution infers the next chunk while the current one is executing. The trouble is at the seam: the next chunk was generated from the observation at the start of inference, and by the time it is ready the robot has taken a few more steps along the old chunk, so the two chunks may not meet at the seam and the motion jumps.
 
-Physical Intelligence 提出的**实时动作块**（Real-Time Chunking，RTC）解决了这个接缝问题：生成下一块时，把推理期间一定会执行完的那几个动作「冻结」成已知条件，让模型只「补画」剩下的部分，就像图像修补一样。它不需要重新训练模型。在 50 Hz 的控制频率下，即使推理延迟超过 300 ms，动作依然平滑（论文之外，Physical Intelligence 在[自己的网站](https://pi.website/research/real_time_chunking)上也介绍了这项工作）。VLASH、SmolVLA 等工作也在推理和执行解耦这个方向上做了尝试。
+**Real-Time Chunking** (RTC), from Physical Intelligence, solves the seam: when generating the next chunk, it freezes the actions that are certain to be executed during inference as known conditions, and has the model inpaint only the rest, as image inpainting does. It needs no retraining. At a control rate of 50 Hz the motion stays smooth even with more than 300 ms of inference delay (besides the paper, Physical Intelligence describes the work on [its own website](https://pi.website/research/real_time_chunking)). VLASH, SmolVLA and other works have also tried decoupling inference from execution.
 
 <div align="center">
-    <img src="./images/5-1-synchronous-and-asynchronous-execution.svg" alt="同步、异步与实时动作块的时间线" width="800">
-<p><em>图 1. 动作块的三种执行方式</em></p>
+    <img src="./images/5-1-synchronous-and-asynchronous-execution.svg" alt="Timelines of synchronous execution, asynchronous execution and real-time chunking" width="800">
+<p><em>Figure 1. Three ways to run action chunks</em></p>
 </div>
 
-RTC 带来的启示是：推理延迟不必为零，但必须是**可预期的**。只要知道下一块大约什么时候能算完，就能提前知道哪些动作要冻结。这和语音的「早到没有价值、晚到被听见」是同一个道理：要的是准时，不是越快越好。
+The lesson of RTC is that inference delay need not be zero, but it must be **predictable**. As long as you know roughly when the next chunk will be ready, you know in advance which actions to freeze. This is the same point as in speech, where coming early is worth nothing and coming late is heard: what is wanted is being on time, not being as fast as possible.
 
-### 3.3 多速率
+### 3.3 Several rates
 
-一个机器人系统里往往不止一个时钟。分层的系统会用一个大模型以 5 到 10 Hz 理解场景、规划子任务，再用一个小的动作网络以 50 到 200 Hz 生成动作；摄像头另有自己的帧率，力觉传感器的频率又不一样。每个时钟都给它下游的模型规定了截止时间，而这些截止时间的节奏各不相同。
+A robot system often has more than one clock. A hierarchical system uses a large model at 5 to 10 Hz to understand the scene and plan subtasks, and a small action network at 50 to 200 Hz to generate actions; the camera has a frame rate of its own, and a force sensor yet another rate. Each clock sets deadlines for the models downstream of it, and those deadlines come at different paces.
 
-## 4 推理系统的视角
+## 4 The view from an inference system
 
-### 4.1 一个机器人是一条流水线
+### 4.1 A robot is a pipeline
 
-用流和时钟来描述 π0 这样的系统：
+Described with streams and clocks, a system like π0 is:
 
-- 一条输入流：摄像头的图像，带着摄像头的时钟。
-- 一个节点：视觉-语言模型，读图像和指令。
-- 另一个节点：动作专家，固定步数地去噪，生成一块动作。
-- 一条输出流：动作，带着控制器的时钟，第 p 个动作的截止时间是它被执行的时刻。
+- An input stream: the camera's images, with the camera's clock.
+- A node: the vision-language model, which reads the images and the instruction.
+- Another node: the action expert, which denoises for a fixed number of steps to generate a chunk of actions.
+- An output stream: the actions, with the controller's clock; action p's deadline is the moment it is executed.
 
-输出流的时钟决定了动作专家每一步的截止时间，再往上游推，决定了视觉-语言模型的截止时间。这和 Qwen3-Omni 里播放器的时钟一路传到 thinker 是同一件事。把具身智能放进这套描述里，不需要任何新的数据结构。这正是 cesium 想要的性质：一个新领域应该是一条新的流水线，而不是调度器里的一个新分支。
+The output stream's clock sets the deadline of every step of the action expert, and, further upstream, the deadlines of the vision-language model. This is the same thing as the player's clock in Qwen3-Omni reaching all the way back to the thinker. Putting embodied AI into this description takes no new data structure. That is the property cesium wants: a new field should be a new pipeline, not a new branch in the scheduler.
 
-### 4.2 什么时候调度策略才有意义
+### 4.2 When a scheduling policy matters
 
-把很多台机器人的推理放到同一张卡上，看起来是截止时间优先（EDF）大显身手的地方。实际情况要复杂一些。Armory 这篇工作测了一个机器人集群：当所有机器人都一样（同一个模型、同样的控制频率、同样的任务节奏）时，EDF 和简单的轮询几乎没有差别，每分钟成功完成任务的次数是 62.67 对 60.00。
+Putting the inference of many robots on one card looks like the place where earliest deadline first (EDF) shines. In practice it is more subtle. Armory measured a fleet of robots: when every robot is the same (the same model, the same control rate, the same task rhythm), EDF and plain round robin are almost indistinguishable, at 62.67 against 60.00 tasks completed a minute.
 
-原因不难理解：所有机器人的截止时间以同样的节奏到来，轮询排出来的顺序和按截止时间排出来的顺序本来就差不多。调度策略要起作用，前提是**截止时间之间有差异**：有的急，有的不急；有的落后了，有的领先。异构的、多速率的系统才有这种差异，比如一个 5 Hz 的规划模型和一个 100 Hz 的动作网络共用一张卡，或者几种不同的机器人共用一个服务。
+The reason is not hard to see: every robot's deadlines come at the same pace, so the order round robin gives is roughly the order by deadline anyway. For a scheduling policy to make a difference, **the deadlines must differ**: some urgent and some not, some behind and some ahead. Heterogeneous, multi-rate systems have such differences, for example a 5 Hz planning model and a 100 Hz action network sharing a card, or several kinds of robot sharing one server.
 
-这个结论对语音同样成立，Part II 会反复用到：16 个同时到达、长度相同的回答，在开头那一刻截止时间完全一样，EDF 没有可比的。可一个 batch 装不下 16 个，先被服务的几个说出几个词，下一段声音的截止时间就推后了，没轮到的还一个字没说，差异就出来了；按截止时间排序，刚开始的那几个就先出声（Part II 第 4 章）。EDF 的价值来自差异，差异可以来自负载本身，也可以来自谁先被服务过。
+The same conclusion holds for speech, and Part II uses it again and again: 16 answers that arrive at once with the same length have exactly the same deadlines at the start, and EDF has nothing to compare. But a batch cannot hold all 16; the few served first say a few words, which pushes back the deadline of their next sound, while the ones not yet served have said nothing, and so the difference appears. Ordered by deadline, the ones that have just started speak first (Part II, Chapter 4). EDF's value comes from difference, and the difference can come from the load itself or from who has already been served.
 
-### 4.3 现状
+### 4.3 Where things stand
 
-服务 VLA 的推理系统还在早期。vLLM-Omni 把 π0、π0.5 和 GR00T 作为扩散模型来服务，提供了一个机器人策略的实时接口，在 GR00T 上支持 RTC；SGLang 的扩散运行时里也有 VLA 和 π0.5 的分段调度。cesium 目前不服务任何 VLA 模型。它的路线图把异构、多速率的 VLA 集群列为后面的方向，用来检验同一个调度器能不能不加分支地泛化到第三个领域。
+Inference systems that serve VLAs are still early. vLLM-Omni serves π0, π0.5 and GR00T as diffusion models, offers a real-time interface for robot policies, and supports RTC on GR00T; SGLang's diffusion runtime also has staged scheduling for VLAs and π0.5. cesium does not serve any VLA today. Its roadmap lists heterogeneous, multi-rate VLA fleets as a later direction, to test whether the same scheduler generalizes to a third field without adding a branch.
 
-## 5 三类模态的共同点
+## 5 What three modalities share
 
-把第 3 到第 5 章放在一起：
+Chapters 3 to 5 together:
 
-| 模态 | 时钟来自 | 典型频率 | 模型怎样前进 | 晚了意味着 |
+| Modality | Clock comes from | Typical rate | How the model advances | Late means |
 |---|---|---|---|---|
-| 语音输出 | 播放器 | 24 kHz 采样，12.5 帧/s | 自回归加窗口 | 听到卡顿或静音 |
-| 全双工通话 | 麦克风和播放器 | 12.5 帧/s，一拍 80 ms | 每拍一步 | 回应跟不上，对话断裂 |
-| 视频 | 播放 | 24 fps，按段交付 | 去噪加窗口 | 播放停下来等 |
-| 机器人 | 控制器 | 20 到 200 Hz | 自回归或去噪，按块 | 动作停顿、抖动或碰撞 |
+| Speech output | A player | 24 kHz samples, 12.5 frames/s | Autoregressive, then a window | A stutter or silence is heard |
+| Full-duplex call | A microphone and a player | 12.5 frames/s, a beat of 80 ms (MiniCPM-o: a second) | A step every beat | The answer falls behind; the conversation breaks |
+| Video | Playback | 24 fps, delivered in clips | Denoising, then a window | Playback stops to wait |
+| Robot | A controller | 20 to 200 Hz | Autoregressive or denoising, by chunks | The motion stops, jitters or collides |
 
-它们的共同点是一句话：**输出是一条带时钟的流，每个位置都有截止时间，早到没有价值，晚到有代价**。Part II 第 1 章会从这句话出发，推出 cesium 的整个设计。
+What they share fits in a sentence: **the output is a stream with a clock, every position has a deadline, coming early is worth nothing, and coming late has a cost.** Part II, Chapter 1 starts from this sentence and derives the whole design of cesium.
 
-## 6 总结与测试题
+## 6 Summary and exercises
 
-### 6.1 课程总结
+### 6.1 Summary
 
-VLA 模型把图像、机器人状态和指令变成动作，早期把动作当作文字 token，速度只有个位数的 Hz。动作块让模型一次预测未来多步，慢的模型也能驱动 50 Hz 的控制回路；ACT 和 π0 是两个代表。控制器是一个时钟，动作的截止时间就是它被执行的时刻；异步执行在执行当前块时推理下一块，RTC 用冻结加补画解决接缝问题，要求推理延迟可预期而不是为零。一个机器人系统里常有多个不同频率的时钟。用流和时钟描述机器人不需要新的数据结构。调度策略的价值来自截止时间之间的差异：相同的机器人共用一张卡时，EDF 几乎不比轮询好。cesium 目前不服务 VLA。
+A VLA turns images, the robot's state and an instruction into actions; the early ones treated actions as text tokens and ran at single-digit Hz. Action chunks let the model predict several future steps at once, so a slow model can drive a 50 Hz control loop; ACT and π0 are two representatives. A controller is a clock, and an action's deadline is the moment it is executed. Asynchronous execution infers the next chunk while the current one runs, and RTC solves the seam by freezing and inpainting, which asks for inference delay that is predictable rather than zero. A robot system often has several clocks at different rates. Describing a robot with streams and clocks needs no new data structure. A scheduling policy's value comes from differences between deadlines: when identical robots share a card, EDF is hardly better than round robin. cesium does not serve VLAs today.
 
-### 6.2 测试题
+### 6.2 Exercises
 
-1. RT-2 的 55B 模型以 1 到 3 Hz 运行。如果控制器要 50 Hz，动作块至少要多长？
-2. π0 每 0.5 秒推理一次，推理要 73 ms。它的「余量」是多少？为什么不等到动作快执行完了再推理？
-3. 同步执行和异步执行各有什么问题？RTC 冻结了哪些动作，为什么？
-4. 用流、节点和时钟画出一个「5 Hz 规划模型加 100 Hz 动作网络」的系统，标出每条流的时钟。
-5. 为什么相同的机器人共用一张卡时，EDF 几乎不比轮询好？什么样的集群会让两者差别变大？
-6. 第 3 到第 5 章的模态里，哪一种的截止时间来自输入，哪一种来自输出？
+1. RT-2's 55B model runs at 1 to 3 Hz. If the controller wants 50 Hz, how long must an action chunk be at least?
+2. π0 infers every 0.5 seconds, and inference takes 73 ms. What is its margin? Why not wait until the chunk is nearly done before inferring?
+3. What goes wrong with synchronous execution, and with asynchronous execution? Which actions does RTC freeze, and why?
+4. Draw a system of "a 5 Hz planning model plus a 100 Hz action network" with streams, nodes and clocks, and mark each stream's clock.
+5. Why is EDF hardly better than round robin when identical robots share a card? What kind of fleet makes the difference larger?
+6. Of the modalities in Chapters 3 to 5, which takes its deadlines from the input, and which from the output?
 
-## 参考资料
+## References
 
-- [RT-2: Vision-Language-Action Models Transfer Web Knowledge to Robotic Control（Brohan et al., 2023）](https://arxiv.org/abs/2307.15818)
-- [OpenVLA: An Open-Source Vision-Language-Action Model（Kim et al., 2024）](https://arxiv.org/abs/2406.09246)
-- [Learning Fine-Grained Bimanual Manipulation with Low-Cost Hardware（ACT / ALOHA，Zhao et al., 2023）](https://arxiv.org/abs/2304.13705)
-- [π0: A Vision-Language-Action Flow Model for General Robot Control（Black et al., 2024）](https://arxiv.org/abs/2410.24164)
-- [Real-Time Execution of Action Chunking Flow Policies（RTC，Black et al., 2025）](https://arxiv.org/abs/2506.07339)
-- [Real-Time Action Chunking（Physical Intelligence 研究页面）](https://pi.website/research/real_time_chunking)
-- [SmolVLA: A Vision-Language-Action Model for Affordable and Efficient Robotics（Shukor et al., 2025）](https://arxiv.org/abs/2506.01844)
-- [VLASH：推理与执行解耦的异步 VLA 推理（Tang et al., 2025）](https://arxiv.org/abs/2512.01031)
-- [Armory：机器人集群的推理调度（EDF 与轮询的对比）](https://arxiv.org/html/2608.00337v1)
+- [RT-2: Vision-Language-Action Models Transfer Web Knowledge to Robotic Control (Brohan et al., 2023)](https://arxiv.org/abs/2307.15818)
+- [OpenVLA: An Open-Source Vision-Language-Action Model (Kim et al., 2024)](https://arxiv.org/abs/2406.09246)
+- [Learning Fine-Grained Bimanual Manipulation with Low-Cost Hardware (ACT / ALOHA, Zhao et al., 2023)](https://arxiv.org/abs/2304.13705)
+- [π0: A Vision-Language-Action Flow Model for General Robot Control (Black et al., 2024)](https://arxiv.org/abs/2410.24164)
+- [Real-Time Execution of Action Chunking Flow Policies (RTC, Black et al., 2025)](https://arxiv.org/abs/2506.07339)
+- [Real-Time Action Chunking (Physical Intelligence research page)](https://pi.website/research/real_time_chunking)
+- [SmolVLA: A Vision-Language-Action Model for Affordable and Efficient Robotics (Shukor et al., 2025)](https://arxiv.org/abs/2506.01844)
+- [VLASH: asynchronous VLA inference that decouples inference from execution (Tang et al., 2025)](https://arxiv.org/abs/2512.01031)
+- [Armory: inference scheduling for robot fleets (EDF against round robin)](https://arxiv.org/html/2608.00337v1)

@@ -1,10 +1,11 @@
-"""页的三件事，跑在真实的 cesium 引擎上（CPU 即可）：前缀缓存、抢占、一页一页还回去。
+"""Three things about pages, on the real cesium engine (a CPU will do): the prefix cache, preemption, and pages
+going back one by one.
 
     pip install cesium-engine
     python pages.py
 
-count 和 two_nodes.py 里的是同一个：下一个 token 是上一个加一，一页 KV 装 4 个位置。
-arena 只有 2 个 chunk，一个 chunk 4 页，一共 8 页，小到一眼数得清。
+count is the same as in two_nodes.py: the next token is the last one plus one, and a page of KV holds 4 positions.
+The arena has only 2 chunks of 4 pages each, 8 pages in all, few enough to count at a glance.
 """
 
 import torch
@@ -32,7 +33,9 @@ class Counter(Stepper):
 
     def step(self, steps):
         for r in steps:
-            print(f"  会话 {r.session}  算 {len(r.tokens):>2} 个位置，从 {r.start:>2} 开始，页 {list(r.pages)}")
+            n = len(r.tokens)
+            positions = f"{n:>2} position{'s' if n > 1 else ' '}"
+            print(f"  session {r.session}  computes {positions} from {r.start:>2}, pages {list(r.pages)}")
         return [r.tokens[-1] + 1 if r.sample else None for r in steps]
 
 
@@ -48,18 +51,18 @@ def run(e: Engine) -> None:
         pass
 
 
-print("== 前缀缓存：第二个会话前 8 个 token 和第一个一样 ==")
+print("== prefix cache: the second session's first 8 tokens are the first's ==")
 e, counter = engine()
 p = pipeline.llm("count")
 e.open(p, {"count": ("tokens", [1, 2, 3, 4, 5, 6, 7, 8, 9])}, {"count": {"max_new": 1, "eos": []}})
 run(e)
-print(f"  第一个会话结束，空闲页 {e.core.available(counter.cls)} / 8：两页留在索引里")
+print(f"  the first session is over, free pages {e.core.available(counter.cls)} / 8: two stay in the index")
 e.open(p, {"count": ("tokens", [1, 2, 3, 4, 5, 6, 7, 8, 42])}, {"count": {"max_new": 1, "eos": []}})
 run(e)
 
-print("\n== 抢占：会话 1 要第 5 页，8 页全在用 ==")
+print("\n== preemption: session 1 needs a 5th page, and all 8 are in use ==")
 e, counter = engine()
 for first in (0, 100):
     e.open(p, {"count": ("tokens", list(range(first, first + 12)))}, {"count": {"max_new": 6, "eos": []}})
 run(e)
-print(f"  抢占了 {e.counts()['preemptions']} 次；空闲页 {e.core.available(counter.cls)} / 8")
+print(f"  preemptions {e.counts()['preemptions']}; free pages {e.core.available(counter.cls)} / 8")

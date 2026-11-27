@@ -1,35 +1,37 @@
-# 第 2 章 四个数据结构（代码走读）
+# Chapter 2 Four Data Structures (code walkthrough)
 
-上一章讲了流、stepper、页和流水线是什么。这一章读它们的源码。流、页、流水线三个 Rust 文件连同测试一共约 1,200 行，stepper 的接口是一个 161 行的 Python 文件；它们彼此独立：`stream.rs` 不认识 stepper，`page.rs` 不认识流，`pipeline.rs` 只有名字和编号。读完以后，我们用两个不做数学的 stepper 在真实的引擎上跑一条流水线，再看 mini-cesium 怎样用几十行 Python 写出同样的四个结构。
+The previous chapter explained what streams, steppers, pages and pipelines are. This chapter reads their source. The three Rust files for streams, pages and pipelines come to about 1,300 lines with their tests, and the stepper interface is a Python file of 179 lines. They are independent of one another: `stream.rs` knows nothing of steppers, `page.rs` knows nothing of streams, and `pipeline.rs` has only names and numbers. After reading them, we run a pipeline of two steppers that do no math on the real engine, and then look at how mini-cesium writes the same four structures in a few dozen lines of Python.
 
-本章的代码以 cesium `main` 分支为准。摘录会省略注释和测试，标为「节选」。
+The code in this chapter follows cesium's `main` branch. Excerpts leave out comments and tests where noted, and are marked "excerpt".
 
-## 1 本章学习目标
+## 1 Learning objectives
 
-完成本章学习后，你将能够：
+After this chapter you will be able to:
 
-1. 在 `core/src/stream.rs` 里找到时钟、有界缓冲、丢弃和截断的实现。
-2. 读懂 `Manifest` 的构造检查，以及调度器怎样把它翻译成 `Advance`。
-3. 说出 `page.rs` 里块的四种状态，追踪一次 `alloc` 和一次 `evict_one`。
-4. 用 `Pipeline.add` 构造一条流水线，并在 CPU 上跑通它。
-5. 说出 mini-cesium 对这四个结构做了哪些简化。
+1. Find the clock, the bounded buffer, dropping, closing and truncation in `core/src/stream.rs`.
+2. Read `Manifest`'s construction checks, how the core reads a manifest by name, and how it turns one into an `Advance`.
+3. Name the four states of a chunk in `page.rs`, and trace an `alloc` and an `evict_one`.
+4. Build a pipeline with `Pipeline.add` and run it on a CPU.
+5. Say what mini-cesium simplifies in these four structures.
 
-## 2 定位源码
+## 2 Finding the source
 
-| 文件 | 行数 | 内容 |
+| File | Lines | Contents |
 |---|---:|---|
-| `core/src/stream.rs` | 371 | `Clock`、`Payload`、`Element`、`Stream` |
-| `core/src/page.rs` | 587 | `Arena`：块、池、页类、引用计数、内容索引 |
-| `core/src/pipeline.rs` | 241 | `Node`、`Stream`（流水线里的名字和缓冲）、`Pipeline` |
-| `core/src/sched/mod.rs` | 1050 | `Advance`、`Manifest`、`StepKind` 等调度器共用的类型 |
-| `python/cesium/stepper.py` | 161 | Python 的 `Manifest`、`Binding`、`Stepper` |
-| `python/cesium/pipeline.py` | 243 | Python 的 `Pipeline` 和所有构造器 |
-| `python/cesium/arena.py` | 134 | 把 arena 的页类变成 torch 张量上的视图 |
+| `core/src/stream.rs` | 458 | `Clock`, `Payload`, `Element`, `Stream` |
+| `core/src/page.rs` | 584 | `Arena`: chunks, pools, page classes, reference counts, the content index |
+| `core/src/pipeline.rs` | 240 | `Node`, `Stream` (a name and a buffer in a pipeline), `Pipeline` |
+| `core/src/sched/mod.rs` | 1027 | `Advance`, `Manifest`, `StepKind` and the other types the scheduler shares |
+| `core/src/sched/node.rs` | 370 | `NodeState`: a node of a session, whichever way it advances |
+| `core/src/py.rs` | 895 | The pyo3 boundary, where a Python manifest is read into the scheduler's `Manifest` |
+| `python/cesium/stepper.py` | 179 | Python's `Manifest`, `Binding`, `Stepper` |
+| `python/cesium/pipeline.py` | 271 | Python's `Pipeline` and every builder |
+| `python/cesium/arena.py` | 144 | Turns the arena's page classes into views of a torch tensor |
 
-`stream.rs`、`page.rs`、`pipeline.rs` 的行数包括文件末尾的单元测试，调度器的测试则单独放在 `sched/tests.rs`。`core/src/lib.rs` 的文档注释把这几个模块一句话说完了：
+The line counts of `stream.rs`, `page.rs` and `pipeline.rs` include the unit tests at the end of each file (from lines 275, 392 and 183); the scheduler's tests live in files of their own (`sched/tests.rs`, `fed_tests.rs`, `stretch_tests.rs` and others). The doc comment of `core/src/lib.rs` says what these modules are in one line each:
 
 ```rust
-// core/src/lib.rs（节选）
+// core/src/lib.rs (excerpt)
 //! Four things and nothing else:
 //! - `page`:   memory is pages in one arena per device
 //! - `stream`: data flow is bounded, position-stamped channels
@@ -37,16 +39,19 @@
 //! - `sched`:  per-device scheduling of steps under deadlines and a cost model
 //!
 //! No device code lives here.  Execution happens in Python on top of these.
+//!
+//! Beside them, what the scheduler learns (`cost`: what a step takes) and what it tells (`count`: what it
+//! has seen, for whoever watches from outside).
 ```
 
-最后一句很重要：Rust 这边没有一行碰设备的代码。它决定跑什么，Python 去跑。
+The "no device code" line matters: not one line on the Rust side touches a device. Rust decides what runs, and Python runs it. Beside the four, `cost.rs` is the cost model (Chapter 4) and `count.rs` counts what was handed over and what came late.
 
-## 3 流：`stream.rs`
+## 3 Streams: `stream.rs`
 
-### 3.1 时钟和载荷
+### 3.1 Clocks and payloads
 
 ```rust
-// core/src/stream.rs（节选）
+// core/src/stream.rs (excerpt)
 pub struct Clock {
     /// Wall clock of position 0, nanoseconds.
     pub start_ns: u64,
@@ -76,12 +81,12 @@ pub struct Element {
 }
 ```
 
-时钟就是上一章的公式，时间用纳秒。`Payload::Pages` 带着页类和页号，这是流和 arena 之间唯一的联系：流只存编号，页的生死仍由 arena 的引用计数决定。
+The clock is the formula of the previous chapter, in nanoseconds. A clock that has not started (the `Clock(None, ...)` of a call's microphone) is held by the scheduler until the client first gives, and only then becomes one of these. `Payload::Pages` carries a page class and page numbers. It is the only link between streams and the arena: a stream stores only numbers, and whether a page lives is still decided by the arena's reference counts.
 
-### 3.2 有界缓冲
+### 3.2 The bounded buffer
 
 ```rust
-// core/src/stream.rs（节选）
+// core/src/stream.rs (excerpt)
 pub struct Stream {
     buf: VecDeque<Element>,
     /// Next position the producer writes.
@@ -93,8 +98,11 @@ pub struct Stream {
     keeps: Vec<u64>,
     /// Per consumer: done reading; it no longer holds anything back.
     released: Vec<bool>,
-    /// Where the stream closed: nothing more is appended.
-    closed: Option<u64>,
+    /// Where the stream closed, each time it did, in order: the stretches it came in end there.  It is
+    /// closed now when the last is its head.
+    ends: Vec<u64>,
+    /// It has ended: it is closed, and nothing opens it again.
+    over: bool,
     pub clock: Option<Clock>,
 }
 
@@ -112,7 +120,7 @@ impl Stream {
     }
 
     pub fn push(&mut self, payload: Payload, len: u64) -> Result<u64, Full> {
-        if self.closed.is_some() || len > self.credit() {
+        if self.over || len > self.credit() {
             return Err(Full);
         }
         let pos = self.head;
@@ -123,14 +131,14 @@ impl Stream {
 }
 ```
 
-每个读者三样东西：游标（`cursors`）、要保留的回看长度（`keeps`）、是否读完（`released`）。`tail` 是还在读的读者里最慢的那个；读完的读者不再拖住写者。`credit` 和 `push` 正是上一章的公式：余量不够，`push` 返回 `Full`，什么都不改。
+Each reader has three things: a cursor (`cursors`), the lookback it keeps (`keeps`), and whether it is done reading (`released`). `tail` is the slowest of the readers still reading; a reader that is done no longer holds the writer back. `credit` and `push` are exactly the formula of the previous chapter: without enough room, `push` returns `Full` and changes nothing. `push` refuses only a stream that has ended (`over`); a stream that is merely closed accepts the push, which opens it again (Section 3.4).
 
-调度器不会等到 `push` 失败才发现流满了。它在挑选能跑的节点时就检查这个节点要写的每条流还有没有余量，没有余量的节点这一轮根本不会被选上（第 4 章的 `runnable`）。
+The scheduler does not wait for a `push` to fail to find out a stream is full. When it picks the nodes that can run, it checks that every stream the node writes has room, and a node without room is not picked at all this round (`runnable`, Chapter 4).
 
-### 3.3 丢弃：所有读者都不再看的才丢
+### 3.3 Dropping: only what no reader looks at again
 
 ```rust
-// core/src/stream.rs（节选）
+// core/src/stream.rs (excerpt)
     pub fn advance(&mut self, consumer: usize, to: u64, keep: u64) -> Vec<Element> {
         assert!(to <= self.head && to >= self.cursors[consumer]);
         self.cursors[consumer] = to;
@@ -154,12 +162,37 @@ impl Stream {
     }
 ```
 
-读者前进时说明自己还要回看多少个位置（窗口节点的 `lookback`）。丢弃的界线是每个读者的「游标减回看」里最小的那个。被丢的元素作为返回值交给调用者：如果载荷是页，调度器就把这些页还给 arena。流不认识 arena，但它把「什么时候可以还」这件事说清楚了。
+When a reader moves forward, it says how many positions it still looks back over (a window node's `lookback`). The line below which elements are dropped is the smallest "cursor minus lookback" of all readers. The dropped elements are returned to the caller: if their payload is pages, the scheduler gives those pages back to the arena. The stream does not know the arena, but it says exactly when the pages can go back.
 
-### 3.4 截断
+### 3.4 Closing, stretches and ending
 
 ```rust
-// core/src/stream.rs（节选）
+// core/src/stream.rs (excerpt)
+    /// Nothing more comes, until something does: the stretch ends at the stream's head.
+    pub fn close(&mut self) {
+        if self.closed().is_none() {
+            self.ends.push(self.head);
+        }
+    }
+
+    /// Nothing more comes, ever: the stream has ended at its head.
+    pub fn end(&mut self) {
+        self.close();
+        self.over = true;
+    }
+
+    /// Where the stream closed, while it is closed: its head.
+    pub fn closed(&self) -> Option<u64> {
+        self.ends.last().copied().filter(|&e| e == self.head)
+    }
+```
+
+A stream does not store a "closed" flag. It stores the list of positions where it closed (`ends`), and it is closed exactly when the last of them is its head. A push moves the head past that position, so the stream is open again without anything being reset, and the old end stays in the list: a reader still behind the writer ends its stretch there. `end` is a close that nothing reopens. A node remembers which stretch it is reading by its index: `stretch_end(i)` says where the i-th stretch ended, if it has, and `stretches_by(pos)` how many stretches a reader at `pos` has read through, which is how a window that is rolled back finds where its current stretch began.
+
+### 3.5 Truncation
+
+```rust
+// core/src/stream.rs (excerpt)
     /// Drop everything from `pos` on.  An element straddling `pos` is dropped
     /// whole and the stream rewinds to its start.  Returns the dropped
     /// elements.
@@ -170,7 +203,10 @@ impl Stream {
             dropped.push(self.buf.pop_back().unwrap());
         }
         self.head = dropped.last().map_or(self.head.min(pos), |e| e.pos.min(pos));
-        self.closed = None;
+        // What closed at or after the cut closed something that is no longer there.
+        let head = self.head;
+        self.ends.retain(|&e| e < head);
+        self.over = false;
         for c in &mut self.cursors {
             *c = (*c).min(self.head);
         }
@@ -179,14 +215,14 @@ impl Stream {
     }
 ```
 
-从尾部往前弹，直到元素完全落在 `pos` 之前。跨过 `pos` 的元素整个丢掉，`head` 退回到它的起点；流重新打开；读过头的读者退回到新的 `head`。返回被丢的元素，同样是为了还页。截断一条流只改这条流，写者和下游的回滚是调度器沿着流水线做的（第 6 章的 `rewind.rs`）。
+It pops from the back until the element at the back lies wholly before `pos`. An element straddling `pos` is dropped whole, and `head` goes back to its start; the ends at or after the new head are forgotten, so the stream is open; readers that had read past it go back to the new `head`. The dropped elements are returned, again so their pages can be given back. Truncating a stream changes only that stream: rolling back its writer and the downstream is done by the scheduler along the pipeline (`rewind.rs`, Chapter 6), which first checks that every node it would roll back can be rolled back.
 
-## 4 Stepper：`stepper.py` 与 `sched/mod.rs`
+## 4 Steppers: `stepper.py`, `py.rs` and `sched/mod.rs`
 
-### 4.1 Python 的 Manifest
+### 4.1 Python's Manifest
 
 ```python
-# python/cesium/stepper.py（节选）
+# python/cesium/stepper.py (excerpt)
 @dataclass(frozen=True)
 class Manifest:
     name: str
@@ -204,7 +240,9 @@ class Manifest:
     budget: float | None = None
     emit: int = 0
     own_worker: bool = False
-    # ……还有 decode_steps、per_element、sliding_window、chunk_rows、chunk_tokens、position_rows、parallel
+    slots: int = 0
+    # ... and state_bytes_per_token, emit_extra, emit_beside, decode_steps, per_element, sliding_window,
+    # keep_prompt, chunk_rows, chunk_tokens, position_rows, parallel
 
     def __post_init__(self) -> None:
         if [self.autoregressive, self.stride > 0, self.num_inference_steps > 0].count(True) != 1:
@@ -215,12 +253,12 @@ class Manifest:
             raise ValueError(f"{self.name}'s first step ({self.first}) is longer than its stride ({self.stride})")
 ```
 
-`__post_init__` 用一行把「恰好一种前进方式」写成了检查：三个布尔值里恰好一个为真。窗口的两个附加参数只对窗口有意义，`first` 不能比 `stride` 长。
+`__post_init__` writes "exactly one way to advance" as a one-line check: of three booleans, exactly one is true. The two extra window parameters make sense only for a window, and `first` cannot be longer than `stride`. In the file each field carries a comment saying what it means; `stepper.py` is where a manifest's fields are documented.
 
-真实模型的 manifest 都很短。Qwen3-Omni 的 code2wav：
+The manifests of real models are short. Qwen3-Omni's code2wav:
 
 ```python
-# python/cesium/models/qwen3_omni.py（节选）
+# python/cesium/models/qwen3_omni.py (excerpt)
 class Code2Wav(Stepper):
     def __init__(self, model: str, chunk: int = 25, context: int = 25, first: int = 1):
         ...
@@ -235,14 +273,57 @@ class Code2Wav(Stepper):
         )
 ```
 
-一个窗口，每步最多 25 帧新编码加 25 帧左侧上下文，第一步 1 帧；它在自己的 worker 上跑，因为一个 25 帧的窗口比一步 decode 长得多，不应该挡住同一张卡上的 talker。PersonaPlex 的 Mimi 编码器则是 `stride=1`、`emit=CODEBOOKS * 4`：每步一帧，每帧的编码写进一页，交给 moshi。
+A window: each step takes at most 25 new frames of codes plus 25 frames of left context, and the first step takes 1. It runs on a worker of its own, because a 25-frame window is much longer than a decode step and should not hold up the talker on the same device. PersonaPlex's Mimi encoder is `stride=1`, `emit=CODEBOOKS * 4` and `slots=slots`: one frame a step, each frame's codes written into a page for moshi, and a fixed number of sessions, because it keeps each call's streaming state in a slot of its own.
 
-### 4.2 Rust 这边：`Advance`
+### 4.2 The core reads a manifest by name
 
-引擎注册 stepper 时，把 Python 的 manifest 翻译成 Rust 的 `Manifest`，前进方式变成一个枚举：
+When the engine registers a stepper, `PyScheduler.register` in `core/src/py.rs` reads the Python manifest field by field, by name:
 
 ```rust
-// core/src/sched/mod.rs（节选）
+// core/src/py.rs (excerpt)
+    /// Register a stepper by its manifest: any object that says what `cesium.stepper.Manifest` says, by the
+    /// same names.  What a manifest says in bytes the engine has made page classes of (`kv_class`,
+    /// `state_class`, `emit_class`), and `worker` is what runs it.  A field is read here by its name and
+    /// nowhere else on the way from the stepper: a new one is a field of the manifest, a field of the
+    /// scheduler's `Manifest`, and a name in the list below.
+    fn register(&mut self, manifest: &Bound<'_, PyAny>, kv_class: Option<usize>, ...) -> PyResult<usize> {
+        macro_rules! says {
+            ($($field:ident: $kind:ty),* $(,)?) => {
+                $(let $field: $kind = manifest.getattr(stringify!($field))?.extract()?;)*
+            };
+        }
+        says!(
+            name: String,
+            autoregressive: bool,
+            stride: u64,
+            lookback: u64,
+            first: u64,
+            num_inference_steps: u32,
+            // ... max_num_batched_tokens, max_batch_size, tokens_per_page, state_bytes_per_token,
+            // state_pages, period, budget, emit_extra, emit_beside, decode_steps, per_element,
+            // sliding_window, keep_prompt, chunk_rows, chunk_tokens, position_rows
+            slots: u32,
+        );
+        let advance = match (autoregressive, stride, num_inference_steps) {
+            (true, 0, 0) => Advance::Autoregressive,
+            (false, 1.., 0) => Advance::Window { stride, lookback, first },
+            (false, 0, 1..) => Advance::Denoise { num_inference_steps },
+            _ => return Err(PyValueError::new_err(format!(
+                "stepper {name} must advance one way: autoregressive, a stride or steps"
+            ))),
+        };
+        // ...
+    }
+```
+
+The `says!` macro turns each `name: type` into a `getattr` of the field of that name and a conversion to that type. There is no translation table between the two languages: a name in Python is the same name in Rust, and a new field is added in three places (the Python manifest, the Rust `Manifest`, this list). The fields given in bytes (`kv_page_bytes`, `state_pages`' page size, `emit`) are not read here: the engine has already made page classes of them and passes the class ids. The `match` checks the one-way rule again on the Rust side, so an object that is not a `cesium.stepper.Manifest` but has the same fields is held to it too.
+
+### 4.3 The Rust side: `Advance`
+
+The way to advance becomes an enum:
+
+```rust
+// core/src/sched/mod.rs (excerpt)
 pub enum Advance {
     /// One position a step, each sampled token the next one's input.  A node
     /// that reads a stream takes pages from it: one for every -1 of its
@@ -250,52 +331,67 @@ pub enum Advance {
     Autoregressive,
     /// Every step takes up to `stride` new positions of the node's input with
     /// `lookback` before them.  With `first`, the steps start at `first` and
-    /// grow with what came before (first, first, 2 first, ...) up to `stride`.
+    /// grow with what came before (first, first, 2 first, ...) up to `stride`:
+    /// a short first step for a reader that wants its first output soon.
     Window { stride: u64, lookback: u64, first: u64 },
     /// `steps` steps over resident state, then one output.  A node that reads
     /// a stream runs once it has closed, and every step sees all of it.
     Denoise { num_inference_steps: u32 },
 }
 
-/// Positions a window takes in its next step, having consumed `consumed`.
+/// Positions a window takes in its next step, having consumed `consumed` (see `Advance::Window`).
 pub fn window_step(stride: u64, first: u64, consumed: u64) -> u64 {
     if first == 0 { stride } else { consumed.max(first).min(stride) }
 }
 ```
 
-`window_step` 一行写完了窗口的增长：下一步取的位置数等于已经取过的总数，但不少于 `first`、不多于 `stride`。`first=1, stride=25` 时，依次是 1、1、2、4、8、16、25、25……每一步都让总数翻倍，直到封顶。
+`window_step` writes a window's growth in one line: the next step takes as many positions as have been taken so far, but no fewer than `first` and no more than `stride`. With `first=1, stride=25` that is 1, 1, 2, 4, 8, 16, 25, 25, ...: every step doubles the total until the cap.
 
-一个会话的每个节点，按它的前进方式有一个状态：
+Each node of a session has a state according to how it advances. That state lives in `sched/node.rs`:
 
 ```rust
-// core/src/sched/mod.rs（节选）
-enum NodeState {
+// core/src/sched/node.rs (excerpt)
+/// A node of a session.
+pub(super) struct NodeState(Way);
+
+/// The ways a node advances: each is a type, with what it keeps.
+enum Way {
     Autoregressive(Autoregressive),
     Window(Window),
     Denoise(Denoise),
 }
+```
 
+```rust
+// core/src/sched/mod.rs (excerpt)
 struct Autoregressive {
     tokens: Vec<i32>,
     num_computed_tokens: usize,
     pages: Vec<PageId>,
+    base: usize,
+    state: Vec<PageId>,
+    indexed: usize,
     hashes: Vec<u64>,
+    seed: u64,
     generated: u32,
+    sampling: SamplingParams,
     reading: Option<Reading>,
-    // ……
+    cut: bool,
+    cond: Option<Payload>,
+    done: bool,
 }
 
-struct Window { consumed: u64, cond: Option<Payload>, done: bool }
+struct Window { consumed: u64, stretch: u32, start: u64, cond: Option<Payload>, done: bool }
 
 struct Denoise { denoise_step: u32, pages: Vec<PageId>, cond: Option<Payload>, done: bool }
 ```
 
-自回归节点的状态和 vLLM 的 `Request` 很像：所有 token、已经算了多少（`num_computed_tokens`）、页表、每页的内容哈希。窗口节点只记读到了哪里。去噪节点记第几步和状态所在的页。调度器的各个部分（排序、装 batch、完成、回滚）对节点一视同仁，需要区分时就问这个枚举，而每种前进方式的具体做法写在它自己的文件里：`autoregressive.rs`、`window.rs`、`denoise.rs`。
+An autoregressive node's state looks much like vLLM's `Request`: all its tokens, how many have been computed (`num_computed_tokens`), its page table and where it starts (`base`, which moves up under a sliding window), and each page's content hash and the `seed` the chain starts from. A window node records how far it has read, and which stretch it is in and where that stretch began. A denoising node records its step and the pages of its state. `Way` is private to `node.rs`: the parts of the scheduler (ordering, packing batches, completion, rollback) hold a `NodeState` and call its methods (`runnable`, `rewindable`, `free`, ...), and a part that tried to branch on the way to advance would not compile. What each way does is written in its own file: `autoregressive.rs`, `window.rs`, `denoise.rs`.
 
-### 4.3 Stepper 的三个方法
+### 4.4 The three methods of a stepper
 
 ```python
-# python/cesium/stepper.py（节选）
+# python/cesium/stepper.py (excerpt)
 @dataclass
 class Binding:
     """What the engine hands a stepper at bind time."""
@@ -308,6 +404,8 @@ class Binding:
     state_page_bytes: int | None
     emit_class: int | None = None
     emit_page_bytes: int | None = None
+    #: The devices the stepper runs on, as this one sees them; one device is a group of one.
+    group: Group = field(default_factory=Group)
 
 
 class Stepper:
@@ -321,21 +419,23 @@ class Stepper:
 
         Returns one output per step: an int (sampled token) for autoregressive
         steps that sample, None for steps that produce nothing this step, or a
-        list of (payload, length) for produced elements.
+        list of (payload, length) for produced elements.  An autoregressive
+        step with a second output answers (token, elements), or (token,
+        elements, True) when the elements are the last of their stretch ...
         """
 
     def end(self, session: int) -> None:
         """The session is over (finished, failed or aborted): drop anything kept for it."""
 ```
 
-`Binding` 是引擎在 `bind` 时交给 stepper 的全部东西：设备、arena，以及引擎按 manifest 为它注册好的页类。一个语言模型在 `bind` 里做两件事：`arena.reserve(...)` 为权重钉一段连续的块，`arena.pages(kv_class, shape, dtype)` 拿到 KV 页的视图。此后它再也不向 PyTorch 要显存。
+`Binding` is everything the engine hands a stepper in `bind`: the device, the arena, the page classes the engine registered for it from its manifest, and the group of devices it runs on (one device is a group of one). A language model does two things in `bind`: `arena.reserve(...)` pins a contiguous run of chunks for its weights, and `arena.pages(kv_class, shape, dtype)` gives it a view of its KV pages. After that it never asks PyTorch for memory again.
 
-## 5 页：`page.rs`
+## 5 Pages: `page.rs`
 
-### 5.1 块的四种状态
+### 5.1 The four states of a chunk
 
 ```rust
-// core/src/page.rs（节选）
+// core/src/page.rs (excerpt)
 enum Chunk {
     Free,
     /// First chunk of a pinned run of `len` chunks.
@@ -368,12 +468,12 @@ pub struct Arena {
 }
 ```
 
-一块要么空着，要么是一段权重的开头或后续，要么是某个页类的 slab。整个 arena 就是这样一个数组，加上每个页类的空闲页列表和引用计数，再加上内容索引和它的 LRU 顺序。没有指针，没有链表，所有东西都是编号。
+A chunk is either free, the first or a later chunk of a run of weights, or a slab of some page class. The whole arena is one such array, plus each page class's list of free pages and its reference counts, plus the content index and its LRU order. There are no pointers and no linked lists: everything is a number.
 
-### 5.2 分配与归还
+### 5.2 Allocating and freeing
 
 ```rust
-// core/src/page.rs（节选）
+// core/src/page.rs (excerpt)
     /// Allocate `n` pages with refcount 1.  Fails without side effects.
     pub fn alloc(&mut self, class: ClassId, n: usize) -> Result<Vec<PageId>, OutOfMemory> {
         if self.available(class) < n {
@@ -391,23 +491,24 @@ pub struct Arena {
             let first = (chunk - base) * c.pages_per_chunk;
             c.free.extend((first..first + c.pages_per_chunk).rev());
         }
-        // ……从 free 尾部取 n 页，引用计数置 1，所在 slab 的 used 加一
+        // ... take n pages from the end of free, set their reference counts to 1, and add one to `used` of each slab
     }
 
     /// Drop one reference; the page returns to the free list at zero.
     pub fn free(&mut self, class: ClassId, page: PageId) {
-        // ……引用计数减一；到零时页回到类的空闲列表，所在 slab 的 used 减一
+        // ... subtract one from the reference count; at zero the page goes back to the class's free list,
+        // and `used` of its slab goes down by one
     }
 ```
 
-`alloc` 先看够不够：这个类的空闲页，加上池里的空闲块能切出的页。不够就 `reclaim` 一次，把 `used` 为零的 slab 还给池（它们可能属于别的类）；还不够就失败，而且失败时什么都没改。够的话，缺多少页就从池里取多少块切成页。
+`alloc` first checks whether there is enough: the class's free pages, plus the pages the pool's free chunks could be cut into. If not, it calls `reclaim` once, which returns slabs whose `used` is zero to the pool (they may belong to other classes); if there is still not enough, it fails, and a failure changes nothing. If there is enough, it takes as many chunks from the pool as it is short of and cuts them into pages.
 
-「失败时什么都没改」是调度器能放心试探的前提：它在装 batch 时一步一步地要页，要不到就停下或者抢占，不用回滚 arena 的状态。
+"A failure changes nothing" is what lets the scheduler try safely: while packing a batch it asks for pages step by step, and when it cannot get them it stops or preempts, without rolling back the arena's state. Beside it, `fits` answers whether several classes could each take so many pages at once without evicting anything; the door (Chapter 6) uses it to decide whether a session's memory is there before letting it in.
 
-### 5.3 内容索引与淘汰
+### 5.3 The content index and eviction
 
 ```rust
-// core/src/page.rs（节选）
+// core/src/page.rs (excerpt)
     /// Remember `pages` under `hash`.  The index takes its own reference.
     pub fn insert(&mut self, hash: u64, class: ClassId, pages: &[PageId]) {
         if self.index.contains_key(&hash) { return; }
@@ -431,14 +532,14 @@ pub struct Arena {
     }
 ```
 
-索引登记一页时自己拿一个引用，所以会话结束、归还自己的引用以后，这一页仍然活着，留给下一个前缀相同的会话。`evict_one` 按最近使用的顺序找第一条「只有索引还在引用」的记录，把它删掉，页的引用计数归零，回到空闲列表。正在被会话使用的页引用计数大于 1，不会被选中。
+When the index registers a page it takes a reference of its own, so after a session ends and gives back its references, the page stays alive for the next session with the same prefix. `evict_one` walks the entries in order of last use and takes the first one that "only the index still references", removes it, and its pages' reference counts reach zero and they go back to the free lists. Pages in use by a session have a reference count above 1 and are never chosen.
 
-调度器要页时用 `alloc_or_evict`：先 `alloc`，失败就 `evict_one` 一条再试，直到成功或者没有可淘汰的。前缀缓存因此不需要自己的容量参数：它就是 arena 里暂时没人要的那部分。
+When the scheduler needs pages it uses `alloc_or_evict`: it tries `alloc`, and on failure evicts one entry with `evict_one` and tries again, until it succeeds or nothing is left to evict. So prefix caching needs no capacity parameter of its own: it is the part of the arena nobody wants right now.
 
-## 6 流水线：`pipeline.py`
+## 6 Pipelines: `pipeline.py`
 
 ```python
-# python/cesium/pipeline.py（节选）
+# python/cesium/pipeline.py (excerpt)
     def add(self, stepper, *inputs, outputs, name=None, buffer=BUFFER):
         """A node `name` (the stepper's, unless said) that reads `inputs` and writes a stream per name in `outputs`,
         at most `buffer` positions ahead of its readers.  Returns the stream it writes, or a tuple of them."""
@@ -466,19 +567,19 @@ def personaplex(encoder="mimi_enc", lm="moshi", decoder="mimi_dec", buffer=64) -
     return p
 ```
 
-`add` 返回它新建的流，下一句 `add` 把这条流当输入，流水线就这样一句接一句写出来。PersonaPlex 的 `mic` 是 `p.input`：没有节点写它，客户端在通话中不断往里追加。它的缓冲是 64 帧：客户端最多领先编码器 64 帧，约 5 秒。
+`add` returns the streams it created, and the next `add` takes one of them as its input, so a pipeline is written one line after another. PersonaPlex's `mic` is a `p.input`: no node writes it, and the client keeps appending to it during the call. Its buffer is 64 frames: the client may run at most 64 frames ahead of the encoder, about 5 seconds. The model's own outputs keep the default buffer, because its first step is its system prompt, hundreds of positions, and a step must have room for all of them on every output.
 
-Python 的流水线在打开会话时变成一个字典交给 Rust（`to_dict`），Rust 的 `Pipeline::validate` 再检查一遍：每条流至多一个写者，没有重名，节点不重复读一条流，每个节点至少写一条流。
+When a session opens, the Python pipeline is handed to Rust as a dictionary (`to_dict`), and Rust's `Pipeline::validate` checks it again: the pipeline has a node; no stream has a zero buffer or shares another's name or has more than one writer; no node references a missing stream, reads one stream twice, writes nothing or writes one stream twice; every output exists; and there is no cycle (`topological`).
 
-## 7 跑一跑：两个不做数学的 stepper
+## 7 Running it: two steppers that do no math
 
-现在把四个结构放到一起。[`code/two_nodes.py`](../code/two_nodes.py) 定义了两个 stepper，它们和 cesium 自己测试里用的 `Counter`、`Tenfold` 是同一对：
+Now put the four structures together. [`code/two_nodes.py`](../code/two_nodes.py) defines two steppers, the same pair as `Counter` and `Tenfold` in cesium's own tests (`tests/engine/test_engine.py`):
 
-- `count`：自回归，下一个 token 是上一个加一。KV 一页 4 个位置。
-- `tenfold`：窗口，`stride=2`，把读到的 token 乘十。
+- `count`: autoregressive; the next token is the last one plus one. A KV page holds 4 positions.
+- `tenfold`: a window with `stride=2`; it multiplies the tokens it reads by ten.
 
 ```python
-# docs/zero-to-cesium/code/two_nodes.py（节选）
+# docs/zero-to-cesium/code/two_nodes.py (excerpt)
 class Counter(Stepper):
     manifest = Manifest(
         name="count",
@@ -510,13 +611,13 @@ class Tenfold(Stepper):
 engine = Engine("cpu", memory=8 * MB)
 engine.add(Counter())
 engine.add(Tenfold())
-p = pipeline.speech("count", "tenfold", buffer=2)  # count.text 最多领先 tenfold 两个位置
+p = pipeline.speech("count", "tenfold", buffer=2)  # count.text runs at most two positions ahead of tenfold
 engine.open(p, {"count": ("tokens", [1, 2, 3])}, {"count": {"max_new": 5, "eos": []}}, on_event=events.append)
 while engine.step():
     ...
 ```
 
-装好 cesium（Part 0.2）以后，CPU 上就能跑：
+With cesium installed (Part 0.2), it runs on a CPU:
 
 ```bash
 python docs/zero-to-cesium/code/two_nodes.py
@@ -542,78 +643,80 @@ Output(kind='output', session=1, stream='tenfold.audio', pos=4, len=1, payload=(
 Finished(kind='finished', session=1)
 ```
 
-逐行看，四个结构都在里面：
+Read line by line, all four structures are in it:
 
-- **页**：第 1 轮是 prompt，3 个 token 放进第 0 页。第 2 轮的 token 在位置 3，仍在第 0 页。第 4 轮到了位置 4，第 0 页满了，页表变成 `[0, 1]`。页号是调度器分配的，stepper 只是照着写。
-- **有界缓冲**：第 2 轮以后，`count.text` 里有两个位置（token 4 和 5），而 `tenfold` 一个都没读，余量为零。所以第 3 轮 `count` 没有被调度，只有 `tenfold` 读走了这两个位置。第 5 轮以后又满了，第 6 轮同样只有 `tenfold`。
-- **窗口**：`tenfold` 每次取 2 个新位置。第 4、5 轮之间 `count.text` 只有 1 个新位置，不够一个窗口，`tenfold` 就等着。
-- **关闭**：第 7 轮 `count` 生成了第 5 个 token（`max_new=5`），节点结束，`count.text` 关闭。第 8 轮 `tenfold` 读到关闭的流，把剩下的 1 个位置作为最后一步（`last=True`）处理掉。
+- **Pages**: tick 1 is the prompt; its 3 tokens go into page 0. Tick 2's token is at position 3, still in page 0. Tick 4 reaches position 4, page 0 is full, and the page table becomes `[0, 1]`. The page numbers are allocated by the scheduler; the stepper just writes where it is told.
+- **The bounded buffer**: after tick 2, `count.text` holds two positions (tokens 4 and 5), and `tenfold` has read none of them, so there is no credit left. That is why in tick 3 `count` is not scheduled and only `tenfold` runs, reading those two positions. After tick 5 the buffer is full again, and tick 6 is again `tenfold` alone.
+- **The window**: `tenfold` takes 2 new positions at a time. Between ticks 4 and 5, `count.text` has only 1 new position, less than a window, so `tenfold` waits.
+- **Closing**: in tick 7 `count` generates its 5th token (`max_new=5`), the node finishes, and `count.text` closes. In tick 8 `tenfold` reads the closed stream and processes the 1 remaining position as its last step (`last=True`).
 
-把 `buffer=2` 改成 `buffer=4` 再跑一次，`count` 就不会被挡住了，`tenfold` 会和 `count` 在同一轮里跑。这一轮的一个 batch 只属于一个 stepper，两个 stepper 的 batch 在同一轮里各自发出。
+Change `buffer=2` to `buffer=4` and run it again: `count` is no longer held back, and `tenfold` runs in the same tick as `count`. A batch belongs to one stepper, so in that tick each of the two steppers gets a batch of its own.
 
-## 8 mini-cesium：同样的四个结构
+## 8 mini-cesium: the same four structures
 
-mini-cesium（[`code/mini_cesium.py`](../code/mini_cesium.py)）的前四节就是这四个结构，总共不到 250 行。和真实代码对照：
+The first four sections of mini-cesium ([`code/mini_cesium.py`](../code/mini_cesium.py)) are these four structures, under 250 lines in all. Compared with the real code:
 
-| 结构 | mini-cesium | 简化了什么 |
+| Structure | mini-cesium | What it simplifies |
 |---|---|---|
-| 时钟 | `Clock(start, rate, lead)`，`time`、`deadline` | 秒而不是纳秒 |
-| 流 | `Stream`：`head`、`cursors`、`credit`、`push`、`close`、`truncate` | 一个元素一个位置；读过的不丢，所以没有 `keeps` 和 `drop_behind` |
-| 页 | `Arena`：`alloc`、`share`、`free`、`insert`、`lookup`、`evict_one` | 只有一个页类，没有块和 slab；淘汰按插入顺序而不是 LRU |
-| 内容哈希 | `block_keys`：一页链着前一页 | 起点只有 stepper 的名字，不含条件 |
-| stepper | `Manifest`、`Step`、`Stepper.step` | 只有自回归和窗口两种前进方式；多了一个 `seconds`，给虚拟时间用 |
-| 流水线 | `Pipeline`：`input`、`add`、`output`、`writer`、`readers`、`explain` | 流用名字（字符串）表示 |
+| Clock | `Clock(start, rate, lead)`, `time`, `deadline` | Seconds instead of nanoseconds; every clock has a start |
+| Stream | `Stream`: `head`, `cursors`, `credit`, `push`, `close`, `truncate` | One position per element; nothing read is dropped, so there is no `keeps` or `drop_behind`; a closed flag instead of stretches |
+| Pages | `Arena`: `alloc`, `share`, `free`, `insert`, `lookup`, `evict_one` | One page class, no chunks or slabs; eviction in insertion order instead of LRU |
+| Content hash | `block_keys`: each page chained to the one before | The chain starts from the stepper's name only, without conditions |
+| Stepper | `Manifest`, `Step`, `Stepper.step` | Only the autoregressive and window ways to advance; an extra `seconds`, for virtual time |
+| Pipeline | `Pipeline`: `input`, `add`, `output`, `writer`, `readers`, `explain` | Streams are names (strings) |
 
-最值得对照的是 `credit` 和 `truncate`：
+The two worth comparing most are `credit` and `truncate`:
 
 ```python
-# docs/zero-to-cesium/code/mini_cesium.py（节选）
+# docs/zero-to-cesium/code/mini_cesium.py (excerpt)
 class Stream:
     def credit(self) -> int:
-        """写者还能写几个位置：领先最慢的读者不能超过 buffer。"""
+        """How many positions the writer may still write: it may not be more than buffer ahead of the slowest reader."""
         return self.buffer - (self.head - min(self.cursors))
 
     def truncate(self, pos: int) -> None:
-        """从 pos 起全部丢掉：写者从 pos 重新写，读过头的读者退回 pos。"""
+        """Drop everything from pos on: the writer writes again from pos, and readers past it go back to pos."""
         del self.items[pos:]
         self.closed = False
         self.cursors = [min(c, pos) for c in self.cursors]
 ```
 
-和 Rust 版本是同一个公式、同一套语义，少了元素跨位置和页的归还。`Stepper.seconds` 是 mini-cesium 特有的：真实的 GPU 自己会花时间，mini-cesium 没有 GPU，引擎用它推进虚拟时钟。调度器看不见这个函数，只能像真实的 cesium 一样，从跑完的 batch 里学（第 4 章的代价模型）。
+They are the same formula and the same semantics as the Rust version, without elements that span positions and without giving pages back. `Stepper.seconds` is mini-cesium's own: a real GPU takes its own time, and mini-cesium has no GPU, so its engine uses this function to move a virtual clock. The scheduler cannot see the function; just as in the real cesium, it can only learn from the batches it has run (the cost model, Chapter 4).
 
-## 9 对照：vLLM 和 SGLang 的对应代码
+## 9 Comparison: the corresponding code in vLLM and SGLang
 
 | | vLLM | SGLang | cesium |
 |---|---|---|---|
-| 请求的状态 | `vllm/v1/request.py` 的 `Request` | `python/sglang/srt/managers/schedule_batch.py` 的 `Req` | `sched/mod.rs` 的 `NodeState`，一个会话每个节点一个 |
-| KV 的块 | `vllm/v1/core/block_pool.py` 的 `BlockPool` | `mem_cache/memory_pool.py` 的 token 池 | `page.rs` 的页类之一 |
-| 前缀缓存 | `kv_cache_utils.py` 的 `hash_block_tokens`，块哈希链 | `mem_cache/radix_cache.py` 的 radix tree | `page.rs` 的内容索引，块哈希链 |
-| 模型接口 | `nn.Module` 加 model runner | `nn.Module` 加 model runner | `Stepper` 的三个方法 |
-| 阶段之间 | vLLM-Omni 的 `OmniConnectorBase.put` / `get` | SGLang-Omni 的 `relay/` 与 `comm/router.py` | 流的元素 |
+| A request's state | `Request` in `vllm/v1/request.py` | `Req` in `python/sglang/srt/managers/schedule_batch.py` | `NodeState` in `sched/node.rs`, one per node of a session |
+| KV blocks | `BlockPool` in `vllm/v1/core/block_pool.py` | The token pool in `mem_cache/memory_pool.py` | One of the page classes of `page.rs` |
+| Prefix caching | `hash_block_tokens` in `kv_cache_utils.py`, a chain of block hashes | The radix tree in `mem_cache/radix_cache.py` | The content index of `page.rs`, a chain of block hashes |
+| Model interface | `nn.Module` plus a model runner | `nn.Module` plus a model runner | The three methods of `Stepper` |
+| Between stages | vLLM-Omni's `OmniConnectorBase.put` / `get` | SGLang-Omni's `relay/` and `comm/router.py` | Elements of a stream |
 
-vLLM 的块哈希链和 cesium 的内容索引是同一个思路：一块的哈希包含前一块的哈希，相同的哈希就是相同的前缀。SGLang 用 radix tree 做同一件事，粒度可以细到一个 token。cesium 选块哈希，是因为它的页本来就是固定大小的，而且同一个索引也要管非 KV 的页。
+vLLM's chain of block hashes and cesium's content index are the same idea: a block's hash includes the previous block's hash, so an equal hash means an equal prefix. SGLang does the same with a radix tree, at a granularity as fine as one token. cesium chooses block hashes because its pages are fixed-size anyway, and because the same index also has to manage pages that are not KV.
 
-## 10 总结与测试题
+## 10 Summary and quiz
 
-### 10.1 课程总结
+### 10.1 Summary
 
-`stream.rs` 用游标、回看和读完三组状态实现了有界缓冲：`credit` 是缓冲减去写者领先最慢读者的距离，丢弃的界线是每个读者的游标减回看中最小的那个，截断从尾部弹出元素并让读者退回。`Manifest` 用一行检查保证恰好一种前进方式，Rust 把它变成 `Advance` 枚举，每个节点按前进方式有一个状态。`page.rs` 的 arena 是一个块数组，块是空闲、权重或某个页类的 slab；`alloc` 失败时不改任何状态，`evict_one` 只淘汰只有索引持有的页。`Pipeline.add` 一句建一个节点和它写的流。两个不做数学的 stepper 在真实引擎上跑出了页表的增长、背压、窗口的等待和流的关闭。
+`stream.rs` implements the bounded buffer with three pieces of per-reader state, cursor, lookback and done: `credit` is the buffer minus how far the writer leads the slowest reader, elements are dropped below the smallest "cursor minus lookback" of all readers, and truncation pops elements from the back and moves readers back. A stream keeps the positions where it closed rather than a flag, so a push opens it again as a new stretch, and `end` closes it for good. `Manifest` guarantees exactly one way to advance with a one-line check; the core reads a manifest field by field by name in `py.rs`, checks the rule again and turns it into the `Advance` enum, and each node has a state by its way to advance, a `NodeState` whose way only `node.rs` knows. The arena of `page.rs` is an array of chunks, each free, part of the weights or a slab of a page class; `alloc` changes nothing when it fails, and `evict_one` evicts only pages that the index alone holds. `Pipeline.add` creates a node and the streams it writes in one line. Two steppers that do no math, on the real engine, showed the page table growing, back-pressure, a window waiting and a stream closing.
 
-### 10.2 测试题
+### 10.2 Quiz
 
-1. `Stream::tail` 为什么要跳过 `released` 的读者？如果不跳过会怎样？
-2. 一条流有两个读者，一个游标 20、回看 0，另一个游标 12、回看 4。`drop_behind` 会丢掉哪些位置之前的元素？
-3. `Arena::alloc` 在什么情况下会调用 `reclaim`？`reclaim` 为什么可能让一个类分到另一个类刚还回来的块？
-4. 在 `two_nodes.py` 里把 `tokens_per_page` 改成 2，第 2 轮和第 4 轮的页表会变成什么？
-5. 把 `two_nodes.py` 的 `stride` 改成 3、`buffer` 改成 2，会发生什么？`Pipeline` 能不能事先发现这个问题？
-6. vLLM 的 `Request` 和 cesium 的 `Autoregressive` 节点状态都有 `num_computed_tokens`。cesium 的一个会话为什么会有多个这样的状态？
+1. Why does `Stream::tail` skip readers that are `released`? What would happen if it did not?
+2. A stream has two readers: one with cursor 20 and lookback 0, the other with cursor 12 and lookback 4. Elements before which position does `drop_behind` drop?
+3. When does `Arena::alloc` call `reclaim`? Why can `reclaim` let one class get a chunk another class has just given back?
+4. In `two_nodes.py`, change `tokens_per_page` to 2. What do the page tables of tick 2 and tick 4 become?
+5. Change `two_nodes.py`'s `stride` to 3 and `buffer` to 2. What happens? Can `Pipeline` find the problem in advance?
+6. vLLM's `Request` and cesium's `Autoregressive` node state both have `num_computed_tokens`. Why can one cesium session have several such states?
+7. A stream closes at position 8, and the writer then pushes 2 more positions. What do `closed()` and `stretch_end(0)` return, and why does a reader still at position 5 need the second?
 
-## 参考资料
+## References
 
 - [cesium `core/src/stream.rs`](https://github.com/justkyriecai/cesium/blob/main/core/src/stream.rs)
 - [cesium `core/src/page.rs`](https://github.com/justkyriecai/cesium/blob/main/core/src/page.rs)
+- [cesium `core/src/sched/node.rs`](https://github.com/justkyriecai/cesium/blob/main/core/src/sched/node.rs)
 - [cesium `python/cesium/stepper.py`](https://github.com/justkyriecai/cesium/blob/main/python/cesium/stepper.py)
 - [cesium `python/cesium/pipeline.py`](https://github.com/justkyriecai/cesium/blob/main/python/cesium/pipeline.py)
-- [vLLM `vllm/v1/core/block_pool.py` 与 `kv_cache_utils.py`](https://github.com/vllm-project/vllm/tree/main/vllm/v1/core)
+- [vLLM `vllm/v1/core/block_pool.py` and `kv_cache_utils.py`](https://github.com/vllm-project/vllm/tree/main/vllm/v1/core)
 - [SGLang `python/sglang/srt/mem_cache/radix_cache.py`](https://github.com/sgl-project/sglang/blob/main/python/sglang/srt/mem_cache/radix_cache.py)

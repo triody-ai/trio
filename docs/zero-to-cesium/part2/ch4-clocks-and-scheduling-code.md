@@ -1,32 +1,35 @@
-# 第 4 章 时钟与调度（代码走读）
+# Chapter 4 Clocks and Scheduling (Code Walkthrough)
 
-这一章读调度器的核心：截止时间怎样算（`deadline.rs`），一轮怎样排序、装 batch、攒批（`tick.rs`），代价怎样学（`cost.rs`）。这三个文件加起来不到 1,000 行，却是 cesium 和上一代引擎不同的地方。
+This chapter reads the core of the scheduler: how deadlines are worked out (`deadline.rs`), how one round orders, packs and holds (`tick.rs`), and how cost is learned (`cost.rs`). The three files come to under 1,000 lines together, and they are where cesium differs from the engines before it.
 
-读完以后，我们在真实的调度器上跑两个小实验：一个看截止时间优先，一个看攒批。最后看 mini-cesium 怎样用几十行写出同样的逻辑。
+After reading them we run two small experiments on the real scheduler: one on earliest deadline first, one on holding a batch. Last, we look at how mini-cesium writes the same logic in a few dozen lines.
 
-## 1 本章学习目标
+## 1 Learning objectives
 
-完成本章学习后，你将能够：
+After this chapter you will be able to:
 
-1. 读懂 `period`、`deadline`、`due`、`after_batch` 四个函数，手算一个节点的截止时间。
-2. 读懂 `candidates` 的排序键，以及 chunk 和单个位置分开的 stepper 的特殊排序。
-3. 读懂 `pack`：三个上限、`left_out`、攒批的两个条件和 `starts_by`。
-4. 读懂 `CostModel::update` 的方向遗忘，以及 `as_run` 怎样消掉台阶。
-5. 在真实的调度器上观察截止时间优先和攒批，并在 mini-cesium 里找到它们的对应。
+1. Read the four functions `period`, `deadline`, `due` and `after_batch`, and work out a node's deadline by hand.
+2. Read the sort key of `candidates`, and the extra ordering of a stepper that runs chunks apart from single positions.
+3. Read `pack`: the three limits, `left_out`, the two conditions for holding and `starts_by`.
+4. Read the directional forgetting of `CostModel::update`, and how `as_run` removes staircases.
+5. Watch earliest deadline first and holding on the real scheduler, and find their counterparts in mini-cesium.
 
-## 2 定位源码
+## 2 Where the code is
 
-| 文件 | 行数 | 内容 |
+| File | Lines | What is in it |
 |---|---:|---|
-| `core/src/sched/deadline.rs` | 144 | 周期、截止时间的双向继承、`after_batch` |
-| `core/src/sched/tick.rs` | 434 | `schedule`、`candidates`、`left_out`、`starts_by`、`pack`、`ahead` |
-| `core/src/cost.rs` | 357 | `Resource`、特征、带方向遗忘的递推最小二乘 |
-| `core/src/sched/mod.rs` | 1050 | `HOLD_GUARD_NS`、`PROGRAM_ALLOWANCE`、`StepperState::as_run`、`program` |
-| `core/src/sched/tests.rs` | | `deadlines_order_the_batch`、`deadline_propagates_upstream` 等 |
+| `core/src/sched/deadline.rs` | 84 | The period, deadlines inherited both ways, `after_batch` |
+| `core/src/sched/tick.rs` | 393 | `schedule`, `candidates`, `left_out`, `starts_by`, `pack`, `ahead` |
+| `core/src/sched/node.rs` | 370 | `NodeState`: what a node of each way to advance answers (`batches_after`, `out_of`, `in_of`, ...) |
+| `core/src/cost.rs` | 356 | `Resource`, the features, recursive least squares with directional forgetting |
+| `core/src/sched/mod.rs` | 1027 | `HOLD_GUARD_NS`, `PROGRAM_ALLOWANCE`, `StepperState::as_run`, `program` |
+| `core/src/sched/tests.rs` | 1573 | `deadlines_order_the_batch`, `deadline_propagates_upstream` and others |
 
-## 3 截止时间：`deadline.rs`
+`deadline.rs` and `tick.rs` never look at how a node advances. They hold a `NodeState` and ask it; `node.rs` is the one file that knows which way a node advances, and passes each question to `autoregressive.rs`, `window.rs` or `denoise.rs`.
 
-### 3.1 周期
+## 3 Deadlines: `deadline.rs`
+
+### 3.1 The period
 
 ```rust
 // core/src/sched/deadline.rs
@@ -38,15 +41,19 @@
             .period
             .or_else(|| {
                 let rows = self.sessions.len().max(1) as u64;
-                s.predict(Resource { rows, tokens: rows, ..Default::default() })
+                s.predict(Resource {
+                    rows,
+                    tokens: rows,
+                    ..Default::default()
+                })
             })
             .unwrap_or(0.0)
     }
 ```
 
-承诺的 `period` 优先；没有时，假设这一步里每个活着的会话都有一行、每行一个 token，问代价模型；代价模型还不会预测时，是 0。用「所有会话各一行」而不是「这个 batch 实际有几行」，是为了打破循环：截止时间决定 batch 里有谁，batch 里有谁又决定一步多久；固定用满载的估计，截止时间就不依赖于还没装好的 batch。
+A promised `period` comes first. Without one, the cost model is asked about a step with one row for every live session and one token a row; while the cost model cannot predict yet, the period is 0. "One row for every session", rather than "the rows this batch actually has", breaks a loop: deadlines decide who is in the batch, and who is in the batch decides how long a step takes. With the full-load estimate fixed, deadlines do not depend on a batch that has not been packed yet.
 
-### 3.2 双向继承
+### 3.2 Inheriting both ways
 
 ```rust
 // core/src/sched/deadline.rs
@@ -64,7 +71,9 @@
                 for m in session.pipeline.downstream(n) {
                     let period = (self.period(session.steppers[m]) * 1e9) as u64;
                     let out = self.out_of(session, m, pos);
-                    let dm = self.due(session, m, out, way).map(|dm| dm.saturating_sub(period));
+                    let dm = self
+                        .due(session, m, out, way)
+                        .map(|dm| dm.saturating_sub(period));
                     d = earliest(d, dm);
                 }
             }
@@ -83,55 +92,72 @@
     }
 ```
 
-两个方向都从节点自己的主输出流开始：这条流有时钟，`deadline_of` 就给出 `time(pos) - lead`，没有就是 `None`。
+Both directions start at the node's own main output stream: if that stream has a clock, `deadline_of` gives `time(pos) - lead`; if not, `None`.
 
-- **往下游**（`Down`）：对每个读者 m，`out_of` 算出位置 pos 会进入 m 的哪个输出位置，递归求 m 产出它的截止时间，再减去 m 的周期。
-- **往上游**（`Up`）：对节点读的每条输入流，`in_of` 算出产出 pos 的那一步要读的输入位置 q。输入流有时钟（麦克风），它就有截止时间；输入流有写者，再递归往上找。
+- **Downstream** (`Down`): for every reader m, `out_of` works out which of m's output positions pos goes into, the deadline for m to make it is found recursively, and m's period is taken off.
+- **Upstream** (`Up`): for every input stream of the node, `in_of` works out the input position q that the step making pos reads. If the input stream has a clock (a microphone), q has a deadline of its own; if the stream has a writer, the walk carries on up from it.
 
-`earliest` 把 `None` 当作无穷远，所以没有时钟的分支不会影响结果。每个方向只沿一个方向走，递归在流水线的端点处停下，不会绕回来。
+`earliest` treats `None` as infinitely far away, so a branch with no clock does not change the result. Each walk goes in one direction only, so the recursion stops at the ends of the pipeline and never loops back.
 
-`out_of` 和 `in_of` 是前进方式知道、调度器其余部分不知道的东西：窗口读者把位置映射到包含它的那一步，一个位置一步的自回归读者（talker）一一对应，减去它 prompt 里占位符的偏移。举两个例子。Qwen3-Omni 的 talker 一个位置一个 token，提示词里有 w 个占位符（`warmup`），prompt 那一步读完前 w 个 thinker 位置、交出第 0 帧编码，之后每读一个位置交出一帧：thinker 的位置 pos 进入 talker 的输出位置 `pos − (w − 1)`，前 w 个都进第 0 帧。code2wav 是窗口，按它到目前为止的比例换算（`window_out`）：读过 c 帧编码、写了 h 个音频位置，就当作每 `stride` 帧编码写 `h / ⌈c / stride⌉` 个位置，编码帧 pos 进入音频位置 `⌊pos / stride⌋ × h / ⌈c / stride⌉`。第一步之前 h 为 0，每一帧编码都映射到音频的第 0 个位置：第一段声音出来之前，talker 的每一帧都和第一段声音一样急。
+`out_of` and `in_of` are what a way to advance knows and the rest of the scheduler does not. `deadline.rs` hands both to the node (`session.nodes[m].out_of(spec, main, pos)`), and `NodeState` in `node.rs` passes them on to the node's way:
 
-### 3.3 还要再跑几批
+- **A window** (`window.rs`) converts by the ratio it has kept so far. Having read c frames of codes and written h positions of audio, it counts `h / ⌈c / stride⌉` positions for every `stride` frames, and frame pos goes into audio position `⌊pos / stride⌋ × h / ⌈c / stride⌉`. Before the first step h is 0, so every frame maps to audio position 0: until the first chunk of audio is out, every talker frame is as urgent as that first chunk.
+- **An autoregressive node that takes one position a step** (`per_element == 1`, `autoregressive.rs`), such as Qwen3-Omni's talker, has w placeholders in its prompt (`warmup`). The prompt step reads the first w thinker positions and gives frame 0 of codes, and every position read after that gives one frame. So thinker position pos goes into talker output position `pos − (w − 1)`, and the first w all go into frame 0.
+- **An autoregressive node that takes a whole element and says its piece** (`per_element != 1`), such as MiniCPM-o's backbone, puts an element into the output it makes next: `main.head()`.
+- **A denoiser** makes one output, position 0.
+
+### 3.3 Batches still to run
 
 ```rust
 // core/src/sched/deadline.rs
     pub(super) fn after_batch(&self, session: &Session, n: usize) -> u64 {
         let spec = &self.steppers[session.steppers[n]].spec;
-        let more = match (&session.nodes[n], spec.advance) {
-            (NodeState::Denoise(Denoise { denoise_step, .. }), Advance::Denoise { num_inference_steps }) => {
-                num_inference_steps.saturating_sub(denoise_step + 1) as u64
-            }
-            (NodeState::Autoregressive(Autoregressive { tokens, num_computed_tokens, .. }), _) => {
-                (tokens.len().saturating_sub(*num_computed_tokens) as u64)
-                    .div_ceil(spec.max_num_batched_tokens.max(1) as u64)
-                    .saturating_sub(1)
-            }
-            _ => 0,
-        };
-        more * (self.period(session.steppers[n]) * 1e9) as u64
+        session.nodes[n].batches_after(spec) * (self.period(session.steppers[n]) * 1e9) as u64
     }
 ```
 
-去噪节点：总步数减去已走的步数再减一（这一步本身）。自回归节点：还没算的 token 能切成几段，减一。乘上周期，就是下一批要比产出的截止时间提前多少。一个 decode 中的自回归节点没算的 token 只有一个，`more` 是 0。
-
-### 3.4 测试：一个窗口的截止时间传给它的写者
-
-`sched/tests.rs` 里的 `deadline_propagates_upstream` 手工搭了一个两节点的会话：一个自回归节点写一条 `buffer=4` 的流，一个 `stride=2` 的窗口读它，窗口的输出流有一个 `start=0, rate=1` 的时钟（第 p 个位置在第 p 秒），窗口的周期是 10 毫秒，已经读过 2 个位置：
+`after_batch` multiplies the batches the node still runs after this one by the period. How many batches that is, the node says for itself:
 
 ```rust
-// core/src/sched/tests.rs（节选）
+// core/src/sched/autoregressive.rs
+    pub(super) fn batches_after(&self, spec: &Manifest) -> u64 {
+        (self.tokens.len().saturating_sub(self.num_computed_tokens) as u64)
+            .div_ceil(spec.max_num_batched_tokens.max(1) as u64)
+            .saturating_sub(1)
+    }
+```
+
+```rust
+// core/src/sched/denoise.rs
+    pub(super) fn batches_after(&self, spec: &Manifest) -> u64 {
+        match spec.advance {
+            Advance::Denoise {
+                num_inference_steps,
+            } => num_inference_steps.saturating_sub(self.denoise_step + 1) as u64,
+            _ => 0,
+        }
+    }
+```
+
+A denoising node: the total steps less the steps taken less one (this step itself). An autoregressive node: the number of chunks its uncomputed tokens can be cut into, less one. A window: 0. Times the period, that is how much earlier than the output's deadline the next batch is due. An autoregressive node in decode has one uncomputed token, so its count is 0.
+
+### 3.4 A test: a window's deadline passed to its writer
+
+`deadline_propagates_upstream` in `sched/tests.rs` builds a two-node session by hand: an autoregressive node writes a stream with `buffer=4`, a window with `stride=2` reads it, and the window's output stream has a clock with `start=0, rate=1` (position p is due at second p). The window's period is 10 milliseconds, and it has read 2 positions:
+
+```rust
+// core/src/sched/tests.rs (excerpt)
     // Token 2 goes to the window's step 1, whose output starts at position 2 -> 2 s.
     assert_eq!(s.deadline(&session, 0, 2), Some(2_000_000_000 - 10_000_000));
     assert_eq!(s.deadline(&session, 0, 3), Some(2_000_000_000 - 10_000_000));
     assert_eq!(s.deadline(&session, 0, 4), Some(4_000_000_000 - 10_000_000));
 ```
 
-自回归节点的第 2、3 个 token 进入窗口的第 1 步，那一步产出位置 2，在第 2 秒播放；减去窗口的 10 毫秒，就是 1.99 秒。第 4 个 token 进入窗口的第 2 步，产出位置 4，3.99 秒。窗口把两个 token 打包成一步，所以它们共享一个截止时间。
+Tokens 2 and 3 of the autoregressive node go into the window's step 1, which makes position 2, played at second 2; less the window's 10 milliseconds, the deadline is 1.99 seconds. Token 4 goes into the window's step 2, which makes position 4: 3.99 seconds. The window packs two tokens into one step, so they share a deadline.
 
-## 4 一轮：`tick.rs`
+## 4 One round: `tick.rs`
 
-### 4.1 排序
+### 4.1 Ordering
 
 ```rust
 // core/src/sched/tick.rs
@@ -139,9 +165,13 @@
         let mut cands = Vec::new();
         for &id in &self.order {
             let session = &self.sessions[&id];
-            if session.failed { continue; }
+            if session.failed {
+                continue;
+            }
             for (n, node) in session.pipeline.nodes.iter().enumerate() {
-                if session.steppers[n] != stepper || !self.runnable(session, n) { continue; }
+                if session.steppers[n] != stepper || !self.runnable(session, n) {
+                    continue;
+                }
                 let pos = session.streams[node.outputs[0]].head();
                 let d = self
                     .deadline(session, n, pos)
@@ -161,15 +191,22 @@
     }
 ```
 
-排序键是一个四元组：`(下一批的截止时间, 进门的时刻, 会话, 节点)`。没有截止时间的是 `u64::MAX`，自然排在最后；截止时间相同的按进门先后。`sort_unstable` 对元组按字典序排，一行就是 EDF。
+The sort key is a four-tuple: `(deadline of the next batch, arrival, session, node)`. A candidate with no deadline gets `u64::MAX` and so goes last; candidates with the same deadline go by arrival. `sort_unstable` sorts tuples lexicographically, so one line is EDF.
 
-最后的特殊情况针对把 prompt 的 chunk 和单个位置分开跑的 stepper（PersonaPlex 的 moshi）：正在通话的会话一律排在还在读 prompt 的会话前面。`sort_by_key` 是稳定排序，所以两组内部仍然按截止时间。理由写在注释里：一个 prompt 还没读完的会话，它的迟到是它自己造成的；而一个 batch 的种类由它的第一步决定，让通话排在前面，batch 就是一个通话的 batch。
+The extra ordering at the end is for steppers that run prompt chunks apart from single positions (PersonaPlex's moshi): a session in a call always goes before a session still reading its prompt. `sort_by_key` is a stable sort, so inside each group the order is still by deadline. The comment gives the reason: a session whose prompt is still unread is late of its own making, and a batch is of the kind of its first step, so with calls first the batch is a batch of calls.
 
-### 4.2 不让准时的 batch 迟到
+### 4.2 Not making an on-time batch late
 
 ```rust
 // core/src/sched/tick.rs
-    fn left_out(&self, stepper: StepperId, total: Resource, res: Resource, due: u64, now_ns: u64) -> bool {
+    fn left_out(
+        &self,
+        stepper: StepperId,
+        total: Resource,
+        res: Resource,
+        due: u64,
+        now_ns: u64,
+    ) -> bool {
         let cost = &self.steppers[stepper];
         let (Some(t), Some(before)) = (cost.predict(total + res), cost.predict(total)) else {
             return false;
@@ -182,17 +219,17 @@
     }
 ```
 
-几个量：`t` 是装进这一步后 batch 的预测时长，`before` 是不装的，`slack` 是离最早截止时间还有多久。`late = t - slack` 是装进来以后 batch 会迟到多少。`wait` 是不装进来、让它单独跑一个 batch 要多花的时间：两个 batch 的时长之和减去一个合并的 batch。
+The quantities: `t` is the predicted time of the batch with this step in it, `before` the time without it, and `slack` how long is left until the earliest deadline. `late = t - slack` is how late the batch would be with the step. `wait` is the extra time spent if the step is left out and runs in a batch of its own: the two batches' times added, less the time of one batch with both.
 
-留下这一步的条件，逐项对应上一章的那句话：
+The conditions for leaving the step out match the sentence in the concepts chapter one to one:
 
-- `late > 0.0`：装进来会迟到；
-- `before <= slack`：不装的话本来准时；
-- `wait <= late`：让它等的代价不超过 batch 迟到的程度。
+- `late > 0.0`: with the step, the batch is late;
+- `before <= slack`: without it, the batch is on time;
+- `wait <= late`: waiting costs the step no more than the batch would be late.
 
-`wait` 衡量的是固定开销。如果一步的代价全是按行算的，`wait` 是 0，只要会迟到就拆开；如果一步的代价几乎全是固定的（5 行和 128 行一样快），`wait` 接近一整个 batch，几乎不会拆开。代价模型没法预测时，什么都不留下。
+`wait` measures the fixed cost. If a step's cost is all per row, `wait` is 0, and the batch is split whenever it would be late. If a step's cost is almost all fixed (5 rows as fast as 128), `wait` is close to a whole batch, and the batch is hardly ever split. A batch whose predicted time is past the stepper's `budget` is split whatever its deadlines. While the cost model cannot predict, nothing is left out.
 
-### 4.3 什么时候开始
+### 4.3 When to start
 
 ```rust
 // core/src/sched/tick.rs
@@ -209,12 +246,12 @@
 const HOLD_GUARD_NS: u64 = 8_000_000;
 ```
 
-最晚开始时刻 = 最早的截止时间 - 预测时长 - 8 毫秒。代价模型没有预测时用承诺的周期；两者都没有，返回 `None`，不攒。
+Latest start = earliest deadline − predicted time − 8 milliseconds. With no prediction from the cost model, the promised period is used; with neither, it returns `None`, and the batch is not held.
 
 ### 4.4 `pack`
 
 ```rust
-// core/src/sched/tick.rs（节选）
+// core/src/sched/tick.rs (excerpt)
     fn pack(&mut self, stepper: StepperId, now_ns: u64) -> Option<Batch> {
         if self.steppers[stepper].busy {
             return None;
@@ -230,12 +267,23 @@ const HOLD_GUARD_NS: u64 = 8_000_000;
         let mut total = Resource::default();
         let mut used_tokens: u32 = 0;
         let mut earliest: u64 = u64::MAX;
+        let ahead = self.ahead(stepper, now_ns);
         for (deadline, _, id, n) in cands {
-            if steps.len() as u32 >= spec.max_batch_size { break; }
+            if !self.sessions.contains_key(&id) {
+                continue; // failed earlier in this loop
+            }
+            if steps.len() as u32 >= spec.max_batch_size {
+                break;
+            }
             let room = spec.max_num_batched_tokens - used_tokens;
-            if room == 0 { break; }
-            let Some(step) = self.step_for(id, n, &spec, room) else { continue; };
-            // ……chunk 和单个位置分开的 stepper：不混装；chunk 只装进能在 ahead 之前跑完的程序
+            if room == 0 {
+                break;
+            }
+            let Some(step) = self.step_for(id, n, &spec, room) else {
+                continue;
+            };
+            // ...a stepper that runs chunks apart from single positions: the two kinds never share a batch,
+            // and a chunk goes only in a program that will be over by `ahead`
             let (kind, res) = step;
             let due = earliest.min(deadline);
             if !steps.is_empty() && !chunk && self.left_out(stepper, total, res, due, now_ns) {
@@ -245,14 +293,22 @@ const HOLD_GUARD_NS: u64 = 8_000_000;
             total += res;
             used_tokens += res.tokens as u32;
             earliest = due;
-            steps.push(Step { session: id, node: n, kind });
+            steps.push(Step {
+                session: id,
+                node: n,
+                life: self.sessions[&id].lives[n],
+                kind,
+            });
         }
         if steps.is_empty() {
             return None;
         }
-        // Sooner than the clock is worth nothing.  ……
+        // Sooner than the clock is worth nothing.  ...
         if all_dated && self.world_coming(stepper) {
-            if let Some(go) = self.starts_by(stepper, total, earliest).filter(|&go| go > now_ns) {
+            if let Some(go) = self
+                .starts_by(stepper, total, earliest)
+                .filter(|&go| go > now_ns)
+            {
                 for step in &steps {
                     self.unmake_step(step.session, step.node, &step.kind);
                 }
@@ -260,7 +316,12 @@ const HOLD_GUARD_NS: u64 = 8_000_000;
                 return None;
             }
         }
-        let batch = Batch { id: self.next_batch, stepper, steps, resource: total };
+        let batch = Batch {
+            id: self.next_batch,
+            stepper,
+            steps,
+            resource: total,
+        };
         self.next_batch += 1;
         self.steppers[stepper].busy = true;
         self.batches.insert(batch.id, batch.clone());
@@ -268,13 +329,13 @@ const HOLD_GUARD_NS: u64 = 8_000_000;
     }
 ```
 
-主循环按候选的顺序做三件事：检查两个上限；`step_for` 做出这一步并要页（要不到时抢占，见第 5 章），`room` 告诉它最多能放多少个 token，一个长 prompt 就这样被切成 chunk；`left_out` 决定要不要留下它，它只在第一步之后起作用：一个 batch 至少有一步。
+The main loop takes the candidates in order and does three things. It checks the two limits. `step_for` makes the step and takes its pages (preempting when there are none, see Chapter 5); `room` tells it how many tokens it may take at most, and this is how a long prompt is cut into chunks. `left_out` decides whether the step stays out; it applies only after the first step, since a batch always has at least one. The candidate is skipped if its session was failed earlier in the same loop (`step_for` fails the newest session that cannot be preempted when memory runs out). Each `Step` records the node's `life`, so that a result coming back for a node that was rolled back or stopped in the meantime is dropped.
 
-循环结束后是攒批。注意这里的顺序：先把步**做出来**，再决定要不要攒。因为预测要用做出来的步的真实资源（一个 prompt chunk 的 token 数，而不是 1），所以先做，决定攒的话再 `unmake_step` 把页还回去。`held` 记下最早该醒来的时刻，引擎通过 `wake_ns()` 读到它，睡到那时。
+After the loop comes holding. Note the order: the steps are **made** first, and only then is holding decided. The prediction needs the real resources of the steps as made (a prompt chunk's tokens, not 1), so they are made first and, if the batch is held, `unmake_step` gives their pages back. `held` records the earliest moment to wake; the engine reads it through `wake_ns()` and sleeps until then.
 
-`busy` 在这里置位，在 `complete` 里清掉。一个 stepper 同一时刻只有一个 batch 在跑，这让 `left_out` 和攒批的预测有意义：它们预测的是「这个 batch 一发出去就开始跑」。
+`busy` is set here and cleared in `complete`. A stepper has one batch running at a time, which is what makes the predictions of `left_out` and holding meaningful: they predict a batch that starts running the moment it is sent.
 
-### 4.5 什么叫「外界还会来」
+### 4.5 What "still to come from the world" means
 
 ```rust
 // core/src/sched/tick.rs
@@ -287,6 +348,7 @@ const HOLD_GUARD_NS: u64 = 8_000_000;
             && dated_by_world(session, n)
     }
 
+    /// Whether a batch of `stepper` has steps still to come from the world, which it may wait for.
     fn world_coming(&self, stepper: StepperId) -> bool {
         self.order.iter().any(|id| {
             let session = &self.sessions[id];
@@ -295,16 +357,16 @@ const HOLD_GUARD_NS: u64 = 8_000_000;
     }
 ```
 
-一个节点「将从外界来一步」，要满足：属于这个 stepper，没结束，现在不能跑，而且它的上游有一条客户端给的、还开着、带时钟的流（`fed_by_world` 和 `dated_by_world` 沿着流水线往上找）。一个纯文字的回答永远不满足这个条件，所以它的 batch 永远不攒；只有电话这样的会话才会让 batch 等。
+A node has a step still to come from the world when it belongs to this stepper, is not done, cannot run now, and has upstream of it a stream the client gives, still open and with a clock (`fed_by_world` and `dated_by_world` walk up the pipeline to find it). A text-only answer never meets this, so its batches are never held; only sessions like calls make a batch wait.
 
-## 5 代价：`cost.rs`
+## 5 Cost: `cost.rs`
 
-### 5.1 特征
+### 5.1 The features
 
 ```rust
 // core/src/cost.rs
 fn features(r: Resource) -> [f64; DIM] {
-    // Scaled so typical values are O(1); keeps the covariance well conditioned.  But not rows: ……
+    // Scaled so typical values are O(1); keeps the covariance well conditioned.  But not rows: ...
     [
         1.0,
         r.rows as f64,
@@ -315,9 +377,9 @@ fn features(r: Resource) -> [f64; DIM] {
 }
 ```
 
-五个特征：常数、行数、token 数、token 乘上下文、状态字节。除了行数，都缩放到 1 左右，让矩阵的条件数好一些。
+Five features: a constant, rows, tokens, tokens times context, and state bytes. All but rows are scaled to around 1, which keeps the matrix well conditioned.
 
-### 5.2 方向遗忘
+### 5.2 Directional forgetting
 
 ```rust
 // core/src/cost.rs
@@ -333,11 +395,14 @@ fn features(r: Resource) -> [f64; DIM] {
                 *seen += x[i] * x[j] - fade * s[i] * s[j];
             }
         }
-        // w += seen⁻¹ x err
         for (w, k) in self.w.iter_mut().zip(solve(&self.seen, &x)) {
             *w += k * err;
         }
         self.n += 1;
+    }
+
+    fn predict_raw(&self, x: &[f64; DIM]) -> f64 {
+        dot(&self.w, x)
     }
 
     /// Predicted seconds for a step, once there is enough data to trust.
@@ -349,78 +414,96 @@ fn features(r: Resource) -> [f64; DIM] {
     }
 ```
 
-`seen` 是信息矩阵，也就是协方差的逆，记着样本在每个方向上说了多少。每来一个样本 `x`：
+`seen` is the information matrix, the inverse of the covariance: it records how much the samples have said in each direction. For every sample `x`:
 
-1. **遗忘**：减去 `(1 - forget) · s sᵀ / (xᵀ s)`，其中 `s = seen · x`。这一项只在 `x` 所在的方向上削弱已有的信息，和 `x` 正交的方向不动。
-2. **加入**：加上 `x xᵀ`。
-3. **更新权重**：沿 `seen⁻¹ x` 的方向，按预测误差 `err` 修正。`solve` 用 Cholesky 分解解这个 5×5 的线性方程。
+1. **Forget**: subtract `(1 - forget) · s sᵀ / (xᵀ s)`, where `s = seen · x`. This term weakens what is known only along the direction of `x`; directions orthogonal to `x` are left alone.
+2. **Add**: add `x xᵀ`.
+3. **Update the weights**: correct them by the prediction error `err` along `seen⁻¹ x`. `solve` solves this 5×5 linear system by Cholesky decomposition.
 
-`forget` 是 0.995（`CostModel::new(0.995)`，在 `sched/mod.rs` 里注册 stepper 时设定）。`predict` 在样本少于 10 个时返回 `None`，此后返回非负的预测。
+`forget` is 0.995 (`CostModel::new(0.995)`, set when `Scheduler::register` registers a stepper in `sched/mod.rs`). `predict` returns `None` with fewer than 10 samples, and a non-negative prediction after that.
 
-教科书上的遗忘是 `seen = forget · seen + x xᵀ`，所有方向一起衰减。注释说明了为什么不用它：一个服务器跑了十分钟同样的 batch，其他方向的信息衰减到几乎为零，信息矩阵的逆（协方差）就无限增长，权重变成舍入误差。
+Textbook forgetting is `seen = forget · seen + x xᵀ`, fading every direction together. The comment on `seen` says why cesium does not use it: run the same batch for ten minutes, and the information in every other direction fades to almost nothing; the inverse of the information matrix (the covariance) then grows without bound, and the weights become rounding error.
 
-### 5.3 台阶
+### 5.3 Staircases
 
 ```rust
 // core/src/sched/mod.rs
     fn as_run(&self, r: Resource) -> Resource {
         let holds = |rows: &&u32| r.tokens == r.rows && **rows as u64 >= r.rows;
         match self.spec.position_rows.iter().find(holds) {
-            Some(&rows) => Resource { rows: rows as u64, tokens: rows as u64, ..r },
+            Some(&rows) => Resource {
+                rows: rows as u64,
+                tokens: rows as u64,
+                ..r
+            },
             None => r,
         }
     }
 
+    /// Seconds a batch of `r` is predicted to take, once enough batches have been seen.
     fn predict(&self, r: Resource) -> Option<f64> {
         self.cost.predict(self.as_run(r))
     }
 ```
 
-一个 batch 如果全是单个位置（`tokens == rows`），而且 stepper 声明了 `position_rows`，就把它当作「能装下它的最小程序」来记和预测：65 行在 `[..., 64, 96, ...]` 里记作 96 行。`complete` 里 `ran.cost.update(ran.as_run(l.resource), elapsed_s)` 用的也是它。学和问用同一个映射，台阶就从拟合里消失了。
+If a batch is all single positions (`tokens == rows`) and the stepper declares `position_rows`, the batch is recorded and predicted as the smallest program that holds it: 65 rows in `[..., 64, 96, ...]` are recorded as 96. `complete` learns through the same mapping:
 
-## 6 跑一跑：截止时间优先和攒批
+```rust
+// core/src/sched/complete.rs (excerpt)
+            _ => {
+                let ran_as = ran.as_run(l.resource);
+                ran.cost.update(ran_as, elapsed_s)
+            }
+```
 
-[`code/edf_and_hold.py`](../code/edf_and_hold.py) 在真实的调度器上做两个小实验，CPU 即可：
+Learning and asking go through the same mapping, so the staircase disappears from the fit. The other arm of that `match` is a batch of prompt chunks on a stepper that runs them as programs (`Manifest::chunks`): it does not update the cost model at all, but records the time of the program it ran in `took`. A longer time is believed at once and a shorter one only a tenth at a time, since what is wanted is a bound, not a mean. `program` later multiplies it by `PROGRAM_ALLOWANCE` (1.25) to choose the largest program that will be over in time.
+
+## 6 Running it: earliest deadline first and holding
+
+[`code/edf_and_hold.py`](../code/edf_and_hold.py) runs two small experiments on the real scheduler, on a CPU:
 
 ```bash
 python docs/zero-to-cesium/code/edf_and_hold.py
 ```
 
 ```text
-== 截止时间优先 ==
-会话 1 先来，没有时钟；会话 2 后来，有时钟
-  count 跑会话 [2]
-  count 跑会话 [2]
-  count 跑会话 [1]
-  count 跑会话 [1]
+== Earliest deadline first ==
+session 1 comes first, with no clock; session 2 comes second, with a clock
+  count runs session [2]
+  count runs session [2]
+  count runs session [1]
+  count runs session [1]
 
-== 攒批 ==
-   0.00 s  会话 1 的一帧到了
-   1.01 s  一秒过去了，frame 还没跑：会话 1 的那一步被攒着
-   1.01 s  会话 2 的一帧到了
-   1.01 s  frame 跑会话 [1, 2]
+== Holding a batch ==
+   0.00 s  a frame of session 1 comes
+   1.11 s  a second has passed and frame has not run: session 1's step is held
+   1.11 s  a frame of session 2 comes
+   1.11 s  frame runs sessions [1, 2]
 ```
 
-**第一个实验**：`count` 的 batch 只装得下一行。会话 1 先进门，没有时钟；会话 2 后进门，`count.text` 上有一个一秒后到期的时钟。调度器先跑会话 2 的两步（prompt 和第一个 decode），再跑会话 1。进门顺序只在截止时间相同的时候才起作用，没有时钟的会话排在最后。这和 cesium 自己的测试 `deadlines_order_the_batch` 是同一件事。
+The times in the second experiment are wall-clock times and differ a little from run to run.
 
-**第二个实验**：两通「电话」，每通一条 `mic` 输入流，输入流和输出流上都挂着一个一小时后才到期的时钟。`frame` 是一个窗口，承诺一步 1 毫秒（`period=0.001`），所以代价模型还没有样本时，攒批也能算出最晚开始时刻。会话 1 的一帧到了：它的那一步所有候选都有截止时间，会话 2 的那一步还要从外界来，最晚开始时刻在一小时以后，于是这一步被攒着。一秒后会话 2 的一帧到了，引擎被唤醒，两步装进同一个 batch 一起跑。
+**The first experiment.** A batch of `count` holds one row. Session 1 is admitted first and has no clock; session 2 is admitted second, and `count.text` has a clock due one second later. The scheduler runs session 2's two steps (the prompt and the first decode) first, then session 1's. Order of admission matters only when deadlines are equal, and a session with no clock goes last. This is the same thing cesium's own test `deadlines_order_the_batch` checks.
 
-第二个实验正是 `tests/engine/test_engine.py` 里的 `test_input_that_comes_while_a_batch_is_held_is_ticked_for_at_once`。它的文档字符串记着一个曾经的 bug：输入在 batch 被攒着时到来，引擎没有立刻醒来，而是睡完了整个攒批的时间。现在 `Engine.step` 被唤醒后立刻再调度一轮。
+**The second experiment.** Two "calls", each with a `mic` input stream, and a clock due an hour later on both the input stream and the output stream. `frame` is a window that promises 1 millisecond a step (`period=0.001`), so a latest start can be worked out even before the cost model has samples. Session 1's frame comes: every candidate has a deadline, session 2's step is still to come from the world, and the latest start is an hour away, so the step is held. A second later session 2's frame comes, the engine wakes, and both steps go in one batch.
 
-## 7 mini-cesium：同样的逻辑，更少的行
+The second experiment is `test_input_that_comes_while_a_batch_is_held_is_ticked_for_at_once` in `tests/engine/test_engine.py`. Its docstring records a bug there once was: input that came while a batch was held did not wake the engine at once, and the engine slept out the whole hold. Now `Engine.step`, once woken, ticks again straight away.
 
-mini-cesium 的截止时间、排序和攒批（[`code/mini_cesium.py`](../code/mini_cesium.py) 的第 5 节）：
+## 7 mini-cesium: the same logic in fewer lines
+
+mini-cesium's deadlines, ordering and holding (section 5 of [`code/mini_cesium.py`](../code/mini_cesium.py)):
 
 ```python
-# docs/zero-to-cesium/code/mini_cesium.py（节选）
+# docs/zero-to-cesium/code/mini_cesium.py (excerpt)
     def _down(self, s: Session, n: int, pos: int) -> float | None:
-        """往下游找：读者用到 pos 的那一步的截止时间，再提前读者一步的时长。听众的时钟就这样一层层传到上游。"""
+        """Downstream: the deadline of the reader's step that uses pos, a step of the reader early. This is how a
+        listener's clock reaches up the pipeline."""
         out = s.pipeline.nodes[n].outputs[0]
         clock = s.streams[out].clock
         d = clock.deadline(pos) if clock else None
         for m in s.pipeline.readers(out):
             spec = self.manifests[s.pipeline.nodes[m].stepper]
-            q = pos // spec.stride * spec.stride if spec.stride else pos  # 读者那一步产出的第一个位置
+            q = pos // spec.stride * spec.stride if spec.stride else pos  # the first position the reader's step makes
             dm = self._down(s, m, q)
             if dm is not None:
                 d = earliest(d, dm - spec.period)
@@ -434,9 +517,9 @@ mini-cesium 的截止时间、排序和攒批（[`code/mini_cesium.py`](../code/
                     d = self.deadline(s, n, s.streams[node.outputs[0]].head)
                     cands.append((INF if d is None else d, s.arrival, s.id, n))
         if self.policy == "edf":
-            cands.sort()  # 截止时间最早的先；没有截止时间的排最后；同样早的先来先服务
+            cands.sort()  # earliest deadline first; no deadline goes last; equal deadlines first come, first served
         else:
-            cands.sort(key=lambda c: (c[1], c[2], c[3]))  # 先来先服务，看不见时钟
+            cands.sort(key=lambda c: (c[1], c[2], c[3]))  # first come, first served, blind to the clocks
         return cands
 
     def _pack(self, name: str, m: Manifest, now: float) -> Batch | None:
@@ -446,71 +529,73 @@ mini-cesium 的截止时间、排序和攒批（[`code/mini_cesium.py`](../code/
         chosen = cands[: m.max_batch_size]
         due = min(c[0] for c in chosen)
         if self.hold and due < INF and all(c[0] < INF for c in cands) and self._coming(name):
-            # 比时钟更快没有价值：最早的截止时间还宽裕，就等外界的下一批输入一起上车。
+            # Faster than the clock is worth nothing: while the earliest deadline has room, wait for the world's
+            # next inputs to ride along.
             predicted = self.cost[name].predict(len(chosen), len(chosen))
             if predicted is None:
-                predicted = m.period or None  # 没有预测，就用承诺的周期；两样都没有，不知道要等多久，就不等
+                # No prediction: use the promised period. With neither, there is no telling how long to wait: don't.
+                predicted = m.period or None
             if predicted is not None and (go := due - predicted - GUARD) > now:
                 self.wake = go if self.wake is None else min(self.wake, go)
                 return None
         ...
 ```
 
-和真实代码的差别：
+How it differs from the real code:
 
-| | 真实的 cesium | mini-cesium |
+| | The real cesium | mini-cesium |
 |---|---|---|
-| 继承的方向 | 双向（`Down` 和 `Up`） | 双向（`_down` 和 `_up`），`_up` 假定输入输出一一对应 |
-| 周期 | 承诺的 `period`，或代价模型对满载一步的预测 | 只用 manifest 的 `period`（每个假模型都承诺了一个） |
-| `after_batch` | 去噪的剩余步数、prompt 的剩余 chunk | 没有（mini-cesium 没有去噪，prompt 一步算完） |
-| 排序 | EDF；chunk 程序的 stepper 另有一层 | `policy="edf"` 或 `"fcfs"`，方便对照 |
-| `left_out` | 有 | 没有：取前 `max_batch_size` 个候选 |
-| 攒批 | 先做步再判断，`world_coming`、`ahead` | 先判断再做步，`_coming` |
-| 代价模型 | 5 个特征，方向遗忘的 RLS，10 个样本后预测 | 3 个特征（1、行、token），普通最小二乘，6 个样本后预测 |
+| Directions inherited | Both (`Down` and `Up`) | Both (`_down` and `_up`); `_up` assumes inputs and outputs match one to one |
+| Period | The promised `period`, or the cost model's prediction of a full step | Only the manifest's `period` (every fake model promises one) |
+| `after_batch` | Denoising steps left, prompt chunks left | None (mini-cesium has no denoising, and a prompt is computed in one step) |
+| Ordering | EDF; one more level on steppers with chunk programs | `policy="edf"` or `"fcfs"`, for comparison |
+| `left_out` | Yes | No: the first `max_batch_size` candidates are taken |
+| Holding | Steps made first, then decided; `world_coming`, `ahead` | Decided first, then steps made; `_coming` |
+| Cost model | 5 features, RLS with directional forgetting, predicts after 10 samples | 3 features (1, rows, tokens), ordinary least squares, predicts after 6 samples |
 
-`policy="fcfs"` 是 mini-cesium 为了做对照实验加的：同样的引擎、同样的模型，只换排序，就能量出 EDF 带来的差别。概念篇里那几张表的数字就是这样得来的。
+`policy="fcfs"` is there for the comparison experiments: the same engine and the same models with only the ordering changed measure what EDF brings. The numbers in the tables of the concepts chapter come from it.
 
-## 8 对照：vLLM 的 `schedule()`
+## 8 Compared: vLLM's `schedule()`
 
-vLLM V1 的 `Scheduler.schedule()`（`vllm/v1/core/sched/scheduler.py`）是一个单模型的 token 预算调度器：
+vLLM V1's `Scheduler.schedule()` (`vllm/v1/core/sched/scheduler.py`) is a token-budget scheduler for a single model:
 
-1. `token_budget = max_num_scheduled_tokens`。
-2. 先遍历正在运行的请求，给每个请求分配 `num_tokens - num_computed_tokens` 个 token（不超过预算）；KV 块不够时，抢占优先级最低或最后加入的请求（`self.running[-1]`）。
-3. 再遍历等待的请求，按 FCFS 或优先级，查前缀缓存，分配块，加入运行队列。
+1. `token_budget = max_num_scheduled_tokens`.
+2. It first walks the running requests and gives each `num_tokens - num_computed_tokens` tokens (within the budget); when KV blocks run out, it preempts the request with the lowest priority or the one added last (`self.running[-1]`).
+3. It then walks the waiting requests, by FCFS or priority, looks up the prefix cache, allocates blocks and moves them to the running queue.
 
-对照 cesium 的 `pack`：
+Against cesium's `pack`:
 
 | | vLLM `schedule()` | cesium `pack()` |
 |---|---|---|
-| 一次调度的范围 | 一个模型的所有请求 | 一个 stepper 的所有节点，跨会话、跨流水线 |
-| 顺序 | 运行中的先于等待的；等待的按 FCFS 或优先级 | 按截止时间；chunk 程序的 stepper 通话先于 prompt |
-| 预算 | token 预算、最大序列数 | token、行数、秒数，以及截止时间（`left_out`） |
-| 显存不够 | 抢占 `running[-1]`，重算 | 抢占最后进门的会话，重算（第 5 章） |
-| 何时发 | 每个引擎步都发 | 有时钟、外界还会来时，等到最晚开始时刻 |
-| 代价 | 不预测 | 每个 batch 都预测，每个 batch 都学 |
+| What one schedule covers | All requests of one model | All nodes of one stepper, across sessions and pipelines |
+| Order | Running before waiting; waiting by FCFS or priority | By deadline; on a stepper with chunk programs, calls before prompts |
+| Budgets | Token budget, most sequences | Tokens, rows, seconds, and deadlines (`left_out`) |
+| Out of memory | Preempt `running[-1]` and recompute | Preempt the session admitted last and recompute (Chapter 5) |
+| When to send | Every engine step | When clocks are on and the world has more to give, at the latest start |
+| Cost | Not predicted | Every batch predicted, every batch learned from |
 
-两者在 prefill 和 decode 的统一、抢占的选择上是一致的，cesium 有意保留了 vLLM V1 的这些做法。不同在于 cesium 多了两样输入：时钟和代价。
+The two agree on unifying prefill and decode and on whom to preempt; cesium keeps these choices of vLLM V1 on purpose. What it adds are two more inputs: clocks and cost.
 
-## 9 总结与测试题
+## 9 Summary and quiz
 
-### 9.1 课程总结
+### 9.1 Summary
 
-`period` 优先用承诺的周期，否则用代价模型对「所有会话各一行」的预测，以打破截止时间和 batch 内容之间的循环。`deadline` 同时向下游和上游递归，各自从节点主输出流的时钟开始，往下游每层减去读者的周期，往上游查输入位置的时钟，取最早的；`after_batch` 让还要跑好几批的节点提前。`candidates` 用 `(截止时间, 进门时刻, 会话, 节点)` 的字典序实现 EDF，没有时钟的排最后。`pack` 依次装入候选，受行数和 token 数限制，`left_out` 在「本来准时、装入会迟到、等待更划算」时留下一步；循环之后，所有候选都有时钟且外界还会来时，batch 等到 `starts_by` 给出的最晚开始时刻。`CostModel` 用五个特征和方向遗忘的递推最小二乘拟合代价，`as_run` 把单个位置的 batch 映射到它实际跑的程序大小。在真实的调度器上，有时钟的后来者先于没有时钟的先来者，被攒着的一步等到另一通电话的帧到来后一起跑。
+`period` uses the promised period first, and otherwise the cost model's prediction for "one row for every session", which breaks the loop between deadlines and what is in the batch. `deadline` recurses both downstream and upstream, each walk starting from the clock of the node's main output stream: downstream it takes off the reader's period at each level, upstream it looks up the clock of the input position, and the earliest is taken. How a position maps through a reader (`out_of`, `in_of`) and how many batches a node still runs (`batches_after`) are answered by the node through `node.rs`, and `after_batch` makes a node with several batches to run due sooner. `candidates` is EDF through the lexicographic order of `(deadline, arrival, session, node)`, with no clock last. `pack` puts in candidates one after another, within the limits on rows and tokens, and `left_out` leaves a step out when the batch is on time without it, late with it, and waiting is cheaper; after the loop, when every candidate has a clock and the world has more to give, the batch waits until the latest start `starts_by` gives. `CostModel` fits cost with five features and recursive least squares with directional forgetting, and `as_run` maps a batch of single positions to the size of the program that actually runs it. On the real scheduler, a later session with a clock runs before an earlier one without, and a held step waits for the other call's frame and runs with it.
 
-### 9.2 测试题
+### 9.2 Quiz
 
-1. `period` 为什么用「所有活着的会话各一行」去问代价模型，而不是用这个节点所在 batch 的实际行数？
-2. 在 `deadline_propagates_upstream` 里，如果窗口的 `stride` 改成 4，自回归节点第 2 个 token 的截止时间是多少？
-3. `candidates` 用的是 `sort_unstable`，chunk 程序的那一层用的是 `sort_by_key`。为什么第二个必须是稳定排序？
-4. 在 `left_out` 里，假设 `before = 20 ms`，`t = 32 ms`，单独跑这一步要 15 ms，`slack = 25 ms`。这一步会被留下吗？
-5. `pack` 为什么要先把步做出来、再决定要不要攒，而不是先判断再做？
-6. `edf_and_hold.py` 的第二个实验里，如果把 `frame` 的 `period` 去掉，会发生什么？为什么？
-7. 方向遗忘和普通的指数遗忘，在「服务器连续一小时只跑 64 行的 batch」这种情况下，对 1 行的 batch 的预测有什么不同？
+1. Why does `period` ask the cost model about "one row for every live session" rather than the rows of the batch the node is in?
+2. In `deadline_propagates_upstream`, if the window's `stride` were 4, what would the deadline of the autoregressive node's token 2 be?
+3. `candidates` uses `sort_unstable`, while the level for chunk programs uses `sort_by_key`. Why must the second be a stable sort?
+4. In `left_out`, suppose `before = 20 ms`, `t = 32 ms`, the step alone takes 15 ms, and `slack = 25 ms`. Is the step left out?
+5. Why does `pack` make the steps first and decide on holding afterwards, rather than deciding first?
+6. In the second experiment of `edf_and_hold.py`, what happens if `frame`'s `period` is removed? Why?
+7. For a server that runs only batches of 64 rows for an hour, how do directional forgetting and ordinary exponential forgetting differ in their predictions for a batch of 1 row?
 
-## 参考资料
+## References
 
-- [cesium `core/src/sched/deadline.rs`、`tick.rs`](https://github.com/justkyriecai/cesium/tree/main/core/src/sched)
+- [cesium `core/src/sched/` (`deadline.rs`, `tick.rs`, `node.rs`)](https://github.com/justkyriecai/cesium/tree/main/core/src/sched)
 - [cesium `core/src/cost.rs`](https://github.com/justkyriecai/cesium/blob/main/core/src/cost.rs)
 - [vLLM `vllm/v1/core/sched/scheduler.py`](https://github.com/vllm-project/vllm/blob/main/vllm/v1/core/sched/scheduler.py)
-- [Recursive least squares filter（维基百科）](https://en.wikipedia.org/wiki/Recursive_least_squares_filter)
-- Directional Forgetting Algorithm Based on the Decomposition of the Information Matrix（Cao & Schwartz, Automatica, 2000）
+- [Recursive least squares filter (Wikipedia)](https://en.wikipedia.org/wiki/Recursive_least_squares_filter)
+- Directional Forgetting Algorithm Based on the Decomposition of the Information Matrix (Cao & Schwartz, Automatica, 2000)

@@ -1,216 +1,217 @@
-# 第 5 章 页与显存
+# Chapter 5 Pages and memory
 
-第 2 章讲了 arena 的形状：一张卡一个 arena，切成块，块里切成页，页有引用计数，arena 里有一个按内容的索引。这一章讲页的一生：谁在什么时候要页，页怎样被别的会话找到、共用，什么时候还回去；以及显存不够的时候，调度器怎样在「等」「抢」「放弃」之间选。
+Chapter 2 described the shape of the arena: one arena per device, cut into chunks, chunks cut into pages, a reference count on every page, and an index by content inside the arena. This chapter follows a page through its life: who asks for pages and when, how another session finds a page and shares it, and when it goes back. It also covers what the scheduler does when memory runs out, and how it chooses between waiting, preempting and giving up.
 
-这一章的主角不是某个模型，而是一条规则：**stepper 从不自己分配显存**。所有显存都从 arena 来，所以调度器能看见所有显存，也就能为所有显存做决定。
+The subject of this chapter is not a model but a rule: **a stepper never allocates device memory itself**. All device memory comes from the arena, so the scheduler sees all of it and can decide about all of it.
 
-## 1 本章学习目标
+## 1 Learning objectives
 
-完成本章学习后，你将能够：
+After this chapter you will be able to:
 
-1. 说出 arena 有多大，arena 外面还剩什么。
-2. 列出一个 stepper 从 arena 拿的四种显存，以及每一种在什么时候拿。
-3. 解释前缀缓存怎样发布、查找、淘汰，哪些 stepper 不用它，为什么。
-4. 说出页在哪些时刻还回 arena。
-5. 描述显存不够时调度器的三种反应，以及哪些会话不能被抢占。
-6. 解释门为什么要替外界喂着的会话提前算显存账。
-7. 对比 vLLM、SGLang 和两个 omni 系统切分显存的方式。
+1. Say how large the arena is, and what is left outside it.
+2. List the four kinds of memory a stepper takes from the arena, and when it takes each.
+3. Explain how the prefix cache publishes, looks up and evicts, which steppers do not use it, and why.
+4. Name the moments a page goes back to the arena.
+5. Describe the scheduler's three responses when memory runs out, and which sessions cannot be preempted.
+6. Explain why the door works out the memory of a session the world is still feeding before it opens it.
+7. Compare how vLLM, SGLang and the two omni systems divide device memory.
 
-## 2 arena 有多大
+## 2 How large the arena is
 
-### 2.1 一张卡的一部分
+### 2.1 A share of a device
 
-`--gpu-memory-utilization`（也写作 `--memory`）给每张卡一个比例，默认第一张 0.9，其余 0.6。arena 的字节数是：
+`--gpu-memory-utilization` (also written `--memory`) gives each device a fraction; `cesium serve` defaults to 0.9 for the first device and 0.6 for the rest. The arena's size in bytes is (`arena_bytes` in `arena.py`):
 
 ```text
-arena = 整张卡 × 比例 - 已经被占用的部分
+arena = whole device × fraction - what is already taken
 ```
 
-已经被占用的部分包括这个进程的 CUDA 上下文和别的进程占的显存。也可以直接给字节数（`8G`）。
+What is already taken includes this process's CUDA context and memory other processes hold. The size can also be given in bytes (`8G`). On a CPU there is no whole device, and a fraction is taken of 8 GiB.
 
-arena 之外还剩一部分显存，留给不归 arena 管的东西：一步计算里的激活、CUDA Graph 的内存池、cuBLAS 和 Triton 的工作区。第一张卡通常放 thinker，大部分显存是它的权重和 KV，所以给 0.9；其余的卡上放 talker、vocoder 这样的小模型，它们的 CUDA Graph 和激活相对更占地方，所以给 0.6。这个比例仍然是一个要手调的旋钮，但它只有一个，管的是「arena 外面要留多少」，而不是「每个模型分多少」。
+The memory left outside the arena is for what the arena does not manage: the activations of a step, the memory pools of CUDA graphs, and the workspaces of cuBLAS and Triton. The first device usually holds the thinker, and most of its memory is the thinker's weights and KV, so it gets 0.9. The other devices hold small models such as the talker and the vocoder, whose CUDA graphs and activations take a larger share, so they get 0.6. The fraction is still a knob to tune by hand, but there is one of it, and it says how much to leave outside the arena, not how much each model gets.
 
-### 2.2 块的大小
+### 2.2 The size of a chunk
 
-块的大小在引擎启动时定下（`chunk_for`）：所有 stepper 的 KV 页和常驻状态页里最大的那个，向上取 2 的幂，至少 2 MiB。一页不会跨块，所以块必须装得下最大的一页；取 2 的幂，是为了让任何更小的页都能整齐地铺满一块。
+The chunk size is fixed when the engine starts (`chunk_for`). It is the smallest whole number of the largest page that is at least 2 MiB, where the largest page is the largest KV page or resident-state page of all the steppers. A page never spans two chunks, so a chunk must hold the largest page. A chunk holds whole pages of one class, and what is left at its end belongs to nobody, so the chunk is cut to fit the largest page exactly. An 8B decoder with KV pages of 2.25 MiB gets 2.25 MiB chunks. Rounding up to a power of two, as cesium used to, would give it 4 MiB chunks, and nearly half the arena behind its KV would lie empty.
 
-### 2.3 权重先进来
+### 2.3 Weights come first
 
-每个 stepper 在 `bind` 时先算出自己的权重要多少字节，向 arena 要一段连续的块钉住（`reserve`），然后在这段块上依次切出每个权重张量，按 256 字节对齐。权重放不下时，cesium 在启动时就报错，告诉你给 arena 更大的比例，或者给模型第二张卡。
+At `bind`, each stepper first works out how many bytes its weights take, asks the arena for a contiguous run of chunks and pins it (`reserve`), then carves each weight tensor out of that run in turn, aligned to 256 bytes. If the weights do not fit, cesium fails at startup and says to give the arena a larger fraction, or to give the model a second device.
 
-所有模型的权重都钉好以后，剩下的块就是所有模型、所有会话共享的页。没有哪个模型的 KV 有事先划好的上限。
+Once every model's weights are pinned, the remaining chunks are pages shared by all models and all sessions. No model's KV has a limit set in advance.
 
-## 3 一个 stepper 拿什么
+## 3 What a stepper takes
 
-### 3.1 四种显存
+### 3.1 Four kinds of memory
 
-| 显存 | 页类的名字 | 一页装什么 | 谁、何时拿 |
+| Memory | Page class | What a page holds | Who takes it, and when |
 |---|---|---|---|
-| 权重 | 无（钉住的块） | 一段连续的张量 | stepper 自己，在 `bind` 时 |
-| KV | `{name}.kv` | `tokens_per_page` 个位置的 KV | 调度器，装 batch 时，按这一步要写的位置 |
-| 常驻状态 | `{name}.state` | 一个节点的递归状态或潜变量 | 调度器，节点的第一步 |
-| 交出的页 | `{name}.emit` | 交给下游的一个向量 | 调度器，装 batch 时，随这一步一起给 |
+| Weights | none (a pinned run of chunks) | contiguous tensors | the stepper itself, at `bind` |
+| KV | `{name}.kv` | the KV of `tokens_per_page` positions | the scheduler, when it packs a batch, for the positions the step writes |
+| Resident state | `{name}.state` | a node's recurrent state or latents | the scheduler, at the node's first step |
+| Emitted pages | `{name}.emit` | one vector handed downstream | the scheduler, when it packs a batch, with the step |
 
-页类在 `Engine.add` 注册 stepper 时按 manifest 建好：有 `kv_page_bytes` 就有一个 KV 类，有 `state_pages` 就有一个状态类，有 `emit` 就有一个交出的类。几个真实的例子：
+`Engine.add` creates the page classes from the manifest when it registers a stepper: a `kv_page_bytes` gives a KV class, a `state_pages` gives a state class, and an `emit` gives an emit class. Some real examples:
 
-- Qwen3.5 的线性注意力层有递归状态，manifest 写 `state_pages=(state_bytes, 1)`：一个节点一页状态。
-- DiT 的潜变量也是常驻状态，`state_pages=(latent_bytes, 1)`。去噪的几十步都改写这同一页。
-- Qwen3-Omni 的 thinker 写 `emit=talker 隐藏维度 × 每个数的字节数`：每个位置交给 talker 一个向量，一页一个。
-- PersonaPlex 的 `mimi_enc` 是一个窗口，也交页：每一帧麦克风编码成的码本，一页一帧。
+- Qwen3.5's linear-attention layers keep recurrent state, and its manifest says `state_pages=(state_bytes, 1)`: one page of state per node.
+- A DiT's latents are resident state too, `state_pages=(latent_bytes, 1)`. All the denoising steps rewrite that one page.
+- Qwen3-Omni's thinker says `emit=talker hidden size × bytes per number`: each position hands the talker one vector, one page each.
+- PersonaPlex's `mimi_enc` is a window that emits pages too: the codes the microphone's frame is encoded to, one page per frame.
+- MiniCPM-o's backbone emits the vectors its speech decoder reads, and its microphone encoder (`hear`) emits the encoded audio; a step of it may emit more pages than it has positions (`emit_beside`), for the camera frame that came during that second of microphone.
 
-### 3.2 为什么 stepper 不自己分配
+### 3.2 Why a stepper does not allocate
 
-stepper 在 `step` 里拿到的是页号，不是张量。它在 `bind` 时拿到每个页类的一个视图（`arena.pages(class, shape, dtype)`），形状是 `[块数, 每块页数, *一页的形状]`，第 p 页就是 `view[p // 每块页数, p % 每块页数]`。注意力 kernel 按页号读写 KV，正是 PagedAttention 那一套。
+In `step`, a stepper is given page numbers, not tensors. At `bind` it gets one view of each page class (`arena.pages(class, shape, dtype)`), shaped `[chunks, pages per chunk, *page shape]`; page p is `view[p // pages per chunk, p % pages per chunk]`. The attention kernel reads and writes KV by page number, exactly as PagedAttention does.
 
-这条规则换来三件事：
+The rule buys three things:
 
-1. **调度器看得见所有显存。** 抢占、准入、前缀缓存都要知道显存在谁手里。如果一个 stepper 在 `step` 里自己 `torch.empty` 一块状态，调度器就不知道它存在，抢占时放不掉它，准入时算不进它。
-2. **显存在模型之间流动。** 一个页类的页不够了，就从空闲块里拿一块；一块的页全部还回来，这块又能给别的类用（`reclaim`，在分配失败时才做）。
-3. **一步只是一串数字。** 页号是整数，一个 batch 交给 worker 的是几百字节的步骤描述。worker 是另一个进程时也一样：调度器从不碰字节，账在 arena，显存在 worker。
+1. **The scheduler sees all device memory.** Preemption, admission and the prefix cache all need to know who holds memory. If a stepper called `torch.empty` for some state inside `step`, the scheduler would not know it exists: it could not free it when preempting, nor count it when admitting.
+2. **Memory flows between models.** When a page class runs out of pages, it takes a chunk from the free chunks; when every page of a chunk has come back, the chunk can go to another class (`reclaim`, done only when an allocation fails).
+3. **A step is just a list of numbers.** Page numbers are integers, and a batch handed to a worker is a few hundred bytes of step descriptions. The same holds when the worker is another process (`Engine(processes=True)`): the scheduler never touches the bytes; the accounts are in the arena, the memory is in the worker.
 
-### 3.3 页在装 batch 时拿
+### 3.3 Pages are taken when a batch is packed
 
-KV 页不是会话打开时一次拿够，而是在装 batch 的时候、按这一步要写的位置拿：一个节点已经有 k 页，这一步要算到位置 `end`，就补足 `ceil(end / tokens_per_page)` 页。交出的页也一样：这一步会产出几个位置，加上 manifest 的 `emit_extra`，就给几页。
+KV pages are not all taken when a session opens. They are taken when a batch is packed, for the positions that step writes: a node that already has k pages and computes up to position `end` in this step is topped up to `ceil(end / tokens_per_page)` pages. Emitted pages work the same way: as many pages as the step will produce positions, plus the manifest's `emit_extra` for an autoregressive step or `emit_beside` for a window.
 
-这叫**准入在装 batch 时发生**：一步拿到了页才进 batch，拿不到就不进。拿不到时会发生什么，是第 6 节的事。
+This is **admission at packing time**: a step enters the batch only if it got its pages, and if it cannot get them, it stays out. What happens then is section 6.
 
-一步装进去以后又被挤出来（比如 batch 超了预算），它拿的页立刻还回去（`unstep`）。所以「拿页」和「进 batch」总是一起成立或一起不成立。
+If a step is packed and then pushed out again (because the batch went over budget, for example), its pages go back at once (`unstep`). So "has its pages" and "is in the batch" are always true together or false together.
 
-### 3.4 页跨卡
+### 3.4 Pages across devices
 
-多张卡时，所有 arena 共用一个分配器，一个页类只在一张卡上。一个 stepper 可以读另一张卡上的页类：Qwen3-Omni 的 talker 读 thinker 交出的向量。
+With several devices, all the arenas share one allocator, and each page class lives on one device. A stepper can read a page class on another device: Qwen3-Omni's talker reads the vectors the thinker emits.
 
-服务器把 thinker 交出的页放在 talker 那张卡上（`Engine.add` 的 `emit_device`）。thinker 写这些向量时直接写到 talker 的卡上，这是唯一的一次拷贝；talker 每一步读它们都是本地读。
+The server puts the thinker's emit class on the talker's device (`emit_device` in `Engine.add`). When the thinker writes those vectors, it writes them straight onto the talker's device, which is the only copy; each step of the talker then reads them locally. A page is read in the process of its device, so this works while the devices' workers are threads of one process.
 
-## 4 前缀缓存
+## 4 The prefix cache
 
-第 2 章讲了索引的形状：一页一个哈希，哈希一页接一页地链下去，链的起点是 stepper 的名字和节点的条件。这一节讲它在调度器里怎样被用起来。
+Chapter 2 described the shape of the index: one hash per page, each hash chained to the one before, the chain starting from the stepper's name and the node's cond. This section shows how the scheduler uses it.
 
 <div align="center">
-    <img src="./images/5-1-arena.svg" alt="arena：块、页类与索引" width="800">
-<p><em>图 1. arena：块、页类与索引</em></p>
+    <img src="./images/5-1-arena.svg" alt="The arena: chunks, page classes and the index" width="800">
+<p><em>Figure 1. The arena: chunks, page classes and the index</em></p>
 </div>
 
-### 4.1 发布
+### 4.1 Publishing
 
-每一步完成后，调度器检查节点有没有新算满的页：算过的位置数除以每页的位置数，就是满页的个数。每个新满的页用它的哈希登记进索引（`insert`），索引自己对这一页加一个引用。
+After every step, the scheduler checks whether the node has newly filled pages: the number of positions computed divided by positions per page is the number of full pages. Each newly full page is entered in the index under its hash (`insert`), and the index takes a reference on that page itself.
 
-不只是 prompt。一个不读流的节点每说出一个 token，调度器就把它接到哈希链上，所以它说出的内容算满一页，也会被发布。这让两件事成立：多轮对话的下一轮，prompt 里包含上一轮的回答，能命中；一个被抢占的会话重新开始时，能找回它自己说过的话的 KV。
+This is not only for the prompt. Each time a node that reads no stream says a token, the scheduler extends its hash chain with it, so what the node says is published too once it fills a page. Two things follow. In a multi-turn conversation, the next turn's prompt contains the last answer and hits the cache. And a preempted session that starts over finds the KV of what it had already said.
 
-有三种情况不发布：
+There are three cases where nothing is published:
 
-- stepper 有常驻状态（`state_pages`）。KV 能从缓存找回，递归状态找不回：跳过前缀重算，状态就错了。
-- stepper 交出页（`emit`）。thinker 的每个位置都要交给 talker 一个向量；跳过前缀，这些向量就没有了。
-- 节点的窗口已经移动过（滑动窗口，见第 5 节）。页不再从位置 0 开始，它的页和哈希对不上了。
+- The stepper keeps resident state (`state_pages`). KV can be found in the cache, recurrent state cannot: if the prefix were skipped, the state would be wrong.
+- The stepper emits pages (`emit`). Every position of the thinker hands the talker a vector; if the prefix were skipped, those vectors would be missing.
+- The node's window has moved (a sliding window, see section 5). Its pages no longer start from position 0, and they no longer match their hashes.
 
-### 4.2 查找
+### 4.2 Lookup
 
-一个节点的第一步之前，调度器沿着它的哈希链逐页查索引（`resume`）。查到一页，就对这一页加一个引用（`share`），把它放进节点的页表；查不到就停。然后把节点的「已计算位置数」设成命中的位置数，但最多是 prompt 长度减一：最后一个 token 总要再算一遍，因为采样需要它的 logits。
+Before a node's first step, the scheduler walks its hash chain and looks each page up in the index (`resume`). For each page it finds, it takes a reference (`share`) and puts the page in the node's page table; at the first miss it stops. It then sets the node's count of computed positions to the positions found, but at most the prompt length less one: the last token is always computed again, because sampling needs its logits.
 
-查不查索引的条件和发布一样：有常驻状态或交出页的 stepper 不查。读流的节点查：它的 prompt 也是位置，一通 PersonaPlex 电话的音色和人设如果和上一通一样，prompt 那段 KV 直接命中。
+The condition for lookup is the same as for publishing: a stepper with resident state or emitted pages does not look up. A node that reads a stream does: its prompt is positions like any other, and if a PersonaPlex call has the same voice and persona as the one before, the KV of that prompt is found in the cache.
 
-哈希只算到 prompt 里第一个 `-1`。`-1` 是一个占位符，它的内容从节点读的流里来（比如音频编码器交来的页），token 本身说不出它是什么，所以从这里往后的 KV 不能按 token 来认。同理，一个节点的条件如果是页（而不是 token 或字节），它被命名为「它到达的时刻」：页的内容没人说得清，这样命名保证不会有别人误用。
+The hash covers the prompt only up to its first `-1`. A `-1` is a placeholder whose content comes from the stream the node reads (pages from an audio encoder, for example); the token does not say what it is, so the KV from there on cannot be named by tokens. In the same way, when a node's cond is pages (rather than tokens or bytes), it is named by the moment it arrived: nobody can say what the pages contain, and naming them so guarantees nobody else uses them by mistake.
 
-### 4.3 淘汰
+### 4.3 Eviction
 
-索引里的条目按最近使用排列。分配页时如果不够（`alloc_or_evict`），从最久没用的条目开始淘汰，直到够了或者没得淘汰。只有一种条目能淘汰：它的每一页的引用计数都是 1，也就是除了索引没人在用。
+Index entries are kept in order of last use. When an allocation runs short (`alloc_or_evict`), entries are evicted from the least recently used on, until there is enough or nothing is left to evict. Only one kind of entry can be evicted: one whose every page has a reference count of 1, which means nobody but the index is using it.
 
-所以缓存只占没人要的页：在有人需要这些页之前，它们留在索引里；有人需要时，它们是第一批被让出来的。分配页的时候，一个会话不会因为缓存而拿不到页。
+So the cache only takes pages nobody wants. Until someone needs them, they stay in the index; when someone does, they are the first to be given up. When pages are allocated, no session goes without because of the cache.
 
-### 4.4 和 vLLM、SGLang 的前缀缓存
+### 4.4 Against the prefix caches of vLLM and SGLang
 
-cesium 的前缀缓存和 vLLM 的是同一类设计：按满块算哈希，哈希链着父块，只缓存满块，LRU 淘汰。vLLM 的哈希里额外带上 LoRA、多模态输入的哈希和 cache salt；cesium 的链从 stepper 的名字和节点的条件开始，作用相同：不同的模型、不同的音色不会共用一页。SGLang 用基数树（radix tree）按 token 组织所有请求的 KV，配合按最长前缀匹配排序请求，提高命中率。cesium 不按命中率排序：它的顺序由截止时间决定（第 4 章）。
+cesium's prefix cache is the same kind of design as vLLM's: a hash per full block, each hash chained to its parent, only full blocks cached, LRU eviction. vLLM's hash also includes the LoRA, the hashes of multimodal inputs and a cache salt; cesium's chain starts from the stepper's name and the node's cond, to the same effect: different models and different voices never share a page. SGLang organises the KV of all requests by token in a radix tree and orders requests by longest prefix match to raise the hit rate. cesium does not order by hit rate: its order is set by deadlines (Chapter 4).
 
-## 5 页什么时候还回去
+## 5 When pages go back
 
-页的引用计数减到零才回到空闲列表。下面这些时刻会减引用：
+A page goes back to the free list only when its reference count reaches zero. These are the moments a reference is dropped:
 
-| 时刻 | 还什么 |
+| Moment | What goes back |
 |---|---|
-| 节点说完了 | 它的全部 KV 页和状态页；索引里登记过的页还有索引的引用，留在缓存里 |
-| 滑动窗口移过一页 | 完全落在窗口之前的 KV 页 |
-| 一条页的流里，一个元素所有读者都读过了 | 这个元素的页（第 2 章的 `drop_behind`） |
-| 一步拿了交出的页但没用完 | 没用上的那些（`give_back`）；这一步的产出被拒绝时全部还 |
-| 一步没进 batch | 它为这一步拿的页（`unstep`） |
-| 截断 | 截断点之后的位置的页（第 6 章） |
-| 会话结束或取消 | 每个节点的页，每条流里剩下的元素的页 |
+| A node is done | all its KV and state pages; pages entered in the index still have the index's reference and stay in the cache |
+| A sliding window moves past a page | the KV pages wholly before the window (but the prompt's, where the manifest says `keep_prompt`) |
+| Every reader of a stream of pages has read an element | that element's pages (`drop_behind` in Chapter 2) |
+| A step was given emit pages and did not use them all | the unused ones (`give_back`); all of them if the step's output is refused |
+| A step did not make it into the batch | the pages it took for that step (`unstep`) |
+| A truncation | the pages of the positions after the truncation point (Chapter 6) |
+| A session ends or is cancelled | every node's pages, and the pages of the elements left in each stream |
 
-滑动窗口值得多说一句。PersonaPlex 的语言模型只看最近 `context` 个位置（manifest 的 `sliding_window`）。一通电话可以打很久，但它的 KV 永远只有大约一个窗口那么多：每一步之后，调度器把完全落在窗口之前的页还回去，把节点的起点 `base` 往后挪。这让一通电话的显存有上界，第 7 节的门就是靠这个上界算账的。
+The sliding window deserves a word more. PersonaPlex's language model attends only to the last `context` positions (the manifest's `sliding_window`). A call can last a long time, but its KV is never much more than one window: after each step the scheduler gives back the pages wholly before the window and moves the node's start, `base`, forward. MiniCPM-o's backbone keeps a window too, and also says `keep_prompt`: the pages of its prompt (who it is, the voice it answers in) stay at the front of the page table when the window moves past them, so a call that outlasts its window still has what it was told. Either way a call's memory has a bound, and the door in section 7 counts on that bound.
 
-## 6 显存不够的时候
+## 6 When memory runs out
 
-一步要页而 arena 给不出（淘汰完缓存也不够），调度器分三种情况。
+When a step needs pages and the arena cannot give them (even after evicting the cache), the scheduler has three cases.
 
-### 6.1 新来的：等
+### 6.1 A newcomer: it waits
 
-节点还没开始算（已计算位置数是 0），这一步就不进 batch，下一轮再试。新会话的 prompt 在别人还页之后才开始。窗口和去噪节点拿不到页时也一样，只是等。
+If the node has not started (its count of computed positions is 0), the step stays out of the batch and is tried again next round. A new session's prompt starts after others give pages back. Window and denoising nodes that cannot get pages do the same: they only wait.
 
-### 6.2 正在跑的：抢占别人
+### 6.2 A running node: it preempts another session
 
-节点已经在跑，却长不下去了。如果它也等，就可能所有正在跑的会话都在等别人还页，谁也不还。所以调度器抢占一个会话：在其余会话里，挑**最晚进来的**、可以重来的、已经算过东西的那个，把它的 KV 页和状态页全部还掉，已计算位置数归零（`forget`）。它以后从 prompt 重新开始，而它发布过的满页还在索引里，大部分 KV 能直接找回来。
+The node is already running and cannot grow. If it waited too, every running session might end up waiting for another to give pages back, and none would. So the scheduler preempts a session: among the other sessions it picks **the most recently admitted** one that can start over and has computed something, gives back all its KV and state pages, and resets its count of computed positions to zero (`forget`). It later starts again from its prompt, and the full pages it published are still in the index, so most of its KV is found again.
 
-这和 vLLM V1 的做法相同：抢占最后进来的那个正在跑的请求，以后重算。SGLang 在 KV 不够时也会把一些正在 decode 的请求撤回去重算。
+This is what vLLM V1 does: it preempts the most recently admitted running request and recomputes it later. SGLang, when KV runs short, also retracts some decoding requests to recompute them.
 
-### 6.3 不能重来的：失败
+### 6.3 A node that cannot start over: failure
 
-有一种节点不能重来：**读页的节点**。Qwen3-Omni 的 talker 读 thinker 交来的向量，PersonaPlex 的语言模型读麦克风编码成的页；这些页读过就还掉了，重来时已经没有了。所以有这种节点的会话从不被抢占。
+One kind of node cannot start over: **a node that reads pages**. Qwen3-Omni's talker reads the vectors the thinker emits; PersonaPlex's language model reads the pages the microphone is encoded to. Those pages go back once they are read, and would be gone on a restart. So a session with such a node is never preempted.
 
-如果找不到能抢占的会话，长不下去的这个会话自己以 `out of memory` 失败，页全部还回去。宁可失败一个，也不让所有正在跑的会话原地打转。
+If there is no session to preempt, the session that cannot grow fails itself with `out of memory`, and all its pages go back. Better to fail one session than to leave every running session spinning in place.
 
-vLLM-Omni 遇到了同一个问题，答案也一样：它的 Qwen3-Omni talker 把 `recompute_preemption` 设成 `fail`，代码里写的理由是：重放 prompt 重建不了它此前算出的中间状态（`last_talker_hidden` 等）。区别在于来源：vLLM-Omni 在一个阶段的配置里写一个标志；cesium 从数据结构推出来，一个节点读页，它就不能重来，不需要谁记得去设。
+vLLM-Omni met the same problem and came to the same answer: its Qwen3-Omni talker sets `recompute_preemption` to `fail`, and the reason in the code is that replaying the prompt cannot rebuild the intermediate state it had computed (`last_talker_hidden` and others). The difference is where the answer comes from. vLLM-Omni writes a flag in one stage's configuration; cesium derives it from the data structures: a node that reads pages cannot start over, and nobody has to remember to set anything.
 
-## 7 门：外界喂着的会话先算账
+## 7 The door: a session the world feeds is counted first
 
-第 6 节的规则对一个回答是够的：它的输入一开始就全了，晚几十毫秒开始没有关系，真被抢占了也能从缓存找回来。
+The rules of section 6 are enough for an answer: its input is all there from the start, starting tens of milliseconds late does no harm, and if it is preempted it finds its KV in the cache again.
 
-一通电话不一样。麦克风每 80 毫秒来一帧，这一帧来的时候必须有页放它；电话里的节点读页，不能被抢占；如果它长不下去，它只能失败，或者逼别的电话失败。所以对一个**外界还在喂**的会话（有一条客户端给的流还没关），门在打开它之前先算一笔账（`owed`）：所有已经打开的会话，加上这个新会话，**最多还会再要多少页**，arena 现在给不给得出。
+A call is different. A frame of microphone arrives every 80 ms, and when it arrives there must be a page for it; the call's nodes read pages and cannot be preempted; if one cannot grow, it can only fail, or force another call to fail. So for a session **the world is still feeding** (a stream the client gives is still open), the door does a sum before opening it (`owed`): for all the sessions already open plus the new one, **how many more pages they may still take at most**, and whether the arena can give that many now.
 
-「最多还会再要」只对有上界的显存算：
+"How many more at most" is counted only for memory with a bound:
 
-- 有滑动窗口的 KV：窗口那么多位置的页（prompt 比窗口还长时，再加一个 prompt 块），再加一页，减去已经拿着的。
-- 常驻状态：manifest 说的页数，减去已经拿着的。
-- 交出的页：它写页的那条流的缓冲那么多页。
+- KV with a sliding window: the pages of a window of positions (with the prompt beside it, to the page it ends in, where the manifest says `keep_prompt`; and a chunk of prompt more when the prompt is longer than the window), plus one page, less the pages already held.
+- Resident state: the pages the manifest says, less those already held.
+- Emitted pages: as many pages as the buffer of the stream it writes them on.
 
-一个保留所有位置的节点没有上界，不计入。arena 回答「给不给得出」时不淘汰缓存、不回收块，所以它宁可说「不」。
+A node that keeps every position has no bound and is not counted. When the arena answers whether it can give the pages, it evicts no cache and reclaims no chunk, so it would rather say no.
 
-给不出，门就以 `memory` 拒绝，客户端收到 503。门里的这笔账保证的是：门放进来的会话，从此不会因为别的会话而缺页。
+If it cannot, the door refuses with `memory` and the client gets a 503. The sum at the door guarantees this: a session the door lets in never runs short of pages because of another session.
 
-## 8 对照：上一代引擎怎样分显存
+## 8 Compared: how earlier engines divide memory
 
 | | vLLM / SGLang | vLLM-Omni / SGLang-Omni | cesium |
 |---|---|---|---|
-| 切分 | 一个模型一个比例（`gpu_memory_utilization`、`mem_fraction_static`），权重之后剩下的给 KV | 每个阶段一个比例（`gpu_memory_utilization`、`gpu_memory_fraction`），一张卡上几个阶段的比例加起来不超过 1 | 每张卡一个 arena；模型之间不切分，按需流动 |
-| 不同种类的状态 | KV 之外的状态（递归状态等）由专门的管理器分组管理 | 各阶段沿用自己的引擎 | 一种状态一个页类，同一套块 |
-| 前缀缓存 | vLLM：满块哈希链，LRU；SGLang：基数树，LRU，按命中率排序 | 各阶段各自的 | 满页哈希链，LRU，链从 stepper 和条件开始 |
-| 显存不够 | 抢占最晚进来的，重算（SGLang 撤回 decode 请求） | 同底层引擎；vLLM-Omni 的 talker 设为直接失败 | 抢占最晚进来的可重来会话；读页的会话不抢占 |
-| 外界喂着的会话 | 不区分 | 按会话数等容量拒绝 | 门按所有会话最多还要的页数先算账 |
-| 模型之间交数据 | 不涉及 | 连接器：vLLM-Omni 默认走主机共享内存；SGLang-Omni 同机用 CUDA IPC | 页的引用；跨卡时写者直接写到读者的卡上，一次拷贝 |
+| Division | one fraction per model (`gpu_memory_utilization`, `mem_fraction_static`); what is left after the weights goes to KV | one fraction per stage (`gpu_memory_utilization`, `gpu_memory_fraction`); the fractions of the stages on one device add up to at most 1 | one arena per device; nothing is divided between models, memory flows as needed |
+| Other kinds of state | state other than KV (recurrent state and so on) is kept in groups by dedicated managers | each stage keeps its own engine's | one page class per kind of state, in the same chunks |
+| Prefix cache | vLLM: chained hashes of full blocks, LRU; SGLang: radix tree, LRU, requests ordered by hits | each stage its own | chained hashes of full pages, LRU, the chain starting from the stepper and the cond |
+| Out of memory | preempt the most recently admitted, recompute (SGLang retracts decoding requests) | as the underlying engine; vLLM-Omni's talker is set to fail at once | preempt the most recently admitted session that can start over; sessions that read pages are never preempted |
+| Sessions the world feeds | not told apart | refused by capacity such as a number of sessions | the door counts the most pages every session may still take, first |
+| Data between models | not applicable | connectors: vLLM-Omni uses host shared memory by default; SGLang-Omni uses CUDA IPC on one machine | references to pages; across devices the writer writes straight onto the reader's device, one copy |
 
-看这张表要注意两点。第一，「一个 arena 管不同种类的状态」本身不是 cesium 独有的：vLLM 有管理混合模型状态的 KV 管理器，vLLM-Omni 也在做 AR 和 DiT 统一的分页 KV。cesium 的不同在于范围：一个进程、一个调度器、所有模型的所有状态，在同一本账上。门的显存账、跨模型的抢占、talker 不可抢占的推导，都依赖这一点。
+Two points about this table. First, "one arena manages different kinds of state" is not in itself unique to cesium: vLLM has a KV manager for the state of hybrid models, and vLLM-Omni is working on paged KV shared by AR and DiT. What differs in cesium is the scope: one process, one scheduler, every state of every model in one set of accounts. The door's memory sum, preemption across models and the derivation that the talker cannot be preempted all depend on that.
 
-第二，cesium 也有没做到的。arena 外面要留多少显存，仍然是一个手调的比例。「stepper 从不自己分配」也有一个例外：PersonaPlex 的 Mimi 编解码器还按 kyutai 发布的样子跑，每通电话一个槽，流式状态在它自己的对象里，不在页里。不同进程之间共享页（每张卡的 arena 用 CUDA IPC 导出一次）还在路上，现在一个页只能在它所在的卡的进程里读。
+Second, there are things cesium does not do yet. How much memory to leave outside the arena is still a fraction tuned by hand. "A stepper never allocates" also has exceptions: PersonaPlex's Mimi codec still runs as kyutai published it, a slot per call, its streaming state in its own object and not in pages, and MiniCPM-o's microphone encoder and its vocoder keep per-call state the same way. Such a stepper says how many slots it has (`Manifest.slots`), and the door lets in no more sessions than the fewest slots of the engine's steppers, so one session too many is refused at the door (`sessions`) rather than failing at the step that finds no slot. Sharing pages between processes (each device's arena exported once over CUDA IPC) is still to come; for now a page can only be read in the process of its own device.
 
-## 9 总结与测试题
+## 9 Summary and exercises
 
-### 9.1 课程总结
+### 9.1 Summary
 
-arena 是一张卡的一部分：比例减去已占用的，外面留给激活和 CUDA Graph。块的大小是最大一页向上取 2 的幂，至少 2 MiB。权重在 `bind` 时钉成连续的块，剩下的块由所有模型共享。stepper 从不自己分配：KV、常驻状态、交出的页都由调度器在装 batch 时按需给出，拿到页才进 batch。前缀缓存是引用计数和索引的副产品：满页发布，第一步前沿哈希链查找，最后一个 token 总要重算，只淘汰没人用的条目；有常驻状态或交出页的 stepper 不用它。页在节点说完、窗口移动、元素读完、步没用完或没进 batch、截断、会话结束时还回去。显存不够时，新来的等，正在跑的抢占最晚进来的可重来会话，没有可抢占的就让自己失败；读页的节点不能重来，所以从不被抢占。外界喂着的会话不能等也不能被抢占，门在打开它之前按所有会话最多还要的页先算账。
+The arena is a share of a device: the fraction less what is already taken, with room left outside for activations and CUDA graphs. A chunk is the smallest whole number of the largest page that is at least 2 MiB. Weights are pinned as contiguous runs of chunks at `bind`, and the remaining chunks are shared by all models. A stepper never allocates: KV, resident state and emitted pages are all handed out by the scheduler as it packs a batch, and a step enters the batch only once it has its pages. The prefix cache falls out of reference counts and the index: full pages are published, the hash chain is looked up before the first step, the last token is always computed again, and only entries nobody else uses are evicted; steppers with resident state or emitted pages do not use it. Pages go back when a node is done, when a window moves, when an element has been read, when a step does not use them or does not make it into the batch, on truncation, and when a session ends. When memory runs out, a newcomer waits, a running node preempts the most recently admitted session that can start over, and if there is none it fails itself; a node that reads pages cannot start over, so it is never preempted. A session the world feeds can neither wait nor be preempted, so before opening it the door counts the most pages every session may still take.
 
-### 9.2 测试题
+### 9.2 Exercises
 
-1. 一张 80 GB 的卡，开服务器之前已经被别的进程占了 4 GB，`--gpu-memory-utilization 0.9`。arena 有多大？
-2. 一个引擎里有两个 stepper，KV 页分别是 1.5 MiB 和 3 MiB。块的大小是多少？
-3. 一个 stepper 在 `step` 里用 `torch.empty` 给每个会话分配一块递归状态，能跑。它破坏了哪些东西？
-4. 两个会话的 prompt 都是 20 个 token，前 16 个相同，每页 4 个位置。第一个会话已经说完了。第二个会话的第一步从哪个位置开始算？它和第一个会话共用几页？
-5. 为什么 Qwen3-Omni 的 thinker 不用前缀缓存？
-6. 一个正在跑的会话要一页而 arena 给不出。场上还有一个更晚进来的纯文字回答，和一个更晚进来的 Qwen3-Omni 回答。调度器会怎么做？
-7. 门的显存账为什么只对外界喂着的会话算？一个保留所有位置的节点为什么不计入？
+1. An 80 GB device already has 4 GB taken by other processes before the server starts, with `--gpu-memory-utilization 0.9`. How large is the arena?
+2. An engine has two steppers whose KV pages are 1.5 MiB and 3 MiB. What is the chunk size? How many pages of each class does a chunk hold?
+3. A stepper calls `torch.empty` in `step` to allocate recurrent state for each session, and it works. What does it break?
+4. Two sessions' prompts are both 20 tokens, the first 16 the same, with 4 positions a page. The first session has finished. At which position does the second session's first step start computing? How many pages does it share with the first?
+5. Why does Qwen3-Omni's thinker not use the prefix cache?
+6. A running session needs a page and the arena cannot give one. There is also a plain text answer admitted later, and a Qwen3-Omni answer admitted later. What does the scheduler do?
+7. Why does the door count memory only for sessions the world feeds? Why is a node that keeps every position not counted?
 
-## 参考资料
+## References
 
-- [Efficient Memory Management for Large Language Model Serving with PagedAttention（Kwon et al., SOSP 2023）](https://arxiv.org/abs/2309.06180)
-- [SGLang: Efficient Execution of Structured Language Model Programs（Zheng et al., NeurIPS 2024）](https://arxiv.org/abs/2312.07104)
-- [vLLM 设计文档：Automatic Prefix Caching](https://docs.vllm.ai/en/latest/design/prefix_caching.html)
-- [Fast and Expressive LLM Inference with RadixAttention and SGLang（LMSYS 博客，2024）](https://lmsys.org/blog/2024-01-17-sglang/)
-- [The Slab Allocator: An Object-Caching Kernel Memory Allocator（Bonwick, USENIX Summer 1994）](https://www.usenix.org/legacy/publications/library/proceedings/bos94/bonwick.html)
-- [cesium `docs/DESIGN.md` 的 Page 一节](https://github.com/justkyriecai/cesium/blob/main/docs/DESIGN.md)
+- [Efficient Memory Management for Large Language Model Serving with PagedAttention (Kwon et al., SOSP 2023)](https://arxiv.org/abs/2309.06180)
+- [SGLang: Efficient Execution of Structured Language Model Programs (Zheng et al., NeurIPS 2024)](https://arxiv.org/abs/2312.07104)
+- [vLLM design docs: Automatic Prefix Caching](https://docs.vllm.ai/en/latest/design/prefix_caching.html)
+- [Fast and Expressive LLM Inference with RadixAttention and SGLang (LMSYS blog, 2024)](https://lmsys.org/blog/2024-01-17-sglang/)
+- [The Slab Allocator: An Object-Caching Kernel Memory Allocator (Bonwick, USENIX Summer 1994)](https://www.usenix.org/legacy/publications/library/proceedings/bos94/bonwick.html)
+- [The Page section of cesium's `docs/DESIGN.md`](https://github.com/justkyriecai/cesium/blob/main/docs/DESIGN.md)
