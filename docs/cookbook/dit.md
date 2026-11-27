@@ -19,8 +19,9 @@ prompt is a class number, not text.
     ```
 
 - **The checkpoint, converted.** `facebook/DiT-XL-2-256` ships pickled
-  weights, and is not served as it is. Write them once as the safetensors
-  layout cesium loads:
+  weights, and is not served as it is: asked to, `cesium serve` says these
+  two commands. Write the weights once as the safetensors layout cesium
+  loads:
 
     ```bash
     cesium convert-dit --out ./dit-xl-2-256

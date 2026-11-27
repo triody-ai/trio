@@ -46,8 +46,9 @@ nothing. The message ends with the table of what cesium serves.
 - If it is a fine-tune of a model in the table under a name of its own,
   say which: `cesium serve ./my-voice --pipeline orpheus`.
 - If its architecture is not in the table, cesium has no stepper for it.
-- `facebook/DiT-XL-2-256` itself is not recognized: convert it first with
-  `cesium convert-dit --out ./dit-xl-2-256` and serve the directory.
+- `facebook/DiT-XL-2-256` itself holds pickled weights and is not served
+  as it is: `cesium serve` says the two commands that convert it and serve
+  what they wrote.
 
 ### `the <pipeline> pipeline needs <module>: pip install 'cesium-engine[<extra>]'`
 

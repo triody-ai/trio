@@ -83,6 +83,14 @@ def test_the_command_line_reads_the_table(tmp_path, capsys):
     assert str(e.value).startswith("cesium: cesium does not know how to serve")
 
 
+def test_a_dit_as_diffusers_ships_it_is_told_how_to_be_served(tmp_path):
+    """The repository the dit row is tried with holds pickled weights: asked to serve it, cesium says the two
+    commands that do, and not that it does not know the model."""
+    shipped = ("scheduler/scheduler_config.json", "transformer/diffusion_pytorch_model.bin")
+    with pytest.raises(loader.Unavailable, match="cesium convert-dit .* --out ./dit-xl-2-256\n  cesium serve"):
+        catalog.find(checkpoint(tmp_path / "DiT-XL-2-256", None, *shipped))
+
+
 def test_ready_says_where_to_go(capsys):
     import argparse
 

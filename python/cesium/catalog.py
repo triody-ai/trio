@@ -207,6 +207,13 @@ def find(model: str) -> Row:
             return row
     if kind in DECODERS:
         return BY["llm"]
+    if has("scheduler/scheduler_config.json") and has("transformer/diffusion_pytorch_model.bin"):
+        local = f"./{name}"
+        raise loader.Unavailable(
+            f"{model} is a DiT as diffusers ships it, with pickled weights, which cesium does not load.\n"
+            f"Write the layout it serves, once, and serve that:\n\n"
+            f"  cesium convert-dit {model} --out {local}\n  cesium serve {local}"
+        )
     raise loader.Unavailable(
         f"cesium does not know how to serve {model}"
         + (f" (its model_type is {kind})" if kind else "")
