@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import os
 import shlex
 import subprocess
 import sys
@@ -29,10 +30,15 @@ sys.modules["components"] = components
 spec.loader.exec_module(components)
 
 
+THREADS = {"OMP_NUM_THREADS": "2"}
+"""Tests run side by side, and some start worker processes of their own: each left to take every core, they
+take turns."""
+
+
 def run(command: list[str]) -> None:
     began = time.perf_counter()
     print(f"\n$ {shlex.join(command)}", flush=True)
-    code = subprocess.run(command, cwd=ROOT).returncode
+    code = subprocess.run(command, cwd=ROOT, env={**THREADS, **os.environ}).returncode
     print(f"  {time.perf_counter() - began:.0f}s", flush=True)
     if code:
         sys.exit(code)
@@ -49,11 +55,7 @@ def main() -> None:
     paths = ["pyproject.toml"] if args.all else components.changed(args.base)
     chosen = components.select(paths, dependents=not args.only)
     if not args.all:
-        touched = ", ".join(chosen.touched) or "no component"
-        print(f"{len(paths)} files changed, in {len(chosen.touched)} components: {touched}")
-        also = [name for name in chosen.reached if name not in chosen.touched]
-        if also:
-            print(f"which these need: {', '.join(also)}")
+        print(components.report(paths))
     if args.gpu:
         print("pytest -m gpu " + " ".join(chosen.gpu) if chosen.gpu else "nothing of this change needs a card")
         return
@@ -62,7 +64,7 @@ def main() -> None:
     for command in chosen.run:
         run(shlex.split(command))
     if chosen.tests:
-        parallel = ["-n", "auto"] if importlib.util.find_spec("xdist") else []
+        parallel = ["-n", "auto", "--dist", "worksteal"] if importlib.util.find_spec("xdist") else []
         run(["pytest", "-q", "-m", "not gpu and not model", *parallel, *chosen.tests])
     print(f"\nall of it passed, in {time.perf_counter() - began:.0f}s")
 

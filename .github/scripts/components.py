@@ -1,6 +1,6 @@
 """The components of cesium, in the order they depend on one another.
 
-A component is a part that can be changed, tested and measured alone: the scheduler, the kernels, one model,
+A component is a part that can be changed, tested and measured alone: the scheduler, the kernels, the models,
 the servers.  A row says where it lives, which earlier rows it may import (`needs`), and how it is tested on
 a CPU and on a card.  The order of the rows is the design: a component imports only rows above it, so a change
 reaches only the rows below it.
@@ -8,11 +8,14 @@ reaches only the rows below it.
 Three things are read from here, and from nowhere else:
 
     check     every import in python/cesium goes to a row its own row needs, and no module is in a cycle
-    select    what a change has to run: the tests of the rows it touched, and of the rows that need them
+    select    what a change has to run: the tests of the rows it touched, and of the rows that need them.
+              A model is not a row.  A change to one runs the tests named for it; a change under the models
+              runs a model of each way to advance, however many models there are
     table     the rows, as CONTRIBUTING.md prints them
 
     python .github/scripts/components.py                    # check; run by pre-commit
     python .github/scripts/components.py select --base main # what the working tree's change runs, as JSON
+    python .github/scripts/components.py report --base main # how many components it is in, in a sentence
     python .github/scripts/components.py table
 
 `scripts/check` runs what `select` says.
@@ -50,19 +53,9 @@ def modules(*names: str) -> tuple[str, ...]:
     return tuple(f"{PACKAGE}/{name}.py" for name in names)
 
 
-def model(
-    name: str, *files: str, needs: tuple[str, ...] = (), served: tuple[str, ...] = (), gpu: tuple[str, ...] = ()
-) -> Component:
-    """A model: its files, its tests against its oracle, and the tests of the server that serves it."""
-    return Component(
-        name,
-        f"the model, `models/{files[0]}`",
-        tuple(f"{PACKAGE}/models/{file}" for file in files),
-        ("structures", "kernels", "models", *needs),
-        (f"tests/models/test_{name}*.py", *(f"tests/serving/test_{test}.py" for test in served)),
-        gpu,
-    )
-
+WAYS = ("tests/models/test_llama.py", "tests/models/test_snac.py", "tests/models/test_dit.py")
+"""A model of each way to advance (autoregressive, a window, denoising): what a change under every model runs.
+The number of models does not change what a pull request costs; every model's tests run at night."""
 
 CARGO = (
     "cargo clippy --all-targets --all-features --locked -- -D warnings",
@@ -102,48 +95,17 @@ COMPONENTS = (
         "the kernels and their torch references, and captured graphs",
         (f"{PACKAGE}/kernels/", f"{PACKAGE}/graph.py"),
         ("structures",),
-        ("tests/models/test_llama.py",),
+        ("tests/models/test_llama.py", "tests/kernels/test_vsa.py"),
         ("tests/kernels/", "tests/engine/test_graph.py"),
     ),
     Component(
         "models",
-        "what models share: the table of decoders, the loader, the codec",
-        tuple(f"{PACKAGE}/models/{file}" for file in ("__init__.py", "loader.py", "snac.py", "vsa.py")),
-        ("structures",),
-        ("tests/models/test_snac.py", "tests/kernels/test_vsa.py"),
+        "every model, a file or a directory each, and what they share.  A model is not a row: its tests are found "
+        "by its name",
+        (f"{PACKAGE}/models/",),
+        ("structures", "kernels"),
+        WAYS,
     ),
-    model("llama", "llama.py", served=("server",)),
-    model("qwen35", "qwen35.py"),
-    Component(
-        "dit",
-        "the model, `models/dit.py`, and its decoder",
-        (f"{PACKAGE}/models/dit.py", f"{PACKAGE}/models/vae.py"),
-        ("structures", "models"),
-        ("tests/models/test_dit.py",),
-    ),
-    model(
-        "qwen_omni",
-        "qwen_omni.py",
-        needs=("llama",),
-        served=("server_omni",),
-        gpu=("tests/models/test_qwen_omni.py",),
-    ),
-    model(
-        "qwen3_omni",
-        "qwen3_omni.py",
-        needs=("llama",),
-        served=("server_qwen3_omni",),
-        gpu=("tests/models/test_qwen3_omni.py",),
-    ),
-    model("moshi", "moshi.py", needs=("llama",), served=("realtime", "webrtc")),
-    model(
-        "minicpm_o",
-        "minicpm_o/",
-        needs=("llama",),
-        served=("realtime_minicpm_o",),
-        gpu=("tests/models/test_minicpm_o_voice.py", "tests/models/test_minicpm_o_flow.py"),
-    ),
-    model("h3", "h3/", needs=("llama",), served=("videos",), gpu=("tests/models/test_h3_on_cuda.py",)),
     Component(
         "engine",
         "the loop and its workers",
@@ -155,7 +117,7 @@ COMPONENTS = (
         "catalog",
         "what is served: a row a pipeline, and what each row makes of a checkpoint",
         modules("catalog", "assembly"),
-        ("structures", "models", "dit", "qwen_omni", "qwen3_omni", "moshi", "minicpm_o", "h3", "engine"),
+        ("structures", "models", "engine"),
         ("tests/serving/test_catalog.py",),
     ),
     Component(
@@ -176,7 +138,7 @@ COMPONENTS = (
         "videos",
         "the MiniMax-H3 server, on the same front",
         modules("videos"),
-        ("structures", "h3", "engine", "catalog", "serving"),
+        ("structures", "models", "engine", "catalog", "serving"),
         ("tests/serving/test_videos.py",),
     ),
     Component(
@@ -190,7 +152,7 @@ COMPONENTS = (
         "cli",
         "the command line",
         modules("cli"),
-        ("structures", "models", "h3", "engine", "catalog", "serving", "bench"),
+        ("structures", "models", "engine", "catalog", "serving", "bench"),
         ("tests/serving/test_catalog.py",),
     ),
     Component(
@@ -241,6 +203,7 @@ QUIET = (
     "CONTRIBUTING.md",
     "LICENSE",
     ".gitignore",
+    ".pre-commit-config.yaml",
 )
 """A change here has nothing of its own to run."""
 
@@ -410,6 +373,16 @@ def problems(root: Path = ROOT, components: tuple[Component, ...] = COMPONENTS) 
     return wrong
 
 
+def model_tests(path: str, root: Path = ROOT) -> list[str]:
+    """The tests of the model `path` is of, found by its name: models/moshi.py and models/h3/x.py are tested by
+    tests/models/test_moshi*.py and tests/models/test_h3*.py.  None for what models share."""
+    inside = path.removeprefix(f"{PACKAGE}/models/")
+    if inside == path:
+        return []
+    stem = inside.split("/")[0].removesuffix(".py")
+    return sorted(glob.glob(f"tests/models/test_{stem}*.py", root_dir=root))
+
+
 def reach(names: set[str], components: tuple[Component, ...] = COMPONENTS) -> set[str]:
     """`names`, and the components that need one of them: where a change shows first.  Not the rows that need
     those in turn: every model is in the catalog and every server reads it, so a model would reach them all,
@@ -424,6 +397,7 @@ class Selection:
     run: tuple[str, ...]
     tests: tuple[str, ...]
     gpu: tuple[str, ...]
+    """Where the tests that need a card are, for whoever has one: `pytest -m gpu` of these."""
     whole: bool
 
     def json(self) -> str:
@@ -433,10 +407,12 @@ class Selection:
 def select(paths: list[str], dependents: bool = True, root: Path = ROOT) -> Selection:
     """What a change to `paths` has to run.  `dependents`: the rows that need the touched ones too."""
     touched, tests, whole = set(), set(), False
+    own = set()
     for path in paths:
         component = owner(path)
         if component is not None:
             touched.add(component.name)
+            own.update(model_tests(path, root))
         elif path.startswith("tests/"):
             if Path(path).name.startswith("test_"):
                 if (root / path).exists():
@@ -448,18 +424,18 @@ def select(paths: list[str], dependents: bool = True, root: Path = ROOT) -> Sele
     if whole:
         every = tuple(c.name for c in COMPONENTS)
         run = tuple(dict.fromkeys(command for c in COMPONENTS for command in c.run))
-        gpu = tuple(sorted({g for c in COMPONENTS for g in c.gpu}))
-        return Selection(tuple(sorted(touched, key=ORDER.get)), every, run, ("tests",), gpu, True)
+        return Selection(tuple(sorted(touched, key=ORDER.get)), every, run, ("tests",), ("tests",), True)
     reached = reach(touched) if dependents else set(touched)
     names = sorted(reached, key=ORDER.get)
     for name in names:
-        for pattern in BY[name].tests:
-            found = glob.glob(pattern, root_dir=root) if "*" in pattern else [pattern]
-            tests.update(found)
+        if name == "models" and "models" in touched and own:
+            tests.update(own)
+        else:
+            tests.update(BY[name].tests)
     folders = {t for t in tests if t.endswith("/")}
     kept = sorted(t for t in tests if t in folders or not any(t.startswith(f) for f in folders))
     run = tuple(dict.fromkeys(command for name in names for command in BY[name].run))
-    gpu = tuple(sorted({g for name in sorted(touched) for g in BY[name].gpu}))
+    gpu = tuple(sorted({g for name in touched for g in BY[name].gpu} | own))
     return Selection(tuple(sorted(touched, key=ORDER.get)), tuple(names), run, tuple(kept), gpu, False)
 
 
@@ -472,6 +448,17 @@ def changed(base: str, root: Path = ROOT) -> list[str]:
 
     fork = git("merge-base", "HEAD", base)[0]
     return sorted({*git("diff", "--name-only", fork), *git("ls-files", "--others", "--exclude-standard")})
+
+
+def report(paths: list[str]) -> str:
+    """How far a change reaches: the components it is in, and those that need them."""
+    chosen = select(paths)
+    if chosen.whole:
+        return f"{len(paths)} files changed, among them what every component stands on: everything runs."
+    inside = ", ".join(chosen.touched) or "no component"
+    also = [name for name in chosen.reached if name not in chosen.touched]
+    needed = f"  These need them, and run too: {', '.join(also)}." if also else ""
+    return f"{len(paths)} files changed, in {len(chosen.touched)} components: {inside}.{needed}"
 
 
 def table() -> str:
@@ -490,10 +477,17 @@ def main(argv: list[str] | None = None) -> int:
     one.add_argument("paths", nargs="*", help="the changed paths; without them, what differs from --base")
     one.add_argument("--base", default="main")
     one.add_argument("--touched-only", action="store_true", help="not the rows that need the touched ones")
+    one.add_argument("--tests", action="store_true", help="only the tests, as pytest takes them")
+    two = commands.add_parser("report", help="how far a change reaches, in a sentence")
+    two.add_argument("--base", default="main")
     commands.add_parser("table", help="the rows, as Markdown")
     args = parser.parse_args(argv)
     if args.command == "select":
-        print(select(args.paths or changed(args.base), dependents=not args.touched_only).json())
+        chosen = select(args.paths or changed(args.base), dependents=not args.touched_only)
+        print(" ".join(chosen.tests) if args.tests else chosen.json())
+        return 0
+    if args.command == "report":
+        print(report(changed(args.base)))
         return 0
     if args.command == "table":
         print(table())

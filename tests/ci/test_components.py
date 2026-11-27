@@ -36,9 +36,11 @@ def test_the_code_keeps_what_the_table_says():
 
 
 def test_every_test_file_is_some_components():
-    """A test no row names runs only at night: a change that broke it would merge."""
+    """A test nothing selects runs only at night: a change that broke it would merge."""
     chosen = [components.select(list(c.paths[:1])) for c in components.COMPONENTS]
     named = {test for one in chosen for test in (*one.tests, *one.gpu)}
+    for model in sorted((ROOT / components.PACKAGE / "models").iterdir()):
+        named.update(components.model_tests(str(model.relative_to(ROOT))))
     folders = tuple(test for test in named if test.endswith("/"))
     unnamed = [
         str(path.relative_to(ROOT))
@@ -88,16 +90,19 @@ def test_a_program_of_its_own_that_imports_cesium_is_told(tmp_path):
     assert found.startswith("playground/app.py:2: imports cesium")
 
 
-def test_a_change_to_a_model_runs_its_tests_and_its_servers_and_the_catalogs():
+def test_a_change_to_a_model_runs_the_tests_named_for_it():
     chosen = components.select(["python/cesium/models/moshi.py"])
-    assert chosen.touched == ("moshi",) and chosen.reached == ("moshi", "catalog")
-    assert chosen.tests == (
-        "tests/models/test_moshi.py",
-        "tests/serving/test_catalog.py",
-        "tests/serving/test_realtime.py",
-        "tests/serving/test_webrtc.py",
-    )
+    assert chosen.touched == ("models",)
+    assert [test for test in chosen.tests if test.startswith("tests/models/")] == ["tests/models/test_moshi.py"]
     assert not chosen.run and not chosen.whole
+    inside = components.select(["python/cesium/models/h3/decoder.py"]).tests
+    assert "tests/models/test_h3_split.py" in inside and "tests/models/test_moshi.py" not in inside
+
+
+def test_a_change_under_every_model_runs_one_of_each_way_however_many_models_there_are():
+    for path in ("python/cesium/kernels/paged.py", "python/cesium/stepper.py", "python/cesium/models/loader.py"):
+        models = {test for test in components.select([path]).tests if test.startswith("tests/models/")}
+        assert models == set(components.WAYS), path
 
 
 def test_a_change_to_the_scheduler_runs_cargo_and_what_stands_on_the_binding():
@@ -124,4 +129,5 @@ def test_notes_and_results_run_nothing():
 
 def test_a_kernel_names_the_tests_that_need_a_card():
     assert components.select(["python/cesium/kernels/paged.py"]).gpu == ("tests/engine/test_graph.py", "tests/kernels/")
+    assert components.select(["python/cesium/models/qwen_omni.py"]).gpu == ("tests/models/test_qwen_omni.py",)
     assert components.select(["python/cesium/api.py"]).gpu == ()
