@@ -92,6 +92,8 @@ def test_a_video_between_keyframes_is_posted_as_a_form(service):
 def test_what_cannot_be_made_is_refused_when_posted(service, body, why):
     r = service.post("/v1/videos", json=body)
     assert r.status_code == 400 and why in r.json()["error"]["message"], r.text
+    r = service.post("/v1/videos", content=b"{not json", headers={"Content-Type": "application/json"})
+    assert r.status_code == 400 and "not JSON" in r.json()["error"]["message"], r.text
 
 
 def test_a_cancelled_video_stops(service):

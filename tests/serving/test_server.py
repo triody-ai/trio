@@ -102,12 +102,19 @@ def test_speech_and_pictures_are_asked_of_what_the_server_is_made_of(server, ser
     assert r.content[:4] == b"RIFF" and int.from_bytes(r.content[24:28], "little") == 16000  # a WAV at the row's rate
     assert said[-1] == ("hi", "leo", {})
     assert served.post("/v1/audio/speech", json={"input": "hi", "response_format": "mp3"}).status_code == 400
+    for body in ({}, {"input": 5}, {"input": "hi", "temperature": "warm"}):
+        assert served.post("/v1/audio/speech", json=body).status_code == 400, body
 
     r = served.post("/v1/images/generations", json={"prompt": "207", "n": 2, "seed": 5})
     assert r.status_code == 200 and len(r.json()["data"]) == 2 and drawn == [5, 6]
     assert [asked[0] for asked in Made.opened[-2:]] == ["pictures", "pictures"]
     r = served.post("/v1/images/generations", json={"prompt": "a cat"})
     assert r.status_code == 400 and r.json()["error"]["message"] == "prompt must be an ImageNet class index"
+    for body in ({"prompt": "207", "n": "many"}, {"prompt": "207", "seed": "x"}):
+        assert served.post("/v1/images/generations", json=body).status_code == 400, body
+    for route in ("/v1/audio/speech", "/v1/images/generations"):
+        r = served.post(route, content=b"{not json", headers={"Content-Type": "application/json"})
+        assert r.status_code == 400 and r.json()["error"]["type"] == "invalid_request_error", route
 
 
 def test_what_a_row_makes_says_how_speech_and_a_picture_are_opened(server):
@@ -234,6 +241,17 @@ def test_a_request_that_names_a_seed_draws_what_the_engine_draws_of_that_seed(se
     for seed in (-1, 1.5, "11", True, 1 << 63):
         r = client.post("/v1/completions", json={**ask, "seed": seed})
         assert r.status_code == 400 and "seed" in r.json()["error"]["message"], seed
+
+
+def test_a_body_that_cannot_be_read_is_the_clients_mistake(served):
+    """A body that is not a JSON object, or lacks what its route is asked with, is a 400 in OpenAI's shape: it
+    was a 500, which a client retries."""
+    for route in ("/v1/chat/completions", "/v1/completions"):
+        for sent in (b"{not json", b"[1, 2]"):
+            r = served.post(route, content=sent, headers={"Content-Type": "application/json"})
+            assert r.status_code == 400 and r.json()["error"]["type"] == "invalid_request_error", (route, sent)
+    r = served.post("/v1/completions", json={"max_tokens": 3})
+    assert r.status_code == 400 and "prompt" in r.json()["error"]["message"]
 
 
 def test_too_long_is_rejected(served):

@@ -247,7 +247,7 @@ def app(videos: Videos, api_key: str | None = None) -> Starlette:
         try:
             form = request.headers.get("content-type", "").startswith(("multipart/", "application/x-www-form"))
             data = await request.form() if form else None
-            body = dict(data) if form else await request.json()
+            body = dict(data) if form else await front.body(request)
             images = {k: await _picture(body.get(k)) for k in ("image", "last_image")}
             refs = [await _reference(f) for f in data.getlist("references")] if form else []
             if not body.get("prompt"):

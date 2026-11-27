@@ -33,7 +33,9 @@ any other.
 ## Errors
 
 A request refused for what it asks gets a 400, unless its endpoint names
-another status, and OpenAI's error shape:
+another status, and OpenAI's error shape. So does one the server cannot
+read: a body that is not a JSON object, or one without what its endpoint
+is asked with.
 
 ```json
 {"error": {"message": "prompt (7000) plus max_tokens (2000) exceeds the context of 8192", "type": "invalid_request_error"}}

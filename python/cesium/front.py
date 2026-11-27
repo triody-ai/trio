@@ -49,6 +49,25 @@ def refuse(message: str, status: int = 400) -> JSONResponse:
     return JSONResponse({"error": {"message": message, "type": "invalid_request_error"}}, status_code=status)
 
 
+class Invalid(ValueError):
+    """What a request asked cannot be done as it was asked: a 400, with why."""
+
+
+async def body(request: Request) -> dict:
+    """A request's JSON object.  A body that is not one is the client's mistake, and is told so: `Invalid`."""
+    try:
+        said = await request.json()
+    except ValueError:
+        raise Invalid("the body is not JSON") from None
+    if not isinstance(said, dict):
+        raise Invalid("the body is a JSON object")
+    return said
+
+
+async def _invalid(_: Request, invalid: Invalid) -> JSONResponse:
+    return refuse(str(invalid))
+
+
 async def _refused(_: Request, refused: Refused) -> JSONResponse:
     # 503, as vLLM and SGLang answer a full queue: the client, or the balancer before it, tries another server.
     return JSONResponse({"error": refusal(refused.args[0])}, status_code=503)
@@ -242,7 +261,7 @@ def app(engine: Engine, routes: list, api_key: str | None = None) -> Starlette:
 
     return Starlette(
         routes=[Route("/health", health), Route("/ready", ready), Route("/metrics", metrics), *routes],
-        exception_handlers={Refused: _refused},
+        exception_handlers={Refused: _refused, Invalid: _invalid},
         middleware=[Middleware(_Named), *([Middleware(_Keyed, key=api_key)] if api_key else [])],
     )
 

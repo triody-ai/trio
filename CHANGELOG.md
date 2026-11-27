@@ -93,6 +93,15 @@ token), which is what to read before and after a change to one model; and
 it installs with what it imports (httpx), as the MiniCPM-o extra does
 (transformers).
 
+A request the server cannot read is a 400 and not a 500: a body that is
+not a JSON object, a completion with no `prompt`, speech with no `input`
+or a sampling value that is not a number, pictures with an `n` or a
+`seed` that is not a whole number. A client retries a 500.
+
+Qwen3.5 and Qwen3.8 run fla's gated-delta-rule kernels on a card where
+`flash-linear-attention` is installed. They were registered behind the
+torch references and never selected.
+
 For anyone upgrading: `Engine.submit` and `cesium.plan`, which have warned
 since 0.9.0, are gone. They are `Engine.open` and `cesium.pipeline`.
 
