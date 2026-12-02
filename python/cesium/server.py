@@ -119,7 +119,7 @@ class Server:
         self.asking: asyncio.Task | None = None
         self.beating: asyncio.Task | None = None
         self.loop: asyncio.AbstractEventLoop | None = None
-        #: Where the calls' beat counts from: a frame time every period from here.
+        #: Where the calls' beat counts from: a frame time every period from here.  The first call sets it (`beat`).
         self.epoch = time.monotonic()
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self.engine.run, args=(self._stop,), name="cesium-engine", daemon=True)
@@ -203,6 +203,12 @@ class Server:
         frame, rate = served.frame, served.heard_rate or served.sample_rate
         period = frame / rate
         source = served.duplex_pipeline.inputs[0].name
+        if not any(call.clocks[s].start is not None for call in self.held.values() for s in call.paced):
+            # No call is dated by the beat there was, so the beat is the first call's, as the scheduler's is: a
+            # quarter of a frame time after its audio came, room for the calls that picked up with it and for
+            # each one's jitter.  A beat set by the server's start falls where it falls, and a call whose frames
+            # come on its edge is in step only with a frame in hand.
+            self.epoch = time.monotonic() + period / 4 - period
         n = int((time.monotonic() - self.epoch) / period) + 1
         while self.mics:
             await asyncio.sleep(max(0.0, self.epoch + n * period - time.monotonic()))
