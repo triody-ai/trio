@@ -162,6 +162,12 @@ class Stepper:
         """Take weights and page views from the arena."""
         raise NotImplementedError
 
+    def timed(self) -> list[tuple[tuple[int, int, int], float]]:
+        """What the stepper's programs were seen to take once bound, before anyone called: ((rows, tokens,
+        positions of context read), seconds) each.  The scheduler's cost model is told them, so that the door
+        knows what a round takes from the first call (`Engine.add_stepper`).  None by default."""
+        return []
+
     def step(self, steps: list) -> list:
         """Advance every session in the batch by one step.
 

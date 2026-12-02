@@ -556,6 +556,18 @@ impl PyScheduler {
         self.inner.took(stepper)
     }
 
+    /// That a batch of `rows` rows, `tokens` tokens and `tokens_ctx` positions of context read took
+    /// `seconds`, outside any batch the scheduler sent: a stepper's programs timed once it is bound.
+    fn observe(&mut self, stepper: usize, rows: u64, tokens: u64, tokens_ctx: u64, seconds: f64) {
+        let r = Resource {
+            rows,
+            tokens,
+            tokens_ctx,
+            state_bytes: 0,
+        };
+        self.inner.observe(stepper, r, seconds)
+    }
+
     #[pyo3(signature = (stepper, tokens, tokens_ctx, state_bytes, rows=1))]
     fn predict(
         &self,

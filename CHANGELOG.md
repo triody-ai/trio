@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+A call is answered a frame for every frame it sent. The silence the
+server makes a call's first frame up with, and a late one, moved its
+frames on, and at hang-up the audio left made a frame more than the
+client sent: a client that counts frames, as vLLM-Omni's driver does,
+failed one call in twelve for it at 160 calls of PersonaPlex.
+
+A stepper is timed once it is bound, before anyone calls: PersonaPlex
+runs a step of each of its programs as a call would, and of the largest
+at a whole window of context. The cost model starts from what they
+took, and the door's first rounds are foreseen from them; a server that
+had seen nothing let its first calls in on what it made of a few small
+batches.
+
 A stepper that runs single positions as programs of fixed rows has a cost
 model that knows them: each program pays a fixed cost of its own, and
 every batch the same for each position of context its rows read. The

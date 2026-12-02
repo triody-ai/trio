@@ -14,7 +14,7 @@ from __future__ import annotations
 import pickle
 import time
 
-SETUP = {"pool", "page_class", "reserve", "release", "alloc", "free", "register"}
+SETUP = {"pool", "page_class", "reserve", "release", "alloc", "free", "register", "observe"}
 INPUT = {"open", "append", "close", "truncate", "abort", "clock"}
 
 
