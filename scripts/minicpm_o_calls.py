@@ -159,6 +159,9 @@ class Speech(mo.Speech):
         return outs
 
 
+MEMORY: dict = {}
+
+
 def served(a, call: dict, dtype: torch.dtype, sessions: int):
     omni = mo.Omni(a.model, dtype=dtype, max_batch_size=sessions, context=a.context)
     speech = Speech(a.model, dtype=dtype, max_batch_size=sessions)
@@ -170,9 +173,16 @@ def served(a, call: dict, dtype: torch.dtype, sessions: int):
     flow |= {"turns": sessions, "longest": len(reference(a)) / 16000 + 0.1}
     wave = mo.Wave(a.model, **flow) if a.wave else None
     steppers = [ear, omni, speech, *([wave] if wave else [])]
-    engine = Engine(a.device, a.memory, chunk_for(steppers))
+    chunk = chunk_for(steppers)
+    engine = Engine(a.device, a.memory, chunk)
+    # Where the card goes: what each stepper sets aside at bind (weights, slots, graphs' buffers), what is left
+    # of the arena for calls, and what torch holds beside it.
+    MEMORY["arena_mib"] = engine.core.free_chunks() * chunk >> 20
+    MEMORY["bound_mib"] = {}
     for s in steppers:
+        free = engine.core.free_chunks()
         engine.add(s)
+        MEMORY["bound_mib"][s.manifest.name] = (free - engine.core.free_chunks()) * chunk >> 20
     p = pipeline.minicpm_o()
     if wave is None:
         p.nodes.pop()  # no waveform: the codes are where the call ends
@@ -183,6 +193,11 @@ def served(a, call: dict, dtype: torch.dtype, sessions: int):
     p.outputs = [p.stream(name) for name in ("omni.text", "speech.s3", *(["flow.pcm"] if wave else []))]
     omni.voices["voice"] = ear.voice(reference(a)).float().cpu() if a.mic else call["voice"]
     prompt = omni.prompt(call["before"], "voice", tuple(call["after"]))
+    MEMORY["calls_mib"] = engine.core.free_chunks() * chunk >> 20
+    if torch.cuda.is_available():
+        free, total = torch.cuda.mem_get_info()
+        MEMORY |= {"card_mib": total >> 20, "card_free_mib": free >> 20, "torch_reserved_mib": torch.cuda.memory_reserved() >> 20}
+    print(json.dumps({"memory": MEMORY}), flush=True)
     return engine, p, omni, speech, prompt, ear
 
 
@@ -651,6 +666,7 @@ def run(a) -> None:
             lines = [f"{thread};{stack} {count}" for (thread, stack), count in sorted(seen.items())]
             (a.out / f"n{n}.stacks.txt").write_text("\n".join(lines) + "\n")
         out = {**out, **notes, "dtype": a.dtype, "context": a.context, "startup_s": round(startup, 1), "lead_s": a.lead}
+        out["memory"] = MEMORY
         out["policy"] = policy
         # A level asked again is a run of its own beside the first, never written over it.
         name = next(
