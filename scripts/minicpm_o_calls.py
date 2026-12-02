@@ -196,7 +196,7 @@ def served(a, call: dict, dtype: torch.dtype, sessions: int):
     MEMORY["calls_mib"] = engine.core.free_chunks() * chunk >> 20
     if torch.cuda.is_available():
         free, total = torch.cuda.mem_get_info()
-        MEMORY |= {"card_mib": total >> 20, "card_free_mib": free >> 20, "torch_reserved_mib": torch.cuda.memory_reserved() >> 20}
+        MEMORY.update(card_mib=total >> 20, card_free_mib=free >> 20, torch_reserved_mib=torch.cuda.memory_reserved() >> 20)
     print(json.dumps({"memory": MEMORY}), flush=True)
     return engine, p, omni, speech, prompt, ear
 
