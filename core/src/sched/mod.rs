@@ -596,6 +596,15 @@ struct StepperState {
     /// Seconds each program of chunks was seen to take (`Manifest::chunks`, in its order), None until it has
     /// run: the longest of late, since it is asked whether a batch will be over by some time (`program`).
     took: Vec<Option<f64>>,
+    /// Seconds each program of positions was seen to take (`Manifest::position_rows`, in its order), None
+    /// until it has run: the longest of late, as `took`.  The same program runs every beat for as long as the
+    /// calls on the line stay, so what it took is what it takes, where a line through every batch seen is out
+    /// by as much as a step of the staircase: fit to it, the door refused PersonaPlex from 128 calls on a card
+    /// that kept 192 (a/real-fix).
+    ran: Vec<Option<f64>>,
+    /// How much a prediction fell short of what a batch then took, of late (`bound`): what the door leaves
+    /// itself over a round.
+    short: f64,
     /// A batch of this stepper is in flight: it gets no other until that one is back.
     busy: bool,
     /// What a prediction is multiplied by (`Policy::scale`).
@@ -610,21 +619,55 @@ impl StepperState {
     /// rows that ran its time is a line, where in the batch's own it is a staircase, which a line through
     /// two batches foresees nothing of.
     fn as_run(&self, r: Resource) -> Resource {
-        let holds = |rows: &&u32| r.tokens == r.rows && **rows as u64 >= r.rows;
-        match self.spec.position_rows.iter().find(holds) {
-            Some(&rows) => Resource {
-                rows: rows as u64,
-                tokens: rows as u64,
-                ..r
-            },
+        match self.program(r) {
+            Some(i) => {
+                let rows = self.spec.position_rows[i] as u64;
+                Resource {
+                    rows,
+                    tokens: rows,
+                    ..r
+                }
+            }
             None => r,
         }
     }
 
-    /// Seconds a batch of `r` is predicted to take, once enough batches have been seen.
-    fn predict(&self, r: Resource) -> Option<f64> {
-        self.cost.predict(self.as_run(r)).map(|t| t * self.scale)
+    /// Which of the programs of fixed rows a batch of `r` runs as, if it is one of single positions.
+    fn program(&self, r: Resource) -> Option<usize> {
+        let rows = &self.spec.position_rows;
+        rows.iter()
+            .position(|&rows| r.tokens == r.rows && rows as u64 >= r.rows)
     }
+
+    /// Seconds a batch of `r` is predicted to take: what its program takes (`seen`), or else what the cost
+    /// model makes of it once enough batches have been seen.
+    fn predict(&self, r: Resource) -> Option<f64> {
+        let seen = self.program(r).and_then(|i| self.seen(i));
+        seen.or_else(|| self.cost.predict(self.as_run(r)))
+            .map(|t| t * self.scale)
+    }
+
+    /// What program `i` of positions takes: what it was seen to take; one not yet run, its nearest smaller
+    /// one that has, row for row, which is more than it will take where a program pays something whatever its
+    /// rows; with none, its nearest larger.  As `Scheduler::program` does for programs of chunks.  None where
+    /// none has run.
+    fn seen(&self, i: usize) -> Option<f64> {
+        let rows = |j: usize| self.spec.position_rows[j] as f64;
+        let ran = |j: usize| *self.ran.get(j)?;
+        ran(i)
+            .or_else(|| {
+                (0..i)
+                    .rev()
+                    .find_map(|j| ran(j).map(|t| t * rows(i) / rows(j)))
+            })
+            .or_else(|| (i + 1..self.spec.position_rows.len()).find_map(ran))
+    }
+}
+
+/// A bound of what a batch takes, `was` of late and `now` this once: longer than before is believed at once,
+/// shorter a little at a time, since it is a bound that is wanted and not a mean.
+fn bound(was: Option<f64>, now: f64) -> f64 {
+    was.map_or(now, |was| (was + 0.1 * (now - was)).max(now))
 }
 
 /// When a batch that could go now goes (`Policy::release`).
@@ -743,6 +786,8 @@ impl Scheduler {
         self.stepper_by_name.insert(spec.name.clone(), id);
         self.steppers.push(StepperState {
             took: vec![None; spec.chunks.as_ref().map_or(0, |c| c.tokens.len())],
+            ran: vec![None; spec.position_rows.len()],
+            short: 0.0,
             spec,
             cost: CostModel::new(0.995),
             busy: false,
@@ -959,7 +1004,11 @@ fn kept(spec: &Manifest, prompt: usize, max_new: usize) -> Option<usize> {
         true => prompt.next_multiple_of(tpp),
         false => 0,
     };
-    (window > 0).then(|| window.max(prompt_pages + tpp).min(prompt.saturating_add(max_new)))
+    (window > 0).then(|| {
+        window
+            .max(prompt_pages + tpp)
+            .min(prompt.saturating_add(max_new))
+    })
 }
 
 /// Pages of KV a node holds at most, when its stepper keeps a window of it: what it keeps (`kept`), and the
