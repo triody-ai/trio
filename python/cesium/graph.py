@@ -9,13 +9,17 @@ nowhere that matters.
 
 from __future__ import annotations
 
+import contextlib
+import threading
+
 import numpy as np
 import torch
 
 from .batch import ArBatch, Sampling
 
 BUCKETS = (1, 2, 4, 8, 16, 24, 32, 48, 64, 96, 128, 192, 256)
-_capture_cuda_streams: dict[int, torch.cuda.Stream] = {}
+_capture_cuda_streams: dict[tuple[int, str | None], torch.cuda.Stream] = {}
+_whose = threading.local()
 
 
 def position_rows(most: int) -> tuple[int, ...]:
@@ -24,14 +28,31 @@ def position_rows(most: int) -> tuple[int, ...]:
     return *(b for b in BUCKETS if b < most), most
 
 
+@contextlib.contextmanager
+def replayed_by(worker: str | None):
+    """The graphs captured on this thread meanwhile are `worker`'s to replay (`capturing`); a worker's thread says
+    so for all of its life, the engine for the bind of a stepper it gives the worker."""
+    before = getattr(_whose, "worker", None)
+    _whose.worker = worker
+    try:
+        yield
+    finally:
+        _whose.worker = before
+
+
 def capturing(graph: torch.cuda.CUDAGraph, device: torch.device, pool=None):
-    """`torch.cuda.graph` on a capture stream of `device`'s own: torch's default one is made once, on whichever
-    device asks first, and capturing on it makes that device current."""
+    """`torch.cuda.graph` on a capture stream of `device`'s own and of the worker that will replay the graph
+    (`replayed_by`): torch's default one is made once, on whichever device asks first, and capturing on it makes
+    that device current.  A GEMM captured keeps the cuBLAS workspace of the stream it was captured on, its
+    split-K semaphores with it: two graphs of one capture stream replayed at once on two workers share them, and
+    a kernel of one waits for ever on what the other wrote (bench/results/osdi27/a/l0x).  A worker's graphs run
+    one after another, and may share theirs."""
     index = torch.device(device).index
     index = torch.cuda.current_device() if index is None else index
-    if index not in _capture_cuda_streams:
-        _capture_cuda_streams[index] = torch.cuda.Stream(index)
-    return torch.cuda.graph(graph, pool=pool, stream=_capture_cuda_streams[index])
+    key = (index, getattr(_whose, "worker", None))
+    if key not in _capture_cuda_streams:
+        _capture_cuda_streams[key] = torch.cuda.Stream(index)
+    return torch.cuda.graph(graph, pool=pool, stream=_capture_cuda_streams[key])
 
 
 class Captured:
