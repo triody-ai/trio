@@ -22,7 +22,8 @@ Two things are added, and nothing of its pacing, clocks or arithmetic is touched
   loop in one Python process: past about 48 sessions on a 26-vCPU container its own sends start up to 0.4 s
   late against either server, and what it measures is itself.
 * With several drivers, their calls start in one tick (`align`), and with `--jitter-ms` each frame is sent up
-  to that late; `--arrivals` gives every call a time of its own to come and a length (scripts/osdi27_arrivals.py).
+  to that late; `--arrivals` gives every call a time of its own to come and a length (scripts/osdi27_arrivals.py),
+  counted from one start all the drivers share.
 * Every session's row keeps `raw`: when each audio packet arrived and how many samples it held, when each
   text delta arrived, and the driver's own send times, so any measure can be taken afterwards from the run
   (scripts/personaplex_compare.py takes cesium's).
@@ -178,15 +179,21 @@ def jitter(driver, most_ms: float, seed: int) -> None:
     driver._paced_load_frames = jittered
 
 
-def arrivals(driver, rows: list[dict]) -> None:
+def arrivals(driver, rows: list[dict], sync: Path | None = None, drivers: int = 1) -> None:
     """Each call comes at a time of its own and lasts as long as it does (`rows`, scripts/osdi27_arrivals.py:
     `start_s` from the run's start, `seconds` of microphone): it is let in then, past the barrier the driver
-    holds every call at, and starts its grid on its own, at a phase against the server's beat that is its own."""
-    run = driver._run_load_session
+    holds every call at, and starts its grid on its own, at a phase against the server's beat that is its own.
+    With `sync`, the run's start is every driver's (`together`), so a call's phase is the table's."""
+    run, shared = driver._run_load_session, {}
 
     async def session(args, pcm, index, ready, start):
         ready.set_result(None)  # the driver's barrier: this call does not wait for the others, nor they for it
-        t0 = await asyncio.shield(start)
+        if sync is None:
+            t0 = await asyncio.shield(start)
+        else:
+            if "start" not in shared:
+                shared["start"] = asyncio.ensure_future(together(start, sync, drivers))
+            t0 = await shared["start"]
         row = rows[index]
         await asyncio.sleep(max(0.0, t0 + row["start_s"] - time.monotonic()))
         mine = asyncio.get_running_loop().create_future()
@@ -198,31 +205,33 @@ def arrivals(driver, rows: list[dict]) -> None:
     driver._run_load_session = session
 
 
-def align(driver, sync: Path, drivers: int) -> None:
-    """The calls of every driver start in one tick, as the driver's own calls do: each driver, its calls let in,
-    says when in `sync` (CLOCK_MONOTONIC is the machine's, not a process's), and all start a little after the
-    last of them.  Drivers started together otherwise start apart by however long each took to let its calls
-    in, and a server that keeps one beat sees a cohort a phase of its own."""
-    run, shared = driver._run_load_session, {}
+async def together(start: asyncio.Future, sync: Path, drivers: int) -> float:
+    """When every driver's calls start: each driver, its calls let in, says when in `sync` (CLOCK_MONOTONIC is
+    the machine's, not a process's), and all start a little after the last of them."""
+    mine = await asyncio.shield(start)
+    tmp = sync / f".{os.getpid()}"
+    tmp.write_text(repr(mine))
+    tmp.rename(sync / str(os.getpid()))
+    give_up = time.monotonic() + 120
+    while len([f for f in sync.iterdir() if not f.name.startswith(".")]) < drivers:
+        if time.monotonic() > give_up:  # a driver that never said: start alone, and say so
+            print(f"driver {os.getpid()}: not every driver said it was ready; starting alone", file=sys.stderr)
+            return mine
+        await asyncio.sleep(0.005)
+    at = max(float(f.read_text()) for f in sync.iterdir() if not f.name.startswith(".")) + 0.05
+    await asyncio.sleep(max(0.0, at - time.monotonic()))
+    return at
 
-    async def together(start: asyncio.Future) -> float:
-        mine = await asyncio.shield(start)
-        tmp = sync / f".{os.getpid()}"
-        tmp.write_text(repr(mine))
-        tmp.rename(sync / str(os.getpid()))
-        give_up = time.monotonic() + 120
-        while len([f for f in sync.iterdir() if not f.name.startswith(".")]) < drivers:
-            if time.monotonic() > give_up:  # a driver that never said: start alone, and say so
-                print(f"driver {os.getpid()}: not every driver said it was ready; starting alone", file=sys.stderr)
-                return mine
-            await asyncio.sleep(0.005)
-        at = max(float(f.read_text()) for f in sync.iterdir() if not f.name.startswith(".")) + 0.05
-        await asyncio.sleep(max(0.0, at - time.monotonic()))
-        return at
+
+def align(driver, sync: Path, drivers: int) -> None:
+    """The calls of every driver start in one tick, as the driver's own calls do (`together`).  Drivers started
+    together otherwise start apart by however long each took to let its calls in, and a server that keeps one
+    beat sees a cohort a phase of its own."""
+    run, shared = driver._run_load_session, {}
 
     async def session(args, pcm, index, ready, start):
         if "start" not in shared:
-            shared["start"] = asyncio.ensure_future(together(start))
+            shared["start"] = asyncio.ensure_future(together(start, sync, drivers))
         return await run(args, pcm, index, ready, shared["start"])
 
     driver._run_load_session = session
@@ -243,8 +252,7 @@ def drivers(a: argparse.Namespace, rest: list[str]) -> int:
         extra = ["--jitter-ms", str(a.jitter_ms), "--seed", str(a.seed + j)] if a.jitter_ms else []
         if a.arrivals:
             extra += ["--arrivals", str(a.arrivals), "--arrivals-from", str(first)]
-        else:
-            extra += ["--sync", str(out / "sync"), "--sync-drivers", str(k)]
+        extra += ["--sync", str(out / "sync"), "--sync-drivers", str(k)]
         first += mine
         cmd = [sys.executable, __file__, "--driver", a.driver, "--wire", a.wire, *extra, "--", *args]
         procs.append(subprocess.Popen(cmd, stdout=subprocess.DEVNULL))
@@ -291,11 +299,12 @@ def main() -> None:
         cesium_wire(driver)
     if a.jitter_ms:
         jitter(driver, a.jitter_ms, a.seed)
-    if a.sync:
-        align(driver, a.sync, a.sync_drivers)
     if a.arrivals:
         n = int(rest[rest.index("--sessions") + 1])
-        arrivals(driver, json.loads(a.arrivals.read_text())["calls"][a.arrivals_from : a.arrivals_from + n])
+        rows = json.loads(a.arrivals.read_text())["calls"][a.arrivals_from : a.arrivals_from + n]
+        arrivals(driver, rows, a.sync, a.sync_drivers)
+    elif a.sync:
+        align(driver, a.sync, a.sync_drivers)
     sys.argv = [a.driver, *rest]
     driver.main()
 

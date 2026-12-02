@@ -1,11 +1,17 @@
 """When calls come and how long they last, for the OSDI '27 evaluation's real arrivals (plan/OSDI27-EVAL.md, A-L4).
 
     python scripts/osdi27_arrivals.py --mean 128 --minutes 5 --seed 1 > arrivals-128.json
+    python scripts/osdi27_arrivals.py --steady 256 --ramp 10 --length 30 --phase-ms 80 > steady-256.json
 
 Calls come as a Poisson process and last a log-normal time (median 45 s, cut to 10..240 s), at the rate that
 keeps `--mean` calls open on average.  The process is run from well before the window, so the window opens on a
 system already at its mean rather than empty: the calls open when it opens are let in over its first seconds
 (`--settle`), each with what is left of its call.  A table is a file, and every system is driven by the same one.
+
+`--steady N` is the load a capacity is read at: N calls of `--length` seconds, let in over `--ramp` seconds, so
+that all N are on the line from the ramp's end to the first call's end.  Each comes on a frame of an 80 ms grid
+the drivers share, and `--phase-ms` after it, uniformly: 0 is every call on one phase (as a cohort started in one
+tick is), 80 a phase of its own (as callers are).
 """
 
 from __future__ import annotations
@@ -18,7 +24,11 @@ import random
 
 def main() -> None:
     p = argparse.ArgumentParser()
-    p.add_argument("--mean", type=float, required=True, help="calls open at once, on average")
+    p.add_argument("--mean", type=float, help="calls open at once, on average")
+    p.add_argument("--steady", type=int, help="instead: this many calls, of --length s, let in over --ramp s")
+    p.add_argument("--ramp", type=float, default=10.0)
+    p.add_argument("--length", type=float, default=30.0)
+    p.add_argument("--phase-ms", type=float, default=80.0, help="a --steady call's phase on the grid: [0, this)")
     p.add_argument("--minutes", type=float, default=5.0, help="the window calls come in")
     p.add_argument("--median", type=float, default=45.0, help="of a call's seconds")
     p.add_argument("--sigma", type=float, default=0.6, help="of the log of a call's seconds")
@@ -28,6 +38,18 @@ def main() -> None:
     p.add_argument("--seed", type=int, default=1)
     a = p.parse_args()
     rng = random.Random(a.seed)
+    if a.steady:
+        frame = 0.08
+        starts = sorted(
+            frame * math.floor(rng.uniform(0.0, a.ramp) / frame) + rng.uniform(0.0, a.phase_ms / 1000)
+            for _ in range(a.steady)
+        )
+        calls = [{"start_s": round(t, 4), "seconds": a.length, "call": i} for i, t in enumerate(starts)]
+        what = "a steady load: N calls let in over a ramp, each on a phase of its own; scripts/osdi27_arrivals.py"
+        print(json.dumps({"what": what, "args": vars(a), "most_open": a.steady, "calls": calls}, indent=0))
+        return
+    if a.mean is None:
+        p.error("--mean or --steady")
 
     def seconds() -> float:
         return min(a.longest, max(a.shortest, rng.lognormvariate(math.log(a.median), a.sigma)))

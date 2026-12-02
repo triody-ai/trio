@@ -26,7 +26,7 @@
 #   l1  the headline: cesium 32, 96, 128 x3, 144 x3, 160, and $CS_TOP; `greedy` (no hold) climbed to its knee, the knee and
 #       the level past it three times each; vLLM-Omni's tuned deploy 1, 32, 48, 80, 96 and 64, 72 three times.
 #   l2long   calls of 200 s, where memory decides: vLLM-Omni 32, 48 and its knee again; cesium asked for 96 with
-#            the door owing each call 200 s, twice.  The packets say what each let in and kept.
+#            the door owing each call 240 s (200 s, tail, drain), twice.  The packets say what each let in and kept.
 #   l2gather vLLM-Omni's batching knobs (P6, $GATHER: one deploy yaml each) at 72 and 88; the best of them at 48,
 #            64, 72, 80, 96 and its knee three times.  `gather.txt` names the best.
 #   l3  cesium's mechanism, on one server: a fixed window, the guard, predictions made wrong, frames sent late;
@@ -34,6 +34,13 @@
 #   l4  real arrivals ($TABLES, scripts/osdi27_arrivals.py, 5 minutes each): cesium at mean 96, 128, 192;
 #       greedy 64, 128; vLLM-Omni's best deploy 48, 64, 96.
 #   card the headline on another card: cesium 64, 128, 160, 192, its knee three times; vLLM-Omni 64, 80, 96.
+#   real the headline under the load a server sees: N calls of 30 s let in over 10 s, each on a phase of its own
+#        (scripts/osdi27_arrivals.py --steady), and read while all N are on the line.  cesium, `greedy` and
+#        vLLM-Omni each climbed to the knee, the knee and the level past it three times each.  The l1 cohort,
+#        every call on one phase and opened in one tick, is greedy's best case and a burst, not a steady load.
+#   phase what holding is for: the same steady load at $PHASE_N calls with every call's phase spread over 0, 10,
+#        20, 40 and 80 ms; hold and greedy, twice each.  At 0 the two should be one; the gap as the phases
+#        spread is what aligning the stages buys.
 set -uo pipefail
 S=/scratch/kyriecai
 if [ "${1:-}" = submit ]; then
@@ -43,7 +50,7 @@ if [ "${1:-}" = submit ]; then
     mkdir -p "$snap/bench/results" && cp -r "$here/bench/results/personaplex-vs-vllm-omni" "$snap/bench/results/"
     stages=$2
     shift 2
-    cd "$snap" && qsub "$@" -v "REPO=$snap,OUT=$here/bench/results/osdi27/a,STAGES=$stages,GATHER=${GATHER:-},GATE=${GATE:-}" scripts/hpc_osdi27.sh
+    cd "$snap" && qsub "$@" -v "REPO=$snap,OUT=$here/bench/results/osdi27/a,STAGES=$stages,GATHER=${GATHER:-},GATE=${GATE:-},CALL_S=${CALL_S:-},CS_SESSIONS=${CS_SESSIONS:-},PHASE_N=${PHASE_N:-}" scripts/hpc_osdi27.sh
     echo "snapshot $snap"
     exit
 fi
@@ -75,6 +82,8 @@ RAW=${RAW:-/scratch/Projects/CFP-05/CFP05-SF-183/kyriecai/osdi27-raw/$LINE}
 DRAIN=${DRAIN:-20}
 CLIP=$WORK/clip30.wav FRAMES=1000 PRE=()   # a run's microphone, its frames at most, and the wrapper's own arguments
 CS_SESSIONS=${CS_SESSIONS:-192}
+PHASE_N=${PHASE_N:-160 224}
+RUN=run PHASE=80  # how knee runs a level (`real`: under a steady load), and the phase spread of that load
 CS_TOP=${CS_TOP:-176 192}   # past the 160 of an H100: what a bigger card holds, once each
 CS_MEM=${CS_MEM:-0.87}
 CALL_S=${CALL_S:-60}
@@ -193,19 +202,19 @@ knee() {  # stage system wire url pid metrics level...: climb until a level does
     shift 6
     local h=0 f=0 n
     for n in "$@"; do
-        run "$stage" "$system" "$wire" "$url" "$pid" "$metrics" "$n" 1
+        $RUN "$stage" "$system" "$wire" "$url" "$pid" "$metrics" "$n" 1
         if held "$stage" "$system" "$n" 1; then h=$n; else f=$n; break; fi
     done
     if [ "$f" -gt 0 ]; then
         local mid=$(( (h + f) / 2 / 8 * 8 ))
         if [ "$mid" -gt "$h" ] && [ "$mid" -lt "$f" ]; then
-            run "$stage" "$system" "$wire" "$url" "$pid" "$metrics" "$mid" 1
+            $RUN "$stage" "$system" "$wire" "$url" "$pid" "$metrics" "$mid" 1
             if held "$stage" "$system" "$mid" 1; then h=$mid; else f=$mid; fi
         fi
     fi
     for n in $h $f; do
         [ "$n" -gt 0 ] || continue
-        for r in 2 3; do run "$stage" "$system" "$wire" "$url" "$pid" "$metrics" "$n" $r; done
+        for r in 2 3; do $RUN "$stage" "$system" "$wire" "$url" "$pid" "$metrics" "$n" $r; done
     done
     echo "$h $f" > "$OUT/$stage/$system/knee.txt"
 }
@@ -218,7 +227,7 @@ cesium_up() {  # sessions memory call-seconds
     up http://127.0.0.1:$CS_PORT/ready $CS_PID "$OUT/env/$JOB/cesium-server-$1-$3.log" || { down $CS_PID; return 1; }
     kill -0 $CS_PID 2>/dev/null || { say "cesium: died after it answered; see its log"; return 1; }
     say "cesium: up"
-    warm cesium ws://127.0.0.1:$CS_PORT/v1/realtime
+    warm cesium ws://127.0.0.1:$CS_PORT/v1/realtime || say "cesium: the warm-up calls did not all pass; their kernels are compiled all the same"
 }
 
 vllm_up() {  # deploy yaml
@@ -230,7 +239,7 @@ vllm_up() {  # deploy yaml
     up http://127.0.0.1:$VO_PORT/health $VO_PID "$OUT/env/$JOB/vllm-omni-server.log" || { down $VO_PID; return 1; }
     kill -0 $VO_PID 2>/dev/null || { say "vllm-omni: died after it answered; see its log"; return 1; }
     say "vllm-omni: up"
-    warm vllm-omni "ws://127.0.0.1:$VO_PORT/v1/realtime?duplex=1"
+    warm vllm-omni "ws://127.0.0.1:$VO_PORT/v1/realtime?duplex=1" || say "vllm-omni: the warm-up calls did not all pass; their kernels are compiled all the same"
 }
 
 CS=(cesium ws://127.0.0.1:$CS_PORT/v1/realtime)
@@ -272,7 +281,7 @@ stage_l1_cesium() {
     run l1 cesium "${CS[@]}" $CS_PID $m 160 1
     for n in $CS_TOP; do run l1 cesium "${CS[@]}" $CS_PID $m $n 1; done
     policy '{"release": "greedy"}'
-    knee l1 cesium-greedy "${CS[@]}" $CS_PID $m 16 32 64 96
+    knee l1 cesium-greedy "${CS[@]}" $CS_PID $m 16 32 64 96 128 160 176 192
     policy '{"release": "hold"}'
 }
 
@@ -282,15 +291,15 @@ stage_l1_vllm() {
     for n in 64 72; do for r in 1 2 3; do run l1 vllm-omni "${VOW[@]}" $VO_PID $m $n $r; done; done
 }
 
-stage_l2long_cesium() {  # the door owes every call 200 s
-    CLIP=$WORK/clip200.wav FRAMES=2600
+stage_l2long_cesium() {  # the door owes every call 240 s: its 200 s, the tail and the drain
+    CLIP=$WORK/clip200.wav FRAMES=2500
     for r in 1 2; do run l2long cesium "${CS[@]}" $CS_PID http://127.0.0.1:$CS_PORT/metrics 96 $r; done
     CLIP=$WORK/clip30.wav FRAMES=1000
 }
 
 stage_l2long_vllm() {
     local m=http://127.0.0.1:$VO_PORT/metrics h=0 n
-    CLIP=$WORK/clip200.wav FRAMES=2600
+    CLIP=$WORK/clip200.wav FRAMES=2500
     for n in 32 48 64 80; do
         run l2long vllm-omni "${VOW[@]}" $VO_PID $m $n 1
         held l2long vllm-omni $n 1 && h=$n || break
@@ -337,6 +346,54 @@ arrive() {  # stage system wire url pid metrics mean: one run driven by the tabl
     CLIP=$WORK/clip240.wav FRAMES=3100 DRAIN=5 PRE=(--arrivals "$t")
     run "$1" "$2-mean$7" "$3" "$4" "$5" "$6" "$n" 1
     CLIP=$WORK/clip30.wav FRAMES=1000 DRAIN=$d PRE=()
+}
+
+steady() {  # n phase-ms: the steady table every system is driven by at n calls and that spread, made once
+    local t=$OUT/../workload/steady-$1-p$2.json
+    mkdir -p "$(dirname "$t")"
+    [ -f "$t" ] || "$CS_ENV/bin/python" scripts/osdi27_arrivals.py --steady "$1" --ramp 10 --length 30 \
+        --phase-ms "$2" --seed 1 > "$t"
+    echo "$t"
+}
+
+real() {  # as run, under the steady load of n calls at a spread of $PHASE ms
+    local t; t=$(steady "$7" "$PHASE")
+    local d=$DRAIN
+    DRAIN=5 PRE=(--arrivals "$t")
+    run "$@"
+    DRAIN=$d PRE=()
+}
+
+stage_real_cesium() {
+    local m=http://127.0.0.1:$CS_PORT/metrics
+    RUN=real PHASE=80
+    policy '{"release": "hold"}'
+    knee real cesium "${CS[@]}" $CS_PID $m 128 192 224 256 288 320
+    policy '{"release": "greedy"}'
+    knee real cesium-greedy "${CS[@]}" $CS_PID $m 64 96 128 160 192 224 256
+    policy '{"release": "hold"}'
+    RUN=run
+}
+
+stage_real_vllm() {
+    RUN=real PHASE=80
+    knee real vllm-omni "${VOW[@]}" $VO_PID http://127.0.0.1:$VO_PORT/metrics 32 48 64 80 96
+    RUN=run
+}
+
+stage_phase() {  # hold and greedy at $PHASE_N calls, the phases spread over 0 to 80 ms, twice each
+    local m=http://127.0.0.1:$CS_PORT/metrics p r n
+    for n in $PHASE_N; do
+        for p in 0 10 20 40 80; do
+            PHASE=$p
+            policy '{"release": "hold"}'
+            for r in 1 2; do real phase cesium-p$p "${CS[@]}" $CS_PID $m $n $r; done
+            policy '{"release": "greedy"}'
+            for r in 1 2; do real phase cesium-greedy-p$p "${CS[@]}" $CS_PID $m $n $r; done
+        done
+    done
+    policy '{"release": "hold"}'
+    PHASE=80
 }
 
 stage_l4_cesium() {
@@ -389,24 +446,27 @@ main() {
     build
     say "job $JOB on $NODE ($GPU): stages $STAGES; cesium $CS_COMMIT, vllm-omni $VO_COMMIT; ${CLAMP[*]:-no uclamp}"
     has() { [[ " $STAGES " == *" $1 "* ]]; }
-    if has l0x || has l0 || has l1 || has l3 || has l4 || has card; then
+    if has l0x || has l0 || has l1 || has l3 || has l4 || has card || has real || has phase; then
         cesium_up "$CS_SESSIONS" "$CS_MEM" "$CALL_S" || exit 6
         if has l0x; then stage_l0x; fi
         if has l0; then stage_l0 || { down $CS_PID; exit 5; }; fi
         has l1 && stage_l1_cesium
+        has real && stage_real_cesium
+        has phase && stage_phase
         has card && stage_card_cesium
         has l3 && stage_l3
         has l4 && stage_l4_cesium
         down $CS_PID
     fi
     if has l2long; then
-        cesium_up "$CS_SESSIONS" "$CS_MEM" 200 || exit 6
+        cesium_up "$CS_SESSIONS" "$CS_MEM" 240 || exit 6
         stage_l2long_cesium
         down $CS_PID
     fi
-    if has l1 || has l2long || has card; then
+    if has l1 || has l2long || has card || has real; then
         vllm_up "$VO_YAML" || exit 6
         has l1 && stage_l1_vllm
+        has real && stage_real_vllm
         has card && stage_card_vllm
         has l2long && stage_l2long_vllm
         down $VO_PID
