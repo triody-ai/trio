@@ -909,7 +909,10 @@ fn a_batch_waits_for_the_frames_the_world_is_still_to_give_and_says_when_to_wake
     s.append(1, mic, &[(Payload::Bytes(vec![0, 0]), 2)], 0)
         .unwrap();
     assert!(s.schedule(0).is_empty());
-    assert_eq!(s.wake(), Some(2_000_000_000 - 10_000_000 - HOLD_GUARD_NS));
+    assert_eq!(
+        s.wake(),
+        Some(2_000_000_000 - 10_000_000 - Policy::default().guard_ns)
+    );
     assert!(s.schedule(1_000_000_000).is_empty());
     // Call 2's frame comes: nothing more is coming, and the batch goes now with both.
     s.append(2, mic, &[(Payload::Bytes(vec![0, 0]), 2)], 0)
@@ -1960,7 +1963,7 @@ fn a_chunk_gives_way_to_the_frame_a_call_is_about_to_give() {
     frame(&mut s, page_class, &[1]);
     let (due, go) = s.ahead(1, 0).unwrap();
     assert_eq!(due, 1_100_000_000);
-    assert!(go.abs_diff(due - 10_000_000 - HOLD_GUARD_NS) < 1_000_000);
+    assert!(go.abs_diff(due - 10_000_000 - Policy::default().guard_ns) < 1_000_000);
     // `at(n)`: n milliseconds before the frame's step has to start.
     let at = |before: u64| go - before * 1_000_000;
     // A session comes with twenty tokens of prompt and no clock.  The call's own prompt ran as the
@@ -2363,4 +2366,72 @@ fn a_second_outputs_window_holds_its_writer_back() {
         upstream_launches, 2,
         "prefill plus one decode fill the window"
     );
+}
+
+/// Two calls whose microphone frames are due at 2 s, and call 1's frame given: what `Policy` decides of it.
+fn one_frame_of_two(policy: Policy) -> Scheduler {
+    let (mut s, _, p) = duplex_sched();
+    let (mic, text) = (0, 2);
+    s.set_policy(policy);
+    s.steppers[0].spec.period = Some(0.01); // the encoder
+    for id in 1..=2 {
+        let mut prompts = HashMap::new();
+        prompts.insert(1, Payload::Tokens(vec![-1]));
+        let mut clocks = HashMap::new();
+        for (stream, start_ns) in [(mic, 2_000_000_000), (text, 100_000_000_000)] {
+            let clock = Clock {
+                start_ns,
+                rate: 1.0,
+                lead_ns: 0,
+            };
+            clocks.insert(stream, clock);
+        }
+        let (sampling, conds, inputs) = (HashMap::new(), HashMap::new(), HashMap::new());
+        s.open(id, p.clone(), prompts, sampling, clocks, conds, 0, inputs)
+            .unwrap();
+    }
+    s.append(1, mic, &[(Payload::Bytes(vec![0, 0]), 2)], 0)
+        .unwrap();
+    s
+}
+
+#[test]
+fn greedy_and_fifo_send_what_can_go_now() {
+    for release in [Release::Greedy, Release::Fifo] {
+        let mut s = one_frame_of_two(Policy {
+            release,
+            ..Policy::default()
+        });
+        let l = s.schedule(0);
+        assert_eq!(l.len(), 1, "{release:?}");
+        assert_eq!(l[0].steps.len(), 1);
+        assert_eq!(s.wake(), None);
+    }
+}
+
+#[test]
+fn a_window_waits_its_time_from_the_first_step_whatever_the_deadline() {
+    let mut s = one_frame_of_two(Policy {
+        release: Release::Window(50_000_000),
+        ..Policy::default()
+    });
+    assert!(s.schedule(1_000).is_empty());
+    assert_eq!(s.wake(), Some(50_001_000));
+    // Asked again before then, it counts from when it first had the step, not from now.
+    assert!(s.schedule(20_000_000).is_empty());
+    assert_eq!(s.wake(), Some(50_001_000));
+    let l = s.schedule(50_001_000);
+    assert_eq!(l.len(), 1);
+    assert_eq!(l[0].steps.len(), 1);
+}
+
+#[test]
+fn the_guard_is_the_policys() {
+    let guard_ns = 30_000_000;
+    let mut s = one_frame_of_two(Policy {
+        guard_ns,
+        ..Policy::default()
+    });
+    assert!(s.schedule(0).is_empty());
+    assert_eq!(s.wake(), Some(2_000_000_000 - 10_000_000 - guard_ns));
 }

@@ -598,6 +598,10 @@ struct StepperState {
     took: Vec<Option<f64>>,
     /// A batch of this stepper is in flight: it gets no other until that one is back.
     busy: bool,
+    /// What a prediction is multiplied by (`Policy::scale`).
+    scale: f64,
+    /// Under `Release::Window`: when the stepper last had a step to take and sent nothing.
+    gathering: Option<u64>,
 }
 
 impl StepperState {
@@ -619,7 +623,42 @@ impl StepperState {
 
     /// Seconds a batch of `r` is predicted to take, once enough batches have been seen.
     fn predict(&self, r: Resource) -> Option<f64> {
-        self.cost.predict(self.as_run(r))
+        self.cost.predict(self.as_run(r)).map(|t| t * self.scale)
+    }
+}
+
+/// When a batch that could go now goes (`Policy::release`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Release {
+    /// When it has to start to meet its earliest deadline, less the guard: until then it waits for the steps
+    /// the world is still to give, and they ride along (`pack`).
+    Hold,
+    /// Now: as soon as a step can be taken.
+    Greedy,
+    /// A fixed time (ns) after the stepper first had a step to take, whatever the deadlines: a gather window.
+    Window(u64),
+    /// Now, and in the order the sessions came, deadlines unread: every stepper a queue of its own.
+    Fifo,
+}
+
+/// How the scheduler sends batches.  The default is what cesium serves with; the rest are what it is measured
+/// against, on the same data structures.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Policy {
+    pub release: Release,
+    /// What a held batch leaves itself over its prediction: the cost model's error, and the engine's.
+    pub guard_ns: u64,
+    /// What every prediction is multiplied by: 1 is the cost model as fit; else it is made wrong on purpose.
+    pub scale: f64,
+}
+
+impl Default for Policy {
+    fn default() -> Policy {
+        Policy {
+            release: Release::Hold,
+            guard_ns: 8_000_000,
+            scale: 1.0,
+        }
     }
 }
 
@@ -642,10 +681,8 @@ pub struct Scheduler {
     /// The door (`open`): sessions it lets be open at once, if that is bounded, and whether it has shut.
     max_sessions: Option<usize>,
     shut: bool,
+    policy: Policy,
 }
-
-/// What a held batch leaves itself over its prediction: the cost model's error, and the engine's.
-const HOLD_GUARD_NS: u64 = 8_000_000;
 
 /// How much longer than it was seen to take a program of chunks is taken to take.  It is first seen when
 /// nothing else is running, and trusted when frames are: on an H200 a program that took 58 ms alone took 68
@@ -668,6 +705,20 @@ impl Scheduler {
             held: None,
             max_sessions: None,
             shut: false,
+            policy: Policy::default(),
+        }
+    }
+
+    pub fn policy(&self) -> Policy {
+        self.policy
+    }
+
+    /// Send batches by `policy` from the next tick on.  What is in flight runs out as it was sent.
+    pub fn set_policy(&mut self, policy: Policy) {
+        self.policy = policy;
+        for s in &mut self.steppers {
+            s.scale = policy.scale;
+            s.gathering = None;
         }
     }
 
@@ -690,6 +741,8 @@ impl Scheduler {
             spec,
             cost: CostModel::new(0.995),
             busy: false,
+            scale: self.policy.scale,
+            gathering: None,
         });
         id
     }
