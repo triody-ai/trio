@@ -80,6 +80,7 @@ LINE=${LINE:-a}
 OUT=${OUT:-$REPO/bench/results/osdi27/$LINE}
 RAW=${RAW:-/scratch/Projects/CFP-05/CFP05-SF-183/kyriecai/osdi27-raw/$LINE}
 DRAIN=${DRAIN:-20}
+CALIBRATE=${CALIBRATE:-128}  # calls of the unmeasured load each server is given once it is up (`calibrate`)
 CLIP=$WORK/clip30.wav FRAMES=1000 PRE=()   # a run's microphone, its frames at most, and the wrapper's own arguments
 CS_SESSIONS=${CS_SESSIONS:-192}
 PHASE_N=${PHASE_N:-160 224}
@@ -196,6 +197,17 @@ warm() {  # wire url: two calls, so that every kernel a call needs is compiled b
         --output-dir "$RAW/warm/$1-$(date +%s)" > /dev/null 2>&1
 }
 
+calibrate() {  # wire url n: a steady load of n calls, not measured.  A fresh cesium has stepped batches of
+               # one or two; its door fits a step's cost to those and refuses the first calls of a load on what it
+               # makes of a batch of forty (a/real/cesium/n128-r1: 35 refused in the first 3 s, none after).
+               # vLLM-Omni is given the same, at as many calls as it holds.
+    [ "$3" -gt 0 ] || return 0
+    local t; t=$(steady "$3" 80)
+    "${CLAMP[@]}" "$VO_ENV/bin/python" scripts/personaplex_load.py --driver "$DRIVER" --wire "$1" --per-driver "$PER_DRIVER" \
+        --arrivals "$t" -- --url "$2" --model "$M" --input-wav "$WORK/clip30.wav" --sessions "$3" \
+        --load-frames 1000 --drain-s 5 --output-dir "$RAW/warm/calibrate-$1-$(date +%s)" > /dev/null 2>&1
+}
+
 knee() {  # stage system wire url pid metrics level...: climb until a level does not hold, try halfway back, then
           # the highest held and the lowest not held three times each
     local stage=$1 system=$2 wire=$3 url=$4 pid=$5 metrics=$6
@@ -228,6 +240,7 @@ cesium_up() {  # sessions memory call-seconds
     kill -0 $CS_PID 2>/dev/null || { say "cesium: died after it answered; see its log"; return 1; }
     say "cesium: up"
     warm cesium ws://127.0.0.1:$CS_PORT/v1/realtime || say "cesium: the warm-up calls did not all pass; their kernels are compiled all the same"
+    calibrate cesium ws://127.0.0.1:$CS_PORT/v1/realtime "$CALIBRATE"; say "cesium: calibrated on $CALIBRATE calls"
 }
 
 vllm_up() {  # deploy yaml
@@ -240,6 +253,7 @@ vllm_up() {  # deploy yaml
     kill -0 $VO_PID 2>/dev/null || { say "vllm-omni: died after it answered; see its log"; return 1; }
     say "vllm-omni: up"
     warm vllm-omni "ws://127.0.0.1:$VO_PORT/v1/realtime?duplex=1" || say "vllm-omni: the warm-up calls did not all pass; their kernels are compiled all the same"
+    calibrate vllm-omni "ws://127.0.0.1:$VO_PORT/v1/realtime?duplex=1" $((CALIBRATE / 2)); say "vllm-omni: calibrated on $((CALIBRATE / 2)) calls"
 }
 
 CS=(cesium ws://127.0.0.1:$CS_PORT/v1/realtime)
