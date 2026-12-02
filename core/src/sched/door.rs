@@ -84,10 +84,11 @@ impl Scheduler {
     }
 
     /// Seconds a round is predicted to take with `session` in it: a step of each stepper the session runs
-    /// through, with a row of every node that is open on it and of the session's own, and what each stepper's
-    /// predictions fell short by of late (`short`): what is left over is what was measured, not a constant.
-    /// The steppers of a worker take turns and their steps add up; workers run at once, and the round is the
-    /// longest's.  None where a stepper has no prediction yet.
+    /// through, with a row of every node that is open on it and of the session's own, each at all the context
+    /// it will ever keep (`steady`): a call is let in for the whole of it, its time as its memory is.  The
+    /// steppers of a worker take turns and their steps add up, and so does what each may take over its
+    /// prediction (`jitter`), as variances do, one stepper's being nothing to another's; workers run at once,
+    /// and the round is the longest's.  None where a stepper has no prediction yet.
     fn round(&self, session: &Session) -> Option<f64> {
         let mut rows = vec![Resource::default(); self.steppers.len()];
         for s in self.sessions.values().chain([session]) {
@@ -98,13 +99,17 @@ impl Scheduler {
         let mut through = session.steppers.clone();
         through.sort_unstable();
         through.dedup();
-        let mut workers: HashMap<u32, f64> = HashMap::new();
+        let mut workers: HashMap<u32, (f64, f64)> = HashMap::new();
         for stepper in through {
             let state = &self.steppers[stepper];
-            *workers.entry(state.spec.worker).or_default() +=
-                state.predict(rows[stepper])? + state.short;
+            let (time, spread) = workers.entry(state.spec.worker).or_default();
+            *time += state.predict(rows[stepper])?;
+            *spread += state.jitter().powi(2);
         }
-        workers.into_values().reduce(f64::max)
+        workers
+            .into_values()
+            .map(|(time, spread)| time + spread.sqrt())
+            .reduce(f64::max)
     }
 
     /// Pages `session` may still take, by class, wherever a manifest bounds what a node holds: a window of KV,

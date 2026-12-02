@@ -596,15 +596,9 @@ struct StepperState {
     /// Seconds each program of chunks was seen to take (`Manifest::chunks`, in its order), None until it has
     /// run: the longest of late, since it is asked whether a batch will be over by some time (`program`).
     took: Vec<Option<f64>>,
-    /// Seconds each program of positions was seen to take (`Manifest::position_rows`, in its order), None
-    /// until it has run: the longest of late, as `took`.  The same program runs every beat for as long as the
-    /// calls on the line stay, so what it took is what it takes, where a line through every batch seen is out
-    /// by as much as a step of the staircase: fit to it, the door refused PersonaPlex from 128 calls on a card
-    /// that kept 192 (a/real-fix).
-    ran: Vec<Option<f64>>,
-    /// How much a prediction fell short of what a batch then took, of late (`bound`): what the door leaves
-    /// itself over a round.
-    short: f64,
+    /// What the last batches took over what was foreseen of them (`MISSED` of them): how far a prediction
+    /// is to be trusted (`jitter`).
+    missed: VecDeque<f64>,
     /// A batch of this stepper is in flight: it gets no other until that one is back.
     busy: bool,
     /// What a prediction is multiplied by (`Policy::scale`).
@@ -614,55 +608,41 @@ struct StepperState {
 }
 
 impl StepperState {
-    /// What a batch of `r` is taken to cost as.  One of single positions, on a stepper that runs those as
-    /// programs of fixed rows (`Manifest::position_rows`), ran as the smallest program that holds it: in the
-    /// rows that ran its time is a line, where in the batch's own it is a staircase, which a line through
-    /// two batches foresees nothing of.
-    fn as_run(&self, r: Resource) -> Resource {
-        match self.program(r) {
-            Some(i) => {
-                let rows = self.spec.position_rows[i] as u64;
-                Resource {
-                    rows,
-                    tokens: rows,
-                    ..r
-                }
-            }
-            None => r,
-        }
-    }
-
-    /// Which of the programs of fixed rows a batch of `r` runs as, if it is one of single positions.
-    fn program(&self, r: Resource) -> Option<usize> {
-        let rows = &self.spec.position_rows;
-        rows.iter()
-            .position(|&rows| r.tokens == r.rows && rows as u64 >= r.rows)
-    }
-
-    /// Seconds a batch of `r` is predicted to take: what its program takes (`seen`), or else what the cost
-    /// model makes of it once enough batches have been seen.
+    /// Seconds a batch of `r` is predicted to take, once enough batches have been seen.
     fn predict(&self, r: Resource) -> Option<f64> {
-        let seen = self.program(r).and_then(|i| self.seen(i));
-        seen.or_else(|| self.cost.predict(self.as_run(r)))
-            .map(|t| t * self.scale)
+        self.cost.predict(r).map(|t| t * self.scale)
     }
 
-    /// What program `i` of positions takes: what it was seen to take; one not yet run, its nearest smaller
-    /// one that has, row for row, which is more than it will take where a program pays something whatever its
-    /// rows; with none, its nearest larger.  As `Scheduler::program` does for programs of chunks.  None where
-    /// none has run.
-    fn seen(&self, i: usize) -> Option<f64> {
-        let rows = |j: usize| self.spec.position_rows[j] as f64;
-        let ran = |j: usize| *self.ran.get(j)?;
-        ran(i)
-            .or_else(|| {
-                (0..i)
-                    .rev()
-                    .find_map(|j| ran(j).map(|t| t * rows(i) / rows(j)))
-            })
-            .or_else(|| (i + 1..self.spec.position_rows.len()).find_map(ran))
+    /// A batch that took `took`, `foreseen` having been foreseen of it, told to the cost model.  What took
+    /// more than twice what was foreseen stalled on something besides the batch (a collection, another
+    /// process on the card), and is told as twice: one stall moved the fit for seconds, and the door refused
+    /// for them (a/real-fix, replayed); a machine that is slower for good still drags it up, doubling.
+    fn ran(&mut self, r: Resource, took: f64, foreseen: Option<f64>) {
+        if let Some(foreseen) = foreseen {
+            if self.missed.len() == MISSED {
+                self.missed.pop_front();
+            }
+            self.missed.push_back(took - foreseen);
+        }
+        let told = foreseen.map_or(took, |foreseen| took.min(2.0 * foreseen));
+        self.cost.update(r, told);
+    }
+
+    /// How much more than foreseen a batch may take: the 99th percentile of what the last batches missed by,
+    /// over the median.  A few stalls among them move neither.  Nothing until a few have been seen.
+    fn jitter(&self) -> f64 {
+        if self.missed.len() < 16 {
+            return 0.0;
+        }
+        let mut missed: Vec<f64> = self.missed.iter().copied().collect();
+        missed.sort_unstable_by(f64::total_cmp);
+        let at = |q: f64| missed[((missed.len() - 1) as f64 * q) as usize];
+        (at(0.99) - at(0.5)).max(0.0)
     }
 }
+
+/// Batches a stepper's `jitter` is read from: twenty seconds of a beat of 80 ms.
+const MISSED: usize = 256;
 
 /// A bound of what a batch takes, `was` of late and `now` this once: longer than before is believed at once,
 /// shorter a little at a time, since it is a bound that is wanted and not a mean.
@@ -786,10 +766,9 @@ impl Scheduler {
         self.stepper_by_name.insert(spec.name.clone(), id);
         self.steppers.push(StepperState {
             took: vec![None; spec.chunks.as_ref().map_or(0, |c| c.tokens.len())],
-            ran: vec![None; spec.position_rows.len()],
-            short: 0.0,
+            missed: VecDeque::with_capacity(MISSED),
+            cost: CostModel::of_programs(0.995, &spec.position_rows),
             spec,
-            cost: CostModel::new(0.995),
             busy: false,
             scale: self.policy.scale,
             gathering: None,

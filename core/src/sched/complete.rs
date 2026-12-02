@@ -30,17 +30,10 @@ impl Scheduler {
                     *took = Some(bound(*took, elapsed_s));
                 }
             }
-            // So did a batch of positions, where they run as programs of fixed rows; and what was foreseen of
-            // it, by how much it fell short.
+            // Any other is a sample of the cost model.
             _ => {
-                if let Some(foreseen) = ran.predict(l.resource) {
-                    ran.short = bound(Some(ran.short), (elapsed_s - foreseen).max(0.0));
-                }
-                if let Some(seen) = ran.program(l.resource).and_then(|i| ran.ran.get_mut(i)) {
-                    *seen = Some(bound(*seen, elapsed_s));
-                }
-                let ran_as = ran.as_run(l.resource);
-                ran.cost.update(ran_as, elapsed_s)
+                let foreseen = ran.predict(l.resource);
+                ran.ran(l.resource, elapsed_s, foreseen)
             }
         }
         let ran = &mut self.counts.steppers[l.stepper];

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+A stepper that runs single positions as programs of fixed rows has a cost
+model that knows them: each program pays a fixed cost of its own, and
+every batch the same for each position of context its rows read. The
+door books every call at all the context it will keep, and leaves itself
+the measured spread of the round over its prediction, where it left a
+constant 8 ms over a line fit through every batch. A step that stalls
+is told to the fit as twice its prediction.
+
 Under `hold`, a batch of the steps the world feeds a beat is never cut:
 the steps it left would be a batch of their own on every beat after, and
 from 192 calls of PersonaPlex up the server fell behind and stayed behind.
