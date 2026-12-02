@@ -82,10 +82,15 @@
     batch 拆碎。机制读数（20 秒稳态，相位分散 40 ms）：hold 每个 stepper 每帧 1.00–1.04 个 batch、行数满；greedy
     moshi 每帧 1.37 个，Mimi 的步长翻倍（每步跑所有 slot），每帧的 step 总耗时 101 ms 对 hold 的 67 ms。为了量出
     各策略自己在哪落后，加了只用于测量的 `admit_late`（22dcd3b）和 `nodoor` 阶段。
-22. **线 A：hold 的打包按一行权衡切不切，切下来的却是剩下全部（cesium 的 bug，已修 15bb8af）。**
+22. **线 A：hold 的打包按一行权衡切不切，切下来的却是剩下全部（cesium 的 bug；15bb8af 的修法不成立，见下）。**
     `a/nodoor/cesium-p40/n192`：门关掉后 hold 卡顿 31 路、greedy 1 路。journal 里 moshi 每帧被切成 128 + 63 行：
     192 的程序比 128 的贵 12 ms，单独一行 10 ms，于是稍迟就切；切下的 63 行跑 64 的程序，又是 20 ms。改成先收齐
-    整批再定切点，按剩下全部的成本权衡。修后重跑在 `a/nodoor-cut/`（746266）。
+    整批再定切点，按剩下全部的成本权衡。修后重跑在 `a/nodoor-cut/`（746266）：**修了反而更差，不能单独上。**
+    每档 12 个 run（两种策略 × 三种相位 × 两遍），整体崩溃（实时不到四分之一）的个数，修前 → 修后：192 路
+    0 → 3，224 路 0 → 7，256 路 0 → 7，288 路 1 → 9。放进来的路数差不多（修前平均 160–181，修后 175–188），
+    192 路时修前放进 191 路也能全部实时（greedy-p0 r1），修后放进 170–192 路就有 3 次崩。修后没崩的 run 都是
+    Python 那道 5 秒 prompt 门拒掉了 80–160 路、只放进 130–145 路的。两种策略都一样，所以问题不在切点，在
+    「一过容量，多出来的 batch 让每帧成本超过 80 ms，回不来」（见 21），要从 batch 的形状和门两头修。
 23. **线 A：vLLM-Omni 在 L4 的过载下自己崩了。** l4 mean64 时 stage 0 报 `PersonaPlex scheduler prompt reservation
     mismatch: reserved=1, prepared=64`，replica 退出，之后 mean96 的 620 路全部 `failed_precondition`
     （`env/746199*/vllm-omni-server.log`）。它在 L4 的数字只有 mean48 可读。
