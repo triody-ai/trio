@@ -43,6 +43,8 @@
 #        spread is what aligning the stages buys.
 #   nodoor the phase stage at $NODOOR_N calls (0, 40, 80 ms) with the door's foresight off (`admit_late`): with
 #        it on, the door and not the card is what holds cesium, and it lets greedy in as far as hold.
+#   sense the door's cost model made wrong (its predictions scaled by $SENSE_SCALE) at $SENSE_N calls, and frames
+#        sent up to $SENSE_JITTER ms late at 160, under the steady load, twice each.
 set -uo pipefail
 S=/scratch/kyriecai
 if [ "${1:-}" = submit ]; then
@@ -52,7 +54,7 @@ if [ "${1:-}" = submit ]; then
     mkdir -p "$snap/bench/results" && cp -r "$here/bench/results/personaplex-vs-vllm-omni" "$snap/bench/results/"
     stages=$2
     shift 2
-    cd "$snap" && qsub "$@" -v "REPO=$snap,OUT=$here/bench/results/osdi27/a,STAGES=$stages,GATHER=${GATHER:-},GATE=${GATE:-},CALL_S=${CALL_S:-},CS_SESSIONS=${CS_SESSIONS:-},PHASE_N=${PHASE_N:-},NODOOR_N=${NODOOR_N:-},NODOOR=${NODOOR:-},NODOOR_P=${NODOOR_P:-},NODOOR_R=${NODOOR_R:-},REAL=${REAL:-},REAL_HOLD_N=${REAL_HOLD_N:-},REAL_GREEDY_N=${REAL_GREEDY_N:-},ABLATE=${ABLATE:-},ABLATE_N=${ABLATE_N:-},ABLATE_OPEN_N=${ABLATE_OPEN_N:-},CALIBRATE=${CALIBRATE:-}" scripts/hpc_osdi27.sh
+    cd "$snap" && qsub "$@" -v "REPO=$snap,OUT=$here/bench/results/osdi27/a,STAGES=$stages,GATHER=${GATHER:-},GATE=${GATE:-},CALL_S=${CALL_S:-},CS_SESSIONS=${CS_SESSIONS:-},PHASE_N=${PHASE_N:-},NODOOR_N=${NODOOR_N:-},NODOOR=${NODOOR:-},NODOOR_P=${NODOOR_P:-},NODOOR_R=${NODOOR_R:-},REAL=${REAL:-},REAL_HOLD_N=${REAL_HOLD_N:-},REAL_GREEDY_N=${REAL_GREEDY_N:-},ABLATE=${ABLATE:-},ABLATE_N=${ABLATE_N:-},ABLATE_OPEN_N=${ABLATE_OPEN_N:-},SENSE_N=${SENSE_N:-},SENSE_SCALE=${SENSE_SCALE:-},SENSE_JITTER=${SENSE_JITTER:-},CALIBRATE=${CALIBRATE:-}" scripts/hpc_osdi27.sh
     echo "snapshot $snap"
     exit
 fi
@@ -100,6 +102,8 @@ REAL_HOLD_N=${REAL_HOLD_N:-128 192 224 256 288 320} REAL_GREEDY_N=${REAL_GREEDY_
 # each and twice more (past capacity there is no knee, only what an admitted call goes through).
 ABLATE=${ABLATE:-beat-hold beat-greedy beat-fifo arrival-greedy arrival-hold arrival-window beat-hold-open}
 ABLATE_N=${ABLATE_N:-96 128 160 192} ABLATE_OPEN_N=${ABLATE_OPEN_N:-192 224}
+# `sense`: the door's cost model scaled ($SENSE_SCALE) at $SENSE_N calls, and frames sent up to $SENSE_JITTER ms late at 160.
+SENSE_N=${SENSE_N:-160 192} SENSE_SCALE=${SENSE_SCALE:-0.7 1.3} SENSE_JITTER=${SENSE_JITTER:-5 10 20}
 RUN=run PHASE=80  # how knee runs a level (`real`: under a steady load), and the phase spread of that load
 CS_TOP=${CS_TOP:-176 192}   # past the 160 of an H100: what a bigger card holds, once each
 CS_MEM=${CS_MEM:-0.87}
@@ -390,7 +394,7 @@ steady() {  # n phase-ms: the steady table every system is driven by at n calls 
 real() {  # as run, under the steady load of n calls at a spread of $PHASE ms
     local t; t=$(steady "$7" "$PHASE")
     local d=$DRAIN
-    DRAIN=5 PRE=(--arrivals "$t")
+    DRAIN=5 PRE=(--arrivals "$t" ${JITTER:+--jitter-ms "$JITTER" --seed 1})
     run "$@"
     DRAIN=$d PRE=()
 }
@@ -446,6 +450,19 @@ stage_nodoor() {  # hold and greedy with the door's foresight off, at $NODOOR_N 
     done
     policy '{"release": "hold", "admit_late": false}'
     PHASE=80
+}
+
+stage_sense() {  # the door's cost model made wrong, and frames sent late, under the steady load: is the guarantee
+                # the model's, and does the beat take in a late frame (plan 4)
+    local m=http://127.0.0.1:$CS_PORT/metrics x j n r
+    for x in $SENSE_SCALE; do
+        policy "{\"release\": \"hold\", \"scale\": $x}"
+        for n in $SENSE_N; do for r in 1 2; do real sense "cesium-scale$x" "${CS[@]}" $CS_PID $m $n $r; done; done
+    done
+    policy '{"release": "hold", "scale": 1.0}'
+    for j in $SENSE_JITTER; do
+        for r in 1 2; do JITTER=$j real sense "cesium-jitter$j" "${CS[@]}" $CS_PID $m 160 $r; done
+    done
 }
 
 stage_ablate() {
@@ -514,7 +531,7 @@ main() {
     build
     say "job $JOB on $NODE ($GPU): stages $STAGES; cesium $CS_COMMIT, vllm-omni $VO_COMMIT; ${CLAMP[*]:-no uclamp}"
     has() { [[ " $STAGES " == *" $1 "* ]]; }
-    if has l0x || has l0 || has l1 || has l3 || has l4 || has card || has real || has phase || has nodoor || has ablate; then
+    if has l0x || has l0 || has l1 || has l3 || has l4 || has card || has real || has phase || has nodoor || has ablate || has sense; then
         cesium_up "$CS_SESSIONS" "$CS_MEM" "$CALL_S" || exit 6
         if has l0x; then stage_l0x; fi
         if has l0; then stage_l0 || { down $CS_PID; exit 5; }; fi
@@ -523,6 +540,7 @@ main() {
         has phase && stage_phase
         has nodoor && stage_nodoor
         has ablate && stage_ablate
+        has sense && stage_sense
         has card && stage_card_cesium
         has l3 && stage_l3
         has l4 && stage_l4_cesium
