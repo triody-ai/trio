@@ -174,10 +174,13 @@ for server in "${servers[@]}"; do
     calls "$max" "$work/warm" "$work/warm.json" 30
     IFS=- read -ra levels <<< "${server#*:}"
     for n in "${levels[@]}"; do
-        calls "$n" "$work/n$n" "$out/m$max-n$n.json"
+        # A level asked again is a run of its own beside the first (-r2, -r3, ...), never written over it.
+        run=m$max-n$n k=1
+        while [ -f "$out/$run.json" ]; do k=$((k + 1)); run=m$max-n$n-r$k; done
+        calls "$n" "$work/${run#m$max-}" "$out/$run.json"
         kill -0 $pid 2> /dev/null || { echo "== the server died at $n calls"; tail -30 "$work/server.log"; break; }
-        [ -f "$out/m$max-n$n.json" ] || { echo "== no result at $n calls"; break; }
-        python -c "import json, sys; sys.exit(json.load(open(sys.argv[1]))['units']['late_fraction'] > 0.25)" "$out/m$max-n$n.json" \
+        [ -f "$out/$run.json" ] || { echo "== no result at $n calls"; break; }
+        python -c "import json, sys; sys.exit(json.load(open(sys.argv[1]))['units']['late_fraction'] > 0.25)" "$out/$run.json" \
             || { echo "== a quarter of the units late at $n calls: no further"; break; }
         sleep 5
     done
