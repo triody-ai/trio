@@ -1,0 +1,43 @@
+# OSDI '27 评测的读数
+
+计划在 `plan/OSDI27-EVAL.md`。这里每一级一节：做法、读数、门过没过、数落在 `numbers.tex` 的哪个宏。
+每次运行一行在 `a/MANIFEST.jsonl`（线 B 的在各自结果文件里）；每个包的原始记录、journal 和每秒指标在
+`/scratch/Projects/CFP-05/CFP05-SF-183/kyriecai/osdi27-raw/`，sha256 记在 MANIFEST。
+
+一次运行的目录（`a/<级>/<系统>/n<路数>-r<第几次>/`）：`summary.json` 是读数，`sessions.json` 是每路一行；
+两者都由 `scripts/osdi27_level.py` 从驱动的 `load-result.json` 算出来，改了读法就重算，不重跑。
+
+## 和计划不一样的地方
+
+1. **线 A 在 H200 上跑，不在 H100 上。** Hopper 的 4 个 H100 节点排满了，H200 有 40 个。H100 变成计划里
+   「换一张卡」那一级（`card`），cesium 在那里的路数按显存降。
+2. **P7（逐档量单步耗时）不单独跑。** 单步耗时的 a、b 从 L1 的 journal 里拟合：journal 记了每一步的路数和
+   耗时，覆盖的档比 P7 扫得全。整窗的单步耗时从 L2 长通话里读。
+3. **P6：计划里写的 vLLM-Omni 旋钮有两个不存在。** `generation_min_batch_size` 和
+   `ar_prefill_admission_*` 在 e9f3873 的 vllm_omni 里一处都没有。真生效的收集旋钮是 connector 的
+   `codec_chunk_frames`（默认 25，调好的配置用 5）和第 0 级的 `max_num_batched_tokens`。L2 扫的是
+   `codec_chunk_frames` 1/2/5/10 和 `max_num_batched_tokens` 2048（配置在 `a/l2gather/` 各自的 env 里）。
+   论文里「两个系统都提供收集窗口」那句要改成：vLLM-Omni 收的是码字块，不是请求。
+   线 B 的 SGLang-Omni：`--speech.gather_window_ms` 生效；`max_batch_wait_ms` 让服务起不来，不扫。
+4. **L0 第一次没过门，修了 cesium 再跑。** 作业 745779：64 路里 7 路掉帧或少答三帧，128 路 107 路实时。
+   原因两处：服务的节拍定在第一路音频到后四分之一帧，64 路同时接起时事件循环读完它们超过四分之一帧，
+   最后读到的几路落在 `Mic.JITTER` 以内，被压一帧；多个驱动进程各自开始，起点相差到 20 ms。
+   修法：节拍改到半帧（cesium 95f4246），驱动进程对齐到同一时刻开始（f0a91d7）。
+   没过门的那次原样留在 `a/l0-beat-quarter/`，不删。
+5. **L0 第二次也没过门，是驱动的突发尾巴。** 作业 745789（修了节拍以后）：64、128 路全部实时、没有掉帧，
+   但驱动滞后 p99 在 128 路是 5.8 ms（64 路 4.8）。所有路对齐到同一时刻以后，每个驱动进程每 80 ms 要把它
+   带的 24 路的帧一个接一个发出去，最后一帧晚 5 ms 左右；滞后 p50 只有 2.6 ms。修法：每个驱动进程带
+   12 路（cesium 22a0c44），两个系统一样。这次留在 `a/l0-per-driver-24/`。
+6. **线 B：修了一个门多算显存的 bug。** run 17 之后 20557d8 让上下文窗口移过去时保留 prompt，但门把 prompt
+   算在窗口之外，每路要 3200 个位置再加 prompt 的 KV，贵了约六分之一：144、160 路都只放进 123，其余以
+   memory 拒绝（留在 `b/l1-prompt-beside/`；同一份代码 120 路三次全部准时、没有拒绝，`b/l1/cesium/n120*`）。
+   修法（cesium 4788a8c）：留下的 prompt 算在窗口里，一路最多占它的上下文，和 run 17、和 SGLang-Omni 一个
+   slot 3200 个位置一样；比窗口短的通话（这里全是）输出不变。
+7. **线 B：服务按每一级的路数开。** 耳朵（Whisper 编码器 30 秒的 KV，每个 slot 147 MB）和一轮语音的 flow
+   （106 MB）按 `sessions` 个 slot 在启动时留出。一个服务跑所有级时按最高一级留，低的级用不上的 slot 白占显存。
+   改成每级一个服务（`EACH=1`），slot 数等于这一级的路数，这是运维会怎么配。
+8. **线 A：L0 第三次（745811）在 128 路时服务停了。** 开始 3 秒后再没有一步，卡空着，事件循环还在回
+   `/metrics`；同一份 journal 在 CPU 上回放能跑完，说明调度逻辑没问题，是某个线程在等。当时没有办法看
+   栈：加了 SIGUSR1 打所有线程的栈、journal 存下没回来的 batch（cesium 44b0eeb），作业在通话结束后还有
+   session 开着时自动打栈。留在 `a/l0-stall/`。
+9. **线 A：745829 撞了端口。** 节点上别人的服务占着 8000，回了我们的 `/ready`。改成每个作业挑空端口。
