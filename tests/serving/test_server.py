@@ -414,6 +414,12 @@ def test_a_call_is_cut_to_the_servers_beat():
     late.push(b"\5" * frame)
     late.take()
     assert [len(f) for f in (late.push(b"\6" * (2 * frame)), late.rest())[1]] == [frame, frame] and not late.pcm
+    # Three and a half frames sent, the first made up with half a frame of silence: three frames heard, not four.
+    sent = Mic(frame)
+    sent.push(b"\7" * frame)
+    sent.take()
+    sent.push(b"\7" * (5 * frame // 2))
+    assert sent.heard + len(sent.rest()) == 3 and not sent.pcm
 
 
 def test_a_call_keeps_step_through_packets_that_do_not():
