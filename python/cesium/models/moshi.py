@@ -1023,16 +1023,16 @@ class MimiDecoder(Stepper):
 
     def __init__(self, model: str, slots: int = 64, weights: str | None = None):
         self.path = _mimi_path(model, weights)
-        # On a worker of its own, so a frame's decoding overlaps the next frame's encoding and model step.
-        # The numbers in bench/results/personaplex came so.  With the engine on a thread of its own and 128 calls
-        # the device once hung with both workers waiting on it (bench-aligned-2), and on one worker the next run
-        # crawled (bench-aligned-3): what happens between the workers' streams at that scale is not understood yet.
+        # On the worker of the encoder and the model, one after the other: one card is one timeline.  On a worker
+        # of its own, a round late past the beat's idle tail had the next frame's encoding run beside this one's
+        # decoding, and each pass of Mimi took two to three times as long (8 ms to 21 alone and beside, on an
+        # H200); 22 ms together against 15.7 one after the other.  The round was later for it, and the next
+        # one with it: the run fell behind and stayed behind (a/nodoor-cut, a/nodoor-s224).
         self.manifest = Manifest(
             name="mimi_dec",
             stride=1,
             max_num_batched_tokens=1 << 20,
             max_batch_size=slots,
-            own_worker=True,
             slots=slots,
         )
 
