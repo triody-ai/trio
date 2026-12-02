@@ -595,6 +595,11 @@ def level(a, n: int, seconds: int, engine, p, omni, speech, prompt, slices: list
             "utilization_pct_mean": round(float(np.mean([s[0] for s in samples])), 1) if samples else None,
             "utilization_pct_max": max((s[0] for s in samples), default=None),
             "memory_used_mib_max": max((s[1] for s in samples), default=None),
+            # What of the card is the arena's, and what torch holds beside it (graphs' pools, activations, its
+            # cache): the second is what a larger arena would have to come out of.
+            "arena_mib": round(engine.arena.buf.numel() / 2**20) if engine.arena is not None else None,
+            "torch_reserved_mib": round(torch.cuda.memory_reserved() / 2**20) if torch.cuda.is_available() else None,
+            "torch_peak_mib": round(torch.cuda.max_memory_allocated() / 2**20) if torch.cuda.is_available() else None,
         },
         "steppers": {
             name: {"batches": b, "rows": r, "seconds": round(s, 3), "rows_a_batch": round(r / max(1, b), 2)}
