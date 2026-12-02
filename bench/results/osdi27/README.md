@@ -95,3 +95,10 @@
     mismatch: reserved=1, prepared=64`，replica 退出，之后 mean96 的 620 路全部 `failed_precondition`
     （`env/746199*/vllm-omni-server.log`）。它在 L4 的数字只有 mean48 可读。
 24. **线 B：746204 一档没跑。** HOLD 的档位要用短横线分隔（`144-144-160-…`），传了空格。重交为 746269。
+25. **线 A：hold 在对齐的入口之后只有害处（da045cc 不成立，c195e1a 修）。** 服务器把每路的帧放在同一拍上（`Server.beat`），
+    批次层面没有可等的东西。`a/nodoor-one`（单 worker，Mimi 按活 slot）192 路：greedy 6/6 全实时，到达到出声 p99 70 ms；hold
+    卡顿 3–34 路，切批把约 10% 的帧留到下一拍（wait_enc p90 98 ms），留下的每拍带着新帧回来，成了永久的第二批。224 路一拍算
+    75–80 ms，超过卡的算力，任何发车规则都撑不住，要靠门。c195e1a：含世界按拍喂的步的批次一律不切，迟到的批也不再等。
+26. **线 B：b-slots 不是只改了 SLOTS 的对照。** 它跑在 da045cc 之后：「迟到也等齐一拍」对 MiniCPM-o（一步 10 个位置，一拍约
+    0.9 s）让每批 hear 最多多等半秒，hear 每批 14 → 69 行，迟到 0 → 9%，lag p50 150 → 440 ms。放进来的路数 131 → 145 是 SLOTS
+    的作用。用 c195e1a 重跑为 `b-fix`。
