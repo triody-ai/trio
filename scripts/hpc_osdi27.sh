@@ -143,7 +143,7 @@ run() {  # stage system wire url pid metrics n r
     rm -rf "$raw"; mkdir -p "$d" "$raw"
     say "$name"
     local start; start=$(date +%s)
-    case $system in cesium*) curl -s "http://127.0.0.1:$CS_PORT/journal" > /dev/null ;; esac
+    case $metrics in *":$CS_PORT/"*) curl -s "http://127.0.0.1:$CS_PORT/journal" > /dev/null ;; esac  # a fresh page, recording
     cpu "$pid" "$raw/cpu-before.json"
     nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader,nounits -lms 200 > "$d/gpu.csv" &
     local smi=$!
