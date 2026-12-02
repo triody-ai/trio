@@ -120,6 +120,13 @@ run() {  # stage system wire url pid metrics n r
         --load-frames "$FRAMES" --drain-s "$DRAIN" --output-dir "$raw" --server-hardware "$GPU, NUS Hopper $NODE" \
         --server-revision "$system" > "$raw/driver.json" 2> "$d/driver.err"
     kill $smi $scrape 2>/dev/null
+    case $system in cesium*)  # every call has hung up: one still open is a server that stopped stepping
+        local open; open=$(curl -s "$metrics" | awk '/^cesium:sessions /{print int($2)}')
+        if [ "${open:-0}" -gt 0 ]; then
+            say "$name: $open sessions still open after the drain; the server's stacks are in its log"
+            pkill -USR1 -s "$pid" -f "bin/cesium serve"; sleep 2
+        fi ;;
+    esac
     cpu "$pid" "$raw/cpu-after.json"
     "$CS_ENV/bin/python" - "$raw" "$d" <<'PY'
 import json, sys
