@@ -794,6 +794,12 @@ impl Scheduler {
         self.stepper_by_name.get(name).copied()
     }
 
+    /// That a batch of `r` of `stepper`'s took `seconds`, though the scheduler sent none: told to its cost
+    /// model as a batch it sent would be.
+    pub fn observe(&mut self, stepper: StepperId, r: Resource, seconds: f64) {
+        self.steppers[stepper].cost.update(r, seconds);
+    }
+
     /// Seconds a batch of `stepper` that asks for `r` is predicted to take.
     pub fn predict(&self, stepper: StepperId, r: Resource) -> Option<f64> {
         self.steppers[stepper].predict(r)

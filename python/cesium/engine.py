@@ -265,6 +265,14 @@ class Engine:
         name = m.name if self.overlap and m.own_worker else str(arena.device)
         with _on(arena.device), replayed_by(name):
             stepper.bind(Binding(arena.device, arena, *spec))
+            # What its programs take, before anyone calls: the door's first rounds are foreseen from them,
+            # where a cost model that had seen nothing let a cold server's first calls in on what it made of
+            # a few small batches (refusing from 18 calls, replayed).
+            timed = stepper.timed()
+            for (rows, tokens, context), seconds in timed:
+                self.core.observe(sid, rows, tokens, context, seconds)
+            if timed:
+                log.info("%s timed: %s", m.name, ", ".join(f"{r}x{c // r}: {s * 1e3:.1f} ms" for (r, _, c), s in timed))
         if self.overlap:
             if m.own_worker:
                 if m.kv_page_bytes or m.state_pages or m.emit:

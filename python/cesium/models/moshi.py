@@ -503,15 +503,20 @@ class Moshi(Stepper):
         """A voice's prompt, as the reference ships it: the embeddings its frames became and the delay buffer
         after them."""
         if name not in self.voices:
-            d = self.path / "voices"
-            if not d.exists():
-                with tarfile.open(self.path / VOICES_NAME) as tar:
-                    tar.extractall(self.path, filter="data")
+            d = self._voices()
             f = next(d.rglob(f"{name}.pt"), None)
             if f is None:
                 raise ValueError(f"no voice {name} under {d}")
             self.voices[name] = torch.load(f, map_location="cpu", weights_only=True)
         return self.voices[name]
+
+    def _voices(self) -> Path:
+        """Where the checkpoint's voices are, unpacked the first time they are asked for."""
+        d = self.path / "voices"
+        if not d.exists():
+            with tarfile.open(self.path / VOICES_NAME) as tar:
+                tar.extractall(self.path, filter="data")
+        return d
 
     def tokenize(self, text: str) -> list[int]:
         """The text prompt's tokens, in the system tags the model expects."""
@@ -651,6 +656,70 @@ class Moshi(Stepper):
             self.prefill.capture()
             self._capture_depformer()
             self._warm()
+        self.binding = b
+
+    def timed(self, reps: int = 5) -> list[tuple[tuple[int, int, int], float]]:
+        """Each program as a call runs it: a step of that many rows at a page of context, and the largest
+        that fits at a whole window of it a row, on pages borrowed from the arena while no call holds them.  What
+        a program pays and what context costs, before the first call; with all a step does on the host (the
+        frame's columns, sampling, the copies back), which on the device alone was a fifth short of what calls
+        found it took (160 rows of PersonaPlex on an H200: 26.6 ms, and 32.4 run)."""
+        if self.graphs is None:
+            return []
+        from types import SimpleNamespace
+
+        b, tpp, scratch = self.binding, self.lm.tpp, self.graphs.scratch
+        window = -(-self.cfg.context // tpp)
+        rows = max((n for n in self.buckets if n * window <= b.arena.core.available(b.kv_class) // 2), default=0)
+        emit = b.arena.named[f"{self.encoder}.emit"]
+        heard = b.arena.core.alloc(emit, 1)
+        pages = b.arena.core.alloc(b.kv_class, rows * window) if rows else []
+        self.feeds[heard[0] // self.feed_ppc, heard[0] % self.feed_ppc] = 0  # a frame of codes that are codes
+        cond = ("bytes", self._a_voice().encode())
+        sessions = [(1 << 62) + i for i in range(self.buckets[-1])]  # no call's
+
+        def steps(n: int, each: int) -> list:
+            return [
+                SimpleNamespace(
+                    session=s,
+                    cond=cond,
+                    sample=True,
+                    embeds=heard,
+                    sampling=dict(self.sampling),
+                    context=[],
+                    tokens=[0],
+                    start=each * tpp - 1,
+                    base=0,
+                    pages=pages[i * each : (i + 1) * each] if pages and each > 1 else [scratch],
+                )
+                for i, s in enumerate(sessions[:n])
+            ]
+
+        def seconds(batch: list) -> float:
+            took = []
+            for _ in range(reps):
+                torch.cuda.synchronize(self.device)
+                start = time.perf_counter()
+                self.step(batch)
+                took.append(time.perf_counter() - start)
+            return sorted(took)[len(took) // 2]
+
+        try:
+            out = [((n, n, n * tpp), seconds(steps(n, 1))) for n in self.buckets]
+            if rows:
+                each = min(window, self.graphs.max_pages)
+                out.append(((rows, rows, rows * each * tpp), seconds(steps(rows, each))))
+            return out
+        finally:
+            for s in sessions:
+                self.end(s)
+            b.arena.core.free(emit, heard)
+            if pages:
+                b.arena.core.free(b.kv_class, pages)
+
+    def _a_voice(self) -> str:
+        """The name of a voice the checkpoint ships: the first, by name."""
+        return min(f.stem for f in self._voices().rglob("*.pt"))
 
     @torch.inference_mode()
     def _warm(self) -> None:
