@@ -51,6 +51,7 @@ REPO=${REPO:-$HOME/code/cesium}
 export WORK=${WORK:-$S/osdi27}
 cd "$REPO" || exit 9
 set --
+PER_DRIVER=${PER_DRIVER:-12}  # a driver sends its calls' frames one after another: 24 a tick was a 5 ms tail (l0-per-driver-24)
 source scripts/pod_personaplex_vs_vllm_omni.sh   # its helpers: up, down, cpu, model; and its paths under $WORK
 REPO=${PBS_O_WORKDIR:-$REPO}  # it took its own directory from $0, which under PBS is the spooled copy
 [ -f "$REPO/scripts/hpc_osdi27.sh" ] || REPO=$HOME/code/cesium
