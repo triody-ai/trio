@@ -650,6 +650,10 @@ pub struct Policy {
     pub guard_ns: u64,
     /// What every prediction is multiplied by: 1 is the cost model as fit; else it is made wrong on purpose.
     pub scale: f64,
+    /// Whether the door lets in a session the world feeds that the cost model foresees making the round late
+    /// (`Refusal::Late`).  No by default.  Yes only to measure: where a policy falls behind when nothing but
+    /// memory and the session count is refused, which the door's prediction, one round a beat, cannot say.
+    pub admit_late: bool,
 }
 
 impl Default for Policy {
@@ -658,6 +662,7 @@ impl Default for Policy {
             release: Release::Hold,
             guard_ns: 8_000_000,
             scale: 1.0,
+            admit_late: false,
         }
     }
 }

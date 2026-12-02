@@ -54,6 +54,9 @@ impl Scheduler {
                 return Err(Refusal::Memory);
             }
             let beat = open().filter_map(|s| self.beat(s)).min();
+            if self.policy.admit_late {
+                return Ok(());
+            }
             if let (Some(beat), Some(round)) = (beat, self.round(session)) {
                 if (round * 1e9) as u64 + self.policy.guard_ns > beat {
                     return Err(Refusal::Late);
