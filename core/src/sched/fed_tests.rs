@@ -923,54 +923,6 @@ fn a_batch_waits_for_the_frames_the_world_is_still_to_give_and_says_when_to_wake
     assert_eq!(s.wake(), None);
 }
 
-/// Two calls on `duplex_sched`'s pipeline whose microphone's position 0 is due at 2 s, the text much later.
-fn two_dated_calls() -> Scheduler {
-    let (mut s, _, p) = duplex_sched();
-    s.steppers[0].spec.period = Some(0.01); // the encoder
-    let clock = |start_ns| Clock {
-        start_ns,
-        rate: 1.0,
-        lead_ns: 0,
-    };
-    for id in 1..=2 {
-        let prompts = HashMap::from([(1, Payload::Tokens(vec![-1]))]);
-        let clocks = HashMap::from([(0, clock(2_000_000_000)), (2, clock(100_000_000_000))]);
-        s.open(
-            id,
-            p.clone(),
-            prompts,
-            HashMap::new(),
-            clocks,
-            HashMap::new(),
-            0,
-            HashMap::new(),
-        )
-        .unwrap();
-    }
-    s
-}
-
-#[test]
-fn a_late_batch_still_waits_for_the_frames_due_on_its_beat_but_a_beat_at_most() {
-    let mic = 0;
-    let frame = [(Payload::Bytes(vec![0, 0]), 2)];
-    // Both frames are due at 2 s, and it is past that: call 1's is here, call 2's is not.  Late whatever is
-    // done, the batch still waits for call 2's: gone without it, call 2's frame would be a batch of its own.
-    let mut s = two_dated_calls();
-    let beat = s.beat(&s.sessions[&1]).unwrap();
-    s.append(1, mic, &frame, 0).unwrap();
-    assert!(s.schedule(2_100_000_000).is_empty());
-    assert_eq!(s.wake(), Some(2_000_000_000 + beat));
-    s.append(2, mic, &frame, 0).unwrap();
-    let l = s.schedule(2_100_000_000);
-    assert_eq!((l.len(), l[0].steps.len()), (1, 2));
-    // A frame that has not come a beat after it was due is not waited for any longer.
-    let mut s = two_dated_calls();
-    s.append(1, mic, &frame, 0).unwrap();
-    let l = s.schedule(2_000_000_000 + beat);
-    assert_eq!((l.len(), l[0].steps.len()), (1, 1));
-}
-
 /// A call on `duplex_sched`'s pipeline whose microphone and text keep the world's pace, a position a
 /// `period_ns`: (the microphone, the text).
 fn paced_call(s: &mut Scheduler, p: Pipeline, period_ns: u64) -> (usize, usize) {
@@ -1933,12 +1885,11 @@ fn a_batch_is_cut_only_where_the_rest_can_wait() {
         made.extend(vec![(positions(1), now + rest * ms); 3]);
         made
     };
-    // Due in 100 ms, the three can wait: cut.
-    assert_eq!(s.cut(1, &seven(100), true, now), 4);
-    // Due in 50, they would be late for the wait: together.
-    assert_eq!(s.cut(1, &seven(50), true, now), 7);
-    // Due with the four, on one beat, they are never cut off: that would only make them later, and the beat
-    // pay for two programs.
+    // Asked for once and due in 100 ms, the three can wait: cut.
+    assert_eq!(s.cut(1, &seven(100), false, now), 4);
+    // Steps the world feeds a beat are never cut off, however long the rest could wait: they would be back
+    // on the next beat with a new frame, a program of their own on every beat after.
+    assert_eq!(s.cut(1, &seven(100), true, now), 7);
     assert_eq!(s.cut(1, &seven(35), true, now), 7);
 }
 

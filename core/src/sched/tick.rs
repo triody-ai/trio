@@ -112,17 +112,17 @@ impl Scheduler {
     }
 
     /// How many of the steps `made` (each one's resource and deadline, the earliest first) go in the batch;
-    /// the rest wait for a batch of their own.  The step that would make an on-time batch late waits, and every
-    /// step after it with it, where they can: run after this batch, they are on time still.  A batch late
-    /// anyway is not cut.
+    /// the rest wait for a batch of their own.  A batch with a step the world feeds a beat in it (`round`) is
+    /// never cut: what it left would come back every beat after with a new frame, a batch of its own for good,
+    /// and the beat would pay two steps' fixed costs (a captured graph over every slot, the weights read once,
+    /// the program of fixed rows that holds them) where a row more in the program costs next to nothing.  A
+    /// round of 191 rows cut at 128 ran its 63 as a program of 64 of their own (a/nodoor/cesium-p40/n192); cut
+    /// only where the rest could wait, one call in ten still went a beat later every beat and hold lost 10 to
+    /// 34 calls of 192 that greedy kept (a/nodoor-one).
     ///
-    /// Where the rest would be late for the wait, it is a trade.  What is cut off pays again whatever a step
-    /// costs however few its rows (a captured graph over every slot, the weights read once, the program of
-    /// fixed rows that holds them).  Steps asked for once wait when that costs them less than it saves the
-    /// batch.  Steps the world feeds a beat (`round`) never do: the rest is a batch of its own on every beat
-    /// after, and the beat pays two steps' fixed costs for good.  A round of 191 rows was cut at 128 and its 63
-    /// rows ran as a program of 64 of their own (a/nodoor/cesium-p40/n192), and with the trade weighed better
-    /// (15bb8af) half the runs from 192 calls up fell behind and never came back (a/nodoor-cut).
+    /// Of steps asked for once, the step that would make an on-time batch late waits, and every step after it
+    /// with it, where run after this batch they are on time still, or where the wait costs them less than it
+    /// saves the batch.  A batch late anyway is not cut.
     pub(super) fn cut(
         &self,
         stepper: StepperId,
@@ -133,7 +133,7 @@ impl Scheduler {
         let n = made.len();
         let due =
             |steps: &[(Resource, u64)]| steps.iter().map(|&(_, d)| d).min().unwrap_or(u64::MAX);
-        if n < 2 || due(made) == u64::MAX || self.policy.release == Release::Fifo {
+        if n < 2 || round || due(made) == u64::MAX || self.policy.release == Release::Fifo {
             return n;
         }
         let cost = &self.steppers[stepper];
@@ -154,7 +154,7 @@ impl Scheduler {
             return n;
         };
         let waits = before + rest <= slack(due(&made[k..]));
-        let worth = !round && before + rest - t <= t - on_time;
+        let worth = before + rest - t <= t - on_time;
         if before <= on_time && (waits || worth) {
             k
         } else {
@@ -168,51 +168,6 @@ impl Scheduler {
         let cost = &self.steppers[stepper];
         let predicted = cost.predict(total).or(cost.spec.period)?;
         Some(earliest.saturating_sub((predicted * 1e9) as u64 + self.policy.guard_ns))
-    }
-
-    /// When a batch of `total` held for the world goes, its earliest deadline `earliest` (`Release::Hold`).
-    /// While it can be on time, when it has to start to be, and the steps still to come ride along.  Once it
-    /// cannot, when every step due on its beat is in it (`straggling`), and not for a step of a later beat.
-    ///
-    /// The sessions of a rate share one beat (`keep_pace`), and the door lets them in on one round a beat
-    /// (`round`).  A late batch that went with the steps it had would leave the rest of its beat a batch of
-    /// their own, as late; on a stepper whose step costs much the same for a row as for all of them, the beat
-    /// then pays for two rounds, is later for it, and the next is cut in two again: from 192 calls up, half
-    /// the runs fell behind for good and never came back (a/nodoor-cut).  Waiting for its beat, a late round
-    /// is one round still, and the beats after it catch up.
-    fn release(
-        &self,
-        stepper: StepperId,
-        total: Resource,
-        earliest: u64,
-        now_ns: u64,
-    ) -> Option<u64> {
-        let by = self.starts_by(stepper, total, earliest);
-        by.filter(|&by| by > now_ns)
-            .or_else(|| self.straggling(stepper, earliest))
-    }
-
-    /// Whether the world still owes `stepper` a step due on the beat of `due`, and if so, how long a batch
-    /// due then waits for it: until a beat after `due`.  A frame that has not come by then is not coming on
-    /// that beat (its clock moves with it, `keep_pace`).
-    fn straggling(&self, stepper: StepperId, due: u64) -> Option<u64> {
-        let mut until: Option<u64> = None;
-        for id in &self.order {
-            let session = &self.sessions[id];
-            let Some(beat) = self.beat(session) else {
-                continue;
-            };
-            for n in (0..session.nodes.len()).filter(|&n| self.coming(session, n, stepper)) {
-                let pos = session.streams[session.pipeline.nodes[n].outputs[0]].head();
-                let Some(d) = self.deadline(session, n, pos) else {
-                    continue;
-                };
-                if d.saturating_sub(self.after_batch(session, n)) <= due + beat / 2 {
-                    until = Some(until.map_or(due + beat, |u| u.min(due + beat)));
-                }
-            }
-        }
-        until
     }
 
     fn pack(&mut self, stepper: StepperId, now_ns: u64) -> Option<Batch> {
@@ -340,7 +295,7 @@ impl Scheduler {
         // its tokens, not one), so the steps are made first and unmade if they wait.
         let go = match self.policy.release {
             Release::Hold if all_dated && self.world_coming(stepper) => {
-                self.release(stepper, total, earliest, now_ns)
+                self.starts_by(stepper, total, earliest)
             }
             Release::Window(w) => Some(*self.steppers[stepper].gathering.get_or_insert(now_ns) + w),
             _ => None,
