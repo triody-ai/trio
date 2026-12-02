@@ -565,6 +565,7 @@ def test_a_call_that_listens_is_brought_to_the_beat():
 
     frame, period = 2 * FRAME, 0.08
     came, taken, told = {}, [], []
+    start = time.monotonic()  # each caller's own clock: what the server makes its beat is not the callers' to see
     engine = SimpleNamespace(
         append_all=lambda given, at: taken.append((time.monotonic(), [s for s, _, _ in given])) or []
     )
@@ -597,13 +598,7 @@ def test_a_call_that_listens_is_brought_to_the_beat():
             await asyncio.sleep(
                 max(
                     0.0,
-                    server.epoch
-                    + phase
-                    + later[0]
-                    + k * period
-                    + path
-                    + jitter.uniform(-0.002, 0.002)
-                    - time.monotonic(),
+                    start + phase + later[0] + k * period + path + jitter.uniform(-0.002, 0.002) - time.monotonic(),
                 )
             )
             mic.push(bytes(frame))
@@ -693,8 +688,8 @@ def test_a_call_is_read_against_the_clocks_the_scheduler_gave_it():
 
 
 def test_the_beat_is_the_first_calls():
-    """The calls' beat is set by the first of them, as the scheduler's is: a quarter of a frame time after its
-    audio came, wherever the server's start put the beat before.  While a call the beat dated is still on, the
+    """The calls' beat is set by the first of them, as the scheduler's is: half a frame time after its audio
+    came, wherever the server's start put the beat before.  While a call the beat dated is still on, the
     beat keeps its phase, and a call that picks up then is given on it."""
     import asyncio
     import time
@@ -743,7 +738,7 @@ def test_the_beat_is_the_first_calls():
 
     alone = server({})
     came = asyncio.run(call(alone))
-    assert abs(alone.given[0] - came - period / 4) < 0.006  # its first frame, a quarter frame time after it came
+    assert abs(alone.given[0] - came - period / 2) < 0.006  # its first frame, half a frame time after it came
     assert all(abs((b - a) - period) < 0.006 for a, b in zip(alone.given, alone.given[1:]))
 
     on = SimpleNamespace(paced=["mic"], clocks={"mic": Clock(time.monotonic(), 1 / period)})
