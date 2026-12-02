@@ -176,7 +176,7 @@ json.dump({"procs": procs, "threads": dict(sorted(threads.items(), key=lambda x:
 PY
     curl -s "$metrics" > "$d/metrics.txt"
     local policy=-
-    case $system in cesium*)
+    case $metrics in *":$CS_PORT/"*)  # a run of cesium's, whatever the variant is called (`ablate`'s are not cesium-*)
         policy=$(curl -s http://127.0.0.1:$CS_PORT/policy)
         curl -s "http://127.0.0.1:$CS_PORT/journal?save=$raw/run.journal" > "$d/journal.json"
         [ -f "$raw/run.journal" ] && zstd -q --rm -f "$raw/run.journal" 2>/dev/null || gzip -f "$raw/run.journal" 2>/dev/null ;;
