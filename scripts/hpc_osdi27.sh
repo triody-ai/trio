@@ -236,9 +236,14 @@ vllm_up() {  # deploy yaml
 CS=(cesium ws://127.0.0.1:$CS_PORT/v1/realtime)
 VOW=(vllm-omni "ws://127.0.0.1:$VO_PORT/v1/realtime?duplex=1")
 
-stage_l0x() {  # the hang at 128 calls (bench/results/osdi27/a/l0-stall), until it shows itself
-    run l0x cesium "${CS[@]}" $CS_PID http://127.0.0.1:$CS_PORT/metrics 64 1
-    for r in 1 2 3; do run l0x cesium "${CS[@]}" $CS_PID http://127.0.0.1:$CS_PORT/metrics 128 $r; done
+stage_l0x() {  # 64 calls, and 128 three times, with each of $L0X_PER calls a driver: what the driver's lag is
+    local pd keep=$PER_DRIVER
+    for pd in ${L0X_PER:-24 12}; do
+        PER_DRIVER=$pd
+        run l0x-p$pd cesium "${CS[@]}" $CS_PID http://127.0.0.1:$CS_PORT/metrics 64 1
+        for r in 1 2 3; do run l0x-p$pd cesium "${CS[@]}" $CS_PID http://127.0.0.1:$CS_PORT/metrics 128 $r; done
+    done
+    PER_DRIVER=$keep
 }
 
 stage_l0() {
