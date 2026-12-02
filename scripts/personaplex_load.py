@@ -24,6 +24,9 @@ Two things are added, and nothing of its pacing, clocks or arithmetic is touched
 * With several drivers, their calls start in one tick (`align`), and with `--jitter-ms` each frame is sent up
   to that late; `--arrivals` gives every call a time of its own to come and a length (scripts/osdi27_arrivals.py),
   counted from one start all the drivers share.
+* A driver does not collect cycles while it runs.  What it keeps of a call grows with the call, and on calls
+  of 200 s the collector's full passes stopped each driver for about 0.4 s at a time: every call it carried
+  sent its frames that late, and was counted stalled against the server.
 * Every session's row keeps `raw`: when each audio packet arrived and how many samples it held, when each
   text delta arrived, and the driver's own send times, so any measure can be taken afterwards from the run
   (scripts/personaplex_compare.py takes cesium's).
@@ -34,6 +37,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import gc
 import importlib.util
 import json
 import math
@@ -306,6 +310,7 @@ def main() -> None:
     elif a.sync:
         align(driver, a.sync, a.sync_drivers)
     sys.argv = [a.driver, *rest]
+    gc.disable()  # a pause of the driver's is a frame sent late, and charged to the server
     driver.main()
 
 
