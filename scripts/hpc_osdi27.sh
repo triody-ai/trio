@@ -28,7 +28,7 @@
 #   l2long   calls of 200 s, where memory decides: vLLM-Omni 32, 48 and its knee again; cesium asked for 96 with
 #            the door owing each call 240 s (200 s, tail, drain), twice.  The packets say what each let in and kept.
 #   l2gather vLLM-Omni's batching knobs (P6, $GATHER: one deploy yaml each) at 72 and 88; the best of them at 48,
-#            64, 72, 80, 96 and its knee three times.  `gather.txt` names the best.
+#            64, 72, 80, 96 and its knee three times.  `gather.txt` names the best.  Under the steady load (real).
 #   l3  cesium's mechanism, on one server: a fixed window, the guard, predictions made wrong, frames sent late;
 #       calls of 30 s and 5 s of drain, each twice (L3 of the plan).
 #   l4  real arrivals ($TABLES, scripts/osdi27_arrivals.py, 5 minutes each): cesium at mean 96, 128, 192;
@@ -424,7 +424,7 @@ stage_l2gather() {  # each deploy of $GATHER on a server of its own: 72 and 88; 
     for y in $GATHER; do
         k=$(basename "$y" .yaml)
         vllm_up "$y" || continue
-        for n in 72 88; do run l2gather vllm-omni-$k "${VOW[@]}" $VO_PID $m $n 1; done
+        for n in 72 88; do real l2gather vllm-omni-$k "${VOW[@]}" $VO_PID $m $n 1; done
         down $VO_PID
         local got; got=$("$CS_ENV/bin/python" -c "
 import json
@@ -436,7 +436,7 @@ print(sum(json.load(open('$OUT/l2gather/vllm-omni-$k/n%d-r1/summary.json' % n))[
     echo "$best" > "$OUT/l2gather/gather.txt"
     k=$(basename "$best" .yaml)
     vllm_up "$best" || return 1
-    knee l2gather vllm-omni-$k-best "${VOW[@]}" $VO_PID $m 48 64 72 80 96
+    RUN=real knee l2gather vllm-omni-$k-best "${VOW[@]}" $VO_PID $m 48 64 72 80 96
     down $VO_PID
 }
 
