@@ -204,11 +204,13 @@ class Server:
         period = frame / rate
         source = served.duplex_pipeline.inputs[0].name
         if not any(call.clocks[s].start is not None for call in self.held.values() for s in call.paced):
-            # No call is dated by the beat there was, so the beat is the first call's, as the scheduler's is: a
-            # quarter of a frame time after its audio came, room for the calls that picked up with it and for
-            # each one's jitter.  A beat set by the server's start falls where it falls, and a call whose frames
-            # come on its edge is in step only with a frame in hand.
-            self.epoch = time.monotonic() + period / 4 - period
+            # No call is dated by the beat there was, so the beat is the first call's, as the scheduler's is: half
+            # a frame time after its audio came, room for the calls that picked up with it and for each one's
+            # jitter.  A beat set by the server's start falls where it falls, and a call whose frames come on its
+            # edge is in step only with a frame in hand.  A quarter was not room enough: sixty-four calls that
+            # picked up together on twelve cores were read by the event loop over more than that, and the last
+            # read came within `Mic.JITTER` of the beat, and were kept a frame in hand.
+            self.epoch = time.monotonic() + period / 2 - period
         n = int((time.monotonic() - self.epoch) / period) + 1
         while self.mics:
             await asyncio.sleep(max(0.0, self.epoch + n * period - time.monotonic()))
