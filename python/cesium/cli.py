@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import faulthandler
 import importlib
 import os
+import signal
 import sys
 import time
 from pathlib import Path
@@ -74,6 +76,8 @@ def _memory(arg: str | list) -> list[int | float]:
 def serve(a: argparse.Namespace) -> None:
     from . import front
 
+    # Every thread's stack to the log on SIGUSR1: a server that has stopped stepping says where it is.
+    faulthandler.register(signal.SIGUSR1, all_threads=True)
     row = _row(a)
     row.check()
     a.device = _device(a.device, row.devices)

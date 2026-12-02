@@ -94,6 +94,7 @@ class Journal:
     def save(self, path: str) -> None:
         """The run, and the policy it was sent by when saved (`PyScheduler.policy`): a replay starts from it."""
         kept = {k: getattr(self, k) for k in ("new", "setup", "workers", "inputs", "steps", "outputs", "pauses")}
+        kept["flying"] = dict(self.batches)  # sent and not back yet: what a run that stopped was waiting on
         with open(path, "wb") as f:
             pickle.dump({**kept, "policy": self.core.policy() if self.core is not None else None}, f)
 
