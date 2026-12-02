@@ -111,39 +111,51 @@ impl Scheduler {
         budget.is_some_and(|b| cost.predict(total).is_some_and(|t| t > b))
     }
 
-    /// How many of the steps `made` (each one's resource, in the order taken) go in the batch, `due` being
-    /// their earliest deadline; the rest wait for a batch of their own.  The step that would make an on-time
-    /// batch late waits, and every step after it with it; a batch that is late anyway is not cut, since
-    /// cutting it would only make the rest later still.  And the rest waits only when waiting costs it less
-    /// than taking it would cost the batch: cut off, it is a step of its own after this one, of all of its
-    /// rows, which pays again whatever a step costs however few its rows (a captured graph, the weights read
-    /// once), and where rows run as programs of fixed sizes, for the program that holds them.  Where cost is
-    /// all per row the wait is free and the batch is cut; where a step costs the same for 5 rows as for 128,
-    /// steps due together stay together.  Weighed against the one step and not the rest, a batch of 191 rows
-    /// a little late was cut at 128 (the program of 192 cost 12 ms more than 128's, a row alone 10), and its
-    /// 63 rows ran as a program of 64 of their own, 20 ms more: hold fell behind at 192 calls, every frame cut
-    /// in two (a/nodoor/cesium-p40/n192).
-    pub(super) fn cut(&self, stepper: StepperId, made: &[Resource], due: u64, now_ns: u64) -> usize {
+    /// How many of the steps `made` (each one's resource and deadline, the earliest first) go in the batch;
+    /// the rest wait for a batch of their own.  The step that would make an on-time batch late waits, and every
+    /// step after it with it, where they can: run after this batch, they are on time still.  A batch late
+    /// anyway is not cut.
+    ///
+    /// Where the rest would be late for the wait, it is a trade.  What is cut off pays again whatever a step
+    /// costs however few its rows (a captured graph over every slot, the weights read once, the program of
+    /// fixed rows that holds them).  Steps asked for once wait when that costs them less than it saves the
+    /// batch.  Steps the world feeds a beat (`round`) never do: the rest is a batch of its own on every beat
+    /// after, and the beat pays two steps' fixed costs for good.  A round of 191 rows was cut at 128 and its 63
+    /// rows ran as a program of 64 of their own (a/nodoor/cesium-p40/n192), and with the trade weighed better
+    /// (15bb8af) half the runs from 192 calls up fell behind and never came back (a/nodoor-cut).
+    pub(super) fn cut(
+        &self,
+        stepper: StepperId,
+        made: &[(Resource, u64)],
+        round: bool,
+        now_ns: u64,
+    ) -> usize {
         let n = made.len();
-        if n < 2 || due == u64::MAX || self.policy.release == Release::Fifo {
+        let due =
+            |steps: &[(Resource, u64)]| steps.iter().map(|&(_, d)| d).min().unwrap_or(u64::MAX);
+        if n < 2 || due(made) == u64::MAX || self.policy.release == Release::Fifo {
             return n;
         }
         let cost = &self.steppers[stepper];
-        let sum = |steps: &[Resource]| steps.iter().fold(Resource::default(), |a, &b| a + b);
-        let slack = due.saturating_sub(now_ns) as f64 / 1e9;
-        let Some(t) = cost.predict(sum(made)) else {
-            return n;
-        };
+        let sum =
+            |steps: &[(Resource, u64)]| steps.iter().fold(Resource::default(), |a, &(b, _)| a + b);
+        let slack = |d: u64| d.saturating_sub(now_ns) as f64 / 1e9;
         // The first step with which the batch is late, the steps before it on time.
-        let Some(k) = (1..n).find(|&k| cost.predict(sum(&made[..=k])).is_some_and(|t| t > slack)) else {
+        let on_time = slack(due(made));
+        let late = |k: usize| cost.predict(sum(&made[..=k])).is_some_and(|t| t > on_time);
+        let Some(k) = (1..n).find(|&k| late(k)) else {
             return n;
         };
-        let (Some(before), Some(rest)) = (cost.predict(sum(&made[..k])), cost.predict(sum(&made[k..]))) else {
+        let (Some(t), Some(before), Some(rest)) = (
+            cost.predict(sum(made)),
+            cost.predict(sum(&made[..k])),
+            cost.predict(sum(&made[k..])),
+        ) else {
             return n;
         };
-        let late = t - slack;
-        let wait = before + rest - t;
-        if before <= slack && wait <= late {
+        let waits = before + rest <= slack(due(&made[k..]));
+        let worth = !round && before + rest - t <= t - on_time;
+        if before <= on_time && (waits || worth) {
             k
         } else {
             n
@@ -156,6 +168,51 @@ impl Scheduler {
         let cost = &self.steppers[stepper];
         let predicted = cost.predict(total).or(cost.spec.period)?;
         Some(earliest.saturating_sub((predicted * 1e9) as u64 + self.policy.guard_ns))
+    }
+
+    /// When a batch of `total` held for the world goes, its earliest deadline `earliest` (`Release::Hold`).
+    /// While it can be on time, when it has to start to be, and the steps still to come ride along.  Once it
+    /// cannot, when every step due on its beat is in it (`straggling`), and not for a step of a later beat.
+    ///
+    /// The sessions of a rate share one beat (`keep_pace`), and the door lets them in on one round a beat
+    /// (`round`).  A late batch that went with the steps it had would leave the rest of its beat a batch of
+    /// their own, as late; on a stepper whose step costs much the same for a row as for all of them, the beat
+    /// then pays for two rounds, is later for it, and the next is cut in two again: from 192 calls up, half
+    /// the runs fell behind for good and never came back (a/nodoor-cut).  Waiting for its beat, a late round
+    /// is one round still, and the beats after it catch up.
+    fn release(
+        &self,
+        stepper: StepperId,
+        total: Resource,
+        earliest: u64,
+        now_ns: u64,
+    ) -> Option<u64> {
+        let by = self.starts_by(stepper, total, earliest);
+        by.filter(|&by| by > now_ns)
+            .or_else(|| self.straggling(stepper, earliest))
+    }
+
+    /// Whether the world still owes `stepper` a step due on the beat of `due`, and if so, how long a batch
+    /// due then waits for it: until a beat after `due`.  A frame that has not come by then is not coming on
+    /// that beat (its clock moves with it, `keep_pace`).
+    fn straggling(&self, stepper: StepperId, due: u64) -> Option<u64> {
+        let mut until: Option<u64> = None;
+        for id in &self.order {
+            let session = &self.sessions[id];
+            let Some(beat) = self.beat(session) else {
+                continue;
+            };
+            for n in (0..session.nodes.len()).filter(|&n| self.coming(session, n, stepper)) {
+                let pos = session.streams[session.pipeline.nodes[n].outputs[0]].head();
+                let Some(d) = self.deadline(session, n, pos) else {
+                    continue;
+                };
+                if d.saturating_sub(self.after_batch(session, n)) <= due + beat / 2 {
+                    until = Some(until.map_or(due + beat, |u| u.min(due + beat)));
+                }
+            }
+        }
+        until
     }
 
     fn pack(&mut self, stepper: StepperId, now_ns: u64) -> Option<Batch> {
@@ -256,14 +313,23 @@ impl Scheduler {
         }
         // Where the batch is cut is known once all of it is: what is cut off is all of the rest, not a step.
         if !(spec.chunks.is_some() && steps[0].kind.chunk()) {
-            let res: Vec<Resource> = made.iter().map(|&(res, _)| res).collect();
-            let k = self.cut(stepper, &res, earliest, now_ns);
+            let round = steps.iter().any(|step| {
+                let session = &self.sessions[&step.session];
+                fed_by_world(session, step.node) && dated_by_world(session, step.node)
+            });
+            let k = self.cut(stepper, &made, round, now_ns);
             for step in steps.drain(k..).rev() {
                 self.unmake_step(step.session, step.node, &step.kind);
             }
             made.truncate(k);
-            total = made.iter().fold(Resource::default(), |a, &(res, _)| a + res);
-            earliest = made.iter().map(|&(_, deadline)| deadline).min().unwrap_or(u64::MAX);
+            total = made
+                .iter()
+                .fold(Resource::default(), |a, &(res, _)| a + res);
+            earliest = made
+                .iter()
+                .map(|&(_, deadline)| deadline)
+                .min()
+                .unwrap_or(u64::MAX);
         }
         // Sooner than the clock is worth nothing.  When every candidate has a deadline and the earliest leaves
         // more than the batch is predicted to take, the batch waits for what is still coming: the steps ride
@@ -274,7 +340,7 @@ impl Scheduler {
         // its tokens, not one), so the steps are made first and unmade if they wait.
         let go = match self.policy.release {
             Release::Hold if all_dated && self.world_coming(stepper) => {
-                self.starts_by(stepper, total, earliest)
+                self.release(stepper, total, earliest, now_ns)
             }
             Release::Window(w) => Some(*self.steppers[stepper].gathering.get_or_insert(now_ns) + w),
             _ => None,

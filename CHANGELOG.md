@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+Under `hold`, a late batch of the steps the world feeds still waits for
+every step due on its beat, a beat at most, and such a batch is never cut:
+the steps it left would be a batch of their own on every beat after, and
+from 192 calls of PersonaPlex up the server fell behind and stayed behind.
+
 How the scheduler sends batches is a value, and a server started with
 `CESIUM_JOURNAL` is told it at `POST /policy`: `hold` (what it always did
 and still does), `greedy` (a batch goes as soon as it can), `window` (a

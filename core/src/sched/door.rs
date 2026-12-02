@@ -69,7 +69,7 @@ impl Scheduler {
     /// The time between two steps the world's clock asks of `session`, less the clock's lead: a stream the
     /// client gives, open and dated, brings a step's worth of positions to each of its readers that often.
     /// None when no such stream has a clock (yet: a call's is set at its first frame).
-    fn beat(&self, session: &Session) -> Option<u64> {
+    pub(super) fn beat(&self, session: &Session) -> Option<u64> {
         given(session)
             .filter_map(|s| {
                 let clock = session.streams[s].clock?;

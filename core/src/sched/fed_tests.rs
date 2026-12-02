@@ -923,6 +923,54 @@ fn a_batch_waits_for_the_frames_the_world_is_still_to_give_and_says_when_to_wake
     assert_eq!(s.wake(), None);
 }
 
+/// Two calls on `duplex_sched`'s pipeline whose microphone's position 0 is due at 2 s, the text much later.
+fn two_dated_calls() -> Scheduler {
+    let (mut s, _, p) = duplex_sched();
+    s.steppers[0].spec.period = Some(0.01); // the encoder
+    let clock = |start_ns| Clock {
+        start_ns,
+        rate: 1.0,
+        lead_ns: 0,
+    };
+    for id in 1..=2 {
+        let prompts = HashMap::from([(1, Payload::Tokens(vec![-1]))]);
+        let clocks = HashMap::from([(0, clock(2_000_000_000)), (2, clock(100_000_000_000))]);
+        s.open(
+            id,
+            p.clone(),
+            prompts,
+            HashMap::new(),
+            clocks,
+            HashMap::new(),
+            0,
+            HashMap::new(),
+        )
+        .unwrap();
+    }
+    s
+}
+
+#[test]
+fn a_late_batch_still_waits_for_the_frames_due_on_its_beat_but_a_beat_at_most() {
+    let mic = 0;
+    let frame = [(Payload::Bytes(vec![0, 0]), 2)];
+    // Both frames are due at 2 s, and it is past that: call 1's is here, call 2's is not.  Late whatever is
+    // done, the batch still waits for call 2's: gone without it, call 2's frame would be a batch of its own.
+    let mut s = two_dated_calls();
+    let beat = s.beat(&s.sessions[&1]).unwrap();
+    s.append(1, mic, &frame, 0).unwrap();
+    assert!(s.schedule(2_100_000_000).is_empty());
+    assert_eq!(s.wake(), Some(2_000_000_000 + beat));
+    s.append(2, mic, &frame, 0).unwrap();
+    let l = s.schedule(2_100_000_000);
+    assert_eq!((l.len(), l[0].steps.len()), (1, 2));
+    // A frame that has not come a beat after it was due is not waited for any longer.
+    let mut s = two_dated_calls();
+    s.append(1, mic, &frame, 0).unwrap();
+    let l = s.schedule(2_000_000_000 + beat);
+    assert_eq!((l.len(), l[0].steps.len()), (1, 1));
+}
+
 /// A call on `duplex_sched`'s pipeline whose microphone and text keep the world's pace, a position a
 /// `period_ns`: (the microphone, the text).
 fn paced_call(s: &mut Scheduler, p: Pipeline, period_ns: u64) -> (usize, usize) {
@@ -1858,7 +1906,7 @@ fn a_batch_of_positions_takes_what_the_program_that_runs_it_takes() {
 }
 
 #[test]
-fn a_batch_is_cut_for_what_all_of_the_rest_costs_and_not_one_row() {
+fn a_batch_is_cut_only_where_the_rest_can_wait() {
     let (mut s, _, _) = calls();
     s.steppers[1].spec.position_rows = vec![1, 4, 8];
     let positions = |rows: u64| Resource {
@@ -1871,18 +1919,27 @@ fn a_batch_is_cut_for_what_all_of_the_rest_costs_and_not_one_row() {
     for _ in 0..8 {
         for k in 1..=8u64 {
             let ran_as = s.steppers[1].as_run(positions(k));
-            s.steppers[1].cost.update(ran_as, 0.010 + 0.005 * ran_as.rows as f64);
+            s.steppers[1]
+                .cost
+                .update(ran_as, 0.010 + 0.005 * ran_as.rows as f64);
         }
     }
-    let seven = vec![positions(1); 7];
     let now = 1_000_000_000;
-    // Seven rows run as the program of eight, 50 ms, due in 45: 5 ms late.  Cut after four (30 ms, on
-    // time), the three left run as the program of four, 30 ms more, and are 15 ms later than together:
-    // 10 ms of waiting to save 5.  They stay together.  Weighed against one row (15 ms) the cut had
-    // looked free.
-    assert_eq!(s.cut(1, &seven, now + 45_000_000, now), 7);
-    // Due in 35, 15 ms late: cut, and the three wait the 10.
-    assert_eq!(s.cut(1, &seven, now + 35_000_000, now), 4);
+    let ms = 1_000_000;
+    // Four rows due in 35 ms and three due in `rest`: the seven run as the program of eight, 50 ms, 15 late.
+    // Cut after four (30 ms, on time), the three run after as the program of four, done at 60 ms.
+    let seven = |rest: u64| {
+        let mut made = vec![(positions(1), now + 35 * ms); 4];
+        made.extend(vec![(positions(1), now + rest * ms); 3]);
+        made
+    };
+    // Due in 100 ms, the three can wait: cut.
+    assert_eq!(s.cut(1, &seven(100), true, now), 4);
+    // Due in 50, they would be late for the wait: together.
+    assert_eq!(s.cut(1, &seven(50), true, now), 7);
+    // Due with the four, on one beat, they are never cut off: that would only make them later, and the beat
+    // pay for two programs.
+    assert_eq!(s.cut(1, &seven(35), true, now), 7);
 }
 
 /// `calls`, on a model that runs chunks of prompts apart, two rows at most, in programs of 2, 4 and 8
