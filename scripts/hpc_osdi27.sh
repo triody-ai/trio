@@ -41,6 +41,8 @@
 #   phase what holding is for: the same steady load at $PHASE_N calls with every call's phase spread over 0, 10,
 #        20, 40 and 80 ms; hold and greedy, twice each.  At 0 the two should be one; the gap as the phases
 #        spread is what aligning the stages buys.
+#   nodoor the phase stage at $NODOOR_N calls (0, 40, 80 ms) with the door's foresight off (`admit_late`): with
+#        it on, the door and not the card is what holds cesium, and it lets greedy in as far as hold.
 set -uo pipefail
 S=/scratch/kyriecai
 if [ "${1:-}" = submit ]; then
@@ -84,6 +86,7 @@ CALIBRATE=${CALIBRATE:-128}  # calls of the unmeasured load each server is given
 CLIP=$WORK/clip30.wav FRAMES=1000 PRE=()   # a run's microphone, its frames at most, and the wrapper's own arguments
 CS_SESSIONS=${CS_SESSIONS:-192}
 PHASE_N=${PHASE_N:-160 224}
+NODOOR_N=${NODOOR_N:-192 224 256 288}
 RUN=run PHASE=80  # how knee runs a level (`real`: under a steady load), and the phase spread of that load
 CS_TOP=${CS_TOP:-176 192}   # past the 160 of an H100: what a bigger card holds, once each
 CS_MEM=${CS_MEM:-0.87}
@@ -410,6 +413,23 @@ stage_phase() {  # hold and greedy at $PHASE_N calls, the phases spread over 0 t
     PHASE=80
 }
 
+stage_nodoor() {  # hold and greedy with the door's foresight off, at $NODOOR_N calls, the phases spread over 0, 40
+                  # and 80 ms, twice each: where each policy itself falls behind.  The door's round is one step of
+                  # each stepper a beat, and let greedy in as far as hold (a/phase/*/n224).
+    local m=http://127.0.0.1:$CS_PORT/metrics p r n
+    for n in $NODOOR_N; do
+        for p in 0 40 80; do
+            PHASE=$p
+            policy '{"release": "hold", "admit_late": true}'
+            for r in 1 2; do real nodoor cesium-p$p "${CS[@]}" $CS_PID $m $n $r; done
+            policy '{"release": "greedy", "admit_late": true}'
+            for r in 1 2; do real nodoor cesium-greedy-p$p "${CS[@]}" $CS_PID $m $n $r; done
+        done
+    done
+    policy '{"release": "hold", "admit_late": false}'
+    PHASE=80
+}
+
 stage_l4_cesium() {
     local m=http://127.0.0.1:$CS_PORT/metrics x
     policy '{"release": "hold"}'
@@ -460,13 +480,14 @@ main() {
     build
     say "job $JOB on $NODE ($GPU): stages $STAGES; cesium $CS_COMMIT, vllm-omni $VO_COMMIT; ${CLAMP[*]:-no uclamp}"
     has() { [[ " $STAGES " == *" $1 "* ]]; }
-    if has l0x || has l0 || has l1 || has l3 || has l4 || has card || has real || has phase; then
+    if has l0x || has l0 || has l1 || has l3 || has l4 || has card || has real || has phase || has nodoor; then
         cesium_up "$CS_SESSIONS" "$CS_MEM" "$CALL_S" || exit 6
         if has l0x; then stage_l0x; fi
         if has l0; then stage_l0 || { down $CS_PID; exit 5; }; fi
         has l1 && stage_l1_cesium
         has real && stage_real_cesium
         has phase && stage_phase
+        has nodoor && stage_nodoor
         has card && stage_card_cesium
         has l3 && stage_l3
         has l4 && stage_l4_cesium
