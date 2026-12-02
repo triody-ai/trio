@@ -1,0 +1,94 @@
+{
+ "schema_version": 1,
+ "mode": "paced_multi_session",
+ "model": "/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",
+ "requested_sessions": 1,
+ "passed_sessions": 1,
+ "ok": true,
+ "input": {
+  "path": "/work/clip30.wav",
+  "sha256": "1f3734ae8a5cbc3d99aab887577a6c790f1e12f0b0665d47426720c80ea7cd35",
+  "tail_s": 2.0,
+  "load_frames": 1000
+ },
+ "frame_period_s": 0.08,
+ "drain_s": 20.0,
+ "cleanup_timeout_s": 5.0,
+ "client_pacing_warning_threshold_ms": 80.0,
+ "client_pacing_warning_sessions": [],
+ "max_client_rtf": null,
+ "max_stream_rtf": null,
+ "max_lag_drift_ms": null,
+ "acceptance": {
+  "max_frame_deficit": 4,
+  "min_voiced_frames": 5,
+  "minimum_audio_chunks": 2,
+  "voiced_frame_rms_threshold": 0.001
+ },
+ "shared_response_ids": [],
+ "sessions": [
+  {
+   "index": 0,
+   "session_id": "3",
+   "ok": true,
+   "error": null,
+   "acceptance_check": null,
+   "server_error_count": 0,
+   "server_error_codes": [],
+   "input_frames": 400,
+   "output_samples": 768000,
+   "frame_deficit": 0,
+   "response_ids": [
+    "cesium-3"
+   ],
+   "client_first_audio_after_stream_start_ms": 35.5835638474673,
+   "client_first_text_after_stream_start_ms": 188.92099894583225,
+   "client_stream_rtf": 0.9986791992778308,
+   "client_audio_packet_interval_ms": {
+    "count": 399,
+    "median": 79.90182912908494,
+    "p99": 82.50140380579977,
+    "max": 90.22467792965472,
+    "argmax_index": 218
+   },
+   "client_send_lateness_ms": {
+    "count": 400,
+    "median": 0.8179545402526855,
+    "p99": 1.3765371264889836,
+    "max": 5.638832924887538,
+    "argmax_index": 284
+   },
+   "client_pacing_warning": false,
+   "audio_underrun_s": 0.012678743125870823,
+   "audio_underrun_event_count": 377,
+   "audio_continuity_ok": true,
+   "server_stream_rtf": 0.9999624357816367,
+   "stream_lag_drift_ms": -0.9586589751810258,
+   "stream_lag_ms": {
+    "count": 400,
+    "median": -43.65196009166539,
+    "p99": -41.388874049298465,
+    "max": -32.42608602158725,
+    "argmax_index": 219
+   },
+   "playout_stall_ms": 0.0,
+   "playout_stalled": false,
+   "steady_playout_stall_ms": 0.0,
+   "steady_playout_stalled": false,
+   "audio_chunks": 400,
+   "audio_samples": 768000,
+   "audio_rms": 0.0420246459543705,
+   "output_frames": 400,
+   "voiced_frames": 234,
+   "silent_frames": 166,
+   "frame_coverage_ratio": 1.0
+  }
+ ],
+ "reported_server": {
+  "revision": "cesium",
+  "hardware": "NVIDIA H100 80GB HBM3, RunPod"
+ },
+ "measurement_origin": "client monotonic clock; admission excluded; streaming and drain retained",
+ "interval_definition": "nonempty audio packet arrivals, not server ticks or per-frame inference latency",
+ "stream_timing_definition": "output frame k completes when cumulative output samples reach k*1920; its reference is the send completion of input frame k-1 plus 80 ms; server_stream_rtf is the least-squares slope of completion against reference over the 10-90% output-frame window, on the last frame each packet completes; playout_stall_ms plays from 120 ms after the first nonempty audio packet (strict), steady_playout_stall_ms from 120 ms after the second (the first when there is only one)"
+}

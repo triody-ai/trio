@@ -1,0 +1,1130 @@
+# HELP python_gc_objects_collected_total Objects collected during gc
+# TYPE python_gc_objects_collected_total counter
+python_gc_objects_collected_total{generation="0"} 21228.0
+python_gc_objects_collected_total{generation="1"} 5406.0
+python_gc_objects_collected_total{generation="2"} 654.0
+# HELP python_gc_objects_uncollectable_total Uncollectable objects found during GC
+# TYPE python_gc_objects_uncollectable_total counter
+python_gc_objects_uncollectable_total{generation="0"} 0.0
+python_gc_objects_uncollectable_total{generation="1"} 0.0
+python_gc_objects_uncollectable_total{generation="2"} 0.0
+# HELP python_gc_collections_total Number of times this generation was collected
+# TYPE python_gc_collections_total counter
+python_gc_collections_total{generation="0"} 2156.0
+python_gc_collections_total{generation="1"} 196.0
+python_gc_collections_total{generation="2"} 11.0
+# HELP python_info Python platform information
+# TYPE python_info gauge
+python_info{implementation="CPython",major="3",minor="12",patchlevel="16",version="3.12.16"} 1.0
+# HELP process_virtual_memory_bytes Virtual memory size in bytes.
+# TYPE process_virtual_memory_bytes gauge
+process_virtual_memory_bytes 2.0501123072e+10
+# HELP process_resident_memory_bytes Resident memory size in bytes.
+# TYPE process_resident_memory_bytes gauge
+process_resident_memory_bytes 1.351077888e+09
+# HELP process_start_time_seconds Start time of the process since unix epoch in seconds.
+# TYPE process_start_time_seconds gauge
+process_start_time_seconds 1.79605594012e+09
+# HELP process_cpu_seconds_total Total user and system CPU time spent in seconds.
+# TYPE process_cpu_seconds_total counter
+process_cpu_seconds_total 30.330000000000002
+# HELP process_open_fds Number of open file descriptors.
+# TYPE process_open_fds gauge
+process_open_fds 70.0
+# HELP process_max_fds Maximum number of open file descriptors.
+# TYPE process_max_fds gauge
+process_max_fds 65535.0
+# HELP vllm_omni:num_requests_running Number of requests currently running across all pipeline stages.
+# TYPE vllm_omni:num_requests_running gauge
+vllm_omni:num_requests_running{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+# HELP vllm_omni:num_requests_waiting Number of requests waiting to be scheduled.
+# TYPE vllm_omni:num_requests_waiting gauge
+vllm_omni:num_requests_waiting{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+# HELP vllm_omni:requests_success_total Total requests by completion reason (stop / length / abort / ...). Aborts cover client-disconnect / cancellation paths in addition to upstream FinishReason.ABORT.
+# TYPE vllm_omni:requests_success_total counter
+# HELP vllm_omni:e2e_request_latency_s Pipeline-global end-to-end request latency in seconds (user arrival to complete response).
+# TYPE vllm_omni:e2e_request_latency_s histogram
+vllm_omni:e2e_request_latency_s_bucket{le="0.05",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:e2e_request_latency_s_bucket{le="0.1",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:e2e_request_latency_s_bucket{le="0.25",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:e2e_request_latency_s_bucket{le="0.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:e2e_request_latency_s_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:e2e_request_latency_s_bucket{le="2.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:e2e_request_latency_s_bucket{le="5.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:e2e_request_latency_s_bucket{le="10.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:e2e_request_latency_s_bucket{le="20.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:e2e_request_latency_s_bucket{le="30.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:e2e_request_latency_s_bucket{le="60.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:e2e_request_latency_s_bucket{le="120.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:e2e_request_latency_s_bucket{le="300.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:e2e_request_latency_s_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:e2e_request_latency_s_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:e2e_request_latency_s_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+# HELP vllm_omni:e2e_request_latency_s_created Pipeline-global end-to-end request latency in seconds (user arrival to complete response).
+# TYPE vllm_omni:e2e_request_latency_s_created gauge
+vllm_omni:e2e_request_latency_s_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 1.796055967191884e+09
+# HELP vllm_omni:prompt_tokens_total Total prompt (input) tokens processed across all pipeline stages.
+# TYPE vllm_omni:prompt_tokens_total counter
+vllm_omni:prompt_tokens_total{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+# HELP vllm_omni:prompt_tokens_created Total prompt (input) tokens processed across all pipeline stages.
+# TYPE vllm_omni:prompt_tokens_created gauge
+vllm_omni:prompt_tokens_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 1.7960559671919231e+09
+# HELP vllm_omni:generation_tokens_total Total generation (output) tokens produced across all pipeline stages.
+# TYPE vllm_omni:generation_tokens_total counter
+vllm_omni:generation_tokens_total{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+# HELP vllm_omni:generation_tokens_created Total generation (output) tokens produced across all pipeline stages.
+# TYPE vllm_omni:generation_tokens_created gauge
+vllm_omni:generation_tokens_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 1.7960559671919308e+09
+# HELP vllm_omni:stage_gen_time_s Per-stage generation time in seconds for diffusion / image stages.
+# TYPE vllm_omni:stage_gen_time_s histogram
+# HELP vllm_omni:request_queue_wait_s Per-request queue wait between submit arrival and stage submit, in seconds.
+# TYPE vllm_omni:request_queue_wait_s histogram
+vllm_omni:request_queue_wait_s_bucket{le="0.05",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:request_queue_wait_s_bucket{le="0.1",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:request_queue_wait_s_bucket{le="0.25",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:request_queue_wait_s_bucket{le="0.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:request_queue_wait_s_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:request_queue_wait_s_bucket{le="2.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:request_queue_wait_s_bucket{le="5.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:request_queue_wait_s_bucket{le="10.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:request_queue_wait_s_bucket{le="20.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:request_queue_wait_s_bucket{le="30.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:request_queue_wait_s_bucket{le="60.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:request_queue_wait_s_bucket{le="120.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:request_queue_wait_s_bucket{le="300.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:request_queue_wait_s_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:request_queue_wait_s_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:request_queue_wait_s_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+# HELP vllm_omni:request_queue_wait_s_created Per-request queue wait between submit arrival and stage submit, in seconds.
+# TYPE vllm_omni:request_queue_wait_s_created gauge
+vllm_omni:request_queue_wait_s_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 1.796055967191939e+09
+# HELP vllm_omni:stage_waiting_requests Sum of the latest scheduler waiting snapshots across a stage's replicas; diffusion snapshots update when outputs arrive.
+# TYPE vllm_omni:stage_waiting_requests gauge
+vllm_omni:stage_waiting_requests{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",stage="1"} 1.0
+vllm_omni:stage_waiting_requests{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",stage="0"} 0.0
+# HELP vllm_omni:num_inference_steps Diffusion step count distribution per request.
+# TYPE vllm_omni:num_inference_steps histogram
+vllm_omni:num_inference_steps_bucket{le="0.005",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:num_inference_steps_bucket{le="0.01",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:num_inference_steps_bucket{le="0.025",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:num_inference_steps_bucket{le="0.05",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:num_inference_steps_bucket{le="0.075",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:num_inference_steps_bucket{le="0.1",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:num_inference_steps_bucket{le="0.25",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:num_inference_steps_bucket{le="0.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:num_inference_steps_bucket{le="0.75",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:num_inference_steps_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:num_inference_steps_bucket{le="2.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:num_inference_steps_bucket{le="5.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:num_inference_steps_bucket{le="7.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:num_inference_steps_bucket{le="10.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:num_inference_steps_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:num_inference_steps_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:num_inference_steps_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+# HELP vllm_omni:num_inference_steps_created Diffusion step count distribution per request.
+# TYPE vllm_omni:num_inference_steps_created gauge
+vllm_omni:num_inference_steps_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 1.7960559671919596e+09
+# HELP vllm_omni:image_count_total Cumulative image count; per-model rate. Throughput recovered via rate().
+# TYPE vllm_omni:image_count_total counter
+vllm_omni:image_count_total{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+# HELP vllm_omni:image_count_created Cumulative image count; per-model rate. Throughput recovered via rate().
+# TYPE vllm_omni:image_count_created gauge
+vllm_omni:image_count_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 1.7960559671919794e+09
+# HELP vllm_omni:image_pixels Image pixel count distribution per request.
+# TYPE vllm_omni:image_pixels histogram
+vllm_omni:image_pixels_bucket{le="0.005",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:image_pixels_bucket{le="0.01",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:image_pixels_bucket{le="0.025",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:image_pixels_bucket{le="0.05",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:image_pixels_bucket{le="0.075",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:image_pixels_bucket{le="0.1",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:image_pixels_bucket{le="0.25",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:image_pixels_bucket{le="0.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:image_pixels_bucket{le="0.75",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:image_pixels_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:image_pixels_bucket{le="2.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:image_pixels_bucket{le="5.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:image_pixels_bucket{le="7.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:image_pixels_bucket{le="10.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:image_pixels_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:image_pixels_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+vllm_omni:image_pixels_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 0.0
+# HELP vllm_omni:image_pixels_created Image pixel count distribution per request.
+# TYPE vllm_omni:image_pixels_created gauge
+vllm_omni:image_pixels_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309"} 1.7960559671919858e+09
+# HELP vllm_omni:peak_memory_mb Peak GPU memory in MB observed during a stage's generation.
+# TYPE vllm_omni:peak_memory_mb gauge
+# HELP vllm_omni:stage_in_queue_s Time in seconds from diffusion scheduler enqueue to initial execution admission. Zero is the healthy low-load baseline and is counted.
+# TYPE vllm_omni:stage_in_queue_s histogram
+# HELP vllm_omni:requests_failed_total Total requests by failure reason. Pairs with requests_success_total (abort bucket) to give the full failure surface. Reasons are bounded to client_abort, client_disconnect, stage_error, and unknown.
+# TYPE vllm_omni:requests_failed_total counter
+# HELP vllm_omni:kv_wait_s KV cache transfer wait time per request, sliced by connector backend.
+# TYPE vllm_omni:kv_wait_s histogram
+# HELP vllm_omni:audio_ttfp_s Time from request arrival to first audio packet/frame, in seconds.
+# TYPE vllm_omni:audio_ttfp_s histogram
+# HELP vllm_omni:audio_duration_s Generated audio content duration in seconds (audio_frames / sample_rate).
+# TYPE vllm_omni:audio_duration_s histogram
+# HELP vllm_omni:audio_rtf Audio real-time factor (stage_gen_time_s / audio_duration_s); streaming TTS requires < 1.
+# TYPE vllm_omni:audio_rtf histogram
+# HELP vllm_omni:audio_frames_total Cumulative audio frame count; per-model rate (not summable across models). Throughput recovered via rate().
+# TYPE vllm_omni:audio_frames_total counter
+# HELP vllm_omni:audio_underrun_s Per-request worst-case player-deficit in seconds (max time the player ran out of buffered audio). > 0 indicates listener experienced silent gaps.
+# TYPE vllm_omni:audio_underrun_s histogram
+# HELP vllm_omni:audio_continuity_ok_total Incremented when the request's worst underrun stayed below threshold_ms. Pair with requests_success_total to compute streaming-continuity health rate.
+# TYPE vllm_omni:audio_continuity_ok_total counter
+# HELP vllm_omni:audio_skipped_requests_total Silent-loss counter — code2wav rejected malformed codec input and returned 200 OK with empty audio.
+# TYPE vllm_omni:audio_skipped_requests_total counter
+# HELP vllm_omni:speech_stream_aborted_total Speech audio generators terminated before normal completion, including before the first PCM payload.
+# TYPE vllm_omni:speech_stream_aborted_total counter
+# HELP vllm_omni:speech_stream_completed_total Speech audio generators that completed normally; does not confirm client receipt.
+# TYPE vllm_omni:speech_stream_completed_total counter
+# HELP vllm_omni:diffusion_exec_s DiT forward pass execution time per request in seconds.
+# TYPE vllm_omni:diffusion_exec_s histogram
+# HELP vllm_omni:diffusion_exec_per_step_s DiT forward pass execution time per denoising step in seconds.
+# TYPE vllm_omni:diffusion_exec_per_step_s histogram
+# HELP vllm_omni:diffusion_preprocess_s Diffusion input preprocessing time per request in seconds.
+# TYPE vllm_omni:diffusion_preprocess_s histogram
+# HELP vllm_omni:diffusion_postprocess_s Diffusion output postprocessing (VAE decode) time per request in seconds.
+# TYPE vllm_omni:diffusion_postprocess_s histogram
+# HELP vllm_omni:vae_decode_s VAE decode latency in seconds (latents -> pixels/audio/video).
+# TYPE vllm_omni:vae_decode_s histogram
+# HELP vllm_omni:diffusion_forward_s Diffusion forward-only latency in seconds (denoise loop; excludes preprocess / postprocess / VAE decode / KV load). Absent when the pipeline profiler is off.
+# TYPE vllm_omni:diffusion_forward_s histogram
+# HELP vllm_omni:diffusion_kv_load_s Diffusion KV-recv latency in seconds (AR→diffusion KV fetch; absent when the stage has no upstream KV to receive).
+# TYPE vllm_omni:diffusion_kv_load_s histogram
+# HELP vllm_omni:image_ttfp_s Image time-to-first-output in seconds (stage submit → first image materialized; non-streaming single-image). Stage-level, not e2e — excludes API queue and inter-stage transfer before the image stage.
+# TYPE vllm_omni:image_ttfp_s histogram
+# HELP vllm_omni:denoise_step_latency_s Mean per-step denoise forward latency in seconds (forward_time / num_inference_steps).
+# TYPE vllm_omni:denoise_step_latency_s histogram
+# HELP vllm_omni:transfer_size_bytes Per-transfer payload size in bytes (one observation per physical hop).
+# TYPE vllm_omni:transfer_size_bytes histogram
+vllm_omni:transfer_size_bytes_bucket{from_replica="0",from_stage="0",le="1024.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",to_replica="0",to_stage="1"} 3.0
+vllm_omni:transfer_size_bytes_bucket{from_replica="0",from_stage="0",le="4096.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",to_replica="0",to_stage="1"} 3.0
+vllm_omni:transfer_size_bytes_bucket{from_replica="0",from_stage="0",le="16384.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",to_replica="0",to_stage="1"} 3.0
+vllm_omni:transfer_size_bytes_bucket{from_replica="0",from_stage="0",le="65536.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",to_replica="0",to_stage="1"} 3.0
+vllm_omni:transfer_size_bytes_bucket{from_replica="0",from_stage="0",le="262144.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",to_replica="0",to_stage="1"} 3.0
+vllm_omni:transfer_size_bytes_bucket{from_replica="0",from_stage="0",le="1.048576e+06",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",to_replica="0",to_stage="1"} 3.0
+vllm_omni:transfer_size_bytes_bucket{from_replica="0",from_stage="0",le="4.194304e+06",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",to_replica="0",to_stage="1"} 3.0
+vllm_omni:transfer_size_bytes_bucket{from_replica="0",from_stage="0",le="1.6777216e+07",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",to_replica="0",to_stage="1"} 3.0
+vllm_omni:transfer_size_bytes_bucket{from_replica="0",from_stage="0",le="6.7108864e+07",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",to_replica="0",to_stage="1"} 3.0
+vllm_omni:transfer_size_bytes_bucket{from_replica="0",from_stage="0",le="2.68435456e+08",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",to_replica="0",to_stage="1"} 3.0
+vllm_omni:transfer_size_bytes_bucket{from_replica="0",from_stage="0",le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",to_replica="0",to_stage="1"} 3.0
+vllm_omni:transfer_size_bytes_count{from_replica="0",from_stage="0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",to_replica="0",to_stage="1"} 3.0
+vllm_omni:transfer_size_bytes_sum{from_replica="0",from_stage="0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",to_replica="0",to_stage="1"} 0.0
+# HELP vllm_omni:transfer_size_bytes_created Per-transfer payload size in bytes (one observation per physical hop).
+# TYPE vllm_omni:transfer_size_bytes_created gauge
+vllm_omni:transfer_size_bytes_created{from_replica="0",from_stage="0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",to_replica="0",to_stage="1"} 1.7960562866634104e+09
+# HELP vllm_omni:transfer_tx_s Sender-side time in seconds (serialize + submit to connector).
+# TYPE vllm_omni:transfer_tx_s histogram
+vllm_omni:transfer_tx_s_bucket{from_replica="0",from_stage="0",le="0.001",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",to_replica="0",to_stage="1"} 3.0
+vllm_omni:transfer_tx_s_bucket{from_replica="0",from_stage="0",le="0.005",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",to_replica="0",to_stage="1"} 3.0
+vllm_omni:transfer_tx_s_bucket{from_replica="0",from_stage="0",le="0.01",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",to_replica="0",to_stage="1"} 3.0
+vllm_omni:transfer_tx_s_bucket{from_replica="0",from_stage="0",le="0.025",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",to_replica="0",to_stage="1"} 3.0
+vllm_omni:transfer_tx_s_bucket{from_replica="0",from_stage="0",le="0.05",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",to_replica="0",to_stage="1"} 3.0
+vllm_omni:transfer_tx_s_bucket{from_replica="0",from_stage="0",le="0.1",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",to_replica="0",to_stage="1"} 3.0
+vllm_omni:transfer_tx_s_bucket{from_replica="0",from_stage="0",le="0.25",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",to_replica="0",to_stage="1"} 3.0
+vllm_omni:transfer_tx_s_bucket{from_replica="0",from_stage="0",le="0.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",to_replica="0",to_stage="1"} 3.0
+vllm_omni:transfer_tx_s_bucket{from_replica="0",from_stage="0",le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",to_replica="0",to_stage="1"} 3.0
+vllm_omni:transfer_tx_s_bucket{from_replica="0",from_stage="0",le="2.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",to_replica="0",to_stage="1"} 3.0
+vllm_omni:transfer_tx_s_bucket{from_replica="0",from_stage="0",le="5.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",to_replica="0",to_stage="1"} 3.0
+vllm_omni:transfer_tx_s_bucket{from_replica="0",from_stage="0",le="10.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",to_replica="0",to_stage="1"} 3.0
+vllm_omni:transfer_tx_s_bucket{from_replica="0",from_stage="0",le="60.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",to_replica="0",to_stage="1"} 3.0
+vllm_omni:transfer_tx_s_bucket{from_replica="0",from_stage="0",le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",to_replica="0",to_stage="1"} 3.0
+vllm_omni:transfer_tx_s_count{from_replica="0",from_stage="0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",to_replica="0",to_stage="1"} 3.0
+vllm_omni:transfer_tx_s_sum{from_replica="0",from_stage="0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",to_replica="0",to_stage="1"} 0.0005861541721969843
+# HELP vllm_omni:transfer_tx_s_created Sender-side time in seconds (serialize + submit to connector).
+# TYPE vllm_omni:transfer_tx_s_created gauge
+vllm_omni:transfer_tx_s_created{from_replica="0",from_stage="0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",to_replica="0",to_stage="1"} 1.7960562866634731e+09
+# HELP vllm_omni:transfer_rx_s Receiver-side time in seconds (recv + deserialize).
+# TYPE vllm_omni:transfer_rx_s histogram
+# HELP vllm_omni:transfer_in_flight_s Network in-flight time in seconds (TX done -> RX recv start).
+# TYPE vllm_omni:transfer_in_flight_s histogram
+# HELP vllm:estimated_flops_per_gpu_total Estimated number of floating point operations per GPU (for Model Flops Utilization calculations).
+# TYPE vllm:estimated_flops_per_gpu_total counter
+vllm:estimated_flops_per_gpu_total{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:estimated_flops_per_gpu_total{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+# HELP vllm:estimated_flops_per_gpu_created Estimated number of floating point operations per GPU (for Model Flops Utilization calculations).
+# TYPE vllm:estimated_flops_per_gpu_created gauge
+vllm:estimated_flops_per_gpu_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 1.7960562754789865e+09
+vllm:estimated_flops_per_gpu_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.7960562754790003e+09
+# HELP vllm:estimated_read_bytes_per_gpu_total Estimated number of bytes read from memory per GPU (for Model Flops Utilization calculations).
+# TYPE vllm:estimated_read_bytes_per_gpu_total counter
+vllm:estimated_read_bytes_per_gpu_total{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:estimated_read_bytes_per_gpu_total{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+# HELP vllm:estimated_read_bytes_per_gpu_created Estimated number of bytes read from memory per GPU (for Model Flops Utilization calculations).
+# TYPE vllm:estimated_read_bytes_per_gpu_created gauge
+vllm:estimated_read_bytes_per_gpu_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 1.7960562754790306e+09
+vllm:estimated_read_bytes_per_gpu_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.7960562754790378e+09
+# HELP vllm:estimated_write_bytes_per_gpu_total Estimated number of bytes written to memory per GPU (for Model Flops Utilization calculations).
+# TYPE vllm:estimated_write_bytes_per_gpu_total counter
+vllm:estimated_write_bytes_per_gpu_total{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:estimated_write_bytes_per_gpu_total{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+# HELP vllm:estimated_write_bytes_per_gpu_created Estimated number of bytes written to memory per GPU (for Model Flops Utilization calculations).
+# TYPE vllm:estimated_write_bytes_per_gpu_created gauge
+vllm:estimated_write_bytes_per_gpu_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 1.796056275479059e+09
+vllm:estimated_write_bytes_per_gpu_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.7960562754790654e+09
+# HELP vllm:num_requests_running Number of requests in model execution batches.
+# TYPE vllm:num_requests_running gauge
+vllm:num_requests_running{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:num_requests_running{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+# HELP vllm:num_requests_waiting Number of requests waiting to be processed.
+# TYPE vllm:num_requests_waiting gauge
+vllm:num_requests_waiting{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:num_requests_waiting{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.0
+# HELP vllm:num_requests_waiting_by_reason Number of waiting requests by reason. Reason labels: 'capacity' = waiting for scheduling capacity; 'deferred' = deferred by transient constraints (LoRA budget, KV transfer, blocked status). Sum of all reasons equals vllm:num_requests_waiting.
+# TYPE vllm:num_requests_waiting_by_reason gauge
+vllm:num_requests_waiting_by_reason{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",reason="capacity",replica="0",stage="0"} 0.0
+vllm:num_requests_waiting_by_reason{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",reason="capacity",replica="0",stage="1"} 1.0
+vllm:num_requests_waiting_by_reason{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",reason="deferred",replica="0",stage="0"} 0.0
+vllm:num_requests_waiting_by_reason{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",reason="deferred",replica="0",stage="1"} 0.0
+# HELP vllm:engine_sleep_state Engine sleep state; awake = 0 means engine is sleeping; awake = 1 means engine is awake; weights_offloaded = 1 means sleep level 1; discard_all = 1 means sleep level 2.
+# TYPE vllm:engine_sleep_state gauge
+vllm:engine_sleep_state{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",sleep_state="awake",stage="0"} 1.0
+vllm:engine_sleep_state{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",sleep_state="awake",stage="1"} 1.0
+vllm:engine_sleep_state{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",sleep_state="weights_offloaded",stage="0"} 0.0
+vllm:engine_sleep_state{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",sleep_state="weights_offloaded",stage="1"} 0.0
+vllm:engine_sleep_state{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",sleep_state="discard_all",stage="0"} 0.0
+vllm:engine_sleep_state{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",sleep_state="discard_all",stage="1"} 0.0
+# HELP vllm:kv_cache_usage_perc KV-cache usage. 1 means 100 percent usage.
+# TYPE vllm:kv_cache_usage_perc gauge
+vllm:kv_cache_usage_perc{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:kv_cache_usage_perc{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+# HELP vllm:prefix_cache_queries_total Prefix cache queries, in terms of number of queried tokens.
+# TYPE vllm:prefix_cache_queries_total counter
+vllm:prefix_cache_queries_total{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:prefix_cache_queries_total{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+# HELP vllm:prefix_cache_queries_created Prefix cache queries, in terms of number of queried tokens.
+# TYPE vllm:prefix_cache_queries_created gauge
+vllm:prefix_cache_queries_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 1.7960562754795554e+09
+vllm:prefix_cache_queries_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.796056275479563e+09
+# HELP vllm:prefix_cache_hits_total Prefix cache hits, in terms of number of cached tokens.
+# TYPE vllm:prefix_cache_hits_total counter
+vllm:prefix_cache_hits_total{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:prefix_cache_hits_total{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+# HELP vllm:prefix_cache_hits_created Prefix cache hits, in terms of number of cached tokens.
+# TYPE vllm:prefix_cache_hits_created gauge
+vllm:prefix_cache_hits_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 1.7960562754795806e+09
+vllm:prefix_cache_hits_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.796056275479587e+09
+# HELP vllm:external_prefix_cache_queries_total External prefix cache queries from KV connector cross-instance cache sharing, in terms of number of queried tokens.
+# TYPE vllm:external_prefix_cache_queries_total counter
+vllm:external_prefix_cache_queries_total{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:external_prefix_cache_queries_total{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+# HELP vllm:external_prefix_cache_queries_created External prefix cache queries from KV connector cross-instance cache sharing, in terms of number of queried tokens.
+# TYPE vllm:external_prefix_cache_queries_created gauge
+vllm:external_prefix_cache_queries_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 1.7960562754796033e+09
+vllm:external_prefix_cache_queries_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.7960562754796085e+09
+# HELP vllm:external_prefix_cache_hits_total External prefix cache hits from KV connector cross-instance cache sharing, in terms of number of cached tokens.
+# TYPE vllm:external_prefix_cache_hits_total counter
+vllm:external_prefix_cache_hits_total{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:external_prefix_cache_hits_total{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+# HELP vllm:external_prefix_cache_hits_created External prefix cache hits from KV connector cross-instance cache sharing, in terms of number of cached tokens.
+# TYPE vllm:external_prefix_cache_hits_created gauge
+vllm:external_prefix_cache_hits_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 1.7960562754796228e+09
+vllm:external_prefix_cache_hits_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.796056275479628e+09
+# HELP vllm:mm_cache_queries_total Multi-modal cache queries, in terms of number of queried items.
+# TYPE vllm:mm_cache_queries_total counter
+vllm:mm_cache_queries_total{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:mm_cache_queries_total{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+# HELP vllm:mm_cache_queries_created Multi-modal cache queries, in terms of number of queried items.
+# TYPE vllm:mm_cache_queries_created gauge
+vllm:mm_cache_queries_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 1.796056275479643e+09
+vllm:mm_cache_queries_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.796056275479649e+09
+# HELP vllm:mm_cache_hits_total Multi-modal cache hits, in terms of number of cached items.
+# TYPE vllm:mm_cache_hits_total counter
+vllm:mm_cache_hits_total{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:mm_cache_hits_total{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+# HELP vllm:mm_cache_hits_created Multi-modal cache hits, in terms of number of cached items.
+# TYPE vllm:mm_cache_hits_created gauge
+vllm:mm_cache_hits_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 1.7960562754796636e+09
+vllm:mm_cache_hits_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.7960562754796686e+09
+# HELP vllm:num_preemptions_total Cumulative number of preemption from the engine.
+# TYPE vllm:num_preemptions_total counter
+vllm:num_preemptions_total{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:num_preemptions_total{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+# HELP vllm:num_preemptions_created Cumulative number of preemption from the engine.
+# TYPE vllm:num_preemptions_created gauge
+vllm:num_preemptions_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 1.7960562754796834e+09
+vllm:num_preemptions_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.796056275479689e+09
+# HELP vllm:prompt_tokens_total Number of prefill tokens processed.
+# TYPE vllm:prompt_tokens_total counter
+vllm:prompt_tokens_total{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 234.0
+vllm:prompt_tokens_total{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 24.0
+# HELP vllm:prompt_tokens_created Number of prefill tokens processed.
+# TYPE vllm:prompt_tokens_created gauge
+vllm:prompt_tokens_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 1.7960562754797044e+09
+vllm:prompt_tokens_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.7960562754797096e+09
+# HELP vllm:prompt_tokens_by_source_total Number of prompt tokens by source.
+# TYPE vllm:prompt_tokens_by_source_total counter
+vllm:prompt_tokens_by_source_total{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",source="local_compute",stage="0"} 234.0
+vllm:prompt_tokens_by_source_total{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",source="local_compute",stage="1"} 24.0
+vllm:prompt_tokens_by_source_total{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",source="local_cache_hit",stage="0"} 0.0
+vllm:prompt_tokens_by_source_total{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",source="local_cache_hit",stage="1"} 0.0
+vllm:prompt_tokens_by_source_total{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",source="external_kv_transfer",stage="0"} 0.0
+vllm:prompt_tokens_by_source_total{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",source="external_kv_transfer",stage="1"} 0.0
+# HELP vllm:prompt_tokens_by_source_created Number of prompt tokens by source.
+# TYPE vllm:prompt_tokens_by_source_created gauge
+vllm:prompt_tokens_by_source_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",source="local_compute",stage="0"} 1.7960562754797332e+09
+vllm:prompt_tokens_by_source_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",source="local_compute",stage="1"} 1.7960562754797423e+09
+vllm:prompt_tokens_by_source_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",source="local_cache_hit",stage="0"} 1.7960562754797504e+09
+vllm:prompt_tokens_by_source_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",source="local_cache_hit",stage="1"} 1.7960562754797568e+09
+vllm:prompt_tokens_by_source_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",source="external_kv_transfer",stage="0"} 1.7960562754797633e+09
+vllm:prompt_tokens_by_source_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",source="external_kv_transfer",stage="1"} 1.79605627547977e+09
+# HELP vllm:prompt_tokens_cached_total Number of cached prompt tokens (local + external).
+# TYPE vllm:prompt_tokens_cached_total counter
+vllm:prompt_tokens_cached_total{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:prompt_tokens_cached_total{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+# HELP vllm:prompt_tokens_cached_created Number of cached prompt tokens (local + external).
+# TYPE vllm:prompt_tokens_cached_created gauge
+vllm:prompt_tokens_cached_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 1.7960562754797862e+09
+vllm:prompt_tokens_cached_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.7960562754797933e+09
+# HELP vllm:generation_tokens_total Number of generation tokens processed.
+# TYPE vllm:generation_tokens_total counter
+vllm:generation_tokens_total{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 500.0
+vllm:generation_tokens_total{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+# HELP vllm:generation_tokens_created Number of generation tokens processed.
+# TYPE vllm:generation_tokens_created gauge
+vllm:generation_tokens_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 1.7960562754798093e+09
+vllm:generation_tokens_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.7960562754798148e+09
+# HELP vllm:request_success_total Count of successfully processed requests.
+# TYPE vllm:request_success_total counter
+vllm:request_success_total{finished_reason="stop",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_success_total{finished_reason="stop",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_success_total{finished_reason="length",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_success_total{finished_reason="length",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_success_total{finished_reason="abort",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_success_total{finished_reason="abort",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_success_total{finished_reason="error",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_success_total{finished_reason="error",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_success_total{finished_reason="repetition",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_success_total{finished_reason="repetition",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+# HELP vllm:request_success_created Count of successfully processed requests.
+# TYPE vllm:request_success_created gauge
+vllm:request_success_created{finished_reason="stop",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 1.796056275479845e+09
+vllm:request_success_created{finished_reason="stop",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.796056275479853e+09
+vllm:request_success_created{finished_reason="length",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 1.7960562754798598e+09
+vllm:request_success_created{finished_reason="length",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.7960562754798653e+09
+vllm:request_success_created{finished_reason="abort",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 1.7960562754798741e+09
+vllm:request_success_created{finished_reason="abort",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.7960562754798808e+09
+vllm:request_success_created{finished_reason="error",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 1.796056275479888e+09
+vllm:request_success_created{finished_reason="error",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.7960562754798949e+09
+vllm:request_success_created{finished_reason="repetition",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 1.7960562754799027e+09
+vllm:request_success_created{finished_reason="repetition",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.7960562754799092e+09
+# HELP vllm:request_prompt_tokens Number of prefill tokens processed.
+# TYPE vllm:request_prompt_tokens histogram
+vllm:request_prompt_tokens_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prompt_tokens_bucket{le="2.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prompt_tokens_bucket{le="5.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prompt_tokens_bucket{le="10.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prompt_tokens_bucket{le="20.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prompt_tokens_bucket{le="50.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prompt_tokens_bucket{le="100.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prompt_tokens_bucket{le="200.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prompt_tokens_bucket{le="500.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prompt_tokens_bucket{le="1000.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prompt_tokens_bucket{le="2000.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prompt_tokens_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prompt_tokens_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prompt_tokens_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prompt_tokens_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prompt_tokens_bucket{le="2.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prompt_tokens_bucket{le="5.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prompt_tokens_bucket{le="10.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prompt_tokens_bucket{le="20.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prompt_tokens_bucket{le="50.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prompt_tokens_bucket{le="100.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prompt_tokens_bucket{le="200.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prompt_tokens_bucket{le="500.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prompt_tokens_bucket{le="1000.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prompt_tokens_bucket{le="2000.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prompt_tokens_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prompt_tokens_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prompt_tokens_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+# HELP vllm:request_prompt_tokens_created Number of prefill tokens processed.
+# TYPE vllm:request_prompt_tokens_created gauge
+vllm:request_prompt_tokens_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 1.7960562754799597e+09
+vllm:request_prompt_tokens_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.7960562754799886e+09
+# HELP vllm:request_generation_tokens Number of generation tokens processed.
+# TYPE vllm:request_generation_tokens histogram
+vllm:request_generation_tokens_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_generation_tokens_bucket{le="2.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_generation_tokens_bucket{le="5.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_generation_tokens_bucket{le="10.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_generation_tokens_bucket{le="20.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_generation_tokens_bucket{le="50.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_generation_tokens_bucket{le="100.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_generation_tokens_bucket{le="200.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_generation_tokens_bucket{le="500.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_generation_tokens_bucket{le="1000.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_generation_tokens_bucket{le="2000.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_generation_tokens_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_generation_tokens_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_generation_tokens_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_generation_tokens_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_generation_tokens_bucket{le="2.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_generation_tokens_bucket{le="5.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_generation_tokens_bucket{le="10.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_generation_tokens_bucket{le="20.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_generation_tokens_bucket{le="50.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_generation_tokens_bucket{le="100.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_generation_tokens_bucket{le="200.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_generation_tokens_bucket{le="500.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_generation_tokens_bucket{le="1000.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_generation_tokens_bucket{le="2000.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_generation_tokens_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_generation_tokens_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_generation_tokens_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+# HELP vllm:request_generation_tokens_created Number of generation tokens processed.
+# TYPE vllm:request_generation_tokens_created gauge
+vllm:request_generation_tokens_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 1.7960562754800243e+09
+vllm:request_generation_tokens_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.7960562754800432e+09
+# HELP vllm:iteration_tokens_total Histogram of number of tokens per engine_step.
+# TYPE vllm:iteration_tokens_total histogram
+vllm:iteration_tokens_total_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 446.0
+vllm:iteration_tokens_total_bucket{le="8.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 473.0
+vllm:iteration_tokens_total_bucket{le="16.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 473.0
+vllm:iteration_tokens_total_bucket{le="32.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 473.0
+vllm:iteration_tokens_total_bucket{le="64.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 473.0
+vllm:iteration_tokens_total_bucket{le="128.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 476.0
+vllm:iteration_tokens_total_bucket{le="256.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 476.0
+vllm:iteration_tokens_total_bucket{le="512.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 476.0
+vllm:iteration_tokens_total_bucket{le="1024.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 476.0
+vllm:iteration_tokens_total_bucket{le="2048.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 476.0
+vllm:iteration_tokens_total_bucket{le="4096.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 476.0
+vllm:iteration_tokens_total_bucket{le="8192.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 476.0
+vllm:iteration_tokens_total_bucket{le="16384.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 476.0
+vllm:iteration_tokens_total_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 476.0
+vllm:iteration_tokens_total_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 476.0
+vllm:iteration_tokens_total_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 734.0
+vllm:iteration_tokens_total_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 92.0
+vllm:iteration_tokens_total_bucket{le="8.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 93.0
+vllm:iteration_tokens_total_bucket{le="16.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 94.0
+vllm:iteration_tokens_total_bucket{le="32.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 94.0
+vllm:iteration_tokens_total_bucket{le="64.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 94.0
+vllm:iteration_tokens_total_bucket{le="128.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 94.0
+vllm:iteration_tokens_total_bucket{le="256.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 94.0
+vllm:iteration_tokens_total_bucket{le="512.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 94.0
+vllm:iteration_tokens_total_bucket{le="1024.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 94.0
+vllm:iteration_tokens_total_bucket{le="2048.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 94.0
+vllm:iteration_tokens_total_bucket{le="4096.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 94.0
+vllm:iteration_tokens_total_bucket{le="8192.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 94.0
+vllm:iteration_tokens_total_bucket{le="16384.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 94.0
+vllm:iteration_tokens_total_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 94.0
+vllm:iteration_tokens_total_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 94.0
+vllm:iteration_tokens_total_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 24.0
+# HELP vllm:iteration_tokens_total_created Histogram of number of tokens per engine_step.
+# TYPE vllm:iteration_tokens_total_created gauge
+vllm:iteration_tokens_total_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 1.7960562754800746e+09
+vllm:iteration_tokens_total_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.796056275480094e+09
+# HELP vllm:request_max_num_generation_tokens Histogram of maximum number of requested generation tokens.
+# TYPE vllm:request_max_num_generation_tokens histogram
+vllm:request_max_num_generation_tokens_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_max_num_generation_tokens_bucket{le="2.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_max_num_generation_tokens_bucket{le="5.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_max_num_generation_tokens_bucket{le="10.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_max_num_generation_tokens_bucket{le="20.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_max_num_generation_tokens_bucket{le="50.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_max_num_generation_tokens_bucket{le="100.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_max_num_generation_tokens_bucket{le="200.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_max_num_generation_tokens_bucket{le="500.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_max_num_generation_tokens_bucket{le="1000.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_max_num_generation_tokens_bucket{le="2000.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_max_num_generation_tokens_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_max_num_generation_tokens_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_max_num_generation_tokens_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_max_num_generation_tokens_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_max_num_generation_tokens_bucket{le="2.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_max_num_generation_tokens_bucket{le="5.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_max_num_generation_tokens_bucket{le="10.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_max_num_generation_tokens_bucket{le="20.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_max_num_generation_tokens_bucket{le="50.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_max_num_generation_tokens_bucket{le="100.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_max_num_generation_tokens_bucket{le="200.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_max_num_generation_tokens_bucket{le="500.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_max_num_generation_tokens_bucket{le="1000.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_max_num_generation_tokens_bucket{le="2000.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_max_num_generation_tokens_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_max_num_generation_tokens_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_max_num_generation_tokens_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+# HELP vllm:request_max_num_generation_tokens_created Histogram of maximum number of requested generation tokens.
+# TYPE vllm:request_max_num_generation_tokens_created gauge
+vllm:request_max_num_generation_tokens_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 1.7960562754801257e+09
+vllm:request_max_num_generation_tokens_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.7960562754801435e+09
+# HELP vllm:request_params_n Histogram of the n request parameter.
+# TYPE vllm:request_params_n histogram
+vllm:request_params_n_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_params_n_bucket{le="2.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_params_n_bucket{le="5.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_params_n_bucket{le="10.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_params_n_bucket{le="20.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_params_n_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_params_n_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_params_n_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_params_n_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_params_n_bucket{le="2.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_params_n_bucket{le="5.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_params_n_bucket{le="10.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_params_n_bucket{le="20.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_params_n_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_params_n_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_params_n_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+# HELP vllm:request_params_n_created Histogram of the n request parameter.
+# TYPE vllm:request_params_n_created gauge
+vllm:request_params_n_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 1.7960562754802134e+09
+vllm:request_params_n_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.796056275480228e+09
+# HELP vllm:request_params_max_tokens Histogram of the max_tokens request parameter.
+# TYPE vllm:request_params_max_tokens histogram
+vllm:request_params_max_tokens_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_params_max_tokens_bucket{le="2.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_params_max_tokens_bucket{le="5.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_params_max_tokens_bucket{le="10.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_params_max_tokens_bucket{le="20.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_params_max_tokens_bucket{le="50.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_params_max_tokens_bucket{le="100.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_params_max_tokens_bucket{le="200.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_params_max_tokens_bucket{le="500.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_params_max_tokens_bucket{le="1000.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_params_max_tokens_bucket{le="2000.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_params_max_tokens_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_params_max_tokens_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_params_max_tokens_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_params_max_tokens_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_params_max_tokens_bucket{le="2.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_params_max_tokens_bucket{le="5.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_params_max_tokens_bucket{le="10.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_params_max_tokens_bucket{le="20.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_params_max_tokens_bucket{le="50.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_params_max_tokens_bucket{le="100.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_params_max_tokens_bucket{le="200.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_params_max_tokens_bucket{le="500.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_params_max_tokens_bucket{le="1000.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_params_max_tokens_bucket{le="2000.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_params_max_tokens_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_params_max_tokens_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_params_max_tokens_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+# HELP vllm:request_params_max_tokens_created Histogram of the max_tokens request parameter.
+# TYPE vllm:request_params_max_tokens_created gauge
+vllm:request_params_max_tokens_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 1.79605627548025e+09
+vllm:request_params_max_tokens_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.7960562754802654e+09
+# HELP vllm:time_to_first_token_seconds Histogram of time to first token in seconds.
+# TYPE vllm:time_to_first_token_seconds histogram
+vllm:time_to_first_token_seconds_bucket{le="0.001",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:time_to_first_token_seconds_bucket{le="0.005",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:time_to_first_token_seconds_bucket{le="0.01",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:time_to_first_token_seconds_bucket{le="0.02",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 468.0
+vllm:time_to_first_token_seconds_bucket{le="0.04",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 490.0
+vllm:time_to_first_token_seconds_bucket{le="0.06",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 492.0
+vllm:time_to_first_token_seconds_bucket{le="0.08",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 496.0
+vllm:time_to_first_token_seconds_bucket{le="0.1",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 496.0
+vllm:time_to_first_token_seconds_bucket{le="0.25",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 500.0
+vllm:time_to_first_token_seconds_bucket{le="0.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 500.0
+vllm:time_to_first_token_seconds_bucket{le="0.75",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 500.0
+vllm:time_to_first_token_seconds_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 500.0
+vllm:time_to_first_token_seconds_bucket{le="2.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 500.0
+vllm:time_to_first_token_seconds_bucket{le="5.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 500.0
+vllm:time_to_first_token_seconds_bucket{le="7.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 500.0
+vllm:time_to_first_token_seconds_bucket{le="10.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 500.0
+vllm:time_to_first_token_seconds_bucket{le="20.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 500.0
+vllm:time_to_first_token_seconds_bucket{le="40.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 500.0
+vllm:time_to_first_token_seconds_bucket{le="80.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 500.0
+vllm:time_to_first_token_seconds_bucket{le="160.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 500.0
+vllm:time_to_first_token_seconds_bucket{le="640.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 500.0
+vllm:time_to_first_token_seconds_bucket{le="2560.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 500.0
+vllm:time_to_first_token_seconds_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 500.0
+vllm:time_to_first_token_seconds_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 500.0
+vllm:time_to_first_token_seconds_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 10.38058876991272
+vllm:time_to_first_token_seconds_bucket{le="0.001",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:time_to_first_token_seconds_bucket{le="0.005",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:time_to_first_token_seconds_bucket{le="0.01",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:time_to_first_token_seconds_bucket{le="0.02",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:time_to_first_token_seconds_bucket{le="0.04",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:time_to_first_token_seconds_bucket{le="0.06",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:time_to_first_token_seconds_bucket{le="0.08",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:time_to_first_token_seconds_bucket{le="0.1",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:time_to_first_token_seconds_bucket{le="0.25",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.0
+vllm:time_to_first_token_seconds_bucket{le="0.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 3.0
+vllm:time_to_first_token_seconds_bucket{le="0.75",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 3.0
+vllm:time_to_first_token_seconds_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 3.0
+vllm:time_to_first_token_seconds_bucket{le="2.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 3.0
+vllm:time_to_first_token_seconds_bucket{le="5.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 3.0
+vllm:time_to_first_token_seconds_bucket{le="7.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 3.0
+vllm:time_to_first_token_seconds_bucket{le="10.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 3.0
+vllm:time_to_first_token_seconds_bucket{le="20.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 3.0
+vllm:time_to_first_token_seconds_bucket{le="40.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 3.0
+vllm:time_to_first_token_seconds_bucket{le="80.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 3.0
+vllm:time_to_first_token_seconds_bucket{le="160.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 3.0
+vllm:time_to_first_token_seconds_bucket{le="640.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 3.0
+vllm:time_to_first_token_seconds_bucket{le="2560.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 3.0
+vllm:time_to_first_token_seconds_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 3.0
+vllm:time_to_first_token_seconds_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 3.0
+vllm:time_to_first_token_seconds_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.700617790222168
+# HELP vllm:time_to_first_token_seconds_created Histogram of time to first token in seconds.
+# TYPE vllm:time_to_first_token_seconds_created gauge
+vllm:time_to_first_token_seconds_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 1.796056275480294e+09
+vllm:time_to_first_token_seconds_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.796056275480364e+09
+# HELP vllm:inter_token_latency_seconds Histogram of inter-token latency in seconds.
+# TYPE vllm:inter_token_latency_seconds histogram
+vllm:inter_token_latency_seconds_bucket{le="0.01",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:inter_token_latency_seconds_bucket{le="0.025",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:inter_token_latency_seconds_bucket{le="0.05",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:inter_token_latency_seconds_bucket{le="0.075",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:inter_token_latency_seconds_bucket{le="0.1",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:inter_token_latency_seconds_bucket{le="0.15",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:inter_token_latency_seconds_bucket{le="0.2",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:inter_token_latency_seconds_bucket{le="0.3",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:inter_token_latency_seconds_bucket{le="0.4",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:inter_token_latency_seconds_bucket{le="0.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:inter_token_latency_seconds_bucket{le="0.75",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:inter_token_latency_seconds_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:inter_token_latency_seconds_bucket{le="2.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:inter_token_latency_seconds_bucket{le="5.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:inter_token_latency_seconds_bucket{le="7.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:inter_token_latency_seconds_bucket{le="10.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:inter_token_latency_seconds_bucket{le="20.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:inter_token_latency_seconds_bucket{le="40.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:inter_token_latency_seconds_bucket{le="80.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:inter_token_latency_seconds_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:inter_token_latency_seconds_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:inter_token_latency_seconds_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:inter_token_latency_seconds_bucket{le="0.01",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:inter_token_latency_seconds_bucket{le="0.025",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:inter_token_latency_seconds_bucket{le="0.05",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:inter_token_latency_seconds_bucket{le="0.075",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:inter_token_latency_seconds_bucket{le="0.1",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:inter_token_latency_seconds_bucket{le="0.15",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:inter_token_latency_seconds_bucket{le="0.2",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:inter_token_latency_seconds_bucket{le="0.3",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 2.0
+vllm:inter_token_latency_seconds_bucket{le="0.4",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 46.0
+vllm:inter_token_latency_seconds_bucket{le="0.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 97.0
+vllm:inter_token_latency_seconds_bucket{le="0.75",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 97.0
+vllm:inter_token_latency_seconds_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 97.0
+vllm:inter_token_latency_seconds_bucket{le="2.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 97.0
+vllm:inter_token_latency_seconds_bucket{le="5.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 97.0
+vllm:inter_token_latency_seconds_bucket{le="7.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 97.0
+vllm:inter_token_latency_seconds_bucket{le="10.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 97.0
+vllm:inter_token_latency_seconds_bucket{le="20.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 97.0
+vllm:inter_token_latency_seconds_bucket{le="40.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 97.0
+vllm:inter_token_latency_seconds_bucket{le="80.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 97.0
+vllm:inter_token_latency_seconds_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 97.0
+vllm:inter_token_latency_seconds_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 97.0
+vllm:inter_token_latency_seconds_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 38.53851621062495
+# HELP vllm:inter_token_latency_seconds_created Histogram of inter-token latency in seconds.
+# TYPE vllm:inter_token_latency_seconds_created gauge
+vllm:inter_token_latency_seconds_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 1.7960562754804077e+09
+vllm:inter_token_latency_seconds_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.7960562754804327e+09
+# HELP vllm:request_time_per_output_token_seconds Histogram of time_per_output_token_seconds per request.
+# TYPE vllm:request_time_per_output_token_seconds histogram
+vllm:request_time_per_output_token_seconds_bucket{le="0.01",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="0.025",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="0.05",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="0.075",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="0.1",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="0.15",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="0.2",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="0.3",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="0.4",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="0.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="0.75",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="2.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="5.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="7.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="10.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="20.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="40.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="80.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_time_per_output_token_seconds_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_time_per_output_token_seconds_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="0.01",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="0.025",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="0.05",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="0.075",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="0.1",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="0.15",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="0.2",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="0.3",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="0.4",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="0.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="0.75",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="2.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="5.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="7.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="10.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="20.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="40.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="80.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_time_per_output_token_seconds_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_time_per_output_token_seconds_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_time_per_output_token_seconds_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+# HELP vllm:request_time_per_output_token_seconds_created Histogram of time_per_output_token_seconds per request.
+# TYPE vllm:request_time_per_output_token_seconds_created gauge
+vllm:request_time_per_output_token_seconds_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 1.7960562754804688e+09
+vllm:request_time_per_output_token_seconds_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.796056275480491e+09
+# HELP vllm:e2e_request_latency_seconds Histogram of e2e request latency in seconds.
+# TYPE vllm:e2e_request_latency_seconds histogram
+vllm:e2e_request_latency_seconds_bucket{le="0.3",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="0.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="0.8",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="1.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="2.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="2.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="5.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="10.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="15.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="20.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="30.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="40.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="50.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="60.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="120.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="240.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="480.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="960.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="1920.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="7680.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:e2e_request_latency_seconds_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:e2e_request_latency_seconds_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="0.3",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="0.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="0.8",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="1.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="2.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="2.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="5.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="10.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="15.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="20.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="30.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="40.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="50.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="60.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="120.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="240.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="480.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="960.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="1920.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="7680.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:e2e_request_latency_seconds_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:e2e_request_latency_seconds_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:e2e_request_latency_seconds_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+# HELP vllm:e2e_request_latency_seconds_created Histogram of e2e request latency in seconds.
+# TYPE vllm:e2e_request_latency_seconds_created gauge
+vllm:e2e_request_latency_seconds_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 1.7960562754805255e+09
+vllm:e2e_request_latency_seconds_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.7960562754805496e+09
+# HELP vllm:request_queue_time_seconds Histogram of time spent in WAITING phase for request.
+# TYPE vllm:request_queue_time_seconds histogram
+vllm:request_queue_time_seconds_bucket{le="0.3",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_queue_time_seconds_bucket{le="0.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_queue_time_seconds_bucket{le="0.8",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_queue_time_seconds_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_queue_time_seconds_bucket{le="1.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_queue_time_seconds_bucket{le="2.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_queue_time_seconds_bucket{le="2.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_queue_time_seconds_bucket{le="5.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_queue_time_seconds_bucket{le="10.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_queue_time_seconds_bucket{le="15.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_queue_time_seconds_bucket{le="20.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_queue_time_seconds_bucket{le="30.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_queue_time_seconds_bucket{le="40.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_queue_time_seconds_bucket{le="50.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_queue_time_seconds_bucket{le="60.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_queue_time_seconds_bucket{le="120.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_queue_time_seconds_bucket{le="240.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_queue_time_seconds_bucket{le="480.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_queue_time_seconds_bucket{le="960.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_queue_time_seconds_bucket{le="1920.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_queue_time_seconds_bucket{le="7680.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_queue_time_seconds_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_queue_time_seconds_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_queue_time_seconds_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_queue_time_seconds_bucket{le="0.3",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_queue_time_seconds_bucket{le="0.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_queue_time_seconds_bucket{le="0.8",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_queue_time_seconds_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_queue_time_seconds_bucket{le="1.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_queue_time_seconds_bucket{le="2.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_queue_time_seconds_bucket{le="2.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_queue_time_seconds_bucket{le="5.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_queue_time_seconds_bucket{le="10.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_queue_time_seconds_bucket{le="15.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_queue_time_seconds_bucket{le="20.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_queue_time_seconds_bucket{le="30.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_queue_time_seconds_bucket{le="40.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_queue_time_seconds_bucket{le="50.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_queue_time_seconds_bucket{le="60.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_queue_time_seconds_bucket{le="120.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_queue_time_seconds_bucket{le="240.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_queue_time_seconds_bucket{le="480.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_queue_time_seconds_bucket{le="960.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_queue_time_seconds_bucket{le="1920.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_queue_time_seconds_bucket{le="7680.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_queue_time_seconds_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_queue_time_seconds_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_queue_time_seconds_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+# HELP vllm:request_queue_time_seconds_created Histogram of time spent in WAITING phase for request.
+# TYPE vllm:request_queue_time_seconds_created gauge
+vllm:request_queue_time_seconds_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 1.7960562754805844e+09
+vllm:request_queue_time_seconds_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.796056275480609e+09
+# HELP vllm:request_inference_time_seconds Histogram of time spent in RUNNING phase for request.
+# TYPE vllm:request_inference_time_seconds histogram
+vllm:request_inference_time_seconds_bucket{le="0.3",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_inference_time_seconds_bucket{le="0.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_inference_time_seconds_bucket{le="0.8",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_inference_time_seconds_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_inference_time_seconds_bucket{le="1.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_inference_time_seconds_bucket{le="2.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_inference_time_seconds_bucket{le="2.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_inference_time_seconds_bucket{le="5.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_inference_time_seconds_bucket{le="10.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_inference_time_seconds_bucket{le="15.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_inference_time_seconds_bucket{le="20.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_inference_time_seconds_bucket{le="30.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_inference_time_seconds_bucket{le="40.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_inference_time_seconds_bucket{le="50.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_inference_time_seconds_bucket{le="60.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_inference_time_seconds_bucket{le="120.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_inference_time_seconds_bucket{le="240.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_inference_time_seconds_bucket{le="480.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_inference_time_seconds_bucket{le="960.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_inference_time_seconds_bucket{le="1920.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_inference_time_seconds_bucket{le="7680.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_inference_time_seconds_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_inference_time_seconds_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_inference_time_seconds_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_inference_time_seconds_bucket{le="0.3",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_inference_time_seconds_bucket{le="0.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_inference_time_seconds_bucket{le="0.8",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_inference_time_seconds_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_inference_time_seconds_bucket{le="1.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_inference_time_seconds_bucket{le="2.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_inference_time_seconds_bucket{le="2.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_inference_time_seconds_bucket{le="5.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_inference_time_seconds_bucket{le="10.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_inference_time_seconds_bucket{le="15.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_inference_time_seconds_bucket{le="20.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_inference_time_seconds_bucket{le="30.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_inference_time_seconds_bucket{le="40.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_inference_time_seconds_bucket{le="50.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_inference_time_seconds_bucket{le="60.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_inference_time_seconds_bucket{le="120.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_inference_time_seconds_bucket{le="240.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_inference_time_seconds_bucket{le="480.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_inference_time_seconds_bucket{le="960.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_inference_time_seconds_bucket{le="1920.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_inference_time_seconds_bucket{le="7680.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_inference_time_seconds_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_inference_time_seconds_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_inference_time_seconds_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+# HELP vllm:request_inference_time_seconds_created Histogram of time spent in RUNNING phase for request.
+# TYPE vllm:request_inference_time_seconds_created gauge
+vllm:request_inference_time_seconds_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 1.796056275480646e+09
+vllm:request_inference_time_seconds_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.79605627548067e+09
+# HELP vllm:request_prefill_time_seconds Histogram of time spent in PREFILL phase for request.
+# TYPE vllm:request_prefill_time_seconds histogram
+vllm:request_prefill_time_seconds_bucket{le="0.3",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="0.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="0.8",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="1.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="2.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="2.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="5.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="10.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="15.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="20.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="30.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="40.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="50.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="60.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="120.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="240.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="480.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="960.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="1920.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="7680.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_time_seconds_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_time_seconds_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="0.3",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="0.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="0.8",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="1.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="2.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="2.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="5.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="10.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="15.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="20.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="30.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="40.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="50.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="60.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="120.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="240.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="480.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="960.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="1920.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="7680.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_time_seconds_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_time_seconds_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_time_seconds_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+# HELP vllm:request_prefill_time_seconds_created Histogram of time spent in PREFILL phase for request.
+# TYPE vllm:request_prefill_time_seconds_created gauge
+vllm:request_prefill_time_seconds_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 1.796056275480706e+09
+vllm:request_prefill_time_seconds_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.796056275480729e+09
+# HELP vllm:request_decode_time_seconds Histogram of time spent in DECODE phase for request.
+# TYPE vllm:request_decode_time_seconds histogram
+vllm:request_decode_time_seconds_bucket{le="0.3",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_decode_time_seconds_bucket{le="0.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_decode_time_seconds_bucket{le="0.8",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_decode_time_seconds_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_decode_time_seconds_bucket{le="1.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_decode_time_seconds_bucket{le="2.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_decode_time_seconds_bucket{le="2.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_decode_time_seconds_bucket{le="5.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_decode_time_seconds_bucket{le="10.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_decode_time_seconds_bucket{le="15.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_decode_time_seconds_bucket{le="20.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_decode_time_seconds_bucket{le="30.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_decode_time_seconds_bucket{le="40.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_decode_time_seconds_bucket{le="50.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_decode_time_seconds_bucket{le="60.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_decode_time_seconds_bucket{le="120.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_decode_time_seconds_bucket{le="240.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_decode_time_seconds_bucket{le="480.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_decode_time_seconds_bucket{le="960.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_decode_time_seconds_bucket{le="1920.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_decode_time_seconds_bucket{le="7680.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_decode_time_seconds_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_decode_time_seconds_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_decode_time_seconds_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_decode_time_seconds_bucket{le="0.3",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_decode_time_seconds_bucket{le="0.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_decode_time_seconds_bucket{le="0.8",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_decode_time_seconds_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_decode_time_seconds_bucket{le="1.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_decode_time_seconds_bucket{le="2.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_decode_time_seconds_bucket{le="2.5",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_decode_time_seconds_bucket{le="5.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_decode_time_seconds_bucket{le="10.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_decode_time_seconds_bucket{le="15.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_decode_time_seconds_bucket{le="20.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_decode_time_seconds_bucket{le="30.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_decode_time_seconds_bucket{le="40.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_decode_time_seconds_bucket{le="50.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_decode_time_seconds_bucket{le="60.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_decode_time_seconds_bucket{le="120.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_decode_time_seconds_bucket{le="240.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_decode_time_seconds_bucket{le="480.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_decode_time_seconds_bucket{le="960.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_decode_time_seconds_bucket{le="1920.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_decode_time_seconds_bucket{le="7680.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_decode_time_seconds_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_decode_time_seconds_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_decode_time_seconds_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+# HELP vllm:request_decode_time_seconds_created Histogram of time spent in DECODE phase for request.
+# TYPE vllm:request_decode_time_seconds_created gauge
+vllm:request_decode_time_seconds_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 1.7960562754807997e+09
+vllm:request_decode_time_seconds_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.796056275480823e+09
+# HELP vllm:request_num_preemptions Histogram of the number of times a request was preempted.
+# TYPE vllm:request_num_preemptions histogram
+vllm:request_num_preemptions_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_num_preemptions_bucket{le="2.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_num_preemptions_bucket{le="3.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_num_preemptions_bucket{le="4.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_num_preemptions_bucket{le="5.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_num_preemptions_bucket{le="10.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_num_preemptions_bucket{le="20.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_num_preemptions_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_num_preemptions_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_num_preemptions_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_num_preemptions_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_num_preemptions_bucket{le="2.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_num_preemptions_bucket{le="3.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_num_preemptions_bucket{le="4.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_num_preemptions_bucket{le="5.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_num_preemptions_bucket{le="10.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_num_preemptions_bucket{le="20.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_num_preemptions_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_num_preemptions_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_num_preemptions_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+# HELP vllm:request_num_preemptions_created Histogram of the number of times a request was preempted.
+# TYPE vllm:request_num_preemptions_created gauge
+vllm:request_num_preemptions_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 1.796056275480859e+09
+vllm:request_num_preemptions_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.7960562754808738e+09
+# HELP vllm:request_prefill_kv_computed_tokens Histogram of new KV tokens computed during prefill (excluding cached tokens).
+# TYPE vllm:request_prefill_kv_computed_tokens histogram
+vllm:request_prefill_kv_computed_tokens_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_kv_computed_tokens_bucket{le="2.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_kv_computed_tokens_bucket{le="5.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_kv_computed_tokens_bucket{le="10.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_kv_computed_tokens_bucket{le="20.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_kv_computed_tokens_bucket{le="50.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_kv_computed_tokens_bucket{le="100.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_kv_computed_tokens_bucket{le="200.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_kv_computed_tokens_bucket{le="500.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_kv_computed_tokens_bucket{le="1000.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_kv_computed_tokens_bucket{le="2000.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_kv_computed_tokens_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_kv_computed_tokens_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_kv_computed_tokens_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 0.0
+vllm:request_prefill_kv_computed_tokens_bucket{le="1.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_kv_computed_tokens_bucket{le="2.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_kv_computed_tokens_bucket{le="5.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_kv_computed_tokens_bucket{le="10.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_kv_computed_tokens_bucket{le="20.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_kv_computed_tokens_bucket{le="50.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_kv_computed_tokens_bucket{le="100.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_kv_computed_tokens_bucket{le="200.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_kv_computed_tokens_bucket{le="500.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_kv_computed_tokens_bucket{le="1000.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_kv_computed_tokens_bucket{le="2000.0",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_kv_computed_tokens_bucket{le="+Inf",model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_kv_computed_tokens_count{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+vllm:request_prefill_kv_computed_tokens_sum{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 0.0
+# HELP vllm:request_prefill_kv_computed_tokens_created Histogram of new KV tokens computed during prefill (excluding cached tokens).
+# TYPE vllm:request_prefill_kv_computed_tokens_created gauge
+vllm:request_prefill_kv_computed_tokens_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="0"} 1.7960562754808986e+09
+vllm:request_prefill_kv_computed_tokens_created{model_name="/work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309",replica="0",stage="1"} 1.7960562754809134e+09
+# HELP http_requests_total Total number of requests by method, status and handler.
+# TYPE http_requests_total counter
+# HELP http_request_size_bytes Content length of incoming requests by handler. Only value of header is respected. Otherwise ignored. No percentile calculated. 
+# TYPE http_request_size_bytes summary
+# HELP http_response_size_bytes Content length of outgoing responses by handler. Only value of header is respected. Otherwise ignored. No percentile calculated. 
+# TYPE http_response_size_bytes summary
+# HELP http_request_duration_highr_seconds Latency with many buckets but no API specific labels. Made for more accurate percentile calculations. 
+# TYPE http_request_duration_highr_seconds histogram
+http_request_duration_highr_seconds_bucket{le="0.01"} 0.0
+http_request_duration_highr_seconds_bucket{le="0.025"} 0.0
+http_request_duration_highr_seconds_bucket{le="0.05"} 0.0
+http_request_duration_highr_seconds_bucket{le="0.075"} 0.0
+http_request_duration_highr_seconds_bucket{le="0.1"} 0.0
+http_request_duration_highr_seconds_bucket{le="0.25"} 0.0
+http_request_duration_highr_seconds_bucket{le="0.5"} 0.0
+http_request_duration_highr_seconds_bucket{le="0.75"} 0.0
+http_request_duration_highr_seconds_bucket{le="1.0"} 0.0
+http_request_duration_highr_seconds_bucket{le="1.5"} 0.0
+http_request_duration_highr_seconds_bucket{le="2.0"} 0.0
+http_request_duration_highr_seconds_bucket{le="2.5"} 0.0
+http_request_duration_highr_seconds_bucket{le="3.0"} 0.0
+http_request_duration_highr_seconds_bucket{le="3.5"} 0.0
+http_request_duration_highr_seconds_bucket{le="4.0"} 0.0
+http_request_duration_highr_seconds_bucket{le="4.5"} 0.0
+http_request_duration_highr_seconds_bucket{le="5.0"} 0.0
+http_request_duration_highr_seconds_bucket{le="7.5"} 0.0
+http_request_duration_highr_seconds_bucket{le="10.0"} 0.0
+http_request_duration_highr_seconds_bucket{le="30.0"} 0.0
+http_request_duration_highr_seconds_bucket{le="60.0"} 0.0
+http_request_duration_highr_seconds_bucket{le="+Inf"} 0.0
+http_request_duration_highr_seconds_count 0.0
+http_request_duration_highr_seconds_sum 0.0
+# HELP http_request_duration_highr_seconds_created Latency with many buckets but no API specific labels. Made for more accurate percentile calculations. 
+# TYPE http_request_duration_highr_seconds_created gauge
+http_request_duration_highr_seconds_created 1.7960562755748162e+09
+# HELP http_request_duration_seconds Latency with only few buckets by handler. Made to be only used if aggregation by handler is important. 
+# TYPE http_request_duration_seconds histogram

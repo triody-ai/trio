@@ -19,6 +19,14 @@ have ended one itself, and over WebRTC what the track had not played is
 let go. It was a flag set on the model behind the scheduler, and the turn
 went on being spoken until the model's next second.
 
+The calls' beat is the first call's. It fell every frame time from the
+server's start, wherever that put it against a caller: a client whose
+frames came on its edge was in step only with a frame of silence in hand,
+heard a frame later and answered with a frame more than it sent, and
+calls that picked up together waited up to a frame time for a beat they
+had not chosen. The first call on the beat now sets it, a quarter of a
+frame time after its audio comes, as the scheduler's beat already was.
+
 What keeps a call on time is the engine's, whoever runs it. A call's
 clock was set by the server, at each beat, and nothing is collected under
 a session because the server turned the collector off: an engine fed by

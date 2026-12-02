@@ -1,0 +1,191 @@
+# HELP cesium:sessions Sessions open now.
+# TYPE cesium:sessions gauge
+cesium:sessions 0
+# HELP cesium:sessions_free Sessions the door would still let in by their number: what to scale on.
+# TYPE cesium:sessions_free gauge
+cesium:sessions_free 160
+# HELP cesium:sessions_opened_total Sessions the door let in.
+# TYPE cesium:sessions_opened_total counter
+cesium:sessions_opened_total 838
+# HELP cesium:sessions_refused_total Sessions the door did not let in, by its reason.
+# TYPE cesium:sessions_refused_total counter
+cesium:sessions_refused_total{reason="closing"} 0
+cesium:sessions_refused_total{reason="sessions"} 0
+cesium:sessions_refused_total{reason="memory"} 21
+cesium:sessions_refused_total{reason="late"} 7
+# HELP cesium:sessions_closed_total Sessions over, by how they ended.
+# TYPE cesium:sessions_closed_total counter
+cesium:sessions_closed_total{how="finished"} 838
+# HELP cesium:positions_total Elements handed over, by the stream a client reads them on.
+# TYPE cesium:positions_total counter
+cesium:positions_total{stream="mimi_dec.pcm"} 334453
+cesium:positions_total{stream="moshi.text"} 335291
+# HELP cesium:positions_late_total Elements handed over after their time by their stream's clock.
+# TYPE cesium:positions_late_total counter
+cesium:positions_late_total{stream="mimi_dec.pcm"} 20234
+cesium:positions_late_total{stream="moshi.text"} 0
+# HELP cesium:lateness_seconds How long after its time an element was handed over: 0 for one on time.
+# TYPE cesium:lateness_seconds histogram
+cesium:lateness_seconds_bucket{stream="mimi_dec.pcm",le="0.0"} 314219
+cesium:lateness_seconds_bucket{stream="mimi_dec.pcm",le="0.005"} 327940
+cesium:lateness_seconds_bucket{stream="mimi_dec.pcm",le="0.01"} 328766
+cesium:lateness_seconds_bucket{stream="mimi_dec.pcm",le="0.02"} 331876
+cesium:lateness_seconds_bucket{stream="mimi_dec.pcm",le="0.04"} 333961
+cesium:lateness_seconds_bucket{stream="mimi_dec.pcm",le="0.08"} 334453
+cesium:lateness_seconds_bucket{stream="mimi_dec.pcm",le="0.16"} 334453
+cesium:lateness_seconds_bucket{stream="mimi_dec.pcm",le="0.32"} 334453
+cesium:lateness_seconds_bucket{stream="mimi_dec.pcm",le="0.64"} 334453
+cesium:lateness_seconds_bucket{stream="mimi_dec.pcm",le="1.28"} 334453
+cesium:lateness_seconds_bucket{stream="mimi_dec.pcm",le="2.56"} 334453
+cesium:lateness_seconds_bucket{stream="mimi_dec.pcm",le="+Inf"} 334453
+cesium:lateness_seconds_sum{stream="mimi_dec.pcm"} 154.9726425409929
+cesium:lateness_seconds_count{stream="mimi_dec.pcm"} 334453
+cesium:lateness_seconds_bucket{stream="moshi.text",le="0.0"} 0
+cesium:lateness_seconds_bucket{stream="moshi.text",le="0.005"} 0
+cesium:lateness_seconds_bucket{stream="moshi.text",le="0.01"} 0
+cesium:lateness_seconds_bucket{stream="moshi.text",le="0.02"} 0
+cesium:lateness_seconds_bucket{stream="moshi.text",le="0.04"} 0
+cesium:lateness_seconds_bucket{stream="moshi.text",le="0.08"} 0
+cesium:lateness_seconds_bucket{stream="moshi.text",le="0.16"} 0
+cesium:lateness_seconds_bucket{stream="moshi.text",le="0.32"} 0
+cesium:lateness_seconds_bucket{stream="moshi.text",le="0.64"} 0
+cesium:lateness_seconds_bucket{stream="moshi.text",le="1.28"} 0
+cesium:lateness_seconds_bucket{stream="moshi.text",le="2.56"} 0
+cesium:lateness_seconds_bucket{stream="moshi.text",le="+Inf"} 0
+cesium:lateness_seconds_sum{stream="moshi.text"} 0.0
+cesium:lateness_seconds_count{stream="moshi.text"} 0
+# HELP cesium:first_position_seconds From a session's opening to its first element on a stream.
+# TYPE cesium:first_position_seconds histogram
+cesium:first_position_seconds_bucket{stream="mimi_dec.pcm",le="0.025"} 0
+cesium:first_position_seconds_bucket{stream="mimi_dec.pcm",le="0.05"} 0
+cesium:first_position_seconds_bucket{stream="mimi_dec.pcm",le="0.1"} 81
+cesium:first_position_seconds_bucket{stream="mimi_dec.pcm",le="0.2"} 370
+cesium:first_position_seconds_bucket{stream="mimi_dec.pcm",le="0.4"} 767
+cesium:first_position_seconds_bucket{stream="mimi_dec.pcm",le="0.8"} 838
+cesium:first_position_seconds_bucket{stream="mimi_dec.pcm",le="1.6"} 838
+cesium:first_position_seconds_bucket{stream="mimi_dec.pcm",le="3.2"} 838
+cesium:first_position_seconds_bucket{stream="mimi_dec.pcm",le="6.4"} 838
+cesium:first_position_seconds_bucket{stream="mimi_dec.pcm",le="12.8"} 838
+cesium:first_position_seconds_bucket{stream="mimi_dec.pcm",le="25.6"} 838
+cesium:first_position_seconds_bucket{stream="mimi_dec.pcm",le="51.2"} 838
+cesium:first_position_seconds_bucket{stream="mimi_dec.pcm",le="102.4"} 838
+cesium:first_position_seconds_bucket{stream="mimi_dec.pcm",le="204.8"} 838
+cesium:first_position_seconds_bucket{stream="mimi_dec.pcm",le="409.6"} 838
+cesium:first_position_seconds_bucket{stream="mimi_dec.pcm",le="+Inf"} 838
+cesium:first_position_seconds_sum{stream="mimi_dec.pcm"} 203.31050421300012
+cesium:first_position_seconds_count{stream="mimi_dec.pcm"} 838
+cesium:first_position_seconds_bucket{stream="moshi.text",le="0.025"} 0
+cesium:first_position_seconds_bucket{stream="moshi.text",le="0.05"} 0
+cesium:first_position_seconds_bucket{stream="moshi.text",le="0.1"} 88
+cesium:first_position_seconds_bucket{stream="moshi.text",le="0.2"} 438
+cesium:first_position_seconds_bucket{stream="moshi.text",le="0.4"} 767
+cesium:first_position_seconds_bucket{stream="moshi.text",le="0.8"} 838
+cesium:first_position_seconds_bucket{stream="moshi.text",le="1.6"} 838
+cesium:first_position_seconds_bucket{stream="moshi.text",le="3.2"} 838
+cesium:first_position_seconds_bucket{stream="moshi.text",le="6.4"} 838
+cesium:first_position_seconds_bucket{stream="moshi.text",le="12.8"} 838
+cesium:first_position_seconds_bucket{stream="moshi.text",le="25.6"} 838
+cesium:first_position_seconds_bucket{stream="moshi.text",le="51.2"} 838
+cesium:first_position_seconds_bucket{stream="moshi.text",le="102.4"} 838
+cesium:first_position_seconds_bucket{stream="moshi.text",le="204.8"} 838
+cesium:first_position_seconds_bucket{stream="moshi.text",le="409.6"} 838
+cesium:first_position_seconds_bucket{stream="moshi.text",le="+Inf"} 838
+cesium:first_position_seconds_sum{stream="moshi.text"} 194.11876768299976
+cesium:first_position_seconds_count{stream="moshi.text"} 838
+# HELP cesium:step_seconds What a batch took.
+# TYPE cesium:step_seconds histogram
+cesium:step_seconds_bucket{stepper="mimi_enc",le="0.001"} 822
+cesium:step_seconds_bucket{stepper="mimi_enc",le="0.002"} 823
+cesium:step_seconds_bucket{stepper="mimi_enc",le="0.004"} 823
+cesium:step_seconds_bucket{stepper="mimi_enc",le="0.008"} 4017
+cesium:step_seconds_bucket{stepper="mimi_enc",le="0.016"} 4522
+cesium:step_seconds_bucket{stepper="mimi_enc",le="0.032"} 4536
+cesium:step_seconds_bucket{stepper="mimi_enc",le="0.064"} 4537
+cesium:step_seconds_bucket{stepper="mimi_enc",le="0.128"} 4539
+cesium:step_seconds_bucket{stepper="mimi_enc",le="0.256"} 4539
+cesium:step_seconds_bucket{stepper="mimi_enc",le="0.512"} 4539
+cesium:step_seconds_bucket{stepper="mimi_enc",le="1.024"} 4539
+cesium:step_seconds_bucket{stepper="mimi_enc",le="2.048"} 4539
+cesium:step_seconds_bucket{stepper="mimi_enc",le="4.096"} 4539
+cesium:step_seconds_bucket{stepper="mimi_enc",le="+Inf"} 4539
+cesium:step_seconds_sum{stepper="mimi_enc"} 27.882841651095077
+cesium:step_seconds_count{stepper="mimi_enc"} 4539
+cesium:step_seconds_bucket{stepper="moshi",le="0.001"} 823
+cesium:step_seconds_bucket{stepper="moshi",le="0.002"} 823
+cesium:step_seconds_bucket{stepper="moshi",le="0.004"} 823
+cesium:step_seconds_bucket{stepper="moshi",le="0.008"} 830
+cesium:step_seconds_bucket{stepper="moshi",le="0.016"} 1221
+cesium:step_seconds_bucket{stepper="moshi",le="0.032"} 3597
+cesium:step_seconds_bucket{stepper="moshi",le="0.064"} 4784
+cesium:step_seconds_bucket{stepper="moshi",le="0.128"} 4785
+cesium:step_seconds_bucket{stepper="moshi",le="0.256"} 4785
+cesium:step_seconds_bucket{stepper="moshi",le="0.512"} 4785
+cesium:step_seconds_bucket{stepper="moshi",le="1.024"} 4785
+cesium:step_seconds_bucket{stepper="moshi",le="2.048"} 4785
+cesium:step_seconds_bucket{stepper="moshi",le="4.096"} 4785
+cesium:step_seconds_bucket{stepper="moshi",le="+Inf"} 4785
+cesium:step_seconds_sum{stepper="moshi"} 107.23783242935315
+cesium:step_seconds_count{stepper="moshi"} 4785
+cesium:step_seconds_bucket{stepper="mimi_dec",le="0.001"} 823
+cesium:step_seconds_bucket{stepper="mimi_dec",le="0.002"} 823
+cesium:step_seconds_bucket{stepper="mimi_dec",le="0.004"} 823
+cesium:step_seconds_bucket{stepper="mimi_dec",le="0.008"} 4083
+cesium:step_seconds_bucket{stepper="mimi_dec",le="0.016"} 4553
+cesium:step_seconds_bucket{stepper="mimi_dec",le="0.032"} 4701
+cesium:step_seconds_bucket{stepper="mimi_dec",le="0.064"} 4702
+cesium:step_seconds_bucket{stepper="mimi_dec",le="0.128"} 4702
+cesium:step_seconds_bucket{stepper="mimi_dec",le="0.256"} 4702
+cesium:step_seconds_bucket{stepper="mimi_dec",le="0.512"} 4702
+cesium:step_seconds_bucket{stepper="mimi_dec",le="1.024"} 4702
+cesium:step_seconds_bucket{stepper="mimi_dec",le="2.048"} 4702
+cesium:step_seconds_bucket{stepper="mimi_dec",le="4.096"} 4702
+cesium:step_seconds_bucket{stepper="mimi_dec",le="+Inf"} 4702
+cesium:step_seconds_sum{stepper="mimi_dec"} 29.82904307357967
+cesium:step_seconds_count{stepper="mimi_dec"} 4702
+# HELP cesium:batch_size Steps in a batch.
+# TYPE cesium:batch_size histogram
+cesium:batch_size_bucket{stepper="mimi_enc",le="1.0"} 810
+cesium:batch_size_bucket{stepper="mimi_enc",le="2.0"} 871
+cesium:batch_size_bucket{stepper="mimi_enc",le="4.0"} 873
+cesium:batch_size_bucket{stepper="mimi_enc",le="8.0"} 873
+cesium:batch_size_bucket{stepper="mimi_enc",le="16.0"} 883
+cesium:batch_size_bucket{stepper="mimi_enc",le="32.0"} 1319
+cesium:batch_size_bucket{stepper="mimi_enc",le="64.0"} 2140
+cesium:batch_size_bucket{stepper="mimi_enc",le="128.0"} 3760
+cesium:batch_size_bucket{stepper="mimi_enc",le="256.0"} 4539
+cesium:batch_size_bucket{stepper="mimi_enc",le="+Inf"} 4539
+cesium:batch_size_sum{stepper="mimi_enc"} 335291.0
+cesium:batch_size_count{stepper="mimi_enc"} 4539
+cesium:batch_size_bucket{stepper="moshi",le="1.0"} 818
+cesium:batch_size_bucket{stepper="moshi",le="2.0"} 882
+cesium:batch_size_bucket{stepper="moshi",le="4.0"} 886
+cesium:batch_size_bucket{stepper="moshi",le="8.0"} 916
+cesium:batch_size_bucket{stepper="moshi",le="16.0"} 978
+cesium:batch_size_bucket{stepper="moshi",le="32.0"} 1418
+cesium:batch_size_bucket{stepper="moshi",le="64.0"} 2322
+cesium:batch_size_bucket{stepper="moshi",le="128.0"} 4282
+cesium:batch_size_bucket{stepper="moshi",le="256.0"} 4785
+cesium:batch_size_bucket{stepper="moshi",le="+Inf"} 4785
+cesium:batch_size_sum{stepper="moshi"} 336144.0
+cesium:batch_size_count{stepper="moshi"} 4785
+cesium:batch_size_bucket{stepper="mimi_dec",le="1.0"} 810
+cesium:batch_size_bucket{stepper="mimi_dec",le="2.0"} 873
+cesium:batch_size_bucket{stepper="mimi_dec",le="4.0"} 875
+cesium:batch_size_bucket{stepper="mimi_dec",le="8.0"} 882
+cesium:batch_size_bucket{stepper="mimi_dec",le="16.0"} 896
+cesium:batch_size_bucket{stepper="mimi_dec",le="32.0"} 1336
+cesium:batch_size_bucket{stepper="mimi_dec",le="64.0"} 2239
+cesium:batch_size_bucket{stepper="mimi_dec",le="128.0"} 4198
+cesium:batch_size_bucket{stepper="mimi_dec",le="256.0"} 4702
+cesium:batch_size_bucket{stepper="mimi_dec",le="+Inf"} 4702
+cesium:batch_size_sum{stepper="mimi_dec"} 335291.0
+cesium:batch_size_count{stepper="mimi_dec"} 4702
+# HELP cesium:preemptions_total Running sessions whose pages were taken for an older one.
+# TYPE cesium:preemptions_total counter
+cesium:preemptions_total 0
+# HELP cesium:arena_bytes A device's arena.
+# TYPE cesium:arena_bytes gauge
+cesium:arena_bytes{device="cuda"} 73408708608
+# HELP cesium:arena_used_bytes What of a device's arena is held: weights, and the sessions' pages.
+# TYPE cesium:arena_used_bytes gauge
+cesium:arena_used_bytes{device="cuda"} 45743079424

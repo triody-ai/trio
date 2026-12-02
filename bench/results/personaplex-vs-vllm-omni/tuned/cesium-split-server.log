@@ -1,0 +1,600 @@
+cesium: /work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309 as personaplex on cuda (NVIDIA H100 80GB HBM3)
+
+  cesium 0.9.0 · /work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309
+  Full-duplex speech: a call, both sides at once · ready in 11 s · arena 69.2 GiB
+
+  serves   ws://127.0.0.1:8000/v1/realtime, http://127.0.0.1:8000/v1/realtime/calls
+  play     python playground/app.py --api-base http://127.0.0.1:8000
+  measure  cesium bench personaplex /work/hf/hub/models--nvidia--personaplex-7b-v1/snapshots/fdaf4090a61cb315c138a1faee287ffd6c716309 --url http://127.0.0.1:8000
+  docs     https://justkyriecai.github.io/cesium/cookbook/personaplex/
+
+INFO:     Started server process [3679]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
+INFO:     127.0.0.1:54860 - "GET /ready HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54876 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:54888 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+{"session": 2, "request": "4a25bed0a3c04d34b97cce60ef2f89dc", "pipeline": "personaplex", "seconds": 6.964, "positions": 101, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 1, "request": "62fe63e8a68b4860a4b9140dfafa9625", "pipeline": "personaplex", "seconds": 6.965, "positions": 101, "late": 0, "slipped": 0, "ended": "finished"}
+INFO:     127.0.0.1:37132 - "GET /journal HTTP/1.1" 200 OK
+INFO:     127.0.0.1:48650 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48652 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48668 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48680 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48682 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48696 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48706 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48708 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48710 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48714 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48720 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48726 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48732 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48746 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48758 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48760 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48774 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48780 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48782 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48792 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48804 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48808 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48810 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48824 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48840 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48842 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48856 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48870 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48886 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48894 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48910 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48922 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48930 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48942 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48954 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48964 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48978 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48984 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48986 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:48994 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:49006 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:49016 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:49030 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:49038 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:49040 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:49050 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:49056 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:49072 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:49074 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:49088 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:49092 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:49098 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:49104 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:49106 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:49122 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:49124 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:49140 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:49152 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:49156 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:49158 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:49164 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:49166 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:49178 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:49190 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+{"session": 5, "request": "bd7c196d421e4f539fa9413373aad5ff", "pipeline": "personaplex", "seconds": 52.017, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 33, "request": "7915f46f800f479098a563dd2d5a9187", "pipeline": "personaplex", "seconds": 52.028, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 27, "request": "4b80dfaed5694be9a41813bfac2cc831", "pipeline": "personaplex", "seconds": 52.044, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 32, "request": "0fb2fd933a7c4913be7a48b64c3f0198", "pipeline": "personaplex", "seconds": 52.058, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 55, "request": "2513046ff0bd4fc7b2fd86a47406e0ef", "pipeline": "personaplex", "seconds": 52.011, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 28, "request": "cfe0aeda66524f29930e2eed3d62a46d", "pipeline": "personaplex", "seconds": 52.073, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 37, "request": "eea7de43826e4e798950cceac741a64b", "pipeline": "personaplex", "seconds": 52.027, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 10, "request": "9bcc03b917024d43a3052617d41c760f", "pipeline": "personaplex", "seconds": 52.088, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 43, "request": "49e8dc57208d4ba1bd0ab336afb44e96", "pipeline": "personaplex", "seconds": 52.042, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 17, "request": "b907b0a306d64b56862475d8f07bc3a3", "pipeline": "personaplex", "seconds": 52.102, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 49, "request": "35c64bec4d3444c6aa6ae4b11f46657c", "pipeline": "personaplex", "seconds": 52.057, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 3, "request": "9e494ae5ef3b431a8ae13d22239fb2e4", "pipeline": "personaplex", "seconds": 52.123, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 35, "request": "461f673fb02b457d8fb7c14c01cd0160", "pipeline": "personaplex", "seconds": 52.073, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 6, "request": "a78f7a18ee2d40d4abc5a4507f8756da", "pipeline": "personaplex", "seconds": 52.132, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 60, "request": "1513a95068304385aa4805450a7f2a75", "pipeline": "personaplex", "seconds": 52.085, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 19, "request": "dc1daf4234d04c5d870eaf7f23a35826", "pipeline": "personaplex", "seconds": 52.146, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 48, "request": "d239dadecbdf4f61808b544caad5215d", "pipeline": "personaplex", "seconds": 52.1, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 4, "request": "56bbd11ee28d4697a8e72438ba2e4a85", "pipeline": "personaplex", "seconds": 52.161, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 44, "request": "98a8f46c5e3e4c1fbc1fa7572da48d49", "pipeline": "personaplex", "seconds": 52.115, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 12, "request": "5223d992f7304e9b8babee492361488a", "pipeline": "personaplex", "seconds": 52.175, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 56, "request": "5a7f1abc967b46ebb739eefa47248e5d", "pipeline": "personaplex", "seconds": 52.129, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 18, "request": "1b7b3d326d3347749d71ab49857e117c", "pipeline": "personaplex", "seconds": 52.189, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 54, "request": "d59d055a944d440e85cfc688fb57fc61", "pipeline": "personaplex", "seconds": 52.143, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 16, "request": "a0184b5ee3ec4f2ca34e01f329d69abe", "pipeline": "personaplex", "seconds": 52.204, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 47, "request": "24ef553d2c764d589f7e667d7f41da74", "pipeline": "personaplex", "seconds": 52.158, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 14, "request": "1d2a4bc2991842d79c67de4bd5069d17", "pipeline": "personaplex", "seconds": 52.219, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 59, "request": "8fa051097eca47a3acc387078b0ded32", "pipeline": "personaplex", "seconds": 52.172, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 26, "request": "c854fd1927f9493488c4f4b35e417a87", "pipeline": "personaplex", "seconds": 52.232, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 58, "request": "37b68b4f1c1f4026a656168bfb5c335a", "pipeline": "personaplex", "seconds": 52.187, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 31, "request": "cb6294aa6c6e491b9ca0e4d714081100", "pipeline": "personaplex", "seconds": 52.247, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 46, "request": "6e4ec8aa98d3440aa5843ed1c62c836d", "pipeline": "personaplex", "seconds": 52.202, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 13, "request": "97d1d79b9ea94c69a8e4bf010e86eff6", "pipeline": "personaplex", "seconds": 52.262, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 61, "request": "9cb6b5d7e9d24c16a15d824923b681d2", "pipeline": "personaplex", "seconds": 52.216, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 23, "request": "d812cd6e47ee473680aa04b81b8d6c8e", "pipeline": "personaplex", "seconds": 52.276, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 66, "request": "6cc3f880949a4eab9f62d232fc8ced19", "pipeline": "personaplex", "seconds": 52.229, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 22, "request": "d0f2aebfb9d34508a99c700e518ccb19", "pipeline": "personaplex", "seconds": 52.291, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 41, "request": "25ca0d2af6674f14992e5f7896634e1d", "pipeline": "personaplex", "seconds": 52.246, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 21, "request": "ce374f26a3274e379275a0872aea4e15", "pipeline": "personaplex", "seconds": 52.309, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 40, "request": "772d702568244294a4794b329ecdbf44", "pipeline": "personaplex", "seconds": 52.26, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 9, "request": "bf7676592cc84c31bbb590aa254bef19", "pipeline": "personaplex", "seconds": 52.324, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 42, "request": "a67de5872555402884215b22218dd8a1", "pipeline": "personaplex", "seconds": 52.278, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 34, "request": "3eeb2bcaedd640b88b154525bae62366", "pipeline": "personaplex", "seconds": 52.337, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 39, "request": "a6eb236ae98b4e0689e90b76207c68f6", "pipeline": "personaplex", "seconds": 52.293, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 29, "request": "f68d94875a6a44ef8742f5b505721217", "pipeline": "personaplex", "seconds": 52.352, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 52, "request": "4969b52cdc264d24a5bc90548139bbf9", "pipeline": "personaplex", "seconds": 52.306, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 38, "request": "84322d64490543dba57e2bd9ba3c3628", "pipeline": "personaplex", "seconds": 52.322, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 51, "request": "2e534cc9cd334b4ab07df843ac7bbfce", "pipeline": "personaplex", "seconds": 52.335, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 64, "request": "f1314d9b97924be191df3a6ae3b5143a", "pipeline": "personaplex", "seconds": 52.353, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 20, "request": "ee80d224f1c44cd7a9c3eb99b1ab4e41", "pipeline": "personaplex", "seconds": 52.682, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 7, "request": "f63798837b6a44c181dbd3bf7f56ea5d", "pipeline": "personaplex", "seconds": 52.698, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 8, "request": "d0a8a2cfdf2e4bb1aa40d57e48514ec0", "pipeline": "personaplex", "seconds": 52.713, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 25, "request": "ed39bfb2e61749aaae40d60852ba0c89", "pipeline": "personaplex", "seconds": 52.726, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 24, "request": "3ff95c864ed546ea91cbf36b460756b8", "pipeline": "personaplex", "seconds": 52.74, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 63, "request": "201aea0035164dc29ec0675024ebb583", "pipeline": "personaplex", "seconds": 52.692, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 15, "request": "a3a8ade7a1974ed2bf447535e1f6ddbf", "pipeline": "personaplex", "seconds": 52.755, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 50, "request": "997e35d061554f55987df4a4cf4eecd3", "pipeline": "personaplex", "seconds": 52.709, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 30, "request": "73f7d0b808dd45e993ad96a4952c8265", "pipeline": "personaplex", "seconds": 52.769, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 65, "request": "f9a04f1c5f344a2f9128fe6e5eca88d5", "pipeline": "personaplex", "seconds": 52.723, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 11, "request": "2901eb514db941408dd361b398113e81", "pipeline": "personaplex", "seconds": 52.785, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 36, "request": "b446bbd77dc243aabcfc24bb65caca08", "pipeline": "personaplex", "seconds": 52.739, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 57, "request": "52e60cf551324ce78900db1b67982d3b", "pipeline": "personaplex", "seconds": 52.753, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 53, "request": "497b003f6f074ca39252bbd3e0ef01fc", "pipeline": "personaplex", "seconds": 52.769, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 62, "request": "5b44d712ca5f4eb98db41e981b013d2b", "pipeline": "personaplex", "seconds": 52.782, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 45, "request": "cb56e27e5335462d950fd04a26940900", "pipeline": "personaplex", "seconds": 52.798, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+INFO:     127.0.0.1:48286 - "GET /journal HTTP/1.1" 200 OK
+INFO:     127.0.0.1:37910 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:37920 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:37926 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:37928 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:37940 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:37950 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:37956 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:37958 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:37964 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:37976 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:37982 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:37992 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38006 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38016 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38024 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38034 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38044 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38046 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38050 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38052 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38056 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38068 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38070 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38082 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38088 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38092 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38100 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38112 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38114 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38118 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38128 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38134 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38138 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38148 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38150 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38162 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38174 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38182 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38190 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38200 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38202 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38218 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38220 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38224 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38232 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38248 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38264 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38276 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38284 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38286 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38290 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38302 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38318 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38332 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38338 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38354 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38362 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38378 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38392 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38406 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38408 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38424 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38434 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38450 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38464 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38474 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38490 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38500 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38510 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38512 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38522 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38526 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38542 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38556 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38572 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38578 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38584 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38588 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38594 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38596 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38610 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38612 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38628 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38638 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38648 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38662 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38664 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38672 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38688 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38690 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38702 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38714 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38718 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38728 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38736 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38752 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38756 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38764 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38766 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38770 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38782 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38798 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38802 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38810 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38820 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38822 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38826 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38834 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38842 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38854 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38856 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38866 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38872 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38876 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38886 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38892 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38894 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38908 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38924 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38936 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38942 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38944 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38954 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38962 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38972 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38974 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38980 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+INFO:     127.0.0.1:38992 - "WebSocket /v1/realtime?duplex=1&model=%2Fwork%2Fhf%2Fhub%2Fmodels--nvidia--personaplex-7b-v1%2Fsnapshots%2Ffdaf4090a61cb315c138a1faee287ffd6c716309&autostart=0" [accepted]
+INFO:     connection open
+{"session": 68, "request": "3fa19da1e6c64858871812d41943e5d4", "pipeline": "personaplex", "seconds": 52.017, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 88, "request": "084dbed8b63b48ab8a61d3cdf2d3dc91", "pipeline": "personaplex", "seconds": 52.029, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 86, "request": "30341edaecdf44adb3ea981b649c5c63", "pipeline": "personaplex", "seconds": 52.044, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 92, "request": "4bb161bf686a419293cca6ae61a1c8d9", "pipeline": "personaplex", "seconds": 52.062, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 130, "request": "1bcebc64bfeb465fa3d5cc609d1d35be", "pipeline": "personaplex", "seconds": 52.022, "positions": 801, "late": 1, "slipped": 0, "ended": "finished"}
+{"session": 72, "request": "ab668f415e5945e2a34acd90390a1857", "pipeline": "personaplex", "seconds": 52.084, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 108, "request": "22656996c1764af09b42bb3f67e75485", "pipeline": "personaplex", "seconds": 52.046, "positions": 801, "late": 1, "slipped": 0, "ended": "finished"}
+{"session": 97, "request": "e5d49a0202424f829f4150b56c162a07", "pipeline": "personaplex", "seconds": 52.103, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 142, "request": "0496cf5886ed4d42ba982e48fcbdfa8a", "pipeline": "personaplex", "seconds": 52.036, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 127, "request": "c0d59fce12084025838cf091b6b531d4", "pipeline": "personaplex", "seconds": 52.061, "positions": 799, "late": 1, "slipped": 1, "ended": "finished"}
+{"session": 75, "request": "cb7dc21b804e456ea5f2b002f2ee28d2", "pipeline": "personaplex", "seconds": 52.124, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 158, "request": "7fb0eec702e54d02a8ea85bf10430a1f", "pipeline": "personaplex", "seconds": 52.051, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 115, "request": "f2e9061bffd041a5959939f84de57e1f", "pipeline": "personaplex", "seconds": 52.078, "positions": 799, "late": 1, "slipped": 1, "ended": "finished"}
+{"session": 73, "request": "dcc3b1bda875488a9e0a680991c665a9", "pipeline": "personaplex", "seconds": 52.139, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 136, "request": "9888bfb8b5ef4cd7b85a884550cef725", "pipeline": "personaplex", "seconds": 52.067, "positions": 801, "late": 1, "slipped": 0, "ended": "finished"}
+{"session": 119, "request": "8e6f670f821a4eb6870067d4444ae15f", "pipeline": "personaplex", "seconds": 52.092, "positions": 799, "late": 1, "slipped": 1, "ended": "finished"}
+{"session": 147, "request": "5fa5c5fb9d6a4bd483cb17ee62cc743b", "pipeline": "personaplex", "seconds": 52.082, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 70, "request": "9821e7dede8648d4803e500d1e7d17cf", "pipeline": "personaplex", "seconds": 52.158, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 120, "request": "1c1d74a4e267410b855f17aef59cc518", "pipeline": "personaplex", "seconds": 52.106, "positions": 801, "late": 1, "slipped": 0, "ended": "finished"}
+{"session": 156, "request": "2f928d825b1f460b952446bc205c9014", "pipeline": "personaplex", "seconds": 52.096, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 81, "request": "952ff23cb0204625b7888fe29b1eaa43", "pipeline": "personaplex", "seconds": 52.172, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 113, "request": "fae2ef3d828e4f4c88092fc7448a5b4e", "pipeline": "personaplex", "seconds": 52.122, "positions": 801, "late": 1, "slipped": 0, "ended": "finished"}
+{"session": 149, "request": "3fe589ad5b054c70a4a18b1ea85d7bcd", "pipeline": "personaplex", "seconds": 52.111, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 84, "request": "177fd4d7e70242a79193b88e7d244161", "pipeline": "personaplex", "seconds": 52.186, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 121, "request": "7ae2312c36064e7d891a7dcab73fd579", "pipeline": "personaplex", "seconds": 52.136, "positions": 801, "late": 1, "slipped": 0, "ended": "finished"}
+{"session": 146, "request": "9ce84aff6f3a4894a8aa7e2c6d55d3fb", "pipeline": "personaplex", "seconds": 52.127, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 78, "request": "ecc85e6e67b540f1942a0bd4a8dd990b", "pipeline": "personaplex", "seconds": 52.202, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 124, "request": "33ef797d80d24850ba768a3e69b0404e", "pipeline": "personaplex", "seconds": 52.152, "positions": 801, "late": 1, "slipped": 0, "ended": "finished"}
+{"session": 143, "request": "dd39ef45d0db499e9b6803c2a2b15163", "pipeline": "personaplex", "seconds": 52.143, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 76, "request": "e7918af168c64bce806cbecd6e39e34f", "pipeline": "personaplex", "seconds": 52.218, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 111, "request": "a128bae311c543f3b1cb57e4496d7f1d", "pipeline": "personaplex", "seconds": 52.169, "positions": 801, "late": 1, "slipped": 0, "ended": "finished"}
+{"session": 140, "request": "1ee8836dae2c4e66a71e0a7e36c10b75", "pipeline": "personaplex", "seconds": 52.159, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 71, "request": "0436e16f41b441c0b29dd0a617de8aa3", "pipeline": "personaplex", "seconds": 52.234, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 100, "request": "59f1c4aa1d8840d9a7df771221e25d49", "pipeline": "personaplex", "seconds": 52.186, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 162, "request": "b2ce3d5b7d5c4ecd9c1a9ec3249eb81c", "pipeline": "personaplex", "seconds": 52.173, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 95, "request": "b847ef949b014b21b51699cd04391843", "pipeline": "personaplex", "seconds": 52.248, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 122, "request": "d77f7aa2a33a48798fe2241ad63ff419", "pipeline": "personaplex", "seconds": 52.198, "positions": 801, "late": 1, "slipped": 0, "ended": "finished"}
+{"session": 148, "request": "dd622d6f3b1848059ef01bc18d6aee6f", "pipeline": "personaplex", "seconds": 52.189, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 67, "request": "e3bee1ceb04f4ac08cca1fe4ff1536bd", "pipeline": "personaplex", "seconds": 52.269, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 104, "request": "9f9cc848963847df95ea3d12bee64fea", "pipeline": "personaplex", "seconds": 52.216, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 134, "request": "b9b47168fd29497081441b713c866fe7", "pipeline": "personaplex", "seconds": 52.204, "positions": 801, "late": 1, "slipped": 0, "ended": "finished"}
+{"session": 79, "request": "54e2569c153c407c9fef0303fae19036", "pipeline": "personaplex", "seconds": 52.278, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 128, "request": "99c926251df345a89498781a1f4a0ba7", "pipeline": "personaplex", "seconds": 52.228, "positions": 801, "late": 1, "slipped": 0, "ended": "finished"}
+{"session": 135, "request": "570035d49d8741f1bf9eaa040754e134", "pipeline": "personaplex", "seconds": 52.219, "positions": 801, "late": 1, "slipped": 0, "ended": "finished"}
+{"session": 69, "request": "9164876f5feb4b98840685de2e3bf81d", "pipeline": "personaplex", "seconds": 52.294, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 129, "request": "b1c6f0b30c6b4cbcae7d2b6b99b22eed", "pipeline": "personaplex", "seconds": 52.249, "positions": 801, "late": 1, "slipped": 0, "ended": "finished"}
+{"session": 165, "request": "66518ad4422e49c3a26bd107bf844b94", "pipeline": "personaplex", "seconds": 52.083, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 161, "request": "f353db8ac12946329e89580414b4eed0", "pipeline": "personaplex", "seconds": 52.232, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 82, "request": "38fb0faf248144be95e7a35197ddffd5", "pipeline": "personaplex", "seconds": 52.308, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 154, "request": "25ba03e2f63c499fa93f0fee951d1a3e", "pipeline": "personaplex", "seconds": 52.248, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 89, "request": "e1dc6ccfcfe74467ab74cefd35557940", "pipeline": "personaplex", "seconds": 52.322, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 102, "request": "68f24b0e7bdf47d0bb8d66a9903717c7", "pipeline": "personaplex", "seconds": 52.273, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 172, "request": "80a96a3a65e14234a2795b9bede63e5f", "pipeline": "personaplex", "seconds": 52.105, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 160, "request": "9bc3bd3952f94fb5bcbd57bb9b3c4285", "pipeline": "personaplex", "seconds": 52.262, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 85, "request": "0d631b7ca63941548ea339148d34a587", "pipeline": "personaplex", "seconds": 52.337, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 105, "request": "ae31d2446e614c059bc563bdb814265b", "pipeline": "personaplex", "seconds": 52.295, "positions": 799, "late": 0, "slipped": 1, "ended": "finished"}
+{"session": 190, "request": "012be041f66a4a38ba164baa474fea76", "pipeline": "personaplex", "seconds": 52.125, "positions": 799, "late": 2, "slipped": 1, "ended": "finished"}
+{"session": 98, "request": "12314844bba547a2ae4450a70d6da8b6", "pipeline": "personaplex", "seconds": 52.35, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 153, "request": "2790cb8e516f4c45ba1e452640c2591f", "pipeline": "personaplex", "seconds": 52.278, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 93, "request": "e1023b4b54f54b9ea7f4783d14652b92", "pipeline": "personaplex", "seconds": 52.366, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 151, "request": "1827f489266c45c188aba056e280cc10", "pipeline": "personaplex", "seconds": 52.294, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 107, "request": "0ddd8622e3d74125a25a293a942a9d01", "pipeline": "personaplex", "seconds": 52.316, "positions": 801, "late": 1, "slipped": 0, "ended": "finished"}
+{"session": 192, "request": "b46b6f1ae034467794e60c99b457772f", "pipeline": "personaplex", "seconds": 52.148, "positions": 799, "late": 0, "slipped": 2, "ended": "finished"}
+{"session": 137, "request": "72b499b9863d4a9eb2d4258a3b5cf0ce", "pipeline": "personaplex", "seconds": 52.309, "positions": 801, "late": 1, "slipped": 0, "ended": "finished"}
+{"session": 112, "request": "655f565b05eb4c4d8fe698d55226a5ed", "pipeline": "personaplex", "seconds": 52.337, "positions": 799, "late": 1, "slipped": 1, "ended": "finished"}
+{"session": 170, "request": "8e3fafe4ae40494b832ff172d6d6e034", "pipeline": "personaplex", "seconds": 52.17, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 159, "request": "ff872a35b4dd486db747b811319d9e84", "pipeline": "personaplex", "seconds": 52.322, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 123, "request": "56a38b8fa0f34fcab59258ab2df86271", "pipeline": "personaplex", "seconds": 52.357, "positions": 801, "late": 1, "slipped": 0, "ended": "finished"}
+{"session": 141, "request": "910eae4525fd4d59b63a7fc2ae8630a0", "pipeline": "personaplex", "seconds": 52.339, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 185, "request": "910574d3690d4b699704ec09f698861c", "pipeline": "personaplex", "seconds": 52.19, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 150, "request": "7ecfab6dd7a84e07b606634376434eef", "pipeline": "personaplex", "seconds": 52.353, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 116, "request": "717a74017b8a494085673ad411524661", "pipeline": "personaplex", "seconds": 52.38, "positions": 801, "late": 1, "slipped": 0, "ended": "finished"}
+{"session": 184, "request": "e09bdb6ae0e54806aa4e23bdea4c5f62", "pipeline": "personaplex", "seconds": 52.211, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 133, "request": "58add9ff0b324be3ace87ca1113d99d6", "pipeline": "personaplex", "seconds": 52.369, "positions": 801, "late": 1, "slipped": 0, "ended": "finished"}
+{"session": 109, "request": "b864de1fdca84a798c4ef80e6a130bc7", "pipeline": "personaplex", "seconds": 52.402, "positions": 801, "late": 1, "slipped": 0, "ended": "finished"}
+{"session": 186, "request": "9c84604cfc464ec58772453815cd4a75", "pipeline": "personaplex", "seconds": 52.232, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 99, "request": "8ae6b083fcd84d9897a807dc8ae19cf8", "pipeline": "personaplex", "seconds": 52.424, "positions": 799, "late": 0, "slipped": 1, "ended": "finished"}
+{"session": 182, "request": "5f93e46e498549649a7f5ad9c3f26701", "pipeline": "personaplex", "seconds": 52.254, "positions": 799, "late": 2, "slipped": 1, "ended": "finished"}
+{"session": 187, "request": "db80a99aa03e4201ad6d0bbeb5df7c02", "pipeline": "personaplex", "seconds": 52.276, "positions": 799, "late": 2, "slipped": 1, "ended": "finished"}
+{"session": 167, "request": "43ec16b7234b4274bf78da1246d3a57e", "pipeline": "personaplex", "seconds": 52.296, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 164, "request": "53fe0a777e894b3295257af7a0536095", "pipeline": "personaplex", "seconds": 52.316, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 188, "request": "0fe279a9a6124f018df96369e7f4659a", "pipeline": "personaplex", "seconds": 52.332, "positions": 799, "late": 2, "slipped": 1, "ended": "finished"}
+{"session": 169, "request": "9c48a2d604824220a1d8e7093c6e10b2", "pipeline": "personaplex", "seconds": 52.348, "positions": 799, "late": 2, "slipped": 1, "ended": "finished"}
+{"session": 175, "request": "4b93db831db141eabf9d9cf3b3d9c99c", "pipeline": "personaplex", "seconds": 52.363, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 163, "request": "61c7932e06f043c7a134c7be08442326", "pipeline": "personaplex", "seconds": 52.383, "positions": 799, "late": 1, "slipped": 1, "ended": "finished"}
+{"session": 173, "request": "38201b1a9ccb4a7c99c17eebbfd71d36", "pipeline": "personaplex", "seconds": 52.395, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 178, "request": "bd096ced73604ea9ab017be576fcba2c", "pipeline": "personaplex", "seconds": 52.413, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 191, "request": "7eb3fd85410e4af5a5703d9c79ed49b2", "pipeline": "personaplex", "seconds": 52.433, "positions": 799, "late": 2, "slipped": 1, "ended": "finished"}
+{"session": 183, "request": "615a341bc3c342f29a5fae90216e1849", "pipeline": "personaplex", "seconds": 52.449, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 180, "request": "2c976191e4e1401e9e43e5ab54077500", "pipeline": "personaplex", "seconds": 52.464, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 91, "request": "d0e61e5f96a444d8ba96aa19d2337588", "pipeline": "personaplex", "seconds": 52.704, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 166, "request": "45744e6459e148548b8a080babcd0230", "pipeline": "personaplex", "seconds": 52.483, "positions": 799, "late": 2, "slipped": 1, "ended": "finished"}
+{"session": 94, "request": "33861d1df6534077b743c43e707eb838", "pipeline": "personaplex", "seconds": 52.723, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 193, "request": "63746b7aa83946fa80ae11b04631aea9", "pipeline": "personaplex", "seconds": 52.501, "positions": 799, "late": 2, "slipped": 1, "ended": "finished"}
+{"session": 83, "request": "2ee139e4cc234acea712f81e102896d4", "pipeline": "personaplex", "seconds": 52.741, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 177, "request": "215a66dab2434fe48fa7f432f29e74fb", "pipeline": "personaplex", "seconds": 52.521, "positions": 799, "late": 2, "slipped": 2, "ended": "finished"}
+{"session": 87, "request": "358c5d5a4e3949e18560be8c513d6eef", "pipeline": "personaplex", "seconds": 52.755, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 90, "request": "eee31dd1abae4d66914bbf28a30b7fbd", "pipeline": "personaplex", "seconds": 52.77, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 96, "request": "79e5d53b960e4e3389846239af605501", "pipeline": "personaplex", "seconds": 52.785, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 145, "request": "9d12477fb8a24d3298c23613e0d90c37", "pipeline": "personaplex", "seconds": 52.718, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 77, "request": "5e12226c794440679d6a791d14067469", "pipeline": "personaplex", "seconds": 52.801, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 157, "request": "cf9df01f7e8c4f168d0e63c6d642f48c", "pipeline": "personaplex", "seconds": 52.736, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 80, "request": "5ee4297e8e0d434683e43d4dea9328ac", "pipeline": "personaplex", "seconds": 52.817, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 155, "request": "dcdf4081759a413eb0e9d0dee46b7454", "pipeline": "personaplex", "seconds": 52.754, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 101, "request": "a04dd5226c004069a0c04e8a90a82321", "pipeline": "personaplex", "seconds": 52.78, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 74, "request": "9e0b338a3c2e445aa8a88b7a116ddc81", "pipeline": "personaplex", "seconds": 52.835, "positions": 801, "late": 0, "slipped": 0, "ended": "finished"}
+{"session": 138, "request": "471e57783ec9423cac8875a59e270457", "pipeline": "personaplex", "seconds": 52.775, "positions": 801, "late": 1, "slipped": 0, "ended": "finished"}
+{"session": 114, "request": "52a018fc795b4c0c8e9e54a28ff59ad1", "pipeline": "personaplex", "seconds": 52.798, "positions": 801, "late": 1, "slipped": 0, "ended": "finished"}
+{"session": 144, "request": "922d8cf367db4f15b91eb561d929744f", "pipeline": "personaplex", "seconds": 52.794, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 125, "request": "c0222c4b174347ed807fd84cdfaa8350", "pipeline": "personaplex", "seconds": 52.815, "positions": 801, "late": 1, "slipped": 0, "ended": "finished"}
+{"session": 139, "request": "16f5189490504f19bc1838af5b16bc1f", "pipeline": "personaplex", "seconds": 52.811, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 103, "request": "fbf18ecbe3dc4fe991914e5b74198386", "pipeline": "personaplex", "seconds": 52.833, "positions": 799, "late": 0, "slipped": 1, "ended": "finished"}
+{"session": 152, "request": "6486a7f21ccb41fbbc43ebd29703774a", "pipeline": "personaplex", "seconds": 52.826, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 126, "request": "fdf17bcb85254ea28b2a844ad6a77d80", "pipeline": "personaplex", "seconds": 52.847, "positions": 799, "late": 1, "slipped": 1, "ended": "finished"}
+{"session": 132, "request": "e0c3d9a38dd240fcb6f3c226f4ec6cb6", "pipeline": "personaplex", "seconds": 52.843, "positions": 801, "late": 1, "slipped": 0, "ended": "finished"}
+{"session": 106, "request": "5fed5f188b7b47b3a881daabd74b7c74", "pipeline": "personaplex", "seconds": 52.865, "positions": 797, "late": 1, "slipped": 2, "ended": "finished"}
+{"session": 131, "request": "9b2a2a75f3894a648055eeafa87ebb31", "pipeline": "personaplex", "seconds": 52.865, "positions": 801, "late": 1, "slipped": 0, "ended": "finished"}
+{"session": 117, "request": "5a9c399acd07428786b3ac69ae29dbea", "pipeline": "personaplex", "seconds": 52.879, "positions": 799, "late": 1, "slipped": 1, "ended": "finished"}
+{"session": 118, "request": "84345b5c04f641a19e80775829701416", "pipeline": "personaplex", "seconds": 52.895, "positions": 797, "late": 1, "slipped": 2, "ended": "finished"}
+{"session": 110, "request": "37e752d840d34dce99172c6182e86aff", "pipeline": "personaplex", "seconds": 52.911, "positions": 797, "late": 1, "slipped": 2, "ended": "finished"}
+{"session": 194, "request": "45b2420867d942048666cd3b183925a1", "pipeline": "personaplex", "seconds": 52.908, "positions": 799, "late": 2, "slipped": 1, "ended": "finished"}
+{"session": 189, "request": "757a02cb4c404c27a80e23fc79dd7fbb", "pipeline": "personaplex", "seconds": 52.924, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 176, "request": "2d2963c7e7a24675b77ea8bf626d7b89", "pipeline": "personaplex", "seconds": 52.941, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 174, "request": "7dd9c2228f83426ea056750460367964", "pipeline": "personaplex", "seconds": 52.955, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 179, "request": "6de5b0d06bfe4f6198be43bb484b41d0", "pipeline": "personaplex", "seconds": 52.97, "positions": 799, "late": 2, "slipped": 1, "ended": "finished"}
+{"session": 181, "request": "33683dcf5a2c4fdea30e6505bb913c8b", "pipeline": "personaplex", "seconds": 52.985, "positions": 799, "late": 2, "slipped": 1, "ended": "finished"}
+{"session": 171, "request": "e6167e6325eb4556a185cdd9f958b0a1", "pipeline": "personaplex", "seconds": 53.002, "positions": 801, "late": 2, "slipped": 0, "ended": "finished"}
+{"session": 168, "request": "a53d85fa67ee4b5e807b2273365f7f0c", "pipeline": "personaplex", "seconds": 53.016, "positions": 799, "late": 2, "slipped": 1, "ended": "finished"}
+INFO:     127.0.0.1:46014 - "GET /journal HTTP/1.1" 200 OK

@@ -1,0 +1,28 @@
+/work/vllm-omni/vllm_omni/version.py:55: RuntimeWarning: vLLM and vLLM-Omni appear to have mismatched major/minor versions:
+ --> vLLM-Omni version 0.1.dev1+ge9f387327
+ --> vLLM version 0.30.0
+This will likely cause compatibility issues.
+  warn_if_misaligned_vllm_version()
+usage: personaplex_realtime_duplex.py [-h] [--url URL] --model MODEL
+                                      --input-wav INPUT_WAV
+                                      [--expected-input-sha256 EXPECTED_INPUT_SHA256]
+                                      [--output-dir OUTPUT_DIR]
+                                      [--voice VOICE] [--persona PERSONA]
+                                      [--secondary-persona SECONDARY_PERSONA]
+                                      [--replacement-persona REPLACEMENT_PERSONA]
+                                      [--tail-s TAIL_S] [--drain-s DRAIN_S]
+                                      [--timeout-s TIMEOUT_S]
+                                      [--cleanup-timeout-s CLEANUP_TIMEOUT_S]
+                                      [--max-frame-deficit MAX_FRAME_DEFICIT]
+                                      [--voiced-frame-rms-threshold VOICED_FRAME_RMS_THRESHOLD]
+                                      [--min-voiced-frames MIN_VOICED_FRAMES]
+                                      [--minimum-audio-chunks MINIMUM_AUDIO_CHUNKS]
+                                      [--replacement-frames REPLACEMENT_FRAMES]
+                                      [--sessions SESSIONS]
+                                      [--load-frames LOAD_FRAMES]
+                                      [--max-client-rtf MAX_CLIENT_RTF]
+                                      [--max-stream-rtf MAX_STREAM_RTF]
+                                      [--max-lag-drift-ms MAX_LAG_DRIFT_MS]
+                                      [--server-revision SERVER_REVISION]
+                                      [--server-hardware SERVER_HARDWARE]
+personaplex_realtime_duplex.py: error: load mode requires sessions in [1,64] and load-frames in [1,10000]

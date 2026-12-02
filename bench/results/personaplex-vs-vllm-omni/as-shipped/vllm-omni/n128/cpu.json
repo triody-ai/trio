@@ -1,0 +1,8 @@
+{
+ "procs": {
+  "5213 VLLM::StageEngi VLLM::StageEngineCoreProc_stage0_replica0_DP0                                   ": 0.12,
+  "6290 VLLM::StageEngi VLLM::StageEngineCoreProc_stage1_replica0_DP0                                   ": 0.13
+ },
+ "machine_busy_s": 98.0,
+ "machine_cpus": 224
+}

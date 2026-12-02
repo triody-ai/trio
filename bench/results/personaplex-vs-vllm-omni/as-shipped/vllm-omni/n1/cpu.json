@@ -1,0 +1,9 @@
+{
+ "procs": {
+  "4793 python /work/vo-venv/bin/python -m vllm_omni.entrypoints.cli.main serve /work/hf/hub/mo": 168.9,
+  "5213 VLLM::StageEngi VLLM::StageEngineCoreProc_stage0_replica0_DP0                                   ": 8.99,
+  "6290 VLLM::StageEngi VLLM::StageEngineCoreProc_stage1_replica0_DP0                                   ": 15.32
+ },
+ "machine_busy_s": 477.7,
+ "machine_cpus": 224
+}

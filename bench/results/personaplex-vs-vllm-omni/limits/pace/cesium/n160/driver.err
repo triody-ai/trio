@@ -1,0 +1,35 @@
+/work/vllm-omni/vllm_omni/version.py:55: RuntimeWarning: vLLM and vLLM-Omni appear to have mismatched major/minor versions:
+ --> vLLM-Omni version 0.1.dev1+ge9f387327
+ --> vLLM version 0.30.0
+This will likely cause compatibility issues.
+  warn_if_misaligned_vllm_version()
+/work/vllm-omni/vllm_omni/version.py:55: RuntimeWarning: vLLM and vLLM-Omni appear to have mismatched major/minor versions:
+ --> vLLM-Omni version 0.1.dev1+ge9f387327
+ --> vLLM version 0.30.0
+This will likely cause compatibility issues.
+  warn_if_misaligned_vllm_version()
+/work/vllm-omni/vllm_omni/version.py:55: RuntimeWarning: vLLM and vLLM-Omni appear to have mismatched major/minor versions:
+ --> vLLM-Omni version 0.1.dev1+ge9f387327
+ --> vLLM version 0.30.0
+This will likely cause compatibility issues.
+  warn_if_misaligned_vllm_version()
+/work/vllm-omni/vllm_omni/version.py:55: RuntimeWarning: vLLM and vLLM-Omni appear to have mismatched major/minor versions:
+ --> vLLM-Omni version 0.1.dev1+ge9f387327
+ --> vLLM version 0.30.0
+This will likely cause compatibility issues.
+  warn_if_misaligned_vllm_version()
+/work/vllm-omni/vllm_omni/version.py:55: RuntimeWarning: vLLM and vLLM-Omni appear to have mismatched major/minor versions:
+ --> vLLM-Omni version 0.1.dev1+ge9f387327
+ --> vLLM version 0.30.0
+This will likely cause compatibility issues.
+  warn_if_misaligned_vllm_version()
+/work/vllm-omni/vllm_omni/version.py:55: RuntimeWarning: vLLM and vLLM-Omni appear to have mismatched major/minor versions:
+ --> vLLM-Omni version 0.1.dev1+ge9f387327
+ --> vLLM version 0.30.0
+This will likely cause compatibility issues.
+  warn_if_misaligned_vllm_version()
+/work/vllm-omni/vllm_omni/version.py:55: RuntimeWarning: vLLM and vLLM-Omni appear to have mismatched major/minor versions:
+ --> vLLM-Omni version 0.1.dev1+ge9f387327
+ --> vLLM version 0.30.0
+This will likely cause compatibility issues.
+  warn_if_misaligned_vllm_version()

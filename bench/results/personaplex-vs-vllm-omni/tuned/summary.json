@@ -1,0 +1,504 @@
+{
+ "vllm-omni": {
+  "48": {
+   "sessions": 48,
+   "ok": 48,
+   "errors": [],
+   "client_rtf_p50": 1.0056531062200336,
+   "stream_rtf_p50": 1.0006696279114935,
+   "stream_rtf_max": 1.0027089477632618,
+   "drift_ms_max": 68.24751179471343,
+   "steady_stalled": 1,
+   "steady_stall_ms": 33.49808813072741,
+   "strict_stalled": 48,
+   "realtime_sessions": 47,
+   "ttfp_ms_p50": 298.728636931628,
+   "ttfp_ms_max": 316.6193182114512,
+   "first_text_ms_p50": null,
+   "frames": 19008,
+   "latency_ms": {
+    "p50": 442.4569820985198,
+    "p90": 604.3776639271528,
+    "p99": 662.8699479624629
+   },
+   "latency_ms_max": 705.4071428719908,
+   "late_frames": 19008,
+   "gpu_util_mean": 29.261290322580646,
+   "gpu_mem_gib_max": 66.2607421875,
+   "cpu": {
+    "procs": {
+     "1897 python /work/vo-venv/bin/python -m vllm_omni.entrypoints.cli.main serve /work/hf/hub/mo": 23.37,
+     "2037 python /work/vo-venv/bin/python -c from multiprocessing.resource_tracker import main;ma": 0.13,
+     "2038 VLLM::StageEngi VLLM::StageEngineCoreProc_stage0_replica0_DP0                                   ": 38.38,
+     "2520 VLLM::StageEngi VLLM::StageEngineCoreProc_stage1_replica0_DP0                                   ": 16.94
+    },
+    "threads": {
+     "2038 VLLM::StageEngi": 37.02,
+     "1897 python": 22.91,
+     "2520 VLLM::StageEngi": 15.69,
+     "2520 gloo_tcp_loop": 0.86,
+     "2038 gloo_tcp_loop": 0.83
+    },
+    "machine_busy_s": 1565.7,
+    "machine_cpus": 208
+   }
+  },
+  "64": {
+   "sessions": 64,
+   "ok": 64,
+   "errors": [],
+   "client_rtf_p50": 1.0188073726006985,
+   "stream_rtf_p50": 1.0005938895347326,
+   "stream_rtf_max": 1.0034356136203746,
+   "drift_ms_max": 87.77619766944765,
+   "steady_stalled": 64,
+   "steady_stall_ms": 14743.740278761834,
+   "strict_stalled": 64,
+   "realtime_sessions": 0,
+   "ttfp_ms_p50": 370.6623059697449,
+   "ttfp_ms_max": 403.5223419778049,
+   "first_text_ms_p50": null,
+   "frames": 25344,
+   "latency_ms": {
+    "p50": 472.08052314817905,
+    "p90": 644.4961130619049,
+    "p99": 840.3075260575861
+   },
+   "latency_ms_max": 1069.4047149736434,
+   "late_frames": 25344,
+   "gpu_util_mean": 32.232484076433124,
+   "gpu_mem_gib_max": 66.2607421875,
+   "cpu": {
+    "procs": {
+     "1897 python /work/vo-venv/bin/python -m vllm_omni.entrypoints.cli.main serve /work/hf/hub/mo": 30.11,
+     "2037 python /work/vo-venv/bin/python -c from multiprocessing.resource_tracker import main;ma": 0.17,
+     "2038 VLLM::StageEngi VLLM::StageEngineCoreProc_stage0_replica0_DP0                                   ": 41.83,
+     "2520 VLLM::StageEngi VLLM::StageEngineCoreProc_stage1_replica0_DP0                                   ": 18.1
+    },
+    "threads": {
+     "2038 VLLM::StageEngi": 40.31,
+     "1897 python": 29.45,
+     "2520 VLLM::StageEngi": 16.85,
+     "2038 gloo_tcp_loop": 0.91,
+     "2520 gloo_tcp_loop": 0.84,
+     "1897 ZMQbg/IO/1": 0.6
+    },
+    "machine_busy_s": 1550.7,
+    "machine_cpus": 208
+   }
+  }
+ },
+ "cesium": {
+  "48": {
+   "sessions": 48,
+   "ok": 48,
+   "errors": [],
+   "client_rtf_p50": 0.9996526432223618,
+   "stream_rtf_p50": 1.0000431070627158,
+   "stream_rtf_max": 1.0000944743121076,
+   "drift_ms_max": 2.4110906310964326,
+   "steady_stalled": 0,
+   "steady_stall_ms": 0.0,
+   "strict_stalled": 0,
+   "realtime_sessions": 48,
+   "ttfp_ms_p50": 64.22116607427597,
+   "ttfp_ms_max": 65.7224350143224,
+   "first_text_ms_p50": 297.9556401260197,
+   "frames": 19200,
+   "latency_ms": {
+    "p50": 64.90947515703738,
+    "p90": 68.11203621327877,
+    "p99": 70.82224497571588
+   },
+   "latency_ms_max": 74.00377606973052,
+   "late_frames": 0,
+   "gpu_util_mean": 18.39032258064516,
+   "gpu_mem_gib_max": 77.6787109375,
+   "cpu": {
+    "procs": {
+     "3366 cesium /work/cs-venv/bin/python /work/cs-venv/bin/cesium serve /work/hf/hub/models--nvi": 16.18
+    },
+    "threads": {
+     "3366 cesium": 16.13
+    },
+    "machine_busy_s": 1271.8,
+    "machine_cpus": 208
+   },
+   "journal": {
+    "seconds": 53.037285612,
+    "steppers": {
+     "moshi": {
+      "batches": 452,
+      "rows": {
+       "p50": 48.0,
+       "p95": 48.0,
+       "p99": 48.0,
+       "max": 48.0
+      },
+      "seconds": {
+       "p50": 0.018185349,
+       "p95": 0.019598335,
+       "p99": 0.020349533,
+       "max": 0.021541574
+      }
+     },
+     "mimi_enc": {
+      "batches": 448,
+      "rows": {
+       "p50": 48.0,
+       "p95": 48.0,
+       "p99": 48.0,
+       "max": 48.0
+      },
+      "seconds": {
+       "p50": 0.006188421,
+       "p95": 0.006956758,
+       "p99": 0.007312016,
+       "max": 0.007977729
+      }
+     },
+     "mimi_dec": {
+      "batches": 448,
+      "rows": {
+       "p50": 48.0,
+       "p95": 48.0,
+       "p99": 48.0,
+       "max": 48.0
+      },
+      "seconds": {
+       "p50": 0.005898363,
+       "p95": 0.007173007,
+       "p99": 0.007714712,
+       "max": 0.008160506
+      }
+     }
+    },
+    "given_to_made": {
+     "moshi.text": {
+      "p50": 0.025892824,
+      "p95": 0.027501091,
+      "p99": 0.028641256,
+      "max": 0.030122636
+     },
+     "mimi_dec.pcm": {
+      "p50": 0.032800336,
+      "p95": 0.034997273,
+      "p99": 0.036292269,
+      "max": 0.038434648
+     }
+    },
+    "slow": [],
+    "slow_steps": 0,
+    "collector": {
+     "pauses": 1,
+     "seconds": {
+      "p50": 0.077723369,
+      "p95": 0.077723369,
+      "p99": 0.077723369,
+      "max": 0.077723369
+     },
+     "by_generation": {
+      "2": 1
+     }
+    },
+    "cpu_seconds": {
+     "MainThread": 3.07,
+     "cesium-cuda": 10.14,
+     "cesium-mimi_dec": 2.51,
+     "cesium-engine": 0.43
+    },
+    "allocator": {
+     "num_device_alloc": 0,
+     "num_alloc_retries": 0,
+     "num_ooms": 0
+    }
+   }
+  },
+  "64": {
+   "sessions": 64,
+   "ok": 60,
+   "errors": [
+    "drain: AssertionError: invalid synchronous frame accounting: input=400, maximum_deficit=4, stats={'audio_chunks': 401, 'audio_samples': 769920, 'audio_rms': 0.03834949806332588, 'output_frames': 401, 'voiced_frames': 227, 'silent_frames': 174, 'frame_deficit': -1, 'frame_coverage_ratio': 1.0025}",
+    "drain: AssertionError: invalid synchronous frame accounting: input=400, maximum_deficit=4, stats={'audio_chunks': 401, 'audio_samples': 769920, 'audio_rms': 0.04072045534849167, 'output_frames': 401, 'voiced_frames': 270, 'silent_frames': 131, 'frame_deficit': -1, 'frame_coverage_ratio': 1.0025}",
+    "drain: AssertionError: invalid synchronous frame accounting: input=400, maximum_deficit=4, stats={'audio_chunks': 401, 'audio_samples': 769920, 'audio_rms': 0.04257506877183914, 'output_frames': 401, 'voiced_frames': 177, 'silent_frames': 224, 'frame_deficit': -1, 'frame_coverage_ratio': 1.0025}",
+    "drain: AssertionError: invalid synchronous frame accounting: input=400, maximum_deficit=4, stats={'audio_chunks': 401, 'audio_samples': 769920, 'audio_rms': 0.05254419147968292, 'output_frames': 401, 'voiced_frames': 256, 'silent_frames': 145, 'frame_deficit': -1, 'frame_coverage_ratio': 1.0025}"
+   ],
+   "client_rtf_p50": 1.0186397542816912,
+   "stream_rtf_p50": 0.9988675360186863,
+   "stream_rtf_max": 1.003205504994534,
+   "drift_ms_max": 82.94457948135036,
+   "steady_stalled": 64,
+   "steady_stall_ms": 21082.151228794828,
+   "strict_stalled": 64,
+   "realtime_sessions": 0,
+   "ttfp_ms_p50": 120.25753105990589,
+   "ttfp_ms_max": 124.23077900893986,
+   "first_text_ms_p50": 456.8880801089108,
+   "frames": 25449,
+   "latency_ms": {
+    "p50": 300.90484698303044,
+    "p90": 358.50364598445594,
+    "p99": 386.5298351738602
+   },
+   "latency_ms_max": 688.6732070706785,
+   "late_frames": 23733,
+   "gpu_util_mean": 18.822222222222223,
+   "gpu_mem_gib_max": 77.6787109375,
+   "cpu": {
+    "procs": {
+     "3366 cesium /work/cs-venv/bin/python /work/cs-venv/bin/cesium serve /work/hf/hub/models--nvi": 18.43
+    },
+    "threads": {
+     "3366 cesium": 18.37
+    },
+    "machine_busy_s": 1360.3,
+    "machine_cpus": 208
+   },
+   "journal": {
+    "seconds": 53.344216913,
+    "steppers": {
+     "moshi": {
+      "batches": 470,
+      "rows": {
+       "p50": 64.0,
+       "p95": 64.0,
+       "p99": 64.0,
+       "max": 64.0
+      },
+      "seconds": {
+       "p50": 0.020840028,
+       "p95": 0.022915886,
+       "p99": 0.023245679,
+       "max": 0.023574189
+      }
+     },
+     "mimi_enc": {
+      "batches": 465,
+      "rows": {
+       "p50": 64.0,
+       "p95": 64.0,
+       "p99": 64.0,
+       "max": 64.0
+      },
+      "seconds": {
+       "p50": 0.006719776,
+       "p95": 0.008258727,
+       "p99": 0.009088851,
+       "max": 0.010214979
+      }
+     },
+     "mimi_dec": {
+      "batches": 465,
+      "rows": {
+       "p50": 64.0,
+       "p95": 64.0,
+       "p99": 64.0,
+       "max": 64.0
+      },
+      "seconds": {
+       "p50": 0.006160032,
+       "p95": 0.007591144,
+       "p99": 0.008292867,
+       "max": 0.008765068
+      }
+     }
+    },
+    "given_to_made": {
+     "moshi.text": {
+      "p50": 0.029949121,
+      "p95": 0.056149522,
+      "p99": 0.056997881,
+      "max": 0.058345637
+     },
+     "mimi_dec.pcm": {
+      "p50": 0.037445611,
+      "p95": 0.06375145,
+      "p99": 0.065356368,
+      "max": 0.066786146
+     }
+    },
+    "slow": [],
+    "slow_steps": 0,
+    "collector": {
+     "pauses": 1,
+     "seconds": {
+      "p50": 0.070449904,
+      "p95": 0.070449904,
+      "p99": 0.070449904,
+      "max": 0.070449904
+     },
+     "by_generation": {
+      "2": 1
+     }
+    },
+    "cpu_seconds": {
+     "MainThread": 14.84,
+     "cesium-cuda": 12.37,
+     "cesium-mimi_dec": 2.92,
+     "cesium-engine": 0.75
+    },
+    "allocator": {
+     "num_device_alloc": 346,
+     "num_alloc_retries": 0,
+     "num_ooms": 0
+    }
+   }
+  }
+ },
+ "cesium, 2 drivers": {
+  "64": {
+   "sessions": 64,
+   "ok": 64,
+   "errors": [],
+   "client_rtf_p50": 0.9996208408410894,
+   "stream_rtf_p50": 1.0000782578158143,
+   "stream_rtf_max": 1.0000948229488578,
+   "drift_ms_max": 2.420224418202948,
+   "steady_stalled": 0,
+   "steady_stall_ms": 0.0,
+   "strict_stalled": 0,
+   "realtime_sessions": 64,
+   "ttfp_ms_p50": 75.5773950368166,
+   "ttfp_ms_max": 123.8865319173783,
+   "first_text_ms_p50": 427.01166309416294,
+   "frames": 25600,
+   "latency_ms": {
+    "p50": 75.59241983108222,
+    "p90": 115.83924596197903,
+    "p99": 118.81736712530255
+   },
+   "latency_ms_max": 123.77822399139404,
+   "late_frames": 12800
+  }
+ },
+ "cesium, 4 drivers": {
+  "128": {
+   "sessions": 128,
+   "ok": 128,
+   "errors": [],
+   "client_rtf_p50": 1.0009150565310847,
+   "stream_rtf_p50": 1.0002490890317666,
+   "stream_rtf_max": 1.0094780358560458,
+   "drift_ms_max": 241.87195172153343,
+   "steady_stalled": 1,
+   "steady_stall_ms": 7.4255079962313175,
+   "strict_stalled": 10,
+   "realtime_sessions": 126,
+   "ttfp_ms_p50": 100.68330401554704,
+   "ttfp_ms_max": 137.9208790604025,
+   "first_text_ms_p50": 372.111895121634,
+   "frames": 51170,
+   "latency_ms": {
+    "p50": 100.94069805927575,
+    "p90": 134.98931005597115,
+    "p99": 288.1034698802978
+   },
+   "latency_ms_max": 319.2662720102817,
+   "late_frames": 40026,
+   "journal": {
+    "seconds": 53.242111571,
+    "steppers": {
+     "moshi": {
+      "batches": 542,
+      "rows": {
+       "p50": 128.0,
+       "p95": 128.0,
+       "p99": 128.0,
+       "max": 128.0
+      },
+      "seconds": {
+       "p50": 0.031776062,
+       "p95": 0.036701261,
+       "p99": 0.038454656,
+       "max": 0.039785837
+      }
+     },
+     "mimi_enc": {
+      "batches": 530,
+      "rows": {
+       "p50": 128.0,
+       "p95": 128.0,
+       "p99": 128.0,
+       "max": 128.0
+      },
+      "seconds": {
+       "p50": 0.007236697,
+       "p95": 0.008323156,
+       "p99": 0.009267101,
+       "max": 0.013000352
+      }
+     },
+     "mimi_dec": {
+      "batches": 532,
+      "rows": {
+       "p50": 128.0,
+       "p95": 128.0,
+       "p99": 128.0,
+       "max": 128.0
+      },
+      "seconds": {
+       "p50": 0.006809675,
+       "p95": 0.008544811,
+       "p99": 0.009885451,
+       "max": 0.016976599
+      }
+     }
+    },
+    "given_to_made": {
+     "moshi.text": {
+      "p50": 0.042371222,
+      "p95": 0.055355292,
+      "p99": 0.063538286,
+      "max": 0.090216819
+     },
+     "mimi_dec.pcm": {
+      "p50": 0.050830955,
+      "p95": 0.063550462,
+      "p99": 0.072510959,
+      "max": 0.101144502
+     }
+    },
+    "slow": [
+     {
+      "stepper": "mimi_dec",
+      "at": 23.379,
+      "seconds": 0.017,
+      "rows": 96,
+      "collecting": 0.0
+     },
+     {
+      "stepper": "mimi_dec",
+      "at": 28.578,
+      "seconds": 0.0168,
+      "rows": 96,
+      "collecting": 0.0
+     }
+    ],
+    "slow_steps": 2,
+    "collector": {
+     "pauses": 1,
+     "seconds": {
+      "p50": 0.182065731,
+      "p95": 0.182065731,
+      "p99": 0.182065731,
+      "max": 0.182065731
+     },
+     "by_generation": {
+      "2": 1
+     }
+    },
+    "cpu_seconds": {
+     "MainThread": 6.65,
+     "cesium-cuda": 16.68,
+     "cesium-mimi_dec": 2.9,
+     "cesium-engine": 0.75
+    },
+    "allocator": {
+     "num_device_alloc": 4,
+     "num_alloc_retries": 0,
+     "num_ooms": 0
+    }
+   }
+  }
+ }
+}
