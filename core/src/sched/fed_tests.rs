@@ -1857,6 +1857,34 @@ fn a_batch_of_positions_takes_what_the_program_that_runs_it_takes() {
     call(&mut s, 2).unwrap();
 }
 
+#[test]
+fn a_batch_is_cut_for_what_all_of_the_rest_costs_and_not_one_row() {
+    let (mut s, _, _) = calls();
+    s.steppers[1].spec.position_rows = vec![1, 4, 8];
+    let positions = |rows: u64| Resource {
+        rows,
+        tokens: rows,
+        tokens_ctx: 6 * rows,
+        state_bytes: 0,
+    };
+    // A program costs 10 ms and 5 a row it holds, whatever is in it: one row 15 ms, four 30, eight 50.
+    for _ in 0..8 {
+        for k in 1..=8u64 {
+            let ran_as = s.steppers[1].as_run(positions(k));
+            s.steppers[1].cost.update(ran_as, 0.010 + 0.005 * ran_as.rows as f64);
+        }
+    }
+    let seven = vec![positions(1); 7];
+    let now = 1_000_000_000;
+    // Seven rows run as the program of eight, 50 ms, due in 45: 5 ms late.  Cut after four (30 ms, on
+    // time), the three left run as the program of four, 30 ms more, and are 15 ms later than together:
+    // 10 ms of waiting to save 5.  They stay together.  Weighed against one row (15 ms) the cut had
+    // looked free.
+    assert_eq!(s.cut(1, &seven, now + 45_000_000, now), 7);
+    // Due in 35, 15 ms late: cut, and the three wait the 10.
+    assert_eq!(s.cut(1, &seven, now + 35_000_000, now), 4);
+}
+
 /// `calls`, on a model that runs chunks of prompts apart, two rows at most, in programs of 2, 4 and 8
 /// tokens; and a session with `tokens` of prompt and no clock.
 #[allow(clippy::type_complexity)]
