@@ -430,9 +430,9 @@ def test_a_call_heard_as_it_comes_is_its_whole_frames():
     frame = 3840
     mic = Mic(frame)
     mic.push(b"\1" * (frame // 2))
-    assert mic.whole() == [] and len(mic.pcm) == frame // 2
+    assert mic.arrived() == [] and len(mic.pcm) == frame // 2
     mic.push(b"\2" * (2 * frame))
-    assert mic.whole() == [b"\1" * (frame // 2) + b"\2" * (frame // 2), b"\2" * frame]
+    assert mic.arrived() == [b"\1" * (frame // 2) + b"\2" * (frame // 2), b"\2" * frame]
     assert len(mic.pcm) == frame // 2 and mic.heard == 2 and mic.silence == 0
 
 

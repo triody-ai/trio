@@ -268,7 +268,7 @@ class Line:
             return
         self.mic.push(pcm)
         if server.ingress == "arrival":
-            if frames := self.mic.whole():
+            if frames := self.mic.arrived():
                 given = [(call.id, self.source, [(("bytes", f), 1) for f in frames])]
                 for session, (start, slipped) in server.engine.append_all(given, at=time.monotonic()):
                     if (held := server.held.get(session)) is not None:
@@ -460,7 +460,7 @@ class Mic:
         self.whole = self.whole if len(self.pcm) >= self.frame else None
         return pcm, moved
 
-    def whole(self) -> list[bytes]:
+    def arrived(self) -> list[bytes]:
         """The whole frames come, taken as they are: no beat, no silence, nothing let go (`Server.ingress`)."""
         n = len(self.pcm) // self.frame * self.frame
         frames = [bytes(self.pcm[i : i + self.frame]) for i in range(0, n, self.frame)]
