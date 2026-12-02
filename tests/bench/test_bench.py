@@ -220,6 +220,10 @@ def test_replay_is_the_run_again(benched):
     assert len({r.session for r in many}) == 16 and len(many) == 16 * 6
     fast = replay(journal, sessions=16, pattern=1, cost={"lm": 0.5})
     assert max(r.t for r in fast) < max(r.t for r in many)
+    greedy = replay(journal, sessions=16, pattern=1, policy={"release": "greedy"})
+    assert greedy == replay(journal, sessions=16, pattern=1, policy={"release": "greedy"}) and len(greedy) == 16 * 6
+    late = replay(journal, sessions=16, pattern=1, jitter=0.05, seed=1)
+    assert late == replay(journal, sessions=16, pattern=1, jitter=0.05, seed=1) and len(late) == 16 * 6
 
 
 def test_what_a_session_samples_does_not_depend_on_its_batch(tmp_path):
