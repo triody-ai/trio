@@ -52,7 +52,7 @@ if [ "${1:-}" = submit ]; then
     mkdir -p "$snap/bench/results" && cp -r "$here/bench/results/personaplex-vs-vllm-omni" "$snap/bench/results/"
     stages=$2
     shift 2
-    cd "$snap" && qsub "$@" -v "REPO=$snap,OUT=$here/bench/results/osdi27/a,STAGES=$stages,GATHER=${GATHER:-},GATE=${GATE:-},CALL_S=${CALL_S:-},CS_SESSIONS=${CS_SESSIONS:-},PHASE_N=${PHASE_N:-},NODOOR_N=${NODOOR_N:-},NODOOR=${NODOOR:-},NODOOR_P=${NODOOR_P:-},NODOOR_R=${NODOOR_R:-},REAL=${REAL:-},REAL_HOLD_N=${REAL_HOLD_N:-},REAL_GREEDY_N=${REAL_GREEDY_N:-}" scripts/hpc_osdi27.sh
+    cd "$snap" && qsub "$@" -v "REPO=$snap,OUT=$here/bench/results/osdi27/a,STAGES=$stages,GATHER=${GATHER:-},GATE=${GATE:-},CALL_S=${CALL_S:-},CS_SESSIONS=${CS_SESSIONS:-},PHASE_N=${PHASE_N:-},NODOOR_N=${NODOOR_N:-},NODOOR=${NODOOR:-},NODOOR_P=${NODOOR_P:-},NODOOR_R=${NODOOR_R:-},REAL=${REAL:-},REAL_HOLD_N=${REAL_HOLD_N:-},REAL_GREEDY_N=${REAL_GREEDY_N:-},ABLATE=${ABLATE:-},ABLATE_N=${ABLATE_N:-},ABLATE_OPEN_N=${ABLATE_OPEN_N:-},CALIBRATE=${CALIBRATE:-}" scripts/hpc_osdi27.sh
     echo "snapshot $snap"
     exit
 fi
@@ -93,6 +93,13 @@ NODOOR_N=${NODOOR_N:-192 224 256 288} NODOOR=${NODOOR:-nodoor}  # its levels, an
 NODOOR_P=${NODOOR_P:-0 40 80} NODOOR_R=${NODOOR_R:-1 2}  # its phases and repeats: a phase never reaches the scheduler (the server keeps one beat), so one does
 REAL=${REAL:-real}  # where cesium's runs of `real` go: another directory for a change of cesium, read beside the first
 REAL_HOLD_N=${REAL_HOLD_N:-128 192 224 256 288 320} REAL_GREEDY_N=${REAL_GREEDY_N:-64 96 128 160 192 224 256}  # the levels of its two climbs; - skips one
+# `ablate`: one mechanism changed at a time on one server, each variant its knee.  A variant is the way frames
+# reach the engine (beat: every call's on the one beat; arrival: each as it comes, on its call's own phase), how
+# batches go (hold, greedy, fifo: each stepper a queue, window: a fixed 40 ms after a stepper's first step), and
+# with -open the door's foresight off.  ABLATE_N: the climb; ABLATE_OPEN_N: the levels of an -open variant, once
+# each and twice more (past capacity there is no knee, only what an admitted call goes through).
+ABLATE=${ABLATE:-beat-hold beat-greedy beat-fifo arrival-greedy arrival-hold arrival-window beat-hold-open}
+ABLATE_N=${ABLATE_N:-96 128 160 192} ABLATE_OPEN_N=${ABLATE_OPEN_N:-192 224}
 RUN=run PHASE=80  # how knee runs a level (`real`: under a steady load), and the phase spread of that load
 CS_TOP=${CS_TOP:-176 192}   # past the 160 of an H100: what a bigger card holds, once each
 CS_MEM=${CS_MEM:-0.87}
@@ -441,6 +448,22 @@ stage_nodoor() {  # hold and greedy with the door's foresight off, at $NODOOR_N 
     PHASE=80
 }
 
+stage_ablate() {
+    local m=http://127.0.0.1:$CS_PORT/metrics v ingress release rest window open n r
+    for v in $ABLATE; do
+        ingress=${v%%-*} rest=${v#*-} release=${rest%%-*} window= open=false
+        [ "$release" = window ] && window=', "window_ms": 40'
+        [[ $rest == *-open ]] && open=true
+        policy "{\"ingress\": \"$ingress\", \"release\": \"$release\", \"admit_late\": $open$window}"
+        if [ "$open" = true ]; then
+            for n in $ABLATE_OPEN_N; do for r in 1 2; do real ablate "$v" "${CS[@]}" $CS_PID $m $n $r; done; done
+        else
+            RUN=real knee ablate "$v" "${CS[@]}" $CS_PID $m $ABLATE_N
+        fi
+    done
+    policy '{"ingress": "beat", "release": "hold", "admit_late": false}'
+}
+
 stage_l4_cesium() {
     local m=http://127.0.0.1:$CS_PORT/metrics x
     policy '{"release": "hold"}'
@@ -491,7 +514,7 @@ main() {
     build
     say "job $JOB on $NODE ($GPU): stages $STAGES; cesium $CS_COMMIT, vllm-omni $VO_COMMIT; ${CLAMP[*]:-no uclamp}"
     has() { [[ " $STAGES " == *" $1 "* ]]; }
-    if has l0x || has l0 || has l1 || has l3 || has l4 || has card || has real || has phase || has nodoor; then
+    if has l0x || has l0 || has l1 || has l3 || has l4 || has card || has real || has phase || has nodoor || has ablate; then
         cesium_up "$CS_SESSIONS" "$CS_MEM" "$CALL_S" || exit 6
         if has l0x; then stage_l0x; fi
         if has l0; then stage_l0 || { down $CS_PID; exit 5; }; fi
@@ -499,6 +522,7 @@ main() {
         has real && stage_real_cesium
         has phase && stage_phase
         has nodoor && stage_nodoor
+        has ablate && stage_ablate
         has card && stage_card_cesium
         has l3 && stage_l3
         has l4 && stage_l4_cesium
