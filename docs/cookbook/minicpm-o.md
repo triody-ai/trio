@@ -125,8 +125,9 @@ time over sockets was not measured.
 - **A long call forgets its beginning, not who it is.** The backbone
   keeps 8192 positions of a call. A second is about fifteen of them by
   voice and about eighty with a frame: some nine minutes by voice, a
-  minute and a half with the camera on. Past that it goes on with the last
-  8192 and, before them, its system prompt and its voice, which it keeps.
+  minute and a half with the camera on. Past that it goes on with its
+  system prompt and its voice, which it keeps, and the latest positions of
+  the 8192 they leave.
   What was said earlier in the call it no longer has.
 - The playground's call page and the LiveKit plugin read the line's rates,
   show the model a camera and ask it to stop, but have been run only

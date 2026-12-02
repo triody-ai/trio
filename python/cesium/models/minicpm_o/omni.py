@@ -37,8 +37,8 @@ class Omni(Reader):
         max_batch_size: int = 64,
         context: int = 8192,
     ):
-        """`context`: positions of the call the backbone keeps.  A call that runs past them goes on with the
-        last `context` and, before them, its prompt: who it is and the voice it answers in."""
+        """`context`: positions of the call the backbone keeps.  A call that runs past them goes on with its
+        prompt, who it is and the voice it answers in, and the latest positions of `context` the prompt leaves."""
         self.path = loader.resolve(model)
         c = loader.config(self.path)
         self.hear = hear

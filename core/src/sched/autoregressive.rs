@@ -264,14 +264,17 @@ impl Autoregressive {
         } else if spec.sliding_window > 0 {
             // The next step, at position `num_computed_tokens`, attends to the `sliding_window` positions ending
             // with its own: the pages wholly before those go back.  But for the prompt's, where they are
-            // kept: those stay at the front of the table, and the window's follow them.  A page's keys are
-            // what they were made as, wherever in the table the page is.
-            let first =
-                (self.num_computed_tokens + 1).saturating_sub(spec.sliding_window as usize) / tpp;
+            // kept: those stay at the front of the table, the window's follow them, and they are the window's
+            // own, so a call keeps no more than its window (a page of its newest at least).  A page's keys
+            // are what they were made as, wherever in the table the page is.
             let pinned = match spec.keep_prompt {
                 true => prompt_of(&self.tokens, self.generated, &self.reading).div_ceil(tpp),
                 false => 0,
             };
+            let window = (spec.sliding_window as usize)
+                .saturating_sub(pinned * tpp)
+                .max(tpp);
+            let first = (self.num_computed_tokens + 1).saturating_sub(window) / tpp;
             // Until the window has left the prompt's pages nothing has gone, and `base` is 0.
             let gone = first.saturating_sub(self.base / tpp + pinned);
             for p in self.pages.drain(pinned..pinned + gone) {

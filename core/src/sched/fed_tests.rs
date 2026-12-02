@@ -1556,9 +1556,9 @@ fn a_prompt_that_is_kept_stays_first_in_the_table_as_the_window_moves_on() {
     let l = lm_launch(&mut s, page_class).unwrap();
     s.complete(l.id, vec![StepOutput::nothing()], 0.001)
         .unwrap();
-    // The prompt is a page of two.  The step at position q attends to [q - 5, q] and to the prompt: the page
-    // after the prompt's goes back before the step at 9, the next before the step at 11, and the prompt's
-    // own never.  The table counts on from it: its length is still what `base` and `start` say.
+    // The prompt is a page of two, and of the window of six: the step at position q attends to [q - 3, q] and
+    // to the prompt.  The page after the prompt's goes back before the step at 7, the next before 9, and so on;
+    // the prompt's own never.  The table counts on from it: its length is still what `base` and `start` say.
     let (mut seen, mut first) = (Vec::new(), None);
     for i in 0..11u8 {
         s.append(1, mic, &[(Payload::Bytes(vec![i]), 1)], 0)
@@ -1581,10 +1581,12 @@ fn a_prompt_that_is_kept_stays_first_in_the_table_as_the_window_moves_on() {
         s.complete(l.id, vec![StepOutput::token(7)], 0.001).unwrap();
     }
     let bases: Vec<u64> = seen.iter().map(|&(_, b)| b).collect();
-    assert_eq!(bases, vec![0, 0, 0, 0, 0, 0, 0, 2, 2, 4, 4]);
-    // And the door owes such a call its window and its prompt: three pages, one, and the one it is writing.
+    assert_eq!(bases, vec![0, 0, 0, 0, 0, 2, 2, 4, 4, 6, 6]);
+    // And the door owes such a call its window, the prompt in it, and the page it is writing: three and one.
     let spec = s.steppers[1].spec.clone();
-    assert_eq!(kv_bound(&spec, 2, 1 << 30), Some(3 + 1 + 1));
+    assert_eq!(kv_bound(&spec, 2, 1 << 30), Some(3 + 1));
+    // A prompt that fills the window keeps a page of the newest after it.
+    assert_eq!(kv_bound(&spec, 6, 1 << 30), Some(3 + 1 + 1));
 }
 
 /// Calls: a microphone left open, an encoder a page a frame, a model that keeps a window of six
