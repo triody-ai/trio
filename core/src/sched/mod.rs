@@ -947,12 +947,14 @@ fn steady(spec: &Manifest, node: &NodeState) -> Resource {
 /// that may last only so long is read only so far back.
 fn kept(spec: &Manifest, prompt: usize, max_new: usize) -> Option<usize> {
     let window = spec.sliding_window as usize;
-    // A prompt that is kept is kept beside the window, to the page it ends in.
-    let beside = match spec.keep_prompt {
-        true => prompt.next_multiple_of(spec.tokens_per_page.max(1) as usize),
+    let tpp = spec.tokens_per_page.max(1) as usize;
+    // A prompt that is kept is kept to the page it ends in, and is in the window: what follows it is what it
+    // leaves of the window, a page at least (`Autoregressive::release`).
+    let prompt_pages = match spec.keep_prompt {
+        true => prompt.next_multiple_of(tpp),
         false => 0,
     };
-    (window > 0).then(|| (window + beside).min(prompt.saturating_add(max_new)))
+    (window > 0).then(|| window.max(prompt_pages + tpp).min(prompt.saturating_add(max_new)))
 }
 
 /// Pages of KV a node holds at most, when its stepper keeps a window of it: what it keeps (`kept`), and the

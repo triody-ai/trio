@@ -78,7 +78,8 @@ class Manifest:
     #: absolute), so a conversation's memory is bounded.
     sliding_window: int = 0
     #: With `sliding_window`: the pages of the prompt are kept when the window moves past them, first in the
-    #: step's table with the window's after them.  A call that outlasts its window still has what it was told.
+    #: step's table with the window's after them, and are of the window: the window keeps what they leave of
+    #: it.  A call that outlasts its window still has what it was told, and holds no more than its window.
     keep_prompt: bool = False
     #: A stepper that runs chunks of prompts apart from single positions, as programs of fixed sizes (a captured
     #: graph a size): a batch of chunks is at most `chunk_rows` of them, run as the smallest of `chunk_tokens`

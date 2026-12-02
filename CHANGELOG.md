@@ -11,6 +11,11 @@ on every prediction. They are what hold is measured against, on the same
 data structures. `GET /journal?save=PATH` keeps the whole journal on the
 server's disk, for a replay.
 
+A prompt kept as a call's window moves on is part of the window, not
+beside it: a call holds no more than its window. The door had owed each
+call its window and its prompt again, a sixth more for MiniCPM-o at a
+context of 3200, and let 123 calls onto an H200 that holds 144.
+
 MiniCPM-o 4.5 is served as a call: `cesium serve openbmb/MiniCPM-o-4_5`,
 behind `/v1/realtime` and `/v1/realtime/calls`. The microphone is heard a
 second at a time, with the frame the camera sent in it
