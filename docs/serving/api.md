@@ -444,7 +444,7 @@ listening: the socket closes, 1008.
 
 Nothing is asked of a client but its audio, sent as it is heard. The
 server has one frame clock for every call, and the first call on it sets
-it: a beat falls a quarter of a frame time after that call's audio came,
+it: a beat falls half a frame time after that call's audio came,
 and every frame time after. On each beat it takes a frame from each call,
 and the calls of a beat are one batch. A call found a
 little short at a beat is made up with silence rather than left out.

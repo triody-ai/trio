@@ -33,8 +33,10 @@ server's start, wherever that put it against a caller: a client whose
 frames came on its edge was in step only with a frame of silence in hand,
 heard a frame later and answered with a frame more than it sent, and
 calls that picked up together waited up to a frame time for a beat they
-had not chosen. The first call on the beat now sets it, a quarter of a
-frame time after its audio comes, as the scheduler's beat already was.
+had not chosen. The first call on the beat now sets it, half a frame time after its
+audio comes, as the scheduler's beat already was: room for the calls
+that picked up with it, which a server of sixty-four of them reads over
+more than a quarter of one.
 
 What keeps a call on time is the engine's, whoever runs it. A call's
 clock was set by the server, at each beat, and nothing is collected under
