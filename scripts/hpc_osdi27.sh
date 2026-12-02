@@ -52,7 +52,7 @@ if [ "${1:-}" = submit ]; then
     mkdir -p "$snap/bench/results" && cp -r "$here/bench/results/personaplex-vs-vllm-omni" "$snap/bench/results/"
     stages=$2
     shift 2
-    cd "$snap" && qsub "$@" -v "REPO=$snap,OUT=$here/bench/results/osdi27/a,STAGES=$stages,GATHER=${GATHER:-},GATE=${GATE:-},CALL_S=${CALL_S:-},CS_SESSIONS=${CS_SESSIONS:-},PHASE_N=${PHASE_N:-},NODOOR_N=${NODOOR_N:-},NODOOR=${NODOOR:-},NODOOR_P=${NODOOR_P:-},NODOOR_R=${NODOOR_R:-},REAL=${REAL:-}" scripts/hpc_osdi27.sh
+    cd "$snap" && qsub "$@" -v "REPO=$snap,OUT=$here/bench/results/osdi27/a,STAGES=$stages,GATHER=${GATHER:-},GATE=${GATE:-},CALL_S=${CALL_S:-},CS_SESSIONS=${CS_SESSIONS:-},PHASE_N=${PHASE_N:-},NODOOR_N=${NODOOR_N:-},NODOOR=${NODOOR:-},NODOOR_P=${NODOOR_P:-},NODOOR_R=${NODOOR_R:-},REAL=${REAL:-},REAL_HOLD_N=${REAL_HOLD_N:-},REAL_GREEDY_N=${REAL_GREEDY_N:-}" scripts/hpc_osdi27.sh
     echo "snapshot $snap"
     exit
 fi
@@ -89,6 +89,7 @@ PHASE_N=${PHASE_N:-160 224}
 NODOOR_N=${NODOOR_N:-192 224 256 288} NODOOR=${NODOOR:-nodoor}  # its levels, and the directory its runs go to
 NODOOR_P=${NODOOR_P:-0 40 80} NODOOR_R=${NODOOR_R:-1 2}  # its phases and repeats: a phase never reaches the scheduler (the server keeps one beat), so one does
 REAL=${REAL:-real}  # where cesium's runs of `real` go: another directory for a change of cesium, read beside the first
+REAL_HOLD_N=${REAL_HOLD_N:-128 192 224 256 288 320} REAL_GREEDY_N=${REAL_GREEDY_N:-64 96 128 160 192 224 256}  # the levels of its two climbs; - skips one
 RUN=run PHASE=80  # how knee runs a level (`real`: under a steady load), and the phase spread of that load
 CS_TOP=${CS_TOP:-176 192}   # past the 160 of an H100: what a bigger card holds, once each
 CS_MEM=${CS_MEM:-0.87}
@@ -386,10 +387,14 @@ real() {  # as run, under the steady load of n calls at a spread of $PHASE ms
 stage_real_cesium() {
     local m=http://127.0.0.1:$CS_PORT/metrics
     RUN=real PHASE=80
-    policy '{"release": "hold"}'
-    knee "$REAL" cesium "${CS[@]}" $CS_PID $m 128 192 224 256 288 320
-    policy '{"release": "greedy"}'
-    knee "$REAL" cesium-greedy "${CS[@]}" $CS_PID $m 64 96 128 160 192 224 256
+    if [ "$REAL_HOLD_N" != - ]; then
+        policy '{"release": "hold"}'
+        knee "$REAL" cesium "${CS[@]}" $CS_PID $m $REAL_HOLD_N
+    fi
+    if [ "$REAL_GREEDY_N" != - ]; then
+        policy '{"release": "greedy"}'
+        knee "$REAL" cesium-greedy "${CS[@]}" $CS_PID $m $REAL_GREEDY_N
+    fi
     policy '{"release": "hold"}'
     RUN=run
 }
