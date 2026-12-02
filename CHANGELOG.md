@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+How the scheduler sends batches is a value, and a server started with
+`CESIUM_JOURNAL` is told it at `POST /policy`: `hold` (what it always did
+and still does), `greedy` (a batch goes as soon as it can), `window` (a
+fixed time after a stepper first had a step) or `fifo` (every stepper a
+queue by arrival), with the guard a held batch leaves itself and a factor
+on every prediction. They are what hold is measured against, on the same
+data structures. `GET /journal?save=PATH` keeps the whole journal on the
+server's disk, for a replay.
+
 MiniCPM-o 4.5 is served as a call: `cesium serve openbmb/MiniCPM-o-4_5`,
 behind `/v1/realtime` and `/v1/realtime/calls`. The microphone is heard a
 second at a time, with the frame the camera sent in it
