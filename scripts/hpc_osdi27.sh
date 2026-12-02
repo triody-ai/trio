@@ -52,7 +52,7 @@ if [ "${1:-}" = submit ]; then
     mkdir -p "$snap/bench/results" && cp -r "$here/bench/results/personaplex-vs-vllm-omni" "$snap/bench/results/"
     stages=$2
     shift 2
-    cd "$snap" && qsub "$@" -v "REPO=$snap,OUT=$here/bench/results/osdi27/a,STAGES=$stages,GATHER=${GATHER:-},GATE=${GATE:-},CALL_S=${CALL_S:-},CS_SESSIONS=${CS_SESSIONS:-},PHASE_N=${PHASE_N:-}" scripts/hpc_osdi27.sh
+    cd "$snap" && qsub "$@" -v "REPO=$snap,OUT=$here/bench/results/osdi27/a,STAGES=$stages,GATHER=${GATHER:-},GATE=${GATE:-},CALL_S=${CALL_S:-},CS_SESSIONS=${CS_SESSIONS:-},PHASE_N=${PHASE_N:-},NODOOR_N=${NODOOR_N:-},NODOOR=${NODOOR:-}" scripts/hpc_osdi27.sh
     echo "snapshot $snap"
     exit
 fi
@@ -86,7 +86,7 @@ CALIBRATE=${CALIBRATE:-128}  # calls of the unmeasured load each server is given
 CLIP=$WORK/clip30.wav FRAMES=1000 PRE=()   # a run's microphone, its frames at most, and the wrapper's own arguments
 CS_SESSIONS=${CS_SESSIONS:-192}
 PHASE_N=${PHASE_N:-160 224}
-NODOOR_N=${NODOOR_N:-192 224 256 288}
+NODOOR_N=${NODOOR_N:-192 224 256 288} NODOOR=${NODOOR:-nodoor}  # its levels, and the directory its runs go to
 RUN=run PHASE=80  # how knee runs a level (`real`: under a steady load), and the phase spread of that load
 CS_TOP=${CS_TOP:-176 192}   # past the 160 of an H100: what a bigger card holds, once each
 CS_MEM=${CS_MEM:-0.87}
@@ -421,9 +421,9 @@ stage_nodoor() {  # hold and greedy with the door's foresight off, at $NODOOR_N 
         for p in 0 40 80; do
             PHASE=$p
             policy '{"release": "hold", "admit_late": true}'
-            for r in 1 2; do real nodoor cesium-p$p "${CS[@]}" $CS_PID $m $n $r; done
+            for r in 1 2; do real "$NODOOR" cesium-p$p "${CS[@]}" $CS_PID $m $n $r; done
             policy '{"release": "greedy", "admit_late": true}'
-            for r in 1 2; do real nodoor cesium-greedy-p$p "${CS[@]}" $CS_PID $m $n $r; done
+            for r in 1 2; do real "$NODOOR" cesium-greedy-p$p "${CS[@]}" $CS_PID $m $n $r; done
         done
     done
     policy '{"release": "hold", "admit_late": false}'
