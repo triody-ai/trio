@@ -651,7 +651,9 @@ def run(a) -> None:
     assert seconds <= len(call["heard"]), f"the call written down is {len(call['heard'])} seconds"
     questions = like.get("questions") or [(k * period + 1.0, k * period + 1.0) for k in range(int(seconds // period))]
     t0 = time.perf_counter()
-    engine, p, omni, speech, prompt, ear = served(a, call, dtype, max(levels))
+    # The server is made for the calls it lets in, not the calls that come: a slot of the ear and a turn of the
+    # flow are a call's whether it was let in or not (`--slots`).
+    engine, p, omni, speech, prompt, ear = served(a, call, dtype, min(max(levels), a.slots or max(levels)))
     startup = time.perf_counter() - t0
     policy = engine.policy(**json.loads(a.policy)) if a.policy else engine.policy()
     slices = (
@@ -728,6 +730,7 @@ def main() -> None:
         s.add_argument("--flow-dtype", default="float32", choices=["float32", "float16", "bfloat16"])
         s.add_argument("--flow-rows", type=int, default=64, help="the most turns the flow speaks as one batch")
         s.add_argument("--memory", type=float, default=0.9, help="the arena's share of the device")
+        s.add_argument("--slots", type=int, help="the most calls the server is made for, of all that come")
         s.add_argument(
             "--mic", type=Path, help="the call's microphone, PCM16 at 16 kHz with no header: heard by cesium's ear"
         )
