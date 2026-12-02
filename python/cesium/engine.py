@@ -427,6 +427,15 @@ class Engine:
             self.callbacks.pop(session, None)
             self._end(session)
 
+    def policy(self, **change) -> dict:
+        """How the scheduler sends batches (`PyScheduler.set_policy`), changed by what is given, from the next
+        tick on; and what it is now.  What it held back was held by the policy before, so it is asked again."""
+        with self.wake:
+            if change:
+                self.core.set_policy(**change)
+                self.wake.notify()
+            return self.core.policy()
+
     def recount(self) -> None:
         """Count from here: what came before (a server warming itself) is not what it served."""
         with self.lock:

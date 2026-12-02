@@ -92,12 +92,15 @@ class Journal:
         return dict(enumerate(getattr(a[0], "name", a[0]) for name, a, _ in self.setup if name == "register"))
 
     def save(self, path: str) -> None:
+        """The run, and the policy it was sent by when saved (`PyScheduler.policy`): a replay starts from it."""
+        kept = {k: getattr(self, k) for k in ("new", "setup", "workers", "inputs", "steps", "outputs", "pauses")}
         with open(path, "wb") as f:
-            pickle.dump({k: getattr(self, k) for k in ("new", "setup", "workers", "inputs", "steps", "outputs")}, f)
+            pickle.dump({**kept, "policy": self.core.policy() if self.core is not None else None}, f)
 
     @classmethod
     def load(cls, path: str) -> Journal:
         j = cls(None)
+        j.policy = None  # a journal kept before policies were
         with open(path, "rb") as f:
             vars(j).update(pickle.load(f))
         return j
