@@ -422,6 +422,20 @@ def test_a_call_is_cut_to_the_servers_beat():
     assert sent.heard + len(sent.rest()) == 3 and not sent.pcm
 
 
+def test_a_call_heard_as_it_comes_is_its_whole_frames():
+    """Without the beat (`Server.ingress` "arrival", an ablation): each frame goes as soon as it is whole, none
+    made up with silence, and what is short of a frame waits for the rest of it."""
+    from cesium.calls import Mic
+
+    frame = 3840
+    mic = Mic(frame)
+    mic.push(b"\1" * (frame // 2))
+    assert mic.whole() == [] and len(mic.pcm) == frame // 2
+    mic.push(b"\2" * (2 * frame))
+    assert mic.whole() == [b"\1" * (frame // 2) + b"\2" * (frame // 2), b"\2" * frame]
+    assert len(mic.pcm) == frame // 2 and mic.heard == 2 and mic.silence == 0
+
+
 def test_a_call_keeps_step_through_packets_that_do_not():
     """What the beat does when the network is late.  Short by a message: the frame is made up with silence, the
     call does not miss the beat, and what was late is its margin from then on.  A burst after a missed beat: the

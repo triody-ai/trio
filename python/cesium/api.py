@@ -491,14 +491,19 @@ async def images(server: Server, request: Request):
 
 async def policy(server: Server, request: Request):
     """GET: how the scheduler sends batches.  POST {"release": "hold" | "greedy" | "fifo" | "window",
-    "window_ms", "guard_ms", "scale", "admit_late"}: send them so from the next tick, and the policy as it now
-    is.  Only on a server started with CESIUM_JOURNAL set: a policy but the default is something to measure, not
-    to serve by."""
+    "window_ms", "guard_ms", "scale", "admit_late", "ingress": "beat" | "arrival"}: send them so from the next
+    tick (and take the calls that open from now so: `Server.ingress`), and the policy as it now is.  Only on a
+    server started with CESIUM_JOURNAL set: a policy but the default is something to measure, not to serve by."""
     change = await front.body(request) if request.method == "POST" else {}
+    ingress = change.pop("ingress", server.ingress)
+    if ingress not in ("beat", "arrival"):
+        return refuse(f'ingress is "beat" or "arrival", not {ingress!r}')
     try:
-        return JSONResponse(server.engine.policy(**change))
+        now = server.engine.policy(**change)
     except (TypeError, ValueError) as e:
         return refuse(str(e))
+    server.ingress = ingress
+    return JSONResponse({**now, "ingress": ingress})
 
 
 async def journal(server: Server, request: Request):

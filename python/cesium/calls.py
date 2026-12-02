@@ -267,6 +267,13 @@ class Line:
         if call is None or not call.open:
             return
         self.mic.push(pcm)
+        if server.ingress == "arrival":
+            if frames := self.mic.whole():
+                given = [(call.id, self.source, [(("bytes", f), 1) for f in frames])]
+                for session, (start, slipped) in server.engine.append_all(given, at=time.monotonic()):
+                    if (held := server.held.get(session)) is not None:
+                        held.dated(start, slipped)
+            return
         if call.id not in server.mics:  # the beat takes it from here
             server.mics[call.id] = self.mic
             if server.beating is None:
@@ -452,6 +459,14 @@ class Mic:
             self.early, self.told = None, min(self.told, 0)  # a beat that moved the call says nothing of its phase
         self.whole = self.whole if len(self.pcm) >= self.frame else None
         return pcm, moved
+
+    def whole(self) -> list[bytes]:
+        """The whole frames come, taken as they are: no beat, no silence, nothing let go (`Server.ingress`)."""
+        n = len(self.pcm) // self.frame * self.frame
+        frames = [bytes(self.pcm[i : i + self.frame]) for i in range(0, n, self.frame)]
+        del self.pcm[:n]
+        self.heard += len(frames)
+        return frames
 
     def rest(self) -> list[bytes]:
         """The whole frames left, when the call is over, less what silence its frames were made up with: a call
