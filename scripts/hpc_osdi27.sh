@@ -7,7 +7,11 @@
 #PBS -l walltime=02:00:00
 # The OSDI '27 evaluation of PersonaPlex (plan/OSDI27-EVAL.md, line A), on NUS Hopper, a level at a time.
 #
-#   qsub -q interactive -v STAGES="l0 l1" scripts/hpc_osdi27.sh
+#   scripts/hpc_osdi27.sh submit "l2long l3" [qsub args...]    # a copy of the tree now, and the job run on it
+#
+# A job runs on a copy (snapshot) of the tree: its core is built into the copy and put first on PYTHONPATH, so
+# that a job submitted later, or the tree changing, is not what a running server is made of.  Results go to the
+# repository the copy was made from (OUT).
 #
 # The environments are scripts/pod_personaplex_vs_vllm_omni.sh's, made once on the login node under $WORK
 # (vLLM-Omni at the head of #8329 and its lock, cesium by bench/results/personaplex-vs-vllm-omni/cesium.lock),
@@ -21,8 +25,28 @@
 #   l0  cesium at 1, 64, 128: the driver's lag, and that 64 holds.  Not held: the job stops (GATE=0 goes on).
 #   l1  the headline: cesium 32, 96, 128 x3, 144 x3, 160, and $CS_TOP; `greedy` (no hold) climbed to its knee, the knee and
 #       the level past it three times each; vLLM-Omni's tuned deploy 1, 32, 48, 80, 96 and 64, 72 three times.
+#   l2long   calls of 200 s, where memory decides: vLLM-Omni 32, 48 and its knee again; cesium asked for 96 with
+#            the door owing each call 200 s, twice.  The packets say what each let in and kept.
+#   l2gather vLLM-Omni's batching knobs (P6, $GATHER: one deploy yaml each) at 72 and 88; the best of them at 48,
+#            64, 72, 80, 96 and its knee three times.  `gather.txt` names the best.
+#   l3  cesium's mechanism, on one server: a fixed window, the guard, predictions made wrong, frames sent late;
+#       calls of 30 s and 5 s of drain, each twice (L3 of the plan).
+#   l4  real arrivals ($TABLES, scripts/osdi27_arrivals.py, 5 minutes each): cesium at mean 96, 128, 192;
+#       greedy 64, 128; vLLM-Omni's best deploy 48, 64, 96.
+#   card the headline on another card: cesium 64, 128, 160, 192, its knee three times; vLLM-Omni 64, 80, 96.
 set -uo pipefail
 S=/scratch/kyriecai
+if [ "${1:-}" = submit ]; then
+    here=$(cd "$(dirname "$0")/.." && pwd)
+    snap=$S/osdi27/snap/a-$(date +%m%d-%H%M%S)
+    mkdir -p "$snap" && rsync -a --exclude .claude --exclude '.*_cache' --exclude '*.so' --exclude bench/results "$here/" "$snap/" || exit 1
+    mkdir -p "$snap/bench/results" && cp -r "$here/bench/results/personaplex-vs-vllm-omni" "$snap/bench/results/"
+    stages=$2
+    shift 2
+    cd "$snap" && qsub "$@" -v "REPO=$snap,OUT=$here/bench/results/osdi27/a,STAGES=$stages,GATHER=${GATHER:-}" scripts/hpc_osdi27.sh
+    echo "snapshot $snap"
+    exit
+fi
 REPO=${REPO:-$HOME/code/cesium}
 export WORK=${WORK:-$S/osdi27}
 cd "$REPO" || exit 9
@@ -40,6 +64,7 @@ LINE=${LINE:-a}
 OUT=${OUT:-$REPO/bench/results/osdi27/$LINE}
 RAW=${RAW:-/scratch/Projects/CFP-05/CFP05-SF-183/kyriecai/osdi27-raw/$LINE}
 DRAIN=${DRAIN:-20}
+CLIP=$WORK/clip30.wav FRAMES=1000 PRE=()   # a run's microphone, its frames at most, and the wrapper's own arguments
 CS_SESSIONS=${CS_SESSIONS:-192}
 CS_TOP=${CS_TOP:-176 192}   # past the 160 of an H100: what a bigger card holds, once each
 CS_MEM=${CS_MEM:-0.87}
@@ -66,8 +91,12 @@ environment() {  # what the job ran on, once a job
     sha256sum "$WORK/clip30.wav" > "$e/clip.sha256"
 }
 
-build() {  # the Rust core as the working tree has it
-    uv pip install -q --python "$CS_ENV/bin/python" --no-build-isolation --no-deps -e "$REPO" || { say "cesium build FAILED"; exit 8; }
+build() {  # the Rust core as this tree has it, into this tree, first on the path
+    (cd "$REPO" && cargo build -q --release -p cesium-core --features python) || { say "cesium build FAILED"; exit 8; }
+    cp "$CARGO_TARGET_DIR/release/libcesium_core.so" "$REPO/python/cesium/_core.abi3.so.new" \
+        && mv "$REPO/python/cesium/_core.abi3.so.new" "$REPO/python/cesium/_core.abi3.so" || exit 8
+    export PYTHONPATH=$REPO/python
+    "$CS_ENV/bin/python" -c "import cesium; assert cesium.__file__.startswith('$REPO'), cesium.__file__" || exit 8
 }
 
 # A run: N calls of the driver against the server at $url, written to $OUT/<stage>/<system>/n<N>-r<R>.
@@ -86,8 +115,8 @@ run() {  # stage system wire url pid metrics n r
     ( while sleep 1; do echo "$(date +%s.%N)"; curl -s "$metrics"; done ) > "$raw/metrics-1s.txt" 2>/dev/null &
     local scrape=$!
     "${CLAMP[@]}" "$VO_ENV/bin/python" scripts/personaplex_load.py --driver "$DRIVER" --wire "$wire" \
-        --per-driver "$PER_DRIVER" -- --url "$url" --model "$M" --input-wav "$WORK/clip30.wav" --sessions "$n" \
-        --drain-s "$DRAIN" --output-dir "$raw" --server-hardware "$GPU, NUS Hopper $NODE" \
+        --per-driver "$PER_DRIVER" "${PRE[@]}" -- --url "$url" --model "$M" --input-wav "$CLIP" --sessions "$n" \
+        --load-frames "$FRAMES" --drain-s "$DRAIN" --output-dir "$raw" --server-hardware "$GPU, NUS Hopper $NODE" \
         --server-revision "$system" > "$raw/driver.json" 2> "$d/driver.err"
     kill $smi $scrape 2>/dev/null
     cpu "$pid" "$raw/cpu-after.json"
@@ -223,26 +252,140 @@ stage_l1_vllm() {
     for n in 64 72; do for r in 1 2 3; do run l1 vllm-omni "${VOW[@]}" $VO_PID $m $n $r; done; done
 }
 
+stage_l2long_cesium() {  # the door owes every call 200 s
+    CLIP=$WORK/clip200.wav FRAMES=2600
+    for r in 1 2; do run l2long cesium "${CS[@]}" $CS_PID http://127.0.0.1:8000/metrics 96 $r; done
+    CLIP=$WORK/clip30.wav FRAMES=1000
+}
+
+stage_l2long_vllm() {
+    local m=http://127.0.0.1:8099/metrics h=0 n
+    CLIP=$WORK/clip200.wav FRAMES=2600
+    for n in 32 48 64 80; do
+        run l2long vllm-omni "${VOW[@]}" $VO_PID $m $n 1
+        held l2long vllm-omni $n 1 && h=$n || break
+    done
+    [ $h -gt 0 ] && run l2long vllm-omni "${VOW[@]}" $VO_PID $m $h 2
+    CLIP=$WORK/clip30.wav FRAMES=1000
+}
+
+stage_l3() {  # one server, its policy switched; calls of 30 s and 5 s of drain, each twice
+    local m=http://127.0.0.1:8000/metrics d=$DRAIN w g x j n r
+    DRAIN=5
+    for w in 10 20 40 60; do
+        policy "{\"release\": \"window\", \"window_ms\": $w}"
+        for n in 112 128; do for r in 1 2; do run l3 cesium-window$w "${CS[@]}" $CS_PID $m $n $r; done; done
+    done
+    for g in 0 2 4 16 32; do
+        policy "{\"release\": \"hold\", \"guard_ms\": $g}"
+        for n in 112 128; do for r in 1 2; do run l3 cesium-guard$g "${CS[@]}" $CS_PID $m $n $r; done; done
+    done
+    for x in 0.7 1.3; do
+        policy "{\"release\": \"hold\", \"guard_ms\": 8, \"scale\": $x}"
+        for r in 1 2; do run l3 cesium-scale$x "${CS[@]}" $CS_PID $m 128 $r; done
+    done
+    policy '{"release": "hold", "guard_ms": 8, "scale": 1.0}'
+    for j in 5 10 20; do
+        PRE=(--jitter-ms $j --seed 1)
+        for r in 1 2; do run l3 cesium-jitter$j "${CS[@]}" $CS_PID $m 128 $r; done
+    done
+    PRE=()
+    DRAIN=$d
+}
+
+table() {  # mean: the arrival table every system is driven by at that mean, made once
+    local t=$OUT/../workload/arrivals-$1.json
+    mkdir -p "$(dirname "$t")"
+    [ -f "$t" ] || "$CS_ENV/bin/python" scripts/osdi27_arrivals.py --mean "$1" --minutes 5 --seed 1 > "$t"
+    echo "$t"
+}
+
+arrive() {  # stage system wire url pid metrics mean: one run driven by the table of that mean
+    local t; t=$(table "$7")
+    local n; n=$("$CS_ENV/bin/python" -c "import json;print(len(json.load(open('$t'))['calls']))")
+    local d=$DRAIN
+    CLIP=$WORK/clip240.wav FRAMES=3100 DRAIN=5 PRE=(--arrivals "$t")
+    run "$1" "$2-mean$7" "$3" "$4" "$5" "$6" "$n" 1
+    CLIP=$WORK/clip30.wav FRAMES=1000 DRAIN=$d PRE=()
+}
+
+stage_l4_cesium() {
+    local m=http://127.0.0.1:8000/metrics x
+    policy '{"release": "hold"}'
+    for x in 96 128 192; do arrive l4 cesium "${CS[@]}" $CS_PID $m $x; done
+    policy '{"release": "greedy"}'
+    for x in 64 128; do arrive l4 cesium-greedy "${CS[@]}" $CS_PID $m $x; done
+    policy '{"release": "hold"}'
+}
+
+stage_l4_vllm() {
+    local m=http://127.0.0.1:8099/metrics x
+    for x in 48 64 96; do arrive l4 vllm-omni "${VOW[@]}" $VO_PID $m $x; done
+}
+
+stage_card_cesium() {
+    policy '{"release": "hold"}'
+    knee card cesium "${CS[@]}" $CS_PID http://127.0.0.1:8000/metrics 64 128 160 192
+}
+
+stage_card_vllm() {
+    knee card vllm-omni "${VOW[@]}" $VO_PID http://127.0.0.1:8099/metrics 64 80 96
+}
+
+stage_l2gather() {  # each deploy of $GATHER on a server of its own: 72 and 88; the best, its whole climb
+    local m=http://127.0.0.1:8099/metrics y best= most=-1 k
+    for y in $GATHER; do
+        k=$(basename "$y" .yaml)
+        vllm_up "$y" || continue
+        for n in 72 88; do run l2gather vllm-omni-$k "${VOW[@]}" $VO_PID $m $n 1; done
+        down $VO_PID
+        local got; got=$("$CS_ENV/bin/python" -c "
+import json
+print(sum(json.load(open('$OUT/l2gather/vllm-omni-$k/n%d-r1/summary.json' % n))['real'] for n in (72, 88)))" 2>/dev/null || echo 0)
+        say "l2gather: $k keeps $got calls of 72 + 88"
+        [ "$got" -gt "$most" ] && { most=$got; best=$y; }
+    done
+    [ -n "$best" ] || return 1
+    echo "$best" > "$OUT/l2gather/gather.txt"
+    k=$(basename "$best" .yaml)
+    vllm_up "$best" || return 1
+    knee l2gather vllm-omni-$k-best "${VOW[@]}" $VO_PID $m 48 64 72 80 96
+    down $VO_PID
+}
+
 main() {
     M=$(model)
     environment
     build
     say "job $JOB on $NODE ($GPU): stages $STAGES; cesium $CS_COMMIT, vllm-omni $VO_COMMIT; ${CLAMP[*]:-no uclamp}"
-    local want_cs=0 want_vo=0
-    for s in $STAGES; do case $s in l0|l1) want_cs=1 ;; esac; case $s in l1) want_vo=1 ;; esac; done
-    if [ $want_cs = 1 ]; then
+    has() { [[ " $STAGES " == *" $1 "* ]]; }
+    if has l0 || has l1 || has l3 || has l4 || has card; then
         cesium_up "$CS_SESSIONS" "$CS_MEM" "$CALL_S" || exit 6
-        for s in $STAGES; do
-            case $s in
-                l0) stage_l0 || { down $CS_PID; exit 5; } ;;
-                l1) stage_l1_cesium ;;
-            esac
-        done
+        if has l0; then stage_l0 || { down $CS_PID; exit 5; }; fi
+        has l1 && stage_l1_cesium
+        has card && stage_card_cesium
+        has l3 && stage_l3
+        has l4 && stage_l4_cesium
         down $CS_PID
     fi
-    if [ $want_vo = 1 ]; then
+    if has l2long; then
+        cesium_up "$CS_SESSIONS" "$CS_MEM" 200 || exit 6
+        stage_l2long_cesium
+        down $CS_PID
+    fi
+    if has l1 || has l2long || has card; then
         vllm_up "$VO_YAML" || exit 6
-        stage_l1_vllm
+        has l1 && stage_l1_vllm
+        has card && stage_card_vllm
+        has l2long && stage_l2long_vllm
+        down $VO_PID
+    fi
+    has l2gather && stage_l2gather
+    if has l4; then
+        local best=$VO_YAML
+        [ -f "$OUT/l2gather/gather.txt" ] && best=$(cat "$OUT/l2gather/gather.txt")
+        vllm_up "$best" || exit 6
+        stage_l4_vllm
         down $VO_PID
     fi
     say "job $JOB: done"

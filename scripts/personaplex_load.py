@@ -21,6 +21,8 @@ Two things are added, and nothing of its pacing, clocks or arithmetic is touched
   their rows into one load-result.json (each row says which `driver` it came from).  One driver is one asyncio
   loop in one Python process: past about 48 sessions on a 26-vCPU container its own sends start up to 0.4 s
   late against either server, and what it measures is itself.
+* With several drivers, their calls start in one tick (`align`), and with `--jitter-ms` each frame is sent up
+  to that late; `--arrivals` gives every call a time of its own to come and a length (scripts/osdi27_arrivals.py).
 * Every session's row keeps `raw`: when each audio packet arrived and how many samples it held, when each
   text delta arrived, and the driver's own send times, so any measure can be taken afterwards from the run
   (scripts/personaplex_compare.py takes cesium's).
@@ -29,12 +31,16 @@ Two things are added, and nothing of its pacing, clocks or arithmetic is touched
 from __future__ import annotations
 
 import argparse
+import asyncio
 import base64
 import importlib.util
 import json
 import math
+import os
+import random
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -156,16 +162,91 @@ def cesium_wire(driver) -> None:
     probe._read_events = heard
 
 
+def jitter(driver, most_ms: float, seed: int) -> None:
+    """Every frame sent up to `most_ms` after its time, uniformly: the network between caller and server.  The
+    grid is the driver's own and stays where it was, so the jitter does not add up; the lateness it reports is
+    the jitter's."""
+    paced = driver._paced_load_frames
+    rng = random.Random(seed)
+
+    async def sleep(seconds: float) -> None:
+        await asyncio.sleep(seconds + rng.uniform(0.0, most_ms / 1000))
+
+    async def jittered(*args, **kw):
+        return await paced(*args, **{**kw, "sleep": sleep})
+
+    driver._paced_load_frames = jittered
+
+
+def arrivals(driver, rows: list[dict]) -> None:
+    """Each call comes at a time of its own and lasts as long as it does (`rows`, scripts/osdi27_arrivals.py:
+    `start_s` from the run's start, `seconds` of microphone): it is let in then, past the barrier the driver
+    holds every call at, and starts its grid on its own, at a phase against the server's beat that is its own."""
+    run = driver._run_load_session
+
+    async def session(args, pcm, index, ready, start):
+        ready.set_result(None)  # the driver's barrier: this call does not wait for the others, nor they for it
+        t0 = await asyncio.shield(start)
+        row = rows[index]
+        await asyncio.sleep(max(0.0, t0 + row["start_s"] - time.monotonic()))
+        mine = asyncio.get_running_loop().create_future()
+        own: asyncio.Future = asyncio.get_running_loop().create_future()
+        mine.add_done_callback(lambda _: own.done() or own.set_result(time.monotonic()))
+        out = await run(args, pcm[: round(row["seconds"] * RATE)], index, mine, own)
+        return {**out, "arrival": row}
+
+    driver._run_load_session = session
+
+
+def align(driver, sync: Path, drivers: int) -> None:
+    """The calls of every driver start in one tick, as the driver's own calls do: each driver, its calls let in,
+    says when in `sync` (CLOCK_MONOTONIC is the machine's, not a process's), and all start a little after the
+    last of them.  Drivers started together otherwise start apart by however long each took to let its calls
+    in, and a server that keeps one beat sees a cohort a phase of its own."""
+    run, shared = driver._run_load_session, {}
+
+    async def together(start: asyncio.Future) -> float:
+        mine = await asyncio.shield(start)
+        tmp = sync / f".{os.getpid()}"
+        tmp.write_text(repr(mine))
+        tmp.rename(sync / str(os.getpid()))
+        give_up = time.monotonic() + 120
+        while len([f for f in sync.iterdir() if not f.name.startswith(".")]) < drivers:
+            if time.monotonic() > give_up:  # a driver that never said: start alone, and say so
+                print(f"driver {os.getpid()}: not every driver said it was ready; starting alone", file=sys.stderr)
+                return mine
+            await asyncio.sleep(0.005)
+        at = max(float(f.read_text()) for f in sync.iterdir() if not f.name.startswith(".")) + 0.05
+        await asyncio.sleep(max(0.0, at - time.monotonic()))
+        return at
+
+    async def session(args, pcm, index, ready, start):
+        if "start" not in shared:
+            shared["start"] = asyncio.ensure_future(together(start))
+        return await run(args, pcm, index, ready, shared["start"])
+
+    driver._run_load_session = session
+
+
 def drivers(a: argparse.Namespace, rest: list[str]) -> int:
-    """The sessions split over drivers started together, their rows merged as one run's."""
+    """The sessions split over drivers started together, their rows merged as one run's.  With `--arrivals`,
+    each driver takes its own slice of the table's calls."""
     i, o = rest.index("--sessions") + 1, rest.index("--output-dir") + 1
     n, out = int(rest[i]), Path(rest[o])
     k = math.ceil(n / a.per_driver)
-    procs = []
+    procs, first = [], 0
+    (out / "sync").mkdir(parents=True, exist_ok=True)
     for j in range(k):
         args = list(rest)
-        args[i], args[o] = str(n // k + (j < n % k)), str(out / f"driver{j}")
-        cmd = [sys.executable, __file__, "--driver", a.driver, "--wire", a.wire, "--", *args]
+        mine = n // k + (j < n % k)
+        args[i], args[o] = str(mine), str(out / f"driver{j}")
+        extra = ["--jitter-ms", str(a.jitter_ms), "--seed", str(a.seed + j)] if a.jitter_ms else []
+        if a.arrivals:
+            extra += ["--arrivals", str(a.arrivals), "--arrivals-from", str(first)]
+        else:
+            extra += ["--sync", str(out / "sync"), "--sync-drivers", str(k)]
+        first += mine
+        cmd = [sys.executable, __file__, "--driver", a.driver, "--wire", a.wire, *extra, "--", *args]
         procs.append(subprocess.Popen(cmd, stdout=subprocess.DEVNULL))
     codes = [proc.wait() for proc in procs]
     merged, rows = None, []
@@ -193,6 +274,12 @@ def main() -> None:
     p.add_argument("--driver", required=True, help="vLLM-Omni's personaplex_realtime_duplex.py")
     p.add_argument("--wire", choices=("vllm-omni", "cesium"), default="vllm-omni")
     p.add_argument("--per-driver", type=int, default=0, help="sessions a driver process; 0: one driver for all")
+    p.add_argument("--jitter-ms", type=float, default=0.0, help="each frame sent up to this late, uniformly")
+    p.add_argument("--seed", type=int, default=0, help="of the jitter")
+    p.add_argument("--arrivals", type=Path, help="when each call comes and how long it lasts (osdi27_arrivals.py)")
+    p.add_argument("--arrivals-from", type=int, default=0, help="this driver's first row of the table")
+    p.add_argument("--sync", type=Path, help="where the drivers of one run say they are ready (`align`)")
+    p.add_argument("--sync-drivers", type=int, default=1, help="how many drivers start together")
     a = p.parse_args(argv[:cut])
     rest = argv[cut + 1 :]
     if a.per_driver and "--sessions" in rest and int(rest[rest.index("--sessions") + 1]) > a.per_driver:
@@ -202,6 +289,13 @@ def main() -> None:
     lift_session_cap(driver)
     if a.wire == "cesium":
         cesium_wire(driver)
+    if a.jitter_ms:
+        jitter(driver, a.jitter_ms, a.seed)
+    if a.sync:
+        align(driver, a.sync, a.sync_drivers)
+    if a.arrivals:
+        n = int(rest[rest.index("--sessions") + 1])
+        arrivals(driver, json.loads(a.arrivals.read_text())["calls"][a.arrivals_from : a.arrivals_from + n])
     sys.argv = [a.driver, *rest]
     driver.main()
 
