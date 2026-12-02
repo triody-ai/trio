@@ -321,3 +321,59 @@ def test_mimi_steppers_stream_as_kyutai_does():
         for g, p in zip(got, pcm):
             a, b = np.frombuffer(g, dtype=np.int16).astype(np.int32), np.frombuffer(p, dtype=np.int16).astype(np.int32)
             assert np.abs(a - b).max() <= 2, f"session {i}: pcm differs by {np.abs(a - b).max()}"
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not MIMI or not torch.cuda.is_available(), reason="Mimi's weights, on a GPU")
+@pytest.mark.parametrize("side", ["encode", "decode"])
+def test_a_pass_over_the_first_slots_is_a_pass_over_all_of_them(side, monkeypatch):
+    """A Mimi of 40 slots runs passes over 16, 32 or all 40, the fewest that hold the live slots, each pass's
+    state a view of the whole's.  The same frames, call for call, through it and through one that runs all 40
+    every pass: three calls, one past the first 16 slots, and one that hangs up and leaves its slot to a new call
+    (reset, and the new call takes the lowest slot)."""
+    from pathlib import Path
+
+    torch.manual_seed(0)
+    frames = 4
+    if side == "encode":
+        given = [0.1 * torch.randn(frames, 1, pp.FRAME) for _ in range(3)]
+    else:
+        given = [torch.randint(0, 2048, (frames, pp.CODEBOOKS, 1)) for _ in range(3)]
+
+    def through(sizes):
+        monkeypatch.setattr(pp, "SLOT_SIZES", sizes)
+        m = pp._Slots(Path(MIMI), 40, torch.device("cuda"), side)
+        for filler in range(100, 118):  # calls that never speak, in slots 0 to 17
+            m.slot(filler)
+        a = m.slot(1)
+        for filler in range(100, 118):
+            m.end(filler)
+        b = m.slot(2)
+        got = []
+
+        def frame(k, calls):
+            x = torch.zeros_like(m.inputs, device="cpu")
+            for c, s in calls:
+                x[s] = given[c][k]
+            out = m.run(x, [s for _, s in calls]).cpu()
+            got.append([out[s] for _, s in calls])
+
+        for k in range(2):
+            frame(k, [(0, a), (1, b)])
+        m.end(1)
+        c = m.slot(3)
+        for k in range(2, frames):
+            frame(k, [(1, b), (2, c)])
+        return (a, b, c), got
+
+    every, every_got = through(())
+    fewest, fewest_got = through(pp.SLOT_SIZES)
+    assert every == fewest == (18, 0, 1)
+    for k, (e, f) in enumerate(zip(every_got, fewest_got)):
+        for row_e, row_f in zip(e, f):
+            if side == "encode":
+                assert torch.equal(row_e, row_f), f"frame {k}: codes differ"
+            else:
+                # float32 over 32 rows or 40, summed in another order: a sample a step off at most.
+                d = ((row_e.clamp(-1, 1) - row_f.clamp(-1, 1)) * 32767).abs().max().item()
+                assert d <= 2, f"frame {k}: pcm differs by {d:.1f}"
