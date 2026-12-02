@@ -57,6 +57,11 @@ REPO=${PBS_O_WORKDIR:-$REPO}  # it took its own directory from $0, which under P
 # Ports nobody on the node has: a node is shared, and a server of someone else's on 8000 answered our /ready.
 free_port() { "$CS_ENV/bin/python" -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
 CS_PORT=$(free_port) VO_PORT=$(free_port)
+# A server any process of ours may trace: a node lets a process trace only its descendants, and the dump of a
+# stalled server's native stacks (py-spy, below) is the job's, not the server's parent's.
+TRACEABLE=("$CS_ENV/bin/python" -c 'import ctypes, os, sys
+ctypes.CDLL(None).prctl(0x59616D61, ctypes.c_ulong(2**64 - 1), 0, 0, 0)  # PR_SET_PTRACER, PR_SET_PTRACER_ANY
+os.execv(sys.argv[1], sys.argv[1:])')
 [ -f "$REPO/scripts/hpc_osdi27.sh" ] || REPO=$HOME/code/cesium
 cd "$REPO" || exit 9
 export HF_HOME=$S/hf HF_HUB_OFFLINE=1 TMPDIR=$S/tmp UV_CACHE_DIR=$S/.cache/uv XDG_CACHE_HOME=$S/.cache
@@ -127,7 +132,9 @@ run() {  # stage system wire url pid metrics n r
         local open; open=$(curl -s "$metrics" | awk '/^cesium:sessions /{print int($2)}')
         if [ "${open:-0}" -gt 0 ]; then
             say "$name: $open sessions still open after the drain; the server's stacks are in its log"
-            pkill -USR1 -s "$pid" -f "bin/cesium serve"; sleep 2
+            local serve; serve=$(pgrep -s "$pid" -f "bin/cesium serve" | head -1)
+            "$CS_ENV/bin/py-spy" dump --native --pid "$serve" > "$d/stacks.txt" 2>&1
+            kill -USR1 "$serve"; sleep 2
         fi ;;
     esac
     cpu "$pid" "$raw/cpu-after.json"
@@ -205,7 +212,7 @@ knee() {  # stage system wire url pid metrics level...: climb until a level does
 
 cesium_up() {  # sessions memory call-seconds
     say "cesium: starting, --sessions $1 --gpu-memory-utilization $2 --max-session-seconds $3"
-    CESIUM_JOURNAL=1 setsid "${CLAMP[@]}" "$CS_ENV/bin/cesium" serve "$M" --host 127.0.0.1 --port $CS_PORT \
+    CESIUM_JOURNAL=1 setsid "${CLAMP[@]}" "${TRACEABLE[@]}" "$CS_ENV/bin/cesium" serve "$M" --host 127.0.0.1 --port $CS_PORT \
         --sessions "$1" --max-session-seconds "$3" --gpu-memory-utilization "$2" > "$OUT/env/$JOB/cesium-server-$1-$3.log" 2>&1 &
     CS_PID=$!
     up http://127.0.0.1:$CS_PORT/ready $CS_PID "$OUT/env/$JOB/cesium-server-$1-$3.log" || { down $CS_PID; return 1; }
@@ -228,6 +235,11 @@ vllm_up() {  # deploy yaml
 
 CS=(cesium ws://127.0.0.1:$CS_PORT/v1/realtime)
 VOW=(vllm-omni "ws://127.0.0.1:$VO_PORT/v1/realtime?duplex=1")
+
+stage_l0x() {  # the hang at 128 calls (bench/results/osdi27/a/l0-stall), until it shows itself
+    run l0x cesium "${CS[@]}" $CS_PID http://127.0.0.1:$CS_PORT/metrics 64 1
+    for r in 1 2 3; do run l0x cesium "${CS[@]}" $CS_PID http://127.0.0.1:$CS_PORT/metrics 128 $r; done
+}
 
 stage_l0() {
     run l0 cesium "${CS[@]}" $CS_PID http://127.0.0.1:$CS_PORT/metrics 1 1
@@ -372,8 +384,9 @@ main() {
     build
     say "job $JOB on $NODE ($GPU): stages $STAGES; cesium $CS_COMMIT, vllm-omni $VO_COMMIT; ${CLAMP[*]:-no uclamp}"
     has() { [[ " $STAGES " == *" $1 "* ]]; }
-    if has l0 || has l1 || has l3 || has l4 || has card; then
+    if has l0x || has l0 || has l1 || has l3 || has l4 || has card; then
         cesium_up "$CS_SESSIONS" "$CS_MEM" "$CALL_S" || exit 6
+        if has l0x; then stage_l0x; fi
         if has l0; then stage_l0 || { down $CS_PID; exit 5; }; fi
         has l1 && stage_l1_cesium
         has card && stage_card_cesium
