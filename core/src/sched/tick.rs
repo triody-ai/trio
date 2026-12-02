@@ -72,6 +72,9 @@ impl Scheduler {
             }
         }
         cands.sort_unstable();
+        if self.policy.release == Release::Fifo {
+            cands.sort_by_key(|&(_, arrival, id, n)| (arrival, id, n));
+        }
         // On a stepper that runs chunks of prompts apart, a conversation under way goes before a prompt,
         // whatever their deadlines: a session whose prompt is unread is late of its own making, and the
         // batch is of the kind of its first step.
@@ -124,8 +127,9 @@ impl Scheduler {
         let slack = due.saturating_sub(now_ns) as f64 / 1e9;
         let late = t - slack;
         let wait = before + cost.predict(res).unwrap_or(0.0) - t;
+        let dated = due != u64::MAX && self.policy.release != Release::Fifo;
         cost.spec.budget.is_some_and(|b| t > b)
-            || (due != u64::MAX && late > 0.0 && before <= slack && wait <= late)
+            || (dated && late > 0.0 && before <= slack && wait <= late)
     }
 
     /// When a batch of `total`, whose earliest deadline is `earliest`, has to start to be on time; None while
@@ -133,7 +137,7 @@ impl Scheduler {
     fn starts_by(&self, stepper: StepperId, total: Resource, earliest: u64) -> Option<u64> {
         let cost = &self.steppers[stepper];
         let predicted = cost.predict(total).or(cost.spec.period)?;
-        Some(earliest.saturating_sub((predicted * 1e9) as u64 + HOLD_GUARD_NS))
+        Some(earliest.saturating_sub((predicted * 1e9) as u64 + self.policy.guard_ns))
     }
 
     fn pack(&mut self, stepper: StepperId, now_ns: u64) -> Option<Batch> {
@@ -151,7 +155,10 @@ impl Scheduler {
         let mut total = Resource::default();
         let mut used_tokens: u32 = 0;
         let mut earliest: u64 = u64::MAX;
-        let ahead = self.ahead(stepper, now_ns);
+        let ahead = match self.policy.release {
+            Release::Fifo => None,
+            _ => self.ahead(stepper, now_ns),
+        };
         for (deadline, _, id, n) in cands {
             if !self.sessions.contains_key(&id) {
                 continue; // failed earlier in this loop
@@ -235,18 +242,21 @@ impl Scheduler {
         // can feed now, and does, so holding for it would idle the stepper for nothing.  One undated candidate
         // and the batch goes now, as it always did.  Predicted from the steps as made (a prompt's chunk is
         // its tokens, not one), so the steps are made first and unmade if they wait.
-        if all_dated && self.world_coming(stepper) {
-            if let Some(go) = self
-                .starts_by(stepper, total, earliest)
-                .filter(|&go| go > now_ns)
-            {
-                for step in &steps {
-                    self.unmake_step(step.session, step.node, &step.kind);
-                }
-                self.held = Some(self.held.map_or(go, |h| h.min(go)));
-                return None;
+        let go = match self.policy.release {
+            Release::Hold if all_dated && self.world_coming(stepper) => {
+                self.starts_by(stepper, total, earliest)
             }
+            Release::Window(w) => Some(*self.steppers[stepper].gathering.get_or_insert(now_ns) + w),
+            _ => None,
+        };
+        if let Some(go) = go.filter(|&go| go > now_ns) {
+            for step in &steps {
+                self.unmake_step(step.session, step.node, &step.kind);
+            }
+            self.held = Some(self.held.map_or(go, |h| h.min(go)));
+            return None;
         }
+        self.steppers[stepper].gathering = None;
         let batch = Batch {
             id: self.next_batch,
             stepper,
@@ -357,7 +367,7 @@ impl Scheduler {
             return None;
         }
         let predicted = s.predict(rows).or(s.spec.period)?;
-        let go = start.saturating_sub((predicted * 1e9) as u64 + HOLD_GUARD_NS);
+        let go = start.saturating_sub((predicted * 1e9) as u64 + self.policy.guard_ns);
         Some((due, go))
     }
 

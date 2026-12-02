@@ -637,6 +637,66 @@ impl PyScheduler {
         self.inner.hold(sessions)
     }
 
+    /// How batches are sent from the next tick on (`sched::Policy`): `release` is "hold" (the default),
+    /// "greedy", "window" (`window_ms` after a stepper first had a step) or "fifo"; `guard_ms` what a held batch
+    /// leaves itself; `scale` what every prediction is multiplied by.  What is not given stays as it is.
+    #[pyo3(signature = (release=None, window_ms=None, guard_ms=None, scale=None))]
+    fn set_policy(
+        &mut self,
+        release: Option<&str>,
+        window_ms: Option<f64>,
+        guard_ms: Option<f64>,
+        scale: Option<f64>,
+    ) -> PyResult<()> {
+        use crate::sched::Release;
+        let mut p = self.inner.policy();
+        let ns = |ms: f64| (ms * 1e6).round() as u64;
+        p.release = match (release, window_ms) {
+            (Some("hold"), None) => Release::Hold,
+            (Some("greedy"), None) => Release::Greedy,
+            (Some("fifo"), None) => Release::Fifo,
+            (Some("window") | None, Some(ms)) if ms >= 0.0 => Release::Window(ns(ms)),
+            (None, None) => p.release,
+            _ => {
+                return Err(PyValueError::new_err(
+                    "release is hold, greedy, fifo, or window with window_ms >= 0",
+                ))
+            }
+        };
+        if let Some(ms) = guard_ms {
+            if ms < 0.0 {
+                return Err(PyValueError::new_err("guard_ms is at least 0"));
+            }
+            p.guard_ns = ns(ms);
+        }
+        if let Some(s) = scale {
+            if s <= 0.0 {
+                return Err(PyValueError::new_err("scale is more than 0"));
+            }
+            p.scale = s;
+        }
+        self.inner.set_policy(p);
+        Ok(())
+    }
+
+    /// The policy batches are sent by, as `set_policy` takes it.
+    fn policy<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        use crate::sched::Release;
+        let p = self.inner.policy();
+        let d = PyDict::new(py);
+        let (release, window) = match p.release {
+            Release::Hold => ("hold", None),
+            Release::Greedy => ("greedy", None),
+            Release::Fifo => ("fifo", None),
+            Release::Window(ns) => ("window", Some(ns as f64 / 1e6)),
+        };
+        d.set_item("release", release)?;
+        d.set_item("window_ms", window)?;
+        d.set_item("guard_ms", p.guard_ns as f64 / 1e6)?;
+        d.set_item("scale", p.scale)?;
+        Ok(d)
+    }
+
     /// Shut the door, for good: every `open` from here on is refused, and what is open runs to its end.
     fn shut(&mut self) {
         self.inner.shut()
