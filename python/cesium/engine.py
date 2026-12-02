@@ -187,9 +187,15 @@ class Engine:
         self.where: list[torch.device] = []  # stepper -> its device (a group's leader)
         self.groups: list[tuple[int, ...]] = []  # stepper -> its devices, by index
         self.numbered: dict[object, int] = {}  # what runs steppers (`Journal.workers`) -> its number
-        #: Per stepper: sessions over since its last step.  It drops them on its own thread, before its next
-        #: step, so `end` never runs under a step that still has the session.
-        self.ended: list[set[int]] = []
+        #: Per stepper: sessions over since its last step, each with the last batch launched when it ended.  It
+        #: drops them on its own thread, before its next step, so `end` never runs under a step that still has
+        #: the session.
+        self.ended: list[dict[int, int]] = []
+        #: Per stepper: sessions it has dropped that a batch launched before they ended may still carry (one
+        #: aborted while its batch waited for a worker).  Such a step is not the stepper's: it would take the
+        #: session's slots again after `end`, and nothing would give them back.
+        self.gone: list[dict[int, int]] = []
+        self.launched = 0  # the last batch launched
         self.steppers: list[Stepper] = []
         self.lock = threading.Lock()
         self.wake = threading.Condition(self.lock)
@@ -245,7 +251,8 @@ class Engine:
         self.steppers.append(stepper)
         self.where.append(self.devices[device])
         self.groups.append(group)
-        self.ended.append(set())
+        self.ended.append({})
+        self.gone.append({})
         spec = (kv_class, kv_bytes, state_class, state_bytes, emit_class, m.emit or None)
         self.core.workers[sid] = worker
         if self.processes is not None:
@@ -463,7 +470,7 @@ class Engine:
         """With the lock held."""
         self.swept = False
         for ended in self.ended:
-            ended.add(session)
+            ended[session] = self.launched
 
     def truncate(self, session: int, stream: str, at: int) -> None:
         """Drop `stream` from position `at` on: its writer, and every node downstream of it, roll back with it."""
@@ -512,7 +519,8 @@ class Engine:
             return
         for i in range(len(self.steppers)) if sid is None else (sid,):
             with self.lock:
-                ended, self.ended[i] = self.ended[i], set()
+                ended, self.ended[i] = self.ended[i], {}
+                self.gone[i] |= ended
             for session in ended:
                 self.steppers[i].end(session)
 
@@ -520,6 +528,7 @@ class Engine:
         """With the lock held: what the scheduler would run now, handed to the workers when there are workers; and
         what a tick itself decided (a node over once its input closed, a session starved), to its callbacks."""
         batches = self.core.schedule(time.monotonic_ns())
+        self.launched = max([self.launched, *(b.id for b in batches)])
         self._dispatch(self.core.events())
         if self.workers:
             self.flying += len(batches)
@@ -531,11 +540,21 @@ class Engine:
         """Run one batch and report it; on a worker's thread, on its CUDA streams, and then tick for what it freed."""
         stepper = self.steppers[batch.stepper]
         self._drop_ended(batch.stepper)
+        with self.lock:
+            # Of the sessions the stepper dropped, those a batch launched from now on may carry are kept.
+            gone = self.gone[batch.stepper]
+            for session in [s for s, last in gone.items() if last < batch.id]:
+                del gone[session]
+            mine = [i for i, r in enumerate(batch.steps) if r.session not in gone]
         t0 = time.perf_counter()
         try:
             with _on(self.where[batch.stepper]):
-                outputs = stepper.step(batch.steps)
+                outputs = stepper.step([batch.steps[i] for i in mine]) if mine else []
             self._sync(cuda_streams)
+            if len(mine) < len(batch.steps):  # a session over has nothing of this batch
+                made, outputs = outputs, [[] for _ in batch.steps]
+                for i, out in zip(mine, made):
+                    outputs[i] = out
         except Exception as e:  # a model bug must not take the engine down
             log.exception("%s failed on %d steps", stepper.manifest.name, len(batch.steps))
             outputs = e

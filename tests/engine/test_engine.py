@@ -483,6 +483,43 @@ def test_an_abort_does_not_end_a_request_under_its_step():
     assert session in keeper.ended and other in keeper.ended
 
 
+class Slots(Counter):
+    """Takes a slot for a session at its step and gives it back when told the session is over, as Mimi does."""
+
+    def __init__(self):
+        self.of: dict[int, int] = {}
+        self.ended: list[int] = []
+
+    def step(self, steps):
+        for r in steps:
+            self.of.setdefault(r.session, len(self.of))
+        return super().step(steps)
+
+    def end(self, session):
+        self.ended.append(session)
+        self.of.pop(session, None)
+
+
+def test_a_step_launched_before_its_session_was_aborted_is_not_the_steppers():
+    """A batch waits for its worker and its session is aborted meanwhile (a client gone).  The stepper drops the
+    session before the batch runs, and is not handed the batch's step of it: that would take the session's slot
+    again after its end, and nothing would give it back.  Mimi's 192 slots ran out so, a call at a time."""
+    engine = Engine("cpu", memory=8 * MB)
+    slots = Slots()
+    engine.add(slots)
+    session = engine.open(
+        pipeline.llm("count"), {"count": ("tokens", [1, 2, 3])}, {"count": {"max_new": 50, "eos": []}}
+    )
+    with engine.wake:
+        (batch,) = engine._launch()
+    engine.abort(session)
+    engine._run(batch)
+    assert slots.ended == [session] and not slots.of
+    other = engine.open(pipeline.llm("count"), {"count": ("tokens", [1])}, {"count": {"max_new": 2, "eos": []}})
+    drive(engine)
+    assert slots.ended == [session, other] and not slots.of
+
+
 def test_input_that_comes_while_a_batch_is_held_is_ticked_for_at_once():
     """Two dated sessions, a frame each, due in an hour.  The first's step is held for the second (a step is paid
     for once), and goes when the second has come, not when the hold would have run out: the wake that input gives
