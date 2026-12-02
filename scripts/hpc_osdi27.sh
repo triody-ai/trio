@@ -43,7 +43,7 @@ if [ "${1:-}" = submit ]; then
     mkdir -p "$snap/bench/results" && cp -r "$here/bench/results/personaplex-vs-vllm-omni" "$snap/bench/results/"
     stages=$2
     shift 2
-    cd "$snap" && qsub "$@" -v "REPO=$snap,OUT=$here/bench/results/osdi27/a,STAGES=$stages,GATHER=${GATHER:-}" scripts/hpc_osdi27.sh
+    cd "$snap" && qsub "$@" -v "REPO=$snap,OUT=$here/bench/results/osdi27/a,STAGES=$stages,GATHER=${GATHER:-},GATE=${GATE:-}" scripts/hpc_osdi27.sh
     echo "snapshot $snap"
     exit
 fi
@@ -51,7 +51,7 @@ REPO=${REPO:-$HOME/code/cesium}
 export WORK=${WORK:-$S/osdi27}
 cd "$REPO" || exit 9
 set --
-PER_DRIVER=${PER_DRIVER:-12}  # a driver sends its calls' frames one after another: 24 a tick was a 5 ms tail (l0-per-driver-24)
+PER_DRIVER=${PER_DRIVER:-24}  # of twelve cores, 24 calls a driver is the shorter tail at 128 calls: a/l0x-p24, a/l0x-p12
 source scripts/pod_personaplex_vs_vllm_omni.sh   # its helpers: up, down, cpu, model; and its paths under $WORK
 REPO=${PBS_O_WORKDIR:-$REPO}  # it took its own directory from $0, which under PBS is the spooled copy
 # Ports nobody on the node has: a node is shared, and a server of someone else's on 8000 answered our /ready.
