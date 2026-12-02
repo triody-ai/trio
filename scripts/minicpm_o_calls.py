@@ -620,6 +620,7 @@ def run(a) -> None:
     t0 = time.perf_counter()
     engine, p, omni, speech, prompt, ear = served(a, call, dtype, max(levels))
     startup = time.perf_counter() - t0
+    policy = engine.policy(**json.loads(a.policy)) if a.policy else engine.policy()
     slices = (
         microphone(a, seconds) if a.mic else [raw(v) for second in call["heard"][:seconds].to(dtype) for v in second]
     )
@@ -645,7 +646,12 @@ def run(a) -> None:
             lines = [f"{thread};{stack} {count}" for (thread, stack), count in sorted(seen.items())]
             (a.out / f"n{n}.stacks.txt").write_text("\n".join(lines) + "\n")
         out = {**out, **notes, "dtype": a.dtype, "context": a.context, "startup_s": round(startup, 1), "lead_s": a.lead}
-        (a.out / f"n{n}.json").write_text(json.dumps(out, indent=1) + "\n")
+        out["policy"] = policy
+        # A level asked again is a run of its own beside the first, never written over it.
+        name = next(
+            f for k in range(1, 100) if not (a.out / (f := f"n{n}" + (f"-r{k}" if k > 1 else "") + ".json")).exists()
+        )
+        (a.out / name).write_text(json.dumps(out, indent=1) + "\n")
         brief = {
             k: out[k]
             for k in (
@@ -718,6 +724,10 @@ def main() -> None:
         help="seconds before its time an answer should be ready; a beat: it is due when its second is whole",
     )
     s.add_argument("--profile", action="store_true", help="every thread's stacks, sampled, beside a level's result")
+    s.add_argument(
+        "--policy",
+        help='how the scheduler sends batches, as JSON (Engine.policy): {"release": "greedy"}; hold unless said',
+    )
     s.add_argument("--note", action="append", default=[], metavar="KEY=VALUE", help="written into the result as given")
     a = p.parse_args()
     check(a) if a.what == "check" else run(a)
