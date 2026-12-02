@@ -74,7 +74,10 @@ os.execv(sys.argv[1], sys.argv[1:])')
 [ -f "$REPO/scripts/hpc_osdi27.sh" ] || REPO=$HOME/code/cesium
 cd "$REPO" || exit 9
 export HF_HOME=$S/hf HF_HUB_OFFLINE=1 TMPDIR=$S/tmp UV_CACHE_DIR=$S/.cache/uv XDG_CACHE_HOME=$S/.cache
-export TRITON_CACHE_DIR=$S/.cache/triton TORCH_HOME=$S/.cache/torch CARGO_TARGET_DIR=$S/target-osdi27
+# A build directory for each tree: cargo takes a source for unchanged by its time, and a copy keeps the times
+# of the tree it was made from, so in a directory the copies shared, one older than the last build ran that
+# build's core.
+export TRITON_CACHE_DIR=$S/.cache/triton TORCH_HOME=$S/.cache/torch CARGO_TARGET_DIR=$S/target-osdi27/$(basename "$REPO")
 export PATH=$S/.cargo/bin:$PATH
 STAGES=${STAGES:-l0 l1}
 GATE=${GATE:-1}
@@ -120,6 +123,7 @@ build() {  # the Rust core as this tree has it, into this tree, first on the pat
     (cd "$REPO" && cargo build -q --release -p cesium-core --features python) || { say "cesium build FAILED"; exit 8; }
     cp "$CARGO_TARGET_DIR/release/libcesium_core.so" "$REPO/python/cesium/_core.abi3.so.new" \
         && mv "$REPO/python/cesium/_core.abi3.so.new" "$REPO/python/cesium/_core.abi3.so" || exit 8
+    case $REPO in "$S"/osdi27/snap/*) rm -rf "$CARGO_TARGET_DIR" ;; esac  # a copy is built once
     export PYTHONPATH=$REPO/python
     "$CS_ENV/bin/python" -c "import cesium; assert cesium.__file__.startswith('$REPO'), cesium.__file__" || exit 8
 }

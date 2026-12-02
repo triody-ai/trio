@@ -80,4 +80,5 @@ for part in $PARTS; do
         ;;
     esac
 done
+case $REPO in "$S"/osdi27/snap/*) rm -rf "$S/target-minicpm/$(basename "$REPO")" ;; esac  # the copy's build (hpc_minicpm_o_calls.sh)
 say "job ${PBS_JOBID:-}: done"
