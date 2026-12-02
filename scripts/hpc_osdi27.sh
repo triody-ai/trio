@@ -52,7 +52,7 @@ if [ "${1:-}" = submit ]; then
     mkdir -p "$snap/bench/results" && cp -r "$here/bench/results/personaplex-vs-vllm-omni" "$snap/bench/results/"
     stages=$2
     shift 2
-    cd "$snap" && qsub "$@" -v "REPO=$snap,OUT=$here/bench/results/osdi27/a,STAGES=$stages,GATHER=${GATHER:-},GATE=${GATE:-},CALL_S=${CALL_S:-},CS_SESSIONS=${CS_SESSIONS:-},PHASE_N=${PHASE_N:-},NODOOR_N=${NODOOR_N:-},NODOOR=${NODOOR:-}" scripts/hpc_osdi27.sh
+    cd "$snap" && qsub "$@" -v "REPO=$snap,OUT=$here/bench/results/osdi27/a,STAGES=$stages,GATHER=${GATHER:-},GATE=${GATE:-},CALL_S=${CALL_S:-},CS_SESSIONS=${CS_SESSIONS:-},PHASE_N=${PHASE_N:-},NODOOR_N=${NODOOR_N:-},NODOOR=${NODOOR:-},REAL=${REAL:-}" scripts/hpc_osdi27.sh
     echo "snapshot $snap"
     exit
 fi
@@ -87,6 +87,7 @@ CLIP=$WORK/clip30.wav FRAMES=1000 PRE=()   # a run's microphone, its frames at m
 CS_SESSIONS=${CS_SESSIONS:-192}
 PHASE_N=${PHASE_N:-160 224}
 NODOOR_N=${NODOOR_N:-192 224 256 288} NODOOR=${NODOOR:-nodoor}  # its levels, and the directory its runs go to
+REAL=${REAL:-real}  # where cesium's runs of `real` go: another directory for a change of cesium, read beside the first
 RUN=run PHASE=80  # how knee runs a level (`real`: under a steady load), and the phase spread of that load
 CS_TOP=${CS_TOP:-176 192}   # past the 160 of an H100: what a bigger card holds, once each
 CS_MEM=${CS_MEM:-0.87}
@@ -385,9 +386,9 @@ stage_real_cesium() {
     local m=http://127.0.0.1:$CS_PORT/metrics
     RUN=real PHASE=80
     policy '{"release": "hold"}'
-    knee real cesium "${CS[@]}" $CS_PID $m 128 192 224 256 288 320
+    knee "$REAL" cesium "${CS[@]}" $CS_PID $m 128 192 224 256 288 320
     policy '{"release": "greedy"}'
-    knee real cesium-greedy "${CS[@]}" $CS_PID $m 64 96 128 160 192 224 256
+    knee "$REAL" cesium-greedy "${CS[@]}" $CS_PID $m 64 96 128 160 192 224 256
     policy '{"release": "hold"}'
     RUN=run
 }
@@ -498,10 +499,11 @@ main() {
         stage_l2long_cesium
         down $CS_PID
     fi
-    if has l1 || has l2long || has card || has real; then
+    vreal() { has real && [ "$REAL" = real ]; }  # vLLM-Omni is not changed by a change of cesium
+    if has l1 || has l2long || has card || vreal; then
         vllm_up "$VO_YAML" || exit 6
         has l1 && stage_l1_vllm
-        has real && stage_real_vllm
+        vreal && stage_real_vllm
         has card && stage_card_vllm
         has l2long && stage_l2long_vllm
         down $VO_PID
