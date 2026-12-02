@@ -183,6 +183,7 @@ class Engine:
             self.arena = Arena(self.core, self.device, sizes[0], chunk_bytes)
             self.arenas = [self.arena] + [self.arena.beside(d, n) for d, n in zip(self.devices[1:], sizes[1:])]
         self.core.hold(sessions)
+        self.landed: dict = {}  # a stream -> the event a thread sleeps on until the stream is done (`_sync`)
         self.where: list[torch.device] = []  # stepper -> its device (a group's leader)
         self.groups: list[tuple[int, ...]] = []  # stepper -> its devices, by index
         self.numbered: dict[object, int] = {}  # what runs steppers (`Journal.workers`) -> its number
@@ -584,15 +585,23 @@ class Engine:
             raise
 
     def _sync(self, cuda_streams: list | None = None) -> None:
-        """Wait for what this thread has queued; the other workers run on."""
+        """Wait for what this thread has queued, asleep; the other workers run on.  A stream's own synchronize
+        spins a core for as long as the device is busy, when the driver sees more cores than contexts, which on
+        a node is always: a worker a core, taken from the clients the job shares its cores with."""
         if cuda_streams:
-            for s in cuda_streams:
-                s.synchronize()
+            streams = cuda_streams
         elif self.device.type == "cuda":
-            for d in self.devices:
-                torch.cuda.current_stream(d).synchronize()
-        elif self.device.type == "mps":
-            torch.mps.synchronize()
+            streams = [torch.cuda.current_stream(d) for d in self.devices]
+        else:
+            if self.device.type == "mps":
+                torch.mps.synchronize()
+            return
+        for s in streams:
+            done = self.landed.get(s)
+            if done is None:
+                done = self.landed[s] = torch.cuda.Event(blocking=True)
+            done.record(s)
+            done.synchronize()
 
     def _dispatch(self, events: list[Event]) -> None:
         """With the lock held: callbacks hand events on and must not call back into the engine."""
