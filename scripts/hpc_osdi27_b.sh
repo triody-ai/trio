@@ -14,7 +14,8 @@
 #   scripts/hpc_osdi27_b.sh submit [PARTS]      # from the repository: a copy of it now, and the job run on the copy
 #
 # The copy is the point: the scripts build cesium's core into their tree, and a server of another job may be
-# running on the core of this one.  Results go to RESULTS (this repository's bench/results/osdi27/b).
+# running on the core of this one.  Results go to RESULTS (this repository's bench/results/osdi27/b unless said).
+# MEMORY: the arena's share of the card (0.9); WHAT=tests-calls: the model's tests on the checkpoint first.
 #
 # PARTS (in order): hold  cesium 112, then 144 and 160 three times each, one server for all (HOLD: other levels;
 #                          EACH=1: a server for each, with slots for that many calls and no more);
@@ -29,7 +30,7 @@ if [ "${1:-}" = submit ]; then
     snap=$S/osdi27/snap/b-$(date +%m%d-%H%M%S)
     mkdir -p "$snap" && rsync -a --exclude .claude --exclude '.*_cache' --exclude '*.so' --exclude bench/results "$here/" "$snap/" || exit 1
     mkdir -p "$snap/bench/results" && cp -r "$here/bench/results/minicpm-o" "$snap/bench/results/"
-    cd "$snap" && qsub "${@:3}" -v "REPO=$snap,RESULTS=$here/bench/results/osdi27/b,PARTS=${2:-hold greedy sglang},HOLD=${HOLD:-},GREEDY=${GREEDY:-},EACH=${EACH:-}" scripts/hpc_osdi27_b.sh
+    cd "$snap" && qsub "${@:3}" -v "REPO=$snap,RESULTS=${RESULTS:-$here/bench/results/osdi27/b},PARTS=${2:-hold greedy sglang},HOLD=${HOLD:-},GREEDY=${GREEDY:-},EACH=${EACH:-},MEMORY=${MEMORY:-0.9},WHAT=${WHAT:-calls}" scripts/hpc_osdi27_b.sh
     echo "snapshot $snap"
     exit
 fi
@@ -43,7 +44,7 @@ mkdir -p "$RESULTS"
 say() { echo "$(date +%T) $*" | tee -a "$RESULTS/progress.log"; }
 say "job ${PBS_JOBID:-} on $(hostname -s): parts $PARTS; cesium $(git rev-parse --short HEAD) (snapshot $REPO)"
 export LIKE=$REPO/bench/results/minicpm-o/summary.json MIC=$S/osdi27/minicpm-mic.pcm CALL=$S/jobs/minicpm-o/call.pt
-export WHAT=calls EAR=1 WAVE=1 STEPS=5 FLOW=float16 CONTEXT=3200 REPO
+export WHAT=${WHAT:-calls} MEMORY=${MEMORY:-0.9} EAR=1 WAVE=1 STEPS=5 FLOW=float16 CONTEXT=3200 REPO
 
 holds() {  # result.json: SGLang-Omni's gate
     python3 -c "

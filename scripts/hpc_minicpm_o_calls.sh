@@ -20,7 +20,7 @@
 # WAVE=1: the codes are spoken by cesium's flow (STEPS Euler steps, in FLOW: float32, float16; at most ROWS
 # turns a batch) and vocoder; without, a call ends at them.  WHAT=tests-...: first the model's tests on the
 # checkpoint, against the vendor's voice as scripts/minicpm_o_voice.py wrote it down (VOICE).
-# MEMORY: the arena's share of the card; what a turn's flow keeps is not in the arena yet, and wants room.
+# MEMORY: the arena's share of the card; the rest is torch's, for what a step makes and lets go of.
 # CAMERA=1: the call has a camera, which shows two of the checkpoint's own pictures in turn, one a second: the
 # vendor's loop is given them, and cesium's eye sees them (with EAR=1).  Give such a call a CALL of its own,
 # and with CALL_SECONDS only so much of the microphone: a second with a frame is a hundred positions.
