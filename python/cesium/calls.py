@@ -454,8 +454,12 @@ class Mic:
         return pcm, moved
 
     def rest(self) -> list[bytes]:
-        """The whole frames left, when the call is over."""
-        frames = [bytes(self.pcm[i : i + self.frame]) for i in range(0, len(self.pcm) - self.frame + 1, self.frame)]
+        """The whole frames left, when the call is over, less what silence its frames were made up with: a call
+        is answered a frame for every frame it sent.  The silence put in at its first beat and at a late one
+        moved its frames on, and what it said last was a frame more than it sent (a client counting frames, as
+        vLLM-Omni's does, saw 376 for 375: a/real-fix)."""
+        end = len(self.pcm) - max(0, self.silence)
+        frames = [bytes(self.pcm[i : i + self.frame]) for i in range(0, end - self.frame + 1, self.frame)]
         self.pcm.clear()
         return frames
 
