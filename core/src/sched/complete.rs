@@ -20,20 +20,25 @@ impl Scheduler {
         }
         let ran = &mut self.steppers[l.stepper];
         match &ran.spec.chunks {
-            // A batch of chunks ran as a program, and took what that program takes: longer than before is
-            // believed at once, shorter a little at a time, since it is a bound that is wanted and not a mean.
+            // A batch of chunks ran as a program, and took what that program takes (`bound`).
             Some(programs) if l.steps.first().is_some_and(|step| step.kind.chunk()) => {
                 let program = programs
                     .tokens
                     .iter()
                     .position(|&t| t as u64 >= l.resource.tokens);
                 if let Some(took) = program.map(|i| &mut ran.took[i]) {
-                    *took = Some(took.map_or(elapsed_s, |was| {
-                        (was + 0.1 * (elapsed_s - was)).max(elapsed_s)
-                    }));
+                    *took = Some(bound(*took, elapsed_s));
                 }
             }
+            // So did a batch of positions, where they run as programs of fixed rows; and what was foreseen of
+            // it, by how much it fell short.
             _ => {
+                if let Some(foreseen) = ran.predict(l.resource) {
+                    ran.short = bound(Some(ran.short), (elapsed_s - foreseen).max(0.0));
+                }
+                if let Some(seen) = ran.program(l.resource).and_then(|i| ran.ran.get_mut(i)) {
+                    *seen = Some(bound(*seen, elapsed_s));
+                }
                 let ran_as = ran.as_run(l.resource);
                 ran.cost.update(ran_as, elapsed_s)
             }

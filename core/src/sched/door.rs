@@ -58,7 +58,7 @@ impl Scheduler {
                 return Ok(());
             }
             if let (Some(beat), Some(round)) = (beat, self.round(session)) {
-                if (round * 1e9) as u64 + self.policy.guard_ns > beat {
+                if (round * 1e9) as u64 > beat {
                     return Err(Refusal::Late);
                 }
             }
@@ -84,9 +84,10 @@ impl Scheduler {
     }
 
     /// Seconds a round is predicted to take with `session` in it: a step of each stepper the session runs
-    /// through, with a row of every node that is open on it and of the session's own.  The steppers of a
-    /// worker take turns and their steps add up; workers run at once, and the round is the longest's.  None
-    /// where a stepper has no prediction yet.
+    /// through, with a row of every node that is open on it and of the session's own, and what each stepper's
+    /// predictions fell short by of late (`short`): what is left over is what was measured, not a constant.
+    /// The steppers of a worker take turns and their steps add up; workers run at once, and the round is the
+    /// longest's.  None where a stepper has no prediction yet.
     fn round(&self, session: &Session) -> Option<f64> {
         let mut rows = vec![Resource::default(); self.steppers.len()];
         for s in self.sessions.values().chain([session]) {
@@ -100,7 +101,8 @@ impl Scheduler {
         let mut workers: HashMap<u32, f64> = HashMap::new();
         for stepper in through {
             let state = &self.steppers[stepper];
-            *workers.entry(state.spec.worker).or_default() += state.predict(rows[stepper])?;
+            *workers.entry(state.spec.worker).or_default() +=
+                state.predict(rows[stepper])? + state.short;
         }
         workers.into_values().reduce(f64::max)
     }

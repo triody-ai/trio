@@ -1827,7 +1827,7 @@ fn a_batch_of_positions_takes_what_the_program_that_runs_it_takes() {
         ..Default::default()
     };
     assert_eq!(model.as_run(chunk), chunk);
-    // The program of one takes 10 ms and the program of four 70, whatever the rows in it; a step of the
+    // The program of one takes 10 ms and the program of four 75, whatever the rows in it; a step of the
     // encoder, 20.
     for _ in 0..4 {
         for k in 1..=4u64 {
@@ -1838,13 +1838,13 @@ fn a_batch_of_positions_takes_what_the_program_that_runs_it_takes() {
             };
             s.steppers[0].cost.update(frames, 0.020);
             let ran_as = s.steppers[1].as_run(positions(k));
-            let took = if k == 1 { 0.010 } else { 0.070 };
+            let took = if k == 1 { 0.010 } else { 0.075 };
             s.steppers[1].cost.update(ran_as, took);
         }
     }
     // One call is talking, ten frames a second, each ready 10 ms early: a beat of 90 ms.  A second makes
-    // two rows, which a line through one row and four puts at 30 ms; they run as the program of four, a
-    // round is 90 ms, and the door says so.
+    // two rows, which a line through one row and four puts at 32 ms; they run as the program of four, a
+    // round is 95 ms, and the door says so.
     call(&mut s, 1).unwrap();
     let clock = Clock {
         start_ns: 1_000_000_000,
@@ -1855,6 +1855,24 @@ fn a_batch_of_positions_takes_what_the_program_that_runs_it_takes() {
     assert_eq!(call(&mut s, 2), Err(NotOpened::Refused(Refusal::Late)));
     s.steppers[1].spec.position_rows.clear();
     call(&mut s, 2).unwrap();
+}
+
+#[test]
+fn a_program_of_positions_takes_what_it_was_seen_to_take() {
+    let (mut s, _, _) = calls();
+    let model = &mut s.steppers[1];
+    model.spec.position_rows = vec![4, 8, 16];
+    model.ran = vec![None, Some(0.040), None];
+    let positions = |rows: u64| Resource {
+        rows,
+        tokens: rows,
+        ..Default::default()
+    };
+    // Six rows run as the program of eight, which took 40 ms.
+    assert_eq!(model.predict(positions(6)), Some(0.040));
+    // Sixteen has not run: eight's, row for row.  Four has not either, and nothing smaller has: eight's.
+    assert_eq!(model.predict(positions(12)), Some(0.080));
+    assert_eq!(model.predict(positions(3)), Some(0.040));
 }
 
 #[test]
