@@ -54,6 +54,9 @@ set --
 PER_DRIVER=${PER_DRIVER:-12}  # a driver sends its calls' frames one after another: 24 a tick was a 5 ms tail (l0-per-driver-24)
 source scripts/pod_personaplex_vs_vllm_omni.sh   # its helpers: up, down, cpu, model; and its paths under $WORK
 REPO=${PBS_O_WORKDIR:-$REPO}  # it took its own directory from $0, which under PBS is the spooled copy
+# Ports nobody on the node has: a node is shared, and a server of someone else's on 8000 answered our /ready.
+free_port() { "$CS_ENV/bin/python" -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
+CS_PORT=$(free_port) VO_PORT=$(free_port)
 [ -f "$REPO/scripts/hpc_osdi27.sh" ] || REPO=$HOME/code/cesium
 cd "$REPO" || exit 9
 export HF_HOME=$S/hf HF_HUB_OFFLINE=1 TMPDIR=$S/tmp UV_CACHE_DIR=$S/.cache/uv XDG_CACHE_HOME=$S/.cache
@@ -108,7 +111,7 @@ run() {  # stage system wire url pid metrics n r
     rm -rf "$raw"; mkdir -p "$d" "$raw"
     say "$name"
     local start; start=$(date +%s)
-    case $system in cesium*) curl -s "http://127.0.0.1:8000/journal" > /dev/null ;; esac
+    case $system in cesium*) curl -s "http://127.0.0.1:$CS_PORT/journal" > /dev/null ;; esac
     cpu "$pid" "$raw/cpu-before.json"
     nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader,nounits -lms 200 > "$d/gpu.csv" &
     local smi=$!
@@ -140,8 +143,8 @@ PY
     curl -s "$metrics" > "$d/metrics.txt"
     local policy=-
     case $system in cesium*)
-        policy=$(curl -s http://127.0.0.1:8000/policy)
-        curl -s "http://127.0.0.1:8000/journal?save=$raw/run.journal" > "$d/journal.json"
+        policy=$(curl -s http://127.0.0.1:$CS_PORT/policy)
+        curl -s "http://127.0.0.1:$CS_PORT/journal?save=$raw/run.journal" > "$d/journal.json"
         [ -f "$raw/run.journal" ] && zstd -q --rm -f "$raw/run.journal" 2>/dev/null || gzip -f "$raw/run.journal" 2>/dev/null ;;
     esac
     gzip -f "$raw/metrics-1s.txt"
@@ -167,7 +170,7 @@ held() {  # stage system n r: whether that run kept 90 % of its calls in real ti
 }
 
 policy() {  # json: cesium's policy from here on
-    curl -s -X POST -H 'content-type: application/json' -d "$1" http://127.0.0.1:8000/policy
+    curl -s -X POST -H 'content-type: application/json' -d "$1" http://127.0.0.1:$CS_PORT/policy
     echo
 }
 
@@ -202,32 +205,34 @@ knee() {  # stage system wire url pid metrics level...: climb until a level does
 
 cesium_up() {  # sessions memory call-seconds
     say "cesium: starting, --sessions $1 --gpu-memory-utilization $2 --max-session-seconds $3"
-    CESIUM_JOURNAL=1 setsid "${CLAMP[@]}" "$CS_ENV/bin/cesium" serve "$M" --host 127.0.0.1 --port 8000 \
+    CESIUM_JOURNAL=1 setsid "${CLAMP[@]}" "$CS_ENV/bin/cesium" serve "$M" --host 127.0.0.1 --port $CS_PORT \
         --sessions "$1" --max-session-seconds "$3" --gpu-memory-utilization "$2" > "$OUT/env/$JOB/cesium-server-$1-$3.log" 2>&1 &
     CS_PID=$!
-    up http://127.0.0.1:8000/ready $CS_PID "$OUT/env/$JOB/cesium-server-$1-$3.log" || { down $CS_PID; return 1; }
+    up http://127.0.0.1:$CS_PORT/ready $CS_PID "$OUT/env/$JOB/cesium-server-$1-$3.log" || { down $CS_PID; return 1; }
+    kill -0 $CS_PID 2>/dev/null || { say "cesium: died after it answered; see its log"; return 1; }
     say "cesium: up"
-    warm cesium ws://127.0.0.1:8000/v1/realtime
+    warm cesium ws://127.0.0.1:$CS_PORT/v1/realtime
 }
 
 vllm_up() {  # deploy yaml
     say "vllm-omni: starting, $1"
     cp "$1" "$OUT/env/$JOB/vllm-omni-deploy.yaml"
     PATH="$VO_ENV/bin:$PATH" setsid "${CLAMP[@]}" "$VO_ENV/bin/python" -m vllm_omni.entrypoints.cli.main serve "$M" --omni \
-        --host 127.0.0.1 --port 8099 --deploy-config "$1" > "$OUT/env/$JOB/vllm-omni-server.log" 2>&1 &
+        --host 127.0.0.1 --port $VO_PORT --deploy-config "$1" > "$OUT/env/$JOB/vllm-omni-server.log" 2>&1 &
     VO_PID=$!
-    up http://127.0.0.1:8099/health $VO_PID "$OUT/env/$JOB/vllm-omni-server.log" || { down $VO_PID; return 1; }
+    up http://127.0.0.1:$VO_PORT/health $VO_PID "$OUT/env/$JOB/vllm-omni-server.log" || { down $VO_PID; return 1; }
+    kill -0 $VO_PID 2>/dev/null || { say "vllm-omni: died after it answered; see its log"; return 1; }
     say "vllm-omni: up"
-    warm vllm-omni "ws://127.0.0.1:8099/v1/realtime?duplex=1"
+    warm vllm-omni "ws://127.0.0.1:$VO_PORT/v1/realtime?duplex=1"
 }
 
-CS=(cesium ws://127.0.0.1:8000/v1/realtime)
-VOW=(vllm-omni "ws://127.0.0.1:8099/v1/realtime?duplex=1")
+CS=(cesium ws://127.0.0.1:$CS_PORT/v1/realtime)
+VOW=(vllm-omni "ws://127.0.0.1:$VO_PORT/v1/realtime?duplex=1")
 
 stage_l0() {
-    run l0 cesium "${CS[@]}" $CS_PID http://127.0.0.1:8000/metrics 1 1
-    run l0 cesium "${CS[@]}" $CS_PID http://127.0.0.1:8000/metrics 64 1
-    run l0 cesium "${CS[@]}" $CS_PID http://127.0.0.1:8000/metrics 128 1
+    run l0 cesium "${CS[@]}" $CS_PID http://127.0.0.1:$CS_PORT/metrics 1 1
+    run l0 cesium "${CS[@]}" $CS_PID http://127.0.0.1:$CS_PORT/metrics 64 1
+    run l0 cesium "${CS[@]}" $CS_PID http://127.0.0.1:$CS_PORT/metrics 128 1
     local ok
     ok=$("$CS_ENV/bin/python" - "$OUT/l0/cesium" <<'PY'
 import json, sys
@@ -242,7 +247,7 @@ PY
 }
 
 stage_l1_cesium() {
-    local m=http://127.0.0.1:8000/metrics
+    local m=http://127.0.0.1:$CS_PORT/metrics
     policy '{"release": "hold"}'
     for n in 32 96; do run l1 cesium "${CS[@]}" $CS_PID $m $n 1; done
     for r in 1 2 3; do run l1 cesium "${CS[@]}" $CS_PID $m 128 $r; done
@@ -255,19 +260,19 @@ stage_l1_cesium() {
 }
 
 stage_l1_vllm() {
-    local m=http://127.0.0.1:8099/metrics
+    local m=http://127.0.0.1:$VO_PORT/metrics
     for n in 1 32 48 80 96; do run l1 vllm-omni "${VOW[@]}" $VO_PID $m $n 1; done
     for n in 64 72; do for r in 1 2 3; do run l1 vllm-omni "${VOW[@]}" $VO_PID $m $n $r; done; done
 }
 
 stage_l2long_cesium() {  # the door owes every call 200 s
     CLIP=$WORK/clip200.wav FRAMES=2600
-    for r in 1 2; do run l2long cesium "${CS[@]}" $CS_PID http://127.0.0.1:8000/metrics 96 $r; done
+    for r in 1 2; do run l2long cesium "${CS[@]}" $CS_PID http://127.0.0.1:$CS_PORT/metrics 96 $r; done
     CLIP=$WORK/clip30.wav FRAMES=1000
 }
 
 stage_l2long_vllm() {
-    local m=http://127.0.0.1:8099/metrics h=0 n
+    local m=http://127.0.0.1:$VO_PORT/metrics h=0 n
     CLIP=$WORK/clip200.wav FRAMES=2600
     for n in 32 48 64 80; do
         run l2long vllm-omni "${VOW[@]}" $VO_PID $m $n 1
@@ -278,7 +283,7 @@ stage_l2long_vllm() {
 }
 
 stage_l3() {  # one server, its policy switched; calls of 30 s and 5 s of drain, each twice
-    local m=http://127.0.0.1:8000/metrics d=$DRAIN w g x j n r
+    local m=http://127.0.0.1:$CS_PORT/metrics d=$DRAIN w g x j n r
     DRAIN=5
     for w in 10 20 40 60; do
         policy "{\"release\": \"window\", \"window_ms\": $w}"
@@ -318,7 +323,7 @@ arrive() {  # stage system wire url pid metrics mean: one run driven by the tabl
 }
 
 stage_l4_cesium() {
-    local m=http://127.0.0.1:8000/metrics x
+    local m=http://127.0.0.1:$CS_PORT/metrics x
     policy '{"release": "hold"}'
     for x in 96 128 192; do arrive l4 cesium "${CS[@]}" $CS_PID $m $x; done
     policy '{"release": "greedy"}'
@@ -327,21 +332,21 @@ stage_l4_cesium() {
 }
 
 stage_l4_vllm() {
-    local m=http://127.0.0.1:8099/metrics x
+    local m=http://127.0.0.1:$VO_PORT/metrics x
     for x in 48 64 96; do arrive l4 vllm-omni "${VOW[@]}" $VO_PID $m $x; done
 }
 
 stage_card_cesium() {
     policy '{"release": "hold"}'
-    knee card cesium "${CS[@]}" $CS_PID http://127.0.0.1:8000/metrics 64 128 160 192
+    knee card cesium "${CS[@]}" $CS_PID http://127.0.0.1:$CS_PORT/metrics 64 128 160 192
 }
 
 stage_card_vllm() {
-    knee card vllm-omni "${VOW[@]}" $VO_PID http://127.0.0.1:8099/metrics 64 80 96
+    knee card vllm-omni "${VOW[@]}" $VO_PID http://127.0.0.1:$VO_PORT/metrics 64 80 96
 }
 
 stage_l2gather() {  # each deploy of $GATHER on a server of its own: 72 and 88; the best, its whole climb
-    local m=http://127.0.0.1:8099/metrics y best= most=-1 k
+    local m=http://127.0.0.1:$VO_PORT/metrics y best= most=-1 k
     for y in $GATHER; do
         k=$(basename "$y" .yaml)
         vllm_up "$y" || continue
