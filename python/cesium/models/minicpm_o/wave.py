@@ -185,13 +185,15 @@ class Wave(Stepper):
         # A row's chunks are spoken in order, and a chunk of every row at a time.
         while any(chunks for _, _, chunks in jobs):
             rows = [(i, turn, *chunks.pop(0)) for i, turn, chunks in jobs if chunks]
+            # What a row keeps goes to its turn's slot as it is made; of a turn's last chunk nothing is kept.
+            slots = [None if last else turn.slot for _, turn, _, last in rows]
             made = self.flow.chunks(
-                [(torch.tensor(codes, device=self.device), turn.flow, last) for _, turn, codes, last in rows]
+                [(torch.tensor(codes, device=self.device), turn.flow, last) for _, turn, codes, last in rows],
+                keep=lambda i, flow, slots=slots: flow if slots[i] is None else self._keep(slots[i], flow),
             )
             spoken = self.hift.chunks([(mel, turn.tail, last) for (_, turn, _, last), (mel, _) in zip(rows, made)])
-            for (i, turn, _, last), (_, flow), (speech, tail) in zip(rows, made, spoken):
-                # What the turn keeps goes to its slot; of its last chunk nothing is kept.
-                turn.flow, turn.tail = flow if last else self._keep(turn.slot, flow), tail
+            for (i, turn, _, _), (_, flow), (speech, tail) in zip(rows, made, spoken):
+                turn.flow, turn.tail = flow, tail
                 said.setdefault(i, []).append(speech)
         for session in over:  # their slots are another turn's from the next step on, and not in this one
             self.end(session)
