@@ -15,7 +15,8 @@
 #
 # The copy is the point: the scripts build cesium's core into their tree, and a server of another job may be
 # running on the core of this one.  Results go to RESULTS (this repository's bench/results/osdi27/b unless said).
-# MEMORY: the arena's share of the card (0.9); WHAT=tests-calls: the model's tests on the checkpoint first.
+# MEMORY: the arena's share of the card (0.9); ROWS: the most turns the flow speaks as one batch (64);
+# WHAT=tests-calls: the model's tests on the checkpoint first.
 #
 # PARTS (in order): hold  cesium 112, then 144 and 160 three times each, one server for all (HOLD: other levels;
 #                          EACH=1: a server for each, with slots for that many calls and no more);
@@ -30,7 +31,7 @@ if [ "${1:-}" = submit ]; then
     snap=$S/osdi27/snap/b-$(date +%m%d-%H%M%S)
     mkdir -p "$snap" && rsync -a --exclude .claude --exclude '.*_cache' --exclude '*.so' --exclude bench/results "$here/" "$snap/" || exit 1
     mkdir -p "$snap/bench/results" && cp -r "$here/bench/results/minicpm-o" "$snap/bench/results/"
-    cd "$snap" && qsub "${@:3}" -v "REPO=$snap,RESULTS=${RESULTS:-$here/bench/results/osdi27/b},PARTS=${2:-hold greedy sglang},HOLD=${HOLD:-},GREEDY=${GREEDY:-},EACH=${EACH:-},MEMORY=${MEMORY:-0.9},WHAT=${WHAT:-calls}" scripts/hpc_osdi27_b.sh
+    cd "$snap" && qsub "${@:3}" -v "REPO=$snap,RESULTS=${RESULTS:-$here/bench/results/osdi27/b},PARTS=${2:-hold greedy sglang},HOLD=${HOLD:-},GREEDY=${GREEDY:-},EACH=${EACH:-},MEMORY=${MEMORY:-0.9},WHAT=${WHAT:-calls},ROWS=${ROWS:-64}" scripts/hpc_osdi27_b.sh
     echo "snapshot $snap"
     exit
 fi
