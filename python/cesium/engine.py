@@ -25,6 +25,7 @@ import torch
 from ._core import PyScheduler, Refused
 from .arena import Arena, arena_bytes
 from .events import GOES_ON
+from .graph import replayed_by
 from .journal import Journal
 from .pipeline import Pipeline
 from .stepper import Binding, Stepper
@@ -108,6 +109,7 @@ class Worker:
 
     def __init__(self, engine: Engine, name: str):
         self.engine = engine
+        self.name = name
         self.cuda_streams = [torch.cuda.Stream(d) for d in engine.devices if d.type == "cuda"]
         self.batches: queue.SimpleQueue = queue.SimpleQueue()
         threading.Thread(target=self._loop, name=f"cesium-{name}", daemon=True).start()
@@ -117,6 +119,7 @@ class Worker:
 
     def _loop(self) -> None:
         with contextlib.ExitStack() as current:
+            current.enter_context(replayed_by(self.name))
             for s in self.cuda_streams:
                 current.enter_context(torch.cuda.stream(s))
                 # The thread's first touch of the device sets its context up: tens of milliseconds, paid here
@@ -250,16 +253,18 @@ class Engine:
             self.workers[sid] = ProcessWorker(self.processes, group)
             return sid
         arena = self.arenas[device]
-        with _on(arena.device):
+        # The worker's name: the graphs the stepper captures are that worker's (graph.replayed_by).
+        name = m.name if self.overlap and m.own_worker else str(arena.device)
+        with _on(arena.device), replayed_by(name):
             stepper.bind(Binding(arena.device, arena, *spec))
         if self.overlap:
             if m.own_worker:
                 if m.kv_page_bytes or m.state_pages or m.emit:
                     raise ValueError(f"{m.name} holds arena pages in its steps and cannot run on a worker of its own")
-                self.workers[sid] = Worker(self, m.name)
+                self.workers[sid] = Worker(self, name)
             else:
                 if arena.device not in self.device_workers:
-                    self.device_workers[arena.device] = Worker(self, str(arena.device))
+                    self.device_workers[arena.device] = Worker(self, name)
                 self.workers[sid] = self.device_workers[arena.device]
         return sid
 
