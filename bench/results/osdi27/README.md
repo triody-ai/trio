@@ -77,3 +77,16 @@
     最后 3 秒（已开约 140–150 路），不是冷启动。
 20. **线 B：arena 0.94 在绑定时 OOM。** arena 之外 torch 常驻约 5.2 GB（flow 3.6 GB、omni 1.5 GB），加上预热的
     瞬时占用，0.94 放不下（745991）。下一步用 ROWS=32 压 flow 的瞬时占用，配 0.92（746204）。
+21. **线 A：真实负载下限制 cesium 的是门，不是卡。** `a/phase/*/n224`：拒绝全是 `late`，hold 放进 128 或 167 路，
+    卡只忙了约三分之二；greedy 放进的和 hold 一样多。门的一轮按「每拍每个 stepper 一步」算，不知道 greedy 会把
+    batch 拆碎。机制读数（20 秒稳态，相位分散 40 ms）：hold 每个 stepper 每帧 1.00–1.04 个 batch、行数满；greedy
+    moshi 每帧 1.37 个，Mimi 的步长翻倍（每步跑所有 slot），每帧的 step 总耗时 101 ms 对 hold 的 67 ms。为了量出
+    各策略自己在哪落后，加了只用于测量的 `admit_late`（22dcd3b）和 `nodoor` 阶段。
+22. **线 A：hold 的打包按一行权衡切不切，切下来的却是剩下全部（cesium 的 bug，已修 15bb8af）。**
+    `a/nodoor/cesium-p40/n192`：门关掉后 hold 卡顿 31 路、greedy 1 路。journal 里 moshi 每帧被切成 128 + 63 行：
+    192 的程序比 128 的贵 12 ms，单独一行 10 ms，于是稍迟就切；切下的 63 行跑 64 的程序，又是 20 ms。改成先收齐
+    整批再定切点，按剩下全部的成本权衡。修后重跑在 `a/nodoor-cut/`（746266）。
+23. **线 A：vLLM-Omni 在 L4 的过载下自己崩了。** l4 mean64 时 stage 0 报 `PersonaPlex scheduler prompt reservation
+    mismatch: reserved=1, prepared=64`，replica 退出，之后 mean96 的 620 路全部 `failed_precondition`
+    （`env/746199*/vllm-omni-server.log`）。它在 L4 的数字只有 mean48 可读。
+24. **线 B：746204 一档没跑。** HOLD 的档位要用短横线分隔（`144-144-160-…`），传了空格。重交为 746269。
