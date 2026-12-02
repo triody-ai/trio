@@ -41,3 +41,19 @@
    栈：加了 SIGUSR1 打所有线程的栈、journal 存下没回来的 batch（cesium 44b0eeb），作业在通话结束后还有
    session 开着时自动打栈。留在 `a/l0-stall/`。
 9. **线 A：745829 撞了端口。** 节点上别人的服务占着 8000，回了我们的 `/ready`。改成每个作业挑空端口。
+10. **线 B 的 L1 读数（当前代码，H200，每级一个服务）。** cesium hold：136 路三次里第一次全部准时、没有拒绝
+    （`b/l1/cesium/n136*`）；144 路放进 135，其余以 memory 拒绝。cesium greedy：128 路两次全部准时，144 路同样
+    放进 135、以 memory 拒绝（`b/l1/cesium-greedy/`）。SGLang-Omni `half`：64 路三次 0.24–0.49% 迟到（过门），
+    72 路三次 4–6% 迟到（不过）（`b/l1/sglang-omni/half/`）。头条：**136 对 64，2.1 倍**。
+11. **线 B 上 L1 的门不过：greedy 和 hold 一样多。** 这个模型在这张卡上先撞的是显存，卡在 144 路时只有 70%
+    忙；两种发法都撑到显存放得下的路数，都没有迟到。计划里「容量是扣住带来的」在线 B 不成立：cesium 对
+    SGLang-Omni 的倍数来自显存的管法（按页的 KV、门按一路最多占多少放人），不是来自扣住。论文里线 B 的
+    归因要改；线 A（PersonaPlex，卡先忙满）的 hold 对 greedy 还要等 L1 量。
+12. **线 A：128 路卡死的根因和修法。** 原生栈（`a/l0x-shared-capture/l0x/cesium/n128-r1/stacks.txt`）：设备 worker
+    卡在 `cudaStreamSynchronize`，卡 100% 忙。所有 CUDA graph 都在同一条 capture stream 上录，录进去的 GEMM 用这条
+    stream 的 cuBLAS workspace 和 split-K 信号量；Mimi 解码器在自己的 worker 上回放，和编码器、LM 的 graph 同时跑，
+    两个 kernel 抢同一块信号量，一个永远等下去。修法（cesium 60f4b41）：每个 worker 的 graph 在它自己的 capture
+    stream 上录。修后 128 路三次全部实时（`a/l0x-capture-fixed/`），修前四次卡三次。
+13. **线 A：驱动滞后。** 集群一张卡只给 12 核（申请 24 核被改回 12）。worker 等 GPU 时原来空转各占一核，改成睡在
+    阻塞事件上（cesium 5bd…，见 git log「engine: a worker waits for its stream asleep」）；每个驱动进程带 24 路还是 12 路
+    按 `a/l0x-p24/`、`a/l0x-p12/` 的实测选。
