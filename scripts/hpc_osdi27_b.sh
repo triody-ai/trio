@@ -31,7 +31,7 @@ if [ "${1:-}" = submit ]; then
     snap=$S/osdi27/snap/b-$(date +%m%d-%H%M%S)
     mkdir -p "$snap" && rsync -a --exclude .claude --exclude '.*_cache' --exclude '*.so' --exclude bench/results "$here/" "$snap/" || exit 1
     mkdir -p "$snap/bench/results" && cp -r "$here/bench/results/minicpm-o" "$snap/bench/results/"
-    cd "$snap" && qsub "${@:3}" -v "REPO=$snap,RESULTS=${RESULTS:-$here/bench/results/osdi27/b},PARTS=${2:-hold greedy sglang},HOLD=${HOLD:-},GREEDY=${GREEDY:-},EACH=${EACH:-},MEMORY=${MEMORY:-0.9},WHAT=${WHAT:-calls},ROWS=${ROWS:-64}" scripts/hpc_osdi27_b.sh
+    cd "$snap" && qsub "${@:3}" -v "REPO=$snap,RESULTS=${RESULTS:-$here/bench/results/osdi27/b},PARTS=${2:-hold greedy sglang},HOLD=${HOLD:-},GREEDY=${GREEDY:-},EACH=${EACH:-},MEMORY=${MEMORY:-0.9},WHAT=${WHAT:-calls},ROWS=${ROWS:-64},SLOTS=${SLOTS:-}" scripts/hpc_osdi27_b.sh
     echo "snapshot $snap"
     exit
 fi
