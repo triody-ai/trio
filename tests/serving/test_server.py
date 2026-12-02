@@ -658,7 +658,7 @@ def test_a_call_is_read_against_the_clocks_the_scheduler_gave_it():
         given.append(at)
         return {1: [(7, (at + period, 0))], 6: [(7, (given[0] + 2 * period, 1))]}.get(len(given), [])
 
-    call = SimpleNamespace(dated=lambda start, slipped: told.append((start, slipped)))
+    call = SimpleNamespace(dated=lambda start, slipped: told.append((start, slipped)), paced=[], clocks={})
     server = SimpleNamespace(
         mics={},
         held={7: call},
@@ -690,6 +690,68 @@ def test_a_call_is_read_against_the_clocks_the_scheduler_gave_it():
     asyncio.run(run())
     assert len(given) == 11 and given == sorted(given)  # eleven beats had a frame, each given at its own time
     assert told == [(given[0] + period, 0), (given[0] + 2 * period, 1)]
+
+
+def test_the_beat_is_the_first_calls():
+    """The calls' beat is set by the first of them, as the scheduler's is: a quarter of a frame time after its
+    audio came, wherever the server's start put the beat before.  While a call the beat dated is still on, the
+    beat keeps its phase, and a call that picks up then is given on it."""
+    import asyncio
+    import time
+    from types import SimpleNamespace
+
+    from cesium import pipeline
+    from cesium.calls import Mic
+    from cesium.engine import Clock
+    from cesium.models.moshi import FRAME
+
+    frame, period = 2 * FRAME, FRAME / 24000
+
+    def server(held: dict) -> SimpleNamespace:
+        given = []
+        return SimpleNamespace(
+            mics={},
+            held=held,
+            epoch=time.monotonic() - 0.037,  # a beat the server's start put 37 ms before now, and every period
+            served=SimpleNamespace(
+                sample_rate=24000,
+                heard_rate=0,
+                frame=FRAME,
+                duplex=SimpleNamespace(paced=True),
+                duplex_pipeline=pipeline.personaplex(),
+            ),
+            engine=SimpleNamespace(append_all=lambda frames, at: given.append(at) or []),
+            beating=None,
+            given=given,
+        )
+
+    async def call(server) -> float:
+        """A caller who sends a whole frame at a time: when its first came."""
+
+        async def said(event) -> None:
+            pass
+
+        mic = server.mics[1] = Mic(frame, said)
+        came = time.monotonic()
+        beat = asyncio.ensure_future(Server.beat(server))
+        for k in range(4):
+            mic.push(bytes(frame))
+            await asyncio.sleep(max(0.0, came + (k + 1) * period - time.monotonic()))
+        server.mics.clear()
+        await beat
+        return came
+
+    alone = server({})
+    came = asyncio.run(call(alone))
+    assert abs(alone.given[0] - came - period / 4) < 0.006  # its first frame, a quarter frame time after it came
+    assert all(abs((b - a) - period) < 0.006 for a, b in zip(alone.given, alone.given[1:]))
+
+    on = SimpleNamespace(paced=["mic"], clocks={"mic": Clock(time.monotonic(), 1 / period)})
+    kept = server({2: on})
+    epoch = kept.epoch
+    asyncio.run(call(kept))
+    assert kept.epoch == epoch
+    assert all(min(x := (t - epoch) % period, period - x) < 0.006 for t in kept.given)  # on the beat there was
 
 
 def test_a_beat_missed_is_made_good():
