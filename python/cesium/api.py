@@ -491,8 +491,9 @@ async def images(server: Server, request: Request):
 
 async def policy(server: Server, request: Request):
     """GET: how the scheduler sends batches.  POST {"release": "hold" | "greedy" | "fifo" | "window",
-    "window_ms", "guard_ms", "scale"}: send them so from the next tick, and the policy as it now is.  Only on a
-    server started with CESIUM_JOURNAL set: a policy but the default is something to measure, not to serve by."""
+    "window_ms", "guard_ms", "scale", "admit_late"}: send them so from the next tick, and the policy as it now
+    is.  Only on a server started with CESIUM_JOURNAL set: a policy but the default is something to measure, not
+    to serve by."""
     change = await front.body(request) if request.method == "POST" else {}
     try:
         return JSONResponse(server.engine.policy(**change))

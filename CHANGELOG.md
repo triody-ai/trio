@@ -7,8 +7,10 @@ How the scheduler sends batches is a value, and a server started with
 and still does), `greedy` (a batch goes as soon as it can), `window` (a
 fixed time after a stepper first had a step) or `fifo` (every stepper a
 queue by arrival), with the guard a held batch leaves itself and a factor
-on every prediction. They are what hold is measured against, on the same
-data structures. `GET /journal?save=PATH` keeps the whole journal on the
+on every prediction, and `admit_late`: the door lets in a call it foresees
+making the round late, so that where a policy itself falls behind can be
+measured. They are what hold is measured against, on the same data
+structures. `GET /journal?save=PATH` keeps the whole journal on the
 server's disk, for a replay.
 
 A prompt kept as a call's window moves on is part of the window, not

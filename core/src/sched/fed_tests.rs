@@ -1759,6 +1759,18 @@ fn a_session_the_world_feeds_is_not_let_in_when_a_round_would_no_longer_fit_the_
     learn(&mut s);
     assert_eq!(call(&mut s, 2), Err(NotOpened::Refused(Refusal::Late)));
     assert_eq!(s.len(), 1);
+    // Measured without the door's foresight, it is let in, and is let go of again for what follows.
+    s.set_policy(Policy {
+        admit_late: true,
+        ..s.policy()
+    });
+    call(&mut s, 2).unwrap();
+    s.abort(2, "aborted");
+    s.set_policy(Policy {
+        admit_late: false,
+        ..s.policy()
+    });
+    assert_eq!(call(&mut s, 2), Err(NotOpened::Refused(Refusal::Late)));
     // On a worker of its own the model runs while the encoder does: the round is the longer of the two,
     // 70 ms, and fits.
     s.steppers[1].spec.worker = 1;

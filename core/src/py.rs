@@ -639,14 +639,16 @@ impl PyScheduler {
 
     /// How batches are sent from the next tick on (`sched::Policy`): `release` is "hold" (the default),
     /// "greedy", "window" (`window_ms` after a stepper first had a step) or "fifo"; `guard_ms` what a held batch
-    /// leaves itself; `scale` what every prediction is multiplied by.  What is not given stays as it is.
-    #[pyo3(signature = (release=None, window_ms=None, guard_ms=None, scale=None))]
+    /// leaves itself; `scale` what every prediction is multiplied by; `admit_late` whether the door lets in a
+    /// session it foresees making the round late (to measure only).  What is not given stays as it is.
+    #[pyo3(signature = (release=None, window_ms=None, guard_ms=None, scale=None, admit_late=None))]
     fn set_policy(
         &mut self,
         release: Option<&str>,
         window_ms: Option<f64>,
         guard_ms: Option<f64>,
         scale: Option<f64>,
+        admit_late: Option<bool>,
     ) -> PyResult<()> {
         use crate::sched::Release;
         let mut p = self.inner.policy();
@@ -675,6 +677,9 @@ impl PyScheduler {
             }
             p.scale = s;
         }
+        if let Some(admit) = admit_late {
+            p.admit_late = admit;
+        }
         self.inner.set_policy(p);
         Ok(())
     }
@@ -694,6 +699,7 @@ impl PyScheduler {
         d.set_item("window_ms", window)?;
         d.set_item("guard_ms", p.guard_ns as f64 / 1e6)?;
         d.set_item("scale", p.scale)?;
+        d.set_item("admit_late", p.admit_late)?;
         Ok(d)
     }
 
