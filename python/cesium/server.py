@@ -114,6 +114,10 @@ class Server:
         self.cpu: dict[str, float] = {}  # and each thread's CPU seconds
         #: The calls' microphones, by session, and the task that takes a frame from each on the beat (`beat`).
         self.mics: dict[int, Mic] = {}
+        #: How a call's frames reach the engine: "beat", every call's on the one beat; or "arrival", each the
+        #: moment it is whole, on the call's own phase, as an engine of requests is given them.  The second is
+        #: only to measure what the beat is worth (`POST /policy`, with a journal).
+        self.ingress = "beat"
         #: The calls whose lines are ringing, by session, and the task that asks the engine about them (`picked_up`).
         self.ringing: dict[int, asyncio.Future] = {}
         self.asking: asyncio.Task | None = None
