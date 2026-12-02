@@ -16,6 +16,7 @@ lands, and none of them is published; what the outside reads is
 | [PRODUCTION.md](PRODUCTION.md) | 2026-11-12 | What an engine owes the layers outside it: on time, or refused |
 | [WEBRTC.md](WEBRTC.md) | 2026-11-17 | A browser's call over WebRTC: why a WebSocket stutters across the internet |
 | [MINICPM-O.md](MINICPM-O.md) | 2026-11-24 | MiniCPM-o 4.5: a turn is a stream opened and closed; microphone and camera in, speech out |
+| [OSDI27-EVAL.md](OSDI27-EVAL.md) | 2026-12-02 | The experiments the paper still owes, in ten dollars of GPU: what each needs, how it runs, what is kept |
 
 A note that becomes true of the product is rewritten into `docs/`, not
 linked from it.
