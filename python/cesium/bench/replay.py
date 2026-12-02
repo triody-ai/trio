@@ -54,13 +54,22 @@ def replay(
     cost: dict[str, float] | None = None,
     pattern: int | None = None,
     stagger: float = 0.0,
+    policy: dict | None = None,
+    jitter: float = 0.0,
+    seed: int = 0,
 ) -> list[Record]:
     """The records of the journal's run, replayed.  `cost`: by stepper name, what to multiply its steps' cost by.
     `sessions`: that many, the journal's first `pattern` (all of them unless said) taken round and round, each
-    round `stagger` seconds after the one before."""
+    round `stagger` seconds after the one before.  `policy`: what `PyScheduler.set_policy` takes, over the one the
+    run was sent by.  `jitter`: every input after a session's open comes up to that many seconds late, at random
+    from `seed`, and no input overtakes the one before it."""
     core = PyScheduler(*journal.new)
     for name, a, kw in journal.setup:
         getattr(core, name)(*a, **kw)
+    for change in (vars(journal).get("policy"), policy):  # a journal loaded from disk has the policy it was sent by
+        if change:
+            core.set_policy(**change)
+    rng = np.random.default_rng(seed)
     names = journal.names()
     model = fit(journal)
     scale = {i: (cost or {}).get(n, 1.0) for i, n in names.items()}
@@ -88,12 +97,15 @@ def replay(
         }
         source[sid], opened[sid] = a[0], at
         todo.append((at, len(todo), ("open", (sid, pipeline, prompts, sampling, clocks, conds, at, inputs))))
+        last = at
         for ns2, name, a2, _ in after[a[0]]:
+            late = int(rng.uniform(0, jitter) * 1e9) if jitter else 0
+            last = max(last, at + ns2 - ns + late)
             if name == "clock" and a2[2][0] is not None:  # its start is a time of day: moved with the session
                 a2 = (a2[0], a2[1], (a2[2][0] - ns + at, *a2[2][1:]))
             elif name == "append" and len(a2) > 3:  # and so is when it was given, which may date the session
                 a2 = (*a2[:3], a2[3] - ns + at)
-            todo.append((at + ns2 - ns, len(todo), (name, (sid, *a2[1:]))))
+            todo.append((last, len(todo), (name, (sid, *a2[1:]))))
     heapq.heapify(todo)
 
     records: list[Record] = []
