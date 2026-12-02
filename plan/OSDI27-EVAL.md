@@ -79,8 +79,6 @@ Hopper 上同时能跑两个 small 作业和一个 interactive 作业，一张�
    Self-Forcing 没实现。
 4. **SGLang-Omni 只重跑它最好的配置**（`half`），在膝盖附近和 cesium 同一个作业里各三次。
    冻结的 `summary.json` 原样留着。
-5. **开跑前要并进来的**：同卡对比的脚本和 `limits/` 的数据还在 `sideproj/cesium` 的工作副本里；
-   Hopper 从 GitHub 拉代码，所以 `osdi27-eval` 要 push。
 
 ## 共同的做法
 
@@ -207,11 +205,11 @@ Hopper 上同时能跑两个 small 作业和一个 interactive 作业，一张�
 
 ## 开跑前要做完的
 
-按哪一级要它排。前三项做完 L0 和 L1 就能跑。
+按哪一级要它排。前四项做完 L0 和 L1 就能跑（P7 和 P4 的滞后也要）。
 
 | | 做什么 | 哪一级要 |
 |---|---|---|
-| P0 | `sideproj/cesium` 里没提交的对比脚本、数据、节拍修正并进分支；分支 push | L0 |
+| P0 | 做完了（`af31561`）：同卡对比的脚本、`limits/` 的数据、节拍修正从 `personaplex-vs-vllm-omni` 并进了这个分支，两个分支都 push 了 | L0 |
 | P3 | 服务器把整份 journal 写到盘上（现在 `/journal` 只给摘要，回放要整份） | L1 |
 | P9 | Hopper 的作业脚本，照 `scripts/hpc_minicpm_o_calls.sh`：各级顺着跑、每次运行一个目录、跑完写标记能续跑、级的边界上写读数和读控制文件、写 `MANIFEST.json` | L0 |
 | P1a | 调度策略是一个值，先做 `hold` 和 `greedy`；默认不变，服务器开着能换。单测；默认下 `tests/bench -k kept` 一个位置不变 | L1 |
