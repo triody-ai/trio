@@ -1,0 +1,15 @@
+{
+ "procs": {
+  "6512 python /work/vo-venv/bin/python -m vllm_omni.entrypoints.cli.main serve /work/hf/hub/mo": 41.85,
+  "6563 python /work/vo-venv/bin/python -c from multiprocessing.resource_tracker import main;ma": 0.18,
+  "6564 VLLM::StageEngi VLLM::StageEngineCoreProc_stage0_replica0_DP0                                   ": 36.96,
+  "6971 VLLM::StageEngi VLLM::StageEngineCoreProc_stage1_replica0_DP0                                   ": 15.46
+ },
+ "threads": {
+  "6512 python": 41.51,
+  "6564 VLLM::StageEngi": 36.38,
+  "6971 VLLM::StageEngi": 14.9
+ },
+ "machine_busy_s": 679.1,
+ "machine_cpus": 160
+}

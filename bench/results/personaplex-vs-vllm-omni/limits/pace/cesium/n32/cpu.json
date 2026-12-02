@@ -1,0 +1,10 @@
+{
+ "procs": {
+  "4135 cesium /work/cs-venv/bin/python /work/cs-venv/bin/cesium serve /work/hf/hub/models--nvi": 14.07
+ },
+ "threads": {
+  "4135 cesium": 14.04
+ },
+ "machine_busy_s": 799.3,
+ "machine_cpus": 160
+}
