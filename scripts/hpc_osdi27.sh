@@ -52,7 +52,7 @@ if [ "${1:-}" = submit ]; then
     mkdir -p "$snap/bench/results" && cp -r "$here/bench/results/personaplex-vs-vllm-omni" "$snap/bench/results/"
     stages=$2
     shift 2
-    cd "$snap" && qsub "$@" -v "REPO=$snap,OUT=$here/bench/results/osdi27/a,STAGES=$stages,GATHER=${GATHER:-},GATE=${GATE:-},CALL_S=${CALL_S:-},CS_SESSIONS=${CS_SESSIONS:-},PHASE_N=${PHASE_N:-},NODOOR_N=${NODOOR_N:-},NODOOR=${NODOOR:-},REAL=${REAL:-}" scripts/hpc_osdi27.sh
+    cd "$snap" && qsub "$@" -v "REPO=$snap,OUT=$here/bench/results/osdi27/a,STAGES=$stages,GATHER=${GATHER:-},GATE=${GATE:-},CALL_S=${CALL_S:-},CS_SESSIONS=${CS_SESSIONS:-},PHASE_N=${PHASE_N:-},NODOOR_N=${NODOOR_N:-},NODOOR=${NODOOR:-},NODOOR_P=${NODOOR_P:-},NODOOR_R=${NODOOR_R:-},REAL=${REAL:-}" scripts/hpc_osdi27.sh
     echo "snapshot $snap"
     exit
 fi
@@ -87,6 +87,7 @@ CLIP=$WORK/clip30.wav FRAMES=1000 PRE=()   # a run's microphone, its frames at m
 CS_SESSIONS=${CS_SESSIONS:-192}
 PHASE_N=${PHASE_N:-160 224}
 NODOOR_N=${NODOOR_N:-192 224 256 288} NODOOR=${NODOOR:-nodoor}  # its levels, and the directory its runs go to
+NODOOR_P=${NODOOR_P:-0 40 80} NODOOR_R=${NODOOR_R:-1 2}  # its phases and repeats: a phase never reaches the scheduler (the server keeps one beat), so one does
 REAL=${REAL:-real}  # where cesium's runs of `real` go: another directory for a change of cesium, read beside the first
 RUN=run PHASE=80  # how knee runs a level (`real`: under a steady load), and the phase spread of that load
 CS_TOP=${CS_TOP:-176 192}   # past the 160 of an H100: what a bigger card holds, once each
@@ -419,12 +420,12 @@ stage_nodoor() {  # hold and greedy with the door's foresight off, at $NODOOR_N 
                   # each stepper a beat, and let greedy in as far as hold (a/phase/*/n224).
     local m=http://127.0.0.1:$CS_PORT/metrics p r n
     for n in $NODOOR_N; do
-        for p in 0 40 80; do
+        for p in $NODOOR_P; do
             PHASE=$p
             policy '{"release": "hold", "admit_late": true}'
-            for r in 1 2; do real "$NODOOR" cesium-p$p "${CS[@]}" $CS_PID $m $n $r; done
+            for r in $NODOOR_R; do real "$NODOOR" cesium-p$p "${CS[@]}" $CS_PID $m $n $r; done
             policy '{"release": "greedy", "admit_late": true}'
-            for r in 1 2; do real "$NODOOR" cesium-greedy-p$p "${CS[@]}" $CS_PID $m $n $r; done
+            for r in $NODOOR_R; do real "$NODOOR" cesium-greedy-p$p "${CS[@]}" $CS_PID $m $n $r; done
         done
     done
     policy '{"release": "hold", "admit_late": false}'
