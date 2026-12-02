@@ -17,7 +17,7 @@ import torch
 
 from .batch import ArBatch, Sampling
 
-BUCKETS = (1, 2, 4, 8, 16, 24, 32, 48, 64, 96, 128, 192, 256)
+BUCKETS = (1, 2, 4, 8, 16, 24, 32, 48, 64, 96, 128, 160, 192, 224, 256)
 _capture_cuda_streams: dict[tuple[int, str | None], torch.cuda.Stream] = {}
 _whose = threading.local()
 
