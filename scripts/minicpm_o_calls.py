@@ -178,11 +178,16 @@ def served(a, call: dict, dtype: torch.dtype, sessions: int):
     # Where the card goes: what each stepper sets aside at bind (weights, slots, graphs' buffers), what is left
     # of the arena for calls, and what torch holds beside it.
     MEMORY["arena_mib"] = engine.core.free_chunks() * chunk >> 20
-    MEMORY["bound_mib"] = {}
+    MEMORY["bound_mib"], MEMORY["beside_mib"] = {}, {}
+    cuda = torch.cuda.is_available()
+    held = lambda: torch.cuda.memory_allocated() >> 20 if cuda else 0  # noqa: E731
+    if cuda and a.out:  # who holds what torch does beside the arena, by where it was asked for
+        torch.cuda.memory._record_memory_history(max_entries=200_000)
     for s in steppers:
-        free = engine.core.free_chunks()
+        free, before = engine.core.free_chunks(), held()
         engine.add(s)
         MEMORY["bound_mib"][s.manifest.name] = (free - engine.core.free_chunks()) * chunk >> 20
+        MEMORY["beside_mib"][s.manifest.name] = held() - before
     p = pipeline.minicpm_o()
     if wave is None:
         p.nodes.pop()  # no waveform: the codes are where the call ends
@@ -194,9 +199,17 @@ def served(a, call: dict, dtype: torch.dtype, sessions: int):
     omni.voices["voice"] = ear.voice(reference(a)).float().cpu() if a.mic else call["voice"]
     prompt = omni.prompt(call["before"], "voice", tuple(call["after"]))
     MEMORY["calls_mib"] = engine.core.free_chunks() * chunk >> 20
-    if torch.cuda.is_available():
+    if cuda and a.out:
+        where = a.out.with_suffix(".memory.pickle") if a.out.suffix else a.out / f"memory-{sessions}.pickle"
+        where.parent.mkdir(parents=True, exist_ok=True)
+        torch.cuda.memory._dump_snapshot(str(where))
+        torch.cuda.memory._record_memory_history(enabled=None)
+    if cuda:
+        MEMORY["beside_mib"]["all"] = torch.cuda.memory_allocated() >> 20
         free, total = torch.cuda.mem_get_info()
-        MEMORY.update(card_mib=total >> 20, card_free_mib=free >> 20, torch_reserved_mib=torch.cuda.memory_reserved() >> 20)
+        MEMORY.update(
+            card_mib=total >> 20, card_free_mib=free >> 20, torch_reserved_mib=torch.cuda.memory_reserved() >> 20
+        )
     print(json.dumps({"memory": MEMORY}), flush=True)
     return engine, p, omni, speech, prompt, ear
 
