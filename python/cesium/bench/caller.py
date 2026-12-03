@@ -241,7 +241,7 @@ async def dial(plan: Plan, wire: Wire, packets: list[bytes], i: int, c: arrivals
             plan.url + wire.query, max_size=None, compression=None, ping_interval=None, open_timeout=60, close_timeout=5
         ) as ws:
             for m in wire.hello(plan.voice, plan.persona):
-                await ws.send(m)
+                await ws.send(m, text=True)
             async with asyncio.timeout(120):
                 while True:
                     ev = loads(await ws.recv())
@@ -284,7 +284,7 @@ async def dial(plan: Plan, wire: Wire, packets: list[bytes], i: int, c: arrivals
                 due = picked + (k + 1) * period
                 await asyncio.sleep(max(0.0, due - time.monotonic()))
                 began = time.monotonic()
-                await ws.send(packets[k])
+                await ws.send(packets[k], text=True)
                 sends.append((r4(due - plan.start), r4(began - plan.start), r4(time.monotonic() - plan.start)))
                 if hearing.done():
                     break
@@ -296,7 +296,7 @@ async def dial(plan: Plan, wire: Wire, packets: list[bytes], i: int, c: arrivals
                 pass
             rec["drained"] = r4(t())
             for m in wire.bye():
-                await ws.send(m)
+                await ws.send(m, text=True)
             hearing.cancel()
     except asyncio.CancelledError:
         rec["cut"] = True

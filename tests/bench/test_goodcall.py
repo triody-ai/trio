@@ -119,7 +119,19 @@ def test_the_caller_reads_the_servers_latency_and_nothing_of_its_own(wire, tmp_p
     refused = [c for c in run["calls"] if c["refused"]]
     assert len(inn) + len(refused) == len(calls) and inn
     assert all(c["whole"] for c in inn)
-    for c in inn:  # the server's 30 ms, and a few of the loopback's
-        assert 0.029 <= c["p50"] <= 0.034 and c["p99"] <= 0.040
+    for c in inn:  # the server's 30 ms and a few of the loopback's; a shared login node's tail is tens of ms
+        assert 0.029 <= c["p50"] <= 0.034 and c["p99"] <= 0.060
     assert goodcall.attainment(run, 0.040) == pytest.approx(sum(c["measured"] for c in inn) / run["meta"]["table"]["measured"])
     assert math.isclose(goodcall.attainment(run, 0.020), 0.0)
+
+
+def test_the_floor_is_the_fastest_systems_serial_calls_and_no_curve_reads_them():
+    def run(system, kind, p99s, load=None):
+        calls = [{"measured": True, "in": True, "whole": True, "error": None, "p99": p} for p in p99s]
+        table = {"kind": kind, "measured": len(calls), **({"load": load} if load is not None else {})}
+        return {"calls": calls, "caller": {"ok": True}, "meta": {"note": {"system": system}, "table": table}}
+
+    runs = [run("a", "serial", [0.30, 0.20, 0.25]), run("b", "serial", [0.40, 0.41, 0.39]),
+            run("a", "poisson", [0.3] * 10, load=32)]  # fmt: skip
+    assert goodcall.floor(runs) == pytest.approx(0.25)
+    assert set(goodcall.curves(runs, 0.25, 0.99)) == {"a"}

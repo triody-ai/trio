@@ -40,6 +40,9 @@ async def serve(wire_name: str, port: int, delay: float, most: int, stop: asynci
         picked, heard, unit = False, 0, round(wire.unit * wire.rate)
         try:
             async for raw in ws:
+                if not isinstance(raw, str):  # as every real server here: events are text frames, and only text
+                    await ws.close(1003, "text frames only")
+                    return
                 ev = json.loads(raw)
                 kind = ev["type"]
                 if kind == "session.update":
