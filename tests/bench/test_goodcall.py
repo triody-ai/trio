@@ -1,0 +1,125 @@
+"""Good calls (plan/GOODCALL.md): the load, the caller against a server of known latency, and the readings."""
+
+import json
+import math
+import random
+import socket
+import subprocess
+import sys
+import time
+import types
+import wave
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from cesium.bench import arrivals, goodcall
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_a_calls_mean_length_is_exact():
+    d = arrivals.Durations()
+    rng = random.Random(7)
+    drawn = sum(d.draw(rng) for _ in range(200_000)) / 200_000
+    assert d.mean() == pytest.approx(drawn, rel=0.005)
+
+
+def test_poisson_keeps_its_load_open_through_the_window():
+    calls = arrivals.poisson(64, arrivals.Durations(), warm=120, window=300, seed=3)
+    measured = [c for c in calls if c.measured]
+    assert all(120 <= c.at < 420 for c in measured) and len(measured) > 300
+    assert max(c.at for c in calls) > 420 + 150  # calls keep coming while the measured ones talk
+    open_ = [sum(c.at <= t < c.at + c.seconds for c in calls) for t in np.arange(120, 600, 1.0)]
+    assert np.mean(open_) == pytest.approx(64, rel=0.12)
+    assert all(c.seconds <= 200 for c in calls)
+
+
+def test_capacity_reads_between_the_loads_that_bracket_the_target():
+    assert goodcall.capacity([(32, 1.0), (64, 0.995), (96, 0.95)], 0.99) == pytest.approx((64 + 32 * 0.005 / 0.045, "64..96"))
+    assert goodcall.capacity([(32, 0.9)], 0.99) == (0.0, "below 32")
+    assert goodcall.capacity([(32, 1.0), (64, 1.0)], 0.99) == (64, "at least 64")
+
+
+def test_a_unit_is_timed_from_its_last_sample_in_the_calls_own_audio():
+    """Units of a second at 16 kHz, packets of 1600: unit 0's last sample is in packet 9.  With 100 ms of the
+    server's silence first, unit 0 ends 100 ms sooner in the call's audio: packet 8."""
+    sends = [[0.1 * (k + 1), 0.1 * (k + 1), 0.1 * (k + 1) + 0.001] for k in range(30)]
+    rec = {"sends": sends, "units": [[0, 1.2], [1, 2.2]], "shifts": []}
+    r = goodcall.united(rec, 1.0, 16_000, 1600)
+    assert r["units"] == 3 and r["answered"] == 2 and not r["whole"]
+    assert r["lat"] == pytest.approx([1.2 - 1.001, 2.2 - 2.001])
+    rec["shifts"] = [[0.5, -100]]
+    r = goodcall.united(rec, 1.0, 16_000, 1600)
+    assert r["lat"][0] == pytest.approx(1.2 - 0.901)
+    assert r["units"] == 3  # the silence moves every unit sooner in the call: the third still ends inside it
+
+
+def test_a_paced_call_is_real_time_only_when_every_frame_comes_on_its_clock():
+    frame, rate = 1920, 24_000
+    sends = [[0.08 * (k + 1)] * 3 for k in range(100)]
+    on_time = [[s[2] + 0.03, frame] for s in sends]
+    r = goodcall.paced({"sends": sends, "audio": on_time}, frame, rate)
+    assert r["whole"] and max(r["lat"]) == pytest.approx(0.03)
+    stalled = [[t + (0.3 if k == 50 else 0.0), n] for k, (t, n) in enumerate(on_time)]
+    assert not goodcall.paced({"sends": sends, "audio": stalled}, frame, rate)["whole"]
+
+
+def test_minicpm_o_says_a_unit_is_answered_when_it_listened_or_when_its_sound_is_out():
+    from cesium.models.minicpm_o.call import Duplex
+    from cesium.models.minicpm_o.layout import Tokens
+
+    t = Tokens(unit=1, unit_end=2, image=3, image_end=4, listen=5, speak=6, tts_bos=7, chunk_eos=8,
+               chunk_tts_eos=9, turn_eos=10)  # fmt: skip
+    duplex = object.__new__(Duplex)
+    duplex.omni = types.SimpleNamespace(tokens=t)
+    read = duplex.units()
+    assert read("text", [5, 1]) == [0]  # listened: answered with its `<unit>`
+    assert read("text", [6, 42, 43, 8, 1, 5, 1]) == [2]  # unit 1 spoken, waits for its sound; unit 2 listened
+    assert read("audio", b"") == [1]
+    assert read("audio", b"") == []
+
+
+def a_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@pytest.mark.parametrize("wire", ["cesium", "vllm-omni", "cesium-minicpm-o", "sglang-omni"])
+def test_the_caller_reads_the_servers_latency_and_nothing_of_its_own(wire, tmp_path):
+    pytest.importorskip("websockets")
+    pytest.importorskip("uvloop")
+    from cesium.bench.caller import WIRES
+
+    w = WIRES[wire]
+    clip = tmp_path / "mic.wav"
+    with wave.open(str(clip), "wb") as f:
+        f.setparams((1, 2, w.rate, 0, "NONE", "NONE"))
+        f.writeframes(np.random.default_rng(0).normal(0, 800, 4 * w.rate).astype("<i2").tobytes())
+    table = tmp_path / "t.json"
+    calls = arrivals.poisson(6, arrivals.Durations(4, 0.3, 3, 6), warm=2, window=6, seed=1)
+    table.write_text(json.dumps(arrivals.table(calls, kind="poisson", load=6)))
+    env = {"PYTHONPATH": str(ROOT / "python")}
+    port = a_port()
+    server = subprocess.Popen([sys.executable, "-m", "cesium.bench.fake", "--wire", wire, "--port", str(port),
+                               "--delay-ms", "30", "--most", "5"], env=env)  # fmt: skip
+    try:
+        time.sleep(1.0)
+        out = tmp_path / "run"
+        subprocess.run([sys.executable, "-m", "cesium.bench.caller", "--wire", wire, "--table", str(table),
+                        "--url", f"ws://127.0.0.1:{port}/v1/realtime", "--clip", str(clip), "--out", str(out),
+                        "--drain", "1", "--lead", "1"], env=env, check=True, timeout=120)  # fmt: skip
+    finally:
+        server.kill()
+    run = goodcall.read_run(out)
+    assert run["missing"] == 0 and run["caller"]["ok"]
+    inn = [c for c in run["calls"] if c["in"]]
+    refused = [c for c in run["calls"] if c["refused"]]
+    assert len(inn) + len(refused) == len(calls) and inn
+    assert all(c["whole"] for c in inn)
+    for c in inn:  # the server's 30 ms, and a few of the loopback's
+        assert 0.029 <= c["p50"] <= 0.034 and c["p99"] <= 0.040
+    assert goodcall.attainment(run, 0.040) == pytest.approx(sum(c["measured"] for c in inn) / run["meta"]["table"]["measured"])
+    assert math.isclose(goodcall.attainment(run, 0.020), 0.0)
