@@ -75,7 +75,10 @@ def paced(rec: dict, frame: int, rate: int) -> dict:
             drift = (rtf - 1) * float(x[-1])
     dry = stall([a for a, _ in audio], [n for _, n in audio], rate, 1) if audio else None
     owed = len(sends) - len(done)
-    real = rtf is not None and rtf <= 1.01 and abs(drift) <= 0.2 and dry == 0 and 0 <= owed <= DEFICIT
+    # At hang-up a server may still owe what it had not yet stepped (vLLM-Omni's bar: DEFICIT frames), or the one
+    # packet it was filling: a server that sends five frames a packet owes five without missing a beat.
+    allowed = max(DEFICIT, math.ceil(max((n for _, n in audio), default=0) / frame))
+    real = rtf is not None and rtf <= 1.01 and abs(drift) <= 0.2 and dry == 0 and 0 <= owed <= allowed
     return {"lat": lat, "whole": real, "rtf": rtf, "drift": drift, "dry": dry, "owed": owed}
 
 

@@ -64,6 +64,10 @@ def test_a_paced_call_is_real_time_only_when_every_frame_comes_on_its_clock():
     assert r["whole"] and max(r["lat"]) == pytest.approx(0.03)
     stalled = [[t + (0.3 if k == 50 else 0.0), n] for k, (t, n) in enumerate(on_time)]
     assert not goodcall.paced({"sends": sends, "audio": stalled}, frame, rate)["whole"]
+    short = on_time[:-5]  # five frames owed at hang-up: too many for a server of one-frame packets...
+    assert not goodcall.paced({"sends": sends, "audio": short}, frame, rate)["whole"]
+    packed = [[on_time[k + 4][0], 5 * frame] for k in range(0, 95, 5)]  # ...not for one of five-frame packets
+    assert goodcall.paced({"sends": sends, "audio": packed}, frame, rate)["whole"]
 
 
 def test_minicpm_o_says_a_unit_is_answered_when_it_listened_or_when_its_sound_is_out():
