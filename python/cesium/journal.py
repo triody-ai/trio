@@ -35,6 +35,7 @@ class Journal:
         self.outputs: list[tuple] = []  # (ns, session, stream, pos, n)
         self.pauses: list[tuple] = []  # (start ns, end ns, generation): the collector's, when someone writes them here
         self.least_free: int | None = None  # chunks no page class held, at the tightest tick
+        self.refused: list[tuple] = []  # (ns, the round the door foresaw): a session refused for time, and why
 
     def start(self) -> None:
         self.clear()
@@ -59,7 +60,13 @@ class Journal:
             # What the scheduler would not take changed nothing and is no part of the run: a session the door
             # refused, a frame past a stream's buffer.
             now = time.monotonic_ns()
-            out = call(*a, **kw)
+            try:
+                out = call(*a, **kw)
+            except Exception as e:
+                # No part of the run, but the one thing that says why the door said no to time.
+                if name == "open" and e.args == ("late",):
+                    self.refused.append((now, self.core.late()))
+                raise
             self.inputs.append((now, name, a, kw))
             return out
 
@@ -93,7 +100,7 @@ class Journal:
 
     def save(self, path: str) -> None:
         """The run, and the policy it was sent by when saved (`PyScheduler.policy`): a replay starts from it."""
-        kept = {k: getattr(self, k) for k in ("new", "setup", "workers", "inputs", "steps", "outputs", "pauses")}
+        kept = {k: getattr(self, k) for k in ("new", "setup", "workers", "inputs", "steps", "outputs", "pauses", "refused")}
         kept["flying"] = dict(self.batches)  # sent and not back yet: what a run that stopped was waiting on
         with open(path, "wb") as f:
             pickle.dump({**kept, "policy": self.core.policy() if self.core is not None else None}, f)

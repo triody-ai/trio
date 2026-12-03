@@ -710,6 +710,17 @@ pub struct Scheduler {
     max_sessions: Option<usize>,
     shut: bool,
     policy: Policy,
+    /// What the door foresaw of the last session it refused for time (`Refusal::Late`).
+    late: Option<Foreseen>,
+}
+
+/// A round as the door foresaw it, for a session it refused for time: the beat it had to fit in, and of
+/// each stepper the session runs through, the rows of the round, what they were predicted to take and the
+/// jitter allowed over that, in seconds.  Why a session was refused, where it was not for want of time.
+#[derive(Clone, Debug)]
+pub struct Foreseen {
+    pub beat_ns: u64,
+    pub steppers: Vec<(StepperId, Resource, f64, f64)>,
 }
 
 /// How much longer than it was seen to take a program of chunks is taken to take.  It is first seen when
@@ -734,6 +745,7 @@ impl Scheduler {
             max_sessions: None,
             shut: false,
             policy: Policy::default(),
+            late: None,
         }
     }
 
@@ -798,6 +810,11 @@ impl Scheduler {
     /// model as a batch it sent would be.
     pub fn observe(&mut self, stepper: StepperId, r: Resource, seconds: f64) {
         self.steppers[stepper].cost.update(r, seconds);
+    }
+
+    /// What the door foresaw of the last session it refused for time; None if it has refused none for time.
+    pub fn late(&self) -> Option<&Foreseen> {
+        self.late.as_ref()
     }
 
     /// Seconds a batch of `stepper` that asks for `r` is predicted to take.
