@@ -1,9 +1,11 @@
 """Every number on cesium's decision path says where it comes from (plan/CONSTANTS.md).
 
-The register lists each one: derived from what the model declares, measured on the machine, swept and shown
-not to matter, or a promise to the client.  None is tuned to one model, one card or one load.  This test is the
+The register lists each one: derived from what the model declares, measured on the machine, a knob of a
+model's recipe, swept and shown not to matter, or a promise to the client.  None is tuned to one model, one card
+or one load, and the core holds no knob at all: a number in it is derived or it is not there.  This test is the
 door to the code: a named number in a module that decides (what runs, when, who is let in, how much memory)
-that the register does not name fails it.  Pure CPU, no build needed.
+that the register does not name fails it, and so does a named number in the core the register does not call
+derived.  Pure CPU, no build needed.
 """
 
 from __future__ import annotations
@@ -62,9 +64,20 @@ def python_constants(path: str) -> list[tuple[str, int]]:
     return out
 
 
+def kind(name: str) -> str | None:
+    """The class the register gives `name` (推, 量, 钮, 扫, 协, 调), from the row that names it first."""
+    for line in REGISTER.splitlines():
+        cells = [c.strip() for c in line.split("|")]
+        if len(cells) > 2 and f"`{name}`" in cells[1]:
+            return next((c for c in cells if c in ("推", "量", "钮", "扫", "协", "调")), None)
+    return None
+
+
 def rust_constants(path: str) -> list[tuple[str, int]]:
     pattern = re.compile(r"^\s*(?:pub(?:\([^)]*\))? )?const ([A-Z][A-Z0-9_]*): (?:u\d+|i\d+|usize|f64|f32)\b")
-    return [(m[1], i + 1) for i, line in enumerate((ROOT / path).read_text().splitlines()) if (m := pattern.match(line))]
+    return [
+        (m[1], i + 1) for i, line in enumerate((ROOT / path).read_text().splitlines()) if (m := pattern.match(line))
+    ]
 
 
 def test_every_number_on_the_decision_path_is_registered():
@@ -85,10 +98,23 @@ def test_every_number_on_the_decision_path_is_registered():
     )
 
 
+def test_the_core_holds_no_knob():
+    # A number in the core moves every model on every card: it is derived (a unit, a count, a definition) or
+    # it is a knob, each stepper's own, said by its recipe (cesium/recipe.py).
+    knobs = [
+        f"{path}:{line} {name} ({kind(name)})"
+        for path in RUST
+        for name, line in rust_constants(path)
+        if kind(name) != "推"
+    ]
+    assert not knobs, "numbers in the core that are not derived: make each a knob of `Knobs`\n" + "\n".join(knobs)
+
+
 def test_the_scan_sees_what_it_is_meant_to():
     # Not vacuous: the scan finds the numbers it guards.
     assert ("RATIO", 25) in python_constants("python/cesium/graph.py") or any(
         n == "RATIO" for n, _ in python_constants("python/cesium/graph.py")
     )
-    assert any(n == "MISSED" for n, _ in rust_constants("core/src/sched/mod.rs"))
+    assert any(n == "MB" for n, _ in rust_constants("core/src/page.rs"))
+    assert kind("MB") == "推" and kind("RATIO") == "扫"
     assert any(n == "JITTER" for n, _ in python_constants("python/cesium/calls.py"))

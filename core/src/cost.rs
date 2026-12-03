@@ -134,6 +134,12 @@ impl CostModel {
         }
     }
 
+    /// Forget at `forget` from the next sample on; what was learnt is kept.
+    pub fn forget(&mut self, forget: f64) {
+        assert!(forget > 0.0 && forget <= 1.0);
+        self.forget = forget;
+    }
+
     pub fn samples(&self) -> u64 {
         self.n
     }

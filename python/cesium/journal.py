@@ -99,16 +99,18 @@ class Journal:
         return dict(enumerate(getattr(a[0], "name", a[0]) for name, a, _ in self.setup if name == "register"))
 
     def save(self, path: str) -> None:
-        """The run, and the policy it was sent by when saved (`PyScheduler.policy`): a replay starts from it."""
+        """The run, and each stepper's knobs when saved (`PyScheduler.knobs`): a replay starts from them."""
         kept = {k: getattr(self, k) for k in ("new", "setup", "workers", "inputs", "steps", "outputs", "pauses", "refused")}
         kept["flying"] = dict(self.batches)  # sent and not back yet: what a run that stopped was waiting on
+        kept["knobs"] = [self.core.knobs(i) for i in range(len(self.names()))] if self.core is not None else None
         with open(path, "wb") as f:
-            pickle.dump({**kept, "policy": self.core.policy() if self.core is not None else None}, f)
+            pickle.dump(kept, f)
 
     @classmethod
     def load(cls, path: str) -> Journal:
         j = cls(None)
-        j.policy = None  # a journal kept before policies were
+        j.policy = None  # one kept before knobs were: one policy for every stepper, or none before that
+        j.knobs = None
         with open(path, "rb") as f:
             vars(j).update(pickle.load(f))
         return j

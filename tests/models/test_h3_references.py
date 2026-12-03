@@ -7,6 +7,7 @@ import torch
 from cesium.engine import Engine
 from cesium.models import h3
 from cesium.pipeline import Pipeline
+from cesium.recipe import START
 from support.h3 import IMAGE, LAYER, MB, PROMPT
 
 diffusers = pytest.importorskip("diffusers")
@@ -110,7 +111,7 @@ def test_ref2va_denoising_matches_diffusers_step_for_step(h3_checkpoint):
     root, text_model = h3_checkpoint
     request = h3.Requests(root).make(PROMPT, 7, frames=124, size=(32, 64), references=reference_trio())
     c = request.canvas
-    engine = Engine("cpu", memory=1024 * MB)
+    engine = Engine(START, "cpu", memory=1024 * MB)
     transformer = h3.H3(str(root), c, steps=4, dtype=torch.float32, name=h3.REF2VA, weights=h3.REF2VA_WEIGHTS)
     engine.add(transformer)
     engine.add(h3.Vision(str(root), torch.float32))

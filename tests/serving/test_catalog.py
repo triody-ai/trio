@@ -8,6 +8,7 @@ import pytest
 from cesium import assembly, catalog, cli
 from cesium.bench.workload import HERE
 from cesium.models import loader
+from cesium.recipe import START
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -99,7 +100,7 @@ def test_ready_says_where_to_go(capsys):
 
     for row in catalog.ROWS:
         a = argparse.Namespace(host="0.0.0.0", port=8000, model=row.model, ssl_certfile=None)
-        cli._ready(a, row, 3.0, Engine())
+        cli._ready(a, row, 3.0, Engine(START))
         said = capsys.readouterr().err
         assert "http://localhost:8000" in said and f"/cookbook/{row.pipeline}/" in said
         assert "playground/app.py --api-base http://localhost:8000" in said and "open " not in said
@@ -107,7 +108,7 @@ def test_ready_says_where_to_go(capsys):
         assert ("ws://localhost:8000/v1/realtime" in said) == ("/v1/realtime" in row.endpoints)
         # Served over TLS, it says so: what it prints is what is typed next.
         a.ssl_certfile = "cert.pem"
-        cli._ready(a, row, 3.0, Engine())
+        cli._ready(a, row, 3.0, Engine(START))
         said = capsys.readouterr().err
         assert "https://localhost:8000" in said and "http://localhost:8000" not in said
         assert ("wss://localhost:8000/v1/realtime" in said) == ("/v1/realtime" in row.endpoints)

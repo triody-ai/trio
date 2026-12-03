@@ -40,27 +40,39 @@ fn call_with(heard: u64, steps: u32) -> (Scheduler, ClassId, usize) {
         per_element: 1,
         ..Default::default()
     };
-    s.register(Manifest {
-        advance: window(2, 0),
-        emit: Some(pages),
-        ..manifest("hear")
-    });
-    s.register(Manifest {
-        kv_class: Some(kv),
-        emit: Some(pages),
-        per_element: 0,
-        ..manifest("lm")
-    });
-    s.register(Manifest {
-        kv_class: Some(voice_kv),
-        per_element: 0,
-        decode_steps: steps,
-        ..manifest("voice")
-    });
-    s.register(Manifest {
-        advance: window(2, 1),
-        ..manifest("wav")
-    });
+    s.register(
+        Manifest {
+            advance: window(2, 0),
+            emit: Some(pages),
+            ..manifest("hear")
+        },
+        KNOBS,
+    );
+    s.register(
+        Manifest {
+            kv_class: Some(kv),
+            emit: Some(pages),
+            per_element: 0,
+            ..manifest("lm")
+        },
+        KNOBS,
+    );
+    s.register(
+        Manifest {
+            kv_class: Some(voice_kv),
+            per_element: 0,
+            decode_steps: steps,
+            ..manifest("voice")
+        },
+        KNOBS,
+    );
+    s.register(
+        Manifest {
+            advance: window(2, 1),
+            ..manifest("wav")
+        },
+        KNOBS,
+    );
     let mut p = Pipeline::default();
     let mic = p.input("mic");
     let heard = p.add("hear", "hear", Some(mic), &["pages"], heard)[0];
@@ -324,17 +336,20 @@ fn a_stretch_that_ends_while_the_voice_still_speaks_is_ended_by_its_stop() {
 fn eyes_and_ears() -> (Scheduler, [usize; 2]) {
     let arena = Arena::new(16 * MB, 2 * MB);
     let mut s = Scheduler::new(arena);
-    s.register(Manifest {
-        name: "sense".into(),
-        advance: Advance::Window {
-            stride: 2,
-            lookback: 0,
-            first: 1,
+    s.register(
+        Manifest {
+            name: "sense".into(),
+            advance: Advance::Window {
+                stride: 2,
+                lookback: 0,
+                first: 1,
+            },
+            max_num_batched_tokens: 64,
+            max_batch_size: 8,
+            ..Default::default()
         },
-        max_num_batched_tokens: 64,
-        max_batch_size: 8,
-        ..Default::default()
-    });
+        KNOBS,
+    );
     let mut p = Pipeline::default();
     let (mic, cam) = (p.input("mic"), p.input("cam"));
     let heard = p.add("hear", "sense", Some(mic), &["out"], 64)[0];
@@ -760,28 +775,34 @@ fn a_reader_that_wants_no_more_of_a_node_that_reads_nothing_ends_it() {
     let mut arena = Arena::new(16 * MB, 2 * MB);
     let kv = arena.class("kv", 512 * 1024);
     let mut s = Scheduler::new(arena);
-    s.register(Manifest {
-        name: "lm".into(),
-        advance: Advance::Autoregressive,
-        kv_class: Some(kv),
-        tokens_per_page: 4,
-        max_num_batched_tokens: 64,
-        max_batch_size: 8,
-        decode_steps: 1,
-        per_element: 1,
-        ..Default::default()
-    });
-    s.register(Manifest {
-        name: "wav".into(),
-        advance: Advance::Window {
-            stride: 2,
-            lookback: 0,
-            first: 0,
+    s.register(
+        Manifest {
+            name: "lm".into(),
+            advance: Advance::Autoregressive,
+            kv_class: Some(kv),
+            tokens_per_page: 4,
+            max_num_batched_tokens: 64,
+            max_batch_size: 8,
+            decode_steps: 1,
+            per_element: 1,
+            ..Default::default()
         },
-        max_num_batched_tokens: 64,
-        max_batch_size: 8,
-        ..Default::default()
-    });
+        KNOBS,
+    );
+    s.register(
+        Manifest {
+            name: "wav".into(),
+            advance: Advance::Window {
+                stride: 2,
+                lookback: 0,
+                first: 0,
+            },
+            max_num_batched_tokens: 64,
+            max_batch_size: 8,
+            ..Default::default()
+        },
+        KNOBS,
+    );
     let mut p = Pipeline::default();
     let text = p.add("lm", "lm", None, &["text"], 64)[0];
     let pcm = p.add("wav", "wav", Some(text), &["pcm"], 64)[0];

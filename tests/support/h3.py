@@ -9,6 +9,7 @@ import torch
 from cesium.engine import Engine
 from cesium.models import h3
 from cesium.pipeline import Pipeline
+from cesium.recipe import START
 from cesium.stepper import Binding, Manifest, Stepper
 
 diffusers = pytest.importorskip("diffusers")
@@ -280,7 +281,7 @@ def denoised(root, devices: int, kind: str = "cpu", dtype: torch.dtype = torch.f
     """The latents three steps make, with the transformer on `devices` worker processes; on one, in this one."""
     c = canvas(root)
     names = ",".join(f"{kind}:{i}" if kind == "cuda" else kind for i in range(devices))
-    with Engine(names, memory=256 * MB, processes=devices > 1) as engine:
+    with Engine(START, names, memory=256 * MB, processes=devices > 1) as engine:
         engine.add(h3.H3(str(root), c, steps=4, dtype=dtype), device=tuple(range(devices)))
         engine.add(h3.Encoder(str(root), dtype, tokens_per_page=4))
         engine.add(Latents(c.page_floats))
@@ -319,7 +320,7 @@ def denoised_each(
 ) -> list[torch.Tensor]:
     """The latents three steps make of each session, all in one engine: cond [seed] or [seed, frames, h, w]."""
     big = largest or default
-    with Engine(",".join(["cpu"] * devices), memory=256 * MB, processes=devices > 1) as engine:
+    with Engine(START, ",".join(["cpu"] * devices), memory=256 * MB, processes=devices > 1) as engine:
         engine.add(
             h3.H3(str(root), default, steps=4, dtype=torch.float32, largest=largest), device=tuple(range(devices))
         )

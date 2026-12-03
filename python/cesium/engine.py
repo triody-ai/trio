@@ -28,6 +28,7 @@ from .events import GOES_ON
 from .graph import replayed_by
 from .journal import Journal
 from .pipeline import Pipeline
+from .recipe import Knobs, Recipe, turned
 from .stepper import Binding, Stepper
 from .worker import ProcessWorker, Workers
 
@@ -140,23 +141,23 @@ class Worker:
 class Engine:
     def __init__(
         self,
+        recipe: Recipe,
         device: str | list[str] = "cuda",
         memory: int | float | list = (0.9, 0.6),
         chunk_bytes: int = 2 << 20,
         overlap: bool | None = None,
         processes: bool = False,
-        sessions: int | None = None,
     ):
-        """`device`: one device, or several ("cuda:0,cuda:1").  `memory`: each device's arena, as a fraction of
+        """`recipe`: how the model is served on this card, each stepper by its knobs (`cesium.recipe`); what
+        holds the door to its number of calls, too.  `device`: one device, or several ("cuda:0,cuda:1").  `memory`: each device's arena, as a fraction of
         it or bytes; a list gives the devices theirs in order, its last for the rest.  By default the first
         device (the thinker's, most of its memory weights and KV) gives 0.9 and the others 0.6: what runs
         there (talkers, vocoders) needs room outside the arena for its activations and graphs.
         `overlap`: run each device's steppers on a thread of their own, and the steppers that ask for it
         (`Manifest.own_worker`) beside them; on CUDA by default.  Without it everything runs on the caller's thread.
         `processes`: run each device's steppers in a worker process of its own instead; this one then never
-        touches a device.  A page is read only in the process of the device it is on.
-        `sessions`: how many may be open at once; one more is refused at the door (`open`).  Unless said, as
-        many as come, or as its steppers have slots for (`Manifest.slots`), whichever is fewer."""
+        touches a device.  A page is read only in the process of the device it is on."""
+        self.recipe = recipe
         self.devices = [torch.device(d) for d in (device.split(",") if isinstance(device, str) else device)]
         self.device = self.devices[0]
         self.overlap = processes or (self.device.type == "cuda" if overlap is None else overlap)
@@ -182,7 +183,6 @@ class Engine:
             self.core = Journal(PyScheduler(sizes[0], chunk_bytes), sizes[0], chunk_bytes)
             self.arena = Arena(self.core, self.device, sizes[0], chunk_bytes)
             self.arenas = [self.arena] + [self.arena.beside(d, n) for d, n in zip(self.devices[1:], sizes[1:])]
-        self.core.hold(sessions)
         self.landed: dict = {}  # a stream -> the event a thread sleeps on until the stream is done (`_sync`)
         self.where: list[torch.device] = []  # stepper -> its device (a group's leader)
         self.groups: list[tuple[int, ...]] = []  # stepper -> its devices, by index
@@ -242,6 +242,7 @@ class Engine:
         # goes as the classes just made of them.
         sid = self.core.register(
             m,
+            self.recipe.knobs(m.name),
             kv_class=kv_class,
             state_class=state_class,
             emit_class=emit_class,
@@ -448,14 +449,16 @@ class Engine:
             self.callbacks.pop(session, None)
             self._end(session)
 
-    def policy(self, **change) -> dict:
-        """How the scheduler sends batches (`PyScheduler.set_policy`), changed by what is given, from the next
-        tick on; and what it is now.  What it held back was held by the policy before, so it is asked again."""
+    def turn(self, **change) -> dict[str, dict]:
+        """Every stepper's knobs, changed by what is given (`cesium.recipe.Knobs`, by name), from the next tick
+        on; and each stepper's as they now are.  Only to measure: a model is served by its recipe.  What was
+        held back was held by the knobs before, so it is asked again."""
         with self.wake:
             if change:
-                self.core.set_policy(**change)
+                for sid in range(len(self.steppers)):
+                    self.core.set_knobs(sid, turned(Knobs(**self.core.knobs(sid)), **change))
                 self.wake.notify()
-            return self.core.policy()
+            return {s.manifest.name: self.core.knobs(sid) for sid, s in enumerate(self.steppers)}
 
     def recount(self) -> None:
         """Count from here: what came before (a server warming itself) is not what it served."""

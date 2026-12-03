@@ -49,7 +49,7 @@ def _ready(a: argparse.Namespace, row, seconds: float, engine) -> None:
     url = f"{'https' if a.ssl_certfile else 'http'}://{host}:{a.port}"
     arenas = ", ".join(f"{x.nbytes / (1 << 30):.1f} GiB" for x in engine.arenas)
     serves = ", ".join(("ws" + url[4:] if e == "/v1/realtime" else url) + e for e in row.endpoints)
-    lines = [("serves", serves)]
+    lines = [("serves", serves), ("recipe", str(engine.recipe))]
     if row.curl:
         lines.append(("try", f"curl {url}{row.curl}"))
     lines.append(("play", f"python playground/app.py --api-base {url}"))
@@ -94,7 +94,7 @@ def generate(a: argparse.Namespace) -> None:
     a.device = _device(a.device, row.devices)
     if row.pipeline == "h3":
         return generate_h3(a)
-    from . import pipeline
+    from . import pipeline, recipe
     from .engine import Engine, chunk_for
     from .models import decoder
     from .tokenizer import Detokenizer, Tokenizer
@@ -104,7 +104,7 @@ def generate(a: argparse.Namespace) -> None:
         max_num_batched_tokens=a.max_num_batched_tokens,
         dtype=torch.float32 if a.device.startswith("cpu") else None,
     )  # pages are sized here, before the device is known
-    engine = Engine(a.device, a.memory, chunk_for([lm]))
+    engine = Engine(recipe.find(row.pipeline, recipe.card(a.device), None), a.device, a.memory, chunk_for([lm]))
     t0 = time.perf_counter()
     engine.add(lm)
     tok = Tokenizer(lm.path)

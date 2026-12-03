@@ -42,6 +42,7 @@ from cesium._core import Refused
 from cesium import pipeline
 from cesium.engine import Clock, Engine, chunk_for
 from cesium.models import minicpm_o as mo
+from cesium.recipe import START
 from cesium.stepper import Binding, Manifest, Stepper
 from cesium.tokenizer import Tokenizer
 
@@ -174,7 +175,7 @@ def served(a, call: dict, dtype: torch.dtype, sessions: int):
     wave = mo.Wave(a.model, **flow) if a.wave else None
     steppers = [ear, omni, speech, *([wave] if wave else [])]
     chunk = chunk_for(steppers)
-    engine = Engine(a.device, a.memory, chunk)
+    engine = Engine(START, a.device, a.memory, chunk)
     # Where the card goes: what each stepper sets aside at bind (weights, slots, graphs' buffers), what is left
     # of the arena for calls, and what torch holds beside it.
     MEMORY["arena_mib"] = engine.core.free_chunks() * chunk >> 20
@@ -655,7 +656,7 @@ def run(a) -> None:
     # flow are a call's whether it was let in or not (`--slots`).
     engine, p, omni, speech, prompt, ear = served(a, call, dtype, min(max(levels), a.slots or max(levels)))
     startup = time.perf_counter() - t0
-    policy = engine.policy(**json.loads(a.policy)) if a.policy else engine.policy()
+    policy = engine.turn(**json.loads(a.policy)) if a.policy else engine.turn()
     slices = (
         microphone(a, seconds) if a.mic else [raw(v) for second in call["heard"][:seconds].to(dtype) for v in second]
     )
@@ -763,7 +764,7 @@ def main() -> None:
     s.add_argument("--profile", action="store_true", help="every thread's stacks, sampled, beside a level's result")
     s.add_argument(
         "--policy",
-        help='how the scheduler sends batches, as JSON (Engine.policy): {"release": "greedy"}; hold unless said',
+        help='how the scheduler sends batches, as JSON (Engine.turn): {"release": "greedy"}; hold unless said',
     )
     s.add_argument("--note", action="append", default=[], metavar="KEY=VALUE", help="written into the result as given")
     a = p.parse_args()

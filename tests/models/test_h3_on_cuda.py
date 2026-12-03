@@ -9,6 +9,7 @@ import torch
 from cesium.engine import Engine
 from cesium.models import h3
 from cesium.pipeline import Pipeline
+from cesium.recipe import START
 from support.h3 import MB, PROMPT, canvas, denoised, reference_hidden, tokens
 
 diffusers = pytest.importorskip("diffusers")
@@ -35,7 +36,7 @@ def test_on_cuda_in_bfloat16_the_encoder_and_transformer_stay_close(h3_checkpoin
 
     root, text_model = h3_checkpoint
     c = canvas(root)
-    engine = Engine("cuda", memory=256 * MB)
+    engine = Engine(START, "cuda", memory=256 * MB)
     encoder = h3.Encoder(str(root), torch.bfloat16, tokens_per_page=4)
     model = h3.H3(str(root), c, steps=4, dtype=torch.bfloat16)
     engine.add(encoder)

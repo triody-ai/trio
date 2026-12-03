@@ -8,6 +8,7 @@ import torch
 from cesium import pipeline
 from cesium.engine import Engine, chunk_for
 from cesium.models.qwen_omni import Chunk, Encoder, Talker, Thinker, Token2Wav, behind, positions
+from cesium.recipe import START
 from support.qwen_omni import (
     AUDIO,
     AUDIO_BOS,
@@ -108,7 +109,7 @@ def cesium_run(
     ]  # float32 throughout, as transformers
     if media:
         steppers.insert(0, Encoder(str(path), dtype=torch.float32))
-    engine = Engine(device, memory=64 * MB, chunk_bytes=chunk_for(steppers))
+    engine = Engine(START, device, memory=64 * MB, chunk_bytes=chunk_for(steppers))
     for s in steppers:
         engine.add(s)
     p = pipeline.qwen_omni(encoder="encoder" if media else None)
@@ -149,7 +150,7 @@ def cesium_runs(path, prompts, thinker_new, talker_new, device="cpu", tpp=4, ove
         Talker(str(path), dtype=torch.float32, tokens_per_page=tpp),
         Token2Wav(str(path), chunk=48, first=0),
     ]
-    engine = Engine(device, memory=64 * MB, chunk_bytes=chunk_for(steppers), overlap=overlap)
+    engine = Engine(START, device, memory=64 * MB, chunk_bytes=chunk_for(steppers), overlap=overlap)
     for s in steppers:
         engine.add(s)
     p = pipeline.qwen_omni()
@@ -209,7 +210,7 @@ def test_mel_at_the_edge_of_the_window(tmp_path, samples):
     """A clip as long as the processor takes: the same frames as its extractor, the last one too."""
     make(tmp_path)
     encoder = Encoder(str(tmp_path), dtype=torch.float32)
-    engine = Engine("cpu", memory=64 * MB, chunk_bytes=chunk_for([encoder]))
+    engine = Engine(START, "cpu", memory=64 * MB, chunk_bytes=chunk_for([encoder]))
     engine.add(encoder)
     torch.manual_seed(7)
     clip = torch.rand(samples) * 2 - 1
@@ -316,7 +317,7 @@ def test_text_and_audio_match_transformers(tmp_path, max_num_batched_tokens):
 def vocoder(path, device="cpu", **kw):
     """A bound Token2Wav on the tiny model."""
     wav = Token2Wav(str(path), **kw)
-    engine = Engine(device, memory=64 * MB, chunk_bytes=chunk_for([wav]))
+    engine = Engine(START, device, memory=64 * MB, chunk_bytes=chunk_for([wav]))
     engine.add(wav)
     return wav
 
@@ -433,7 +434,7 @@ def test_towers_keep_rotary_frequencies_in_float32(tmp_path):
     """A bf16 encoder keeps the vision tower's rotary frequencies float32, as transformers does."""
     make(tmp_path)
     encoder = Encoder(str(tmp_path), dtype=torch.bfloat16)
-    Engine("cuda", memory=64 * MB, chunk_bytes=chunk_for([encoder])).add(encoder)
+    Engine(START, "cuda", memory=64 * MB, chunk_bytes=chunk_for([encoder])).add(encoder)
     freqs = [t for n, t in encoder.eyes.named_buffers() if n.endswith("inv_freq")]
     assert freqs and all(t.dtype == torch.float32 and t.is_cuda for t in freqs)
     assert all(p.dtype == torch.bfloat16 for p in encoder.eyes.parameters())

@@ -10,6 +10,7 @@ import subprocess
 import threading
 import time
 from contextlib import contextmanager
+from dataclasses import replace
 
 import httpx
 import pytest
@@ -22,6 +23,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from cesium import front, pipeline
 from cesium.engine import Clock, Engine, Refused
+from cesium.recipe import START
 from cesium.stepper import Binding, Manifest, Stepper
 
 MB = 1 << 20
@@ -56,7 +58,7 @@ class Liar(Counter):
 
 
 def served(stepper: Stepper, sessions: int | None = None) -> tuple[Engine, TestClient]:
-    engine = Engine("cpu", memory=8 * MB, sessions=sessions)
+    engine = Engine(replace(START, sessions=sessions), "cpu", memory=8 * MB)
     engine.add(stepper)
     return engine, TestClient(front.app(engine, []))
 
@@ -204,7 +206,7 @@ HOURS = 3600.0
 def leaving(timeout: float, stepper: Stepper):
     """A server on a port of its own over a running engine of `stepper`, as `front.serve` runs one: the engine,
     the server, the thread it runs on, its address, and what its calls were told as it left."""
-    engine = Engine("cpu", memory=8 * MB)
+    engine = Engine(START, "cpu", memory=8 * MB)
     engine.add(stepper)
     stop = threading.Event()
     threading.Thread(target=engine.run, args=(stop,), daemon=True).start()
@@ -305,7 +307,7 @@ def test_a_server_whose_engine_broke_ends_with_a_status_that_says_so():
 def test_a_server_with_a_key_asks_for_it_under_v1_and_nowhere_else():
     """One key for the whole server, as vLLM and SGLang have one: what uses the server carries it, and what
     watches the server (the probes, the metrics) is not asked."""
-    engine = Engine("cpu", memory=8 * MB)
+    engine = Engine(START, "cpu", memory=8 * MB)
     engine.add(Counter())
 
     async def models(_):
@@ -340,7 +342,7 @@ def test_a_socket_hung_up_on_is_told_why_over_a_real_socket():
     """Over a real socket a client reads the code and the reason: closed before it was taken up, all it saw
     was a failed handshake (an HTTP 403), which a test client does not show."""
     websockets = pytest.importorskip("websockets")
-    engine = Engine("cpu", memory=8 * MB)
+    engine = Engine(START, "cpu", memory=8 * MB)
     engine.add(Counter())
 
     async def line(ws):
@@ -408,7 +410,7 @@ def test_a_server_given_a_certificate_speaks_tls(tmp_path):
         check=True,
         capture_output=True,
     )
-    engine = Engine("cpu", memory=8 * MB)
+    engine = Engine(START, "cpu", memory=8 * MB)
     engine.add(Liar())  # an engine that runs until a session is opened on it: that is how the test ends
     stop = threading.Event()
     threading.Thread(target=engine.run, args=(stop,), daemon=True).start()

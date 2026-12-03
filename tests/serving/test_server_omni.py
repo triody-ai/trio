@@ -13,6 +13,7 @@ from cesium import pipeline
 from cesium.api import create_app
 from cesium.engine import Engine, chunk_for
 from cesium.models.qwen_omni import SYSTEM_PROMPT, Encoder, Talker, Thinker, Token2Wav
+from cesium.recipe import START
 from cesium.server import Server
 from support.qwen_omni import (
     AUDIO,
@@ -99,7 +100,7 @@ def served(tmp_path_factory):
         Token2Wav(str(path)),
         Encoder(str(path), dtype=torch.float32),
     ]
-    engine = Engine("cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
+    engine = Engine(START, "cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
     for s in steppers:
         engine.add(s)
     # The end of text is whatever the thinker says third, so answers end the way real ones do.

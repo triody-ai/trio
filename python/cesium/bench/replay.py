@@ -15,6 +15,7 @@ from pathlib import Path
 import numpy as np
 
 from .._core import PyScheduler
+from ..recipe import Knobs, turned
 from . import ruler
 from .ruler import Record
 
@@ -42,6 +43,25 @@ def pages(core, out):
     return out
 
 
+#: What the scheduler ran every stepper by before knobs were its recipe's (2026-12-03), as it held them then:
+#: a journal kept before then is replayed by these.  Not where a recipe starts (`recipe.START_STEPPER`), which
+#: may move; these do not.
+BEFORE = Knobs(
+    release="hold",
+    window_ms=None,
+    guard_ms=None,
+    sessions=None,
+    samples=256,
+    least=16,
+    quantile=0.99,
+    forget=0.995,
+    clamp=2.0,
+    settle=0.1,
+    scale=1.0,
+    admit_late=False,
+)
+
+
 def produces(r) -> bool:
     if r.kind == "autoregressive":
         return r.sample
@@ -60,17 +80,23 @@ def replay(
 ) -> list[Record]:
     """The records of the journal's run, replayed.  `cost`: by stepper name, what to multiply its steps' cost by.
     `sessions`: that many, the journal's first `pattern` (all of them unless said) taken round and round, each
-    round `stagger` seconds after the one before.  `policy`: what `PyScheduler.set_policy` takes, over the one the
-    run was sent by.  `jitter`: every input after a session's open comes up to that many seconds late, at random
+    round `stagger` seconds after the one before.  `policy`: knobs (`cesium.recipe.Knobs`, by name) every stepper
+    is run by, over those the run was.  `jitter`: every input after a session's open comes up to that many seconds late, at random
     from `seed`, and no input overtakes the one before it."""
     core = PyScheduler(*journal.new)
     for name, a, kw in journal.setup:
+        if name == "register" and len(a) == 1 and "knobs" not in kw:
+            a = (a[0], BEFORE)  # kept before knobs were: what the scheduler held then
         getattr(core, name)(*a, **kw)
-    for change in (vars(journal).get("policy"), policy):  # a journal loaded from disk has the policy it was sent by
-        if change:
-            core.set_policy(**change)
-    rng = np.random.default_rng(seed)
     names = journal.names()
+    kept = vars(journal).get("knobs")  # a journal loaded from disk has the knobs its run ended with
+    for i in names:
+        knobs = Knobs(**(kept[i] if kept else core.knobs(i)))
+        for change in (vars(journal).get("policy"), policy):  # one kept before knobs had a policy for all
+            if change:
+                knobs = turned(knobs, **change)
+        core.set_knobs(i, knobs)
+    rng = np.random.default_rng(seed)
     model = fit(journal)
     scale = {i: (cost or {}).get(n, 1.0) for i, n in names.items()}
 

@@ -11,6 +11,7 @@ import torch
 
 from cesium import pipeline
 from cesium.engine import Clock, Engine, Refused
+from cesium.recipe import START
 from cesium.stepper import Binding, Manifest, Stepper
 
 MB = 1 << 20
@@ -66,7 +67,7 @@ def drive(engine):
 
 
 def test_llm_pipeline_round_trip():
-    engine = Engine("cpu", memory=8 * MB)
+    engine = Engine(START, "cpu", memory=8 * MB)
     engine.add(Counter())
     events = []
     session = engine.open(
@@ -83,7 +84,7 @@ def test_llm_pipeline_round_trip():
 
 
 def test_a_session_is_opened_or_refused_at_the_door():
-    engine = Engine("cpu", memory=8 * MB, sessions=2)
+    engine = Engine(replace(START, sessions=2), "cpu", memory=8 * MB)
     engine.add(Counter())
     events = []
 
@@ -134,7 +135,7 @@ def test_an_engine_holds_no_more_sessions_than_its_steppers_have_slots_for():
     def knock(engine):
         return engine.open(pipeline.llm("count"), {"count": ("tokens", [1, 2])}, {"count": {"max_new": 2, "eos": []}})
 
-    engine = Engine("cpu", memory=8 * MB)
+    engine = Engine(START, "cpu", memory=8 * MB)
     assert engine.room() is None
     engine.add(Slotted())
     assert engine.room() == 2
@@ -142,14 +143,14 @@ def test_an_engine_holds_no_more_sessions_than_its_steppers_have_slots_for():
     with pytest.raises(Refused) as refused:
         knock(engine)
     assert refused.value.args == ("sessions",)
-    told = Engine("cpu", memory=8 * MB, sessions=1)
+    told = Engine(replace(START, sessions=1), "cpu", memory=8 * MB)
     told.add(Slotted())
     assert told.room() == 1
 
 
 def test_a_broken_engine_opens_nothing():
     """An engine whose loop died, here of a listener that raises, says so to whoever steps it and opens nothing."""
-    engine = Engine("cpu", memory=8 * MB)
+    engine = Engine(START, "cpu", memory=8 * MB)
     engine.add(Counter())
     assert engine.room() is None  # as many as come
 
@@ -176,7 +177,7 @@ def test_a_broken_engine_opens_nothing():
 def test_a_given_stream_streams_in_and_is_closed():
     """A stream the client gives and leaves open at open: it appends as the world comes in, the reader keeps
     up, and closing it ends the session."""
-    engine = Engine("cpu", memory=8 * MB)
+    engine = Engine(START, "cpu", memory=8 * MB)
     engine.add(Tenfold())
     events = []
     p = pipeline.Pipeline()
@@ -198,7 +199,7 @@ def test_a_given_stream_streams_in_and_is_closed():
 
 
 def test_speech_pipeline_streams_through_the_codec():
-    engine = Engine("cpu", memory=8 * MB)
+    engine = Engine(START, "cpu", memory=8 * MB)
     engine.add(Counter())
     engine.add(Tenfold())
     events = []
@@ -276,7 +277,7 @@ def test_a_turn_closes_a_stream_and_the_next_opens_it_again():
     """A call: what the speaker says of a turn closes its second output, and every node behind ends its stretch
     there (the voice goes back to its prompt, the window flushes), the client is told the turn is whole, and
     the session goes on.  The next turn opens the streams again."""
-    engine = Engine("cpu", memory=8 * MB)
+    engine = Engine(START, "cpu", memory=8 * MB)
     voice = Voice()
     # Two turns: two pages for the voice and then one; after each, the stop (0) the speaker waits at.
     for stepper in (Heard(), Speaker([(7, False), (8, True), (0, None), (9, True), (0, None)]), voice, Tenfold()):
@@ -322,7 +323,7 @@ def test_a_session_on_the_worlds_pace_is_dated_by_when_it_is_given():
     """A call's clocks have no start when it opens: its microphone comes a frame a period, whenever it begins.
     The first frame given starts them all, what is made of it due a period later; frames that come on the beat
     change nothing; and after a beat that went without the call, its clocks have moved a period with it."""
-    engine = Engine("cpu", memory=8 * MB)
+    engine = Engine(START, "cpu", memory=8 * MB)
     engine.add(Tenfold())
     p = pipeline.Pipeline()
     p.output(p.add("tenfold", p.input("mic", buffer=64), outputs=("audio",)))
@@ -360,7 +361,7 @@ def test_an_engine_that_runs_keeps_the_collector_from_under_its_sessions():
             self.me = self
 
     assert gc.isenabled()
-    engine = Engine("cpu", memory=8 * MB)
+    engine = Engine(START, "cpu", memory=8 * MB)
     stepper = Watched()
     engine.add(stepper)
     stop, done, swept = threading.Event(), threading.Event(), threading.Event()
@@ -402,7 +403,7 @@ class Broken(Stepper):
 
 
 def test_a_failing_stepper_fails_only_its_requests():
-    engine = Engine("cpu", memory=8 * MB)
+    engine = Engine(START, "cpu", memory=8 * MB)
     engine.add(Counter())
     engine.add(Broken())
     events = []
@@ -435,7 +436,7 @@ def test_explain_is_readable():
             "outputs  snac.audio",
         ]
     )
-    engine = Engine("cpu", memory=8 * MB)
+    engine = Engine(START, "cpu", memory=8 * MB)
     engine.add(Counter())
     engine.add(Tenfold())
     assert engine.explain(pipeline.speech("count", "tenfold", buffer=4)) == "\n".join(
@@ -468,7 +469,7 @@ class Keeper(Counter):
 
 
 def test_an_abort_does_not_end_a_request_under_its_step():
-    engine = Engine("cpu", memory=8 * MB, overlap=True)
+    engine = Engine(START, "cpu", memory=8 * MB, overlap=True)
     keeper = Keeper()
     engine.add(keeper)
     session = engine.open(
@@ -504,7 +505,7 @@ def test_a_step_launched_before_its_session_was_aborted_is_not_the_steppers():
     """A batch waits for its worker and its session is aborted meanwhile (a client gone).  The stepper drops the
     session before the batch runs, and is not handed the batch's step of it: that would take the session's slot
     again after its end, and nothing would give it back.  Mimi's 192 slots ran out so, a call at a time."""
-    engine = Engine("cpu", memory=8 * MB)
+    engine = Engine(START, "cpu", memory=8 * MB)
     slots = Slots()
     engine.add(slots)
     session = engine.open(
@@ -539,7 +540,7 @@ def test_input_that_comes_while_a_batch_is_held_is_ticked_for_at_once():
 
     p = pipeline.Pipeline()
     p.output(p.add("frame", p.input("mic", 8), outputs=("out",), buffer=8))
-    engine = Engine("cpu", memory=8 * MB, overlap=True)
+    engine = Engine(START, "cpu", memory=8 * MB, overlap=True)
     stepper = Frame()
     engine.add(stepper)
     a, b = engine.open(p, {}), engine.open(p, {})

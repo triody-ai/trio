@@ -3,27 +3,37 @@
 use super::*;
 
 impl Scheduler {
-    /// Let at most `sessions` be open at once; None, as many as come.  The ones open stay.
-    pub fn hold(&mut self, sessions: Option<usize>) {
-        self.max_sessions = sessions;
-    }
-
     /// Shut the door, for good: every `open` from here on is refused, and the sessions open run to their
     /// end.  A scheduler that is leaving empties itself this way.
     pub fn shut(&mut self) {
         self.shut = true;
     }
 
-    /// Sessions the door would still let in by their number, where that is bounded: none once it has shut.
-    /// The bound is what it was told to hold (`hold`), and what its steppers have slots for
-    /// (`Manifest::slots`), the fewest of them: one session more would find no slot at its first step.
+    /// Sessions the door would still let in by their number, where that is bounded: the fewest of what each
+    /// stepper has room for (`room_in`); none once it has shut.
     pub fn room(&self) -> Option<usize> {
-        let slots = self.steppers.iter().map(|s| s.spec.slots as usize);
-        let most = slots.filter(|&n| n > 0).chain(self.max_sessions).min();
-        match (self.shut, most) {
-            (true, _) => Some(0),
-            (false, most) => most.map(|most| most.saturating_sub(self.sessions.len())),
+        if self.shut {
+            return Some(0);
         }
+        (0..self.steppers.len())
+            .filter_map(|s| self.room_in(s))
+            .min()
+    }
+
+    /// Sessions through `stepper` the door would still let in, where that is bounded: by what its knobs hold
+    /// it to (`Knobs::sessions`) and what it has slots for (`Manifest::slots`), the fewer, less the sessions
+    /// open through it.  One session more would find no slot at its first step.  Each stepper's own: a
+    /// session that does not run through a stepper takes none of its room.
+    pub fn room_in(&self, stepper: StepperId) -> Option<usize> {
+        let s = &self.steppers[stepper];
+        let slots = Some(s.spec.slots as usize).filter(|&n| n > 0);
+        let most = slots.into_iter().chain(s.knobs.sessions).min()?;
+        let open = self
+            .sessions
+            .values()
+            .filter(|o| o.steppers.contains(&stepper))
+            .count();
+        Some(most.saturating_sub(open))
     }
 
     /// The door: whether `session` may join the ones that are open, and if not, why.
@@ -44,7 +54,8 @@ impl Scheduler {
         if self.shut {
             return Err(Refusal::Closing);
         }
-        if self.room() == Some(0) {
+        let through = || session.steppers.iter().copied();
+        if through().any(|s| self.room_in(s) == Some(0)) {
             return Err(Refusal::Sessions);
         }
         if fed(session) {
@@ -54,7 +65,7 @@ impl Scheduler {
                 return Err(Refusal::Memory);
             }
             let beat = open().filter_map(|s| self.beat(s)).min();
-            if self.policy.admit_late {
+            if through().all(|s| self.steppers[s].knobs.admit_late) {
                 return Ok(());
             }
             if let (Some(beat), Some(round)) = (beat, self.round(session)) {

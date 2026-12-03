@@ -36,8 +36,8 @@ impl Scheduler {
                     .tokens
                     .iter()
                     .position(|&t| t as u64 >= l.resource.tokens);
-                if let Some(took) = program.map(|i| &mut ran.took[i]) {
-                    *took = Some(bound(*took, elapsed_s));
+                if let Some(i) = program {
+                    ran.took[i] = Some(ran.bound(ran.took[i], elapsed_s));
                 }
             }
             // Any other is a sample of the cost model.

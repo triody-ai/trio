@@ -14,6 +14,7 @@ from cesium.engine import Engine
 from cesium.events import Output
 from cesium.front import REFUSALS
 from cesium.models.llama import Llama
+from cesium.recipe import START
 from cesium.server import Server, Session
 from support.llama import make
 from support.serving import make_tokenizer, session_log
@@ -150,7 +151,7 @@ def words(ids):
 def engine_says(path, prompt, n, **sampling):
     """What the engine gives for the request, written out by hand: the model alone on an engine of its own, the
     prompt's tokens to its node, greedy unless `sampling` says otherwise, `n` tokens and no end of text."""
-    engine = Engine("cpu", memory=32 * MB)
+    engine = Engine(START, "cpu", memory=32 * MB)
     engine.add(Llama(str(path), dtype=torch.float32))
     events = []
     engine.open(
