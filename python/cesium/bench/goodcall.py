@@ -160,12 +160,21 @@ def capacity(points: list[tuple[float, float]], target: float) -> tuple[float, s
     return points[-1][0], f"at least {points[-1][0]:g}"
 
 
+def floor(runs: list[dict]) -> float | None:
+    """F: one call alone on the fastest of the systems, as the median of its serial calls' p99."""
+    by = collections.defaultdict(list)
+    for r in runs:
+        if r["caller"]["ok"] and r["meta"]["table"]["kind"] == "serial":
+            by[system(r)] += [c["p99"] for c in r["calls"] if c["measured"] and c["whole"] and c["p99"] is not None]
+    return min((pct(v, 0.5) for v in by.values() if v), default=None)
+
+
 def curves(runs: list[dict], floor_s: float, target: float, budgets=BUDGETS) -> dict:
     """Every system's C(B).  Several runs at one load are averaged; a system with several configurations (its
     `note` says `config`) is given, at each budget, the best of them."""
     by = collections.defaultdict(lambda: collections.defaultdict(lambda: collections.defaultdict(list)))
     for r in runs:
-        if r["caller"]["ok"]:
+        if r["caller"]["ok"] and r["meta"]["table"]["kind"] == "poisson":
             cfg = r["meta"]["note"].get("config", "-")
             for b in budgets:
                 by[system(r)][cfg][b].append((r["meta"]["table"]["load"], attainment(r, floor_s + b / 1e3)))
@@ -209,12 +218,15 @@ def plot(table: dict, path: str, floor_s: float, target: float) -> None:
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("runs", nargs="+", type=Path)
-    p.add_argument("--floor", type=float, default=0.0, help="F, ms: the model's own latency, one call alone")
+    p.add_argument("--floor", type=float, help="F, ms: the model's own latency, one call alone.  Unless said, the "
+                   "least over the systems of the median per-call p99 of their serial runs among RUNS")
     p.add_argument("--target", type=float, default=0.99, help="share of calls that must be good")
     p.add_argument("--plot", help="write the curves here (.svg, .png)")
     p.add_argument("--json", help="write every run's reading and the curves here")
     a = p.parse_args(argv)
     runs = [read_run(d) for d in a.runs]
+    if a.floor is None:
+        a.floor = 1e3 * (floor(runs) or 0.0)
     f = a.floor / 1e3
     for r in runs:
         cs, m = r["calls"], r["meta"]
@@ -223,7 +235,8 @@ def main(argv: list[str] | None = None) -> None:
         print(
             f"{system(r)} {m['note'].get('config', '-')} load {m['table'].get('load')}: "
             f"{m['table']['measured']} measured, {len(inn)} in, {sum(c['whole'] for c in inn)} whole, "
-            f"{sum(bool(c['refused']) for c in cs if c['measured'])} refused, {r['missing']} missing; "
+            f"{sum(bool(c['refused']) for c in cs if c['measured'])} refused, "
+            f"{sum(bool(c['error']) for c in cs if c['measured'])} failed, {r['missing']} missing; "
             f"per-call p99 median {1e3 * (pct(p99, 0.5) or 0):.0f} ms; caller p99 {r['caller']['p99_ms']} ms"
             + ("" if r["caller"]["ok"] else " LATE CALLER, left out")
             + " | good " + " ".join(f"{b}:{attainment(r, f + b / 1e3):.3f}" for b in (50, 100, 150, 300, 500))
