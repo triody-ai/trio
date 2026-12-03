@@ -56,7 +56,7 @@ if [ "${1:-}" = submit ]; then
     mkdir -p "$snap/bench/results" && cp -r "$here/bench/results/personaplex-vs-vllm-omni" "$snap/bench/results/"
     stages=$2
     shift 2
-    cd "$snap" && qsub "$@" -v "REPO=$snap,LINE=${LINE:-a},OUT=$here/bench/results/osdi27/${LINE:-a},STAGES=$stages,GATHER=${GATHER:-},GATE=${GATE:-},CALL_S=${CALL_S:-},CS_SESSIONS=${CS_SESSIONS:-},PHASE_N=${PHASE_N:-},NODOOR_N=${NODOOR_N:-},NODOOR=${NODOOR:-},NODOOR_P=${NODOOR_P:-},NODOOR_R=${NODOOR_R:-},REAL=${REAL:-},REAL_HOLD_N=${REAL_HOLD_N:-},REAL_GREEDY_N=${REAL_GREEDY_N:-},ABLATE=${ABLATE:-},ABLATE_N=${ABLATE_N:-},ABLATE_OPEN_N=${ABLATE_OPEN_N:-},SENSE_N=${SENSE_N:-},SENSE_SCALE=${SENSE_SCALE:-},SENSE_JITTER=${SENSE_JITTER:-},VSENSE_N=${VSENSE_N:-},L2LONG_VO_N=${L2LONG_VO_N:-},CS_MEM=${CS_MEM:-},CALIBRATE=${CALIBRATE:-},SPY=${SPY:-}" scripts/hpc_osdi27.sh
+    cd "$snap" && qsub "$@" -v "REPO=$snap,LINE=${LINE:-a},OUT=$here/bench/results/osdi27/${LINE:-a},STAGES=$stages,GATHER=${GATHER:-},GATE=${GATE:-},CALL_S=${CALL_S:-},CS_SESSIONS=${CS_SESSIONS:-},PHASE_N=${PHASE_N:-},NODOOR_N=${NODOOR_N:-},NODOOR=${NODOOR:-},NODOOR_P=${NODOOR_P:-},NODOOR_R=${NODOOR_R:-},REAL=${REAL:-},REAL_HOLD_N=${REAL_HOLD_N:-},REAL_GREEDY_N=${REAL_GREEDY_N:-},ABLATE=${ABLATE:-},ABLATE_N=${ABLATE_N:-},ABLATE_OPEN_N=${ABLATE_OPEN_N:-},SENSE_N=${SENSE_N:-},SENSE_SCALE=${SENSE_SCALE:-},SENSE_JITTER=${SENSE_JITTER:-},VSENSE_N=${VSENSE_N:-},L2LONG_VO_N=${L2LONG_VO_N:-},L2LONG_CS_N=${L2LONG_CS_N:-},L4_VO=${L4_VO:-},CS_MEM=${CS_MEM:-},CALIBRATE=${CALIBRATE:-},SPY=${SPY:-}" scripts/hpc_osdi27.sh
     echo "snapshot $snap"
     exit
 fi
@@ -104,7 +104,9 @@ REAL_HOLD_N=${REAL_HOLD_N:-128 192 224 256 288 320} REAL_GREEDY_N=${REAL_GREEDY_
 # each and twice more (past capacity there is no knee, only what an admitted call goes through).
 ABLATE=${ABLATE:-beat-hold beat-greedy beat-fifo arrival-greedy arrival-hold arrival-window beat-hold-open}
 ABLATE_N=${ABLATE_N:-96 128 160 192} ABLATE_OPEN_N=${ABLATE_OPEN_N:-192 224}
-# `sense`: the door's cost model scaled ($SENSE_SCALE) at $SENSE_N calls, and frames sent up to $SENSE_JITTER ms late at 160.
+# `sense`: the door's cost model scaled ($SENSE_SCALE) at $SENSE_N calls, and frames sent up to $SENSE_JITTER ms late at 160
+# (- for either: none of those).
+L2LONG_CS_N=${L2LONG_CS_N:-96} L4_VO=${L4_VO:-}  # cesium's levels of 200 s calls; L4_VO=- leaves vLLM-Omni out of l4
 L2LONG_VO_N=${L2LONG_VO_N:-32 48 64 80}  # vLLM-Omni's levels of 200 s calls, climbed until one does not hold
 SENSE_N=${SENSE_N:-160 192} SENSE_SCALE=${SENSE_SCALE:-0.7 1.3} SENSE_JITTER=${SENSE_JITTER:-5 10 20}
 VSENSE_N=${VSENSE_N:-64 80}  # vLLM-Omni's levels under jitter: its knee of the steady load, and below it
@@ -339,7 +341,8 @@ stage_l1_vllm() {
 
 stage_l2long_cesium() {  # the door owes every call 240 s: its 200 s, the tail and the drain
     CLIP=$WORK/clip200.wav FRAMES=2500
-    for r in 1 2; do run l2long cesium "${CS[@]}" $CS_PID http://127.0.0.1:$CS_PORT/metrics 96 $r; done
+    local m=http://127.0.0.1:$CS_PORT/metrics n
+    for n in $L2LONG_CS_N; do for r in 1 2; do run l2long cesium "${CS[@]}" $CS_PID $m $n $r; done; done
     CLIP=$WORK/clip30.wav FRAMES=1000
 }
 
@@ -466,12 +469,12 @@ stage_nodoor() {  # hold and greedy with the door's foresight off, at $NODOOR_N 
 stage_sense() {  # the door's cost model made wrong, and frames sent late, under the steady load: is the guarantee
                 # the model's, and does the beat take in a late frame (plan 4)
     local m=http://127.0.0.1:$CS_PORT/metrics x j n r
-    for x in $SENSE_SCALE; do
+    for x in ${SENSE_SCALE#-}; do
         policy "{\"release\": \"hold\", \"scale\": $x}"
         for n in $SENSE_N; do for r in 1 2; do real sense "cesium-scale$x" "${CS[@]}" $CS_PID $m $n $r; done; done
     done
     policy '{"release": "hold", "scale": 1.0}'
-    for j in $SENSE_JITTER; do
+    for j in ${SENSE_JITTER#-}; do
         for r in 1 2; do JITTER=$j real sense "cesium-jitter$j" "${CS[@]}" $CS_PID $m 160 $r; done
     done
 }
@@ -580,7 +583,7 @@ main() {
         down $VO_PID
     fi
     has l2gather && stage_l2gather
-    if has l4; then
+    if has l4 && [ "$L4_VO" != - ]; then  # -: vLLM-Omni's runs of an earlier job stand (a change of cesium's)
         local best=$VO_YAML
         [ -f "$OUT/l2gather/gather.txt" ] && best=$(cat "$OUT/l2gather/gather.txt")
         vllm_up "$best" || exit 6
