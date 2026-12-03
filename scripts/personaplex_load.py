@@ -236,7 +236,12 @@ def align(driver, sync: Path, drivers: int) -> None:
     async def session(args, pcm, index, ready, start):
         if "start" not in shared:
             shared["start"] = asyncio.ensure_future(together(start, sync, drivers))
-        return await run(args, pcm, index, ready, shared["start"])
+        out = await run(args, pcm, index, ready, shared["start"])
+        # A driver all of whose calls were refused (the last ones of a level past the door) is done at once: it
+        # says it is ready before it goes, or every other driver waits out `together` and starts alone, its
+        # calls' lag counted from the wait and their time on the server run out.
+        await shared["start"]
+        return out
 
     driver._run_load_session = session
 
