@@ -554,7 +554,7 @@ class Engine:
             for session in [s for s, last in gone.items() if last < batch.id]:
                 del gone[session]
             mine = [i for i, r in enumerate(batch.steps) if r.session not in gone]
-        t0 = time.perf_counter()
+        started, t0 = time.monotonic_ns(), time.perf_counter()
         try:
             with _on(self.where[batch.stepper]):
                 outputs = stepper.step([batch.steps[i] for i in mine]) if mine else []
@@ -566,10 +566,11 @@ class Engine:
         except Exception as e:  # a model bug must not take the engine down
             log.exception("%s failed on %d steps", stepper.manifest.name, len(batch.steps))
             outputs = e
-        self._report(batch, outputs, time.perf_counter() - t0, worker=cuda_streams is not None)
+        self._report(batch, outputs, time.perf_counter() - t0, worker=cuda_streams is not None, started=started)
 
-    def _report(self, batch, outputs, elapsed: float, worker: bool = True) -> None:
-        """What a batch made, or the exception it raised, to the scheduler; and, from a worker, the next tick."""
+    def _report(self, batch, outputs, elapsed: float, worker: bool = True, started: int | None = None) -> None:
+        """What a batch made, or the exception it raised, to the scheduler; and, from a worker, the next tick.
+        `started`: when it began to run (monotonic ns), which says how long it waited once it was made."""
         name, sessions = self.steppers[batch.stepper].manifest.name, [r.session for r in batch.steps]
         log.debug("%s: %d steps in %.1f ms, of sessions %s", name, len(sessions), elapsed * 1e3, sessions)
         for heard in self.on_batch:
@@ -578,6 +579,8 @@ class Engine:
             if isinstance(outputs, Exception):
                 self.core.fail_batch(batch.id, f"{type(outputs).__name__}: {outputs}")
             else:
+                if started is not None:
+                    self.core.started(batch.id, started)
                 self.core.complete(batch.id, outputs, elapsed)
             # Under the lock, so two threads' events reach a session in the order the core made them.
             self._dispatch(self.core.events())

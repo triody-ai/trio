@@ -308,6 +308,8 @@ pub struct Batch {
     pub stepper: StepperId,
     pub steps: Vec<Step>,
     pub resource: Resource,
+    /// When it was made (the tick's clock): what it waited after that to start is the engine's, not the batch's.
+    pub made_ns: u64,
 }
 
 /// What a step made, whatever way its node advances: the positions it sampled, and the elements it made.
@@ -603,6 +605,8 @@ struct StepperState {
     busy: bool,
     /// What a prediction is multiplied by (`Policy::scale`).
     scale: f64,
+    /// Seconds the last batches waited between being made and starting to run: the engine's part of a guard.
+    waited: VecDeque<f64>,
     /// Under `Release::Window`: when the stepper last had a step to take and sent nothing.
     gathering: Option<u64>,
 }
@@ -639,6 +643,27 @@ impl StepperState {
         let at = |q: f64| missed[((missed.len() - 1) as f64 * q) as usize];
         (at(0.99) - at(0.5)).max(0.0)
     }
+
+    /// What a held batch leaves itself over its prediction: what the cost model misses by (`jitter`) and what
+    /// a batch waits to start once it is made, each the 99th percentile of the last batches'.  Both are this
+    /// machine's, measured as it runs; nothing is assumed of a model or a card.
+    fn guard(&self) -> f64 {
+        if self.waited.len() < 16 {
+            return self.jitter();
+        }
+        let mut waited: Vec<f64> = self.waited.iter().copied().collect();
+        waited.sort_unstable_by(f64::total_cmp);
+        self.jitter() + waited[((waited.len() - 1) as f64 * 0.99) as usize]
+    }
+
+    /// A batch made at `made_ns` started at `started_ns`.
+    fn started(&mut self, made_ns: u64, started_ns: u64) {
+        if self.waited.len() == MISSED {
+            self.waited.pop_front();
+        }
+        self.waited
+            .push_back(started_ns.saturating_sub(made_ns) as f64 / 1e9);
+    }
 }
 
 /// Batches a stepper's `jitter` is read from: twenty seconds of a beat of 80 ms.
@@ -669,8 +694,9 @@ pub enum Release {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Policy {
     pub release: Release,
-    /// What a held batch leaves itself over its prediction: the cost model's error, and the engine's.
-    pub guard_ns: u64,
+    /// What a held batch leaves itself over its prediction, if set: else what is measured of the stepper, the
+    /// cost model's error and the engine's (`StepperState::guard`).  Set only to measure.
+    pub guard_ns: Option<u64>,
     /// What every prediction is multiplied by: 1 is the cost model as fit; else it is made wrong on purpose.
     pub scale: f64,
     /// Whether the door lets in a session the world feeds that the cost model foresees making the round late
@@ -683,7 +709,7 @@ impl Default for Policy {
     fn default() -> Policy {
         Policy {
             release: Release::Hold,
-            guard_ns: 8_000_000,
+            guard_ns: None,
             scale: 1.0,
             admit_late: false,
         }
@@ -779,6 +805,7 @@ impl Scheduler {
         self.steppers.push(StepperState {
             took: vec![None; spec.chunks.as_ref().map_or(0, |c| c.tokens.len())],
             missed: VecDeque::with_capacity(MISSED),
+            waited: VecDeque::with_capacity(MISSED),
             cost: CostModel::of_programs(0.995, &spec.position_rows),
             spec,
             busy: false,
@@ -810,6 +837,13 @@ impl Scheduler {
     /// model as a batch it sent would be.
     pub fn observe(&mut self, stepper: StepperId, r: Resource, seconds: f64) {
         self.steppers[stepper].cost.update(r, seconds);
+    }
+
+    /// Nanoseconds a held batch of `stepper` leaves itself over its prediction: the policy's, if it sets one,
+    /// else what is measured (`StepperState::guard`).
+    pub(super) fn guard_ns(&self, stepper: StepperId) -> u64 {
+        let measured = || (self.steppers[stepper].guard() * 1e9) as u64;
+        self.policy.guard_ns.unwrap_or_else(measured)
     }
 
     /// What the door foresaw of the last session it refused for time; None if it has refused none for time.

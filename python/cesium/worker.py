@@ -153,7 +153,7 @@ def serve(rank: int, device: str, memory: int | float, chunk_bytes: int, port: i
             try:
                 for session in ended:
                     stepper.end(session)
-                t0 = time.perf_counter()
+                started, t0 = time.monotonic_ns(), time.perf_counter()
                 if watch == f"{stepper.manifest.name}:{batched[sid]}" and dev.type == "cuda":
                     outputs = profiled(stepper, steps, dev)
                 else:
@@ -161,7 +161,7 @@ def serve(rank: int, device: str, memory: int | float, chunk_bytes: int, port: i
                 if dev.type == "cuda":
                     torch.cuda.synchronize(dev)
                 if report:
-                    conn.send(("done", lid, outputs, time.perf_counter() - t0))
+                    conn.send(("done", lid, outputs, time.perf_counter() - t0, started))
             except Exception as e:  # noqa: BLE001
                 conn.send(("failed", lid, f"{type(e).__name__}: {e}", traceback.format_exc()))
     if dev.type == "cuda":
@@ -270,8 +270,8 @@ class Workers:
             elif kind == "bound":
                 self.bound[i].put(msg)
             elif kind == "done":
-                _, lid, outputs, elapsed = msg
-                engine._report(self.batches.pop(lid)[0], outputs, elapsed)
+                _, lid, outputs, elapsed, started = msg
+                engine._report(self.batches.pop(lid)[0], outputs, elapsed, started=started)
             elif kind == "failed":
                 _, lid, reason, trace = msg
                 log.error("a batch failed on %s:\n%s", self.devices[i], trace)
