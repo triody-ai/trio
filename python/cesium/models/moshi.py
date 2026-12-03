@@ -39,7 +39,7 @@ import torch
 import torch.nn.functional as F
 
 from ..batch import ArBatch, Sampling
-from ..graph import PREFILL_BUCKETS, DecodeGraphs, PrefillGraphs, capturing, position_rows
+from ..graph import PREFILL_BUCKETS, DecodeGraphs, PrefillGraphs, capturing, ladder, position_rows
 from ..kernels import select
 from ..kernels.sample import sample
 from ..stepper import Binding, Manifest, Stepper
@@ -887,17 +887,16 @@ class Moshi(Stepper):
         return mark
 
 
-# The slot counts a pass of Mimi is captured for.  A pass runs the fewest that hold every live slot, and a call
-# takes the lowest slot free, so what a pass costs follows the calls on the line, not the slots there are: Mimi
-# runs every slot it holds, and with 320 of them for 192 calls a run fell behind where one with 224 did not
-# (a/nodoor-s224 against a/nodoor-cut).
-SLOT_SIZES = (16, 32, 64, 96, 128, 160, 192, 224, 256, 320, 384, 448, 512)
+# The slot counts a pass of Mimi is captured for: the rungs of the graphs' ladder (`graph.ladder`).  A pass runs
+# the fewest that hold every live slot, and a call takes the lowest slot free, so what a pass costs follows the
+# calls on the line, not the slots there are: Mimi runs every slot it holds, and with 320 of them for 192 calls
+# a run fell behind where one with 224 did not (a/nodoor-s224 against a/nodoor-cut).
 
 
 class _Slots:
     """A batch of kyutai's streaming Mimi, a slot a session: one call runs the live sessions, and the package's
     execution mask keeps a slot's state its own.  On CUDA a pass of `encode` or `decode` is a graph, captured at
-    bind for each of `SLOT_SIZES` up to the slots there are, over the first that many slots: each graph's state is
+    bind for each rung of the ladder up to the slots there are, over the first that many slots: each graph's state is
     a view of the whole one's, so a pass over a few is a pass over all of them that leaves the rest as they were.
     The state the package keeps (convolution pasts, ring caches, offsets, the mask) is written in place."""
 
@@ -920,7 +919,7 @@ class _Slots:
         # taken, so that a call takes the lowest slot there is.
         self.dirty: list[int] = []
         self.resetting = torch.zeros(slots, dtype=torch.bool, device=device)
-        self.sizes = sorted({n for n in SLOT_SIZES if n < slots} | {slots})
+        self.sizes = list(ladder(slots))
         self.graphs: dict[int, tuple] = {}  # size -> (its pass, what it gives)
         self.reset_graph = None
         if side == "encode":

@@ -231,7 +231,7 @@ def follow_the_reference(tmp_path, monkeypatch, context: int = 64, n_frames: int
 def test_a_full_batch_is_a_graph_whatever_the_server_holds():
     """`cesium serve --sessions 100` runs its hundred calls as a graph of a hundred rows.  The largest was the
     bucket below, 96, and the four calls more ran the model a kernel at a time."""
-    assert position_rows(64) == (1, 2, 4, 8, 16, 24, 32, 48, 64)
+    assert position_rows(64) == (1, 2, 4, 8, 16, 24, 32, 40, 48, 64)
     assert position_rows(100)[-2:] == (96, 100)
 
 
