@@ -25,6 +25,61 @@ use crate::stream::{Clock, Element, Payload};
 /// context, predicted seconds and jitter.
 type Foresight = (f64, Vec<(usize, u64, u64, u64, f64, f64)>);
 
+/// Knobs, from any object that says what `cesium.recipe.Knobs` says, by the same names; each is read here by
+/// its name and nowhere else.  `release` is "hold", "greedy", "fifo" or "window" (with `window_ms`); `guard_ms`
+/// None is the measured guard; `sessions` None is as many as memory and time allow.
+fn knobs_of(knobs: &Bound<'_, PyAny>) -> Result<crate::sched::Knobs, String> {
+    use crate::sched::{Knobs, Release};
+    macro_rules! says {
+        ($($field:ident: $kind:ty),* $(,)?) => {
+            $(let $field: $kind = knobs
+                .getattr(stringify!($field))
+                .and_then(|v| v.extract())
+                .map_err(|e| format!("knob {}: {e}", stringify!($field)))?;)*
+        };
+    }
+    says!(
+        release: String,
+        window_ms: Option<f64>,
+        guard_ms: Option<f64>,
+        sessions: Option<usize>,
+        samples: usize,
+        least: usize,
+        quantile: f64,
+        forget: f64,
+        clamp: f64,
+        settle: f64,
+        scale: f64,
+        admit_late: bool,
+    );
+    let ns = |ms: f64| (ms * 1e6).round() as u64;
+    let release = match (release.as_str(), window_ms) {
+        ("hold", None) => Release::Hold,
+        ("greedy", None) => Release::Greedy,
+        ("fifo", None) => Release::Fifo,
+        ("window", Some(ms)) if ms >= 0.0 => Release::Window(ns(ms)),
+        _ => return Err("release is hold, greedy, fifo, or window with window_ms >= 0".into()),
+    };
+    if guard_ms.is_some_and(|ms| ms < 0.0) {
+        return Err("knob guard_ms is at least 0, or None for the measured guard".into());
+    }
+    let knobs = Knobs {
+        release,
+        guard_ns: guard_ms.map(ns),
+        sessions,
+        samples,
+        least,
+        quantile,
+        forget,
+        clamp,
+        settle,
+        scale,
+        admit_late,
+    };
+    knobs.check()?;
+    Ok(knobs)
+}
+
 pyo3::create_exception!(
     _core,
     Refused,
@@ -451,11 +506,13 @@ impl PyScheduler {
     /// same names.  What a manifest says in bytes the engine has made page classes of (`kv_class`,
     /// `state_class`, `emit_class`), and `worker` is what runs it.  A field is read here by its name and
     /// nowhere else on the way from the stepper: a new one is a field of the manifest, a field of the
-    /// scheduler's `Manifest`, and a name in the list below.
-    #[pyo3(signature = (manifest, kv_class=None, state_class=None, emit_class=None, worker=0))]
+    /// scheduler's `Manifest`, and a name in the list below.  `knobs`: how this deployment runs the stepper,
+    /// any object that says what `cesium.recipe.Knobs` says (`knobs_of`).
+    #[pyo3(signature = (manifest, knobs, kv_class=None, state_class=None, emit_class=None, worker=0))]
     fn register(
         &mut self,
         manifest: &Bound<'_, PyAny>,
+        knobs: &Bound<'_, PyAny>,
         kv_class: Option<usize>,
         state_class: Option<usize>,
         emit_class: Option<usize>,
@@ -525,29 +582,34 @@ impl PyScheduler {
             .check()
             .map_err(|e| PyValueError::new_err(format!("stepper {name}: {e}")))?;
         let state_pages = state_class.zip(state_pages.map(|(_, pages)| pages));
-        Ok(self.inner.register(Manifest {
-            name,
-            advance,
-            kv_class,
-            tokens_per_page,
-            state_bytes_per_token,
-            state_pages,
-            max_num_batched_tokens,
-            max_batch_size,
-            period,
-            budget,
-            emit: emit_class,
-            emit_extra,
-            decode_steps,
-            per_element,
-            sliding_window,
-            chunks,
-            position_rows,
-            worker,
-            emit_beside,
-            keep_prompt,
-            slots,
-        }))
+        let knobs =
+            knobs_of(knobs).map_err(|e| PyValueError::new_err(format!("stepper {name}: {e}")))?;
+        Ok(self.inner.register(
+            Manifest {
+                name,
+                advance,
+                kv_class,
+                tokens_per_page,
+                state_bytes_per_token,
+                state_pages,
+                max_num_batched_tokens,
+                max_batch_size,
+                period,
+                budget,
+                emit: emit_class,
+                emit_extra,
+                decode_steps,
+                per_element,
+                sliding_window,
+                chunks,
+                position_rows,
+                worker,
+                emit_beside,
+                keep_prompt,
+                slots,
+            },
+            knobs,
+        ))
     }
 
     fn stepper(&self, name: &str) -> Option<usize> {
@@ -658,63 +720,26 @@ impl PyScheduler {
         Ok(())
     }
 
-    /// Let at most `sessions` be open at once; None, as many as come.
-    #[pyo3(signature = (sessions=None))]
-    fn hold(&mut self, sessions: Option<usize>) {
-        self.inner.hold(sessions)
+    /// Run stepper `stepper` by `knobs` (as `register` takes them) from the next tick on.
+    fn set_knobs(&mut self, stepper: usize, knobs: &Bound<'_, PyAny>) -> PyResult<()> {
+        if stepper >= self.inner.steppers().count() {
+            return Err(PyKeyError::new_err(stepper));
+        }
+        let knobs = knobs_of(knobs).map_err(PyValueError::new_err)?;
+        self.inner
+            .set_knobs(stepper, knobs)
+            .map_err(PyValueError::new_err)
     }
 
-    /// How batches are sent from the next tick on (`sched::Policy`): `release` is "hold" (the default),
-    /// "greedy", "window" (`window_ms` after a stepper first had a step) or "fifo"; `guard_ms` what a held batch
-    /// leaves itself, set to measure (negative: what is measured, the default); `scale` what every prediction is multiplied by; `admit_late` whether the door lets in a
-    /// session it foresees making the round late (to measure only).  What is not given stays as it is.
-    #[pyo3(signature = (release=None, window_ms=None, guard_ms=None, scale=None, admit_late=None))]
-    fn set_policy(
-        &mut self,
-        release: Option<&str>,
-        window_ms: Option<f64>,
-        guard_ms: Option<f64>,
-        scale: Option<f64>,
-        admit_late: Option<bool>,
-    ) -> PyResult<()> {
+    /// The knobs stepper `stepper` is run by, by the names `cesium.recipe.Knobs` has.
+    fn knobs<'py>(&self, py: Python<'py>, stepper: usize) -> PyResult<Bound<'py, PyDict>> {
         use crate::sched::Release;
-        let mut p = self.inner.policy();
-        let ns = |ms: f64| (ms * 1e6).round() as u64;
-        p.release = match (release, window_ms) {
-            (Some("hold"), None) => Release::Hold,
-            (Some("greedy"), None) => Release::Greedy,
-            (Some("fifo"), None) => Release::Fifo,
-            (Some("window") | None, Some(ms)) if ms >= 0.0 => Release::Window(ns(ms)),
-            (None, None) => p.release,
-            _ => {
-                return Err(PyValueError::new_err(
-                    "release is hold, greedy, fifo, or window with window_ms >= 0",
-                ))
-            }
-        };
-        if let Some(ms) = guard_ms {
-            // A guard set is for measuring; a negative one gives it back to what is measured.
-            p.guard_ns = (ms >= 0.0).then(|| ns(ms));
+        if stepper >= self.inner.steppers().count() {
+            return Err(PyKeyError::new_err(stepper));
         }
-        if let Some(s) = scale {
-            if s <= 0.0 {
-                return Err(PyValueError::new_err("scale is more than 0"));
-            }
-            p.scale = s;
-        }
-        if let Some(admit) = admit_late {
-            p.admit_late = admit;
-        }
-        self.inner.set_policy(p);
-        Ok(())
-    }
-
-    /// The policy batches are sent by, as `set_policy` takes it.
-    fn policy<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        use crate::sched::Release;
-        let p = self.inner.policy();
+        let k = self.inner.knobs(stepper);
         let d = PyDict::new(py);
-        let (release, window) = match p.release {
+        let (release, window) = match k.release {
             Release::Hold => ("hold", None),
             Release::Greedy => ("greedy", None),
             Release::Fifo => ("fifo", None),
@@ -722,9 +747,16 @@ impl PyScheduler {
         };
         d.set_item("release", release)?;
         d.set_item("window_ms", window)?;
-        d.set_item("guard_ms", p.guard_ns.map(|ns| ns as f64 / 1e6))?;
-        d.set_item("scale", p.scale)?;
-        d.set_item("admit_late", p.admit_late)?;
+        d.set_item("guard_ms", k.guard_ns.map(|ns| ns as f64 / 1e6))?;
+        d.set_item("sessions", k.sessions)?;
+        d.set_item("samples", k.samples)?;
+        d.set_item("least", k.least)?;
+        d.set_item("quantile", k.quantile)?;
+        d.set_item("forget", k.forget)?;
+        d.set_item("clamp", k.clamp)?;
+        d.set_item("settle", k.settle)?;
+        d.set_item("scale", k.scale)?;
+        d.set_item("admit_late", k.admit_late)?;
         Ok(d)
     }
 
@@ -982,8 +1014,15 @@ fn histogram_to_py<'py>(py: Python<'py>, h: &Histogram) -> PyResult<Bound<'py, P
     Ok(d)
 }
 
+/// Refuse, with why, knobs the scheduler would refuse to run a stepper by (`knobs_of`).
+#[pyfunction]
+fn check_knobs(knobs: &Bound<'_, PyAny>) -> PyResult<()> {
+    knobs_of(knobs).map(|_| ()).map_err(PyValueError::new_err)
+}
+
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(check_knobs, m)?)?;
     m.add_class::<PyScheduler>()?;
     m.add_class::<Batch>()?;
     m.add_class::<Step>()?;

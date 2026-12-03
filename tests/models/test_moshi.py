@@ -16,6 +16,7 @@ from cesium import pipeline
 from cesium.engine import Engine, chunk_for
 from cesium.graph import position_rows
 from cesium.models import moshi as pp
+from cesium.recipe import START
 from cesium.stepper import Binding, Manifest, Stepper
 from support.moshi import (
     CARD,
@@ -187,7 +188,7 @@ def follow_the_reference(tmp_path, monkeypatch, context: int = 64, n_frames: int
     assert stepper.manifest.sliding_window == context
     assert stepper.manifest.position_rows == (1, 2, 4)
     steppers = [CodesEncoder(), stepper]
-    engine = Engine("cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
+    engine = Engine(START, "cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
     for s in steppers:
         engine.add(s)
     p = pipeline.personaplex()
@@ -264,7 +265,7 @@ def test_mimi_steppers_stream_as_kyutai_does():
         want.append((codes, pcm))
 
     steppers = [pp.MimiEncoder("", slots=4, weights=MIMI), pp.MimiDecoder("", slots=4, weights=MIMI)]
-    engine = Engine("cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers), overlap=False)
+    engine = Engine(START, "cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers), overlap=False)
     for s in steppers:
         engine.add(s)
     enc = pipeline.Pipeline()

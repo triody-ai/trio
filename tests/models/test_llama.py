@@ -6,6 +6,7 @@ import torch
 from cesium import pipeline
 from cesium.engine import Engine
 from cesium.models.llama import Llama
+from cesium.recipe import START
 from support.llama import hf_generate, make
 
 transformers = pytest.importorskip("transformers")
@@ -14,7 +15,7 @@ MB = 1 << 20
 
 
 def cesium_generate(path, prompts, n, max_num_batched_tokens=64, tokens_per_page=4):
-    engine = Engine("cpu", memory=32 * MB)
+    engine = Engine(START, "cpu", memory=32 * MB)
     engine.add(
         Llama(
             str(path),
@@ -42,7 +43,7 @@ def test_a_session_that_names_a_seed_draws_what_any_session_of_that_seed_draws(t
     """What a session samples is its own, a function of the session and the position; a session that names a seed
     samples as every session of that seed does, whichever session it is and whoever shares its batches."""
     make("llama", tmp_path)
-    engine = Engine("cpu", memory=32 * MB)
+    engine = Engine(START, "cpu", memory=32 * MB)
     engine.add(Llama(str(tmp_path), dtype=torch.float32))
     said = []
     for seed in (7, 7, 8, None, None):

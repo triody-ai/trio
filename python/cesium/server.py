@@ -25,6 +25,7 @@ from . import catalog, front
 from . import pipeline as pipelines
 from .engine import Clock, Engine, chunk_for
 from .events import GOES_ON, Closed
+from .recipe import Recipe, card, find
 
 if TYPE_CHECKING:
     from .calls import Mic
@@ -63,6 +64,7 @@ class Server:
         pipeline: str | None = None,
         placement: list[int] | None = None,
         sessions: int | None = None,
+        recipe: Recipe | None = None,
         idle_timeout: float | None = 300.0,
         max_session_seconds: float | None = None,
         ice_servers: list[str] | None = None,
@@ -70,9 +72,9 @@ class Server:
     ):
         """`pipeline`: a row of the catalog; the checkpoint's own unless said.  `placement`: each stepper's device
         (an index into `device`); by default the first stepper (the thinker) has the first device and the rest
-        share the last.  `sessions`: how many may be open at once; one more is refused at the door.  Unless
-        said, as many as come; of calls, which each have a slot set aside for them, as many as its steppers
-        were made with slots for, which is what the catalog's row says.  A call holds its
+        share the last.  `recipe`: how the model is served on this card (`cesium.recipe`); unless given, the
+        cookbook's for the card.  `sessions`: how many may be open at once, one more refused at the door, when
+        not what the recipe holds; a call has a slot set aside for each.  A call holds its
         slot while it is open, so it may not be silent for ever, nor go on for ever unless let: `idle_timeout`,
         seconds it may send no audio, and `max_session_seconds`, seconds it may last (None, or 0: any).
         `ice_servers`: the STUN and TURN servers a call over WebRTC finds its way to its caller through
@@ -92,19 +94,24 @@ class Server:
             dtype = torch.float32
         self.model = model
         self.pipeline = row.pipeline
+        #: How the model is served on this card (`cesium.recipe`): its cookbook's, else where a tune starts from.
+        #: `sessions`, when said, holds the door to that many calls instead of what the recipe holds.
+        self.recipe = recipe or find(row.pipeline, card(device), row.sessions)
+        if sessions:
+            self.recipe = replace(self.recipe, sessions=sessions)
         #: What the server is made of (`assembly.Served`): the pipeline's steppers, and what its API asks of
         #: them.  The server names none of it: what it can be asked for is what its row's function made.
         self.served = row.assemble(
             model,
             dtype=dtype,
             max_num_batched_tokens=max_num_batched_tokens,
-            # A call has a slot set aside for it when the server starts, as many as it was told or its row says.
-            # The door then holds what the steppers say they have (`Manifest.slots`), whoever made them.
-            sessions=sessions or row.sessions,
+            # A call has a slot set aside for it when the server starts, as many as the recipe holds.  The door
+            # then holds what the steppers say they have (`Manifest.slots`), whoever made them.
+            sessions=self.recipe.sessions,
             **told,
         )
         steppers = self.served.steppers
-        self.engine = Engine(device, memory, chunk_for(steppers), sessions=sessions)
+        self.engine = Engine(self.recipe, device, memory, chunk_for(steppers))
         for s, (where, emit) in zip(steppers, self.served.place(len(self.engine.devices), placement)):
             self.engine.add(s, device=where, emit_device=emit)
         self.served.bound()  # what a model makes ready once its steppers hold their memory, before the first call

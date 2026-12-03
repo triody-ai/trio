@@ -11,18 +11,21 @@ fn setup(window: u64) -> (Scheduler, ClassId, Pipeline) {
     let page_class = arena.class("pages", 64 * 1024);
     let mut s = Scheduler::new(arena);
     for name in ["upstream", "downstream"] {
-        s.register(Manifest {
-            name: name.into(),
-            kv_class: Some(kv),
-            tokens_per_page: 4,
-            max_num_batched_tokens: 64,
-            max_batch_size: 8,
-            emit: (name == "upstream").then_some(page_class),
-            emit_extra: 2,
-            decode_steps: 1,
-            per_element: 1,
-            ..Default::default()
-        });
+        s.register(
+            Manifest {
+                name: name.into(),
+                kv_class: Some(kv),
+                tokens_per_page: 4,
+                max_num_batched_tokens: 64,
+                max_batch_size: 8,
+                emit: (name == "upstream").then_some(page_class),
+                emit_extra: 2,
+                decode_steps: 1,
+                per_element: 1,
+                ..Default::default()
+            },
+            KNOBS,
+        );
     }
     let mut p = Pipeline::default();
     let upstream = p.add("upstream", "upstream", None, &["tokens", "pages"], window);
@@ -379,18 +382,21 @@ fn out_of_memory_with_nothing_to_preempt_fails_instead_of_spinning() {
     let page_class = arena.class("pages", 64 * 1024);
     let mut s = Scheduler::new(arena);
     for name in ["upstream", "downstream"] {
-        s.register(Manifest {
-            name: name.into(),
-            kv_class: Some(kv),
-            tokens_per_page: 4,
-            max_num_batched_tokens: 64,
-            max_batch_size: 8,
-            emit: (name == "upstream").then_some(page_class),
-            emit_extra: 2,
-            decode_steps: 1,
-            per_element: 1,
-            ..Default::default()
-        });
+        s.register(
+            Manifest {
+                name: name.into(),
+                kv_class: Some(kv),
+                tokens_per_page: 4,
+                max_num_batched_tokens: 64,
+                max_batch_size: 8,
+                emit: (name == "upstream").then_some(page_class),
+                emit_extra: 2,
+                decode_steps: 1,
+                per_element: 1,
+                ..Default::default()
+            },
+            KNOBS,
+        );
     }
     let mut p = Pipeline::default();
     let upstream = p.add("upstream", "upstream", None, &["tokens", "pages"], 1 << 20);
@@ -422,32 +428,38 @@ fn a_given_stream_reaches_an_encoder_whose_pages_fill_a_prompts_placeholders() {
     let kv = arena.class("kv", 512 * 1024);
     let page_class = arena.class("pages", 64 * 1024);
     let mut s = Scheduler::new(arena);
-    s.register(Manifest {
-        name: "encoder".into(),
-        advance: Advance::Window {
-            stride: 1 << 20,
-            lookback: 0,
-            first: 0,
+    s.register(
+        Manifest {
+            name: "encoder".into(),
+            advance: Advance::Window {
+                stride: 1 << 20,
+                lookback: 0,
+                first: 0,
+            },
+            max_num_batched_tokens: 64,
+            max_batch_size: 8,
+            emit: Some(page_class),
+            emit_extra: 2,
+            decode_steps: 1,
+            per_element: 1,
+            ..Default::default()
         },
-        max_num_batched_tokens: 64,
-        max_batch_size: 8,
-        emit: Some(page_class),
-        emit_extra: 2,
-        decode_steps: 1,
-        per_element: 1,
-        ..Default::default()
-    });
-    s.register(Manifest {
-        name: "upstream".into(),
-        kv_class: Some(kv),
-        tokens_per_page: 4,
-        max_num_batched_tokens: 3,
-        max_batch_size: 8,
-        emit_extra: 2,
-        decode_steps: 1,
-        per_element: 1,
-        ..Default::default()
-    });
+        KNOBS,
+    );
+    s.register(
+        Manifest {
+            name: "upstream".into(),
+            kv_class: Some(kv),
+            tokens_per_page: 4,
+            max_num_batched_tokens: 3,
+            max_batch_size: 8,
+            emit_extra: 2,
+            decode_steps: 1,
+            per_element: 1,
+            ..Default::default()
+        },
+        KNOBS,
+    );
     let mut p = Pipeline::default();
     let given = p.input("bytes");
     let embeds = p.add("encoder", "encoder", Some(given), &["pages"], 8);
@@ -605,27 +617,30 @@ fn truncating_into_a_node_that_reads_pages_refuses_before_rewinding_anything() {
         ("encoder", None, Some(page_class)),
         ("upstream", Some(kv), None),
     ] {
-        s.register(Manifest {
-            name: name.into(),
-            advance: if kv_class.is_some() {
-                Advance::Autoregressive
-            } else {
-                Advance::Window {
-                    stride: 1 << 20,
-                    lookback: 0,
-                    first: 0,
-                }
+        s.register(
+            Manifest {
+                name: name.into(),
+                advance: if kv_class.is_some() {
+                    Advance::Autoregressive
+                } else {
+                    Advance::Window {
+                        stride: 1 << 20,
+                        lookback: 0,
+                        first: 0,
+                    }
+                },
+                kv_class,
+                tokens_per_page: 4,
+                max_num_batched_tokens: 64,
+                max_batch_size: 8,
+                emit,
+                emit_extra: 2,
+                decode_steps: 1,
+                per_element: 1,
+                ..Default::default()
             },
-            kv_class,
-            tokens_per_page: 4,
-            max_num_batched_tokens: 64,
-            max_batch_size: 8,
-            emit,
-            emit_extra: 2,
-            decode_steps: 1,
-            per_element: 1,
-            ..Default::default()
-        });
+            KNOBS,
+        );
     }
     let mut p = Pipeline::default();
     let given = p.input("bytes");
@@ -694,21 +709,24 @@ fn encoder_sched(stride: u64) -> (Scheduler, ClassId) {
     let mut arena = Arena::new(16 * MB, 2 * MB);
     let page_class = arena.class("pages", 64 * 1024);
     let mut s = Scheduler::new(arena);
-    s.register(Manifest {
-        name: "encoder".into(),
-        advance: Advance::Window {
-            stride,
-            lookback: 0,
-            first: 0,
+    s.register(
+        Manifest {
+            name: "encoder".into(),
+            advance: Advance::Window {
+                stride,
+                lookback: 0,
+                first: 0,
+            },
+            max_num_batched_tokens: 64,
+            max_batch_size: 8,
+            emit: Some(page_class),
+            emit_extra: 2,
+            decode_steps: 1,
+            per_element: 1,
+            ..Default::default()
         },
-        max_num_batched_tokens: 64,
-        max_batch_size: 8,
-        emit: Some(page_class),
-        emit_extra: 2,
-        decode_steps: 1,
-        per_element: 1,
-        ..Default::default()
-    });
+        KNOBS,
+    );
     (s, page_class)
 }
 
@@ -847,18 +865,21 @@ fn a_given_stream_stays_open_and_its_reader_keeps_up_until_it_closes() {
 fn duplex_sched() -> (Scheduler, ClassId, Pipeline) {
     let (mut s, page_class) = encoder_sched(2);
     let kv = s.arena.class("kv", 512 * 1024);
-    s.register(Manifest {
-        name: "lm".into(),
-        kv_class: Some(kv),
-        tokens_per_page: 4,
-        max_num_batched_tokens: 64,
-        max_batch_size: 8,
-        period: Some(0.01),
-        emit_extra: 2,
-        decode_steps: 1,
-        per_element: 1,
-        ..Default::default()
-    });
+    s.register(
+        Manifest {
+            name: "lm".into(),
+            kv_class: Some(kv),
+            tokens_per_page: 4,
+            max_num_batched_tokens: 64,
+            max_batch_size: 8,
+            period: Some(0.01),
+            emit_extra: 2,
+            decode_steps: 1,
+            per_element: 1,
+            ..Default::default()
+        },
+        KNOBS,
+    );
     let mut p = Pipeline::default();
     let mic = p.input("mic");
     let heard = p.add("encoder", "encoder", Some(mic), &["pages"], 64)[0];
@@ -1270,16 +1291,19 @@ fn deadlines_come_down_from_an_input_clock_and_up_from_an_output_clock() {
 fn talking_sched(stride: u64, prompt: &[i32]) -> (Scheduler, ClassId, ClassId, usize) {
     let (mut s, page_class) = encoder_sched(stride);
     let kv = s.arena.class("kv", 512 * 1024);
-    s.register(Manifest {
-        name: "lm".into(),
-        kv_class: Some(kv),
-        tokens_per_page: 4,
-        max_num_batched_tokens: 64,
-        max_batch_size: 8,
-        emit_extra: 2,
-        decode_steps: 1,
-        ..Default::default()
-    });
+    s.register(
+        Manifest {
+            name: "lm".into(),
+            kv_class: Some(kv),
+            tokens_per_page: 4,
+            max_num_batched_tokens: 64,
+            max_batch_size: 8,
+            emit_extra: 2,
+            decode_steps: 1,
+            ..Default::default()
+        },
+        KNOBS,
+    );
     let mut p = Pipeline::default();
     let mic = p.input("mic");
     let heard = p.add("encoder", "encoder", Some(mic), &["pages"], 64)[0];
@@ -1437,19 +1461,22 @@ fn a_reader_takes_an_element_whole_says_its_piece_and_waits_for_the_next() {
 fn a_context_bound_frees_the_pages_before_the_window_and_moves_the_base() {
     let (mut s, page_class) = encoder_sched(1);
     let kv = s.arena.class("kv", 512 * 1024);
-    s.register(Manifest {
-        name: "lm".into(),
-        kv_class: Some(kv),
-        tokens_per_page: 2,
-        state_bytes_per_token: 10,
-        max_num_batched_tokens: 64,
-        max_batch_size: 8,
-        emit_extra: 2,
-        decode_steps: 1,
-        per_element: 1,
-        sliding_window: 6,
-        ..Default::default()
-    });
+    s.register(
+        Manifest {
+            name: "lm".into(),
+            kv_class: Some(kv),
+            tokens_per_page: 2,
+            state_bytes_per_token: 10,
+            max_num_batched_tokens: 64,
+            max_batch_size: 8,
+            emit_extra: 2,
+            decode_steps: 1,
+            per_element: 1,
+            sliding_window: 6,
+            ..Default::default()
+        },
+        KNOBS,
+    );
     let mut p = Pipeline::default();
     let mic = p.input("mic");
     let heard = p.add("encoder", "encoder", Some(mic), &["pages"], 64)[0];
@@ -1516,19 +1543,22 @@ fn a_context_bound_frees_the_pages_before_the_window_and_moves_the_base() {
 fn a_prompt_that_is_kept_stays_first_in_the_table_as_the_window_moves_on() {
     let (mut s, page_class) = encoder_sched(1);
     let kv = s.arena.class("kv", 512 * 1024);
-    s.register(Manifest {
-        name: "lm".into(),
-        kv_class: Some(kv),
-        tokens_per_page: 2,
-        max_num_batched_tokens: 64,
-        max_batch_size: 8,
-        emit_extra: 2,
-        decode_steps: 1,
-        per_element: 1,
-        sliding_window: 6,
-        keep_prompt: true,
-        ..Default::default()
-    });
+    s.register(
+        Manifest {
+            name: "lm".into(),
+            kv_class: Some(kv),
+            tokens_per_page: 2,
+            max_num_batched_tokens: 64,
+            max_batch_size: 8,
+            emit_extra: 2,
+            decode_steps: 1,
+            per_element: 1,
+            sliding_window: 6,
+            keep_prompt: true,
+            ..Default::default()
+        },
+        KNOBS,
+    );
     let mut p = Pipeline::default();
     let mic = p.input("mic");
     let heard = p.add("encoder", "encoder", Some(mic), &["pages"], 64)[0];
@@ -1596,18 +1626,21 @@ fn calls() -> (
 ) {
     let (mut s, page_class) = encoder_sched(1);
     let kv = s.arena.class("kv", 512 * 1024);
-    s.register(Manifest {
-        name: "lm".into(),
-        kv_class: Some(kv),
-        tokens_per_page: 2,
-        max_num_batched_tokens: 64,
-        max_batch_size: 8,
-        emit_extra: 2,
-        decode_steps: 1,
-        per_element: 1,
-        sliding_window: 6,
-        ..Default::default()
-    });
+    s.register(
+        Manifest {
+            name: "lm".into(),
+            kv_class: Some(kv),
+            tokens_per_page: 2,
+            max_num_batched_tokens: 64,
+            max_batch_size: 8,
+            emit_extra: 2,
+            decode_steps: 1,
+            per_element: 1,
+            sliding_window: 6,
+            ..Default::default()
+        },
+        KNOBS,
+    );
     let call = |s: &mut Scheduler, id: u64| {
         let mut p = Pipeline::default();
         let mic = p.input("mic");
@@ -1772,16 +1805,10 @@ fn a_session_the_world_feeds_is_not_let_in_when_a_round_would_no_longer_fit_the_
         "{seen:?}"
     );
     // Measured without the door's foresight, it is let in, and is let go of again for what follows.
-    s.set_policy(Policy {
-        admit_late: true,
-        ..s.policy()
-    });
+    s.turn(|k| k.admit_late = true);
     call(&mut s, 2).unwrap();
     s.abort(2, "aborted");
-    s.set_policy(Policy {
-        admit_late: false,
-        ..s.policy()
-    });
+    s.turn(|k| k.admit_late = false);
     assert_eq!(call(&mut s, 2), Err(NotOpened::Refused(Refusal::Late)));
     // On a worker of its own the model runs while the encoder does: the round is the longer of the two,
     // 70 ms, and fits.
@@ -2205,17 +2232,20 @@ fn a_window_of_kv_is_bounded_by_the_window_and_a_prompt_longer_than_it() {
 fn a_reader_of_one_token_a_position_takes_its_first_element_as_a_position_after_a_whole_prompt() {
     let (mut s, page_class) = encoder_sched(1);
     let kv = s.arena.class("kv", 512 * 1024);
-    s.register(Manifest {
-        name: "lm".into(),
-        kv_class: Some(kv),
-        tokens_per_page: 4,
-        max_num_batched_tokens: 64,
-        max_batch_size: 8,
-        emit_extra: 2,
-        decode_steps: 1,
-        per_element: 1,
-        ..Default::default()
-    });
+    s.register(
+        Manifest {
+            name: "lm".into(),
+            kv_class: Some(kv),
+            tokens_per_page: 4,
+            max_num_batched_tokens: 64,
+            max_batch_size: 8,
+            emit_extra: 2,
+            decode_steps: 1,
+            per_element: 1,
+            ..Default::default()
+        },
+        KNOBS,
+    );
     let mut p = Pipeline::default();
     let mic = p.input("mic");
     let heard = p.add("encoder", "encoder", Some(mic), &["pages"], 64)[0];
@@ -2457,11 +2487,11 @@ fn a_second_outputs_window_holds_its_writer_back() {
     );
 }
 
-/// Two calls whose microphone frames are due at 2 s, and call 1's frame given: what `Policy` decides of it.
-fn one_frame_of_two(policy: Policy) -> Scheduler {
+/// Two calls whose microphone frames are due at 2 s, and call 1's frame given: what `knobs` decide of it.
+fn one_frame_of_two(knobs: Knobs) -> Scheduler {
     let (mut s, _, p) = duplex_sched();
     let (mic, text) = (0, 2);
-    s.set_policy(policy);
+    s.turn(|k| *k = knobs);
     s.steppers[0].spec.period = Some(0.01); // the encoder
     for id in 1..=2 {
         let mut prompts = HashMap::new();
@@ -2487,10 +2517,7 @@ fn one_frame_of_two(policy: Policy) -> Scheduler {
 #[test]
 fn greedy_and_fifo_send_what_can_go_now() {
     for release in [Release::Greedy, Release::Fifo] {
-        let mut s = one_frame_of_two(Policy {
-            release,
-            ..Policy::default()
-        });
+        let mut s = one_frame_of_two(Knobs { release, ..KNOBS });
         let l = s.schedule(0);
         assert_eq!(l.len(), 1, "{release:?}");
         assert_eq!(l[0].steps.len(), 1);
@@ -2500,9 +2527,9 @@ fn greedy_and_fifo_send_what_can_go_now() {
 
 #[test]
 fn a_window_waits_its_time_from_the_first_step_whatever_the_deadline() {
-    let mut s = one_frame_of_two(Policy {
+    let mut s = one_frame_of_two(Knobs {
         release: Release::Window(50_000_000),
-        ..Policy::default()
+        ..KNOBS
     });
     assert!(s.schedule(1_000).is_empty());
     assert_eq!(s.wake(), Some(50_001_000));
@@ -2515,21 +2542,21 @@ fn a_window_waits_its_time_from_the_first_step_whatever_the_deadline() {
 }
 
 #[test]
-fn the_guard_is_the_policys() {
+fn the_guard_is_the_knobs_where_they_set_one() {
     let guard_ns = 30_000_000;
-    let mut s = one_frame_of_two(Policy {
+    let mut s = one_frame_of_two(Knobs {
         guard_ns: Some(guard_ns),
-        ..Policy::default()
+        ..KNOBS
     });
     assert!(s.schedule(0).is_empty());
     assert_eq!(s.wake(), Some(2_000_000_000 - 10_000_000 - guard_ns));
 }
 
 #[test]
-fn the_guard_is_measured_where_the_policy_sets_none() {
+fn the_guard_is_measured_where_the_knobs_set_none() {
     // Batches waited 5 ms to start once made, again and again: a held batch leaves itself that.  Nothing of a
     // model or a card is assumed; until enough batches have started, nothing is left.
-    let mut s = one_frame_of_two(Policy::default());
+    let mut s = one_frame_of_two(KNOBS);
     for stepper in 0..s.steppers.len() {
         for _ in 0..16 {
             s.steppers[stepper].started(0, 5_000_000);

@@ -13,6 +13,7 @@ import torch
 from cesium.bench import ruler
 from cesium.bench.ruler import Clock, Record
 from cesium.bench.workload import Workload
+from cesium.recipe import START
 
 BENCH = Path(ruler.__file__).parent
 MB = 1 << 20
@@ -239,7 +240,7 @@ def test_what_a_session_samples_does_not_depend_on_its_batch(tmp_path):
 
     def run(prompts: dict[int, list[int]], batch: int) -> dict[int, list[int]]:
         lm = decoder(str(tmp_path), dtype=torch.float32, max_num_batched_tokens=batch)
-        engine = Engine("cpu", 32 * MB, chunk_for([lm]))
+        engine = Engine(START, "cpu", 32 * MB, chunk_for([lm]))
         engine.add(lm)
         said = {s: [] for s in prompts}
         for s, p in sorted(prompts.items()):

@@ -18,6 +18,7 @@ import torch
 from cesium import pipeline
 from cesium.engine import Engine, chunk_for
 from cesium.models import decoder
+from cesium.recipe import START
 from cesium.tokenizer import Tokenizer
 
 
@@ -37,7 +38,7 @@ def hf_trace(model_id: str, ids: list[int]) -> tuple[list[torch.Tensor], torch.T
 
 def cesium_trace(model_id: str, ids: list[int]) -> tuple[list[torch.Tensor], torch.Tensor]:
     lm = decoder(model_id)
-    engine = Engine("cuda", 0.6, chunk_for([lm]))
+    engine = Engine(START, "cuda", 0.6, chunk_for([lm]))
     engine.add(lm)
     trace: list[torch.Tensor] = []
     lm.trace = trace

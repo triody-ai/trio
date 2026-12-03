@@ -12,6 +12,7 @@ from cesium import pipeline
 from cesium.api import create_app
 from cesium.engine import Engine, chunk_for
 from cesium.models.qwen3_omni import Code2Wav, Talker, Thinker
+from cesium.recipe import START
 from cesium.server import Server
 from support.qwen3_omni import ASSISTANT, EOS, IM_END, IM_START, NEWLINE, SPEAKERS, SYSTEM, USER, chat, make
 
@@ -75,7 +76,7 @@ def test_a_spoken_answer_is_the_engines(served):
     positions around the first token, and speaking as the voice that was named."""
     client, path = served
     steppers = [Thinker(str(path), dtype=torch.float32), Talker(str(path), dtype=torch.float32), Code2Wav(str(path))]
-    engine = Engine("cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
+    engine = Engine(START, "cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
     for s in steppers:
         engine.add(s)
     prompt = chat(("user", [17, 42, 9]))

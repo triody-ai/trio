@@ -72,7 +72,7 @@ impl Scheduler {
             }
         }
         cands.sort_unstable();
-        if self.policy.release == Release::Fifo {
+        if self.steppers[stepper].knobs.release == Release::Fifo {
             cands.sort_by_key(|&(_, arrival, id, n)| (arrival, id, n));
         }
         // On a stepper that runs chunks of prompts apart, a conversation under way goes before a prompt,
@@ -133,7 +133,11 @@ impl Scheduler {
         let n = made.len();
         let due =
             |steps: &[(Resource, u64)]| steps.iter().map(|&(_, d)| d).min().unwrap_or(u64::MAX);
-        if n < 2 || round || due(made) == u64::MAX || self.policy.release == Release::Fifo {
+        if n < 2
+            || round
+            || due(made) == u64::MAX
+            || self.steppers[stepper].knobs.release == Release::Fifo
+        {
             return n;
         }
         let cost = &self.steppers[stepper];
@@ -186,7 +190,7 @@ impl Scheduler {
         let mut total = Resource::default();
         let mut used_tokens: u32 = 0;
         let mut earliest: u64 = u64::MAX;
-        let ahead = match self.policy.release {
+        let ahead = match self.steppers[stepper].knobs.release {
             Release::Fifo => None,
             _ => self.ahead(stepper, now_ns),
         };
@@ -293,7 +297,7 @@ impl Scheduler {
         // can feed now, and does, so holding for it would idle the stepper for nothing.  One undated candidate
         // and the batch goes now, as it always did.  Predicted from the steps as made (a prompt's chunk is
         // its tokens, not one), so the steps are made first and unmade if they wait.
-        let go = match self.policy.release {
+        let go = match self.steppers[stepper].knobs.release {
             Release::Hold if all_dated && self.world_coming(stepper) => {
                 self.starts_by(stepper, total, earliest)
             }

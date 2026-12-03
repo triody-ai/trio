@@ -490,20 +490,21 @@ async def images(server: Server, request: Request):
 
 
 async def policy(server: Server, request: Request):
-    """GET: how the scheduler sends batches.  POST {"release": "hold" | "greedy" | "fifo" | "window",
-    "window_ms", "guard_ms", "scale", "admit_late", "ingress": "beat" | "arrival"}: send them so from the next
-    tick (and take the calls that open from now so: `Server.ingress`), and the policy as it now is.  Only on a
-    server started with CESIUM_JOURNAL set: a policy but the default is something to measure, not to serve by."""
+    """GET: each stepper's knobs.  POST any knobs of `cesium.recipe.Knobs` ({"release": "hold" | "greedy" |
+    "fifo" | "window", "window_ms", "guard_ms" (negative: measured), "scale", "admit_late", ...}) and "ingress":
+    "beat" | "arrival": every stepper run so from the next tick (and the calls that open from now taken so:
+    `Server.ingress`), and the knobs as they now are.  Only on a server started with CESIUM_JOURNAL set: knobs
+    but the recipe's are something to measure, not to serve by."""
     change = await front.body(request) if request.method == "POST" else {}
     ingress = change.pop("ingress", server.ingress)
     if ingress not in ("beat", "arrival"):
         return refuse(f'ingress is "beat" or "arrival", not {ingress!r}')
     try:
-        now = server.engine.policy(**change)
+        now = server.engine.turn(**change)
     except (TypeError, ValueError) as e:
         return refuse(str(e))
     server.ingress = ingress
-    return JSONResponse({**now, "ingress": ingress})
+    return JSONResponse({"knobs": now, "ingress": ingress})
 
 
 async def journal(server: Server, request: Request):

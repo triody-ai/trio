@@ -22,6 +22,7 @@ from functools import partial
 import torch
 
 from . import pipeline as pipelines
+from . import recipe
 from .engine import Clock, Engine, chunk_for
 from .models import decoder
 from .tokenizer import Tokenizer
@@ -417,11 +418,11 @@ def h3_engine(a, canvas=None, keyframes: bool = False, largest=None, ref2va: boo
     steppers = [s for s in (encoder, transformer, decoder, vision, conditioner) if s is not None]
     everyone = tuple(range(len(devices.split(","))))
     with Engine(
+        recipe.find("h3", recipe.card(devices), getattr(a, "sessions", None)),
         devices,
         memory(a.memory),
         chunk_for(steppers),
         processes=len(everyone) > 1,
-        sessions=getattr(a, "sessions", None),
     ) as engine:
         engine.add(transformer, everyone)
         if media:

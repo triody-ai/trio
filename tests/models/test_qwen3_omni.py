@@ -3,6 +3,7 @@
 import pytest
 import torch
 
+from cesium.recipe import START
 from support.qwen3_omni import (
     ASSISTANT,
     CODES,
@@ -74,7 +75,7 @@ def cesium_run(
         Talker(str(path), dtype=torch.float32, tokens_per_page=tpp),
         Code2Wav(str(path), chunk=chunk, context=context, first=first),
     ]
-    engine = Engine(device, memory=64 * MB, chunk_bytes=chunk_for(steppers), overlap=overlap)
+    engine = Engine(START, device, memory=64 * MB, chunk_bytes=chunk_for(steppers), overlap=overlap)
     last = len(engine.devices) - 1
     for i, s in enumerate(steppers):
         engine.add(s, device=0 if i == 0 else last, emit_device=last if i == 0 else None)
@@ -198,7 +199,7 @@ def test_predictor_graph_matches_eager(tmp_path):
         Thinker(str(tmp_path), dtype=torch.float32, tokens_per_page=16),
         Talker(str(tmp_path), dtype=torch.float32, tokens_per_page=16),
     )
-    engine = Engine("cuda", memory=64 * MB, chunk_bytes=chunk_for([thinker, talker]))
+    engine = Engine(START, "cuda", memory=64 * MB, chunk_bytes=chunk_for([thinker, talker]))
     engine.add(thinker)
     engine.add(talker)
     g = torch.Generator(device="cuda").manual_seed(0)
@@ -240,7 +241,7 @@ def test_requests_together_sound_as_alone(tmp_path):
         Talker(str(tmp_path), dtype=torch.float32, tokens_per_page=4),
         Code2Wav(str(tmp_path), chunk=4, context=4),
     ]
-    engine = Engine("cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
+    engine = Engine(START, "cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
     for s in steppers:
         engine.add(s)
     p = pipeline.qwen3_omni()
@@ -277,7 +278,7 @@ def test_code2wav_graphs_are_the_eager_decode(tmp_path):
 
     make(tmp_path, head_dim=16)
     wav = Code2Wav(str(tmp_path))
-    Engine("cuda", memory=64 * MB, chunk_bytes=chunk_for([wav])).add(wav)
+    Engine(START, "cuda", memory=64 * MB, chunk_bytes=chunk_for([wav])).add(wav)
     assert wav.graphs
     g = torch.Generator(device="cuda").manual_seed(0)
     for B, L in [(1, 1), (3, 7), (16, 50), (5, 33)]:
