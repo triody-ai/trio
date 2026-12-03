@@ -15,7 +15,7 @@ public struct Front: View {
             if let stage = setup.stage {
                 Welcome(
                     setup: setup, stage: stage,
-                    page: Page(stage, standing: setup.standing, heard: setup.heard, login: setup.login != nil, place: setup.place))
+                    page: Page(stage, standing: setup.standing, heard: setup.heard, first: setup.first, login: setup.login != nil, place: setup.place))
                     .frame(width: Front.width)
             } else {
                 Home(setup: setup)
@@ -23,6 +23,8 @@ public struct Front: View {
         }
         .background(Ink.night)
         .preferredColorScheme(.dark)
+        // Every colour is drawn again in the colour chosen.
+        .id(setup.theme)
     }
 }
 
@@ -37,50 +39,15 @@ struct Welcome: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // A page with a lesson on it gives the lesson the room: the ring is the same ring, smaller.
-            Hole(voice: setup.voice, size: page.steps.isEmpty ? 120 : 84, cells: 24)
-                .frame(height: page.steps.isEmpty ? 150 : 104, alignment: .bottom)
-                .padding(.bottom, page.steps.isEmpty ? 32 : 26)
-            VStack(spacing: 0) {
-                Text(page.title).font(Ink.text(25, .semibold)).foregroundStyle(Ink.ink)
-                Text(page.words).font(Ink.text(14)).foregroundStyle(Ink.ink2).lineSpacing(5)
-                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 12)
-                if page.field {
-                    SecureField("", text: $key, prompt: Text("MOSS API key").foregroundStyle(Ink.wash3))
-                        .textFieldStyle(.plain).font(Ink.mono(13)).foregroundStyle(Ink.ink)
-                        .padding(.horizontal, 12).frame(height: 36)
-                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Ink.wash1.opacity(0.7)))
-                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(page.trouble == nil ? Ink.wash2 : Ink.seal, lineWidth: 1))
-                        .padding(.top, 20)
-                }
-                if let trouble = page.trouble {
-                    Text(trouble).font(Ink.text(12)).foregroundStyle(Ink.seal).multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true).padding(.top, 10)
-                }
-                if !page.steps.isEmpty {
-                    VStack(alignment: .leading, spacing: 13) {
-                        ForEach(page.steps, id: \.label) { step in
-                            HStack(alignment: .firstTextBaseline, spacing: 0) {
-                                Text(step.label).font(Ink.label()).tracking(1.2).foregroundStyle(Ink.pine).frame(width: 46, alignment: .leading)
-                                Text(step.words).font(Ink.text(12.5)).foregroundStyle(step.label == "SAY" ? Ink.ink : Ink.ink2).lineSpacing(3)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 18).padding(.vertical, 16)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Ink.wash1.opacity(0.45)))
-                    .padding(.horizontal, -14)
-                    .padding(.top, 22)
-                }
+            if stage == .lesson {
+                Teaching().padding(.top, 36).transition(.words)
+            } else {
+                written
             }
-            .id(page.title)
-            .transition(.words)
             Spacer(minLength: 16)
             if page.login {
                 Toggle(isOn: $login) { Text("Open taco at login").font(Ink.text(12.5)).foregroundStyle(Ink.ink2) }
-                    .toggleStyle(.switch).controlSize(.small).tint(Ink.pine2)
+                    .toggleStyle(.switch).controlSize(.small).tint(Ink.accent2)
                     .padding(.bottom, 18)
             }
             if let small = page.small {
@@ -113,7 +80,64 @@ struct Welcome: View {
         .padding(.horizontal, 48)
         .frame(height: 580)
         .animation(.easeOut(duration: 0.22), value: page.title)
+        .animation(.spring(response: 0.4, dampingFraction: 0.8), value: page.steps)
         .animation(.easeOut(duration: 0.16), value: page.trouble)
+    }
+
+    /// The page's words, under the ring.
+    @ViewBuilder
+    private var written: some View {
+        // A page with a lesson on it gives the lesson the room: the ring is the same ring, smaller.
+        Hole(voice: setup.voice, size: page.steps.isEmpty ? 120 : 84, cells: 24)
+            .frame(height: page.steps.isEmpty ? 150 : 104, alignment: .bottom)
+            .padding(.bottom, page.steps.isEmpty ? 32 : 26)
+        VStack(spacing: 0) {
+            Text(page.title).font(Ink.text(25, .semibold)).foregroundStyle(Ink.ink).contentTransition(.opacity)
+            Text(page.words).font(Ink.text(14)).foregroundStyle(Ink.ink2).lineSpacing(5).contentTransition(.opacity)
+                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 12)
+            if page.field {
+                SecureField("", text: $key, prompt: Text("MOSS API key").foregroundStyle(Ink.wash3))
+                    .textFieldStyle(.plain).font(Ink.mono(13)).foregroundStyle(Ink.ink)
+                    .padding(.horizontal, 12).frame(height: 36)
+                    .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Ink.wash1.opacity(0.7)))
+                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(page.trouble == nil ? Ink.wash2 : Ink.seal, lineWidth: 1))
+                    .padding(.top, 20)
+            }
+            if let trouble = page.trouble {
+                Text(trouble).font(Ink.text(12)).foregroundStyle(Ink.seal).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true).padding(.top, 10)
+            }
+            if !page.steps.isEmpty {
+                VStack(alignment: .leading, spacing: 13) {
+                    ForEach(page.steps, id: \.label) { step in
+                        HStack(alignment: .firstTextBaseline, spacing: 0) {
+                            Text(step.label).font(Ink.label()).tracking(1.2)
+                                .foregroundStyle(step.state == .now ? Ink.accent : Ink.ink3)
+                                .frame(width: 46, alignment: .leading)
+                            Text(step.words).font(Ink.text(12.5))
+                                .foregroundStyle(step.state == .now ? Ink.ink : Ink.ink3).lineSpacing(3)
+                                .lineLimit(step.label == "HEAR" ? 2 : nil)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .contentTransition(.opacity)
+                            Spacer(minLength: 8)
+                            if step.state == .past {
+                                Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(Ink.accent)
+                                    .transition(.scale.combined(with: .opacity))
+                            }
+                        }
+                        .opacity(step.state == .later ? 0.55 : 1)
+                    }
+                }
+                .padding(.horizontal, 18).padding(.vertical, 16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Ink.wash1.opacity(0.45)))
+                .padding(.horizontal, -14)
+                .padding(.top, 22)
+            }
+        }
+        .id(page.steps.isEmpty ? page.title : "\(stage)")
+        .transition(.words)
     }
 
     private func act(_ act: Page.Act) {
@@ -125,6 +149,27 @@ struct Welcome: View {
             if page.login { setup.wish(.login(login)) }
             setup.wish(.welcomed)
         }
+    }
+}
+
+/// The lesson, played once when its page is shown and again whenever a person asks.
+private struct Teaching: View {
+    @StateObject private var lesson = Lesson()
+
+    var body: some View {
+        VStack(spacing: 0) {
+            LessonView(lesson: lesson)
+            Button { lesson.play() } label: {
+                Label("Watch again", systemImage: "arrow.counterclockwise")
+            }
+            .buttonStyle(Quiet())
+            .opacity(lesson.over ? 1 : 0)
+            .animation(.easeOut(duration: 0.3), value: lesson.over)
+            .padding(.top, 16)
+        }
+        .padding(.horizontal, -16)
+        .onAppear { lesson.play() }
+        .onDisappear { lesson.stop() }
     }
 }
 

@@ -14,6 +14,11 @@ public struct Line: Equatable, Sendable {
     /// How loud each is now, 0 to 1.
     public var you = 0.0
     public var taco = 0.0
+    /// Someone is speaking where the Mac can hear them, as the Mac itself hears it: before the
+    /// model has made a word of it, and whoever it is speaking to.
+    public var voiced = false
+    /// taco has answered something in this conversation.
+    public var replied = false
     /// A job taco offers, until it has gone or what kept it has been read.
     public var order: Order?
     /// The sessions whose outcome taco can say, when asked.
@@ -28,6 +33,8 @@ public struct Line: Equatable, Sendable {
     public var turned: Bool?
     /// A project a job could go to, for the notch to give as an example of what to say.
     public var place: String?
+    /// How the line to the model is, while there is one.
+    public var health = Health()
 
     public init() {}
 
@@ -41,12 +48,58 @@ public enum Silence: Equatable, Sendable {
     case off
     /// There is no key to MOSS-Live yet.
     case unset
+    /// There is one, in the keychain, and the keychain would not give it to taco: macOS asks
+    /// again whenever taco is a new build of itself.
+    case sealed
     /// taco may not use the microphone.
     case deaf
     /// The line is being dialled.
     case dialling
+    /// Nothing was said to taco for a while, and it hung up: it listens on this Mac for its name
+    /// alone, and wakes to it.
+    case asleep
     /// MOSS-Live does not take the key.
     case barred
+    /// MOSS-Live takes the key, and the account it is of has nothing left to spend.
+    case unpaid
+}
+
+/// How the line to the model is: how long a message takes to cross it and come back, and
+/// whether it dropped by itself and is being dialled again.
+public struct Health: Equatable, Sendable {
+    /// In milliseconds, the last time it was measured; nil until it has been, or where the line
+    /// did not answer.
+    public var ping: Int?
+    public var redialling = false
+
+    public init(ping: Int? = nil, redialling: Bool = false) {
+        (self.ping, self.redialling) = (ping, redialling)
+    }
+
+    /// How the line reads, in three bars, for a line in `silence`: nothing where none is wanted,
+    /// a sweep while one is being dialled (in red where it dropped), and as many lit as it is
+    /// quick.
+    public func bars(_ silence: Silence?) -> Bars {
+        switch silence {
+        case nil:
+            guard let ping else { return .sweep(lost: false) }
+            return .lit(ping < Health.quick ? 3 : ping < Health.slow ? 2 : 1)
+        case .dialling: return .sweep(lost: redialling)
+        case .barred, .sealed, .unpaid: return .lit(0)
+        default: return .none
+        }
+    }
+
+    public enum Bars: Equatable, Sendable {
+        case none
+        case sweep(lost: Bool)
+        case lit(Int)
+    }
+
+    /// Below this a conversation is as quick as across a table; above `slow`, a reply is heard
+    /// to be late.
+    static let quick = 250
+    static let slow = 600
 }
 
 public struct Order: Equatable, Sendable {
@@ -87,7 +140,9 @@ public enum Tab: Equatable, Sendable {
 }
 
 public enum Size: Equatable, Sendable {
-    case closed, call, open
+    /// The notch is the notch; it is wider, and no lower, while someone is heard, and while a
+    /// session is at work (`live`); a call is under it; the sessions are.
+    case closed, wide, live, call, open
 }
 
 /// The voice on the line, as the notch shows it: nobody's, or whose and how loud (0 to 1).
@@ -96,6 +151,8 @@ public enum Voice: Equatable, Sendable {
     case off
     /// There is none yet: it is being dialled.
     case waking
+    /// There is none, and taco waits for its name.
+    case asleep
     /// The line is open and nobody is speaking on it.
     case listening
     case you(Double)
@@ -114,11 +171,13 @@ public struct Scene: Equatable, Sendable {
     public let voice: Voice
     /// The sessions that are not idle, each as the dot it is.
     public let dots: [Phase]
-    /// The sessions under the notch.  Under a mouse, all of them: what wants you first, then what
-    /// works, then what stopped, then the rest.  With no mouse there, only those that open the
-    /// notch by themselves: one that asks, one that has just stopped, and one taco has just
-    /// begun, which is seen to start on its job.
+    /// The sessions under the notch.  Under a mouse, the newest, as many as a person chose, and
+    /// every one that asks: the rest are folded under those, whatever they are doing, until asked
+    /// for.  With no mouse there, only those that open the notch by themselves: one that asks, one
+    /// that has just stopped, and one taco has just begun, which is seen to start on its job.
     public let listed: [Row]
+    /// How many sessions are folded away under those listed.
+    public let folded: Int
     /// Those of them whose last words show: a session that stopped, until someone has looked.
     public let unfolded: Set<String>
     /// The job taco offers, or why one did not go: it is shown, whatever else is.
@@ -133,11 +192,18 @@ public struct Scene: Equatable, Sendable {
     /// Under the sessions, when a person opened the notch: why taco hears or does not, and the way
     /// to its settings.
     public let footed: Bool
+    /// The session at work that the notch, widened, shows beside itself: its name at one side, what
+    /// it is doing at the other; and how many others are at work as well.
+    public let live: Row?
+    public let others: Int
 
     public static let most = 8
+    /// How many sessions are listed under a mouse, until a person chooses otherwise.
+    public static let shown = 3
 
-    /// `fresh` is the session that has just stopped, or that taco has just begun.
-    public init(rows: [Row], line: Line, hovering: Bool, fresh: String? = nil) {
+    /// `fresh` is the session that has just stopped, or that taco has just begun; `all`, that the
+    /// folded sessions were asked for; `shown`, how many are listed before any are folded.
+    public init(rows: [Row], line: Line, hovering: Bool, fresh: String? = nil, all: Bool = false, shown: Int = Scene.shown) {
         // A job on its way is a session already, as far as a person can tell.
         let going = line.order.map { $0.fate == .sent || $0.fate == .going } ?? false
         dots = rows.map(\.phase).filter { $0 != .idle } + (going ? [.working] : [])
@@ -146,12 +212,12 @@ public struct Scene: Equatable, Sendable {
         (answered, amending) = (order == nil && !line.heard.isEmpty && !line.said.isEmpty, order?.fate == .offered && !line.amend.isEmpty)
         if line.talking, line.taco > 0.04 {
             voice = .taco(line.taco)
-        } else if line.talking, line.you > 0.04 {
+        } else if line.silence == nil, line.you > 0.04 {
             voice = .you(line.you)
         } else if line.silence == nil || line.talking {
             voice = .listening
         } else {
-            voice = line.silence == .dialling ? .waking : .off
+            voice = line.silence == .dialling ? .waking : line.silence == .asleep ? .asleep : .off
         }
         // An offer is not put away by a mouse: its buttons are under the notch.
         footed = hovering && order == nil
@@ -165,21 +231,35 @@ public struct Scene: Equatable, Sendable {
         // A session that has just stopped and that taco can tell of is not kept off the notch by
         // a word said in the room: only by taco's speaking.
         let hearable = calling.contains { $0.id == fresh && $0.phase == .done && line.hears.contains($0.id) }
+        // The session at work that did something last is the one shown.
+        let working = rows.filter { $0.phase == .working }.enumerated().sorted { a, b in a.element.at != b.element.at ? a.element.at > b.element.at : a.offset < b.offset }.map(\.element)
+        var folded = 0
         if order != nil {
             (size, listed, unfolded) = (.call, [], [])
         } else if hovering {
-            let sorted = rows.enumerated().sorted { ($0.element.phase.rank, $0.offset) < ($1.element.phase.rank, $1.offset) }
-            (size, listed) = (.open, Array(sorted.map(\.element).prefix(Scene.most)))
+            let newest = rows.enumerated().sorted { a, b in a.element.at != b.element.at ? a.element.at > b.element.at : a.offset < b.offset }.map(\.element)
+            // What asks for you is never folded away: its answer is here.
+            let kept = all ? newest : newest.enumerated().filter { $0.offset < shown || $0.element.phase.asks }.map(\.element)
+            folded = newest.count - kept.count
+            (size, listed) = (.open, Array(kept.prefix(Scene.most)))
             // What stopped and was not looked at yet says what it did, without being asked.
             unfolded = Set(listed.filter { $0.phase == .done }.map(\.id))
-        } else if (line.talking && !(hearable && line.said.isEmpty && line.telling == nil)) || line.turned != nil {
+        } else if line.turned != nil || (line.talking && line.replied && !(hearable && line.said.isEmpty && line.telling == nil)) {
+            // The notch comes down with taco's answer, and not before: until there is one, what is
+            // heard may be said to someone else.
             (size, listed, unfolded) = (.call, [], [])
         } else if !calling.isEmpty {
             (size, listed) = (.open, Array(calling.prefix(3)))
             unfolded = Set([fresh].compactMap { $0 })
+        } else if line.silence == nil, line.voiced {
+            (size, listed, unfolded) = (.wide, [], [])
+        } else if !working.isEmpty {
+            (size, listed, unfolded) = (.live, [], [])
         } else {
             (size, listed, unfolded) = (.closed, [], [])
         }
+        self.folded = folded
+        (live, others) = size == .live ? (working.first, working.count - 1) : (nil, 0)
         // The key is taken for what the notch shows and for nothing else: an offer; or what a
         // session came to, while that session is the one thing there that stopped.
         let heard = listed.filter { $0.phase == .done && line.hears.contains($0.id) }
@@ -199,13 +279,16 @@ public struct Scene: Equatable, Sendable {
         let closed = notch.width + 2 * Scene.wing
         switch size {
         case .closed: return CGSize(width: closed, height: notch.height)
+        case .wide: return CGSize(width: max(closed, Scene.wide), height: notch.height)
+        case .live: return CGSize(width: max(closed, Scene.live), height: notch.height)
         case .call:
             let under = order.map { Scene.card($0, amending: amending) } ?? Scene.caption + (answered ? Scene.reply : 0)
             return CGSize(width: max(closed, Scene.wide), height: notch.height + under)
         case .open:
             let rows = listed.map(height).reduce(0, +)
             let under = footed ? Scene.foot : Scene.below
-            return CGSize(width: max(closed, Scene.wide), height: notch.height + Scene.above + max(rows, Scene.row) + under)
+            let fold = folded > 0 ? Scene.fold : 0
+            return CGSize(width: max(closed, Scene.wide), height: notch.height + Scene.above + max(rows, Scene.row) + fold + under)
         }
     }
 
@@ -221,6 +304,9 @@ public struct Scene: Equatable, Sendable {
     static let end: CGFloat = 30
     /// How wide the notch is when there is something under it, and how far from its sides that is.
     static let wide: CGFloat = 500
+    /// How wide it is while a session is at work: room for its name on one side and what it is
+    /// doing on the other.
+    static let live: CGFloat = 540
     static let margin: CGFloat = 20
     /// What is under the notch: a caption, a brief, a row, and what a row has under it.
     static let caption: CGFloat = 52
@@ -267,16 +353,13 @@ public struct Scene: Equatable, Sendable {
     static let above: CGFloat = 6
     static let below: CGFloat = 12
     static let foot: CGFloat = 48
+    /// The line the rest of the sessions are folded into.
+    static let fold: CGFloat = 30
 }
 
 extension Phase {
-    fileprivate var rank: Int {
-        switch self {
-        case .asking: 0
-        case .working: 1
-        case .done: 2
-        case .idle: 3
-        }
+    var asks: Bool {
+        if case .asking = self { true } else { false }
     }
 }
 

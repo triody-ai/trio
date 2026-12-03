@@ -21,9 +21,12 @@ enum Taco {
              [--off]                                    off to begin with: the sessions alone
              [--welcome]                                with the first run gone through again
         taco ear                                        what the microphone hears, as a meter, for five seconds
-        taco demo [--mute] [--film <dir>]               the notch, playing the minute taco is for; filmed, once
+        taco demo [--mute] [--film <dir>]               the notch, playing the first run's lesson; filmed, once
+                  [--card <page.html>]                  or a card coming out of it, with that page on it
+                  [--hover]                             or a mouse coming to it and leaving
         taco shot <dir>                                 the notch and the window in every state, as pictures
         taco icon <dir>                                 the app's icon and the disk image's background, as pictures
+        taco draw <session> <page.html>                 what came of a session, drawn as its card is
         taco watch                                      the sessions, as Claude Code's hooks tell of them
         taco hand [--to <session>] [--in <dir>] <task>  a task, handed to Claude Code in the background
         taco connect | disconnect                       Claude Code is given taco's plugin, or has it taken away
@@ -59,9 +62,25 @@ enum Taco {
             case "ear":
                 try await ear()
             case "demo":
-                Demo().run(silent: flag("--mute"), film: option("--film"))
+                let (film, card) = (option("--film"), option("--card"))
+                if flag("--hover") {
+                    Demo().hover(film: film)
+                } else if let card {
+                    Demo().unveil(page: try String(contentsOfFile: card, encoding: .utf8), film: film)
+                } else {
+                    Demo().run(silent: flag("--mute"), film: film)
+                }
             case "watch":
                 try await watch(claude())
+            case "draw":
+                guard arguments.count == 3 else { throw Wrong(description: usage) }
+                let claude = try claude()
+                guard let row = try claude.rows().first(where: { $0.id.hasPrefix(arguments[1]) }) else { throw Wrong(description: "no session \(arguments[1])") }
+                let said = claude.said(in: row)
+                let started = Date()
+                let page = try claude.draw(row, said: said, accent: Theme.seal.hex.accent, tint: Theme.seal.hex.tint)
+                try page.write(toFile: arguments[2], atomically: true, encoding: .utf8)
+                print("drawn in \(Int(Date().timeIntervalSince(started))) seconds: \(arguments[2])")
             case "hand":
                 let (to, dir) = (option("--to"), option("--in"))
                 guard arguments.count == 2 else { throw Wrong(description: usage) }
@@ -116,20 +135,29 @@ enum Taco {
         default: microphone = "refused: System Settings, Privacy & Security, Microphone"
         }
         let key: String
-        if let kept = Mac.key() {
+        switch Mac.key() {
+        case .key(let kept):
             switch await Socket.takes(kept) {
-            case true?: key = "kept, and MOSS-Live takes it"
-            case false?: key = "kept, and MOSS-Live does not take it"
+            case .success?: key = "kept, and MOSS-Live takes it"
+            case .failure(.key)?: key = "kept, and MOSS-Live does not take it"
+            case .failure(.credit)?: key = "kept, and MOSS-Live takes it; its account is out of credit"
             case nil: key = "kept; MOSS-Live could not be asked"
             }
-        } else {
-            key = "none"
+        case .sealed: key = "kept, and the keychain would not give it to taco"
+        case .none: key = "none"
         }
         let claude = Claude().map { "\($0.executable.path), \($0.connected() ? "with" : "without") taco's plugin" } ?? "none"
+        let wake: String
+        switch Mac.wake {
+        case .met: wake = "taco hears its name on this Mac, and sleeps after \(Mac.sleep.map { "\(Int($0)) s" } ?? "never") with nothing said"
+        case .unmet: wake = "not asked yet whether taco may hear its name; it does not sleep"
+        case .absent: wake = Dictation.possible ? "this Mac cannot hear taco's name by itself; it does not sleep" : "taco is not run as an app"
+        default: wake = "refused: System Settings, Privacy & Security, Speech Recognition"
+        }
         let login = Mac.login.map { $0 ? "taco opens at login" : "taco does not open at login" } ?? "taco is not run as an app"
         let places = Claude().map { Places(folders: $0.folders()) }
         let projects = places.map { $0.folders.isEmpty ? "none Claude Code has worked in" : $0.folders.map($0.name).joined(separator: ", ") } ?? "none"
-        print("microphone   \(microphone)\nkey          \(key)\nClaude Code  \(claude)\nprojects     \(projects)\nlogin        \(login)\nlog          \(Log.path)")
+        print("microphone   \(microphone)\nkey          \(key)\nClaude Code  \(claude)\nprojects     \(projects)\nsleep        \(wake)\nlogin        \(login)\nlog          \(Log.path)")
     }
 
     static func hand(_ task: String, to session: String?, in dir: String?, _ claude: Claude) throws {

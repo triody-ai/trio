@@ -1,6 +1,7 @@
 import AVFoundation
 import AppKit
 import Carbon.HIToolbox
+import Ear
 import Face
 import Security
 import ServiceManagement
@@ -14,15 +15,28 @@ enum Mac {
         [kSecClass: kSecClassGenericPassword, kSecAttrService: "taco-moss", kSecAttrAccount: NSUserName()]
     }
 
+    /// What there is of the key for MOSS-Live.
+    enum Kept: Equatable {
+        case key(String)
+        case none
+        /// There is one in the keychain, and the keychain would not give it to taco: macOS asks
+        /// a person again whenever taco is a new build of itself, and they said no, or nothing yet.
+        case sealed
+    }
+
     /// The key for MOSS-Live: the environment's, or the keychain's.  The keychain may ask a person
     /// whether taco may read it, and waits for the answer, so this is not asked on the main thread.
-    static func key() -> String? {
-        if let key = ProcessInfo.processInfo.environment["MOSS_API_KEY"], !key.isEmpty { return key }
+    static func key() -> Kept {
+        if let key = ProcessInfo.processInfo.environment["MOSS_API_KEY"], !key.isEmpty { return .key(key) }
         var found: CFTypeRef?
         let query = item.merging([kSecReturnData: true, kSecMatchLimit: kSecMatchLimitOne]) { $1 }
-        guard SecItemCopyMatching(query as CFDictionary, &found) == errSecSuccess, let data = found as? Data else { return nil }
-        let key = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        return key.isEmpty ? nil : key
+        switch SecItemCopyMatching(query as CFDictionary, &found) {
+        case errSecSuccess:
+            let key = String(decoding: found as? Data ?? Data(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            return key.isEmpty ? .none : .key(key)
+        case errSecItemNotFound: return .none
+        default: return .sealed
+        }
     }
 
     static func keep(_ key: String) throws {
@@ -174,6 +188,39 @@ enum Mac {
         set { UserDefaults.standard.set(Array(newValue.suffix(80)), forKey: "began") }
     }
 
+    /// The colour taco is drawn in.
+    static var theme: Theme {
+        get { UserDefaults.standard.string(forKey: "theme").flatMap(Theme.init(rawValue:)) ?? .seal }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "theme") }
+    }
+
+    /// How many sessions the notch lists under a mouse before it folds the rest.
+    static var shown: Int {
+        get { UserDefaults.standard.object(forKey: "shown") as? Int ?? Scene.shown }
+        set { UserDefaults.standard.set(newValue, forKey: "shown") }
+    }
+
+    /// How long taco waits, with nothing said to it, before it sleeps; nil for never.
+    static var sleep: Double? {
+        get { (UserDefaults.standard.object(forKey: "sleep") as? Double ?? 180).nonzero }
+        set { UserDefaults.standard.set(newValue ?? 0, forKey: "sleep") }
+    }
+
+    /// Whether taco can be woken by its name: this Mac makes words of speech by itself, and lets
+    /// taco have them.
+    static var wake: Standing {
+        guard Dictation.possible, Wake() != nil else { return .absent }
+        switch Wake.allowed {
+        case true?: return .met
+        case nil: return .unmet
+        case false?: return .refused("taco can\u{2019}t hear its name: it may not use Speech Recognition. Allow it in System Settings, Privacy & Security, and taco sleeps when nobody talks to it.")
+        }
+    }
+
+    static func openSpeechSettings() {
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition")!)
+    }
+
     /// The folder the last job went to: where the next goes when nobody says.
     static var usual: String? {
         get { UserDefaults.standard.string(forKey: "usual") }
@@ -183,28 +230,58 @@ enum Mac {
 
 /// The two keys taco takes of the keyboard, Tab and Esc, while the notch offers something, and
 /// gives back the moment it does not.  While they are taken no other app is given them, so they
-/// are taken for as short a time as an offer lasts.
+/// are taken for as short a time as an offer lasts.  Tab is two keys: let go at once, and held.
 @MainActor
 final class Keys {
     var tab: () -> Void = {}
+    /// Tab was held down: it is answered while it is still down.
+    var hold: () -> Void = {}
     var esc: () -> Void = {}
+    /// Tab went down, or came up.
+    var press: (Bool) -> Void = { _ in }
 
     private var taken: [EventHotKeyRef] = []
     private var handler: EventHandlerRef?
+    /// Tab is down, and whether it has been held long enough to be held.
+    private var down: Task<Void, Never>?
+    private var held = false
+
+    /// How long Tab is down before it is held.
+    static let long = 0.4
 
     init() {
-        var pressed = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        let kinds = [kEventHotKeyPressed, kEventHotKeyReleased].map { EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32($0)) }
         InstallEventHandler(GetApplicationEventTarget(), { _, event, keys in
             var key = EventHotKeyID()
             GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &key)
-            guard let keys else { return noErr }
-            let which = key.id
+            guard let keys, let event else { return noErr }
+            let (which, pressed) = (key.id, GetEventKind(event) == UInt32(kEventHotKeyPressed))
             MainActor.assumeIsolated {
-                let keys = Unmanaged<Keys>.fromOpaque(keys).takeUnretainedValue()
-                which == 1 ? keys.tab() : keys.esc()
+                Unmanaged<Keys>.fromOpaque(keys).takeUnretainedValue().press(which, pressed)
             }
             return noErr
-        }, 1, &pressed, Unmanaged.passUnretained(self).toOpaque(), &handler)
+        }, 2, kinds, Unmanaged.passUnretained(self).toOpaque(), &handler)
+    }
+
+    private func press(_ which: UInt32, _ pressed: Bool) {
+        guard which == 1 else { return pressed ? esc() : () }
+        if pressed {
+            // A key held down says so again and again: it was pressed once.
+            guard down == nil else { return }
+            held = false
+            press(true)
+            down = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(Keys.long))
+                guard let self, !Task.isCancelled, self.down != nil else { return }
+                self.held = true
+                self.hold()
+            }
+        } else {
+            down?.cancel()
+            down = nil
+            press(false)
+            if !held { tab() }
+        }
     }
 
     var armed: Bool { !taken.isEmpty }
@@ -250,4 +327,8 @@ enum Log {
             file?.write(data)
         }
     }
+}
+
+extension Double {
+    fileprivate var nonzero: Double? { self > 0 ? self : nil }
 }

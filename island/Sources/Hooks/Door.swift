@@ -2,20 +2,34 @@ import Foundation
 import Sessions
 import Wire
 
-/// What taco says to a session that asked leave.
-public enum Answer: Equatable, Sendable {
-    case allow
-    case deny(String)
+/// What taco says to a session that asked leave, as Claude Code reads it off a PermissionRequest
+/// hook.
+public struct Answer: Equatable, Sendable {
+    public let hook: Data
 
-    /// As Claude Code reads it off a PermissionRequest hook.
-    public var hook: Data {
-        let decision: [String: Any]
-        switch self {
-        case .allow: decision = ["behavior": "allow"]
-        case .deny(let why): decision = ["behavior": "deny", "message": why]
+    public static let allow = Answer(["behavior": "allow"])
+
+    public static func deny(_ why: String) -> Answer {
+        Answer(["behavior": "deny", "message": why])
+    }
+
+    /// A person's reply to `ask`: a yes keeps what was offered with it, or carries the answers
+    /// to its questions in the tool's input, which is how Claude Code hears them.
+    public init(_ reply: Reply, to ask: Ask) {
+        switch reply {
+        case .yes: self = .allow
+        case .always:
+            let offers = ask.offers.flatMap { try? JSONSerialization.jsonObject(with: $0) } ?? []
+            self.init(["behavior": "allow", "updatedPermissions": offers])
+        case .no(let why): self = .deny(why ?? "The person said no, from taco.")
+        case .answers(let answers):
+            self.init(["behavior": "allow", "updatedInput": (try? JSONSerialization.jsonObject(with: ask.answered(answers))) ?? [:]])
         }
+    }
+
+    private init(_ decision: [String: Any]) {
         let said = ["hookSpecificOutput": ["hookEventName": "PermissionRequest", "decision": decision]]
-        return try! JSONSerialization.data(withJSONObject: said, options: [.sortedKeys])
+        hook = try! JSONSerialization.data(withJSONObject: said, options: [.sortedKeys])
     }
 }
 

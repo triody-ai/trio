@@ -4,9 +4,10 @@ import SwiftUI
 /// the bottom where the disc turns toward us, dithered onto a grid of cells.  It is triody-web's
 /// mark, drawn by the same sums, and set turning.
 ///
-/// It is all there is of taco to see: taco is a voice.  Off, it is a grey ring that does not move.
-/// The line open and quiet, it is seal red and turns slowly.  Whoever speaks lights it as loud
-/// as they are, and widens it: you in pine, taco in seal.
+/// It is all there is of taco to see: taco is a voice.  Off, it is a grey ring that does not move;
+/// asleep, a grey ring that breathes.
+/// The line open and quiet, it is in taco's colour and turns slowly.  Whoever speaks lights it as
+/// loud as they are, and widens it: you or taco, it is one voice on one line.
 struct Hole: View {
     let voice: Voice
     /// Points on a side; and how many cells it is across, which is how fine its pixels are.
@@ -25,13 +26,15 @@ struct Hole: View {
             }
         }
         .frame(width: size, height: size)
+        // A voice is light: the ring glows with it, a little past its own edge.
+        .shadow(color: Ink.accent.opacity(0.75 * level), radius: size * 0.22)
         // A level comes twelve times a second; between two of them the ring is carried over.
         .animation(.easeOut(duration: 0.16), value: level)
     }
 
     private var level: Double {
         switch voice {
-        case .off, .waking, .listening: 0
+        case .off, .asleep, .waking, .listening: 0
         case .you(let level), .taco(let level): level
         }
     }
@@ -43,6 +46,8 @@ struct Ring: View, Animatable {
     var level: Double
     let time: Double
     let cells: Int
+    /// The tones it is drawn in, where they are not the voice's.
+    var tones: [Color]? = nil
 
     nonisolated var animatableData: Double {
         get { level }
@@ -52,7 +57,7 @@ struct Ring: View, Animatable {
     var body: some View {
         Canvas { context, room in
             let cell = room.width / CGFloat(cells)
-            let tones = Ring.tones(voice)
+            let tones = self.tones ?? Ring.tones(voice)
             let grid = Ring.grid(cells: cells, level: level, turn: turn, breath: breath, gain: gain)
             for (i, tone) in grid.enumerated() where tone > 0 {
                 let (x, y) = (i % cells, i / cells)
@@ -65,7 +70,7 @@ struct Ring: View, Animatable {
     /// voice, and fastest while the line is being dialled.
     private var turn: Double {
         switch voice {
-        case .off: 0
+        case .off, .asleep: 0
         case .waking: 3.2 * time
         case .listening: 0.7 * time
         case .you, .taco: (0.9 + 1.6 * level) * time
@@ -73,12 +78,18 @@ struct Ring: View, Animatable {
     }
 
     private var breath: Double {
-        voice == .off ? 0 : 0.035 * sin(time * 1.7)
+        switch voice {
+        case .off: 0
+        // Asleep, it breathes as a sleeping Mac's light once did: slowly, about twelve times a minute.
+        case .asleep: 0.05 * sin(time * 1.26)
+        default: 0.035 * sin(time * 1.7)
+        }
     }
 
     private var gain: Double {
         switch voice {
         case .off: 0.62
+        case .asleep: 0.66 + 0.12 * sin(time * 1.26)
         case .waking: 0.7 + 0.15 * sin(time * 6)
         // At rest it is the mark exactly; a voice only adds to it.
         case .listening: 1
@@ -115,10 +126,9 @@ struct Ring: View, Animatable {
     /// The four tones of a ring, faintest first, as the web gives them on dark paper.
     static func tones(_ voice: Voice) -> [Color] {
         switch voice {
-        case .off: [.clear, Ink.wash1, Ink.wash1, Ink.wash2, Ink.wash3]
+        case .off, .asleep: [.clear, Ink.wash1, Ink.wash1, Ink.wash2, Ink.wash3]
         case .waking: [.clear, Ink.wash1, Ink.wash2, Ink.wash3, Ink.ink3]
-        case .you: [.clear, Ink.pineTint, Ink.pine2, Ink.pine, Ink.ink]
-        case .listening, .taco: [.clear, Ink.sealTint, Ink.seal, Ink.seal2, Ink.ink]
+        case .listening, .you, .taco: [.clear] + Ink.ramp
         }
     }
 }

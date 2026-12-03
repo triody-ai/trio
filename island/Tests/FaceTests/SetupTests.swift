@@ -1,3 +1,4 @@
+import Sessions
 import Testing
 
 @testable import Face
@@ -9,28 +10,34 @@ private let unmet: [Need: Standing] = [.microphone: .unmet, .voice: .unmet, .cla
         #expect(Stage.hello.next(unmet) == .microphone)
         #expect(Stage.microphone.next(unmet) == .voice)
         #expect(Stage.voice.next(unmet) == .claude)
-        #expect(Stage.claude.next(unmet) == .ready)
+        #expect(Stage.claude.next(unmet) == .lesson)
+        #expect(Stage.lesson.next(unmet) == .ready)
         #expect(Stage.ready.next(unmet) == .ready)
     }
 
     @Test func whatTheMacHasAlreadyIsNotAskedForAgain() {
         #expect(Stage.hello.next([.microphone: .met, .voice: .met, .claude: .unmet]) == .claude)
-        #expect(Stage.hello.next([.microphone: .met, .voice: .met, .claude: .met]) == .ready)
+        // How taco is used is shown to everyone, whatever their Mac has.
+        #expect(Stage.hello.next([.microphone: .met, .voice: .met, .claude: .met]) == .lesson)
         // What was refused, or is not there to ask, still has its page: it says what to do.
         #expect(Stage.microphone.next([.microphone: .met, .voice: .refused("no"), .claude: .absent]) == .voice)
         #expect(Stage.voice.next([.microphone: .met, .voice: .unmet, .claude: .absent]) == .claude)
     }
 
-    @Test func aStageCanAlwaysBeLeft() {
+    @Test func aStageIsLeftOnlyWithWhatItAsksFor() {
         for stage in Stage.allCases {
-            for standing: Standing in [.unmet, .asking, .met, .refused("why"), .absent] {
+            for standing: Standing in [.unmet, .asking, .refused("why"), .absent] {
                 let page = Page(stage, standing: [.microphone: standing, .voice: standing, .claude: standing])
                 let ways = ([page.main].compactMap { $0 } + page.other).map(\.deed)
-                // While an answer is awaited there is nothing to press but what leaves; the key's
-                // page is left by its key or by "Not Now".
-                #expect(ways.contains(.next) || ways.contains(.done), "\(stage) \(standing)")
+                guard stage.need != nil else { continue }
+                // taco works when the first run is over, so what it needs is not skipped...
+                #expect(!ways.contains(.next) && !ways.contains(.done), "\(stage) \(standing)")
+                // ...and there is always something to do about it, but wait for an answer.
+                #expect(page.main != nil || standing == .asking, "\(stage) \(standing)")
             }
         }
+        #expect(Page(.hello, standing: unmet).main?.deed == .next)
+        #expect(Page(.lesson, standing: unmet).main?.deed == .next)
     }
 
     @Test func theMicrophoneIsAskedForOnceAndThenSentFor() {
@@ -49,29 +56,42 @@ private let unmet: [Need: Standing] = [.microphone: .unmet, .voice: .unmet, .cla
         #expect(page.field)
         #expect(page.main?.deed == .key)
         #expect(page.small?.contains("bills by the minute") == true)
-        #expect(page.other.map(\.deed) == [.wish(.site(.moss)), .next])
+        #expect(page.other.map(\.deed) == [.wish(.site(.moss))])
         #expect(Page(.voice, standing: unmet.merging([.voice: .refused("Not this one.")]) { $1 }).trouble == "Not this one.")
     }
 
-    @Test func aMacWithoutClaudeCodeIsToldWhereToGetIt() {
+    @Test func aMacWithoutClaudeCodeIsToldWhereToGetItAndLookedAtAgain() {
         let page = Page(.claude, standing: unmet.merging([.claude: .absent]) { $1 })
-        #expect(page.main?.deed == .next)
+        #expect(page.main?.deed == .wish(.find))
         #expect(page.other.map(\.deed) == [.wish(.site(.claude))])
         #expect(Page(.claude, standing: unmet).main?.deed == .wish(.claude(true)))
     }
 
     @Test func theLastPageSaysWhatThereIsToTry() {
         let voiced = unmet.merging([.voice: .met]) { $1 }
-        #expect(Page(.ready, standing: voiced).title == "Just say it")
+        #expect(Page(.ready, standing: voiced).title == "Try it now")
         #expect(Page(.ready, standing: voiced, heard: true).title == "It heard you")
         // How a job is handed over is said in three steps, with a project of the person's own.
         let steps = Page(.ready, standing: voiced, place: "cesium").steps
         #expect(steps.map(\.label) == ["SAY", "TAB", "HEAR"])
         #expect(steps[0].words.contains("in cesium"))
-        // With no voice there is nothing to say to it, and the page does not ask for it.
-        #expect(Page(.ready, standing: unmet).steps.isEmpty)
         #expect(Page(.ready, standing: voiced, login: true).login)
-        #expect(Page(.ready, standing: voiced).main?.deed == .done)
+    }
+
+    @Test func theLastPageFollowsTheFirstJobToItsEnd() {
+        let voiced = unmet.merging([.voice: .met]) { $1 }
+        let states = { (first: First) in Page(.ready, standing: voiced, first: first).steps.map(\.state) }
+        #expect(states(.asking) == [.now, .later, .later])
+        #expect(states(.offered) == [.past, .now, .later])
+        #expect(states(.working("")) == [.past, .past, .now])
+        #expect(states(.done) == [.past, .past, .now])
+        #expect(states(.told) == [.past, .past, .past])
+        // What Claude Code is doing is said where what comes of it will be.
+        #expect(Page(.ready, standing: voiced, first: .working("Bash  git log")).steps[2].words == "Bash  git log")
+        // Until taco has said what came of it the page can only be skipped; then it is done.
+        #expect(Page(.ready, standing: voiced).main == nil)
+        #expect(Page(.ready, standing: voiced).other.map(\.deed) == [.done])
+        #expect(Page(.ready, standing: voiced, first: .told).main?.deed == .done)
     }
 
     @Test @MainActor func nextMovesTheWindowAndNothingMovesSettings() {
@@ -82,5 +102,54 @@ private let unmet: [Need: Standing] = [.microphone: .unmet, .voice: .unmet, .cla
         setup.standing[.microphone] = .met
         setup.next()
         #expect(setup.stage == .voice)
+    }
+}
+
+/// How taco is used, shown before it is.
+@Suite @MainActor struct Lessons {
+    private func lesson(at beat: Int) -> Lesson {
+        let island = Island()
+        island.silent = true
+        let lesson = Lesson(island: island)
+        lesson.begin(beat)
+        return lesson
+    }
+
+    @Test func eachBeatBeginsWhereTheOneBeforeLeftTheNotch() {
+        // Before anything is said, there is nothing under the notch.
+        #expect(lesson(at: 0).island.table.rows.isEmpty)
+        #expect(lesson(at: 0).island.line.order == nil)
+        // Something was said: a job waits for Tab.
+        #expect(lesson(at: 1).island.line.order != nil)
+        #expect(lesson(at: 1).island.table.rows.isEmpty)
+        // It was sent: Claude Code is at work on it, and nothing waits.
+        for beat in 2..<Lesson.beats.count {
+            let at = lesson(at: beat)
+            #expect(at.island.line.order == nil)
+            #expect(at.island.table.rows.map(\.phase) == [.working], "\(beat)")
+            #expect(at.beat == beat)
+            #expect(at.key == nil)
+        }
+    }
+}
+
+/// What a job is when it is shown to someone else.
+@Suite struct Stories {
+    @Test func aStoryIsTheLastJobAskedAndWhatCameOfIt() {
+        let row = Row(id: "s", name: "看看这周", cwd: "/Users/a/cesium", phase: .done)
+        let said: [Said] = [
+            .you("fix the build"), .claude("Fixed."),
+            .you("what did I get done in cesium this week?"),
+            .tools([Doing(tool: "Bash", what: "git log"), Doing(tool: "Read", what: "CHANGELOG.md")], failed: 0),
+            .claude("Looking."), .tools([Doing(tool: "Bash", what: "git diff --stat")], failed: 1),
+            .claude("Three things: the scheduler, the island, the docs."),
+        ]
+        let story = Story(row: row, said: said)
+        #expect(story?.asked == "what did I get done in cesium this week?")
+        #expect(story?.tools == 3)
+        #expect(story?.result == "Three things: the scheduler, the island, the docs.")
+        #expect(story?.project == "cesium")
+        // Nothing to show before anything came of it.
+        #expect(Story(row: row, said: [.you("hi"), .tools([Doing(tool: "Bash")], failed: 0)]) == nil)
     }
 }

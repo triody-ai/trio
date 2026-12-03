@@ -10,13 +10,27 @@ public final class Island: ObservableObject {
     @Published public var hovering = false
     /// The session that has just stopped: the notch shows it by itself for a while.
     @Published public private(set) var fresh: String?
+    /// The folded sessions were asked for, under the mouse that is there now.
+    @Published public var all = false
+    /// How many sessions are listed under a mouse before the rest are folded.
+    @Published public var listing = Scene.shown
+    /// Tab is down on a job that is done: the notch swells under it, as long as a press takes to
+    /// be held, and a held Tab pours it out as the card.
+    @Published public var pressed = false
+    @Published public var theme = Theme.seal {
+        didSet { Ink.theme = theme }
+    }
 
     /// A person answered what a session asked.
-    public var answer: (Ask, Bool) -> Void = { _, _ in }
+    public var answer: (Ask, Reply) -> Void = { _, _ in }
     /// A person clicked a session: they want to be where it is.
     public var open: (Row) -> Void = { _ in }
+    /// …or to be where Claude Code itself shows it.
+    public var terminal: (Row) -> Void = { _ in }
     /// A person wants to hear what came of a session.
     public var hear: (Row) -> Void = { _ in }
+    /// What came of a session, shown on the card, as holding Tab shows it.
+    public var see: (Row) -> Void = { _ in }
     /// A person turned taco on or off; said that the job that waits is to go now, or is not to
     /// go; wants taco's window; wants it gone.
     public var turn: (Bool) -> Void = { _ in }
@@ -24,6 +38,8 @@ public final class Island: ObservableObject {
     public var home: () -> Void = {}
     public var quit: () -> Void = {}
     public var silent = false
+    /// What is done to the sessions after every change to them, by whoever holds some at work.
+    public var settle: (inout Sessions.Table) -> Void = { _ in }
 
     private lazy var speaker = Speaker()
 
@@ -34,6 +50,7 @@ public final class Island: ObservableObject {
         let before = table.rows
         var changed = table
         body(&changed)
+        settle(&changed)
         guard changed != table else { return }
         table = changed
         if let stopped = table.rows.first(where: { row in row.phase == .done && before.first { $0.id == row.id }?.phase != .done }) {
@@ -50,7 +67,7 @@ public final class Island: ObservableObject {
 
     /// What the notch is to show now.
     public var scene: Scene {
-        Scene(rows: table.rows, line: line, hovering: hovering, fresh: fresh)
+        Scene(rows: table.rows, line: line, hovering: hovering, fresh: fresh, all: all, shown: listing)
     }
 
     /// A session taco has just begun is shown starting on its job, by itself, for a while.
@@ -80,8 +97,11 @@ public final class Island: ObservableObject {
         fresh = nil
     }
 
-    /// The list was looked at and put away: what had stopped has been seen.
+    /// The list was looked at and put away: what had stopped has been seen.  A job taco can tell
+    /// of has not, until it has been heard: it stays done, a dot and a row, however often the
+    /// list is looked at.
     public func glanced() {
-        change { table in table.rows.filter { $0.phase == .done }.forEach { table.seen($0.id) } }
+        all = false
+        change { table in table.rows.filter { $0.phase == .done && !line.hears.contains($0.id) }.forEach { table.seen($0.id) } }
     }
 }

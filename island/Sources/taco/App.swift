@@ -37,6 +37,24 @@ final class App: NSObject, NSApplicationDelegate {
     private let island = Island()
     private let setup = Setup()
     private lazy var window = Window(setup: setup)
+    /// The session a person is reading, and the window they read it in; when it was last read.
+    private let reading = Reading()
+    private lazy var pane = Pane(reading: reading)
+    /// What came of a job, drawn, and the window it rises in; what each job taco can tell of has
+    /// had drawn, by its session.
+    private let card = Card()
+    private lazy var stage = CardPane(card: card, reading: reading)
+    private var drawn: [String: Card.Drawn] = [:]
+    private var read = (at: -Double.infinity, busy: false)
+    /// What was said in the session the one being read went on from, where its file does not
+    /// have it; and what was sent to a session at work, to go when it is done.
+    private var carried: [Said] = []
+    private var queued: (row: Row, text: String)?
+    /// Words being said into the window: what makes them, the microphone opened for it alone
+    /// while taco is off, and when the last of them came.
+    private var dictation: Dictation?
+    private var listening: Audio?
+    private var dictatedAt = 0.0
     private var notch: Notch?
     private let keys = Keys()
 
@@ -50,6 +68,9 @@ final class App: NSObject, NSApplicationDelegate {
     private var told = Places()
     /// The sessions taco began, by the short ids Claude Code gave them: the notch is of these.
     private var mine = Mac.began
+    /// The last page of the first run is open: how many of taco's sessions there were when it
+    /// opened, and whether taco has said what came of the first one since.
+    private var welcome: (from: Int, told: Bool)?
     /// Claude Code was asked what there is, or is not there to ask: until then no line is
     /// dialled, for the model would be told there is nowhere a job can go.
     private var surveyed = false
@@ -59,13 +80,24 @@ final class App: NSObject, NSApplicationDelegate {
     private var off = false
     private var slept = false
     private var locked = false
-    /// MOSS-Live does not take the key; the microphone would not start.
-    private var barred = false
+    /// taco is asleep: nothing was said to it for a while, and it hung up.  The Mac alone listens,
+    /// for its name, through a microphone of its own; when last something went on that taco is
+    /// wanted for.
+    private var dozing = false
+    private var ears: (wake: Wake, audio: Audio)?
+    private var stirred = 0.0
+    /// Why MOSS-Live would not open the line; that the keychain would not give taco the key; that
+    /// the microphone would not start.
+    private var refused: Refusal?
+    private var sealed = false
     private var broken = false
+    /// How the line is, measured every few seconds while it is open, and who measures it.
+    private var health = Health()
+    private var pinging: Task<Void, Never>?
     /// The line, while there is one: what hears and speaks, where it goes, and who keeps dialling it.
     private var audio: Audio?
     private let uplink = Uplink()
-    private var socket: Socket?
+    private var socket: (any Party)?
     private var dialling: Task<Void, Never>?
     private var call = Call()
     private var tape: Tape?
@@ -88,6 +120,9 @@ final class App: NSObject, NSApplicationDelegate {
     private var asked: Double?
     /// Since when a tape's run has had nothing going on.
     private var quiet: Double?
+    /// When the Mac last heard someone speaking, and when the model last made more words of it.
+    private var spoke = -Double.infinity
+    private var worded = (heard: "", at: -Double.infinity)
     private var turned: Bool?
     private var greeted = false
     private var staging: AnyCancellable?
@@ -111,17 +146,41 @@ final class App: NSObject, NSApplicationDelegate {
         app.mainMenu = App.menu()
 
         off = options.off || Mac[.off]
+        (setup.theme, island.theme) = (Mac.theme, Mac.theme)
         island.silent = options.mute || Mac[.quiet]
         island.turn = { [weak self] in self?.turn($0) }
         island.decide = { [weak self] in self?.decide($0) }
-        island.open = { [weak self] in self?.open($0) }
+        island.open = { [weak self] in self?.read($0) }
+        island.terminal = { [weak self] in self?.attach($0) }
         island.hear = { [weak self] in self?.hear($0) }
+        island.see = { [weak self] row in
+            guard let self else { return }
+            self.ready(row)
+            self.unveil(row)
+            self.island.dismiss()
+        }
+        island.settle = { [weak self] table in self?.finishing(&table) }
         keys.tab = { [weak self] in self?.tab() }
+        keys.hold = { [weak self] in self?.tab(held: true) }
         keys.esc = { [weak self] in self?.esc() }
+        keys.press = { [weak self] down in
+            guard let self else { return }
+            // Only what is done swells: what is offered goes when Tab comes up.
+            guard case .hear(let id) = self.island.scene.tab else { return self.island.pressed = false }
+            self.island.pressed = down
+            // The card is made ready while Tab is down, so that held, all it has to do is come out.
+            if !down { self.stage.cancel() } else if let row = self.island.table[id] { self.ready(row) }
+        }
         island.home = { [weak self] in self?.window.show() }
         island.quit = { NSApp.terminate(nil) }
         (setup.version, setup.sounds, setup.login) = (Mac.version, !Mac[.quiet], Mac.login)
+        (setup.shown, island.listing, setup.sleep, setup.wake) = (Mac.shown, Mac.shown, Mac.sleep, Mac.wake)
         setup.wish = { [weak self] in self?.grant($0) }
+        reading.hear = { [weak self] in self?.hear($0) }
+        reading.attach = { [weak self] in self?.attach($0) }
+        reading.send = { [weak self] in self?.send($1, to: $0) }
+        reading.dictate = { [weak self] in self?.dictate($0) }
+        if !Dictation.possible { reading.unspeakable = "Saying it needs taco opened as an app." }
 
         notch = Notch(island: island)
         notch?.show()
@@ -142,7 +201,9 @@ final class App: NSObject, NSApplicationDelegate {
     /// A person may have been to System Settings and back.
     func applicationDidBecomeActive(_ notification: Notification) {
         if options.tape.isEmpty, setup.standing[.microphone] != .asking { setup.standing[.microphone] = Mac.microphone }
-        setup.login = Mac.login
+        (setup.login, setup.wake) = (Mac.login, Mac.wake)
+        // Or to install Claude Code.
+        if setup.standing[.claude] == .absent { grant(.find) }
         settle()
     }
 
@@ -157,10 +218,11 @@ final class App: NSObject, NSApplicationDelegate {
         do {
             let door = try Door()
             self.door = door
-            island.answer = { [island] ask, yes in
-                door.answer(ask.id, yes ? .allow : .deny("denied from taco"))
+            island.answer = { [island] ask, reply in
+                door.answer(ask.id, Answer(reply, to: ask))
                 island.change { $0.answered(ask.id) }
             }
+            reading.answer = { [island] in island.answer($0, $1) }
             Task {
                 for await event in door.events {
                     // What a session taco did not begin asks, it asks where it is.
@@ -170,6 +232,8 @@ final class App: NSObject, NSApplicationDelegate {
                     }
                     island.change { door.take(event, into: &$0) }
                     if event.kind == .tool { progress(event.session) }
+                    if event.kind == .asked { asked(event.session) }
+                    if event.kind == .stopped { finished(event.session) }
                     tell()
                 }
             }
@@ -178,34 +242,183 @@ final class App: NSObject, NSApplicationDelegate {
             log("hooks: \(error)")
         }
         setup.standing[.claude] = .asking
+        Task { await find() }
+    }
+
+    /// Claude Code is looked for, and asked whether it has taco; once it is found, its sessions
+    /// are listed for as long as taco runs.  Finding it asks the shell for its PATH.
+    private func find() async {
+        guard let found = await Task.detached(operation: { Claude() }).value else {
+            setup.standing[.claude] = .absent
+            surveyed = true
+            settle()
+            return log("there is no claude: the notch shows no sessions")
+        }
+        let connected = await Task.detached(operation: { found.connected() }).value
+        var claude = found
+        // A session taco begins is given the plugin only while Claude Code has it for none.
+        claude.plugin = connected ? nil : plugin?.dir
+        self.claude = claude
+        setup.standing[.claude] = connected ? .met : .unmet
+        // Found after it was installed, and already connected: there is nothing to ask.
+        if connected, setup.stage == .claude { setup.next() }
+        // The sessions change by the second, and where Claude Code has worked by the hour.
+        for round in 0... {
+            if round % 40 == 0 { folders = await Task.detached(operation: { found.folders() }).value }
+            await list()
+            try? await Task.sleep(for: .seconds(3))
+        }
+    }
+
+    /// A person clicked a session: it is read, in a window of taco's, as it goes on.
+    private func read(_ row: Row) {
+        log("read: \(row.name)")
+        reads(row)
+        pane.show()
+        reread(force: true)
+    }
+
+    /// The session that is read, in the window or beside the card, is `row`: what was read of
+    /// another is let go, and the commands it takes are looked for, its project's as well as
+    /// everyone's.
+    private func reads(_ row: Row) {
+        guard reading.row?.id != row.id else { return }
+        (reading.row, reading.said, reading.pending, reading.refused, carried) = (row, [], nil, nil, [])
+        (reading.draft, reading.commands) = ("", [])
+        if reading.dictating { dictate(false) }
+        guard let claude else { return }
         Task {
-            // Finding Claude Code asks the shell for its PATH, and whether it has taco asks Claude Code.
-            guard let found = await Task.detached(operation: { Claude() }).value else {
-                setup.standing[.claude] = .absent
-                surveyed = true
-                settle()
-                return log("there is no claude: the notch shows no sessions")
-            }
-            let connected = await Task.detached(operation: { found.connected() }).value
-            var claude = found
-            // A session taco begins is given the plugin only while Claude Code has it for none.
-            claude.plugin = connected ? nil : plugin?.dir
-            self.claude = claude
-            setup.standing[.claude] = connected ? .met : .unmet
-            // The sessions change by the second, and where Claude Code has worked by the hour.
-            for round in 0... {
-                if round % 40 == 0 { folders = await Task.detached(operation: { found.folders() }).value }
+            let commands = await Task.detached(operation: { claude.commands(in: row.cwd) }).value
+            if reading.row?.id == row.id { reading.commands = commands }
+        }
+    }
+
+    /// What the session that is being read has said, read again: a second at most after it said it.
+    private func reread(force: Bool = false) {
+        guard let claude, let row = reading.row, !read.busy, force || (pane.visible || stage.visible) && now - read.at > 1 else { return }
+        read = (now, true)
+        Task {
+            var said = await Task.detached(operation: { claude.said(in: row) }).value
+            read.busy = false
+            guard reading.row?.id == row.id else { return }
+            // A session gone on with in a copy may begin its file where the copy began.
+            if let first = carried.first, !said.contains(first) { said = carried + said }
+            if said != reading.said { reading.said = said }
+            if let pending = reading.pending, said.contains(where: { $0.sends(pending) }) { reading.pending = nil }
+        }
+    }
+
+    /// Something more for a session to do, from its window.  A session at work is not broken
+    /// into: what was sent waits, seen, until it is done.
+    private func send(_ text: String, to row: Row) {
+        if dictation != nil { hush() }
+        (reading.pending, reading.refused) = (text, nil)
+        let now = island.table[row.id] ?? row
+        if !App.free(now) {
+            log("queued for \(row.name): \(text)")
+            queued = (now, text)
+        } else {
+            deliver(text, to: now)
+        }
+    }
+
+    /// A session that is not at work and asks nothing: what is sent to it goes on in it.
+    private static func free(_ row: Row) -> Bool {
+        row.phase == .done || row.phase == .idle
+    }
+
+    private func deliver(_ text: String, to row: Row) {
+        guard let claude, !row.id.hasPrefix(App.dry) else {
+            (reading.pending, reading.refused) = (nil, "Not sent: \(claude == nil ? "Claude Code isn\u{2019}t on this Mac." : "this session is a rehearsal.")")
+            return
+        }
+        log("send: \(text)  →  \(row.name)")
+        let brief = Brief(task: text, to: .after(row.id, in: row.cwd), typed: true)
+        Task {
+            switch await Task.detached(operation: { Result { try claude.hand(brief) } }).value {
+            case .success(let id):
+                log("sent: claude attach \(id)")
+                mine.append(id)
+                Mac.began = mine
                 await list()
-                try? await Task.sleep(for: .seconds(3))
+                // Where Claude Code went on in a copy, the copy is what is read from now on.
+                if reading.row?.id == row.id, let copy = island.table.rows.first(where: { $0.id.hasPrefix(id) }), copy.id != row.id {
+                    (carried, reading.row) = (reading.said, copy)
+                }
+                reread(force: true)
+            case .failure(let error):
+                log("not sent: \(error)")
+                if reading.row?.id == row.id { (reading.pending, reading.refused) = (nil, "Not sent: \(error)") }
             }
         }
     }
 
-    /// A person clicked a session: they are taken to it.  One in the background is opened in a
-    /// terminal; one a person has open is where its process is, and the app that has it is brought
-    /// forward, with its tab where the app is a terminal; one nothing runs is gone on with in a
-    /// terminal.
-    private func open(_ row: Row) {
+    /// What is said into the window is made into words there, on this Mac, and taco hears none of
+    /// it: it is said to the session, not to taco.
+    private func dictate(_ on: Bool) {
+        guard on else { return finish() }
+        guard dictation == nil, let made = Dictation() else {
+            reading.unspeakable = "This Mac can\u{2019}t make words of speech."
+            return
+        }
+        Task {
+            guard await Dictation.allowed() else {
+                reading.unspeakable = "taco may not use Speech Recognition. Allow it in System Settings, Privacy & Security."
+                return
+            }
+            guard Mac.microphone == .met else {
+                reading.unspeakable = "taco may not use the microphone."
+                return
+            }
+            var source = audio
+            if source == nil {
+                let own = Audio()
+                do { try own.start(silent: true) { _ in } } catch { return log("audio: \(error)") }
+                (listening, source) = (own, own)
+            }
+            uplink.held = true
+            (dictation, dictatedAt) = (made, now)
+            (reading.dictating, reading.dictated) = (true, "")
+            log("dictating\(made.local ? "" : ", through Apple")")
+            made.start { [weak self] words, final in
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.dictated(words, final: final, by: made) } }
+            }
+            source?.also { made.append($0) }
+        }
+    }
+
+    private func dictated(_ words: String, final: Bool, by made: Dictation) {
+        guard dictation === made else { return }
+        if !words.isEmpty { (reading.dictated, dictatedAt) = (words, now) }
+        if final { hush() }
+    }
+
+    /// What was said is made into words to the end, and the microphone is the line's again.
+    private func finish() {
+        dictation?.stop()
+        release()
+    }
+
+    /// The words stop where they are: nothing more of them is wanted.
+    private func hush() {
+        dictation?.cancel()
+        dictation = nil
+        release()
+    }
+
+    private func release() {
+        (audio ?? listening)?.also(nil)
+        listening?.stop()
+        listening = nil
+        uplink.held = false
+        reading.dictating = false
+    }
+
+    /// A person wants to go on with a session in Claude Code itself.  One in the background is
+    /// opened in a terminal; one a person has open is where its process is, and the app that has it
+    /// is brought forward, with its tab where the app is a terminal; one nothing runs is gone on
+    /// with in a terminal.
+    private func attach(_ row: Row) {
         guard let claude else { return }
         if row.kind == .interactive, let pid = row.pid, let home = Mac.home(of: pid) {
             log("open: \(row.name)  →  \(home.app.localizedName ?? "its app")")
@@ -271,15 +484,21 @@ final class App: NSObject, NSApplicationDelegate {
     private func hear() {
         setup.standing[.microphone] = options.tape.isEmpty ? Mac.microphone : .met
         Task {
-            key = await Task.detached(operation: { Mac.key() }).value
-            setup.standing[.voice] = key == nil ? .unmet : .met
+            await fetch()
             settle()
         }
         Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
-        staging = setup.$stage.dropFirst().sink { [weak self] _ in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.settle() } }
+        staging = setup.$stage.dropFirst().sink { [weak self] stage in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    // The first job is the first session begun from here on.
+                    if stage == .ready, self.welcome == nil { self.welcome = (self.mine.count, false) }
+                    self.settle()
+                }
+            }
         }
         // What a Mac nobody is at hears is nobody's to send anywhere.  A tape is not heard by the
         // Mac at all, and is played whoever is there.
@@ -304,14 +523,29 @@ final class App: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// The key, looked for again: the keychain may ask a person first, and waits for them.
+    private func fetch() async {
+        switch await Task.detached(operation: { Mac.key() }).value {
+        case .key(let found): (key, sealed) = (found, false)
+        case .none: (key, sealed) = (nil, false)
+        case .sealed: (key, sealed) = (nil, true)
+        }
+        setup.standing[.voice] = key != nil ? .met : sealed ? .refused("macOS would not let taco read the key. Turn taco on and choose Always Allow.") : .unmet
+    }
+
     /// Why there is to be no line now; nil when there is to be one.
     private var silence: Silence? {
         if off || slept || locked { return .off }
+        if dozing { return .asleep }
         // The first run opens the line at its last stage, when everything was said and agreed to.
         if let stage = setup.stage, stage != .ready { return .off }
-        if key == nil { return .unset }
+        if key == nil { return sealed ? .sealed : .unset }
         if setup.standing[.microphone] != .met || broken { return .deaf }
-        if barred { return .barred }
+        switch refused {
+        case .key?: return .barred
+        case .credit?: return .unpaid
+        case nil: break
+        }
         return surveyed ? nil : .dialling
     }
 
@@ -333,7 +567,71 @@ final class App: NSObject, NSApplicationDelegate {
         }
         if silence == nil, dialling == nil, let key { raise(key) }
         if silence != nil, dialling != nil { drop() }
+        if silence == .asleep, ears == nil { ears = listenForName() }
+        if silence != .asleep, let ears {
+            ears.wake.stop()
+            ears.audio.stop()
+            self.ears = nil
+        }
         show()
+    }
+
+    /// Asleep, the Mac listens for taco's name, and for nothing else; nil where it cannot.
+    private func listenForName() -> (wake: Wake, audio: Audio)? {
+        guard let wake = Wake() else { return nil }
+        let audio = Audio()
+        do { try audio.start(silent: true) { _ in } } catch {
+            log("audio: \(error)")
+            return nil
+        }
+        audio.also { wake.append($0) }
+        wake.start { [weak self] in DispatchQueue.main.async { MainActor.assumeIsolated { self?.woken() } } }
+        return (wake, audio)
+    }
+
+    /// Nothing was said to taco for as long as a person chose, nothing is on its way, and no job
+    /// it is to tell of is still at work or unheard: taco hangs up.  A minute of a line nobody
+    /// talks on is a minute MOSS-Live is paid for; but what came of a job can be said only on the
+    /// line that took it (`Call.held`), and a job told on another is not told at all.
+    private func doze() {
+        guard let after = setup.sleep, setup.wake == .met, call.open, now - stirred > after, held.isEmpty else { return }
+        log("asleep: nothing said for \(Int(after)) s")
+        dozing = true
+        settle()
+    }
+
+    /// taco is woken: by its name, and it says it is on; or by a job of its own that is done,
+    /// and the job's chime says why, once the line is open and Tab can hear it.
+    private func woken(by job: Row? = nil) {
+        guard dozing else { return }
+        log(job.map { "woken: \($0.name) is done" } ?? "woken by its name")
+        (dozing, stirred) = (false, now)
+        settle()
+        guard job == nil else { return }
+        island.play(.on)
+        announce(true)
+    }
+
+    /// The jobs whose outcome taco is still to say, for the next line to carry: those whose
+    /// sessions are still at work, or done and not yet looked at.
+    private var owed: Set<String> {
+        call.owed.intersection(unlooked)
+    }
+
+    /// Those of them this line is to say, and is kept for.
+    private var held: Set<String> {
+        call.held.intersection(unlooked)
+    }
+
+    private var unlooked: Set<String> {
+        Set(island.table.rows.filter { $0.phase != .idle }.map { App.short($0.id) })
+    }
+
+    /// Whether taco is wanted now, whatever is said: a job it offers or is telling of, or a card
+    /// or a session being read.  A job at work is not: taco sleeps through it, and is woken when
+    /// it is done.
+    private var wanted: Bool {
+        call.talking || call.speaking || call.order != nil || telling != nil || reading.dictating || stage.visible
     }
 
     private func raise(_ key: String) {
@@ -358,53 +656,94 @@ final class App: NSObject, NSApplicationDelegate {
     private func drop() {
         dialling?.cancel()
         dialling = nil
+        pinging?.cancel()
+        pinging = nil
+        health = Health()
         uplink.to(nil)
         socket?.close()
         socket = nil
         audio?.hush()
         audio?.stop()
         audio = nil
-        call = Call(knows: told.told)
+        call = Call(knows: told.told, carried: owed)
     }
 
     /// The line, dialled again whenever it closes: MOSS-Live keeps one an hour at most.
     private func converse(_ key: String) async {
         let write: @Sendable (String) -> Void = { FileHandle.standardError.write(Data(($0 + "\n").utf8)) }
         while !Task.isCancelled {
-            let socket = Socket(key: key, log: options.verbose ? write : nil)
+            let socket: any Party = Socket(key: key, log: options.verbose ? write : nil)
             self.socket = socket
-            call = Call(knows: told.told)
+            call = Call(knows: told.told, carried: owed)
             perform(call.dial())
             for await heard in socket.heard {
                 // A line that was dropped belongs to nobody: what it still says is not listened to.
                 guard !Task.isCancelled else { return }
                 let was = call.open
                 perform(call.take(heard, at: now))
+                if case .offered = heard { name() }
                 if call.open, !was {
                     uplink.to(socket)
                     log("the line is open")
+                    health = Health()
+                    measure(socket)
+                    stirred = now
+                    // What came of a job offered on a line before this one is known on this
+                    // one, as it would have been on that.
+                    for row in island.table.rows where row.phase == .done && call.carried.contains(App.short(row.id)) { finished(row.id) }
+                    // taco sleeps only where its name wakes it: the Mac is asked, once, while a
+                    // person is there to answer.
+                    if setup.wake == .unmet, setup.sleep != nil {
+                        Task {
+                            _ = await Dictation.allowed()
+                            setup.wake = Mac.wake
+                        }
+                    }
                     // A microphone that opens by itself, when the Mac starts, says so.
                     if !greeted, setup.stage == nil { announce(true) }
                     greeted = true
                 }
                 note(heard)
+                if case .transcript(let text) = heard { answer(said: text) }
                 check()
                 show()
             }
             guard !Task.isCancelled else { return }
             uplink.to(nil)
             self.socket = nil
+            pinging?.cancel()
             audio?.hush()
             let opened = call.open
-            call = Call(knows: told.told)
-            if socket.barred, !opened {
-                log("MOSS-Live does not take the key")
-                barred = true
-                setup.standing[.voice] = .refused("MOSS-Live doesn\u{2019}t take this key.")
+            call = Call(knows: told.told, carried: owed)
+            // A refusal is said before there is a line, and would be said again to every redial.
+            if let why = socket.refused, !opened {
+                refused = why
+                switch why {
+                case .key:
+                    log("MOSS-Live does not take the key")
+                    setup.standing[.voice] = .refused("MOSS-Live doesn\u{2019}t take this key.")
+                case .credit:
+                    log("MOSS-Live takes the key, and its account is out of credit")
+                }
                 return settle()
             }
+            health = Health(redialling: true)
             show()
             try? await Task.sleep(for: .seconds(3))
+        }
+    }
+
+    /// The line is timed every few seconds while it is open: a message across and back.
+    private func measure(_ socket: any Party) {
+        pinging?.cancel()
+        pinging = Task { [weak self] in
+            while !Task.isCancelled {
+                let took = await socket.ping(within: 4)
+                guard !Task.isCancelled, let self else { return }
+                self.health.ping = took.map { Int(($0 * 1000).rounded()) }
+                self.show()
+                try? await Task.sleep(for: .seconds(5))
+            }
         }
     }
 
@@ -434,8 +773,18 @@ final class App: NSObject, NSApplicationDelegate {
 
     private func tick() {
         perform(call.tick(at: now))
+        if wanted { stirred = now }
+        doze()
+        listen()
         place()
         spoken()
+        reread()
+        // Words said into the window end with a pause, or with nothing said for a while.
+        if reading.dictating, now - dictatedAt > (reading.dictated.isEmpty ? 8 : 1.8) { finish() }
+        if let (row, text) = queued, let now = island.table[row.id], App.free(now) {
+            queued = nil
+            deliver(text, to: now)
+        }
         show()
         // A tape has nobody at the keyboard: the key is pressed for it.
         offering = island.scene.tab == nil ? nil : offering ?? now
@@ -452,6 +801,24 @@ final class App: NSObject, NSApplicationDelegate {
             log("tape: over")
             exit(0)
         }
+    }
+
+    /// Whether someone is speaking, as the Mac hears it (`Speech`: a voice, and not keys being
+    /// struck).  The notch widens for it at once, long before the model has made a word of it.
+    private func listen() {
+        if call.open, !reading.dictating, tape.map(\.speaking) ?? audio?.speaking ?? false { spoke = now }
+        if call.heard != worded.heard { worded = (call.heard, now) }
+    }
+
+    private var voiced: Bool {
+        // The words come a moment after the voice: while they still come, it is still heard.
+        call.open && (now - spoke < 0.8 || (!call.heard.isEmpty && now - worded.at < 2.5))
+    }
+
+    /// An offer that names no project goes to one its words name, where they name one.
+    private func name() {
+        guard let order = call.order, order.folder.isEmpty, let named = told.named(in: order.task) else { return }
+        call.place(named)
     }
 
     /// A project named in a few words is where the offer goes at once: the model's own
@@ -490,6 +857,7 @@ final class App: NSObject, NSApplicationDelegate {
     private func show() {
         var line = Line()
         line.silence = call.open ? nil : silence ?? .dialling
+        line.health = health
         (line.talking, line.heard, line.said) = (call.talking, call.heard, call.said)
         (line.turned, line.place) = (turned, setup.place)
         line.order = call.order.map { face($0, fate) } ?? ended
@@ -498,7 +866,7 @@ final class App: NSObject, NSApplicationDelegate {
         line.hears = Set(island.table.rows.filter { call.reports(App.short($0.id)) }.map(\.id))
         // The two keys are taco's for as long as the notch offers something, wherever the
         // keyboard is typing, and for no longer.
-        let tab = Scene(rows: island.table.rows, line: line, hovering: island.hovering, fresh: island.fresh).tab
+        let tab = Scene(rows: island.table.rows, line: line, hovering: island.hovering, fresh: island.fresh, all: island.all, shown: island.listing).tab
         keys.arm(tab != nil)
         line.keyed = keys.armed
         // A session taco can tell of is sounded when, and only when, Tab can ask it to.
@@ -506,13 +874,21 @@ final class App: NSObject, NSApplicationDelegate {
             chimed = session
             island.play(.done)
         }
-        if line.talking, let audio {
-            let you = tape.map { $0.speaking ? 0.7 : 0 } ?? audio.you
+        if call.open, let audio {
+            // Keys being struck light nothing: only a voice does.
+            let you = tape.map { $0.speaking ? 0.7 : 0 } ?? (audio.speaking ? audio.you : 0)
             (line.you, line.taco) = ((you * 10).rounded() / 10, (audio.taco * 10).rounded() / 10)
         }
+        (line.voiced, line.replied) = (voiced, call.replied)
         // The window lists taco's jobs, the last begun first.
         let jobs = island.table.rows.sorted { (mine.lastIndex(of: App.short($0.id)) ?? -1) > (mine.lastIndex(of: App.short($1.id)) ?? -1) }
         if jobs != setup.jobs { setup.jobs = jobs }
+        // The session being read is as the notch knows it.
+        if let id = reading.row?.id {
+            if let row = island.table[id], row != reading.row { reading.row = row }
+            let hears = line.hears.contains(id) && line.telling == nil
+            if hears != reading.hears { reading.hears = hears }
+        }
         if line != island.line {
             if line.talking, !island.line.talking { island.play(.pickup) }
             island.line = line
@@ -523,7 +899,24 @@ final class App: NSObject, NSApplicationDelegate {
         if setup.stage != nil, voice == .off { voice = .listening }
         if voice != setup.voice { setup.voice = voice }
         if line.silence != setup.silence { setup.silence = line.silence }
+        if health != setup.health { setup.health = health }
         if setup.stage == .ready, line.talking, !setup.heard { setup.heard = true }
+        if setup.stage == .ready, first != setup.first { setup.first = first }
+    }
+
+    /// Where the first job has got to, while the last page of the first run follows it: the
+    /// first session taco began since that page opened.
+    private var first: First {
+        guard let since = welcome else { return .asking }
+        if since.told { return .told }
+        if mine.count > since.from, let row = island.table.rows.first(where: { App.short($0.id) == mine[since.from] }) {
+            switch row.phase {
+            case .working, .asking: return .working(row.doing.map { "\($0.tool)  \($0.what)" } ?? "")
+            case .done, .idle: return .done
+            }
+        }
+        guard call.order != nil else { return .asking }
+        return call.wait(at: now) == .going ? .working("") : .offered
     }
 
     /// The order as the notch shows it: where it goes, as a person would say it.
@@ -552,19 +945,49 @@ final class App: NSObject, NSApplicationDelegate {
 
     // MARK: what a person does
 
-    /// A person turned taco on, or off.  One that cannot hear is not on for being turned on: its
-    /// window says what it lacks.
+    /// A person turned taco on, or off.  Turned on, it asks for what it lacks while they are there
+    /// to answer; one that still cannot hear is not on for being turned on: its window says why.
     private func turn(_ on: Bool) {
         guard setup.stage == nil else { return window.show() }
-        (off, broken) = (!on, false)
+        // What MOSS-Live refused it is asked again: a key may have been topped up since.
+        (off, broken, refused, dozing, stirred) = (!on, false, nil, false, now)
         Mac[.off] = off
         NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
         settle()
-        if on, let silence, silence != .dialling { return window.show() }
+        guard on else { return flipped(false) }
+        Task {
+            await gather()
+            settle()
+            if let silence, silence != .dialling { return window.show() }
+            flipped(true)
+        }
+    }
+
+    private func flipped(_ on: Bool) {
         greeted = true
         log(on ? "turned on" : "turned off")
         island.play(on ? .on : .off)
         announce(on)
+    }
+
+    /// Everything taco needs that this Mac can be asked for, asked for in turn: the key of the
+    /// keychain, the microphone, and the words of speech its name is listened for in.  A refusal
+    /// already given is not asked again by macOS, so its place in System Settings is opened.
+    private func gather() async {
+        if key == nil { await fetch() }
+        guard options.tape.isEmpty else { return }
+        switch Mac.microphone {
+        case .unmet:
+            setup.standing[.microphone] = .asking
+            _ = await Mac.askForMicrophone()
+            setup.standing[.microphone] = Mac.microphone
+        case .refused: Mac.openMicrophoneSettings()
+        default: break
+        }
+        if setup.wake == .unmet, setup.sleep != nil {
+            _ = await Dictation.allowed()
+            setup.wake = Mac.wake
+        }
     }
 
     /// The notch says for a moment that taco is on, or off.  Under a mouse it says so already.
@@ -588,11 +1011,19 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     /// The Tab key, while the notch offers something: the offer goes, or taco says what came of
-    /// the session that stopped.
-    private func tab() {
+    /// the session that stopped; held, that session is opened to be read instead.
+    private func tab(held: Bool = false) {
         switch island.scene.tab {
         case .send: decide(true)
-        case .hear(let id): island.table[id].map(hear)
+        case .hear(let id):
+            guard let row = island.table[id] else { return }
+            if held {
+                unveil(row)
+                island.dismiss()
+                island.pressed = false
+            } else {
+                hear(row)
+            }
         case nil: break
         }
     }
@@ -617,10 +1048,69 @@ final class App: NSObject, NSApplicationDelegate {
         show()
     }
 
+    /// A job taco handed over is done when what came of it has been drawn: until then the notch
+    /// shows it at work on that, and nobody is told it is done.  Drawing it is a minute's work of
+    /// Claude Code's, and a card asked for the moment it is wanted would keep a person waiting.
+    private func finishing(_ table: inout Sessions.Table) {
+        for row in table.rows where row.phase == .done && drawn[row.id] == nil && claude != nil && began(row.id) {
+            draw(row)
+        }
+        table.hold(Set(drawn.filter { $0.value == .drawing }.keys), doing: App.drawing)
+    }
+
+    private static let drawing = Doing(tool: "", what: "Drawing what came of it")
+
+    /// What came of a job, drawn by Claude Code apart from the job, in taco's colour.
+    private func draw(_ row: Row) {
+        guard let claude else { return }
+        drawn[row.id] = .drawing
+        let hex = setup.theme.hex
+        log("draw: \(row.name)")
+        Task {
+            let started = now
+            let said = await Task.detached(operation: { claude.said(in: row) }).value
+            let page = await Task.detached(operation: { () -> Result<String, Error> in
+                Result { try claude.draw(row, said: said, accent: hex.accent, tint: hex.tint) }
+            }).value
+            switch page {
+            case .success(let page):
+                drawn[row.id] = .drawn(page)
+                log("drawn in \(Int(now - started))s: \(row.name)")
+            case .failure(let error):
+                drawn[row.id] = .undrawn
+                log("not drawn: \(row.name): \(error)")
+            }
+            island.change { $0.release(row.id, from: App.drawing) }
+            if call.owed.contains(App.short(row.id)) { woken(by: row) }
+            show()
+        }
+    }
+
+    /// Tab held on a job that is done: taco says what came of it, while the card it was drawn as
+    /// rises out of the notch, with the session beside it to go on with.
+    /// Before the card is asked for, while it may be: what is on it, and the session beside it, read.
+    private func ready(_ row: Row) {
+        guard !stage.visible else { return }
+        (card.row, card.drawn) = (row, drawn[row.id] ?? .undrawn)
+        // The window open on another session keeps it until the card is really wanted.
+        if !pane.visible { reads(row) }
+        reread(force: true)
+        stage.ready(from: notch?.drawn)
+    }
+
+    private func unveil(_ row: Row) {
+        (card.row, card.drawn) = (row, drawn[row.id] ?? .undrawn)
+        reads(row)
+        hear(row)
+        stage.show(from: notch?.drawn)
+        reread(force: true)
+    }
+
     /// The row that was asked about stays, saying so, until taco's voice takes its place.
     private func spoken() {
         guard let (session, since) = telling, call.talking || now - since > 6 else { return }
         telling = nil
+        if let from = welcome?.from, mine.count > from, App.short(session) == mine[from] { welcome?.told = true }
         island.dismiss()
         island.change { $0.seen(session) }
     }
@@ -647,16 +1137,18 @@ final class App: NSObject, NSApplicationDelegate {
             setup.standing[.voice] = .asking
             Task {
                 switch await Socket.takes(typed) {
-                case true?:
+                // A key whose account is out of credit is the right key: it is kept, and the
+                // notch says what it waits for.
+                case .success?, .failure(.credit)?:
                     do {
                         try await Task.detached(operation: { try Mac.keep(typed) }).value
-                        (key, barred) = (typed, false)
+                        (key, sealed, refused) = (typed, false, nil)
                         setup.standing[.voice] = .met
                         if setup.stage == .voice { setup.next() }
                     } catch {
                         setup.standing[.voice] = .refused("The keychain would not keep the key: \(error).")
                     }
-                case false?:
+                case .failure(.key)?:
                     setup.standing[.voice] = .refused("MOSS-Live doesn\u{2019}t take this key.")
                 case nil:
                     setup.standing[.voice] = .refused("MOSS-Live can\u{2019}t be reached. Check your connection, then try again.")
@@ -665,7 +1157,7 @@ final class App: NSObject, NSApplicationDelegate {
             }
         case .forget:
             Mac.forget()
-            (key, barred) = (nil, false)
+            (key, sealed, refused) = (nil, false, nil)
             setup.standing[.voice] = .unmet
             settle()
         case .claude(let on):
@@ -685,6 +1177,10 @@ final class App: NSObject, NSApplicationDelegate {
                     setup.standing[.claude] = .refused("Claude Code said no: \(error)")
                 }
             }
+        case .find:
+            guard claude == nil else { return }
+            setup.standing[.claude] = .asking
+            Task { await find() }
         case .login(let on):
             Mac.login(on)
             setup.login = Mac.login
@@ -693,6 +1189,14 @@ final class App: NSObject, NSApplicationDelegate {
         case .sounds(let on):
             Mac[.quiet] = !on
             (setup.sounds, island.silent) = (on, options.mute || !on)
+        case .shown(let shown):
+            Mac.shown = shown
+            (setup.shown, island.listing) = (shown, shown)
+        case .sleep(let after):
+            Mac.sleep = after
+            (setup.sleep, stirred) = (after, now)
+        case .wake:
+            Mac.openSpeechSettings()
         case .site(let site):
             NSWorkspace.shared.open(site.url)
         case .welcomed:
@@ -700,7 +1204,12 @@ final class App: NSObject, NSApplicationDelegate {
             window.close()
             setup.stage = nil
         case .open(let row):
-            open(row)
+            read(row)
+        case .terminal(let row):
+            attach(row)
+        case .theme(let theme):
+            Mac.theme = theme
+            (setup.theme, island.theme) = (theme, theme)
         case .usual(let folder):
             Mac.usual = folder
             tell()
@@ -758,6 +1267,41 @@ final class App: NSObject, NSApplicationDelegate {
         if let step = row.step { note += "；它自己列的 \(step.of) 步里做完了 \(step.done) 步" }
         log("taco is told: \(note)")
         perform(call.progress(short, note + "。"))
+    }
+
+    /// A session taco began asks leave: the model is told what for, so that it knows what the
+    /// person is answering, and it is the person's yes or no, not the model's, that answers it.
+    private func asked(_ session: String) {
+        let short = App.short(session)
+        guard call.reports(short), let row = island.table[session], case .asking(let ask) = row.phase else { return }
+        perform(call.progress(short, "Claude Code 在等用户同意：\(ask.tool) \(ask.what.prefix(120))。用户说「可以」或「不行」，taco 会照他说的回答，你不用接话；他问起在等什么，再说。"))
+    }
+
+    /// A yes or a no said while the notch shows one session asking leave answers it, as Allow or
+    /// Deny would.  With two asking it is not known which was meant, and nothing is answered.
+    private func answer(said text: String) {
+        guard call.order == nil, let yes = Call.answers(text) else { return }
+        let asks = island.table.rows.compactMap { row -> Ask? in
+            // A question with answers to choose is not answered with a yes.
+            if case .asking(let ask) = row.phase, ask.answerable, !ask.chooses { ask } else { nil }
+        }
+        guard asks.count == 1, let ask = asks.first else { return }
+        log("answered by voice: \(yes ? "allow" : "deny") \(ask.tool) \(ask.what.prefix(80))")
+        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
+        island.play(yes ? .handoff : .failed)
+        island.answer(ask, yes ? .yes : .no(nil))
+        show()
+    }
+
+    /// A job that is done is told to the model the moment it is, and not said: asked how it went,
+    /// whenever that is, taco knows.  Tab, or HEAR IT, has it say so now.
+    private func finished(_ session: String) {
+        let short = App.short(session)
+        guard call.reports(short), let row = island.table[session] else { return }
+        log("taco is told it is done: \(row.name)")
+        // The chime is a call to come and hear it: taco stays up a while for it.
+        stirred = now
+        perform(call.progress(short, "做完了，用户还没听结果。Claude Code 最后说：\n\(row.said ?? "（它没有留下话。）")\n用户问起这件事，就照这个说。"))
     }
 
     /// A job that was not handed over is not lost quietly: the notch says why for a while, and
@@ -825,13 +1369,20 @@ final class App: NSObject, NSApplicationDelegate {
 /// Where the microphone goes: the line there is now, when there is one.
 final class Uplink: @unchecked Sendable {
     private let lock = NSLock()
-    private var socket: Socket?
+    private var socket: (any Party)?
+    private var hold = false
 
-    func to(_ socket: Socket?) {
+    func to(_ socket: (any Party)?) {
         lock.withLock { self.socket = socket }
     }
 
+    /// What the microphone hears is not sent while it is held: it is being said to someone else.
+    var held: Bool {
+        get { lock.withLock { hold } }
+        set { lock.withLock { hold = newValue } }
+    }
+
     func send(_ sound: Data) {
-        lock.withLock { socket }?.send(sound)
+        lock.withLock { hold ? nil : socket }?.send(sound)
     }
 }

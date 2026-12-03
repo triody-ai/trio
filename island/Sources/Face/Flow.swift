@@ -16,6 +16,8 @@ struct Flow: View {
     var strikes = false
     /// The words are on their way somewhere, since then: a light passes over them while they are.
     var shimmer: Date?
+    /// What it first shows is written in; where it was read already elsewhere, it is simply there.
+    var enters = true
 
     @Environment(\.still) private var still
     @State private var letters: [Letter] = []
@@ -53,12 +55,14 @@ struct Flow: View {
             }
         }
         .lineSpacing(3).lineLimit(lines).truncationMode(cut).fixedSize(horizontal: false, vertical: true)
-        .onAppear { write(text) }
+        .onAppear {
+            if enters { write(text) } else { letters = text.map { Letter(character: $0, born: .distantPast) } }
+        }
         .onChange(of: text) { _, new in write(new) }
     }
 
     private func caret(_ light: Double) -> Text {
-        live ? Text("\u{258F}").foregroundColor(Ink.pine.opacity(light)) : Text("")
+        live ? Text("\u{258F}").foregroundColor(Ink.accent.opacity(light)) : Text("")
     }
 
     private func write(_ new: String) {
@@ -144,13 +148,13 @@ struct Flow: View {
                 piece.foregroundColor = .clear
             case .new(let shade):
                 let part = Double(shade) / Double(Flow.shades)
-                piece.foregroundColor = shade >= Flow.shades ? color : Flow.blend(Ink.pine, color, part)
+                piece.foregroundColor = shade >= Flow.shades ? color : Flow.blend(Ink.accent, color, part)
                 // An edit marks what it wrote in, as a reviewer would; words being said do not.
-                if strikes, shade < Flow.shades { piece.backgroundColor = Ink.pine.opacity(0.22 * (1 - part)) }
+                if strikes, shade < Flow.shades { piece.backgroundColor = Ink.accent.opacity(0.22 * (1 - part)) }
             case .struck(let shade):
                 let left = 1 - Double(shade) / Double(Flow.shades)
                 piece.foregroundColor = Ink.ink3.opacity(0.85 * left)
-                piece.strikethroughStyle = Text.LineStyle(pattern: .solid, color: Ink.seal.opacity(left))
+                piece.strikethroughStyle = Text.LineStyle(pattern: .solid, color: Ink.accent.opacity(left))
             }
             out += piece
             run = ""

@@ -28,13 +28,19 @@ you    › 新加坡的不要了，换成上海。         查一下南昌和~~�
 you    现在进展怎么样了？
 taco   南昌的查到了，正在看上海明天的。
        …
-       ✓ 查一下南昌和上海的天气  life-os       tab HEAR IT
+       ✓ 查一下南昌和上海的天气  life-os  [tab] Hear it [hold] See it
        ⇥
 taco   南昌今天多云，十八到二十四度；上海今天小雨，明天转阴，不下了。
 ```
 
 - **Asking.** There is no name to call and nothing to hold down: while
-  taco is on, what you say is said to it. What it knows, it answers. What
+  taco is on, what you say is said to it. The notch widens the instant the
+  Mac hears a voice (the Mac tells one by itself, in a fifth of a second:
+  it is loud a while, smooth and low, where keys being struck are clicks),
+  with the ring lit by it, and your words come in
+  beside the notch as they are made out; it comes down only with taco's
+  answer, so what is said to someone else never opens it. What it knows,
+  it answers. What
   it cannot do from where it is (look something up, read a file, change
   code, run a command) it offers to Claude Code without being told to,
   and says no more of it than "行，我来。": what to do next is on the
@@ -50,7 +56,7 @@ taco   南昌今天多云，十八到二十四度；上海今天小雨，明天�
   saying is under the job as you say it, the job dims, and a project you
   name is where it goes at once. A few seconds later the job is edited
   where it stands, the way a person edits a sentence: what you added is
-  written in, on a wash of green that fades; what you took out is struck
+  written in, on a wash of taco's colour that fades; what you took out is struck
   through and fades where it stood; the rest does not move. A job of
   several things has a line for each. The offer before it is withdrawn.
 - **Where it goes.** A new Claude Code session, in the background, in the
@@ -76,21 +82,68 @@ taco   南昌今天多云，十八到二十四度；上海今天小雨，明天�
 - **After.** The card closes into a row, and the row is the session: for
   a few seconds it is under the notch by itself, with what Claude Code is
   doing now ("Reading deadline.rs", "Running cargo test") and how many
-  tools it has used. After that it is a dot beside the notch, and the row
-  is under a mouse. The voice model is told the same, a line every ten
+  tools it has used. After that the notch widens around it for as long as
+  it works, and is no lower: its name on the side of the ring (and `+2`
+  when two more are at work), and on the other side the tool it is using,
+  as an icon, what it is used on, and its plan's steps or the tools so
+  far. The row is under a mouse. The voice model is told the same, a line every ten
   seconds, and says none of it until you ask how it is going. The notch
-  shows the sessions taco began and no others. Click a row to go to that
-  session (`claude attach` in a terminal). When one stops the notch lights
-  up twice and shows the row, and it sounds the moment Tab can ask for it,
-  not before: a word said in the room does not keep it off the notch,
-  only taco's speaking does. Tab, or HEAR IT, is answered at once with a
-  sound, and its last words go back
-  to the voice model on the line the conversation is on, which tells you
-  in its own voice. A session that asks leave opens the notch too: Allow
-  and Deny answer it where it is.
+  shows the sessions taco began and no others, the newest first: three of
+  them (as many as you choose in Settings), and every one that asks for
+  you; the rest are folded into a line under those until it is asked for. Click a row and the
+  session opens in a window of taco's, to be read: what was asked on the
+  right, what Claude Code said on the left in its Markdown (headings,
+  lists that hang, task lists, tables, quotes, code with its language and
+  a copy button), the tools it used folded between, the commands you ran
+  with what they printed, where it was compacted or interrupted, and at
+  the foot what it is doing now, all of it as it is written. Under it you
+  say what is next, typed or into its microphone (made into words on the
+  Mac, where it can be, and taco hears none of it); Return sends it to the
+  session, and to a session at work it goes when the session is done. A
+  slash lists the commands the session takes, Claude Code's own that work
+  in the background (`/compact`, `/context`, `/model`, …) and yours, your
+  project's and your plugins': Return runs one, Tab leaves room for what
+  it is given. What the session asks waits at the end of the
+  conversation, all of it to read before you answer: the whole command,
+  an edit as the lines that go and come, the plan, the questions with
+  their answers to choose (⌘1, ⌘2, …). Yes (⌘↩), Yes with what Claude Code
+  offers to remember ("don't ask again for Bash(git push:*)", "accept
+  edits from now on"), and No (Esc); or type what it should do instead,
+  or an answer of your own. Terminal at the top (⌘T), or a right-click on
+  a session in the notch or the window, goes on with it in Claude Code
+  itself. When a job is done, Share there sends it to someone as a
+  picture, through the Mac's share menu: what you said out loud, where it
+  went and how many tools Claude Code used, and what came of it.
+- **Done.** When a session stops the notch lights up twice and shows the
+  row, and it sounds the moment Tab can ask for it, not before: a word
+  said in the room does not keep it off the notch, only taco's speaking
+  does. At the row's end the notch says what Tab does, two keys that are
+  buttons as well: `tab` Hear it, `hold` See it. Tab is answered at once
+  with a sound, and taco tells you what came of it in its own voice. Tab
+  held does that too, and shows
+  it: the moment the session stops, Claude Code is asked, apart from the
+  session (`claude -p`, with no tools, no hooks and nothing kept), to make
+  a short animation of what came of it, in taco's colours, and the job is
+  shown at work on that ("Drawing what came of it") until it is made, so
+  that it is there the moment it is asked for: half a minute or so. Held,
+  the notch swells under the key and the `hold` key fills, for as long as
+  a press takes to be held; in that while the card is made ready, unseen
+  (its window, the page, the session's words, the picture it flies as),
+  so that held, all there is left is for it to move; and the card pours out of it the way a window comes out of the Dock, plays it
+  while taco speaks, and moves aside for the session, which can be typed
+  or said into there. Esc, or a click outside it, pours it back. What
+  came of it is told to the voice model the moment the session stops, and
+  not said: ask taco about it later, and it knows. A job you have not
+  heard stays done, a dot and a row with HEAR IT, until you have. A
+  session that asks leave opens the notch too: Allow and Deny answer it
+  where it is (a question with answers to choose is answered in its
+  window, where they can be read), and so does a yes or a no said out loud ("可以", "不行",
+  "allow"), while it is the only one asking. A word that means yes is
+  needed; a sound of agreement, or a sentence, answers nothing.
 - **The two keys.** Tab and Esc are taco's only while the notch offers
   something, a card or a row that has just stopped, and are every app's
-  again the moment it does not.
+  again the moment it does not. Tab pressed is the voice; Tab held is the
+  voice and the card, out while the key is still down.
 - **When nothing happened.** `~/Library/Logs/taco.log` has what taco
   heard, what it said, what it offered and what came of it.
 
@@ -100,19 +153,28 @@ taco   南昌今天多云，十八到二十四度；上海今天小雨，明天�
 drag taco to Applications, open taco. It needs macOS 14 and a Mac of
 either kind.
 
-The first time, a window asks for what taco needs, one thing a page, and
-each can be left for later:
+The first time, a window asks for what taco needs, one thing a page; none
+can be skipped, so that taco works when the window is done:
 
 - **The microphone.** The Mac asks; once it is allowed, the ring on the
   page lights up with your voice.
 - **A voice.** A key for MOSS-Live, which taco speaks through for now. It
   is asked of MOSS-Live before it is kept, and kept in the keychain.
-- **Claude Code.** taco adds itself to Claude Code as a plugin (`claude
+- **Claude Code.** Where it is not installed yet, the page says where to
+  get it, and looks again when you come back. taco adds itself to Claude Code as a plugin (`claude
   plugin install`, run for you), so every session tells taco what it does
   and asks it for leave. Claude Code writes its own settings; taco writes
   none of them.
-- **Just say it.** The line opens on this page and not before, and the page
-  says how a job is handed over, with a project of your own for example.
+- **How it works.** A small notch on the page, the real one made small,
+  plays taco being used once: a job said, changed, sent, asked about,
+  let through with a yes, and heard. A line under it says each beat, and
+  any beat can be played again. `taco demo` plays the same on the notch.
+- **Try it now.** The line opens on this page and not before, and the page
+  is the lesson done once, for real: it suggests a job in a project of
+  your own (what you got done there this week: quick, and nothing is
+  changed), and follows it, a step lit at a time, from what you say to
+  the card, to what Claude Code is doing, to taco saying what came of it.
+  Skip is there for whoever would rather not.
 
 After that taco is the notch, and its window is a place to look at it
 from:
@@ -124,8 +186,11 @@ from:
   triody-web draws, by the same sums, set turning. It is the switch, and so
   is the one under the sessions: on, taco hears; off, the microphone is
   closed. It says which without being opened: a grey ring that does not
-  move is off; seal red, turning slowly, is on. Whoever speaks lights it
-  as loud as they are: you in pine, taco in seal. Turned on or off from
+  move is off; a grey ring that breathes, slowly, is asleep; in taco's
+  colour, turning slowly, is on. Whoever speaks
+  lights it and widens it as loud as they are. taco's colour is seal red,
+  as the mark is, or pine green, chosen in Settings; what needs you is red
+  either way. Turned on or off from
   anywhere else, the notch says so for a moment, and it says so when taco
   starts with the Mac.
 - Open taco again (or OPEN TACO under the sessions, or right-click the
@@ -133,12 +198,21 @@ from:
   stands and the switch for it, things to say, the jobs at work, and how
   many it has handed over, finished and how many tools they used.
   **Jobs**: every job taco handed over, newest first, with what it is
-  doing or what Claude Code said at the end; a click is being in its
-  session. **Projects**: where jobs go, and the default for a job that
+  doing or what Claude Code said at the end; a click opens it to be read. **Projects**: where jobs go, and the default for a job that
   names none, which you can change. **Settings**: the key, the
-  microphone, Claude Code, whether it opens at login, its sounds, the two
-  keys, and the log. A taco that is turned on and cannot hear says there
-  what it lacks.
+  microphone, Claude Code, taco's colour, whether it opens at login, its
+  sounds, how many sessions the notch lists, when it sleeps, the two keys,
+  and the log. Turned on, taco asks for what it lacks while you are there
+  to answer: the keychain for its key (macOS asks again after every
+  update), the microphone, and Speech Recognition for its name; what was
+  refused before, it opens System Settings at. One that still cannot hear
+  says there what it lacks, and one whose MOSS-Live account is out of
+  credit says so, with the way to top it up, instead of dialling again.
+- Three bars beside OPEN TACO, and under the switch at Home, are the line
+  to MOSS-Live: lit as it answers a ping, sent every five seconds (three
+  under 250 ms, two under 600, one beyond), with the milliseconds beside
+  them; swept while it is dialled, in red where it dropped and is dialled
+  again; dark red where it cannot be had.
 
 While taco is on the microphone goes to MOSS-Live, all of it, and the line
 is paid for by the minute (¥0.15 at the time of writing). So do the names
@@ -146,7 +220,21 @@ of your projects and of the sessions taco began, which the model is told so
 that it can name one. The model is told to say nothing to what was not
 said to it, and it is a model: it may answer the room. The ring turns it
 off in one click. The line is closed while taco is off, while the Mac
-sleeps, and while its screen is locked.
+sleeps, and while its screen is locked; and taco hangs up by itself after
+three minutes with nothing said to it (Settings, Sleep: up to half an hour,
+or never), unless it is offering a job, or a job it handed over is at work
+or done and not yet heard. What came of a job can be said only on the line
+whose model took it: MOSS-Live has no name for a job on any other, even on
+one that takes up the same conversation again, and a job told by no name
+is spoken two seconds of and then stops. So the line is kept until Tab
+has taco say it, or the row has been looked at. Asleep, it listens for "taco taco" on the Mac alone, with Apple's
+on-device speech recognition, and nothing it hears leaves the Mac; said,
+the line is dialled again, and taco is there to be spoken to. It sleeps
+only on a Mac that lets it hear its name that way (Speech Recognition, asked
+when it is turned on, or the first time the line opens). A job offered on a line that
+closed anyway (MOSS-Live keeps one an hour at most) is known on the next,
+as news of the session, and taco answers when asked about it; it is not
+offered to be heard.
 
 To be rid of it: turn Claude Code off in its settings (or `taco
 disconnect`), quit, and put the app in the Trash. What it kept is the
@@ -165,8 +253,11 @@ script's head are what a notarized one takes.
 swift build --package-path island
 B=island/.build/debug
 
-$B/taco demo        # the notch, playing the minute taco is for: no call, no Claude Code
+$B/taco demo        # the notch, playing the first run's lesson: no call, no Claude Code
 $B/taco demo --mute --film /tmp/film   # the same once, kept as fifteen frames a second: how motion is looked at
+$B/taco draw <session> /tmp/card.html  # what came of a session, drawn as its card is
+$B/taco demo --card /tmp/card.html [--film /tmp/film | /tmp/card.png]   # the card pouring out of the notch and back
+$B/taco demo --hover [--film /tmp/film]   # a mouse coming to the notch and leaving; frames named for the millisecond they were taken
 $B/taco             # everything the app is, run as a program
 $B/taco --off       # off to begin with: a monitor for Claude Code until it is turned on
 $B/taco --welcome   # with the first run gone through again
@@ -195,12 +286,12 @@ while Claude Code does not have it for all of them.
 | Where | |
 |---|---|
 | `Sources/Wire` | The socket Claude Code's hooks find taco at, and the bytes that cross it |
-| `Sources/Sessions` | A session as a row, the four things it can be doing, and the table an event at a time |
-| `Sources/Hooks` | The door: a hook in, an event out, and one that asks leave kept until it is answered. The plugin Claude Code is given |
-| `Sources/Hand` | A brief, the places a job can go (`Places`), and Claude Code's command line: the sessions there are, the folders it trusts, a job handed over, the plugin installed |
+| `Sources/Sessions` | A session as a row, the four things it can be doing, and the table an event at a time; what was said in one, read out of Claude Code's own file (`Transcript`); what one asks, all the tool was given, and a person's reply (`Ask`); a command it takes after a slash (`Command`) |
+| `Sources/Hooks` | The door: a hook in, an event out, and one that asks leave kept until it is answered, with a reply as Claude Code reads it (`Answer`). The plugin Claude Code is given |
+| `Sources/Hand` | A brief, the places a job can go (`Places`), and Claude Code's command line: the sessions there are, the folders it trusts, the commands a session takes (`Commands`), a job handed over, the plugin installed |
 | `Sources/Moss` | A call with MOSS-Live as a value: what it says goes in, what is to be done comes out |
-| `Sources/Ear` | The microphone and the speaker on one engine, so that taco does not hear itself; files in place of a microphone |
-| `Sources/Face` | Everything drawn. The notch: what it shows of the sessions and the call (`Scene`), the voice as Triody's mark (`Hole`), the panel, the sounds. The window: what taco needs and how each stands (`Setup`), a page of the first run as a value (`Page`), and after it taco's home (`Home`). The icon |
+| `Sources/Ear` | The microphone and the speaker on one engine, so that taco does not hear itself; whether what it hears is a voice (`Speech`); words said into the window (`Dictation`); files in place of a microphone |
+| `Sources/Face` | Everything drawn. The notch: what it shows of the sessions and the call (`Scene`), the voice as Triody's mark (`Hole`), the panel, the sounds. The window: what taco needs and how each stands (`Setup`), a page of the first run as a value (`Page`), and after it taco's home (`Home`). A session read in its own window (`Conversation`), its Markdown set as it was meant (`Markdown`). The icon |
 | `Sources/taco` | The command: the app's wiring (`App`), what it asks of the Mac (`Mac`), the log, the demo, the pictures |
 | `Sources/taco-hook` | What a hook runs: it carries the hook to taco and the answer back, and says nothing when taco is not there |
 | `App/` | What makes the program an app: its `Info.plist`, its entitlements |

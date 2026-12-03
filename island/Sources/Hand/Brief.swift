@@ -8,21 +8,25 @@ public struct Brief: Equatable, Sendable {
     /// hurry; whoever does the job reads better than it does, and is given the words themselves.
     public let said: [String]
     public let to: Destination
+    /// It was typed, in taco's window, by someone reading the session: it is given as it was typed.
+    public let typed: Bool
 
-    public init(task: String, said: [String] = [], to: Destination) {
+    public init(task: String, said: [String] = [], to: Destination, typed: Bool = false) {
         self.task = task
         self.said = said
         self.to = to
+        self.typed = typed
     }
 
     /// The job as Claude Code is given it.
     public var text: String {
+        if typed { return task }
         let heard = said.isEmpty ? [] : [Brief.preface] + said.map { "> " + $0 }
         return ([task, "", Brief.manner] + heard).joined(separator: "\n")
     }
 
     static let manner =
-        "Handed over by voice, through taco, by someone who is not looking at this session. "
+        Transcript.handed + ", by someone who is not looking at this session. "
         + "End your last message with a sentence or two that say plainly what came of it: they are said aloud."
     static let preface =
         "The first line is taco's wording of the job. Below is what was said, as a machine heard it: "

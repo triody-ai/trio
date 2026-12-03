@@ -4,13 +4,21 @@ import Testing
 @testable import Face
 import Sessions
 
-private func row(_ id: String, _ phase: Phase = .idle) -> Row {
-    Row(id: id, name: id, cwd: "/w/\(id)", phase: phase)
+private func row(_ id: String, _ phase: Phase = .idle, at: Double = 0) -> Row {
+    Row(id: id, name: id, cwd: "/w/\(id)", phase: phase, at: at)
 }
 
 private let ask = Ask(id: "e1", tool: "Bash", what: "ls")
 
 @Suite struct Scenes {
+    @Test func asleepTheRingBreathesAndTheNotchSaysHowToWakeIt() {
+        var line = Line()
+        line.silence = .asleep
+        #expect(Scene(rows: [], line: line, hovering: false).voice == .asleep)
+        #expect(Scene(rows: [], line: line, hovering: false).size == .closed)
+        #expect(!line.on)
+    }
+
     @Test func aQuietNotchIsClosedAndOff() {
         let scene = Scene(rows: [row("a"), row("b")], line: Line(), hovering: false)
         #expect(scene.size == .closed)
@@ -26,7 +34,7 @@ private let ask = Ask(id: "e1", tool: "Bash", what: "ls")
 
     @Test func aCallOpensTheBarAndTheVoiceIsWhoeverSpeaks() {
         var line = Line()
-        line.talking = true
+        (line.silence, line.talking, line.replied) = (nil, true, true)
         #expect(Scene(rows: [], line: line, hovering: false).size == .call)
         #expect(Scene(rows: [], line: line, hovering: false).voice == .listening)
         line.you = 0.6
@@ -35,10 +43,35 @@ private let ask = Ask(id: "e1", tool: "Bash", what: "ls")
         #expect(Scene(rows: [], line: line, hovering: false).voice == .taco(0.8))
     }
 
-    @Test func whatYouSayToSomeoneElseIsNotOnTheLine() {
+    @Test func theRingTakesUpAVoiceTheMomentTheMacHearsIt() {
         var line = Line()
         (line.silence, line.you) = (nil, 0.9)
-        #expect(Scene(rows: [], line: line, hovering: false).voice == .listening)
+        #expect(Scene(rows: [], line: line, hovering: false).voice == .you(0.9))
+        // A microphone that is closed hears nothing, whatever a meter says.
+        line.silence = .off
+        #expect(Scene(rows: [], line: line, hovering: false).voice == .off)
+    }
+
+    @Test func aVoiceWidensTheNotchAndOnlyAnAnswerBringsItDown() {
+        let notch = CGSize(width: 185, height: 34)
+        var line = Line()
+        (line.silence, line.voiced) = (nil, true)
+        let heard = Scene(rows: [], line: line, hovering: false)
+        #expect(heard.size == .wide)
+        #expect(heard.frame(notch: notch) == CGSize(width: Scene.wide, height: notch.height))
+        // The model has made words of it, and has not answered: they may be to someone else.
+        (line.talking, line.heard) = (true, "几点了")
+        #expect(Scene(rows: [], line: line, hovering: false).size == .wide)
+        // Nobody is heard any more, and nobody answered: the notch is the notch again.
+        line.voiced = false
+        #expect(Scene(rows: [], line: line, hovering: false).size == .closed)
+        // taco answers: the notch comes down with its words.
+        (line.said, line.replied) = ("三点。", true)
+        #expect(Scene(rows: [], line: line, hovering: false).size == .call)
+        // A line that is not open widens for nobody.
+        var off = Line()
+        off.voiced = true
+        #expect(Scene(rows: [], line: off, hovering: false).size == .closed)
     }
 
     @Test func hoveringOpensTheListWhateverElseIsOn() {
@@ -52,7 +85,7 @@ private let ask = Ask(id: "e1", tool: "Bash", what: "ls")
         line.silence = .dialling
         #expect(Scene(rows: [], line: line, hovering: false).voice == .waking)
         #expect(line.on)
-        for silence: Silence in [.off, .unset, .deaf, .barred] {
+        for silence: Silence in [.off, .unset, .sealed, .deaf, .barred, .unpaid] {
             line.silence = silence
             #expect(Scene(rows: [], line: line, hovering: false).voice == .off)
             #expect(!line.on)
@@ -132,8 +165,9 @@ private let ask = Ask(id: "e1", tool: "Bash", what: "ls")
         #expect(scene.pulse == nil && scene.tab == nil)
         let notch = CGSize(width: 185, height: 34)
         #expect(scene.frame(notch: notch).height == 34 + Scene.above + Scene.row + Scene.doing + Scene.below)
-        // One that works and was not just begun opens nothing.
-        #expect(Scene(rows: [begun], line: Line(), hovering: false).size == .closed)
+        // One that works and was not just begun opens nothing: the notch widens, and is no lower.
+        let working = Scene(rows: [begun], line: Line(), hovering: false)
+        #expect(working.size == .live && working.frame(notch: notch).height == 34)
     }
 
     @Test func whatIsSaidToChangeAnOfferHasALineOfItsOwn() {
@@ -154,7 +188,7 @@ private let ask = Ask(id: "e1", tool: "Bash", what: "ls")
     @Test func tacoAnswersUnderWhatItWasTold() {
         let notch = CGSize(width: 185, height: 34)
         var line = Line()
-        (line.talking, line.heard) = (true, "几点了")
+        (line.talking, line.heard, line.replied) = (true, "几点了", true)
         let heard = Scene(rows: [], line: line, hovering: false)
         line.said = "三点。"
         let answered = Scene(rows: [], line: line, hovering: false)
@@ -201,9 +235,32 @@ private let ask = Ask(id: "e1", tool: "Bash", what: "ls")
         #expect(scene.dots == [.working, .done])
     }
 
-    @Test func theListPutsFirstWhatWantsYou() {
-        let rows = [row("idle"), row("done", .done), row("work", .working), row("ask", .asking(ask)), row("idle2")]
-        #expect(Scene(rows: rows, line: Line(), hovering: true).listed.map(\.id) == ["ask", "work", "done", "idle", "idle2"])
+    @Test func theListPutsTheNewestFirst() {
+        let rows = [row("old", .done, at: 1), row("new", .working, at: 9), row("mid", .idle, at: 5)]
+        #expect(Scene(rows: rows, line: Line(), hovering: true).listed.map(\.id) == ["new", "mid", "old"])
+        // Sessions that did something at the same moment stay in the order they are named.
+        #expect(Scene(rows: [row("a"), row("b")], line: Line(), hovering: true).listed.map(\.id) == ["a", "b"])
+    }
+
+    @Test func allButTheNewestAreFoldedUntilTheyAreAskedFor() {
+        let notch = CGSize(width: 185, height: 34)
+        let rows = (1...5).map { row("s\($0)", $0 == 2 ? .working : .idle, at: Double($0)) }
+        let folded = Scene(rows: rows, line: Line(), hovering: true)
+        #expect(folded.listed.map(\.id) == ["s5", "s4", "s3"])
+        #expect(folded.folded == 2)
+        let unfolded = Scene(rows: rows, line: Line(), hovering: true, all: true)
+        #expect(unfolded.folded == 0)
+        #expect(unfolded.frame(notch: notch).height - folded.frame(notch: notch).height == 2 * Scene.row - Scene.fold)
+        // As many as a person chose; none folded where there are no more.
+        #expect(Scene(rows: rows, line: Line(), hovering: true, shown: 1).listed.map(\.id) == ["s5"])
+        #expect(Scene(rows: Array(rows.prefix(3)), line: Line(), hovering: true).folded == 0)
+    }
+
+    @Test func whatAsksForYouIsNeverFoldedAway() {
+        let rows = [row("ask", .asking(ask), at: 1)] + (2...5).map { row("s\($0)", at: Double($0)) }
+        let scene = Scene(rows: rows, line: Line(), hovering: true)
+        #expect(scene.listed.map(\.id) == ["s5", "s4", "s3", "ask"])
+        #expect(scene.folded == 1)
     }
 
     @Test func theNotchIsAsLargeAsWhatItShows() {
@@ -248,7 +305,7 @@ private let ask = Ask(id: "e1", tool: "Bash", what: "ls")
 
     @Test func aCallIsNotInterruptedByASession() {
         var line = Line()
-        line.talking = true
+        (line.talking, line.replied) = (true, true)
         #expect(Scene(rows: [row("b", .asking(ask))], line: line, hovering: false).size == .call)
     }
 }
@@ -311,7 +368,7 @@ private let ask = Ask(id: "e1", tool: "Bash", what: "ls")
         let scene = Scene(rows: [done("a")], line: line, hovering: false, fresh: "a")
         #expect(scene.size == .open && scene.tab == .hear("a"))
         // taco's speaking does.
-        line.said = "南昌今天多云。"
+        (line.said, line.replied) = ("南昌今天多云。", true)
         #expect(Scene(rows: [done("a")], line: line, hovering: false, fresh: "a").tab == nil)
         // And one it cannot tell of waits for the conversation, as it did.
         (line.hears, line.said) = ([], "")
@@ -356,4 +413,91 @@ private let ask = Ask(id: "e1", tool: "Bash", what: "ls")
         #expect(samples.allSatisfy { abs($0) <= 0.2 })
         #expect(samples.first == 0 && abs(samples.last!) < 0.01)
     }
+}
+
+@Suite struct Finished {
+    @MainActor @Test func aJobTacoCanTellOfStaysDoneUntilItIsHeard() {
+        let island = Island()
+        island.silent = true
+        island.change {
+            $0.seed([Row(id: "a", name: "a", cwd: "/w", phase: .working), Row(id: "b", name: "b", cwd: "/w", phase: .working)])
+            $0.take(Event(kind: .stopped, session: "a", said: "done"))
+            $0.take(Event(kind: .stopped, session: "b", said: "done"))
+        }
+        island.line.hears = ["a"]
+        island.glanced()
+        // Looked at and put away: what taco can tell of is still to be heard; the rest was seen.
+        #expect(island.table["a"]?.phase == .done)
+        #expect(island.table["b"]?.phase == .idle)
+    }
+}
+
+/// Where the card and the session are, on a screen.
+@Suite struct Spreads {
+    @Test func theCardLandsUnderTheNotchAndMakesRoomForTheSessionOnAnyScreen() {
+        for screen in [CGSize(width: 1512, height: 982), CGSize(width: 1280, height: 800), CGSize(width: 3008, height: 1692)] {
+            let spread = Spread(screen: screen)
+            let both = spread.card.union(spread.talk)
+            #expect(CGRect(origin: .zero, size: screen).insetBy(dx: 40, dy: 60).contains(both), "\(screen)")
+            // It lands under the notch, and moves aside so that the two are centred together.
+            #expect(abs(spread.alone.midX - screen.width / 2) <= 1, "\(screen)")
+            #expect(abs(both.midX - screen.width / 2) <= 1, "\(screen)")
+            #expect(spread.alone.size == spread.card.size && spread.alone.minY == spread.card.minY)
+            // The page's proportions, never stretched; and never drawn larger than it was made.
+            #expect(abs(spread.card.width / spread.card.height - 600.0 / 680) < 0.01)
+            #expect(spread.zoom <= 1)
+            #expect(spread.talk.minX - spread.card.maxX == Spread.gap)
+            #expect(spread.talk.height == spread.card.height)
+        }
+    }
+}
+
+@Suite struct Healths {
+    @Test func anOpenLineIsLitByHowQuicklyItAnswers() {
+        #expect(Health(ping: 84).bars(nil) == .lit(3))
+        #expect(Health(ping: 400).bars(nil) == .lit(2))
+        #expect(Health(ping: 1800).bars(nil) == .lit(1))
+        // Not yet timed, or not answering: it is still being reached for.
+        #expect(Health().bars(nil) == .sweep(lost: false))
+    }
+
+    @Test func aLineThatDroppedIsSweptInRedWhileItIsDialledAgain() {
+        #expect(Health().bars(.dialling) == .sweep(lost: false))
+        #expect(Health(redialling: true).bars(.dialling) == .sweep(lost: true))
+    }
+
+    @Test func aLineThatCannotBeHadIsDarkAndOneThatIsNotWantedIsNotShown() {
+        for silence: Silence in [.barred, .sealed, .unpaid] { #expect(Health(ping: 84).bars(silence) == .lit(0)) }
+        for silence: Silence in [.off, .asleep, .unset, .deaf] { #expect(Health(ping: 84).bars(silence) == .none) }
+    }
+}
+
+/// A session at work is seen beside the notch, widened: its name at one side, what it does at the
+/// other.
+@Suite struct Lives {
+    private let notch = CGSize(width: 185, height: 34)
+
+    @Test func theSessionAtWorkThatDidSomethingLastIsTheOneBesideTheNotch() {
+        let scene = Scene(rows: [row("a", .working, at: 5), row("b", .working, at: 9), row("c", .done, at: 12)], line: Line(), hovering: false)
+        #expect(scene.size == .live && scene.live?.id == "b" && scene.others == 1)
+        #expect(scene.frame(notch: notch) == CGSize(width: Scene.live, height: notch.height))
+        #expect(scene.listed.isEmpty)
+    }
+
+    @Test func whatOpensTheNotchComesBeforeTheSessionAtWork() {
+        let rows = [row("a", .working)]
+        #expect(Scene(rows: rows, line: Line(), hovering: true).live == nil)
+        var asking = row("b")
+        asking.phase = .asking(ask)
+        #expect(Scene(rows: rows + [asking], line: Line(), hovering: false).size == .open)
+        var heard = Line()
+        (heard.silence, heard.voiced) = (nil, true)
+        #expect(Scene(rows: rows, line: heard, hovering: false).size == .wide)
+        var talking = Line()
+        talking.order = Order(task: "t", project: "cesium")
+        #expect(Scene(rows: rows, line: talking, hovering: false).live == nil)
+        // Nobody at work: the notch is the notch.
+        #expect(Scene(rows: [row("a", .done)], line: Line(), hovering: false).size == .closed)
+    }
+
 }

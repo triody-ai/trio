@@ -49,14 +49,33 @@ public final class Socket: Sendable {
         task.cancel(with: .normalClosure, reason: nil)
     }
 
-    /// Whether the line was closed to the key it was dialled with: MOSS-Live answers such a key
-    /// with a refusal before there is a line at all.
-    public var barred: Bool {
-        [401, 403].contains((task.response as? HTTPURLResponse)?.statusCode ?? 0)
+    /// Why MOSS-Live would not open the line, where it said: it answers before there is a line
+    /// at all, to a key it does not know, and to an account with nothing left to spend.
+    public var refused: Refusal? {
+        switch (task.response as? HTTPURLResponse)?.statusCode {
+        case 401?, 403?: .key
+        case 402?: .credit
+        default: nil
+        }
     }
 
-    /// Whether MOSS-Live takes `key`: it does, it does not, or (nil) it could not be asked.
-    public static func takes(_ key: String, within seconds: Double = 8) async -> Bool? {
+    /// How long a message takes to cross the line and come back, in seconds; nil where it did
+    /// not come back within `seconds`.
+    public func ping(within seconds: Double = 4) async -> Double? {
+        let start = ContinuousClock.now
+        let answered: Bool = await withCheckedContinuation { done in
+            let once = Once(done)
+            task.sendPing { error in once.resume(error == nil) }
+            DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { once.resume(false) }
+        }
+        guard answered else { return nil }
+        let took = ContinuousClock.now - start
+        return Double(took.components.seconds) + Double(took.components.attoseconds) / 1e18
+    }
+
+    /// What MOSS-Live says to `key`: it takes it, it refuses it and why, or (nil) it could not be
+    /// asked.
+    public static func takes(_ key: String, within seconds: Double = 8) async -> Result<Void, Refusal>? {
         let socket = Socket(key: key)
         let patience = Task {
             try? await Task.sleep(for: .seconds(seconds))
@@ -68,9 +87,25 @@ public final class Socket: Sendable {
         }
         socket.say(.attach)
         for await heard in socket.heard {
-            if case .attached = heard { return true }
-            if case .refused = heard { return false }
+            if case .attached = heard { return .success(()) }
+            if case .refused = heard { return .failure(.key) }
         }
-        return socket.barred ? false : nil
+        return socket.refused.map { .failure($0) }
+    }
+}
+
+/// A continuation resumed by whichever of two answers comes first.
+private final class Once: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done: CheckedContinuation<Bool, Never>?
+
+    init(_ done: CheckedContinuation<Bool, Never>) { self.done = done }
+
+    func resume(_ value: Bool) {
+        let done = lock.withLock { () -> CheckedContinuation<Bool, Never>? in
+            defer { self.done = nil }
+            return self.done
+        }
+        done?.resume(returning: value)
     }
 }

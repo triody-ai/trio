@@ -16,8 +16,12 @@ public final class Notch {
     /// The panel is as large as the notch ever is, and what is not drawn of it is clear.
     private static let room = CGSize(width: 640, height: 460)
 
-    public init(island: Island) {
+    /// Whether the mouse is what opens it: a film of it opens it by itself.
+    private let follows: Bool
+
+    public init(island: Island, follows: Bool = true) {
         self.island = island
+        self.follows = follows
         let screen = NSScreen.screens.first { $0.safeAreaInsets.top > 0 } ?? NSScreen.main ?? NSScreen.screens[0]
         notch = Notch.notch(of: screen)
         let frame = CGRect(
@@ -32,12 +36,13 @@ public final class Notch {
         panel.isMovable = false
         panel.ignoresMouseEvents = true
         panel.acceptsMouseMovedEvents = true
-        panel.contentView = First(rootView: IslandView(island: island, notch: notch))
+        panel.contentView = Clicked(rootView: IslandView(island: island, notch: notch))
         panel.setFrame(frame, display: true)
     }
 
     public func show() {
         panel.orderFrontRegardless()
+        guard follows else { return }
         // The mouse is followed as it moves, wherever it is; the timer is for what changes under a
         // mouse that does not.
         let moved: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged]
@@ -49,6 +54,13 @@ public final class Notch {
         watch = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.look() }
         }
+    }
+
+    /// The size the notch is drawn at this instant, swollen if it is pressed on.
+    public var drawn: CGSize {
+        let size = island.scene.frame(notch: notch)
+        let swell = island.pressed ? IslandView.swell : 1
+        return CGSize(width: size.width * swell, height: size.height * swell)
     }
 
     /// The notch as it is drawn this instant: a frame of a film of it.
@@ -78,7 +90,7 @@ public final class Notch {
 
     /// The physical notch of a screen; a screen without one is given the menu bar's height and the
     /// width a notch has.
-    private static func notch(of screen: NSScreen) -> CGSize {
+    static func notch(of screen: NSScreen) -> CGSize {
         if screen.safeAreaInsets.top > 0, let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
             return CGSize(width: screen.frame.width - left.width - right.width, height: screen.safeAreaInsets.top)
         }
@@ -93,6 +105,6 @@ private final class Panel: NSPanel {
 }
 
 /// A click on the notch is a click, not what first brings the panel forward.
-private final class First<Content: View>: NSHostingView<Content> {
+private final class Clicked<Content: View>: NSHostingView<Content> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }

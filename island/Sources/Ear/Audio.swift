@@ -8,6 +8,9 @@ public final class Audio: @unchecked Sendable {
     private let player = AVAudioPlayerNode()
     private let lock = NSLock()
     private var levels = (you: 0.0, taco: 0.0)
+    private var speech = Speech()
+    /// Whoever else is to have what the microphone hears, as it is heard.
+    private var others: (@Sendable (AVAudioPCMBuffer) -> Void)?
 
     /// What MOSS-Live speaks in, and what it hears in.
     public static let spoken = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24000, channels: 1, interleaved: false)!
@@ -20,6 +23,13 @@ public final class Audio: @unchecked Sendable {
     /// How loud you are and taco is, 0 to 1.
     public var you: Double { lock.withLock { levels.you } }
     public var taco: Double { lock.withLock { levels.taco } }
+    /// Someone is speaking, as the Mac can tell by itself (`Speech`).
+    public var speaking: Bool { lock.withLock { speech.speaking } }
+
+    /// What the microphone hears is given to `tap` as well, until it is given nil.
+    public func also(_ tap: (@Sendable (AVAudioPCMBuffer) -> Void)?) {
+        lock.withLock { others = tap }
+    }
 
     /// Start the speaker, and the microphone when someone is to hear it: `hear` is given every
     /// 20 ms of it.  `silent` plays taco's voice to nobody, at the pace it would be heard.
@@ -81,8 +91,13 @@ public final class Audio: @unchecked Sendable {
             else { return }
             one.frameLength = buffer.frameLength
             one.floatChannelData![0].update(from: channel, count: Int(buffer.frameLength))
-            let level = Audio.level(one)
-            self?.lock.withLock { self?.levels.you = level }
+            let piece = Speech.Piece(UnsafeBufferPointer(start: one.floatChannelData![0], count: Int(one.frameLength)), rate: format.sampleRate)
+            let tap = self?.lock.withLock { () -> (@Sendable (AVAudioPCMBuffer) -> Void)? in
+                self?.levels.you = piece.level
+                self?.speech.hear(piece)
+                return self?.others
+            }
+            tap?(one)
 
             let capacity = AVAudioFrameCount(Double(buffer.frameLength) * Audio.heard.sampleRate / format.sampleRate) + 16
             guard let out = AVAudioPCMBuffer(pcmFormat: Audio.heard, frameCapacity: capacity) else { return }

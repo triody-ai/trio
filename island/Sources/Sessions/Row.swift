@@ -16,10 +16,13 @@ public struct Row: Equatable, Identifiable, Sendable {
     public var said: String?
     /// The process that runs it, where one does: what has the window a person finds it in.
     public var pid: Int32?
+    /// When it last did something, in seconds since 1970: the notch lists the newest first.
+    public var at: Double
 
     public init(
         id: String, name: String, cwd: String, kind: Kind = .interactive, phase: Phase = .idle,
-        step: Step? = nil, doing: Doing? = nil, used: Int = 0, said: String? = nil, pid: Int32? = nil
+        step: Step? = nil, doing: Doing? = nil, used: Int = 0, said: String? = nil, pid: Int32? = nil,
+        at: Double = 0
     ) {
         self.id = id
         self.name = name
@@ -31,6 +34,7 @@ public struct Row: Equatable, Identifiable, Sendable {
         self.used = used
         self.said = said
         self.pid = pid
+        self.at = at
     }
 }
 
@@ -46,20 +50,6 @@ public enum Phase: Equatable, Sendable {
     /// Stopped, and nobody has looked yet.
     case done
     case idle
-}
-
-/// What a session wants leave to do.
-public struct Ask: Equatable, Sendable {
-    /// The hook that is waiting for the answer (`Event.id`).
-    public let id: String
-    public let tool: String
-    public let what: String
-
-    public init(id: String, tool: String, what: String) {
-        self.id = id
-        self.tool = tool
-        self.what = what
-    }
 }
 
 /// A tool a session uses, and what it is to do, in a line: the command, the file.

@@ -78,6 +78,8 @@ public struct Call: Sendable {
     /// What you said last, and what taco says to it.
     public private(set) var heard = ""
     public private(set) var said = ""
+    /// taco has answered something since the conversation began.
+    public private(set) var replied = false
     /// What is being said of the offer that waits, to change it, until the model has offered again.
     public private(set) var amend = ""
     /// The job taco offers, until it is handed over or put away.
@@ -117,12 +119,32 @@ public struct Call: Sendable {
     /// The jobs Claude Code has, each by its session, as the model names them: what comes of a
     /// job is said back to that name.
     private var jobs: [String: String] = [:]
+    /// The jobs offered on a line before this one, by their sessions, whose outcome is still to
+    /// be said: the model of this line never named them, and is told of them as of the session
+    /// as a whole.
+    public private(set) var carried: Set<String> = []
     private var offers: Set<String> = []
 
-    public init(names: [String] = Call.names, prompt: String = Call.prompt, knows: String = "") {
+    public init(names: [String] = Call.names, prompt: String = Call.prompt, knows: String = "", carried: Set<String> = []) {
         self.names = names
         self.prompt = prompt
         self.knows = knows
+        self.carried = carried
+    }
+
+    /// The jobs whose outcome is still to be said, on this line or one before it: a line that
+    /// follows this one carries them.
+    public var owed: Set<String> {
+        carried.union(jobs.keys)
+    }
+
+    /// The jobs only this line can say: MOSS-Live speaks of a job on the line whose model took it,
+    /// and on no other.  Told of a job by no name, it begins to speak with no names for what it
+    /// says, so that none of it can be acknowledged, and it stops two seconds in; and a line that
+    /// takes up the same conversation again does not know the job's name either.  So the line is
+    /// kept while these are owed.
+    public var held: Set<String> {
+        Set(jobs.keys)
     }
 
     /// The first is its name; the rest are what a recogniser makes of it.  The model is told
@@ -212,7 +234,10 @@ public struct Call: Sendable {
             (left, talking) = (left + 1, true)
             return [.play(sound, of, piece)]
         case .saying(let of, let text):
-            if of == reply { said = text }
+            if of == reply {
+                said = text
+                replied = replied || !text.isEmpty
+            }
             return []
         case .spoken(let of):
             guard of == playing else { return [] }
@@ -263,7 +288,7 @@ public struct Call: Sendable {
         // Words the model made no new offer of are not left on the card.
         if !amend.isEmpty, now - amended > 12 { amend = "" }
         if talking, now >= attentive, playing == nil, order == nil {
-            (talking, heard, said) = (false, "", "")
+            (talking, heard, said, replied) = (false, "", "", false)
         }
         return []
     }
@@ -273,7 +298,7 @@ public struct Call: Sendable {
         guard pending, let order else { return [] }
         (until, handing, last, amend) = (nil, order, (order, now), "")
         // The conversation was for this, and is over: the notch closes on the job as it leaves.
-        (talking, heard, said) = (false, "", "")
+        (talking, heard, said, replied) = (false, "", "", false)
         return [.hand(order)]
     }
 
@@ -314,19 +339,20 @@ public struct Call: Sendable {
     }
 
     /// What a session is doing with its job, for the model to know: it says it when it is asked.
+    /// A job of a line before this one is known as well, as of its session.
     public func progress(_ session: String, _ note: String) -> [Effect] {
-        guard open, let job = jobs[session] else { return [] }
-        return [.say(.note(job: job, note))]
+        guard open, owed.contains(session) else { return [] }
+        return [.say(.note(job: jobs[session], note))]
     }
 
-    /// Whether what came of a session's job can be said: the model offered it on this line.
+    /// Whether what came of a session's job can be said: the model of this line offered it.
     public func reports(_ session: String) -> Bool {
         open && jobs[session] != nil
     }
 
     /// What came of a job, for the model to say.  What it says of it was asked for.
     public mutating func report(_ session: String, _ result: String, at now: Double) -> [Effect] {
-        guard open, let job = jobs.removeValue(forKey: session) else { return [] }
+        guard reports(session), let job = jobs.removeValue(forKey: session) else { return [] }
         return [.say(.result(job: job, result, done: true))]
     }
 
@@ -355,9 +381,30 @@ public struct Call: Sendable {
         return said.isEmpty && Call.no.contains { before.contains($0) }
     }
 
+    /// What was said to a question Claude Code asks, while the notch shows it: a yes and nothing
+    /// more allows, a no and nothing more refuses, and anything else is no answer.  A sound of
+    /// agreement ("嗯", "啊") is not enough to let a tool run: a word that means yes is.
+    public static func answers(_ text: String) -> Bool? {
+        if only(text, of: Call.deny) { return false }
+        if only(text, of: Call.allow) { return true }
+        return nil
+    }
+
+    /// Whether what was said is words of one kind, and what is said around them.
+    private static func only(_ text: String, of words: [String]) -> Bool {
+        let before = text.lowercased().filter { $0.isLetter || $0.isNumber }
+        var said = before
+        for word in words + Call.filler { said = said.replacingOccurrences(of: word, with: "") }
+        return said.isEmpty && words.contains { before.contains($0) }
+    }
+
+    /// The longer of two that begin alike comes first.
+    private static let allow = ["没问题", "可以", "允许", "批准", "同意", "好的", "是的", "goahead", "doit", "allow", "approve", "okay", "yeah", "sure", "yes", "yep", "ok", "好", "行"]
+    private static let deny = ["不可以", "不允许", "不同意", "不行", "不要", "不准", "拒绝", "算了", "别", "nope", "deny", "dont", "no"]
+
     private static let no = ["算了", "不要了", "不用了", "取消", "别发", "不查了", "不做了", "nevermind", "cancel", "forgetit"]
     /// What is said around a no without being more of it.
-    private static let filler = ["那就", "还是", "it", "吧", "了", "啊", "呀", "那", "嗯", "哦"]
+    private static let filler = ["那就", "还是", "it", "吧", "了", "啊", "呀", "那", "嗯", "哦", "的"]
 
     /// The longer of two that begin alike comes first.
     private static let yes = [

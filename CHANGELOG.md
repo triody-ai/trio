@@ -11,21 +11,58 @@ edits it where it stands, what is added written in and what is taken out
 struck through, and while it goes the card shows how far it has got. It goes to a new Claude Code
 session in the background, with the words you said. The notch shows the
 sessions taco began, a dot and a row each, and under a session at work
-the tool it is using now; taco knows the same and says it when asked. The
+the tool it is using now; while one works the notch widens around it, its
+name on one side and the tool, what it is used on and how far it has got
+on the other; taco knows the same and says it when asked. The
 notch answers a session's question where it is, and goes to a session
 when its row is clicked. When
 one stops the notch lights up, and Tab has taco say what came of it, in
-the voice and on the line of the conversation. `island/scripts/dmg.sh`
-makes a
-disk image of it for both kinds of Mac. The first time it is opened a
+the voice and on the line of the conversation; at the row's end two keys
+say so, `tab` Hear it and `hold` See it, the second filling while Tab is held. A session clicked opens in
+a window of taco's, to be read as it goes: what was asked, what Claude
+Code said in its Markdown (tables, lists, quotes, code), the tools it
+used between, the commands run in it. What a session asks is answered
+there with all of it to read: the whole command, the edit, the plan, the
+questions with their answers to choose; yes, yes and don't ask again, or
+no and what to do instead. A slash lists the commands the session takes,
+and Terminal (⌘T, or a right-click on a session) opens it in Claude Code. The notch widens the moment the Mac
+hears a voice (a voice, as the Mac tells it from keys being struck) and
+comes down with taco's answer. Under a mouse the notch lists the newest
+three sessions (as many as Settings says) and any that asks; the rest are
+folded into a line. What
+is next is typed or said into the session's window, and goes to the
+session. A job not yet heard stays done until it is, and taco, told
+what came of it the moment it stopped, knows when asked. Tab held shows
+it as well: Claude Code makes a short animation of what came of each job
+as it stops, and the job is done on the notch once it is made; the notch
+swells under a held Tab, the card is made ready, unseen, while the key is
+down, and it pours out of the notch as a
+window comes out of the Dock, with the session beside it to go on with.
+After three minutes with nothing said to it (Settings: up to half an hour,
+or never), and no job it handed over still to be told, taco hangs up and
+sleeps, its ring grey and breathing, and wakes to "taco taco", heard on
+the Mac alone by Apple's on-device recognition; what came of a job can be
+said only on the line that took it, so that line is kept for it. The
+notch opens from its centre under a mouse. Turned on, taco asks for what
+it lacks (the keychain, the microphone, Speech Recognition) rather than
+only saying so, and three bars by its switch say how quickly MOSS-Live
+answers; an account out of credit is said, with the way to top it up,
+rather than dialled again every three seconds.
+A session that asks leave is answered out loud, with a yes or a no.
+A job that is done is sent to someone as a picture from its window (Share):
+what was said out loud, what Claude Code did, and what came of it.
+taco is seal red, as Triody's mark is, or pine green.
+`island/scripts/dmg.sh` makes a disk image of it for both kinds of Mac. The first time it is opened a
 window asks for what it needs, a page each: the microphone, a key for
 MOSS-Live (which it speaks through for now; the key is asked of MOSS-Live
 and then kept in the keychain), and a place in Claude Code, which it
 takes as a plugin Claude Code installs itself. The line to the model is
 closed while taco is off (the ring in the notch, Triody's mark set
 turning, is the switch), while the Mac sleeps, and while the screen is
-locked. After the first run the window is taco's home: how it stands,
-its jobs, where they go, and its settings.
+locked. The first run ends on a job of your own:
+its last page suggests one, and follows it from what you say to what
+taco says came of it. After the first run the window is taco's home: how
+it stands, its jobs, where they go, and its settings.
 
 MiniCPM-o 4.5 is served as a call: `cesium serve openbmb/MiniCPM-o-4_5`,
 behind `/v1/realtime` and `/v1/realtime/calls`. The microphone is heard a

@@ -105,10 +105,11 @@ public enum Say: Equatable, Sendable {
     case session(prompt: String, names: [String], knows: String)
     /// Something more it is to know.
     case know(String)
-    /// Something that happened to a job, for it to go by and not to speak of.
-    case note(job: String, String)
+    /// Something that happened to a job, for it to go by and not to speak of.  A job of an earlier
+    /// line is none of this line's model's: what is said of it is said of the session (`nil`).
+    case note(job: String?, String)
     /// What came of a job, for it to say: that Claude Code did it, or that it could not be given.
-    case result(job: String, String, done: Bool)
+    case result(job: String?, String, done: Bool)
     /// A job it offered is not wanted.
     case cancel(job: String)
     case media
@@ -132,10 +133,10 @@ public enum Say: Equatable, Sendable {
         case .know(let more):
             object = ["action": "session.instructions.append", "content": more]
         case .note(let job, let fact):
-            object = ["action": "session.thinking.append", "event_id": UUID().uuidString, "delegation_id": job, "content": fact, "status": "in_progress"]
+            object = ["action": "session.thinking.append", "event_id": UUID().uuidString, "delegation_id": job ?? NSNull(), "content": fact, "status": "in_progress"]
         case .result(let job, let result, let done):
             object = [
-                "action": "session.commentary.append", "event_id": UUID().uuidString, "delegation_id": job,
+                "action": "session.commentary.append", "event_id": UUID().uuidString, "delegation_id": job ?? NSNull(),
                 "content": String(result.prefix(Say.most)), "status": done ? "completed" : "failed",
             ]
         case .cancel(let job):

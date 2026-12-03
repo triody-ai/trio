@@ -61,6 +61,22 @@ extension Call {
         #expect(!call.speaking)
     }
 
+    @Test func whatIsHeardIsAnsweredOnlyOnceTacoSaysSomething() {
+        var call = open()
+        _ = call.take(.transcript("今天星期几？"), at: 1)
+        #expect(call.talking && !call.replied)
+        _ = call.take(.began(first), at: 2)
+        _ = call.take(.saying(first, ""), at: 2)
+        #expect(!call.replied)
+        _ = call.take(.saying(first, "星期四。"), at: 2)
+        #expect(call.replied)
+        // Said over, it is still a conversation that has been answered.
+        _ = call.take(.hearing("那明天呢"), at: 3)
+        #expect(call.replied && call.said.isEmpty)
+        _ = call.tick(at: 3 + call.attention + 4)
+        #expect(!call.talking && !call.replied)
+    }
+
     @Test func theConversationLeavesTheNotchAWhileAfterTheLastWord() {
         var call = open()
         _ = call.take(.transcript("今天星期几？"), at: 1)
@@ -261,6 +277,26 @@ extension Call {
         #expect(!call.reports("34885e0d") && call.report("34885e0d", "again", at: 302) == [])
     }
 
+    @Test func aJobOfferedOnALineThatClosedIsKnownOnTheNextAndNotSaid() {
+        let before = gone()
+        #expect(before.owed == ["34885e0d"] && before.held == ["34885e0d"])
+        // The line closed anyway, and was dialled again: the model of the new line never named the
+        // job, and MOSS-Live cannot say what came of a job it has no name for.
+        var call = Call(knows: "s1 · life-os · notes", carried: before.owed)
+        _ = call.take(.attached, at: 0)
+        _ = call.take(.updated, at: 0)
+        #expect(call.held.isEmpty && !call.reports("34885e0d"))
+        #expect(call.progress("34885e0d", "做完了") == [.say(.note(job: nil, "做完了"))])
+        #expect(call.report("34885e0d", "四十一个全过", at: 300) == [])
+    }
+
+    @Test func theLineIsHeldUntilWhatCameOfItsJobIsSaid() {
+        var call = gone()
+        #expect(call.held == ["34885e0d"])
+        _ = call.report("34885e0d", "四十一个全过", at: 300)
+        #expect(call.held.isEmpty)
+    }
+
     @Test func aJobThatDidNotGoIsSaidAtOnceAndCanBeOfferedAgain() {
         var call = offered()
         _ = call.send(at: 5)
@@ -341,6 +377,30 @@ extension Call {
             #expect(object["action"] as? String == action && object["status"] as? String == status)
             #expect(object["delegation_id"] as? String == "dlg_1")
             #expect((object["content"] as? String ?? "").count <= 2000 && object["event_id"] is String)
+        }
+        // A job of an earlier line is said of the session as a whole.
+        let object = try #require(JSONSerialization.jsonObject(with: Data(Say.result(job: nil, "done", done: true).text.utf8)) as? [String: Any])
+        #expect(object["delegation_id"] is NSNull)
+    }
+}
+
+/// What is said to a question Claude Code asks, while the notch shows it.
+@Suite struct Answering {
+    @Test func aWordThatMeansYesAllows() {
+        for yes in ["可以", "可以的", "好", "好吧", "行", "允许", "OK", "yes, go ahead", "Sure."] {
+            #expect(Call.answers(yes) == true, "\(yes)")
+        }
+    }
+
+    @Test func aWordThatMeansNoRefuses() {
+        for no in ["不行", "不可以", "别", "拒绝", "算了吧", "No.", "nope"] {
+            #expect(Call.answers(no) == false, "\(no)")
+        }
+    }
+
+    @Test func aSoundOrASentenceIsNoAnswer() {
+        for neither in ["嗯", "啊", "可以帮我看看测试吗", "好像不太对", "no idea", "不好说", ""] {
+            #expect(Call.answers(neither) == nil, "\(neither)")
         }
     }
 }

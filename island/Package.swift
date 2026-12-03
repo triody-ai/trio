@@ -23,5 +23,6 @@ let package = Package(
         .testTarget(name: "HandTests", dependencies: ["Hand", "Sessions"]),
         .testTarget(name: "FaceTests", dependencies: ["Face", "Sessions"]),
         .testTarget(name: "MossTests", dependencies: ["Moss"]),
+        .testTarget(name: "EarTests", dependencies: ["Ear"]),
     ]
 )

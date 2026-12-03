@@ -4,7 +4,8 @@ import Foundation
 ///
 /// Two things write it and nothing else does: what Claude Code lists (`seed`), and what its hooks say
 /// as it happens (`take`).  The listing alone is enough to see a session work and stop; the hooks
-/// add what it asks, its steps and its last words.
+/// add what it asks, its steps and its last words.  A session that has stopped may yet be held at
+/// work (`hold`) while taco makes something of what it did.
 public struct Table: Equatable, Sendable {
     public private(set) var rows: [Row] = []
 
@@ -21,7 +22,7 @@ public struct Table: Equatable, Sendable {
         rows = listed.map { new in
             guard let old = self[new.id] else { return new }
             var row = new
-            (row.step, row.said, row.doing, row.used) = (old.step, old.said, old.doing, old.used)
+            (row.step, row.said, row.doing, row.used, row.at) = (old.step, old.said, old.doing, old.used, max(old.at, new.at))
             switch (old.phase, new.phase) {
             case (.asking(let ask), .working) where !ask.id.isEmpty, (.asking(let ask), .asking) where !ask.id.isEmpty:
                 row.phase = .asking(ask)  // a hook is waiting for this answer; the listing knows of none
@@ -39,6 +40,7 @@ public struct Table: Equatable, Sendable {
     public mutating func take(_ event: Event) -> Row? {
         let i = rows.firstIndex { $0.id == event.session } ?? open(event)
         if let title = event.title { rows[i].name = title }
+        rows[i].at = max(rows[i].at, event.at)
         switch event.kind {
         case .started:
             break
@@ -53,7 +55,7 @@ public struct Table: Equatable, Sendable {
             // A session whose hooks tell only of what is done is doing what it did last.
             (rows[i].phase, rows[i].doing, rows[i].used) = (.working, Doing(tool: event.tool ?? "", what: event.what ?? ""), rows[i].used + 1)
         case .asked:
-            rows[i].phase = .asking(Ask(id: event.id, tool: event.tool ?? "", what: event.what ?? ""))
+            rows[i].phase = .asking(Ask(id: event.id, tool: event.tool ?? "", what: event.what ?? "", input: event.input, offers: event.offers))
         case .taskCreated:
             rows[i].step = Step(done: rows[i].step?.done ?? 0, of: (rows[i].step?.of ?? 0) + 1)
         case .taskCompleted:
@@ -65,6 +67,22 @@ public struct Table: Equatable, Sendable {
             return nil
         }
         return rows[i]
+    }
+
+    /// Sessions that have stopped, held at work, on what is being made of them, until it is made:
+    /// a job is done when what came of it can be shown.  Held again after every change, they stay
+    /// held whatever the listing or a hook says, and are done the first change they are not.
+    public mutating func hold(_ ids: Set<String>, doing: Doing) {
+        for i in rows.indices where ids.contains(rows[i].id) && rows[i].phase == .done {
+            (rows[i].phase, rows[i].doing) = (.working, doing)
+        }
+    }
+
+    /// A session held at work on `doing` is let stop.  One that has been given more to do since is
+    /// at work on that, and goes on.
+    public mutating func release(_ id: String, from doing: Doing) {
+        guard let i = rows.firstIndex(where: { $0.id == id }), rows[i].phase == .working, rows[i].doing == doing else { return }
+        (rows[i].phase, rows[i].doing) = (.done, nil)
     }
 
     /// What a session asked was answered, either way: it goes on.

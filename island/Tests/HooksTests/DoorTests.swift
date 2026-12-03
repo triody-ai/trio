@@ -92,6 +92,24 @@ private func carry(_ said: Data, to path: String) async -> Data {
         #expect(deny?["hookSpecificOutput"]?["decision"] as? [String: String] == ["behavior": "deny", "message": "no"])
     }
 
+    /// A yes that keeps what was offered gives it back as Claude Code offered it; answers to
+    /// questions are the tool's input with the answers in it.
+    @Test func aReplyIsWhatClaudeCodeReads() throws {
+        func decision(_ answer: Answer) throws -> [String: Any]? {
+            (try JSONSerialization.jsonObject(with: answer.hook) as? [String: [String: Any]])?["hookSpecificOutput"]?["decision"] as? [String: Any]
+        }
+        let offers = try JSONSerialization.data(withJSONObject: [["type": "setMode", "mode": "acceptEdits", "destination": "session"]])
+        let plan = Ask(id: "e", tool: "ExitPlanMode", what: "", input: Data(#"{"plan":"p"}"#.utf8), offers: offers)
+        #expect(plan.offer == "accept edits from now on")
+        let always = try decision(Answer(.always, to: plan))
+        #expect(always?["behavior"] as? String == "allow")
+        #expect((always?["updatedPermissions"] as? [[String: String]])?.first?["mode"] == "acceptEdits")
+        let asked = Ask(id: "e", tool: "AskUserQuestion", what: "", input: Data(#"{"questions":[{"question":"Which?","options":[]}]}"#.utf8))
+        let answered = try decision(Answer(.answers(["Which?": "This one"]), to: asked))
+        #expect((answered?["updatedInput"] as? [String: Any])?["answers"] as? [String: String] == ["Which?": "This one"])
+        #expect(try decision(Answer(.no("do it in Rust"), to: asked))?["message"] as? String == "do it in Rust")
+    }
+
     @Test func theSettingsRunTheBridgeAndLetAnAskWait() throws {
         let settings = try JSONSerialization.jsonObject(with: hookSettings(bridge: "/Apps/it's/taco-hook")) as? [String: [String: [[String: Any]]]]
         let hooks = try #require(settings?["hooks"])

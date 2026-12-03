@@ -12,7 +12,7 @@ struct Dot: View {
 
     private var color: Color {
         switch phase {
-        case .working: tick % 12 < 6 ? Ink.pine : Ink.pine2
+        case .working: tick % 12 < 6 ? Ink.accent : Ink.accent2
         case .asking: tick % 6 < 3 ? Ink.seal : Ink.wash1
         case .done: Ink.ink
         case .idle: Ink.wash2
@@ -26,12 +26,12 @@ struct Glyph: View {
     let tick: Int
 
     var body: some View {
-        Pixels(rows: rows, palette: ["#": color, "-": Ink.pine2])
+        Pixels(rows: rows, palette: ["#": color, "-": Ink.accent2])
     }
 
     private var color: Color {
         switch phase {
-        case .working: Ink.pine
+        case .working: Ink.accent
         case .asking: Ink.seal
         case .done: Ink.ink
         case .idle: Ink.wash2

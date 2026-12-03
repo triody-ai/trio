@@ -30,7 +30,7 @@ public final class Window: NSObject, NSWindowDelegate {
     }
 
     public func windowWillClose(_ notification: Notification) {
-        NSApp.setActivationPolicy(.accessory)
+        Pane.closing(notification.object as? NSWindow)
     }
 
     private func make() -> NSWindow {

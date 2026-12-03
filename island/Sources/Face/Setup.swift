@@ -22,13 +22,14 @@ public enum Standing: Equatable, Sendable {
     case absent
 }
 
-/// The first run, a stage at a time.
+/// The first run, a stage at a time: what taco needs, each of them had before the next is asked
+/// for, so that taco works when it is over; then how it is used, shown; then used, once.
 public enum Stage: Int, Sendable, CaseIterable {
-    case hello, microphone, voice, claude, ready
+    case hello, microphone, voice, claude, lesson, ready
 
     var need: Need? {
         switch self {
-        case .hello, .ready: nil
+        case .hello, .lesson, .ready: nil
         case .microphone: .microphone
         case .voice: .voice
         case .claude: .claude
@@ -40,6 +41,20 @@ public enum Stage: Int, Sendable, CaseIterable {
     public func next(_ standing: [Need: Standing]) -> Stage {
         Stage.allCases.first { stage in stage.rawValue > rawValue && stage.need.map { standing[$0] != .met } ?? true } ?? .ready
     }
+}
+
+/// The first job, as the last page of the first run follows it: taco is learnt by using it once,
+/// on something real, and the page says where that one job has got to.
+public enum First: Equatable, Sendable {
+    /// Nothing has been asked for yet.
+    case asking
+    /// It is on a card under the notch, for Tab.
+    case offered
+    /// Claude Code has it; what it is doing, in a line, once it says.
+    case working(String)
+    /// It is done, and Tab has taco say what came of it.
+    case done
+    case told
 }
 
 /// Somewhere a person is sent for what taco cannot give.
@@ -61,8 +76,14 @@ public enum Wish: Equatable, Sendable {
     case key(String)
     case forget
     case claude(Bool)
+    /// Claude Code is looked for again: a person has installed it since.
+    case find
     case login(Bool)
     case sounds(Bool)
+    case shown(Int)
+    case sleep(Double?)
+    /// Where hearing taco's name on this Mac was refused, the way to where it is given.
+    case wake
     /// taco is turned on, or off.
     case turn(Bool)
     case site(Site)
@@ -70,10 +91,14 @@ public enum Wish: Equatable, Sendable {
     case welcomed
     /// A person wants to be where a job of taco's is.
     case open(Row)
+    /// Where Claude Code itself shows it: a terminal.
+    case terminal(Row)
     /// Jobs no project is named for go to this folder from now on.
     case usual(String)
     /// What taco heard, said and did, as it wrote it down.
     case log
+    /// taco is drawn in this colour from now on.
+    case theme(Theme)
     case quit
 }
 
@@ -102,13 +127,21 @@ public final class Setup: ObservableObject {
     @Published public var voice: Voice = .listening
     /// taco heard something: the first run has shown that it does.
     @Published public var heard = false
-    /// Why taco does not hear; nil while it does.
+    @Published public var first = First.asking
+    /// Why taco does not hear; nil while it does.  And how the line to the model is.
     @Published public var silence: Silence? = .off
+    @Published public var health = Health()
     /// A project a job could go to, for an example of what to say.
     @Published public var place: String?
     /// Whether taco opens at login; nil where it cannot, because it is not run as an app.
     @Published public var login: Bool?
     @Published public var sounds = true
+    /// How many sessions the notch lists under a mouse before it folds the rest.
+    @Published public var shown = Scene.shown
+    /// How long taco waits, with nothing said to it, before it sleeps; nil for never.  And whether
+    /// it can be woken by its name: it sleeps only where it can.
+    @Published public var sleep: Double? = 180
+    @Published public var wake = Standing.unmet
     /// The sessions taco began for its jobs, newest first.
     @Published public var jobs: [Row] = []
     /// Where a job can go, and where one that names no project goes.
@@ -116,6 +149,9 @@ public final class Setup: ObservableObject {
     @Published public var usual: String?
     /// The page the window is at.
     @Published public var room: Room = .home
+    @Published public var theme = Theme.seal {
+        didSet { Ink.theme = theme }
+    }
     public var version = ""
     public var wish: (Wish) -> Void = { _ in }
 
@@ -157,14 +193,18 @@ struct Page: Equatable {
     struct Step: Equatable {
         let label: String
         let words: String
+        var state = State.now
+
+        enum State: Equatable {
+            case past, now, later
+        }
     }
     /// Nil while what was asked for is awaited.
     var main: Act?
     var waiting: String?
     var other: [Act] = []
 
-    init(_ stage: Stage, standing: [Need: Standing], heard: Bool = false, login: Bool = false, place: String? = nil) {
-        let not = Act(label: "Not Now", deed: .next)
+    init(_ stage: Stage, standing: [Need: Standing], heard: Bool = false, first: First = .asking, login: Bool = false, place: String? = nil) {
         switch (stage, stage.need.flatMap { standing[$0] } ?? .unmet) {
         case (.hello, _):
             title = "taco"
@@ -180,13 +220,11 @@ struct Page: Equatable {
             words = "taco hears through your Mac\u{2019}s microphone. Click the ring in the notch, and the microphone closes."
             trouble = why
             main = Act(label: "Open System Settings", deed: .wish(.microphone))
-            other = [not]
         case (.microphone, let standing):
             title = "It listens while it\u{2019}s on"
             words = "taco hears through your Mac\u{2019}s microphone. Click the ring in the notch, and the microphone closes."
             main = standing == .asking ? nil : Act(label: "Allow Microphone", deed: .wish(.microphone))
             waiting = "Waiting for your answer\u{2026}"
-            other = [not]
 
         case (.voice, let standing):
             title = "Give it a voice"
@@ -196,12 +234,12 @@ struct Page: Equatable {
             if case .refused(let why) = standing { trouble = why }
             main = standing == .asking ? nil : Act(label: "Continue", deed: .key)
             waiting = "Asking MOSS-Live\u{2026}"
-            other = [Act(label: "Get a Key", deed: .wish(.site(.moss))), not]
+            other = [Act(label: "Get a Key", deed: .wish(.site(.moss)))]
 
         case (.claude, .absent):
             title = "Claude Code isn\u{2019}t here yet"
-            words = "taco hands its work to Claude Code. Install it, and taco will find it the next time it opens."
-            main = Act(label: "Continue", deed: .next)
+            words = "taco hands its work to Claude Code. Install it, then come back here."
+            main = Act(label: "Check Again", deed: .wish(.find))
             other = [Act(label: "Get Claude Code", deed: .wish(.site(.claude)))]
         case (.claude, let standing):
             title = "Bring in Claude Code"
@@ -209,23 +247,56 @@ struct Page: Equatable {
             if case .refused(let why) = standing { trouble = why }
             main = standing == .asking ? nil : Act(label: "Connect Claude Code", deed: .wish(.claude(true)))
             waiting = "Asking Claude Code\u{2026}"
-            other = [not]
+
+        case (.lesson, _):
+            // The lesson is drawn by itself (`Lesson`); the page is its buttons.
+            title = "How it works"
+            words = ""
+            main = Act(label: "Continue", deed: .next)
 
         case (.ready, _):
-            if standing[.voice] != .met {
-                title = "taco is in the notch"
-                words = "Hover over it to see your Claude Code sessions. Give it a voice any time: open taco again, and its settings appear."
-            } else {
-                title = heard ? "It heard you" : "Just say it"
-                words = heard ? "Go on: ask for something it can\u{2019}t do by itself." : "There is no name to call and no key to hold. taco is on: say what you want done."
-                steps = [
-                    Step(label: "SAY", words: "\u{201C}The tests in \(place ?? "my project") are failing. Take a look.\u{201D}"),
-                    Step(label: "TAB", words: "The job appears under the notch, and where it will go. Tab sends it, Esc drops it; say more to change it."),
-                    Step(label: "HEAR", words: "When Claude Code is done, the notch lights up. Tab again, and taco tells you what came of it."),
-                ]
+            // What the lesson showed, done for real: the page follows a person's first job from
+            // what is said to what came of it, and is over when taco has said so.
+            let beat: Int
+            var doing = ""
+            switch first {
+            case .asking:
+                beat = 0
+                title = heard ? "It heard you" : "Try it now"
+                words = heard
+                    ? "Now ask for something it can\u{2019}t do by itself."
+                    : "There is no name to call and no key to hold. Say it out loud, as you would to a person."
+            case .offered:
+                beat = 1
+                title = "Look up"
+                words = "Your job is under the notch, with where it will go. Press Tab to send it. Say more, and it changes."
+            case .working(let now):
+                beat = 2
+                doing = now
+                title = "Claude Code has it"
+                words = "Go back to what you were doing. The notch lights up when it\u{2019}s done."
+            case .done:
+                beat = 2
+                title = "It\u{2019}s done"
+                words = "Press Tab, and taco tells you what came of it."
+            case .told:
+                beat = 3
+                title = "That\u{2019}s taco"
+                words = "Ask for anything, from anywhere, while it\u{2019}s on. Hover over the notch to see every session."
             }
+            let state = { (at: Int) -> Step.State in at < beat ? .past : at == beat ? .now : .later }
+            steps = [
+                Step(label: "SAY", words: "\u{201C}What did I get done in \(place ?? "my project") this week?\u{201D}", state: state(0)),
+                Step(label: "TAB", words: "Send it from the card under the notch.", state: state(1)),
+                Step(label: "HEAR", words: doing.isEmpty ? "taco tells you what came of it." : doing, state: state(2)),
+            ]
             self.login = login
-            main = Act(label: "Done", deed: .done)
+            if beat == 3 {
+                main = Act(label: "Done", deed: .done)
+            } else {
+                waiting = ""
+                other = [Act(label: "Skip", deed: .done)]
+            }
         }
     }
 }

@@ -30,6 +30,19 @@ private func fake(saying said: String, status: Int = 0) throws -> (Claude, calls
         #expect(Claude.arguments(brief) == ["--resume", "aaa", "--bg", brief.text, "--name", "tidy the notes"])
     }
 
+    @Test func whatIsTypedIntoASessionGoesAsItWasTypedUnderTheNameItHas() {
+        let brief = Brief(task: "也看看明天的", to: .after("aaa", in: "/w"), typed: true)
+        #expect(brief.text == "也看看明天的")
+        #expect(Claude.arguments(brief) == ["--resume", "aaa", "--bg", "也看看明天的"])
+        // And it reads back as what was asked.
+        #expect(Transcript.asked(brief.text) == "也看看明天的")
+    }
+
+    @Test func aJobHandedOverByVoiceReadsBackAsTheJob() {
+        let brief = Brief(task: "看看 cesium 的测试为什么挂了", said: ["cesium 的测试挂了帮我看看"], to: .new(in: "/w"))
+        #expect(Transcript.asked(brief.text) == "看看 cesium 的测试为什么挂了")
+    }
+
     @Test func aNewSessionIsNamedForTheStartOfItsTask() {
         let task = String(repeating: "整理会议纪要", count: 10)
         let brief = Brief(task: task, to: .new(in: "/w"))
@@ -93,7 +106,7 @@ private func fake(saying said: String, status: Int = 0) throws -> (Claude, calls
             """
         #expect(
             try Claude.rows(listed: Data(listed.utf8)) == [
-                Row(id: "0de957a7", name: "design", cwd: "/Users/k/life-os", kind: .interactive, phase: .idle, pid: 1),
+                Row(id: "0de957a7", name: "design", cwd: "/Users/k/life-os", kind: .interactive, phase: .idle, pid: 1, at: 0.001),
                 Row(id: "34885e0d-3a44", name: "tidy", cwd: "/Users/k/cesium", kind: .background, phase: .working, pid: 2),
                 Row(id: "9f", name: "research", cwd: "/Users/k/research", kind: .background, phase: .asking(Ask(id: "", tool: "", what: "permission to run rm"))),
             ])
@@ -184,5 +197,85 @@ private func fake(saying said: String, status: Int = 0) throws -> (Claude, calls
         let used = ["/Users/k/gone": nil, "/Users/k/old": Date(timeIntervalSince1970: 1), "/Users/k/new": Date(timeIntervalSince1970: 2)]
         #expect(Claude.folders(config: Data(config.utf8), home: "/Users/k") { used[$0] ?? .distantPast } == ["/Users/k/new", "/Users/k/old"])
         #expect(Claude.folders(config: Data("not json".utf8), home: "/Users/k") { _ in .distantPast } == [])
+    }
+}
+
+/// What came of a job, drawn apart from it.
+@Suite struct Drawings {
+    private let row = Row(id: "s", name: "看看这周", cwd: "/Users/a/cesium", phase: .done, said: "这周修了两个测试。")
+
+    @Test func thePageIsWhatWasAnsweredMadeUnableToReachAnything() throws {
+        let page = "<!doctype html><html><head><title>t</title></head><body><svg></svg></body></html>"
+        let (claude, calls) = try fake(saying: "Here it is:\n```html\n\(page)\n```\nEnjoy.")
+        let drawn = try claude.draw(row, said: [.you("这周做了什么？")], accent: "#d95a41", tint: "#3d241f")
+        #expect(drawn.hasPrefix("<!doctype html><html><head><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none';"))
+        #expect(drawn.hasSuffix("</body></html>"))
+        // Asked with nothing to use, nothing to tell, and nothing kept, nowhere near the project.
+        let called = try String(contentsOf: calls, encoding: .utf8)
+        #expect(!called.hasPrefix("/Users/a/cesium"))
+        for each in ["-p", "--tools", "--no-session-persistence", #"{"disableAllHooks":true}"#, "--system-prompt"] {
+            #expect(called.contains("\n\(each)\n"), "\(each)")
+        }
+        #expect(called.contains("#d95a41"))
+    }
+
+    @Test func anAnswerWithNoPageInItIsNoCard() throws {
+        let (claude, _) = try fake(saying: "I can't draw that.")
+        #expect(throws: Claude.Refused.self) { try claude.draw(row, said: [], accent: "#d95a41", tint: "#3d241f") }
+        #expect(Drawing.page(in: "<html><body>no end") == nil)
+    }
+
+    @Test func thePolicyGoesFirstWhereverThePageBegins() {
+        let policy = Drawing.policy
+        #expect(Drawing.page(in: "<html lang=\"zh\"><body>x</body></html>") == "<html lang=\"zh\">\(policy)<body>x</body></html>")
+        #expect(Drawing.page(in: "<!DOCTYPE html><header>x</header></html>") == "<!DOCTYPE html>\(policy)<header>x</header></html>")
+    }
+
+    @Test func theOneWhoDrawsIsToldTheJobFromItsEnd() {
+        let said: [Said] = [.you("这周做了什么？"), .tools([Doing(tool: "Bash", what: "git log")], failed: 1)]
+            + (0..<50).map { .claude("一段很长的话 \($0) " + String(repeating: "字", count: 400)) }
+        let prompt = Drawing.prompt(row: row, said: said)
+        #expect(prompt.contains("这周做了什么？"))
+        #expect(prompt.contains("1 tools used, 1 of them failed."))
+        #expect(prompt.contains("这周修了两个测试。"))
+        // What was said last is kept; what does not fit before it is left out, and said to be.
+        #expect(prompt.contains("一段很长的话 49"))
+        #expect(!prompt.contains("一段很长的话 0 "))
+        #expect(prompt.contains("left out"))
+    }
+}
+
+@Suite struct Commands {
+    @Test func theFieldsAtTheHeadOfAFileAreRead() {
+        let text = "---\nname: gen-plan\ndescription: \"Generate a plan\"\nlong: >\n  folded onto\n  two lines\nuser-invocable: false\n---\n# body"
+        #expect(Claude.front(text) == ["name": "gen-plan", "description": "Generate a plan", "long": "folded onto two lines", "user-invocable": "false"])
+        #expect(Claude.front("# no head") == [:])
+    }
+
+    @Test func commandsAndSkillsAreFoundWhereClaudeCodeKeepsThem() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("taco-commands-\(UUID().uuidString)").path
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let files = [
+            "commands/ship.md": "---\ndescription: Ship it\n---\nbody",
+            "commands/git/sync.md": "no head",
+            "skills/notes/SKILL.md": "---\nname: notes\ndescription: Take notes\n---",
+            "skills/hidden/SKILL.md": "---\nname: hidden\nuser-invocable: false\n---",
+        ]
+        for (path, text) in files {
+            try FileManager.default.createDirectory(atPath: root + "/" + (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            try text.write(toFile: root + "/" + path, atomically: true, encoding: .utf8)
+        }
+        #expect(Set(Claude.commands(at: root + "/commands")) == [Command(name: "ship", about: "Ship it"), Command(name: "git:sync", about: "")])
+        #expect(Claude.skills(at: root + "/skills") == [Command(name: "notes", about: "Take notes")])
+    }
+
+    @Test func aSlashListsWhatItCouldBeginTheBegunFirst() {
+        let all = [Command(name: "compact", about: ""), Command(name: "context", about: ""), Command(name: "humanize:gen-plan", about: ""), Command(name: "recap", about: "")]
+        #expect(Command.matching("/co", in: all).map(\.name) == ["compact", "context"])
+        #expect(Command.matching("/gen", in: all).map(\.name) == ["humanize:gen-plan"])
+        #expect(Command.matching("/ca", in: all).map(\.name) == ["recap"])
+        #expect(Command.matching("/", in: all).count == 4)
+        #expect(Command.matching("/compact now", in: all).isEmpty)
+        #expect(Command.matching("compact", in: all).isEmpty)
     }
 }

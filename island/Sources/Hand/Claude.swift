@@ -104,10 +104,28 @@ public struct Claude: Sendable {
         return id
     }
 
+    /// What came of a session, drawn as a page (`Drawing`).  It is asked of Claude Code apart from
+    /// the session, with no tools, no hooks and nothing kept: it reads and writes nothing, and no
+    /// notch sees it asked.  It takes as long as the model takes to write a page, a minute or so.
+    public func draw(_ row: Row, said: [Said], accent: String, tint: String) throws -> String {
+        let answer = try run(Claude.drawing(accent: accent, tint: tint), input: Drawing.prompt(row: row, said: said), in: NSTemporaryDirectory(), within: 240)
+        guard let page = Drawing.page(in: answer) else { throw Refused(description: "no page in what was answered: \(answer.prefix(200))") }
+        return page
+    }
+
+    static func drawing(accent: String, tint: String) -> [String] {
+        [
+            "-p", "--model", "opus", "--effort", "low", "--tools", "", "--no-session-persistence", "--output-format", "text",
+            "--settings", #"{"disableAllHooks":true}"#, "--system-prompt", Drawing.manner(accent: accent, tint: tint),
+        ]
+    }
+
     static func arguments(_ brief: Brief, plugin: String? = nil) -> [String] {
         var session: [String] = []
         if case .after(let id, _) = brief.to { session = ["--resume", id] }
-        return session + ["--bg", brief.text, "--name", String(brief.task.prefix(40))] + (plugin.map { ["--plugin-dir", $0] } ?? [])
+        // What is typed into a session goes on with it, under the name it has.
+        let name = brief.typed ? [] : ["--name", String(brief.task.prefix(40))]
+        return session + ["--bg", brief.text] + name + (plugin.map { ["--plugin-dir", $0] } ?? [])
     }
 
     /// The folders Claude Code has worked in and trusts, the one worked in last first: where a
@@ -123,9 +141,7 @@ public struct Claude: Sendable {
         return Claude.folders(config: config, home: home) { folder in
             var isDirectory: ObjCBool = false
             guard FileManager.default.fileExists(atPath: folder, isDirectory: &isDirectory), isDirectory.boolValue else { return nil }
-            // Claude Code keeps a folder's sessions under the folder's path, written without what a file's name cannot have.
-            let name = String(folder.map { $0.isASCII && ($0.isLetter || $0.isNumber) ? $0 : "-" })
-            return (try? FileManager.default.attributesOfItem(atPath: sessions + name))?[.modificationDate] as? Date ?? .distantPast
+            return (try? FileManager.default.attributesOfItem(atPath: sessions + Transcript.folder(folder)))?[.modificationDate] as? Date ?? .distantPast
         }
     }
 
@@ -149,10 +165,22 @@ public struct Claude: Sendable {
         return Array(dated.sorted { ($0.1, $1.0) > ($1.1, $0.0) }.map(\.0).prefix(most))
     }
 
+    /// What was said in a session, as far as Claude Code has written it down.  Where a session
+    /// goes on in a copy of itself, the copy is another file: a person reads the one the notch
+    /// shows.
+    public func said(in row: Row) -> [Said] {
+        let environment = environment ?? ProcessInfo.processInfo.environment
+        let config = environment["CLAUDE_CONFIG_DIR"] ?? FileManager.default.homeDirectoryForCurrentUser.path + "/.claude"
+        guard let data = FileManager.default.contents(atPath: Transcript.file(of: row.id, in: row.cwd, config: config)) else { return [] }
+        return Transcript.read(data)
+    }
+
     static func rows(listed: Data) throws -> [Row] {
         struct Listed: Decodable {
             let sessionId: String, cwd: String, kind: String
             let name: String?, status: String?, waitingFor: String?, pid: Int32?
+            /// When it began, in milliseconds since 1970.
+            let startedAt: Double?
         }
         return try JSONDecoder().decode([Listed].self, from: listed).map { session in
             let phase: Phase
@@ -167,22 +195,32 @@ public struct Claude: Sendable {
                 cwd: session.cwd,
                 kind: Kind(rawValue: session.kind) ?? .interactive,
                 phase: phase,
-                pid: session.pid
+                pid: session.pid,
+                at: (session.startedAt ?? 0) / 1000
             )
         }
     }
 
-    private func run(_ arguments: [String], in cwd: String? = nil) throws -> String {
+    private func run(_ arguments: [String], input: String? = nil, in cwd: String? = nil, within seconds: Double? = nil) throws -> String {
         let process = Process()
-        let out = Pipe()
+        let (out, into) = (Pipe(), Pipe())
         process.executableURL = executable
         process.arguments = arguments
         process.environment = environment
         process.currentDirectoryURL = cwd.map { URL(fileURLWithPath: $0) }
-        process.standardInput = FileHandle.nullDevice
+        process.standardInput = input == nil ? FileHandle.nullDevice : into
         process.standardOutput = out
         process.standardError = out
         do { try process.run() } catch { throw Refused(description: "\(executable.path): \(error.localizedDescription)") }
+        if let input {
+            // A `claude` that ends before it has read it all is no reason for taco to end.
+            _ = fcntl(into.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+            DispatchQueue.global().async {
+                try? into.fileHandleForWriting.write(contentsOf: Data(input.utf8))
+                try? into.fileHandleForWriting.close()
+            }
+        }
+        if let seconds { DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { if process.isRunning { process.terminate() } } }
         let said = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         process.waitUntilExit()
         guard process.terminationStatus == 0 else { throw Refused(description: said.trimmingCharacters(in: .whitespacesAndNewlines)) }

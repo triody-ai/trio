@@ -19,7 +19,7 @@ public enum Picture {
                 .shadow(color: .black.opacity(0.3), radius: 12, y: 10)
             Ring(voice: .listening, level: 0, time: 0, cells: 24)
                 .frame(width: 720, height: 720)
-                .shadow(color: Ink.seal.opacity(0.35), radius: 40)
+                .shadow(color: Ink.accent.opacity(0.35), radius: 40)
         }
         .frame(width: 1024, height: 1024)
         let renderer = ImageRenderer(content: icon)
@@ -49,12 +49,38 @@ public enum Picture {
         return renderer.cgImage
     }
 
+    /// A session as its window reads it, as a picture.
+    public static func conversation(_ reading: Reading) -> CGImage? {
+        _ = NSApplication.shared
+        let host = NSHostingView(rootView: Conversation(reading: reading).frame(width: Conversation.size.width, height: Conversation.size.height).environment(\.still, 5))
+        host.safeAreaRegions = []
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: Conversation.size), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        guard let picture = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return nil }
+        host.cacheDisplay(in: host.bounds, to: picture)
+        return picture.cgImage
+    }
+
     /// taco's window at a stage of the first run, or its settings, as a picture.  It is drawn in a
     /// window nobody sees, because its switches and its field are the Mac's own, and only a window
     /// draws those.
     public static func window(_ setup: Setup) -> CGImage? {
+        windowed(Front(setup: setup))
+    }
+
+    /// The lesson as the first run's window shows it, as a beat begins.
+    public static func lesson(at beat: Int) -> CGImage? {
+        let lesson = Lesson()
+        lesson.island.silent = true
+        lesson.begin(beat)
+        return windowed(LessonView(lesson: lesson).padding(32).background(Ink.night).preferredColorScheme(.dark))
+    }
+
+    private static func windowed(_ view: some View) -> CGImage? {
         _ = NSApplication.shared
-        let host = NSHostingView(rootView: Front(setup: setup).environment(\.still, 5))
+        let host = NSHostingView(rootView: view.environment(\.still, 5))
         host.safeAreaRegions = []
         let window = NSWindow(contentRect: CGRect(origin: .zero, size: host.fittingSize), styleMask: [.borderless], backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: .darkAqua)
