@@ -485,6 +485,10 @@ async def duplex_out(wire, call: Session, duplex, speak) -> None:
     """What the model says on a call, to the client as it comes: its audio (`speak`), and its words."""
     text, audio = call.pipeline.outputs[0].name, _audio(call.pipeline)
     word = duplex.words()
+    # A model that answers the microphone a unit at a time (MiniCPM-o: a second) may say when each unit is
+    # answered, as SGLang-Omni's `sglang.unit.done` does: what a client times the server by when the model
+    # listens and says nothing.  The unit is the server's, counted from the silence `audio_start_ms` put first.
+    units = duplex.units() if hasattr(duplex, "units") else None
     try:
         async for e in call:
             if e.kind == "output":
@@ -496,6 +500,10 @@ async def duplex_out(wire, call: Session, duplex, speak) -> None:
                         await wire.send_text(
                             json.dumps({"type": "response.output_audio_transcript.delta", "delta": said})
                         )
+                if units is not None:
+                    kind = "audio" if e.stream == audio else "text" if e.stream == text else None
+                    for k in units(kind, e.data) if kind else ():
+                        await wire.send_text(json.dumps({"type": "cesium.unit.done", "unit": k}))
             elif e.kind == "failed":
                 await wire.send_text(json.dumps(_error("failed", e.reason)))
                 await wire.send_text(json.dumps({"type": "response.done"}))
