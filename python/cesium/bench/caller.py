@@ -355,7 +355,7 @@ def run(a: argparse.Namespace) -> int:
     about, calls = arrivals.load(a.table)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    if any(out.glob("calls-*.jsonl")):
+    if any(out.glob("calls-*.jsonl*")) or (out / "run.json").exists():
         raise SystemExit(f"{out}: already holds a run")
     peak, ends = 0, []
     for c in calls:  # the most calls open at once, were every call let in
@@ -382,7 +382,6 @@ def run(a: argparse.Namespace) -> int:
         "note": dict(kv.split("=", 1) for kv in a.note),
         "started": time.time() + a.lead,
     }
-    (out / "run.json").write_text(json.dumps(meta, indent=1))
     ctx = mp.get_context("spawn")
     procs = [ctx.Process(target=worker, args=(p,)) for p in plans]
     for p in procs:
@@ -391,7 +390,9 @@ def run(a: argparse.Namespace) -> int:
         p.join()
     meta["exit"] = [p.exitcode for p in procs]
     meta["ended"] = time.time()
-    (out / "run.json").write_text(json.dumps(meta, indent=1))
+    # Written once the run is over, and whole: a directory without it is a run that was stopped, not a run.
+    (out / "run.json.tmp").write_text(json.dumps(meta, indent=1))
+    (out / "run.json.tmp").rename(out / "run.json")
     return max(abs(c or 0) for c in meta["exit"])
 
 
