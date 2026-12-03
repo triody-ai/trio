@@ -54,7 +54,7 @@ if [ "${1:-}" = submit ]; then
     mkdir -p "$snap/bench/results" && cp -r "$here/bench/results/personaplex-vs-vllm-omni" "$snap/bench/results/"
     stages=$2
     shift 2
-    cd "$snap" && qsub "$@" -v "REPO=$snap,LINE=${LINE:-a},OUT=$here/bench/results/osdi27/${LINE:-a},STAGES=$stages,GATHER=${GATHER:-},GATE=${GATE:-},CALL_S=${CALL_S:-},CS_SESSIONS=${CS_SESSIONS:-},PHASE_N=${PHASE_N:-},NODOOR_N=${NODOOR_N:-},NODOOR=${NODOOR:-},NODOOR_P=${NODOOR_P:-},NODOOR_R=${NODOOR_R:-},REAL=${REAL:-},REAL_HOLD_N=${REAL_HOLD_N:-},REAL_GREEDY_N=${REAL_GREEDY_N:-},ABLATE=${ABLATE:-},ABLATE_N=${ABLATE_N:-},ABLATE_OPEN_N=${ABLATE_OPEN_N:-},SENSE_N=${SENSE_N:-},SENSE_SCALE=${SENSE_SCALE:-},SENSE_JITTER=${SENSE_JITTER:-},CALIBRATE=${CALIBRATE:-}" scripts/hpc_osdi27.sh
+    cd "$snap" && qsub "$@" -v "REPO=$snap,LINE=${LINE:-a},OUT=$here/bench/results/osdi27/${LINE:-a},STAGES=$stages,GATHER=${GATHER:-},GATE=${GATE:-},CALL_S=${CALL_S:-},CS_SESSIONS=${CS_SESSIONS:-},PHASE_N=${PHASE_N:-},NODOOR_N=${NODOOR_N:-},NODOOR=${NODOOR:-},NODOOR_P=${NODOOR_P:-},NODOOR_R=${NODOOR_R:-},REAL=${REAL:-},REAL_HOLD_N=${REAL_HOLD_N:-},REAL_GREEDY_N=${REAL_GREEDY_N:-},ABLATE=${ABLATE:-},ABLATE_N=${ABLATE_N:-},ABLATE_OPEN_N=${ABLATE_OPEN_N:-},SENSE_N=${SENSE_N:-},SENSE_SCALE=${SENSE_SCALE:-},SENSE_JITTER=${SENSE_JITTER:-},L2LONG_VO_N=${L2LONG_VO_N:-},CS_MEM=${CS_MEM:-},CALIBRATE=${CALIBRATE:-}" scripts/hpc_osdi27.sh
     echo "snapshot $snap"
     exit
 fi
@@ -103,6 +103,7 @@ REAL_HOLD_N=${REAL_HOLD_N:-128 192 224 256 288 320} REAL_GREEDY_N=${REAL_GREEDY_
 ABLATE=${ABLATE:-beat-hold beat-greedy beat-fifo arrival-greedy arrival-hold arrival-window beat-hold-open}
 ABLATE_N=${ABLATE_N:-96 128 160 192} ABLATE_OPEN_N=${ABLATE_OPEN_N:-192 224}
 # `sense`: the door's cost model scaled ($SENSE_SCALE) at $SENSE_N calls, and frames sent up to $SENSE_JITTER ms late at 160.
+L2LONG_VO_N=${L2LONG_VO_N:-32 48 64 80}  # vLLM-Omni's levels of 200 s calls, climbed until one does not hold
 SENSE_N=${SENSE_N:-160 192} SENSE_SCALE=${SENSE_SCALE:-0.7 1.3} SENSE_JITTER=${SENSE_JITTER:-5 10 20}
 RUN=run PHASE=80  # how knee runs a level (`real`: under a steady load), and the phase spread of that load
 CS_TOP=${CS_TOP:-176 192}   # past the 160 of an H100: what a bigger card holds, once each
@@ -335,7 +336,7 @@ stage_l2long_cesium() {  # the door owes every call 240 s: its 200 s, the tail a
 stage_l2long_vllm() {
     local m=http://127.0.0.1:$VO_PORT/metrics h=0 n
     CLIP=$WORK/clip200.wav FRAMES=2500
-    for n in 32 48 64 80; do
+    for n in $L2LONG_VO_N; do
         run l2long vllm-omni "${VOW[@]}" $VO_PID $m $n 1
         held l2long vllm-omni $n 1 && h=$n || break
     done
