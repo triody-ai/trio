@@ -108,7 +108,7 @@ ABLATE_N=${ABLATE_N:-96 128 160 192} ABLATE_OPEN_N=${ABLATE_OPEN_N:-192 224}
 L2LONG_VO_N=${L2LONG_VO_N:-32 48 64 80}  # vLLM-Omni's levels of 200 s calls, climbed until one does not hold
 SENSE_N=${SENSE_N:-160 192} SENSE_SCALE=${SENSE_SCALE:-0.7 1.3} SENSE_JITTER=${SENSE_JITTER:-5 10 20}
 VSENSE_N=${VSENSE_N:-64 80}  # vLLM-Omni's levels under jitter: its knee of the steady load, and below it
-SPY=${SPY:-}  # seconds of py-spy on cesium's server (who holds the GIL) from the start of each of its runs; unset, none
+SPY=${SPY:-}  # seconds of py-spy on cesium's server (each thread, idle or not) from the start of each of its runs; unset, none
 RUN=run PHASE=80  # how knee runs a level (`real`: under a steady load), and the phase spread of that load
 CS_TOP=${CS_TOP:-176 192}   # past the 160 of an H100: what a bigger card holds, once each
 CS_MEM=${CS_MEM:-0.87}
@@ -159,8 +159,8 @@ run() {  # stage system wire url pid metrics n r
     curl -s "$metrics" > "$d/metrics-before.txt"
     ( while sleep 1; do echo "$(date +%s.%N)"; curl -s "$metrics"; done ) > "$raw/metrics-1s.txt" 2>/dev/null &
     local scrape=$! spy=
-    case $system in cesium*) if [ -n "$SPY" ]; then  # who holds the GIL in the first $SPY seconds: the calls opening
-        "$CS_ENV/bin/py-spy" record --nonblocking --gil --threads --idle -r 500 -d "$SPY" -f speedscope \
+    case $system in cesium*) if [ -n "$SPY" ]; then  # what each thread does in the first $SPY seconds: the calls opening
+        "$CS_ENV/bin/py-spy" record --threads --idle -r 250 -d "$SPY" -f speedscope \
             -o "$raw/spy.json" --pid "$(pgrep -s "$pid" -f "bin/cesium serve" | head -1)" > "$raw/spy.log" 2>&1 &
         spy=$!
     fi ;; esac
