@@ -171,10 +171,11 @@ drive() {  # system config load seed: one run
     local d=$RAW/$1/$2/load$3-s$4 t; t=$(table "$3" "$4")
     [ -f "$d/run.json" ] && { say "$1@$2 load $3 seed $4: kept"; return 0; }
     say "$1@$2 load $3 seed $4"
+    mkdir -p "${d%/*}"
     "$CALLER" -m cesium.bench.caller --wire "$WIRE" --url "$URL" --table "$t" --clip "$CLIP" --out "$d" \
         ${VOICE:+--voice "$VOICE"} ${PERSONA+--persona "$PERSONA"} \
         --note system=$1 --note config=$2 --note commit=$REV --note job=$JOB --note node=$NODE --note "gpu=$GPU" \
-        > "$d.caller.log" 2>&1
+        > "$d.caller.log" 2>&1 || { say "  the caller failed; the end of its log:"; tail -5 "$d.caller.log" | tee -a "$LOG"; }
     gzip -q "$d"/calls-*.jsonl 2> /dev/null
     local line; line=$("$CALLER" -m cesium.bench.goodcall "$d" 2>&1 | head -1)
     say "  $line"
@@ -225,7 +226,7 @@ for server in "${servers[@]}"; do
         > "$RAW/warm-$JOB.json"
     "$CALLER" -m cesium.bench.caller --wire "$WIRE" --url "$URL" --table "$RAW/warm-$JOB.json" --clip "$CLIP" \
         --out "$RAW/warm/$JOB-$system-$config-$(date +%s)" ${VOICE:+--voice "$VOICE"} ${PERSONA+--persona "$PERSONA"} \
-        > /dev/null 2>&1
+        > "$RAW/logs/warm-$JOB-$system-$config.log" 2>&1 || say "$system@$config: the warm-up's caller failed (logs/warm-*)"
     for load in ${loads//-/ }; do
         for seed in ${SEEDS//-/ }; do
             [ "$load" = 0 ] && [ "$seed" != "${SEEDS%%-*}" ] && continue
