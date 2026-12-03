@@ -95,9 +95,9 @@ class Server:
         self.model = model
         self.pipeline = row.pipeline
         #: How the model is served on this card (`cesium.recipe`): its cookbook's, else where a tune starts from.
-        #: `sessions`, when said, holds the door to that many calls instead of what the recipe holds.
+        #: `sessions`, when said, holds the door to that many calls instead of what the recipe holds: 0 shuts it.
         self.recipe = recipe or find(row.pipeline, card(device), row.sessions)
-        if sessions:
+        if sessions is not None:
             self.recipe = replace(self.recipe, sessions=sessions)
         #: What the server is made of (`assembly.Served`): the pipeline's steppers, and what its API asks of
         #: them.  The server names none of it: what it can be asked for is what its row's function made.
@@ -105,9 +105,10 @@ class Server:
             model,
             dtype=dtype,
             max_num_batched_tokens=max_num_batched_tokens,
-            # A call has a slot set aside for it when the server starts, as many as the recipe holds.  The door
-            # then holds what the steppers say they have (`Manifest.slots`), whoever made them.
-            sessions=self.recipe.sessions,
+            # A call has a slot set aside for it when the server starts, as many as the recipe holds (a door
+            # shut, as many as the row's).  The door then holds what the steppers say they have
+            # (`Manifest.slots`), whoever made them.
+            sessions=self.recipe.sessions or row.sessions,
             **told,
         )
         steppers = self.served.steppers
