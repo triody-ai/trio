@@ -14,7 +14,8 @@
 # `cesium@pp:32-64-96/vllm-omni@cc2:16-32`.  Systems and their configurations (`start` below):
 #   cesium@pp         PersonaPlex on `cesium serve`, every call keeping 3000 frames (vLLM-Omni's ring)
 #   vllm-omni@<yaml>  PersonaPlex on vLLM-Omni e9f3873 with the deploy $GATHER/<yaml>.yaml
-#   cesium@minicpm-o  MiniCPM-o 4.5 on `cesium serve`, 3200 positions a call, the flow at 5 Euler steps
+#   cesium@minicpm-o  MiniCPM-o 4.5 on `cesium serve`, 3200 positions a call, the flow at 5 Euler steps, 160 slots
+#   cesium@minicpm-o96   the same with SGLang-Omni's 96 slots: the ear's and the flow's buffers are made a slot
 #   sglang-omni@half  MiniCPM-o 4.5 on SGLang-Omni ae65c7c, `half` at 96 slots (scripts/hpc_sglang_omni_minicpm.sh)
 # A load of 0 is the model's floor: SERIAL calls one at a time.
 #
@@ -105,7 +106,8 @@ start() {
         PATH="$VO_ENV/bin:$PATH" setsid "$VO_ENV/bin/python" -m vllm_omni.entrypoints.cli.main serve \
             nvidia/personaplex-7b-v1 --omni --host 127.0.0.1 --port "$p" --deploy-config "$GATHER/$2.yaml" > "$LOGF" 2>&1 &
         PID=$! READY=http://127.0.0.1:$p/health ;;
-    cesium@minicpm-o)
+    cesium@minicpm-o*)
+        local slots=${2#minicpm-o}; slots=${slots:-160}
         build_box && use_core box || return 1
         WIRE=cesium-minicpm-o CLIP=$S/goodcall/mic16k-90.wav LONGEST=90 MEDIAN=45 WARM=90
         setsid singularity exec -e --nv \
@@ -113,7 +115,7 @@ start() {
             --env TRITON_CACHE_DIR=$TRITON_CACHE_DIR,TRITON_LIBCUDA_PATH=/.singularity.d/libs,PYTHONPATH=$SNAP/python \
             "$IMG" bash -c "unset \$(env | grep -o '^TRITON_[A-Z_]*PATH' | grep -v LIBCUDA); . $S/venvs/cesium/bin/activate
                 exec python -c 'import sys; from cesium import cli; cli.main(sys.argv[1:])' serve $MINICPM \
-                --host 127.0.0.1 --port $p --sessions 160 --context 3200 --flow-steps 5 --max-session-seconds 120 \
+                --host 127.0.0.1 --port $p --sessions $slots --context 3200 --flow-steps 5 --max-session-seconds 120 \
                 --memory 0.9" > "$LOGF" 2>&1 &
         PID=$! READY=http://127.0.0.1:$p/ready ;;
     sglang-omni@half)
@@ -214,7 +216,7 @@ IFS=/ read -ra servers <<< "$PLAN"
 for server in "${servers[@]}"; do
     system=${server%%@*} rest=${server#*@}
     config=${rest%%:*} loads=${rest#*:}
-    case $system@$config in *minicpm-o|sglang-omni@*) WIRE_LINE=b ;; *) WIRE_LINE=a ;; esac
+    case $system@$config in *@minicpm-o*|sglang-omni@*) WIRE_LINE=b ;; *) WIRE_LINE=a ;; esac
     unset VOICE PERSONA  # line A: the caller's, vLLM-Omni's driver's own (NATF2, its persona)
     [ $WIRE_LINE = b ] && VOICE=HT_ref_audio PERSONA=""  # line B: the model's own instructions; SGLang-Omni names none
     start "$system" "$config" || continue
