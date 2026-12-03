@@ -1,0 +1,238 @@
+#!/bin/bash
+#PBS -P CFP05-CF-183
+#PBS -N goodcall
+#PBS -j oe
+#PBS -o /scratch/kyriecai/jobs/
+#PBS -l select=1:ngpus=1:gpu_model=H200
+#PBS -l walltime=04:00:00
+# Good calls (plan/GOODCALL.md): each server of PLAN under Poisson loads, driven by one caller
+# (python/cesium/bench/caller.py) and read by one reader (goodcall.py), on one H200.
+#
+#   scripts/hpc_goodcall.sh submit 'PLAN' [qsub options]
+#
+# PLAN is servers and the loads each is driven at: `system@config:L-L-L/system@config:L`, e.g.
+# `cesium@pp:32-64-96/vllm-omni@cc2:16-32`.  Systems and their configurations (`start` below):
+#   cesium@pp         PersonaPlex on `cesium serve`, every call keeping 3000 frames (vLLM-Omni's ring)
+#   vllm-omni@<yaml>  PersonaPlex on vLLM-Omni e9f3873 with the deploy $GATHER/<yaml>.yaml
+#   cesium@minicpm-o  MiniCPM-o 4.5 on `cesium serve`, 3200 positions a call, the flow at 5 Euler steps
+#   sglang-omni@half  MiniCPM-o 4.5 on SGLang-Omni ae65c7c, `half` at 96 slots (scripts/hpc_sglang_omni_minicpm.sh)
+# A load of 0 is the model's floor: SERIAL calls one at a time.
+#
+# What runs is a commit, never a working tree: `submit` refuses a tree with changes to what a job runs, and
+# exports HEAD (`git archive`) to a directory of the job's own, which is built there.  Every run says its commit.
+# Each server, once up: the caller against a fake server of known latency at the plan's largest load, which
+# must read that latency and keep time (else the job stops: what it measured would be itself); two warm-up
+# loads; then its loads in order.  A run is RAW/<system>/<config>/load<L>-s<seed>, never written over.
+# SEEDS=1-2-3 drives each load once a seed; SHORT=1 is a smoke test (calls of seconds, OUT and RAW's smoke/).
+set -uo pipefail
+S=/scratch/kyriecai
+if [ "${1:-}" = submit ]; then
+    here=$(cd "$(dirname "$0")/.." && pwd)
+    dirty=$(git -C "$here" status --porcelain -- python core scripts Cargo.toml Cargo.lock pyproject.toml)
+    [ -z "$dirty" ] || { echo "uncommitted changes to what a job runs; commit them first:"; echo "$dirty"; exit 1; }
+    rev=$(git -C "$here" rev-parse --short HEAD)
+    snap=$S/goodcall/snap/$rev-$(date +%m%d-%H%M%S)-$$
+    mkdir -p "$snap" && git -C "$here" archive HEAD | tar -x -C "$snap" || exit 1
+    plan=$2
+    shift 2
+    qsub "$@" -v "SNAP=$snap,REV=$rev,PLAN=$plan,SEEDS=${SEEDS:-1},SHORT=${SHORT:-},OUT=${OUT:-$here/bench/results/goodcall},RAW=${RAW:-/scratch/Projects/CFP-05/CFP05-SF-183/kyriecai/goodcall-raw},WINDOW=${WINDOW:-300},SERIAL=${SERIAL:-6}" "$snap/scripts/hpc_goodcall.sh"
+    echo "snapshot $snap ($rev)"
+    exit
+fi
+SNAP=${SNAP:?submit through \`$0 submit\`}
+cd "$SNAP" || exit 9
+JOB=${PBS_JOBID:-local-$$}
+[ -n "${SHORT:-}" ] && OUT=$OUT/smoke RAW=$RAW/smoke WINDOW=60 SERIAL=3  # its tables and runs never pass for real ones
+mkdir -p "$OUT" "$RAW/logs" "$S/tmp"
+LOG=$OUT/progress.log
+say() { echo "$(date +%T) [$JOB] $*" | tee -a "$LOG"; }
+CALLER=$S/venvs/caller/bin/python
+IMG=/app1/common/singularity-img/hopper/pytorch/pytorch_2.8.0_cuda_13.0.sif
+OSDI=$S/osdi27 GATHER=$S/osdi27/gather
+CS_ENV=$OSDI/cs-venv VO_ENV=$OSDI/vo-venv
+SG_SRC=$S/src/sglang-omni SG_VENV=$S/venvs/sglang-omni
+MINICPM=$S/hf/hub/models--openbmb--MiniCPM-o-4_5/snapshots/fb09628e98b1f55d8d5b863e0eccfcdd11bff499
+export HF_HOME=$S/hf HF_HUB_OFFLINE=1 TMPDIR=$S/tmp XDG_CACHE_HOME=$S/.cache TRITON_CACHE_DIR=$S/.cache/triton
+export TORCH_HOME=$S/.cache/torch OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4
+export PYTHONPATH=$SNAP/python
+source /etc/profile.d/modules.sh 2>/dev/null
+module load singularity 2>/dev/null
+GPU=$(nvidia-smi --query-gpu=name --format=csv,noheader | head -1)
+NODE=$(hostname -s)
+port() { "$CALLER" -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
+say "on $NODE ($GPU), commit $REV, plan $PLAN"
+
+# The core, built once for the snapshot: on the host for the host's servers, in the container for the container's
+# (the two link different Pythons' and CUDAs' libraries; each is built where it runs).
+built_host=0 built_box=0
+build_host() {
+    [ $built_host = 1 ] && return 0
+    (export PATH=$S/.cargo/bin:$PATH CARGO_TARGET_DIR=$SNAP/.target-host
+     cargo build -q --release -p cesium-core --features python && mkdir -p "$SNAP/host" \
+         && cp "$CARGO_TARGET_DIR/release/libcesium_core.so" "$SNAP/host/_core.abi3.so") > "$RAW/logs/build-$JOB-host.log" 2>&1 \
+        || { say "cesium: host build FAILED"; return 1; }
+    built_host=1
+}
+build_box() {
+    [ $built_box = 1 ] && return 0
+    singularity exec -e --env CARGO_HOME=$S/.cargo,RUSTUP_HOME=$S/.rustup,CARGO_TARGET_DIR=$SNAP/.target-box "$IMG" \
+        bash -c "cd $SNAP && $S/.cargo/bin/cargo build -q --release -p cesium-core --features python \
+                 && mkdir -p $SNAP/box && cp $SNAP/.target-box/release/libcesium_core.so $SNAP/box/_core.abi3.so" \
+        > "$RAW/logs/build-$JOB-box.log" 2>&1 || { say "cesium: container build FAILED"; return 1; }
+    built_box=1
+}
+use_core() { cp "$SNAP/$1/_core.abi3.so" "$SNAP/python/cesium/_core.abi3.so"; }
+
+# start system config: a server of its own process group on a port of its own; sets PID URL WIRE CLIP LONGEST
+start() {
+    local p; p=$(port)
+    LOGF=$RAW/logs/server-$JOB-$1-$2.log
+    case $1@$2 in
+    cesium@pp)
+        build_host && use_core host || return 1
+        "$CS_ENV/bin/python" -c "import cesium; assert cesium.__file__.startswith('$SNAP'), cesium.__file__" \
+            || { say "cesium: not the snapshot's"; return 1; }
+        WIRE=cesium CLIP=$S/goodcall/mic24k-240.wav LONGEST=180 MEDIAN=45 WARM=120
+        local m; m=$("$CS_ENV/bin/python" -c "from huggingface_hub import snapshot_download as s; print(s('nvidia/personaplex-7b-v1', local_files_only=True))")
+        CESIUM_JOURNAL=0 setsid "$CS_ENV/bin/cesium" serve "$m" --host 127.0.0.1 --port "$p" --sessions 192 \
+            --context 3000 --max-session-seconds 210 --gpu-memory-utilization 0.87 > "$LOGF" 2>&1 &
+        PID=$! READY=http://127.0.0.1:$p/ready ;;
+    vllm-omni@*)
+        [ -f "$GATHER/$2.yaml" ] || { say "no deploy $GATHER/$2.yaml"; return 1; }
+        WIRE=vllm-omni CLIP=$S/goodcall/mic24k-240.wav LONGEST=180 MEDIAN=45 WARM=120
+        cp "$GATHER/$2.yaml" "$OUT/deploy-$JOB-$2.yaml"
+        PATH="$VO_ENV/bin:$PATH" setsid "$VO_ENV/bin/python" -m vllm_omni.entrypoints.cli.main serve \
+            nvidia/personaplex-7b-v1 --omni --host 127.0.0.1 --port "$p" --deploy-config "$GATHER/$2.yaml" > "$LOGF" 2>&1 &
+        PID=$! READY=http://127.0.0.1:$p/health ;;
+    cesium@minicpm-o)
+        build_box && use_core box || return 1
+        WIRE=cesium-minicpm-o CLIP=$S/goodcall/mic16k-90.wav LONGEST=90 MEDIAN=45 WARM=90
+        setsid singularity exec -e --nv \
+            --env HF_HOME=$HF_HOME,HF_HUB_OFFLINE=1,TMPDIR=$TMPDIR,XDG_CACHE_HOME=$XDG_CACHE_HOME,TORCH_HOME=$TORCH_HOME \
+            --env TRITON_CACHE_DIR=$TRITON_CACHE_DIR,TRITON_LIBCUDA_PATH=/.singularity.d/libs,PYTHONPATH=$SNAP/python \
+            "$IMG" bash -c "unset \$(env | grep -o '^TRITON_[A-Z_]*PATH' | grep -v LIBCUDA); . $S/venvs/cesium/bin/activate
+                exec python -c 'import sys; from cesium import cli; cli.main(sys.argv[1:])' serve $MINICPM \
+                --host 127.0.0.1 --port $p --sessions 160 --context 3200 --flow-steps 5 --max-session-seconds 120 \
+                --memory 0.9" > "$LOGF" 2>&1 &
+        PID=$! READY=http://127.0.0.1:$p/ready ;;
+    sglang-omni@half)
+        WIRE=sglang-omni CLIP=$S/goodcall/mic16k-90.wav LONGEST=90 MEDIAN=45 WARM=90
+        local kv=$((96 * 3200 * 147456)) perception=$((96 * 268435456))
+        local flags="--thinker.engine.kv_cache_bytes $kv --perception.gpu_memory_fraction null --perception.total_reserve_bytes $perception"
+        flags="$flags --talker.engine.max_total_tokens 131072 --talker.gpu_memory_fraction 0.10"
+        flags="$flags --thinker.engine.enable_torch_compile true --talker.engine.enable_torch_compile true"
+        flags="$flags --speech.enable_dit_torch_compile true --window.sliding_window_mode off --speech.dtype bfloat16"
+        local tmp=$S/tmp/sglang-$JOB; mkdir -p "$tmp"
+        setsid singularity exec -e --nv \
+            --env HF_HOME=$HF_HOME,HF_HUB_OFFLINE=1,TMPDIR=$tmp,XDG_CACHE_HOME=$XDG_CACHE_HOME,TORCH_HOME=$TORCH_HOME \
+            --env TRITON_CACHE_DIR=$TRITON_CACHE_DIR,TRITON_LIBCUDA_PATH=/.singularity.d/libs,FLASHINFER_WORKSPACE_BASE=$XDG_CACHE_HOME \
+            --env SGLANG_OMNI_STARTUP_TIMEOUT=1800 \
+            "$IMG" bash -c "unset \$(env | grep -o '^TRITON_[A-Z_]*PATH' | grep -v LIBCUDA) MASTER_PORT MASTER_ADDR
+                export LD_LIBRARY_PATH=$SG_VENV/ffmpeg-libs:$SG_VENV/lib/python3.12/site-packages/av.libs:\${LD_LIBRARY_PATH:-}
+                . $SG_VENV/bin/activate; cd $SG_SRC
+                exec python -m sglang_omni.cli serve --model-path $MINICPM --variant session --enable-realtime \
+                --max_sessions 96 $flags --port $p" > "$LOGF" 2>&1 &
+        PID=$! READY=http://127.0.0.1:$p/v1/realtime/capabilities ;;
+    *) say "no system $1@$2"; return 1 ;;
+    esac
+    URL=ws://127.0.0.1:$p/v1/realtime
+    for _ in $(seq 1 360); do
+        curl -sf "$READY" > /dev/null 2>&1 && { say "$1@$2: up on $p"; return 0; }
+        kill -0 $PID 2> /dev/null || break
+        sleep 5
+    done
+    say "$1@$2: did not come up; the end of its log:"; tail -20 "$LOGF" | tee -a "$LOG"
+    stop
+    return 1
+}
+stop() {  # the server's own process group, and nobody else's
+    kill -TERM -- -$PID 2> /dev/null
+    for _ in $(seq 1 30); do kill -0 $PID 2> /dev/null || break; sleep 2; done
+    kill -KILL -- -$PID 2> /dev/null
+    sleep 20  # its ports and its memory back
+}
+
+table() {  # load seed: the table every system of the line is driven by, made once
+    local t=$OUT/tables/$WIRE_LINE-load$1-s$2.json
+    mkdir -p "$OUT/tables"
+    if [ ! -f "$t" ]; then
+        if [ "$1" = 0 ]; then
+            "$CALLER" -m cesium.bench.arrivals --serial "$SERIAL" --seconds "$((LONGEST / 3))" > "$t.tmp"
+        else
+            "$CALLER" -m cesium.bench.arrivals --load "$1" --seed "$2" --warm "$WARM" --window "$WINDOW" \
+                --median "$MEDIAN" --longest "$LONGEST" > "$t.tmp"
+        fi
+        mv "$t.tmp" "$t"
+    fi
+    echo "$t"
+}
+
+drive() {  # system config load seed: one run
+    local d=$RAW/$1/$2/load$3-s$4 t; t=$(table "$3" "$4")
+    [ -f "$d/run.json" ] && { say "$1@$2 load $3 seed $4: kept"; return 0; }
+    say "$1@$2 load $3 seed $4"
+    "$CALLER" -m cesium.bench.caller --wire "$WIRE" --url "$URL" --table "$t" --clip "$CLIP" --out "$d" \
+        ${VOICE:+--voice "$VOICE"} ${PERSONA+--persona "$PERSONA"} \
+        --note system=$1 --note config=$2 --note commit=$REV --note job=$JOB --note node=$NODE --note "gpu=$GPU" \
+        > "$d.caller.log" 2>&1
+    gzip -q "$d"/calls-*.jsonl 2> /dev/null
+    local line; line=$("$CALLER" -m cesium.bench.goodcall "$d" 2>&1 | head -1)
+    say "  $line"
+    kill -0 $PID 2> /dev/null || { say "$1@$2: the server died; the end of its log:"; tail -20 "$LOGF" | tee -a "$LOG"; return 1; }
+}
+
+check() {  # load: the caller against a fake server of 20 ms, its calls short, at the plan's largest load
+    local p d=$RAW/caller-check/$JOB-$WIRE-$1
+    p=$(port)
+    mkdir -p "$RAW/caller-check"
+    "$CALLER" -m cesium.bench.fake --wire "$WIRE" --port "$p" --delay-ms 20 > /dev/null 2>&1 &
+    local fake=$!
+    sleep 2
+    "$CALLER" -m cesium.bench.arrivals --load "$1" --warm 30 --window 30 --median 20 --shortest 10 --longest 30 \
+        > "$d.table.json"
+    "$CALLER" -m cesium.bench.caller --wire "$WIRE" --url "ws://127.0.0.1:$p/v1/realtime" --table "$d.table.json" \
+        --clip "$CLIP" --out "$d" --note system=fake > "$d.caller.log" 2>&1
+    kill $fake
+    "$CALLER" - "$d" <<'PY'
+import sys
+from pathlib import Path
+from cesium.bench import goodcall
+r = goodcall.read_run(Path(sys.argv[1]))
+inn = [c for c in r["calls"] if c["in"]]
+p50 = sorted(c["p50"] for c in inn)
+ok = r["caller"]["ok"] and r["missing"] == 0 and inn and all(c["whole"] for c in inn) and 0.019 <= p50[len(p50) // 2] <= 0.024
+print(f"caller check: {len(inn)} calls, peak {r['meta']['peak']}, median p50 {1e3 * p50[len(p50) // 2]:.1f} ms of 20, "
+      f"caller p99 {r['caller']['p99_ms']} ms, loop p99 {r['caller']['loop_p99_ms']} ms: {'ok' if ok else 'FAILED'}")
+sys.exit(0 if ok else 1)
+PY
+}
+
+IFS=/ read -ra servers <<< "$PLAN"
+for server in "${servers[@]}"; do
+    system=${server%%@*} rest=${server#*@}
+    config=${rest%%:*} loads=${rest#*:}
+    case $system@$config in *minicpm-o|sglang-omni@*) WIRE_LINE=b ;; *) WIRE_LINE=a ;; esac
+    unset VOICE PERSONA  # line A: the caller's, vLLM-Omni's driver's own (NATF2, its persona)
+    [ $WIRE_LINE = b ] && VOICE=HT_ref_audio PERSONA=""  # line B: the model's own instructions; SGLang-Omni names none
+    start "$system" "$config" || continue
+    [ -n "${SHORT:-}" ] && WARM=20 MEDIAN=15 LONGEST=40  # a smoke test: the same path, minutes not hours
+    top=$(tr - '\n' <<< "$loads" | sort -n | tail -1)
+    [ "$top" -gt 0 ] || top=8
+    if ! out=$(check "$top" 2>&1); then say "$out"; say "the caller does not keep time here: no runs"; stop; exit 3; fi
+    say "$out"
+    # Warm-up, unread: every kernel compiled, and a door's cost model fitted to a load like the ones to come.
+    "$CALLER" -m cesium.bench.arrivals --load 32 --seed 99 --warm 0 --window 40 --median 20 --shortest 10 --longest 30 \
+        > "$RAW/warm-$JOB.json"
+    "$CALLER" -m cesium.bench.caller --wire "$WIRE" --url "$URL" --table "$RAW/warm-$JOB.json" --clip "$CLIP" \
+        --out "$RAW/warm/$JOB-$system-$config-$(date +%s)" ${VOICE:+--voice "$VOICE"} ${PERSONA+--persona "$PERSONA"} \
+        > /dev/null 2>&1
+    for load in ${loads//-/ }; do
+        for seed in ${SEEDS//-/ }; do
+            [ "$load" = 0 ] && [ "$seed" != "${SEEDS%%-*}" ] && continue
+            drive "$system" "$config" "$load" "$seed" || break 2
+            sleep 10
+        done
+    done
+    stop
+done
+say "done"
