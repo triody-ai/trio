@@ -620,9 +620,13 @@ impl StepperState {
     /// A batch that took `took`, `foreseen` having been foreseen of it, told to the cost model.  What took
     /// more than `Knobs::clamp` times what was foreseen stalled on something besides the batch (a collection,
     /// another process on the card), and is told as that: one stall moved the fit for seconds, and the door
-    /// refused for them (a/real-fix, replayed); a machine that is slower for good still drags it up.
+    /// refused for them (a/real-fix, replayed); a machine that is slower for good still drags it up.  Nor is a
+    /// stall jitter: the door does not foresee one, and three stalls in the window of one run held its
+    /// jitter up for twenty seconds of calls coming in, and the door at 128 calls where the run beside it took
+    /// 158 (a-door, sense/scale1.0).  What jitter is, is the spread of batches that ran.
     fn ran(&mut self, r: Resource, took: f64, foreseen: Option<f64>) {
-        if let Some(foreseen) = foreseen {
+        let stalled = foreseen.is_some_and(|foreseen| took > self.knobs.clamp * foreseen);
+        if let (Some(foreseen), false) = (foreseen, stalled) {
             keep(&mut self.missed, took - foreseen, self.knobs.samples);
         }
         let told = foreseen.map_or(took, |foreseen| took.min(self.knobs.clamp * foreseen));
