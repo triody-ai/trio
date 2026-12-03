@@ -16,6 +16,7 @@ lands, and none of them is published; what the outside reads is
 | [PRODUCTION.md](PRODUCTION.md) | 2026-11-12 | What an engine owes the layers outside it: on time, or refused |
 | [WEBRTC.md](WEBRTC.md) | 2026-11-17 | A browser's call over WebRTC: why a WebSocket stutters across the internet |
 | [MINICPM-O.md](MINICPM-O.md) | 2026-11-24 | MiniCPM-o 4.5: a turn is a stream opened and closed; microphone and camera in, speech out |
+| [ISLAND.md](ISLAND.md) | 2026-12-02 | The island: say a name, a call hands the task to Claude Code, the notch shows it done |
 
 A note that becomes true of the product is rewritten into `docs/`, not
 linked from it.
