@@ -248,6 +248,15 @@ class Workers:
         return took
 
     def _hear(self, i: int) -> None:
+        """What worker `i` says, as it says it.  Should this thread fail, the engine cannot go on, and says so:
+        nothing else would hear the worker again, and every step would wait for it for ever."""
+        try:
+            self._listen(i)
+        except Exception as e:
+            log.exception("hearing the worker on %s failed", self.devices[i])
+            self.engine._break(f"hearing the worker on {self.devices[i]} failed: {type(e).__name__}: {e}")
+
+    def _listen(self, i: int) -> None:
         conn, engine = self.conns[i], self.engine
         while True:
             try:
@@ -313,7 +322,7 @@ class ProcessWorker:
         """With the engine's lock held.  The sessions over since the stepper's last batch go with it: the worker
         drops them before the step, so `end` never runs under a step that still has the session."""
         engine = self.workers.engine
-        ended, engine.ended[batch.stepper] = sorted(engine.ended[batch.stepper]), set()
+        ended, engine.ended[batch.stepper] = sorted(engine.ended[batch.stepper]), {}
         self.workers.batches[batch.id] = (batch, self.devices)
         steps = [_step(r) for r in batch.steps]
         self.workers.send(self.devices[:1], ("batch", batch.stepper, batch.id, steps, ended, True))
