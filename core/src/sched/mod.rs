@@ -749,11 +749,6 @@ pub struct Foreseen {
     pub steppers: Vec<(StepperId, Resource, f64, f64)>,
 }
 
-/// How much longer than it was seen to take a program of chunks is taken to take.  It is first seen when
-/// nothing else is running, and trusted when frames are: on an H200 a program that took 58 ms alone took 68
-/// beside the frames of sixty-four calls, and the calls were a frame late for it, once.
-const PROGRAM_ALLOWANCE: f64 = 1.25;
-
 impl Scheduler {
     pub fn new(arena: Arena) -> Scheduler {
         Scheduler {
@@ -867,6 +862,11 @@ impl Scheduler {
     /// that has not run is taken for its nearest smaller one that has, token for token, which is more than
     /// it will take; or with none, for the nearest larger.  Where none has run at all the smallest goes, which
     /// is how the first is found out.  None when not even the smallest will be over.
+    ///
+    /// A program is first seen when nothing else runs and is trusted when frames do, beside which it may take
+    /// longer (on an H200, 58 ms alone and 68 beside sixty-four calls): what it was last seen to take is a
+    /// bound that believes a longer run at once (`bound`), and over that it leaves itself the stepper's
+    /// measured guard, as a held batch does.  No allowance is assumed of a model or a card.
     fn program(&self, stepper: StepperId, left: f64) -> Option<u32> {
         let s = &self.steppers[stepper];
         let tokens = &s.spec.chunks.as_ref()?.tokens;
@@ -879,7 +879,8 @@ impl Scheduler {
                 .or_else(|| (0..i).rev().find_map(scaled))
                 .or_else(|| s.took[i..].iter().flatten().next().copied())
         };
-        let within = |i: usize| expected(i).is_some_and(|t| t * PROGRAM_ALLOWANCE <= left);
+        let guard = s.guard();
+        let within = |i: usize| expected(i).is_some_and(|t| t + guard <= left);
         let fits = (0..tokens.len()).rev().find(|&i| within(i));
         match fits {
             Some(i) => Some(tokens[i]),
