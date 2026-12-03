@@ -2565,3 +2565,24 @@ fn the_guard_is_measured_where_the_knobs_set_none() {
     assert!(s.schedule(0).is_empty());
     assert_eq!(s.wake(), Some(2_000_000_000 - 10_000_000 - 5_000_000));
 }
+
+#[test]
+fn a_stall_is_no_part_of_the_jitter() {
+    // Batches foreseen at 10 ms that take 10 to 13: the jitter is their spread over the median, 2 ms.  Three that stall at 50 ms
+    // (more than `clamp` times what was foreseen) move it not at all.
+    let (mut s, _, _) = duplex_sched();
+    let st = &mut s.steppers[0];
+    for k in 0..64 {
+        st.ran(
+            Resource::default(),
+            0.010 + (k % 4) as f64 * 0.001,
+            Some(0.010),
+        );
+    }
+    let spread = st.jitter();
+    assert!((spread - 0.002).abs() < 1e-9, "{spread}");
+    for _ in 0..3 {
+        st.ran(Resource::default(), 0.050, Some(0.010));
+    }
+    assert_eq!(st.jitter(), spread);
+}
