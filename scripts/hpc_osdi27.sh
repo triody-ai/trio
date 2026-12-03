@@ -56,7 +56,7 @@ if [ "${1:-}" = submit ]; then
     mkdir -p "$snap/bench/results" && cp -r "$here/bench/results/personaplex-vs-vllm-omni" "$snap/bench/results/"
     stages=$2
     shift 2
-    cd "$snap" && qsub "$@" -v "REPO=$snap,LINE=${LINE:-a},OUT=$here/bench/results/osdi27/${LINE:-a},STAGES=$stages,GATHER=${GATHER:-},GATE=${GATE:-},CALL_S=${CALL_S:-},CS_SESSIONS=${CS_SESSIONS:-},PHASE_N=${PHASE_N:-},NODOOR_N=${NODOOR_N:-},NODOOR=${NODOOR:-},NODOOR_P=${NODOOR_P:-},NODOOR_R=${NODOOR_R:-},REAL=${REAL:-},REAL_HOLD_N=${REAL_HOLD_N:-},REAL_GREEDY_N=${REAL_GREEDY_N:-},ABLATE=${ABLATE:-},ABLATE_N=${ABLATE_N:-},ABLATE_OPEN_N=${ABLATE_OPEN_N:-},SENSE_N=${SENSE_N:-},SENSE_SCALE=${SENSE_SCALE:-},SENSE_JITTER=${SENSE_JITTER:-},VSENSE_N=${VSENSE_N:-},L2LONG_VO_N=${L2LONG_VO_N:-},CS_MEM=${CS_MEM:-},CALIBRATE=${CALIBRATE:-}" scripts/hpc_osdi27.sh
+    cd "$snap" && qsub "$@" -v "REPO=$snap,LINE=${LINE:-a},OUT=$here/bench/results/osdi27/${LINE:-a},STAGES=$stages,GATHER=${GATHER:-},GATE=${GATE:-},CALL_S=${CALL_S:-},CS_SESSIONS=${CS_SESSIONS:-},PHASE_N=${PHASE_N:-},NODOOR_N=${NODOOR_N:-},NODOOR=${NODOOR:-},NODOOR_P=${NODOOR_P:-},NODOOR_R=${NODOOR_R:-},REAL=${REAL:-},REAL_HOLD_N=${REAL_HOLD_N:-},REAL_GREEDY_N=${REAL_GREEDY_N:-},ABLATE=${ABLATE:-},ABLATE_N=${ABLATE_N:-},ABLATE_OPEN_N=${ABLATE_OPEN_N:-},SENSE_N=${SENSE_N:-},SENSE_SCALE=${SENSE_SCALE:-},SENSE_JITTER=${SENSE_JITTER:-},VSENSE_N=${VSENSE_N:-},L2LONG_VO_N=${L2LONG_VO_N:-},CS_MEM=${CS_MEM:-},CALIBRATE=${CALIBRATE:-},SPY=${SPY:-}" scripts/hpc_osdi27.sh
     echo "snapshot $snap"
     exit
 fi
@@ -108,6 +108,7 @@ ABLATE_N=${ABLATE_N:-96 128 160 192} ABLATE_OPEN_N=${ABLATE_OPEN_N:-192 224}
 L2LONG_VO_N=${L2LONG_VO_N:-32 48 64 80}  # vLLM-Omni's levels of 200 s calls, climbed until one does not hold
 SENSE_N=${SENSE_N:-160 192} SENSE_SCALE=${SENSE_SCALE:-0.7 1.3} SENSE_JITTER=${SENSE_JITTER:-5 10 20}
 VSENSE_N=${VSENSE_N:-64 80}  # vLLM-Omni's levels under jitter: its knee of the steady load, and below it
+SPY=${SPY:-}  # seconds of py-spy on cesium's server (who holds the GIL) from the start of each of its runs; unset, none
 RUN=run PHASE=80  # how knee runs a level (`real`: under a steady load), and the phase spread of that load
 CS_TOP=${CS_TOP:-176 192}   # past the 160 of an H100: what a bigger card holds, once each
 CS_MEM=${CS_MEM:-0.87}
@@ -157,12 +158,18 @@ run() {  # stage system wire url pid metrics n r
     local smi=$!
     curl -s "$metrics" > "$d/metrics-before.txt"
     ( while sleep 1; do echo "$(date +%s.%N)"; curl -s "$metrics"; done ) > "$raw/metrics-1s.txt" 2>/dev/null &
-    local scrape=$!
+    local scrape=$! spy=
+    case $system in cesium*) if [ -n "$SPY" ]; then  # who holds the GIL in the first $SPY seconds: the calls opening
+        "$CS_ENV/bin/py-spy" record --nonblocking --gil --threads --idle -r 500 -d "$SPY" -f speedscope \
+            -o "$raw/spy.json" --pid "$(pgrep -s "$pid" -f "bin/cesium serve" | head -1)" > "$raw/spy.log" 2>&1 &
+        spy=$!
+    fi ;; esac
     "${CLAMP[@]}" "$VO_ENV/bin/python" scripts/personaplex_load.py --driver "$DRIVER" --wire "$wire" \
         --per-driver "$PER_DRIVER" "${PRE[@]}" -- --url "$url" --model "$M" --input-wav "$CLIP" --sessions "$n" \
         --load-frames "$FRAMES" --drain-s "$DRAIN" --output-dir "$raw" --server-hardware "$GPU, NUS Hopper $NODE" \
         --server-revision "$system" > "$raw/driver.json" 2> "$d/driver.err"
     kill $smi $scrape 2>/dev/null
+    [ -n "$spy" ] && wait $spy
     case $system in cesium*)  # every call has hung up: one still open is a server that stopped stepping
         local open; open=$(curl -s "$metrics" | awk '/^cesium:sessions /{print int($2)}')
         if [ "${open:-0}" -gt 0 ]; then
