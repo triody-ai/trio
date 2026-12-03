@@ -905,14 +905,11 @@ fn a_batch_waits_for_the_frames_the_world_is_still_to_give_and_says_when_to_wake
         .unwrap();
     }
     // Call 1's frame is here and call 2's is not: the batch waits for it, until the frame is due less
-    // the period and the guard, so that both ride in one batch.
+    // the period and the guard, so that both ride in one batch.  Nothing is measured yet: no guard.
     s.append(1, mic, &[(Payload::Bytes(vec![0, 0]), 2)], 0)
         .unwrap();
     assert!(s.schedule(0).is_empty());
-    assert_eq!(
-        s.wake(),
-        Some(2_000_000_000 - 10_000_000 - Policy::default().guard_ns)
-    );
+    assert_eq!(s.wake(), Some(2_000_000_000 - 10_000_000));
     assert!(s.schedule(1_000_000_000).is_empty());
     // Call 2's frame comes: nothing more is coming, and the batch goes now with both.
     s.append(2, mic, &[(Payload::Bytes(vec![0, 0]), 2)], 0)
@@ -2055,8 +2052,8 @@ fn a_chunk_gives_way_to_the_frame_a_call_is_about_to_give() {
     frame(&mut s, page_class, &[1]);
     let (due, go) = s.ahead(1, 0).unwrap();
     assert_eq!(due, 1_100_000_000);
-    assert!(go.abs_diff(due - 10_000_000 - Policy::default().guard_ns) < 1_000_000);
-    // `at(n)`: n milliseconds before the frame's step has to start.
+    assert!(go.abs_diff(due - 10_000_000) < 1_000_000); // nothing measured yet: no guard
+                                                        // `at(n)`: n milliseconds before the frame's step has to start.
     let at = |before: u64| go - before * 1_000_000;
     // A session comes with twenty tokens of prompt and no clock.  The call's own prompt ran as the
     // smallest program and took 1 ms.  With 50 ms left the largest goes, taken for four of the smallest
@@ -2521,9 +2518,23 @@ fn a_window_waits_its_time_from_the_first_step_whatever_the_deadline() {
 fn the_guard_is_the_policys() {
     let guard_ns = 30_000_000;
     let mut s = one_frame_of_two(Policy {
-        guard_ns,
+        guard_ns: Some(guard_ns),
         ..Policy::default()
     });
     assert!(s.schedule(0).is_empty());
     assert_eq!(s.wake(), Some(2_000_000_000 - 10_000_000 - guard_ns));
+}
+
+#[test]
+fn the_guard_is_measured_where_the_policy_sets_none() {
+    // Batches waited 5 ms to start once made, again and again: a held batch leaves itself that.  Nothing of a
+    // model or a card is assumed; until enough batches have started, nothing is left.
+    let mut s = one_frame_of_two(Policy::default());
+    for stepper in 0..s.steppers.len() {
+        for _ in 0..16 {
+            s.steppers[stepper].started(0, 5_000_000);
+        }
+    }
+    assert!(s.schedule(0).is_empty());
+    assert_eq!(s.wake(), Some(2_000_000_000 - 10_000_000 - 5_000_000));
 }

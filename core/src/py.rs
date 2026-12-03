@@ -666,7 +666,7 @@ impl PyScheduler {
 
     /// How batches are sent from the next tick on (`sched::Policy`): `release` is "hold" (the default),
     /// "greedy", "window" (`window_ms` after a stepper first had a step) or "fifo"; `guard_ms` what a held batch
-    /// leaves itself; `scale` what every prediction is multiplied by; `admit_late` whether the door lets in a
+    /// leaves itself, set to measure (negative: what is measured, the default); `scale` what every prediction is multiplied by; `admit_late` whether the door lets in a
     /// session it foresees making the round late (to measure only).  What is not given stays as it is.
     #[pyo3(signature = (release=None, window_ms=None, guard_ms=None, scale=None, admit_late=None))]
     fn set_policy(
@@ -693,10 +693,8 @@ impl PyScheduler {
             }
         };
         if let Some(ms) = guard_ms {
-            if ms < 0.0 {
-                return Err(PyValueError::new_err("guard_ms is at least 0"));
-            }
-            p.guard_ns = ns(ms);
+            // A guard set is for measuring; a negative one gives it back to what is measured.
+            p.guard_ns = (ms >= 0.0).then(|| ns(ms));
         }
         if let Some(s) = scale {
             if s <= 0.0 {
@@ -724,7 +722,7 @@ impl PyScheduler {
         };
         d.set_item("release", release)?;
         d.set_item("window_ms", window)?;
-        d.set_item("guard_ms", p.guard_ns as f64 / 1e6)?;
+        d.set_item("guard_ms", p.guard_ns.map(|ns| ns as f64 / 1e6))?;
         d.set_item("scale", p.scale)?;
         d.set_item("admit_late", p.admit_late)?;
         Ok(d)
@@ -858,6 +856,12 @@ impl PyScheduler {
         self.inner
             .complete(batch, outs, elapsed_s)
             .map_err(PyValueError::new_err)
+    }
+
+    /// Batch `batch` started to run at `started_ns` (monotonic ns, the clock `schedule` is given): what it
+    /// waited since it was made is part of what a held batch leaves itself.
+    fn started(&mut self, batch: u64, started_ns: u64) {
+        self.inner.started(batch, started_ns)
     }
 
     /// When the batch the last `schedule` held back is due to go (monotonic ns), if it held one.

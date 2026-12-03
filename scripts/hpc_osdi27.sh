@@ -356,10 +356,10 @@ stage_l3() {  # one server, its policy switched; calls of 30 s and 5 s of drain,
         for n in 112 128; do for r in 1 2; do run l3 cesium-guard$g "${CS[@]}" $CS_PID $m $n $r; done; done
     done
     for x in 0.7 1.3; do
-        policy "{\"release\": \"hold\", \"guard_ms\": 8, \"scale\": $x}"
+        policy "{\"release\": \"hold\", \"guard_ms\": -1, \"scale\": $x}"
         for r in 1 2; do run l3 cesium-scale$x "${CS[@]}" $CS_PID $m 128 $r; done
     done
-    policy '{"release": "hold", "guard_ms": 8, "scale": 1.0}'
+    policy '{"release": "hold", "guard_ms": -1, "scale": 1.0}'  # the measured guard again
     for j in 5 10 20; do
         PRE=(--jitter-ms $j --seed 1)
         for r in 1 2; do run l3 cesium-jitter$j "${CS[@]}" $CS_PID $m 128 $r; done

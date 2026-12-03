@@ -3,6 +3,16 @@
 use super::*;
 
 impl Scheduler {
+    /// Batch `batch` started to run at `started_ns`, on the clock it was made by: what it waited since it was
+    /// made is the engine's, and goes into what a held batch leaves itself (`StepperState::guard`).  Told
+    /// before it completes; a batch the scheduler does not know of is passed over.
+    pub fn started(&mut self, batch: u64, started_ns: u64) {
+        if let Some(b) = self.batches.get(&batch) {
+            let (stepper, made) = (b.stepper, b.made_ns);
+            self.steppers[stepper].started(made, started_ns);
+        }
+    }
+
     pub fn complete(
         &mut self,
         batch: u64,

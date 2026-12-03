@@ -167,7 +167,7 @@ impl Scheduler {
     fn starts_by(&self, stepper: StepperId, total: Resource, earliest: u64) -> Option<u64> {
         let cost = &self.steppers[stepper];
         let predicted = cost.predict(total).or(cost.spec.period)?;
-        Some(earliest.saturating_sub((predicted * 1e9) as u64 + self.policy.guard_ns))
+        Some(earliest.saturating_sub((predicted * 1e9) as u64 + self.guard_ns(stepper)))
     }
 
     fn pack(&mut self, stepper: StepperId, now_ns: u64) -> Option<Batch> {
@@ -313,6 +313,7 @@ impl Scheduler {
             stepper,
             steps,
             resource: total,
+            made_ns: now_ns,
         };
         self.next_batch += 1;
         self.steppers[stepper].busy = true;
@@ -418,7 +419,7 @@ impl Scheduler {
             return None;
         }
         let predicted = s.predict(rows).or(s.spec.period)?;
-        let go = start.saturating_sub((predicted * 1e9) as u64 + self.policy.guard_ns);
+        let go = start.saturating_sub((predicted * 1e9) as u64 + self.guard_ns(stepper));
         Some((due, go))
     }
 
