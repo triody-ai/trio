@@ -224,10 +224,11 @@ class Server:
             self.epoch = time.monotonic() + period / 2 - period
         n = int((time.monotonic() - self.epoch) / period) + 1
         while self.mics:
-            await asyncio.sleep(max(0.0, self.epoch + n * period - time.monotonic()))
+            due = self.epoch + n * period
+            await asyncio.sleep(max(0.0, due - time.monotonic()))
             now, given = time.monotonic(), []
             for session, mic in list(self.mics.items()):
-                pcm, moved = mic.take()
+                pcm, moved = mic.take(due)
                 if pcm is None:
                     continue
                 if moved or mic.heard == 1:

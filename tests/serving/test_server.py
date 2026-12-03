@@ -1,6 +1,7 @@
 """The OpenAI-compatible server on a tiny random model with a word-level tokenizer."""
 
 import json
+import time
 from contextlib import contextmanager
 
 import pytest
@@ -408,8 +409,7 @@ def test_a_call_is_cut_to_the_servers_beat():
         assert len(pcm) == frame and moved == 0 and len(mic.pcm) == chunk  # in step, a message in hand
     assert mic.take() == (None, 0)  # a beat with next to nothing new: missed, not made up
     whole = Mic(frame)
-    whole.push(b"\4" * frame)
-    whole.last = (frame, whole.last[1] - 1.0)  # a whole frame, come well before the beat
+    whole.push(b"\4" * frame, at=time.monotonic() - 1.0)  # a whole frame, come well before the beat
     assert whole.take() == (b"\4" * frame, 0) and not whole.pcm
     late = Mic(frame)
     late.push(b"\5" * frame)
@@ -446,8 +446,7 @@ def test_a_call_keeps_step_through_packets_that_do_not():
 
     frame, chunk = 3840, 960
     mic = Mic(frame)
-    mic.push(b"\1" * chunk)
-    mic.last = (chunk, mic.last[1] - 1.0)
+    mic.push(b"\1" * chunk, at=time.monotonic() - 1.0)
     assert mic.take()[1] == frame - chunk and mic.margin == 0  # in step, nothing in hand
     for _ in range(3):
         mic.push(b"\2" * chunk)  # the fourth message of the frame is late
@@ -462,8 +461,7 @@ def test_a_call_keeps_step_through_packets_that_do_not():
     pcm, moved = mic.take()
     assert moved == -frame and len(mic.pcm) == chunk  # the frame it has no use for is let go; the margin stays
     steady = Mic(frame)
-    steady.push(bytes(chunk))
-    steady.last = (chunk, steady.last[1] - 1.0)
+    steady.push(bytes(chunk), at=time.monotonic() - 1.0)
     steady.take()
     steady.push(bytes(chunk // 2))  # 10 ms more than it needs, in hand at every beat
     moves, window = [], round(Mic.WINDOW_S / steady.period)  # five seconds of its beats
@@ -471,6 +469,32 @@ def test_a_call_keeps_step_through_packets_that_do_not():
         steady.push(bytes(frame))
         moves.append(steady.take()[1])
     assert moves[:-1] == [0] * (window - 1) and moves[-1] == -(chunk // 2) and not steady.pcm
+
+
+def test_a_beat_the_server_is_late_to_is_no_miss_of_the_calls():
+    """A call whose frames come just after the beat, a whole frame a message.  The server is late to one beat
+    by more than that, and when it looks the call's next frame has come.  That frame is the next beat's: the
+    call gives this beat the frame that was its own, nothing is let go, and the next beat, on time, finds its
+    frame.  Read by when the server looked, the call had a frame too many, was let go of one, and went without
+    at the next beat: a gap in what it hears, for the server's lateness."""
+    from cesium.calls import Mic
+
+    frame = 3840
+    mic = Mic(frame)
+
+    def beat(k: int) -> float:
+        return 10.0 + k * mic.period
+
+    mic.push(b"\0" * frame, at=beat(0) - 0.05)
+    assert mic.take(beat(0)) == (b"\0" * frame, 0)
+    for k in (1, 2):
+        mic.push(bytes([k]) * frame, at=beat(k - 1) + 0.002)  # 2 ms after the beat before
+        assert mic.take(beat(k)) == (bytes([k]) * frame, 0)  # in step
+    mic.push(b"\3" * frame, at=beat(2) + 0.002)
+    mic.push(b"\4" * frame, at=beat(3) + 0.002)  # come before the server, late to beat 3, looks
+    assert mic.take(beat(3)) == (b"\3" * frame, 0)  # beat 3's frame; the one after it is kept for beat 4
+    assert mic.take(beat(4)) == (b"\4" * frame, 0) and not mic.pcm  # the next beat, on time, finds its frame
+    assert (mic.misses, mic.silence, mic.margin) == (0, 0, 0)
 
 
 def test_a_call_turning_as_it_was_told_has_not_missed_again():
@@ -486,8 +510,7 @@ def test_a_call_turning_as_it_was_told_has_not_missed_again():
 
     def late_once() -> Mic:
         mic = Mic(frame)
-        mic.push(b"\1" * frame)
-        mic.last = (frame, mic.last[1] - 1.0)
+        mic.push(b"\1" * frame, at=time.monotonic() - 1.0)
         assert mic.take() == (b"\1" * frame, 0)  # in step
         assert mic.take() == (None, 0) and mic.misses == 1  # its frame is late: the beat goes without it
         mic.push(b"\2" * frame)  # and comes just after
@@ -780,8 +803,7 @@ def test_a_beat_missed_is_made_good():
 
     frame = 3840
     mic = Mic(frame)
-    mic.push(bytes(frame))
-    mic.last = (frame, mic.last[1] - 1.0)
+    mic.push(bytes(frame), at=time.monotonic() - 1.0)
     assert mic.take()[0] is not None and mic.advice() == 0.0
     assert mic.take() == (None, 0) and mic.misses == 1  # the beat, and no frame
     time.sleep(0.01)
