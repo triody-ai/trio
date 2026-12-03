@@ -440,8 +440,8 @@ def test_a_call_heard_as_it_comes_is_its_whole_frames():
 def test_a_call_keeps_step_through_packets_that_do_not():
     """What the beat does when the network is late.  Short by a message: the frame is made up with silence, the
     call does not miss the beat, and what was late is its margin from then on.  A burst after a missed beat: the
-    frame it has no use for is let go at once.  Held and never needed for a window: let go then, down to the
-    margin and no further.  Every move is counted, for the client to be told."""
+    frame the beat went without is kept, a frame in hand.  Held and never needed for a window: let go then, down
+    to the margin and no further.  Every move is counted, for the client to be told."""
     from cesium.calls import Mic
 
     frame, chunk = 3840, 960
@@ -459,7 +459,7 @@ def test_a_call_keeps_step_through_packets_that_do_not():
     assert mic.take() == (None, 0)  # a beat with only that in hand: the call is not there
     mic.push(b"\4" * (2 * frame))  # then two frames at once
     pcm, moved = mic.take()
-    assert moved == -frame and len(mic.pcm) == chunk  # the frame it has no use for is let go; the margin stays
+    assert moved == 0 and len(mic.pcm) == frame + chunk  # the frame the beat went without is kept, in hand
     steady = Mic(frame)
     steady.push(bytes(chunk), at=time.monotonic() - 1.0)
     steady.take()
@@ -497,40 +497,26 @@ def test_a_beat_the_server_is_late_to_is_no_miss_of_the_calls():
     assert (mic.misses, mic.silence, mic.margin) == (0, 0, 0)
 
 
-def test_a_call_turning_as_it_was_told_has_not_missed_again():
+def test_a_late_frame_is_kept_and_costs_the_call_one_beat_once():
     """A whole frame a message, and one of them comes after its beat, the next in time again: one late message.
-    The beat goes without the call, and the call is told to start its frames later, to have more to spare.
-    Doing so it gives one beat nothing.  That beat is the server's own asking and not a second miss: the call
-    keeps no frame in hand.  A beat missed when nothing was asked is a miss as before, and the second of them
-    costs the frame (so does the path grown longer of `test_a_beat_missed_is_made_good`, where turning costs no
-    beat and one missed after it is the call's own)."""
+    The beat goes without the call, and the late frame is kept, not let go: the model hears all the call said,
+    and the frame is the call's in hand from then on.  The call is told to start its frames later.  Whether it
+    does, and the beat its turning leaves without a frame takes the one in hand, or does not, and its next frame
+    is as late, no beat goes without it again."""
     from cesium.calls import Mic
 
     frame = 3840
-
-    def late_once() -> Mic:
-        mic = Mic(frame)
-        mic.push(b"\1" * frame, at=time.monotonic() - 1.0)
-        assert mic.take() == (b"\1" * frame, 0)  # in step
-        assert mic.take() == (None, 0) and mic.misses == 1  # its frame is late: the beat goes without it
-        mic.push(b"\2" * frame)  # and comes just after
-        mic.push(b"\3" * frame)  # the next is in time: it was one late message, not a longer path
-        assert mic.take() == (b"\3" * frame, -frame)  # two in hand: the one whose beat has gone is let go
-        assert mic.advice() > mic.period / 2  # start your frames most of a beat later
-        return mic
-
-    mic = late_once()
-    assert mic.take() == (None, 0)  # the beat its turning costs
-    assert mic.misses == 1 and mic.missed is None
+    mic = Mic(frame)
+    mic.push(b"\1" * frame, at=time.monotonic() - 1.0)
+    assert mic.take() == (b"\1" * frame, 0)  # in step
+    assert mic.take() == (None, 0) and mic.misses == 1  # its frame is late: the beat goes without it
+    mic.push(b"\2" * frame)  # and comes just after
+    mic.push(b"\3" * frame)  # the next is in time: one late message
+    assert mic.take() == (b"\2" * frame, 0) and mic.margin == frame  # heard, not let go; the next in hand
+    assert mic.advice() > mic.period / 2  # start your frames most of a beat later
+    assert mic.take() == (b"\3" * frame, 0)  # turning, or late again: the frame in hand, and no beat lost
     mic.push(b"\4" * frame)
-    assert mic.take() == (b"\4" * frame, 0) and mic.margin == 0 and not mic.pcm  # in step, nothing in hand
-    assert mic.take() == (None, 0) and mic.misses == 2  # late again, and nobody asked: that is a miss
-    mic.push(b"\5" * frame)
-    assert mic.margin == frame
-
-    deaf = late_once()
-    deaf.turning = 0.0  # long after it was told, and it never turned
-    assert deaf.take() == (None, 0) and deaf.misses == 2
+    assert mic.take() == (b"\4" * frame, 0) and mic.misses == 1 and mic.silence == 0
 
 
 def test_calls_out_of_step_are_given_on_one_beat():
@@ -796,7 +782,7 @@ def test_the_beat_is_the_first_calls():
 def test_a_beat_missed_is_made_good():
     """A call in step whose frame comes 10 ms after a beat, once.  The beat goes without it; it is told at once
     to start its frames later by what brings the next one before a beat with that much more to spare, and
-    nothing of its audio is let go.  A call that misses again is not listening: it is kept a frame in hand."""
+    nothing of its audio is let go: it is to have a frame in hand from here."""
     import time
 
     from cesium.calls import Mic
@@ -812,8 +798,8 @@ def test_a_beat_missed_is_made_good():
     told = mic.advice()
     assert 0.04 < told < 0.08 - 0.010 - 0.014 + 0.002 and mic.advice() == 0.0  # said once
     assert mic.take() == (bytes(frame), 0) and not mic.pcm  # the late frame is the next beat's, whole
-    assert mic.take() == (None, 0) and mic.misses == 2
-    mic.push(bytes(frame))
     assert mic.margin == frame
+    assert mic.take() == (None, 0) and mic.misses == 2  # nothing come and nothing in hand: missed
+    mic.push(bytes(frame))
     mic.push(bytes(frame))
     assert mic.take()[1] == 0 and len(mic.pcm) == frame  # two in hand and none let go: one is its margin
