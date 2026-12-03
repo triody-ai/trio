@@ -171,6 +171,7 @@ table() {  # load seed: the table every system of the line is driven by, made on
 drive() {  # system config load seed: one run
     local d=$RAW/$1/$2/$REV/load$3-s$4 t; t=$(table "$3" "$4")
     [ -f "$d/run.json" ] && { say "$1@$2 load $3 seed $4: kept"; return 0; }
+    [ -d "$d" ] && { say "$1@$2 load $3 seed $4: a stopped run, driven again"; rm -rf "$d"; }
     say "$1@$2 load $3 seed $4"
     mkdir -p "${d%/*}"
     "$CALLER" -m cesium.bench.caller --wire "$WIRE" --url "$URL" --table "$t" --clip "$CLIP" --out "$d" \
