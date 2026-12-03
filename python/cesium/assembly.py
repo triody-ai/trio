@@ -199,13 +199,13 @@ def dit(model: str, *, dtype, steps: int = 50, guidance: float = 4.0, **_) -> Se
     return served
 
 
-def personaplex(model: str, *, dtype, sessions: int, **_) -> Served:
+def personaplex(model: str, *, dtype, sessions: int, context: int | None = None, **_) -> Served:
     """Full duplex: the pipeline a call runs on and its model, behind /v1/realtime, and the samples in a frame of
     a call.  A call has a slot set aside for it, in the model's batch and in the codec's two ends: `sessions`."""
     from .models import moshi
 
     served = Served()
-    served.duplex = moshi.Moshi(model, dtype=dtype, max_batch_size=sessions)
+    served.duplex = moshi.Moshi(model, dtype=dtype, max_batch_size=sessions, context=context)
     served.duplex_pipeline = pipelines.personaplex()
     served.sample_rate, served.frame = moshi.SAMPLE_RATE, moshi.FRAME
     voices = served.duplex.path / "voices"
@@ -218,7 +218,9 @@ def personaplex(model: str, *, dtype, sessions: int, **_) -> Served:
     return served
 
 
-def minicpm_o(model: str, *, dtype, sessions: int, **_) -> Served:
+def minicpm_o(
+    model: str, *, dtype, sessions: int, context: int | None = None, flow_steps: int | None = None, **_
+) -> Served:
     """Full duplex, a second at a time: the ear and the eye, the backbone, the speech decoder and what speaks
     its codes, behind /v1/realtime.  A call gives its microphone at 16 kHz, a tenth of a second a beat, with
     what its camera sent in it, and hears 24 kHz.  A call has a slot set aside for it in each of them:
@@ -230,7 +232,7 @@ def minicpm_o(model: str, *, dtype, sessions: int, **_) -> Served:
     from .models.minicpm_o import call
 
     hear = mo.Sense(model, dtype=dtype, slots=sessions)
-    omni = mo.Omni(model, dtype=dtype, max_batch_size=sessions)
+    omni = mo.Omni(model, dtype=dtype, max_batch_size=sessions, **({"context": context} if context else {}))
     speech = mo.Speech(model, dtype=dtype, max_batch_size=sessions)
     # What speaks is in halves where the backbone is: a turn keeps a set of keys and values an Euler step, a
     # third of a gigabyte a call in halves.  And a turn may be in any of the checkpoint's voices.
@@ -241,6 +243,7 @@ def minicpm_o(model: str, *, dtype, sessions: int, **_) -> Served:
         slots=min(sessions, 32),
         turns=sessions,
         longest=max((len(v) for v in voices), default=0) / call.HEARD + 0.1,
+        **({"steps": flow_steps} if flow_steps else {}),
     )
     served = Served(steppers=[hear, omni, speech, speak])
     served.duplex = call.Duplex(hear, omni, speech, speak)

@@ -404,6 +404,12 @@ def main(argv: list[str] | None = None) -> None:
         "Unless said, any",
     )
     s.add_argument(
+        "--context",
+        type=int,
+        help="positions a call keeps (a full-duplex model's KV, written down per call): past them it goes on with "
+        "its prompt and the latest positions.  Unless said, the model's own",
+    )
+    s.add_argument(
         "--ice-server",
         action="append",
         metavar="URL",
@@ -427,6 +433,8 @@ def main(argv: list[str] | None = None) -> None:
         "--ref2va", action="store_true", help="serve ref2va, on its own transformer, in place of t2va and fl2va"
     )
     _fasth3_options(g)
+    g = s.add_argument_group("minicpm-o")
+    g.add_argument("--flow-steps", type=int, help="the flow's Euler steps a chunk; unless said, the checkpoint's ten")
     s.set_defaults(fn=serve)
 
     g = sub.add_parser("generate", help="generate once from the command line")

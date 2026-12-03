@@ -31,7 +31,7 @@ import heapq
 import json
 import tarfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -440,9 +440,13 @@ class Moshi(Stepper):
         max_num_batched_tokens: int = 4096,
         max_batch_size: int = 64,
         encoder: str = "mimi_enc",
+        context: int | None = None,
     ):
+        """`context`: frames of the call the model keeps and attends to, in place of its config's."""
         self.path = loader.resolve(model)
         self.cfg = MoshiConfig.load(self.path)
+        if context:
+            self.cfg = replace(self.cfg, context=context)
         self.encoder = encoder
         self.lm = Temporal(self.path, self.cfg, dtype, tokens_per_page, max_num_batched_tokens, max_batch_size)
         m = self.lm.manifest

@@ -574,6 +574,7 @@ def serving(a) -> Iterator[tuple]:
         idle_timeout=a.idle_timeout,
         max_session_seconds=a.max_session_seconds,
         ice_servers=a.ice_server,
+        **{k: v for k in ("context", "flow_steps") if (v := getattr(a, k, None)) is not None},
     )
     server.start()
     server.warm()
