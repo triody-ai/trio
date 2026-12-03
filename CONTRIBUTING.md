@@ -46,9 +46,9 @@ reaches only the rows below it.
 | `structures` | what a stepper is written against: pipeline, stepper, arena, batch, events | `__init__.py`, `pipeline.py`, `events.py`, `stepper.py`, `group.py`, `arena.py`, `batch.py`, `journal.py`, `tokenizer.py`, `audio.py`, `png.py`, `video.py` | nothing | `tests/core/`, `tests/engine/` |
 | `kernels` | the kernels and their torch references, and captured graphs | `kernels/`, `graph.py` | structures | `tests/models/test_llama.py`, `tests/kernels/` |
 | `models` | every model, a file or a directory each, and what they share.  A model is not a row: its tests are found by its name | `models/` | structures, kernels | `tests/models/test_llama.py`, `tests/models/test_snac.py`, `tests/models/test_dit.py` |
-| `engine` | the loop and its workers | `engine.py`, `worker.py` | core, structures | `tests/engine/` |
+| `engine` | the loop and its workers, and the recipes it runs each model by | `engine.py`, `worker.py`, `recipe.py` | core, structures | `tests/engine/` |
 | `catalog` | what is served: a row a pipeline, and what each row makes of a checkpoint | `catalog.py`, `assembly.py` | structures, models, engine | `tests/serving/test_catalog.py` |
-| `readings` | what a benchmark reads of a run: the ruler, attribution, replay, the workloads, and the runs kept | `bench/`, `bench/journals/` | core, structures | `tests/bench/` |
+| `readings` | what a benchmark reads of a run: the ruler, attribution, replay, the workloads, and the runs kept | `bench/`, `bench/journals/` | core, structures, engine | `tests/bench/` |
 | `serving` | the servers: the front every one has, the API, calls and their wires.  It needs no model | `front.py`, `server.py`, `api.py`, `calls.py`, `rtc.py` | structures, engine, catalog, readings | `tests/serving/` |
 | `videos` | the MiniMax-H3 server, on the same front | `videos.py` | structures, models, engine, catalog, serving | `tests/serving/test_videos.py` |
 | `bench` | `cesium bench`: a server started and measured from outside | `bench/local.py` | catalog, readings, serving | `tests/bench/` |
