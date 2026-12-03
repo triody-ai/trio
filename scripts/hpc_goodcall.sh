@@ -22,7 +22,8 @@
 # exports HEAD (`git archive`) to a directory of the job's own, which is built there.  Every run says its commit.
 # Each server, once up: the caller against a fake server of known latency at the plan's largest load, which
 # must read that latency and keep time (else the job stops: what it measured would be itself); two warm-up
-# loads; then its loads in order.  A run is RAW/<system>/<config>/load<L>-s<seed>, never written over.
+# loads; then its loads in order.  A run is RAW/<system>/<config>/<commit>/load<L>-s<seed>, never written over:
+# a job resumes its commit's runs and never takes another commit's for its own.
 # SEEDS=1-2-3 drives each load once a seed; SHORT=1 is a smoke test (calls of seconds, OUT and RAW's smoke/).
 set -uo pipefail
 S=/scratch/kyriecai
@@ -168,7 +169,7 @@ table() {  # load seed: the table every system of the line is driven by, made on
 }
 
 drive() {  # system config load seed: one run
-    local d=$RAW/$1/$2/load$3-s$4 t; t=$(table "$3" "$4")
+    local d=$RAW/$1/$2/$REV/load$3-s$4 t; t=$(table "$3" "$4")
     [ -f "$d/run.json" ] && { say "$1@$2 load $3 seed $4: kept"; return 0; }
     say "$1@$2 load $3 seed $4"
     mkdir -p "${d%/*}"
