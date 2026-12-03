@@ -172,6 +172,13 @@ COMPONENTS = (
         alone=True,
     ),
     Component(
+        "island",
+        "taco, in the Mac's notch: Claude Code's sessions, and a task handed to one.  A program of its own",
+        ("island/",),
+        tests=("tests/programs/test_island.py",),
+        alone=True,
+    ),
+    Component(
         "docs",
         "what the outside reads",
         ("docs/", "README.md", "mkdocs.yml"),

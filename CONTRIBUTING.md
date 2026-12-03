@@ -55,6 +55,7 @@ reaches only the rows below it.
 | `cli` | the command line | `cli.py` | structures, models, engine, catalog, serving, bench | `tests/serving/test_catalog.py` |
 | `playground` | the pages for a browser, a program of its own | `playground/` | serving | `tests/programs/test_playground.py` |
 | `livekit` | the LiveKit realtime model, a program of its own | `integrations/livekit/` | serving | `tests/programs/test_livekit.py` |
+| `island` | taco, in the Mac's notch: Claude Code's sessions, and a task handed to one.  A program of its own | `island/` | nothing | `tests/programs/test_island.py` |
 | `docs` | what the outside reads | `docs/`, `README.md`, `mkdocs.yml` | catalog | `mkdocs build --strict`, `tests/serving/test_catalog.py` |
 | `ci` | what CI and a release are decided by | `.github/scripts/`, `scripts/check`, `CONTRIBUTING.md` | nothing | `tests/ci/` |
 
@@ -150,7 +151,7 @@ is reverted, before anything else merges.
   | `engine/` | the engine, its workers, a captured graph | steppers whose outputs are known; the same computation run eagerly |
   | `serving/` | a server | what the engine gives for the same request, and the contract of its API: not transformers again |
   | `bench/` | the benchmark | its own definitions, on journals written by hand |
-  | `programs/` | the playground, the LiveKit plugin | a server's API |
+  | `programs/` | the playground, the LiveKit plugin, the island | a server's API; the island's own tests |
   | `ci/` | what CI and a release are decided by | their rules |
 
 - No test waits a while and looks. Not to catch a race, and not to say

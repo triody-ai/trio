@@ -1,0 +1,231 @@
+import Sessions
+import SwiftUI
+
+/// Something taco needs of the Mac it is on before it is all there.
+public enum Need: Hashable, Sendable, CaseIterable {
+    /// Leave to use the microphone.
+    case microphone
+    /// A key MOSS-Live takes.
+    case voice
+    /// A place in Claude Code: every session it runs tells taco what it does.
+    case claude
+}
+
+public enum Standing: Equatable, Sendable {
+    case unmet
+    /// It is being asked for.
+    case asking
+    case met
+    /// Whoever was asked said no; why, in a line a person can act on.
+    case refused(String)
+    /// There is nobody to ask: no Claude Code on this Mac.
+    case absent
+}
+
+/// The first run, a stage at a time.
+public enum Stage: Int, Sendable, CaseIterable {
+    case hello, microphone, voice, claude, ready
+
+    var need: Need? {
+        switch self {
+        case .hello, .ready: nil
+        case .microphone: .microphone
+        case .voice: .voice
+        case .claude: .claude
+        }
+    }
+
+    /// The stage after this one: the next that has something to ask.  What the Mac has already is
+    /// not asked for again.
+    public func next(_ standing: [Need: Standing]) -> Stage {
+        Stage.allCases.first { stage in stage.rawValue > rawValue && stage.need.map { standing[$0] != .met } ?? true } ?? .ready
+    }
+}
+
+/// Somewhere a person is sent for what taco cannot give.
+public enum Site: Equatable, Sendable {
+    case moss, claude
+
+    public var url: URL {
+        switch self {
+        case .moss: URL(string: "https://platform.moss.cn")!
+        case .claude: URL(string: "https://claude.com/claude-code")!
+        }
+    }
+}
+
+/// What a person asks for in taco's window.
+public enum Wish: Equatable, Sendable {
+    /// Leave to use the microphone; where it was refused, the way to where it is given.
+    case microphone
+    case key(String)
+    case forget
+    case claude(Bool)
+    case login(Bool)
+    case sounds(Bool)
+    /// taco is turned on, or off.
+    case turn(Bool)
+    case site(Site)
+    /// The first run is over.
+    case welcomed
+    /// A person wants to be where a job of taco's is.
+    case open(Row)
+    /// Jobs no project is named for go to this folder from now on.
+    case usual(String)
+    /// What taco heard, said and did, as it wrote it down.
+    case log
+    case quit
+}
+
+/// The pages of taco's window, after the first run.
+public enum Room: String, CaseIterable, Sendable {
+    case home, jobs, projects, settings
+
+    var title: String {
+        switch self {
+        case .home: "Home"
+        case .jobs: "Jobs"
+        case .projects: "Projects"
+        case .settings: "Settings"
+        }
+    }
+}
+
+/// What taco's window shows, and what a person asks for in it.  Whoever knows the Mac writes how
+/// each need stands; the views only read, and say what was wished.
+@MainActor
+public final class Setup: ObservableObject {
+    @Published public var standing: [Need: Standing] = [.microphone: .unmet, .voice: .unmet, .claude: .unmet]
+    /// The stage of the first run a person is at; nil once it is over, and the window is settings.
+    @Published public var stage: Stage?
+    /// The voice the window shows: yours while the microphone is tried, the line's after.
+    @Published public var voice: Voice = .listening
+    /// taco heard something: the first run has shown that it does.
+    @Published public var heard = false
+    /// Why taco does not hear; nil while it does.
+    @Published public var silence: Silence? = .off
+    /// A project a job could go to, for an example of what to say.
+    @Published public var place: String?
+    /// Whether taco opens at login; nil where it cannot, because it is not run as an app.
+    @Published public var login: Bool?
+    @Published public var sounds = true
+    /// The sessions taco began for its jobs, newest first.
+    @Published public var jobs: [Row] = []
+    /// Where a job can go, and where one that names no project goes.
+    @Published public var projects: [String] = []
+    @Published public var usual: String?
+    /// The page the window is at.
+    @Published public var room: Room = .home
+    public var version = ""
+    public var wish: (Wish) -> Void = { _ in }
+
+    public init() {}
+
+    public func next() {
+        if let stage { self.stage = stage.next(standing) }
+    }
+}
+
+/// A stage of the first run as it reads now: its words, and what its buttons do.
+struct Page: Equatable {
+    struct Act: Equatable {
+        let label: String
+        let deed: Deed
+    }
+
+    enum Deed: Equatable {
+        case next
+        case wish(Wish)
+        /// The key that was typed is offered to MOSS-Live.
+        case key
+        /// The first run ends, with what was chosen on its last page.
+        case done
+    }
+
+    var title: String
+    var words: String
+    /// What went wrong, where something did.
+    var trouble: String?
+    var small: String?
+    /// The key is typed here.
+    var field = false
+    /// Whether taco opens at login is chosen here.
+    var login = false
+    /// How a job is handed over, a step a line.
+    var steps: [Step] = []
+
+    struct Step: Equatable {
+        let label: String
+        let words: String
+    }
+    /// Nil while what was asked for is awaited.
+    var main: Act?
+    var waiting: String?
+    var other: [Act] = []
+
+    init(_ stage: Stage, standing: [Need: Standing], heard: Bool = false, login: Bool = false, place: String? = nil) {
+        let not = Act(label: "Not Now", deed: .next)
+        switch (stage, stage.need.flatMap { standing[$0] } ?? .unmet) {
+        case (.hello, _):
+            title = "taco"
+            words = "A voice in your Mac\u{2019}s notch. Say what you want done. What it can\u{2019}t do itself, it hands to Claude Code."
+            main = Act(label: "Get Started", deed: .next)
+
+        case (.microphone, .met):
+            title = "That\u{2019}s you"
+            words = "The ring lights up with your voice. While taco is on, it hears what you say; click the ring in the notch, and it stops."
+            main = Act(label: "Continue", deed: .next)
+        case (.microphone, .refused(let why)):
+            title = "It listens while it\u{2019}s on"
+            words = "taco hears through your Mac\u{2019}s microphone. Click the ring in the notch, and the microphone closes."
+            trouble = why
+            main = Act(label: "Open System Settings", deed: .wish(.microphone))
+            other = [not]
+        case (.microphone, let standing):
+            title = "It listens while it\u{2019}s on"
+            words = "taco hears through your Mac\u{2019}s microphone. Click the ring in the notch, and the microphone closes."
+            main = standing == .asking ? nil : Act(label: "Allow Microphone", deed: .wish(.microphone))
+            waiting = "Waiting for your answer\u{2026}"
+            other = [not]
+
+        case (.voice, let standing):
+            title = "Give it a voice"
+            words = "taco speaks through MOSS-Live. Paste your API key: it is kept in your keychain, and goes to MOSS-Live and nowhere else."
+            small = "While taco is on, what your microphone hears is sent to MOSS-Live, which bills by the minute. Turn taco off in the notch, and the microphone closes."
+            field = true
+            if case .refused(let why) = standing { trouble = why }
+            main = standing == .asking ? nil : Act(label: "Continue", deed: .key)
+            waiting = "Asking MOSS-Live\u{2026}"
+            other = [Act(label: "Get a Key", deed: .wish(.site(.moss))), not]
+
+        case (.claude, .absent):
+            title = "Claude Code isn\u{2019}t here yet"
+            words = "taco hands its work to Claude Code. Install it, and taco will find it the next time it opens."
+            main = Act(label: "Continue", deed: .next)
+            other = [Act(label: "Get Claude Code", deed: .wish(.site(.claude)))]
+        case (.claude, let standing):
+            title = "Bring in Claude Code"
+            words = "See every Claude Code session in the notch, and answer what one asks without leaving what you\u{2019}re doing. taco adds itself to Claude Code as a plugin, and touches nothing else of your settings."
+            if case .refused(let why) = standing { trouble = why }
+            main = standing == .asking ? nil : Act(label: "Connect Claude Code", deed: .wish(.claude(true)))
+            waiting = "Asking Claude Code\u{2026}"
+            other = [not]
+
+        case (.ready, _):
+            if standing[.voice] != .met {
+                title = "taco is in the notch"
+                words = "Hover over it to see your Claude Code sessions. Give it a voice any time: open taco again, and its settings appear."
+            } else {
+                title = heard ? "It heard you" : "Just say it"
+                words = heard ? "Go on: ask for something it can\u{2019}t do by itself." : "There is no name to call and no key to hold. taco is on: say what you want done."
+                steps = [
+                    Step(label: "SAY", words: "\u{201C}The tests in \(place ?? "my project") are failing. Take a look.\u{201D}"),
+                    Step(label: "TAB", words: "The job appears under the notch, and where it will go. Tab sends it, Esc drops it; say more to change it."),
+                    Step(label: "HEAR", words: "When Claude Code is done, the notch lights up. Tab again, and taco tells you what came of it."),
+                ]
+            }
+            self.login = login
+            main = Act(label: "Done", deed: .done)
+        }
+    }
+}

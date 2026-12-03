@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+The island (`island/`): taco, an app for the Mac's notch, and a program
+of its own beside the engine. While it is on it hears you, with no name
+to call: what it cannot do itself it offers to Claude Code on a card under
+the notch: the agent, the project and the session it goes to, and what
+is to be done. Tab sends it and Esc drops it, from any app; saying more
+edits it where it stands, what is added written in and what is taken out
+struck through, and while it goes the card shows how far it has got. It goes to a new Claude Code
+session in the background, with the words you said. The notch shows the
+sessions taco began, a dot and a row each, and under a session at work
+the tool it is using now; taco knows the same and says it when asked. The
+notch answers a session's question where it is, and goes to a session
+when its row is clicked. When
+one stops the notch lights up, and Tab has taco say what came of it, in
+the voice and on the line of the conversation. `island/scripts/dmg.sh`
+makes a
+disk image of it for both kinds of Mac. The first time it is opened a
+window asks for what it needs, a page each: the microphone, a key for
+MOSS-Live (which it speaks through for now; the key is asked of MOSS-Live
+and then kept in the keychain), and a place in Claude Code, which it
+takes as a plugin Claude Code installs itself. The line to the model is
+closed while taco is off (the ring in the notch, Triody's mark set
+turning, is the switch), while the Mac sleeps, and while the screen is
+locked. After the first run the window is taco's home: how it stands,
+its jobs, where they go, and its settings.
+
 MiniCPM-o 4.5 is served as a call: `cesium serve openbmb/MiniCPM-o-4_5`,
 behind `/v1/realtime` and `/v1/realtime/calls`. The microphone is heard a
 second at a time, with the frame the camera sent in it
