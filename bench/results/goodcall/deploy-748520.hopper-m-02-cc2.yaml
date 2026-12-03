@@ -1,0 +1,61 @@
+pipeline: personaplex
+session_mode: duplex
+duplex_session:
+  max_sessions: 160
+async_chunk: true
+connectors:
+  connector_of_shared_memory:
+    name: SharedMemoryConnector
+    extra:
+      codec_streaming: true
+      codec_chunk_frames: 2
+      initial_codec_chunk_frames: 1
+stages:
+- stage_id: 0
+  max_num_seqs: 160
+  gpu_memory_utilization: 0.76
+  trust_remote_code: true
+  skip_tokenizer_init: true
+  enable_prefix_caching: false
+  async_scheduling: false
+  max_num_batched_tokens: 512
+  max_model_len: 3000
+  devices: '0'
+  hf_overrides:
+    mimi_cuda_graphs: true
+    depformer_cuda_graphs: true
+  output_connectors:
+    to_stage_1: connector_of_shared_memory
+  default_sampling_params:
+    temperature: 0.0
+    top_k: 1
+    max_tokens: 3000
+    seed: 42
+    repetition_penalty: 1.0
+- stage_id: 1
+  max_num_seqs: 160
+  gpu_memory_utilization: 0.12
+  enforce_eager: true
+  trust_remote_code: true
+  skip_tokenizer_init: true
+  enable_prefix_caching: false
+  async_scheduling: true
+  max_num_batched_tokens: 65536
+  max_model_len: 65536
+  devices: '0'
+  hf_overrides:
+    mimi_cuda_graphs: true
+  input_connectors:
+    from_stage_0: connector_of_shared_memory
+  default_sampling_params:
+    temperature: 0.0
+    top_p: 1.0
+    top_k: -1
+    max_tokens: 65536
+    seed: 42
+    repetition_penalty: 1.0
+platforms:
+  npu:
+    stages:
+    - stage_id: 0
+      enforce_eager: false

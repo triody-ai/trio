@@ -1,0 +1,143 @@
+23:04:33 [748152.hopper-m-02] on hopper-25 (NVIDIA H200), commit a08a3be, plan vllm-omni@cc1:0-8-16-24-32-48
+23:07:03 [748152.hopper-m-02] vllm-omni@cc1: up on 61373
+23:08:19 [748154.hopper-m-02] on hopper-21 (NVIDIA H200), commit a08a3be, plan cesium@pp:0-32-64-96-112-128-144-160-176
+23:09:08 [748152.hopper-m-02] caller check: 232 calls, peak 61, median p50 20.2 ms of 20, caller p99 1.2 ms, loop p99 0.88 ms: ok
+23:09:11 [748154.hopper-m-02] cesium@pp: up on 56603
+23:10:50 [748152.hopper-m-02] vllm-omni@cc1 load 0 seed 1
+23:11:17 [748154.hopper-m-02] caller check: 781 calls, peak 200, median p50 20.1 ms of 20, caller p99 1.1 ms, loop p99 0.88 ms: ok
+23:12:54 [748154.hopper-m-02] cesium@pp load 0 seed 1
+23:17:14 [748152.hopper-m-02]   vllm-omni cc1 load None: 6 measured, 6 in, 6 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 106 ms; caller p99 1.3 ms | good 50:1.000 100:1.000 150:1.000 300:1.000 500:1.000
+23:17:24 [748152.hopper-m-02] vllm-omni@cc1 load 8 seed 1
+23:19:13 [748154.hopper-m-02]   cesium pp load None: 6 measured, 6 in, 6 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 57 ms; caller p99 1.2 ms | good 50:1.000 100:1.000 150:1.000 300:1.000 500:1.000
+23:19:23 [748154.hopper-m-02] cesium@pp load 32 seed 1
+23:26:12 [748152.hopper-m-02]   vllm-omni cc1 load 8.0: 52 measured, 52 in, 52 whole, 0 refused, 0 failed, 13 missing; per-call p99 median 157 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.135 300:1.000 500:1.000
+23:26:22 [748152.hopper-m-02] vllm-omni@cc1 load 16 seed 1
+23:27:40 [748156.hopper-m-02] on hopper-30 (NVIDIA H200), commit a08a3be, plan vllm-omni@cc5-t2048:0-16-32-48-64-80-96/vllm-omni@cc2:0-16-32-48-64-72
+23:29:37 [748154.hopper-m-02]   cesium pp load 32.0: 173 measured, 173 in, 173 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 94 ms; caller p99 1.2 ms | good 50:0.064 100:0.538 150:0.954 300:1.000 500:1.000
+23:29:47 [748154.hopper-m-02] cesium@pp load 64 seed 1
+23:31:45 [748156.hopper-m-02] vllm-omni@cc5-t2048: up on 55363
+23:33:49 [748156.hopper-m-02] caller check: 439 calls, peak 112, median p50 20.2 ms of 20, caller p99 1.2 ms, loop p99 0.91 ms: ok
+23:35:31 [748156.hopper-m-02] vllm-omni@cc5-t2048 load 0 seed 1
+23:35:59 [748152.hopper-m-02]   vllm-omni cc1 load 16.0: 95 measured, 95 in, 95 whole, 0 refused, 0 failed, 8 missing; per-call p99 median 177 ms; caller p99 1.1 ms | good 50:0.000 100:0.000 150:0.000 300:1.000 500:1.000
+23:36:09 [748152.hopper-m-02] vllm-omni@cc1 load 24 seed 1
+23:39:48 [748154.hopper-m-02]   cesium pp load 64.0: 365 measured, 365 in, 365 whole, 0 refused, 0 failed, 7 missing; per-call p99 median 92 ms; caller p99 1.2 ms | good 50:0.027 100:0.584 150:0.926 300:1.000 500:1.000
+23:39:59 [748154.hopper-m-02] cesium@pp load 96 seed 1
+23:41:55 [748156.hopper-m-02]   vllm-omni cc5-t2048 load None: 6 measured, 6 in, 6 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 443 ms; caller p99 1.1 ms | good 50:1.000 100:1.000 150:1.000 300:1.000 500:1.000
+23:42:05 [748156.hopper-m-02] vllm-omni@cc5-t2048 load 16 seed 1
+23:46:04 [748152.hopper-m-02]   vllm-omni cc1 load 24.0: 151 measured, 151 in, 108 whole, 0 refused, 0 failed, 3 missing; per-call p99 median 301 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.470 500:0.715
+23:46:14 [748152.hopper-m-02] vllm-omni@cc1 load 32 seed 1
+23:50:04 [748154.hopper-m-02]   cesium pp load 96.0: 532 measured, 440 in, 440 whole, 92 refused, 0 failed, 4 missing; per-call p99 median 101 ms; caller p99 1.2 ms | good 50:0.006 100:0.400 150:0.765 300:0.827 500:0.827
+23:50:14 [748154.hopper-m-02] cesium@pp load 112 seed 1
+23:51:41 [748156.hopper-m-02]   vllm-omni cc5-t2048 load 16.0: 95 measured, 95 in, 76 whole, 0 refused, 0 failed, 8 missing; per-call p99 median 564 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.000 500:0.000
+23:51:51 [748156.hopper-m-02] vllm-omni@cc5-t2048 load 32 seed 1
+23:56:28 [748152.hopper-m-02]   vllm-omni cc1 load 32.0: 173 measured, 173 in, 39 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 391 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.064 500:0.225
+23:56:38 [748152.hopper-m-02] vllm-omni@cc1 load 48 seed 1
+00:02:04 [748156.hopper-m-02]   vllm-omni cc5-t2048 load 32.0: 173 measured, 173 in, 130 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 589 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.000 500:0.000
+00:02:14 [748156.hopper-m-02] vllm-omni@cc5-t2048 load 48 seed 1
+00:06:04 [748152.hopper-m-02]   vllm-omni cc1 load 48.0: 273 measured, 273 in, 9 whole, 0 refused, 0 failed, 36 missing; per-call p99 median 4788 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.000 500:0.004
+00:06:36 [748152.hopper-m-02] done
+00:06:42 [748168.hopper-m-02] on hopper-25 (NVIDIA H200), commit a08a3be, plan sglang-omni@half:0-16-32-48-64-80
+00:11:41 [748156.hopper-m-02]   vllm-omni cc5-t2048 load 48.0: 273 measured, 273 in, 147 whole, 0 refused, 0 failed, 36 missing; per-call p99 median 618 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.000 500:0.000
+00:11:51 [748156.hopper-m-02] vllm-omni@cc5-t2048 load 64 seed 1
+00:19:48 [748168.hopper-m-02] sglang-omni@half: up on 57251
+00:21:52 [748156.hopper-m-02]   vllm-omni cc5-t2048 load 64.0: 365 measured, 365 in, 62 whole, 0 refused, 0 failed, 7 missing; per-call p99 median 750 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.000 500:0.000
+00:21:52 [748168.hopper-m-02] caller check: 371 calls, peak 96, median p50 20.1 ms of 20, caller p99 1.2 ms, loop p99 0.68 ms: ok
+00:22:02 [748156.hopper-m-02] vllm-omni@cc5-t2048 load 80 seed 1
+00:23:29 [748168.hopper-m-02] sglang-omni@half load 0 seed 1
+00:26:48 [748168.hopper-m-02]   sglang-omni half load None: 6 measured, 6 in, 6 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 157 ms; caller p99 1.2 ms | good 50:1.000 100:1.000 150:1.000 300:1.000 500:1.000
+00:26:58 [748168.hopper-m-02] sglang-omni@half load 16 seed 1
+00:35:27 [748168.hopper-m-02]   sglang-omni half load 16.0: 111 measured, 111 in, 111 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 282 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.622 500:1.000
+00:35:37 [748168.hopper-m-02] sglang-omni@half load 32 seed 1
+00:44:07 [748168.hopper-m-02]   sglang-omni half load 32.0: 189 measured, 189 in, 189 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 476 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.095 500:0.556
+00:44:17 [748168.hopper-m-02] sglang-omni@half load 48 seed 1
+00:52:50 [748168.hopper-m-02]   sglang-omni half load 48.0: 297 measured, 297 in, 297 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 868 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.003 500:0.118
+00:53:00 [748168.hopper-m-02] sglang-omni@half load 64 seed 1
+01:01:16 [748168.hopper-m-02]   sglang-omni half load 64.0: 397 measured, 397 in, 397 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 1850 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.000 500:0.010
+01:01:26 [748168.hopper-m-02] sglang-omni@half load 80 seed 1
+01:09:50 [748168.hopper-m-02]   sglang-omni half load 80.0: 494 measured, 482 in, 481 whole, 12 refused, 0 failed, 0 missing; per-call p99 median 2896 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.000 500:0.000
+01:10:22 [748168.hopper-m-02] done
+01:10:29 [748384.hopper-m-02] on hopper-25 (NVIDIA H200), commit a08a3be, plan cesium@minicpm-o:0-8-16-24-32-48-64-96-128
+01:12:26 [748384.hopper-m-02] cesium@minicpm-o: up on 37717
+01:14:31 [748384.hopper-m-02] caller check: 596 calls, peak 155, median p50 20.0 ms of 20, caller p99 1.2 ms, loop p99 0.67 ms: ok
+01:16:08 [748384.hopper-m-02] cesium@minicpm-o load 0 seed 1
+01:19:27 [748384.hopper-m-02]   cesium minicpm-o load None: 6 measured, 6 in, 6 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 193 ms; caller p99 1.2 ms | good 50:1.000 100:1.000 150:1.000 300:1.000 500:1.000
+01:19:37 [748384.hopper-m-02] cesium@minicpm-o load 8 seed 1
+01:27:54 [748384.hopper-m-02]   cesium minicpm-o load 8.0: 57 measured, 57 in, 57 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 244 ms; caller p99 1.3 ms | good 50:0.000 100:0.000 150:0.018 300:0.877 500:1.000
+01:28:04 [748384.hopper-m-02] cesium@minicpm-o load 16 seed 1
+01:36:33 [748384.hopper-m-02]   cesium minicpm-o load 16.0: 111 measured, 111 in, 111 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 256 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.838 500:1.000
+01:36:43 [748384.hopper-m-02] cesium@minicpm-o load 24 seed 1
+01:45:15 [748384.hopper-m-02]   cesium minicpm-o load 24.0: 162 measured, 162 in, 162 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 298 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.531 500:1.000
+01:45:25 [748384.hopper-m-02] cesium@minicpm-o load 32 seed 1
+01:53:55 [748384.hopper-m-02]   cesium minicpm-o load 32.0: 189 measured, 189 in, 189 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 328 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.344 500:0.995
+01:54:05 [748384.hopper-m-02] cesium@minicpm-o load 48 seed 1
+02:02:37 [748384.hopper-m-02]   cesium minicpm-o load 48.0: 297 measured, 292 in, 291 whole, 5 refused, 0 failed, 0 missing; per-call p99 median 368 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.175 500:0.973
+02:02:47 [748384.hopper-m-02] cesium@minicpm-o load 64 seed 1
+02:03:05 [748385.hopper-m-02] on hopper-25 (NVIDIA H200), commit a08a3be, plan sglang-omni@half:0-8-24-40
+02:13:46 [748385.hopper-m-02] sglang-omni@half: up on 60025
+02:15:50 [748385.hopper-m-02] caller check: 202 calls, peak 56, median p50 20.1 ms of 20, caller p99 1.2 ms, loop p99 0.59 ms: ok
+02:17:27 [748385.hopper-m-02] sglang-omni@half load 0 seed 1: kept
+02:17:37 [748385.hopper-m-02] sglang-omni@half load 8 seed 1
+02:25:54 [748385.hopper-m-02]   sglang-omni half load 8.0: 57 measured, 57 in, 57 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 228 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.877 500:1.000
+02:26:04 [748385.hopper-m-02] sglang-omni@half load 24 seed 1
+02:34:37 [748385.hopper-m-02]   sglang-omni half load 24.0: 162 measured, 162 in, 162 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 372 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.247 500:0.883
+02:34:47 [748385.hopper-m-02] sglang-omni@half load 40 seed 1
+02:43:21 [748385.hopper-m-02]   sglang-omni half load 40.0: 231 measured, 231 in, 231 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 606 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.030 500:0.316
+02:43:53 [748385.hopper-m-02] done
+02:44:00 [748483.hopper-m-02] on hopper-27 (NVIDIA H200), commit 41ff0c2, plan cesium@minicpm-o96:0-16-32-48-64-80
+02:51:24 [748483.hopper-m-02] cesium@minicpm-o96: up on 47057
+02:53:30 [748483.hopper-m-02] caller check: 371 calls, peak 96, median p50 20.1 ms of 20, caller p99 1.2 ms, loop p99 0.74 ms: ok
+02:55:08 [748483.hopper-m-02] cesium@minicpm-o96 load 0 seed 1
+02:58:28 [748483.hopper-m-02]   cesium minicpm-o96 load None: 6 measured, 6 in, 6 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 197 ms; caller p99 1.3 ms | good 50:1.000 100:1.000 150:1.000 300:1.000 500:1.000
+02:58:38 [748483.hopper-m-02] cesium@minicpm-o96 load 16 seed 1
+03:07:09 [748483.hopper-m-02]   cesium minicpm-o96 load 16.0: 111 measured, 111 in, 111 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 278 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.730 500:1.000
+03:07:19 [748483.hopper-m-02] cesium@minicpm-o96 load 32 seed 1
+03:15:50 [748483.hopper-m-02]   cesium minicpm-o96 load 32.0: 189 measured, 189 in, 188 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 332 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.280 500:0.995
+03:16:00 [748483.hopper-m-02] cesium@minicpm-o96 load 48 seed 1
+03:24:34 [748483.hopper-m-02]   cesium minicpm-o96 load 48.0: 297 measured, 297 in, 297 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 404 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.061 500:0.929
+03:24:44 [748483.hopper-m-02] cesium@minicpm-o96 load 64 seed 1
+03:33:01 [748483.hopper-m-02]   cesium minicpm-o96 load 64.0: 397 measured, 378 in, 378 whole, 19 refused, 0 failed, 0 missing; per-call p99 median 458 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.020 500:0.723
+03:33:11 [748483.hopper-m-02] cesium@minicpm-o96 load 80 seed 1
+03:41:38 [748483.hopper-m-02]   cesium minicpm-o96 load 80.0: 494 measured, 435 in, 434 whole, 59 refused, 0 failed, 0 missing; per-call p99 median 476 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.006 500:0.538
+03:42:10 [748483.hopper-m-02] done
+03:42:16 [748519.hopper-m-02] on hopper-27 (NVIDIA H200), commit a08a3be, plan cesium@pp:0-32-64-72-80-88-96-112-128
+03:45:03 [748519.hopper-m-02] cesium@pp: up on 50121
+03:47:10 [748519.hopper-m-02] caller check: 596 calls, peak 155, median p50 20.1 ms of 20, caller p99 1.2 ms, loop p99 0.91 ms: ok
+03:48:47 [748519.hopper-m-02] cesium@pp load 0 seed 1: kept
+03:48:57 [748519.hopper-m-02] cesium@pp load 32 seed 1: kept
+03:49:07 [748519.hopper-m-02] cesium@pp load 64 seed 1: kept
+03:49:18 [748519.hopper-m-02] cesium@pp load 72 seed 1
+03:59:43 [748519.hopper-m-02]   cesium pp load 72.0: 419 measured, 398 in, 398 whole, 21 refused, 0 failed, 0 missing; per-call p99 median 93 ms; caller p99 1.2 ms | good 50:0.005 100:0.506 150:0.876 300:0.950 500:0.950
+03:59:53 [748519.hopper-m-02] cesium@pp load 80 seed 1
+04:10:20 [748519.hopper-m-02]   cesium pp load 80.0: 453 measured, 405 in, 405 whole, 48 refused, 0 failed, 0 missing; per-call p99 median 99 ms; caller p99 1.2 ms | good 50:0.009 100:0.457 150:0.830 300:0.894 500:0.894
+04:10:30 [748519.hopper-m-02] cesium@pp load 88 seed 1
+04:21:09 [748519.hopper-m-02]   cesium pp load 88.0: 492 measured, 424 in, 423 whole, 68 refused, 0 failed, 0 missing; per-call p99 median 108 ms; caller p99 1.2 ms | good 50:0.000 100:0.370 150:0.640 300:0.860 500:0.860
+04:21:19 [748519.hopper-m-02] cesium@pp load 96 seed 1: kept
+04:21:29 [748519.hopper-m-02] cesium@pp load 112 seed 1
+04:31:23 [748519.hopper-m-02]   cesium pp load 112.0: 654 measured, 451 in, 451 whole, 203 refused, 0 failed, 32 missing; per-call p99 median 102 ms; caller p99 1.2 ms | good 50:0.003 100:0.329 150:0.627 300:0.690 500:0.690
+04:31:33 [748519.hopper-m-02] cesium@pp load 128 seed 1
+04:41:40 [748519.hopper-m-02]   cesium pp load 128.0: 736 measured, 458 in, 458 whole, 278 refused, 0 failed, 9 missing; per-call p99 median 105 ms; caller p99 1.2 ms | good 50:0.000 100:0.266 150:0.560 300:0.622 500:0.622
+04:42:14 [748519.hopper-m-02] done
+04:42:20 [748520.hopper-m-02] on hopper-27 (NVIDIA H200), commit a08a3be, plan vllm-omni@cc5-t2048:0-16-32-40-48/vllm-omni@cc2:0-8-16-24-32-48
+04:58:37 [748520.hopper-m-02] vllm-omni@cc5-t2048: up on 37031
+05:00:43 [748520.hopper-m-02] caller check: 232 calls, peak 61, median p50 20.2 ms of 20, caller p99 1.2 ms, loop p99 0.95 ms: ok
+05:02:25 [748520.hopper-m-02] vllm-omni@cc5-t2048 load 0 seed 1: kept
+05:02:36 [748520.hopper-m-02] vllm-omni@cc5-t2048 load 16 seed 1: kept
+05:02:46 [748520.hopper-m-02] vllm-omni@cc5-t2048 load 32 seed 1: kept
+05:02:56 [748520.hopper-m-02] vllm-omni@cc5-t2048 load 40 seed 1
+05:12:49 [748520.hopper-m-02]   vllm-omni cc5-t2048 load 40.0: 213 measured, 213 in, 161 whole, 0 refused, 0 failed, 12 missing; per-call p99 median 599 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.000 500:0.000
+05:12:59 [748520.hopper-m-02] vllm-omni@cc5-t2048 load 48 seed 1: kept
+05:22:42 [748520.hopper-m-02] vllm-omni@cc2: up on 41667
+05:22:45 [748520.hopper-m-02] caller check: 232 calls, peak 61, median p50 20.2 ms of 20, caller p99 1.2 ms, loop p99 0.95 ms: ok
+05:24:27 [748520.hopper-m-02] vllm-omni@cc2 load 0 seed 1
+05:30:51 [748520.hopper-m-02]   vllm-omni cc2 load None: 6 measured, 6 in, 6 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 192 ms; caller p99 1.1 ms | good 50:1.000 100:1.000 150:1.000 300:1.000 500:1.000
+05:31:01 [748520.hopper-m-02] vllm-omni@cc2 load 8 seed 1
+05:39:50 [748520.hopper-m-02]   vllm-omni cc2 load 8.0: 52 measured, 52 in, 52 whole, 0 refused, 0 failed, 13 missing; per-call p99 median 254 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:1.000 500:1.000
+05:40:00 [748520.hopper-m-02] vllm-omni@cc2 load 16 seed 1
+05:49:36 [748520.hopper-m-02]   vllm-omni cc2 load 16.0: 95 measured, 95 in, 95 whole, 0 refused, 0 failed, 8 missing; per-call p99 median 267 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:1.000 500:1.000
+05:49:46 [748520.hopper-m-02] vllm-omni@cc2 load 24 seed 1
+05:59:41 [748520.hopper-m-02]   vllm-omni cc2 load 24.0: 151 measured, 151 in, 142 whole, 0 refused, 0 failed, 3 missing; per-call p99 median 311 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.411 500:0.940
+05:59:51 [748520.hopper-m-02] vllm-omni@cc2 load 32 seed 1
+06:10:05 [748520.hopper-m-02]   vllm-omni cc2 load 32.0: 173 measured, 173 in, 53 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 409 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.035 500:0.295
+06:10:15 [748520.hopper-m-02] vllm-omni@cc2 load 48 seed 1
+06:19:42 [748520.hopper-m-02]   vllm-omni cc2 load 48.0: 273 measured, 273 in, 9 whole, 0 refused, 0 failed, 36 missing; per-call p99 median 737 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.000 500:0.000
+06:20:14 [748520.hopper-m-02] done
