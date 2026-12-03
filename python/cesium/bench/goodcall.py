@@ -133,8 +133,9 @@ def read_run(d: Path) -> dict:
     if any(meta.get("exit") or []):
         caller["ok"] = False
         caller["why"] = f"a worker exited {meta['exit']}"
-    return {"dir": str(d), "meta": meta, "calls": calls, "caller": caller,
-            "missing": meta["table"]["calls"] - len(recs)}  # fmt: skip
+    # A measured call with no record is lost; calls due after `until` are never dialled, by design.
+    missing = meta["table"]["measured"] - sum(r["measured"] for r in recs)
+    return {"dir": str(d), "meta": meta, "calls": calls, "caller": caller, "missing": missing}
 
 
 def system(run: dict) -> str:
