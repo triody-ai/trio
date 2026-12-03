@@ -10,6 +10,7 @@ nowhere that matters.
 from __future__ import annotations
 
 import contextlib
+import math
 import threading
 
 import numpy as np
@@ -17,15 +18,31 @@ import torch
 
 from .batch import ArBatch, Sampling
 
-BUCKETS = (1, 2, 4, 8, 16, 24, 32, 48, 64, 96, 128, 160, 192, 224, 256)
+#: How much more rows a captured program may run than the batch it is replayed for.  A batch is padded to the
+#: next program up, so it pays for the rows it lacks: with each program at least this many times the one below,
+#: a batch pays for at most a sixth more than it has, whatever the model and the card.  A ladder written by
+#: hand had rungs where one model on one card fell off a cliff (b9ceb3f); this one has none to place.
+RATIO = 1.2
+
+
+def ladder(most: int) -> tuple[int, ...]:
+    """The rungs up to `most`: 1, 2, 4, 8, then each the least multiple of eight at least `RATIO` times the
+    one below (16, 24, 32, 40, 48, 64, 80, 96, 120, 144, ...), and `most` itself, so a full batch is one."""
+    rungs, n = [1, 2, 4, 8], 8
+    while True:
+        n = -(-math.ceil(n * RATIO) // 8) * 8
+        if n >= most:
+            break
+        rungs.append(n)
+    return *(b for b in rungs if b < most), most
 _capture_cuda_streams: dict[tuple[int, str | None], torch.cuda.Stream] = {}
 _whose = threading.local()
 
 
 def position_rows(most: int) -> tuple[int, ...]:
     """The batch sizes a step of single positions is captured for when a batch holds at most `most` rows: the
-    buckets below it, and `most` itself, so that a full batch is a graph too whatever `most` is."""
-    return *(b for b in BUCKETS if b < most), most
+    rungs of the ladder below it, and `most` itself, so that a full batch is a graph too whatever `most` is."""
+    return ladder(most)
 
 
 @contextlib.contextmanager

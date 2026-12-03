@@ -354,8 +354,8 @@ class Mic:
     #: What the call's camera last showed and no second has been shown yet, as the model reads a frame; and when
     #: one last was.  A model that sees is given it with a frame of microphone, once a second (`Server.beat`).
     shown, showed = b"", 0.0
-    #: Beats between looks at what a call holds and has not needed: five seconds.
-    WINDOW = 64
+    #: Seconds between looks at what a call holds and has not needed, in beats of the model's own frame time.
+    WINDOW_S = 5.0
 
     def __init__(self, frame: int, say=None, period: float = 0.08):
         self.frame = frame  # bytes
@@ -441,7 +441,7 @@ class Mic:
                 moved, over = moved - self.frame, over - self.frame
                 self.once = True  # and the frame after it is here already
             self.spare, self.beats = over if self.spare is None else min(self.spare, over), self.beats + 1
-            if self.beats >= self.WINDOW:
+            if self.beats >= max(1, round(self.WINDOW_S / self.period)):
                 drop = max(0, self.spare - self.margin) & ~1  # held at every beat of the window, and never needed
                 del self.pcm[:drop]
                 moved, over, self.spare, self.beats = moved - drop, over - drop, None, 0

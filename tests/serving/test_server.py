@@ -465,11 +465,11 @@ def test_a_call_keeps_step_through_packets_that_do_not():
     steady.last = (chunk, steady.last[1] - 1.0)
     steady.take()
     steady.push(bytes(chunk // 2))  # 10 ms more than it needs, in hand at every beat
-    moves = []
-    for _ in range(Mic.WINDOW):
+    moves, window = [], round(Mic.WINDOW_S / steady.period)  # five seconds of its beats
+    for _ in range(window):
         steady.push(bytes(frame))
         moves.append(steady.take()[1])
-    assert moves[:-1] == [0] * (Mic.WINDOW - 1) and moves[-1] == -(chunk // 2) and not steady.pcm
+    assert moves[:-1] == [0] * (window - 1) and moves[-1] == -(chunk // 2) and not steady.pcm
 
 
 def test_a_call_turning_as_it_was_told_has_not_missed_again():
