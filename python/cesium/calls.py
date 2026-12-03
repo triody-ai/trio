@@ -371,6 +371,7 @@ class Mic:
         self.say = say  # tells the client something, once it is known
         self.pcm = bytearray()
         self.last = (0, 0.0)  # the last message: its bytes and when it came
+        self.came: list[tuple[float, int]] = []  # the messages no beat has looked at yet: when each came, its bytes
         self.heard = 0  # frames taken
         self.margin = 0  # bytes beyond a frame the call is to have in hand at a beat
         self.spare: int | None = None  # the least it had in hand beyond a frame, at the beats since the last look
@@ -380,10 +381,12 @@ class Mic:
         self.early: float | None = None  # the least a frame was whole before its beat, over the beats `told` counts
         self.told = 0
 
-    def push(self, pcm: bytes) -> None:
+    def push(self, pcm: bytes, at: float | None = None) -> None:
+        """A message of the call's, come `at` (now)."""
         before = len(self.pcm)
         self.pcm += pcm
-        self.last = (len(pcm), time.monotonic())
+        self.last = (len(pcm), time.monotonic() if at is None else at)
+        self.came.append(self.last[::-1])
         if before < self.frame <= len(self.pcm):
             self.whole = self.last[1]
             if self.missed is not None:
@@ -416,25 +419,34 @@ class Mic:
         spare, self.early, self.told = self.early - self.guard, None, -8  # and time for the client to act on it
         return spare
 
-    def take(self) -> tuple[bytes | None, int]:
+    def take(self, at: float | None = None) -> tuple[bytes | None, int]:
         """This beat's frame, and by how many bytes the call's frames moved against its audio in making it
-        (silence put in, less audio let go); or None, when not half a frame has come: the beat goes without it."""
+        (silence put in, less audio let go); or None, when not half a frame has come: the beat goes without it.
+
+        `at` is when the beat was due (now).  What came after it is the next beat's, however late the server is
+        to this one: a server that looks late finds the next frame of every call whose frames come just after
+        its beat, and read by when it looked, each of them would have a frame too many, be let go of one, and go
+        without at the next beat on time.  The server's lateness is no miss of the call's."""
+        at = time.monotonic() if at is None else at
+        had = [(t, size) for t, size in self.came if t <= at]
+        self.came = self.came[len(had) :]
+        have = len(self.pcm) - sum(size for _, size in self.came)  # what had come by `at`
         moved = 0
         if not self.heard:
-            if not self.pcm:
+            if have <= 0:
                 return None, 0
-            size, came = self.last
-            self.margin = min(len(self.pcm), size, self.frame // 2) & ~1 if time.monotonic() - came < self.JITTER else 0
-            n = min(self.frame, len(self.pcm) - self.margin)
+            came, size = had[-1]
+            self.margin = min(have, size, self.frame // 2) & ~1 if at - came < self.JITTER else 0
+            n = min(self.frame, have - self.margin)
             moved = self.frame - n
             pcm = bytes(moved) + bytes(self.pcm[:n])
         else:
-            over = len(self.pcm) - self.frame  # in hand beyond a frame
+            over = have - self.frame  # in hand beyond a frame
             if over < -(self.frame // 2):
-                if time.monotonic() < self.turning:
+                if at < self.turning:
                     self.turning = 0.0  # the one beat its turning costs
                 elif self.missed is None:
-                    self.missed, self.misses = time.monotonic(), self.misses + 1
+                    self.missed, self.misses = at, self.misses + 1
                 return None, 0
             while over - self.margin >= self.frame:  # a whole frame it has no use for: a beat it missed
                 del self.pcm[: self.frame]
@@ -447,13 +459,13 @@ class Mic:
                 moved, over, self.spare, self.beats = moved - drop, over - drop, None, 0
             if over < 0:  # short: made up with silence, and what was late is the call's margin from here
                 moved, self.margin, self.spare, self.beats = moved - over, min(self.frame, self.margin - over), None, 0
-            n = min(self.frame, len(self.pcm))
+            n = min(self.frame, have)
             pcm = bytes(self.pcm[:n]) + bytes(self.frame - n)
         del self.pcm[:n]
         self.heard += 1
         self.silence += moved
         if self.whole is not None and not moved:
-            self.early = min(self.early if self.early is not None else 1.0, time.monotonic() - self.whole)
+            self.early = min(self.early if self.early is not None else 1.0, max(0.0, at - self.whole))
             self.told += 1
         else:
             self.early, self.told = None, min(self.told, 0)  # a beat that moved the call says nothing of its phase
@@ -465,6 +477,7 @@ class Mic:
         n = len(self.pcm) // self.frame * self.frame
         frames = [bytes(self.pcm[i : i + self.frame]) for i in range(0, n, self.frame)]
         del self.pcm[:n]
+        self.came.clear()  # no beat looks at them
         self.heard += len(frames)
         return frames
 
@@ -476,6 +489,7 @@ class Mic:
         end = len(self.pcm) - max(0, self.silence)
         frames = [bytes(self.pcm[i : i + self.frame]) for i in range(0, end - self.frame + 1, self.frame)]
         self.pcm.clear()
+        self.came.clear()
         return frames
 
 
