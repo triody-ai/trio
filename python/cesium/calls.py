@@ -340,13 +340,15 @@ class Mic:
     is made up with silence, and what comes late is in hand from then on, so the margin grows by what the
     network was late by and no more.  A call is also told how long its frames wait for the beat (`advice`): a
     client that starts them that much later has them come just before it, whatever its path, and one that
-    sends a whole frame at a time, which the server cannot cut, is in step that way and no other.  What a call holds beyond its margin (a burst, a beat it missed) is let go.
+    sends a whole frame at a time, which the server cannot cut, is in step that way and no other.  What a call
+    holds beyond its margin (a burst) is let go.
     A call on a steady path holds next to nothing and one on a bad path pays for its own path; neither waits
     for the other.  A client that sends a whole frame at a time has nothing to trim and waits out its phase.
 
-    A beat that goes without the call is a miss, and a call that has missed twice is kept a frame in hand.  The
-    beat a call gives nothing to while it starts its frames later, as it was just told to after one late
-    message, is not one."""
+    A beat that goes without the call is a miss.  The frame it went without is kept when it comes, not let go:
+    the model hears all the call said, and the call has a frame in hand from then on, so the next frame as late
+    costs it no beat.  A call told to start its frames later, and doing so, gives that frame to the beat its
+    turning leaves without one, and is in step with nothing in hand."""
 
     #: How fresh a call's last message may be at its first beat and still be counted on: a message that came
     #: this close to the beat will, another time, come after it.
@@ -364,10 +366,6 @@ class Mic:
         self.missed: float | None = None  # the beat that went without the call, until its frame comes
         self.misses = 0
         self.owed = 0.0  # advice that will not wait for eight beats to agree
-        self.once = (
-            False  # the beat it missed was one late message and not its path grown longer: the next came in time
-        )
-        self.turning = 0.0  # until when a beat the call gives nothing to is its turning as it was told, not a miss
         self.say = say  # tells the client something, once it is known
         self.pcm = bytearray()
         self.last = (0, 0.0)  # the last message: its bytes and when it came
@@ -391,14 +389,14 @@ class Mic:
             self.whole = self.last[1]
             if self.missed is not None:
                 # The frame a beat went without, and how long after that beat it came: the call's path is that
-                # much worse than was allowed for.  A call that listens starts its frames later by what brings
-                # the next one that far before a beat; a call that has missed twice is not listening, and is
-                # kept a frame in hand from here, which costs it a frame time and not a beat now and again.
+                # much worse than was allowed for.  The frame is kept, a frame in hand from here: it costs the
+                # call a frame time and not a beat now and again, nor what it said.  A call that listens starts
+                # its frames later by what brings the next one that far before a beat (`advice`), and the beat
+                # its turning leaves without a frame takes the one in hand.
                 late, self.missed = self.last[1] - self.missed, None
                 self.guard = min(self.period / 2, max(self.guard, late + self.JITTER))
                 self.owed = max(0.0, self.period - late - self.guard)
-                if self.misses > 1:
-                    self.margin = self.frame
+                self.margin = self.frame
 
     def advice(self) -> float:
         """Seconds the call's frames come before they are taken that they need not: what a client that listens
@@ -406,13 +404,6 @@ class Mic:
         beats have to agree, and what is left after is the jitter it rode out."""
         if self.owed:
             spare, self.owed, self.early, self.told = self.owed, 0.0, None, -8
-            if self.once:
-                # The advice is sized for a path grown longer, whose next frame is as late as the one that
-                # missed: held back, it comes before the beat after.  This call's next frame was in time, so
-                # held back it comes after that beat, and one beat finds nothing of it.  That beat is this
-                # advice's doing.  Counted as the call's second miss it cost a call that listened a frame in
-                # hand for the rest of its life, for one late message.
-                self.once, self.turning = False, time.monotonic() + 8 * self.period
             return spare
         if self.told < 8 or self.early is None or self.early - self.guard < 0.008:
             return 0.0
@@ -443,15 +434,12 @@ class Mic:
         else:
             over = have - self.frame  # in hand beyond a frame
             if over < -(self.frame // 2):
-                if at < self.turning:
-                    self.turning = 0.0  # the one beat its turning costs
-                elif self.missed is None:
+                if self.missed is None:
                     self.missed, self.misses = at, self.misses + 1
                 return None, 0
-            while over - self.margin >= self.frame:  # a whole frame it has no use for: a beat it missed
+            while over - self.margin >= self.frame:  # a whole frame beyond its margin: a burst it has no use for
                 del self.pcm[: self.frame]
                 moved, over = moved - self.frame, over - self.frame
-                self.once = True  # and the frame after it is here already
             self.spare, self.beats = over if self.spare is None else min(self.spare, over), self.beats + 1
             if self.beats >= max(1, round(self.WINDOW_S / self.period)):
                 drop = max(0, self.spare - self.margin) & ~1  # held at every beat of the window, and never needed
