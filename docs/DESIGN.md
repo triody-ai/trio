@@ -5,7 +5,7 @@ this says why, and what holds the code to it.
 
 ## What cesium holds to
 
-Six things. Each is held where it is cheapest to hold: by the code
+Seven things. Each is held where it is cheapest to hold: by the code
 itself where a mistake can be made impossible to write, by a check that
 needs nothing run, by a test, and only then by a sentence and a reader.
 A principle with nothing but a sentence behind it is one somebody has to
@@ -18,6 +18,7 @@ remember.
 | **One scheduler, which knows no model.** | It sees streams, pages and nodes waiting for positions. A model that needs something it cannot say changes the data structures, not the scheduler. | The core is Rust and is handed manifests and pipelines, nothing of a model. The way a node advances is private to `sched/node.rs`: a part of the scheduler that branched on it would not compile. Whether a new manifest field is a capability or one model's special case is review. |
 | **Components do not reach into one another.** | The scheduler, the kernels, the models, the engine and the servers each import only what is beneath them, so one can be made faster, or replaced, without the others being read. | One table, `.github/scripts/components.py`: the components in order and what each may import. A check reads every import and refuses one the table does not name; it runs on every commit. |
 | **Each component has its own oracle.** | A kernel is held to its torch reference, a model to transformers, diffusers or the vendor's loop, a server to what the engine gives for the same request. A thing is tested once, where it lives. | The layout of `tests/`, checked (`.github/scripts/check_tests.py`). |
+| **No number is tuned to a model, a card or a load.** | What the scheduler, the door and the servers decide by is derived from what a model declares, measured on the machine as it runs, or a statistical choice shown not to matter by a sweep. A number that holds only for one model on one card proves nothing of the design and is not written. | The register, [`plan/CONSTANTS.md`](../plan/CONSTANTS.md): every number on the decision path, where it comes from, and the sweep that let it stay. `tests/ci/test_constants.py` fails on a named number the register does not name. A number written inline is review. |
 | **A change costs what it touches.** | What a change has to pass is the tests of the components it is in and of those that import them: seconds for most. The number of models does not change what a pull request costs. | `scripts/check`, and CI, both reading the same table. Everything runs at night. |
 
 ## The problem
