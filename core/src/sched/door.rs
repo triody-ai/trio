@@ -90,6 +90,23 @@ impl Scheduler {
     /// prediction (`jitter`), as variances do, one stepper's being nothing to another's; workers run at once,
     /// and the round is the longest's.  None where a stepper has no prediction yet.
     fn round(&self, session: &Session) -> Option<f64> {
+        let mut workers: HashMap<u32, (f64, f64)> = HashMap::new();
+        for (stepper, _, time, jitter) in self.foresee(session)? {
+            let (sum, spread) = workers
+                .entry(self.steppers[stepper].spec.worker)
+                .or_default();
+            *sum += time;
+            *spread += jitter.powi(2);
+        }
+        workers
+            .into_values()
+            .map(|(time, spread)| time + spread.sqrt())
+            .reduce(f64::max)
+    }
+
+    /// Of each stepper `session` runs through, the rows of a round with it (`round`), the seconds they are
+    /// predicted to take and the jitter allowed over that.  None where a stepper has no prediction yet.
+    fn foresee(&self, session: &Session) -> Option<Vec<(StepperId, Resource, f64, f64)>> {
         let mut rows = vec![Resource::default(); self.steppers.len()];
         for s in self.sessions.values().chain([session]) {
             for (n, node) in s.nodes.iter().enumerate().filter(|(_, node)| !node.done()) {
@@ -99,17 +116,18 @@ impl Scheduler {
         let mut through = session.steppers.clone();
         through.sort_unstable();
         through.dedup();
-        let mut workers: HashMap<u32, (f64, f64)> = HashMap::new();
-        for stepper in through {
-            let state = &self.steppers[stepper];
-            let (time, spread) = workers.entry(state.spec.worker).or_default();
-            *time += state.predict(rows[stepper])?;
-            *spread += state.jitter().powi(2);
-        }
-        workers
-            .into_values()
-            .map(|(time, spread)| time + spread.sqrt())
-            .reduce(f64::max)
+        through
+            .into_iter()
+            .map(|stepper| {
+                let state = &self.steppers[stepper];
+                Some((
+                    stepper,
+                    rows[stepper],
+                    state.predict(rows[stepper])?,
+                    state.jitter(),
+                ))
+            })
+            .collect()
     }
 
     /// Pages `session` may still take, by class, wherever a manifest bounds what a node holds: a window of KV,
@@ -159,6 +177,17 @@ impl Scheduler {
         let session = self.build(pipeline, prompts, sampling, clocks, conds, now_ns, inputs)?;
         if let Err(why) = self.admit(&session) {
             self.counts.refused(why.as_str());
+            if why == Refusal::Late {
+                let beat = self
+                    .sessions
+                    .values()
+                    .chain([&session])
+                    .filter_map(|s| self.beat(s))
+                    .min();
+                self.late = beat
+                    .zip(self.foresee(&session))
+                    .map(|(beat_ns, steppers)| Foreseen { beat_ns, steppers });
+            }
             return Err(NotOpened::Refused(why));
         }
         self.counts.opened += 1;

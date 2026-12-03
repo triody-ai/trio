@@ -1756,9 +1756,24 @@ fn a_session_the_world_feeds_is_not_let_in_when_a_round_would_no_longer_fit_the_
     s.abort(2, "aborted");
     // Known: a round of two calls is 30 ms and 70, and does not fit.  The call that is open is not
     // touched; the one that came is told.
+    assert!(s.late().is_none());
     learn(&mut s);
     assert_eq!(call(&mut s, 2), Err(NotOpened::Refused(Refusal::Late)));
     assert_eq!(s.len(), 1);
+    // And it says what it foresaw: a beat of 90 ms, and a round of the two calls' rows, 30 ms and 70.
+    let late = s.late().unwrap();
+    assert_eq!(late.beat_ns, 90_000_000);
+    let seen: Vec<(StepperId, u64, f64)> = late
+        .steppers
+        .iter()
+        .map(|&(st, r, t, _)| (st, r.rows, t))
+        .collect();
+    assert_eq!(seen.len(), 2);
+    assert!(seen.iter().all(|&(_, rows, _)| rows == 2));
+    assert!(
+        (seen[0].2 - 0.030).abs() < 1e-6 && (seen[1].2 - 0.070).abs() < 1e-6,
+        "{seen:?}"
+    );
     // Measured without the door's foresight, it is let in, and is let go of again for what follows.
     s.set_policy(Policy {
         admit_late: true,

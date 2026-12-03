@@ -21,6 +21,10 @@ use crate::sched::{
 };
 use crate::stream::{Clock, Element, Payload};
 
+/// A round the door foresaw (`PyScheduler::late`): the beat, and by stepper its rows, tokens, positions of
+/// context, predicted seconds and jitter.
+type Foresight = (f64, Vec<(usize, u64, u64, u64, f64, f64)>);
+
 pyo3::create_exception!(
     _core,
     Refused,
@@ -566,6 +570,17 @@ impl PyScheduler {
             state_bytes: 0,
         };
         self.inner.observe(stepper, r, seconds)
+    }
+
+    /// What the door foresaw of the last session it refused for time: (the beat in seconds, and of each stepper
+    /// the session runs through [(stepper, rows, tokens, tokens_ctx, predicted seconds, jitter seconds)]); None
+    /// if it has refused none for time.
+    fn late(&self) -> Option<Foresight> {
+        self.inner.late().map(|f| {
+            let steppers = f.steppers.iter();
+            let steppers = steppers.map(|&(s, r, t, j)| (s, r.rows, r.tokens, r.tokens_ctx, t, j));
+            (f.beat_ns as f64 / 1e9, steppers.collect())
+        })
     }
 
     #[pyo3(signature = (stepper, tokens, tokens_ctx, state_bytes, rows=1))]
