@@ -256,6 +256,31 @@ def test_full_attention_on_hopper_matches_reference(rows):
     torch.testing.assert_close(flash.full_attention(q, k, v), reference.full_attention(q, k, v), atol=2e-2, rtol=2e-2)
 
 
+@pytest.mark.skipif(torch.cuda.get_device_capability() != (9, 0), reason="FlashAttention-3 is Hopper's")
+@pytest.mark.parametrize("lens", [(1560,), (4680, 9360), (4680, 32760, 14040)])
+def test_prefix_attention_on_hopper_matches_reference(lens):
+    """A block of 4680 queries a row over its pages of 4680 keys, as Self-Forcing lays them: a page's stride is the
+    arena's, longer than the page, and the pages of a row are anywhere."""
+    from cesium.kernels import flash
+
+    assert select("prefix_attention", torch.device("cuda")) is flash.prefix_attention
+    g = torch.Generator(device="cuda").manual_seed(len(lens))
+    tpp, H, D, pages = 4680, 12, 128, 24  # room for every row's pages, the longest row's many
+    arena = torch.randn(pages, 2, 3, tpp, H, D, device="cuda", dtype=torch.bfloat16, generator=g)
+    k_cache, v_cache = arena[:, 0, 1], arena[:, 1, 1]  # a layer of a page that holds every layer's
+    free = torch.randperm(pages, device="cuda", generator=g).tolist()
+    P = max(-(-L // tpp) for L in lens)
+    table = torch.tensor([[free.pop() for _ in range(P)] for _ in lens], device="cuda", dtype=torch.int32)
+    seq_lens = torch.tensor(lens, device="cuda", dtype=torch.int32)
+    q = torch.randn(len(lens), 4680, H, D, device="cuda", dtype=torch.bfloat16, generator=g)
+    torch.testing.assert_close(
+        flash.prefix_attention(q, k_cache, v_cache, seq_lens, table),
+        reference.prefix_attention(q, k_cache, v_cache, seq_lens, table),
+        atol=2e-2,
+        rtol=2e-2,
+    )
+
+
 def dit_case(n=301, hidden=640, seed=0):
     """Residual rows and a block's modulations, as an H3 forward has them: rows in runs, each run its own row of the
     table, as [text | audio | video] lay them out or a session's conditions interleave them."""

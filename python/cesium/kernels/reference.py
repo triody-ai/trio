@@ -28,6 +28,22 @@ def full_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.T
         return F.scaled_dot_product_attention(q, k, v)[0].transpose(0, 1)
 
 
+@register("prefix_attention", always)
+def prefix_attention(
+    q: torch.Tensor, k_cache: torch.Tensor, v_cache: torch.Tensor, seq_lens: torch.Tensor, page_table: torch.Tensor
+) -> torch.Tensor:
+    """Each row's queries over the first `seq_lens` keys of its pages, unmasked among them: a block of a video that
+    sees itself whole and the blocks before it.  q [B, n, H, D]; caches [pages, tokens_per_page, H, D], a page's
+    stride whatever the arena's is; seq_lens [B] and page_table [B, P] int32, a row's pages past its keys any page.
+    Every page of the table is gathered and the keys past a row's masked: nothing is read back to the host, so a
+    graph can hold it."""
+    k, v = (c[page_table.long()].flatten(1, 2).transpose(1, 2) for c in (k_cache, v_cache))
+    keep = torch.arange(k.shape[2], device=q.device) < seq_lens[:, None].to(q.device)
+    with sdpa_kernel(SDPA[1:], set_priority=True):  # cuDNN's takes no mask of this shape
+        o = F.scaled_dot_product_attention(q.transpose(1, 2), k, v, attn_mask=keep[:, None, None, :])
+    return o.transpose(1, 2)
+
+
 def _tile_of(starts: torch.Tensor) -> torch.Tensor:
     """Each row's tile, of tiles that start at `starts` [n + 1]."""
     return torch.repeat_interleave(torch.arange(starts.numel() - 1, device=starts.device), starts.diff().long())

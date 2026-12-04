@@ -1,4 +1,5 @@
-"""FlashAttention for Hopper (3) and data-center Blackwell (4), as `full_attention`.
+"""FlashAttention for Hopper (3) and data-center Blackwell (4), as `full_attention`; and Hopper's over pages, as
+`prefix_attention`.
 
 At MiniMax-H3's sequence (38k rows, 128-wide heads, no mask) each is the
 fastest attention its card has; elsewhere the torch reference serves.
@@ -59,6 +60,15 @@ def hopper(device: torch.device) -> bool:
 def full_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
     o = fa3().flash_attn_func(*(x.contiguous()[None] for x in (q, k, v)))
     return (o[0] if isinstance(o, tuple) else o)[0]
+
+
+@register("prefix_attention", hopper)
+def prefix_attention(
+    q: torch.Tensor, k_cache: torch.Tensor, v_cache: torch.Tensor, seq_lens: torch.Tensor, page_table: torch.Tensor
+) -> torch.Tensor:
+    """FlashAttention-3 over pages of any size, in place: no key is gathered."""
+    o = fa3().flash_attn_with_kvcache(q, k_cache, v_cache, cache_seqlens=seq_lens, page_table=page_table, causal=False)
+    return o[0] if isinstance(o, tuple) else o
 
 
 @cache
