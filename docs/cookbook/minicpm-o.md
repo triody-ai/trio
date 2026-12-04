@@ -40,6 +40,13 @@ aside for each at startup, as for
 cesium serve openbmb/MiniCPM-o-4_5 --sessions 96
 ```
 
+The calls below that kept 3200 positions and took five steps were served
+so:
+
+```bash
+cesium serve openbmb/MiniCPM-o-4_5 --sessions 96 --context 3200 --flow-steps 5
+```
+
 The first voice is read when the server starts. Another is read the first
 time a call asks for it, which takes a few seconds, once.
 
@@ -116,9 +123,22 @@ The
 runs, and what each found, are in
 [bench/results/minicpm-o](https://github.com/justkyriecai/cesium/tree/main/bench/results/minicpm-o).
 
-These were calls on the engine, driven by `scripts/minicpm_o_calls.py`;
-the server itself was called once over its socket, and what it keeps on
-time over sockets was not measured.
+These were calls on the engine, driven by `scripts/minicpm_o_calls.py`.
+
+Through the server, against SGLang-Omni's on the same H200, both at 96
+slots and five steps, with calls that come and go at random (Poisson
+arrivals, 45 s at the median) and 20 ms of microphone a packet, each
+call's p99 latency of a unit averaged over the calls
+([bench/results/goodcall](https://github.com/justkyriecai/cesium/tree/main/bench/results/goodcall)):
+
+| Calls on the line | 1 | 16 | 32 | 48 | 56 | 64 | 72 |
+|---|---|---|---|---|---|---|---|
+| cesium | 165 ms | **245 ms** | **309 ms** | **374 ms** | **403 ms** | 2.8 % refused | |
+| SGLang-Omni | **159 ms** | 293 ms | 510 ms | 1037 ms | 1386 ms | 2294 ms | 2953 ms |
+
+A call alone is as fast on either. From 16 calls on cesium's latency
+grows a third as fast; SGLang-Omni lets every call in, and its worst is
+5.8 s at 64.
 
 ## Limits
 

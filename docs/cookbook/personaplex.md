@@ -151,84 +151,26 @@ cesium serve nvidia/personaplex-7b-v1 --sessions 128 --max-session-seconds 60
 
 ### Against vLLM-Omni
 
-The two servers were measured on the same card and driven by the same
-client. Each was pushed until it no longer kept its calls in real time.
+One H200, calls that come and go at random (Poisson arrivals, calls of 45 s
+at the median), every call sending 20 ms of microphone a packet, both
+servers driven and read by the same client
+([bench/results/goodcall](https://github.com/justkyriecai/cesium/tree/main/bench/results/goodcall)).
+vLLM-Omni is #8329's stack, at the best of its chunk sizes at each load.
+Each call's p99 latency, from the packet that completes a frame to all of
+its answer, averaged over the calls:
 
-- **Machine:** one H100 80 GB on RunPod, in a container of 26 vCPU.
-- **Client:** vLLM-Omni's own load driver, unchanged. It is the driver
-  behind its fastest published run
-  ([vllm-omni#8329](https://github.com/vllm-project/vllm-omni/pull/8329)).
-  A level's calls are split over drivers of at most 24 calls, since one
-  driver for all of them falls behind at 64.
-- **Load:** calls of 30 s, all starting in one tick, on a fixed 80 ms
-  grid, then 20 s of drain.
-- **Bar:** the pull request's own. A call is **in real time** if:
-  - it keeps pace: RTF ≤ 1.01 and drift ≤ 200 ms;
-  - a player with 120 ms of buffer never runs dry.
+| Calls on the line | 1 | 8 | 16 | 24 | 32 | 40 | 48 | 64 | 72 |
+|---|---|---|---|---|---|---|---|---|---|
+| cesium | **36 ms** | **35 ms** | **38 ms** | **43 ms** | **47 ms** | **52 ms** | **54 ms** | **62 ms** | 5 % refused |
+| vLLM-Omni | 107 ms | 157 ms | 188 ms | 293 ms | 584 ms | 594 ms | 15 % broken | | |
 
-Each server was set up as well as the card allows for these calls, and
-the host the same way for both:
-
-- **Host, both servers and the drivers:**
-  - `uclamp_min=1024`, as #8329 ran its H100, so idle cores are not
-    clocked down;
-  - every OpenMP pool capped at 4 threads, since a container reports
-    the host's 208 CPUs.
-- **vLLM-Omni:** its deploy as shipped, raised to 160 sessions, with
-  0.76 of the card for Stage 0, whose KV bounds the calls it holds, and
-  0.12 for Stage 1.
-- **cesium:** `--sessions 160 --max-session-seconds 60
-  --gpu-memory-utilization 0.87`. Told how long a call lasts, it owes a
-  call the KV of that, not of its whole window.
-
-The results are in
-[bench/results/personaplex-vs-vllm-omni](https://github.com/justkyriecai/cesium/tree/main/bench/results/personaplex-vs-vllm-omni)
-(`limits/`). Latency is from the microphone sending a frame to the
-speaker having all of its answer.
-
-| Calls | vLLM-Omni: in real time | latency p50 / p99 | cesium: in real time | latency p50 / p99 |
-|---|---|---|---|---|
-| 1 | 1 of 1 | 285 / 447 ms | 1 of 1 | **33 / 34 ms** |
-| 64 | **64 of 64** | 418 / 629 ms | **64 of 64** | 95 / 120 ms |
-| 80 | 49 and 57 of 80 | 493 / 775 ms | **80 of 80** | 69 / 126 ms |
-| 96 | 0 of 96 | 647 / 1830 ms | **96 of 96** | 91 / 126 ms |
-| 128 | not run | | **128 of 128** | 122 / 142 ms |
-| 144 | not run | | 133 and 123 of 144 | 130 / 383 ms |
-
-**cesium keeps 128 calls on this card, and vLLM-Omni 64.**
-
-- vLLM-Omni held 72 calls in one run of two. Its GPU is under half busy
-  at every level, and its streams keep pace through 80 calls. Its
-  players run dry because its speech comes in chunks of five frames,
-  and the chunks come late.
-- cesium's GPU is 30 % busy at 160 calls. Past about 138 its door
-  refuses the rest: by its fit of what a round of steps costs, one more
-  call would not fit in a frame time, and the calls already on would be
-  late. The calls it lets in stay in real time.
-
-**What a caller hears differs by four to nine times.**
-
-- vLLM-Omni sends speech back in chunks of five frames, and a frame
-  waits for its chunk.
-- cesium's latency is the engine's (31 ms from microphone to speech made
-  at 32 calls, 54 at 128), plus a wait for the beat. The drivers send on
-  grids of their own and do not read `frame_early_ms`, so a frame waits
-  for the beat, up to a frame time.
-
-Two levels are read here as the driver would have read them but for one
-check: the server's beat fell on the edge of a driver's frames, and some
-calls were answered with a frame more than they sent. The server now
-sets its beat by the first call. The full tables are in the results'
-README.
-
-Run as it was first set up — the host's frequency scaling, thread pools
-as large as the host, and cesium told nothing of a call's length —
-neither server came close:
-
-- vLLM-Omni's API server spent 953 CPU-seconds at 64 calls, against 30
-  set up as above, and fell 19 s behind.
-- cesium let 56 calls in, the most whose whole window it could promise
-  (`as-shipped/`).
+- cesium's latency grows by 26 ms from one call to 64; its worst call is
+  never past 84 ms. At 72 its door refuses what the card has no memory
+  for, and every call it lets in stays whole.
+- vLLM-Omni holds more calls only with larger chunks of speech, a frame
+  waiting for its chunk: from 32 calls each is near 600 ms.
+- With 99 % of calls good and within 150 ms of the model's own 36 ms,
+  cesium carries 65.6 Erlangs and vLLM-Omni 8.2.
 
 How many calls a machine keeps on time depends on how long they are. With
 its window full a step of 64 calls takes 35 ms on an H200, where in a

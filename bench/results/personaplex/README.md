@@ -131,8 +131,9 @@ The tail of every row is the stall at frame 0; the medians stand.
   ([vllm-omni#8329](https://github.com/vllm-project/vllm-omni/pull/8329),
   a draft stack on its main, not merged) keeps 80 calls of 30 s on one H100
   with at most 2 stalled, and at 128 is about 2 s late; on its main at the
-  time, 16 calls had one stall. cesium keeps 128 on the same card with no
-  frame late. Neither publishes a latency to hold cesium's p99 against.
+  time, 16 calls had one stall. Neither publishes a latency to hold
+  cesium's p99 against. The two side by side, under random arrivals on
+  one H200, are in [goodcall](../goodcall/README.md).
 - SGLang-Omni: one session a Mimi encoder, one by default.
 - NVIDIA's own full-duplex server (VoiceChat-11B): 4 sessions on an H100
   PCIe (arXiv 2609.21967).
