@@ -44,7 +44,7 @@ How the vendor keeps a turn is kept here to the letter, since the mel is otherwi
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -537,10 +537,15 @@ class Flow(nn.Module):
 
     @torch.inference_mode()
     def solve(
-        self, mu: torch.Tensor, frames: torch.Tensor, turns: list[Turn], mel: torch.Tensor | None = None
+        self,
+        mu: torch.Tensor,
+        frames: torch.Tensor,
+        turns: list[Turn],
+        mel: torch.Tensor | None = None,
+        keep: Callable[[int, Turn], Turn] | None = None,
     ) -> tuple[torch.Tensor, list[Turn]]:
         """The estimator's half: `mu` [B, 80, F], of which a row's own are its first `frames` [B], to mel
-        [B, 80, F] in floats.  `mel` is given of a voice only: its own."""
+        [B, 80, F] in floats.  `mel` is given of a voice only: its own.  `keep` as `chunks`'."""
         B, F_ = len(turns), mu.shape[2]
         had = torch.tensor([t.keys.shape[4] for t in turns], device=mu.device)
         (noise, told, convs, keys, real, n), captured = self._room(B, F_, int(had.max()))
@@ -566,7 +571,10 @@ class Flow(nn.Module):
         after = []
         for i, (turn, k) in enumerate(zip(turns, frames.tolist())):
             mine = torch.cat([keys[:, :, 2 * i : 2 * i + 2, :, :k], turn.keys], dim=4)
-            after.append(replace(turn, convs=convs[:, :, 2 * i : 2 * i + 2].clone(), keys=_kept(mine, turn.prompt, 4)))
+            turn = replace(turn, convs=convs[:, :, 2 * i : 2 * i + 2].clone(), keys=_kept(mine, turn.prompt, 4))
+            # A row's keys are as large as its slot: put where they are kept before the next row's are made,
+            # not a batch's worth of them beside the arena at once.
+            after.append(turn if keep is None else keep(i, turn))
         return made[:B, :, :F_], after
 
     @torch.inference_mode()
@@ -580,11 +588,14 @@ class Flow(nn.Module):
         _, (turn,) = self.solve(mu, frames, turns, mel.to(mu).transpose(1, 2))
         return turn
 
-    def chunks(self, rows: Sequence[tuple[torch.Tensor, Turn, bool]]) -> list[tuple[torch.Tensor, Turn]]:
+    def chunks(
+        self, rows: Sequence[tuple[torch.Tensor, Turn, bool]], keep: Callable[[int, Turn], Turn] | None = None
+    ) -> list[tuple[torch.Tensor, Turn]]:
         """A chunk of each of as many turns, whatever each has said: a turn's codes [n], the last `AHEAD` of
         them read ahead and said with its next chunk unless this is its last; the turn; and whether it is its
         last.  For each, its mel [80, F] in floats, two frames for every code said, and the turn after it.
-        The vendor's `stream`, as far as the vocoder."""
+        The vendor's `stream`, as far as the vocoder.  `keep(i, turn)`, if given, is where row i's turn is
+        kept: called as it is made, and what it returns is the row's."""
         mu, frames, turns = self.encode(rows)
-        mel, turns = self.solve(mu, frames, turns)
+        mel, turns = self.solve(mu, frames, turns, keep=keep)
         return [(mel[i, :, :n].clone(), turn) for i, (n, turn) in enumerate(zip(frames.tolist(), turns))]

@@ -99,13 +99,17 @@ it is let in only with it:
   gigabyte. A PersonaPlex server that says how long a call may last
   (`--max-session-seconds`) owes a call only that much, and holds more
   of them: a call of a minute is a third of the memory.
+  `--context` is how many positions a call keeps, in place of the
+  model's own: past them it goes on with its prompt and the latest
+  positions, and is owed no more than that. Two servers compared on one
+  model are given the same.
 - **Time.** The calls of a frame time are one batch, and a batch that
   takes longer than a frame time falls further behind at every frame. The
-  server learns what a step costs as it runs, and refuses the call with
+  server times what a step costs before the first call (PersonaPlex runs
+  a step of each of its programs, the largest at a whole window of
+  context) and goes on learning as it runs, and refuses the call with
   which a round of steps would no longer fit. This is the machine out of
-  time, which can be foreseen; a step that stalls cannot. And it is
-  foreseen from the batches the server has run, which is enough for calls
-  that come one after another, each one more than it has run. So set
+  time, which can be foreseen; a step that stalls cannot. So set
   `--sessions` to what `cesium bench` measured and leave this as the net
   under it.
 

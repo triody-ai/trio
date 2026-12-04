@@ -3,27 +3,37 @@
 use super::*;
 
 impl Scheduler {
-    /// Let at most `sessions` be open at once; None, as many as come.  The ones open stay.
-    pub fn hold(&mut self, sessions: Option<usize>) {
-        self.max_sessions = sessions;
-    }
-
     /// Shut the door, for good: every `open` from here on is refused, and the sessions open run to their
     /// end.  A scheduler that is leaving empties itself this way.
     pub fn shut(&mut self) {
         self.shut = true;
     }
 
-    /// Sessions the door would still let in by their number, where that is bounded: none once it has shut.
-    /// The bound is what it was told to hold (`hold`), and what its steppers have slots for
-    /// (`Manifest::slots`), the fewest of them: one session more would find no slot at its first step.
+    /// Sessions the door would still let in by their number, where that is bounded: the fewest of what each
+    /// stepper has room for (`room_in`); none once it has shut.
     pub fn room(&self) -> Option<usize> {
-        let slots = self.steppers.iter().map(|s| s.spec.slots as usize);
-        let most = slots.filter(|&n| n > 0).chain(self.max_sessions).min();
-        match (self.shut, most) {
-            (true, _) => Some(0),
-            (false, most) => most.map(|most| most.saturating_sub(self.sessions.len())),
+        if self.shut {
+            return Some(0);
         }
+        (0..self.steppers.len())
+            .filter_map(|s| self.room_in(s))
+            .min()
+    }
+
+    /// Sessions through `stepper` the door would still let in, where that is bounded: by what its knobs hold
+    /// it to (`Knobs::sessions`) and what it has slots for (`Manifest::slots`), the fewer, less the sessions
+    /// open through it.  One session more would find no slot at its first step.  Each stepper's own: a
+    /// session that does not run through a stepper takes none of its room.
+    pub fn room_in(&self, stepper: StepperId) -> Option<usize> {
+        let s = &self.steppers[stepper];
+        let slots = Some(s.spec.slots as usize).filter(|&n| n > 0);
+        let most = slots.into_iter().chain(s.knobs.sessions).min()?;
+        let open = self
+            .sessions
+            .values()
+            .filter(|o| o.steppers.contains(&stepper))
+            .count();
+        Some(most.saturating_sub(open))
     }
 
     /// The door: whether `session` may join the ones that are open, and if not, why.
@@ -44,7 +54,8 @@ impl Scheduler {
         if self.shut {
             return Err(Refusal::Closing);
         }
-        if self.room() == Some(0) {
+        let through = || session.steppers.iter().copied();
+        if through().any(|s| self.room_in(s) == Some(0)) {
             return Err(Refusal::Sessions);
         }
         if fed(session) {
@@ -54,8 +65,11 @@ impl Scheduler {
                 return Err(Refusal::Memory);
             }
             let beat = open().filter_map(|s| self.beat(s)).min();
+            if through().all(|s| self.steppers[s].knobs.admit_late) {
+                return Ok(());
+            }
             if let (Some(beat), Some(round)) = (beat, self.round(session)) {
-                if (round * 1e9) as u64 + HOLD_GUARD_NS > beat {
+                if (round * 1e9) as u64 > beat {
                     return Err(Refusal::Late);
                 }
             }
@@ -81,10 +95,29 @@ impl Scheduler {
     }
 
     /// Seconds a round is predicted to take with `session` in it: a step of each stepper the session runs
-    /// through, with a row of every node that is open on it and of the session's own.  The steppers of a
-    /// worker take turns and their steps add up; workers run at once, and the round is the longest's.  None
-    /// where a stepper has no prediction yet.
+    /// through, with a row of every node that is open on it and of the session's own, each at all the context
+    /// it will ever keep (`steady`): a call is let in for the whole of it, its time as its memory is.  The
+    /// steppers of a worker take turns and their steps add up, and so does what each may take over its
+    /// prediction (`jitter`), as variances do, one stepper's being nothing to another's; workers run at once,
+    /// and the round is the longest's.  None where a stepper has no prediction yet.
     fn round(&self, session: &Session) -> Option<f64> {
+        let mut workers: HashMap<u32, (f64, f64)> = HashMap::new();
+        for (stepper, _, time, jitter) in self.foresee(session)? {
+            let (sum, spread) = workers
+                .entry(self.steppers[stepper].spec.worker)
+                .or_default();
+            *sum += time;
+            *spread += jitter.powi(2);
+        }
+        workers
+            .into_values()
+            .map(|(time, spread)| time + spread.sqrt())
+            .reduce(f64::max)
+    }
+
+    /// Of each stepper `session` runs through, the rows of a round with it (`round`), the seconds they are
+    /// predicted to take and the jitter allowed over that.  None where a stepper has no prediction yet.
+    fn foresee(&self, session: &Session) -> Option<Vec<(StepperId, Resource, f64, f64)>> {
         let mut rows = vec![Resource::default(); self.steppers.len()];
         for s in self.sessions.values().chain([session]) {
             for (n, node) in s.nodes.iter().enumerate().filter(|(_, node)| !node.done()) {
@@ -94,12 +127,18 @@ impl Scheduler {
         let mut through = session.steppers.clone();
         through.sort_unstable();
         through.dedup();
-        let mut workers: HashMap<u32, f64> = HashMap::new();
-        for stepper in through {
-            let state = &self.steppers[stepper];
-            *workers.entry(state.spec.worker).or_default() += state.predict(rows[stepper])?;
-        }
-        workers.into_values().reduce(f64::max)
+        through
+            .into_iter()
+            .map(|stepper| {
+                let state = &self.steppers[stepper];
+                Some((
+                    stepper,
+                    rows[stepper],
+                    state.predict(rows[stepper])?,
+                    state.jitter(),
+                ))
+            })
+            .collect()
     }
 
     /// Pages `session` may still take, by class, wherever a manifest bounds what a node holds: a window of KV,
@@ -149,6 +188,17 @@ impl Scheduler {
         let session = self.build(pipeline, prompts, sampling, clocks, conds, now_ns, inputs)?;
         if let Err(why) = self.admit(&session) {
             self.counts.refused(why.as_str());
+            if why == Refusal::Late {
+                let beat = self
+                    .sessions
+                    .values()
+                    .chain([&session])
+                    .filter_map(|s| self.beat(s))
+                    .min();
+                self.late = beat
+                    .zip(self.foresee(&session))
+                    .map(|(beat_ns, steppers)| Foreseen { beat_ns, steppers });
+            }
             return Err(NotOpened::Refused(why));
         }
         self.counts.opened += 1;

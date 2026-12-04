@@ -25,6 +25,7 @@ from . import catalog, front
 from . import pipeline as pipelines
 from .engine import Clock, Engine, chunk_for
 from .events import GOES_ON, Closed
+from .recipe import Recipe, card, find
 
 if TYPE_CHECKING:
     from .calls import Mic
@@ -63,6 +64,7 @@ class Server:
         pipeline: str | None = None,
         placement: list[int] | None = None,
         sessions: int | None = None,
+        recipe: Recipe | None = None,
         idle_timeout: float | None = 300.0,
         max_session_seconds: float | None = None,
         ice_servers: list[str] | None = None,
@@ -70,9 +72,9 @@ class Server:
     ):
         """`pipeline`: a row of the catalog; the checkpoint's own unless said.  `placement`: each stepper's device
         (an index into `device`); by default the first stepper (the thinker) has the first device and the rest
-        share the last.  `sessions`: how many may be open at once; one more is refused at the door.  Unless
-        said, as many as come; of calls, which each have a slot set aside for them, as many as its steppers
-        were made with slots for, which is what the catalog's row says.  A call holds its
+        share the last.  `recipe`: how the model is served on this card (`cesium.recipe`); unless given, the
+        cookbook's for the card.  `sessions`: how many may be open at once, one more refused at the door, when
+        not what the recipe holds; a call has a slot set aside for each.  A call holds its
         slot while it is open, so it may not be silent for ever, nor go on for ever unless let: `idle_timeout`,
         seconds it may send no audio, and `max_session_seconds`, seconds it may last (None, or 0: any).
         `ice_servers`: the STUN and TURN servers a call over WebRTC finds its way to its caller through
@@ -92,19 +94,25 @@ class Server:
             dtype = torch.float32
         self.model = model
         self.pipeline = row.pipeline
+        #: How the model is served on this card (`cesium.recipe`): its cookbook's, else where a tune starts from.
+        #: `sessions`, when said, holds the door to that many calls instead of what the recipe holds: 0 shuts it.
+        self.recipe = recipe or find(row.pipeline, card(device), row.sessions)
+        if sessions is not None:
+            self.recipe = replace(self.recipe, sessions=sessions)
         #: What the server is made of (`assembly.Served`): the pipeline's steppers, and what its API asks of
         #: them.  The server names none of it: what it can be asked for is what its row's function made.
         self.served = row.assemble(
             model,
             dtype=dtype,
             max_num_batched_tokens=max_num_batched_tokens,
-            # A call has a slot set aside for it when the server starts, as many as it was told or its row says.
-            # The door then holds what the steppers say they have (`Manifest.slots`), whoever made them.
-            sessions=sessions or row.sessions,
+            # A call has a slot set aside for it when the server starts, as many as the recipe holds (a door
+            # shut, as many as the row's).  The door then holds what the steppers say they have
+            # (`Manifest.slots`), whoever made them.
+            sessions=self.recipe.sessions or row.sessions,
             **told,
         )
         steppers = self.served.steppers
-        self.engine = Engine(device, memory, chunk_for(steppers), sessions=sessions)
+        self.engine = Engine(self.recipe, device, memory, chunk_for(steppers))
         for s, (where, emit) in zip(steppers, self.served.place(len(self.engine.devices), placement)):
             self.engine.add(s, device=where, emit_device=emit)
         self.served.bound()  # what a model makes ready once its steppers hold their memory, before the first call
@@ -114,12 +122,16 @@ class Server:
         self.cpu: dict[str, float] = {}  # and each thread's CPU seconds
         #: The calls' microphones, by session, and the task that takes a frame from each on the beat (`beat`).
         self.mics: dict[int, Mic] = {}
+        #: How a call's frames reach the engine: "beat", every call's on the one beat; or "arrival", each the
+        #: moment it is whole, on the call's own phase, as an engine of requests is given them.  The second is
+        #: only to measure what the beat is worth (`POST /policy`, with a journal).
+        self.ingress = "beat"
         #: The calls whose lines are ringing, by session, and the task that asks the engine about them (`picked_up`).
         self.ringing: dict[int, asyncio.Future] = {}
         self.asking: asyncio.Task | None = None
         self.beating: asyncio.Task | None = None
         self.loop: asyncio.AbstractEventLoop | None = None
-        #: Where the calls' beat counts from: a frame time every period from here.
+        #: Where the calls' beat counts from: a frame time every period from here.  The first call sets it (`beat`).
         self.epoch = time.monotonic()
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self.engine.run, args=(self._stop,), name="cesium-engine", daemon=True)
@@ -203,12 +215,21 @@ class Server:
         frame, rate = served.frame, served.heard_rate or served.sample_rate
         period = frame / rate
         source = served.duplex_pipeline.inputs[0].name
+        if not any(call.clocks[s].start is not None for call in self.held.values() for s in call.paced):
+            # No call is dated by the beat there was, so the beat is the first call's, as the scheduler's is: half
+            # a frame time after its audio came, room for the calls that picked up with it and for each one's
+            # jitter.  A beat set by the server's start falls where it falls, and a call whose frames come on its
+            # edge is in step only with a frame in hand.  A quarter was not room enough: sixty-four calls that
+            # picked up together on twelve cores were read by the event loop over more than that, and the last
+            # read came within `Mic.JITTER` of the beat, and were kept a frame in hand.
+            self.epoch = time.monotonic() + period / 2 - period
         n = int((time.monotonic() - self.epoch) / period) + 1
         while self.mics:
-            await asyncio.sleep(max(0.0, self.epoch + n * period - time.monotonic()))
+            due = self.epoch + n * period
+            await asyncio.sleep(max(0.0, due - time.monotonic()))
             now, given = time.monotonic(), []
             for session, mic in list(self.mics.items()):
-                pcm, moved = mic.take()
+                pcm, moved = mic.take(due)
                 if pcm is None:
                     continue
                 if moved or mic.heard == 1:
@@ -244,7 +265,7 @@ class Server:
             if given:
                 # A call whose clocks this set (its first beat) or moved (a beat went without it) is read
                 # against them from here on.
-                for session, (start, slipped) in self.engine.append_all(given, at=now):
+                for session, (start, slipped) in self.engine.append_all(given, at=now, quiet=due + period):
                     if (call := self.held.get(session)) is not None:
                         call.dated(start, slipped)
             n = max(n + 1, int((time.monotonic() - self.epoch) / period) + 1)

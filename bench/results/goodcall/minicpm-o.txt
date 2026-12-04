@@ -1,0 +1,24 @@
+cesium minicpm-o96 load None: 12 measured, 12 in, 12 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 156 ms; caller p99 0.7 ms | good 50:1.000 100:1.000 150:1.000 300:1.000 500:1.000
+cesium minicpm-o96 load 16.0: 111 measured, 111 in, 111 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 239 ms; caller p99 1.2 ms | good 50:0.180 100:0.631 150:0.892 300:1.000 500:1.000
+cesium minicpm-o96 load 24.0: 162 measured, 162 in, 162 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 289 ms; caller p99 1.3 ms | good 50:0.068 100:0.235 150:0.654 300:1.000 500:1.000
+cesium minicpm-o96 load 32.0: 189 measured, 189 in, 189 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 307 ms; caller p99 1.2 ms | good 50:0.016 100:0.164 150:0.481 300:1.000 500:1.000
+cesium minicpm-o96 load 40.0: 231 measured, 231 in, 231 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 337 ms; caller p99 1.2 ms | good 50:0.013 100:0.087 150:0.290 300:0.974 500:1.000
+cesium minicpm-o96 load 48.0: 297 measured, 297 in, 297 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 380 ms; caller p99 1.2 ms | good 50:0.007 100:0.040 150:0.165 300:0.912 500:1.000
+cesium minicpm-o96 load 56.0: 349 measured, 349 in, 349 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 407 ms; caller p99 1.3 ms | good 50:0.000 100:0.003 150:0.063 300:0.842 500:1.000
+cesium minicpm-o96 load 64.0: 397 measured, 386 in, 386 whole, 11 refused, 0 failed, 0 missing; per-call p99 median 433 ms; caller p99 1.3 ms | good 50:0.000 100:0.000 150:0.023 300:0.655 500:0.972
+cesium minicpm-o96 load 8.0: 57 measured, 57 in, 57 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 200 ms; caller p99 1.0 ms | good 50:0.596 100:0.947 150:1.000 300:1.000 500:1.000
+sglang-omni half load None: 12 measured, 12 in, 12 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 159 ms; caller p99 1.0 ms | good 50:1.000 100:1.000 150:1.000 300:1.000 500:1.000
+sglang-omni half load 16.0: 111 measured, 111 in, 111 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 289 ms; caller p99 1.3 ms | good 50:0.072 100:0.324 150:0.622 300:1.000 500:1.000
+sglang-omni half load 24.0: 162 measured, 162 in, 162 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 370 ms; caller p99 1.2 ms | good 50:0.012 100:0.123 150:0.278 300:0.784 500:0.994
+sglang-omni half load 32.0: 189 measured, 189 in, 189 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 481 ms; caller p99 1.2 ms | good 50:0.011 100:0.048 150:0.148 300:0.429 500:0.820
+sglang-omni half load 40.0: 231 measured, 231 in, 231 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 597 ms; caller p99 1.2 ms | good 50:0.000 100:0.013 150:0.039 300:0.264 500:0.606
+sglang-omni half load 48.0: 297 measured, 297 in, 297 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 967 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.007 300:0.061 500:0.185
+sglang-omni half load 56.0: 349 measured, 349 in, 349 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 1248 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.006 500:0.072
+sglang-omni half load 64.0: 397 measured, 397 in, 397 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 2185 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.000 500:0.015
+sglang-omni half load 72.0: 453 measured, 453 in, 452 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 2821 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.000 500:0.000
+sglang-omni half load 8.0: 57 measured, 57 in, 57 whole, 0 refused, 0 failed, 0 missing; per-call p99 median 218 ms; caller p99 1.2 ms | good 50:0.368 100:0.754 150:0.947 300:1.000 500:1.000
+sglang-omni half load 80.0: 494 measured, 482 in, 480 whole, 12 refused, 0 failed, 0 missing; per-call p99 median 3563 ms; caller p99 1.2 ms | good 50:0.000 100:0.000 150:0.000 300:0.000 500:0.000
+C(B), Erlangs carried with 99% of calls good; B in ms over F = 156.3 ms
+system	25	50	75	100	150	200	300	400	500	750	1000
+cesium	<8	<8	<8	<8	8.7	16.1	35.1	57.7	58.9	58.9	58.9
+sglang-omni	<8	<8	<8	<8	<8	8.4	16.4	17.6	24.2	26.5	35.7

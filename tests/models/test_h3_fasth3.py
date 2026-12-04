@@ -8,6 +8,7 @@ import torch
 from cesium.engine import Engine
 from cesium.models import h3
 from cesium.pipeline import Pipeline
+from cesium.recipe import START
 from support.h3 import LAYER, MB, TRANSFORMER, canvas, reference_hidden, tokens
 from support.vsa import fastvideo_vsa
 
@@ -70,7 +71,7 @@ def test_a_bundle_names_its_rungs_and_what_it_cannot_be_is_refused(h3_checkpoint
     with pytest.raises(ValueError, match="64-row tiles"):
         h3.Student.load(bundle, "vsa-tile256")
     with pytest.raises(ValueError, match="compression gates"):
-        Engine("cpu", memory=64 * MB).add(
+        Engine(START, "cpu", memory=64 * MB).add(
             h3.H3(str(root), canvas(root), dtype=torch.float32, student=h3.Student.load(bundle, "vsa-datafree"))
         )
     with pytest.raises(ValueError, match="variants"):
@@ -108,7 +109,7 @@ def test_the_students_own_weights_are_read_in_place_of_the_teachers(h3_checkpoin
     reference.load_state_dict({k: v.round(decimals=2) for k, v in fused.items()})  # unlike the teacher plus the edits
     reference.save_pretrained(tmp_path / "transformer")
     model = h3.H3(str(root), c, dtype=torch.float32, student=h3.Student.load(bundle, whole=tmp_path))
-    Engine("cpu", memory=64 * MB).add(model)
+    Engine(START, "cpu", memory=64 * MB).add(model)
     torch.manual_seed(1)
     T = 5
     text, video, audio = torch.randn(T, 64), torch.randn(c.video_rows, c.row_width), torch.randn(c.audio_rows, 32)
@@ -157,7 +158,7 @@ def test_fasth3_denoising_matches_diffusers_step_for_step(h3_checkpoint, h3_fast
     root, text_model = h3_checkpoint
     bundle, fused = h3_fasth3
     c = canvas(root)
-    engine = Engine("cpu", memory=64 * MB)
+    engine = Engine(START, "cpu", memory=64 * MB)
     transformer = h3.H3(str(root), c, dtype=torch.float32, student=h3.Student.load(bundle))
     assert transformer.manifest.num_inference_steps == 4
     engine.add(h3.Encoder(str(root), torch.float32, layer=LAYER, tokens_per_page=4))
@@ -228,7 +229,7 @@ def test_fp8_gemms_stay_near_their_weights_and_off_are_the_weights_themselves(h3
         h3.H3(str(root), c, dtype=torch.float32, student=h3.Student.load(bundle), fp8=f) for f in (False, True)
     )
     for t in (plain, eight):
-        Engine("cpu", memory=64 * MB).add(t)
+        Engine(START, "cpu", memory=64 * MB).add(t)
     layout = plain.ready(h3.Layout.t2va(9, c, Group()))
     args = (
         torch.randn(9, plain.cfg.text_dim, generator=g),
@@ -254,7 +255,7 @@ def test_fp8_gemms_stay_near_their_weights_and_off_are_the_weights_themselves(h3
             assert torch.equal(a, b) and ((a - full).norm() / full.norm()).item() < 0.1
     # NVFP4 for the MLP: its inputs written so, ff1's weight scale applied by the SwiGLU, ff2's by the residual add.
     four = h3.H3(str(root), c, dtype=torch.float32, student=h3.Student.load(bundle), fp8=True, fp4=True)
-    Engine("cpu", memory=64 * MB).add(four)
+    Engine(START, "cpu", memory=64 * MB).add(four)
     assert set(four.w4) == {f"{i}.{n}" for i in range(four.cfg.layers) for n in ("ff1", "ff2")}
     with torch.inference_mode():
         for a, b in zip(four.forward(*args), want):
@@ -287,7 +288,7 @@ def test_a_vsa_student_attends_as_fastvideo_s_backend(h3_checkpoint, h3_fasth3, 
         dtype=torch.float32,
         student=h3.Student.load(bundle, "vsa-datafree", whole=vsa_student(root, fused, tmp_path)),
     )
-    Engine("cpu", memory=64 * MB).add(t)
+    Engine(START, "cpu", memory=64 * MB).add(t)
     args = vsa_args(t, c)
     tiled = t.ready(h3.Layout.t2va(9, c, Group()))
     assert (tiled.tiled.n - tiled.tiled.prefix, tiled.tiled.keep) == (20, 2)
@@ -356,11 +357,11 @@ def test_a_vsa_student_on_the_native_kernel_s_slots_is_the_same(h3_checkpoint, h
     c = canvas(root, height=128, width=256)
     student = h3.Student.load(bundle, "vsa-datafree", whole=vsa_student(root, fused, tmp_path))
     own = h3.H3(str(root), c, dtype=torch.float32, student=student)
-    Engine("cpu", memory=64 * MB).add(own)
+    Engine(START, "cpu", memory=64 * MB).add(own)
     monkeypatch.setattr(native, "available", lambda device: True)
     monkeypatch.setattr(native, "module", lambda: NativeVSA)
     slots = h3.H3(str(root), c, dtype=torch.float32, student=student)
-    Engine("cpu", memory=64 * MB).add(slots)
+    Engine(START, "cpu", memory=64 * MB).add(slots)
     assert slots.native
     args = vsa_args(own, c)
     with torch.inference_mode():
@@ -387,7 +388,7 @@ def test_a_vsa_student_keeping_every_tile_without_gates_is_the_dense_one(h3_chec
     )
     dense, tiled = (h3.H3(str(root), c, dtype=torch.float32, student=s) for s in (h3.Student.load(bundle), sparse))
     for t in (dense, tiled):
-        Engine("cpu", memory=64 * MB).add(t)
+        Engine(START, "cpu", memory=64 * MB).add(t)
     args = vsa_args(dense, c)
     with torch.inference_mode():
         want = dense.forward(*args, dense.ready(h3.Layout.t2va(9, c, Group())))

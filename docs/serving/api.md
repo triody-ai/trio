@@ -413,6 +413,7 @@ the same line may open another with another `session.update`.
 | `session.updated` | The line is picked up: the model has read who it is, and what the caller says from now is answered from its first frame. `session.id` and `session.voice`. It comes as soon as that is so, a few tens of milliseconds on a server with room, and a caller speaks after it, not before. A server that has not found the time in five seconds refuses the call after all (`late`, 1013). Later ones tell the call where it stands, below. |
 | `response.output_audio.delta` | `delta`: the model's speech. PersonaPlex: a frame for every frame of microphone, whether or not the model is talking. MiniCPM-o: what it says when it speaks, and nothing while it listens. |
 | `response.output_audio_transcript.delta` | `delta`: a piece of what the model is saying, as text. |
+| `cesium.unit.done` | MiniCPM-o: `unit`, a second of the microphone (counted from where `session.audio_start_ms` puts the call's audio) that the model has answered, by speaking or by choosing to listen. What a client times the server by while the model says nothing; SGLang-Omni's `sglang.unit.done` is the same. |
 | `response.cancelled` | The answer to `response.cancel`: the turn was cut. The call goes on. |
 | `error` | Below. |
 | `response.done` | The call is over. |
@@ -443,8 +444,10 @@ listening: the socket closes, 1008.
 ### Keeping time
 
 Nothing is asked of a client but its audio, sent as it is heard. The
-server has one frame clock for every call. On each beat it takes a frame
-from each call, and the calls of a beat are one batch. A call found a
+server has one frame clock for every call, and the first call on it sets
+it: a beat falls half a frame time after that call's audio came,
+and every frame time after. On each beat it takes a frame from each call,
+and the calls of a beat are one batch. A call found a
 little short at a beat is made up with silence rather than left out.
 
 Two fields of later `session.updated` messages say where a call stands on

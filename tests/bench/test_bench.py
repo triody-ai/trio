@@ -13,6 +13,7 @@ import torch
 from cesium.bench import ruler
 from cesium.bench.ruler import Clock, Record
 from cesium.bench.workload import Workload
+from cesium.recipe import START
 
 BENCH = Path(ruler.__file__).parent
 MB = 1 << 20
@@ -220,6 +221,10 @@ def test_replay_is_the_run_again(benched):
     assert len({r.session for r in many}) == 16 and len(many) == 16 * 6
     fast = replay(journal, sessions=16, pattern=1, cost={"lm": 0.5})
     assert max(r.t for r in fast) < max(r.t for r in many)
+    greedy = replay(journal, sessions=16, pattern=1, policy={"release": "greedy"})
+    assert greedy == replay(journal, sessions=16, pattern=1, policy={"release": "greedy"}) and len(greedy) == 16 * 6
+    late = replay(journal, sessions=16, pattern=1, jitter=0.05, seed=1)
+    assert late == replay(journal, sessions=16, pattern=1, jitter=0.05, seed=1) and len(late) == 16 * 6
 
 
 def test_what_a_session_samples_does_not_depend_on_its_batch(tmp_path):
@@ -235,7 +240,7 @@ def test_what_a_session_samples_does_not_depend_on_its_batch(tmp_path):
 
     def run(prompts: dict[int, list[int]], batch: int) -> dict[int, list[int]]:
         lm = decoder(str(tmp_path), dtype=torch.float32, max_num_batched_tokens=batch)
-        engine = Engine("cpu", 32 * MB, chunk_for([lm]))
+        engine = Engine(START, "cpu", 32 * MB, chunk_for([lm]))
         engine.add(lm)
         said = {s: [] for s in prompts}
         for s, p in sorted(prompts.items()):

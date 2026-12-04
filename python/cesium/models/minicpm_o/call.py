@@ -134,6 +134,38 @@ class Duplex:
         eye = self.hear.eye
         return see.frame(pixels, eye.scale, eye.patch)
 
+    def units(self):
+        """A call's reader of which seconds it has answered: given each output (its text's tokens, or a unit's
+        sound), the units answered by it.  A unit is closed by the backbone's `<unit>`; one it listened through
+        (its terminator `<|listen|>`, first or second) is answered then, and one it speaks when its second of
+        sound is handed over: the flow hands over one for every unit spoken (`Wave.step`), in order.  This is
+        how scripts/minicpm_o_calls.py reads a unit's answer in process."""
+        from collections import deque
+
+        t = self.omni.tokens
+        ids: list[int] = []
+        spoken: deque[int] = deque()
+        closed = [0]
+
+        def read(kind: str, data) -> list[int]:
+            if kind == "audio":
+                return [spoken.popleft()] if spoken else []
+            done = []
+            for token in data:
+                ids.append(token)
+                if token != t.unit:
+                    continue
+                end = next((i for i, x in enumerate(ids) if x in t.terminators), None)
+                k, closed[0] = closed[0], closed[0] + 1
+                if end is not None and ids[end] == t.listen and end <= 1:
+                    done.append(k)
+                else:
+                    spoken.append(k)
+                ids.clear()
+            return done
+
+        return read
+
     def words(self):
         """A call's text as it is read out: what takes its tokens one at a time and gives the text each
         completes, which is nothing while a character is still a token short."""

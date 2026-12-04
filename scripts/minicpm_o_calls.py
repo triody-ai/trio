@@ -42,6 +42,7 @@ from cesium._core import Refused
 from cesium import pipeline
 from cesium.engine import Clock, Engine, chunk_for
 from cesium.models import minicpm_o as mo
+from cesium.recipe import START
 from cesium.stepper import Binding, Manifest, Stepper
 from cesium.tokenizer import Tokenizer
 
@@ -159,6 +160,9 @@ class Speech(mo.Speech):
         return outs
 
 
+MEMORY: dict = {}
+
+
 def served(a, call: dict, dtype: torch.dtype, sessions: int):
     omni = mo.Omni(a.model, dtype=dtype, max_batch_size=sessions, context=a.context)
     speech = Speech(a.model, dtype=dtype, max_batch_size=sessions)
@@ -170,9 +174,21 @@ def served(a, call: dict, dtype: torch.dtype, sessions: int):
     flow |= {"turns": sessions, "longest": len(reference(a)) / 16000 + 0.1}
     wave = mo.Wave(a.model, **flow) if a.wave else None
     steppers = [ear, omni, speech, *([wave] if wave else [])]
-    engine = Engine(a.device, a.memory, chunk_for(steppers))
+    chunk = chunk_for(steppers)
+    engine = Engine(START, a.device, a.memory, chunk)
+    # Where the card goes: what each stepper sets aside at bind (weights, slots, graphs' buffers), what is left
+    # of the arena for calls, and what torch holds beside it.
+    MEMORY["arena_mib"] = engine.core.free_chunks() * chunk >> 20
+    MEMORY["bound_mib"], MEMORY["beside_mib"] = {}, {}
+    cuda = torch.cuda.is_available()
+    held = lambda: torch.cuda.memory_allocated() >> 20 if cuda else 0  # noqa: E731
+    if cuda and a.out:  # who holds what torch does beside the arena, by where it was asked for
+        torch.cuda.memory._record_memory_history(max_entries=200_000)
     for s in steppers:
+        free, before = engine.core.free_chunks(), held()
         engine.add(s)
+        MEMORY["bound_mib"][s.manifest.name] = (free - engine.core.free_chunks()) * chunk >> 20
+        MEMORY["beside_mib"][s.manifest.name] = held() - before
     p = pipeline.minicpm_o()
     if wave is None:
         p.nodes.pop()  # no waveform: the codes are where the call ends
@@ -183,6 +199,19 @@ def served(a, call: dict, dtype: torch.dtype, sessions: int):
     p.outputs = [p.stream(name) for name in ("omni.text", "speech.s3", *(["flow.pcm"] if wave else []))]
     omni.voices["voice"] = ear.voice(reference(a)).float().cpu() if a.mic else call["voice"]
     prompt = omni.prompt(call["before"], "voice", tuple(call["after"]))
+    MEMORY["calls_mib"] = engine.core.free_chunks() * chunk >> 20
+    if cuda and a.out:
+        where = a.out.with_suffix(".memory.pickle") if a.out.suffix else a.out / f"memory-{sessions}.pickle"
+        where.parent.mkdir(parents=True, exist_ok=True)
+        torch.cuda.memory._dump_snapshot(str(where))
+        torch.cuda.memory._record_memory_history(enabled=None)
+    if cuda:
+        MEMORY["beside_mib"]["all"] = torch.cuda.memory_allocated() >> 20
+        free, total = torch.cuda.mem_get_info()
+        MEMORY.update(
+            card_mib=total >> 20, card_free_mib=free >> 20, torch_reserved_mib=torch.cuda.memory_reserved() >> 20
+        )
+    print(json.dumps({"memory": MEMORY}), flush=True)
     return engine, p, omni, speech, prompt, ear
 
 
@@ -595,6 +624,11 @@ def level(a, n: int, seconds: int, engine, p, omni, speech, prompt, slices: list
             "utilization_pct_mean": round(float(np.mean([s[0] for s in samples])), 1) if samples else None,
             "utilization_pct_max": max((s[0] for s in samples), default=None),
             "memory_used_mib_max": max((s[1] for s in samples), default=None),
+            # What of the card is the arena's, and what torch holds beside it (graphs' pools, activations, its
+            # cache): the second is what a larger arena would have to come out of.
+            "arena_mib": round(engine.arena.buf.numel() / 2**20) if engine.arena is not None else None,
+            "torch_reserved_mib": round(torch.cuda.memory_reserved() / 2**20) if torch.cuda.is_available() else None,
+            "torch_peak_mib": round(torch.cuda.max_memory_allocated() / 2**20) if torch.cuda.is_available() else None,
         },
         "steppers": {
             name: {"batches": b, "rows": r, "seconds": round(s, 3), "rows_a_batch": round(r / max(1, b), 2)}
@@ -618,8 +652,11 @@ def run(a) -> None:
     assert seconds <= len(call["heard"]), f"the call written down is {len(call['heard'])} seconds"
     questions = like.get("questions") or [(k * period + 1.0, k * period + 1.0) for k in range(int(seconds // period))]
     t0 = time.perf_counter()
-    engine, p, omni, speech, prompt, ear = served(a, call, dtype, max(levels))
+    # The server is made for the calls it lets in, not the calls that come: a slot of the ear and a turn of the
+    # flow are a call's whether it was let in or not (`--slots`).
+    engine, p, omni, speech, prompt, ear = served(a, call, dtype, min(max(levels), a.slots or max(levels)))
     startup = time.perf_counter() - t0
+    policy = engine.turn(**json.loads(a.policy)) if a.policy else engine.turn()
     slices = (
         microphone(a, seconds) if a.mic else [raw(v) for second in call["heard"][:seconds].to(dtype) for v in second]
     )
@@ -645,7 +682,13 @@ def run(a) -> None:
             lines = [f"{thread};{stack} {count}" for (thread, stack), count in sorted(seen.items())]
             (a.out / f"n{n}.stacks.txt").write_text("\n".join(lines) + "\n")
         out = {**out, **notes, "dtype": a.dtype, "context": a.context, "startup_s": round(startup, 1), "lead_s": a.lead}
-        (a.out / f"n{n}.json").write_text(json.dumps(out, indent=1) + "\n")
+        out["memory"] = MEMORY
+        out["policy"] = policy
+        # A level asked again is a run of its own beside the first, never written over it.
+        name = next(
+            f for k in range(1, 100) if not (a.out / (f := f"n{n}" + (f"-r{k}" if k > 1 else "") + ".json")).exists()
+        )
+        (a.out / name).write_text(json.dumps(out, indent=1) + "\n")
         brief = {
             k: out[k]
             for k in (
@@ -688,6 +731,7 @@ def main() -> None:
         s.add_argument("--flow-dtype", default="float32", choices=["float32", "float16", "bfloat16"])
         s.add_argument("--flow-rows", type=int, default=64, help="the most turns the flow speaks as one batch")
         s.add_argument("--memory", type=float, default=0.9, help="the arena's share of the device")
+        s.add_argument("--slots", type=int, help="the most calls the server is made for, of all that come")
         s.add_argument(
             "--mic", type=Path, help="the call's microphone, PCM16 at 16 kHz with no header: heard by cesium's ear"
         )
@@ -718,6 +762,10 @@ def main() -> None:
         help="seconds before its time an answer should be ready; a beat: it is due when its second is whole",
     )
     s.add_argument("--profile", action="store_true", help="every thread's stacks, sampled, beside a level's result")
+    s.add_argument(
+        "--policy",
+        help='how the scheduler sends batches, as JSON (Engine.turn): {"release": "greedy"}; hold unless said',
+    )
     s.add_argument("--note", action="append", default=[], metavar="KEY=VALUE", help="written into the result as given")
     a = p.parse_args()
     check(a) if a.what == "check" else run(a)

@@ -1,6 +1,7 @@
 """The OpenAI-compatible server on a tiny random model with a word-level tokenizer."""
 
 import json
+import time
 from contextlib import contextmanager
 
 import pytest
@@ -14,6 +15,7 @@ from cesium.engine import Engine
 from cesium.events import Output
 from cesium.front import REFUSALS
 from cesium.models.llama import Llama
+from cesium.recipe import START
 from cesium.server import Server, Session
 from support.llama import make
 from support.serving import make_tokenizer, session_log
@@ -150,7 +152,7 @@ def words(ids):
 def engine_says(path, prompt, n, **sampling):
     """What the engine gives for the request, written out by hand: the model alone on an engine of its own, the
     prompt's tokens to its node, greedy unless `sampling` says otherwise, `n` tokens and no end of text."""
-    engine = Engine("cpu", memory=32 * MB)
+    engine = Engine(START, "cpu", memory=32 * MB)
     engine.add(Llama(str(path), dtype=torch.float32))
     events = []
     engine.open(
@@ -407,26 +409,44 @@ def test_a_call_is_cut_to_the_servers_beat():
         assert len(pcm) == frame and moved == 0 and len(mic.pcm) == chunk  # in step, a message in hand
     assert mic.take() == (None, 0)  # a beat with next to nothing new: missed, not made up
     whole = Mic(frame)
-    whole.push(b"\4" * frame)
-    whole.last = (frame, whole.last[1] - 1.0)  # a whole frame, come well before the beat
+    whole.push(b"\4" * frame, at=time.monotonic() - 1.0)  # a whole frame, come well before the beat
     assert whole.take() == (b"\4" * frame, 0) and not whole.pcm
     late = Mic(frame)
     late.push(b"\5" * frame)
     late.take()
     assert [len(f) for f in (late.push(b"\6" * (2 * frame)), late.rest())[1]] == [frame, frame] and not late.pcm
+    # Three and a half frames sent, the first made up with half a frame of silence: three frames heard, not four.
+    sent = Mic(frame)
+    sent.push(b"\7" * frame)
+    sent.take()
+    sent.push(b"\7" * (5 * frame // 2))
+    assert sent.heard + len(sent.rest()) == 3 and not sent.pcm
+
+
+def test_a_call_heard_as_it_comes_is_its_whole_frames():
+    """Without the beat (`Server.ingress` "arrival", an ablation): each frame goes as soon as it is whole, none
+    made up with silence, and what is short of a frame waits for the rest of it."""
+    from cesium.calls import Mic
+
+    frame = 3840
+    mic = Mic(frame)
+    mic.push(b"\1" * (frame // 2))
+    assert mic.arrived() == [] and len(mic.pcm) == frame // 2
+    mic.push(b"\2" * (2 * frame))
+    assert mic.arrived() == [b"\1" * (frame // 2) + b"\2" * (frame // 2), b"\2" * frame]
+    assert len(mic.pcm) == frame // 2 and mic.heard == 2 and mic.silence == 0
 
 
 def test_a_call_keeps_step_through_packets_that_do_not():
     """What the beat does when the network is late.  Short by a message: the frame is made up with silence, the
     call does not miss the beat, and what was late is its margin from then on.  A burst after a missed beat: the
-    frame it has no use for is let go at once.  Held and never needed for a window: let go then, down to the
-    margin and no further.  Every move is counted, for the client to be told."""
+    frame the beat went without is kept, a frame in hand.  Held and never needed for a window: let go then, down
+    to the margin and no further.  Every move is counted, for the client to be told."""
     from cesium.calls import Mic
 
     frame, chunk = 3840, 960
     mic = Mic(frame)
-    mic.push(b"\1" * chunk)
-    mic.last = (chunk, mic.last[1] - 1.0)
+    mic.push(b"\1" * chunk, at=time.monotonic() - 1.0)
     assert mic.take()[1] == frame - chunk and mic.margin == 0  # in step, nothing in hand
     for _ in range(3):
         mic.push(b"\2" * chunk)  # the fourth message of the frame is late
@@ -439,54 +459,64 @@ def test_a_call_keeps_step_through_packets_that_do_not():
     assert mic.take() == (None, 0)  # a beat with only that in hand: the call is not there
     mic.push(b"\4" * (2 * frame))  # then two frames at once
     pcm, moved = mic.take()
-    assert moved == -frame and len(mic.pcm) == chunk  # the frame it has no use for is let go; the margin stays
+    assert moved == 0 and len(mic.pcm) == frame + chunk  # the frame the beat went without is kept, in hand
     steady = Mic(frame)
-    steady.push(bytes(chunk))
-    steady.last = (chunk, steady.last[1] - 1.0)
+    steady.push(bytes(chunk), at=time.monotonic() - 1.0)
     steady.take()
     steady.push(bytes(chunk // 2))  # 10 ms more than it needs, in hand at every beat
-    moves = []
-    for _ in range(Mic.WINDOW):
+    moves, window = [], round(Mic.WINDOW_S / steady.period)  # five seconds of its beats
+    for _ in range(window):
         steady.push(bytes(frame))
         moves.append(steady.take()[1])
-    assert moves[:-1] == [0] * (Mic.WINDOW - 1) and moves[-1] == -(chunk // 2) and not steady.pcm
+    assert moves[:-1] == [0] * (window - 1) and moves[-1] == -(chunk // 2) and not steady.pcm
 
 
-def test_a_call_turning_as_it_was_told_has_not_missed_again():
-    """A whole frame a message, and one of them comes after its beat, the next in time again: one late message.
-    The beat goes without the call, and the call is told to start its frames later, to have more to spare.
-    Doing so it gives one beat nothing.  That beat is the server's own asking and not a second miss: the call
-    keeps no frame in hand.  A beat missed when nothing was asked is a miss as before, and the second of them
-    costs the frame (so does the path grown longer of `test_a_beat_missed_is_made_good`, where turning costs no
-    beat and one missed after it is the call's own)."""
+def test_a_beat_the_server_is_late_to_is_no_miss_of_the_calls():
+    """A call whose frames come just after the beat, a whole frame a message.  The server is late to one beat
+    by more than that, and when it looks the call's next frame has come.  That frame is the next beat's: the
+    call gives this beat the frame that was its own, nothing is let go, and the next beat, on time, finds its
+    frame.  Read by when the server looked, the call had a frame too many, was let go of one, and went without
+    at the next beat: a gap in what it hears, for the server's lateness."""
     from cesium.calls import Mic
 
     frame = 3840
+    mic = Mic(frame)
 
-    def late_once() -> Mic:
-        mic = Mic(frame)
-        mic.push(b"\1" * frame)
-        mic.last = (frame, mic.last[1] - 1.0)
-        assert mic.take() == (b"\1" * frame, 0)  # in step
-        assert mic.take() == (None, 0) and mic.misses == 1  # its frame is late: the beat goes without it
-        mic.push(b"\2" * frame)  # and comes just after
-        mic.push(b"\3" * frame)  # the next is in time: it was one late message, not a longer path
-        assert mic.take() == (b"\3" * frame, -frame)  # two in hand: the one whose beat has gone is let go
-        assert mic.advice() > mic.period / 2  # start your frames most of a beat later
-        return mic
+    def beat(k: int) -> float:
+        return 10.0 + k * mic.period
 
-    mic = late_once()
-    assert mic.take() == (None, 0)  # the beat its turning costs
-    assert mic.misses == 1 and mic.missed is None
+    mic.push(b"\0" * frame, at=beat(0) - 0.05)
+    assert mic.take(beat(0)) == (b"\0" * frame, 0)
+    for k in (1, 2):
+        mic.push(bytes([k]) * frame, at=beat(k - 1) + 0.002)  # 2 ms after the beat before
+        assert mic.take(beat(k)) == (bytes([k]) * frame, 0)  # in step
+    mic.push(b"\3" * frame, at=beat(2) + 0.002)
+    mic.push(b"\4" * frame, at=beat(3) + 0.002)  # come before the server, late to beat 3, looks
+    assert mic.take(beat(3)) == (b"\3" * frame, 0)  # beat 3's frame; the one after it is kept for beat 4
+    assert mic.take(beat(4)) == (b"\4" * frame, 0) and not mic.pcm  # the next beat, on time, finds its frame
+    assert (mic.misses, mic.silence, mic.margin) == (0, 0, 0)
+
+
+def test_a_late_frame_is_kept_and_costs_the_call_one_beat_once():
+    """A whole frame a message, and one of them comes after its beat, the next in time again: one late message.
+    The beat goes without the call, and the late frame is kept, not let go: the model hears all the call said,
+    and the frame is the call's in hand from then on.  The call is told to start its frames later.  Whether it
+    does, and the beat its turning leaves without a frame takes the one in hand, or does not, and its next frame
+    is as late, no beat goes without it again."""
+    from cesium.calls import Mic
+
+    frame = 3840
+    mic = Mic(frame)
+    mic.push(b"\1" * frame, at=time.monotonic() - 1.0)
+    assert mic.take() == (b"\1" * frame, 0)  # in step
+    assert mic.take() == (None, 0) and mic.misses == 1  # its frame is late: the beat goes without it
+    mic.push(b"\2" * frame)  # and comes just after
+    mic.push(b"\3" * frame)  # the next is in time: one late message
+    assert mic.take() == (b"\2" * frame, 0) and mic.margin == frame  # heard, not let go; the next in hand
+    assert mic.advice() > mic.period / 2  # start your frames most of a beat later
+    assert mic.take() == (b"\3" * frame, 0)  # turning, or late again: the frame in hand, and no beat lost
     mic.push(b"\4" * frame)
-    assert mic.take() == (b"\4" * frame, 0) and mic.margin == 0 and not mic.pcm  # in step, nothing in hand
-    assert mic.take() == (None, 0) and mic.misses == 2  # late again, and nobody asked: that is a miss
-    mic.push(b"\5" * frame)
-    assert mic.margin == frame
-
-    deaf = late_once()
-    deaf.turning = 0.0  # long after it was told, and it never turned
-    assert deaf.take() == (None, 0) and deaf.misses == 2
+    assert mic.take() == (b"\4" * frame, 0) and mic.misses == 1 and mic.silence == 0
 
 
 def test_calls_out_of_step_are_given_on_one_beat():
@@ -504,7 +534,7 @@ def test_calls_out_of_step_are_given_on_one_beat():
     frame = 2 * FRAME
     appends, said = [], []
     engine = SimpleNamespace(
-        append_all=lambda given, at: appends.append((at, [s for s, _, _ in given])) or [],
+        append_all=lambda given, at, quiet: appends.append((at, [s for s, _, _ in given])) or [],
     )
     server = SimpleNamespace(
         mics={},
@@ -565,8 +595,9 @@ def test_a_call_that_listens_is_brought_to_the_beat():
 
     frame, period = 2 * FRAME, 0.08
     came, taken, told = {}, [], []
+    start = time.monotonic()  # each caller's own clock: what the server makes its beat is not the callers' to see
     engine = SimpleNamespace(
-        append_all=lambda given, at: taken.append((time.monotonic(), [s for s, _, _ in given])) or []
+        append_all=lambda given, at, quiet: taken.append((time.monotonic(), [s for s, _, _ in given])) or []
     )
     server = SimpleNamespace(
         mics={},
@@ -597,13 +628,7 @@ def test_a_call_that_listens_is_brought_to_the_beat():
             await asyncio.sleep(
                 max(
                     0.0,
-                    server.epoch
-                    + phase
-                    + later[0]
-                    + k * period
-                    + path
-                    + jitter.uniform(-0.002, 0.002)
-                    - time.monotonic(),
+                    start + phase + later[0] + k * period + path + jitter.uniform(-0.002, 0.002) - time.monotonic(),
                 )
             )
             mic.push(bytes(frame))
@@ -653,12 +678,14 @@ def test_a_call_is_read_against_the_clocks_the_scheduler_gave_it():
     frame, period = 2 * FRAME, FRAME / 24000
     given, told = [], []
 
-    def append_all(frames, at):
-        """The scheduler's part, as it would say it: dated at the first beat, moved a period at the sixth."""
+    def append_all(frames, at, quiet):
+        """The scheduler's part, as it would say it: dated at the first beat, moved a period at the sixth.  The
+        beat says nothing comes before its next one."""
+        assert 0 < quiet - at <= period
         given.append(at)
         return {1: [(7, (at + period, 0))], 6: [(7, (given[0] + 2 * period, 1))]}.get(len(given), [])
 
-    call = SimpleNamespace(dated=lambda start, slipped: told.append((start, slipped)))
+    call = SimpleNamespace(dated=lambda start, slipped: told.append((start, slipped)), paced=[], clocks={})
     server = SimpleNamespace(
         mics={},
         held={7: call},
@@ -692,18 +719,79 @@ def test_a_call_is_read_against_the_clocks_the_scheduler_gave_it():
     assert told == [(given[0] + period, 0), (given[0] + 2 * period, 1)]
 
 
+def test_the_beat_is_the_first_calls():
+    """The calls' beat is set by the first of them, as the scheduler's is: half a frame time after its audio
+    came, wherever the server's start put the beat before.  While a call the beat dated is still on, the
+    beat keeps its phase, and a call that picks up then is given on it."""
+    import asyncio
+    import time
+    from types import SimpleNamespace
+
+    from cesium import pipeline
+    from cesium.calls import Mic
+    from cesium.engine import Clock
+    from cesium.models.moshi import FRAME
+
+    frame, period = 2 * FRAME, FRAME / 24000
+
+    def server(held: dict) -> SimpleNamespace:
+        given = []
+        return SimpleNamespace(
+            mics={},
+            held=held,
+            epoch=time.monotonic() - 0.037,  # a beat the server's start put 37 ms before now, and every period
+            served=SimpleNamespace(
+                sample_rate=24000,
+                heard_rate=0,
+                frame=FRAME,
+                duplex=SimpleNamespace(paced=True),
+                duplex_pipeline=pipeline.personaplex(),
+            ),
+            engine=SimpleNamespace(append_all=lambda frames, at, quiet: given.append(at) or []),
+            beating=None,
+            given=given,
+        )
+
+    async def call(server) -> float:
+        """A caller who sends a whole frame at a time: when its first came."""
+
+        async def said(event) -> None:
+            pass
+
+        mic = server.mics[1] = Mic(frame, said)
+        came = time.monotonic()
+        beat = asyncio.ensure_future(Server.beat(server))
+        for k in range(4):
+            mic.push(bytes(frame))
+            await asyncio.sleep(max(0.0, came + (k + 1) * period - time.monotonic()))
+        server.mics.clear()
+        await beat
+        return came
+
+    alone = server({})
+    came = asyncio.run(call(alone))
+    assert abs(alone.given[0] - came - period / 2) < 0.006  # its first frame, half a frame time after it came
+    assert all(abs((b - a) - period) < 0.006 for a, b in zip(alone.given, alone.given[1:]))
+
+    on = SimpleNamespace(paced=["mic"], clocks={"mic": Clock(time.monotonic(), 1 / period)})
+    kept = server({2: on})
+    epoch = kept.epoch
+    asyncio.run(call(kept))
+    assert kept.epoch == epoch
+    assert all(min(x := (t - epoch) % period, period - x) < 0.006 for t in kept.given)  # on the beat there was
+
+
 def test_a_beat_missed_is_made_good():
     """A call in step whose frame comes 10 ms after a beat, once.  The beat goes without it; it is told at once
     to start its frames later by what brings the next one before a beat with that much more to spare, and
-    nothing of its audio is let go.  A call that misses again is not listening: it is kept a frame in hand."""
+    nothing of its audio is let go: it is to have a frame in hand from here."""
     import time
 
     from cesium.calls import Mic
 
     frame = 3840
     mic = Mic(frame)
-    mic.push(bytes(frame))
-    mic.last = (frame, mic.last[1] - 1.0)
+    mic.push(bytes(frame), at=time.monotonic() - 1.0)
     assert mic.take()[0] is not None and mic.advice() == 0.0
     assert mic.take() == (None, 0) and mic.misses == 1  # the beat, and no frame
     time.sleep(0.01)
@@ -712,8 +800,8 @@ def test_a_beat_missed_is_made_good():
     told = mic.advice()
     assert 0.04 < told < 0.08 - 0.010 - 0.014 + 0.002 and mic.advice() == 0.0  # said once
     assert mic.take() == (bytes(frame), 0) and not mic.pcm  # the late frame is the next beat's, whole
-    assert mic.take() == (None, 0) and mic.misses == 2
-    mic.push(bytes(frame))
     assert mic.margin == frame
+    assert mic.take() == (None, 0) and mic.misses == 2  # nothing come and nothing in hand: missed
+    mic.push(bytes(frame))
     mic.push(bytes(frame))
     assert mic.take()[1] == 0 and len(mic.pcm) == frame  # two in hand and none let go: one is its margin

@@ -108,8 +108,8 @@ COMPONENTS = (
     ),
     Component(
         "engine",
-        "the loop and its workers",
-        modules("engine", "worker"),
+        "the loop and its workers, and the recipes it runs each model by",
+        modules("engine", "worker", "recipe"),
         ("core", "structures"),
         ("tests/engine/",),
     ),
@@ -124,7 +124,7 @@ COMPONENTS = (
         "readings",
         "what a benchmark reads of a run: the ruler, attribution, replay, the workloads, and the runs kept",
         (f"{PACKAGE}/bench/", "bench/journals/"),
-        ("core", "structures"),
+        ("core", "structures", "engine"),  # a replay runs each stepper by its knobs (recipe)
         ("tests/bench/",),
     ),
     Component(

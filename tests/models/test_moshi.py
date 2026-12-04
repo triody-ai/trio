@@ -16,6 +16,7 @@ from cesium import pipeline
 from cesium.engine import Engine, chunk_for
 from cesium.graph import position_rows
 from cesium.models import moshi as pp
+from cesium.recipe import START
 from cesium.stepper import Binding, Manifest, Stepper
 from support.moshi import (
     CARD,
@@ -187,7 +188,7 @@ def follow_the_reference(tmp_path, monkeypatch, context: int = 64, n_frames: int
     assert stepper.manifest.sliding_window == context
     assert stepper.manifest.position_rows == (1, 2, 4)
     steppers = [CodesEncoder(), stepper]
-    engine = Engine("cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
+    engine = Engine(START, "cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
     for s in steppers:
         engine.add(s)
     p = pipeline.personaplex()
@@ -231,7 +232,7 @@ def follow_the_reference(tmp_path, monkeypatch, context: int = 64, n_frames: int
 def test_a_full_batch_is_a_graph_whatever_the_server_holds():
     """`cesium serve --sessions 100` runs its hundred calls as a graph of a hundred rows.  The largest was the
     bucket below, 96, and the four calls more ran the model a kernel at a time."""
-    assert position_rows(64) == (1, 2, 4, 8, 16, 24, 32, 48, 64)
+    assert position_rows(64) == (1, 2, 4, 8, 16, 24, 32, 40, 48, 64)
     assert position_rows(100)[-2:] == (96, 100)
 
 
@@ -264,7 +265,7 @@ def test_mimi_steppers_stream_as_kyutai_does():
         want.append((codes, pcm))
 
     steppers = [pp.MimiEncoder("", slots=4, weights=MIMI), pp.MimiDecoder("", slots=4, weights=MIMI)]
-    engine = Engine("cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers), overlap=False)
+    engine = Engine(START, "cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers), overlap=False)
     for s in steppers:
         engine.add(s)
     enc = pipeline.Pipeline()
@@ -321,3 +322,59 @@ def test_mimi_steppers_stream_as_kyutai_does():
         for g, p in zip(got, pcm):
             a, b = np.frombuffer(g, dtype=np.int16).astype(np.int32), np.frombuffer(p, dtype=np.int16).astype(np.int32)
             assert np.abs(a - b).max() <= 2, f"session {i}: pcm differs by {np.abs(a - b).max()}"
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not MIMI or not torch.cuda.is_available(), reason="Mimi's weights, on a GPU")
+@pytest.mark.parametrize("side", ["encode", "decode"])
+def test_a_pass_over_the_first_slots_is_a_pass_over_all_of_them(side, monkeypatch):
+    """A Mimi of 40 slots runs passes over 16, 32 or all 40, the fewest that hold the live slots, each pass's
+    state a view of the whole's.  The same frames, call for call, through it and through one that runs all 40
+    every pass: three calls, one past the first 16 slots, and one that hangs up and leaves its slot to a new call
+    (reset, and the new call takes the lowest slot)."""
+    from pathlib import Path
+
+    torch.manual_seed(0)
+    frames = 4
+    if side == "encode":
+        given = [0.1 * torch.randn(frames, 1, pp.FRAME) for _ in range(3)]
+    else:
+        given = [torch.randint(0, 2048, (frames, pp.CODEBOOKS, 1)) for _ in range(3)]
+
+    def through(sizes):
+        monkeypatch.setattr(pp, "SLOT_SIZES", sizes)
+        m = pp._Slots(Path(MIMI), 40, torch.device("cuda"), side)
+        for filler in range(100, 118):  # calls that never speak, in slots 0 to 17
+            m.slot(filler)
+        a = m.slot(1)
+        for filler in range(100, 118):
+            m.end(filler)
+        b = m.slot(2)
+        got = []
+
+        def frame(k, calls):
+            x = torch.zeros_like(m.inputs, device="cpu")
+            for c, s in calls:
+                x[s] = given[c][k]
+            out = m.run(x, [s for _, s in calls]).cpu()
+            got.append([out[s] for _, s in calls])
+
+        for k in range(2):
+            frame(k, [(0, a), (1, b)])
+        m.end(1)
+        c = m.slot(3)
+        for k in range(2, frames):
+            frame(k, [(1, b), (2, c)])
+        return (a, b, c), got
+
+    every, every_got = through(())
+    fewest, fewest_got = through(pp.SLOT_SIZES)
+    assert every == fewest == (18, 0, 1)
+    for k, (e, f) in enumerate(zip(every_got, fewest_got)):
+        for row_e, row_f in zip(e, f):
+            if side == "encode":
+                assert torch.equal(row_e, row_f), f"frame {k}: codes differ"
+            else:
+                # float32 over 32 rows or 40, summed in another order: a sample a step off at most.
+                d = ((row_e.clamp(-1, 1) - row_f.clamp(-1, 1)) * 32767).abs().max().item()
+                assert d <= 2, f"frame {k}: pcm differs by {d:.1f}"

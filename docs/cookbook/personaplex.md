@@ -149,6 +149,29 @@ calls of half a minute. To hold that many, say how long a call may be:
 cesium serve nvidia/personaplex-7b-v1 --sessions 128 --max-session-seconds 60
 ```
 
+### Against vLLM-Omni
+
+One H200, calls that come and go at random (Poisson arrivals, calls of 45 s
+at the median), every call sending 20 ms of microphone a packet, both
+servers driven and read by the same client
+([bench/results/goodcall](https://github.com/justkyriecai/cesium/tree/main/bench/results/goodcall)).
+vLLM-Omni is #8329's stack, at the best of its chunk sizes at each load.
+Each call's p99 latency, from the packet that completes a frame to all of
+its answer, averaged over the calls:
+
+| Calls on the line | 1 | 8 | 16 | 24 | 32 | 40 | 48 | 64 | 72 |
+|---|---|---|---|---|---|---|---|---|---|
+| cesium | **36 ms** | **35 ms** | **38 ms** | **43 ms** | **47 ms** | **52 ms** | **54 ms** | **62 ms** | 5 % refused |
+| vLLM-Omni | 107 ms | 157 ms | 188 ms | 293 ms | 584 ms | 594 ms | 15 % broken | | |
+
+- cesium's latency grows by 26 ms from one call to 64; its worst call is
+  never past 84 ms. At 72 its door refuses what the card has no memory
+  for, and every call it lets in stays whole.
+- vLLM-Omni holds more calls only with larger chunks of speech, a frame
+  waiting for its chunk: from 32 calls each is near 600 ms.
+- With 99 % of calls good and within 150 ms of the model's own 36 ms,
+  cesium carries 65.6 Erlangs and vLLM-Omni 8.2.
+
 How many calls a machine keeps on time depends on how long they are. With
 its window full a step of 64 calls takes 35 ms on an H200, where in a
 call's first half-minute it takes 20. An hour of 64 calls there

@@ -16,6 +16,10 @@ lands, and none of them is published; what the outside reads is
 | [PRODUCTION.md](PRODUCTION.md) | 2026-11-12 | What an engine owes the layers outside it: on time, or refused |
 | [WEBRTC.md](WEBRTC.md) | 2026-11-17 | A browser's call over WebRTC: why a WebSocket stutters across the internet |
 | [MINICPM-O.md](MINICPM-O.md) | 2026-11-24 | MiniCPM-o 4.5: a turn is a stream opened and closed; microphone and camera in, speech out |
+| [CONSTANTS.md](CONSTANTS.md) | 2026-12-03 | Every number on the decision path, and where it comes from: derived, measured, a knob, or swept |
+| [COOKBOOK.md](COOKBOOK.md) | 2026-12-03 | A fixed recipe for each model and card: the knobs leave the core |
+| [TIME-SPACE.md](TIME-SPACE.md) | 2026-12-03 | Serve the period, not the request: the scheduler's time and memory read from a week of runs |
+| [GOODCALL.md](GOODCALL.md) | 2026-12-03 | Good calls under random arrivals as the bench's core reading, and what it read on an H200 |
 
 A note that becomes true of the product is rewritten into `docs/`, not
 linked from it.

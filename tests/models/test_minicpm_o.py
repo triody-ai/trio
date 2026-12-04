@@ -10,6 +10,7 @@ from PIL import Image
 from cesium import pipeline
 from cesium.engine import Engine, chunk_for
 from cesium.models import minicpm_o as mo
+from cesium.recipe import START
 from cesium.stepper import Binding, Manifest, Stepper
 from support.minicpm_o import (
     CHUNK_EOS,
@@ -66,7 +67,7 @@ def served(path, sessions: int = 4):
     omni = mo.Omni(str(path), dtype=torch.float32, tokens_per_page=4, max_batch_size=sessions, context=4096)
     speech = mo.Speech(str(path), dtype=torch.float32, tokens_per_page=4, max_batch_size=sessions)
     steppers = [Heard(), omni, speech]
-    engine = Engine("cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
+    engine = Engine(START, "cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
     for s in steppers:
         engine.add(s)
     p = pipeline.minicpm_o()
@@ -165,7 +166,7 @@ def test_a_call_that_is_shown_frames_is_the_vendors_token_for_token(tmp_path):
     speech = mo.Speech(str(tmp_path), dtype=torch.float32, tokens_per_page=4, max_batch_size=4)
     senses = mo.Sense(str(tmp_path), dtype=torch.float32, slots=4)
     steppers = [senses, omni, speech]
-    engine = Engine("cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
+    engine = Engine(START, "cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
     for s in steppers:
         engine.add(s)
     p = pipeline.minicpm_o()
@@ -219,7 +220,7 @@ def test_a_call_longer_than_its_context_goes_on_with_its_prompt(tmp_path):
     omni = mo.Omni(str(tmp_path), dtype=torch.float32, tokens_per_page=4, max_batch_size=4, context=64)
     speech = mo.Speech(str(tmp_path), dtype=torch.float32, tokens_per_page=4, max_batch_size=4)
     steppers = [Heard(), omni, speech]
-    engine = Engine("cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
+    engine = Engine(START, "cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
     for stepper in steppers:
         engine.add(stepper)
     p = pipeline.minicpm_o()
@@ -376,7 +377,7 @@ def test_the_ear_is_the_vendors(tmp_path):
     the vendor's, and so is a reference voice's."""
     make(tmp_path)
     hear, kept = mo.Hear(str(tmp_path), dtype=torch.float32, slots=4), Kept(HIDDEN)
-    engine = Engine("cpu", memory=64 * MB, chunk_bytes=chunk_for([hear, kept]))
+    engine = Engine(START, "cpu", memory=64 * MB, chunk_bytes=chunk_for([hear, kept]))
     engine.add(hear)
     engine.add(kept)
     p = pipeline.Pipeline()
@@ -437,7 +438,7 @@ def test_the_eye_is_the_vendors(tmp_path):
     frame = see.manifest.stride
     assert frame == SEEN + 2 == 66 and (see.scale, see.patch) == (SCALE, 4)
     kept = Kept(HIDDEN, of="see", stride=frame)
-    engine = Engine("cpu", memory=64 * MB, chunk_bytes=chunk_for([see, kept]))
+    engine = Engine(START, "cpu", memory=64 * MB, chunk_bytes=chunk_for([see, kept]))
     engine.add(see)
     engine.add(kept)
     p = pipeline.Pipeline()

@@ -20,6 +20,7 @@ import torch
 from cesium.engine import Engine
 from cesium.models import minicpm_o as mo
 from cesium.models.minicpm_o.hift import RATE, HiFT, Tail
+from cesium.recipe import START
 
 MODEL, VOICE = os.environ.get("CESIUM_MINICPM_O"), os.environ.get("CESIUM_MINICPM_O_VOICE")
 recorded = pytest.mark.skipif(
@@ -104,7 +105,7 @@ def test_a_turn_spoken_is_the_vendors_waveform(recording, monkeypatch):
     first unit, whole ones, a short last one that ends the turn.  Every unit's sound is the vendor's within
     3e-3: a second of it, the silence before a short first unit's, and what is left at the turn's end."""
     stepper = mo.Wave(MODEL, steps=recording["steps"], slots=1, longest=7.0)
-    engine = Engine("cpu", memory=2 * GB)
+    engine = Engine(START, "cpu", memory=2 * GB)
     engine.add(stepper)
     stepper.flow.noise = recording["noise"]
     theirs = recording["voice"]
@@ -146,7 +147,7 @@ def test_a_first_unit_too_short_to_speak_is_a_second_of_silence(recording):
     what is handed over is its second, silent.  Its codes are spoken with the next unit's, a second of sound,
     and the turn's end hands over what was held back."""
     stepper = mo.Wave(MODEL, steps=2, slots=1, longest=7.0)
-    Engine("cpu", memory=2 * GB).add(stepper)
+    Engine(START, "cpu", memory=2 * GB).add(stepper)
     theirs = recording["voice"]
     stepper.voice("hers", mo.voice.Voice(theirs["codes"].long(), theirs["speaker"], theirs["mel"]))
     codes = theirs["codes"][0].tolist()
