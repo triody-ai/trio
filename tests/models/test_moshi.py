@@ -3,7 +3,9 @@ checkpoint in the checkpoint's own layout, and Mimi, as kyutai streams it, on it
 hand (CESIUM_MIMI=/path/to/tokenizer-e351c8d8-checkpoint125.safetensors)."""
 
 import copy
+import json
 import os
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -229,6 +231,89 @@ def follow_the_reference(tmp_path, monkeypatch, context: int = 64, n_frames: int
         assert len(engine) == 0
 
 
+@pytest.mark.parametrize("context, n_frames, tokens_per_page", [(64, 12, 4), (24, 30, 1)])
+def test_moshi_follows_kyutais_loop_frame_for_frame(tmp_path, monkeypatch, context, n_frames, tokens_per_page):
+    """kyutai's Moshi, served by the same stepper: no system prompt, a step reading the frame just heard, as
+    kyutai's own `LMGen` steps it, greedy.  A step's text is the token LMGen samples on that step; its codes are
+    the frame LMGen returns, and on the first step, where LMGen returns none (the delayed codebooks are not yet
+    said), a frame of silence, so a frame still leaves for every frame heard.  Two calls at once, one a frame
+    behind the other, and a window shorter than the call where it is."""
+    from moshi.models.lm import LMGen
+
+    monkeypatch.setattr(pp, "SILENCE", tuple(c % CARD for c in pp.SILENCE))
+    m = tiny_lm(dep_q=8, context=context)
+    checkpoint(m, tmp_path, context=context, model_type=None)
+    g = torch.Generator().manual_seed(3)
+    calls = [torch.randint(0, CARD, (n_frames, pp.CODEBOOKS), generator=g).tolist() for _ in range(2)]
+
+    def kyutai(frames: list) -> tuple[list[int], list]:
+        said: list[int] = []
+        gen = LMGen(copy.deepcopy(m), use_sampling=False, check=True, on_text_hook=lambda t: said.append(int(t[0])))
+        codes = []
+        with gen.streaming(1):
+            for f in frames:
+                out = gen.step(torch.tensor(f).view(1, pp.CODEBOOKS, 1))
+                codes.append(list(pp.SILENCE) if out is None else out[0, 1:, 0].tolist())
+        return said, codes
+
+    stepper = pp.Moshi(str(tmp_path), dtype=torch.float32, tokens_per_page=tokens_per_page, max_batch_size=4)
+    assert (stepper.cfg.lag, stepper.cfg.system_prompt, stepper.manifest.sliding_window) == (0, False, context)
+    steppers = [CodesEncoder(), stepper]
+    engine = Engine(START, "cpu", memory=64 * MB, chunk_bytes=chunk_for(steppers))
+    for s in steppers:
+        engine.add(s)
+    p = pipeline.personaplex()
+    p.nodes.pop()
+    p.streams = [s for s in p.streams if s.name != "mimi_dec.pcm"]
+    p.outputs = [p.stream("moshi.text"), p.stream("moshi.codes")]
+    prompts, sampling, conds = stepper.open(stepper.voices()[0])
+    assert (prompts, conds) == ({"moshi": ("tokens", [])}, {})
+    events: dict[int, list] = {}
+    sessions = []
+    for i in range(2):
+        events[i] = []
+        sessions.append(
+            engine.open(p, prompts, {"moshi": {**sampling["moshi"], "temperature": 0.0}}, on_event=events[i].append)
+        )
+    for k in range(n_frames + 1):
+        for i, session in enumerate(sessions):
+            if 0 <= k - i < n_frames:
+                engine.append(session, "mic", [(("tokens", calls[i][k - i]), 1)])
+        while engine.step():
+            pass
+    for session in sessions:
+        engine.close(session, "mic")
+    while engine.step():
+        pass
+    for i, session in enumerate(sessions):
+        ev = events[i]
+        assert ev[-1] == ("finished", session), ev[-3:]
+        text = [e[5][1][0] for e in ev if e[0] == "output" and e[2] == "moshi.text"]
+        codes = [e[5][1] for e in ev if e[0] == "output" and e[2] == "moshi.codes"]
+        said, want = kyutai(calls[i])
+        assert text[-1] == stepper.end_token
+        assert (text[:-1], codes) == (said, want), f"call {i}"
+    assert len(engine) == 0
+
+
+def test_a_checkpoint_says_which_moshi_it_is(tmp_path):
+    """kyutai's checkpoint has no config.json and is Moshi; PersonaPlex's says so.  Moshi speaks in the voice
+    it was trained in and is told nothing: a role, or another voice, is refused, not dropped."""
+    m = tiny_lm(dep_q=8)
+    checkpoint(m, tmp_path / "moshiko", model_type=None)
+    checkpoint(m, tmp_path / "pp")
+    tiny = json.loads((tmp_path / "pp" / "moshi.json").read_text())
+    assert pp.MoshiConfig.load(tmp_path / "moshiko") == replace(pp.KINDS["moshi"], **tiny)
+    assert pp.MoshiConfig.load(tmp_path / "pp") == replace(pp.KINDS["personaplex"], **tiny)
+    assert (pp.KINDS["moshi"].context, pp.KINDS["personaplex"].context) == (3000, 2048)
+    moshiko = pp.Moshi(str(tmp_path / "moshiko"), dtype=torch.float32, max_batch_size=2)
+    assert moshiko.voices() == ["moshiko"]
+    with pytest.raises(ValueError, match="takes no instructions"):
+        moshiko.open("moshiko", "You are a pirate.")
+    with pytest.raises(ValueError, match="one voice, moshiko"):
+        moshiko.open("NATF2")
+
+
 def test_a_full_batch_is_a_graph_whatever_the_server_holds():
     """`cesium serve --sessions 100` runs its hundred calls as a graph of a hundred rows.  The largest was the
     bucket below, 96, and the four calls more ran the model a kernel at a time."""
@@ -378,3 +463,77 @@ def test_a_pass_over_the_first_slots_is_a_pass_over_all_of_them(side, monkeypatc
                 # float32 over 32 rows or 40, summed in another order: a sample a step off at most.
                 d = ((row_e.clamp(-1, 1) - row_f.clamp(-1, 1)) * 32767).abs().max().item()
                 assert d <= 2, f"frame {k}: pcm differs by {d:.1f}"
+
+
+MOSHI = os.environ.get("CESIUM_MOSHI")
+
+
+@pytest.mark.gpu
+@pytest.mark.model
+@pytest.mark.skipif(not MOSHI, reason="CESIUM_MOSHI names no Moshi checkpoint (kyutai/moshiko-pytorch-bf16)")
+def test_moshi_agrees_with_kyutai_on_its_weights():
+    """kyutai's Moshi on its real weights, in bf16 on one GPU: the microphone (CESIUM_CLIP, a wav at 24 kHz; or
+    seconds of quiet noise) through cesium's whole call, Mimi's two ends and the model in its graphs, and through
+    kyutai's own loop (`LMGen`, greedy) fed what kyutai's Mimi heard of it.  Two bf16 implementations part after a
+    while; what is held to is the first seconds, and how far they go together is printed."""
+    import wave
+
+    from moshi.models import loaders
+    from moshi.models.lm import LMGen
+
+    from cesium.models import loader
+
+    torch.manual_seed(0)
+    path = loader.resolve(MOSHI)
+    seconds = 12.0
+    n = int(seconds * pp.FRAME_RATE)
+    if clip := os.environ.get("CESIUM_CLIP"):
+        with wave.open(clip) as w:
+            assert w.getframerate() == pp.SAMPLE_RATE
+            pcm = np.frombuffer(w.readframes(n * pp.FRAME), dtype=np.int16)
+    else:
+        pcm = (torch.randn(n * pp.FRAME) * 300).to(torch.int16).numpy()
+    frames = [pcm[i * pp.FRAME : (i + 1) * pp.FRAME] for i in range(n)]
+
+    device = torch.device("cuda")
+    mimi = loaders.get_mimi(str(path / pp.MIMI_NAME), device=device)
+    lm = loaders.get_moshi_lm(str(path / pp.MOSHI_NAME), device=device, dtype=torch.bfloat16)
+    said: list[int] = []
+    gen = LMGen(lm, use_sampling=False, on_text_hook=lambda t: said.append(int(t[0])))
+    want = []
+    with torch.no_grad(), mimi.streaming(1), gen.streaming(1):
+        for f in frames:
+            x = torch.from_numpy(f.astype(np.float32) / 32768.0).to(device).view(1, 1, -1)
+            out = gen.step(mimi.encode(x))
+            want.append(list(pp.SILENCE) if out is None else out[0, 1:, 0].tolist())
+    del lm, gen, mimi
+    torch.cuda.empty_cache()
+
+    stepper = pp.Moshi(str(path), dtype=torch.bfloat16, max_batch_size=4)
+    steppers = [pp.MimiEncoder(str(path), slots=4), stepper, pp.MimiDecoder(str(path), slots=4)]
+    engine = Engine(START, "cuda", memory=0.5, chunk_bytes=chunk_for(steppers))
+    for s in steppers:
+        engine.add(s)
+    prompts, sampling, conds = stepper.open(stepper.voices()[0])
+    events: list = []
+    session = engine.open(
+        pipeline.personaplex(), prompts, {"moshi": {**sampling["moshi"], "temperature": 0.0}}, on_event=events.append
+    )
+    for f in frames:
+        engine.append(session, "mic", [(("bytes", f.tobytes()), 1)])
+        while engine.step():
+            pass
+    engine.close(session, "mic")
+    while engine.step():
+        pass
+    text = [e[5][1][0] for e in events if e[0] == "output" and e[2] == "moshi.text"][:-1]
+    codes = [e[5][1] for e in events if e[0] == "output" and e[2] == "moshi.codes"]
+    pcm_frames = sum(e[0] == "output" and e[2] == "mimi_dec.pcm" for e in events)
+
+    def together(a: list, b: list) -> int:
+        return next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+
+    agree = {"text": together(text, said), "codes": together(codes, want)}
+    print(f"\nkyutai and cesium agree on the first {agree} of {n} frames; {pcm_frames} frames of pcm")
+    assert len(text) == len(codes) == pcm_frames == n
+    assert min(agree.values()) >= 2 * pp.FRAME_RATE, agree
