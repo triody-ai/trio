@@ -252,8 +252,8 @@ STYLE = {"cesium": ("cesium", "#d1495b"), "vllm-omni": ("vLLM-Omni", "#00798c"),
 def latency(runs: list[dict], q: str, most_failed: float = 0.01) -> dict:
     """Per model, per system, per load (a serial run is one call): the mean over the sound calls of each call's
     `q` (p50, p95, p99) and the worst of them, at the best configuration of the system among those that kept
-    failed calls to `most_failed`; and the system's ceiling, the least load at which every configuration failed
-    more.  {model: {system: {"points": [(load, mean, worst, config)], "ceiling": load | None}}}"""
+    failed calls to `most_failed`; and the system's ceiling, the least load past the last it held at which a run
+    failed more (a configuration not run there is not taken to fail).  {model: {system: {"points": [(load, mean, worst, config)], "ceiling": load | None}}}"""
     by = collections.defaultdict(lambda: collections.defaultdict(lambda: collections.defaultdict(dict)))
     for r in runs:
         if not r["caller"]["ok"]:
@@ -275,47 +275,63 @@ def latency(runs: list[dict], q: str, most_failed: float = 0.01) -> dict:
                 if ok:
                     mean, worst, cfg = min(ok)
                     points.append((load, mean, worst, cfg))
-            fails = [min((x for x, (f, _) in c.items() if f > most_failed), default=math.inf) for c in cfgs.values()]
-            out[model][s] = {"points": points, "ceiling": None if max(fails) == math.inf else max(fails)}
+            held = max((p[0] for p in points), default=0)
+            failed = [x for c in cfgs.values() for x, (f, _) in c.items() if f > most_failed and x > held]
+            out[model][s] = {"points": points, "ceiling": min(failed, default=None)}
     return out
 
 
 def plot_latency(table: dict, q: str, path: str, gpu: str = "") -> None:
     """Latency against calls on the line: a panel a model, a line a system, its worst call dotted, its ceiling
-    a vertical rule.  A stretch with no load run inside it but a call alone and the next is dashed."""
+    a vertical rule.  A stretch with no load run inside it but a call alone and the next is dashed.  The panel is
+    as tall as the means need; a worst call above it is marked at the top edge with its value."""
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+    from matplotlib.lines import Line2D
 
-    fig, axes = plt.subplots(1, len(table), figsize=(5.25 * len(table), 4), squeeze=False)
+    fig, axes = plt.subplots(1, len(table), figsize=(5.25 * len(table), 4.1), squeeze=False)
+    shown = {}
     for ax, (model, systems) in zip(axes[0], sorted(table.items(), key=lambda x: x[0] != "PersonaPlex-7B")):
+        rows = sorted(systems.items(), key=lambda x: x[0] != "cesium")
+        top = 1.2e3 * max(p[1] for _, row in rows for p in row["points"])
         right = 0
-        for k, (s, row) in enumerate(sorted(systems.items(), key=lambda x: x[0] != "cesium")):
+        for s, row in rows:
             name, color = STYLE.get(s, (s, None))
+            shown[name] = color
             pts, ceiling = row["points"], row["ceiling"]
             x = [p[0] for p in pts]
             for a, b in zip(pts, pts[1:]):
                 ax.plot([a[0], b[0]], [1e3 * a[1], 1e3 * b[1]], color=color, lw=2.2, ls="--" if a[0] == 1 and b[0] > 16 else "-")
-            ax.plot(x, [1e3 * p[1] for p in pts], "o", color=color, ms=6, label=f"{name}: mean of per-call {q}")
-            ax.plot(x, [1e3 * p[2] for p in pts], ":", color=color, lw=1.2, label=f"{name}: worst call")
-            if len({p[3] for p in pts}) > 1:
-                for load, mean, _, cfg in pts:
-                    ax.annotate(cfg.split("-")[0], (load, 1e3 * mean), textcoords="offset points", xytext=(4, -11),
-                                fontsize=7, color=color)  # fmt: skip
+            ax.plot(x, [1e3 * p[1] for p in pts], "o", color=color, ms=6)
+            ax.plot(x, [1e3 * p[2] for p in pts], ":", color=color, lw=1.2)
+            for load, _, worst, _ in pts:
+                if 1e3 * worst > top:
+                    ax.plot(load, top, "^", color=color, ms=5, clip_on=False)
+                    ax.annotate(f"{worst:.1f} s", (load, top), textcoords="offset points", xytext=(-4, -2), ha="right",
+                                va="top", fontsize=7, color=color)  # fmt: skip
+            if len({p[3] for p in pts}) > 1:  # name each configuration where it takes over
+                for prev, (load, mean, _, cfg) in zip([None, *pts], pts):
+                    if prev is None or prev[3] != cfg:
+                        ax.annotate(cfg.split("-")[0], (load, 1e3 * mean), textcoords="offset points", xytext=(5, -11),
+                                    fontsize=7, color=color)  # fmt: skip
             if ceiling is not None:
                 ax.axvline(ceiling, color=color, ls=(0, (1, 3)), lw=1)
-                ax.text(ceiling, 0.98 - 0.12 * k, f" >1% of calls\n fail at {ceiling:g}", transform=ax.get_xaxis_transform(),
-                        ha="left", va="top", fontsize=7, color=color)  # fmt: skip
+                ax.annotate(">1% of calls fail", (ceiling, 0.12), xycoords=("data", "axes fraction"), rotation=90,
+                            textcoords="offset points", xytext=(2, 0), ha="left", va="bottom", fontsize=7, color=color)  # fmt: skip
             right = max(right, ceiling or 0, *x)
-        ax.set_xlim(0, right * 1.12 + 2)
-        ax.set_ylim(bottom=0)
+        ax.set_xlim(0, right * 1.08 + 2)
+        ax.set_ylim(0, top)
         ax.set_title(f"{model}" + (f" · 1×{gpu}" if gpu else ""), fontsize=10)
         ax.set_xlabel("calls on the line (Poisson load, Erlangs; 1: a call alone)")
         ax.set_ylabel(f"per-call {q} latency (ms)")
         ax.grid(alpha=0.3)
-        ax.legend(fontsize=7, loc="upper left")
-    fig.tight_layout()
+    handles = [Line2D([], [], color=c, lw=2.2, marker="o", ms=5, label=n) for n, c in shown.items()]
+    handles += [Line2D([], [], color="0.3", lw=2.2, label=f"mean over calls of each call's {q}"),
+                Line2D([], [], color="0.3", lw=1.2, ls=":", label="worst call")]  # fmt: skip
+    fig.legend(handles=handles, loc="upper center", ncol=len(handles), fontsize=8, frameon=False)
+    fig.tight_layout(rect=(0, 0, 1, 0.93))
     fig.savefig(path, dpi=160)
 
 

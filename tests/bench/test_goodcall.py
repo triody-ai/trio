@@ -180,3 +180,22 @@ def test_the_floor_is_the_fastest_systems_serial_calls_and_no_curve_reads_them()
             run("a", "poisson", [0.3] * 10, load=32)]  # fmt: skip
     assert goodcall.floor(runs) == pytest.approx(0.25)
     assert set(goodcall.curves(runs, 0.25, 0.99)) == {"a"}
+
+
+def test_latency_takes_the_best_configuration_that_held_and_rules_off_where_the_next_run_failed():
+    def run(config, load, p99s, whole=None):
+        whole = len(p99s) if whole is None else whole
+        calls = [{"measured": True, "in": True, "whole": i < whole, "error": None, "rang": 0.1, "p99": p}
+                 for i, p in enumerate(p99s)]  # fmt: skip
+        table = {"kind": "poisson", "load": load, "measured": len(calls)}
+        note = {"system": "vllm-omni", "config": config}
+        return {"calls": calls, "caller": {"ok": True}, "meta": {"wire": "vllm-omni", "note": note, "table": table}}
+
+    runs = [run("small", 8, [0.1] * 10), run("big", 8, [0.3] * 10), run("mid", 8, [0.2] * 10),
+            run("small", 16, [0.2] * 10, whole=5), run("big", 16, [0.4] * 9 + [0.6]),
+            run("big", 24, [0.5] * 10, whole=8)]  # fmt: skip
+    row = goodcall.latency(runs, "p99")["PersonaPlex-7B"]["vllm-omni"]
+    assert [(x, cfg) for x, _, _, cfg in row["points"]] == [(8, "small"), (16, "big")]
+    assert row["points"][1][1:3] == pytest.approx((0.42, 0.6))
+    # "mid" was run at 8 alone and is not taken to fail anywhere past it; "big" was run at 24, and failed.
+    assert row["ceiling"] == 24
