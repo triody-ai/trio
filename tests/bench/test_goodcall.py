@@ -70,6 +70,22 @@ def test_a_paced_call_is_real_time_only_when_every_frame_comes_on_its_clock():
     assert goodcall.paced({"sends": sends, "audio": packed}, frame, rate)["whole"]
 
 
+def test_a_paced_call_is_timed_against_the_packet_the_server_says_it_answered():
+    """A server that let a frame of the call's audio go (`audio_start_ms` +80) answers packet k + 1 with frame k
+    from then on; one that put a frame of silence in (-80), packet k - 1.  Read against packet k, the first looks
+    a frame slower than it is and the second a frame faster.  The frame the shift falls on is its own matter."""
+    frame, rate = 1920, 24_000
+    sends = [[0.08 * (k + 1)] * 3 for k in range(100)]
+    for ms, j in ((80, 1), (-80, -1)):
+        audio = [[sends[k if k < 10 else k + j][2] + 0.05, frame] for k in range(98)]
+        shift = [[sends[9][2] + 0.051, ms]]  # said just after frame 9 came
+        lat = goodcall.paced({"sends": sends, "audio": audio, "shifts": shift}, frame, rate)["lat"]
+        off = [x for x in lat if abs(x - 0.05) > 1e-6]
+        assert len(off) <= 1, (ms, off)
+        lat = goodcall.paced({"sends": sends, "audio": audio}, frame, rate)["lat"]  # the shift not heard
+        assert sum(abs(x - 0.05 - 0.08 * j) < 1e-6 for x in lat) >= 85
+
+
 def test_minicpm_o_says_a_unit_is_answered_when_it_listened_or_when_its_sound_is_out():
     from cesium.models.minicpm_o.call import Duplex
     from cesium.models.minicpm_o.layout import Tokens
