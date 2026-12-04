@@ -28,10 +28,15 @@ from pathlib import Path
 
 import numpy as np
 
-from .caller import WIRES
+from .caller import DEFICIT, WIRES
 
 BUDGETS = (25, 50, 75, 100, 150, 200, 300, 400, 500, 750, 1000)  # ms the engine may add
-PLAYER_S, DEFICIT, CALLER_P99, CALLER_P999 = 0.120, 4, 0.005, 0.020
+PLAYER_S, CALLER_P99, CALLER_P999 = 0.120, 0.005, 0.020
+#: Seconds a line may ring, from dialling to being picked up, and the call still be good: cesium's own bound
+#: (server.RING_S), and no caller waits longer for a greeting.
+RING_S = 5.0
+#: Samples a message, for runs from before a run said so: each wire's packet then.
+PACKET_BEFORE = {"cesium": 1920, "vllm-omni": 1920, "cesium-minicpm-o": 1600, "sglang-omni": 1280}
 
 
 def pct(xs, q: float) -> float | None:
@@ -61,16 +66,19 @@ def last_packet(k: int, span: int, shifts: list, t: float, rate: int, packet: in
     return ((k + 1) * span - 1 - round(silence * rate / 1000)) // packet
 
 
-def paced(rec: dict, frame: int, rate: int) -> dict:
+def paced(rec: dict, frame: int, rate: int, packet: int) -> dict:
+    """A call of a frame back for every frame in, `packet` samples a message: its frames' lag, each from the send
+    of the packet holding the last sample the frame answers, and whether it kept time."""
     sends, audio, shifts = rec["sends"], rec["audio"], rec.get("shifts") or []
+    sent = len(sends) * packet // frame  # whole frames of microphone
     done, edges, total = [], [], 0
     for at, n in audio:  # output frame k is complete when the samples reach (k + 1) frames
         total += n
-        whole = min(total // frame, len(sends))
+        whole = min(total // frame, sent)
         if whole > len(done):
             done += [at] * (whole - len(done))
             edges.append(whole - 1)
-    answers = {k: j for k, d in enumerate(done) if 0 <= (j := last_packet(k, frame, shifts, d, rate, frame)) < len(sends)}
+    answers = {k: j for k, d in enumerate(done) if 0 <= (j := last_packet(k, frame, shifts, d, rate, packet)) < len(sends)}
     lat = [done[k] - sends[j][2] for k, j in answers.items()]
     ref = {k: sends[j][2] + frame / rate for k, j in answers.items()}
     lo, hi = int(len(done) * 0.1), math.ceil(len(done) * 0.9)
@@ -84,7 +92,7 @@ def paced(rec: dict, frame: int, rate: int) -> dict:
             rtf = float(np.sum(dx * (y - y.mean())) / spread)
             drift = (rtf - 1) * float(x[-1])
     dry = stall([a for a, _ in audio], [n for _, n in audio], rate, 1) if audio else None
-    owed = len(sends) - len(done)
+    owed = sent - len(done)
     # At hang-up a server may still owe what it had not yet stepped (vLLM-Omni's bar: DEFICIT frames), or the one
     # packet it was filling: a server that sends five frames a packet owes five without missing a beat.
     allowed = max(DEFICIT, math.ceil(max((n for _, n in audio), default=0) / frame))
@@ -112,8 +120,8 @@ def united(rec: dict, unit: float, rate: int, packet: int) -> dict:
     return {"lat": lat, "whole": expected > 0 and len(lat) == expected, "units": expected, "answered": len(lat)}
 
 
-def read_call(rec: dict, wire: str) -> dict:
-    """One call: let in or not, whole or not, and its latency's p99 in seconds."""
+def read_call(rec: dict, wire: str, packet: int) -> dict:
+    """One call of `packet` samples a message: let in or not, whole or not, its latency's p99 in seconds."""
     w = WIRES[wire]
     out = {"call": rec["call"], "measured": rec["measured"], "in": "picked" in rec and bool(rec["sends"])}
     out["refused"] = rec.get("refused")
@@ -121,10 +129,11 @@ def read_call(rec: dict, wire: str) -> dict:
     if rec.get("cut"):
         out["error"] = out["error"] or "hung up on at the table's end"
     if not out["in"]:
-        return out | {"whole": False, "p99": None}
-    r = paced(rec, w.frame, w.rate) if w.paced else united(rec, w.unit, w.rate, w.packet)
+        return out | {"whole": False, "p99": None, "rang": None}
+    out["rang"] = rec["picked"] - rec["dialled"]
+    r = paced(rec, w.frame, w.rate, packet) if w.paced else united(rec, w.unit, w.rate, packet)
     lat = r.pop("lat")
-    return out | r | {"p50": pct(lat, 0.5), "p99": pct(lat, 0.99), "n": len(lat)}
+    return out | r | {"p50": pct(lat, 0.5), "p95": pct(lat, 0.95), "p99": pct(lat, 0.99), "n": len(lat)}
 
 
 def read_run(d: Path) -> dict:
@@ -135,7 +144,8 @@ def read_run(d: Path) -> dict:
         opener = gzip.open if f.suffix == ".gz" else open
         with opener(f, "rt") as fh:
             recs += [json.loads(line) for line in fh if line.strip()]
-    calls = [read_call(r, meta["wire"]) for r in recs]
+    packet = meta.get("packet") or PACKET_BEFORE[meta["wire"]]
+    calls = [read_call(r, meta["wire"], packet) for r in recs]
     lateness = np.array([s[1] - s[0] for r in recs for s in r["sends"]] or [0.0])
     caller = {"p99_ms": round(1e3 * float(np.percentile(lateness, 99)), 2),
               "p999_ms": round(1e3 * float(np.percentile(lateness, 99.9)), 2)}  # fmt: skip
@@ -157,8 +167,8 @@ def system(run: dict) -> str:
 def attainment(run: dict, budget_s: float) -> float:
     """Good measured calls over the measured calls of the table: a call not written down failed."""
     measured = run["meta"]["table"]["measured"]
-    good = sum(c["measured"] and c["in"] and c["whole"] and not c["error"] and c["p99"] <= budget_s
-               for c in run["calls"])  # fmt: skip
+    good = sum(c["measured"] and c["in"] and c["whole"] and not c["error"] and c["rang"] <= RING_S
+               and c["p99"] <= budget_s for c in run["calls"])  # fmt: skip
     return good / measured if measured else 0.0
 
 
@@ -228,6 +238,87 @@ def plot(table: dict, path: str, floor_s: float, target: float) -> None:
     fig.savefig(path)
 
 
+def sound(c: dict) -> bool:
+    """Let in, whole, no error, picked up in time: good at some latency."""
+    return c["in"] and c["whole"] and not c["error"] and c["rang"] <= RING_S
+
+
+MODELS = {"cesium": "PersonaPlex-7B", "vllm-omni": "PersonaPlex-7B", "cesium-minicpm-o": "MiniCPM-o 4.5",
+          "sglang-omni": "MiniCPM-o 4.5"}  # fmt: skip
+STYLE = {"cesium": ("cesium", "#d1495b"), "vllm-omni": ("vLLM-Omni", "#00798c"),
+         "sglang-omni": ("SGLang-Omni", "#e09f1f")}  # fmt: skip
+
+
+def latency(runs: list[dict], q: str, most_failed: float = 0.01) -> dict:
+    """Per model, per system, per load (a serial run is one call): the mean over the sound calls of each call's
+    `q` (p50, p95, p99) and the worst of them, at the best configuration of the system among those that kept
+    failed calls to `most_failed`; and the system's ceiling, the least load at which every configuration failed
+    more.  {model: {system: {"points": [(load, mean, worst, config)], "ceiling": load | None}}}"""
+    by = collections.defaultdict(lambda: collections.defaultdict(lambda: collections.defaultdict(dict)))
+    for r in runs:
+        if not r["caller"]["ok"]:
+            continue
+        t = r["meta"]["table"]
+        load = 1 if t["kind"] == "serial" else t["load"]
+        measured = [c for c in r["calls"] if c["measured"]]
+        good = [c[q] for c in measured if sound(c)]
+        failed = 1 - len(good) / t["measured"] if t["measured"] else 1.0
+        by[MODELS[r["meta"]["wire"]]][system(r)][r["meta"]["note"].get("config", "-")][load] = (failed, good)
+    out = {}
+    for model, systems in by.items():
+        out[model] = {}
+        for s, cfgs in systems.items():
+            points = []
+            for load in sorted({x for c in cfgs.values() for x in c}):
+                ok = [(sum(g) / len(g), max(g), cfg) for cfg, c in cfgs.items()
+                      if load in c and c[load][0] <= most_failed and (g := c[load][1])]  # fmt: skip
+                if ok:
+                    mean, worst, cfg = min(ok)
+                    points.append((load, mean, worst, cfg))
+            fails = [min((x for x, (f, _) in c.items() if f > most_failed), default=math.inf) for c in cfgs.values()]
+            out[model][s] = {"points": points, "ceiling": None if max(fails) == math.inf else max(fails)}
+    return out
+
+
+def plot_latency(table: dict, q: str, path: str, gpu: str = "") -> None:
+    """Latency against calls on the line: a panel a model, a line a system, its worst call dotted, its ceiling
+    a vertical rule.  A stretch with no load run inside it but a call alone and the next is dashed."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fig, axes = plt.subplots(1, len(table), figsize=(5.25 * len(table), 4), squeeze=False)
+    for ax, (model, systems) in zip(axes[0], sorted(table.items(), key=lambda x: x[0] != "PersonaPlex-7B")):
+        right = 0
+        for k, (s, row) in enumerate(sorted(systems.items(), key=lambda x: x[0] != "cesium")):
+            name, color = STYLE.get(s, (s, None))
+            pts, ceiling = row["points"], row["ceiling"]
+            x = [p[0] for p in pts]
+            for a, b in zip(pts, pts[1:]):
+                ax.plot([a[0], b[0]], [1e3 * a[1], 1e3 * b[1]], color=color, lw=2.2, ls="--" if a[0] == 1 and b[0] > 16 else "-")
+            ax.plot(x, [1e3 * p[1] for p in pts], "o", color=color, ms=6, label=f"{name}: mean of per-call {q}")
+            ax.plot(x, [1e3 * p[2] for p in pts], ":", color=color, lw=1.2, label=f"{name}: worst call")
+            if len({p[3] for p in pts}) > 1:
+                for load, mean, _, cfg in pts:
+                    ax.annotate(cfg.split("-")[0], (load, 1e3 * mean), textcoords="offset points", xytext=(4, -11),
+                                fontsize=7, color=color)  # fmt: skip
+            if ceiling is not None:
+                ax.axvline(ceiling, color=color, ls=(0, (1, 3)), lw=1)
+                ax.text(ceiling, 0.98 - 0.12 * k, f" >1% of calls\n fail at {ceiling:g}", transform=ax.get_xaxis_transform(),
+                        ha="left", va="top", fontsize=7, color=color)  # fmt: skip
+            right = max(right, ceiling or 0, *x)
+        ax.set_xlim(0, right * 1.12 + 2)
+        ax.set_ylim(bottom=0)
+        ax.set_title(f"{model}" + (f" · 1×{gpu}" if gpu else ""), fontsize=10)
+        ax.set_xlabel("calls on the line (Poisson load, Erlangs; 1: a call alone)")
+        ax.set_ylabel(f"per-call {q} latency (ms)")
+        ax.grid(alpha=0.3)
+        ax.legend(fontsize=7, loc="upper left")
+    fig.tight_layout()
+    fig.savefig(path, dpi=160)
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("runs", nargs="+", type=Path)
@@ -236,6 +327,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--target", type=float, default=0.99, help="share of calls that must be good")
     p.add_argument("--plot", help="write the curves here (.svg, .png)")
     p.add_argument("--json", help="write every run's reading and the curves here")
+    p.add_argument("--latency", metavar="PREFIX", help="draw latency against calls: PREFIX-p99.svg, PREFIX-p95.svg")
     a = p.parse_args(argv)
     runs = [read_run(d) for d in a.runs]
     if a.floor is None:
@@ -263,6 +355,12 @@ def main(argv: list[str] | None = None) -> None:
                    for b in BUDGETS), sep="\t")  # fmt: skip
     if a.plot:
         plot(table, a.plot, f, a.target)
+    if a.latency:
+        gpus = {r["meta"]["note"].get("gpu", "").replace("NVIDIA ", "") for r in runs}
+        for q in ("p99", "p95"):
+            lat = latency(runs, q)
+            plot_latency(lat, q, f"{a.latency}-{q}.svg", gpus.pop() if len(gpus) == 1 else "")
+            Path(f"{a.latency}-{q}.json").write_text(json.dumps(lat))
     if a.json:
         slim = [{k: v for k, v in r.items()} for r in runs]
         Path(a.json).write_text(json.dumps({"floor_ms": a.floor, "target": a.target, "curves": table, "runs": slim}))
