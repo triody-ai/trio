@@ -25,7 +25,8 @@
 # must read that latency and keep time (else the job stops: what it measured would be itself); two warm-up
 # loads; then its loads in order.  A run is RAW/<system>/<config>/<commit>/load<L>-s<seed>, never written over:
 # a job resumes its commit's runs and never takes another commit's for its own.
-# SEEDS=1-2-3 drives each load once a seed; SHORT=1 is a smoke test (calls of seconds, OUT and RAW's smoke/).
+# SEEDS=1-2-3 drives each load once a seed; SHORT=1 is a smoke test (calls of seconds, OUT and RAW's smoke/);
+# JOURNAL=1 keeps cesium's journal of each run beside it (what every step took: OUT and RAW's probe/).
 set -uo pipefail
 S=/scratch/kyriecai
 if [ "${1:-}" = submit ]; then
@@ -37,7 +38,7 @@ if [ "${1:-}" = submit ]; then
     mkdir -p "$snap" && git -C "$here" archive HEAD | tar -x -C "$snap" || exit 1
     plan=$2
     shift 2
-    qsub "$@" -v "SNAP=$snap,REV=$rev,PLAN=$plan,SEEDS=${SEEDS:-1},SHORT=${SHORT:-},OUT=${OUT:-$here/bench/results/goodcall},RAW=${RAW:-/scratch/Projects/CFP-05/CFP05-SF-183/kyriecai/goodcall-raw},WINDOW=${WINDOW:-300},SERIAL=${SERIAL:-6}" "$snap/scripts/hpc_goodcall.sh"
+    qsub "$@" -v "SNAP=$snap,REV=$rev,PLAN=$plan,SEEDS=${SEEDS:-1},SHORT=${SHORT:-},OUT=${OUT:-$here/bench/results/goodcall},RAW=${RAW:-/scratch/Projects/CFP-05/CFP05-SF-183/kyriecai/goodcall-raw},WINDOW=${WINDOW:-300},SERIAL=${SERIAL:-6},JOURNAL=${JOURNAL:-}" "$snap/scripts/hpc_goodcall.sh"
     echo "snapshot $snap ($rev)"
     exit
 fi
@@ -45,6 +46,7 @@ SNAP=${SNAP:?submit through \`$0 submit\`}
 cd "$SNAP" || exit 9
 JOB=${PBS_JOBID:-local-$$}
 [ -n "${SHORT:-}" ] && OUT=$OUT/smoke RAW=$RAW/smoke WINDOW=60 SERIAL=3  # its tables and runs never pass for real ones
+[ -n "${JOURNAL:-}" ] && OUT=$OUT/probe RAW=$RAW/probe  # a journal costs the engine a little: nor do these
 mkdir -p "$OUT" "$RAW/logs" "$S/tmp"
 LOG=$OUT/progress.log
 say() { echo "$(date +%T) [$JOB] $*" | tee -a "$LOG"; }
@@ -96,7 +98,7 @@ start() {
             || { say "cesium: not the snapshot's"; return 1; }
         WIRE=cesium CLIP=$S/goodcall/mic24k-240.wav LONGEST=180 MEDIAN=45 WARM=120
         local m; m=$("$CS_ENV/bin/python" -c "from huggingface_hub import snapshot_download as s; print(s('nvidia/personaplex-7b-v1', local_files_only=True))")
-        CESIUM_JOURNAL=0 setsid "$CS_ENV/bin/cesium" serve "$m" --host 127.0.0.1 --port "$p" --sessions 192 \
+        env ${JOURNAL:+CESIUM_JOURNAL=1} setsid "$CS_ENV/bin/cesium" serve "$m" --host 127.0.0.1 --port "$p" --sessions 192 \
             --context 3000 --max-session-seconds 210 --gpu-memory-utilization 0.87 > "$LOGF" 2>&1 &
         PID=$! READY=http://127.0.0.1:$p/ready ;;
     vllm-omni@*)
@@ -113,6 +115,7 @@ start() {
         setsid singularity exec -e --nv \
             --env HF_HOME=$HF_HOME,HF_HUB_OFFLINE=1,TMPDIR=$TMPDIR,XDG_CACHE_HOME=$XDG_CACHE_HOME,TORCH_HOME=$TORCH_HOME \
             --env TRITON_CACHE_DIR=$TRITON_CACHE_DIR,TRITON_LIBCUDA_PATH=/.singularity.d/libs,PYTHONPATH=$SNAP/python \
+            ${JOURNAL:+--env CESIUM_JOURNAL=1} \
             "$IMG" bash -c "unset \$(env | grep -o '^TRITON_[A-Z_]*PATH' | grep -v LIBCUDA); . $S/venvs/cesium/bin/activate
                 exec python -c 'import sys; from cesium import cli; cli.main(sys.argv[1:])' serve $MINICPM \
                 --host 127.0.0.1 --port $p --sessions $slots --context 3200 --flow-steps 5 --max-session-seconds 120 \
@@ -138,7 +141,7 @@ start() {
         PID=$! READY=http://127.0.0.1:$p/v1/realtime/capabilities ;;
     *) say "no system $1@$2"; return 1 ;;
     esac
-    URL=ws://127.0.0.1:$p/v1/realtime
+    URL=ws://127.0.0.1:$p/v1/realtime HTTP=http://127.0.0.1:$p
     for _ in $(seq 1 360); do
         curl -sf "$READY" > /dev/null 2>&1 && { say "$1@$2: up on $p"; return 0; }
         kill -0 $PID 2> /dev/null || break
@@ -176,10 +179,13 @@ drive() {  # system config load seed: one run
     [ -d "$d" ] && { say "$1@$2 load $3 seed $4: a stopped run, driven again"; rm -rf "$d"; }
     say "$1@$2 load $3 seed $4"
     mkdir -p "${d%/*}"
+    local journal=; [ -n "${JOURNAL:-}" ] && [ "$1" = cesium ] && journal=1
+    [ -n "$journal" ] && curl -sf "$HTTP/journal" > /dev/null  # a fresh page from here
     "$CALLER" -m cesium.bench.caller --wire "$WIRE" --url "$URL" --table "$t" --clip "$CLIP" --out "$d" \
         ${VOICE:+--voice "$VOICE"} ${PERSONA+--persona "$PERSONA"} \
         --note system=$1 --note config=$2 --note commit=$REV --note job=$JOB --note node=$NODE --note "gpu=$GPU" \
         > "$d.caller.log" 2>&1 || { say "  the caller failed; the end of its log:"; tail -5 "$d.caller.log" | tee -a "$LOG"; }
+    [ -n "$journal" ] && { curl -sf "$HTTP/journal?save=$d/journal" > "$d/journal.json" || say "  no journal"; }
     gzip -q "$d"/calls-*.jsonl 2> /dev/null
     local line; line=$("$CALLER" -m cesium.bench.goodcall "$d" 2>&1 | head -1)
     say "  $line"
