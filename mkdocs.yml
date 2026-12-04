@@ -44,6 +44,7 @@ nav:
       - Troubleshooting: serving/troubleshooting.md
   - Cookbook:
       - PersonaPlex, full duplex: cookbook/personaplex.md
+      - Moshi, full duplex: cookbook/moshi.md
       - MiniCPM-o, full duplex: cookbook/minicpm-o.md
       - Qwen3-Omni: cookbook/qwen3-omni.md
       - Qwen2.5-Omni: cookbook/qwen-omni.md

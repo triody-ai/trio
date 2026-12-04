@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+`cesium serve kyutai/moshiko-pytorch-bf16` (or `moshika`) serves kyutai's
+Moshi as a call on `/v1/realtime`, on the model code that serves
+PersonaPlex: what differs between the two checkpoints is read from the
+checkpoint. A Moshi call says nothing of who it is; one that does is
+refused, and a line says which a model takes (`instructions`).
+
 A batch held for the steps the world is still to give no longer waits for
 input that cannot come before the next beat: a server that takes its
 calls' frames on a beat says when the next one is. On 555 of 7436 beats

@@ -199,17 +199,17 @@ def dit(model: str, *, dtype, steps: int = 50, guidance: float = 4.0, **_) -> Se
     return served
 
 
-def personaplex(model: str, *, dtype, sessions: int, context: int | None = None, **_) -> Served:
-    """Full duplex: the pipeline a call runs on and its model, behind /v1/realtime, and the samples in a frame of
-    a call.  A call has a slot set aside for it, in the model's batch and in the codec's two ends: `sessions`."""
+def moshi(model: str, *, dtype, sessions: int, context: int | None = None, **_) -> Served:
+    """Full duplex, Moshi's or PersonaPlex's: the pipeline a call runs on and its model, behind /v1/realtime, and
+    the samples in a frame of a call.  A call has a slot set aside for it, in the model's batch and in the codec's
+    two ends: `sessions`.  Which checkpoint it is, the model reads from the checkpoint (`MoshiConfig.load`)."""
     from .models import moshi
 
     served = Served()
     served.duplex = moshi.Moshi(model, dtype=dtype, max_batch_size=sessions, context=context)
     served.duplex_pipeline = pipelines.personaplex()
     served.sample_rate, served.frame = moshi.SAMPLE_RATE, moshi.FRAME
-    voices = served.duplex.path / "voices"
-    served.voices = sorted(f.stem for f in voices.rglob("*.pt")) if voices.exists() else []
+    served.voices = served.duplex.voices()
     served.steppers = [
         moshi.MimiEncoder(model, slots=sessions),
         served.duplex,

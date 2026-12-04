@@ -30,7 +30,8 @@ def checkpoint(path: Path, model_type: str | None = None, *files: str) -> str:
         ("b", "qwen3_5", (), "llm"),
         ("c", "qwen2_5_omni", (), "qwen-omni"),
         ("d", "qwen3_omni_moe", (), "qwen3-omni"),
-        ("e", None, ("tokenizer-e351c8d8-checkpoint125.safetensors",), "personaplex"),
+        ("e", None, ("tokenizer-e351c8d8-checkpoint125.safetensors",), "moshi"),  # kyutai's, which has no config
+        ("e2", None, ("tokenizer-e351c8d8-checkpoint125.safetensors", "voices.tgz"), "personaplex"),
         ("f", "personaplex", (), "personaplex"),
         ("my-orpheus-3b", "llama", (), "orpheus"),  # a Llama by its config: its name says what it is for
         ("g", None, ("scheduler_config.json", "transformer/config.json"), "dit"),
