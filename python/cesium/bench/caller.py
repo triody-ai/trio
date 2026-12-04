@@ -15,9 +15,13 @@ arithmetic.  Three rules, each a bug an earlier driver had:
   microphone is encoded before the start, and an audio packet is counted from its base64 length, not decoded.
 
 A call is dialled at its time, says hello, and its clock starts when the server picks it up: packet k of its
-microphone is sent when it is whole, at pick-up + (k + 1) packets.  When the microphone ends, the call waits
-up to `--drain` seconds for what the server still owes it, says goodbye and hangs up.  At the table's `until`
-the calls still on the line, none of them measured, are hung up on (`cut`).
+microphone is sent when it is whole, at pick-up + (k + 1) packets.  A packet is 20 ms, as a browser's
+microphone gives it (WebRTC's Opus), whatever the model's frame: what a server does with packets that are not
+its frames is its own business.  When the microphone ends, the call hangs up as soon as it is whole by the
+reader's rule (every unit answered; every frame back but the last DEFICIT, or the last packet's worth), or
+after `--drain` seconds, whichever comes first: every server is held exactly as long as it needs, and none
+longer because it never sends what the reader does not ask of it.  At the table's `until` the calls still on
+the line, none of them measured, are hung up on (`cut`).
 """
 
 from __future__ import annotations
@@ -48,6 +52,13 @@ except ImportError:  # the same bytes on the wire, slower
         return json.dumps(o, separators=(",", ":")).encode()
 
     loads = json.loads
+
+
+#: Frames a paced call may still be owed at hang-up and be whole: what a server had not yet stepped when the
+#: microphone ended (vLLM-Omni's bar).  One that sends several frames a packet may owe a packet's worth.
+DEFICIT = 4
+#: Seconds of microphone a message, on every wire.
+PACKET_S = 0.020
 
 
 @dataclass(frozen=True)
@@ -159,7 +170,7 @@ class VllmOmni(Wire):
 
 class SglangOmni(Wire):
     """SGLang-Omni's /v1/realtime for MiniCPM-o (its benchmarks/duplex/client.py at ae65c7c): every event has an
-    `event_id`, audio is PCM16 at 16 kHz in packets of 80 ms numbered and dated (`sglang.seq`, `t_start_ms`),
+    `event_id`, audio is PCM16 at 16 kHz in packets numbered and dated (`sglang.seq`, `t_start_ms`),
     picked up by `session.updated`, a unit answered is `sglang.unit.done` dated by its media time, goodbye
     `sglang.input_audio.end` then `session.close`.  No voice: the server's own reference recording."""
 
@@ -193,13 +204,13 @@ class SglangOmni(Wire):
         return super().heard(ev)
 
 
-PERSONAPLEX = dict(rate=24_000, packet=1920, paced=True, frame=1920, unit=0.0)
-MINICPM_O = dict(rate=16_000, paced=False, frame=0, unit=1.0)
+PERSONAPLEX = dict(rate=24_000, packet=round(24_000 * PACKET_S), paced=True, frame=1920, unit=0.0)
+MINICPM_O = dict(rate=16_000, packet=round(16_000 * PACKET_S), paced=False, frame=0, unit=1.0)
 WIRES: dict[str, Wire] = {
     "cesium": Cesium("cesium", "", **PERSONAPLEX),
     "vllm-omni": VllmOmni("vllm-omni", f"?duplex=1&model={VllmOmni.model}&autostart=0", **PERSONAPLEX),
-    "cesium-minicpm-o": Cesium("cesium-minicpm-o", "", packet=1600, **MINICPM_O),
-    "sglang-omni": SglangOmni("sglang-omni", "", packet=1280, **MINICPM_O),
+    "cesium-minicpm-o": Cesium("cesium-minicpm-o", "", **MINICPM_O),
+    "sglang-omni": SglangOmni("sglang-omni", "", **MINICPM_O),
 }
 
 
@@ -232,7 +243,7 @@ def r4(x: float) -> float:
 async def dial(plan: Plan, wire: Wire, packets: list[bytes], i: int, c: arrivals.Call, out) -> None:
     t = lambda: time.monotonic() - plan.start  # noqa: E731
     rec: dict = {"call": i, "at": c.at, "seconds": c.seconds, "measured": c.measured}
-    sends, audio, units, shifts, errors = [], [], [], [], []
+    sends, audio, units, shifts, errors, hearings = [], [], [], [], [], []
     owed = int(c.seconds * wire.rate) // wire.packet  # packets of microphone
     await asyncio.sleep(max(0.0, plan.start + c.at - time.monotonic()))
     rec["dialled"] = r4(t())
@@ -255,7 +266,7 @@ async def dial(plan: Plan, wire: Wire, packets: list[bytes], i: int, c: arrivals
             frames_owed = owed * wire.packet // wire.frame if wire.paced else 0
             units_owed = int(owed * wire.packet / wire.rate / wire.unit) if wire.unit else 0
             done = asyncio.Event()
-            got = [0]
+            got, big = [0], [0]  # samples heard; the most a message brought
 
             async def hear() -> None:
                 async for raw in ws:
@@ -266,8 +277,9 @@ async def dial(plan: Plan, wire: Wire, packets: list[bytes], i: int, c: arrivals
                     now = r4(t())
                     if h[0] == "audio" and h[1]:
                         audio.append((now, h[1]))
-                        got[0] += h[1]
-                        if frames_owed and got[0] >= frames_owed * wire.frame:
+                        got[0], big[0] = got[0] + h[1], max(big[0], h[1])
+                        # Whole by the reader's rule: hung up on at once, as one that answers every frame is.
+                        if frames_owed and got[0] >= (frames_owed - max(DEFICIT, -(-big[0] // wire.frame))) * wire.frame:
                             done.set()
                     elif h[0] == "unit":
                         units.append((h[1], now))
@@ -279,6 +291,7 @@ async def dial(plan: Plan, wire: Wire, packets: list[bytes], i: int, c: arrivals
                         errors.append((now, h[1]))
 
             hearing = asyncio.ensure_future(hear())
+            hearings.append(hearing)
             period = wire.packet / wire.rate
             for k in range(owed):
                 due = picked + (k + 1) * period
@@ -305,6 +318,10 @@ async def dial(plan: Plan, wire: Wire, packets: list[bytes], i: int, c: arrivals
     except (OSError, TimeoutError, websockets.WebSocketException) as e:
         rec["error"] = f"{type(e).__name__}: {e}"[:300]
     finally:
+        for h in hearings:  # what ended the call's listening, if not its hanging up, is the call's error
+            if h.done() and not h.cancelled() and h.exception() is not None:
+                rec.setdefault("error", f"listening: {type(h.exception()).__name__}: {h.exception()}"[:300])
+            h.cancel()
         rec.update(sends=sends, audio=audio, units=units, shifts=shifts, errors=errors, ended=r4(t()))
         out.write(dumps(rec) + b"\n")
         out.flush()
@@ -372,6 +389,7 @@ def run(a: argparse.Namespace) -> int:
     meta = {
         "table": about | {"path": a.table, "calls": len(calls), "measured": sum(c.measured for c in calls)},
         "wire": a.wire,
+        "packet": WIRES[a.wire].packet,
         "url": a.url,
         "clip": a.clip,
         "voice": a.voice,
@@ -407,7 +425,7 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--drain", type=float, default=5.0, help="seconds a call waits for what it is owed")
     p.add_argument("--out", required=True)
     p.add_argument("--workers", type=int, default=0, help="processes; 0: one for every --per-worker calls at the peak")
-    p.add_argument("--per-worker", type=int, default=32)
+    p.add_argument("--per-worker", type=int, default=24)
     p.add_argument("--lead", type=float, default=3.0, help="seconds from now to the run's second 0")
     p.add_argument("--note", action="append", default=[], metavar="KEY=VALUE")
     sys.exit(run(p.parse_args(argv)))

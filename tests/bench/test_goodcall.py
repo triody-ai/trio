@@ -60,14 +60,27 @@ def test_a_paced_call_is_real_time_only_when_every_frame_comes_on_its_clock():
     frame, rate = 1920, 24_000
     sends = [[0.08 * (k + 1)] * 3 for k in range(100)]
     on_time = [[s[2] + 0.03, frame] for s in sends]
-    r = goodcall.paced({"sends": sends, "audio": on_time}, frame, rate)
+    r = goodcall.paced({"sends": sends, "audio": on_time}, frame, rate, frame)
     assert r["whole"] and max(r["lat"]) == pytest.approx(0.03)
     stalled = [[t + (0.3 if k == 50 else 0.0), n] for k, (t, n) in enumerate(on_time)]
-    assert not goodcall.paced({"sends": sends, "audio": stalled}, frame, rate)["whole"]
+    assert not goodcall.paced({"sends": sends, "audio": stalled}, frame, rate, frame)["whole"]
     short = on_time[:-5]  # five frames owed at hang-up: too many for a server of one-frame packets...
-    assert not goodcall.paced({"sends": sends, "audio": short}, frame, rate)["whole"]
+    assert not goodcall.paced({"sends": sends, "audio": short}, frame, rate, frame)["whole"]
     packed = [[on_time[k + 4][0], 5 * frame] for k in range(0, 95, 5)]  # ...not for one of five-frame packets
-    assert goodcall.paced({"sends": sends, "audio": packed}, frame, rate)["whole"]
+    assert goodcall.paced({"sends": sends, "audio": packed}, frame, rate, frame)["whole"]
+
+
+def test_a_paced_call_of_small_packets_is_timed_from_the_packet_that_completes_each_frame():
+    """Packets of 20 ms, frames of 80: frame k's last sample is in packet 4k + 3, and a frame owed is a frame,
+    not a packet."""
+    frame, packet, rate = 1920, 480, 24_000
+    sends = [[0.02 * (k + 1)] * 3 for k in range(400)]
+    audio = [[sends[4 * k + 3][2] + 0.03, frame] for k in range(100)]
+    r = goodcall.paced({"sends": sends, "audio": audio}, frame, rate, packet)
+    assert r["whole"] and r["owed"] == 0 and max(r["lat"]) == pytest.approx(0.03) and len(r["lat"]) == 100
+    r = goodcall.paced({"sends": sends, "audio": audio[:-4]}, frame, rate, packet)
+    assert r["whole"] and r["owed"] == 4  # the bar, in frames
+    assert not goodcall.paced({"sends": sends, "audio": audio[:-5]}, frame, rate, packet)["whole"]
 
 
 def test_a_paced_call_is_timed_against_the_packet_the_server_says_it_answered():
@@ -79,10 +92,10 @@ def test_a_paced_call_is_timed_against_the_packet_the_server_says_it_answered():
     for ms, j in ((80, 1), (-80, -1)):
         audio = [[sends[k if k < 10 else k + j][2] + 0.05, frame] for k in range(98)]
         shift = [[sends[9][2] + 0.051, ms]]  # said just after frame 9 came
-        lat = goodcall.paced({"sends": sends, "audio": audio, "shifts": shift}, frame, rate)["lat"]
+        lat = goodcall.paced({"sends": sends, "audio": audio, "shifts": shift}, frame, rate, frame)["lat"]
         off = [x for x in lat if abs(x - 0.05) > 1e-6]
         assert len(off) <= 1, (ms, off)
-        lat = goodcall.paced({"sends": sends, "audio": audio}, frame, rate)["lat"]  # the shift not heard
+        lat = goodcall.paced({"sends": sends, "audio": audio}, frame, rate, frame)["lat"]  # the shift not heard
         assert sum(abs(x - 0.05 - 0.08 * j) < 1e-6 for x in lat) >= 85
 
 
@@ -147,7 +160,7 @@ def test_the_caller_reads_the_servers_latency_and_nothing_of_its_own(wire, tmp_p
 
 def test_the_floor_is_the_fastest_systems_serial_calls_and_no_curve_reads_them():
     def run(system, kind, p99s, load=None):
-        calls = [{"measured": True, "in": True, "whole": True, "error": None, "p99": p} for p in p99s]
+        calls = [{"measured": True, "in": True, "whole": True, "error": None, "rang": 0.1, "p99": p} for p in p99s]
         table = {"kind": kind, "measured": len(calls), **({"load": load} if load is not None else {})}
         return {"calls": calls, "caller": {"ok": True}, "meta": {"note": {"system": system}, "table": table}}
 
