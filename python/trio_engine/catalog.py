@@ -113,6 +113,18 @@ ROWS = (
         sessions=64,  # a call has a slot set aside for it when the server starts
     ),
     Row(
+        "realtime-venus",
+        "Full duplex that hands off what takes long",
+        "inclusionAI/Realtime-Venus/Realtime-Venus-Omni",
+        ("/v1/realtime", "/v1/realtime/calls"),
+        lambda: pipelines.minicpm_o(told=assembly.TOLD),
+        model_types=("realtime_venus_omni",),
+        names=("realtime-venus",),  # its audio model's model_type is MiniCPM-o's
+        extra=("onnxruntime", "minicpm-o"),
+        assemble=assembly.minicpm_o,
+        sessions=64,  # a call has a slot set aside for it when the server starts
+    ),
+    Row(
         "qwen3-omni",
         "Text in; text and speech out",
         "Qwen/Qwen3-Omni-30B-A3B-Instruct",

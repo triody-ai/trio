@@ -70,6 +70,16 @@ kyutai's ring had let go, and from there said other things than kyutai's
 loop. It now attends to its window to the frame: attention takes a
 window, and masks the positions of a call's oldest page that have left it.
 
+Realtime-Venus is served (`trio serve
+inclusionAI/Realtime-Venus/Realtime-Venus-Omni`): MiniCPM-o's call, with
+a model that hands off what takes long. The line asks the client to call
+a `delegate` function as OpenAI's Realtime API asks for a tool call, and
+the client's `conversation.item.create` with the result is read with the
+next second of the microphone. A model in a folder of a Hugging Face
+repository is served by `owner/name/folder`, and a repository of
+several models says how to serve each. A MiniCPM-o checkpoint downloaded
+from the Hub now has its flow and vocoder's files.
+
 A batch held for the steps the world is still to give no longer waits for
 input that cannot come before the next beat: a server that takes its
 calls' frames on a beat says when the next one is. On 555 of 7436 beats
