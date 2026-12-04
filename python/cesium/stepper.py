@@ -8,6 +8,8 @@ of its own for weights or per-session state.
 
 from __future__ import annotations
 
+import contextlib
+import threading
 from dataclasses import dataclass, field
 
 import torch
@@ -184,3 +186,23 @@ class Stepper:
 
     def end(self, session: int) -> None:
         """The session is over (finished, failed or aborted): drop anything kept for it."""
+
+
+_whose = threading.local()
+
+
+@contextlib.contextmanager
+def replayed_by(worker: str | None):
+    """The graphs captured on this thread meanwhile are `worker`'s to replay (`graph.capturing`); a worker's
+    thread says so for all of its life, the engine for the bind of a stepper it gives the worker."""
+    before = replaying()
+    _whose.worker = worker
+    try:
+        yield
+    finally:
+        _whose.worker = before
+
+
+def replaying() -> str | None:
+    """The worker the graphs captured on this thread now are for (`replayed_by`), or None."""
+    return getattr(_whose, "worker", None)

@@ -25,11 +25,10 @@ import torch
 from ._core import PyScheduler, Refused
 from .arena import Arena, arena_bytes
 from .events import GOES_ON
-from .graph import replayed_by
 from .journal import Journal
 from .pipeline import Pipeline
 from .recipe import Knobs, Recipe, turned
-from .stepper import Binding, Stepper
+from .stepper import Binding, Stepper, replayed_by
 from .worker import ProcessWorker, Workers
 
 #: An event, as a session's listener is handed one: an `Output`, a `Paused`, a `Finished` or a `Failed` of events.py.
@@ -262,7 +261,7 @@ class Engine:
             self.workers[sid] = ProcessWorker(self.processes, group)
             return sid
         arena = self.arenas[device]
-        # The worker's name: the graphs the stepper captures are that worker's (graph.replayed_by).
+        # The worker's name: the graphs the stepper captures are that worker's (stepper.replayed_by).
         name = m.name if self.overlap and m.own_worker else str(arena.device)
         with _on(arena.device), replayed_by(name):
             stepper.bind(Binding(arena.device, arena, *spec))
