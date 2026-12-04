@@ -162,46 +162,62 @@ ROWS = (
 BY = {r.pipeline: r for r in ROWS}
 
 
-def look(model: str) -> tuple[Callable[[str], bool], dict]:
-    """A checkpoint before any of its weights are read: whether it has a file, and its config.  A directory here
-    is looked at as it is; a repository is asked for its file names and its config.json, and nothing else is
-    downloaded.  Offline, what the cache holds of it stands in."""
+def look(model: str) -> tuple[Callable[[str], bool], dict, list[str]]:
+    """A checkpoint before any of its weights are read: whether it has a file, its config, and the folders of it
+    that hold checkpoints of their own (a repository of several models).  A directory here is looked at as it is;
+    a repository is asked for its file names and its config.json, and nothing else is downloaded.  A model in a
+    folder of a repository (`loader.repository`) is that folder's.  Offline, what the cache holds of it stands in."""
     path = Path(model).expanduser()
     if not path.is_dir():
         import huggingface_hub as hub
 
+        repo, folder = loader.repository(model)
+        inside = f"{folder}/" if folder else ""
         try:
-            with loader.hub(model):
-                files = set(hub.list_repo_files(model))
+            with loader.hub(repo):
+                files = {f.removeprefix(inside) for f in hub.list_repo_files(repo) if f.startswith(inside)}
                 config = (
-                    json.loads(Path(hub.hf_hub_download(model, "config.json")).read_text())
+                    json.loads(Path(hub.hf_hub_download(repo, inside + "config.json")).read_text())
                     if "config.json" in files
                     else {}
                 )
-            return files.__contains__, config
+            return files.__contains__, config, _folders(files)
         except loader.Unavailable:
             raise
         except Exception:  # noqa: BLE001  (no way to the hub: the cache, if the model is in it)
             try:
-                path = Path(hub.snapshot_download(model, allow_patterns=loader.PATTERNS, local_files_only=True))
+                patterns = [inside + p for p in loader.PATTERNS]
+                path = Path(hub.snapshot_download(repo, allow_patterns=patterns, local_files_only=True)) / folder
             except Exception:  # noqa: BLE001  (whatever the cache lacks, the answer is the same)
                 raise loader.Unavailable(
                     f"cannot reach Hugging Face, and {model} is not in this machine's cache"
                 ) from None
     config = path / "config.json"
-    return (lambda f: (path / f).exists()), json.loads(config.read_text()) if config.exists() else {}
+    files = {str(f.relative_to(path)) for f in path.glob("*/*")}
+    return (lambda f: (path / f).exists()), json.loads(config.read_text()) if config.exists() else {}, _folders(files)
+
+
+def _folders(files: set[str]) -> list[str]:
+    """The folders of a repository's files that are checkpoints: a config and weights each."""
+    weights = {f.split("/")[0] for f in files if f.count("/") == 1 and f.endswith(".safetensors")}
+    return sorted(d for d in weights if f"{d}/config.json" in files)
 
 
 def find(model: str) -> Row:
     """The row a checkpoint is served through, told from the checkpoint: by a file only one layout has, then by
-    its config's model_type, then by its name; a language model no row claims is served as text."""
-    has, config = look(model)
+    its name, which says whose fine-tune it is where its model_type is another row's, then by its config's
+    model_type; a language model no row claims is served as text.  A repository of models, a folder each and
+    no model at its root, is none: which of them to serve is the caller's to say."""
+    has, config, folders = look(model)
     kind = config.get("model_type")
     name = Path(model).name.lower()
+    if folders and kind is None:
+        which = "\n".join(f"  cesium serve {model.rstrip('/')}/{f}" for f in folders)
+        raise loader.Unavailable(f"{model} holds {len(folders)} models, a folder each. Serve one:\n\n{which}")
     for known in (
         lambda r: r.file and has(r.file),
-        lambda r: kind in r.model_types,
         lambda r: any(n in name for n in r.names),
+        lambda r: kind in r.model_types,
     ):
         if row := next((r for r in ROWS if known(r)), None):
             return row
