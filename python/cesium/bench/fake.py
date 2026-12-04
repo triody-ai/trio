@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import contextlib
 import json
 
 import websockets
@@ -23,7 +24,41 @@ async def serve(wire_name: str, port: int, delay: float, most: int, stop: asynci
     wire = WIRES[wire_name]
     open_calls = [0]
 
+    async def kyutai(ws) -> None:
+        """kyutai's wire: binary, Ogg Opus both ways, the call's first frame let go as its server lets it go."""
+        import numpy as np
+        import sphn
+
+        if open_calls[0] >= most:
+            await ws.close(1013)
+            return
+        open_calls[0] += 1
+        loop = asyncio.get_running_loop()
+        reader, writer = sphn.OpusStreamReader(wire.rate), sphn.OpusStreamWriter(wire.rate)
+        skip = wire.skips * wire.frame
+
+        async def send(page: bytes) -> None:
+            with contextlib.suppress(websockets.ConnectionClosed):  # the caller may hang up before it is answered
+                await ws.send(b"\x01" + page)
+
+        try:
+            await ws.send(b"\x00")
+            async for raw in ws:
+                if raw[:1] != b"\x01":
+                    continue
+                n = int(reader.append_bytes(raw[1:]).shape[-1])
+                gone = min(n, skip)
+                skip -= gone
+                if n - gone and len(page := writer.append_pcm(np.zeros(n - gone, dtype=np.float32))):
+                    loop.call_later(delay, lambda page=page: asyncio.ensure_future(send(page)))
+        except websockets.ConnectionClosed:
+            pass
+        finally:
+            open_calls[0] -= 1
+
     async def call(ws) -> None:
+        if not wire.text:
+            return await kyutai(ws)
         loop = asyncio.get_running_loop()
         out: asyncio.Queue = asyncio.Queue()
 
