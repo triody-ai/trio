@@ -2,7 +2,7 @@
 
 The scheduler is mechanism.  Every number it decides a model's batches and calls by that is neither the
 model's (its manifest) nor a unit is a knob, and knobs live here, as data: one recipe per model and card,
-`cookbook/<model>/<card>.toml`, made by load-testing that model on that card (`cesium tune`) and served by
+`cookbook/<model>/<card>.toml`, made by load-testing that model on that card (`cesium tune`, to come) and served by
 as it is (`cesium serve`).  A recipe is whole: it names every knob of every stepper, and reads no other
 file.  So making or changing one recipe moves no other model and no other card, and the scheduler reads a
 stepper's knobs for that stepper alone (core/src/sched/isolation_tests.rs).
