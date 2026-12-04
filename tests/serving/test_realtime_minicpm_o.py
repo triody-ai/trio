@@ -4,6 +4,7 @@ a call of this model, which is not PersonaPlex's: it hears at one rate and speak
 its steppers something when a call begins, and answers a second with a second of sound or with nothing."""
 
 import base64
+import json
 import time
 import wave
 
@@ -18,7 +19,7 @@ from cesium.models import minicpm_o as mo
 from cesium.models.minicpm_o import call as line
 from cesium.server import Server
 from cesium.stepper import Binding, Manifest, Stepper
-from support.minicpm_o import make
+from support.minicpm_o import DELEGATE, DELEGATE_END, make
 
 MB = 1 << 20
 SECOND = 24000
@@ -42,17 +43,29 @@ class Spoken(Stepper):
 
 
 class Words:
-    """In place of the checkpoint's tokenizer, which the tiny one has none of: a text is three tokens."""
+    """In place of the checkpoint's tokenizer, which the tiny one has none of: a text is a token a word."""
 
     def encode(self, text: str) -> list[int]:
-        return [10, 11, 12]
+        return [10 + len(word) % 20 for word in text.split()]
+
+    def decode(self, tokens: list[int]) -> str:
+        return " ".join(f"t{t}" for t in tokens)
 
 
 @pytest.fixture(scope="module")
 def calls(tmp_path_factory):
     """A server of the tiny MiniCPM-o that holds two calls, and a client of it."""
-    path = tmp_path_factory.mktemp("minicpm-o")
-    make(path)
+    yield from serving(tmp_path_factory.mktemp("minicpm-o"), "minicpm-o")
+
+
+@pytest.fixture(scope="module")
+def venus(tmp_path_factory):
+    """A server of a tiny Realtime-Venus, one that hands tasks off as often as it speaks, and a client of it."""
+    yield from serving(tmp_path_factory.mktemp("realtime-venus"), "realtime-venus", eager=1.0, delegating=3.0)
+
+
+def serving(path, pipeline: str, **made):
+    make(path, **made)
     (path / "assets").mkdir()
     heard = (np.random.default_rng(0).standard_normal(line.HEARD) * 3000).astype(np.int16)
     with wave.open(str(path / "assets" / f"{line.VOICE}.wav"), "wb") as f:
@@ -61,7 +74,7 @@ def calls(tmp_path_factory):
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(mo, "Wave", Spoken)
         patch.setattr(line.voices, "read", lambda wave, models: None)
-        server = Server(str(path), device="cpu", memory=256 * MB, dtype=torch.float32, pipeline="minicpm-o", sessions=2)
+        server = Server(str(path), device="cpu", memory=256 * MB, dtype=torch.float32, pipeline=pipeline, sessions=2)
         server.served.duplex._tokenizer = Words()
         server.served.duplex.words = lambda: lambda token: f" t{token}"
         server.start()
@@ -154,3 +167,79 @@ def test_what_a_calls_camera_shows_is_seen_a_frame_a_second(calls, monkeypatch):
             pass
     # Ten images came in three seconds, and a second was shown one.
     assert 1 <= len(seen) <= 3 and set(seen) == {1}
+
+
+def test_a_line_of_a_model_that_hands_tasks_off_says_the_function_it_calls(venus):
+    """Realtime-Venus on a line: the session says the one function the model calls (`delegate`, a task in words),
+    and that it answers a result of its own accord; MiniCPM-o's line says none."""
+    client, server = venus
+    assert isinstance(server.served.duplex, line.Delegating)
+    with client.websocket_connect("/v1/realtime") as ws:
+        session = ws.receive_json()["session"]
+    assert [tool["name"] for tool in session["tools"]] == ["delegate"]
+    assert server.served.duplex.capabilities["auto_tool_reply_generation"] is True
+
+
+def test_a_task_the_model_hands_off_is_asked_of_the_call(venus):
+    """The model hands a task off as it speaks: the call is asked it as a function call, the task in words, and
+    hears none of it."""
+    client, _ = venus
+    voice = (np.random.default_rng(1).standard_normal(100 * line.SLICE) * 3000).astype(np.int16).reshape(100, -1)
+    with client.websocket_connect("/v1/realtime") as ws:
+        assert ws.receive_json()["type"] == "session.created"
+        ws.send_json({"type": "session.update", "session": {}})
+        assert ws.receive_json()["type"] == "session.updated"
+        for pcm in voice:
+            ws.send_json({"type": "input_audio_buffer.append", "audio": base64.b64encode(pcm.tobytes()).decode()})
+            time.sleep(line.SLICE / line.HEARD)
+        ws.send_json({"type": "input_audio_buffer.commit"})
+        asked, said = [], []
+        while (event := ws.receive_json())["type"] != "response.done":
+            assert event["type"] != "error", event
+            if event["type"] == "response.output_item.done":
+                asked.append(event["item"])
+            elif event["type"] == "response.output_audio_transcript.delta":
+                said += event["delta"].split()
+    assert asked and all(item["type"] == "function_call" and item["name"] == "delegate" for item in asked)
+    assert all(json.loads(item["arguments"])["task"] for item in asked)
+    assert len({item["call_id"] for item in asked}) == len(asked)
+    assert f"t{DELEGATE}" not in said and f"t{DELEGATE_END}" not in said
+
+
+def test_a_result_the_call_tells_is_read_with_a_second_of_its_microphone(venus, monkeypatch):
+    """The call tells the model a task's result, which the model reads with a second of the microphone:
+    `<backend>`, the result, `</backend>`.  A result with nothing to say, or more than a second carries, is
+    refused out loud and the call goes on."""
+    client, server = venus
+    senses = server.served.duplex.hear
+    read, tell = [], senses._tell
+
+    def told(session):
+        vectors = tell(session)
+        if vectors is not None:
+            read.append(len(vectors))
+        return vectors
+
+    monkeypatch.setattr(senses, "_tell", told)
+    slice_ = {"type": "input_audio_buffer.append", "audio": base64.b64encode(bytes(2 * line.SLICE)).decode()}
+    too_long = " ".join(["word"] * (server.served.duplex.most - 1))
+    with client.websocket_connect("/v1/realtime") as ws:
+        assert ws.receive_json()["type"] == "session.created"
+        ws.send_json({"type": "session.update", "session": {}})
+        assert ws.receive_json()["type"] == "session.updated"
+        for output in ("<delegate></delegate>  ", too_long):
+            ws.send_json(
+                {"type": "conversation.item.create", "item": {"type": "function_call_output", "output": output}}
+            )
+            while (event := ws.receive_json())["type"] != "error":
+                pass
+            assert event["error"]["code"] == "invalid_event"
+        result = {"type": "function_call_output", "call_id": "call_1", "output": "It is sunny."}
+        ws.send_json({"type": "conversation.item.create", "item": result})
+        for _ in range(30):
+            ws.send_json(slice_)
+            time.sleep(line.SLICE / line.HEARD)
+        ws.send_json({"type": "input_audio_buffer.commit"})
+        while ws.receive_json()["type"] != "response.done":
+            pass
+    assert read == [2 + 3]  # `<backend>`, a token a word of the result, `</backend>`

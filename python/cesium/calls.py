@@ -51,6 +51,22 @@ class Duplex(Protocol):
 
 
 @runtime_checkable
+class Delegates(Protocol):
+    """What a line asks besides of a model that hands tasks off as it speaks, and is told their results."""
+
+    #: What it may ask a call to do, as a Realtime session says its tools: the function a task is a call of.
+    tools: list
+
+    def tasks(self) -> Callable[[list[int]], tuple[list[int], list[str]]]:
+        """A call's reader of what it hands off: given its text's tokens as they come, those the call hears,
+        and the tasks completed by them, in words."""
+
+    def told(self, output: str) -> bytes:
+        """A task's result, as the next frame of the call's microphone carries it.  A ValueError says why it is
+        not told."""
+
+
+@runtime_checkable
 class Sees(Protocol):
     """What a line asks besides of a model that sees: what a camera sent, made the frame its eye reads."""
 
@@ -140,6 +156,9 @@ class Line:
             # (`input_image_buffer.append`), and to stop speaking (`response.cancel`).
             "video": {"rate": 1 / SHOWN_S} if self.served.duplex.sees else None,
             "cancel": not self.served.duplex.paced,
+            # What it may ask a call to do as it speaks (`response.output_item.done`, a function call), whose
+            # result the call tells it (`conversation.item.create`, a function call's output).
+            "tools": self.duplex.tools if isinstance(self.duplex, Delegates) else [],
         }
         await self.wire.send_text(json.dumps({"type": "session.created", "session": session}))
 
@@ -172,6 +191,8 @@ class Line:
             await self.see(msg)
         elif kind == "response.cancel" and on_a_call and not self.duplex.paced:
             await self.cancel()
+        elif kind == "conversation.item.create" and on_a_call and isinstance(self.duplex, Delegates):
+            await self.tell(msg)
         elif kind in ("input_audio_buffer.append", "input_audio_buffer.commit", "input_image_buffer.append"):
             if kind == "input_image_buffer.append" and on_a_call:
                 await _say(self.wire, _error("not_supported", "this model does not see: it is sent audio alone"))
@@ -251,6 +272,19 @@ class Line:
             why = "input_image_buffer.append carries image: a JPEG or a PNG in base64"
             await _say(self.wire, _error("invalid_event", why))
 
+    async def tell(self, msg: dict) -> None:
+        """What a call tells the model: the result of a task it handed off, as an event says a function call's
+        output.  It is made what the model reads off the loop, and goes with the next frame of microphone."""
+        item = msg.get("item") or {}
+        if item.get("type") != "function_call_output" or not isinstance(item.get("output"), str):
+            why = "conversation.item.create carries a function_call_output: the result of a task, as output"
+            return await _say(self.wire, _error("invalid_event", why))
+        try:
+            told = await asyncio.get_running_loop().run_in_executor(None, self.duplex.told, item["output"])
+        except ValueError as err:
+            return await _say(self.wire, _error("invalid_event", str(err)))
+        self.mic.results += told
+
     async def hear(self, msg: dict) -> None:
         """A piece of the call's microphone, as an event says it."""
         try:
@@ -269,6 +303,7 @@ class Line:
         self.mic.push(pcm)
         if server.ingress == "arrival":
             if frames := self.mic.arrived():
+                frames[-1], self.mic.results = frames[-1] + self.mic.results, b""
                 given = [(call.id, self.source, [(("bytes", f), 1) for f in frames])]
                 for session, (start, slipped) in server.engine.append_all(given, at=time.monotonic()):
                     if (held := server.held.get(session)) is not None:
@@ -356,6 +391,9 @@ class Mic:
     #: What the call's camera last showed and no second has been shown yet, as the model reads a frame; and when
     #: one last was.  A model that sees is given it with a frame of microphone, once a second (`Server.beat`).
     shown, showed = b"", 0.0
+    #: The results of tasks the call told the model and no frame has carried yet (`Delegates.told`): the next
+    #: frame carries them.
+    results = b""
     #: Seconds between looks at what a call holds and has not needed, in beats of the model's own frame time.
     WINDOW_S = 5.0
 
@@ -481,10 +519,25 @@ class Mic:
         return frames
 
 
+def _asked(call: Session, n: int, task: str) -> dict:
+    """The `n`th task a call's model hands off, as a Realtime session asks a client to call a function."""
+    item = {
+        "id": f"item_{call.id}_{n}",
+        "type": "function_call",
+        "status": "completed",
+        "call_id": f"call_{call.id}_{n}",
+        "name": "delegate",
+        "arguments": json.dumps({"task": task}),
+    }
+    return {"type": "response.output_item.done", "item": item}
+
+
 async def duplex_out(wire, call: Session, duplex, speak) -> None:
     """What the model says on a call, to the client as it comes: its audio (`speak`), and its words."""
     text, audio = call.pipeline.outputs[0].name, _audio(call.pipeline)
     word = duplex.words()
+    tasks = duplex.tasks() if isinstance(duplex, Delegates) else None
+    asked = 0
     # A model that answers the microphone a unit at a time (MiniCPM-o: a second) may say when each unit is
     # answered, as SGLang-Omni's `sglang.unit.done` does: what a client times the server by when the model
     # listens and says nothing.  The unit is the server's, counted from the silence `audio_start_ms` put first.
@@ -495,7 +548,13 @@ async def duplex_out(wire, call: Session, duplex, speak) -> None:
                 if e.stream == audio:
                     await speak(e.data)
                 elif e.stream == text:
-                    said = "".join(word(t) or "" for t in e.data if t not in duplex.wordless)
+                    heard = e.data
+                    if tasks is not None:
+                        heard, done = tasks(e.data)
+                        for task in done:
+                            asked += 1
+                            await wire.send_text(json.dumps(_asked(call, asked, task)))
+                    said = "".join(word(t) or "" for t in heard if t not in duplex.wordless)
                     if said:
                         await wire.send_text(
                             json.dumps({"type": "response.output_audio_transcript.delta", "delta": said})

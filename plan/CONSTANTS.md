@@ -73,6 +73,7 @@ core 里剩下的数。「调」的两行是下一步：
 | 流的缓冲 | pipeline.py | 64 帧、64 个 0.1 s、8192 | 门欠的显存 | 调 | 推：按秒和模型的帧周期算 |
 | `PLAYBACK_S`、播放提前量 | assembly.py | 0.3 s、50 ms | Orpheus 的第一个截止 | 调 | 同时钟提前量 |
 | Wave 的 slot | assembly.py | min(路数, 32) | MiniCPM-o 声码器一批上限 | 调 | 同 `--sessions` |
+| `TOLD` | assembly.py | 256 个 token | Realtime-Venus 一秒能读进的任务结果；耳朵每路多欠的页 | 协 | 对客户端的约定：一次告诉的结果多长。厂商的 harness 限三句话（百来个 token）。多欠的页每路 4 MB，每路 KV（8192 位置）1.2 GB，差两个数量级，不动容量 |
 | arena 块大小 | engine.py | 2 MiB | 每个类的浪费 | 扫 | |
 | `ALIGN` | arena.py | 256 字节 | 张量起点对齐 | 推 | 设备的对齐要求 |
 | 切换间隔 | engine.py `setswitchinterval` | 0.5 ms | GIL 交接 | 扫 | |
