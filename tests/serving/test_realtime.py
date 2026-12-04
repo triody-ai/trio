@@ -117,6 +117,7 @@ def test_a_line_says_what_it_can_do_and_what_it_will_not(calls):
                 "model": server.model,
                 "voices": ["TEST"],
                 "capabilities": server.served.duplex.capabilities,
+                "instructions": True,
                 "input_audio": {"rate": server.served.sample_rate, "frame": server.served.frame},
                 "output_audio": {"rate": server.served.sample_rate},
                 "video": None,

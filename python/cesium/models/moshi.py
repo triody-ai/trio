@@ -534,6 +534,8 @@ class Moshi(Stepper):
         self.paced = True
         #: It is sent audio alone: a call has no camera to show it.
         self.sees = False
+        #: Who it is, a call says in its system prompt where the checkpoint has one.
+        self.instructions = self.cfg.system_prompt
         #: The token that ends a conversation, and the text's default sampling.
         self.end_token = self.cfg.text_initial
         self.sampling = {**SAMPLING, "eos": [self.end_token]}
