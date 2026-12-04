@@ -21,6 +21,11 @@
 #                     a call's 0.34 GB of KV leaves the door to time, not memory
 #   trio@minicpm-o  MiniCPM-o 4.5 on `trio serve`, 3200 positions a call, the flow at 5 Euler steps, 160 slots
 #   trio@minicpm-o96   the same with SGLang-Omni's 96 slots: the ear's and the flow's buffers are made a slot
+
+#   trio@minicpm-o  MiniCPM-o 4.5 on `trio serve`, 3200 positions a call, the flow at 5 Euler steps, 160 slots
+#   trio@minicpm-o96   the same with SGLang-Omni's 96 slots: the ear's and the flow's buffers are made a slot
+#   trio@realtime-venus  Realtime-Venus-Omni, MiniCPM-o 4.5 trained to hand tasks off, served as trio@minicpm-o
+#                     (realtime-venus96: at 96 slots); its calls are asked tasks and tell it no results
 #   sglang-omni@half  MiniCPM-o 4.5 on SGLang-Omni ae65c7c, `half` at 96 slots (scripts/hpc_sglang_omni_minicpm.sh)
 # A load of 0 is the model's floor: SERIAL calls one at a time.
 #
@@ -62,6 +67,8 @@ CS_ENV=$OSDI/cs-venv VO_ENV=$OSDI/vo-venv
 SG_SRC=$S/src/sglang-omni SG_VENV=$S/venvs/sglang-omni
 MINICPM=$S/hf/hub/models--openbmb--MiniCPM-o-4_5/snapshots/fb09628e98b1f55d8d5b863e0eccfcdd11bff499
 MOSHI=${MOSHI:-kyutai/moshiko-pytorch-bf16}
+
+VENUS=$S/hf/hub/models--inclusionAI--Realtime-Venus/snapshots/a1d95d3ac61416c8db34736b152241396850a6ed/Realtime-Venus-Omni
 export HF_HOME=$S/hf HF_HUB_OFFLINE=1 TMPDIR=$S/tmp XDG_CACHE_HOME=$S/.cache TRITON_CACHE_DIR=$S/.cache/triton
 export TORCH_HOME=$S/.cache/torch OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 OPENBLAS_NUM_THREADS=4
 export PYTHONPATH=$SNAP/python
@@ -141,6 +148,11 @@ start() {
         PID=$! READY=http://127.0.0.1:$p/health ;;
     trio@minicpm-o*)
         local slots=${2#minicpm-o}; slots=${slots:-160}
+
+    trio@minicpm-o*|trio@realtime-venus*)
+        local slots=${2#minicpm-o} model=$MINICPM
+        [[ $2 = realtime-venus* ]] && slots=${2#realtime-venus} model=$VENUS
+        slots=${slots:-160}
         build_box && use_core box || return 1
         WIRE=trio-minicpm-o CLIP=$S/goodcall/mic16k-90.wav LONGEST=90 MEDIAN=45 WARM=90
         setsid singularity exec -e --nv \
@@ -149,6 +161,8 @@ start() {
             ${JOURNAL:+--env TRIO_JOURNAL=1} \
             "$IMG" bash -c "unset \$(env | grep -o '^TRITON_[A-Z_]*PATH' | grep -v LIBCUDA); . $S/venvs/cesium/bin/activate
                 exec python -c 'import sys; from trio_engine import cli; cli.main(sys.argv[1:])' serve $MINICPM \
+
+                exec python -c 'import sys; from trio_engine import cli; cli.main(sys.argv[1:])' serve $model \
                 --host 127.0.0.1 --port $p --sessions $slots --context 3200 --flow-steps 5 --max-session-seconds 120 \
                 --memory 0.9" > "$LOGF" 2>&1 &
         PID=$! READY=http://127.0.0.1:$p/ready ;;
@@ -265,7 +279,7 @@ IFS=/ read -ra servers <<< "$PLAN"
 for server in "${servers[@]}"; do
     system=${server%%@*} rest=${server#*@}
     config=${rest%%:*} loads=${rest#*:}
-    case $system@$config in *@minicpm-o*|sglang-omni@*) WIRE_LINE=b ;; *) WIRE_LINE=a ;; esac
+    case $system@$config in *@minicpm-o*|*@realtime-venus*|sglang-omni@*) WIRE_LINE=b ;; *) WIRE_LINE=a ;; esac
     unset VOICE PERSONA  # line A: the caller's, vLLM-Omni's driver's own (NATF2, its persona)
     [ $WIRE_LINE = b ] && VOICE=HT_ref_audio PERSONA=""  # line B: the model's own instructions; SGLang-Omni names none
     case $system@$config in trio@moshi|kyutai@*) VOICE="" PERSONA="" ;; esac  # Moshi is told nothing

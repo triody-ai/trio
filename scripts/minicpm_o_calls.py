@@ -4,7 +4,9 @@ A call is its microphone, PCM16 at 16 kHz, heard by trio's ear (`--mic`), and it
 flow and vocoder make of the speech decoder's codes (`--wave`): the whole model.  Without `--mic` a call is
 given as the backbone reads one (`heard`: ten vectors a second, what the vendor's audio encoder made of the
 microphone, written down by scripts/minicpm_o_vendor.py) and `Heard` stands in for the ear and does no math;
-without `--wave` it ends at the codes.  A result says which it was (`scope`).
+without `--wave` it ends at the codes.  A result says which it was (`scope`).  A call the vendor was told
+results in (Realtime-Venus, `told`) is told them with the same seconds: as the line tells them, the backbone's
+vectors of the tokens with the second's last tenth, read by trio's senses after its audio.
 
     check   one call, greedy, a second at a time: `omni.text` and `speech.s3` against the vendor's.  The vendor
             never speaks a unit that ends a turn and then listens, and leaves its speech decoder in the turn
@@ -45,6 +47,8 @@ from trio_engine.models import minicpm_o as mo
 from trio_engine.recipe import START
 from trio_engine.stepper import Binding, Manifest, Stepper
 from trio_engine.tokenizer import Tokenizer
+from trio import pipeline
+from trio_engine.models.minicpm_o.see import HEADER
 
 UNIT = 1.0
 SLICES = 10  # positions of the microphone to a unit: a tenth of a second each
@@ -55,10 +59,21 @@ def raw(vectors: torch.Tensor) -> bytes:
     return vectors.contiguous().view(torch.uint8).numpy().tobytes()
 
 
+def told(a, call: dict, dtype: torch.dtype) -> dict[int, bytes]:
+    """What a call was told with each second, as the line gives it with a tenth (`Delegating.told`)."""
+    from trio_engine.models import loader
+
+    name = "llm.model.embed_tokens.weight"
+    return {
+        k: HEADER.pack(0, len(ids)) + raw(loader.rows(loader.resolve(a.model), name, ids).to(dtype))
+        for k, ids in call.get("told", {}).items()
+    }
+
+
 class Heard(Stepper):
     """Stands in for the audio encoder: a position of the microphone is already the vector it would be heard as."""
 
-    def __init__(self, hidden: int, dtype: torch.dtype, sessions: int):
+    def __init__(self, hidden: int, dtype: torch.dtype, sessions: int, told: int = 0):
         self.hidden, self.dtype = hidden, dtype
         self.manifest = Manifest(
             name="hear",
@@ -66,6 +81,7 @@ class Heard(Stepper):
             max_num_batched_tokens=1 << 20,
             max_batch_size=sessions,
             emit=hidden * torch.empty(0, dtype=dtype).element_size(),
+            emit_beside=told,
         )
 
     def bind(self, b: Binding) -> None:
@@ -79,7 +95,10 @@ class Heard(Stepper):
             if not fresh:
                 outs.append([])
                 continue
-            vectors = torch.frombuffer(bytearray(b"".join(fresh)), dtype=torch.uint8).view(self.dtype)
+            # A result told with the second is its vectors after the second's, less the header that says so.
+            second = self.hidden * SLICES * self.dtype.itemsize
+            bare = b"".join(bytes(v)[:second] + bytes(v)[second + HEADER.size :] for v in fresh)
+            vectors = torch.frombuffer(bytearray(bare), dtype=torch.uint8).view(self.dtype)
             vectors = vectors.view(-1, self.hidden)
             mine = list(r.emit[: len(vectors)])
             idx = torch.tensor(mine, device=self.pages.device)
@@ -164,12 +183,16 @@ MEMORY: dict = {}
 
 
 def served(a, call: dict, dtype: torch.dtype, sessions: int):
+    from trio_engine.assembly import TOLD
+
     omni = mo.Omni(a.model, dtype=dtype, max_batch_size=sessions, context=a.context)
     speech = Speech(a.model, dtype=dtype, max_batch_size=sessions)
-    if a.camera is not None:
-        ear = Senses(a.model, dtype=dtype, slots=sessions)
+    most = TOLD if call.get("told") else 0
+    if a.camera is not None or (most and a.mic):
+        ear = Senses(a.model, dtype=dtype, slots=sessions, told=most)
     else:
-        ear = Ear(a.model, dtype=dtype, slots=sessions) if a.mic else Heard(call["heard"].shape[-1], dtype, sessions)
+        hidden = call["heard"].shape[-1]
+        ear = Ear(a.model, dtype=dtype, slots=sessions) if a.mic else Heard(hidden, dtype, sessions, most)
     flow = {"dtype": getattr(torch, a.flow_dtype), "slots": min(sessions, a.flow_rows), "steps": a.steps}
     flow |= {"turns": sessions, "longest": len(reference(a)) / 16000 + 0.1}
     wave = mo.Wave(a.model, **flow) if a.wave else None
@@ -189,7 +212,7 @@ def served(a, call: dict, dtype: torch.dtype, sessions: int):
         engine.add(s)
         MEMORY["bound_mib"][s.manifest.name] = (free - engine.core.free_chunks()) * chunk >> 20
         MEMORY["beside_mib"][s.manifest.name] = held() - before
-    p = pipeline.minicpm_o()
+    p = pipeline.minicpm_o(told=most)
     if wave is None:
         p.nodes.pop()  # no waveform: the codes are where the call ends
         p.streams = [s for s in p.streams if s.name != "flow.pcm"]
@@ -262,6 +285,7 @@ def check(a) -> None:
     pieces = microphone(a, len(call["heard"])) if a.mic else None
     if a.camera is not None:
         ear.seen, pieces = [], shown(a, ear.eye, pieces)
+    results = told(a, call, dtype)
     t = omni.tokens
     events, done, whole = [], threading.Event(), threading.Semaphore(0)
 
@@ -281,9 +305,11 @@ def check(a) -> None:
     t0 = time.perf_counter()
     for k, second in enumerate(call["heard"].to(dtype)):
         if pieces:
-            engine.append(session, "mic", [(("bytes", piece), 1) for piece in pieces[k * SLICES : (k + 1) * SLICES]])
+            given = pieces[k * SLICES : (k + 1) * SLICES]
+            given[-1] += results.get(k, b"")
+            engine.append(session, "mic", [(("bytes", piece), 1) for piece in given])
         else:
-            engine.append(session, "mic", [(("bytes", raw(second)), SLICES)])
+            engine.append(session, "mic", [(("bytes", raw(second) + results.get(k, b"")), SLICES)])
         assert whole.acquire(timeout=300) and not done.is_set(), events[-1]
     # The call is over when its last unit has been spoken: a microphone closed under the speech decoder would end
     # its turn there, and it would say less of that unit than the vendor, who has no end of a call.
@@ -315,6 +341,10 @@ def check(a) -> None:
         "seconds": len(call["units"]),
         "text": {"vendor": len(want_text), "trio": len(text), "agree": same_text},
         "codes": {"vendor": len(want_codes), "trio": len(codes), "agree": same_codes, "units_held": len(held)},
+
+        "text": {"vendor": len(want_text), "trio": len(text), "agree": same_text},
+        "codes": {"vendor": len(want_codes), "trio": len(codes), "agree": same_codes, "units_held": len(held)},
+        "told": {k: len(ids) for k, ids in call.get("told", {}).items()},
         "turns": {
             "vendor": sum(end for _, _, end, _ in call["units"]),
             "trio": sum(e.kind == "paused" and e.stream == "speech.s3" for _, e in events),
