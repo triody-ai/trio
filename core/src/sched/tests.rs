@@ -1212,6 +1212,7 @@ fn deadline_propagates_upstream() {
                 reading: None,
                 cut: false,
                 cond: None,
+                newest: false,
                 done: false,
             }),
             NodeState::from(Window {

@@ -263,10 +263,20 @@ impl NodeState {
     /// Whether the node can be rolled back, and if not, why.
     pub(super) fn rewindable(&self) -> Result<(), String> {
         match &self.0 {
-            Way::Autoregressive(node) if !node.restartable() => {
+            Way::Autoregressive(node) if !node.rewindable() => {
                 Err("cannot truncate a node that reads pages".into())
             }
             Way::Denoise(_) => Err("cannot truncate a denoising node".into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether the node, rolled back to `head` positions of its output, can go on from there, and if not, why.
+    pub(super) fn keeps(&self, spec: &Manifest, head: u64) -> Result<(), String> {
+        match &self.0 {
+            Way::Autoregressive(node) if !node.keeps(spec, head) => Err(format!(
+                "cannot truncate to {head}: the node no longer keeps what it would go on from"
+            )),
             _ => Ok(()),
         }
     }

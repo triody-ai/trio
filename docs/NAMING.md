@@ -147,6 +147,7 @@ needs it:
 - **Several inputs a node advances over at once**, with a merge rule. A
   denoising node already reads several, each whole, one after another.
 - **Advance as free fields.** The Python face is fields already; the core
-  keeps an enum of the three modes until a chunked video generator needs
-  a combination that is not one of them.
+  keeps an enum of the three modes until a model needs a combination that
+  is not one of them. A chunked video generator did not: a block is a
+  position, its denoising steps run inside the step.
 - **Pipelines that grow.**

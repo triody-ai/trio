@@ -185,6 +185,11 @@ pub struct Manifest {
     /// step attends to them and then to its window.  A call that outlasts its window still knows what it was
     /// told it is.
     pub keep_prompt: bool,
+    /// An autoregressive node that reads its input for what conditions it, not for positions to advance over:
+    /// each step is handed the newest element the input has (as the step's `cond`), and the node goes on without
+    /// waiting for another; it waits only for the first.  What it reads is gone once a newer one comes, so it
+    /// cannot start over from its prompt; it can be rolled back over the positions it still keeps.
+    pub reads_newest: bool,
     /// The programs the stepper runs chunks of prompts as, if it runs them apart from single positions.
     pub chunks: Option<Chunks>,
     /// The programs the stepper runs a batch of single positions as, by their rows (ascending): a batch is run
@@ -524,6 +529,8 @@ struct Autoregressive {
     /// Its second output was closed by its reader, which its next step tells its stepper.
     cut: bool,
     cond: Option<Payload>,
+    /// It reads the newest element of its input as its cond (`Manifest::reads_newest`).
+    newest: bool,
     done: bool,
 }
 
@@ -1224,6 +1231,8 @@ mod denoise_reads_tests;
 mod fed_tests;
 #[cfg(test)]
 mod isolation_tests;
+#[cfg(test)]
+mod newest_tests;
 #[cfg(test)]
 mod stateful_tests;
 #[cfg(test)]
