@@ -9,7 +9,7 @@ suite, exercise each pipeline with real weights, report numbers.
     modal run scripts/modal_gpu.py --see --model Qwen/Qwen2.5-Omni-3B    # a drawn picture in a message
     modal run scripts/modal_gpu.py --voices --model Qwen/Qwen2.5-Omni-3B # spoken answers at concurrency 1, 2, 4, 8
     modal run scripts/modal_gpu.py --trace --model Qwen/Qwen2.5-Omni-3B  # every batch of N spoken answers, timed
-    modal run scripts/modal_gpu.py --bench llm           # cesium bench: capacity, attribution, into bench/results/
+    modal run scripts/modal_gpu.py --bench llm           # trio bench: capacity, attribution, into bench/results/
     modal run scripts/modal_gpu.py --gen --gpu H100 --model Qwen/Qwen3.8-27B
 """
 
@@ -20,7 +20,7 @@ from pathlib import Path
 
 import modal
 
-from cesium.recipe import START
+from trio_engine.recipe import START
 
 ROOT = Path(__file__).resolve().parent.parent
 HF = "/root/.cache/huggingface"
@@ -32,17 +32,17 @@ image = (
     .env({"PATH": "/root/.cargo/bin:/usr/local/bin:/usr/bin:/bin"})
     .pip_install("torch==2.8.0", "maturin>=1.7", "pytest", "transformers>=4.51", "httpx", "uvicorn", "snac")
     .pip_install("flash-linear-attention==0.5.2", "diffusers>=0.33")
-    .add_local_dir(ROOT / "core", "/root/cesium/core", copy=True)
-    .add_local_dir(ROOT / "python", "/root/cesium/python", copy=True)
-    .add_local_dir(ROOT / "tests", "/root/cesium/tests", copy=True)
-    .add_local_file(ROOT / "Cargo.toml", "/root/cesium/Cargo.toml", copy=True)
-    .add_local_file(ROOT / "pyproject.toml", "/root/cesium/pyproject.toml", copy=True)
-    .add_local_file(ROOT / "README.md", "/root/cesium/README.md", copy=True)
-    .add_local_file(ROOT / "LICENSE", "/root/cesium/LICENSE", copy=True)
-    .run_commands("cd /root/cesium && pip install --no-build-isolation -e .")
+    .add_local_dir(ROOT / "core", "/root/trio/core", copy=True)
+    .add_local_dir(ROOT / "python", "/root/trio/python", copy=True)
+    .add_local_dir(ROOT / "tests", "/root/trio/tests", copy=True)
+    .add_local_file(ROOT / "Cargo.toml", "/root/trio/Cargo.toml", copy=True)
+    .add_local_file(ROOT / "pyproject.toml", "/root/trio/pyproject.toml", copy=True)
+    .add_local_file(ROOT / "README.md", "/root/trio/README.md", copy=True)
+    .add_local_file(ROOT / "LICENSE", "/root/trio/LICENSE", copy=True)
+    .run_commands("cd /root/trio && pip install --no-build-isolation -e .")
 )
 
-app = modal.App("cesium-gpu", image=image)
+app = modal.App("trio-gpu", image=image)
 hf_cache = modal.Volume.from_name("cesium-hf-cache", create_if_missing=True)
 GPUS = ["L4", "A10G", "A100-40GB"]  # whichever is free first
 common = dict(timeout=3600, volumes={HF: hf_cache})
@@ -52,7 +52,7 @@ common = dict(timeout=3600, volumes={HF: hf_cache})
 def tests(args: str) -> int:
     import subprocess
 
-    return subprocess.call(["pytest", "-q", *args.split()], cwd="/root/cesium")
+    return subprocess.call(["pytest", "-q", *args.split()], cwd="/root/trio")
 
 
 @app.function(gpu=GPUS, **common)
@@ -60,7 +60,7 @@ def generate(model: str, prompt: str, max_new: int) -> None:
     import subprocess
 
     subprocess.call(
-        ["cesium", "generate", model, "--prompt", prompt, "--chat", "--max-new", str(max_new)], cwd="/root/cesium"
+        ["trio", "generate", model, "--prompt", prompt, "--chat", "--max-new", str(max_new)], cwd="/root/trio"
     )
     hf_cache.commit()
 
@@ -78,10 +78,10 @@ def _serve(model: str, pipeline: str, memory: float = 0.9, **kw):
     import torch
     import uvicorn
 
-    from cesium.api import create_app
-    from cesium.server import Server
+    from trio_engine.api import create_app
+    from trio_engine.server import Server
 
-    # Two GPUs or more: the thinker on the first, the rest on the second, as cesium serve --device puts them.
+    # Two GPUs or more: the thinker on the first, the rest on the second, as trio serve --device puts them.
     two = torch.cuda.device_count() > 1
     server = Server(
         model, device="cuda:0,cuda:1" if two else "cuda", memory=(0.9, 0.6) if two else memory, pipeline=pipeline, **kw
@@ -225,7 +225,7 @@ async def listen(model: str) -> dict:
                     first = first or time.perf_counter() - t0
                     pcm += len(base64.b64decode(audio["data"]))
         answer_s = time.perf_counter() - t0
-        (Path(HF) / "cesium" / "cesium-said.wav").write_bytes(base64.b64decode(spoken["data"]))
+        (Path(HF) / "cesium" / "trio-said.wav").write_bytes(base64.b64decode(spoken["data"]))
         await hf_cache.commit.aio()
         return {
             "gpu": torch.cuda.get_device_name(),
@@ -333,7 +333,7 @@ async def look(model: str) -> dict:
 
 
 @app.function(
-    image=image.add_local_dir(ROOT / "python" / "cesium" / "bench", "/root/bench", ignore=["**/__pycache__"]),
+    image=image.add_local_dir(ROOT / "python" / "trio_engine" / "bench", "/root/bench", ignore=["**/__pycache__"]),
     gpu=GPUS,
     **common,
 )
@@ -453,8 +453,8 @@ def _ditbench(model: str) -> dict:
 
     import torch
 
-    from cesium.engine import Engine
-    from cesium.models.qwen_omni import RIGHT, Chunk, Token2Wav
+    from trio_engine.engine import Engine
+    from trio_engine.models.qwen_omni import RIGHT, Chunk, Token2Wav
 
     torch.manual_seed(0)
     out, ref = {"gpu": torch.cuda.get_device_name()}, {}
@@ -502,8 +502,8 @@ def probe3(model: str, question: str) -> dict:
 
     import torch
 
-    from cesium.api import _sampling
-    from cesium.server import Server
+    from trio_engine.api import _sampling
+    from trio_engine.server import Server
 
     batches = collections.Counter()
 
@@ -552,9 +552,9 @@ def costs(model: str) -> dict:
 
     import torch
 
-    from cesium.api import _sampling
-    from cesium.models import qwen3_omni
-    from cesium.server import Server
+    from trio_engine.api import _sampling
+    from trio_engine.models import qwen3_omni
+    from trio_engine.server import Server
 
     server = Server(model, device="cuda:0,cuda:1", memory=(0.9, 0.6), pipeline="qwen3-omni")
     server.start()
@@ -652,9 +652,9 @@ def saturate(
 
     import torch
 
-    from cesium.api import _sampling
-    from cesium.models import qwen3_omni
-    from cesium.server import Server
+    from trio_engine.api import _sampling
+    from trio_engine.models import qwen3_omni
+    from trio_engine.server import Server
 
     server = Server(
         model,
@@ -758,9 +758,9 @@ def predbench(model: str) -> dict:
 
     import torch
 
-    from cesium.kernels import reference
-    from cesium.models import loader
-    from cesium.models.qwen3_omni import CodePredictor, config
+    from trio_engine.kernels import reference
+    from trio_engine.models import loader
+    from trio_engine.models.qwen3_omni import CodePredictor, config
 
     t = config(loader.resolve(model))["talker_config"]
     out = {}
@@ -810,7 +810,7 @@ def moebench(sizes: tuple = (512, 2500, 7500)) -> dict:
 
     import torch
 
-    from cesium.kernels import moe
+    from trio_engine.kernels import moe
 
     E, H, I, k = 128, 2048, 768, 8
     g = torch.Generator(device="cuda").manual_seed(0)
@@ -857,8 +857,8 @@ def decode_gap(model: str) -> dict:
     import collections
     import time
 
-    from cesium.api import _sampling
-    from cesium.server import Server
+    from trio_engine.api import _sampling
+    from trio_engine.server import Server
 
     server = Server(model, device="cuda:0,cuda:1", memory=(0.9, 0.6), pipeline="qwen3-omni")
     engine, thinker = server.engine, server.served.lm
@@ -927,9 +927,9 @@ def prefill_profile(model: str) -> dict:
 
     import torch
 
-    from cesium import pipeline
-    from cesium.engine import Engine, chunk_for
-    from cesium.models.qwen3_omni import Thinker
+    from trio_engine import pipeline
+    from trio_engine.engine import Engine, chunk_for
+    from trio_engine.models.qwen3_omni import Thinker
 
     thinker = Thinker(model, max_num_batched_tokens=8192)
     engine = Engine(START, "cuda", memory=0.9, chunk_bytes=chunk_for([thinker]), overlap=False)
@@ -986,11 +986,11 @@ def prefill_profile(model: str) -> dict:
 
 @app.function(gpu="L4", **common)
 def ruler(pipeline: str, model: str, most: int, repeats: int, workload: str, commit: str) -> dict:
-    """`cesium bench`, as anyone would run it: the result it writes."""
+    """`trio bench`, as anyone would run it: the result it writes."""
     import subprocess
 
     cmd = [
-        "cesium",
+        "trio",
         "bench",
         pipeline,
         *([model] if model else []),
@@ -1005,9 +1005,9 @@ def ruler(pipeline: str, model: str, most: int, repeats: int, workload: str, com
 
     subprocess.run(
         cmd + (["--workload", workload] if workload else []),
-        cwd="/root/cesium",
+        cwd="/root/trio",
         check=True,
-        env={**os.environ, "CESIUM_COMMIT": commit},
+        env={**os.environ, "TRIO_COMMIT": commit},
     )
     hf_cache.commit()
     return json.loads(Path("/tmp/result.json").read_text())
@@ -1059,7 +1059,7 @@ def main(
         )
         head = json.dumps(
             {k: v for k, v in result.items() if k != "records"}, indent=1
-        )  # as cesium bench --out writes it
+        )  # as trio bench --out writes it
         records = ",\n".join(json.dumps(r, separators=(",", ":")) for r in result["records"])
         out.write_text(f'{head[:-2]},\n "records": [\n{records}\n]}}\n')
         print(json.dumps({k: v for k, v in result.items() if k != "records"}, indent=2), f"\n{out}")

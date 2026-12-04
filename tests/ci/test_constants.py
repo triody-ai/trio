@@ -1,4 +1,4 @@
-"""Every number on cesium's decision path says where it comes from (plan/CONSTANTS.md).
+"""Every number on trio's decision path says where it comes from (plan/CONSTANTS.md).
 
 The register lists each one: derived from what the model declares, measured on the machine, a knob of a
 model's recipe, swept and shown not to matter, or a promise to the client.  None is tuned to one model, one card
@@ -19,17 +19,17 @@ REGISTER = (ROOT / "plan/CONSTANTS.md").read_text()
 
 #: The modules that decide, as opposed to model architecture, kernels or metrics.
 PYTHON = [
-    "python/cesium/server.py",
-    "python/cesium/calls.py",
-    "python/cesium/engine.py",
-    "python/cesium/graph.py",
-    "python/cesium/stepper.py",
-    "python/cesium/pipeline.py",
-    "python/cesium/assembly.py",
-    "python/cesium/arena.py",
-    "python/cesium/worker.py",
-    "python/cesium/front.py",
-    "python/cesium/journal.py",
+    "python/trio_engine/server.py",
+    "python/trio_engine/calls.py",
+    "python/trio_engine/engine.py",
+    "python/trio_engine/graph.py",
+    "python/trio_engine/stepper.py",
+    "python/trio_engine/pipeline.py",
+    "python/trio_engine/assembly.py",
+    "python/trio_engine/arena.py",
+    "python/trio_engine/worker.py",
+    "python/trio_engine/front.py",
+    "python/trio_engine/journal.py",
 ]
 RUST = sorted(str(p.relative_to(ROOT)) for p in (ROOT / "core/src/sched").glob("*.rs") if "tests" not in p.name) + [
     "core/src/cost.rs",
@@ -100,7 +100,7 @@ def test_every_number_on_the_decision_path_is_registered():
 
 def test_the_core_holds_no_knob():
     # A number in the core moves every model on every card: it is derived (a unit, a count, a definition) or
-    # it is a knob, each stepper's own, said by its recipe (cesium/recipe.py).
+    # it is a knob, each stepper's own, said by its recipe (trio_engine/recipe.py).
     knobs = [
         f"{path}:{line} {name} ({kind(name)})"
         for path in RUST
@@ -112,9 +112,9 @@ def test_the_core_holds_no_knob():
 
 def test_the_scan_sees_what_it_is_meant_to():
     # Not vacuous: the scan finds the numbers it guards.
-    assert ("RATIO", 25) in python_constants("python/cesium/graph.py") or any(
-        n == "RATIO" for n, _ in python_constants("python/cesium/graph.py")
+    assert ("RATIO", 25) in python_constants("python/trio_engine/graph.py") or any(
+        n == "RATIO" for n, _ in python_constants("python/trio_engine/graph.py")
     )
     assert any(n == "MB" for n, _ in rust_constants("core/src/page.rs"))
     assert kind("MB") == "推" and kind("RATIO") == "扫"
-    assert any(n == "JITTER" for n, _ in python_constants("python/cesium/calls.py"))
+    assert any(n == "JITTER" for n, _ in python_constants("python/trio_engine/calls.py"))

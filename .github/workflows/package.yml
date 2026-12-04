@@ -34,11 +34,11 @@ jobs:
           target: ${{ matrix.target }}
           args: --release --out dist
           manylinux: auto
-      - name: The wheel installs, and is cesium
+      - name: The wheel installs, and is trio
         run: |
           python3 -m venv /tmp/venv
           /tmp/venv/bin/pip install --quiet --no-deps dist/*.whl
-          /tmp/venv/bin/python -c "import cesium._core, importlib.resources as r; assert (r.files('cesium') / 'bench' / 'workloads' / 'call.json').is_file(); print(cesium.__version__)"
+          /tmp/venv/bin/python -c "import trio_engine._core, importlib.resources as r; assert (r.files('trio_engine') / 'bench' / 'workloads' / 'call.json').is_file(); print(trio_engine.__version__)"
       - uses: actions/upload-artifact@v7
         with:
           name: wheel-${{ matrix.os }}
@@ -67,5 +67,5 @@ jobs:
         with:
           context: .
           load: true
-          tags: cesium:check
-      - run: docker run --rm cesium:check models
+          tags: trio:check
+      - run: docker run --rm trio:check models

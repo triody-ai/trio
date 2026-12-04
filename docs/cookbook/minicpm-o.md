@@ -3,7 +3,7 @@
 MiniCPM-o 4.5 is OpenBMB's full-duplex model. It takes a call a second at
 a time: it hears the second, sees what the camera showed in it, and either
 says a second of speech or goes on listening, of its own accord. Speak
-over it and it stops. cesium serves it as a call on `/v1/realtime`, the
+over it and it stops. trio serves it as a call on `/v1/realtime`, the
 whole model: the ear (Whisper), the eye (SigLIP), the backbone (Qwen3-8B),
 the speech decoder, and the flow and vocoder that turn its codes into a
 waveform. Every call's second goes through each of them in one batch with
@@ -23,13 +23,13 @@ the other calls'.
   models the checkpoint ships:
 
     ```bash
-    pip install 'cesium-engine[minicpm-o]'
+    pip install 'trio-engine[minicpm-o]'
     ```
 
 ## Serve it
 
 ```bash
-cesium serve openbmb/MiniCPM-o-4_5
+trio serve openbmb/MiniCPM-o-4_5
 ```
 
 `--sessions` is how many calls the server takes at once, with a slot set
@@ -37,14 +37,14 @@ aside for each at startup, as for
 [PersonaPlex](personaplex.md#serve-it). The default is 64:
 
 ```bash
-cesium serve openbmb/MiniCPM-o-4_5 --sessions 96
+trio serve openbmb/MiniCPM-o-4_5 --sessions 96
 ```
 
 The calls below that kept 3200 positions and took five steps were served
 so:
 
 ```bash
-cesium serve openbmb/MiniCPM-o-4_5 --sessions 96 --context 3200 --flow-steps 5
+trio serve openbmb/MiniCPM-o-4_5 --sessions 96 --context 3200 --flow-steps 5
 ```
 
 The first voice is read when the server starts. Another is read the first
@@ -133,10 +133,10 @@ call's p99 latency of a unit averaged over the calls
 
 | Calls on the line | 1 | 16 | 32 | 48 | 56 | 64 | 72 |
 |---|---|---|---|---|---|---|---|
-| cesium | 165 ms | **245 ms** | **309 ms** | **374 ms** | **403 ms** | 2.8 % refused | |
+| trio | 165 ms | **245 ms** | **309 ms** | **374 ms** | **403 ms** | 2.8 % refused | |
 | SGLang-Omni | **159 ms** | 293 ms | 510 ms | 1037 ms | 1386 ms | 2294 ms | 2953 ms |
 
-A call alone is as fast on either. From 16 calls on cesium's latency
+A call alone is as fast on either. From 16 calls on trio's latency
 grows a third as fast; SGLang-Omni lets every call in, and its worst is
 5.8 s at 64.
 

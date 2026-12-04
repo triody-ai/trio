@@ -1,11 +1,11 @@
-"""The playground: a cesium server tried from a browser, by a program that is not the server.
+"""The playground: a trio server tried from a browser, by a program that is not the server.
 
     python playground/app.py --api-base http://localhost:8000      # then open http://localhost:7860
 
 It is a client like any other.  It serves the pages in `frontend/` and passes what they ask (`/v1/...`,
 `/health`, the `/v1/realtime` WebSocket) to the server at `--api-base`, over HTTP, as a program on another
 machine would.  A call over WebRTC is set up through it (`POST /v1/realtime/calls`, passed on as any request
-is) and then goes between the page and the server, around it.  Nothing here imports cesium, and nothing of it is in the wheel: what a page shows is what the
+is) and then goes between the page and the server, around it.  Nothing here imports trio_engine, and nothing of it is in the wheel: what a page shows is what the
 API gives a stranger.
 
 There is one page.  It asks the server what it makes (`/v1/models`) and becomes that: a call for a full-duplex
@@ -14,7 +14,7 @@ the other sessions the server holds meanwhile, as many as the page asks for, ope
 timed as they run.  `/playground/room` is the WebSocket the page hears of them on.
 
 It needs `starlette`, `uvicorn`, `httpx` and `websockets` (`pip install -r playground/requirements.txt`; an
-environment with cesium in it has them already).
+environment with trio in it has them already).
 """
 
 from __future__ import annotations
@@ -85,7 +85,7 @@ def create_app(
     http = client or httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10), headers=bearer(api_key))
 
     def unreachable(err: Exception) -> str:
-        return f"no cesium server answers at {api_base} ({type(err).__name__}: {err})"
+        return f"no trio server answers at {api_base} ({type(err).__name__}: {err})"
 
     room = Room(api_base, api_key)
     watching: set[WebSocket] = set()
@@ -218,16 +218,16 @@ def create_app(
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="The cesium playground: a server tried from a browser.")
+    p = argparse.ArgumentParser(description="The trio playground: a server tried from a browser.")
     p.add_argument(
         "--api-base",
-        default=os.environ.get("CESIUM_API_BASE", "http://localhost:8000"),
-        help="the cesium server (default: $CESIUM_API_BASE, or http://localhost:8000)",
+        default=os.environ.get("TRIO_API_BASE", "http://localhost:8000"),
+        help="the trio server (default: $TRIO_API_BASE, or http://localhost:8000)",
     )
     p.add_argument(
         "--api-key",
-        default=os.environ.get("CESIUM_API_KEY"),
-        help="the server's key, if it asks for one (cesium serve --api-key): $CESIUM_API_KEY unless said",
+        default=os.environ.get("TRIO_API_KEY"),
+        help="the server's key, if it asks for one (trio serve --api-key): $TRIO_API_KEY unless said",
     )
     p.add_argument(
         "--ice-server",
@@ -242,7 +242,7 @@ def main() -> None:
     if not a.api_base.startswith(("http://", "https://")):
         sys.exit(f"--api-base is a URL, like http://localhost:8000; got {a.api_base!r}")
     host = "localhost" if a.host in ("0.0.0.0", "::") else a.host
-    print(f"\n  cesium playground\n\n  open     http://{host}:{a.port}\n  server   {a.api_base}\n", file=sys.stderr)
+    print(f"\n  trio playground\n\n  open     http://{host}:{a.port}\n  server   {a.api_base}\n", file=sys.stderr)
     uvicorn.run(
         create_app(a.api_base, api_key=a.api_key, ice_servers=a.ice_server),
         host=a.host,

@@ -22,7 +22,7 @@
 set -euo pipefail
 : "${RUNPOD_API_KEY:?the key of the RunPod account that pays}"
 
-PREFIX=cesium-ci
+PREFIX=trio-ci
 TEMPLATE=${TEMPLATE:-runpod-torch-v280}
 LIMIT_MINUTES=${LIMIT_MINUTES:-30}
 
@@ -107,9 +107,9 @@ ref=${PR:+refs/pull/$PR/head}
 auth=()
 [ -z "${GITHUB_TOKEN:-}" ] || auth=(-c "http.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)")
 echo "::group::the commit, on $(on_pod nvidia-smi --query-gpu=name --format=csv,noheader | head -1)"
-on_pod "git init -q /cesium && cd /cesium && git ${auth[*]@Q} fetch -q --depth 1 https://github.com/$REPO ${ref:-$SHA} \
+on_pod "git init -q /trio && cd /trio && git ${auth[*]@Q} fetch -q --depth 1 https://github.com/$REPO ${ref:-$SHA} \
     && test \"\$(git rev-parse FETCH_HEAD)\" = $SHA && git checkout -q FETCH_HEAD"
 echo "::endgroup::"
 
 # The suite: the commit's own.  Its exit is this script's.
-on_pod "cd /cesium && timeout ${LIMIT_MINUTES}m bash scripts/pod_setup.sh"
+on_pod "cd /trio && timeout ${LIMIT_MINUTES}m bash scripts/pod_setup.sh"

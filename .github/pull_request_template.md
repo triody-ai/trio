@@ -13,7 +13,7 @@ numbers. -->
 
 - [ ] `pre-commit run --all-files` passes.
 - [ ] A test turns red without this change, in the layer the change is in.
-- [ ] What the outside holds a server by (the HTTP API, the flags of `cesium serve`, the metrics' names, a call's
+- [ ] What the outside holds a server by (the HTTP API, the flags of `trio serve`, the metrics' names, a call's
       events) is unchanged, or CHANGELOG.md's `Unreleased` says what changed.
 - [ ] Numbers in README.md or the docs that this changes were measured again.
 

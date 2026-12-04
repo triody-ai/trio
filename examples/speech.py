@@ -1,7 +1,7 @@
 """Text to speech, with OpenAI's client: the audio is written to --out as it is made.
 
-pip install 'cesium-engine[tts]' openai
-cesium serve unsloth/orpheus-3b-0.1-ft
+pip install 'trio-engine[tts]' openai
+trio serve unsloth/orpheus-3b-0.1-ft
 python examples/speech.py "The lighthouse keeper found a bottle on the rocks." --voice tara
 """
 

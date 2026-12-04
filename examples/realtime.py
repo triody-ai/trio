@@ -1,8 +1,8 @@
 """A full-duplex call from a file: a WAV goes up as a caller would speak it, a frame at a time, and what the
 model says meanwhile comes down and is written to --out.  Both flow at once; neither waits for the other.
 
-    pip install 'cesium-engine[duplex]' websockets
-    cesium serve nvidia/personaplex-7b-v1
+    pip install 'trio-engine[duplex]' websockets
+    trio serve nvidia/personaplex-7b-v1
     python examples/realtime.py caller.wav --out reply.wav
 
 To talk to it yourself, start the playground (`python playground/app.py`) and open its page in a browser.  The

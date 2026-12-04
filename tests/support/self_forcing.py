@@ -4,7 +4,7 @@ the generator's weights as the vendor's checkpoint holds them, and what its test
 import pytest
 import torch
 
-from cesium.models import self_forcing as sf
+from trio_engine.models import self_forcing as sf
 
 diffusers = pytest.importorskip("diffusers")
 transformers = pytest.importorskip("transformers")

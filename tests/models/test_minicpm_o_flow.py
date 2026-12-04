@@ -1,6 +1,6 @@
 """MiniCPM-o's flow against the vendor's, on its real weights and a recorded run of the vendor's `Token2wav`,
-when both are at hand: CESIUM_MINICPM_O=/path/to/the/checkpoint's/snapshot and
-CESIUM_MINICPM_O_VOICE=/path/to/voice.pt, the recording.
+when both are at hand: TRIO_MINICPM_O=/path/to/the/checkpoint's/snapshot and
+TRIO_MINICPM_O_VOICE=/path/to/voice.pt, the recording.
 
 The recording is of a voice (its codes, its speaker and its mel), the noise the vendor's flow had drawn, and a
 turn in that voice, a `stream` call a chunk: the codes it was given, and what its Conformer and its solver made
@@ -12,13 +12,13 @@ from pathlib import Path
 import pytest
 import torch
 
-from cesium.models.minicpm_o.flow import SILENCE, Flow
+from trio_engine.models.minicpm_o.flow import SILENCE, Flow
 
-MODEL, RECORDING = os.environ.get("CESIUM_MINICPM_O"), os.environ.get("CESIUM_MINICPM_O_VOICE")
+MODEL, RECORDING = os.environ.get("TRIO_MINICPM_O"), os.environ.get("TRIO_MINICPM_O_VOICE")
 
 
 @pytest.mark.model
-@pytest.mark.skipif(not (MODEL and RECORDING), reason="CESIUM_MINICPM_O and CESIUM_MINICPM_O_VOICE name no run")
+@pytest.mark.skipif(not (MODEL and RECORDING), reason="TRIO_MINICPM_O and TRIO_MINICPM_O_VOICE name no run")
 def test_the_flow_is_the_vendors_chunk_by_chunk():
     """Six chunks of a turn: after the third the vendor first trims what the attentions keep, and from the
     fourth every chunk starts from the same noise; the sixth is the turn's last, with nothing read ahead.
@@ -45,7 +45,7 @@ def test_the_flow_is_the_vendors_chunk_by_chunk():
 
 
 @pytest.mark.model
-@pytest.mark.skipif(not (MODEL and RECORDING), reason="CESIUM_MINICPM_O and CESIUM_MINICPM_O_VOICE name no run")
+@pytest.mark.skipif(not (MODEL and RECORDING), reason="TRIO_MINICPM_O and TRIO_MINICPM_O_VOICE name no run")
 def test_turns_are_spoken_together_whatever_each_has_said():
     """Four turns in a voice as a batch: one at its first chunk, a short one; one four chunks in, whose keys
     have been trimmed, at a whole chunk; that one again at its last chunk, shorter and with nothing read
@@ -75,7 +75,7 @@ def test_turns_are_spoken_together_whatever_each_has_said():
 
 @pytest.mark.gpu
 @pytest.mark.model
-@pytest.mark.skipif(not (MODEL and RECORDING), reason="CESIUM_MINICPM_O and CESIUM_MINICPM_O_VOICE name no run")
+@pytest.mark.skipif(not (MODEL and RECORDING), reason="TRIO_MINICPM_O and TRIO_MINICPM_O_VOICE name no run")
 def test_a_batch_replayed_is_the_batch_run_as_it_comes(monkeypatch):
     """On a card: three turns that are not alike, run as they come and then through the graph of four rows,
     which is over more frames and more keys than any of them has and holds what the batch before left there.

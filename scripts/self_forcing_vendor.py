@@ -1,10 +1,10 @@
-"""Self-Forcing made by cesium and by the vendor's loop from the same noise, and how far apart they are.
+"""Self-Forcing made by trio and by the vendor's loop from the same noise, and how far apart they are.
 
-    python scripts/self_forcing_vendor.py cesium --out cesium.pt [--blocks 7] [--seeds 0 1]
-    python scripts/self_forcing_vendor.py vendor --repo <Self-Forcing checkout> --given cesium.pt --out vendor.pt
-    python scripts/self_forcing_vendor.py compare cesium.pt vendor.pt
+    python scripts/self_forcing_vendor.py trio --out trio_engine.pt [--blocks 7] [--seeds 0 1]
+    python scripts/self_forcing_vendor.py vendor --repo <Self-Forcing checkout> --given trio_engine.pt --out vendor.pt
+    python scripts/self_forcing_vendor.py compare trio_engine.pt vendor.pt
 
-`cesium` runs the engine with a session a seed, side by side, and writes down each block's noises (what its four
+`trio` runs the engine with a session a seed, side by side, and writes down each block's noises (what its four
 steps start from and add back), its latents, the prompt's hidden states and the frames.  `vendor` runs the
 checkout's `CausalInferencePipeline` a session at a time from those noises (its `randn_like` handed them in
 turn), with its own text encoder and VAE, and writes down the same.  `compare` says, a block at a time, how far
@@ -12,13 +12,13 @@ the latents are apart, and the frames.  Both are bf16 by default: they are not b
 apart than the vendor is from itself, or far from its neighbours, is what says something is wrong.
 
 The vendor's code runs on what this container has: its flash-attn 2 is built for another torch, so it is hidden,
-and FlashAttention-3 (cesium's build) is handed to it as `flash_attn_interface` (the vendor asks for FA3 only on a
+and FlashAttention-3 (trio's build) is handed to it as `flash_attn_interface` (the vendor asks for FA3 only on a
 device it calls an H100), or with `--attention sdpa` torch's attention in place of its kernels.  `--timed` times
 its blocks as its `profile` does, on a second run.
 
 How far two bf16 runs of an autoregressive video drift apart says little by itself: a difference in the last bit
 of a block grows over the blocks after it.  So the floor is the vendor against itself (`--attention fa3` and
-`sdpa`), and the code is held to it in float32 (`--dtype float32` both, cesium with CESIUM_REFERENCE_KERNELS=1 and
+`sdpa`), and the code is held to it in float32 (`--dtype float32` both, trio with TRIO_REFERENCE_KERNELS=1 and
 the vendor with sdpa, TF32 off), where the first block agrees to rounding and the blocks after it drift as any
 difference does.  A video smaller than the model's (`--height`, `--width`) is the same check with the same weights.
 """
@@ -48,18 +48,18 @@ PROMPTS = [
 ]
 
 
-def cesium(a) -> None:
-    from cesium import pipeline
-    from cesium.assembly import memory
-    from cesium.engine import Engine, chunk_for
-    from cesium.models import self_forcing as sf
-    from cesium.recipe import START
+def trio(a) -> None:
+    from trio_engine import pipeline
+    from trio_engine.assembly import memory
+    from trio_engine.engine import Engine, chunk_for
+    from trio_engine.models import self_forcing as sf
+    from trio_engine.recipe import START
 
     if a.timed:
         import logging
 
         logging.basicConfig(format="%(message)s")
-        logging.getLogger("cesium").setLevel(logging.INFO)
+        logging.getLogger("trio").setLevel(logging.INFO)
     dtype = getattr(torch, a.dtype)
     shape = dict(height=a.height, width=a.width)
     enc = sf.TextEncoder(a.base, dtype)
@@ -92,7 +92,7 @@ def cesium(a) -> None:
         def run(steps):
             t = time.perf_counter()
             if a.profile and len(took.get(name, ())) == a.profile:
-                from cesium.worker import profiled
+                from trio_engine.worker import profiled
 
                 out = profiled(
                     types.SimpleNamespace(step=step, manifest=types.SimpleNamespace(name=name)), steps, gen.device
@@ -127,7 +127,7 @@ def cesium(a) -> None:
     start = time.perf_counter()
     while e.step():
         pass
-    print(f"cesium: {len(asked)} sessions of {a.blocks} blocks in {time.perf_counter() - start:.1f} s")
+    print(f"trio: {len(asked)} sessions of {a.blocks} blocks in {time.perf_counter() - start:.1f} s")
     for ev in events:
         if ev.kind == "failed":
             print(f"session {ev.session} failed: {ev}")
@@ -166,7 +166,7 @@ def vendor(a) -> None:
         wan.symlink_to(snapshot_download("Wan-AI/Wan2.1-T2V-1.3B"))
     sys.modules["flash_attn"] = None  # built for another torch: importing it fails other than as missing
     if a.attention == "fa3":
-        from cesium.kernels.flash import fa3
+        from trio_engine.kernels.flash import fa3
 
         fa = fa3()
         shim = types.ModuleType("flash_attn_interface")
@@ -209,7 +209,7 @@ def vendor(a) -> None:
     pipe.frame_seq_length = h * w // 4
     for b in pipe.generator.model.blocks:
         b.self_attn.max_attention_size = 21 * pipe.frame_seq_length
-    from cesium.models.self_forcing.transformer import checkpoint
+    from trio_engine.models.self_forcing.transformer import checkpoint
 
     state = torch.load(checkpoint(a.model), map_location="cpu")
     pipe.generator.load_state_dict(state["generator_ema"])
@@ -222,7 +222,7 @@ def vendor(a) -> None:
     out = []
     for g in given:
         noise = g["noise"].to(a.device, dtype)  # [blocks, steps, C, F, H, W]
-        if a.our_text:  # the prompt as cesium's encoder made it: the generator alone is compared
+        if a.our_text:  # the prompt as trio's encoder made it: the generator alone is compared
             text = {"prompt_embeds": g["text"][None].to(a.device, dtype)}
             pipe.text_encoder.forward = lambda text_prompts, text=text: text
         first = torch.cat([n[0].transpose(0, 1) for n in noise])[None]  # [1, frames, C, H, W]
@@ -252,7 +252,7 @@ def vendor(a) -> None:
             "seed": g["seed"],
             "prompt": g["prompt"],
             "text": pipe.text_encoder([g["prompt"]])["prompt_embeds"][0].cpu(),
-            # [1, frames, C, H, W] -> [blocks, C, 3, H, W], as cesium's pages are
+            # [1, frames, C, H, W] -> [blocks, C, 3, H, W], as trio's pages are
             "latents": latents[0].unflatten(0, (blocks, -1)).transpose(1, 2).cpu(),
             # as the vendor's inference.py writes its mp4: [0, 1] times 255, cut to bytes
             "frames": (255.0 * video[0].permute(0, 2, 3, 1)).to(torch.uint8).cpu(),
@@ -287,7 +287,7 @@ def compare(a) -> None:
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = p.add_subparsers(dest="what", required=True)
-    c = sub.add_parser("cesium")
+    c = sub.add_parser("trio")
     c.add_argument("--model", default="gdhe17/Self-Forcing")
     c.add_argument("--base", default="Wan-AI/Wan2.1-T2V-1.3B-Diffusers")
     c.add_argument("--blocks", type=int, default=7)
@@ -311,7 +311,7 @@ def main() -> None:
     v.add_argument("--attention", default="fa3", choices=["fa3", "sdpa"])
     v.add_argument("--dtype", default="bfloat16", choices=["bfloat16", "float32"])
     v.add_argument("--device", default="cuda")
-    v.add_argument("--our-text", action="store_true", help="the prompt's hidden states cesium's encoder made")
+    v.add_argument("--our-text", action="store_true", help="the prompt's hidden states trio's encoder made")
     v.add_argument("--timed", action="store_true")
     v.add_argument("--out", type=Path, required=True)
     m = sub.add_parser("compare")
@@ -323,7 +323,7 @@ def main() -> None:
         # block where float32 is 1e-4.
         torch.backends.cudnn.allow_tf32 = False
         torch.backends.cuda.matmul.allow_tf32 = False
-    {"cesium": cesium, "vendor": vendor, "compare": compare}[a.what](a)
+    {"trio": trio, "vendor": vendor, "compare": compare}[a.what](a)
 
 
 if __name__ == "__main__":

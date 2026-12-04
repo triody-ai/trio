@@ -1,11 +1,11 @@
 #!/bin/bash
 #PBS -P CFP05-CF-183
-#PBS -N cesium-minicpm
+#PBS -N trio-minicpm
 #PBS -j oe
 #PBS -o /scratch/kyriecai/jobs/
 #PBS -l select=1:ngpus=1:gpu_model=H200
 #PBS -l walltime=02:00:00
-# MiniCPM-o 4.5 on cesium, on the card and the calls scripts/hpc_sglang_omni_minicpm.sh gave SGLang-Omni.
+# MiniCPM-o 4.5 on trio, on the card and the calls scripts/hpc_sglang_omni_minicpm.sh gave SGLang-Omni.
 # On NUS Hopper, from the repository root, after a level of the baseline has run (LIKE is one of its results,
 # or the summary kept of them, and its microphone is the call here):
 #
@@ -13,18 +13,18 @@
 #       scripts/hpc_minicpm_o_calls.sh
 #
 # Three things, in order.  The vendor's own duplex loop over the microphone, greedy (scripts/minicpm_o_vendor.py):
-# the call as the backbone is given one, and what it and the speech decoder should say.  cesium held to it token
+# the call as the backbone is given one, and what it and the speech decoder should say.  trio held to it token
 # for token, in the vendor's precision, and read against it in the precision it serves in.  Then LEVELS calls at
-# once, a level a result in bench/results/minicpm-o/cesium/ (scripts/minicpm_o_calls.py says what is and is not
-# measured).  EAR=1: the microphone is heard by cesium's ear; without, the vendor's vectors of it are given.
-# WAVE=1: the codes are spoken by cesium's flow (STEPS Euler steps, in FLOW: float32, float16; at most ROWS
+# once, a level a result in bench/results/minicpm-o/trio/ (scripts/minicpm_o_calls.py says what is and is not
+# measured).  EAR=1: the microphone is heard by trio's ear; without, the vendor's vectors of it are given.
+# WAVE=1: the codes are spoken by trio's flow (STEPS Euler steps, in FLOW: float32, float16; at most ROWS
 # turns a batch) and vocoder; without, a call ends at them.  WHAT=tests-...: first the model's tests on the
 # checkpoint, against the vendor's voice as scripts/minicpm_o_voice.py wrote it down (VOICE).
 # MEMORY: the arena's share of the card; the rest is torch's, for what a step makes and lets go of.
 # CAMERA=1: the call has a camera, which shows two of the checkpoint's own pictures in turn, one a second: the
-# vendor's loop is given them, and cesium's eye sees them (with EAR=1).  Give such a call a CALL of its own,
+# vendor's loop is given them, and trio's eye sees them (with EAR=1).  Give such a call a CALL of its own,
 # and with CALL_SECONDS only so much of the microphone: a second with a frame is a hundred positions.
-# WHAT=...-serve: last, the server itself (`cesium serve`), and one call to it over its WebSocket by
+# WHAT=...-serve: last, the server itself (`trio serve`), and one call to it over its WebSocket by
 # examples/realtime.py: the first half minute of the microphone, and what came back (OUT/reply.wav).
 # POLICY: how the scheduler sends batches (`Engine.policy`'s release: greedy, fifo); hold unless said.
 # EACH=1: every level on a server of its own, made for that many calls; without, one server made for the most
@@ -35,12 +35,12 @@
 #       && pip install transformers==4.51.0 accelerate
 set -u
 S=${SCRATCH:-/scratch/kyriecai}
-repo=${REPO:-${CESIUM:-${PBS_O_WORKDIR:-$(cd "$(dirname "$0")/.." && pwd)}}}
+repo=${REPO:-${TRIO:-${PBS_O_WORKDIR:-$(cd "$(dirname "$0")/.." && pwd)}}}
 img=${IMAGE:-/app1/common/singularity-img/hopper/pytorch/pytorch_2.8.0_cuda_13.0.sif}
 REVISION=fb09628e98b1f55d8d5b863e0eccfcdd11bff499
 export MODEL=$S/hf/hub/models--openbmb--MiniCPM-o-4_5/snapshots/$REVISION
 export LEVELS=${LEVELS:-8-16-32-64} DTYPE=${DTYPE:-bfloat16} CONTEXT=${CONTEXT:-8192} WHAT=${WHAT:-vendor-check-calls}
-export OUT=${OUT:-$repo/bench/results/minicpm-o/cesium} WORK=${WORK:-$S/jobs/minicpm-o/${PBS_JOBID:-$$}}
+export OUT=${OUT:-$repo/bench/results/minicpm-o/trio} WORK=${WORK:-$S/jobs/minicpm-o/${PBS_JOBID:-$$}}
 export CALL=${CALL:-$WORK/call.pt} LIKE=${LIKE:-} MIC=${MIC:-} REPO=$repo
 
 if [ "${1:-}" != _inside ]; then
@@ -61,15 +61,15 @@ fi
 export PATH=$CARGO:$PATH
 unset $(env | grep -o "^TRITON_[A-Z_]*PATH" | grep -v LIBCUDA)
 cd "$REPO" || exit 9
-cargo build --release -p cesium-core --features python 2>&1 | tail -1
-cp "$CARGO_TARGET_DIR/release/libcesium_core.so" python/cesium/_core.abi3.so || exit 8
-export PYTHONPATH=$REPO/python CESIUM_COMMIT=$(git rev-parse --short HEAD)$(git diff --quiet || echo +)
+cargo build --release -p trio-core --features python 2>&1 | tail -1
+cp "$CARGO_TARGET_DIR/release/libtrio_core.so" python/trio_engine/_core.abi3.so || exit 8
+export PYTHONPATH=$REPO/python TRIO_COMMIT=$(git rev-parse --short HEAD)$(git diff --quiet || echo +)
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
-python -c "import cesium, torch, transformers; print(cesium.__file__, torch.__version__, transformers.__version__)"
+python -c "import trio_engine, torch, transformers; print(trio_engine.__file__, torch.__version__, transformers.__version__)"
 
 case $WHAT in *tests*)
     echo "== the model's tests, on the checkpoint"
-    CESIUM_MINICPM_O=$MODEL CESIUM_MINICPM_O_VOICE=$VOICE PYTHONPATH=$REPO/python:$REPO/tests python -m pytest -q -m model \
+    TRIO_MINICPM_O=$MODEL TRIO_MINICPM_O_VOICE=$VOICE PYTHONPATH=$REPO/python:$REPO/tests python -m pytest -q -m model \
         tests/models/test_minicpm_o_flow.py tests/models/test_minicpm_o_voice.py 2>&1 | tail -15 ;;
 esac
 case $WHAT in *vendor*)
@@ -82,7 +82,7 @@ case $WHAT in *vendor*)
 esac
 case $WHAT in *check*)
     for dtype in float32 bfloat16; do
-        echo "== cesium held to it, $dtype"
+        echo "== trio held to it, $dtype"
         python "$WORK/minicpm_o_calls.py" check --model "$MODEL" --call "$CALL" --dtype $dtype ${EAR:+--mic "$MIC"} ${CAMERA:+--camera} ${WAVE:+--wave --steps $STEPS --flow-dtype $FLOW --flow-rows $ROWS} --memory "$MEMORY" --out "$OUT/check-$dtype.json" 2>&1 \
             | grep -v "Warning\|warn(" | tail -60
         echo "== exit ${PIPESTATUS[0]}"
@@ -95,7 +95,7 @@ case $WHAT in *calls*)
     [ -n "$EACH" ] && runs=${LEVELS//-/ }
     for levels in $runs; do
         python "$WORK/minicpm_o_calls.py" calls ${PROFILE:+--profile} ${POLICY:+--policy "{\"release\": \"$POLICY\"}"} ${EAR:+--mic "$MIC"} ${CAMERA:+--camera} ${WAVE:+--wave --steps $STEPS --flow-dtype $FLOW --flow-rows $ROWS} --memory "$MEMORY" ${SLOTS:+--slots $SLOTS} --model "$MODEL" --call "$CALL" --dtype "$DTYPE" --levels "$levels" --context "$CONTEXT" \
-            ${LIKE:+--like "$LIKE"} --out "$OUT" --note "commit=$CESIUM_COMMIT" --note "model_revision=$REVISION" --note "job=${PBS_JOBID:-}" 2>&1 \
+            ${LIKE:+--like "$LIKE"} --out "$OUT" --note "commit=$TRIO_COMMIT" --note "model_revision=$REVISION" --note "job=${PBS_JOBID:-}" 2>&1 \
             | grep --line-buffered -v "Warning\|warn("
     done ;;
 esac
@@ -109,7 +109,7 @@ with wave.open(sys.argv[2], "wb") as f:
     f.setparams((1, 2, 16000, 0, "NONE", "NONE"))
     f.writeframes(pcm)
 EOF
-    python -c 'import sys; from cesium import cli; cli.main(sys.argv[1:])' serve "$MODEL" --sessions 8 --port $port \
+    python -c 'import sys; from trio_engine import cli; cli.main(sys.argv[1:])' serve "$MODEL" --sessions 8 --port $port \
         --memory "$MEMORY" > "$OUT/serve.log" 2>&1 &
     server=$!
     for _ in $(seq 300); do

@@ -25,9 +25,9 @@
 vLLM 和 SGLang 被叫作生产级，不是因为功能多，是因为它们对外层守住了同一份契约，
 并且只守这一份：
 
-| 契约 | vLLM / SGLang | cesium 今天 |
+| 契约 | vLLM / SGLang | trio 今天 |
 |---|---|---|
-| 看得见 | `/metrics`、请求日志、OTel | 没有。journal 只在 `CESIUM_JOURNAL` 下给 bench 用 |
+| 看得见 | `/metrics`、请求日志、OTel | 没有。journal 只在 `TRIO_JOURNAL` 下给 bench 用 |
 | 不说谎 | 就绪和存活分开；引擎死了进程退出 | `/health` 永远回 `ok`，不看引擎线程 |
 | 过载有界 | 上限，满了 503，外层换一个副本重试 | PersonaPlex 有槽位数；其余无界 |
 | 走得干净 | SIGTERM 排空，带超时；断开即取消 | 断开即取消有（`Server.generate`）；排空没有 |
@@ -88,35 +88,35 @@ open(session) -> 会话，或拒绝(理由)
 
 今天满了回的是 `invalid_request_error`：那是在怪客户端。改掉。
 
-这是 cesium 有而别人没有的东西。vLLM 和 SGLang 的准入是一个整数；vLLM-Omni 的
+这是 trio 有而别人没有的东西。vLLM 和 SGLang 的准入是一个整数；vLLM-Omni 的
 文档写着「`/health` 回 200 不保证有准入容量」。它们没有截止日，所以只能数人头。
 
 第一个使用者：PersonaPlex 的第 65 路。
 
 ### 2. 数：迟到看得见
 
-`cesium bench` 从客户端量每个位置什么时候到。服务端量同一样东西的另一半：每个
+`trio bench` 从客户端量每个位置什么时候到。服务端量同一样东西的另一半：每个
 位置什么时候交给了连接，离它的截止日多远。`GET /metrics`，Prometheus 格式：
 
 | 指标 | 说的是 |
 |---|---|
-| `cesium:sessions` | 现在开着的会话 |
-| `cesium:sessions_free` | 还能开几路；没有上限时不导出 |
-| `cesium:sessions_opened_total` | |
-| `cesium:sessions_refused_total{reason}` | 门拒绝了多少，按理由 |
-| `cesium:sessions_closed_total{how}` | `finished`、`aborted`、`failed`、`idle`、`slow`、`shutdown` |
-| `cesium:positions_total{stream}` | 交出去的位置 |
-| `cesium:positions_late_total{stream}` | 其中过了截止日的。**报警只该看这一个** |
-| `cesium:lateness_seconds{stream}` | 直方图，离截止日多远 |
-| `cesium:first_position_seconds{stream}` | 直方图，开门到第一个位置：首字、首音 |
-| `cesium:step_seconds{stepper}`、`cesium:batch_size{stepper}` | 直方图 |
-| `cesium:arena_bytes{device}`、`cesium:arena_used_bytes{device}` | |
-| `cesium:preemptions_total` | 全双工会话上它应当恒为零 |
+| `trio:sessions` | 现在开着的会话 |
+| `trio:sessions_free` | 还能开几路；没有上限时不导出 |
+| `trio:sessions_opened_total` | |
+| `trio:sessions_refused_total{reason}` | 门拒绝了多少，按理由 |
+| `trio:sessions_closed_total{how}` | `finished`、`aborted`、`failed`、`idle`、`slow`、`shutdown` |
+| `trio:positions_total{stream}` | 交出去的位置 |
+| `trio:positions_late_total{stream}` | 其中过了截止日的。**报警只该看这一个** |
+| `trio:lateness_seconds{stream}` | 直方图，离截止日多远 |
+| `trio:first_position_seconds{stream}` | 直方图，开门到第一个位置：首字、首音 |
+| `trio:step_seconds{stepper}`、`trio:batch_size{stepper}` | 直方图 |
+| `trio:arena_bytes{device}`、`trio:arena_used_bytes{device}` | |
+| `trio:preemptions_total` | 全双工会话上它应当恒为零 |
 
 两条规矩：
 
 - **数记在 Rust 里，抓取时读一次。** 热路径上不多一个 Python 对象。经过
-  `cesium serve` 的零迟到容量今天是 64 路，引擎里是 128 路，差的就是解释器。
+  `trio serve` 的零迟到容量今天是 64 路，引擎里是 128 路，差的就是解释器。
   这件事不许让它更差。
 - **不发明第二套读数。** 定义逐字照 `BENCH.md`；文字会话另外用 vLLM 的名字导出
   TTFT 和 ITL，已有的看板不用改。
@@ -126,7 +126,7 @@ open(session) -> 会话，或拒绝(理由)
 
 OpenTelemetry 现在不做。一路会话的时间花在哪一层，journal 已经答得比 span 细。
 
-第一个使用者：`cesium bench --url` 跑着的时候抓 `/metrics`，服务端数到的迟到不多于
+第一个使用者：`trio bench --url` 跑着的时候抓 `/metrics`，服务端数到的迟到不多于
 客户端数到的。
 
 ### 3. 不说谎：`/health` 和 `/ready`
@@ -154,7 +154,7 @@ SIGTERM 之后：
 
 会话恢复不做。超时到了通话就断；要通话不断，把超时调长。
 
-第一个使用者：`cesium bench` 跑着的时候 `kill -TERM`，超时内结束的会话没有一帧
+第一个使用者：`trio bench` 跑着的时候 `kill -TERM`，超时内结束的会话没有一帧
 迟到。
 
 ### 5. 界：一路会话不能拖住别人
@@ -188,7 +188,7 @@ PersonaPlex 插件除了「出音频」全填否。所以完整不是目标，�
 转写、服务端的轮次检测。哪个模型第一次需要，哪个模型就是它的测试。
 
 **接入就是一个插件。** `integrations/livekit/`，和 playground 一样是一个自己的
-程序：不 import cesium，不进 wheel，只通过 API 够到服务器。重采样和 WebRTC 是
+程序：不 import trio_engine，不进 wheel，只通过 API 够到服务器。重采样和 WebRTC 是
 LiveKit 的。验收：一个 LiveKit 房间里的人和 PersonaPlex 通一次话，能插嘴。
 
 ### 7. 一把钥匙
@@ -207,7 +207,7 @@ LiveKit 的。验收：一个 LiveKit 房间里的人和 PersonaPlex 通一次�
 的负载均衡就够了。引擎要给的已经在上面：
 
 - `/ready`：满了或者在走，就不再接新的。
-- `cesium:sessions_free`：扩缩容读它。
+- `trio:sessions_free`：扩缩容读它。
 - 503 和 1013：客户端或网关换一个副本重试。
 
 `docs/serving/deploy.md` 加一段 Kubernetes：存活探针指 `/health`，就绪探针指
@@ -221,7 +221,7 @@ chart。
 
 README 上的数必须对发出去的那个版本成立。
 
-- 每次发版前跑 `cesium bench personaplex`，容量掉了 10% 以上不发。
+- 每次发版前跑 `trio bench personaplex`，容量掉了 10% 以上不发。
 - 一次浸泡：64 路，一小时，零迟到，arena 的占用是平的。今天最长的一次是 200 秒。
 - 对外的面是四样：HTTP API、命令行参数、指标名、realtime 事件。改其中一样，
   旧的留一个小版本并警告，写进 CHANGELOG。
@@ -327,7 +327,7 @@ OpenAI 更新的 realtime 协议（只在 LiveKit 的类型文件里见过）。
 | 5 界 | 空闲 300 s、未读 2 s、最长时长（可选） | `server.py` 的 `watch`、`Session.hear` |
 | 6 协议 | `session.created` 带模型自己说的能力；做不到的事回 `not_supported`；每个 `error` 带 `code` 和 `retryable` | `server.py`、`models/moshi.py` 的 `capabilities` |
 | 7 插件 | LiveKit 的 realtime 模型，一个自己的程序 | `integrations/livekit/` |
-| 8 钥匙 | `--api-key`（或 `CESIUM_API_KEY`）、`--ssl-keyfile`、`--ssl-certfile`；playground 和 bench 会带 | `front._Keyed` |
+| 8 钥匙 | `--api-key`（或 `TRIO_API_KEY`）、`--ssl-keyfile`、`--ssl-certfile`；playground 和 bench 会带 | `front._Keyed` |
 | 9 文档和发版 | `docs/serving/production.md`（含 Kubernetes 一段）；`CONTRIBUTING.md` 的发版前两条命令；`call-hour` 负载 | |
 
 服务器从此是一个东西持有一路会话（`server.Session`）：开门、读事件、放手都在这一处。
@@ -347,13 +347,13 @@ OpenAI 更新的 realtime 协议（只在 LiveKit 的类型文件里见过）。
 - **`late` 是「机器没时间了」，不是「不会有人迟到」。** 一拍（世界的时钟两步之间）里每
   个 stepper 要带着所有会话的行跑一遍；成本模型预测加上这一路之后一轮放不进一拍，就
   拒绝。它预见不到一步卡住（GC、别的进程抢核），也不知道散开的相位会让一拍发几车。
-  在量出来的容量和这条线之间，帧还是会迟。所以 `--sessions` 仍然要按 `cesium bench`
+  在量出来的容量和这条线之间，帧还是会迟。所以 `--sessions` 仍然要按 `trio bench`
   量的数来设，`late` 是它下面的那张网。成本模型没有样本时什么也不预测。
 - **迟到在两处数，两处的意思不同，是故意的。** `/metrics` 的迟到是引擎交出元素的那一刻
   对着时钟判的，和 journal 记输出是同一刻；日志里一路会话的 `late` 是读者拿到的那一刻
   判的。两者的差是服务器自己加的（事件循环和引擎线程共用一把解释器锁），这正是
   `ROADMAP.md` 说的 64 路和 128 路之差，现在看得见了。
-- **没有用 vLLM 的名字另导一份 TTFT 和 ITL。** `cesium:first_position_seconds` 就是
+- **没有用 vLLM 的名字另导一份 TTFT 和 ITL。** `trio:first_position_seconds` 就是
   首字、首音；同一个数两个名字是多出来的。
 - **没有名字的请求由服务器起一个，不是用会话 id。** 一个请求可以开几路会话（`n` 张图），
   而名字要在开会话之前就有。

@@ -1,4 +1,4 @@
-site_name: cesium
+site_name: trio
 site_description: The real-time inference engine for live intelligence
 site_url: https://justkyriecai.github.io/cesium/
 repo_url: https://github.com/justkyriecai/cesium
@@ -31,7 +31,7 @@ markdown_extensions:
   - toc: {permalink: true}
 
 nav:
-  - cesium: index.md
+  - trio: index.md
   - Get started:
       - Installation: get_started/installation.md
       - Quickstart: get_started/quickstart.md

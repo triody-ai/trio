@@ -8,10 +8,10 @@ import torch
 from starlette.testclient import TestClient
 
 pytest.importorskip("moshi")
-from cesium.api import create_app
-from cesium.models import moshi as pp
-from cesium.server import Server
-from cesium.stepper import Binding, Manifest, Stepper
+from trio_engine.api import create_app
+from trio_engine.models import moshi as pp
+from trio_engine.server import Server
+from trio_engine.stepper import Binding, Manifest, Stepper
 
 MB = 1 << 20
 FRAME = bytes(2 * pp.FRAME)  # 80 ms of silence, PCM16
@@ -59,7 +59,7 @@ class Said(Stepper):
 def server_of(path: str, pipeline: str = "personaplex", **limits):
     """A server of the checkpoint at `path` that holds two calls, and a client of it, while the codec that does no
     math stands in for Mimi's (`calls`).  `limits`: how long a call of its may be silent or may last, as
-    `cesium serve` is told them."""
+    `trio serve` is told them."""
     server = Server(path, device="cpu", memory=64 * MB, dtype=torch.float32, pipeline=pipeline, sessions=2, **limits)
     server.served.duplex.piece = lambda token: f" t{token}"  # a word for every token: the checkpoint has no tokenizer
     server.start()

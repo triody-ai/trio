@@ -1,6 +1,6 @@
 {
   "gpu": "NVIDIA H200",
-  "cesium": {
+  "trio": {
     "ours": [
       {
         "concurrency": 1,

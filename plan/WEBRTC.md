@@ -12,7 +12,7 @@ ping 稳定在 107 ms，抖动 2.8 ms，所以不是带宽也不是平均延迟�
 
 ## 做什么
 
-服务器自己说 WebRTC，接口和 OpenAI 一样：`POST /v1/realtime/calls`，请求体是浏览器的 SDP offer，回 SDP answer。音频两个方向都是 Opus 的 RTP 流（UDP），事件是数据通道上的 JSON，和 `/v1/realtime` 的事件一字不差。一个照着 OpenAI 写的 WebRTC 客户端，把地址换成 cesium，就能打这通电话。
+服务器自己说 WebRTC，接口和 OpenAI 一样：`POST /v1/realtime/calls`，请求体是浏览器的 SDP offer，回 SDP answer。音频两个方向都是 Opus 的 RTP 流（UDP），事件是数据通道上的 JSON，和 `/v1/realtime` 的事件一字不差。一个照着 OpenAI 写的 WebRTC 客户端，把地址换成 trio，就能打这通电话。
 
 不经过 LiveKit 这类 SFU：多一跳、多一个服务、多一个账号。LiveKit 集成留着，是给电话线路（SIP）和已经在用 LiveKit 的人的。
 
@@ -25,7 +25,7 @@ ping 稳定在 107 ms，抖动 2.8 ms，所以不是带宽也不是平均延迟�
 
 ## 连不连得上（部署的事）
 
-WebRTC 要 UDP 通。云上有公网 IP、放开 UDP 的机器直接通。RunPod 的 pod 不支持 UDP；SSH 隧道只转 TCP。这些地方要一个 TURN 中继：`cesium serve --ice-server 'turn:user:pass@host:3478?transport=tcp'`，服务器到中继走 TCP（数据中心里的一段，不怕），浏览器到中继走 UDP（公网那段，要紧的就是这段）。浏览器需要一个 STUN 拿到自己的公网地址，playground 默认用 Cloudflare 的。
+WebRTC 要 UDP 通。云上有公网 IP、放开 UDP 的机器直接通。RunPod 的 pod 不支持 UDP；SSH 隧道只转 TCP。这些地方要一个 TURN 中继：`trio serve --ice-server 'turn:user:pass@host:3478?transport=tcp'`，服务器到中继走 TCP（数据中心里的一段，不怕），浏览器到中继走 UDP（公网那段，要紧的就是这段）。浏览器需要一个 STUN 拿到自己的公网地址，playground 默认用 Cloudflare 的。
 
 ## 怎么验
 

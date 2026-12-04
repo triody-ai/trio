@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from cesium.bench import arrivals, goodcall
+from trio_engine.bench import arrivals, goodcall
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -59,9 +59,9 @@ def test_a_unit_is_timed_from_its_last_sample_in_the_calls_own_audio():
 
 
 def test_the_caller_waits_for_the_units_the_reader_will_ask_for():
-    """cesium put 100 ms of silence first: its units end 100 ms sooner in the call's audio, and a call of
+    """trio put 100 ms of silence first: its units end 100 ms sooner in the call's audio, and a call of
     43.92 s is owed 44 of them, not 43.  A caller that hung up at 43 cut the last one off."""
-    from cesium.bench.caller import units_owed
+    from trio_engine.bench.caller import units_owed
 
     sends = [[0.02 * (k + 1)] * 3 for k in range(2196)]
     for ms in (0.0, -100.0, -40.0, 80.0):
@@ -114,8 +114,8 @@ def test_a_paced_call_is_timed_against_the_packet_the_server_says_it_answered():
 
 
 def test_minicpm_o_says_a_unit_is_answered_when_it_listened_or_when_its_sound_is_out():
-    from cesium.models.minicpm_o.call import Duplex
-    from cesium.models.minicpm_o.layout import Tokens
+    from trio_engine.models.minicpm_o.call import Duplex
+    from trio_engine.models.minicpm_o.layout import Tokens
 
     t = Tokens(unit=1, unit_end=2, image=3, image_end=4, listen=5, speak=6, tts_bos=7, chunk_eos=8,
                chunk_tts_eos=9, turn_eos=10)  # fmt: skip
@@ -134,11 +134,11 @@ def a_port() -> int:
         return s.getsockname()[1]
 
 
-@pytest.mark.parametrize("wire", ["cesium", "vllm-omni", "cesium-minicpm-o", "sglang-omni"])
+@pytest.mark.parametrize("wire", ["trio", "vllm-omni", "trio-minicpm-o", "sglang-omni"])
 def test_the_caller_reads_the_servers_latency_and_nothing_of_its_own(wire, tmp_path):
     pytest.importorskip("websockets")
     pytest.importorskip("uvloop")
-    from cesium.bench.caller import WIRES
+    from trio_engine.bench.caller import WIRES
 
     w = WIRES[wire]
     clip = tmp_path / "mic.wav"
@@ -150,12 +150,12 @@ def test_the_caller_reads_the_servers_latency_and_nothing_of_its_own(wire, tmp_p
     table.write_text(json.dumps(arrivals.table(calls, kind="poisson", load=6)))
     env = {"PYTHONPATH": str(ROOT / "python")}
     port = a_port()
-    server = subprocess.Popen([sys.executable, "-m", "cesium.bench.fake", "--wire", wire, "--port", str(port),
+    server = subprocess.Popen([sys.executable, "-m", "trio_engine.bench.fake", "--wire", wire, "--port", str(port),
                                "--delay-ms", "30", "--most", "5"], env=env)  # fmt: skip
     try:
         time.sleep(1.0)
         out = tmp_path / "run"
-        subprocess.run([sys.executable, "-m", "cesium.bench.caller", "--wire", wire, "--table", str(table),
+        subprocess.run([sys.executable, "-m", "trio_engine.bench.caller", "--wire", wire, "--table", str(table),
                         "--url", f"ws://127.0.0.1:{port}/v1/realtime", "--clip", str(clip), "--out", str(out),
                         "--drain", "1", "--lead", "1"], env=env, check=True, timeout=120)  # fmt: skip
     finally:

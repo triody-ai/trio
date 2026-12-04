@@ -4,7 +4,7 @@
 
 > The real world is streams with clocks.
 
-Every name in cesium follows from that sentence. There are two root words,
+Every name in trio follows from that sentence. There are two root words,
 **stream** and **clock**. Every other name is something done to a stream
 (open, append, close, truncate, read) or a quantity of a clock (time,
 rate, lead, deadline). A name that cannot be said in those words names a
@@ -13,15 +13,15 @@ rename it.
 
 ## Borrowed words
 
-Where cesium does what vLLM does, it says what vLLM says
+Where trio does what vLLM does, it says what vLLM says
 (`max_num_batched_tokens`, `sliding_window`, prefix caching, chunked
 prefill, placeholder, `schedule`, worker), so that someone who has read
-vLLM reads cesium without a glossary. Where cesium does something vLLM does
+vLLM reads trio without a glossary. Where trio does something vLLM does
 not, it has a word of its own, and the word is the difference: a
 **session** is not a request, a **stream** is not a connector, a
 **stepper** is not a model runner, a **clock** has no counterpart. A
 borrowed word must mean here exactly what it means there; one that would
-bring in a concept cesium does not have is not borrowed, and the thing is
+bring in a concept trio does not have is not borrowed, and the thing is
 named for what it is here (`max_batch_size`, not a number of sequences;
 `tokens_per_page`, not a block size).
 
@@ -36,7 +36,7 @@ Three words, in the order a user meets them:
   on a clock that says when it is due. Given by the client (`mic`,
   `media`) or written by a stepper (`thinker.text`, `code2wav.audio`).
 - **Pipeline**: the steppers a session runs through, and the streams
-  between them. Data, printed by `cesium explain`.
+  between them. Data, printed by `trio explain`.
 
 ## What a contributor sees
 
@@ -73,11 +73,11 @@ The scheduler does one thing: it keeps every clock on time.
 | autoregressive | A stepper that advances one position a step, each sampled token the next one's input. |
 | stride, lookback, first | A window stepper: every step takes `stride` new positions with `lookback` before them, starting at `first` and growing to `stride`. |
 | num_inference_steps | A denoiser: that many steps over resident state, then one output. |
-| `cuda_streams` | A worker's CUDA streams. The only other streams in cesium. |
+| `cuda_streams` | A worker's CUDA streams. The only other streams in trio. |
 
 The rest of a manifest's fields (what a batch may hold, the size of a
 page, what a step emits, the slots a stepper keeps) are in
-`python/cesium/stepper.py`, each with what it means: the table above is
+`python/trio_engine/stepper.py`, each with what it means: the table above is
 the words, not the fields.
 
 How a stepper advances is its own to say, once, in its manifest; a
@@ -129,7 +129,7 @@ engine.close(call, "flow.pcm")  # a caller has heard enough: nothing more of the
 engine.truncate(session, "lm.text", at=pos)  # taken back, to be said again: the codec behind it rolls back too
 ```
 
-And a pipeline prints as what it is (`Engine.explain`; `cesium explain`
+And a pipeline prints as what it is (`Engine.explain`; `trio explain`
 prints the wiring without a model loaded):
 
 ```

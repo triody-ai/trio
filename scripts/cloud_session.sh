@@ -5,14 +5,14 @@
 [ "${CLAUDE_CODE_REMOTE:-}" = true ] || exit 0
 set -euo pipefail
 
-VENV=${CESIUM_VENV:-/opt/cesium-venv}
+VENV=${TRIO_VENV:-/opt/trio-venv}
 cd "$CLAUDE_PROJECT_DIR"
 
 [ -x "$VENV/bin/python" ] || uv venv --seed --python 3.12 "$VENV"
 ln -sfn "$VENV" .venv
 
 # A resumed session already has the core; rebuilding it after a change in core/ is maturin develop's job.
-if ! "$VENV/bin/python" -c "import cesium._core, xdist" 2>/dev/null; then
+if ! "$VENV/bin/python" -c "import trio_engine._core, xdist" 2>/dev/null; then
     (. "$VENV/bin/activate" && scripts/dev_setup.sh --cpu && pre-commit install)
 fi
 

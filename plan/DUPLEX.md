@@ -48,7 +48,7 @@ def minicpm_o(perceive="perceive", lm="omni", speech="speech", flow="flow") -> P
     return p
 ```
 
-`cesium explain` 打印出来应该是：
+`trio explain` 打印出来应该是：
 
 ```
 inputs    mic, cam
@@ -183,8 +183,8 @@ composable graph 加 Stage–Process–GPU：
 6. **人设前缀共享的是页。** 同一音色、同一人设的会话共享 KV 页本身，不是缓存字节
    再重算。
 7. **没有第二个栈。** vLLM-Omni 的 duplex 继承 turn-based，每个模型一个 plugin；
-   SGLang-Omni 每个模型一个 session variant。这里全双工是「输入流不关」，`cesium serve`
-   同一条命令，`cesium explain` 打印同一种图。
+   SGLang-Omni 每个模型一个 session variant。这里全双工是「输入流不关」，`trio serve`
+   同一条命令，`trio explain` 打印同一种图。
 
 第 2 条是单卡就能演示的：两种会话同时跑，PersonaPlex 的帧 p99 不因为 MiniCPM-o
 会话加入而变。
@@ -193,7 +193,7 @@ composable graph 加 Stage–Process–GPU：
 
 全部是推的，没上过机。第一个上机要验的就是它。
 
-| | vLLM-Omni 今天 | SGLang-Omni 今天 | cesium 上限 [估] |
+| | vLLM-Omni 今天 | SGLang-Omni 今天 | trio 上限 [估] |
 |---|---|---|---|
 | PersonaPlex，一张 H100，零迟到 | 默认 2 路；社区 PR 测到 8 路 p99 约 150 ms；KV 分区够 11 路 | 默认 1 路，Mimi 编码一次一路 | 显存限 40 路（4 分钟上下文），2 分钟上下文 80 路；算力限约 100 路 |
 | MiniCPM-o，一张 H200 | 没公布 | 8 路，平均响应 2.59 s | 20 到 35 路 |
@@ -234,7 +234,7 @@ stepper 有 CUDA graph 和融合 kernel，还没写；80 ms 声学延迟是模�
 ## 服务
 
 `/v1/realtime`，OpenAI Realtime 协议，WebSocket。两个模型同一端点，pipeline 从 checkpoint
-的 `model_type` 推出来，和 `DECODERS` 选 stepper 一样；`cesium serve nvidia/personaplex-7b-v1`
+的 `model_type` 推出来，和 `DECODERS` 选 stepper 一样；`trio serve nvidia/personaplex-7b-v1`
 不带任何 pipeline 参数就是全双工。`input_audio_buffer.append` 的 PCM 直接 `append` 到 `mic`；摄像头帧用一个扩展事件
 `append` 到 `cam`，带它在音频时间线上的位置；`response.output_audio.delta` 从 `pcm`
 读，`response.output_audio_transcript.delta` 从 `text` 读；`response.cancel` 是

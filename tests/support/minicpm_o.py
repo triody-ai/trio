@@ -9,7 +9,7 @@ as the vendor's `decode_mode="greedy"` does for the backbone.
 It departs from the vendor in one place, on purpose.  A unit that ends a turn and then listens
 (`... <|turn_eos|> <|listen|>`) is, to the vendor's loop, a unit that listened: its words are never spoken, and
 the speech decoder is left in the turn that is over, so the turn's last sound waits in a buffer for the next
-turn.  Here, as in cesium, a turn that ends is spoken to its end and ends for the speech decoder too.
+turn.  Here, as in trio, a turn that ends is spoken to its end and ends for the speech decoder too.
 """
 
 import json

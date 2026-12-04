@@ -4,10 +4,10 @@ from dataclasses import asdict
 from types import SimpleNamespace
 
 import pytest
-from cesium._core import PyScheduler
+from trio_engine._core import PyScheduler
 
-from cesium.recipe import START
-from cesium.stepper import Manifest
+from trio_engine.recipe import START
+from trio_engine.stepper import Manifest
 
 MB = 1 << 20
 KNOBS = START.knobs("any")  # the knobs a model starts from: these tests are of the core, not of a recipe

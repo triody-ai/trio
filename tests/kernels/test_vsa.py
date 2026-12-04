@@ -1,15 +1,15 @@
 """Video sparse attention against FastVideo's backend (`video_sparse_attn_h3.py`), ported here as it is written:
 its tile geometry, its padded tile buffers, its pooling and block mask, and its fine and compressed attention.
-cesium lays the sequence out in tiles once and never pads; each must still give FastVideo's answer."""
+trio lays the sequence out in tiles once and never pads; each must still give FastVideo's answer."""
 
 import math
 
 import pytest
 import torch
 
-from cesium.kernels import reference
-from cesium.models import vsa
 from support.vsa import fastvideo_geometry, fastvideo_vsa
+from trio_engine.kernels import reference
+from trio_engine.models import vsa
 
 #: Text and audio runs, then a video grid partial along every axis.
 SEGMENTS = (70, 13, (6, 5, 7))
@@ -39,7 +39,7 @@ def test_the_tiles_are_fastvideo_s(segments):
 
 @pytest.mark.parametrize("sparsity", [0.75, 0.0])
 def test_vsa_is_fastvideo_s_backend(sparsity):
-    """cesium's VSA on the rows in tiles, through the reference kernels, is FastVideo's on the packed rows: the same
+    """trio's VSA on the rows in tiles, through the reference kernels, is FastVideo's on the packed rows: the same
     pooled scores, the same picks, the same fine and compressed attention."""
     g = torch.Generator().manual_seed(0)
     S = 70 + 13 + 6 * 5 * 7

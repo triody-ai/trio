@@ -1,6 +1,6 @@
 # Playground
 
-The playground is a cesium server tried from a browser. It is a program of
+The playground is a trio server tried from a browser. It is a program of
 its own, beside the server and not inside it: it serves the pages and
 passes what they ask to the server over HTTP and WebSocket, as any client
 would. So what a page shows is what the API gives a stranger, and a
@@ -10,23 +10,23 @@ It is in the repository, not in the wheel:
 
 ```bash
 git clone https://github.com/justkyriecai/cesium && cd cesium
-pip install -r playground/requirements.txt    # only where cesium is not installed
+pip install -r playground/requirements.txt    # only where trio is not installed
 ```
 
 What it imports (`starlette`, `uvicorn`, `httpx`, `websockets`) an
-environment with `cesium-engine` already has; the file is for a machine
+environment with `trio-engine` already has; the file is for a machine
 that runs the playground alone, against a server somewhere else.
 
 ## Start it
 
-With a server up (`cesium serve <model>`), in another terminal:
+With a server up (`trio serve <model>`), in another terminal:
 
 ```bash
 python playground/app.py --api-base http://localhost:8000
 ```
 
 ```text
-  cesium playground
+  trio playground
 
   open     http://localhost:7860
   server   http://localhost:8000
@@ -41,8 +41,8 @@ playground/start.sh Qwen/Qwen2.5-0.5B-Instruct
 
 | Argument | Default | |
 |---|---|---|
-| `--api-base` | `$CESIUM_API_BASE`, or `http://localhost:8000` | The server. It may be on another machine. |
-| `--api-key` | `$CESIUM_API_KEY` | The server's key, if it was started with one (`cesium serve --api-key`). The playground carries it; the pages never have it. |
+| `--api-base` | `$TRIO_API_BASE`, or `http://localhost:8000` | The server. It may be on another machine. |
+| `--api-key` | `$TRIO_API_KEY` | The server's key, if it was started with one (`trio serve --api-key`). The playground carries it; the pages never have it. |
 | `--ice-server` | `stun:stun.cloudflare.com:3478` | A STUN server a page's call over WebRTC finds its own public address through; may be given again. |
 | `--host` | `127.0.0.1` | The address the pages are served on. |
 | `--port` | `7860` | |
@@ -87,7 +87,7 @@ both sides, and both are ringed.
 **On time** is yours to say. Under the discs is where every delay of
 the last 30 seconds fell, and a line: what fell within the line is on
 time. The line starts at one frame of audio, 80 ms, which is the
-benchmark's (`cesium bench`), and has a mark at each delay people are
+benchmark's (`trio bench`), and has a mark at each delay people are
 known to notice:
 
 | Line | |

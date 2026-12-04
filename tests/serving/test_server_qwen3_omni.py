@@ -8,13 +8,13 @@ import torch
 from starlette.testclient import TestClient
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from cesium import pipeline
-from cesium.api import create_app
-from cesium.engine import Engine, chunk_for
-from cesium.models.qwen3_omni import Code2Wav, Talker, Thinker
-from cesium.recipe import START
-from cesium.server import Server
 from support.qwen3_omni import ASSISTANT, EOS, IM_END, IM_START, NEWLINE, SPEAKERS, SYSTEM, USER, chat, make
+from trio_engine import pipeline
+from trio_engine.api import create_app
+from trio_engine.engine import Engine, chunk_for
+from trio_engine.models.qwen3_omni import Code2Wav, Talker, Thinker
+from trio_engine.recipe import START
+from trio_engine.server import Server
 
 MB = 1 << 20
 TEMPLATE = (

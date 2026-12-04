@@ -1,4 +1,4 @@
-"""Calls over /v1/realtime, on a server as `cesium serve` makes one: a tiny random PersonaPlex, and in place of
+"""Calls over /v1/realtime, on a server as `trio serve` makes one: a tiny random PersonaPlex, and in place of
 Mimi's two ends, which need its weights, a codec that does no math (a frame of microphone is eight codes, eight
 codes are a frame of silence).  What is under test is the server: who is let in, what a call is told."""
 
@@ -10,13 +10,13 @@ from starlette.websockets import WebSocketDisconnect
 
 pytest.importorskip("moshi")
 
-from cesium.calls import Duplex
-from cesium.front import REFUSALS
-from cesium.models import moshi as pp
-from cesium.pipeline import Pipeline
-from cesium.server import ENDS
 from support.calls import FRAME, emptied, server_of
 from support.serving import session_log
+from trio_engine.calls import Duplex
+from trio_engine.front import REFUSALS
+from trio_engine.models import moshi as pp
+from trio_engine.pipeline import Pipeline
+from trio_engine.server import ENDS
 
 MB = 1 << 20
 PERIOD = pp.FRAME / pp.SAMPLE_RATE
@@ -244,7 +244,7 @@ def test_a_line_is_picked_up_when_its_prompt_is_read(calls, monkeypatch):
     """A caller is told the line is up (`session.updated`) once the model has read the call's prompt, and not
     before: what it says from then is answered from the first frame.  A server that does not find the time
     within what a line may ring refuses the call after all, as it refuses at the door."""
-    import cesium.server as serving
+    import trio_engine.server as serving
 
     client, server = calls
     with client.websocket_connect("/v1/realtime") as ws:
@@ -316,7 +316,7 @@ def test_a_call_lasts_as_long_as_a_call_may(impatient):
 
 
 def test_moshi_answers_a_call_as_its_checkpoint_is(tmp_path, monkeypatch):
-    """kyutai's Moshi, served as `cesium serve kyutai/moshiko-pytorch-bf16` serves it: the line says the model takes
+    """kyutai's Moshi, served as `trio serve kyutai/moshiko-pytorch-bf16` serves it: the line says the model takes
     no role and has one voice, the checkpoint's; a call that says who it is is refused out loud and the line stays
     up, and one that says nothing is picked up at once (there is no prompt to read) and answered frame for frame."""
     from support.calls import Heard, Said

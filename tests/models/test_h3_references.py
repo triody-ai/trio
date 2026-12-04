@@ -4,11 +4,11 @@ import numpy as np
 import pytest
 import torch
 
-from cesium.engine import Engine
-from cesium.models import h3
-from cesium.pipeline import Pipeline
-from cesium.recipe import START
 from support.h3 import IMAGE, LAYER, MB, PROMPT
+from trio_engine.engine import Engine
+from trio_engine.models import h3
+from trio_engine.pipeline import Pipeline
+from trio_engine.recipe import START
 
 diffusers = pytest.importorskip("diffusers")
 transformers = pytest.importorskip("transformers")
@@ -60,7 +60,7 @@ def test_the_ref2va_presentation_is_diffusers(h3_checkpoint):
     after its time; the prompt: against MiniMaxH3Ref2VATextEncoderStep's own, on our tokenizer."""
     from diffusers.modular_pipelines.minimax_h3.encoders import MiniMaxH3Ref2VATextEncoderStep as Step
 
-    from cesium.tokenizer import Tokenizer
+    from trio_engine.tokenizer import Tokenizer
 
     root, _ = h3_checkpoint
     request = h3.Requests(root).make(PROMPT, 7, frames=124, size=(32, 64), references=reference_trio())

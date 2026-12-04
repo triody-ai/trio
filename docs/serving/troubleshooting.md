@@ -1,7 +1,7 @@
 # When it does not work
 
-What cesium says when it cannot do what was asked, and what to do. An
-error that starts with `cesium:` is the command line's own, said in
+What trio says when it cannot do what was asked, and what to do. An
+error that starts with `trio:` is the command line's own, said in
 place of a traceback: most come before the server is up. The rest come
 from a running server.
 
@@ -32,37 +32,37 @@ the directory:
 
 ```bash
 hf download Qwen/Qwen2.5-0.5B-Instruct --local-dir ./qwen
-cesium serve ./qwen
+trio serve ./qwen
 ```
 
 A model already in the cache is served from it without a network.
 
-### `cesium does not know how to serve <model> (its model_type is ...)`
+### `trio does not know how to serve <model> (its model_type is ...)`
 
-cesium tells what a checkpoint is from a file only its layout has, the
+trio tells what a checkpoint is from a file only its layout has, the
 `model_type` in its `config.json`, or its name, and this one matched
-nothing. The message ends with the table of what cesium serves.
+nothing. The message ends with the table of what trio serves.
 
 - If it is a fine-tune of a model in the table under a name of its own,
-  say which: `cesium serve ./my-voice --pipeline orpheus`.
-- If its architecture is not in the table, cesium has no stepper for it.
+  say which: `trio serve ./my-voice --pipeline orpheus`.
+- If its architecture is not in the table, trio has no stepper for it.
 - `facebook/DiT-XL-2-256` itself holds pickled weights and is not served
-  as it is: `cesium serve` says the two commands that convert it and serve
+  as it is: `trio serve` says the two commands that convert it and serve
   what they wrote.
 
-### `the <pipeline> pipeline needs <module>: pip install 'cesium-engine[<extra>]'`
+### `the <pipeline> pipeline needs <module>: pip install 'trio-engine[<extra>]'`
 
-Some models need a package cesium alone does not install. Run the command
+Some models need a package trio alone does not install. Run the command
 the message gives:
 
 | Model | Extra |
 |---|---|
-| PersonaPlex | `pip install 'cesium-engine[duplex]'` |
-| MiniCPM-o | `pip install 'cesium-engine[minicpm-o]'` |
-| Qwen3-Omni, Qwen2.5-Omni | `pip install 'cesium-engine[omni]'` |
-| Orpheus | `pip install 'cesium-engine[tts]'` |
-| DiT | `pip install 'cesium-engine[dit]'` |
-| MiniMax-H3 | `pip install 'cesium-engine[h3]'` |
+| PersonaPlex | `pip install 'trio-engine[duplex]'` |
+| MiniCPM-o | `pip install 'trio-engine[minicpm-o]'` |
+| Qwen3-Omni, Qwen2.5-Omni | `pip install 'trio-engine[omni]'` |
+| Orpheus | `pip install 'trio-engine[tts]'` |
+| DiT | `pip install 'trio-engine[dit]'` |
+| MiniMax-H3 | `pip install 'trio-engine[h3]'` |
 
 ### `N GiB of weights do not fit what is left of cuda:0's arena (M GiB in all)`
 
@@ -73,7 +73,7 @@ more of the device ([Memory](deploy.md#memory):
 `--gpu-memory-utilization 0.95`, or for two devices `0.9,0.9`), or give
 the model a second device where it spreads over two
 ([Devices](deploy.md#devices): Qwen3-Omni does). Failing both, use a
-larger card: cesium does not quantize a model to make it fit, and does
+larger card: trio does not quantize a model to make it fit, and does
 not split one language model over devices.
 
 ### `CUDA out of memory` while starting
@@ -99,8 +99,8 @@ more, or give the arena less.
 
 ### It started on `cpu`, or on `mps`
 
-The first line cesium prints says where the model is going:
-`cesium: <model> as llm on cpu`. Without CUDA it falls back to Apple's
+The first line trio prints says where the model is going:
+`trio: <model> as llm on cpu`. Without CUDA it falls back to Apple's
 MPS, then to the CPU. On a machine with a GPU this means torch cannot see
 it:
 
@@ -125,7 +125,7 @@ machine and needs a C compiler to do it (`gcc` or `clang`). To rule the kernels 
 on the torch references:
 
 ```bash
-CESIUM_REFERENCE_KERNELS=1 cesium serve <model>
+TRIO_REFERENCE_KERNELS=1 trio serve <model>
 ```
 
 ## Requests
@@ -153,7 +153,7 @@ A spoken answer cannot be cut at a string: by the time the string is
 seen, the words before it are already being said. Drop `stop`, or ask for
 text alone.
 
-### ``this server makes t2va and fl2va; ref2va is served by `cesium serve --ref2va` ``
+### ``this server makes t2va and fl2va; ref2va is served by `trio serve --ref2va` ``
 
 MiniMax-H3's reference task has a transformer of its own. A server makes
 one or the other.
@@ -183,7 +183,7 @@ Frames are late: the machine is past what it holds on time. Measure it,
 and serve fewer calls (`--sessions`):
 
 ```bash
-cesium bench personaplex --url http://localhost:8000
+trio bench personaplex --url http://localhost:8000
 ```
 
 The steppers' Python needs CPU cores beside the GPU. A container short of
@@ -226,6 +226,6 @@ audio to ride out.
 
 ## Asking for help
 
-Say what you ran, the first line cesium printed (`cesium: <model> as
+Say what you ran, the first line trio printed (`trio: <model> as
 <pipeline> on <devices>`), and the whole message. Issues are at
 <https://github.com/justkyriecai/cesium/issues>.

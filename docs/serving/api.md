@@ -52,7 +52,7 @@ A request with nothing wrong with it may still find the server unable to
 take it. That is a 503, before a byte of an answer, streamed or not:
 
 ```json
-{"error": {"message": "the server holds as many sessions as it was told to, and all are taken (cesium serve --sessions)",
+{"error": {"message": "the server holds as many sessions as it was told to, and all are taken (trio serve --sessions)",
            "type": "server_error", "code": "sessions"}}
 ```
 
@@ -128,14 +128,14 @@ under it.
 
 ```json
 {"object": "list", "data": [{
-  "id": "Qwen/Qwen2.5-Omni-3B", "object": "model", "owned_by": "cesium",
+  "id": "Qwen/Qwen2.5-Omni-3B", "object": "model", "owned_by": "trio",
   "pipelines": ["text", "omni"], "inputs": ["text", "audio", "image"],
   "voices": ["Chelsie", "Ethan"]}]}
 ```
 
 | Field | |
 |---|---|
-| `id` | The model as it was given to `cesium serve`. A MiniMax-H3 server says `MiniMaxAI/MiniMax-H3`, whatever it was given. |
+| `id` | The model as it was given to `trio serve`. A MiniMax-H3 server says `MiniMaxAI/MiniMax-H3`, whatever it was given. |
 | `pipelines` | What the server makes: `text` (chat and completions), `omni` (spoken answers), `speech` (`/v1/audio/speech`), `image`, `video`, `realtime`. |
 | `inputs` | What a chat message may carry: `text`, and `audio` and `image` for Qwen2.5-Omni. Empty on a server that takes no chat (images, calls). A MiniMax-H3 server says `text` and `image`: a video's prompt and its keyframes. |
 | `voices` | The voices a spoken answer or a call may ask for. Empty when the model has no list. |
@@ -318,7 +318,7 @@ Refused (400), as `{"error": {"message": ...}}`: `a video needs a
 prompt`; seconds outside 5 to 15; a size the model does not make; `n is 1
 to 8 draws, not N`; `a video has keyframes (fl2va) or references
 (ref2va), not both`; ``this server makes t2va and fl2va; ref2va is served
-by `cesium serve --ref2va` ``; `this server makes ref2va: give
+by `trio serve --ref2va` ``; `this server makes ref2va: give
 references`; references the model does not take; a picture that cannot
 be read.
 
@@ -430,7 +430,7 @@ the same line may open another with another `session.update`.
 | `session.updated` | The line is picked up: the model has read who it is, and what the caller says from now is answered from its first frame. `session.id` and `session.voice`. It comes as soon as that is so, a few tens of milliseconds on a server with room, and a caller speaks after it, not before. A server that has not found the time in five seconds refuses the call after all (`late`, 1013). Later ones tell the call where it stands, below. |
 | `response.output_audio.delta` | `delta`: the model's speech. PersonaPlex: a frame for every frame of microphone, whether or not the model is talking. MiniCPM-o: what it says when it speaks, and nothing while it listens. |
 | `response.output_audio_transcript.delta` | `delta`: a piece of what the model is saying, as text. |
-| `cesium.unit.done` | MiniCPM-o: `unit`, a second of the microphone (counted from where `session.audio_start_ms` puts the call's audio) that the model has answered, by speaking or by choosing to listen. What a client times the server by while the model says nothing; SGLang-Omni's `sglang.unit.done` is the same. |
+| `trio.unit.done` | MiniCPM-o: `unit`, a second of the microphone (counted from where `session.audio_start_ms` puts the call's audio) that the model has answered, by speaking or by choosing to listen. What a client times the server by while the model says nothing; SGLang-Omni's `sglang.unit.done` is the same. |
 | `response.cancelled` | The answer to `response.cancel`: the turn was cut. The call goes on. |
 | `error` | Below. |
 | `response.done` | The call is over. |
@@ -565,7 +565,7 @@ TCP proxy, a node behind a login node, a machine behind a firewall that
 lets only TCP in. Name it when the server starts:
 
 ```bash
-cesium serve nvidia/personaplex-7b-v1 --ice-server 'turn:USER:PASS@relay.example.com:3478?transport=tcp'
+trio serve nvidia/personaplex-7b-v1 --ice-server 'turn:USER:PASS@relay.example.com:3478?transport=tcp'
 ```
 
 The server reaches the relay over TCP, which between two data centers

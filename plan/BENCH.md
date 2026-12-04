@@ -43,7 +43,7 @@ workload 里，不在记录里：同一份记录可以对着不同的时钟读�
 
 ## 两种读法
 
-**新的**，用 cesium 自己的词：
+**新的**，用 trio 自己的词：
 
 | 读数 | 定义 |
 |---|---|
@@ -62,7 +62,7 @@ workload 里，不在记录里：同一份记录可以对着不同的时钟读�
 | RTF | 生成用时 / 音频时长 |
 | 首音 | 音频流位置 0 的 `t` |
 
-旧指标不删。它们是旧世界到新世界的桥：别人拿自己的工具对着 cesium 跑，数字要对得
+旧指标不删。它们是旧世界到新世界的桥：别人拿自己的工具对着 trio 跑，数字要对得
 上。定义照抄 vLLM 而不是自己写，因为这些名字本来就不通用（AIPerf 的 ITL 是 vLLM
 的 TPOT，GuideLLM 的 TPOT 含首 token），再多一套只会更乱。
 
@@ -147,7 +147,7 @@ workload 里，不在记录里：同一份记录可以对着不同的时钟读�
 
 以「把某个模型的首音降下来」为例：
 
-1. `cesium bench <pipeline>`：得到数和归因表。
+1. `trio bench <pipeline>`：得到数和归因表。
 2. 归因表说是哪一层，去那一层。
 3. 在那一层迭代，用那一层的 oracle 和尺子。调度和页这两层不要 GPU。
 4. 把新的单步代价或新的策略放进回放，得到预计的容量；在 GPU 上跑一次确认。
@@ -160,7 +160,7 @@ workload 里，不在记录里：同一份记录可以对着不同的时钟读�
 ## 第一眼
 
 - README 首屏一个数，和复现它的那一条命令。
-- 入口只有一个：`cesium bench <pipeline>`，和 `cesium explain` 并列，零配置。
+- 入口只有一个：`trio bench <pipeline>`，和 `trio explain` 并列，零配置。
 - 输出先是一行（模型、硬件、容量），再是归因表，再是旧指标。
 - 结果是一个 JSON：记录、读数、workload 的哈希、commit、硬件、引擎的配置。同一
   个格式，谁跑的都能并排比。
@@ -183,7 +183,7 @@ workload 里，不在记录里：同一份记录可以对着不同的时钟读�
 
 ## 顺序
 
-1. 记录的格式和两种读法，`cesium bench`，四个脚本并进来。
+1. 记录的格式和两种读法，`trio bench`，四个脚本并进来。
 2. 采样按 session 播种，小模型上的调度不变性测试。
 3. 归因，和「各段之和等于迟到」的测试。
 4. 调度器回放。
@@ -198,18 +198,18 @@ workload 里，不在记录里：同一份记录可以对着不同的时钟读�
 
 | 顺序 | 在哪 | 状态 |
 |---|---|---|
-| 1 记录、两种读法、`cesium bench` | `cesium/bench/ruler.py`、`workload.py`、`client.py`、`local.py` | 有。`bench/load.py`、`bench/pipelines.py` 并进了 client，云上的对比脚本改用它（没在云上重跑过）。`pipelines.py image` 成了 `image` workload（一张图是一个位置）。`bench/h3/` 的两个场景还在进程里驱动引擎（它们演示的是客户端交给调度器的 deadline，`/v1/videos` 还不带），但「迟到」读的是尺子的定义，不再自己定 |
-| 2 采样按 session 播种 | `cesium/batch.py` 的 `uniform`：一次抽样由（session、位置、第几次）命名，没有状态 | 有，`tests/test_bench.py` 守着 |
-| 3 归因 | `cesium/journal.py` 记，`cesium/bench/explain.py` 读 | 有。三栏：等输入（上游各节点用掉的）、等调度、在算；后两栏之和等于总时间 |
-| 4 回放 | `cesium/bench/replay.py` | 有。节点之间传页的 pipeline（thinker 给 talker 的向量）也能回放，小的 qwen-omni 上逐位置对得上 |
-| 5 组合误差 | `ruler.composition_error`，`cesium bench` 每次都报 | 有 |
+| 1 记录、两种读法、`trio bench` | `trio_engine/bench/ruler.py`、`workload.py`、`client.py`、`local.py` | 有。`bench/load.py`、`bench/pipelines.py` 并进了 client，云上的对比脚本改用它（没在云上重跑过）。`pipelines.py image` 成了 `image` workload（一张图是一个位置）。`bench/h3/` 的两个场景还在进程里驱动引擎（它们演示的是客户端交给调度器的 deadline，`/v1/videos` 还不带），但「迟到」读的是尺子的定义，不再自己定 |
+| 2 采样按 session 播种 | `trio_engine/batch.py` 的 `uniform`：一次抽样由（session、位置、第几次）命名，没有状态 | 有，`tests/test_bench.py` 守着 |
+| 3 归因 | `trio_engine/journal.py` 记，`trio_engine/bench/explain.py` 读 | 有。三栏：等输入（上游各节点用掉的）、等调度、在算；后两栏之和等于总时间 |
+| 4 回放 | `trio_engine/bench/replay.py` | 有。节点之间传页的 pipeline（thinker 给 talker 的向量）也能回放，小的 qwen-omni 上逐位置对得上 |
+| 5 组合误差 | `ruler.composition_error`，`trio bench` 每次都报 | 有 |
 | 6 缓存打散、重复输入的审计 | `Workload.sessions`、`local.audit` | 有 |
-| 7 `--repeats` | `cesium bench --repeats N` | 有 |
+| 7 `--repeats` | `trio bench --repeats N` | 有 |
 | 8 截断、全双工的两个读数 | `workloads/barge-in.json`、`workloads/call.json`、`client.call`、`ruler.response_delay`、`ruler.stop_delay` | 有。通话走 `/v1/realtime`，截断是话筒停下、线不挂，停止延迟由客户端读。HTTP 的截断是断开连接，客户端读到 0，引擎多跑了多久由 journal 报（`explain.stopping`）。模型每帧都出声，静音也是一帧，所以响应延迟读的是话筒停下之后第一帧有声的（客户端按幅度分，`voice` 流）。两个读数都只对着假的 realtime 服务器测过：话筒喂的是底噪不是人声，真模型上要换成一段录音 |
 
-尺子在 `python/cesium/bench/` 而不是仓库根的 `bench/`：`cesium bench` 要能从装好的包里
+尺子在 `python/trio_engine/bench/` 而不是仓库根的 `bench/`：`trio bench` 要能从装好的包里
 跑。`ruler`、`workload`、`client` 三个文件不 import 引擎，有测试守着；它们可以整个
-目录拷去量别的引擎（`python -m cesium.bench.client --url ...`）。
+目录拷去量别的引擎（`python -m trio_engine.bench.client --url ...`）。
 
 ## 不做
 

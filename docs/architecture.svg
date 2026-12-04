@@ -78,8 +78,8 @@
   <!-- divider -->
   <line x1="730" y1="30" x2="730" y2="590" stroke="#dee2e6" stroke-width="1.5" stroke-dasharray="6 6"/>
 
-  <!-- ======================= RIGHT: cesium ======================= -->
-  <text x="770" y="44" font-size="17" font-weight="700">cesium</text>
+  <!-- ======================= RIGHT: trio ======================= -->
+  <text x="770" y="44" font-size="17" font-weight="700">trio</text>
   <text x="770" y="64" fill="#868e96">one graph, one scheduler, one arena per GPU</text>
 
   <!-- streams with clocks, left to right -->

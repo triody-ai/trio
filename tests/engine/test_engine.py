@@ -9,10 +9,10 @@ from dataclasses import replace
 import pytest
 import torch
 
-from cesium import pipeline
-from cesium.engine import Clock, Engine, Refused
-from cesium.recipe import START
-from cesium.stepper import Binding, Manifest, Stepper
+from trio_engine import pipeline
+from trio_engine.engine import Clock, Engine, Refused
+from trio_engine.recipe import START
+from trio_engine.stepper import Binding, Manifest, Stepper
 
 MB = 1 << 20
 
@@ -429,12 +429,12 @@ def test_a_failing_stepper_fails_only_its_requests():
 def test_a_stepper_that_takes_the_device_breaks_the_engine(monkeypatch):
     """A step that fails and leaves the device able to run nothing more fails every step after it: the engine
     is broken, and opens nothing, rather than let calls in to fail."""
-    import cesium.engine
+    import trio_engine.engine
 
     engine = Engine(START, "cpu", memory=8 * MB)
     engine.add(Counter())
     engine.add(Broken())
-    monkeypatch.setattr(cesium.engine, "_lost", lambda devices: "cuda:0 can run nothing more: an illegal address")
+    monkeypatch.setattr(trio_engine.engine, "_lost", lambda devices: "cuda:0 can run nothing more: an illegal address")
     events = []
     engine.open(
         pipeline.llm("broken"),
@@ -452,10 +452,10 @@ def test_a_stepper_that_takes_the_device_breaks_the_engine(monkeypatch):
 
 FAULT = """
 import torch
-from cesium import pipeline
-from cesium.engine import Engine
-from cesium.recipe import START
-from cesium.stepper import Manifest, Stepper
+from trio_engine import pipeline
+from trio_engine.engine import Engine
+from trio_engine.recipe import START
+from trio_engine.stepper import Manifest, Stepper
 
 class Fault(Stepper):
     manifest = Manifest(name="fault", autoregressive=True, max_num_batched_tokens=8, max_batch_size=4,

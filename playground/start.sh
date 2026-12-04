@@ -1,16 +1,16 @@
 #!/bin/bash
 # A server and its playground, in one command; Ctrl-C stops both.
 #
-#     playground/start.sh nvidia/personaplex-7b-v1 [any other argument of `cesium serve`]
+#     playground/start.sh nvidia/personaplex-7b-v1 [any other argument of `trio serve`]
 #
 # PORT is the server's (8000), PLAYGROUND_PORT the pages' (7860).
 set -euo pipefail
-[ $# -ge 1 ] || { echo "usage: $0 <model> [cesium serve arguments]" >&2; exit 2; }
+[ $# -ge 1 ] || { echo "usage: $0 <model> [trio serve arguments]" >&2; exit 2; }
 PORT=${PORT:-8000}
 PLAYGROUND_PORT=${PLAYGROUND_PORT:-7860}
 here=$(cd "$(dirname "$0")" && pwd)
 
-cesium serve "$@" --port "$PORT" &
+trio serve "$@" --port "$PORT" &
 server=$!
 trap 'kill $server 2>/dev/null; wait $server 2>/dev/null' EXIT
 

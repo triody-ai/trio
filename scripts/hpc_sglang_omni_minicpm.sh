@@ -5,7 +5,7 @@
 #PBS -o /scratch/kyriecai/jobs/
 #PBS -l select=1:ngpus=1:gpu_model=H200
 #PBS -l walltime=02:00:00
-# How many full-duplex MiniCPM-o 4.5 calls SGLang-Omni keeps on time on one H200: the baseline cesium is held to.
+# How many full-duplex MiniCPM-o 4.5 calls SGLang-Omni keeps on time on one H200: the baseline trio is held to.
 # On NUS Hopper (PBS, no root, Python and CUDA from the site's PyTorch container), from the repository root:
 #
 #   bash scripts/hpc_sglang_omni_minicpm.sh install                    # login node: the pinned commit, a venv of its own
@@ -21,7 +21,7 @@
 # A server is not driven past the level at which a quarter of its units are late: it has shown where it stops.
 set -u
 S=${SCRATCH:-/scratch/kyriecai}
-repo=${CESIUM:-${PBS_O_WORKDIR:-$(cd "$(dirname "$0")/.." && pwd)}}
+repo=${TRIO:-${PBS_O_WORKDIR:-$(cd "$(dirname "$0")/.." && pwd)}}
 img=${IMAGE:-/app1/common/singularity-img/hopper/pytorch/pytorch_2.8.0_cuda_13.0.sif}
 export SRC=$S/src/sglang-omni VENV=$S/venvs/sglang-omni
 export COMMIT=ae65c7c55a47af852f39dda91329f8b78978ccb5                # sgl-project/sglang-omni, main of 2026-11-24

@@ -1,0 +1,43 @@
+# How hibiki-zero is served on h200: trio serve reads this, trio tune writes it.
+model = "hibiki-zero"
+card = "h200"
+sessions = 141
+
+[tuned]
+by = "goodcall"
+on = "2026-12-04"
+held = 141
+erlangs = 101.0
+slo = "99% of calls good, p99 within F + 75 ms (F 27.6 ms)"
+commit = "25f8f4c"
+runs = "bench/results/goodcall/hibiki-zero.txt"
+
+[steppers."mimi_enc"]
+release = "hold"
+guard_ms = "measured"
+samples = 256
+least = 16
+quantile = 0.99
+forget = 0.995
+clamp = 2.0
+settle = 0.1
+
+[steppers."hibiki"]
+release = "hold"
+guard_ms = "measured"
+samples = 256
+least = 16
+quantile = 0.99
+forget = 0.995
+clamp = 2.0
+settle = 0.1
+
+[steppers."mimi_dec"]
+release = "hold"
+guard_ms = "measured"
+samples = 256
+least = 16
+quantile = 0.99
+forget = 0.995
+clamp = 2.0
+settle = 0.1

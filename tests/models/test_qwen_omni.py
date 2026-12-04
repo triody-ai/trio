@@ -5,10 +5,6 @@ import json
 import pytest
 import torch
 
-from cesium import pipeline
-from cesium.engine import Engine, chunk_for
-from cesium.models.qwen_omni import Chunk, Encoder, Talker, Thinker, Token2Wav, behind, positions
-from cesium.recipe import START
 from support.qwen_omni import (
     AUDIO,
     AUDIO_BOS,
@@ -21,6 +17,10 @@ from support.qwen_omni import (
     VISION_EOS,
     make,
 )
+from trio_engine import pipeline
+from trio_engine.engine import Engine, chunk_for
+from trio_engine.models.qwen_omni import Chunk, Encoder, Talker, Thinker, Token2Wav, behind, positions
+from trio_engine.recipe import START
 
 transformers = pytest.importorskip("transformers")
 
@@ -86,7 +86,7 @@ def hf_run(model, prompt, thinker_new, talker_new, eos=255, audio=None, image=No
     return text[0, len(prompt) :].tolist(), wav.cpu()
 
 
-def cesium_run(
+def trio_run(
     path,
     prompt,
     thinker_new,
@@ -138,11 +138,11 @@ def cesium_run(
     text = [e[5][1][0] for e in events if e[0] == "output" and e[2] == "thinker.text"]
     pcm = b"".join(e[5][1] for e in events if e[0] == "output" and e[2] == "token2wav.audio")
     assert events[-1][0] == "finished", events[-1]
-    cesium_run.codes = [e[5][1][0] for e in events if e[0] == "output" and e[2] == "talker.codes"]
+    trio_run.codes = [e[5][1][0] for e in events if e[0] == "output" and e[2] == "talker.codes"]
     return text, torch.frombuffer(bytearray(pcm), dtype=torch.int16).float() / 32767
 
 
-def cesium_runs(path, prompts, thinker_new, talker_new, device="cpu", tpp=4, overlap=False, together=True):
+def trio_runs(path, prompts, thinker_new, talker_new, device="cpu", tpp=4, overlap=False, together=True):
     """Several sessions through one engine, at once or (`together` false) each over before the next is opened;
     (text, wav) per session, in order."""
     steppers = [
@@ -197,7 +197,7 @@ def test_audio_in_matches_transformers(tmp_path, samples, n):
     assert n == n_hf == element.tokens
     prompt = [5, 17, AUDIO_BOS] + [AUDIO] * n + [AUDIO_EOS, 42, 9]
     hf_text, hf_wav = hf_run(model, prompt, thinker_new=5, talker_new=6, audio=mel)
-    text, wav = cesium_run(tmp_path, prompt, thinker_new=5, talker_new=6, media=[element])
+    text, wav = trio_run(tmp_path, prompt, thinker_new=5, talker_new=6, media=[element])
     assert text == hf_text
     assert wav.numel() == hf_wav.numel() > 0
     torch.testing.assert_close(wav, hf_wav.float(), atol=2e-3, rtol=0)
@@ -234,7 +234,7 @@ def test_image_in_matches_transformers(tmp_path, max_num_batched_tokens):
     assert grid.tolist() == [[1, 4, 6]] and (element.tokens, element.grid) == (6, (2, 3))
     prompt = [5, 17, VISION_BOS] + [IMAGE] * 6 + [VISION_EOS, 42, 9]
     hf_text, hf_wav = hf_run(model, prompt, thinker_new=5, talker_new=6, image=(patches, grid))
-    text, wav = cesium_run(
+    text, wav = trio_run(
         tmp_path, prompt, thinker_new=5, talker_new=6, media=[element], max_num_batched_tokens=max_num_batched_tokens
     )
     assert text == hf_text
@@ -253,7 +253,7 @@ def test_a_clip_and_a_picture(tmp_path):
     patches, grid = picture(tmp_path, rgb)
     prompt = [5, AUDIO_BOS] + [AUDIO] * n + [AUDIO_EOS, 17, VISION_BOS] + [IMAGE] * 4 + [VISION_EOS, 42]
     hf_text, hf_wav = hf_run(model, prompt, thinker_new=5, talker_new=6, audio=mel, image=(patches, grid))
-    text, wav = cesium_run(
+    text, wav = trio_run(
         tmp_path, prompt, thinker_new=5, talker_new=6, media=[encoder.clip(clip.numpy()), encoder.image(rgb)]
     )
     assert text == hf_text
@@ -296,8 +296,8 @@ def test_requests_together_sound_as_alone(tmp_path, overlap):
     over.  The tiny vocoder is quiet, a few steps of PCM16 at its loudest: the samples are compared as they are."""
     make(tmp_path)
     prompts = [[5, 17, 42, 9, 77, 3, 100], [7, 7, 1, 90, 12]]
-    alone = cesium_runs(tmp_path, prompts, thinker_new=5, talker_new=6, together=False)
-    together = cesium_runs(tmp_path, prompts, thinker_new=5, talker_new=6, overlap=overlap)
+    alone = trio_runs(tmp_path, prompts, thinker_new=5, talker_new=6, together=False)
+    together = trio_runs(tmp_path, prompts, thinker_new=5, talker_new=6, overlap=overlap)
     for (text, wav), (text2, wav2) in zip(alone, together):
         assert text == text2
         assert wav.numel() > 0 and torch.equal(wav2, wav)
@@ -308,7 +308,7 @@ def test_text_and_audio_match_transformers(tmp_path, max_num_batched_tokens):
     model = make(tmp_path)
     prompt = [5, 17, 42, 9, 77, 3, 100]
     hf_text, hf_wav = hf_run(model, prompt, thinker_new=5, talker_new=6)
-    text, wav = cesium_run(tmp_path, prompt, thinker_new=5, talker_new=6, max_num_batched_tokens=max_num_batched_tokens)
+    text, wav = trio_run(tmp_path, prompt, thinker_new=5, talker_new=6, max_num_batched_tokens=max_num_batched_tokens)
     assert text == hf_text
     assert wav.numel() == hf_wav.numel() and wav.numel() > 0
     torch.testing.assert_close(wav, hf_wav.float(), atol=2e-3, rtol=0)
@@ -337,10 +337,10 @@ def test_chunks_are_the_whole_sequence(tmp_path, chunk, first):
     make(tmp_path)
     prompt = [5, 17, 42, 9, 77, 3, 100]
     # The tiny DiT's block is two codes; small chunks with 84 codes of context exercise many seams.
-    chunked = cesium_run(
+    chunked = trio_run(
         tmp_path, prompt, thinker_new=4, talker_new=60, eos=[], wav=NoEos(str(tmp_path), chunk=chunk, first=first)
     )[1]
-    codes = cesium_run.codes
+    codes = trio_run.codes
     wav = vocoder(tmp_path)
     mel = wav.mel([Chunk(codes, 0, len(codes), "tiny", False, wav.noise(1, 0, len(codes)))])[0]
     whole = wav.model.code2wav_bigvgan_model(mel).reshape(-1)
@@ -446,7 +446,7 @@ def test_graphs_match_transformers_on_cuda(tmp_path):
     model = make(tmp_path, head_dim=16).cuda()
     prompt = [5, 17, 42, 9, 77, 3, 100]
     hf_text, hf_wav = hf_run(model, prompt, thinker_new=6, talker_new=8)
-    text, wav = cesium_run(
+    text, wav = trio_run(
         tmp_path, prompt, thinker_new=6, talker_new=8, device="cuda", tpp=16
     )  # the kernels' smallest page
     assert text == hf_text

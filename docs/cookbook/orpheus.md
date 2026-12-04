@@ -1,7 +1,7 @@
 # Orpheus
 
 Orpheus 3B is a Llama that writes audio tokens, and SNAC is the codec that
-turns them into sound. cesium runs them as one graph: the language model,
+turns them into sound. trio runs them as one graph: the language model,
 a filter that keeps the audio tokens, and SNAC as a window over them. The
 speech is streamed as it is made, and every sample has a deadline from the
 moment playback starts.
@@ -13,20 +13,20 @@ moment playback starts.
 - **The `tts` extra**, for SNAC:
 
     ```bash
-    pip install 'cesium-engine[tts]'
+    pip install 'trio-engine[tts]'
     ```
 
 ## Serve it
 
 ```bash
-cesium serve unsloth/orpheus-3b-0.1-ft
+trio serve unsloth/orpheus-3b-0.1-ft
 ```
 
-An Orpheus checkpoint looks like any Llama, so cesium knows it by the
+An Orpheus checkpoint looks like any Llama, so trio knows it by the
 `orpheus` in its name. A fine-tune under another name needs to be told:
 
 ```bash
-cesium serve ./my-voice --pipeline orpheus
+trio serve ./my-voice --pipeline orpheus
 ```
 
 ## Use it
@@ -82,8 +82,8 @@ within a second of the request and never dry after that; measure your
 card with it:
 
 ```bash
-cesium bench orpheus --url http://localhost:8000   # against a server already running
-cesium bench orpheus                               # or one of its own: stop yours first
+trio bench orpheus --url http://localhost:8000   # against a server already running
+trio bench orpheus                               # or one of its own: stop yours first
 ```
 
 ## Limits

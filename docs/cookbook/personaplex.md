@@ -2,7 +2,7 @@
 
 PersonaPlex-7B is NVIDIA's full-duplex speech model, built on Moshi. It
 listens and speaks at once: a frame of microphone goes in every 80 ms and
-a frame of speech comes back, whether or not anyone is talking. cesium
+a frame of speech comes back, whether or not anyone is talking. trio
 serves it as a call on `/v1/realtime`. Every call's frame is taken on one
 beat, so the calls of a frame time are one batch through Mimi, the model
 and Mimi again.
@@ -18,7 +18,7 @@ and Mimi again.
 - **The `duplex` extra.** Mimi, the codec, is kyutai's:
 
     ```bash
-    pip install 'cesium-engine[duplex]'
+    pip install 'trio-engine[duplex]'
     ```
 
 - **Access to the weights.** `nvidia/personaplex-7b-v1` is gated. Accept
@@ -31,7 +31,7 @@ and Mimi again.
 ## Serve it
 
 ```bash
-cesium serve nvidia/personaplex-7b-v1
+trio serve nvidia/personaplex-7b-v1
 ```
 
 When the weights are loaded and the kernels warm it says it is ready, as
@@ -45,7 +45,7 @@ refused, and may try another server. A slot for each is set aside at
 startup. The default is 64:
 
 ```bash
-cesium serve nvidia/personaplex-7b-v1 --sessions 32
+trio serve nvidia/personaplex-7b-v1 --sessions 32
 ```
 
 ## Use it
@@ -128,9 +128,9 @@ One H100, calls of 30 s, every caller the same clip:
 | | Calls | Latency, microphone to speaker | Late frames |
 |---|---|---|---|
 | The engine, in process | 128 | 46 ms median, 50 ms p99 | 0 of 48 000 |
-| Through `cesium serve`, over WebSockets | 64 | 43 ms median, 50 to 53 ms p99 | 0 of 24 000, in both runs |
-| Through `cesium serve` | 96 | 54 to 56 ms median, 66 ms p99 | 59 and 192 of 36 000 |
-| Through `cesium serve`, calls of 200 s | 48 | 56 ms median, 75 ms p99 | 4 of 120 001 |
+| Through `trio serve`, over WebSockets | 64 | 43 ms median, 50 to 53 ms p99 | 0 of 24 000, in both runs |
+| Through `trio serve` | 96 | 54 to 56 ms median, 66 ms p99 | 59 and 192 of 36 000 |
+| Through `trio serve`, calls of 200 s | 48 | 56 ms median, 75 ms p99 | 4 of 120 001 |
 
 A frame is late when its audio comes more than a frame time (80 ms) after
 the microphone gave it. The first row is the engine alone; the others are
@@ -146,7 +146,7 @@ of any length, and refuses the next for its memory. The rows above are
 calls of half a minute. To hold that many, say how long a call may be:
 
 ```bash
-cesium serve nvidia/personaplex-7b-v1 --sessions 128 --max-session-seconds 60
+trio serve nvidia/personaplex-7b-v1 --sessions 128 --max-session-seconds 60
 ```
 
 ### Against vLLM-Omni
@@ -161,16 +161,16 @@ its answer, averaged over the calls:
 
 | Calls on the line | 1 | 8 | 16 | 24 | 32 | 40 | 48 | 64 | 72 |
 |---|---|---|---|---|---|---|---|---|---|
-| cesium | **36 ms** | **35 ms** | **38 ms** | **43 ms** | **47 ms** | **52 ms** | **54 ms** | **62 ms** | 5 % refused |
+| trio | **36 ms** | **35 ms** | **38 ms** | **43 ms** | **47 ms** | **52 ms** | **54 ms** | **62 ms** | 5 % refused |
 | vLLM-Omni | 107 ms | 157 ms | 188 ms | 293 ms | 584 ms | 594 ms | 15 % broken | | |
 
-- cesium's latency grows by 26 ms from one call to 64; its worst call is
+- trio's latency grows by 26 ms from one call to 64; its worst call is
   never past 84 ms. At 72 its door refuses what the card has no memory
   for, and every call it lets in stays whole.
 - vLLM-Omni holds more calls only with larger chunks of speech, a frame
   waiting for its chunk: from 32 calls each is near 600 ms.
 - With 99 % of calls good and within 150 ms of the model's own 36 ms,
-  cesium carries 65.6 Erlangs and vLLM-Omni 8.2.
+  trio carries 65.6 Erlangs and vLLM-Omni 8.2.
 
 How many calls a machine keeps on time depends on how long they are. With
 its window full a step of 64 calls takes 35 ms on an H200, where in a
@@ -184,14 +184,14 @@ hour of 48 calls had none late either, and its callers heard a frame
 52 ms after (67 ms at the 99th percentile, 82 ms at worst): 43 of the
 48 had every frame of the hour within one frame time.
 Measure with calls as long as yours
-(`cesium bench personaplex --workload call-hour`), and set `--sessions`
+(`trio bench personaplex --workload call-hour`), and set `--sessions`
 to what that says.
 
 To measure your own machine:
 
 ```bash
-cesium bench personaplex --url http://localhost:8000  # against a server already running
-cesium bench personaplex                              # or one of its own: stop yours first
+trio bench personaplex --url http://localhost:8000  # against a server already running
+trio bench personaplex                              # or one of its own: stop yours first
 ```
 
 ## Limits
@@ -202,7 +202,7 @@ cesium bench personaplex                              # or one of its own: stop 
   one with which a frame's batch would no longer fit a frame time. The
   last is the machine out of time, which the server foresees; a step that
   stalls it does not, and between the capacity above and that, frames are
-  late. Set `--sessions` to what `cesium bench` measures.
+  late. Set `--sessions` to what `trio bench` measures.
 - A call that picks up while others are talking has its prompt read
   between their frames, and they do not hear of it. The caller is told
   the line is up (`session.updated`) when the prompt has been read, a few
@@ -225,7 +225,7 @@ cesium bench personaplex                              # or one of its own: stop 
 - A call keeps the last 2.7 minutes in mind, and after that the system
   prompt, the voice and the role, is no longer among them. The reference
   now keeps the prompt's KV in front of its window on a long call;
-  cesium does not yet, so a persona weakens as a call goes on.
+  trio does not yet, so a persona weakens as a call goes on.
 - Mimi runs as kyutai ships it, a slot a call. Its state is in the
   package's objects, not in pages.
 - The greedy output agrees with NVIDIA's own loop token for token for the

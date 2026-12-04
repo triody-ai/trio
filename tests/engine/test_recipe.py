@@ -1,4 +1,4 @@
-"""Recipes: one model on one card, every knob said, read from its own file and no other (cesium/recipe.py).
+"""Recipes: one model on one card, every knob said, read from its own file and no other (trio_engine/recipe.py).
 
 That one model's knobs move no other model is the scheduler's to keep (core/src/sched/isolation_tests.rs);
 these keep the other half: a recipe is whole, reads nothing but itself, and is served as it was written.
@@ -10,8 +10,8 @@ import dataclasses
 
 import pytest
 
-from cesium import catalog, recipe
-from cesium.recipe import START, START_STEPPER, Knobs, Recipe, dump, find, load, turned
+from trio_engine import catalog, recipe
+from trio_engine.recipe import START, START_STEPPER, Knobs, Recipe, dump, find, load, turned
 
 
 def made(tmp_path, **over) -> Recipe:
@@ -20,7 +20,7 @@ def made(tmp_path, **over) -> Recipe:
         "moshi": {**START_STEPPER, "guard_ms": 6.5, "quantile": 0.95},
         "mimi_enc": {**START_STEPPER, "release": "window", "window_ms": 12.0, "samples": 64},
     }
-    r = Recipe("personaplex", "h200", 160, steppers, {"by": "cesium tune", "on": "2026-12-03", "held": 160})
+    r = Recipe("personaplex", "h200", 160, steppers, {"by": "trio tune", "on": "2026-12-03", "held": 160})
     r = dataclasses.replace(r, **over)
     path = tmp_path / r.model / f"{r.card}.toml"
     path.parent.mkdir(parents=True)
@@ -73,7 +73,7 @@ def test_a_model_is_served_by_its_cards_recipe_and_by_no_other(tmp_path, monkeyp
         started = find(model, card, 64)
         assert (started.tuned, started.sessions, started.path) == ({}, 64, None)
         assert started.knobs("moshi") == Knobs(**START_STEPPER, sessions=64, scale=1.0, admit_late=False)
-        assert "not tuned" in str(started) and f"cesium tune {model}" in str(started)
+        assert "not tuned" in str(started) and f"trio tune {model}" in str(started)
 
 
 def test_every_recipe_in_the_cookbook_is_whole_and_is_where_it_says_it_is():

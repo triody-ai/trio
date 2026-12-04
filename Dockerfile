@@ -1,9 +1,9 @@
-# cesium, ready to serve:
+# trio, ready to serve:
 #
 #   docker run --gpus all -p 8000:8000 -v ~/.cache/huggingface:/root/.cache/huggingface -e HF_TOKEN \
-#       ghcr.io/justkyriecai/cesium serve nvidia/personaplex-7b-v1
+#       ghcr.io/justkyriecai/trio serve nvidia/personaplex-7b-v1
 #
-# What follows the image's name is the `cesium` command line.  Built for linux/amd64, where a GPU server is: sphn,
+# What follows the image's name is the `trio` command line.  Built for linux/amd64, where a GPU server is: sphn,
 # which moshi reads audio with, ships no wheel for arm64 (`docker build --platform linux/amd64 .` on a Mac).
 
 FROM python:3.12-slim AS build
@@ -25,10 +25,10 @@ COPY --from=build /wheels /wheels
 # Every extra: the image serves whatever the catalog has, and takes a call over either wire.  moshi (the duplex
 # extra) pins a huggingface_hub older than diffusers (the h3 extra) takes, and runs with the newer one: it goes
 # in without its pins, as CI has it, and what else that extra brings (aiortc, multipart) comes with minicpm-o's.
-RUN pip install --no-cache-dir "cesium-engine[tts,omni,dit,h3,minicpm-o] @ file://$(ls /wheels/*.whl)" \
+RUN pip install --no-cache-dir "trio-engine[tts,omni,dit,h3,minicpm-o] @ file://$(ls /wheels/*.whl)" \
     && pip install --no-cache-dir --no-deps "moshi==0.2.13" \
     && pip install --no-cache-dir sentencepiece einops sphn \
     && rm -rf /wheels
 EXPOSE 8000
-ENTRYPOINT ["cesium"]
+ENTRYPOINT ["trio"]
 CMD ["--help"]

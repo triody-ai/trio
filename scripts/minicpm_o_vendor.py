@@ -3,7 +3,7 @@
 The checkpoint's `MiniCPMODuplex` (`prepare`, then `streaming_prefill` and `streaming_generate` a second at a
 time), unchanged, on a GPU.  Its waveform is not made here (that is the vendor's package, which this does not
 need); everything before it is: the audio encoder, the backbone, the speech decoder.  What is written down is
-the call as cesium's backbone is given one and what it should say of it:
+the call as trio's backbone is given one and what it should say of it:
 
   before, voice, after   the prompt: tokens, the reference audio as the backbone reads it [n, hidden], tokens
   heard                  the microphone as the backbone reads it, ten vectors a second [seconds, 10, hidden]
@@ -11,11 +11,11 @@ the call as cesium's backbone is given one and what it should say of it:
                          decoder's codes (None of a second it only listened to), whether the turn ended
 
 `--greedy` takes the largest wherever the loop draws, the speech decoder's draws among them: then the call is a
-function of its microphone, and scripts/minicpm_o_calls.py holds cesium to it token for token.
+function of its microphone, and scripts/minicpm_o_calls.py holds trio to it token for token.
 
     python scripts/minicpm_o_vendor.py --model <snapshot> --mic input.pcm --out call.pt --greedy
 
-It runs where the vendor's code does and cesium need not: the checkpoint asks for `transformers==4.51.0` (and
+It runs where the vendor's code does and trio need not: the checkpoint asks for `transformers==4.51.0` (and
 `accelerate`, `librosa`), and breaks on a later one.
 """
 
