@@ -43,14 +43,50 @@ def reference(m: kyutai.LMModel, frames: list, context: int) -> list:
     return said
 
 
-class CodesEncoder(Stepper):
-    """Stands in for Mimi's encoder: the microphone's elements are frames of codes already, one a page."""
+def walk(gen: kyutai.LMGen, heard: list, text: list, said: list, monkeypatch, ended: bool = True) -> list:
+    """kyutai's loop walked along a call cesium translated, its sampler told each of cesium's choices: (kyutai's
+    logits, cesium's choice), a choice each.  `heard`: the call's frames of codes; `text` and `said`: cesium's
+    outputs, the text one longer, ending where the call did: on the end of text if `ended`, else at its window,
+    where kyutai's own choice stands.  What kyutai samples at step s comes out at frame
+    s + 2 (the text and the first codebook) or at frame s (the codebooks said two frames late); the codebooks of
+    steps 0 and 1 are never said, nor read back, and kyutai's own choice stands for them."""
+    from moshi.utils.compile import no_cuda_graph
 
-    manifest = Manifest(name="mimi_enc", stride=1, max_num_batched_tokens=1 << 20, max_batch_size=8, emit=HEARD * 4)
+    lm, n = gen.lm_model, len(said)
+    texts = text[:-1] + [hb.TEXT_EOS if ended else None]
+    told, seen = [], []
+
+    def sample(logits, *_, **__):
+        best = logits.argmax(-1)
+        choice = told.pop(0)
+        if choice is None:
+            return best
+        seen.append((logits.flatten().cpu(), choice))
+        return torch.full_like(best, choice)
+
+    heard_q = lm.num_codebooks - lm.dep_q - 1
+    tail = [[lm.card] * heard_q] + [list(hb.SILENCE[:heard_q])] * n
+    with monkeypatch.context() as m, torch.no_grad(), no_cuda_graph(), gen.streaming(1):
+        m.setattr(kyutai, "sample_token", sample)
+        for s, codes in enumerate((list(heard) + tail)[: n - 1]):
+            told[:] = [texts[s + 2], said[s + 2][0] if s + 2 < n else None]
+            told += [said[s][c] if s >= 2 else None for c in range(1, lm.dep_q)]
+            gen.step(torch.tensor(codes, device=lm.device).view(1, -1, 1))
+    return seen
+
+
+class CodesEncoder(Stepper):
+    """Stands in for Mimi's encoder: the microphone's elements are frames of `heard` codes already, one a page."""
+
+    def __init__(self, heard: int = HEARD):
+        self.heard = heard
+        self.manifest = Manifest(
+            name="mimi_enc", stride=1, max_num_batched_tokens=1 << 20, max_batch_size=8, emit=heard * 4
+        )
 
     def bind(self, b: Binding) -> None:
         self.cls = b.emit_class
-        self.pages = b.arena.pages(b.emit_class, (HEARD,), torch.int32)
+        self.pages = b.arena.pages(b.emit_class, (self.heard,), torch.int32)
         self.ppc = self.pages.shape[1]
 
     def step(self, steps):
@@ -145,6 +181,11 @@ def follow_lmgen(tmp_path, monkeypatch, positional, context=40, n_frames=12, tok
         # Silence while the reference says nothing yet, then what it says, frame for frame, to its end.
         expected = [(hb.TEXT_PAD, silence) if s is None else s for s in w]
         assert list(zip(text[:-1], codes)) == expected, f"call {i}"
+        if i == 0:  # what the GPU test reads the release by: here every choice is exactly kyutai's own
+            gen = kyutai.LMGen(copy.deepcopy(m), use_sampling=False)
+            ended = len(codes) - n_frames < context  # else its tail ran to its window
+            seen = walk(gen, calls[0], text, codes, monkeypatch, ended)
+            assert seen and all(int(lg.argmax()) == c for lg, c in seen)
     assert len(engine) == 0
     return want
 
@@ -208,10 +249,13 @@ HIBIKI, SPEECH = os.environ.get("CESIUM_HIBIKI"), os.environ.get("CESIUM_HIBIKI_
     not (HIBIKI and SPEECH and torch.cuda.is_available()),
     reason="CESIUM_HIBIKI (the release's snapshot) and CESIUM_HIBIKI_SPEECH (a mono 24 kHz wav), on a GPU",
 )
-def test_the_release_says_what_kyutai_says():
-    """The release, in float32, through cesium's Mimi and model, against kyutai's: the speech encoded by their
-    Mimi, streamed, and translated by their `LMGen`, greedy; then the speaker hangs up.  Frame for frame, text
-    and codes, to the end of the translation."""
+def test_the_release_says_what_kyutai_says(monkeypatch):
+    """The release, in float32, against kyutai's `LMGen`: speech as kyutai's Mimi codes it, streamed, then the
+    speaker hanging up, translated by cesium, greedy, to the end of its text.  Then kyutai's loop is walked along
+    what cesium said, its sampler told each of cesium's choices, and every one of them must be the one kyutai's
+    logits make: the most likely, or as likely as float32 can tell.  A free-running comparison ends at the first
+    near-tie, after which the two say different, equally right things; this one reads every frame to the end.
+    Both models hear the same codes: Mimi is the moshi steppers' to answer for (tests/models/test_moshi.py)."""
     import wave
     from pathlib import Path
 
@@ -224,7 +268,6 @@ def test_the_release_says_what_kyutai_says():
     frames = [pcm[i : i + 2 * hb.FRAME] for i in range(0, len(pcm) - 2 * hb.FRAME + 1, 2 * hb.FRAME)]
     path, dev = Path(HIBIKI), torch.device("cuda")
     cfg = hb.HibikiConfig.load(path)
-
     info = loaders.CheckpointInfo.from_hf_repo(
         "kyutai/hibiki-zero-3b-pytorch-bf16",
         moshi_weights=str(path / cfg.weights),
@@ -232,33 +275,18 @@ def test_the_release_says_what_kyutai_says():
         tokenizer=str(path / cfg.tokenizer),
         config_path=str(path / "config.json"),
     )
-    mimi, lm = info.get_mimi(device=dev), info.get_moshi(device=dev, dtype=torch.float32)
-    # The release's fuser fuses nothing, and kyutai's server still hands LMGen what it fuses: none.
-    gen = kyutai.LMGen(lm, use_sampling=False, condition_tensors=get_condition_tensors(info.model_type, lm, 1, 1.0))
-    want = []
-    with torch.no_grad(), gen.streaming(1), mimi.streaming(1):
+    mimi = info.get_mimi(device=dev)
+    with torch.no_grad(), mimi.streaming(1):
         heard = [
             mimi.encode(torch.frombuffer(bytearray(f), dtype=torch.int16).float().div(32768).view(1, 1, -1).to(dev))
             for f in frames
         ]
-        tail = [torch.full_like(heard[0], cfg.card)] + [torch.tensor(hb.SILENCE, device=dev).view(1, -1, 1)] * 400
-        for i, codes in enumerate(heard + tail):
-            out = gen.step(codes)
-            if out is None:
-                want.append(None)
-                continue
-            text, said = int(out[0, 0, 0]), out[0, 1:, 0].tolist()
-            if i >= len(frames) and text == hb.TEXT_EOS:
-                break
-            want.append((text, said))
-    del lm, gen
-    torch.cuda.empty_cache()
+    heard = [h[0, : cfg.heard, 0].tolist() for h in heard]
+    del mimi
 
-    from cesium.models.moshi import MimiEncoder
-
-    model = hb.Hibiki(str(path), dtype=torch.float32, max_batch_size=4, context=len(want) + 8)
-    steppers = [MimiEncoder("", slots=4, weights=str(path / cfg.mimi), codebooks=cfg.heard), model]
-    engine = Engine(START, "cuda", memory=0.5, chunk_bytes=chunk_for(steppers))
+    model = hb.Hibiki(str(path), dtype=torch.float32, max_batch_size=4, context=cfg.context)
+    steppers = [CodesEncoder(cfg.heard), model]
+    engine = Engine(START, "cuda", memory=0.4, chunk_bytes=chunk_for(steppers))
     for s in steppers:
         engine.add(s)
     p = pipeline.personaplex(lm="hibiki")
@@ -269,18 +297,33 @@ def test_the_release_says_what_kyutai_says():
     sampling["hibiki"]["temperature"] = 0.0
     events = []
     session = engine.open(p, prompts, sampling, conds=conds, on_event=events.append)
-    for f in frames:
-        engine.append(session, "mic", [(("bytes", f), 1)])
+    for codes in heard:
+        engine.append(session, "mic", [(("tokens", codes), 1)])
         while engine.step():
             pass
     engine.close(session, "mic")
     while engine.step():
         pass
     text = [e[5][1][0] for e in events if e[0] == "output" and e[2] == "hibiki.text"]
-    codes = [e[5][1] for e in events if e[0] == "output" and e[2] == "hibiki.codes"]
-    got = list(zip(text[:-1], codes))
-    silence = list(hb.SILENCE[: cfg.dep_q])
-    expected = [(hb.TEXT_PAD, silence) if s is None else s for s in want]
-    same = next((i for i, (a, b) in enumerate(zip(got, expected)) if a != b), min(len(got), len(expected)))
-    words = "".join(model.piece(t) for t, _ in expected if t not in model.wordless)
-    assert got == expected, f"the same for {same} of {len(expected)} frames; kyutai's translation: {words}"
+    said = [e[5][1] for e in events if e[0] == "output" and e[2] == "hibiki.codes"]
+    assert text[-1] == model.end_token, "the translation ends on the model's end of text"
+    n = len(said)
+    assert n > len(heard), "the model says the rest of its translation after the speaker hangs up"
+    words = "".join(model.piece(t) for t in text[:-1] if t not in model.wordless)
+    del engine, model, steppers
+    torch.cuda.empty_cache()
+
+    lm = info.get_moshi(device=dev, dtype=torch.float32)
+    gen = kyutai.LMGen(lm, use_sampling=False, condition_tensors=get_condition_tensors(info.model_type, lm, 1, 1.0))
+    seen = walk(gen, heard, text, said, monkeypatch)
+    # Two float32 sums of the same terms in another order differ by about the precision of the largest: a logit is
+    # a sum over the model's width, so its error is that many roundings of the logits' scale.
+    short = [float(lg.max() - lg[c]) for lg, c in seen]
+    scale = max(float(lg.abs().max()) for lg, _ in seen)
+    eps = scale * cfg.dim * torch.finfo(torch.float32).eps
+    worst = max(range(len(short)), key=short.__getitem__)
+    print(
+        f"{len(seen)} choices over {n} frames, {sum(x > 0 for x in short)} not kyutai's first; the furthest "
+        f"{short[worst]:.2e} below it (choice {worst}), allowed {eps:.2e}; cesium's translation:{words}"
+    )
+    assert short[worst] <= eps, f"choice {worst} of {len(seen)}: {short[worst]:.3g} below kyutai's best"
