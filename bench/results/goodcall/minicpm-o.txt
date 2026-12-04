@@ -21,5 +21,5 @@ cesium minicpm-o96 load 64.0: 397 measured, 378 in, 378 whole, 19 refused, 0 fai
 cesium minicpm-o96 load 80.0: 494 measured, 435 in, 434 whole, 59 refused, 0 failed, 0 missing; per-call p99 median 476 ms; caller p99 1.2 ms | good 50:0.000 100:0.002 150:0.012 300:0.306 500:0.868
 C(B), Erlangs carried with 99% of calls good; B in ms over F = 157.3 ms
 system	25	50	75	100	150	200	300	400	500	750	1000
-sglang-omni	0	0	0	0	0	8.5	16.4	17.4	20.3	29	35.1
-cesium	0	0	0	0	0	16.1	25.2	48.6	51.2	51.3	51.3
+sglang-omni	<8	<8	<8	<8	<8	8.5	16.4	17.4	20.3	29	35.1
+cesium	<8	<8	<8	<8	<8	16.1	25.2	48.6	51.2	51.3	51.3

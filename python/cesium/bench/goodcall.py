@@ -52,19 +52,29 @@ def stall(times: list[float], samples: list[int], rate: int, first: int) -> floa
     return stalled
 
 
+def last_packet(k: int, span: int, shifts: list, t: float, rate: int, packet: int) -> int:
+    """The call's packet holding the last sample of the server's k-th span of `span` samples, as the server counted
+    them when it answered at `t`.  A server that put silence before the call's audio (`shifts`: the latest said by
+    `t`, in ms, silence negative) counts its spans that much earlier in the call's own audio, and one that let
+    audio go, that much later."""
+    silence = next((-ms for when, ms in reversed(shifts) if when <= t), 0)
+    return ((k + 1) * span - 1 - round(silence * rate / 1000)) // packet
+
+
 def paced(rec: dict, frame: int, rate: int) -> dict:
-    sends, audio = rec["sends"], rec["audio"]
-    lat, done, edges, total = [], [], [], 0
+    sends, audio, shifts = rec["sends"], rec["audio"], rec.get("shifts") or []
+    done, edges, total = [], [], 0
     for at, n in audio:  # output frame k is complete when the samples reach (k + 1) frames
         total += n
         whole = min(total // frame, len(sends))
         if whole > len(done):
             done += [at] * (whole - len(done))
             edges.append(whole - 1)
-    lat = [d - sends[k][2] for k, d in enumerate(done)]
-    ref = [sends[k][2] + frame / rate for k in range(len(done))]
+    answers = {k: j for k, d in enumerate(done) if 0 <= (j := last_packet(k, frame, shifts, d, rate, frame)) < len(sends)}
+    lat = [done[k] - sends[j][2] for k, j in answers.items()]
+    ref = {k: sends[j][2] + frame / rate for k, j in answers.items()}
     lo, hi = int(len(done) * 0.1), math.ceil(len(done) * 0.9)
-    window = [k for k in edges if lo <= k < hi]
+    window = [k for k in edges if lo <= k < hi and k in ref]
     rtf = drift = None
     if len(window) >= 2:
         x = np.array([ref[k] for k in window]) - ref[window[0]]
@@ -93,8 +103,7 @@ def united(rec: dict, unit: float, rate: int, packet: int) -> dict:
         at.setdefault(int(k), t)
     lat, expected = [], 0
     for k in range(len(sends) * packet // per + 1):
-        silence = next((-ms for when, ms in reversed(shifts) if when <= at.get(k, math.inf)), 0)
-        last = ((k + 1) * per - 1 - round(silence * rate / 1000)) // packet  # the packet with its last sample
+        last = last_packet(k, per, shifts, at.get(k, math.inf), rate, packet)
         if last >= len(sends):
             break  # the call ended inside it
         expected += 1
@@ -165,11 +174,11 @@ def capacity(points: list[tuple[float, float]], target: float) -> tuple[float, s
 
 
 def floor(runs: list[dict]) -> float | None:
-    """F: one call alone on the fastest of the systems, as the median of its serial calls' p99."""
+    """F: one call alone on the fastest of the systems' configurations, as the median of its serial calls' p99."""
     by = collections.defaultdict(list)
     for r in runs:
         if r["caller"]["ok"] and r["meta"]["table"]["kind"] == "serial":
-            by[system(r)] += [c["p99"] for c in r["calls"] if c["measured"] and c["whole"] and c["p99"] is not None]
+            by[system(r), r["meta"]["note"].get("config", "-")] += [c["p99"] for c in r["calls"] if c["measured"] and c["whole"] and c["p99"] is not None]
     return min((pct(v, 0.5) for v in by.values() if v), default=None)
 
 
@@ -206,7 +215,7 @@ def plot(table: dict, path: str, floor_s: float, target: float) -> None:
 
     fig, ax = plt.subplots(figsize=(6, 3.6))
     for s, row in table.items():
-        b = sorted(row)
+        b = [x for x in sorted(row) if not row[x]["between"].startswith("below")]  # unmeasured is not drawn as 0
         ax.plot(b, [row[x]["capacity"] for x in b], marker="o", label=s)
     ax.set_xscale("log")
     ax.set_xticks(BUDGETS)
@@ -249,7 +258,9 @@ def main(argv: list[str] | None = None) -> None:
     print("C(B), Erlangs carried with", f"{100 * a.target:g}% of calls good; B in ms over F = {a.floor:g} ms")
     print("system", *BUDGETS, sep="\t")
     for s, row in table.items():
-        print(s, *(f"{row[b]['capacity']:g}" for b in BUDGETS), sep="\t")
+        # Below the least load run is not none: it is unmeasured, and said so.
+        print(s, *(f"<{row[b]['between'][6:]}" if row[b]["between"].startswith("below") else f"{row[b]['capacity']:g}"
+                   for b in BUDGETS), sep="\t")  # fmt: skip
     if a.plot:
         plot(table, a.plot, f, a.target)
     if a.json:
