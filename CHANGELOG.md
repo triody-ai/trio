@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+A batch held for the steps the world is still to give no longer waits for
+input that cannot come before the next beat: a server that takes its
+calls' frames on a beat says when the next one is. On 555 of 7436 beats
+of 64 PersonaPlex calls every frame was in and the encoder started 40 ms
+later. Under random arrivals on an H200 a call's p99 is now 36 ms alone
+and 62 ms at 64 calls.
+
+Every knob the scheduler decides a model's batches and calls by is that
+model's, read from its recipe for the card (`cesium/cookbook/<model>/<card>.toml`),
+and `cesium serve` prints which recipe it serves by. A model with no
+recipe for its card is served by where a tune starts from, and says so.
+
+`cesium serve --context N` keeps N positions of a call in place of the
+model's own, and `--flow-steps` sets MiniCPM-o's Euler steps a chunk, so
+two servers compared keep the same window. MiniCPM-o says when each
+second of the microphone is answered (`cesium.unit.done`), as SGLang-Omni
+says `sglang.unit.done`. A server prints every thread's stack to its log
+on `SIGUSR1`.
+
+`python -m cesium.bench.caller` drives any of the realtime servers (cesium,
+vLLM-Omni, SGLang-Omni) with calls that come and go at random, 20 ms of
+microphone a packet, and `python -m cesium.bench.goodcall` reads its runs:
+how many Erlangs a card carries with 99 % of calls good within a latency
+budget, and each call's latency against the calls on the line
+(`bench/results/goodcall`).
+
 A call is answered a frame for every frame it sent. The silence the
 server makes a call's first frame up with, and a late one, moved its
 frames on, and at hang-up the audio left made a frame more than the
