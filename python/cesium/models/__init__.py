@@ -16,6 +16,7 @@ DECODERS = {
     "qwen2_5_omni": "qwen_omni.Thinker",
     "qwen3_omni_moe": "qwen3_omni.Thinker",
     "personaplex": "moshi.Moshi",
+    "hibiki": "hibiki.Hibiki",
 }
 
 

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+cesium serves Hibiki-Zero, kyutai's simultaneous translator from French,
+Spanish, Portuguese and German into English (`kyutai/hibiki-zero-3b-pytorch-bf16`),
+as calls on `/v1/realtime`: every call's frame of a beat is one batch
+through Mimi, the model and Mimi again. `docs/cookbook/hibiki-zero.md` says
+how.
+
 A batch held for the steps the world is still to give no longer waits for
 input that cannot come before the next beat: a server that takes its
 calls' frames on a beat says when the next one is. On 555 of 7436 beats

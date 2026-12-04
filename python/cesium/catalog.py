@@ -77,6 +77,18 @@ ROWS = (
         sessions=64,  # a call has a slot set aside for it when the server starts
     ),
     Row(
+        "hibiki-zero",
+        "Speech translated as it is spoken, into English",
+        "kyutai/hibiki-zero-3b-pytorch-bf16",
+        ("/v1/realtime", "/v1/realtime/calls"),
+        lambda: pipelines.personaplex(lm="hibiki"),
+        model_types=("hibiki",),
+        extra=("moshi", "duplex"),
+        workload="call",
+        assemble=assembly.hibiki,
+        sessions=64,  # a call has a slot set aside for it when the server starts
+    ),
+    Row(
         "minicpm-o",
         "Full duplex with a camera, a second at a time",
         "openbmb/MiniCPM-o-4_5",
