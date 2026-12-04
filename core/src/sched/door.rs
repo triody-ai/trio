@@ -78,20 +78,34 @@ impl Scheduler {
     }
 
     /// The time between two steps the world's clock asks of `session`, less the clock's lead: a stream the
-    /// client gives, open and dated, brings a step's worth of positions to each of its readers that often.
-    /// None when no such stream has a clock (yet: a call's is set at its first frame).
+    /// client gives, open and dated, brings a step's worth of positions to each of its readers that often; and
+    /// a dated stream a node writes asks a step's worth of it that often (a conversation says a position a
+    /// step, a decoder what it read: a video's blocks, played at their rate).  None when no such stream has a
+    /// clock (yet: a call's is set at its first frame).
     fn beat(&self, session: &Session) -> Option<u64> {
-        given(session)
-            .filter_map(|s| {
-                let clock = session.streams[s].clock?;
-                let positions = session
-                    .pipeline
-                    .readers(s)
-                    .filter_map(|n| self.steppers[session.steppers[n]].spec.advance.positions())
-                    .min()?;
+        let heard = given(session).filter_map(|s| {
+            let clock = session.streams[s].clock?;
+            let positions = session
+                .pipeline
+                .readers(s)
+                .filter_map(|n| self.steppers[session.steppers[n]].spec.advance.positions())
+                .min()?;
+            Some(((positions as f64 * 1e9 / clock.rate) as u64).saturating_sub(clock.lead_ns))
+        });
+        let said = session
+            .pipeline
+            .nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(n, node)| {
+                let positions = self.steppers[session.steppers[n]]
+                    .spec
+                    .advance
+                    .positions()?;
+                let clock = session.streams[node.outputs[0]].clock?;
                 Some(((positions as f64 * 1e9 / clock.rate) as u64).saturating_sub(clock.lead_ns))
-            })
-            .min()
+            });
+        heard.chain(said).min()
     }
 
     /// Seconds a round is predicted to take with `session` in it: a step of each stepper the session runs

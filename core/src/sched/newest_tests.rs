@@ -182,3 +182,63 @@ fn streams_that_do_not_advance_together_are_not_cut() {
     let err = s.truncate(1, 1, 0).unwrap_err();
     assert!(err.contains("do not advance together"), "{err}");
 }
+
+#[test]
+fn the_door_keeps_the_beat_a_dated_generator_says() {
+    let (mut s, _, _, p) = setup();
+    // A block a second, and a batch of n blocks takes n × 0.4 s: two are on time, a third is not.
+    for rows in 1..=8u64 {
+        for _ in 0..32 {
+            let r = Resource {
+                rows,
+                tokens: rows,
+                tokens_ctx: rows,
+                ..Default::default()
+            };
+            s.observe(0, r, 0.4 * rows as f64);
+        }
+    }
+    let clock = Clock {
+        start_ns: 1_000_000_000,
+        rate: 1.0,
+        lead_ns: 0,
+    };
+    for id in 1..=2 {
+        open(&mut s, &p, id, 8, HashMap::from([(1, clock)]));
+    }
+    let prompts = HashMap::from([(0, Payload::Tokens(vec![0]))]);
+    let sampling = HashMap::from([(
+        0,
+        SamplingParams {
+            max_new: 8,
+            ..Default::default()
+        },
+    )]);
+    let refused = s.open(
+        3,
+        p.clone(),
+        prompts.clone(),
+        sampling.clone(),
+        HashMap::from([(1, clock)]),
+        HashMap::new(),
+        0,
+        HashMap::new(),
+    );
+    assert_eq!(refused, Err(NotOpened::Refused(Refusal::Late)));
+    // Undated, it has no beat of its own to keep, but its rows would make the others' late.
+    let undated = s.open(
+        4,
+        p,
+        prompts,
+        sampling,
+        HashMap::new(),
+        HashMap::new(),
+        0,
+        HashMap::new(),
+    );
+    assert_eq!(
+        undated,
+        Err(NotOpened::Refused(Refusal::Late)),
+        "it would make the dated ones late"
+    );
+}

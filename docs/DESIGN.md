@@ -180,7 +180,9 @@ preempts the most recently admitted one rather than stalling. New work
 whose input is whole simply waits. New work the world is still feeding
 cannot wait, for memory or for time: it is let in at the door only if its
 pages are there and a round of every stepper still fits in a beat with it,
-and is refused otherwise, with the reason.
+and is refused otherwise, with the reason. A beat is how often the world
+gives a step's worth (a call's microphone) or asks for one (a video's
+blocks, played at their rate).
 
 The cost of a step is additive in a small per-step resource vector
 (rows, tokens, tokens × context, state bytes). The function of the sum is
