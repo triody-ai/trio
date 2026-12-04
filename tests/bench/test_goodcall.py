@@ -56,6 +56,18 @@ def test_a_unit_is_timed_from_its_last_sample_in_the_calls_own_audio():
     assert r["units"] == 3  # the silence moves every unit sooner in the call: the third still ends inside it
 
 
+def test_the_caller_waits_for_the_units_the_reader_will_ask_for():
+    """cesium put 100 ms of silence first: its units end 100 ms sooner in the call's audio, and a call of
+    43.92 s is owed 44 of them, not 43.  A caller that hung up at 43 cut the last one off."""
+    from cesium.bench.caller import units_owed
+
+    sends = [[0.02 * (k + 1)] * 3 for k in range(2196)]
+    for ms in (0.0, -100.0, -40.0, 80.0):
+        rec = {"sends": sends, "units": [], "shifts": [[0.0, ms]] if ms else []}
+        assert units_owed(2196, 320, 16_000, ms, 16_000) == goodcall.united(rec, 1.0, 16_000, 320)["units"]
+    assert units_owed(2196, 320, 16_000, -100.0, 16_000) == 44
+
+
 def test_a_paced_call_is_real_time_only_when_every_frame_comes_on_its_clock():
     frame, rate = 1920, 24_000
     sends = [[0.08 * (k + 1)] * 3 for k in range(100)]

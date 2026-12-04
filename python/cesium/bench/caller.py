@@ -61,6 +61,13 @@ DEFICIT = 4
 PACKET_S = 0.020
 
 
+def units_owed(packets: int, packet: int, per: int, ms: float, rate: int) -> int:
+    """Units of `per` samples a call of `packets` packets is owed: those whose last sample it sent, cut where
+    the server said its units begin (`ms`, its `audio_start_ms`: silence put before the call's audio
+    negative), as the reader counts them (goodcall.united)."""
+    return max(0, (packets * packet - round(ms * rate / 1000)) // per)
+
+
 @dataclass(frozen=True)
 class Wire:
     """How one server is spoken to.  `heard` maps an event to ("audio", samples), ("unit", index), ("shift",
@@ -264,9 +271,13 @@ async def dial(plan: Plan, wire: Wire, packets: list[bytes], i: int, c: arrivals
             picked = time.monotonic()
             rec["picked"] = r4(picked - plan.start)
             frames_owed = owed * wire.packet // wire.frame if wire.paced else 0
-            units_owed = int(owed * wire.packet / wire.rate / wire.unit) if wire.unit else 0
+            per = round(wire.unit * wire.rate)
             done = asyncio.Event()
-            got, big = [0], [0]  # samples heard; the most a message brought
+            got, big, said = [0], [0], [0.0]  # samples heard; the most a message brought; the server's shift
+
+            def answered() -> None:  # every unit owed, where the server says its units begin
+                if wire.unit and len(units) >= units_owed(owed, wire.packet, per, said[0], wire.rate):
+                    done.set()
 
             async def hear() -> None:
                 async for raw in ws:
@@ -283,10 +294,11 @@ async def dial(plan: Plan, wire: Wire, packets: list[bytes], i: int, c: arrivals
                             done.set()
                     elif h[0] == "unit":
                         units.append((h[1], now))
-                        if units_owed and len(units) >= units_owed:
-                            done.set()
+                        answered()
                     elif h[0] == "shift":
                         shifts.append((now, h[1]))
+                        said[0] = h[1]
+                        answered()
                     elif h[0] == "error":
                         errors.append((now, h[1]))
 
@@ -301,8 +313,9 @@ async def dial(plan: Plan, wire: Wire, packets: list[bytes], i: int, c: arrivals
                 sends.append((r4(due - plan.start), r4(began - plan.start), r4(time.monotonic() - plan.start)))
                 if hearing.done():
                     break
-            if not (frames_owed or units_owed):
+            if not (frames_owed or wire.unit):
                 done.set()
+            answered()
             try:
                 await asyncio.wait_for(done.wait(), plan.drain)
             except TimeoutError:
