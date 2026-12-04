@@ -161,6 +161,20 @@ def microphone(a, seconds: int) -> list[bytes]:
     return [pcm[i : i + piece] for i in range(0, len(pcm), piece)]
 
 
+class Omni(mo.Omni):
+    """The backbone, counting the units of each call it gave the speech decoder: a unit that only listened, or
+    that only handed a task off outside a turn of speech, is given none."""
+
+    def __init__(self, *args, **kw):
+        super().__init__(*args, **kw)
+        self.given: dict[int, int] = {}
+
+    def _said(self, r, *args):
+        said, closes = super()._said(r, *args)
+        self.given[r.session] = self.given.get(r.session, 0) + bool(said)
+        return said, closes
+
+
 class Speech(mo.Speech):
     """The speech decoder, saying when it has said a unit: the end of the step in which a row stopped."""
 
@@ -184,7 +198,7 @@ MEMORY: dict = {}
 def served(a, call: dict, dtype: torch.dtype, sessions: int):
     from cesium.assembly import TOLD
 
-    omni = mo.Omni(a.model, dtype=dtype, max_batch_size=sessions, context=a.context)
+    omni = Omni(a.model, dtype=dtype, max_batch_size=sessions, context=a.context)
     speech = Speech(a.model, dtype=dtype, max_batch_size=sessions)
     most = TOLD if call.get("told") else 0
     if a.camera is not None or (most and a.mic):
@@ -312,7 +326,7 @@ def check(a) -> None:
         assert whole.acquire(timeout=300) and not done.is_set(), events[-1]
     # The call is over when its last unit has been spoken: a microphone closed under the speech decoder would end
     # its turn there, and it would say less of that unit than the vendor, who has no end of a call.
-    spoken = sum(given for _, _, given in units_of(tokens_of(list(events), "omni.text"), t))
+    spoken = omni.given.get(session, 0)
     until = time.monotonic() + 300
     while len(speech.stops.get(session, [])) < spoken and time.monotonic() < until:
         time.sleep(0.01)
