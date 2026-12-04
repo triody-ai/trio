@@ -71,7 +71,7 @@ Each row is one `cesium serve` away and has a page in the
 [cookbook](docs/cookbook/): what it needs, how to call it, and what a
 machine was measured to keep.
 
-| Pipeline      | A session is                                      | Try it with                        | Endpoints                                  |
+| Pipeline      | A session is                                      | Try it with                        | Serves                                     |
 |---------------|---------------------------------------------------|------------------------------------|--------------------------------------------|
 | `personaplex` | Full-duplex speech: a call, both sides at once    | `nvidia/personaplex-7b-v1`         | `/v1/realtime`, `/v1/realtime/calls`       |
 | `minicpm-o`   | Full duplex with a camera, a second at a time     | `openbmb/MiniCPM-o-4_5`            | `/v1/realtime`, `/v1/realtime/calls`       |
