@@ -941,6 +941,64 @@ fn a_batch_waits_for_the_frames_the_world_is_still_to_give_and_says_when_to_wake
     assert_eq!(s.wake(), None);
 }
 
+#[test]
+fn a_batch_waits_only_for_what_the_world_can_give_before_it_has_to_go() {
+    // As above, call 2's frame is not here.  A world that gives nothing before 3 s (a server whose next
+    // beat that is) cannot bring it before the batch has to go, at 2 s less the period: the batch goes now
+    // with call 1.  Told only that nothing comes before 1 s, it still waits: the frame may come by 1.99 s.
+    for (quiet, waits) in [(1_000_000_000, true), (3_000_000_000, false)] {
+        let (mut s, _, p) = duplex_sched();
+        let (mic, text) = (0, 2);
+        s.steppers[0].spec.period = Some(0.01); // the encoder
+        for id in 1..=2 {
+            let mut prompts = HashMap::new();
+            prompts.insert(1, Payload::Tokens(vec![-1]));
+            let mut clocks = HashMap::new();
+            clocks.insert(
+                mic,
+                Clock {
+                    start_ns: 2_000_000_000,
+                    rate: 1.0,
+                    lead_ns: 0,
+                },
+            );
+            clocks.insert(
+                text,
+                Clock {
+                    start_ns: 100_000_000_000,
+                    rate: 1.0,
+                    lead_ns: 0,
+                },
+            );
+            s.open(
+                id,
+                p.clone(),
+                prompts,
+                HashMap::new(),
+                clocks,
+                HashMap::new(),
+                0,
+                HashMap::new(),
+            )
+            .unwrap();
+        }
+        s.append(1, mic, &[(Payload::Bytes(vec![0, 0]), 2)], 0)
+            .unwrap();
+        s.quiet(quiet);
+        let l = s.schedule(0);
+        if waits {
+            assert!(l.is_empty());
+            assert_eq!(s.wake(), Some(2_000_000_000 - 10_000_000));
+        } else {
+            assert_eq!(l.len(), 1);
+            assert_eq!(
+                l[0].steps.iter().map(|r| r.session).collect::<Vec<_>>(),
+                vec![1]
+            );
+        }
+    }
+}
+
 /// A call on `duplex_sched`'s pipeline whose microphone and text keep the world's pace, a position a
 /// `period_ns`: (the microphone, the text).
 fn paced_call(s: &mut Scheduler, p: Pipeline, period_ns: u64) -> (usize, usize) {

@@ -296,11 +296,16 @@ impl Scheduler {
         // only for steps the world is still to feed (`world_coming`): a step behind another node the scheduler
         // can feed now, and does, so holding for it would idle the stepper for nothing.  One undated candidate
         // and the batch goes now, as it always did.  Predicted from the steps as made (a prompt's chunk is
-        // its tokens, not one), so the steps are made first and unmade if they wait.
+        // its tokens, not one), so the steps are made first and unmade if they wait.  Nor does it wait when
+        // the world gives nothing before it has to go (`quiet`): a server that takes its calls' input on a
+        // beat gave all of this beat's, and a call that gave none this beat (picked up and not yet talking,
+        // done talking and not yet gone, a frame late) gives at the next beat at the soonest.  Held for it,
+        // every call of the beat waited for the batch's deadline for nothing: 40 ms on one beat in thirteen,
+        // for sixty-four PersonaPlex calls on an H200.
         let go = match self.steppers[stepper].knobs.release {
-            Release::Hold if all_dated && self.world_coming(stepper) => {
-                self.starts_by(stepper, total, earliest)
-            }
+            Release::Hold if all_dated && self.world_coming(stepper) => self
+                .starts_by(stepper, total, earliest)
+                .filter(|&go| go > self.quiet_ns),
             Release::Window(w) => Some(*self.steppers[stepper].gathering.get_or_insert(now_ns) + w),
             _ => None,
         };

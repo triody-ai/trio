@@ -534,7 +534,7 @@ def test_calls_out_of_step_are_given_on_one_beat():
     frame = 2 * FRAME
     appends, said = [], []
     engine = SimpleNamespace(
-        append_all=lambda given, at: appends.append((at, [s for s, _, _ in given])) or [],
+        append_all=lambda given, at, quiet: appends.append((at, [s for s, _, _ in given])) or [],
     )
     server = SimpleNamespace(
         mics={},
@@ -597,7 +597,7 @@ def test_a_call_that_listens_is_brought_to_the_beat():
     came, taken, told = {}, [], []
     start = time.monotonic()  # each caller's own clock: what the server makes its beat is not the callers' to see
     engine = SimpleNamespace(
-        append_all=lambda given, at: taken.append((time.monotonic(), [s for s, _, _ in given])) or []
+        append_all=lambda given, at, quiet: taken.append((time.monotonic(), [s for s, _, _ in given])) or []
     )
     server = SimpleNamespace(
         mics={},
@@ -678,8 +678,10 @@ def test_a_call_is_read_against_the_clocks_the_scheduler_gave_it():
     frame, period = 2 * FRAME, FRAME / 24000
     given, told = [], []
 
-    def append_all(frames, at):
-        """The scheduler's part, as it would say it: dated at the first beat, moved a period at the sixth."""
+    def append_all(frames, at, quiet):
+        """The scheduler's part, as it would say it: dated at the first beat, moved a period at the sixth.  The
+        beat says nothing comes before its next one."""
+        assert 0 < quiet - at <= period
         given.append(at)
         return {1: [(7, (at + period, 0))], 6: [(7, (given[0] + 2 * period, 1))]}.get(len(given), [])
 
@@ -745,7 +747,7 @@ def test_the_beat_is_the_first_calls():
                 duplex=SimpleNamespace(paced=True),
                 duplex_pipeline=pipeline.personaplex(),
             ),
-            engine=SimpleNamespace(append_all=lambda frames, at: given.append(at) or []),
+            engine=SimpleNamespace(append_all=lambda frames, at, quiet: given.append(at) or []),
             beating=None,
             given=given,
         )
