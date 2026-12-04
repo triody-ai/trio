@@ -45,11 +45,21 @@ class Tokens:
     turn_eos: int
     #: Never drawn: `<|tts_pad|>`, and what the tokenizer says is not speech (punctuation a voice cannot say).
     banned: tuple[int, ...] = ()
+    #: What a text the tokenizer decodes leaves out: a unit of nothing but these says no word.
+    special: frozenset[int] = frozenset()
+    #: Realtime-Venus's, None of a checkpoint without them: what frames a task the backbone hands off as it
+    #: speaks (`<delegate>` ... `</delegate>`), which is said as text and never spoken, and what frames the
+    #: task's result when the call tells it (`<backend>` ... `</backend>`).
+    delegate: int | None = None
+    delegate_end: int | None = None
+    backend: int | None = None
+    backend_end: int | None = None
 
     @classmethod
     def of(cls, path: Path) -> Tokens:
         added = json.loads((path / "added_tokens.json").read_text())
         tokenizer = json.loads((path / "tokenizer_config.json").read_text())
+        decoder = tokenizer.get("added_tokens_decoder", {})
         return cls(
             unit=added["<unit>"],
             unit_end=added["</unit>"],
@@ -62,6 +72,11 @@ class Tokens:
             chunk_tts_eos=added["<|chunk_tts_eos|>"],
             turn_eos=added["<|turn_eos|>"],
             banned=(added["<|tts_pad|>"], *tokenizer.get("bad_token_ids", ())),
+            special=frozenset(int(i) for i, said in decoder.items() if said.get("special")),
+            delegate=added.get("<delegate>"),
+            delegate_end=added.get("</delegate>"),
+            backend=added.get("<backend>"),
+            backend_end=added.get("</backend>"),
         )
 
     @property
@@ -75,6 +90,35 @@ class Tokens:
         return frozenset(
             (*self.terminators, self.unit, self.unit_end, self.speak, self.tts_bos, self.turn_eos, self.image)
         )
+
+
+@dataclass
+class Tasks:
+    """What a call's backbone hands off as it speaks, read a token at a time: a task is the text between
+    `<delegate>` and `</delegate>`, said in the turn it began in.  A turn that ends inside one hands nothing
+    off, and the next turn begins outside it: the vendor's `_convert_results_to_tts_input`, which keeps a span
+    open across seconds and lets go of it at the end of a turn."""
+
+    t: Tokens
+    inside: bool = False
+    #: The text of the task it is inside, so far.
+    task: list[int] = field(default_factory=list)
+
+    def read(self, token: int) -> tuple[bool, list[int] | None]:
+        """Whether `token` is the call's to hear (no part of a task), and the task it completes, if it does."""
+        t = self.t
+        if token == t.delegate:
+            self.inside, self.task = True, []
+            return False, None
+        if token == t.delegate_end:
+            done, self.inside = self.task if self.inside else None, False
+            return False, done
+        if token == t.turn_eos:
+            self.inside = False
+        elif self.inside:
+            self.task.append(token)
+            return False, None
+        return True, None
 
 
 @dataclass
@@ -97,6 +141,13 @@ class Unit:
     stopping: bool = False
     #: Nothing of this unit is spoken: it was being said when its listener wanted no more.
     hushed: bool = False
+    #: A turn of speech is open: the speech decoder was given a unit of it, and its stretch has not closed.
+    speaking: bool = False
+    #: Inside a task it hands off, as the speech decoder is told (`spoken`): tokens of it are not spoken.
+    handing: bool = False
+    #: A unit of nothing but a task closed the turn of speech before the turn ended: the unit that ends the turn
+    #: has nothing left to close.
+    flushed: bool = False
 
     def stop(self) -> None:
         """Its listener closed what it was saying.  What is left of the unit it is in is said to no one, and
@@ -119,6 +170,23 @@ class Unit:
         if self.said == UNIT_TOKENS - 1:
             return t.chunk_eos
         return None
+
+    def spoken(self, t: Tokens) -> tuple[list[int], bool]:
+        """Which of the unit's text the speech decoder reads, by index, and whether a task was in it: none of
+        a task's tokens, nor what frames it.  A span left open at the end of a unit goes on in the next; one
+        open when the turn ends is let go of.  The vendor's `_convert_results_to_tts_input`, as Realtime-Venus
+        has it, for the call's text it filters a second at a time."""
+        if t.delegate is None or not (self.handing or t.delegate in self.text):
+            return list(range(len(self.text))), False
+        kept = []
+        for i, token in enumerate(self.text):
+            if token in (t.delegate, t.delegate_end):
+                self.handing = token == t.delegate
+            elif not self.handing:
+                kept.append(i)
+        if t.turn_eos in self.text:
+            self.handing = False
+        return kept, True
 
     def say(self, token: int, t: Tokens) -> tuple[bool, bool]:
         """`token` is said next.  Whether it ends the unit's text, and, if it does, whether the turn ends with it:
